@@ -28,6 +28,7 @@ must_not_present_as_current note may be there.
 """
 
 import argparse
+import datetime
 import json
 import os
 import pathlib
@@ -35,6 +36,7 @@ import platform
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
@@ -43,6 +45,10 @@ import urllib.request
 
 TOP = 5
 ASKED = 10
+# What a record may hold: a title of at most 120 characters, a gist of at most 60 words.
+TITLE_CHARS = 120
+GIST_WORDS = 60
+FIXTURE = "search-gate"
 # As many review rows as the `due` tool's reply lists; `due --json` prints them all.
 DUE_SHOWN = 20
 HOME = pathlib.Path.home()
@@ -79,9 +85,51 @@ def release(version, candidate, into):
     return str(into / f"brain-{version}" / "brain")
 
 
-def home(binary, root, vault, data, runtime):
+def has_feeds(store):
+    """Whether `store` exists and is of a brain with sources."""
+    if not store.exists():
+        return False
+    with sqlite3.connect(store) as db:
+        return db.execute("SELECT 1 FROM sqlite_master WHERE name = 'feeds'").fetchone() is not None
+
+
+def drop_sources(store):
+    """Deletes the person's own sources and what they read from the scratch store, so none runs in
+    the gate."""
+    if not has_feeds(store):
+        return
+    with sqlite3.connect(store) as db:
+        for table in ("item_keys", "item_measures", "items", "feeds"):
+            db.execute(f"DELETE FROM {table}")
+
+
+def seed_items(store, root, cases):
+    """A source of one record per case, written under `root`, and its feed row in the scratch
+    `store`, so the next `brain index` takes a run of it. A case that names a note is about it."""
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with sqlite3.connect(store.with_name("index-2.db")) as index:
+        notes = {path: id for path, id in index.execute("SELECT path, note FROM notes")}
+    lines = []
+    for case in cases:
+        record = {"id": str(case["id"]), "rev": 1, "at": now,
+                  "title": case["question"][:TITLE_CHARS],
+                  "gist": " ".join(case["question"].split()[:GIST_WORDS])}
+        if case["expect"] and case["expect"][0] in notes:
+            record["about"] = [{"note": notes[case["expect"][0]]}]
+        lines.append(json.dumps(record))
+    lines.append(json.dumps({"cursor": "seed"}))
+    script = root / "source.sh"
+    script.write_text("#!/bin/sh\ncat <<'EOF'\n" + "\n".join(lines) + "\nEOF\n")
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    with sqlite3.connect(store) as db:
+        db.execute("INSERT INTO feeds(name, command, every_mins, added_at) VALUES (?, ?, 5, ?)",
+                   [FIXTURE, json.dumps([str(script)]), now])
+
+
+def home(binary, root, vault, data, runtime, cases):
     """A scratch brain home for `binary` over its own copy of the vault, seeded from the installed
-    index so only what this binary reads differently is read again."""
+    index so only what this binary reads differently is read again, and from the cases' subjects
+    when the binary reads sources."""
     copy = root / "vault"
     shutil.copytree(vault, copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
     scratch = root / "home"
@@ -106,6 +154,8 @@ def home(binary, root, vault, data, runtime):
                 copied.execute("UPDATE sources SET path = ? WHERE path = ?", moved)
             elif name == "index.db":
                 copied.execute("UPDATE meta SET value = ? WHERE key = 'vault'", [str(copy)])
+    store = scratch / "data/store.db"
+    drop_sources(store)
     env = scratch_env(scratch)
     env["ORT_DYLIB_PATH"] = runtime
     said = run(binary, env, "index")
@@ -113,6 +163,9 @@ def home(binary, root, vault, data, runtime):
     counts = re.search(r"^\d+ embedded, \d+ failed, (\d+) pending$", said, re.MULTILINE)
     if not counts or counts[1] != "0" or "embedding stopped" in said:
         sys.exit("index left notes without embeddings, so the releases would not search alike")
+    if has_feeds(store):
+        seed_items(store, root, cases)
+        run(binary, env, "index")
     return env
 
 
@@ -182,8 +235,16 @@ def due_passes(case, said):
     return paths.issuperset(case["expect"]) and paths.isdisjoint(case["must_not_present_as_current"])
 
 
+def items_in_top_five(found):
+    """How many of the first TOP things a search shows are items: item keys it lists, or hits that
+    are an `<item`."""
+    shown = found.get("items", []) + [h for h in found["hits"][:TOP] if "<item" in json.dumps(h)]
+    return min(len(shown), TOP)
+
+
 def answers(binary, env, cases):
-    out = {}
+    """Whether each measured case passes, and how many items its searches put in their top five."""
+    out, items = {}, 0
     for case in filter(measured, cases):
         if call := due_call(case):
             within = str(call.get("within_days", 14))
@@ -191,8 +252,10 @@ def answers(binary, env, cases):
             out[case["id"]] = due_passes(case, json.loads(said))
         else:
             said = run(binary, env, "search", "--json", "--limit", str(ASKED), case["question"])
-            out[case["id"]] = passes(case, json.loads(said[said.index("{"):]))
-    return out
+            found = json.loads(said[said.index("{"):])
+            out[case["id"]] = passes(case, found)
+            items += items_in_top_five(found)
+    return out, items
 
 
 def runtime(data):
@@ -224,11 +287,11 @@ def main():
             (root / "release").mkdir()
             last = release(last, candidate, root / "release")
         last = str(pathlib.Path(last).resolve())
-        versions, results = {}, {}
+        versions, results, items = {}, {}, {}
         for name, binary in (("last", last), ("candidate", candidate)):
             versions[name] = run(binary, scratch_env(root / "tool"), "--version").split()[1]
-            env = home(binary, root / name, args.vault, args.data, found)
-            results[name] = answers(binary, env, cases)
+            env = home(binary, root / name, args.vault, args.data, found, cases)
+            results[name], items[name] = answers(binary, env, cases)
     version = versions["candidate"]
     blocked = 0
     for case in cases:
@@ -245,6 +308,7 @@ def main():
         print(f"case {n}: {word} (last release: {'pass' if results['last'][n] else 'fail'}"
               f"{', required' if required else ''})")
     tried = results["candidate"]
+    print(f"items in top five: {items['candidate']}")
     print(f"{version} against {versions['last']}: "
           f"{sum(tried.values())} of {len(tried)} measured cases pass; "
           f"{'BLOCKED by ' + str(blocked) if blocked else 'not blocked'}")

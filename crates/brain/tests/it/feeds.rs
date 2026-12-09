@@ -1903,3 +1903,90 @@ fn a_failing_purge_does_not_hold_back_the_forget() {
     until("the forget", || !forget_owed(&s), || d.stderr());
     assert_eq!(traced(&s, &gone), 1);
 }
+
+#[test]
+fn brain_index_takes_one_run_of_each_due_source() {
+    let s = Sources::new();
+    let body = |id: &str| {
+        format!(
+            "echo ran >> LOG\n{}\n{}",
+            record(id, "2026-12-01T09:00:00Z"),
+            cursor("c1")
+        )
+    };
+    s.add("notes", &body("a"), 5);
+    s.add("held", &body("h"), 5);
+    s.store()
+        .execute("UPDATE feeds SET held_restored = 1 WHERE name = 'held'", [])
+        .unwrap();
+    let said = s.h.run(&["index"]);
+    assert!(said.contains("1 source run"), "{said}");
+    assert_eq!(s.logged("notes"), "ran\n");
+    assert_eq!(s.logged("held"), "");
+    assert_eq!(s.items(), 1);
+    assert_eq!(
+        s.feed::<Option<String>>("notes", "cursor").as_deref(),
+        Some("c1")
+    );
+}
+
+#[test]
+fn brain_index_leaves_a_source_not_yet_due_alone() {
+    let s = Sources::new();
+    s.add("notes", &format!("echo ran >> LOG\n{}", cursor("c1")), 5);
+    s.h.run(&["index"]);
+    let said = s.h.run(&["index"]);
+    assert!(said.lines().all(|l| !l.ends_with(" run")), "{said}");
+    assert_eq!(s.logged("notes"), "ran\n");
+}
+
+#[test]
+fn brain_index_interrupted_ends_its_source_and_takes_nothing() {
+    use std::os::unix::process::ExitStatusExt;
+    let s = Sources::new();
+    let pid = s.dir.path().join("pid");
+    // Named to run first.
+    s.add("a-sleeper", &sleeps_with_pid(&pid), 5);
+    s.add("b-next", &format!("echo ran >> LOG\n{}", cursor("c1")), 5);
+    let mut brain =
+        s.h.command()
+            .arg("index")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+    until("the run", || pid.exists(), String::new);
+    let pid = fs::read_to_string(&pid).unwrap();
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-INT", &brain.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let interrupted = Instant::now();
+    let ended = loop {
+        if let Some(ended) = brain.try_wait().unwrap() {
+            break Some(ended);
+        }
+        if interrupted.elapsed() >= Duration::from_secs(20) {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let left = alive(&pid);
+    // However it failed, nothing the test started runs on.
+    if ended.is_none() {
+        let _ = brain.kill();
+        let _ = brain.wait();
+    }
+    if left {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", pid.trim()])
+            .status();
+    }
+    let ended = ended.expect("brain did not end after the interrupt");
+    assert!(!left, "the source outlived the index");
+    assert_eq!(ended.signal(), Some(2));
+    assert_eq!(s.logged("b-next"), "");
+    assert_eq!(s.feed::<i64>("a-sleeper", "failed_runs"), 0);
+}

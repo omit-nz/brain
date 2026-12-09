@@ -371,19 +371,8 @@ fn read(ran: Ran, key: &[u8; 32]) -> Result<Run, End> {
 pub fn check(command: &[String], home: &Path) -> anyhow::Result<(String, bool)> {
     let end = EndRequest::listen().context("listening for an interrupt")?;
     let _held = end.hold();
-    let stop = Stop::default();
-    let over = AtomicBool::new(false);
-    let ran = thread::scope(|scope| {
-        // A stop once the run is over does nothing, so one path serves the run ending either way.
-        scope.spawn(|| {
-            while !over.load(Ordering::SeqCst) && !end.asked() {
-                thread::sleep(Duration::from_millis(50));
-            }
-            stop.now();
-        });
-        // Set however the run ends, a panic included, or the scope would wait for an interrupt.
-        let _over = Over(&over);
-        process::run_child(command, &env(home, None), limit(), Stderr::Inherit, &stop)
+    let ran = interruptible(&end, |stop| {
+        process::run_child(command, &env(home, None), limit(), Stderr::Inherit, stop)
     })
     .with_context(|| End::NotStarted.to_string())?;
     // Nothing read here is kept, so its content hashes need no store's key.
@@ -431,6 +420,24 @@ impl Drop for Over<'_> {
     }
 }
 
+/// Runs `run` with a `Stop` that an interrupt of `end` fires, so an interrupted run ends its
+/// source and a stop once it is over does nothing.
+fn interruptible<T>(end: &EndRequest, run: impl FnOnce(&Stop) -> T) -> T {
+    let stop = Stop::default();
+    let over = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            while !over.load(Ordering::SeqCst) && !end.asked() {
+                thread::sleep(Duration::from_millis(50));
+            }
+            stop.now();
+        });
+        // Set however the run ends, a panic included, or the scope would wait for an interrupt.
+        let _over = Over(&over);
+        run(&stop)
+    })
+}
+
 /// The length of one of `every_mins`' minutes.
 fn minute() -> Duration {
     test_ms("BRAIN_TEST_MINUTE_MS").unwrap_or(Duration::from_secs(60))
@@ -452,6 +459,95 @@ fn due_in(feed: &Feed, version: &str, now: Timestamp) -> Option<Duration> {
         Duration::try_from(now.duration_since(tried))
     });
     Some(every.saturating_sub(since.unwrap_or(Duration::MAX)))
+}
+
+/// Whether `feed` is due and not held.
+fn is_due(feed: &Feed, version: &str, now: Timestamp) -> bool {
+    due_in(feed, version, now) == Some(Duration::ZERO)
+}
+
+/// This brain's version as sources see it, which a debug build lets `BRAIN_TEST_VERSION` replace.
+fn this_brain(version: &str) -> String {
+    cfg!(debug_assertions)
+        .then(|| std::env::var("BRAIN_TEST_VERSION").ok())
+        .flatten()
+        .unwrap_or_else(|| version.to_string())
+}
+
+/// Runs the program of `feed` once, with its output read with `key`; how the run ended when it
+/// was not read.
+fn execute(feed: &Feed, home: &Path, key: &[u8; 32], stop: &Stop) -> Result<Run, End> {
+    match process::run_child(
+        &feed.command,
+        &env(home, feed.cursor.as_deref()),
+        limit(),
+        Stderr::Drop,
+        stop,
+    ) {
+        Ok(ran) => read(ran, key),
+        Err(e) => {
+            say(&feed.name, &format!("{}: {e}", End::NotStarted));
+            Err(End::NotStarted)
+        }
+    }
+}
+
+/// Takes a run of the source `feed` that started from `from`, and says what it came to; a run
+/// the store could not keep is counted as failed, as any failed run is.
+fn take(
+    store: &Store,
+    feed: i64,
+    from: Option<&str>,
+    ran: Result<Run, End>,
+    version: &str,
+    now: Timestamp,
+) -> anyhow::Result<String> {
+    Ok(match items::take(store, feed, from, ran, version, now) {
+        Ok(Some(Outcome::Taken(c))) => format!(
+            "{} taken, {} unchanged, {} refused",
+            c.taken, c.unchanged, c.refused
+        ),
+        Ok(Some(Outcome::HeldNewer(what))) => {
+            format!("held for a brain update, it printed {what}")
+        }
+        Ok(Some(Outcome::Failed(end))) => format!("failed, {end}"),
+        Ok(None) => "not taken, the source changed while it ran".into(),
+        // Rolled back, and counted as any failed run is.
+        Err(e) => {
+            let end = End::NotKept;
+            items::take(store, feed, from, Err(end), version, now)?;
+            format!("failed, {end}: {e:#}")
+        }
+    })
+}
+
+/// Runs each source that is due and not held once, in turn and in this process, takes it as the
+/// daemon does, and says how many ran. For a process that holds the writer lock; an interrupt
+/// ends the source running and the process, and takes nothing.
+pub fn run_due_once(store: &Store, home: &Path, now: Timestamp) -> anyhow::Result<usize> {
+    let version = this_brain(env!("CARGO_PKG_VERSION"));
+    let end = EndRequest::listen().context("listening for an interrupt")?;
+    let _held = end.hold();
+    let mut ran = 0;
+    for feed in store.feeds()? {
+        if !is_due(&feed, &version, now) {
+            continue;
+        }
+        // Before it runs, as the daemon does.
+        store.tried(feed.id, now)?;
+        let key = store.item_key()?;
+        let run = interruptible(&end, |stop| execute(&feed, home, &key, stop));
+        // The hold ends with this function, and the interrupt with it.
+        if end.asked() {
+            break;
+        }
+        say(
+            &feed.name,
+            &take(store, feed.id, feed.cursor.as_deref(), run, &version, now)?,
+        );
+        ran += 1;
+    }
+    Ok(ran)
 }
 
 /// What the person is told of the sources: one line for each that keeps failing, is held, or
@@ -498,10 +594,7 @@ impl<'a> Runner<'a> {
     /// `home` is the person's home folder; `version` is this brain's, which a debug build lets
     /// `BRAIN_TEST_VERSION` replace; `end` is the process's, held while a source runs.
     pub fn start(home: PathBuf, version: &'static str, end: &'a EndRequest) -> Runner<'a> {
-        let version = cfg!(debug_assertions)
-            .then(|| std::env::var("BRAIN_TEST_VERSION").ok())
-            .flatten()
-            .unwrap_or_else(|| version.to_string());
+        let version = this_brain(version);
         let (sent, finished) = mpsc::channel();
         Runner {
             home,
@@ -521,23 +614,7 @@ impl<'a> Runner<'a> {
         for run in self.finished.try_iter() {
             self.running.remove(&run.feed);
             let from = run.started_from.as_deref();
-            let said = match items::take(store, run.feed, from, run.ran, &self.version, now) {
-                Ok(Some(Outcome::Taken(c))) => format!(
-                    "{} taken, {} unchanged, {} refused",
-                    c.taken, c.unchanged, c.refused
-                ),
-                Ok(Some(Outcome::HeldNewer(what))) => {
-                    format!("held for a brain update, it printed {what}")
-                }
-                Ok(Some(Outcome::Failed(end))) => format!("failed, {end}"),
-                Ok(None) => "not taken, the source changed while it ran".into(),
-                // Rolled back, and counted as any failed run is.
-                Err(e) => {
-                    let end = End::NotKept;
-                    items::take(store, run.feed, from, Err(end), &self.version, now)?;
-                    format!("failed, {end}: {e:#}")
-                }
-            };
+            let said = take(store, run.feed, from, run.ran, &self.version, now)?;
             say(&run.name, &said);
         }
         // With no source running, a stop ends the process at once, as one with no sources would.
@@ -552,9 +629,7 @@ impl<'a> Runner<'a> {
             }
         }
         for feed in &mut feeds {
-            if !self.running.contains_key(&feed.id)
-                && due_in(feed, &self.version, now) == Some(Duration::ZERO)
-            {
+            if !self.running.contains_key(&feed.id) && is_due(feed, &self.version, now) {
                 // Before it runs, so a run that cannot be taken never makes it due again early.
                 store.tried(feed.id, now)?;
                 feed.last_tried = Some(now);
@@ -585,19 +660,11 @@ impl<'a> Runner<'a> {
         let stop = Stop::default();
         self.held.get_or_insert_with(|| self.end.hold());
         self.running.insert(feed.id, stop.clone());
-        let env = env(&self.home, feed.cursor.as_deref());
+        let home = self.home.clone();
         let sent = self.sent.clone();
-        let limit = limit();
         thread::spawn(move || {
             let ran = || {
-                let ran = match process::run_child(&feed.command, &env, limit, Stderr::Drop, &stop)
-                {
-                    Ok(ran) => read(ran, &key),
-                    Err(e) => {
-                        say(&feed.name, &format!("{}: {e}", End::NotStarted));
-                        Err(End::NotStarted)
-                    }
-                };
+                let ran = execute(&feed, &home, &key, &stop);
                 if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_RUN_PANICS").is_some() {
                     panic!("BRAIN_TEST_RUN_PANICS is set");
                 }

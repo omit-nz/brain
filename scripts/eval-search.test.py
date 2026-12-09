@@ -13,8 +13,18 @@ import tempfile
 
 SCRIPT = pathlib.Path(__file__).with_name("eval-search.py")
 
+# The tables of a brain with sources that the gate empties or fills, as far as it reads them.
+SOURCES_SQL = (
+    "CREATE TABLE IF NOT EXISTS feeds (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, "
+    "command TEXT, every_mins INTEGER, added_at TEXT);"
+    "CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, feed INTEGER);"
+    "CREATE TABLE IF NOT EXISTS item_keys (item INTEGER);"
+    "CREATE TABLE IF NOT EXISTS item_measures (item INTEGER);")
+
 # A stand-in brain: `search` and `due` answer from the table written beside it, and `index` writes
-# to its vault and index as a real one would.
+# to its vault and index as a real one would. With "sources" in the table, `index` makes the
+# tables of sources; each `index` appends the names of the feeds it found, null for no table, to
+# the home's calls.log.
 STUB = """#!/usr/bin/env python3
 import json, os, pathlib, sqlite3, sys
 table = json.loads(pathlib.Path(__file__ + ".json").read_text())
@@ -30,7 +40,13 @@ elif sys.argv[1] == "index":
             held = db.execute("SELECT path FROM vaults UNION ALL SELECT path FROM sources")
             if held.fetchall() != [(os.path.realpath(vault),)] * 2:
                 sys.exit("the store is of another vault")
-            db.execute("INSERT INTO meta VALUES ('indexed', 'yes')")
+            db.execute("INSERT OR REPLACE INTO meta VALUES ('indexed', 'yes')")
+            has = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'feeds'").fetchone()
+            names = [n for (n,) in db.execute("SELECT name FROM feeds ORDER BY name")] if has else None
+            with (home / "calls.log").open("a") as calls:
+                calls.write(json.dumps(names) + "\\n")
+            if table.get("sources"):
+                db.executescript("@SOURCES@")
     else:
         with sqlite3.connect(home / "data/index.db") as db:
             if db.execute("SELECT value FROM meta WHERE key = 'vault'").fetchone() != (str(vault),):
@@ -44,17 +60,20 @@ elif sys.argv[1] == "search":
     if table["answers"] is None:
         sys.exit("secret-note.md could not answer " + sys.argv[-1])
     found = table["answers"].get(sys.argv[-1], [])
+    items = [h["item"] for h in found if "item" in h]
+    found = [h for h in found if "item" not in h]
     near = [h for h in found if h.get("near")]
     hits = [h for h in found if not h.get("near")]
     gap = not hits or any(h.get("gap") for h in hits)
-    print(json.dumps({"gap": gap, "hits": hits, **({"near": near} if near else {})}))
+    print(json.dumps({"gap": gap, "hits": hits, **({"near": near} if near else {}),
+                      **({"items": items} if items else {})}))
 elif sys.argv[1] == "due" and sys.argv[2::2] == ["--within", "--json"]:
     if table["due"] is None:
         sys.exit("secret-note.md is due and could not be read")
     print(json.dumps(table["due"][sys.argv[3]]))
 else:
     sys.exit("the stand-in was asked something else")
-"""
+""".replace("@SOURCES@", SOURCES_SQL)
 
 INDEXED = "0 added, 1 changed\n1 embedded, 0 failed, 0 pending"
 QUESTION = "a private question"
@@ -282,6 +301,143 @@ spec = importlib.util.spec_from_file_location("eval_search", SCRIPT)
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
 
+NOTE = "0b3f6e8e-4f0a-4c53-9b1e-6a1d2f3c4b5a"
+LONG = "why does the checkout fail for some people " * 5
+
+
+def vault_data(tmp, feeds, sources, note_path="new.md"):
+    """A data folder with its store, its index with one note and the stand-in binaries, as
+    `gate.home` is given them; `feeds` is a feed name the store already holds, if any."""
+    vault = tmp / "vault"
+    vault.mkdir()
+    (vault / "new.md").write_text("words\n")
+    data = tmp / "data"
+    (data / "models").mkdir(parents=True)
+    (data / "models/embedder").write_text("model\n")
+    with sqlite3.connect(data / "store.db") as db:
+        db.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+        db.execute("CREATE TABLE vaults (id TEXT PRIMARY KEY, path TEXT)")
+        db.execute("CREATE TABLE sources (vault TEXT, path TEXT)")
+        db.execute("INSERT INTO vaults VALUES ('v', ?)", [os.path.realpath(vault)])
+        db.execute("INSERT INTO sources VALUES ('v', ?)", [os.path.realpath(vault)])
+        if feeds:
+            db.executescript(SOURCES_SQL)
+            db.execute("INSERT INTO feeds(name, command, every_mins, added_at) VALUES (?, '[]', 5, 'x')",
+                       [feeds])
+            db.execute("INSERT INTO items(feed) VALUES (1)")
+            db.execute("INSERT INTO item_keys(item) VALUES (1)")
+            db.execute("INSERT INTO item_measures(item) VALUES (1)")
+    with sqlite3.connect(data / "index-2.db") as db:
+        db.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+        db.execute("CREATE TABLE notes (path TEXT, note TEXT)")
+        db.execute("INSERT INTO notes VALUES (?, ?)", [note_path, NOTE])
+    binary = tmp / "brain"
+    binary.write_text(STUB)
+    binary.chmod(0o755)
+    pathlib.Path(f"{binary}.json").write_text(
+        json.dumps({"version": "0.2.6", "answers": {}, "index": INDEXED, "due": {},
+                    "sources": sources}))
+    return vault, data, binary
+
+
+def gate_home(feeds=None, sources=False):
+    """What `gate.home` leaves for a stand-in binary: the calls its `index` saw, and the store."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp).resolve()
+        vault, data, binary = vault_data(tmp, feeds, sources)
+        cases = [case(1, ["new.md"])]
+        gate.home(str(binary), tmp / "scratch", vault, data, "runtime", cases)
+        calls = [json.loads(l) for l in (tmp / "scratch/home/data/../calls.log").read_text().splitlines()]
+        with sqlite3.connect(tmp / "scratch/home/data/store.db") as db:
+            fed = (db.execute("SELECT name FROM feeds ORDER BY name").fetchall()
+                   if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'feeds'").fetchone() else None)
+            kept = [db.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+                    for t in ("items", "item_keys", "item_measures")] if fed is not None else None
+        return calls, fed, kept
+
+
+def seeded(cases):
+    """The feed row and the lines of the source `gate.seed_items` writes for `cases`."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp).resolve()
+        _, data, _ = vault_data(tmp, "unused", False)
+        with sqlite3.connect(data / "store.db") as db:
+            db.execute("DELETE FROM feeds")
+        gate.seed_items(data / "store.db", tmp, cases)
+        with sqlite3.connect(data / "store.db") as db:
+            feeds = db.execute("SELECT name, command, every_mins FROM feeds").fetchall()
+        script = json.loads(feeds[0][1])[0]
+        out = subprocess.run([script], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
+        inside = pathlib.Path(script).resolve().is_relative_to(tmp)
+        return feeds, out, inside
+
+
+cases = [case(1, ["new.md"]), case(2, ["gone.md"]), case(3, [], must_not_be_gap=True),
+         {**case(4, ["new.md"]), "question": LONG}]
+feeds, out, inside = seeded(cases)
+lines = [json.loads(l) for l in out.stdout.splitlines()]
+check("seed_items writes one feed row for a source under the temporary folder",
+      len(feeds) == 1 and feeds[0][0] == "search-gate" and feeds[0][2] == 5 and inside, str(feeds))
+check("the source prints one record per case and then a cursor",
+      out.returncode == 0 and [l.get("id") for l in lines[:-1]] == ["1", "2", "3", "4"] and
+      lines[-1] == {"cursor": "seed"} and all(l["rev"] == 1 and "at" in l for l in lines[:-1]),
+      out.stdout + out.stderr)
+check("a case's record is about the note it expects", lines[0]["about"] == [{"note": NOTE}],
+      out.stdout)
+check("a case with no note row, or none expected, is about nothing",
+      "about" not in lines[1] and "about" not in lines[2], out.stdout)
+wordy = seeded([{**case(5, []), "question": " ".join(["w"] * 90)}])[1]
+check("a title is cut to 120 characters and a gist to 60 words",
+      len(lines[3]["title"]) == 120 and
+      len(json.loads(wordy.stdout.splitlines()[0])["gist"].split()) == 60, out.stdout)
+
+binary = pathlib.Path(__file__).resolve().parent.parent / "target/debug/brain"
+if binary.exists():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp).resolve()
+        _, data, _ = vault_data(tmp, "unused", False)
+        with sqlite3.connect(data / "store.db") as db:
+            db.execute("DELETE FROM feeds")
+        gate.seed_items(data / "store.db", tmp, cases)
+        script = json.loads(sqlite3.connect(data / "store.db")
+                            .execute("SELECT command FROM feeds").fetchone()[0])[0]
+        (tmp / "brain-home").mkdir()
+        (tmp / "user").mkdir()
+        checked = subprocess.run(
+            [str(binary), "source", "check", script], capture_output=True, text=True, timeout=120,
+            env={"HOME": str(tmp / "user"), "BRAIN_HOME": str(tmp / "brain-home"),
+                 "PATH": "/usr/bin:/bin"})
+    check("the seeded lines pass the record reader, a 200 character question too",
+          checked.returncode == 0 and "line " not in checked.stdout and
+          checked.stdout.count("record ") == 4 and "cursor seed" in checked.stdout,
+          checked.stdout + checked.stderr)
+else:
+    print("skip the seeded lines pass the record reader: no target/debug/brain")
+
+calls, fed, _ = gate_home()
+check("a store with no feeds table seeds nothing and runs index once",
+      calls == [None] and fed is None, str((calls, fed)))
+calls, fed, _ = gate_home(sources=True)
+check("one whose index makes the table is seeded and runs index twice",
+      calls == [None, ["search-gate"]] and fed == [("search-gate",)], str((calls, fed)))
+calls, fed, kept = gate_home("mine", sources=True)
+check("the copied sources are dropped before the first index, with what they read",
+      calls == [[], ["search-gate"]] and fed == [("search-gate",)] and kept == [0, 0, 0],
+      str((calls, fed, kept)))
+
+item = {"item": "item:search-gate:1"}
+for name, said_by, count in (
+        ("none when search lists none", good, 0),
+        ("each item key a search lists", {QUESTION: [hit("secret-note.md"), item, item]}, 2),
+        ("a hit that is an item", {QUESTION: [hit("secret-note.md", text="<item id=\"x\">")]}, 1),
+        ("no more than five a case", {QUESTION: [hit("secret-note.md")] + [item] * 7}, 5),
+        ("not a sixth hit", {QUESTION: [hit(f"n{i}.md") for i in range(5)] +
+                            [hit("secret-note.md", text="<item id=\"x\">")]}, 0)):
+    code, said, _ = run(one, good, said_by)
+    check(f"the report counts items in the top five: {name}",
+          f"items in top five: {count}\n" in said, said)
+
+
 
 def slow(command, **_):
     raise subprocess.TimeoutExpired(command, 1)
@@ -301,5 +457,6 @@ check("a search that never ends prints no question", "search did not finish" in 
 rust = SCRIPT.parent.parent.joinpath("crates/brain/src/mcp.rs").read_text()
 check("the gate reads as many due rows as the tool lists",
       f"const DUE_SHOWN: usize = {gate.DUE_SHOWN};" in rust)
+
 
 sys.exit(1 if Check.failed else 0)

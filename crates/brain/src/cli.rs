@@ -985,6 +985,14 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
             println!("{}", plural(filled, "gap") + " filled");
         }
     }
+    let ran = feeds::run_due_once(
+        &store::Store::open(&dirs.data)?,
+        &home_folder()?,
+        clock.now(),
+    )?;
+    if ran > 0 {
+        println!("{}", plural(ran, "source") + " run");
+    }
     Ok(())
 }
 
