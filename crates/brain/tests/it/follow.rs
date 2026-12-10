@@ -1403,7 +1403,7 @@ fn a_left_out_project_beside_a_gone_one_is_archived_alone() {
 #[test]
 fn a_vanished_folder_still_bails_beside_a_left_out_project() {
     let work = tempfile::tempdir().unwrap();
-    let (h, p, kiln, _) = following_a_folder(work.path(), &["one"]);
+    let (h, p, kiln, project) = following_a_folder(work.path(), &["one"]);
     p.write("two", "two first");
     pass(&h);
     fs::remove_dir_all(p.path().join("-proj")).unwrap();
@@ -1413,6 +1413,8 @@ fn a_vanished_folder_still_bails_beside_a_left_out_project() {
         assert!(!out.status.success(), "{out:?}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("holds no memory file"));
         assert!(copy(&h, "two").is_some());
+        // The bail changes nothing, the left out copies included.
+        assert!(copy_in(&h, &project, "one").is_some());
     }
 }
 
@@ -1467,4 +1469,17 @@ fn a_memory_kept_under_another_config_folder_is_never_copied() {
         .success();
     assert!(copy(&h, "here").is_some());
     assert_eq!(copy(&h, "there"), None);
+}
+
+#[test]
+fn a_left_out_project_copied_from_another_followed_folder_stays() {
+    let work = tempfile::tempdir().unwrap();
+    let (h, _first, kiln, project) = following_a_folder(work.path(), &["one"]);
+    let second = Projects::new();
+    fs::create_dir_all(second.path().join(&project)).unwrap();
+    second.write("two", "two first");
+    follow(&h, &second);
+    skip(&h, &kiln);
+    pass(&h);
+    assert!(copy_in(&h, &project, "one").is_some());
 }

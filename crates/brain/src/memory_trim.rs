@@ -102,20 +102,18 @@ impl Pass {
         lines.extend(self.over.iter().map(|p| {
             format!("memory trim: {p}: the index is still long, and brain moves no more of it")
         }));
-        lines.extend(
-            self.skipped
-                .iter()
-                .map(|s| format!("memory trim: left alone: {s}")),
-        );
+        lines.extend(self.skipped.iter().map(|s| left_alone(s)));
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
     /// What a typed command adds for the projects left out. The daemon's turn stays quiet.
     fn left_out_lines(&self) -> impl Iterator<Item = String> {
-        self.left_out
-            .iter()
-            .map(|project| format!("memory trim: left alone: {project}"))
+        self.left_out.iter().map(|project| left_alone(project))
     }
+}
+
+fn left_alone(what: &str) -> String {
+    format!("memory trim: left alone: {what}")
 }
 
 /// The projects a pass looks at, and those it leaves for the person's skip list.
@@ -504,10 +502,8 @@ pub fn undo(dirs: &Dirs) -> anyhow::Result<String> {
     };
     let done = pass(dirs, &followed, |_, index, files| trim::undo(index, files))?;
     let mut said = format!("memory trim: off; {} lines put back", done.moved);
-    for left in done.skipped.iter().chain(&done.not_ours) {
-        said.push_str(&format!("\nmemory trim: left alone: {left}"));
-    }
-    for line in done.left_out_lines() {
+    let left = done.skipped.iter().chain(&done.not_ours);
+    for line in left.map(|l| left_alone(l)).chain(done.left_out_lines()) {
         said.push('\n');
         said.push_str(&line);
     }
