@@ -897,7 +897,12 @@ impl Server {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Search this person's own notes. Call it before answering or writing about their work."
+        description = "Search this person's own notes. Call it before answering or writing about their work.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn search_my_brain(
         &self,
@@ -910,7 +915,12 @@ impl Server {
     }
 
     #[tool(
-        description = "Search only the notes in the folder this person chose to share; none when no folder is chosen."
+        description = "Search only the notes in the folder this person chose to share; none when no folder is chosen.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn search_company(
         &self,
@@ -1058,7 +1068,12 @@ impl Server {
     }
 
     #[tool(
-        description = "Count this person's notes whose review has come or is coming, list the oldest, and list recent notes with something left open."
+        description = "Count this person's notes whose review has come or is coming, list the oldest, and list recent notes with something left open.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn due(&self, Parameters(a): Parameters<DueArgs>) -> Result<String, String> {
         self.blocking("due", a, |s, a| {
@@ -1386,7 +1401,14 @@ impl Server {
         .await
     }
 
-    #[tool(description = "The next step in setting brain up on this computer.")]
+    #[tool(
+        description = "The next step in setting brain up on this computer.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
     async fn setup(&self, Parameters(a): Parameters<SetupArgs>) -> Result<String, String> {
         self.blocking("setup", a, |s, _| {
             let ran = Config::find(&s.dirs)?.is_some_and(|config| {
@@ -1470,7 +1492,14 @@ impl Server {
         .await
     }
 
-    #[tool(description = "The rooms, with how many posts each holds and when the newest came.")]
+    #[tool(
+        description = "The rooms, with how many posts each holds and when the newest came.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
     async fn room_list(&self, Parameters(a): Parameters<RoomListArgs>) -> Result<String, String> {
         self.blocking("room_list", a, |s, _| {
             let (vault, _) = s.current()?;

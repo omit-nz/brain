@@ -250,11 +250,93 @@ fn the_server_lists_the_twenty_one_tools() {
         search["description"],
         "Search this person's own notes. Call it before answering or writing about their work."
     );
+    // ChatGPT asks before every call of a tool without the read only hint.
+    assert_eq!(
+        read_only(tools),
+        [
+            "due",
+            "room_list",
+            "search_company",
+            "search_my_brain",
+            "setup"
+        ]
+    );
+    for t in tools {
+        if read_only(tools).contains(&t["name"].as_str().unwrap()) {
+            assert_eq!(t["annotations"]["destructiveHint"], false, "{t}");
+            assert_eq!(t["annotations"]["openWorldHint"], false, "{t}");
+        } else {
+            assert!(t.get("annotations").is_none(), "{t}");
+        }
+    }
     assert_eq!(m.init["result"]["serverInfo"]["name"], "brain");
     assert_eq!(
         m.init["result"]["serverInfo"]["version"],
         env!("CARGO_PKG_VERSION")
     );
+}
+
+/// The tools marked read only, by name.
+fn read_only(tools: &[Value]) -> Vec<&str> {
+    let mut names: Vec<&str> = tools
+        .iter()
+        .filter(|t| t["annotations"]["readOnlyHint"] == true)
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The hint says a call changes nothing the person, another session or a later call can read
+/// back. brain's use records and its indexes are excepted by name, but for what a room read marks.
+#[test]
+fn a_read_only_tool_changes_nothing_a_person_reads() {
+    let h = indexed(&[("a.md", "Zeppelins are rigid airships.\n")]);
+    h.run(&[
+        "room",
+        "post",
+        "--room",
+        "squads",
+        "--as",
+        "ana",
+        "@bo the zeppelin is due",
+    ]);
+    h.share_all();
+    let mut m = Mcp::start(&h);
+    let listed = m.request("tools/list", json!({}));
+    let marked = read_only(listed["result"]["tools"].as_array().unwrap());
+    let kept = || {
+        [h.home.path().join("data"), h.vault.path().to_path_buf()].map(|root| {
+            let mut files = snapshot(&root);
+            files.retain(|(path, _)| {
+                let name = path.file_name().unwrap().to_string_lossy();
+                !["activity.db", "traces.db", "index-2.db", "transcripts.db"]
+                    .iter()
+                    .any(|store| name.starts_with(store))
+            });
+            files
+        })
+    };
+    let shown = || {
+        let db = h.home.path().join("data/activity.db");
+        let db = rusqlite::Connection::open(db).unwrap();
+        db.query_row("SELECT count(*) FROM shown", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = (kept(), shown());
+    // A search no note answers is the one that writes a gap.
+    let unanswered = ("search_my_brain", json!({"query": "okapi"}));
+    for tool in marked {
+        let (_, args) = each_tool("zeppelin")
+            .into_iter()
+            .find(|(called, _)| *called == tool)
+            .unwrap_or_else(|| panic!("{tool} is marked read only and has no call here"));
+        let (text, failed) = m.text(tool, args);
+        assert!(!failed, "{tool}: {text}");
+    }
+    let (text, failed) = m.text(unanswered.0, unanswered.1);
+    assert!(!failed, "{text}");
+    assert_eq!((kept(), shown()), before);
 }
 
 #[test]
