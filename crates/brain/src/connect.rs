@@ -1,6 +1,6 @@
 //! `brain connect`: registers the installed brain as an AI tool's MCP server, and for Claude Code
-//! its hooks as a plugin, through that tool's own commands, so brain never edits another app's settings or
-//! instructions.
+//! its hooks as a plugin, through that tool's own commands, so brain never edits another app's
+//! settings or instructions.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};

@@ -680,15 +680,10 @@ fn the_plugin_starts_a_listener_in_every_session() {
 
 const CODEX_CAN: &str = "Codex can now search your brain; start a new session.";
 
-/// A connect to Codex with a stub `codex` on `PATH` and a home of its own, and the stub.
-fn connect_codex(
-    h: &Home,
-    stub: tempfile::TempDir,
-    more: &[&str],
-) -> (std::process::Output, tempfile::TempDir) {
+/// A connect to Codex with `path` as `PATH` and a home of its own.
+fn connect_codex(h: &Home, path: &Path, more: &[&str]) -> std::process::Output {
     let home = tempfile::tempdir().unwrap();
-    let out = connect_to(h, stub.path(), home.path(), "codex", more);
-    (out, stub)
+    connect_to(h, path, home.path(), "codex", more)
 }
 
 fn stderr(out: &std::process::Output) -> String {
@@ -699,7 +694,8 @@ fn stderr(out: &std::process::Output) -> String {
 fn connect_registers_the_installed_brain_for_codex() {
     let h = Home::new();
     let exe = install(&h);
-    let (out, stub) = connect_codex(&h, stub("codex"), &[]);
+    let stub = stub("codex");
+    let out = connect_codex(&h, stub.path(), &[]);
     assert!(out.status.success(), "{}", stderr(&out));
     let calls = fs::read_to_string(stub.path().join("calls")).unwrap();
     assert_eq!(
@@ -720,7 +716,8 @@ fn connect_codex_as_registers_the_name() {
         (&["--as", "chief of staff"][..], "--as=chief of staff"),
         (&["--as=-chief"][..], "--as=-chief"),
     ] {
-        let (out, stub) = connect_codex(&h, failing_on("codex", "none"), more);
+        let stub = failing_on("codex", "none");
+        let out = connect_codex(&h, stub.path(), more);
         assert!(out.status.success(), "{}", stderr(&out));
         let calls = fs::read_to_string(stub.path().join("calls")).unwrap();
         assert_eq!(calls.lines().last(), Some(word));
@@ -731,7 +728,8 @@ fn connect_codex_as_registers_the_name() {
 fn connect_codex_fails_when_codex_add_fails() {
     let h = Home::new();
     install(&h);
-    let (out, _stub) = connect_codex(&h, failing_on("codex", "add"), &[]);
+    let stub = failing_on("codex", "add");
+    let out = connect_codex(&h, stub.path(), &[]);
     assert!(!out.status.success());
     assert!(!String::from_utf8_lossy(&out.stdout).contains("can now search"));
     let err = stderr(&out);
@@ -742,7 +740,8 @@ fn connect_codex_fails_when_codex_add_fails() {
 fn connect_codex_carries_on_when_nothing_was_connected_before() {
     let h = Home::new();
     install(&h);
-    let (out, _stub) = connect_codex(&h, failing_on("codex", "remove"), &[]);
+    let stub = failing_on("codex", "remove");
+    let out = connect_codex(&h, stub.path(), &[]);
     assert!(out.status.success(), "{}", stderr(&out));
 }
 
@@ -750,7 +749,8 @@ fn connect_codex_carries_on_when_nothing_was_connected_before() {
 fn connect_names_codex_when_it_is_missing() {
     let h = Home::new();
     install(&h);
-    let (out, _empty) = connect_codex(&h, tempfile::tempdir().unwrap(), &[]);
+    let empty = tempfile::tempdir().unwrap();
+    let out = connect_codex(&h, empty.path(), &[]);
     assert!(!out.status.success());
     let err = stderr(&out);
     assert!(err.contains("is Codex installed"), "{err}");
@@ -759,7 +759,8 @@ fn connect_names_codex_when_it_is_missing() {
 #[test]
 fn connect_codex_refuses_without_an_install() {
     let h = Home::new();
-    let (out, stub) = connect_codex(&h, stub("codex"), &[]);
+    let stub = stub("codex");
+    let out = connect_codex(&h, stub.path(), &[]);
     assert!(!out.status.success());
     assert!(stderr(&out).contains(HOW_TO_INSTALL), "{}", stderr(&out));
     assert!(!stub.path().join("calls").exists(), "codex was never run");
@@ -769,7 +770,8 @@ fn connect_codex_refuses_without_an_install() {
 fn connect_codex_refuses_a_bad_name_before_running_codex() {
     let h = Home::new();
     install(&h);
-    let (out, stub) = connect_codex(&h, stub("codex"), &["--as", "two\nlines"]);
+    let stub = stub("codex");
+    let out = connect_codex(&h, stub.path(), &["--as", "two\nlines"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("a name is"), "{}", stderr(&out));
     assert!(!stub.path().join("calls").exists(), "codex was never run");
@@ -783,11 +785,9 @@ fn connect_codex_refuses_an_index() {
     let config = || fs::read_to_string(h.home.path().join("config/config.toml")).unwrap();
     let before = config();
     let memory = tempfile::tempdir().unwrap();
-    let (out, stub) = connect_codex(
-        &h,
-        stub("codex"),
-        &["--index", memory.path().to_str().unwrap()],
-    );
+    let stub = stub("codex");
+    let index = ["--index", memory.path().to_str().unwrap()];
+    let out = connect_codex(&h, stub.path(), &index);
     assert!(!out.status.success());
     assert!(stderr(&out).contains("Codex has none"), "{}", stderr(&out));
     assert!(!stub.path().join("calls").exists(), "codex was never run");
@@ -804,4 +804,22 @@ fn connect_codex_writes_no_file() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
     assert!(!plugin(&h).exists());
+}
+
+/// A real `codex mcp remove` says there was no such server on a first connect.
+#[test]
+fn connect_codex_says_nothing_of_the_remove() {
+    let h = Home::new();
+    install(&h);
+    let stub = tempfile::tempdir().unwrap();
+    script(
+        &stub.path().join("codex"),
+        "[ \"$2\" = remove ] && echo \"No MCP server named 'brain' found.\" | tee /dev/stderr\nexit 0",
+    );
+    // `tee` is not on the stub's PATH.
+    let path = format!("{}:/usr/bin:/bin", stub.path().display());
+    let out = connect_codex(&h, Path::new(&path), &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), CODEX_CAN);
+    assert!(!stderr(&out).contains("No MCP server"), "{}", stderr(&out));
 }
