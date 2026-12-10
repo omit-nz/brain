@@ -864,6 +864,55 @@ fn hold(path: &Path) -> fs::File {
         .unwrap()
 }
 
+/// Deletes `path` the old way, so its name stays taken until the returned handle lets go.
+#[cfg(windows)]
+fn deleting(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
+    };
+    let file = fs::File::options().access_mode(DELETE).open(path).unwrap();
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: the handle is open for the life of `file`, and `info` is a FILE_DISPOSITION_INFO of
+    // the size given, as FileDispositionInfo requires.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            (&raw const info).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+    file
+}
+
+/// Windows denies a new file a name for a moment: one still being deleted, or one just made, as
+/// sixteen captures with one title met on CI. The new file waits for the name and never fails.
+#[cfg(windows)]
+#[test]
+fn a_new_file_waits_for_a_name_being_deleted() {
+    let root = tempfile::tempdir().unwrap();
+    let makers: [fn(&Path, &Path) -> std::io::Result<()>; 2] = [
+        |root, rel| create_new(root, rel, b"new", Privacy::Normal),
+        ensure_private_file,
+    ];
+    for (n, make) in makers.into_iter().enumerate() {
+        let rel = std::path::PathBuf::from(format!("{n}.md"));
+        let path = root.path().join(&rel);
+        write_atomic(root.path(), &rel, b"old", Privacy::Normal).unwrap();
+        let held = deleting(&path);
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            drop(held);
+        });
+        make(root.path(), &rel).unwrap();
+        holder.join().unwrap();
+        assert_ne!(fs::read(&path).unwrap(), b"old");
+    }
+}
+
 /// A reader holding the old file, as the slip tick does with a seen set, or a program that lets
 /// nobody delete it, delays a replace on Windows and never fails it.
 #[cfg(windows)]
