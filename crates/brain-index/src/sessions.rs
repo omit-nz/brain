@@ -643,21 +643,25 @@ pub fn under(cwd: &str, folder: &Path) -> bool {
 
 /// The name Claude Code gives the project folder of a working folder.
 pub fn project_name(folder: &Path) -> String {
-    folder
-        .to_string_lossy()
-        .trim_end_matches(std::path::is_separator)
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect()
+    // A trailing separator is dropped, the root's own kept.
+    mapped(&folder.components().as_path().to_string_lossy())
 }
 
 /// Whether a project folder is `folder`'s or one below it. The name cannot tell a separator from a
 /// dash, so a dashed sibling counts too.
 pub fn project_under(project: &str, folder: &Path) -> bool {
-    !folder.as_os_str().is_empty()
+    // The root is trimmed to nothing, so every project is below it.
+    let folder = folder.to_string_lossy();
+    !folder.is_empty()
         && project
-            .strip_prefix(&project_name(folder))
+            .strip_prefix(&mapped(folder.trim_end_matches(std::path::is_separator)))
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+}
+
+fn mapped(path: &str) -> String {
+    path.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
 }
 
 fn meta(conn: &Connection, key: &str) -> anyhow::Result<Option<String>> {

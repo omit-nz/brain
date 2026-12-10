@@ -792,7 +792,10 @@ fn opening_only_an_existing_store_makes_none() {
 fn a_project_is_named_as_claude_code_names_it() {
     // Pairs read off real project folders, 10 Dec 2026.
     for (folder, name) in [
-        ("/private/tmp/ll-probe.T4KmMm", "-private-tmp-ll-probe-T4KmMm"),
+        (
+            "/private/tmp/ll-probe.T4KmMm",
+            "-private-tmp-ll-probe-T4KmMm",
+        ),
         (
             "/private/tmp/ios-app-evals/iteration-4/_grade/f4d30cc6",
             "-private-tmp-ios-app-evals-iteration-4--grade-f4d30cc6",
@@ -804,6 +807,8 @@ fn a_project_is_named_as_claude_code_names_it() {
         ("/Users/a/.config/rex", "-Users-a--config-rex"),
         // A folder typed with a trailing separator names the same project.
         ("/work/kiln/", "-work-kiln"),
+        // The root keeps its separator: Claude Code names its project `-`.
+        ("/", "-"),
     ] {
         assert_eq!(project_name(Path::new(folder)), name);
     }
