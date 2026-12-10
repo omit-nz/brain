@@ -192,6 +192,36 @@ fn a_watch_passes_over_its_own_posts() {
     assert_eq!(new_titles(&h, "reader").trim(), "nothing new in squads");
 }
 
+/// A room made while the watch is arming, between the rooms folder and the rooms in it, is still
+/// heard: inotify tells only of what is made in a folder already watched, so on Linux the rooms
+/// folder must be watched first. The gate holds the watch at that point.
+#[test]
+fn a_room_made_while_the_watch_arms_is_heard() {
+    let h = home();
+    let gate = h.user.path().join("arm-gate");
+    let w = Watch::start(
+        &h,
+        &["--as", "reader"],
+        &[("BRAIN_TEST_ARM_GATE", gate.to_str().unwrap())],
+    );
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    fs::create_dir(h.vault.path().join("rooms")).unwrap();
+    let end = std::time::Instant::now() + BOUND;
+    while !waiting.exists() {
+        assert!(
+            std::time::Instant::now() < end,
+            "the watch never armed again"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    fs::create_dir(h.vault.path().join("rooms/squads")).unwrap();
+    fs::remove_file(&waiting).unwrap();
+    post(&h, "writer", "made while arming");
+    let line = w.next(BOUND).expect("the post never arrived");
+    assert!(line.contains(">made while arming</post>"), "{line}");
+}
+
 #[test]
 fn a_named_watch_prints_only_posts_naming_it() {
     let h = home();

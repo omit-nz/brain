@@ -15,6 +15,7 @@ use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
 use notify::{EventKindMask, RecursiveMode, Watcher};
 
 use crate::daemon::test_ms;
+use crate::import::wait_at_gate;
 use crate::mcp::fence_post;
 use crate::room::{self, Post};
 use crate::slips;
@@ -167,6 +168,7 @@ pub(crate) fn hear(
             w.watch(&vault.root, RecursiveMode::NonRecursive)?;
             watch_if_there(w, &rooms);
         }
+        wait_at_gate("BRAIN_TEST_ARM_GATE");
         for root in roots {
             let _ = w.unwatch(root);
             watch_if_there(w, root);
