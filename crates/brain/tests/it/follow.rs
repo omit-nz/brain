@@ -1415,3 +1415,35 @@ fn a_vanished_folder_still_bails_beside_a_left_out_project() {
         assert!(copy(&h, "two").is_some());
     }
 }
+
+#[test]
+fn an_unreadable_skip_list_imports_nothing() {
+    let h = Home::new();
+    h.init();
+    let p = Projects::new();
+    p.write("one", "one first");
+    let from = tempfile::tempdir().unwrap();
+    fs::write(from.path().join("a.md"), "a\n").unwrap();
+    fs::create_dir_all(h.home.path().join("data")).unwrap();
+    fs::write(h.home.path().join("data/transcripts.db"), "not a database").unwrap();
+    let out = h
+        .brain()
+        .args(["import", "learning-loop", "--from"])
+        .arg(from.path())
+        .arg("--memory")
+        .arg(p.path())
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(copy(&h, "one"), None);
+}
+
+#[test]
+fn a_skip_list_that_is_not_a_file_copies_nothing() {
+    let (h, p) = following(&["one"]);
+    p.write("two", "two first");
+    fs::create_dir_all(h.home.path().join("data/transcripts.db")).unwrap();
+    let out = h.brain().args(["memory", "run"]).output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(copy(&h, "two"), None);
+}

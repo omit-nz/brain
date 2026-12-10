@@ -222,6 +222,40 @@ fn a_left_out_project_is_never_trimmed() {
     );
 }
 
+#[test]
+fn an_unreadable_skip_list_trims_nothing() {
+    let claude = Claude::new(200);
+    let h = claude.followed();
+    fs::write(h.home.path().join("data/transcripts.db"), "not a database").unwrap();
+    let out = h.brain().args(["memory", "trim", "on"]).output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(claude.read("MEMORY.md").unwrap(), claude.index);
+    assert!(!h.home.path().join("data/memory-trim").exists());
+}
+
+#[test]
+fn on_and_undo_name_a_left_out_project_and_leave_it() {
+    let work = tempfile::tempdir().unwrap();
+    let project = project_name(&work.path().canonicalize().unwrap());
+    let claude = Claude::named(200, &project);
+    let index = claude
+        .projects
+        .path()
+        .join(&project)
+        .join("memory/MEMORY.md");
+    let h = claude.followed();
+    h.run(&["memory", "trim", "on"]);
+    let moved = fs::read_to_string(&index).unwrap();
+    assert_ne!(moved, claude.index);
+    h.run(&["transcripts", "skip", work.path().to_str().unwrap()]);
+    let line = format!("memory trim: left alone: {project}: left out: ");
+    for args in [["memory", "trim", "undo"], ["memory", "trim", "on"]] {
+        let said = h.run(&args);
+        assert!(said.contains(&line), "{said}");
+        assert_eq!(fs::read_to_string(&index).unwrap(), moved);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_linked_memory_folder_is_not_touched() {

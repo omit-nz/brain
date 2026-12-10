@@ -137,7 +137,7 @@ pub fn sync(
     // Projects this pass did not read, as one behind a link: what is under them is not gone.
     let unread: Vec<String> = skipped
         .iter()
-        .filter(|(key, why)| key.matches('/').count() == 1 && !matches!(why, Skip::LeftOut(_)))
+        .filter(|(key, why)| key.matches('/').count() == 1)
         .map(|(key, _)| format!("{key}/"))
         .collect();
     out.skipped

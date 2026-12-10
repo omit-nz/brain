@@ -6,7 +6,7 @@ mod parse;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::BufReader;
+use std::io::{BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -125,7 +125,16 @@ pub fn left_out(dirs: &Dirs) -> anyhow::Result<Vec<PathBuf>> {
     let path = dirs.data.join(STORE);
     let store = Sessions::open_existing(&path, SystemClock.now(), env!("CARGO_PKG_VERSION"))
         .with_context(|| format!("opening {}", path.display()))?;
-    store.map_or_else(|| Ok(Vec::new()), |store| store.skipped())
+    match store {
+        Some(store) => store.skipped(),
+        None if path
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == ErrorKind::NotFound) =>
+        {
+            Ok(Vec::new())
+        }
+        None => bail!("{} is not a file brain can read", path.display()),
+    }
 }
 
 /// The store, for where the person last typed: `None` while reading is off or paused, and when

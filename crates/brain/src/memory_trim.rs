@@ -10,8 +10,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use anyhow::Context;
 use brain_index::sessions::project_under;
-use brain_note::holds_secret;
 use brain_note::memory_trim::{self as trim, BrainFiles, Facts, Group, Plan};
+use brain_note::{Skip, holds_secret};
 use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
@@ -82,6 +82,8 @@ struct Pass {
     /// Projects whose index stays over the trigger.
     over: Vec<String>,
     skipped: Vec<String>,
+    /// Projects not looked at because the person left their folder out.
+    left_out: Vec<String>,
     /// Files of brain's names that brain does not take back.
     not_ours: Vec<String>,
 }
@@ -107,13 +109,29 @@ impl Pass {
         );
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
+
+    /// What a typed command adds for the projects left out. The daemon's turn stays quiet.
+    fn left_out_lines(&self) -> impl Iterator<Item = String> {
+        self.left_out
+            .iter()
+            .map(|project| format!("memory trim: left alone: {project}"))
+    }
 }
 
-/// Each project under `followed` with a memory folder, none reached through a link and none under
-/// a folder the person left out.
-fn projects(dirs: &Dirs, followed: &Path) -> anyhow::Result<Vec<(String, PathBuf)>> {
-    let left_out = left_out(dirs)?;
-    let mut out = Vec::new();
+/// The projects a pass looks at, and those it leaves for the person's skip list.
+struct Projects {
+    open: Vec<(String, PathBuf)>,
+    left_out: Vec<String>,
+}
+
+/// Each project under `followed` with a memory folder, none reached through a link. One under a
+/// folder the person left out is only named.
+fn projects(dirs: &Dirs, followed: &Path) -> anyhow::Result<Projects> {
+    let skips = left_out(dirs)?;
+    let mut out = Projects {
+        open: Vec::new(),
+        left_out: Vec::new(),
+    };
     let read = fs::read_dir(followed).with_context(|| format!("reading {}", followed.display()))?;
     for entry in read {
         let project = entry?.path();
@@ -122,11 +140,16 @@ fn projects(dirs: &Dirs, followed: &Path) -> anyhow::Result<Vec<(String, PathBuf
             continue;
         }
         let name = project.file_name().unwrap_or_default().to_string_lossy();
-        if !left_out.iter().any(|folder| project_under(&name, folder)) {
-            out.push((name.into_owned(), dir));
+        match skips.iter().find(|folder| project_under(&name, folder)) {
+            Some(folder) => out.left_out.push(format!(
+                "{name}: {}",
+                Skip::LeftOut(folder.clone()).describe()
+            )),
+            None => out.open.push((name.into_owned(), dir)),
         }
     }
-    out.sort();
+    out.open.sort();
+    out.left_out.sort();
     Ok(out)
 }
 
@@ -268,7 +291,9 @@ fn pass(
     how: impl Fn(&Path, &str, &BrainFiles) -> Option<Plan>,
 ) -> anyhow::Result<Pass> {
     let mut out = Pass::default();
-    for (project, dir) in projects(dirs, followed)? {
+    let projects = projects(dirs, followed)?;
+    out.left_out = projects.left_out;
+    for (project, dir) in projects.open {
         let (index, files) = match open(&dir) {
             Ok(Some(read)) => read,
             Ok(None) => continue,
@@ -336,7 +361,7 @@ fn planned(dir: &Path, index: &str, files: &BrainFiles) -> Option<Plan> {
 
 /// Whether a pass would move a line out of any project's index.
 fn any_to_move(dirs: &Dirs, followed: &Path) -> anyhow::Result<bool> {
-    Ok(projects(dirs, followed)?.iter().any(|(_, dir)| {
+    Ok(projects(dirs, followed)?.open.iter().any(|(_, dir)| {
         let Ok(Some((index, files))) = open(dir) else {
             return false;
         };
@@ -444,8 +469,15 @@ pub fn on(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<String> {
         asked_at: Some(clock.now()),
     };
     state.save(dirs)?;
-    let said = trimmed(dirs, &followed)?.said();
-    Ok(said.unwrap_or_else(|| "memory trim: on; every index is short enough".to_string()))
+    let done = trimmed(dirs, &followed)?;
+    let mut said = done
+        .said()
+        .unwrap_or_else(|| "memory trim: on; every index is short enough".to_string());
+    for line in done.left_out_lines() {
+        said.push('\n');
+        said.push_str(&line);
+    }
+    Ok(said)
 }
 
 /// `brain memory trim off`.
@@ -474,6 +506,10 @@ pub fn undo(dirs: &Dirs) -> anyhow::Result<String> {
     let mut said = format!("memory trim: off; {} lines put back", done.moved);
     for left in done.skipped.iter().chain(&done.not_ours) {
         said.push_str(&format!("\nmemory trim: left alone: {left}"));
+    }
+    for line in done.left_out_lines() {
+        said.push('\n');
+        said.push_str(&line);
     }
     Ok(said)
 }
