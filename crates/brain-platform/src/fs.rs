@@ -157,8 +157,21 @@ pub fn create_new(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> io
     let mut tmp = temp_in(parent_dirs(root, &path)?, privacy)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
-    tmp.persist_noclobber(&path).map_err(|e| e.error)?;
-    Ok(())
+    persist_new(tmp, &path)
+}
+
+/// Renames `tmp` to `path` unless a file is there (`AlreadyExists`). Windows denies the name for
+/// a moment when a file there is still being deleted or the new file was only just made, so the
+/// rename is tried again for up to five seconds.
+fn persist_new(mut tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match tmp.persist_noclobber(path) {
+            Ok(_) => return Ok(()),
+            Err(e) if denied_for_now(&e.error, &mut tries) => tmp = e.file,
+            Err(e) => return Err(e.error),
+        }
+    }
 }
 
 /// A temporary file beside its target, created with the mode `privacy` asks for.
@@ -193,10 +206,8 @@ fn permissions(_: Privacy) -> Option<fs::Permissions> {
 pub fn ensure_private_file(root: &Path, rel: &Path) -> io::Result<()> {
     let path = checked(root, rel)?;
     let parent = parent_dirs(root, &path)?;
-    let tmp = temp_in(parent, Privacy::Private)?;
-    match tmp.persist_noclobber(&path) {
-        Ok(_) => Ok(()),
-        Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
+    match persist_new(temp_in(parent, Privacy::Private)?, &path) {
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -204,7 +215,7 @@ pub fn ensure_private_file(root: &Path, rel: &Path) -> io::Result<()> {
             }
             Ok(())
         }
-        Err(e) => Err(e.error),
+        r => r,
     }
 }
 
@@ -259,13 +270,20 @@ fn rename_when_free(from: &Path, to: &Path, check: impl Fn() -> io::Result<()>) 
     loop {
         check()?;
         match fs::rename(from, to) {
-            Err(e) if cfg!(windows) && e.kind() == ErrorKind::PermissionDenied && tries < 50 => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
+            Err(e) if denied_for_now(&e, &mut tries) => {}
             r => return r,
         }
     }
+}
+
+/// Whether a Windows "access denied" is worth another try, waiting 100 ms before it, fifty at most.
+fn denied_for_now(e: &io::Error, tries: &mut u32) -> bool {
+    if !cfg!(windows) || e.kind() != ErrorKind::PermissionDenied || *tries >= 50 {
+        return false;
+    }
+    *tries += 1;
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    true
 }
 
 /// Removes the file at `path`; one already gone is no error, so processes clearing the same
