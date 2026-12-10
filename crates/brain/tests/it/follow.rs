@@ -1329,3 +1329,89 @@ fn an_unreadable_skip_list_copies_nothing() {
     assert!(!out.status.success());
     assert_eq!(copy(&h, "two"), None);
 }
+
+/// A followed folder whose one project is a real folder's, so it can be left out.
+fn following_a_folder(work: &Path, names: &[&str]) -> (Home, Projects, PathBuf, String) {
+    let (kiln, project) = work_folder(work, "kiln");
+    let (h, p) = following(&[]);
+    for name in names {
+        p.write_in(&project, name, &format!("{name} first"));
+    }
+    pass(&h);
+    (h, p, kiln, project)
+}
+
+#[test]
+fn skipping_a_folder_archives_the_memory_it_gave() {
+    let work = tempfile::tempdir().unwrap();
+    let (h, _p, kiln, project) = following_a_folder(work.path(), &["one"]);
+    assert!(copy_in(&h, &project, "one").is_some());
+    skip(&h, &kiln);
+    let said = pass(&h);
+    assert!(said.contains("1 archived"), "{said}");
+    assert!(archived_in(&h, &project, "one"));
+    assert_eq!(copy_in(&h, &project, "one"), None);
+    let found = h.json(&["search", "--json", "first"]);
+    assert_eq!(found["hits"].as_array().unwrap().len(), 0, "{found}");
+}
+
+#[test]
+fn an_edited_copy_survives_its_folder_being_left_out() {
+    let work = tempfile::tempdir().unwrap();
+    let (h, _p, kiln, project) = following_a_folder(work.path(), &["one"]);
+    let rel = format!("working-memory/{project}/one.md");
+    h.put(&rel, "my own words\n");
+    skip(&h, &kiln);
+    let said = pass(&h);
+    assert!(
+        copy_in(&h, &project, "one")
+            .unwrap()
+            .ends_with("my own words\n")
+    );
+    assert!(said.contains(&format!("kept as it is: {rel}")), "{said}");
+}
+
+#[test]
+fn an_unskipped_folder_gives_its_memory_again() {
+    let work = tempfile::tempdir().unwrap();
+    let (h, p, kiln, project) = following_a_folder(work.path(), &["one"]);
+    skip(&h, &kiln);
+    pass(&h);
+    assert!(archived_in(&h, &project, "one"));
+    assert_eq!(copy_in(&h, &project, "one"), None);
+    p.write_in(&project, "one", "one second");
+    h.run(&["transcripts", "unskip", kiln.to_str().unwrap()]);
+    pass(&h);
+    let back = copy_in(&h, &project, "one").unwrap();
+    assert!(back.contains("one second"), "{back}");
+}
+
+#[test]
+fn a_left_out_project_beside_a_gone_one_is_archived_alone() {
+    let work = tempfile::tempdir().unwrap();
+    let (h, p, kiln, project) = following_a_folder(work.path(), &["one"]);
+    p.write("two", "two first");
+    p.write("three", "three first");
+    pass(&h);
+    p.remove("two");
+    skip(&h, &kiln);
+    pass(&h);
+    assert!(archived_in(&h, &project, "one"));
+    assert!(copy(&h, "two").is_some(), "missing once is not gone");
+}
+
+#[test]
+fn a_vanished_folder_still_bails_beside_a_left_out_project() {
+    let work = tempfile::tempdir().unwrap();
+    let (h, p, kiln, _) = following_a_folder(work.path(), &["one"]);
+    p.write("two", "two first");
+    pass(&h);
+    fs::remove_dir_all(p.path().join("-proj")).unwrap();
+    skip(&h, &kiln);
+    for _ in 0..2 {
+        let out = h.brain().args(["memory", "run"]).output().unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("holds no memory file"));
+        assert!(copy(&h, "two").is_some());
+    }
+}

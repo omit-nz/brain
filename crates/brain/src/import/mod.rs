@@ -250,10 +250,18 @@ impl Ledger {
             .count()
     }
 
-    /// Whether a memory copy that is still there came from `folder`, or may have.
-    fn holds_memory_of(&self, folder: &Path, vault: &Vault, of: &VaultId) -> bool {
+    /// Whether a memory copy that is still there came from `folder`, or may have, in a project
+    /// that is not under one of the `left_out` prefixes.
+    fn holds_memory_of(
+        &self,
+        folder: &Path,
+        vault: &Vault,
+        of: &VaultId,
+        left_out: &[String],
+    ) -> bool {
         self.0.iter().any(|(key, e)| {
             key.starts_with("memory/")
+                && !left_out.iter().any(|project| key.starts_with(project))
                 && e.of(of)
                 && e.from.as_deref().is_none_or(|from| from == folder)
                 && vault.root.join(follow::copy_of(vault, key)).is_file()
