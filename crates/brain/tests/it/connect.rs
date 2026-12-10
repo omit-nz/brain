@@ -702,10 +702,44 @@ fn connect_registers_the_installed_brain_for_codex() {
         calls.lines().collect::<Vec<_>>(),
         [
             "mcp remove brain".to_string(),
-            format!("mcp add brain -- {} mcp --door other", exe.display()),
+            format!(
+                "mcp add brain --env BRAIN_HOME={} -- {} mcp --door other",
+                h.home.path().display(),
+                exe.display()
+            ),
         ]
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), CODEX_CAN);
+}
+
+#[test]
+fn connect_codex_writes_no_env_when_there_is_no_brain_home() {
+    let h = Home::new();
+    let home = tempfile::tempdir().unwrap();
+    let data = if cfg!(target_os = "macos") {
+        "Library/Application Support/nz.omit.brain"
+    } else {
+        ".local/share/brain"
+    };
+    let exe = home.path().join(data).join("bin/brain-current/brain");
+    script(&exe, "");
+    let stub = stub("codex");
+    let out = h
+        .brain()
+        .env_remove("BRAIN_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env("HOME", home.path())
+        .env("PATH", stub.path())
+        .args(["connect", "codex"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let calls = fs::read_to_string(stub.path().join("calls")).unwrap();
+    assert_eq!(
+        calls.lines().last().unwrap(),
+        format!("mcp add brain -- {} mcp --door other", exe.display())
+    );
 }
 
 #[test]

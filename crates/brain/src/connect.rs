@@ -34,8 +34,15 @@ pub fn claude_code(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyh
     if !indexes.is_empty() {
         show_at_start(dirs, indexes)?;
     }
-    let status = register("claude", &["--scope", "user"], &exe, "claude-code", name)
-        .context("running claude; is Claude Code installed and on your PATH?")?;
+    let status = register(
+        "claude",
+        &["--scope", "user"],
+        &[],
+        &exe,
+        "claude-code",
+        name,
+    )
+    .context("running claude; is Claude Code installed and on your PATH?")?;
     // The remove above has already run, so a brain connected before is gone too.
     anyhow::ensure!(
         status.success(),
@@ -59,7 +66,12 @@ pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Re
         "an index is what a Claude Code session starts with; Codex has none"
     );
     let exe = installed(dirs)?;
-    let status = register("codex", &[], &exe, "other", name)
+    // Codex starts a server without the caller's environment, so a brain home goes into the entry.
+    let home = std::env::var("BRAIN_HOME")
+        .ok()
+        .map(|home| format!("BRAIN_HOME={home}"));
+    let env: Vec<&str> = home.iter().flat_map(|home| ["--env", home]).collect();
+    let status = register("codex", &[], &env, &exe, "other", name)
         .context("running codex; is Codex installed and on your PATH?")?;
     anyhow::ensure!(
         status.success(),
@@ -74,6 +86,7 @@ pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Re
 fn register(
     program: &str,
     scope: &[&str],
+    env: &[&str],
     exe: &Path,
     door: &str,
     name: Option<&str>,
@@ -88,6 +101,7 @@ fn register(
         .stderr(Stdio::null())
         .status();
     mcp("add")
+        .args(env)
         .arg("--")
         .arg(exe)
         .args(["mcp", "--door", door])

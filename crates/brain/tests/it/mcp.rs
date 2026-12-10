@@ -323,13 +323,18 @@ fn a_read_only_tool_changes_nothing_a_person_reads() {
             files
         })
     };
-    let shown = || {
+    // What a person reads out of activity.db: what was shown, and the misses reported.
+    let read = || {
         let db = h.home.path().join("data/activity.db");
         let db = rusqlite::Connection::open(db).unwrap();
-        db.query_row("SELECT count(*) FROM shown", [], |r| r.get::<_, i64>(0))
+        ["shown", "misses"].map(|table| {
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+                r.get::<_, i64>(0)
+            })
             .unwrap()
+        })
     };
-    let before = (kept(), shown());
+    let before = (kept(), read());
     // A search no note answers is the one that writes a gap.
     let unanswered = ("search_my_brain", json!({"query": "okapi"}));
     for tool in marked {
@@ -342,7 +347,7 @@ fn a_read_only_tool_changes_nothing_a_person_reads() {
     }
     let (text, failed) = m.text(unanswered.0, unanswered.1);
     assert!(!failed, "{text}");
-    assert_eq!((kept(), shown()), before);
+    assert_eq!((kept(), read()), before);
 }
 
 #[test]
