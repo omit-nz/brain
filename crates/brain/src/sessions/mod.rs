@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use brain::brief::project_root;
 use brain::fence::{TITLE_CHARS, escape};
-pub use brain_index::sessions::{DAYS, Switch as Recorded};
+pub use brain_index::sessions::{DAYS, Switch as Recorded, project_name, project_under};
 use brain_index::sessions::{
     Deleted, Newer, Removed, Sessions, Settings, Switch, Taken, Which, day_of, under,
 };
@@ -507,7 +507,7 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
             let said = format!(
                 "left out from now on; {} dropped.\n{}",
                 plural(removed.exchanges, "exchange"),
-                memory_said(dirs, &folder)?
+                memory_said(dirs, &folder, &store.skipped()?)?
             );
             with_log_kept(said, removed.log_kept)
         }
@@ -546,7 +546,22 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
 
 /// What `skip` says of the folder's auto-memory. The skip is stored by now, so a config or notes
 /// folder that cannot be read only leaves the archive unnamed.
-fn memory_said(dirs: &Dirs, folder: &Path) -> anyhow::Result<String> {
+fn memory_said(dirs: &Dirs, folder: &Path, left_out: &[PathBuf]) -> anyhow::Result<String> {
+    // Claude Code keeps one memory for a whole repository, wherever in it the session is.
+    let given = std::path::absolute(folder)?;
+    let folder = given.canonicalize().map_or(given, |real| {
+        real.to_str().and_then(plain).map_or(real, PathBuf::from)
+    });
+    let root = project_root(&folder);
+    let project = project_name(&root);
+    if root != folder && !left_out.iter().any(|f| project_under(&project, f)) {
+        return Ok(format!(
+            "Claude Code's memory for {} is kept with the repository {}, so that memory stays; \
+             leave out the repository to leave it out.",
+            folder.display(),
+            root.display()
+        ));
+    }
     let mut said = "its auto-memory is left out too".to_string();
     let archive = Config::find(dirs)
         .ok()
@@ -559,24 +574,12 @@ fn memory_said(dirs: &Dirs, folder: &Path) -> anyhow::Result<String> {
         });
     if let Some(archive) = archive {
         said.push_str(&format!(
-            "; copies already made move to {} at the next pass and stay there until you remove \
-             them",
+            "; copies brain made from the folder it follows, and you have not edited, move to {} \
+             at the next pass and stay there until you remove them",
             archive.display()
         ));
     }
     said.push('.');
-    // Claude Code keeps one memory for a whole repository, wherever in it the session is.
-    let given = std::path::absolute(folder)?;
-    let folder = given.canonicalize().unwrap_or(given);
-    let root = project_root(&folder);
-    if root != folder {
-        said.push_str(&format!(
-            "\nClaude Code's memory for {} is kept with the repository {}, so that memory stays; \
-             leave out the repository to leave it out.",
-            folder.display(),
-            root.display()
-        ));
-    }
     Ok(said)
 }
 

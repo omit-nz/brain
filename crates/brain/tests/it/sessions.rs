@@ -1219,12 +1219,14 @@ fn a_session_kept_under_another_config_folder_is_never_read() {
     let folder = other.join("projects/-work-kiln");
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join("s1.jsonl"), glaze("s1", "celadon")).unwrap();
+    session(&h, "-work-kiln", "s2", &glaze("s2", "tenmoku"));
     h.brain()
         .args(["transcripts", "run"])
         .env("CLAUDE_CONFIG_DIR", &other)
         .assert()
         .success();
     assert!(!found(&h, "celadon").contains("top shelf"));
+    assert!(found(&h, "tenmoku").contains("top shelf"));
 }
 
 /// What `skip` says, from a home whose memory is followed.
@@ -1243,7 +1245,7 @@ fn skip_says_the_memory_goes_too() {
     let real = work.path().canonicalize().unwrap();
     let said = skipped(&h, &real);
     assert!(said.contains(MEMORY_TOO), "{said}");
-    let archive = Path::new("_archive").join("working-memory");
+    let archive = h.vault.path().join("_archive").join("working-memory");
     assert!(said.contains(archive.to_str().unwrap()), "{said}");
     // A folder in no repository has its own memory.
     assert!(!said.contains("repository"), "{said}");
@@ -1288,7 +1290,43 @@ fn skipping_a_folder_inside_a_repository_says_its_memory_stays() {
     let said = skipped(&h, &repo.join("glazes"));
     let stays = format!("kept with the repository {}", repo.display());
     assert!(said.contains(&stays), "{said}");
+    assert!(!said.contains(MEMORY_TOO), "{said}");
     h.run(&["memory", "run"]);
     let copy = h.vault.path().join("working-memory").join(&project);
     assert!(copy.join("one.md").is_file());
+}
+
+#[test]
+fn skipping_a_folder_of_a_left_out_repository_says_its_memory_goes() {
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let repo = work.path().canonicalize().unwrap().join("kiln");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join("glazes")).unwrap();
+    skipped(&h, &repo);
+    let said = skipped(&h, &repo.join("glazes"));
+    assert!(said.contains(MEMORY_TOO), "{said}");
+    assert!(!said.contains("stays;"), "{said}");
+}
+
+#[test]
+fn skip_with_a_missing_notes_folder_names_no_archive() {
+    let h = ready();
+    fs::create_dir_all(projects(&h)).unwrap();
+    h.run(&["memory", "follow", projects(&h).to_str().unwrap()]);
+    // The config names a notes folder that is not there, as when its drive is not mounted.
+    let config = h.home.path().join("config/config.toml");
+    let gone: String = fs::read_to_string(&config)
+        .unwrap()
+        .lines()
+        .map(|line| match line.starts_with("vault =") {
+            true => "vault = \"/not/there\"\n".to_string(),
+            false => format!("{line}\n"),
+        })
+        .collect();
+    fs::write(&config, gone).unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let said = skipped(&h, work.path());
+    assert!(said.contains(MEMORY_TOO), "{said}");
+    assert!(!said.contains("_archive"), "{said}");
 }
