@@ -296,17 +296,23 @@ fn a_read_only_tool_changes_nothing_a_person_reads() {
         "room",
         "post",
         "--room",
-        "squads",
+        "zeppelin",
         "--as",
         "ana",
-        "@bo the zeppelin is due",
+        "For bo: the zeppelin is due",
     ]);
     h.share_all();
-    let mut m = Mcp::start(&h);
+    let mut m = Mcp::start_as(&h, "bo");
     let listed = m.request("tools/list", json!({}));
     let marked = read_only(listed["result"]["tools"].as_array().unwrap());
     let kept = || {
-        [h.home.path().join("data"), h.vault.path().to_path_buf()].map(|root| {
+        let home = h.home.path();
+        [
+            home.join("data"),
+            home.join("config"),
+            h.vault.path().to_path_buf(),
+        ]
+        .map(|root| {
             let mut files = snapshot(&root);
             files.retain(|(path, _)| {
                 let name = path.file_name().unwrap().to_string_lossy();
@@ -1939,7 +1945,7 @@ const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup`
 const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 16] {
+fn each_tool(word: &str) -> [(&'static str, Value); 17] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -1949,6 +1955,7 @@ fn each_tool(word: &str) -> [(&'static str, Value); 16] {
         ("room_post", json!({"room": word, "text": word})),
         ("room_new", json!({"room": word})),
         ("room_list", json!({})),
+        ("room_read", json!({"room": word, "as": "bo"})),
         ("setup", json!({})),
         ("confirm", json!({"target": "a.md"})),
         ("tutorial", json!({})),
