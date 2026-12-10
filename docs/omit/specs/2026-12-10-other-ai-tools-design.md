@@ -100,6 +100,10 @@ The connection itself is OpenAI's tunnel around the server brain already has: `t
 
 The page states only what the proof below showed, names the plan it was shown on, and marks the rest as not yet tried.
 
+## What the proof changed, 11 Dec
+
+The maintainer bought one Business seat on 11 Dec, which replaces "no Business workspace is bought" here and under his answers of 10 Dec. Both halves were then tried on the maintainer's Mac against a scratch brain. Reading worked in Codex and ChatGPT without brain being named. Saving from ChatGPT needed a custom instructions block; `docs/other-tools.md` has it and what was and was not shown. Having the connector's own wording save "remember that..." was not enough.
+
 ## Proof
 
 - Part 1: the tests above, and `scripts/test.sh` whole.
