@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust, the `brain` crate, `rmcp` 3.11.0 (`Cargo.lock:2630`), `cargo nextest` through `scripts/test.sh`.
 
-**Spec:** `docs/omit/specs/2026-12-10-other-ai-tools-design.md`, Parts 2 and 3. Part 1 has its own plan (`docs/omit/plans/2026-12-10-left-out-memory.md`) and ships first; this plan touches none of its files.
+**Spec:** `docs/omit/specs/2026-12-10-other-ai-tools-design.md`, Parts 2 and 3. Part 1 has its own plan (`docs/omit/plans/2026-12-10-left-out-memory.md`) and ships first; the two plans both change `crates/brain/src/cli.rs` and `ARCHITECTURE.md`, in different places, so this branch is rebased on Part 1 once that merges.
 
 ## Global Constraints
 
@@ -27,13 +27,13 @@
 - No dash (U+2013, U+2014) or emoji in sources or docs, and no help text holds the word "team". Guard: the existing `brain-repo-rules` test and test: `no_help_or_tool_speaks_of_a_team`.
 
 Codebase care:
-- Architecture doc: `ARCHITECTURE.md`. It gains one sentence where it describes `connect` (Task 1) and one where it describes the tools (Task 2).
+- Architecture doc: `ARCHITECTURE.md`. It says nothing of `connect` or of the tool list today, so both sentences go in the `brain` crate's bullet (line 15): how a tool is connected (Task 1) and which tools are read only and by what rule (Task 2).
 - Patterns: a tool's own program is run by bare name and found on `PATH` (`Command::new("claude")`, `crates/brain/src/connect.rs:38`); the installed brain is found by `installed(dirs)` (`connect.rs:17-26`), never on `PATH`; a name is one word, `--as=<name>` (`connect.rs:47-48`). Tests stub the tool as a shell script alone on `PATH` (`crates/brain/tests/it/connect.rs:21-44`) and read the `calls` file it writes.
 - Invariants:
   - A name is checked before any program runs (`connect.rs:31-33`). Prevents a bad name reaching a tool's config. Binds: T1.
   - brain writes no file of the tool it connects to. Prevents a config brain cannot undo. Binds: T1.
-  - A tool is read only when, after it runs, no note, post, share, setting or mark that the person, another session or a later call can read back is different (spec, Part 3). Prevents a write that ChatGPT runs unasked. Binds: T2.
-  - `no_model_endpoint_in_sources` (`crates/brain-repo-rules/tests/source.rs:867-889`) allows a tool's program only with the `mcp add` shape. Binds: T1: `codex` is run with `mcp` words only.
+  - A tool is read only when, after it runs, no note, post, share, setting or mark that the person, another session or a later call can read back is different (spec, Part 3). The one record a search makes that a person can read is its own question in the gap list when no note answered it (`crates/brain/src/usage.rs:111-120`, shown by `brain gaps`); the spec names it and says why a search is still read only. Prevents a write that ChatGPT runs unasked. Binds: T2.
+  - `no_model_endpoint_in_sources` (`crates/brain-repo-rules/tests/source.rs:834`) refuses a source that names the `claude` program together with a print flag. Binds: T1: `connect.rs` gains no such flag, and `codex` is run with `mcp` words only.
 - Registry classes: the executor runs `omit-run standards .` and reads `CODING_STANDARDS.md` before Task 1.
 - Docs that move: `ARCHITECTURE.md`; `docs/install.md` line 22, which says twenty tools where there are twenty one (Task 2 corrects the count and its list). The page that tells a person how to connect Codex and ChatGPT (named other-tools in the spec) is the third pull request, written after the proof, so no page names `brain connect codex` here; the test that reads the docs for commands (`cli.rs:2310`) checks commands, not their values, and passes without it.
 
@@ -61,6 +61,7 @@ none
 
 - [the Saturday proof, before the final review: the lane that holds this plan] With the Codex CLI installed, `codex mcp add --help` and `codex mcp remove --help` take the words Task 1 sends (`mcp remove brain`; `mcp add brain -- <command and its words>`). If they differ, Task 1's words follow the installed CLI and its tests move with them. The CLI is not on the executor's machine before then, so Task 1 is written against OpenAI's page (Library contract).
 - [the Saturday proof: the same lane] `brain connect codex` against a brain built from the branch under a scratch `BRAIN_HOME`: Codex lists brain, a question is answered from a named note, and the time from Codex starting brain to its first reply is under Codex's 10 second limit.
+- [the Saturday proof: the same lane] The tunnel half of the spec's proof: OpenAI's `tunnel-client` starts the same scratch brain and holds its connection, as far as the maintainer's own OpenAI login allows; if the login cannot make a tunnel, that is written down as found.
 - [after merge: the maintainer, at the first client's setup] In ChatGPT a search runs with no approval prompt and a capture asks first.
 
 ## Handoffs
@@ -69,13 +70,14 @@ none
 
 ## Library contract
 
-Codex, from OpenAI's page as read on 10 Dec 2026 (learn.chatgpt.com/docs/extend/mcp); the CLI is not installed on the executor's machine, so there is no source line to cite and the first Live check item settles it:
+Codex, from OpenAI's page as read on 10 Dec 2026 (learn.chatgpt.com/docs/extend/mcp) and from the open source CLI (github.com/openai/codex, codex-rs/cli/src/mcp_cmd.rs, read by this plan's reviewer on 10 Dec 2026). The CLI is not installed on the executor's machine, so the first Live check item confirms the installed version agrees:
 
 | question | answer | where read |
 |---|---|---|
 | How is a local server added? | `codex mcp add <name> -- <command> [words]`, written to `~/.codex/config.toml` by Codex itself | OpenAI's page |
 | How is one removed? | `codex mcp remove <name>` | OpenAI's page |
-| What does remove do when the name is not there? | not stated; brain ignores its result | spec:83 |
+| What does remove do when the name is not there? | prints that no server of that name was found and exits 0; brain ignores its result either way | mcp_cmd.rs, `run_remove` |
+| What shape does add take? | `codex mcp add [OPTIONS] <NAME> (--url <URL> or -- <COMMAND>...)`, the command a trailing list | mcp_cmd.rs, the add arguments |
 | How long may a server take to start? | 10 seconds, and 60 a call | OpenAI's page |
 
 rmcp 3.11.0, from its source:
@@ -97,10 +99,10 @@ rmcp 3.11.0, from its source:
 - Test: `crates/brain/tests/it/connect.rs`
 
 **Interfaces:**
-- Produces: `ConnectTool::Codex`, doc comment "Codex, through `codex mcp add`.", value `codex`. `pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Result<()>` in `crate::connect`. One private function in `connect.rs` that both `claude_code` and `codex` call for the remove then add pair, so the order (remove with its result ignored and its output dropped, then add with its result checked) is written once; it takes the program, the words between `mcp add` and the name (`--scope user` for Claude Code, none for Codex), the installed brain, the door word and the name.
+- Produces: `ConnectTool::Codex`, doc comment "Codex, through `codex mcp add`.", value `codex`. `pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Result<()>` in `crate::connect`. One private function in `connect.rs` that both `claude_code` and `codex` call for the remove then add pair, so the order (remove with its result ignored and its output dropped, then add with its result checked) is written once; it takes the program, the words that follow both `mcp remove` and `mcp add` before the name (`--scope user` for Claude Code, none for Codex), the installed brain, the door word and the name, and returns the add's result (the error of a program that could not start, or its exit status) with no words of its own, so each caller keeps its own messages and the existing tests that pin Claude Code's (`tests/it/connect.rs:338`, `363`) pass unchanged.
 - `codex` does, in order: check the name (`room::check_name`); refuse a non-empty `indexes` with "an index is what a Claude Code session starts with; Codex has none"; `installed(dirs)`; `codex mcp remove brain`; `codex mcp add brain -- <exe> mcp --door other [--as=<name>]`; print "Codex can now search your brain; start a new session." A `codex` that cannot be started: "running codex; is Codex installed and on your PATH?". A failed add: "codex mcp add failed (<status>); brain is not connected to Codex now, so run brain connect codex again". It writes no plugin and connects no hook.
 
-- [ ] **Step 1: Write the failing tests** in `crates/brain/tests/it/connect.rs`, each the twin of the Claude Code test named, with a stub `codex` made the way `stub_claude` and `claude_failing_on` make theirs (the two helpers take the program's name):
+- [ ] **Step 1: Write the failing tests** in `crates/brain/tests/it/connect.rs`, each the twin of the Claude Code test named, with a stub `codex` made the way `stub_claude` and `claude_failing_on` make theirs. The two stub helpers and the `connect` helper (lines 36, 315 and 46) take the program's or the tool's name, and the existing call sites pass `claude` and `claude-code`:
   - `connect_registers_the_installed_brain_for_codex` (twin of line 55): the `calls` lines are exactly `mcp remove brain` and `mcp add brain -- <exe> mcp --door other`, in that order and no others; stdout is exactly the success line.
   - `connect_codex_as_registers_the_name` (twin of 408 and 496): with `--as "chief of staff"` the add's last word is `--as=chief of staff`; with `--as=-chief` it is `--as=-chief`.
   - `connect_codex_fails_when_codex_add_fails` (twin of 328): not success, stdout lacks "can now search", stderr holds "brain is not connected to Codex".
@@ -127,7 +129,7 @@ rmcp 3.11.0, from its source:
 
 - [ ] **Step 1: Write the failing tests** in `crates/brain/tests/it/mcp.rs`:
   - In `the_server_lists_the_twenty_one_tools`: the sorted names of the tools whose `annotations.readOnlyHint` is `true` equal `["due", "room_list", "search_company", "search_my_brain", "setup"]`; each of those has `annotations.destructiveHint == false` and `annotations.openWorldHint == false`; every other tool has no `annotations` key.
-  - `a_read_only_tool_changes_nothing_a_person_reads`: a home with notes, a room with a post and a shared folder. For every tool `tools/list` marks read only, the test holds one call in a table and fails with "<name> is marked read only and has no call here" for a tool it does not know, as `no_tool_can_flood_a_session` does (line 1815). Before and after the calls, the path and bytes of every file under the vault, and of `config.toml` and `setup.json` in the home, are the same. It passes once the hints are on; the input that turns it red is a hint on a writing tool, which either has no call in the table or changes a file.
+  - `a_read_only_tool_changes_nothing_a_person_reads`: a home with notes, a room with a post and a shared folder. For every tool `tools/list` marks read only, the test holds one call in a table and fails with "<name> is marked read only and has no call here" for a tool it does not know, as `no_tool_can_flood_a_session` does (line 1815). It reuses the file's `each_tool` and `snapshot` helpers (lines 1860 and 1888), not a second table. One of the calls is a search no note answers, and one reader is named in the room's post, so the writes the rule is about would happen. Before and after the calls, the path and bytes of every file under the vault and under the home's data folder are the same, but for the stores the rule excepts by name: `activity.db`, `traces.db`, the index and the sessions store, with their `-wal` and `-shm` files. Within `activity.db` the test reads the `shown` table and asserts it has no new row, since that table is what `room_read` marks. It passes once the hints are on; the input that turns it red is a hint on `room_read` (a `shown` row), on `tutorial` (`setup.json` changes) or on any tool that writes a note.
 - [ ] **Step 2: Run** `scripts/test.sh -p brain the_server_lists a_read_only_tool`. Expected: the first FAILs (no tool carries the hint); the second passes over an empty set and is the guard from Step 3 on.
 - [ ] **Step 3: Implement** the five attributes. `docs/install.md` line 22: the count and its list match the twenty one tools. `ARCHITECTURE.md`: one sentence giving the read only rule and naming the five.
 - [ ] **Step 4: Run** `scripts/test.sh -p brain mcp`, then `scripts/test.sh`, then `cargo clippy --workspace --all-targets -- -D warnings`. Expected: PASS whole, clippy clean.
@@ -138,5 +140,5 @@ rmcp 3.11.0, from its source:
 **Files:**
 - Modify: `crates/brain/src/connect.rs` and `crates/brain/tests/it/connect.rs`, only if the installed Codex CLI's words differ from Task 1's.
 
-- [ ] **Step 1: Run** the first two Live check items once the Codex CLI is installed for the proof. Record each as `Live check: <item>: <what was seen>`, with the Codex version and the measured time.
+- [ ] **Step 1: Run** the first three Live check items once the Codex CLI and `tunnel-client` are installed for the proof, which the maintainer allowed on 10 Dec. If neither is installed by the final review, stop and say so in chief-inbox; do not install anything else and do not skip the items. Record each as `Live check: <item>: <what was seen>`, with the Codex version and the measured time.
 - [ ] **Step 2:** If the CLI's words differ, change Task 1's words and tests to match, run `scripts/test.sh -p brain connect`, and commit `fix: brain connect codex sends the words the Codex CLI takes`.
