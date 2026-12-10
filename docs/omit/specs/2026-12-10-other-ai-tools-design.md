@@ -1,0 +1,126 @@
+# brain from Codex and ChatGPT, and a left out folder that leaves out its memory too
+
+Status: design, 10 Dec 2026. Nothing here is built. This repository is public, so it holds only what brain itself does. How omit keeps a client's brain up, and the folder it does that from, is omit's service and is specified in omit's own repository; the two are reviewed together.
+
+## Intent
+
+Two things, one deadline (Mon 14 Dec 2026, 09:00 NZDT).
+
+1. A person who uses ChatGPT and Codex, not Claude, can ask their own brain from both. The maintainer, 10 Dec: "let's get the brain ready for him. he uses ChatGPT" and "we need the brain to be able to be connected to ChatGPT / Codex by then".
+2. A promise omit makes to a client must be true of the software: work done for a client in a folder omit's brain was told to leave out leaves nothing in omit's brain. Today that holds for what was said in sessions and fails for auto-memory.
+
+## Vision
+
+- **1, joins what the person already uses.** They keep ChatGPT and Codex. brain adds itself to each tool's own list of servers and asks them to move nothing.
+- **5, local first.** brain opens no port and gains no listener. For Codex, a local program the person's own tool starts. For ChatGPT, the person's AI vendor's own tunnel carries the same local program, so the only party that sees an answer is the vendor they said yes to. Nothing of omit's is in between.
+- **6, consent.** A folder the person told brain to leave out is left out everywhere brain reads Claude Code's folders, not in one store only.
+- **4, privacy jumps the order.** Part 1 is a privacy hole, so it ships first and alone.
+- **8, say only what a release does.** The page this adds says what was proven and on which plan; the README says nothing until a release holds it.
+- **9, model agnostic.** This is the first door that is not Claude's.
+- **Bends 3, no commands for the person.** `brain connect codex` is a command, as `brain connect claude-code` is today, and the ChatGPT steps are clicks in ChatGPT plus two commands for a tunnel brain does not own. For the first client omit runs these at the install. A window that does it behind one question is the follow up, not this spec.
+
+## What exists (read on origin/main 3172d9d0)
+
+- Past sessions are read from one folder, `<home>/.claude/projects` (`crates/brain/src/sessions/mod.rs:110-113`). No config key or variable names another, and `CLAUDE_CONFIG_DIR` is read by nothing. A link inside the folder is passed over (`mod.rs:194`); the folder itself may be a link and is followed (`mod.rs:184`).
+- `brain transcripts skip <folder>` leaves out every session whose recorded working folder is that folder or below it, and drops what it gave, in one transaction (`crates/brain-index/src/sessions.rs:580-642`). Tested: `a_left_out_project_is_not_read` (`crates/brain/tests/it/sessions.rs:250`).
+- Auto-memory is copied from `<projects>/<project>/memory/*.md` into `<vault>/working-memory/<project>/` every minute (`crates/brain/src/import/memory.rs:19-86`, `daemon.rs:344-365`). No setting leaves one project out (`config.rs:198-208`). So a left out folder's sessions are gone and its memory is still copied.
+- The MCP server is stdio only (`crates/brain/src/mcp.rs:1590`; `Cargo.toml:42`). `brain mcp --door other` is in the 0.8.0 release. The door changes counts and records only; tools, instructions and filters are the same at every door (`mcp.rs:389`, and the places it is read).
+- No tool carries an annotation (no `read_only` in `mcp.rs`). The tool list is pinned by `the_server_lists_the_twenty_one_tools` (`crates/brain/tests/it/mcp.rs:207`).
+- brain registers itself with Claude Code by running Claude Code's own command and editing none of its files (`crates/brain/src/connect.rs:30-61`). Nothing names Codex or any OpenAI tool.
+- The daemon runs as a service on macOS only (`crates/brain-platform/src/service.rs:13`).
+
+Outside brain, from OpenAI's pages as read on 10 Dec 2026:
+
+- Codex reads `~/.codex/config.toml`; a local server is `[mcp_servers.<name>]` with `command` and `args`, added by `codex mcp add <name> -- <command>`. The desktop app, CLI and IDE extension share the file. A server has 10 seconds to start and 60 a call unless set (learn.chatgpt.com/docs/extend/mcp).
+- ChatGPT connects to remote servers only, from Plugins, "Add custom MCP server". The help page says this is "available for ChatGPT Business and Enterprise/Edu customers on ChatGPT web", that in Business only admins and owners can add one, and that it cannot be added on mobile (help.openai.com/en/articles/12584461).
+- ChatGPT takes OAuth or no authentication, and no static key. A tool not marked `readOnlyHint` is treated as a write and asks before each use (developers.openai.com/api/docs/guides/custom-mcp-server).
+- OpenAI's Secure MCP Tunnel connects a server on a private machine to ChatGPT with no public address: `tunnel-client` runs on the machine, starts a stdio server by command, and dials out to `api.openai.com:443`. It needs a tunnel id and a runtime key from the person's OpenAI Platform organization, tied to their ChatGPT workspace. On macOS it installs with Homebrew and runs at login as a service. Its plans and price are not stated (developers.openai.com/api/docs/guides/secure-mcp-tunnels; github.com/openai/tunnel-client).
+
+## Goals
+
+- A left out folder gives brain no auto-memory, as it gives no sessions.
+- `brain connect codex` makes Codex able to ask brain.
+- ChatGPT can search a brain without asking the person to approve every search.
+- One page says how each tool is connected, where the notes live and who can reach them.
+
+## Non-goals
+
+- An HTTP listener, OAuth or a relay in brain. The person's vendor ships the tunnel; brain widens nothing to match it.
+- Reading Codex's or ChatGPT's own past sessions into brain. Sessions stay Claude Code's until a sources spec covers others.
+- Hooks for Codex (context at a session's start, the advice to search first). The server's instructions do that work there.
+- New door names for counts. Codex and ChatGPT come in as `other`, which the usage endpoint already takes. Telling them apart waits for someone to need the number.
+- A server limited to one folder of the vault. That is the scoped reader design (`origin/worktree-scoped-reader-spec`), not built and not needed for a person reaching their own brain.
+- Windows.
+
+## Anti-goals
+
+- Anything omit runs sitting between a person's notes and their AI. That would break principle 5 and the promise in Intent 2.
+- A public address for a brain, even a secret one.
+- A second list of left out folders. One list, read by both readers.
+
+## Part 1: a left out folder leaves out its memory (ships first, alone)
+
+The memory pass reads the same list `brain transcripts skip` writes, and passes over a project that belongs to a left out folder.
+
+- **Which project.** Claude Code names a project folder after its working folder with every character that is not a letter or digit turned into `-`. A project is left out when its name is that form of a left out folder (any stored spelling), or starts with that form followed by `-`. So `/work/kiln` leaves out `-work-kiln` and `-work-kiln--claude-worktrees-a`. It also leaves out `-work-kiln-shed`, which sessions would not: the name cannot tell `/` from `-`, and for a privacy fence the wide reading is the safe one. `brain transcripts status` lists each project whose memory is left out and the folder that did it, so a wide match is seen, not silent.
+- **Copies already made.** When a folder is skipped, its projects' copies in `working-memory/` go through the one archive gate (`archive_due`) at the next pass and leave the index. The command says how many and where the archive is, because an archived copy is still a copy and only the person removes it for good; brain deletes no note.
+- **Unskip** copies them again at the next pass.
+- **Fail closed.** A pass that cannot read the list copies nothing and says so as a failed pass, which the daemon tries again.
+- **Words.** `skip`'s help and `docs/sessions.md`, `docs/memory.md` say the folder's memory is left out too. `brain setup --leave-out` gains the same meaning with no new flag.
+
+Tests, each failing on today's code unless it says otherwise:
+
+- `a_left_out_folder_gives_no_memory`: a memory under a project of a skipped folder is not copied; one under a worktree of it is not copied; a sibling project is.
+- `skipping_a_folder_archives_the_memory_it_gave`: a copy made before the skip is archived and out of search after it.
+- `an_unskipped_folder_gives_its_memory_again`.
+- `a_session_kept_under_another_config_folder_is_never_read` and the same for memory: a session and a memory under `<home>/.claude-other/projects` reach neither store. These pass today; they pin the fact a no-copy promise rests on, so a later change that starts reading `CLAUDE_CONFIG_DIR` has to face them.
+
+## Part 2: Codex
+
+`brain connect codex` does what `brain connect claude-code` does, without the hooks: it runs `codex mcp remove brain`, then `codex mcp add brain -- <installed brain> mcp --door other [--as=<name>]`, and says "Codex can now search your brain; start a new session." It edits no file of Codex's. A missing `codex` program is said plainly.
+
+Tests: against a stub `codex` (as `connect.rs` tests stub `claude`), the two commands are run with those arguments, and a failed add leaves a message that says brain is not connected.
+
+## Part 3: ChatGPT
+
+brain changes one thing: the five tools that change nothing a person can see carry `readOnlyHint`: `search_my_brain`, `search_company`, `due`, `room_list` and `setup`. Every other tool stays a write, so ChatGPT asks before a capture, a correction or a post. `room_read` and `tutorial` stay writes because each records what it showed.
+
+Test: `tools/list` gives the hint on exactly those five (the pinned list test grows a column).
+
+The connection itself is OpenAI's tunnel around the server brain already has: `tunnel-client` starts `brain mcp --door other` on the person's Mac. `docs/other-tools.md` (new) holds the steps for Codex and for ChatGPT, and this, in plain words:
+
+- **Where the notes live.** In the notes folder on the person's computer, with brain's index beside it. Connecting a tool moves nothing.
+- **What leaves.** The answers a tool call returns (the notes that match a question, up to 32,000 bytes a reply) go to OpenAI, as anything typed into ChatGPT does. For Codex they go from the app on the same computer. For ChatGPT they go out through OpenAI's tunnel. They go nowhere else. No server of omit's is involved.
+- **Who can reach it.** Codex: whoever is logged in to the computer. ChatGPT: the tunnel answers only the OpenAI organization and workspace it is tied to, its key is a private file on the computer, and the plugin is left unpublished, so it answers the person's account alone. Publishing it to a workspace would let its members search the notes; the page says not to.
+- **When it works.** While the computer is awake and logged in. Asleep, ChatGPT gets no answer.
+- **What OpenAI does with an answer.** Its pages do not say, for a custom server, whether answers are kept or trained on beyond "ChatGPT always respects your training data preferences". The page says that it is not stated.
+
+The page states only what the proof below showed, names the plan it was shown on, and marks the rest as not yet tried.
+
+## Proof
+
+- Part 1: the tests above, and `scripts/test.sh` whole.
+- Codex: the Codex CLI, pointed by `brain connect codex` at a brain built from this branch under a scratch `BRAIN_HOME` with a made up vault, asks a question and names the note it answered from. The time from start to the first reply is measured against Codex's 10 second limit.
+- ChatGPT: the same scratch brain behind `tunnel-client`, asked from a ChatGPT workspace that allows custom servers. A search runs with no approval prompt; a capture asks first. If no such workspace can be had before Monday, the page says ChatGPT is not yet proven and the client's own setup is the first proof.
+
+## Left to the builder
+
+- Where the name rule lives, so sessions and memory share the list and the spellings (`spellings`, `sessions/mod.rs:771-787`) without a second copy of either.
+- Whether the status lines belong under `transcripts status`, `memory` status or both; one place is enough.
+- The exact `rmcp` 3.11 attribute for the hint.
+
+## My calls
+
+- No listener or OAuth in brain: OpenAI's tunnel does it, and it keeps omit out of the path.
+- Wide name match for memory, and it is shown.
+- Archive, not delete, for copies already made.
+- `--door other`, no new door names.
+- Three pull requests, in this order: Part 1; Parts 2 and 3; the page once the proof has run.
+
+## Open questions
+
+Open question: which ChatGPT plan is the first client on, and are they the workspace's owner or admin? OpenAI's help page allows custom servers on Business and Enterprise/Edu only. On another plan, Codex holds for Monday and ChatGPT waits for a plan change or for a proof that their plan allows it. Asked through the chief of staff on 10 Dec.
+
+Open question: may the Codex CLI and OpenAI's `tunnel-client` be put on the maintainer's Mac for the proof, and on which OpenAI account? Recommended: yes to both, since they are OpenAI's released tools and the brain under test runs from the branch under a scratch home, never installed; Codex on the maintainer's own login; the tunnel on a Business workspace if one can be had, else first proven at the client's setup.
+
+Open question: does the first client get the released 0.8.0 or a new release with Parts 1 to 3? 0.8.0 already answers Codex through one `codex mcp add` line, and would answer ChatGPT with an approval prompt on every search. Recommended: a release on Sunday if all three pull requests are through their final review, else Monday on 0.8.0 with the release to follow.
