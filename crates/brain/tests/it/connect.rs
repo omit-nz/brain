@@ -53,6 +53,8 @@ fn connect_to(
     h.brain()
         .env("PATH", path)
         .env("HOME", home)
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CONFIG_HOME")
         .args(["connect", tool])
         .args(more)
         .output()
@@ -710,6 +712,31 @@ fn connect_registers_the_installed_brain_for_codex() {
         ]
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), CODEX_CAN);
+}
+
+#[test]
+fn connect_codex_writes_every_folder_variable_codex_would_drop() {
+    let h = Home::new();
+    let exe = install(&h);
+    let stub = stub("codex");
+    let out = h
+        .brain()
+        .env("PATH", stub.path())
+        .env("XDG_DATA_HOME", "/data home")
+        .env("XDG_CONFIG_HOME", "/config")
+        .args(["connect", "codex"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let calls = fs::read_to_string(stub.path().join("calls")).unwrap();
+    assert_eq!(
+        calls.lines().last().unwrap(),
+        format!(
+            "mcp add brain --env BRAIN_HOME={} --env XDG_DATA_HOME=/data home --env XDG_CONFIG_HOME=/config -- {} mcp --door other",
+            h.home.path().display(),
+            exe.display()
+        )
+    );
 }
 
 #[test]

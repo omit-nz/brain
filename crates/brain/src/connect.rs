@@ -66,11 +66,13 @@ pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Re
         "an index is what a Claude Code session starts with; Codex has none"
     );
     let exe = installed(dirs)?;
-    // Codex starts a server without the caller's environment, so a brain home goes into the entry.
-    let home = std::env::var("BRAIN_HOME")
-        .ok()
-        .map(|home| format!("BRAIN_HOME={home}"));
-    let env: Vec<&str> = home.iter().flat_map(|home| ["--env", home]).collect();
+    // Codex starts a server with only a few of the caller's variables, so the ones that say where
+    // the brain is go into the entry.
+    let places: Vec<String> = ["BRAIN_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"]
+        .iter()
+        .filter_map(|name| Some(format!("{name}={}", std::env::var(name).ok()?)))
+        .collect();
+    let env: Vec<&str> = places.iter().flat_map(|place| ["--env", place]).collect();
     let status = register("codex", &[], &env, &exe, "other", name)
         .context("running codex; is Codex installed and on your PATH?")?;
     anyhow::ensure!(
