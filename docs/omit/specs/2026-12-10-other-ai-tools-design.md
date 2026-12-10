@@ -60,18 +60,18 @@ Outside brain, from OpenAI's pages as read on 10 Dec 2026:
 
 ## Part 1: a left out folder leaves out its memory (ships first, alone)
 
-The memory pass reads the same list `brain transcripts skip` writes, and passes over a project that belongs to a left out folder.
+The memory readers take the same list `brain transcripts skip` writes, and pass over a project that belongs to a left out folder. The filter sits in `memory::sources` (`crates/brain/src/import/memory.rs`), which both readers call: the daemon's follow pass (`import/follow.rs:105`) and the one-shot `brain import` (`import/mod.rs:433`). One place, so neither can copy what the other leaves out.
 
-- **Which project.** Claude Code names a project folder after its working folder with every character that is not a letter or digit turned into `-`. A project is left out when its name is that form of a left out folder (any stored spelling), or starts with that form followed by `-`. So `/work/kiln` leaves out `-work-kiln` and `-work-kiln--claude-worktrees-a`. It also leaves out `-work-kiln-shed`, which sessions would not: the name cannot tell `/` from `-`, and for a privacy fence the wide reading is the safe one. `brain transcripts status` lists each project whose memory is left out and the folder that did it, so a wide match is seen, not silent.
-- **Copies already made.** When a folder is skipped, its projects' copies in `working-memory/` go through the one archive gate (`archive_due`) at the next pass and leave the index. The command says how many and where the archive is, because an archived copy is still a copy and only the person removes it for good; brain deletes no note.
+- **Which project.** Claude Code names a project folder after its working folder with every character that is not a letter or digit turned into `-`. A project is left out when its name is that form of a left out folder as stored (a skip is stored under every spelling `spellings` gives it, `sessions/mod.rs:771-787`, and each stored row is tried), or starts with that form followed by `-`. So `/work/kiln` leaves out `-work-kiln` and `-work-kiln--claude-worktrees-a`. It also leaves out `-work-kiln-shed`, which sessions would not: the name cannot tell `/` from `-`, and for a privacy fence the wide reading is the safe one. `brain memory status` lists each project of the followed folder whose memory is left out and the folder that did it, so a wide match is seen, not silent; `brain transcripts status` keeps its one "left out" line a folder and adds "and its memory".
+- **Copies already made.** They are archived at the first pass after the skip, with no two pass wait: the wait exists because a source that is missing may come back, and here the person said to leave it out. `archive_due` (`import/follow.rs:507-560`) is still the one gate; today it passes only a copy whose source is gone twice running, and it gains a second reason, the copy's project is left out. The early return for a pass with no sources (`follow.rs:106-112`) must not fire when the sources are empty because they were left out, or skipping the only project with copies would archive nothing. `brain transcripts skip` says that the folder's memory copies will be archived and where the archive is, because an archived copy is still a copy and only the person removes it for good; brain deletes no note.
 - **Unskip** copies them again at the next pass.
-- **Fail closed.** A pass that cannot read the list copies nothing and says so as a failed pass, which the daemon tries again.
-- **Words.** `skip`'s help and `docs/sessions.md`, `docs/memory.md` say the folder's memory is left out too. `brain setup --leave-out` gains the same meaning with no new flag.
+- **Fail closed.** The list is in the sessions store. No store yet (sessions never switched on, so nothing was ever skipped) is an empty list, read without creating the store (`open_existing`, `sessions/mod.rs:125`). A store that is there and cannot be read copies nothing and is a failed pass, which the daemon tries again.
+- **Words.** `skip`'s help, setup's leave out question (`setup.rs:298-300`), `docs/sessions.md` and `docs/memory.md` say the folder's memory is left out too. `brain setup --leave-out` gains the same meaning with no new flag.
 
-Tests, each failing on today's code unless it says otherwise:
+Tests. The first three fail on today's code; the fourth passes today and says why it is there.
 
-- `a_left_out_folder_gives_no_memory`: a memory under a project of a skipped folder is not copied; one under a worktree of it is not copied; a sibling project is.
-- `skipping_a_folder_archives_the_memory_it_gave`: a copy made before the skip is archived and out of search after it.
+- `a_left_out_folder_gives_no_memory`: a memory under a project of a skipped folder is not copied; one under a worktree of it is not copied; a sibling project is. Run once through the follow pass and once through `brain import`.
+- `skipping_a_folder_archives_the_memory_it_gave`: a copy made before the skip is archived and out of search after one pass, with that project the only one holding copies.
 - `an_unskipped_folder_gives_its_memory_again`.
 - `a_session_kept_under_another_config_folder_is_never_read` and the same for memory: a session and a memory under `<home>/.claude-other/projects` reach neither store. These pass today; they pin the fact a no-copy promise rests on, so a later change that starts reading `CLAUDE_CONFIG_DIR` has to face them.
 
@@ -83,7 +83,7 @@ Tests: against a stub `codex` (as `connect.rs` tests stub `claude`), the two com
 
 ## Part 3: ChatGPT
 
-brain changes one thing: the five tools that change nothing a person can see carry `readOnlyHint`: `search_my_brain`, `search_company`, `due`, `room_list` and `setup`. Every other tool stays a write, so ChatGPT asks before a capture, a correction or a post. `room_read` and `tutorial` stay writes because each records what it showed.
+brain changes one thing: five tools carry `readOnlyHint`: `search_my_brain`, `search_company`, `due`, `room_list` and `setup`. The rule: a tool is read only when, after it runs, no note, post, share, setting or mark that the person, another session or a later call can read back is different. brain's counts of its own use (`activity.db`, the call record) and its tidying of its own unreadable files (`offer::tidy_if_unreadable` in `setup`, `lost_told` in `due`) are not such a change; every tool makes them, and none is shown to anyone as content. Every other tool stays a write, so ChatGPT asks before a capture, a correction or a post. `room_read` stays a write because it marks posts read, which changes what the next reader is shown and what slips are raised; `tutorial` because the step it records changes what the next call says.
 
 Test: `tools/list` gives the hint on exactly those five (the pinned list test grows a column).
 
@@ -106,14 +106,14 @@ The page states only what the proof below showed, names the plan it was shown on
 ## Left to the builder
 
 - Where the name rule lives, so sessions and memory share the list and the spellings (`spellings`, `sessions/mod.rs:771-787`) without a second copy of either.
-- Whether the status lines belong under `transcripts status`, `memory` status or both; one place is enough.
 - The exact `rmcp` 3.11 attribute for the hint.
 
 ## My calls
 
 - No listener or OAuth in brain: OpenAI's tunnel does it, and it keeps omit out of the path.
 - Wide name match for memory, and it is shown.
-- Archive, not delete, for copies already made.
+- Archive, not delete, for copies already made, and at once, not after two passes.
+- Read only means nothing the person can read back changes; brain's own counts do not count.
 - `--door other`, no new door names.
 - Three pull requests, in this order: Part 1; Parts 2 and 3; the page once the proof has run.
 
