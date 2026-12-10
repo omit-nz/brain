@@ -1345,6 +1345,80 @@ fn skip_names_the_other_projects_it_takes_in() {
     }
     h.run(&["memory", "follow", projects(&h).to_str().unwrap()]);
     let said = skipped(&h, &kiln);
-    let line = format!("that takes in the projects: {own}-shed.");
+    let line = format!("also left out: the memory of the projects {own}-shed.");
     assert!(said.lines().any(|l| l == line), "{said}");
+}
+
+/// A followed folder holding a memory for each project named.
+fn memories(h: &Home, names: &[&str]) {
+    for name in names {
+        fs::create_dir_all(projects(h).join(name).join("memory")).unwrap();
+    }
+    h.run(&["memory", "follow", projects(h).to_str().unwrap()]);
+}
+
+fn takes_in(said: &str, names: &str) -> bool {
+    let line = format!("also left out: the memory of the projects {names}.");
+    said.lines().any(|l| l == line)
+}
+
+#[cfg(unix)]
+#[test]
+fn skipping_a_linked_folder_names_what_its_typed_spelling_takes_in() {
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join("real/kiln")).unwrap();
+    std::os::unix::fs::symlink(root.join("real"), root.join("lnk")).unwrap();
+    let shed = format!("{}-shed", project_name(&root.join("lnk/kiln")));
+    memories(&h, &[&shed]);
+    let said = skipped(&h, &root.join("lnk/kiln"));
+    assert!(takes_in(&said, &shed), "{said}");
+}
+
+#[test]
+fn skipping_a_folder_inside_a_repository_names_what_it_takes_in() {
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let repo = work.path().canonicalize().unwrap().join("repo");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join("kiln")).unwrap();
+    let nested = format!("{}-lib", project_name(&repo.join("kiln")));
+    memories(&h, &[&project_name(&repo), &nested]);
+    let said = skipped(&h, &repo.join("kiln"));
+    assert!(said.contains("that memory stays"), "{said}");
+    assert!(takes_in(&said, &nested), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn skipping_a_folder_names_a_project_whose_memory_is_a_link_into_it() {
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let kiln = work.path().canonicalize().unwrap().join("kiln");
+    fs::create_dir_all(&kiln).unwrap();
+    let own = projects(&h).join(project_name(&kiln)).join("memory");
+    fs::create_dir_all(&own).unwrap();
+    fs::create_dir_all(projects(&h).join("-loom")).unwrap();
+    std::os::unix::fs::symlink(&own, projects(&h).join("-loom/memory")).unwrap();
+    memories(&h, &[]);
+    let said = skipped(&h, &kiln);
+    assert!(takes_in(&said, "-loom"), "{said}");
+}
+
+/// A name past what Claude Code keeps is the folder's own, and its repository's.
+#[test]
+fn skipping_a_very_long_folder_names_only_others() {
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let repo = work.path().canonicalize().unwrap().join("k".repeat(210));
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join("glazes")).unwrap();
+    let own = format!("{}-1a2b3c", project_name(&repo));
+    memories(&h, &[&own]);
+    let said = skipped(&h, &repo);
+    assert!(!said.contains("also left out"), "{said}");
+    let said = skipped(&h, &repo.join("glazes"));
+    assert!(said.contains(MEMORY_TOO), "{said}");
+    assert!(!said.contains("stays;"), "{said}");
 }

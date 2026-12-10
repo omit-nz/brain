@@ -1,5 +1,6 @@
 //! `brain setup`: what it decides, in what order it writes, and what it leaves alone.
 
+use brain_index::sessions::project_name;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -1297,6 +1298,18 @@ fn an_obsidian_vault_with_no_notes_is_refused() {
     set.init_without_setup();
     set.put(".obsidian/app.json", "{}");
     ran(&set, &["--auto"], "");
+}
+
+#[test]
+fn setup_names_what_leaving_a_folder_out_takes_in() {
+    let h = Home::new();
+    let followed = projects(&h);
+    let kiln = work("kiln");
+    let shed = format!("{}-shed", project_name(Path::new(&kiln)));
+    fs::create_dir_all(followed.join(&shed).join("memory")).unwrap();
+    let said = ran(&h, &["--auto", "--leave-out", &kiln], "");
+    let line = format!("also left out: the memory of the projects {shed}.");
+    assert!(said.lines().any(|l| l == line), "{said}");
 }
 
 #[test]

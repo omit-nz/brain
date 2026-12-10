@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use brain::brief::project_root;
 use brain::fence::{TITLE_CHARS, escape};
+use brain_index::sessions::project_of;
 pub use brain_index::sessions::{DAYS, Switch as Recorded, project_name, project_under};
 use brain_index::sessions::{
     Deleted, Newer, Removed, Sessions, Settings, Switch, Taken, Which, day_of, under,
@@ -27,6 +28,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::cli::{self, plural};
 use crate::config::Config;
+use crate::import::left_out_by;
 use crate::out::terminal;
 
 /// How much of the session files one pass reads: whole files until this is passed.
@@ -548,62 +550,73 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
 /// folder that cannot be read only leaves the archive unnamed.
 fn memory_said(dirs: &Dirs, folder: &Path, left_out: &[PathBuf]) -> anyhow::Result<String> {
     // Claude Code keeps one memory for a whole repository, wherever in it the session is.
+    let named = spellings(folder)?;
     let given = std::path::absolute(folder)?;
-    let folder = real_spellings(&given).into_iter().next().unwrap_or(given);
-    let root = project_root(&folder);
+    let real = real_spellings(&given).into_iter().next().unwrap_or(given);
+    let root = project_root(&real);
     let project = project_name(&root);
-    if root != folder && !left_out.iter().any(|f| project_under(&project, f)) {
-        return Ok(format!(
-            "Claude Code's memory for {} is kept with the repository {}, so that memory stays; \
-             leave out the repository to leave it out.",
-            folder.display(),
-            root.display()
-        ));
-    }
-    let mut said = "its auto-memory is left out too".to_string();
+    let stays = root != real && !left_out.iter().any(|f| project_under(&project, f));
     let config = Config::find(dirs).ok().flatten();
     let followed = config.as_ref().and_then(|c| c.memory.projects.clone());
-    let archive = config
-        .filter(|_| followed.is_some())
-        .and_then(|config| Vault::open(&config.vault).ok())
-        .map(|vault| {
-            let layout = &vault.layout;
-            vault.root.join(&layout.archive).join(&layout.memory)
-        });
-    if let Some(archive) = archive {
-        said.push_str(&format!(
-            "; copies brain made from the folder it follows, and you have not edited, move to {} \
-             at the next pass and stay there until you remove them",
-            archive.display()
-        ));
-    }
-    said.push('.');
-    if let Some(followed) = followed {
-        let others = also_taken(&followed, &folder)?;
-        if !others.is_empty() {
+    let mut said = if stays {
+        format!(
+            "Claude Code's memory for {} is kept with the repository {}, so that memory stays; \
+             leave out the repository to leave it out.",
+            real.display(),
+            root.display()
+        )
+    } else {
+        let mut said = "its auto-memory is left out too".to_string();
+        let archive = config
+            .filter(|_| followed.is_some())
+            .and_then(|config| Vault::open(&config.vault).ok())
+            .map(|vault| {
+                let layout = &vault.layout;
+                vault.root.join(&layout.archive).join(&layout.memory)
+            });
+        if let Some(archive) = archive {
             said.push_str(&format!(
-                "\nthat takes in the projects: {}.",
-                others.join(", ")
+                "; copies brain made from the folder it follows, and you have not edited, move to \
+                 {} at the next pass and stay there until you remove them",
+                archive.display()
             ));
         }
+        said.push('.');
+        said
+    };
+    // The reply speaks of the folder's own memory only where that goes.
+    let spoken_of: &[PathBuf] = if stays { &[] } else { &named };
+    if let Some(line) = followed.and_then(|f| also_left_out(&f, &named, spoken_of)) {
+        said.push('\n');
+        said.push_str(&line);
     }
     Ok(said)
 }
 
-/// The followed projects with a memory that leaving `folder` out takes in beside its own: the
-/// folders below it, and any a dash makes read like one.
-fn also_taken(followed: &Path, folder: &Path) -> anyhow::Result<Vec<String>> {
-    let (own, spellings) = (project_name(folder), spellings(folder)?);
-    let mut out: Vec<String> = fs::read_dir(followed)
-        .into_iter()
+/// The line naming the followed projects with a memory that leaving `folders` out takes in,
+/// beside the own ones of `spoken_of`: the folders below, any a dash makes read like one, and
+/// any whose memory is a link into one of those.
+fn also_left_out(followed: &Path, folders: &[PathBuf], spoken_of: &[PathBuf]) -> Option<String> {
+    let from = followed.canonicalize().ok()?;
+    let mut names: Vec<String> = fs::read_dir(&from)
+        .ok()?
         .flatten()
-        .flatten()
-        .filter(|entry| entry.path().join("memory").is_dir())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| *name != own && spellings.iter().any(|f| project_under(name, f)))
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let memory = entry.path().join("memory");
+            (memory.is_dir()
+                && !spoken_of.iter().any(|f| project_of(&name, f))
+                && left_out_by(&from, &name, &memory, folders).is_some())
+            .then_some(name)
+        })
         .collect();
-    out.sort();
-    Ok(out)
+    names.sort();
+    (!names.is_empty()).then(|| {
+        format!(
+            "also left out: the memory of the projects {}.",
+            names.join(", ")
+        )
+    })
 }
 
 fn with_log_kept(said: String, log_kept: bool) -> String {
@@ -781,11 +794,12 @@ pub struct Choices {
 }
 
 /// Stores what setup chose, everything before the switch, so no pass reads what was just left
-/// out, and says what comes of it.
+/// out, and says what comes of it. `followed` is the folder whose memory is copied, if one is.
 pub fn choose(
     dirs: &Dirs,
     now: Timestamp,
     projects: &Path,
+    followed: Option<&Path>,
     choices: &Choices,
 ) -> anyhow::Result<String> {
     let mut store = open(dirs, now)?;
@@ -793,9 +807,15 @@ pub fn choose(
         store.set_days(days)?;
     }
     let mut log_kept = false;
+    let mut named = Vec::new();
     for folder in &choices.leave_out {
         log_kept |= leave_out(&mut store, folder)?.log_kept;
+        named.extend(spellings(folder)?);
     }
+    let taken = followed
+        .and_then(|f| also_left_out(f, &named, &named))
+        .map(|line| format!("\n{line}"))
+        .unwrap_or_default();
     match choices.agents {
         // Ticked already: nothing new to read the files again for.
         Some(cli::Switch::On) if store.settings()?.agents => {}
@@ -810,7 +830,7 @@ pub fn choose(
     let settings = store.settings()?;
     if settings.switch != Some(Switch::On) {
         let said = "Past sessions: not read; `brain transcripts on` reads them.";
-        return Ok(with_log_kept(said.into(), log_kept));
+        return Ok(with_log_kept(format!("{said}{taken}"), log_kept));
     }
     let mut line = format!(
         "Past sessions: the last {} days are read, newest first, while brain's daemon runs. \
@@ -823,6 +843,7 @@ pub fn choose(
             plural(agent_files(projects), "agent file")
         ));
     }
+    line.push_str(&taken);
     Ok(with_log_kept(line, log_kept))
 }
 

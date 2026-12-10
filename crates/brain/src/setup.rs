@@ -167,8 +167,14 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         }
     }
     // Before the config, as the folder and the index are: whoever finds it finds this settled.
+    let kept_from = before.as_ref().and_then(|c| c.memory.projects.clone());
+    let copied_from = kept_from
+        .or_else(|| memory_folder.clone())
+        .filter(|_| copies);
     let past_line = past
-        .and_then(|past| sessions::choose(dirs, clock.now(), &projects, &past))
+        .and_then(|past| {
+            sessions::choose(dirs, clock.now(), &projects, copied_from.as_deref(), &past)
+        })
         .unwrap_or_else(|e| sessions::unreadable(&e));
     let found = memory_folder.clone();
     let mut sent = true;

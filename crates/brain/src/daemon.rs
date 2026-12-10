@@ -695,11 +695,17 @@ fn serve(
                 Ok(Some(done)) => {
                     changed |= done.changed();
                     embedding |= done.changed() && provider.is_some();
-                    let news = done.changed() || !done.kept.is_empty() || !done.skipped.is_empty();
+                    let news = done.changed()
+                        || !done.kept.is_empty()
+                        || !done.skipped.is_empty()
+                        || done.lost.is_some();
                     news.then(|| {
                         let mut said = format!("memory: {}", done.summary());
                         for path in &done.kept {
                             said.push_str(&format!("\nmemory: kept as it is: {path}"));
+                        }
+                        if let Some(why) = &done.lost {
+                            said.push_str(&format!("\nmemory: {why}"));
                         }
                         said
                     })

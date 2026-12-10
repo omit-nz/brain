@@ -835,7 +835,10 @@ fn a_name_claude_code_cut_short_is_still_left_out() {
     let folder = format!("/work/{}", "k".repeat(250));
     let cut = format!("-work-{}-1a2b3c", "k".repeat(194));
     assert!(project_under(&cut, Path::new(&folder)));
-    assert!(!project_under("-work-kk-1a2b3c", Path::new(&folder)));
+    // The name brain works out for it is cut the same way, so the two match.
+    let folder = Path::new(&folder);
+    assert!(project_under(&project_name(folder), folder));
+    assert!(!project_under("-work-kk-1a2b3c", folder));
 }
 
 #[test]

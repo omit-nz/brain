@@ -836,6 +836,9 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
             .map(|(k, why)| format!("skipped: {k}: {why}")),
     );
     println!("{}", terminal(&lines.join("\n")));
+    if let Some(why) = done.lost {
+        anyhow::bail!("{why}");
+    }
     Ok(())
 }
 

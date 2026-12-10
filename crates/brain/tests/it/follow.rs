@@ -9,6 +9,7 @@ use brain_index::sessions::project_name;
 use brain_platform::fs::Lock;
 
 use super::Home;
+use super::daemon::{Daemon, until};
 
 mod accepts;
 mod clearing;
@@ -1502,4 +1503,61 @@ fn a_memory_linked_into_a_left_out_project_is_left_out_with_it() {
     assert_eq!(copy(&h, "one"), None, "{said}");
     assert!(archived(&h, "one"));
     assert!(said.contains("memory/-proj: left out: "), "{said}");
+}
+
+/// A lost pass fails, and still says what it did before it failed.
+#[test]
+fn a_lost_pass_says_what_it_did() {
+    let work = tempfile::tempdir().unwrap();
+    let (h, p, kiln, project) = following_a_folder(work.path(), &["one", "three"]);
+    p.write("two", "two first");
+    pass(&h);
+    let edited = h.vault.path().join("working-memory").join(&project);
+    fs::write(edited.join("one.md"), "mine now\n").unwrap();
+    fs::remove_dir_all(p.path().join("-proj")).unwrap();
+    skip(&h, &kiln);
+    let out = h.brain().args(["memory", "run"]).output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    for line in ["1 archived", "kept as it is: ", "skipped: memory/"] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+}
+
+/// A memory file moved under a left out project and linked back is that project's.
+#[cfg(unix)]
+#[test]
+fn a_memory_file_linked_into_a_left_out_project_is_left_out_with_it() {
+    let work = tempfile::tempdir().unwrap();
+    let (kiln, project) = work_folder(work.path(), "kiln");
+    let (h, p) = following(&["one", "two"]);
+    let moved = p.path().join(&project).join("memory");
+    fs::create_dir_all(&moved).unwrap();
+    let from = p.path().join("-proj/memory/one.md");
+    fs::rename(&from, moved.join("one.md")).unwrap();
+    std::os::unix::fs::symlink(moved.join("one.md"), &from).unwrap();
+    skip(&h, &kiln);
+    let said = pass(&h);
+    assert_eq!(copy(&h, "one"), None, "{said}");
+    assert!(archived(&h, "one"));
+    assert!(said.contains("memory/-proj/one.md: left out: "), "{said}");
+    assert!(copy(&h, "two").is_some(), "{said}");
+}
+
+/// The daemon says why a pass failed beside what it did, as the command does.
+#[test]
+fn the_daemon_says_a_lost_pass_and_what_it_did() {
+    let work = tempfile::tempdir().unwrap();
+    let (h, p, kiln, _project) = following_a_folder(work.path(), &["one"]);
+    p.write("two", "two first");
+    pass(&h);
+    fs::remove_dir_all(p.path().join("-proj")).unwrap();
+    skip(&h, &kiln);
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_FOLLOW_EVERY_MS", "100")]);
+    until(
+        "the lost pass said",
+        || d.stderr().contains("holds no memory file"),
+        || d.stderr(),
+    );
+    assert!(d.stderr().contains("1 archived"), "{}", d.stderr());
 }

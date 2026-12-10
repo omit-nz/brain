@@ -33,7 +33,7 @@ pub use archived::{Archive, archived_line};
 pub use blocklist::Blocklist;
 pub use follow::{Followed, sync};
 use hashes::Hashes;
-pub use memory::{any as any_memory, trim_facts};
+pub use memory::{any as any_memory, left_out_by, trim_facts};
 pub use report::report;
 pub use review::{Left, plan as plan_clearing, rewrite_one, wait_at_gate, write_over};
 
@@ -261,7 +261,7 @@ impl Ledger {
     ) -> bool {
         self.0.iter().any(|(key, e)| {
             key.starts_with("memory/")
-                && !left_out.iter().any(|project| key.starts_with(project))
+                && !left_out.iter().any(|out| Path::new(key).starts_with(out))
                 && e.of(of)
                 && e.from.as_deref().is_none_or(|from| from == folder)
                 && vault.root.join(follow::copy_of(vault, key)).is_file()

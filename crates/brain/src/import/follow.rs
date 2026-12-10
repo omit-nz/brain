@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::bail;
-use brain_index::sessions::project_under;
 use brain_note::{Skip, Split, Vault, is_withheld, rel_key};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{
@@ -37,6 +36,8 @@ pub struct Followed {
     pub kept: Vec<String>,
     /// Sources that could not be taken, and why.
     pub skipped: Vec<(String, String)>,
+    /// Why the pass failed, when it still archived what is left out before it did.
+    pub lost: Option<String>,
     /// Each change made, for the pass's trace.
     pub(super) changes: Vec<Change>,
 }
@@ -105,35 +106,25 @@ pub fn sync(
     let mut skipped = Vec::new();
     let folders = crate::sessions::left_out(dirs)?;
     let all = memory::sources(followed, &vault.layout.memory, &folders, &mut skipped)?;
-    // A memory that is a link into a left out project is that project's.
-    for (key, why) in &mut skipped {
-        let target = matches!(why, Skip::Link)
-            .then(|| project_behind(followed, key))
-            .flatten();
-        let folder = target.and_then(|t| folders.iter().find(|f| project_under(&t, f)));
-        if let Some(folder) = folder {
-            *why = Skip::LeftOut(folder.clone());
-        }
-    }
     let mut ledger = Ledger::load(dirs)?;
     let of = VaultId::of(dirs, vault)?;
-    // What each left out project's copies are keyed under.
+    // What is left out, each a project or one memory of it.
     let left_out: Vec<String> = skipped
         .iter()
         .filter(|(_, why)| matches!(why, Skip::LeftOut(_)))
-        .map(|(key, _)| format!("{key}/"))
+        .map(|(key, _)| key.clone())
         .collect();
     // A followed folder with none of what brain copied from it is taken for lost: nothing in it is
     // gone. What the person left out is archived all the same, since that reads no source.
     let lost = all.is_empty() && ledger.holds_memory_of(followed, vault, &of, &left_out);
-    let refusal = || {
-        anyhow::anyhow!(
+    let refusal = lost.then(|| {
+        format!(
             "{} holds no memory file, while brain has copies from it; nothing changed for them",
             followed.display()
         )
-    };
-    if lost && left_out.is_empty() {
-        return Err(refusal());
+    });
+    if let Some(why) = refusal.as_ref().filter(|_| left_out.is_empty()) {
+        bail!("{why}");
     }
     let found: Vec<String> = all.iter().map(|s| s.key.clone()).collect();
     let mut archive = Archive::load(dirs)?;
@@ -264,9 +255,7 @@ pub fn sync(
         settle(&mut ledger, vault, &written)?;
         ledger.save(dirs)?;
     }
-    if lost {
-        return Err(refusal());
-    }
+    out.lost = refusal;
     Ok(out)
 }
 
@@ -515,13 +504,8 @@ fn renamed(
 /// among the followed projects.
 fn project_behind(followed: &Path, link: &str) -> Option<String> {
     let project = link.strip_prefix("memory/")?;
-    let target = followed.join(project).join("memory").canonicalize().ok()?;
-    let beside = target.strip_prefix(followed).ok()?;
-    let name = beside
-        .parent()?
-        .to_str()
-        .filter(|n| !n.contains(['/', '\\']))?;
-    (beside.ends_with("memory") && !name.is_empty()).then(|| name.to_string())
+    let (name, rest) = memory::leads_into(followed, &followed.join(project).join("memory"))?;
+    rest.as_os_str().is_empty().then_some(name)
 }
 
 /// What a pass found that bears on archiving.
@@ -530,7 +514,7 @@ struct Look {
     second: Vec<String>,
     /// `memory/<project>/` of each project not read.
     unread: Vec<String>,
-    /// `memory/<project>/` of each project under a folder the person left out.
+    /// `memory/<project>` or `memory/<project>/<file>` of what the person left out.
     left_out: Vec<String>,
 }
 
@@ -558,7 +542,11 @@ fn archive_due(
         if !key.starts_with("memory/") || entry.from.as_deref() != Some(followed) || !entry.of(of) {
             continue;
         }
-        if look.left_out.iter().any(|project| key.starts_with(project)) {
+        if look
+            .left_out
+            .iter()
+            .any(|out| Path::new(key).starts_with(out))
+        {
             due.push(key.clone());
             continue;
         }
