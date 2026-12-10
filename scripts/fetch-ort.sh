@@ -3,6 +3,8 @@
 # GitHub's microsoft/onnxruntime releases have returned 404 since 2026-11-18, and ll-core's own
 # download points there. One package carries every platform's library; its SHA-256 is pinned here.
 #
+# Needs curl and python3.
+#
 # Usage: fetch-ort.sh <target triple> <dir>
 # Prints the path of the staged library; point ORT_DYLIB_PATH at it.
 set -euo pipefail
@@ -32,6 +34,7 @@ if [ "$got" != "$sha256" ]; then
 fi
 
 out="$dir/$(basename "$member")"
-unzip -p "$pkg" "$member" >"$out"
+# Python reads the zip, since Git Bash on the 20261207 Windows runner image has no unzip.
+python3 -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' "$pkg" "$member" >"$out"
 [ -s "$out" ] || { echo "fetch-ort.sh: $member missing from the package" >&2; exit 1; }
 echo "$out"
