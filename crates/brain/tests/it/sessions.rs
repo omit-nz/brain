@@ -1290,7 +1290,9 @@ fn skipping_a_folder_inside_a_repository_says_its_memory_stays() {
     fs::write(memory.join("one.md"), "---\nname: one\n---\n").unwrap();
     h.run(&["memory", "follow", projects(&h).to_str().unwrap()]);
     let said = skipped(&h, &repo.join("glazes"));
-    let stays = format!("kept with the repository {}", repo.display());
+    // Windows prints the folder without the prefix `repo` carries.
+    let tail = Path::new(work.path().file_name().unwrap()).join("kiln");
+    let stays = format!("{}, so that memory stays", tail.display());
     assert!(said.contains(&stays), "{said}");
     assert!(!said.contains(MEMORY_TOO), "{said}");
     h.run(&["memory", "run"]);
