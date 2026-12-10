@@ -16,7 +16,7 @@
   Guard: test: `a_left_out_folder_gives_no_memory` skips with `brain transcripts skip` alone and asserts on memory. Task 2.
 - Both readers leave out alike: the follow pass and `brain import` (spec, Part 1, first paragraph).
   Guard: test: `a_left_out_folder_gives_no_memory` and test: `an_import_leaves_out_a_left_out_folder`. Task 2.
-- Fail closed (spec, Part 1, "Fail closed"), three properties:
+- "No store yet (sessions never switched on, so nothing was ever skipped) is an empty list, read without creating the store" and "A store that is there and cannot be read copies nothing and is a failed pass" (spec:70), three properties:
   - no store is an empty list. Guard: test: `no_sessions_store_leaves_nothing_out_and_makes_none` (a memory is copied). Task 2.
   - no store is not created by the memory pass. Guard: the same test asserts the sessions store's file does not exist after the pass. Task 2.
   - a store that is there and cannot be read copies nothing and fails the pass. Guard: test: `an_unreadable_skip_list_copies_nothing`. Task 2.
@@ -53,6 +53,8 @@ A 0.8.0 daemon left running after the new binary is on disk still copies a left 
 | import ledger, archive records | no words; the entry goes with the archive | existing |
 | follow trace (`traces.db`) | the copy's text stays up to 30 days from its run, then the hourly prune takes it | existing retention, `docs/traces.md:13`; said in `docs/memory.md` (Task 4). [gate: scope] whether a left out folder's traces must go at once is the maintainer's call, asked at the Friday checkpoint |
 | vectors | stay; not text, and never removed for any note today | said in `docs/memory.md` |
+| what a session was shown when a search answered from the copy | stays: a hook's trace of it up to 30 days (`docs/traces.md:10`), and that session's own saved words in `transcripts.db` while its folder is read | brain follows no quote of a note into the sessions that read it, for any note; said in `docs/memory.md` (Task 4) |
+| `activity.db` | counts, and a gap's question words; never a note's text (`docs/usage.md:23`) | existing |
 | `store.db` and its 7 daily copies | the path, no words; hashed 7 days after the note is gone | existing |
 
 ## Review Focus
@@ -183,15 +185,15 @@ fn a_dashed_sibling_is_left_out_too() {
 
 **Interfaces:**
 - Consumes: the `Skip::LeftOut` entries Task 2 leaves in `skipped`.
-- Produces: `Look.left_out: Vec<String>`, the `memory/<project>/` prefix of each left out project. A `LeftOut` key never enters `unread`. In `archive_due` a followed key under a `left_out` prefix is due on this pass, tested before `unread` and before `missing`. `holds_memory_of` takes the prefixes and counts only copies outside them.
+- Produces: `Look.left_out: Vec<String>`, the `memory/<project>/` prefix of each left out project. A `LeftOut` key never enters `unread`. In `archive_due` a key under a `left_out` prefix is due on this pass, tested before `unread` and before `missing`, and only when it passes the tests every followed key passes today: it starts `memory/`, `entry.from` is the followed folder and `entry.of(of)` holds (`follow.rs:523-525`). `holds_memory_of` takes the prefixes and counts only copies outside them. When the bail does fire (every source outside the left out projects is gone), nothing changes, the left out copies included; they are archived at the first pass that does not bail.
 
 - [ ] **Step 1: Write the failing tests**:
   - `skipping_a_folder_archives_the_memory_it_gave`: one project only, one pass makes the copy; skip; one pass. Asserts `archived_in` is true, `copy_in` is `None`, `brain search` for the memory's word finds nothing, and the pass exits clean.
   - `an_edited_copy_survives_its_folder_being_left_out`: the copy edited before the skip. Asserts it is still there with the person's words and the pass names it as kept.
   - `an_unskipped_folder_gives_its_memory_again`: skip, pass, `brain transcripts unskip`, pass. Asserts the copy is back with the source's text.
-  - `a_left_out_project_beside_a_gone_one_waits_for_neither`: two projects with copies, one skipped and one whose source file is removed; after one pass the first is archived and the second is not.
+  - `a_left_out_project_beside_a_gone_one_is_archived_alone`: two projects with copies, one skipped, the other holding two memories of which one source file is removed (a source is still found, so the bail does not fire); after one pass the skipped project's copy is archived and the removed memory's copy is not, since it has been missing once.
   - `a_vanished_folder_still_bails_beside_a_left_out_project`: two projects with copies, one skipped; the other's whole project folder is removed. The pass says nothing changed and holds no memory file, and the second project's copy is not archived on this or the next pass.
-- [ ] **Step 2: Run** `scripts/test.sh -p brain skipping_a_folder an_edited_copy_survives_its_folder an_unskipped_folder a_left_out_project_beside a_vanished_folder_still`. Expected: FAIL, the first with the copy still present or with "holds no memory file".
+- [ ] **Step 2: Run** `scripts/test.sh -p brain skipping_a_folder an_edited_copy_survives_its_folder an_unskipped_folder a_left_out_project_beside a_vanished_folder_still`. Expected: the first four FAIL, the first with the copy still present or with "holds no memory file"; the fifth passes already (today's bail) and must still pass after Step 3.
 - [ ] **Step 3: Implement** as Interfaces says. A returned source already moves its file back (`Archive::restore`), so unskip needs no new code; the test proves it.
 - [ ] **Step 4: Run** `scripts/test.sh -p brain follow`. Expected: PASS, every existing follow test included.
 - [ ] **Step 5: Commit** `fix: skipping a folder archives the memory copies it gave`.
@@ -214,6 +216,6 @@ fn a_dashed_sibling_is_left_out_too() {
   - `skip_with_no_notes_folder_still_says_memory_is_left_out` (sessions.rs): before `init`, the reply holds "its auto-memory is left out too" and names no folder, and the command exits clean.
   - `skipping_a_folder_inside_a_repository_says_its_memory_stays` (sessions.rs): a folder under one that holds a `.git` folder; the reply names the repository and says its memory is kept with it; a pass still copies the repository's memory.
 - [ ] **Step 2: Run** `scripts/test.sh -p brain a_session_kept_under a_memory_kept_under skip_says skip_with_no_notes skipping_a_folder_inside`. Expected: the two pins PASS, the other three FAIL.
-- [ ] **Step 3: Implement** the words. `skip`'s help: "Leave out the sessions and auto-memory of a folder and everything under it, and drop what its sessions gave". The reply adds one sentence: its auto-memory is left out too, and, when a notes folder is set and memory is followed, that copies already made move to `<archive folder>` at the next pass and stay there until removed. When `project_root(folder)` is another folder, one more sentence names it and says the memory is that repository's and stays. Setup's question and `plugin/setup.md` name memory too (check the two tests that read it, `tests/it/setup.rs:1030` and `1075`). `docs/memory.md` gains: what is left out and what is not (a folder inside a repository), where the archive is, that a follow trace keeps a copy's text up to 30 days, that an old daemon undoes a skip until restarted, and that `transcripts reset` on a store it cannot read loses the list. `ARCHITECTURE.md`: the memory pass reads the left out list from the sessions store and fails closed.
+- [ ] **Step 3: Implement** the words. `skip`'s help: "Leave out the sessions and auto-memory of a folder and everything under it, and drop what its sessions gave". The reply adds one sentence: its auto-memory is left out too, and, when a notes folder is set and memory is followed, that copies already made move to `<archive folder>` at the next pass and stay there until removed. When `project_root(folder)` is another folder, one more sentence names it and says the memory is that repository's and stays. Setup's question and `plugin/setup.md` name memory too (check the two tests that read it, `tests/it/setup.rs:1030` and `1075`). `docs/memory.md` gains: what is left out and what is not (a folder inside a repository), where the archive is, that a follow trace keeps a copy's text up to 30 days, that a session already shown the copy keeps what it was shown, that a pass which stops at "holds no memory file" archives nothing that pass, that an old daemon undoes a skip until restarted, and that `transcripts reset` on a store it cannot read loses the list. `ARCHITECTURE.md`: the memory pass reads the left out list from the sessions store and fails closed.
 - [ ] **Step 4: Run** `scripts/test.sh`. Expected: PASS whole. Then `cargo clippy --workspace --all-targets -- -D warnings`. Expected: clean.
 - [ ] **Step 5: Commit** `docs: a left out folder's memory is left out too, said where the person reads it`.
