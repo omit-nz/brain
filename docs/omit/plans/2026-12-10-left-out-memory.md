@@ -158,7 +158,7 @@ fn a_dashed_sibling_is_left_out_too() {
 - [ ] **Step 4: Run** the same command, then `scripts/test.sh -p brain-index -p brain-note` and `scripts/test.sh -p brain brief`. Expected: PASS, the brief tests unchanged.
 - [ ] **Step 5: Commit** `refactor: one function names a folder's Claude Code project, and a rule says what a left out folder covers`.
 
-### Task 2: Both memory readers pass over a left out project
+### Task 2: Every reader of the folder passes over a left out project
 
 **Files:**
 - Modify: `crates/brain/src/sessions/mod.rs` (a reader beside `open`, line 115)
