@@ -296,7 +296,11 @@ fn past_choices(
         };
     }
     if past.leave_out.is_empty() {
-        let answer = ask("Folders to leave out, separated by commas", "")?.unwrap_or_default();
+        let answer = ask(
+            "Folders to leave out of sessions and auto-memory, separated by commas",
+            "",
+        )?
+        .unwrap_or_default();
         past.leave_out = answer
             .split(',')
             .map(str::trim)

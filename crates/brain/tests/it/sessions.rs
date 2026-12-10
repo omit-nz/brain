@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use brain_index::sessions::project_name;
 use brain_platform::clock::{Clock, SystemClock};
 use serde_json::{Value, json};
 
@@ -1207,4 +1208,87 @@ fn a_delete_of_today_says_nothing_later_today_is_read() {
         &today(1),
     ]);
     assert!(!said.contains("later today"), "{said}");
+}
+
+/// A no-copy promise rests on this: brain reads one folder of sessions, whatever the variable that
+/// moves Claude Code's own says.
+#[test]
+fn a_session_kept_under_another_config_folder_is_never_read() {
+    let h = ready();
+    let other = h.user.path().join(".claude-other");
+    let folder = other.join("projects/-work-kiln");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("s1.jsonl"), glaze("s1", "celadon")).unwrap();
+    h.brain()
+        .args(["transcripts", "run"])
+        .env("CLAUDE_CONFIG_DIR", &other)
+        .assert()
+        .success();
+    assert!(!found(&h, "celadon").contains("top shelf"));
+}
+
+/// What `skip` says, from a home whose memory is followed.
+fn skipped(h: &Home, folder: &Path) -> String {
+    h.run(&["transcripts", "skip", folder.to_str().unwrap()])
+}
+
+const MEMORY_TOO: &str = "its auto-memory is left out too";
+
+#[test]
+fn skip_says_the_memory_goes_too() {
+    let h = ready();
+    fs::create_dir_all(projects(&h)).unwrap();
+    h.run(&["memory", "follow", projects(&h).to_str().unwrap()]);
+    let work = tempfile::tempdir().unwrap();
+    let real = work.path().canonicalize().unwrap();
+    let said = skipped(&h, &real);
+    assert!(said.contains(MEMORY_TOO), "{said}");
+    let archive = Path::new("_archive").join("working-memory");
+    assert!(said.contains(archive.to_str().unwrap()), "{said}");
+    // A folder in no repository has its own memory.
+    assert!(!said.contains("repository"), "{said}");
+    let status = h.run(&["transcripts", "status"]);
+    let line = format!("left out: {}", real.display());
+    assert!(status.lines().any(|l| l == line), "{status}");
+}
+
+#[test]
+fn skip_help_names_auto_memory() {
+    let said = Home::new().run(&["transcripts", "skip", "--help"]);
+    assert!(said.contains("auto-memory"), "{said}");
+}
+
+#[test]
+fn skip_with_no_notes_folder_still_says_memory_is_left_out() {
+    let h = Home::new();
+    let work = tempfile::tempdir().unwrap();
+    let before = skipped(&h, work.path());
+    h.init();
+    let unfollowed = skipped(&h, work.path());
+    fs::write(h.home.path().join("config/config.toml"), "not [ toml").unwrap();
+    let unreadable = skipped(&h, work.path());
+    for said in [before, unfollowed, unreadable] {
+        assert!(said.contains(MEMORY_TOO), "{said}");
+        assert!(!said.contains("_archive"), "{said}");
+    }
+}
+
+#[test]
+fn skipping_a_folder_inside_a_repository_says_its_memory_stays() {
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let repo = work.path().canonicalize().unwrap().join("kiln");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join("glazes")).unwrap();
+    let project = project_name(&repo);
+    let memory = projects(&h).join(&project).join("memory");
+    fs::create_dir_all(&memory).unwrap();
+    fs::write(memory.join("one.md"), "---\nname: one\n---\n").unwrap();
+    h.run(&["memory", "follow", projects(&h).to_str().unwrap()]);
+    let said = skipped(&h, &repo.join("glazes"));
+    let stays = format!("kept with the repository {}", repo.display());
+    assert!(said.contains(&stays), "{said}");
+    h.run(&["memory", "run"]);
+    let copy = h.vault.path().join("working-memory").join(&project);
+    assert!(copy.join("one.md").is_file());
 }

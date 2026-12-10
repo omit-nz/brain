@@ -1447,3 +1447,24 @@ fn a_skip_list_that_is_not_a_file_copies_nothing() {
     assert!(!out.status.success(), "{out:?}");
     assert_eq!(copy(&h, "two"), None);
 }
+
+#[test]
+fn a_memory_kept_under_another_config_folder_is_never_copied() {
+    let h = Home::new();
+    h.init();
+    let followed = h.user.path().join(".claude/projects");
+    let other = h.user.path().join(".claude-other");
+    for (root, name) in [(&followed, "here"), (&other.join("projects"), "there")] {
+        let memory = root.join("-proj/memory");
+        fs::create_dir_all(&memory).unwrap();
+        fs::write(memory.join(format!("{name}.md")), "---\nname: m\n---\n").unwrap();
+    }
+    h.run(&["memory", "follow", followed.to_str().unwrap()]);
+    h.brain()
+        .args(["memory", "run"])
+        .env("CLAUDE_CONFIG_DIR", &other)
+        .assert()
+        .success();
+    assert!(copy(&h, "here").is_some());
+    assert_eq!(copy(&h, "there"), None);
+}

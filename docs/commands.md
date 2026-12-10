@@ -16,7 +16,7 @@ For power users and scripts. Nobody needs one to use brain day to day.
 - `brain memory follow`, `brain memory run`, `brain memory unfollow`: follow Claude Code's auto-memory.
 - `brain memory trim on`, `brain memory trim off`, `brain memory trim undo`: keep followed memory indexes short enough to load, stop, or put every moved line back.
 - `brain transcripts status`, `brain transcripts on`, `brain transcripts off`, `brain transcripts pause`, `brain transcripts resume`: whether past sessions are read.
-- `brain transcripts keep`, `brain transcripts skip`, `brain transcripts unskip`, `brain transcripts agents`: what of them is kept.
+- `brain transcripts keep`, `brain transcripts skip`, `brain transcripts unskip`, `brain transcripts agents`: what of them is kept. `skip` leaves a folder's auto-memory out too.
 - `brain transcripts run`, `brain transcripts search`, `brain transcripts reset`: read what is due now, search it, set the store aside.
 - `brain transcripts delete`: take a session or days out for good; it only says what it would take until `--apply`.
 - `brain import learning-loop`: copy another brain's notes in. A copy gets no review date until you say it is still true: then brain asks again in 90 days, or `[review] days` in `config.toml` (7 to 365).

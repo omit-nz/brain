@@ -10,11 +10,13 @@ use std::io::{BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use brain::brief::project_root;
 use brain::fence::{TITLE_CHARS, escape};
 pub use brain_index::sessions::{DAYS, Switch as Recorded};
 use brain_index::sessions::{
     Deleted, Newer, Removed, Sessions, Settings, Switch, Taken, Which, day_of, under,
 };
+use brain_note::Vault;
 use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, archive_name, is_link, rename_within, write_atomic};
@@ -24,6 +26,7 @@ use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::cli::{self, plural};
+use crate::config::Config;
 use crate::out::terminal;
 
 /// How much of the session files one pass reads: whole files until this is passed.
@@ -68,7 +71,8 @@ pub enum TranscriptsAction {
     Resume,
     /// Keep this many days of sessions (7 to 365).
     Keep { days: u16 },
-    /// Leave out the sessions of a folder and everything under it, and drop what it gave.
+    /// Leave out the sessions and auto-memory of a folder and everything under it, and drop
+    /// what its sessions gave.
     Skip { folder: PathBuf },
     /// Read a left out folder again.
     Unskip { folder: PathBuf },
@@ -501,8 +505,9 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
         TranscriptsAction::Skip { folder } => {
             let removed = leave_out(&mut store, &folder)?;
             let said = format!(
-                "left out from now on; {} dropped.",
-                plural(removed.exchanges, "exchange")
+                "left out from now on; {} dropped.\n{}",
+                plural(removed.exchanges, "exchange"),
+                memory_said(dirs, &folder)?
             );
             with_log_kept(said, removed.log_kept)
         }
@@ -537,6 +542,42 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
     };
     println!("{}", terminal(&said));
     Ok(())
+}
+
+/// What `skip` says of the folder's auto-memory. The skip is stored by now, so a config or notes
+/// folder that cannot be read only leaves the archive unnamed.
+fn memory_said(dirs: &Dirs, folder: &Path) -> anyhow::Result<String> {
+    let mut said = "its auto-memory is left out too".to_string();
+    let archive = Config::find(dirs)
+        .ok()
+        .flatten()
+        .filter(|config| config.memory.projects.is_some())
+        .and_then(|config| Vault::open(&config.vault).ok())
+        .map(|vault| {
+            let layout = &vault.layout;
+            vault.root.join(&layout.archive).join(&layout.memory)
+        });
+    if let Some(archive) = archive {
+        said.push_str(&format!(
+            "; copies already made move to {} at the next pass and stay there until you remove \
+             them",
+            archive.display()
+        ));
+    }
+    said.push('.');
+    // Claude Code keeps one memory for a whole repository, wherever in it the session is.
+    let given = std::path::absolute(folder)?;
+    let folder = given.canonicalize().unwrap_or(given);
+    let root = project_root(&folder);
+    if root != folder {
+        said.push_str(&format!(
+            "\nClaude Code's memory for {} is kept with the repository {}, so that memory stays; \
+             leave out the repository to leave it out.",
+            folder.display(),
+            root.display()
+        ));
+    }
+    Ok(said)
 }
 
 fn with_log_kept(said: String, log_kept: bool) -> String {

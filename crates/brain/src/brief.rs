@@ -178,7 +178,7 @@ fn loaded_already(folder: &Path, hook: &Value) -> bool {
 }
 
 /// The main repository `cwd` is in, a worktree's `.git` file naming it, or `cwd` outside one.
-pub(crate) fn project_root(cwd: &Path) -> PathBuf {
+pub fn project_root(cwd: &Path) -> PathBuf {
     for dir in cwd.ancestors() {
         let git = dir.join(".git");
         if git.is_dir() {

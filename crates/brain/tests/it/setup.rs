@@ -888,7 +888,7 @@ fn guided_asks_about_sessions_before_any_is_read() {
         at("Send the day's usage counts to omit?"),
         at("Read past Claude Code sessions? (on/off) [on]"),
         at("Days of sessions to keep (7 to 365) [90]"),
-        at("Folders to leave out, separated by commas []"),
+        at("Folders to leave out of sessions and auto-memory, separated by commas []"),
         at("Also read what agents said? 0 agent files (on/off) [off]"),
     ];
     assert!(order.is_sorted(), "{said}");
