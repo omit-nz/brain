@@ -6,15 +6,19 @@ mod parse;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::BufReader;
+use std::io::{BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use brain::brief::project_root;
 use brain::fence::{TITLE_CHARS, escape};
-pub use brain_index::sessions::{DAYS, Switch as Recorded};
+pub use brain_index::sessions::{DAYS, Switch as Recorded, project_name, project_under};
 use brain_index::sessions::{
     Deleted, Newer, Removed, Sessions, Settings, Switch, Taken, Which, day_of, under,
 };
+use brain_note::Vault;
+use brain_note::memory_trim::is_memory;
+use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, archive_name, is_link, rename_within, write_atomic};
 use clap::{Args, Subcommand};
@@ -23,6 +27,8 @@ use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::cli::{self, plural};
+use crate::config::Config;
+use crate::import::left_out_by;
 use crate::out::terminal;
 
 /// How much of the session files one pass reads: whole files until this is passed.
@@ -67,7 +73,8 @@ pub enum TranscriptsAction {
     Resume,
     /// Keep this many days of sessions (7 to 365).
     Keep { days: u16 },
-    /// Leave out the sessions of a folder and everything under it, and drop what it gave.
+    /// Leave out the sessions and auto-memory of a folder and everything under it, and drop
+    /// what its sessions gave.
     Skip { folder: PathBuf },
     /// Read a left out folder again.
     Unskip { folder: PathBuf },
@@ -116,6 +123,24 @@ pub fn open(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Sessions> {
     let path = dirs.data.join(STORE);
     Sessions::open(&path, now, env!("CARGO_PKG_VERSION"))
         .with_context(|| format!("opening {}", path.display()))
+}
+
+/// The folders left out, of sessions and auto-memory alike. A store never made leaves nothing
+/// out, and is not made here.
+pub fn left_out(dirs: &Dirs) -> anyhow::Result<Vec<PathBuf>> {
+    let path = dirs.data.join(STORE);
+    let store = Sessions::open_existing(&path, SystemClock.now(), env!("CARGO_PKG_VERSION"))
+        .with_context(|| format!("opening {}", path.display()))?;
+    match store {
+        Some(store) => store.skipped(),
+        None if path
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == ErrorKind::NotFound) =>
+        {
+            Ok(Vec::new())
+        }
+        None => bail!("{} is not a file brain can read", path.display()),
+    }
 }
 
 /// The store, for where the person last typed: `None` while reading is off or paused, and when
@@ -482,8 +507,9 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
         TranscriptsAction::Skip { folder } => {
             let removed = leave_out(&mut store, &folder)?;
             let said = format!(
-                "left out from now on; {} dropped.",
-                plural(removed.exchanges, "exchange")
+                "left out from now on; {} dropped.\n{}",
+                plural(removed.exchanges, "exchange"),
+                memory_said(dirs, &folder, &store.skipped()?)?
             );
             with_log_kept(said, removed.log_kept)
         }
@@ -518,6 +544,96 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
     };
     println!("{}", terminal(&said));
     Ok(())
+}
+
+/// What `skip` says of the folder's auto-memory. The skip is stored by now, so a config or notes
+/// folder that cannot be read only leaves the archive unnamed.
+fn memory_said(dirs: &Dirs, folder: &Path, left_out: &[PathBuf]) -> anyhow::Result<String> {
+    // Claude Code keeps one memory for a whole repository, wherever in it the session is.
+    let named = spellings(folder)?;
+    let given = std::path::absolute(folder)?;
+    let real = real_spellings(&given).into_iter().next().unwrap_or(given);
+    let root = project_root(&real);
+    let project = project_name(&root);
+    let stays = root != real && !left_out.iter().any(|f| project_under(&project, f));
+    let config = Config::find(dirs).ok().flatten();
+    let followed = config.as_ref().and_then(|c| c.memory.projects.clone());
+    let mut said = if stays {
+        format!(
+            "Claude Code's memory for {} is kept with the repository {}, so that memory stays; \
+             leave out the repository to leave it out.",
+            real.display(),
+            root.display()
+        )
+    } else {
+        let mut said = "its auto-memory is left out too".to_string();
+        let archive = config
+            .filter(|_| followed.is_some())
+            .and_then(|config| Vault::open(&config.vault).ok())
+            .map(|vault| {
+                let layout = &vault.layout;
+                vault.root.join(&layout.archive).join(&layout.memory)
+            });
+        if let Some(archive) = archive {
+            said.push_str(&format!(
+                "; copies brain made from the folder it follows, and you have not edited, move to \
+                 {} at the next pass and stay there until you remove them",
+                archive.display()
+            ));
+        }
+        said.push('.');
+        said
+    };
+    // The reply speaks of the folder's own memory only where that goes.
+    let spoken_of: &[PathBuf] = if stays { &[] } else { &named };
+    if let Some(line) = followed.and_then(|f| also_left_out(&f, &named, spoken_of)) {
+        said.push('\n');
+        said.push_str(&line);
+    }
+    Ok(said)
+}
+
+/// The line naming what of the followed memory leaving `folders` out takes in, beside the own
+/// projects of `spoken_of`: the folders below, any a dash makes read like one, and any whose
+/// memory, or one file of it, is a link into one of those.
+fn also_left_out(followed: &Path, folders: &[PathBuf], spoken_of: &[PathBuf]) -> Option<String> {
+    let from = followed.canonicalize().ok()?;
+    let mut names: Vec<String> = fs::read_dir(&from)
+        .ok()?
+        .flatten()
+        .flat_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let memory = entry.path().join("memory");
+            if !memory.is_dir() || spoken_of.iter().any(|f| project_name(f) == name) {
+                Vec::new()
+            } else if left_out_by(&from, &name, &memory, folders).is_some() {
+                vec![name]
+            } else if is_link(&entry.path()) || is_link(&memory) {
+                // The pass reads no file behind a link, so none of them is one it archives.
+                Vec::new()
+            } else {
+                linked_into(&from, &name, &memory, folders)
+            }
+        })
+        .collect();
+    names.sort();
+    (!names.is_empty()).then(|| format!("also left out: the memory of {}.", names.join(", ")))
+}
+
+/// The `<project>/<file>` of each memory file in `memory` that is a link into a left out project.
+fn linked_into(from: &Path, name: &str, memory: &Path, folders: &[PathBuf]) -> Vec<String> {
+    fs::read_dir(memory)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            (is_memory(&file)
+                && is_link(&entry.path())
+                && left_out_by(from, name, &entry.path(), folders).is_some())
+            .then(|| format!("{name}/{file}"))
+        })
+        .collect()
 }
 
 fn with_log_kept(said: String, log_kept: bool) -> String {
@@ -695,11 +811,12 @@ pub struct Choices {
 }
 
 /// Stores what setup chose, everything before the switch, so no pass reads what was just left
-/// out, and says what comes of it.
+/// out, and says what comes of it. `followed` is the folder whose memory is copied, if one is.
 pub fn choose(
     dirs: &Dirs,
     now: Timestamp,
     projects: &Path,
+    followed: Option<&Path>,
     choices: &Choices,
 ) -> anyhow::Result<String> {
     let mut store = open(dirs, now)?;
@@ -707,9 +824,15 @@ pub fn choose(
         store.set_days(days)?;
     }
     let mut log_kept = false;
+    let mut named = Vec::new();
     for folder in &choices.leave_out {
         log_kept |= leave_out(&mut store, folder)?.log_kept;
+        named.extend(spellings(folder)?);
     }
+    let taken = followed
+        .and_then(|f| also_left_out(f, &named, &named))
+        .map(|line| format!("\n{line}"))
+        .unwrap_or_default();
     match choices.agents {
         // Ticked already: nothing new to read the files again for.
         Some(cli::Switch::On) if store.settings()?.agents => {}
@@ -724,7 +847,7 @@ pub fn choose(
     let settings = store.settings()?;
     if settings.switch != Some(Switch::On) {
         let said = "Past sessions: not read; `brain transcripts on` reads them.";
-        return Ok(with_log_kept(said.into(), log_kept));
+        return Ok(with_log_kept(format!("{said}{taken}"), log_kept));
     }
     let mut line = format!(
         "Past sessions: the last {} days are read, newest first, while brain's daemon runs. \
@@ -737,6 +860,7 @@ pub fn choose(
             plural(agent_files(projects), "agent file")
         ));
     }
+    line.push_str(&taken);
     Ok(with_log_kept(line, log_kept))
 }
 
@@ -771,17 +895,24 @@ fn switch_agents(store: &mut Sessions, switch: cli::Switch) -> anyhow::Result<Re
 fn spellings(folder: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let given = std::path::absolute(folder)?;
     let mut out = vec![given.clone()];
-    if let Ok(real) = given.canonicalize() {
-        // Windows resolves to a verbatim path, which no session records; without the prefix it
-        // carries the case the folder has on disk.
-        let plain = real.to_str().and_then(plain).map(PathBuf::from);
-        for spelling in plain.into_iter().chain([real]) {
-            if !out.contains(&spelling) {
-                out.push(spelling);
-            }
+    for spelling in real_spellings(&given) {
+        if !out.contains(&spelling) {
+            out.push(spelling);
         }
     }
     Ok(out)
+}
+
+/// The spellings of the folder `given` leads to, the one to say first; none for a folder that is
+/// not there.
+fn real_spellings(given: &Path) -> Vec<PathBuf> {
+    let Ok(real) = given.canonicalize() else {
+        return Vec::new();
+    };
+    // Windows resolves to a verbatim path, which no session records; without the prefix it
+    // carries the case the folder has on disk.
+    let plain = real.to_str().and_then(plain).map(PathBuf::from);
+    plain.into_iter().chain([real]).collect()
 }
 
 /// A Windows verbatim path as it is written elsewhere.

@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
+use brain_index::sessions::project_name;
+
 use super::Home;
 
 const PROJECT: &str = "-some-project";
@@ -17,8 +19,12 @@ struct Claude {
 
 impl Claude {
     fn new(n: usize) -> Claude {
+        Claude::named(n, PROJECT)
+    }
+
+    fn named(n: usize, project: &str) -> Claude {
         let projects = tempfile::tempdir().unwrap();
-        let dir = projects.path().join(PROJECT).join("memory");
+        let dir = projects.path().join(project).join("memory");
         fs::create_dir_all(&dir).unwrap();
         let mut index = String::new();
         for i in 0..n {
@@ -191,6 +197,63 @@ fn an_index_that_holds_a_key_is_left_alone_and_never_copied() {
     assert!(!said.contains(&key), "{said}");
     assert_eq!(claude.read("MEMORY.md").unwrap(), index);
     assert!(!h.home.path().join("data/memory-trim").exists());
+}
+
+#[test]
+fn a_left_out_project_is_never_trimmed() {
+    let work = tempfile::tempdir().unwrap();
+    let project = project_name(&work.path().canonicalize().unwrap());
+    let claude = Claude::named(200, &project);
+    let h = claude.followed();
+    h.run(&["transcripts", "skip", work.path().to_str().unwrap()]);
+    h.run(&["memory", "trim", "on"]);
+    let index = claude
+        .projects
+        .path()
+        .join(&project)
+        .join("memory/MEMORY.md");
+    assert_eq!(fs::read_to_string(index).unwrap(), claude.index);
+    assert!(
+        !h.home
+            .path()
+            .join("data/memory-trim")
+            .join(&project)
+            .exists()
+    );
+}
+
+#[test]
+fn an_unreadable_skip_list_trims_nothing() {
+    let claude = Claude::new(200);
+    let h = claude.followed();
+    fs::write(h.home.path().join("data/transcripts.db"), "not a database").unwrap();
+    let out = h.brain().args(["memory", "trim", "on"]).output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(claude.read("MEMORY.md").unwrap(), claude.index);
+    assert!(!h.home.path().join("data/memory-trim").exists());
+}
+
+#[test]
+fn on_and_undo_name_a_left_out_project_and_leave_it() {
+    let work = tempfile::tempdir().unwrap();
+    let project = project_name(&work.path().canonicalize().unwrap());
+    let claude = Claude::named(200, &project);
+    let index = claude
+        .projects
+        .path()
+        .join(&project)
+        .join("memory/MEMORY.md");
+    let h = claude.followed();
+    h.run(&["memory", "trim", "on"]);
+    let moved = fs::read_to_string(&index).unwrap();
+    assert_ne!(moved, claude.index);
+    h.run(&["transcripts", "skip", work.path().to_str().unwrap()]);
+    let line = format!("memory trim: left alone: {project}: left out: ");
+    for args in [["memory", "trim", "undo"], ["memory", "trim", "on"]] {
+        let said = h.run(&args);
+        assert!(said.contains(&line), "{said}");
+        assert_eq!(fs::read_to_string(&index).unwrap(), moved);
+    }
 }
 
 #[cfg(unix)]

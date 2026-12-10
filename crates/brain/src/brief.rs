@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use brain_index::Index;
+use brain_index::sessions::project_name;
 use brain_index::store::{Door, Updating};
 use brain_platform::fs::is_link;
 use brain_reflex::{Cx, Point, Standing};
@@ -166,13 +167,8 @@ fn loaded_already(folder: &Path, hook: &Value) -> bool {
         .into_iter()
         .flatten()
         .any(|root| {
-            let name: String = root
-                .to_string_lossy()
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                .collect();
             projects
-                .join(name)
+                .join(project_name(&root))
                 .join("memory")
                 .canonicalize()
                 .ok()
@@ -182,7 +178,7 @@ fn loaded_already(folder: &Path, hook: &Value) -> bool {
 }
 
 /// The main repository `cwd` is in, a worktree's `.git` file naming it, or `cwd` outside one.
-fn project_root(cwd: &Path) -> PathBuf {
+pub fn project_root(cwd: &Path) -> PathBuf {
     for dir in cwd.ancestors() {
         let git = dir.join(".git");
         if git.is_dir() {

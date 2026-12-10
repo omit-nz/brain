@@ -356,8 +356,8 @@ impl Archive {
 /// What `status` says of `n` archived copies.
 pub fn archived_line(n: usize) -> String {
     match n {
-        1 => "1 followed memory is gone from Claude Code and out of search; it comes back if its file does".into(),
-        n => format!("{n} followed memories are gone from Claude Code and out of search; they come back if their files do"),
+        1 => "1 followed memory is gone from Claude Code or left out, and out of search; it comes back when it is followed again".into(),
+        n => format!("{n} followed memories are gone from Claude Code or left out, and out of search; they come back when they are followed again"),
     }
 }
 

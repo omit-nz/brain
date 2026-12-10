@@ -836,6 +836,9 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
             .map(|(k, why)| format!("skipped: {k}: {why}")),
     );
     println!("{}", terminal(&lines.join("\n")));
+    if let Some(why) = done.lost {
+        anyhow::bail!("{why}");
+    }
     Ok(())
 }
 
@@ -1988,6 +1991,7 @@ fn import_learning_loop(
         Some(Lock::acquire(&dirs.data.join(import::LOCK))?)
     };
     let mut ledger = Ledger::load(dirs)?;
+    let left_out = sessions::left_out(dirs)?;
     // Held through the copy too, so a daemon started mid-import waits for it.
     let lock = if a.dry_run {
         None
@@ -1997,13 +2001,21 @@ fn import_learning_loop(
     let of = VaultId::of(dirs, &dst)?;
     let (plan, written) = if a.dry_run {
         (
-            import::plan(&src, a.memory.as_deref(), &dst, &of, &ledger)?,
+            import::plan(&src, a.memory.as_deref(), &dst, &of, &ledger, &left_out)?,
             Vec::new(),
         )
     } else {
         // The ledger already holds every copy written before a failure; keeping it lets the next
         // run see those copies as its own instead of as conflicts.
-        match import::apply(&src, a.memory.as_deref(), &dst, &of, &mut ledger, &w) {
+        match import::apply(
+            &src,
+            a.memory.as_deref(),
+            &dst,
+            &of,
+            &mut ledger,
+            &w,
+            &left_out,
+        ) {
             Ok(applied) => applied,
             Err(e) => {
                 ledger.save(dirs)?;

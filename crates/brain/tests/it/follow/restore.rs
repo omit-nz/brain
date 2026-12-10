@@ -525,7 +525,7 @@ fn status_counts_what_is_archived() {
     archive_one(&h, &p);
     let said = h.run(&["status"]);
     assert!(
-        said.contains("1 followed memory is gone from Claude Code and out of search"),
+        said.contains("1 followed memory is gone from Claude Code or left out, and out of search"),
         "{said}"
     );
     assert_eq!(h.json(&["status", "--json"])["memories_archived"], 1);
