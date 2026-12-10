@@ -426,11 +426,17 @@ fn sources(
     src: &Vault,
     memory: Option<&Path>,
     dst: &Vault,
+    left_out: &[PathBuf],
     skipped: &mut Vec<(String, Skip)>,
 ) -> anyhow::Result<Vec<Source>> {
     let mut out = vault::sources(src, skipped);
     if let Some(root) = memory {
-        out.extend(memory::sources(root, &dst.layout.memory, skipped)?);
+        out.extend(memory::sources(
+            root,
+            &dst.layout.memory,
+            left_out,
+            skipped,
+        )?);
     }
     Ok(out)
 }
@@ -444,9 +450,10 @@ fn classify(
     dst: &Vault,
     of: &VaultId,
     ledger: &Ledger,
+    left_out: &[PathBuf],
 ) -> anyhow::Result<(ImportPlan, Vec<Todo>)> {
     let mut plan = ImportPlan::default();
-    let all = sources(src, memory, dst, &mut plan.skipped)?;
+    let all = sources(src, memory, dst, left_out, &mut plan.skipped)?;
     let todo = classify_sources(all, dst, of, ledger, &mut plan);
     Ok((plan, todo))
 }
@@ -508,8 +515,9 @@ pub fn plan(
     dst: &Vault,
     of: &VaultId,
     ledger: &Ledger,
+    left_out: &[PathBuf],
 ) -> anyhow::Result<ImportPlan> {
-    Ok(classify(src, memory, dst, of, ledger)?.0)
+    Ok(classify(src, memory, dst, of, ledger, left_out)?.0)
 }
 
 /// Classifies, then writes every new and updated copy, each with its id, and records it in the
@@ -523,9 +531,10 @@ pub fn apply(
     of: &VaultId,
     ledger: &mut Ledger,
     w: &Written<'_>,
+    left_out: &[PathBuf],
 ) -> anyhow::Result<(ImportPlan, Vec<String>)> {
     let mut plan = ImportPlan::default();
-    let all = sources(src, memory, dst, &mut plan.skipped)?;
+    let all = sources(src, memory, dst, left_out, &mut plan.skipped)?;
     // A record from before the ledger kept where a source was found learns it here.
     for s in &all {
         let present = dst.root.join(&s.dst_rel).is_file();

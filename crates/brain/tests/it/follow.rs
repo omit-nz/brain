@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use brain_index::sessions::project_name;
 use brain_platform::fs::Lock;
 
 use super::Home;
@@ -32,11 +33,22 @@ impl Projects {
     }
 
     fn file(&self, name: &str) -> PathBuf {
-        self.path().join("-proj/memory").join(format!("{name}.md"))
+        self.file_in("-proj", name)
+    }
+
+    fn file_in(&self, project: &str, name: &str) -> PathBuf {
+        self.path()
+            .join(project)
+            .join("memory")
+            .join(format!("{name}.md"))
     }
 
     fn write(&self, name: &str, text: &str) {
-        let p = self.file(name);
+        self.write_in("-proj", name, text);
+    }
+
+    fn write_in(&self, project: &str, name: &str, text: &str) {
+        let p = self.file_in(project, name);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(
             p,
@@ -51,19 +63,33 @@ impl Projects {
 }
 
 fn copy_path(vault: &Path, name: &str) -> PathBuf {
+    copy_path_in(vault, "-proj", name)
+}
+
+fn copy_path_in(vault: &Path, project: &str, name: &str) -> PathBuf {
     vault
-        .join("working-memory/-proj")
+        .join("working-memory")
+        .join(project)
         .join(format!("{name}.md"))
 }
 
 fn copy(h: &Home, name: &str) -> Option<String> {
-    fs::read_to_string(copy_path(h.vault.path(), name)).ok()
+    copy_in(h, "-proj", name)
+}
+
+fn copy_in(h: &Home, project: &str, name: &str) -> Option<String> {
+    fs::read_to_string(copy_path_in(h.vault.path(), project, name)).ok()
 }
 
 fn archived(h: &Home, name: &str) -> bool {
+    archived_in(h, "-proj", name)
+}
+
+fn archived_in(h: &Home, project: &str, name: &str) -> bool {
     h.vault
         .path()
-        .join("_archive/working-memory/-proj")
+        .join("_archive/working-memory")
+        .join(project)
         .join(format!("{name}.md"))
         .exists()
 }
@@ -1205,4 +1231,101 @@ fn an_index_from_before_a_rule_change_drops_what_now_holds_a_key() {
         .unwrap();
     h.run(&["index"]);
     assert!(!h.run(&["search", "plover"]).contains("a.md"));
+}
+
+/// A real folder under `root`, and the name Claude Code would give its project.
+fn work_folder(root: &Path, rel: &str) -> (PathBuf, String) {
+    let folder = root.join(rel);
+    fs::create_dir_all(&folder).unwrap();
+    let name = project_name(&folder.canonicalize().unwrap());
+    (folder, name)
+}
+
+fn skip(h: &Home, folder: &Path) {
+    h.run(&["transcripts", "skip", folder.to_str().unwrap()]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_left_out_folder_gives_no_memory() {
+    let work = tempfile::tempdir().unwrap();
+    let (kiln, kiln_project) = work_folder(work.path(), "kiln");
+    let (_, below) = work_folder(work.path(), "kiln/glazes");
+    let (_, sibling) = work_folder(work.path(), "glaze");
+    let (h, p) = following(&[]);
+    for project in [&kiln_project, &below, &sibling] {
+        p.write_in(project, "one", "one first");
+    }
+    let link = work.path().join("by-link");
+    std::os::unix::fs::symlink(&kiln, &link).unwrap();
+    skip(&h, &link);
+    let said = pass(&h);
+    assert_eq!(copy_in(&h, &kiln_project, "one"), None);
+    assert_eq!(copy_in(&h, &below, "one"), None);
+    assert!(copy_in(&h, &sibling, "one").is_some());
+    let line = format!("skipped: memory/{kiln_project}: left out: ");
+    let folder = kiln.canonicalize().unwrap();
+    assert!(
+        said.lines()
+            .any(|l| l.starts_with(&line) && l.ends_with(folder.to_str().unwrap())),
+        "{said}"
+    );
+}
+
+#[test]
+fn an_import_leaves_out_a_left_out_folder() {
+    let work = tempfile::tempdir().unwrap();
+    let (kiln, kiln_project) = work_folder(work.path(), "kiln");
+    let h = Home::new();
+    h.init();
+    let p = Projects::new();
+    p.write_in(&kiln_project, "one", "one first");
+    p.write("two", "two first");
+    skip(&h, &kiln);
+    import(&h, p.path());
+    assert_eq!(copy_in(&h, &kiln_project, "one"), None);
+    assert!(copy(&h, "two").is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_left_out_project_is_reported_before_its_links() {
+    let work = tempfile::tempdir().unwrap();
+    let (kiln, linked) = work_folder(work.path(), "kiln");
+    let (shed, bare) = work_folder(work.path(), "shed");
+    let (h, p) = following(&["one"]);
+    fs::create_dir_all(p.path().join(&linked)).unwrap();
+    std::os::unix::fs::symlink(
+        p.path().join("-proj/memory"),
+        p.path().join(&linked).join("memory"),
+    )
+    .unwrap();
+    fs::create_dir_all(p.path().join(&bare)).unwrap();
+    skip(&h, &kiln);
+    skip(&h, &shed);
+    let said = pass(&h);
+    for project in [linked, bare] {
+        let line = format!("skipped: memory/{project}: left out: ");
+        assert!(said.lines().any(|l| l.starts_with(&line)), "{said}");
+    }
+    assert!(!said.contains("link:"), "{said}");
+}
+
+#[test]
+fn no_sessions_store_leaves_nothing_out_and_makes_none() {
+    let (h, p) = following(&[]);
+    p.write("one", "one first");
+    pass(&h);
+    assert!(copy(&h, "one").is_some());
+    assert!(!h.home.path().join("data/transcripts.db").exists());
+}
+
+#[test]
+fn an_unreadable_skip_list_copies_nothing() {
+    let (h, p) = following(&["one"]);
+    p.write("two", "two first");
+    fs::write(h.home.path().join("data/transcripts.db"), "not a database").unwrap();
+    let out = h.brain().args(["memory", "run"]).output().unwrap();
+    assert!(!out.status.success());
+    assert_eq!(copy(&h, "two"), None);
 }

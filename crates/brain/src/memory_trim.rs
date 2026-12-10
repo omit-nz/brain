@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use anyhow::Context;
+use brain_index::sessions::project_under;
 use brain_note::holds_secret;
 use brain_note::memory_trim::{self as trim, BrainFiles, Facts, Group, Plan};
 use brain_platform::clock::Clock;
@@ -24,6 +25,7 @@ use serde_json::json;
 
 use crate::config::Config;
 use crate::import::trim_facts;
+use crate::sessions::left_out;
 
 /// The person's answer. A file of its own, so a release that cannot read it changes no index.
 const STATE: &str = "memory-trim.json";
@@ -107,8 +109,10 @@ impl Pass {
     }
 }
 
-/// Each project under `followed` with a memory folder, none reached through a link.
-fn projects(followed: &Path) -> anyhow::Result<Vec<(String, PathBuf)>> {
+/// Each project under `followed` with a memory folder, none reached through a link and none under
+/// a folder the person left out.
+fn projects(dirs: &Dirs, followed: &Path) -> anyhow::Result<Vec<(String, PathBuf)>> {
+    let left_out = left_out(dirs)?;
     let mut out = Vec::new();
     let read = fs::read_dir(followed).with_context(|| format!("reading {}", followed.display()))?;
     for entry in read {
@@ -117,8 +121,10 @@ fn projects(followed: &Path) -> anyhow::Result<Vec<(String, PathBuf)>> {
         if is_link(&project) || is_link(&dir) || !dir.is_dir() {
             continue;
         }
-        let name = project.file_name().unwrap_or_default();
-        out.push((name.to_string_lossy().into_owned(), dir));
+        let name = project.file_name().unwrap_or_default().to_string_lossy();
+        if !left_out.iter().any(|folder| project_under(&name, folder)) {
+            out.push((name.into_owned(), dir));
+        }
     }
     out.sort();
     Ok(out)
@@ -262,7 +268,7 @@ fn pass(
     how: impl Fn(&Path, &str, &BrainFiles) -> Option<Plan>,
 ) -> anyhow::Result<Pass> {
     let mut out = Pass::default();
-    for (project, dir) in projects(followed)? {
+    for (project, dir) in projects(dirs, followed)? {
         let (index, files) = match open(&dir) {
             Ok(Some(read)) => read,
             Ok(None) => continue,
@@ -329,8 +335,8 @@ fn planned(dir: &Path, index: &str, files: &BrainFiles) -> Option<Plan> {
 }
 
 /// Whether a pass would move a line out of any project's index.
-fn any_to_move(followed: &Path) -> anyhow::Result<bool> {
-    Ok(projects(followed)?.iter().any(|(_, dir)| {
+fn any_to_move(dirs: &Dirs, followed: &Path) -> anyhow::Result<bool> {
+    Ok(projects(dirs, followed)?.iter().any(|(_, dir)| {
         let Ok(Some((index, files))) = open(dir) else {
             return false;
         };
@@ -404,7 +410,7 @@ impl Trimmer {
             && !self.no_window
             && !another_window
             && due
-            && any_to_move(&followed)?
+            && any_to_move(dirs, &followed)?
         {
             state.asked_at = Some(now);
             state.save(dirs)?;

@@ -15,6 +15,7 @@ pub use brain_index::sessions::{DAYS, Switch as Recorded};
 use brain_index::sessions::{
     Deleted, Newer, Removed, Sessions, Settings, Switch, Taken, Which, day_of, under,
 };
+use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, archive_name, is_link, rename_within, write_atomic};
 use clap::{Args, Subcommand};
@@ -116,6 +117,15 @@ pub fn open(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Sessions> {
     let path = dirs.data.join(STORE);
     Sessions::open(&path, now, env!("CARGO_PKG_VERSION"))
         .with_context(|| format!("opening {}", path.display()))
+}
+
+/// The folders left out, of sessions and auto-memory alike. A store never made leaves nothing
+/// out, and is not made here.
+pub fn left_out(dirs: &Dirs) -> anyhow::Result<Vec<PathBuf>> {
+    let path = dirs.data.join(STORE);
+    let store = Sessions::open_existing(&path, SystemClock.now(), env!("CARGO_PKG_VERSION"))
+        .with_context(|| format!("opening {}", path.display()))?;
+    store.map_or_else(|| Ok(Vec::new()), |store| store.skipped())
 }
 
 /// The store, for where the person last typed: `None` while reading is off or paused, and when

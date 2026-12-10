@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use brain_index::sessions::project_under;
 use brain_note::memory_trim::{Facts, Group, is_memory};
 use brain_note::{
     Frontmatter, Kind, MAX_NOTE_BYTES, Skip, Split, Value, WITHHELD, holds_secret, text_of,
@@ -13,19 +14,12 @@ use brain_platform::fs::is_link;
 use super::{Source, Written, follow::source_of};
 
 /// Every memory file to import, in a stable order. A project or memory folder that is a link is
-/// skipped as one, so a tree reached twice is read once.
-/// Whether a project under `root` holds a memory file, by names alone.
-pub fn any(root: &Path) -> bool {
-    let listed = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
-    listed(root).any(|project| {
-        listed(&project.path().join("memory"))
-            .any(|file| is_memory(&file.file_name().to_string_lossy()))
-    })
-}
-
+/// skipped as one, so a tree reached twice is read once. A project under a `left_out` folder is
+/// not read.
 pub fn sources(
     root: &Path,
     dst_folder: &Path,
+    left_out: &[PathBuf],
     skipped: &mut Vec<(String, Skip)>,
 ) -> anyhow::Result<Vec<Source>> {
     let mut out = Vec::new();
@@ -39,6 +33,10 @@ pub fn sources(
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
+        if let Some(folder) = left_out.iter().find(|f| project_under(&name, f)) {
+            skipped.push((format!("memory/{name}"), Skip::LeftOut(folder.clone())));
+            continue;
+        }
         let dir = project.join("memory");
         if is_link(&project) || is_link(&dir) {
             skipped.push((format!("memory/{name}"), Skip::Link));
@@ -95,6 +93,15 @@ pub fn sources(
         }
     }
     Ok(out)
+}
+
+/// Whether a project under `root` holds a memory file, by names alone.
+pub fn any(root: &Path) -> bool {
+    let listed = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
+    listed(root).any(|project| {
+        listed(&project.path().join("memory"))
+            .any(|file| is_memory(&file.file_name().to_string_lossy()))
+    })
 }
 
 fn kind_of(t: &str) -> Kind {

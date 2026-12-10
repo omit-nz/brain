@@ -102,7 +102,8 @@ pub fn sync(
         );
     }
     let mut skipped = Vec::new();
-    let all = memory::sources(followed, &vault.layout.memory, &mut skipped)?;
+    let left_out = crate::sessions::left_out(dirs)?;
+    let all = memory::sources(followed, &vault.layout.memory, &left_out, &mut skipped)?;
     let mut ledger = Ledger::load(dirs)?;
     let of = VaultId::of(dirs, vault)?;
     if all.is_empty() && ledger.holds_memory_of(followed, vault, &of) {
