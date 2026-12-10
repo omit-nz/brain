@@ -652,15 +652,24 @@ pub fn project_name(folder: &Path) -> String {
 pub fn project_under(project: &str, folder: &Path) -> bool {
     // The root is trimmed to nothing, so every project is below it.
     let folder = folder.to_string_lossy();
+    let mut stem = mapped(folder.trim_end_matches(std::path::is_separator));
+    // Claude Code keeps this much of a longer name and adds a suffix of its own.
+    stem.truncate(NAME_KEPT);
     !folder.is_empty()
         && project
-            .strip_prefix(&mapped(folder.trim_end_matches(std::path::is_separator)))
+            .strip_prefix(&stem)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
 }
 
+const NAME_KEPT: usize = 200;
+
 fn mapped(path: &str) -> String {
+    // One dash per UTF-16 unit, as Claude Code's own replacement counts them.
     path.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .flat_map(|c| match c.is_ascii_alphanumeric() {
+            true => std::iter::repeat_n(c, 1),
+            false => std::iter::repeat_n('-', c.len_utf16()),
+        })
         .collect()
 }
 

@@ -1330,3 +1330,21 @@ fn skip_with_a_missing_notes_folder_names_no_archive() {
     assert!(said.contains(MEMORY_TOO), "{said}");
     assert!(!said.contains("_archive"), "{said}");
 }
+
+/// A wide match is seen where the person leaves a folder out, not only at a pass.
+#[test]
+fn skip_names_the_other_projects_it_takes_in() {
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let kiln = work.path().canonicalize().unwrap().join("kiln");
+    fs::create_dir_all(&kiln).unwrap();
+    let own = project_name(&kiln);
+    for project in [own.clone(), format!("{own}-shed"), "-loom".to_string()] {
+        let memory = projects(&h).join(project).join("memory");
+        fs::create_dir_all(memory).unwrap();
+    }
+    h.run(&["memory", "follow", projects(&h).to_str().unwrap()]);
+    let said = skipped(&h, &kiln);
+    let line = format!("that takes in the projects: {own}-shed.");
+    assert!(said.lines().any(|l| l == line), "{said}");
+}

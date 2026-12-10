@@ -549,9 +549,7 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
 fn memory_said(dirs: &Dirs, folder: &Path, left_out: &[PathBuf]) -> anyhow::Result<String> {
     // Claude Code keeps one memory for a whole repository, wherever in it the session is.
     let given = std::path::absolute(folder)?;
-    let folder = given.canonicalize().map_or(given, |real| {
-        real.to_str().and_then(plain).map_or(real, PathBuf::from)
-    });
+    let folder = real_spellings(&given).into_iter().next().unwrap_or(given);
     let root = project_root(&folder);
     let project = project_name(&root);
     if root != folder && !left_out.iter().any(|f| project_under(&project, f)) {
@@ -563,10 +561,10 @@ fn memory_said(dirs: &Dirs, folder: &Path, left_out: &[PathBuf]) -> anyhow::Resu
         ));
     }
     let mut said = "its auto-memory is left out too".to_string();
-    let archive = Config::find(dirs)
-        .ok()
-        .flatten()
-        .filter(|config| config.memory.projects.is_some())
+    let config = Config::find(dirs).ok().flatten();
+    let followed = config.as_ref().and_then(|c| c.memory.projects.clone());
+    let archive = config
+        .filter(|_| followed.is_some())
         .and_then(|config| Vault::open(&config.vault).ok())
         .map(|vault| {
             let layout = &vault.layout;
@@ -580,7 +578,32 @@ fn memory_said(dirs: &Dirs, folder: &Path, left_out: &[PathBuf]) -> anyhow::Resu
         ));
     }
     said.push('.');
+    if let Some(followed) = followed {
+        let others = also_taken(&followed, &folder)?;
+        if !others.is_empty() {
+            said.push_str(&format!(
+                "\nthat takes in the projects: {}.",
+                others.join(", ")
+            ));
+        }
+    }
     Ok(said)
+}
+
+/// The followed projects with a memory that leaving `folder` out takes in beside its own: the
+/// folders below it, and any a dash makes read like one.
+fn also_taken(followed: &Path, folder: &Path) -> anyhow::Result<Vec<String>> {
+    let (own, spellings) = (project_name(folder), spellings(folder)?);
+    let mut out: Vec<String> = fs::read_dir(followed)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().join("memory").is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| *name != own && spellings.iter().any(|f| project_under(name, f)))
+        .collect();
+    out.sort();
+    Ok(out)
 }
 
 fn with_log_kept(said: String, log_kept: bool) -> String {
@@ -834,17 +857,24 @@ fn switch_agents(store: &mut Sessions, switch: cli::Switch) -> anyhow::Result<Re
 fn spellings(folder: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let given = std::path::absolute(folder)?;
     let mut out = vec![given.clone()];
-    if let Ok(real) = given.canonicalize() {
-        // Windows resolves to a verbatim path, which no session records; without the prefix it
-        // carries the case the folder has on disk.
-        let plain = real.to_str().and_then(plain).map(PathBuf::from);
-        for spelling in plain.into_iter().chain([real]) {
-            if !out.contains(&spelling) {
-                out.push(spelling);
-            }
+    for spelling in real_spellings(&given) {
+        if !out.contains(&spelling) {
+            out.push(spelling);
         }
     }
     Ok(out)
+}
+
+/// The spellings of the folder `given` leads to, the one to say first; none for a folder that is
+/// not there.
+fn real_spellings(given: &Path) -> Vec<PathBuf> {
+    let Ok(real) = given.canonicalize() else {
+        return Vec::new();
+    };
+    // Windows resolves to a verbatim path, which no session records; without the prefix it
+    // carries the case the folder has on disk.
+    let plain = real.to_str().and_then(plain).map(PathBuf::from);
+    plain.into_iter().chain([real]).collect()
 }
 
 /// A Windows verbatim path as it is written elsewhere.

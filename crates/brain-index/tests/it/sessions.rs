@@ -809,6 +809,8 @@ fn a_project_is_named_as_claude_code_names_it() {
         ("/work/kiln/", "-work-kiln"),
         // The root keeps its separator: Claude Code names its project `-`.
         ("/", "-"),
+        // Claude Code counts UTF-16 units: a character outside them all is two dashes.
+        ("/w/\u{1F600}kiln", "-w---kiln"),
     ] {
         assert_eq!(project_name(Path::new(folder)), name);
     }
@@ -825,6 +827,15 @@ fn a_project_belongs_to_its_folder_and_what_is_below_it() {
     assert!(!project_under("-work-kiln", Path::new("")));
     // The root leaves out every session, so every memory with it.
     assert!(project_under("-work-kiln", Path::new("/")));
+}
+
+#[test]
+fn a_name_claude_code_cut_short_is_still_left_out() {
+    // Past 200 characters it keeps the first 200 and adds a suffix of its own.
+    let folder = format!("/work/{}", "k".repeat(250));
+    let cut = format!("-work-{}-1a2b3c", "k".repeat(194));
+    assert!(project_under(&cut, Path::new(&folder)));
+    assert!(!project_under("-work-kk-1a2b3c", Path::new(&folder)));
 }
 
 #[test]

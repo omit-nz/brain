@@ -143,8 +143,10 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         leave_out: args.leave_out,
         agents: args.agent_sessions,
     };
+    // What is left out is left out of auto-memory too, so it is asked when that will be copied.
+    let copies = memory.map_or(follows_unasked, |m| matches!(m, Switch::On));
     // A store that cannot be read is named in the report, and nothing is asked or written of it.
-    let past = past_choices(dirs, clock, &home, &projects, guided, past);
+    let past = past_choices(dirs, clock, &home, &projects, guided, copies, past);
     // Asked last, so answers written for the questions before it still reach them.
     let review_days = match args.review_days {
         None if guided => ask_days(before.as_ref())?,
@@ -264,6 +266,7 @@ fn past_choices(
     home: &Path,
     projects: &Path,
     guided: bool,
+    memory: bool,
     given: Choices,
 ) -> anyhow::Result<Choices> {
     let before = sessions::recorded(dirs, clock.now())?;
@@ -280,10 +283,11 @@ fn past_choices(
         past.switch = answered.or((!said_no).then_some(Switch::On));
     }
     // The rest is asked only about what will be read.
-    if !guided || !matches!(past.switch, Some(Switch::On)) {
+    let sessions = matches!(past.switch, Some(Switch::On));
+    if !guided || !(sessions || memory) {
         return Ok(past);
     }
-    if past.days.is_none() {
+    if sessions && past.days.is_none() {
         let kept = before.as_ref().map_or(DAYS, |s| s.days).to_string();
         past.days = loop {
             match ask("Days of sessions to keep (7 to 365)", &kept)? {
@@ -308,7 +312,7 @@ fn past_choices(
             .map(|folder| typed(home, folder.into()))
             .collect();
     }
-    if past.agents.is_none() {
+    if sessions && past.agents.is_none() {
         let files = cli::plural(sessions::agent_files(projects), "agent file");
         past.agents = ask_switch(
             &format!("Also read what agents said? {files}"),

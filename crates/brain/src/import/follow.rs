@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::bail;
+use brain_index::sessions::project_under;
 use brain_note::{Skip, Split, Vault, is_withheld, rel_key};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{
@@ -102,8 +103,18 @@ pub fn sync(
         );
     }
     let mut skipped = Vec::new();
-    let left_out = crate::sessions::left_out(dirs)?;
-    let all = memory::sources(followed, &vault.layout.memory, &left_out, &mut skipped)?;
+    let folders = crate::sessions::left_out(dirs)?;
+    let all = memory::sources(followed, &vault.layout.memory, &folders, &mut skipped)?;
+    // A memory that is a link into a left out project is that project's.
+    for (key, why) in &mut skipped {
+        let target = matches!(why, Skip::Link)
+            .then(|| project_behind(followed, key))
+            .flatten();
+        let folder = target.and_then(|t| folders.iter().find(|f| project_under(&t, f)));
+        if let Some(folder) = folder {
+            *why = Skip::LeftOut(folder.clone());
+        }
+    }
     let mut ledger = Ledger::load(dirs)?;
     let of = VaultId::of(dirs, vault)?;
     // What each left out project's copies are keyed under.
@@ -112,11 +123,17 @@ pub fn sync(
         .filter(|(_, why)| matches!(why, Skip::LeftOut(_)))
         .map(|(key, _)| format!("{key}/"))
         .collect();
-    if all.is_empty() && ledger.holds_memory_of(followed, vault, &of, &left_out) {
-        bail!(
-            "{} holds no memory file, while brain has copies from it; nothing changed",
+    // A followed folder with none of what brain copied from it is taken for lost: nothing in it is
+    // gone. What the person left out is archived all the same, since that reads no source.
+    let lost = all.is_empty() && ledger.holds_memory_of(followed, vault, &of, &left_out);
+    let refusal = || {
+        anyhow::anyhow!(
+            "{} holds no memory file, while brain has copies from it; nothing changed for them",
             followed.display()
-        );
+        )
+    };
+    if lost && left_out.is_empty() {
+        return Err(refusal());
     }
     let found: Vec<String> = all.iter().map(|s| s.key.clone()).collect();
     let mut archive = Archive::load(dirs)?;
@@ -139,6 +156,7 @@ pub fn sync(
         .iter()
         .filter(|(key, _)| key.matches('/').count() == 1)
         .map(|(key, _)| format!("{key}/"))
+        .chain(lost.then(|| "memory/".to_string()))
         .collect();
     out.skipped
         .extend(skipped.into_iter().map(|(key, why)| (key, why.describe())));
@@ -245,6 +263,9 @@ pub fn sync(
         index(vault)?;
         settle(&mut ledger, vault, &written)?;
         ledger.save(dirs)?;
+    }
+    if lost {
+        return Err(refusal());
     }
     Ok(out)
 }

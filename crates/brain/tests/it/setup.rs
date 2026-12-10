@@ -1298,3 +1298,22 @@ fn an_obsidian_vault_with_no_notes_is_refused() {
     set.put(".obsidian/app.json", "{}");
     ran(&set, &["--auto"], "");
 }
+
+#[test]
+fn guided_asks_what_to_leave_out_when_only_memory_is_read() {
+    let h = Home::new();
+    fs::create_dir_all(h.user.path().join(".claude/projects")).unwrap();
+    // Name, folder, memory, usage, sessions, then the folders to leave out.
+    let input = format!("Ann Example\n\non\n\noff\n{}\n", work("loom"));
+    let said = ran(&h, &["--guided"], &input);
+    assert!(
+        said.contains("Folders to leave out of sessions and auto-memory"),
+        "{said}"
+    );
+    assert!(!said.contains("Days of sessions"), "{said}");
+    let status = h.run(&["transcripts", "status"]);
+    assert!(
+        status.contains(&format!("left out: {}", work("loom"))),
+        "{status}"
+    );
+}

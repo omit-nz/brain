@@ -1413,8 +1413,9 @@ fn a_vanished_folder_still_bails_beside_a_left_out_project() {
         assert!(!out.status.success(), "{out:?}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("holds no memory file"));
         assert!(copy(&h, "two").is_some());
-        // The bail changes nothing, the left out copies included.
-        assert!(copy_in(&h, &project, "one").is_some());
+        // What the person left out goes whatever else is missing.
+        assert_eq!(copy_in(&h, &project, "one"), None);
+        assert!(archived_in(&h, &project, "one"));
     }
 }
 
@@ -1482,4 +1483,23 @@ fn a_left_out_project_copied_from_another_followed_folder_stays() {
     skip(&h, &kiln);
     pass(&h);
     assert!(copy_in(&h, &project, "one").is_some());
+}
+
+/// A memory moved under a left out project and linked back is that project's.
+#[cfg(unix)]
+#[test]
+fn a_memory_linked_into_a_left_out_project_is_left_out_with_it() {
+    let work = tempfile::tempdir().unwrap();
+    let (kiln, project) = work_folder(work.path(), "kiln");
+    let (h, p) = following(&["one"]);
+    let moved = p.path().join(&project).join("memory");
+    fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    fs::rename(p.path().join("-proj/memory"), &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, p.path().join("-proj/memory")).unwrap();
+    p.write_in("-other", "two", "two first");
+    skip(&h, &kiln);
+    let said = pass(&h);
+    assert_eq!(copy(&h, "one"), None, "{said}");
+    assert!(archived(&h, "one"));
+    assert!(said.contains("memory/-proj: left out: "), "{said}");
 }
