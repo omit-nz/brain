@@ -1308,7 +1308,7 @@ fn setup_names_what_leaving_a_folder_out_takes_in() {
     let shed = format!("{}-shed", project_name(Path::new(&kiln)));
     fs::create_dir_all(followed.join(&shed).join("memory")).unwrap();
     let said = ran(&h, &["--auto", "--leave-out", &kiln], "");
-    let line = format!("also left out: the memory of the projects {shed}.");
+    let line = format!("also left out: the memory of {shed}.");
     assert!(said.lines().any(|l| l == line), "{said}");
 }
 

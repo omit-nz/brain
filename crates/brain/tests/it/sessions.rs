@@ -1345,7 +1345,7 @@ fn skip_names_the_other_projects_it_takes_in() {
     }
     h.run(&["memory", "follow", projects(&h).to_str().unwrap()]);
     let said = skipped(&h, &kiln);
-    let line = format!("also left out: the memory of the projects {own}-shed.");
+    let line = format!("also left out: the memory of {own}-shed.");
     assert!(said.lines().any(|l| l == line), "{said}");
 }
 
@@ -1358,7 +1358,7 @@ fn memories(h: &Home, names: &[&str]) {
 }
 
 fn takes_in(said: &str, names: &str) -> bool {
-    let line = format!("also left out: the memory of the projects {names}.");
+    let line = format!("also left out: the memory of {names}.");
     said.lines().any(|l| l == line)
 }
 
@@ -1383,11 +1383,13 @@ fn skipping_a_folder_inside_a_repository_names_what_it_takes_in() {
     let repo = work.path().canonicalize().unwrap().join("repo");
     fs::create_dir_all(repo.join(".git")).unwrap();
     fs::create_dir_all(repo.join("kiln")).unwrap();
-    let nested = format!("{}-lib", project_name(&repo.join("kiln")));
-    memories(&h, &[&project_name(&repo), &nested]);
+    // The folder's own project, if it has one, is not the repository's memory that stays.
+    let own = project_name(&repo.join("kiln"));
+    let nested = format!("{own}-lib");
+    memories(&h, &[&project_name(&repo), &own, &nested]);
     let said = skipped(&h, &repo.join("kiln"));
     assert!(said.contains("that memory stays"), "{said}");
-    assert!(takes_in(&said, &nested), "{said}");
+    assert!(takes_in(&said, &format!("{own}, {nested}")), "{said}");
 }
 
 #[cfg(unix)]
@@ -1406,19 +1408,41 @@ fn skipping_a_folder_names_a_project_whose_memory_is_a_link_into_it() {
     assert!(takes_in(&said, "-loom"), "{said}");
 }
 
-/// A name past what Claude Code keeps is the folder's own, and its repository's.
+/// Past what Claude Code keeps of a name, the folder's own project cannot be told from another
+/// that shares it, so each is named.
 #[test]
-fn skipping_a_very_long_folder_names_only_others() {
+fn skipping_a_very_long_folder_names_every_project_sharing_its_name() {
     let h = ready();
     let work = tempfile::tempdir().unwrap();
     let repo = work.path().canonicalize().unwrap().join("k".repeat(210));
     fs::create_dir_all(repo.join(".git")).unwrap();
     fs::create_dir_all(repo.join("glazes")).unwrap();
-    let own = format!("{}-1a2b3c", project_name(&repo));
-    memories(&h, &[&own]);
+    let kept = project_name(&repo);
+    let (own, sibling) = (format!("{kept}-1a2b3c"), format!("{kept}-9z8y7x"));
+    memories(&h, &[&own, &sibling]);
     let said = skipped(&h, &repo);
-    assert!(!said.contains("also left out"), "{said}");
+    assert!(takes_in(&said, &format!("{own}, {sibling}")), "{said}");
     let said = skipped(&h, &repo.join("glazes"));
     assert!(said.contains(MEMORY_TOO), "{said}");
     assert!(!said.contains("stays;"), "{said}");
+}
+
+/// One linked memory file is archived by the pass, so the reply names it.
+#[cfg(unix)]
+#[test]
+fn skipping_a_folder_names_a_memory_file_that_is_a_link_into_it() {
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let kiln = work.path().canonicalize().unwrap().join("kiln");
+    fs::create_dir_all(&kiln).unwrap();
+    let own = projects(&h).join(project_name(&kiln)).join("memory");
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join("one.md"), "one\n").unwrap();
+    let loom = projects(&h).join("-loom/memory");
+    fs::create_dir_all(&loom).unwrap();
+    fs::write(loom.join("two.md"), "two\n").unwrap();
+    std::os::unix::fs::symlink(own.join("one.md"), loom.join("one.md")).unwrap();
+    memories(&h, &[]);
+    let said = skipped(&h, &kiln);
+    assert!(takes_in(&said, "-loom/one.md"), "{said}");
 }

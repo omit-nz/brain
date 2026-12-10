@@ -644,24 +644,10 @@ pub fn under(cwd: &str, folder: &Path) -> bool {
 /// The name Claude Code gives the project folder of a working folder, as far as it can be known:
 /// of a longer one, what Claude Code keeps before the suffix of its own.
 pub fn project_name(folder: &Path) -> String {
-    let mut name = whole_name(folder);
+    // A trailing separator is dropped, the root's own kept.
+    let mut name = mapped(&folder.components().as_path().to_string_lossy());
     name.truncate(NAME_KEPT);
     name
-}
-
-fn whole_name(folder: &Path) -> String {
-    // A trailing separator is dropped, the root's own kept.
-    mapped(&folder.components().as_path().to_string_lossy())
-}
-
-/// Whether a project folder is `folder`'s own, not one below it.
-pub fn project_of(project: &str, folder: &Path) -> bool {
-    let name = project_name(folder);
-    project == name
-        || (whole_name(folder).len() > NAME_KEPT
-            && project
-                .strip_prefix(&name)
-                .is_some_and(|suffix| suffix.starts_with('-')))
 }
 
 /// Whether a project folder is `folder`'s or one below it. The name cannot tell a separator from a

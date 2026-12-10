@@ -12,12 +12,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use brain::brief::project_root;
 use brain::fence::{TITLE_CHARS, escape};
-use brain_index::sessions::project_of;
 pub use brain_index::sessions::{DAYS, Switch as Recorded, project_name, project_under};
 use brain_index::sessions::{
     Deleted, Newer, Removed, Sessions, Settings, Switch, Taken, Which, day_of, under,
 };
 use brain_note::Vault;
+use brain_note::memory_trim::is_memory;
 use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, archive_name, is_link, rename_within, write_atomic};
@@ -593,30 +593,47 @@ fn memory_said(dirs: &Dirs, folder: &Path, left_out: &[PathBuf]) -> anyhow::Resu
     Ok(said)
 }
 
-/// The line naming the followed projects with a memory that leaving `folders` out takes in,
-/// beside the own ones of `spoken_of`: the folders below, any a dash makes read like one, and
-/// any whose memory is a link into one of those.
+/// The line naming what of the followed memory leaving `folders` out takes in, beside the own
+/// projects of `spoken_of`: the folders below, any a dash makes read like one, and any whose
+/// memory, or one file of it, is a link into one of those.
 fn also_left_out(followed: &Path, folders: &[PathBuf], spoken_of: &[PathBuf]) -> Option<String> {
     let from = followed.canonicalize().ok()?;
     let mut names: Vec<String> = fs::read_dir(&from)
         .ok()?
         .flatten()
-        .filter_map(|entry| {
+        .flat_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
             let memory = entry.path().join("memory");
-            (memory.is_dir()
-                && !spoken_of.iter().any(|f| project_of(&name, f))
-                && left_out_by(&from, &name, &memory, folders).is_some())
-            .then_some(name)
+            if !memory.is_dir() || spoken_of.iter().any(|f| project_name(f) == name) {
+                Vec::new()
+            } else if left_out_by(&from, &name, &memory, folders).is_some() {
+                vec![name]
+            } else if is_link(&entry.path()) || is_link(&memory) {
+                // The pass reads no file behind a link, so none of them is one it archives.
+                Vec::new()
+            } else {
+                linked_into(&from, &name, &memory, folders)
+            }
         })
         .collect();
     names.sort();
-    (!names.is_empty()).then(|| {
-        format!(
-            "also left out: the memory of the projects {}.",
-            names.join(", ")
-        )
-    })
+    (!names.is_empty()).then(|| format!("also left out: the memory of {}.", names.join(", ")))
+}
+
+/// The `<project>/<file>` of each memory file in `memory` that is a link into a left out project.
+fn linked_into(from: &Path, name: &str, memory: &Path, folders: &[PathBuf]) -> Vec<String> {
+    fs::read_dir(memory)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            (is_memory(&file)
+                && is_link(&entry.path())
+                && left_out_by(from, name, &entry.path(), folders).is_some())
+            .then(|| format!("{name}/{file}"))
+        })
+        .collect()
 }
 
 fn with_log_kept(said: String, log_kept: bool) -> String {
