@@ -160,9 +160,9 @@ pub fn create_new(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> io
     persist_new(tmp, &path)
 }
 
-/// Renames `tmp` to `path` unless a file is there (`AlreadyExists`). Windows denies the name for
-/// a moment when a file there is still being deleted or the new file was only just made, so the
-/// rename is tried again for up to five seconds.
+/// Renames `tmp` to `path` unless a file is there (`AlreadyExists`). Windows can deny this rename
+/// for a moment with "access denied" for no cause brain can see (sixteen `brain add` processes
+/// with one title met it on CI, 10 Dec 2026), so it is tried again for up to five seconds.
 fn persist_new(mut tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
     let mut tries = 0;
     loop {
@@ -176,7 +176,7 @@ fn persist_new(mut tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> 
                 }
             },
         };
-        if !denied_for_now(&e, &mut tries) {
+        if !wait_if_denied(&e, &mut tries) {
             return Err(e);
         }
     }
@@ -278,7 +278,7 @@ fn rename_when_free(from: &Path, to: &Path, check: impl Fn() -> io::Result<()>) 
     loop {
         check()?;
         match injected().and_then(|()| fs::rename(from, to)) {
-            Err(e) if denied_for_now(&e, &mut tries) => {}
+            Err(e) if wait_if_denied(&e, &mut tries) => {}
             r => return r,
         }
     }
@@ -286,7 +286,7 @@ fn rename_when_free(from: &Path, to: &Path, check: impl Fn() -> io::Result<()>) 
 
 /// Whether a Windows "access denied" is worth another try, waiting 100 ms before it, fifty at most.
 /// A unit test stands in for Windows.
-fn denied_for_now(e: &io::Error, tries: &mut u32) -> bool {
+fn wait_if_denied(e: &io::Error, tries: &mut u32) -> bool {
     if !(cfg!(windows) || cfg!(test)) || e.kind() != ErrorKind::PermissionDenied || *tries >= 50 {
         return false;
     }
@@ -719,8 +719,7 @@ mod tests {
         pub(super) static DENIALS: Cell<u32> = const { Cell::new(0) };
     }
 
-    /// Windows denies a file just written its rename for a moment, as sixteen captures with one
-    /// title met on CI; every write waits it out and lands.
+    /// A rename Windows denies for a moment (see `persist_new`) is waited out and lands.
     #[test]
     fn a_rename_denied_for_a_moment_is_tried_again() {
         let root = tempfile::tempdir().unwrap();
@@ -736,5 +735,27 @@ mod tests {
             assert_eq!(DENIALS.with(Cell::get), 0, "write {n} never asked the OS");
             assert!(root.path().join(&rel).is_file());
         }
+    }
+    /// A denial that outlasts the tries is the writer's error, and leaves no temp file behind.
+    #[test]
+    fn a_rename_denied_for_good_fails_and_leaves_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let writes: [fn(&Path, &Path) -> io::Result<()>; 3] = [
+            |root, rel| create_new(root, rel, b"new", Privacy::Normal),
+            ensure_private_file,
+            |root, rel| write_atomic(root, rel, b"new", Privacy::Normal),
+        ];
+        std::thread::scope(|s| {
+            for (n, write) in writes.into_iter().enumerate() {
+                let root = root.path();
+                s.spawn(move || {
+                    DENIALS.with(|d| d.set(u32::MAX));
+                    let err = write(root, Path::new(&format!("{n}.md"))).unwrap_err();
+                    assert_eq!(err.kind(), ErrorKind::PermissionDenied, "write {n}");
+                });
+            }
+        });
+        let left: Vec<_> = fs::read_dir(root.path()).unwrap().collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 }
