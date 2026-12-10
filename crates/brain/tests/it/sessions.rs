@@ -1245,7 +1245,9 @@ fn skip_says_the_memory_goes_too() {
     let real = work.path().canonicalize().unwrap();
     let said = skipped(&h, &real);
     assert!(said.contains(MEMORY_TOO), "{said}");
-    let archive = h.vault.path().join("_archive").join("working-memory");
+    // Windows may name the notes folder by another spelling than the one the test made.
+    let name = h.vault.path().file_name().unwrap();
+    let archive = Path::new(name).join("_archive").join("working-memory");
     assert!(said.contains(archive.to_str().unwrap()), "{said}");
     // A folder in no repository has its own memory.
     assert!(!said.contains("repository"), "{said}");
