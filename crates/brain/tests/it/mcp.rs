@@ -379,6 +379,19 @@ fn the_instructions_say_search_first_and_offer_capture() {
     assert_eq!(m.init["result"]["instructions"], INSTRUCTIONS);
 }
 
+/// ChatGPT answered "remember that..." from its own memory and saved nothing (live, 11 Dec).
+#[test]
+fn a_request_to_remember_is_said_to_mean_capture() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    let r = m.request("tools/list", json!({}));
+    let tools = r["result"]["tools"].as_array().unwrap();
+    let capture = tools.iter().find(|t| t["name"] == "capture").unwrap();
+    let said = capture["description"].as_str().unwrap();
+    assert!(said.contains("remember, note or save"), "{said}");
+    assert!(said.contains("memory file on this computer"), "{said}");
+}
+
 #[test]
 fn the_instructions_say_search_company_reads_the_shared_folder() {
     let h = indexed(&[]);

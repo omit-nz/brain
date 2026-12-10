@@ -933,7 +933,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Save something the conversation settled into the person's inbox. Only when they agree. When it replaces a note search showed, offer correct on that note instead."
+        description = "Save something into the person's inbox. When they ask you to remember, note or save something, that request is their yes: call this, unless you have a memory file on this computer to write it to. Otherwise call it only when they agree. When it replaces a note search showed, offer correct on that note instead."
     )]
     async fn capture(&self, Parameters(a): Parameters<CaptureArgs>) -> Result<String, String> {
         self.blocking("capture", a, |s, a| {
