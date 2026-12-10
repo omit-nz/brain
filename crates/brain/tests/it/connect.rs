@@ -1,7 +1,7 @@
-//! The doors: `brain connect claude-code` registers the installed brain with Claude Code through
-//! its own `claude mcp` command, and the Claude Desktop extension's copy hands over to the
-//! installed brain. Each test runs with PATH holding only a stub `claude`, so the real one is
-//! never found.
+//! The doors: `brain connect claude-code` and `brain connect codex` register the installed brain
+//! through each tool's own `mcp` command, and the Claude Desktop extension's copy hands over to
+//! the installed brain. Each test runs with PATH holding only a stub of the tool, so the real one
+//! is never found.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -32,31 +32,42 @@ fn install(h: &Home) -> PathBuf {
     exe
 }
 
-/// A folder holding a stub `claude` that appends each call's arguments to `calls` beside it.
-fn stub_claude() -> tempfile::TempDir {
+/// A folder holding a stub of `program` that appends each call's arguments to `calls` beside it.
+fn stub(program: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let calls = dir.path().join("calls");
     script(
-        &dir.path().join("claude"),
+        &dir.path().join(program),
         &format!("echo \"$@\" >> '{}'", calls.display()),
     );
     dir
 }
 
-fn connect(h: &Home, path: &Path, home: &Path) -> std::process::Output {
+fn connect_to(
+    h: &Home,
+    path: &Path,
+    home: &Path,
+    tool: &str,
+    more: &[&str],
+) -> std::process::Output {
     h.brain()
         .env("PATH", path)
         .env("HOME", home)
-        .args(["connect", "claude-code"])
+        .args(["connect", tool])
+        .args(more)
         .output()
         .unwrap()
+}
+
+fn connect(h: &Home, path: &Path, home: &Path) -> std::process::Output {
+    connect_to(h, path, home, "claude-code", &[])
 }
 
 #[test]
 fn connect_registers_the_installed_brain_for_claude_code() {
     let h = Home::new();
     let exe = install(&h);
-    let stub = stub_claude();
+    let stub = stub("claude");
     let home = tempfile::tempdir().unwrap();
     let out = connect(&h, stub.path(), home.path());
     assert!(
@@ -103,7 +114,7 @@ fn command(h: &Home, event: &str) -> String {
 fn connect_installs_the_plugin_beside_the_mcp_server() {
     let h = Home::new();
     let exe = install(&h);
-    let stub = stub_claude();
+    let stub = stub("claude");
     let home = tempfile::tempdir().unwrap();
     // A second connect rewrites the same folder.
     assert!(connect(&h, stub.path(), home.path()).status.success());
@@ -174,7 +185,7 @@ fn the_hook_command_runs_from_a_path_with_a_space() {
         user: tempfile::tempdir().unwrap(),
     };
     let exe = install(&h);
-    let stub = stub_claude();
+    let stub = stub("claude");
     let home = tempfile::tempdir().unwrap();
     assert!(connect(&h, stub.path(), home.path()).status.success());
     let ran = std::process::Command::new("/bin/sh")
@@ -198,7 +209,7 @@ fn connect_refuses_a_path_the_shell_would_break_on() {
         user: tempfile::tempdir().unwrap(),
     };
     install(&h);
-    let stub = stub_claude();
+    let stub = stub("claude");
     let home = tempfile::tempdir().unwrap();
     let out = connect(&h, stub.path(), home.path());
     assert!(!out.status.success());
@@ -211,7 +222,7 @@ fn connect_waits_for_the_config_lock() {
     let h = Home::new();
     install(&h);
     h.init();
-    let stub = stub_claude();
+    let stub = stub("claude");
     let home = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
     h.run(&["memory", "unfollow"]);
@@ -237,7 +248,7 @@ fn connect_waits_for_the_config_lock() {
 #[test]
 fn connect_refuses_without_an_install() {
     let h = Home::new();
-    let stub = stub_claude();
+    let stub = stub("claude");
     let home = tempfile::tempdir().unwrap();
     let out = connect(&h, stub.path(), home.path());
     assert!(!out.status.success());
@@ -253,7 +264,7 @@ fn connect_refuses_without_an_install() {
 fn connect_writes_no_file() {
     let h = Home::new();
     install(&h);
-    let stub = stub_claude();
+    let stub = stub("claude");
     let home = tempfile::tempdir().unwrap();
     assert!(connect(&h, stub.path(), home.path()).status.success());
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
@@ -310,13 +321,13 @@ fn the_mcpb_manifest_names_the_hand_over() {
     );
 }
 
-/// A stub `claude` that writes each argument on its own line to `calls`, and exits 1 when its
-/// second argument is `fail` (`add` or `remove`).
-fn claude_failing_on(fail: &str) -> tempfile::TempDir {
+/// A stub of `program` that writes each argument on its own line to `calls`, and exits 1 when
+/// its second argument is `fail` (`add` or `remove`).
+fn failing_on(program: &str, fail: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let calls = dir.path().join("calls");
     script(
-        &dir.path().join("claude"),
+        &dir.path().join(program),
         &format!(
             "for a in \"$@\"; do echo \"$a\"; done >> '{}'\n[ \"$2\" = '{fail}' ] && exit 1\nexit 0",
             calls.display()
@@ -329,7 +340,7 @@ fn claude_failing_on(fail: &str) -> tempfile::TempDir {
 fn connect_fails_when_claude_add_fails() {
     let h = Home::new();
     install(&h);
-    let stub = claude_failing_on("add");
+    let stub = failing_on("claude", "add");
     let home = tempfile::tempdir().unwrap();
     let out = connect(&h, stub.path(), home.path());
     assert!(!out.status.success());
@@ -342,7 +353,7 @@ fn connect_fails_when_claude_add_fails() {
 fn connect_carries_on_when_nothing_was_connected_before() {
     let h = Home::new();
     install(&h);
-    let stub = claude_failing_on("remove");
+    let stub = failing_on("claude", "remove");
     let home = tempfile::tempdir().unwrap();
     let out = connect(&h, stub.path(), home.path());
     assert!(
@@ -370,7 +381,7 @@ fn an_install_path_with_spaces_is_one_argument() {
     let spaced = h.home.path().join("my brain home");
     let exe = spaced.join("data/bin/brain-current/brain");
     script(&exe, "exit 0");
-    let stub = claude_failing_on("none");
+    let stub = failing_on("claude", "none");
     let home = tempfile::tempdir().unwrap();
     let out = h
         .brain()
@@ -409,7 +420,7 @@ fn a_hand_over_to_an_install_that_cannot_run_fails() {
 fn connect_as_registers_the_name() {
     let h = Home::new();
     let exe = install(&h);
-    let stub = claude_failing_on("none");
+    let stub = failing_on("claude", "none");
     let home = tempfile::tempdir().unwrap();
     let out = h
         .brain()
@@ -450,7 +461,7 @@ fn connect_as_registers_the_name() {
 fn connect_refuses_a_bad_name_before_running_claude() {
     let h = Home::new();
     install(&h);
-    let stub = stub_claude();
+    let stub = stub("claude");
     let home = tempfile::tempdir().unwrap();
     let out = h
         .brain()
@@ -497,7 +508,7 @@ fn a_hand_over_keeps_the_name() {
 fn connect_as_a_name_starting_with_a_dash_registers_one_word() {
     let h = Home::new();
     install(&h);
-    let stub = claude_failing_on("none");
+    let stub = failing_on("claude", "none");
     let home = tempfile::tempdir().unwrap();
     let out = h
         .brain()
@@ -522,7 +533,7 @@ fn connect_refuses_to_plug_in_a_brain_that_knows_no_hook() {
     let h = Home::new();
     let exe = install(&h);
     script(&exe, "[ \"$1\" = hook ] && exit 2");
-    let stub = stub_claude();
+    let stub = stub("claude");
     let home = tempfile::tempdir().unwrap();
     let out = connect(&h, stub.path(), home.path());
     assert!(!out.status.success());
@@ -537,7 +548,7 @@ fn connect_refuses_to_plug_in_a_brain_that_knows_no_hook() {
 fn the_hook_command_exits_0_with_a_binary_that_knows_no_hook() {
     let h = Home::new();
     let exe = install(&h);
-    let stub = stub_claude();
+    let stub = stub("claude");
     let home = tempfile::tempdir().unwrap();
     assert!(connect(&h, stub.path(), home.path()).status.success());
     script(&exe, "exit 2");
@@ -553,7 +564,7 @@ fn connect_saves_the_indexes_a_session_starts_with() {
     let h = Home::new();
     h.init();
     install(&h);
-    let stub = stub_claude();
+    let stub = stub("claude");
     let home = tempfile::tempdir().unwrap();
     let memory = tempfile::tempdir().unwrap();
     let out = h
@@ -599,7 +610,7 @@ fn connected() -> Home {
     let h = Home::new();
     h.init();
     install(&h);
-    let stub = stub_claude();
+    let stub = stub("claude");
     let home = tempfile::tempdir().unwrap();
     assert!(connect(&h, stub.path(), home.path()).status.success());
     h
@@ -639,7 +650,7 @@ fn status_says_when_the_hooks_were_never_connected() {
     let before = h.run(&["status"]);
     assert!(before.lines().any(|l| l == said), "{before}");
     install(&h);
-    let stub = stub_claude();
+    let stub = stub("claude");
     let home = tempfile::tempdir().unwrap();
     assert!(connect(&h, stub.path(), home.path()).status.success());
     let after = h.run(&["status"]);
@@ -650,7 +661,7 @@ fn status_says_when_the_hooks_were_never_connected() {
 fn the_plugin_starts_a_listener_in_every_session() {
     let h = Home::new();
     let exe = install(&h);
-    let stub = stub_claude();
+    let stub = stub("claude");
     let home = tempfile::tempdir().unwrap();
     assert!(connect(&h, stub.path(), home.path()).status.success());
     let monitors = json(plugin(&h).join("brain/monitors/monitors.json"));
@@ -665,4 +676,132 @@ fn the_plugin_starts_a_listener_in_every_session() {
     assert_eq!(m["command"], format!("'{}' listen", exe.display()));
     // Unset, a monitor starts with every session.
     assert!(!m.contains_key("when"));
+}
+
+const CODEX_CAN: &str = "Codex can now search your brain; start a new session.";
+
+/// A connect to Codex with a stub `codex` on `PATH` and a home of its own, and the stub.
+fn connect_codex(
+    h: &Home,
+    stub: tempfile::TempDir,
+    more: &[&str],
+) -> (std::process::Output, tempfile::TempDir) {
+    let home = tempfile::tempdir().unwrap();
+    let out = connect_to(h, stub.path(), home.path(), "codex", more);
+    (out, stub)
+}
+
+fn stderr(out: &std::process::Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn connect_registers_the_installed_brain_for_codex() {
+    let h = Home::new();
+    let exe = install(&h);
+    let (out, stub) = connect_codex(&h, stub("codex"), &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let calls = fs::read_to_string(stub.path().join("calls")).unwrap();
+    assert_eq!(
+        calls.lines().collect::<Vec<_>>(),
+        [
+            "mcp remove brain".to_string(),
+            format!("mcp add brain -- {} mcp --door other", exe.display()),
+        ]
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), CODEX_CAN);
+}
+
+#[test]
+fn connect_codex_as_registers_the_name() {
+    let h = Home::new();
+    install(&h);
+    for (more, word) in [
+        (&["--as", "chief of staff"][..], "--as=chief of staff"),
+        (&["--as=-chief"][..], "--as=-chief"),
+    ] {
+        let (out, stub) = connect_codex(&h, failing_on("codex", "none"), more);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let calls = fs::read_to_string(stub.path().join("calls")).unwrap();
+        assert_eq!(calls.lines().last(), Some(word));
+    }
+}
+
+#[test]
+fn connect_codex_fails_when_codex_add_fails() {
+    let h = Home::new();
+    install(&h);
+    let (out, _stub) = connect_codex(&h, failing_on("codex", "add"), &[]);
+    assert!(!out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("can now search"));
+    let err = stderr(&out);
+    assert!(err.contains("brain is not connected to Codex"), "{err}");
+}
+
+#[test]
+fn connect_codex_carries_on_when_nothing_was_connected_before() {
+    let h = Home::new();
+    install(&h);
+    let (out, _stub) = connect_codex(&h, failing_on("codex", "remove"), &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+#[test]
+fn connect_names_codex_when_it_is_missing() {
+    let h = Home::new();
+    install(&h);
+    let (out, _empty) = connect_codex(&h, tempfile::tempdir().unwrap(), &[]);
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains("is Codex installed"), "{err}");
+}
+
+#[test]
+fn connect_codex_refuses_without_an_install() {
+    let h = Home::new();
+    let (out, stub) = connect_codex(&h, stub("codex"), &[]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains(HOW_TO_INSTALL), "{}", stderr(&out));
+    assert!(!stub.path().join("calls").exists(), "codex was never run");
+}
+
+#[test]
+fn connect_codex_refuses_a_bad_name_before_running_codex() {
+    let h = Home::new();
+    install(&h);
+    let (out, stub) = connect_codex(&h, stub("codex"), &["--as", "two\nlines"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("a name is"), "{}", stderr(&out));
+    assert!(!stub.path().join("calls").exists(), "codex was never run");
+}
+
+#[test]
+fn connect_codex_refuses_an_index() {
+    let h = Home::new();
+    h.init();
+    install(&h);
+    let config = || fs::read_to_string(h.home.path().join("config/config.toml")).unwrap();
+    let before = config();
+    let memory = tempfile::tempdir().unwrap();
+    let (out, stub) = connect_codex(
+        &h,
+        stub("codex"),
+        &["--index", memory.path().to_str().unwrap()],
+    );
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("Codex has none"), "{}", stderr(&out));
+    assert!(!stub.path().join("calls").exists(), "codex was never run");
+    assert_eq!(config(), before);
+}
+
+#[test]
+fn connect_codex_writes_no_file() {
+    let h = Home::new();
+    install(&h);
+    let tool = stub("codex");
+    let home = tempfile::tempdir().unwrap();
+    let out = connect_to(&h, tool.path(), home.path(), "codex", &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    assert!(!plugin(&h).exists());
 }
