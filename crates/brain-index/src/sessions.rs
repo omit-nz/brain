@@ -641,6 +641,25 @@ pub fn under(cwd: &str, folder: &Path) -> bool {
     !cwd.is_empty() && Path::new(cwd).starts_with(folder)
 }
 
+/// The name Claude Code gives the project folder of a working folder.
+pub fn project_name(folder: &Path) -> String {
+    folder
+        .to_string_lossy()
+        .trim_end_matches(std::path::is_separator)
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+/// Whether a project folder is `folder`'s or one below it. The name cannot tell a separator from a
+/// dash, so a dashed sibling counts too.
+pub fn project_under(project: &str, folder: &Path) -> bool {
+    !folder.as_os_str().is_empty()
+        && project
+            .strip_prefix(&project_name(folder))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+}
+
 fn meta(conn: &Connection, key: &str) -> anyhow::Result<Option<String>> {
     Ok(conn
         .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
