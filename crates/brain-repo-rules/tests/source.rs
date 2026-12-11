@@ -889,9 +889,13 @@ fn no_model_endpoint_in_sources() {
     assert_eq!(model_doors(&kept), Vec::<String>::new());
 }
 
-/// The steps of each namespace as brain 0.9.0 shipped them. A file from before names is given
-/// these names by its count, and a named file holds them, so each stays the first steps of its
-/// namespace, in this order, under this id.
+/// The version `RELEASED` was taken at, which must be the workspace's: the pull request that sets
+/// a new version adds every step the release ships.
+const RELEASED_IN: &str = "0.9.0";
+
+/// The steps of each namespace as brain `RELEASED_IN` ships them. A file from before names is
+/// given the first of these by its count, and a named file holds them, so each stays among the
+/// first steps of its namespace, in this order, under this id.
 const RELEASED: &[(&str, &[&str])] = &[
     ("index", &["0001_index", "0002_drop_unscoped_view"]),
     (
@@ -936,17 +940,20 @@ fn declared_migrations(text: &str) -> Vec<(String, Vec<(String, String)>)> {
     out
 }
 
-/// A step whose id is not its file's name, and a namespace whose released steps are no longer
-/// its first, or that is declared other than once.
+/// A step whose id is not its file's name or is listed twice, and a namespace whose released
+/// steps are no longer its first, or that is declared other than once.
 fn released_migrations(sources: &[Source]) -> Vec<String> {
     let mut bad = Vec::new();
     let mut found: Vec<(String, Vec<String>)> = Vec::new();
     for s in sources {
         for (namespace, steps) in declared_migrations(&s.text) {
-            for (id, file) in &steps {
+            for (n, (id, file)) in steps.iter().enumerate() {
                 let stem = file.rsplit('/').next().unwrap().trim_end_matches(".sql");
                 if stem != id {
                     bad.push(format!("{}: step {id} includes {file}", s.path));
+                }
+                if steps[..n].iter().any(|(earlier, _)| earlier == id) {
+                    bad.push(format!("{}: step {id} is listed twice", s.path));
                 }
             }
             found.push((namespace, steps.into_iter().map(|(id, _)| id).collect()));
@@ -973,6 +980,17 @@ fn released_migrations_keep_their_names_and_places() {
 }
 
 #[test]
+fn released_migrations_are_this_versions() {
+    let text = fs::read_to_string(root().join("Cargo.toml")).unwrap();
+    let manifest: toml::Table = text.parse().unwrap();
+    assert_eq!(
+        manifest["workspace"]["package"]["version"].as_str(),
+        Some(RELEASED_IN),
+        "a new version adds every namespace's steps to RELEASED and sets RELEASED_IN"
+    );
+}
+
+#[test]
 fn the_migration_scan_catches_a_renamed_moved_or_mismatched_step() {
     let hours = |steps: &str| {
         let text = format!(
@@ -995,6 +1013,8 @@ fn the_migration_scan_catches_a_renamed_moved_or_mismatched_step() {
         "(\"0001_clients\", include_str!(\"../migrations/0001_clients.sql\"))",
         "(\"0001_hours\", include_str!(\"../migrations/0001_other.sql\"))",
         "(\"0000_first\", include_str!(\"../migrations/0000_first.sql\")), \
+         (\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\"))",
+        "(\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\")), \
          (\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\"))",
     ] {
         assert_eq!(hours(wrong).len(), 1, "{wrong} passed the migration scan");
