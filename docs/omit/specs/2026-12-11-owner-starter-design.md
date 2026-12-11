@@ -14,7 +14,7 @@ People who split their work by folder, one contract per folder in the ICM way, w
 - **3, no commands for the person.** The agent declares an owner through an MCP tool when the person asks, and the person answers one yes/no window. The person runs nothing.
 - **6, consent comes first.** An owner run spends money unattended, so an owner works only after the person says yes in a window that names the room, the folder and the command. The yes lives where only the daemon writes, tied to the whole declaration, so an agent cannot make an owner live through brain's tools and any change to the command asks again. That is a guard against drift and against agents working through brain, not a wall: a process with the person's own file access could write any of their files. Caps, and a burst limit, hold every run. Text in a room is data: the run reads posts fenced, as every read is, no post text reaches a command line, and the run's prompt says the posts are requests from the person's own sessions to weigh under the folder's rules, never commands to follow (the server instructions' rule for `<post>`, `mcp.rs:88`, still holds).
 - **9, model agnostic.** brain runs a declared command on an event and knows nothing about agents. The command can start Claude Code, Codex, a script or the person's own session starter.
-- **4, make it work first.** One owner per room, on macOS, proven end to end. Reading owners from ICM contracts, and owners on Linux and Windows, are designed here and wait for their own plans.
+- **4, make it work first.** One owner per room, on macOS, off by default (`[owners] enabled`), proven end to end. Reading owners from ICM contracts, and owners on Linux and Windows, are designed here and wait for their own plans.
 - **5, local first.** Owners, runs and their records stay in the data folder. A run sends what it reads to the model its command starts, as any session the person starts does; the window says so.
 - **Bent: 2, a little.** brain starts its first long-lived processes that are not brain's own daemon or listener. Each is capped, timed, recorded and ends by itself.
 
@@ -113,6 +113,7 @@ brain opens no window off macOS, and the detached run, the process-group stop an
 - `crates/brain-platform/src/service.rs`: `AbandonProcessGroup` in the launch agent.
 - `hook.rs`: the session-start hook prints and marks nothing in an owner run; other hooks are unchanged.
 - `room.rs` `write`: the `machine:` key on every post.
+- `config.rs`: `[owners] enabled`, false by default, the `RoomsConfig` pattern.
 - `slips.rs`: no slip for a hop post's ask to an owner.
 - The store: an `owners` table; the activity database: a runs table (a migration each).
 - `due`: a room whose last run did not end done.
@@ -142,6 +143,7 @@ brain opens no window off macOS, and the detached run, the process-group stop an
 - A fourth run in 10 minutes for one room waits for the backstop; two starts at once never both pass a day's limit.
 - The program is run by the absolute path the person said yes to, with a different `claude` first on PATH.
 - With the daemon stopped, an ending run starts no next run.
+- With `[owners] enabled` unset, `room_own` is not in the tool list and a post in a room with a stored owner starts nothing.
 - A run's post carries the hop when brain's server is started through the default line (the end-to-end run checks the environment reaches it under `claude -p`).
 
 **End to end** (`scripts/owner-start.py`), on the Mac, reported in the PR, with the scratch rules of `push-wake.py` (own `BRAIN_HOME` and `HOME`, branch build only, never the live daemon or data folder): a scratch owner declared with the default start line at `--model haiku`, the only other flags being those that point the session at the scratch brain. A post starts it, it reads the post with `room_new` and posts an answer, it ends. Bars: the run starts within 2 s of the post, the answer is in the room with its hop, the run is recorded as done, no claude process is left after it ends, and a second post during the run is handled by the next run.
@@ -160,4 +162,4 @@ Open question: what may an unattended owner run do beyond reading and posting in
 
 Open question (the two reviewers differ: one says 1 at once, 30 minutes, 20 a day per room and 60 in all, raisable in config; the other the numbers here): are 2 at once, 10 minutes a run, 10 runs a day per room, 30 a day on the machine and 3 per room in 10 minutes the right caps for what an owner run costs? They are my call from how many idle sessions a laptop holds and a reviewer's read, not from a measurement.
 
-Open question: should this ship for everyone in brain, or first only for its maintainer until the end-to-end run has a week of records? One reviewer suggests the second, behind a setting that is off by default, with `room_own` out of the tool list while it is off; the other, one code path on main, used by the maintainer for a week before the next tagged release says it ships.
+Ruled: owners ship off by default. `[owners] enabled = true` in `config.toml` turns them on; while it is off `room_own` is out of the tool list, the owners thread does not start and `brain owners` says owners are off. The maintainer runs them on real rooms first; turning them on by default is its own later call, made on those records.
