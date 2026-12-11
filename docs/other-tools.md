@@ -22,7 +22,7 @@ ChatGPT runs on OpenAI's servers, so it reaches brain through OpenAI's [Secure M
 
 1. On platform.openai.com, under organization settings, make a tunnel and link it to your ChatGPT workspace.
 2. Make an API key set to Restricted, with Tunnels: Read and Use, and nothing else.
-3. Install `tunnel-client`. Save the key in a file only you can read. Run this, then paste the key and press return; nothing shows as you paste:
+3. Install `tunnel-client`. Save the key in a file only you can read. Run this first, then copy the key, paste it and press return; nothing shows as you paste:
 
    ```bash
    (umask 077; read -rs k && printf %s "$k" > ~/.openai-tunnel-key)
