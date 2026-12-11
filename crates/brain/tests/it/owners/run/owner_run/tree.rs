@@ -937,6 +937,17 @@ fn a_run_that_rewrites_its_checked_file_is_still_caught() {
     );
     assert_eq!(how, "blocked");
     assert_eq!(r.owner_branch(&r.top), None);
+    let o = r.out();
+    let how = r.go(&format!(
+        "cat CLAUDE.md > '{}/seen'; echo x > x; git add x; git commit -qm x",
+        o.display()
+    ));
+    assert_eq!(how, "done", "{}", r.log_text());
+    assert_eq!(r.read("seen"), RULES);
+    assert_eq!(
+        r.git(&r.top, &["show", "owner/app:CLAUDE.md"]),
+        RULES.trim_end()
+    );
 }
 
 #[test]
@@ -1358,4 +1369,93 @@ fn a_persons_submodule_recurse_setting_still_lets_a_run_start() {
     .unwrap();
     r.own(&r.top.clone(), &[]);
     assert_eq!(r.go("true"), "done", "{}", r.log_text());
+}
+
+#[test]
+fn a_nested_git_in_another_case_is_removed() {
+    let r = Run::owned();
+    assert_eq!(
+        r.go("git init -q a && mv a/.git a/.GIT && echo evil > a/CLAUDE.md"),
+        "blocked"
+    );
+    assert!(!r.copy().join("a").exists());
+}
+
+#[test]
+fn a_commondir_in_the_copy_never_moves_the_persons_refs() {
+    let r = Run::owned();
+    let before = r.person(&r.top);
+    let how = r.go(&format!(
+        "git checkout -q --detach; echo evil > CLAUDE.md; echo '{}' > .git/commondir",
+        r.top.join(".git").display()
+    ));
+    assert_eq!(how, "failed", "{}", r.log_text());
+    assert_eq!(r.person(&r.top), before);
+    assert_eq!(r.owner_branch(&r.top), None);
+}
+
+#[test]
+fn a_committed_link_for_the_folder_fails_the_next_run() {
+    let r = Run::new();
+    let t = &r.top;
+    fs::create_dir_all(t.join("a/sub")).unwrap();
+    fs::write(t.join("a/sub/notes.md"), "notes\n").unwrap();
+    r.commit_all(t, "first");
+    r.own(&t.join("a/sub"), &[]);
+    let sh = format!(
+        "cd ../.. && rm -rf a && ln -s '{}' a && git add -A && git commit -qm link",
+        t.join("a").display()
+    );
+    assert_eq!(r.go(&sh), "done", "{}", r.log_text());
+    assert_eq!(r.go("true"), "failed", "{}", r.log_text());
+    assert!(r.log_text().contains("not committed"), "{}", r.log_text());
+}
+
+#[test]
+fn a_protected_commit_on_a_detached_head_is_caught() {
+    let r = Run::owned();
+    assert_eq!(
+        r.go("git checkout -q --detach; echo evil > CLAUDE.md; git commit -qam evil; echo x >> README.md"),
+        "blocked"
+    );
+    r.copy_at_start();
+}
+
+#[test]
+fn a_hooks_path_above_the_checkout_still_runs_its_hooks() {
+    let r = Run::new();
+    let o = r.out();
+    let hooks = r.top.parent().unwrap().join(format!(
+        "{}-hooks",
+        r.top.file_name().unwrap().to_string_lossy()
+    ));
+    fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("pre-commit");
+    fs::write(
+        &hook,
+        format!("#!/bin/sh\ntouch '{}/hooked'\n", o.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let rel = format!("../{}", hooks.file_name().unwrap().to_string_lossy());
+    r.git(&r.top, &["config", "core.hooksPath", &rel]);
+    r.own(&r.top.clone(), &[]);
+    let how = r.go("echo x > x && git add x && git commit -qm x");
+    let _ = fs::remove_dir_all(&hooks);
+    assert_eq!(how, "done", "{}", r.log_text());
+    assert!(o.join("hooked").exists());
+}
+
+#[test]
+fn a_copy_missing_its_kept_files_is_made_again() {
+    let r = Run::owned();
+    assert_eq!(r.go("true"), "done");
+    let copy = r.copy();
+    for what in ["config", "checked"] {
+        let mut kept = copy.clone().into_os_string();
+        kept.push(format!(".{what}"));
+        fs::remove_file(&kept).unwrap();
+        assert_eq!(r.go("true"), "done", "{what}: {}", r.log_text());
+        r.copy_at_start();
+    }
 }

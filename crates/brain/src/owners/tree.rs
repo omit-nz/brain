@@ -6,8 +6,8 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 
 use anyhow::{Context, ensure};
 use brain_index::owners::Owner;
@@ -49,13 +49,17 @@ pub fn git(path: &OsStr, dir: &Path) -> Command {
     c
 }
 
-/// What `git` at `dir` printed, or an error holding what it said when it failed.
-fn out(path: &OsStr, dir: &Path, args: &[&dyn AsRef<OsStr>]) -> anyhow::Result<String> {
+fn run(path: &OsStr, dir: &Path, args: &[&dyn AsRef<OsStr>]) -> anyhow::Result<Output> {
     let mut c = git(path, dir);
     c.args(args.iter().map(|a| a.as_ref()));
-    let done = spawn_alone(&mut c)
+    spawn_alone(&mut c)
         .and_then(|child| child.wait_with_output())
-        .context("git could not be run")?;
+        .context("git could not be run")
+}
+
+/// What `git` at `dir` printed, or an error holding what it said when it failed.
+fn out(path: &OsStr, dir: &Path, args: &[&dyn AsRef<OsStr>]) -> anyhow::Result<String> {
+    let done = run(path, dir, args)?;
     ensure!(
         done.status.success(),
         "git {}: {}",
@@ -69,11 +73,7 @@ fn out(path: &OsStr, dir: &Path, args: &[&dyn AsRef<OsStr>]) -> anyhow::Result<S
 
 /// What `git` at `dir` printed, trimmed, or `None` when it exited non-zero.
 fn answer(path: &OsStr, dir: &Path, args: &[&dyn AsRef<OsStr>]) -> anyhow::Result<Option<String>> {
-    let mut c = git(path, dir);
-    c.args(args.iter().map(|a| a.as_ref()));
-    let done = spawn_alone(&mut c)
-        .and_then(|child| child.wait_with_output())
-        .context("git could not be run")?;
+    let done = run(path, dir, args)?;
     Ok(done
         .status
         .success()
@@ -172,7 +172,11 @@ pub fn ready(data: &Path, o: &Owner, log: &mut File) -> anyhow::Result<Ready> {
     if fs::symlink_metadata(copy.join(".git")).is_ok() && !sound(&copy)? {
         remove_any(&copy)?;
     }
-    if is_folder(&copy.join(".git")) {
+    // A copy without the files kept beside it was left part-made: it is made again.
+    if is_folder(&copy.join(".git"))
+        && beside(&copy, "config").is_file()
+        && beside(&copy, "checked").is_file()
+    {
         for nested in nested_gits(&copy)? {
             remove_any(&nested)?;
             writeln!(log, "removed {} from the copy", nested.display())?;
@@ -227,6 +231,7 @@ pub fn ready(data: &Path, o: &Owner, log: &mut File) -> anyhow::Result<Ready> {
             .join(&set)
             .strip_prefix(&repo.top)
             .ok()
+            .filter(|rel| rel.components().all(|c| matches!(c, Component::Normal(_))))
             .map(|rel| rel.to_string_lossy().into_owned());
         match inside {
             Some(rel) => {
@@ -239,7 +244,7 @@ pub fn ready(data: &Path, o: &Owner, log: &mut File) -> anyhow::Result<Ready> {
                 hooks = Some((rel, tracked));
             }
             None => {
-                in_copy(&[&"config", &"core.hooksPath", &set])?;
+                in_copy(&[&"config", &"core.hooksPath", &repo.top.join(&set)])?;
             }
         }
     }
@@ -331,12 +336,17 @@ fn holds_link(dir: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Whether a folder entry is a `.git` as APFS finds names: in any case.
+fn is_git(name: &OsStr) -> bool {
+    name.to_str().is_some_and(|n| fold(n) == ".git")
+}
+
 /// Every `.git` below the copy's top: a nested repository, or a file sending git elsewhere.
 fn nested_gits(copy: &Path) -> io::Result<Vec<PathBuf>> {
     fn walk(dir: &Path, found: &mut Vec<PathBuf>) -> io::Result<()> {
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
-            if entry.file_name() == ".git" {
+            if is_git(&entry.file_name()) {
                 found.push(entry.path());
             } else if entry.file_type()?.is_dir() {
                 walk(&entry.path(), found)?;
@@ -347,7 +357,7 @@ fn nested_gits(copy: &Path) -> io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(copy)? {
         let entry = entry?;
-        if entry.file_name() != ".git" && entry.file_type()?.is_dir() {
+        if !is_git(&entry.file_name()) && entry.file_type()?.is_dir() {
             walk(&entry.path(), &mut found)?;
         }
     }
@@ -362,6 +372,8 @@ pub fn restore(r: &Ready) -> anyhow::Result<bool> {
         sound(&r.copy)?,
         "the copy's git folder was changed; the next run makes the copy again"
     );
+    // A run may rewrite the clean commit kept beside its copy; the one read before it stands.
+    keep(&beside(&r.copy, "checked"), r.checked.as_bytes())?;
     let mut changed = false;
     for nested in nested_gits(&r.copy)? {
         remove_any(&nested)?;
@@ -444,6 +456,7 @@ pub fn protected_changes(r: &Ready) -> anyhow::Result<Vec<String>> {
             &"status",
             &"-z",
             &"--porcelain",
+            &"--no-renames",
             &"--ignored=matching",
             &"--untracked-files=normal",
         ],
