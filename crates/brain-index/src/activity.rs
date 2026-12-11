@@ -14,13 +14,31 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use crate::db;
 
-const MIGRATIONS: &[&str] = &[
-    include_str!("../migrations/activity/0001_activity.sql"),
-    include_str!("../migrations/activity/0002_sends.sql"),
-    include_str!("../migrations/activity/0003_misses.sql"),
-    include_str!("../migrations/activity/0004_one_gap_a_question.sql"),
-    include_str!("../migrations/activity/0005_slips.sql"),
-];
+const MIGRATIONS: &db::Migrations = &db::Migrations {
+    namespace: "activity",
+    steps: &[
+        (
+            "0001_activity",
+            include_str!("../migrations/activity/0001_activity.sql"),
+        ),
+        (
+            "0002_sends",
+            include_str!("../migrations/activity/0002_sends.sql"),
+        ),
+        (
+            "0003_misses",
+            include_str!("../migrations/activity/0003_misses.sql"),
+        ),
+        (
+            "0004_one_gap_a_question",
+            include_str!("../migrations/activity/0004_one_gap_a_question.sql"),
+        ),
+        (
+            "0005_slips",
+            include_str!("../migrations/activity/0005_slips.sql"),
+        ),
+    ],
+};
 
 pub struct Activity {
     conn: Connection,

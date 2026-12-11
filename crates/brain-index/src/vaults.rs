@@ -410,10 +410,14 @@ mod tests {
     #[test]
     fn a_folder_that_cannot_be_read_keeps_its_identity() {
         let data = tempfile::tempdir().unwrap();
-        let table = "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+        const TABLE: &str = "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
              CREATE TABLE vaults(id TEXT, fs_identity TEXT);
              INSERT INTO vaults VALUES ('v', 'held');";
-        let conn = db::open(&data.path().join("t.db"), &[table], Durability::Normal).unwrap();
+        let migrations = db::Migrations {
+            namespace: "t",
+            steps: &[("0001_t", TABLE)],
+        };
+        let conn = db::open(&data.path().join("t.db"), &migrations, Durability::Normal).unwrap();
         let gone = tempfile::tempdir().unwrap().path().join("gone");
         refresh(&conn, "main", "v", &gone).unwrap();
         let held: Option<String> = conn

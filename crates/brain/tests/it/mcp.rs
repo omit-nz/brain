@@ -2189,7 +2189,8 @@ fn a_server_opens_the_index_once() {
     rusqlite::Connection::open(h.index_db())
         .unwrap()
         .execute(
-            "UPDATE meta SET value = '999' WHERE key = 'schema_version'",
+            "INSERT INTO schema_migrations(namespace, id, applied_at)
+             VALUES ('index', '9999_newer', '2026-12-11T00:00:00Z')",
             [],
         )
         .unwrap();

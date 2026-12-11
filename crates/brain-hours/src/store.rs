@@ -9,7 +9,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::directory::{Client, Directory, DirectoryClient, Project, Sign, SignKind};
 
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_hours.sql")];
+const MIGRATIONS: &db::Migrations = &db::Migrations {
+    namespace: "hours",
+    steps: &[("0001_hours", include_str!("../migrations/0001_hours.sql"))],
+};
 
 pub const FILE: &str = "hours.db";
 

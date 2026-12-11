@@ -8,7 +8,13 @@ use brain_index::db;
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, params};
 
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_verdicts.sql")];
+const MIGRATIONS: &db::Migrations = &db::Migrations {
+    namespace: "verdicts",
+    steps: &[(
+        "0001_verdicts",
+        include_str!("../migrations/0001_verdicts.sql"),
+    )],
+};
 
 /// A hook has 250 ms in all, so it never waits long for another writer.
 const BUSY: Duration = Duration::from_millis(50);

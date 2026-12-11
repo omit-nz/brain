@@ -934,6 +934,60 @@ fn published_with_notes(workflow: &str) -> Result<(), String> {
     }
 }
 
+const SHIPPED_CHECK: &str = "cargo test --locked -p brain-repo-rules --test source -- --ignored --exact every_shipped_step_is_released";
+
+/// The build of every target runs the ignored check that each migration step it ships is pinned,
+/// in a step that cannot be passed over, and the check is there under that name to run.
+fn checks_every_shipped_step(workflow: &str, source_rs: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let steps = docs[0]["jobs"]["build"]["steps"]
+        .as_vec()
+        .ok_or("build: no steps")?;
+    if !steps.iter().any(|s| {
+        s["run"].as_str().map(str::trim) == Some(SHIPPED_CHECK)
+            && s["if"].is_badvalue()
+            && s["continue-on-error"].is_badvalue()
+    }) {
+        return Err("the build does not check every shipped migration step".into());
+    }
+    if !source_rs.contains("#[ignore = \"run by the release workflow on its tag\"]\nfn every_shipped_step_is_released() {") {
+        return Err("source.rs has no ignored every_shipped_step_is_released to run".into());
+    }
+    Ok(())
+}
+
+fn source_rs() -> String {
+    fs::read_to_string(root().join("crates/brain-repo-rules/tests/source.rs")).unwrap()
+}
+
+#[test]
+fn the_release_checks_every_shipped_step() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert_eq!(checks_every_shipped_step(&workflow, &source_rs()), Ok(()));
+}
+
+#[test]
+fn a_release_that_skips_the_shipped_step_check_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    let run = format!("run: {SHIPPED_CHECK}");
+    let skipped = format!("if: false\n        {run}");
+    let passed_over = format!("continue-on-error: true\n        {run}");
+    let ignored = format!("{run} || true");
+    assert!(workflow.contains(&run), "nothing to plant on");
+    for to in ["run: 'true'", &skipped, &passed_over, &ignored] {
+        let planted = workflow.replace(&run, to);
+        assert!(
+            checks_every_shipped_step(&planted, &source_rs()).is_err(),
+            "{to} passed"
+        );
+    }
+    let renamed = source_rs().replace(
+        "fn every_shipped_step_is_released()",
+        "fn every_released_step_is_shipped()",
+    );
+    assert!(checks_every_shipped_step(&workflow, &renamed).is_err());
+}
+
 #[test]
 fn a_release_is_published_with_notes() {
     let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();

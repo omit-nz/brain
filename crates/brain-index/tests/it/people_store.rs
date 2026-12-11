@@ -11,12 +11,12 @@ const BRIEF: Duration = Duration::from_millis(300);
 
 fn at_schema(data: &Path, schema: usize) -> Connection {
     let path = data.join(files::STORE);
-    drop(db::open(&path, &MIGRATIONS[..schema], Durability::Full).unwrap());
+    drop(db::open(&path, &MIGRATIONS.first(schema), Durability::Full).unwrap());
     Connection::open(path).unwrap()
 }
 
 fn current(data: &Path) -> Connection {
-    at_schema(data, MIGRATIONS.len())
+    at_schema(data, MIGRATIONS.steps.len())
 }
 
 fn refusal(data: &Path) -> anyhow::Error {
@@ -83,7 +83,8 @@ fn a_newer_store_is_refused() {
     let data = tempfile::tempdir().unwrap();
     current(data.path())
         .execute(
-            "UPDATE meta SET value = '99' WHERE key = 'schema_version'",
+            "INSERT INTO schema_migrations(namespace, id, applied_at)
+             VALUES ('store', '9999_newer', '2026-12-11T00:00:00Z')",
             [],
         )
         .unwrap();
