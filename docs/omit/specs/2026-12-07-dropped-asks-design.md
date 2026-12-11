@@ -28,7 +28,7 @@ On one person's rooms, about 200 rooms and 8,200 posts, a quarter of them openin
 
 - Resolving "For X" by room name (`lane-<x>`) is wrong both ways: it would copy over a thousand posts out of a shared inbox that their addressee reads, and refuse dozens of "For every lane" broadcasts. So addresses resolve by who reads where.
 - Over 7 days, about 1,800 addressed posts to a known reader. Closing an ask on a reply in the ask's room or the addressee's would raise tens of slips a day, since busy readers answer elsewhere; closing on any post by the addressee still raises about 200 a week. Closing an ask once **brain has shown it to its addressee** leaves about 80 a week: 65 posted where the addressee does not read, which delivery fixes, and 13 never shown to a reader that had stopped. Chosen.
-- Measured again on 12 Dec (17,296 posts, 381 slips posted, all unshown), counting a post only if it came after the ask and before the slip: an ask is also shown once **its addressee posts, in any room, a post addressed to the asker** ("For <asker>", read as addresses are). That clears 207 of the 381. Answers by room instead do worse: a post by the addressee in the asker's `lane-<name>` room clears 144 and spells room names from author names; one in a room the asker reads and the addressee does not clears 187, 30 of them unrelated posts in a shared inbox. The weakness, measured: of 10 cleared at random, 6 answer the ask and 4 are the addressee writing to the asker about something else. A post addressed back shows the two were in touch after the ask, not that this ask was read.
+- Measured again on 12 Dec (17,296 posts, 381 slips posted, all unshown), counting a post only if it came after the ask and before the slip: an ask is also shown once **its addressee posts, in any room, a post addressed to the asker** ("For <asker>", read as addresses are). That clears 207 of the 381. Answers by room instead do worse: a post by the addressee in the asker's `lane-<name>` room clears 144 and spells room names from author names; one in a room the asker reads and the addressee does not clears 187, 30 of them in a shared inbox, mostly unrelated posts. The weakness, measured: of 10 cleared at random, 6 answer the ask and 4 are the addressee writing to the asker about something else. A post addressed back shows the two were in touch after the ask, not that this ask was read.
 
 ## Done means
 
@@ -116,7 +116,7 @@ Over a real week of rooms, run read-only against a copy, the script prints copie
 ## Calls
 
 1. `LIVE` = 2 hours, and an open watch counts as live through its 60 s re-read.
-2. `SLIP_AFTER` = 2 hours, closed by being shown, not by a reply; unanswered past 12 hours is a shadow slip.
+2. `SLIP_AFTER` = 2 hours, closed by being shown, which an answer addressed to the asker also shows; a reply alone closes nothing; unanswered past 12 hours is a shadow slip.
 3. Slips room: config, unset means the asker's home.
 4. The public fixture is hand-written; real posts stay out of the repository.
 5. One gone addressee refuses the whole post.
