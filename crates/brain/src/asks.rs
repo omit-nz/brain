@@ -24,8 +24,8 @@ pub fn name(raw: &str) -> String {
     n.strip_suffix(" lane").unwrap_or(n).trim().to_string()
 }
 
-/// A name as its session posted it, lowercased, with only the session id a session adds after
-/// it cut (bracketed or bare): `Fix Lane [c4e2a9]` is `fix lane`.
+/// A name as its session posted it, lowercased, with anything from a `[` on and a bare session id
+/// at its end cut: `Fix Lane [c4e2a9]` is `fix lane`. An aside after a bare id stays, id and all.
 pub fn posted(raw: &str) -> String {
     let mut n = raw.to_lowercase();
     if let Some(at) = n.find('[') {
@@ -40,13 +40,13 @@ fn trimmed(n: &str) -> &str {
 
 /// `n` without a bare session id at its end: a last word of six or more hex digits, one a digit.
 fn without_id(n: &str) -> &str {
-    match n.rsplit_once(' ') {
+    match n.rsplit_once(char::is_whitespace) {
         Some((before, id))
             if id.len() >= 6
                 && id.bytes().all(|b| b.is_ascii_hexdigit())
                 && id.bytes().any(|b| b.is_ascii_digit()) =>
         {
-            before.trim_end()
+            trimmed(before)
         }
         _ => n,
     }
@@ -288,6 +288,14 @@ mod tests {
             ),
             ["ana"]
         );
+    }
+
+    #[test]
+    fn a_bare_id_goes_after_any_space_and_takes_the_marks_before_it() {
+        for raw in ["bo - c4e2a9", "bo. c4e2a9", "bo\u{a0}c4e2a9", "Bo\tc4e2a9"] {
+            assert_eq!(name(raw), "bo", "{raw:?}");
+            assert_eq!(posted(raw), "bo", "{raw:?}");
+        }
     }
 
     #[test]
