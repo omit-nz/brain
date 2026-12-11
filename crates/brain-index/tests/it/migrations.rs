@@ -229,13 +229,16 @@ fn a_copy_is_numbered_by_every_step_in_the_file() {
 }
 
 /// No steps, so only the file itself can make an open wait.
+#[cfg(debug_assertions)]
 const NONE: &Migrations = &Migrations {
     namespace: "none",
     steps: &[],
 };
 
+#[cfg(debug_assertions)]
 const GATE: &str = "BRAIN_TEST_OPEN_EXISTING_GATE";
 
+#[cfg(debug_assertions)]
 /// Runs `open` on a thread that stops at the openers' gate, after their look at the file and
 /// before SQLite opens it, does `meanwhile` while it waits, and lets it go on.
 fn at_the_gate<T: Send + 'static>(
@@ -263,6 +266,7 @@ fn at_the_gate<T: Send + 'static>(
     opening.join().unwrap()
 }
 
+#[cfg(debug_assertions)]
 fn files_in(dir: &Path) -> Vec<String> {
     let mut found: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
@@ -273,6 +277,7 @@ fn files_in(dir: &Path) -> Vec<String> {
 }
 
 /// Cuts the file at `path` to nothing, and its logs with it.
+#[cfg(debug_assertions)]
 fn empty(path: &Path) {
     db::clear(path).unwrap();
     std::fs::write(path, b"").unwrap();
@@ -280,6 +285,7 @@ fn empty(path: &Path) {
 
 /// A database removed or cut to nothing while an open looks at it is never made again: the open
 /// finds nothing and leaves nothing on disk, and SQLite never reads an empty file as a new one.
+#[cfg(debug_assertions)]
 #[test]
 fn open_existing_never_creates_missing_or_concurrently_removed_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -338,6 +344,7 @@ fn open_existing_never_creates_missing_or_concurrently_removed_file() {
 
 /// A reader opens as it is told to sync, and a file that is gone, removed under it or empty is
 /// one being updated, whatever the steps.
+#[cfg(debug_assertions)]
 #[test]
 fn open_current_sets_requested_synchronous_mode_and_maps_missing_to_updating() {
     let zero = std::time::Duration::ZERO;
