@@ -1120,20 +1120,40 @@ fn the_migration_scan_catches_a_renamed_moved_or_mismatched_step() {
         "{truth}, (\"0002_more\", include_str!(\"../migrations/brain_hours/0002_more.sql\"))"
     );
     assert_eq!(hours(released, &grown), Vec::<String>::new());
-    for wrong in [
-        "(\"0001_clients\", include_str!(\"../migrations/0001_clients.sql\"))",
-        "(\"0001_hours\", include_str!(\"../migrations/0001_other.sql\"))",
-        "(\"0000_first\", include_str!(\"../migrations/0000_first.sql\")), \
-         (\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\"))",
-        "(\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\")), \
-         (\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\"))",
-        "(\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\")), \
-         (\"0002_more\", include_str!(\"../migrations/0002_more.sql\"))",
+    assert_eq!(hours(released, truth), Vec::<String>::new());
+    let kept = |steps: &str| format!("legacy hours: {steps} does not keep [\"0001_hours\"]");
+    for (wrong, errors) in [
+        (
+            "(\"0001_clients\", include_str!(\"../migrations/0001_clients.sql\"))",
+            vec![kept("[\"0001_clients\"]")],
+        ),
+        (
+            "(\"0001_hours\", include_str!(\"../migrations/0001_other.sql\"))",
+            vec![
+                "crates/brain-hours/src/store.rs: step 0001_hours includes ../migrations/0001_other.sql"
+                    .to_string(),
+            ],
+        ),
+        (
+            "(\"0000_first\", include_str!(\"../migrations/0000_first.sql\")), \
+             (\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\"))",
+            vec![kept("[\"0000_first\", \"0001_hours\"]")],
+        ),
+        (
+            "(\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\")), \
+             (\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\"))",
+            vec![
+                "crates/brain-hours/src/store.rs: step 0001_hours is listed twice".to_string(),
+                kept("[\"0001_hours\", \"0001_hours\"]"),
+            ],
+        ),
+        (
+            "(\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\")), \
+             (\"0002_more\", include_str!(\"../migrations/0002_more.sql\"))",
+            vec![kept("[\"0001_hours\", \"0002_more\"]")],
+        ),
     ] {
-        assert!(
-            !hours(wrong, truth).is_empty(),
-            "{wrong} passed the migration scan"
-        );
+        assert_eq!(hours(wrong, truth), errors, "{wrong}");
     }
     let moved =
         "(\"0001_hours_truth\", include_str!(\"../migrations/brain_hours/0001_other.sql\"))";
