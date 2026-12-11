@@ -554,7 +554,8 @@ fn a_purge_that_was_done_asks_for_nothing_again() {
     d.wait_for_passes(1);
     h.share_all();
     let stopped = || d.stderr().matches("embedding stopped").count();
-    std::thread::sleep(Duration::from_secs(2));
+    // The first pass's own embed stops once, however long the turn before it takes.
+    until("the first embed", || stopped() >= 1, || d.stderr());
     let before = stopped();
     make_unreadable(&h, "a.md");
     until("the owed purge", || stopped() > before, || d.stderr());

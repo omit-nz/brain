@@ -46,13 +46,26 @@ fn sessions_on(dirs: &Dirs, now: Timestamp) -> bool {
 
 /// `Hours::open`, first bringing back a lost or unreadable record when no writer is running to.
 pub fn open(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Hours> {
-    match Hours::open(&dirs.data) {
+    restoring(dirs, now, || Hours::open(&dirs.data))
+}
+
+/// `open`, for a record that must already be there: `None`, and nothing made, when it is not.
+pub fn open_existing(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Hours>> {
+    restoring(dirs, now, || Hours::open_existing(&dirs.data))
+}
+
+fn restoring<T>(
+    dirs: &Dirs,
+    now: Timestamp,
+    open: impl Fn() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    match open() {
         Err(e) if lost(&e) => {
             let Some(_writer) = Lock::try_acquire(&writer_lock(dirs))? else {
                 return Err(e);
             };
             ready(dirs, now)?;
-            Hours::open(&dirs.data)
+            open()
         }
         opened => opened,
     }
