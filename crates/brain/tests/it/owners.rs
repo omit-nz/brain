@@ -45,14 +45,15 @@ fn requests(h: &Home) -> Vec<Value> {
         .collect()
 }
 
-/// Seeds an owner of `room` reading as `reader`, as the daemon stores one after a yes.
-fn seed_owner(h: &Home, room: &str, reader: &str) {
+/// Seeds an owner of `room` reading as `reader`, as the daemon stores one after a yes: `key` is
+/// the name as `asks::name` keeps it.
+fn seed_owner(h: &Home, room: &str, reader: &str, key: &str) {
     let store = brain_index::store::Store::open(&data(h)).unwrap();
     store
         .set_owner(&brain_index::owners::Owner {
             room: room.into(),
             reader: reader.into(),
-            name_key: reader.to_lowercase(),
+            name_key: key.into(),
             folder: PathBuf::from("/work/app"),
             repo: PathBuf::from("/work/app/.git"),
             start: vec!["/bin/echo".into()],
@@ -127,7 +128,7 @@ fn room_own_from_an_owner_run_is_refused() {
 #[test]
 fn room_own_under_a_running_owners_name_is_refused() {
     let h = owners_on();
-    seed_owner(&h, "site", "The Builder");
+    seed_owner(&h, "site", "The Builder", "builder");
     let lock = data(&h).join("owners/site.run.lock");
     fs::create_dir_all(lock.parent().unwrap()).unwrap();
     let held = Lock::acquire(&lock).unwrap();
@@ -288,7 +289,7 @@ mod run {
     #[test]
     fn room_own_refuses_a_name_another_owner_has() {
         let (h, _daemon, _repo, top) = ready();
-        seed_owner(&h, "site", "Builder");
+        seed_owner(&h, "site", "Builder", "builder");
         let mut m = Mcp::start(&h);
         let mut args = declaration("app", &top);
         args["as"] = json!("the builder");

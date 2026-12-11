@@ -211,38 +211,36 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
     h
 }
 
-fn tool_names(m: &mut Mcp) -> Vec<String> {
-    let r = m.request("tools/list", json!({}));
-    r["result"]["tools"]
+fn listed(m: &mut Mcp) -> Vec<Value> {
+    m.request("tools/list", json!({}))["result"]["tools"]
         .as_array()
         .unwrap()
-        .iter()
-        .map(|t| t["name"].as_str().unwrap().to_string())
-        .collect()
+        .clone()
+}
+
+/// The names of `tools`, sorted.
+fn names(tools: &[Value]) -> Vec<&str> {
+    let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    names.sort();
+    names
 }
 
 #[test]
 fn with_owners_off_room_own_is_not_listed() {
     let h = indexed(&[]);
-    let names = tool_names(&mut Mcp::start(&h));
-    assert!(names.iter().any(|n| n == "room_join"), "{names:?}");
-    assert!(!names.iter().any(|n| n == "room_own"), "{names:?}");
+    let tools = listed(&mut Mcp::start(&h));
+    let names = names(&tools);
+    assert!(names.contains(&"room_join"), "{names:?}");
+    assert!(!names.contains(&"room_own"), "{names:?}");
 }
 
 #[test]
 fn the_server_lists_room_own_when_owners_are_on() {
     let h = indexed(&[]);
     crate::owners::turn_owners_on(&h);
-    let mut m = Mcp::start(&h);
-    assert_eq!(tool_names(&mut m).len(), 22);
-    let r = m.request("tools/list", json!({}));
-    let own = r["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["name"] == "room_own")
-        .unwrap()
-        .clone();
+    let tools = listed(&mut Mcp::start(&h));
+    assert_eq!(tools.len(), 22);
+    let own = tools.iter().find(|t| t["name"] == "room_own").unwrap();
     let description = own["description"].as_str().unwrap();
     assert!(
         description.contains("Call only when the person asks for an owner"),
@@ -269,12 +267,9 @@ fn room_own_outside_macos_says_so() {
 fn the_server_lists_the_twenty_one_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
-    let r = m.request("tools/list", json!({}));
-    let tools = r["result"]["tools"].as_array().unwrap();
-    let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    names.sort();
+    let tools = &listed(&mut m);
     assert_eq!(
-        names,
+        names(tools),
         vec![
             "capture",
             "clients",
