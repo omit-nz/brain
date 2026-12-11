@@ -78,11 +78,18 @@ fn posts(h: &Home, room: &str) -> Vec<String> {
         .collect()
 }
 
+/// The slips in `room`, each checked to carry this machine's id.
 fn slips_in(h: &Home, room: &str) -> Vec<String> {
-    posts(h, room)
+    let slips: Vec<String> = posts(h, room)
         .into_iter()
         .filter(|p| p.contains("slip_of: "))
-        .collect()
+        .collect();
+    if !slips.is_empty() {
+        let machine = fs::read_to_string(h.home.path().join("data/machine-id")).unwrap();
+        let line = format!("\nmachine: {}\n", machine.trim());
+        assert!(slips.iter().all(|s| s.contains(&line)), "{slips:?}");
+    }
+    slips
 }
 
 /// The case: ana reads lane-ana, and bo asks ana twice in lane-bo, each copied to lane-ana.

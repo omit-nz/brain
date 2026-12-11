@@ -751,3 +751,16 @@ fn setup_leaves_a_stopped_daemon_stopped() {
     assert!(calls.iter().all(|c| c.starts_with("print ")), "{calls:?}");
     assert!(out.contains("`brain start`"), "{out}");
 }
+
+#[test]
+fn the_launch_agent_abandons_its_process_group() {
+    let plist = brain_platform::service::plist(
+        Path::new("/Users/sam/brain"),
+        Path::new("/Users/sam/daemon.log"),
+        None,
+    );
+    assert!(
+        plist.contains("  <key>AbandonProcessGroup</key>\n  <true/>\n"),
+        "{plist}"
+    );
+}

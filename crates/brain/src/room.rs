@@ -339,8 +339,10 @@ pub struct Message {
     /// For a slip brain posted: the ask's id, and who was not shown it.
     pub slip_of: Option<(String, String)>,
     /// Made by an owner run.
+    #[cfg_attr(not(test), expect(dead_code, reason = "owners read it from the next task"))]
     pub hop: bool,
     /// The machine it was written on; none for a post from before machines were named.
+    #[cfg_attr(not(test), expect(dead_code, reason = "owners read it from the next task"))]
     pub machine: Option<String>,
 }
 
@@ -485,6 +487,7 @@ pub(crate) fn peek_new(
 
 /// Every post in `room` unseen by `reader` that reads, oldest first, read without a trace: no
 /// lock, no stamp, nothing marked seen.
+#[cfg_attr(not(test), expect(dead_code, reason = "owners read it from the next task"))]
 pub(crate) fn unseen(
     vault: &Vault,
     data: &Path,
@@ -935,6 +938,28 @@ mod tests {
             .collect();
         assert_eq!(bodies, ["third\n"]);
         assert_eq!(snapshot(data.path()), before);
+    }
+
+    #[test]
+    fn a_post_reads_back_its_hop_and_machine() {
+        let (_d, v) = vault();
+        let at = AT.parse().unwrap();
+        let hop = write(&v, "m1", "r", "ana", at, "from a run", None, &[(HOP, "1")]).unwrap();
+        let plain = write(&v, "m2", "r", "ana", at, "by hand", None, &[]).unwrap();
+        let read = |rel: &str| read_post(&v, "r", rel.rsplit('/').next().unwrap()).unwrap();
+        let (hop, plain) = (read(&hop.rel), read(&plain.rel));
+        assert!(hop.hop);
+        assert_eq!(hop.machine.as_deref(), Some("m1"));
+        assert!(!plain.hop);
+        assert_eq!(plain.machine.as_deref(), Some("m2"));
+        put(
+            &v,
+            "r/20261126T090000Z-old.md",
+            b"---\nauthor: x\n---\nolder\n",
+        );
+        let old = read("20261126T090000Z-old.md");
+        assert!(!old.hop);
+        assert_eq!(old.machine, None);
     }
 
     #[test]
