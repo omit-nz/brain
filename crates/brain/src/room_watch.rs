@@ -245,6 +245,8 @@ struct Wake<'a> {
     reload: &'a mut bool,
     rearm: &'a mut bool,
     dir_due: &'a mut BTreeMap<String, Instant>,
+    /// The rooms followed, by lower case name.
+    followed: &'a HashMap<String, Vec<usize>>,
 }
 
 impl Wake<'_> {
@@ -264,6 +266,10 @@ impl Wake<'_> {
                 *self.pending = Pending::All;
                 *self.reload |= has_follows_file;
                 *self.rearm = true;
+                // The rooms folder, or a room's, may have come between the last read and the new
+                // watch being live: read every followed room once more after `follow_up`.
+                let rooms: BTreeSet<String> = self.followed.keys().cloned().collect();
+                record_dir_changed(self.dir_due, &rooms, Instant::now(), follow_up);
             }
             Dispatch::Rooms { rooms, dir_changed } => {
                 if let Pending::Rooms(set) = self.pending {
@@ -691,6 +697,7 @@ pub(crate) fn hear(
                         reload: &mut reload,
                         rearm: &mut rearm,
                         dir_due: &mut dir_due,
+                        followed: &by_room,
                     };
                     wake.absorb(dispatch, also.is_some(), reread.min(SETTLE));
                     // What else is already queued is read by the same pass.
@@ -717,6 +724,7 @@ pub(crate) fn hear(
                         reload: &mut reload,
                         rearm: &mut rearm,
                         dir_due: &mut dir_due,
+                        followed: &by_room,
                     }
                     .absorb(
                         Dispatch::RescanAll,
@@ -1192,6 +1200,7 @@ mod tests {
             reload: &mut reload,
             rearm: &mut rearm,
             dir_due: &mut dir_due,
+            followed: &HashMap::from([("alpha".to_string(), vec![0])]),
         }
         .absorb(dispatch, has_follows_file, Duration::from_secs(2));
         (pending, reload, rearm, dir_due)
@@ -1219,6 +1228,12 @@ mod tests {
         assert!(!reload, "a session with no follows file has none to read");
         let (_, reload, _, _) = owed(Pending::Rooms(BTreeSet::new()), Dispatch::RescanAll, true);
         assert!(reload, "a rescan may have dropped a follows event");
+    }
+
+    #[test]
+    fn a_rescan_queues_a_follow_up_read_of_each_followed_room() {
+        let (_, _, _, dir_due) = owed(Pending::All, Dispatch::RescanAll, false);
+        assert_eq!(dir_due.keys().collect::<Vec<_>>(), ["alpha"]);
     }
 
     #[test]
