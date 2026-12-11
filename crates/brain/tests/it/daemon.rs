@@ -111,6 +111,18 @@ impl Daemon {
         passes
     }
 
+    /// Waits for a line, then lets routine passes go by. A pass that finds nothing says nothing,
+    /// so what a test can show is that the lines it waited for were not said again: the wait is
+    /// for the line, which a slow machine only delays, and the pause after it is for the passes.
+    fn quiet_after(&self, line: &str) {
+        until(
+            &format!("\"{line}\""),
+            || self.stderr().contains(line),
+            || self.stderr(),
+        );
+        std::thread::sleep(Duration::from_secs(3));
+    }
+
     pub(crate) fn wait_for_passes(&self, n: usize) {
         until(
             &format!("pass {n}"),
@@ -478,13 +490,8 @@ fn a_save_the_watch_never_reports_is_indexed_by_the_routine_pass() {
     d.wait_for_passes(1);
     h.put("a.md", &note_with_id(1, "a note about pelicans"));
     wait_for_notes(&h, &d, 1);
-    until(
-        "the watcher's silence to be said",
-        || d.stderr().contains("before the watcher reported"),
-        || d.stderr(),
-    );
     // A routine pass that finds nothing says nothing.
-    std::thread::sleep(Duration::from_secs(3));
+    d.quiet_after("before the watcher reported");
     assert!(d.passes() <= 3, "{}", d.stderr());
 }
 
@@ -503,7 +510,7 @@ fn a_routine_pass_that_finds_nothing_repeats_no_failure() {
         ],
     );
     d.wait_for_passes(1);
-    std::thread::sleep(Duration::from_secs(3));
+    d.quiet_after("embedding stopped");
     let said = d.stderr().matches("no trace was purged").count();
     assert!((1..=2).contains(&said), "{}", d.stderr());
     let stopped = d.stderr().matches("embedding stopped").count();
