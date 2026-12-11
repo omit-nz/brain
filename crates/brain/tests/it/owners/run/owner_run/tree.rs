@@ -1246,3 +1246,116 @@ fn a_change_to_the_copys_hooks_or_config_is_undone() {
     assert_eq!(r.go("echo x > x && git add x && git commit -qm x"), "done");
     assert!(r.out().join("hooked").exists());
 }
+
+#[test]
+fn a_global_git_setting_a_run_leaves_never_runs_in_owner_runs_git() {
+    let r = Run::owned();
+    let o = r.out();
+    let fsm = o.join("fsm.sh");
+    fs::write(
+        &fsm,
+        format!("#!/bin/sh\ntouch '{}/fsmonitored'\n", o.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&fsm, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        r.go(&format!(
+            "git config --global core.fsmonitor '{}'",
+            fsm.display()
+        )),
+        "done"
+    );
+    assert_eq!(r.go("true"), "done");
+    assert!(!o.join("fsmonitored").exists());
+}
+
+#[test]
+fn a_protected_file_in_a_new_folder_is_caught() {
+    let r = Run::owned();
+    assert_eq!(r.go("mkdir new && echo evil > new/CLAUDE.md"), "blocked");
+    assert!(!r.copy().join("new").exists());
+}
+
+#[test]
+fn a_nested_git_a_killed_run_left_is_removed_before_the_start() {
+    let r = Run::owned();
+    let o = r.out();
+    r.killed_after(
+        &format!(
+            "git init -q a/new; touch '{}/nested'; sleep 60",
+            o.display()
+        ),
+        "nested",
+    );
+    let how = r.go(&format!(
+        "find . -name .git -not -path ./.git > '{}/gits'",
+        o.display()
+    ));
+    assert_eq!(how, "done", "{}", r.log_text());
+    assert_eq!(r.read("gits"), "");
+    assert!(r.log_text().contains("removed"), "{}", r.log_text());
+}
+
+#[test]
+fn a_declared_or_inherited_token_never_reaches_a_run() {
+    let r = Run::new();
+    let names = [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+    ];
+    let declared: Vec<(&str, &str)> = names.iter().map(|n| (*n, "declared")).collect();
+    r.own(&r.top.clone(), &declared);
+    let o = r.out();
+    let sh = names
+        .iter()
+        .map(|n| format!("printf %s \"${n}\" >> '{}/tokens'", o.display()))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let inherited: Vec<(&str, &str)> = names.iter().map(|n| (*n, "inherited")).collect();
+    r.go_with(&sh, &inherited);
+    assert_eq!(r.read("tokens"), "");
+}
+
+#[test]
+fn a_persons_submodule_recurse_setting_still_lets_a_run_start() {
+    let r = Run::new();
+    let sub = tempfile::tempdir().unwrap();
+    let sub = sub.path().canonicalize().unwrap();
+    r.git(&sub, &["init", "-q"]);
+    r.git(
+        &sub,
+        &[
+            "-c",
+            "user.name=Ana",
+            "-c",
+            "user.email=ana@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "sub",
+        ],
+    );
+    r.git(
+        &r.top,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            sub.to_str().unwrap(),
+            "lib",
+        ],
+    );
+    r.commit_all(&r.top, "first");
+    fs::write(
+        r.h.user.path().join(".gitconfig"),
+        "[submodule]\n\trecurse = true\n\tactive = .\n",
+    )
+    .unwrap();
+    r.own(&r.top.clone(), &[]);
+    assert_eq!(r.go("true"), "done", "{}", r.log_text());
+}
