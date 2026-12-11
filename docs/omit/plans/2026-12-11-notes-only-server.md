@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust, rmcp 3.11.0, the `it` integration tests that run `brain mcp` over stdio. Part 1 of the spec only.
 
-**Spec:** docs/omit/specs/2026-12-11-background-tunnel-design.md
+**Spec:** `docs/omit/specs/2026-12-11-background-tunnel-design.md`
 
 ## Global Constraints
 
