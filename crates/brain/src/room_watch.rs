@@ -2,9 +2,10 @@
 //! until the room's folder changes, so it starts nothing on a timer; a re-read every minute
 //! catches an event the operating system dropped.
 
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -81,6 +82,160 @@ pub(crate) struct Follow {
     pub reader: String,
     pub named: bool,
     pub mark: Option<String>,
+}
+
+/// The longest a watch goes between writing its liveness stamps while events keep arriving.
+pub(crate) const STAMP_EVERY: Duration = Duration::from_secs(30);
+
+/// What one file event means to a watch.
+#[derive(Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum Dispatch {
+    /// Nothing the watch follows.
+    Ignore,
+    /// The session's push file changed: read the follows again.
+    Reload,
+    /// The event says too little to tell which room: read every followed room.
+    RescanAll,
+    /// Posts changed in these followed rooms; `dir_changed` holds those whose own folder was
+    /// made, moved or removed.
+    Rooms {
+        rooms: BTreeSet<String>,
+        dir_changed: BTreeSet<String>,
+    },
+}
+
+/// The positions in `follows` of each room's follows, by room name.
+#[allow(dead_code)]
+pub(crate) fn index_follows(follows: &[Follow]) -> HashMap<String, Vec<usize>> {
+    let mut by_room: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, f) in follows.iter().enumerate() {
+        by_room.entry(f.room.clone()).or_default().push(i);
+    }
+    by_room
+}
+
+/// What is left of `path` after `base`, comparing each part without regard to case, as the
+/// operating systems that fold case and the paths they report may differ in it. Empty when the
+/// two are the same.
+fn strip_prefix_ci(path: &Path, base: &Path) -> Option<PathBuf> {
+    let mut parts = path.components();
+    for want in base.components() {
+        let got = parts.next()?;
+        if !got
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&want.as_os_str().to_string_lossy())
+        {
+            return None;
+        }
+    }
+    Some(parts.collect())
+}
+
+fn same_path_ci(a: &Path, b: &Path) -> bool {
+    strip_prefix_ci(a, b).is_some_and(|rest| rest.as_os_str().is_empty())
+}
+
+/// Sorts one file event: which followed rooms it touched, by its paths alone, so it reads the
+/// same on every platform. A file or folder inside a room whose name starts with a dot is the
+/// writer's own scratch or a notes app's, and is passed over.
+#[allow(dead_code)]
+pub(crate) fn classify_event(
+    event: &notify::Event,
+    rooms: &Path,
+    also: Option<&Path>,
+    by_room: &HashMap<String, Vec<usize>>,
+) -> Dispatch {
+    if also.is_some_and(|a| event.paths.iter().any(|p| same_path_ci(p, a))) {
+        return Dispatch::Reload;
+    }
+    if event.need_rescan() || event.paths.is_empty() {
+        return Dispatch::RescanAll;
+    }
+    let mut matched = BTreeSet::new();
+    let mut dir_changed = BTreeSet::new();
+    for p in &event.paths {
+        let Some(rel) = strip_prefix_ci(p, rooms) else {
+            continue;
+        };
+        if rel.as_os_str().is_empty() {
+            return Dispatch::RescanAll;
+        }
+        let mut parts = rel.components();
+        let Some(Component::Normal(first)) = parts.next() else {
+            continue;
+        };
+        let room = first.to_string_lossy().to_ascii_lowercase();
+        let mut rest = parts.peekable();
+        if rest
+            .clone()
+            .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+        {
+            continue;
+        }
+        if by_room.contains_key(&room) {
+            if rest.peek().is_none() {
+                dir_changed.insert(room.clone());
+            }
+            matched.insert(room);
+        }
+    }
+    if matched.is_empty() {
+        Dispatch::Ignore
+    } else {
+        Dispatch::Rooms {
+            rooms: matched,
+            dir_changed,
+        }
+    }
+}
+
+/// Whether a watch writes its liveness stamp now: at most once in `STAMP_EVERY`, or in `reread`
+/// when that is shorter, unless `force`.
+#[allow(dead_code)]
+pub(crate) fn should_stamp(
+    last: Option<Instant>,
+    now: Instant,
+    reread: Duration,
+    force: bool,
+) -> bool {
+    force || last.is_none_or(|t| now.saturating_duration_since(t) >= reread.min(STAMP_EVERY))
+}
+
+/// Queues a follow-up read of each of `rooms` at `now + delay`. A room already queued keeps its
+/// earlier deadline, so a room that keeps changing is still read.
+#[allow(dead_code)]
+pub(crate) fn record_dir_changed(
+    dir_due: &mut BTreeMap<String, Instant>,
+    rooms: &BTreeSet<String>,
+    now: Instant,
+    delay: Duration,
+) {
+    for room in rooms {
+        dir_due.entry(room.clone()).or_insert(now + delay);
+    }
+}
+
+/// The soonest queued follow-up.
+#[allow(dead_code)]
+pub(crate) fn next_dir_due(dir_due: &BTreeMap<String, Instant>) -> Option<Instant> {
+    dir_due.values().copied().min()
+}
+
+/// Takes the rooms whose follow-up is due at `now` off the queue.
+#[allow(dead_code)]
+pub(crate) fn take_due_dirs(
+    dir_due: &mut BTreeMap<String, Instant>,
+    now: Instant,
+) -> BTreeSet<String> {
+    let due: BTreeSet<String> = dir_due
+        .iter()
+        .filter(|(_, at)| **at <= now)
+        .map(|(room, _)| room.clone())
+        .collect();
+    dir_due.retain(|room, _| !due.contains(room));
+    due
 }
 
 /// What a follow does when its mark has been taken by a newer reader under its name.
@@ -594,5 +749,296 @@ mod tests {
         )
         .unwrap();
         assert_eq!(left, ["two", "three"]);
+    }
+
+    fn follow_for(room: &str, reader: &str) -> Follow {
+        Follow {
+            room: room.to_string(),
+            reader: reader.to_string(),
+            named: false,
+            mark: Some("m".to_string()),
+        }
+    }
+
+    fn event_with(kind: notify::EventKind, paths: &[&Path]) -> notify::Event {
+        let mut ev = notify::Event::new(kind);
+        for p in paths {
+            ev.paths.push(p.to_path_buf());
+        }
+        ev
+    }
+
+    #[test]
+    fn classify_event_routes_only_followed_room_posts() {
+        let rooms = Path::new("/vault/rooms");
+        let follows = vec![follow_for("alpha", "r"), follow_for("beta", "r")];
+        let by_room = index_follows(&follows);
+
+        let ev_alpha = event_with(
+            notify::EventKind::Create(notify::event::CreateKind::File),
+            &[Path::new("/vault/rooms/alpha/20261211T000000Z-hi.md")],
+        );
+        assert_eq!(
+            classify_event(&ev_alpha, rooms, None, &by_room),
+            Dispatch::Rooms {
+                rooms: BTreeSet::from(["alpha".to_string()]),
+                dir_changed: BTreeSet::new(),
+            }
+        );
+
+        let ev_dir = event_with(
+            notify::EventKind::Create(notify::event::CreateKind::Folder),
+            &[Path::new("/vault/rooms/alpha")],
+        );
+        assert_eq!(
+            classify_event(&ev_dir, rooms, None, &by_room),
+            Dispatch::Rooms {
+                rooms: BTreeSet::from(["alpha".to_string()]),
+                dir_changed: BTreeSet::from(["alpha".to_string()]),
+            }
+        );
+
+        let ev_other = event_with(
+            notify::EventKind::Create(notify::event::CreateKind::File),
+            &[Path::new("/vault/rooms/gamma/20261211T000000Z-hi.md")],
+        );
+        assert_eq!(
+            classify_event(&ev_other, rooms, None, &by_room),
+            Dispatch::Ignore
+        );
+
+        let ev_outside = event_with(
+            notify::EventKind::Create(notify::event::CreateKind::File),
+            &[Path::new("/vault/notes/20261211-note.md")],
+        );
+        assert_eq!(
+            classify_event(&ev_outside, rooms, None, &by_room),
+            Dispatch::Ignore
+        );
+
+        let ev_both = event_with(
+            notify::EventKind::Modify(notify::event::ModifyKind::Name(
+                notify::event::RenameMode::Both,
+            )),
+            &[
+                Path::new("/vault/rooms/alpha/a.md"),
+                Path::new("/vault/rooms/beta/b.md"),
+            ],
+        );
+        assert_eq!(
+            classify_event(&ev_both, rooms, None, &by_room),
+            Dispatch::Rooms {
+                rooms: BTreeSet::from(["alpha".to_string(), "beta".to_string()]),
+                dir_changed: BTreeSet::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn classify_event_ignores_dotfiles_and_dotdirs_inside_room() {
+        let rooms = Path::new("/vault/rooms");
+        let follows = vec![follow_for("alpha", "r")];
+        let by_room = index_follows(&follows);
+
+        for p in [
+            "/vault/rooms/alpha/.brain-tmp123",
+            "/vault/rooms/alpha/.DS_Store",
+            "/vault/rooms/alpha/.obsidian/workspace.json",
+        ] {
+            let ev = event_with(
+                notify::EventKind::Create(notify::event::CreateKind::File),
+                &[Path::new(p)],
+            );
+            assert_eq!(
+                classify_event(&ev, rooms, None, &by_room),
+                Dispatch::Ignore,
+                "{p}"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_event_handles_rooms_root_rescan_and_empty_paths() {
+        let rooms = Path::new("/vault/rooms");
+        let also = Path::new("/data/push/s1.json");
+        let follows = vec![follow_for("alpha", "r")];
+        let by_room = index_follows(&follows);
+
+        let ev_root = event_with(
+            notify::EventKind::Create(notify::event::CreateKind::Folder),
+            &[rooms],
+        );
+        assert_eq!(
+            classify_event(&ev_root, rooms, Some(also), &by_room),
+            Dispatch::RescanAll
+        );
+
+        let ev_rescan =
+            notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        assert_eq!(
+            classify_event(&ev_rescan, rooms, Some(also), &by_room),
+            Dispatch::RescanAll
+        );
+
+        // A dropped-events flag rescans even when the event names a path.
+        let ev_rescan_path = event_with(
+            notify::EventKind::Other,
+            &[Path::new("/vault/rooms/alpha/a.md")],
+        )
+        .set_flag(notify::event::Flag::Rescan);
+        assert_eq!(
+            classify_event(&ev_rescan_path, rooms, Some(also), &by_room),
+            Dispatch::RescanAll
+        );
+
+        let ev_empty = notify::Event::new(notify::EventKind::Any);
+        assert_eq!(
+            classify_event(&ev_empty, rooms, Some(also), &by_room),
+            Dispatch::RescanAll
+        );
+
+        let ev_also = event_with(
+            notify::EventKind::Modify(notify::event::ModifyKind::Any),
+            &[also, Path::new("/vault/rooms/alpha/a.md")],
+        );
+        assert_eq!(
+            classify_event(&ev_also, rooms, Some(also), &by_room),
+            Dispatch::Reload
+        );
+
+        let ev_other_session = event_with(
+            notify::EventKind::Modify(notify::event::ModifyKind::Any),
+            &[Path::new("/data/push/s2.json")],
+        );
+        assert_eq!(
+            classify_event(&ev_other_session, rooms, Some(also), &by_room),
+            Dispatch::Ignore
+        );
+    }
+
+    #[test]
+    fn classify_event_matches_room_names_case_insensitively() {
+        let rooms = Path::new("/vault/rooms");
+        let also = Path::new("/data/push/s1.json");
+        let follows = vec![follow_for("alpha", "r")];
+        let by_room = index_follows(&follows);
+
+        for (p, expect_dir) in [
+            ("/vault/rooms/Alpha/20261211T000000Z-hi.md", false),
+            ("/vault/ROOMS/ALPHA/20261211T000000Z-hi.md", false),
+            ("/vault/rooms/Alpha", true),
+        ] {
+            let ev = event_with(
+                notify::EventKind::Create(notify::event::CreateKind::Any),
+                &[Path::new(p)],
+            );
+            let dir_changed = if expect_dir {
+                BTreeSet::from(["alpha".to_string()])
+            } else {
+                BTreeSet::new()
+            };
+            assert_eq!(
+                classify_event(&ev, rooms, Some(also), &by_room),
+                Dispatch::Rooms {
+                    rooms: BTreeSet::from(["alpha".to_string()]),
+                    dir_changed,
+                },
+                "{p}"
+            );
+        }
+
+        let ev_also_ci = event_with(
+            notify::EventKind::Modify(notify::event::ModifyKind::Any),
+            &[Path::new("/data/push/S1.JSON")],
+        );
+        assert_eq!(
+            classify_event(&ev_also_ci, rooms, Some(also), &by_room),
+            Dispatch::Reload
+        );
+    }
+
+    #[test]
+    fn index_follows_keeps_multiple_readers_for_one_room() {
+        let follows = vec![
+            follow_for("squads", "alpha"),
+            follow_for("board", "alpha"),
+            follow_for("squads", "beta"),
+        ];
+        let by_room = index_follows(&follows);
+        assert_eq!(by_room.get("squads"), Some(&vec![0, 2]));
+        assert_eq!(by_room.get("board"), Some(&vec![1]));
+    }
+
+    #[test]
+    fn should_stamp_throttles_bursts_and_honors_short_reread_and_force() {
+        let t0 = Instant::now();
+        assert!(should_stamp(None, t0, REREAD, false));
+        assert!(!should_stamp(
+            Some(t0),
+            t0 + Duration::from_secs(10),
+            REREAD,
+            false
+        ));
+        assert!(should_stamp(Some(t0), t0 + STAMP_EVERY, REREAD, false));
+        // Short test reread interval caps the throttle window.
+        let short = Duration::from_millis(200);
+        assert!(!should_stamp(
+            Some(t0),
+            t0 + Duration::from_millis(100),
+            short,
+            false
+        ));
+        assert!(should_stamp(Some(t0), t0 + short, short, false));
+        // Reread timeout forces a stamp even inside the window.
+        assert!(should_stamp(
+            Some(t0),
+            t0 + Duration::from_millis(1),
+            REREAD,
+            true
+        ));
+    }
+
+    #[test]
+    fn dir_due_tracks_independent_followups_without_collapsing_delay() {
+        let t0 = Instant::now();
+        let delay = Duration::from_secs(2);
+        let mut dir_due = BTreeMap::new();
+        record_dir_changed(
+            &mut dir_due,
+            &BTreeSet::from(["alpha".to_string()]),
+            t0,
+            delay,
+        );
+        record_dir_changed(
+            &mut dir_due,
+            &BTreeSet::from(["beta".to_string()]),
+            t0 + Duration::from_millis(1900),
+            delay,
+        );
+        assert_eq!(next_dir_due(&dir_due), Some(t0 + delay));
+
+        // At t0 + 2s only alpha is due; beta keeps its full independent deadline at t0 + 3.9s.
+        let due_first = take_due_dirs(&mut dir_due, t0 + delay);
+        assert_eq!(due_first, BTreeSet::from(["alpha".to_string()]));
+        assert_eq!(
+            next_dir_due(&dir_due),
+            Some(t0 + Duration::from_millis(3900))
+        );
+
+        // Repeating beta before its deadline preserves the earlier deadline (never starves).
+        record_dir_changed(
+            &mut dir_due,
+            &BTreeSet::from(["beta".to_string()]),
+            t0 + Duration::from_millis(2500),
+            delay,
+        );
+        assert_eq!(
+            next_dir_due(&dir_due),
+            Some(t0 + Duration::from_millis(3900))
+        );
+
+        let due_second = take_due_dirs(&mut dir_due, t0 + Duration::from_millis(3900));
+        assert_eq!(due_second, BTreeSet::from(["beta".to_string()]));
+        assert_eq!(next_dir_due(&dir_due), None);
     }
 }
