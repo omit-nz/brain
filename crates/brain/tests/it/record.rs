@@ -955,8 +955,9 @@ fn daemon_copies_hours_daily_and_status_names_set_aside_hours_store() {
     until(
         "an hours daily copy written",
         || {
-            fs::read_dir(data.join(files::HOURS_COPIES))
-                .is_ok_and(|mut entries| entries.any(|e| e.is_ok()))
+            fs::read_dir(data.join(files::HOURS_COPIES)).is_ok_and(|mut entries| {
+                entries.any(|e| e.is_ok_and(|e| e.file_name().to_string_lossy().ends_with(".db")))
+            })
         },
         || d.stderr(),
     );
@@ -1026,6 +1027,7 @@ fn daemon_brings_back_lost_hours_while_it_runs() {
     let h = Home::new();
     h.init();
     h.put("a.md", "alpha\n");
+    let data = keep_hours(&h);
     let d = Daemon::start_with(
         &h,
         &[
@@ -1034,7 +1036,12 @@ fn daemon_brings_back_lost_hours_while_it_runs() {
         ],
     );
     d.wait_for_passes(1);
-    lose_hours(&h);
+    let hours = data.join(files::HOURS);
+    until(
+        "hours.db deleted",
+        || fs::remove_file(&hours).is_ok(),
+        || d.stderr(),
+    );
     let said = std::cell::RefCell::new(Vec::new());
     until(
         "the client back while the daemon runs",
