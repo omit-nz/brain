@@ -595,15 +595,19 @@ fn open_existing_makes_no_hours_where_there_are_none() {
     assert!(Hours::open_existing(dir.path()).unwrap().is_none());
     assert!(!dir.path().join("hours.db").exists());
     assert!(!dir.path().join("hours.made").exists());
+}
 
-    let kept = seeded_hours();
-    fs::remove_file(kept.path().join("hours.made")).unwrap();
-    for end in ["", "-wal", "-shm"] {
-        let _ = fs::remove_file(kept.path().join(format!("hours.db{end}")));
-    }
-    assert!(Hours::open_existing(kept.path()).unwrap().is_none());
-    assert!(!kept.path().join("hours.db").exists());
-    assert!(!kept.path().join("hours.made").exists());
+/// The open that made `hours.db` and was cut short before its schema went in still says hours
+/// were kept, so the open after it, which finds the file there, has nothing left to mark.
+#[test]
+fn a_first_open_cut_short_still_marks_hours_made() {
+    let dir = TempDir::new().unwrap();
+    // A folder where SQLite keeps its log fails the open after `hours.db` is made.
+    fs::create_dir(dir.path().join("hours.db-wal")).unwrap();
+    assert!(Hours::open_in(dir.path(), tz()).is_err());
+    fs::remove_dir(dir.path().join("hours.db-wal")).unwrap();
+    drop(Hours::open_in(dir.path(), tz()).unwrap());
+    assert!(dir.path().join("hours.made").exists());
 }
 
 #[test]
