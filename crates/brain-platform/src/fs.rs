@@ -6,7 +6,7 @@ use std::fmt;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 pub enum Privacy {
     /// Owner-only (`0600` on Unix): stores, ledgers, keys. On Windows the file takes the ACL of
@@ -299,6 +299,26 @@ pub fn rename_within(root: &Path, from: &Path, to: &Path) -> io::Result<()> {
     }
     parent_dirs(root, &dst)?;
     fs::rename(src, dst)
+}
+
+/// A test that acts while a run is part-way makes the file `var` names: the run renames it to
+/// `<name>.waiting` to say it is there, and waits until that is gone.
+pub fn wait_at_gate(var: &str) {
+    let gate = std::env::var_os(var).filter(|_| cfg!(debug_assertions));
+    let Some(gate) = gate.map(PathBuf::from) else {
+        return;
+    };
+    let waiting = gate.with_extension("waiting");
+    let (Some(folder), Some(from), Some(to)) =
+        (gate.parent(), gate.file_name(), waiting.file_name())
+    else {
+        return;
+    };
+    if rename_within(folder, Path::new(from), Path::new(to)).is_ok() {
+        while waiting.exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 /// Puts `from` in place of `to`, replacing a file there: a reader sees the old file or the new

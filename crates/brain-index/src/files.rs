@@ -4,6 +4,12 @@
 pub const BRAIN: &str = "brain.db";
 /// What brain can make again or lose: the vault's index, past sessions' words, hook verdicts.
 pub const CACHE: &str = "cache.db";
+/// `BRAIN`'s daily copies.
+pub const BRAIN_COPIES: &str = "brain-copies";
+/// Says `BRAIN` was made here once, so a missing one is restored from its copies, not built anew.
+pub const BRAIN_MADE: &str = "brain.made";
+/// Where the stores of a release before `BRAIN` are kept once folded into it, never deleted.
+pub const LEGACY_ARCHIVE: &str = "legacy-pre-brain-db";
 /// What brain was told and what it found: never rebuilt.
 pub const STORE: &str = "store.db";
 /// What the files say, keyed by record id: rebuilt from the vault and the store.

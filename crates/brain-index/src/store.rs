@@ -179,7 +179,7 @@ impl Store {
     /// The store as it is, for a caller that must neither make nor migrate it and cannot wait
     /// long: a missing one or one behind is `Updating`, and a lock held past `busy` is an error.
     pub fn open_current(data: &Path, busy: Duration) -> anyhow::Result<Store> {
-        let conn = db::open_current(&data.join(files::STORE), MIGRATIONS, busy)?;
+        let conn = db::open_current(&data.join(files::STORE), MIGRATIONS, Durability::Full, busy)?;
         Ok(Store { conn })
     }
 
@@ -486,7 +486,7 @@ pub fn set_aside(data: &Path) -> Vec<String> {
 /// schema beside the store and never in `store-copies/`, and with no shared folder (spec: "never
 /// restored from a copy"). The index is kept: a pass drops every row whose record the copy lacks.
 pub fn restore(data: &Path, today: Date) -> anyhow::Result<Restored> {
-    copies::restore(data, &COPIED, MIGRATIONS, |conn, copy_day| {
+    copies::restore(data, &COPIED, &[MIGRATIONS], |conn, copy_day| {
         conn.execute("UPDATE vaults SET shared_folder = NULL", [])?;
         conn.execute(
             "INSERT INTO meta(key, value) VALUES (?1, ?2)

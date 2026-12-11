@@ -80,7 +80,14 @@ pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
     if !path.is_file() {
         return Ok(false);
     }
-    let open = || db::open_current(&path, LEGACY_HOURS_MIGRATIONS, Duration::from_secs(5));
+    let open = || {
+        db::open_current(
+            &path,
+            LEGACY_HOURS_MIGRATIONS,
+            Durability::Full,
+            Duration::from_secs(5),
+        )
+    };
     // A change waits until the copy is in place, so it is in the copy or the copy is there for
     // its scrub to find: a removal never lands between the copy's read and its rename.
     let mut held = None;
@@ -113,7 +120,7 @@ pub fn ready(data: &Path, now: Timestamp) -> anyhow::Result<Option<Restored>> {
     if path.is_file() || !had(data) {
         return Ok(None);
     }
-    let restored = copies::restore(data, &COPIED, LEGACY_HOURS_MIGRATIONS, |_, _| Ok(()))?;
+    let restored = copies::restore(data, &COPIED, &[LEGACY_HOURS_MIGRATIONS], |_, _| Ok(()))?;
     if restored == Restored::Fresh {
         drop(db::open(&path, LEGACY_HOURS_MIGRATIONS, Durability::Full)?);
     }

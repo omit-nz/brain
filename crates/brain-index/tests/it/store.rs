@@ -2476,3 +2476,442 @@ fn a_fence_left_open_for_a_pass_tells_the_record_nothing() {
     pass(&f);
     assert_eq!(told(&f, &a), before, "once it closes");
 }
+
+/// A copy put back is brought up to every namespace the file is given, each by its own open, and
+/// the last open is the one sealed.
+#[test]
+fn a_restored_copy_is_migrated_to_every_namespace_given() {
+    use brain_index::copies::{self, Copied, Restored};
+    const EXTRA: &Migrations = &Migrations {
+        namespace: "extra",
+        steps: &[("0001_extra", "CREATE TABLE extra(x);")],
+    };
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    pass(&f);
+    copy_on(&f, 0);
+    let copied = record_ids(&f);
+    lose_store(&f);
+    let spec = Copied {
+        file: files::STORE,
+        dir: files::COPIES,
+        label: "notes",
+    };
+    assert!(copies::restore(f.data.path(), &spec, &[], |_, _| Ok(())).is_err());
+    let restored = copies::restore(f.data.path(), &spec, &[EXTRA, MIGRATIONS], |conn, _| {
+        conn.execute("INSERT INTO extra VALUES ('carried')", [])?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(restored, Restored::FromCopy(day(0)));
+    assert_eq!(record_ids(&f), copied);
+    assert_eq!(
+        one::<String>(&f.store(), "SELECT x FROM extra", []),
+        "carried"
+    );
+}
+
+/// A file set aside takes its logs with it, and the caller is told where it went; with nothing
+/// there, nothing moves.
+#[test]
+fn a_file_moved_aside_takes_its_logs_and_says_where() {
+    use brain_index::copies;
+    let dir = tempfile::tempdir().unwrap();
+    for end in ["", "-wal", "-shm"] {
+        fs::write(dir.path().join(format!("t.db{end}")), end).unwrap();
+    }
+    let now = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+    let moved = copies::move_aside_existing(dir.path(), "t.db", now).unwrap();
+    let aside = "t.db.unreadable-1700000000";
+    assert_eq!(moved, Some(dir.path().join(aside)));
+    let mut names: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            aside.to_string(),
+            format!("{aside}-shm"),
+            format!("{aside}-wal")
+        ]
+    );
+    assert_eq!(
+        copies::move_aside_existing(dir.path(), "t.db", now).unwrap(),
+        None
+    );
+}
+
+/// The words of the note the scrubs take back: once on one table leaf page of each file.
+const SECRET: &str = "qzxscrubsecret200 the words a person took back";
+const HEADER: &[u8; 16] = b"SQLite format 3\0";
+const LEAF: usize = 4096;
+
+/// A database of confirmed words as the store keeps them, in rollback mode as a daily copy is.
+fn words_db(path: &Path, rows: &[(&str, &str)]) -> Connection {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch(
+        "PRAGMA page_size = 4096;
+         CREATE TABLE confirmed_words (note TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL);",
+    )
+    .unwrap();
+    for (note, body) in rows {
+        conn.execute(
+            "INSERT INTO confirmed_words VALUES (?1, 'title', ?2)",
+            [note, body],
+        )
+        .unwrap();
+    }
+    conn
+}
+
+/// `words_db` in WAL mode, kept open by the caller so no close of the scrub's checkpoints it.
+fn held_words_db(path: &Path, rows: &[(&str, &str)]) -> Connection {
+    let conn = words_db(path, &[]);
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    for (note, body) in rows {
+        conn.execute(
+            "INSERT INTO confirmed_words VALUES (?1, 'title', ?2)",
+            [note, body],
+        )
+        .unwrap();
+    }
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    conn
+}
+
+/// Whether the database at `path` holds a confirmed-words row for `note`, read without changing it.
+fn has_words(path: &Path, note: &str) -> bool {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    Connection::open_with_flags(path, flags)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) > 0 FROM confirmed_words WHERE note = ?1",
+            [note],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// Whether `path`, or the log beside it, holds `secret` anywhere in its bytes.
+fn bytes_hold(path: &Path, secret: &str) -> bool {
+    ["", "-wal"].iter().any(|end| {
+        fs::read(format!("{}{end}", path.display()))
+            .is_ok_and(|b| b.windows(secret.len()).any(|w| w == secret.as_bytes()))
+    })
+}
+
+/// A file SQLite opens by its header but cannot read the confirmed words of `target` from: a
+/// store of 400 confirmed notes whose 200th is `target`, with the table leaf page holding its
+/// words filled with 0xAB. Only a look for `target` reads that page.
+fn spoiled_bytes(target: &str) -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("whole.db");
+    let fillers: Vec<(String, String)> = (0..400)
+        .map(|i| {
+            (
+                uuid::Uuid::now_v7().to_string(),
+                format!("filler {i:03} {}", "x".repeat(150)),
+            )
+        })
+        .collect();
+    let rows: Vec<(&str, &str)> = fillers
+        .iter()
+        .enumerate()
+        .map(|(i, (note, body))| {
+            if i == 199 {
+                (target, SECRET)
+            } else {
+                (note.as_str(), body.as_str())
+            }
+        })
+        .collect();
+    drop(words_db(&path, &rows));
+    let mut bytes = fs::read(&path).unwrap();
+    let at = bytes
+        .windows(SECRET.len())
+        .position(|w| w == SECRET.as_bytes())
+        .unwrap();
+    let page = at / LEAF;
+    assert!(page > 0, "the words are on the first page");
+    assert_eq!(
+        bytes[page * LEAF],
+        0x0D,
+        "the words are not on a table leaf"
+    );
+    bytes[page * LEAF..(page + 1) * LEAF].fill(0xAB);
+    bytes
+}
+
+/// The data folder's scrub targets, relative and `/`-separated, with whether each may be deleted.
+fn targets(data: &Path) -> Vec<(String, bool)> {
+    let mut found: Vec<(String, bool)> = brain_index::scrub::walk_sqlite_targets(data)
+        .into_iter()
+        .map(|(path, deletable)| {
+            let rel = path.strip_prefix(data).unwrap();
+            let rel: Vec<_> = rel.iter().map(|c| c.to_string_lossy()).collect();
+            (rel.join("/"), deletable)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// A withheld note's confirmed words leave every copy and archived store, down to the bytes, and
+/// nothing live: a copy SQLite cannot read is deleted where brain makes copies and kept and said
+/// where it archives, a log, marker or half-made file is no target, and a copy it cannot change
+/// fails the scrub only after the rest are done.
+#[test]
+fn withheld_note_scrubs_confirmed_words_from_copies_v_backups_unreadable_and_legacy_archive() {
+    use brain_index::scrub;
+    let data = tempfile::tempdir().unwrap();
+    let data = data.path();
+    let at = |rel: &str| data.join(rel);
+    let target = uuid::Uuid::now_v7();
+    let target_id = target.to_string();
+    let kept_id = uuid::Uuid::now_v7().to_string();
+    let rows = [
+        (target_id.as_str(), SECRET),
+        (kept_id.as_str(), "kept words"),
+    ];
+    let copies = files::BRAIN_COPIES;
+    let legacy = files::LEGACY_ARCHIVE;
+    let upgrading = format!("{}.upgrading", files::STORE);
+    let post = format!("{legacy}/{}.post-123", files::STORE);
+    let archived_copy = format!("{legacy}/{}/1.2026-12-10.db", files::COPIES);
+    let rollback = [
+        format!("{copies}/1.2026-12-11.db"),
+        format!("{}.v1", files::BRAIN),
+        upgrading.clone(),
+        post.clone(),
+        archived_copy.clone(),
+    ];
+    for rel in &rollback {
+        drop(words_db(&at(rel), &rows));
+    }
+    let unreadable_1 = format!("{}.unreadable-1", files::BRAIN);
+    let held = held_words_db(&at(&unreadable_1), &rows);
+    let set_aside = at("transcripts-set-aside-1.db");
+    let idle = Connection::open(&set_aside).unwrap();
+    idle.execute_batch(
+        "PRAGMA journal_mode = WAL; CREATE TABLE session_exchanges(x); INSERT INTO session_exchanges VALUES ('said');",
+    )
+    .unwrap();
+    let idle_log = fs::metadata(format!("{}-wal", set_aside.display()))
+        .unwrap()
+        .len();
+    assert!(idle_log > 0);
+    drop(words_db(&at(files::HOURS), &rows));
+
+    let headerless = format!("{copies}/2.2026-12-12.db");
+    let empty_copy = format!("{copies}/3.2026-12-13.db");
+    let bad_header = format!("{copies}/4.2026-12-14.db");
+    let unreadable_2 = format!("{}.unreadable-2", files::BRAIN);
+    let unreadable_3 = format!("{}.unreadable-3", files::BRAIN);
+    let corrupt = format!("{legacy}/corrupt.db");
+    let marker = format!("{legacy}/{}", files::MADE);
+    let marker_post = format!("{legacy}/{}.post-1", files::MADE);
+    let journal = format!("{legacy}/orphan.db-journal");
+    let half = format!("{}.v2.tmp.99", files::BRAIN);
+    fs::write(at(&headerless), b"not a database").unwrap();
+    fs::write(at(&empty_copy), b"").unwrap();
+    let mut bad = HEADER.to_vec();
+    bad.extend([0xFF; 84]);
+    fs::write(at(&bad_header), bad).unwrap();
+    fs::write(at(&unreadable_2), b"not a database").unwrap();
+    let spoiled = spoiled_bytes(&target_id);
+    fs::write(at(&unreadable_3), &spoiled).unwrap();
+    fs::write(at(&corrupt), &spoiled).unwrap();
+    for rel in [&marker, &marker_post] {
+        fs::write(at(rel), b"").unwrap();
+    }
+    fs::write(at(&journal), b"half a journal").unwrap();
+    fs::write(at(&half), b"half a copy").unwrap();
+    let stray = format!("{copies}/readme.txt");
+    fs::write(at(&stray), b"not a copy").unwrap();
+
+    let mut expected: Vec<(String, bool)> = vec![
+        (rollback[0].clone(), true),
+        (rollback[1].clone(), true),
+        (upgrading.clone(), false),
+        (post.clone(), false),
+        (archived_copy.clone(), false),
+        (unreadable_1.clone(), false),
+        ("transcripts-set-aside-1.db".into(), false),
+        (headerless.clone(), true),
+        (empty_copy.clone(), true),
+        (bad_header.clone(), true),
+        (unreadable_2.clone(), false),
+        (unreadable_3.clone(), false),
+        (corrupt.clone(), false),
+    ];
+    expected.sort();
+    assert_eq!(targets(data), expected);
+
+    let outcome = scrub::confirmed_words(data, &[target]).unwrap();
+    assert_eq!(outcome.changed, 6);
+    assert_eq!(outcome.skipped_unreadable, 3);
+    assert_eq!(outcome.warnings.len(), 3, "{:?}", outcome.warnings);
+    for rel in rollback.iter().chain([&unreadable_1]) {
+        assert!(!has_words(&at(rel), &target_id), "{rel} kept the words");
+        assert!(
+            has_words(&at(rel), &kept_id),
+            "{rel} lost another note's words"
+        );
+        assert!(!bytes_hold(&at(rel), SECRET), "{rel} kept the words' bytes");
+    }
+    for rel in &rollback {
+        assert_eq!(
+            fs::read(at(rel)).unwrap()[18],
+            1,
+            "{rel} left rollback mode"
+        );
+    }
+    assert_eq!(
+        fs::metadata(format!("{}-wal", set_aside.display()))
+            .unwrap()
+            .len(),
+        idle_log,
+        "a target the scrub left alone was checkpointed"
+    );
+    assert!(
+        has_words(&at(files::HOURS), &target_id),
+        "a live store was scrubbed"
+    );
+    for rel in [&headerless, &empty_copy, &bad_header] {
+        assert!(!at(rel).exists(), "{rel} was kept");
+    }
+    for rel in [
+        &unreadable_2,
+        &marker,
+        &marker_post,
+        &journal,
+        &half,
+        &stray,
+    ] {
+        assert!(at(rel).exists(), "{rel} was deleted");
+    }
+    for rel in [&unreadable_3, &corrupt] {
+        assert_eq!(fs::read(at(rel)).unwrap(), spoiled, "{rel} changed");
+    }
+    drop((held, idle));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(at(&format!("{legacy}/bad\ninjected.db")), b"not a database").unwrap();
+        let locked = at(&format!("{copies}/5.2026-12-15.db"));
+        drop(words_db(&locked, &rows));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o400)).unwrap();
+        for rel in [&rollback[1], &post] {
+            Connection::open(at(rel))
+                .unwrap()
+                .execute(
+                    "INSERT INTO confirmed_words VALUES (?1, 'title', ?2)",
+                    [target_id.as_str(), SECRET],
+                )
+                .unwrap();
+        }
+        let e = scrub::confirmed_words(data, &[target]).unwrap_err();
+        assert!(e.downcast_ref::<scrub::ScrubError>().is_some(), "{e:#}");
+        for rel in [&rollback[1], &post] {
+            assert!(
+                !has_words(&at(rel), &target_id),
+                "{rel} was left behind the locked copy"
+            );
+        }
+        assert!(has_words(&locked, &target_id));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+        let outcome = scrub::confirmed_words(data, &[target]).unwrap();
+        assert_eq!(outcome.changed, 1);
+        assert!(!has_words(&locked, &target_id));
+        assert_eq!(outcome.skipped_unreadable, 4);
+        for warning in &outcome.warnings {
+            assert!(!warning.contains(['\n', '\r']), "{warning:?}");
+        }
+        assert!(
+            outcome
+                .warnings
+                .iter()
+                .any(|w| w.contains("badinjected.db")),
+            "{:?}",
+            outcome.warnings
+        );
+
+        // A copy SQLite cannot read that cannot be deleted either fails the scrub, after the rest.
+        let other = tempfile::tempdir().unwrap();
+        let other = other.path();
+        let copies_dir = other.join(copies);
+        fs::create_dir(&copies_dir).unwrap();
+        fs::write(copies_dir.join("1.2026-12-11.db"), b"not a database").unwrap();
+        let backup = other.join(format!("{}.v1", files::BRAIN));
+        drop(words_db(&backup, &rows));
+        fs::set_permissions(&copies_dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let e = scrub::confirmed_words(other, &[target]).unwrap_err();
+        fs::set_permissions(&copies_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(e.downcast_ref::<scrub::ScrubError>().is_some(), "{e:#}");
+        assert!(copies_dir.join("1.2026-12-11.db").exists());
+        assert!(!has_words(&backup, &target_id));
+    }
+}
+
+/// A scrub never follows a link out of the data folder: not a linked file or folder in the
+/// archive, not the archive or the copies folder being a link.
+#[cfg(unix)]
+#[test]
+fn scrub_skips_symlinks_inside_legacy_archive_and_copies() {
+    use brain_index::scrub;
+    use std::os::unix::fs::symlink;
+    let outside = tempfile::tempdir().unwrap();
+    let out = |rel: &str| outside.path().join(rel);
+    let target = uuid::Uuid::now_v7();
+    let target_id = target.to_string();
+    let rows = [(target_id.as_str(), SECRET)];
+    let outside_dbs = [
+        "file.db",
+        "sub/inner.db",
+        "copies/1.2026-12-11.db",
+        "archive/a.db",
+        "archive/deeper/b.db",
+    ];
+    for rel in outside_dbs {
+        drop(words_db(&out(rel), &rows));
+    }
+
+    let data = tempfile::tempdir().unwrap();
+    let legacy = data.path().join(files::LEGACY_ARCHIVE);
+    fs::create_dir(&legacy).unwrap();
+    symlink(out("file.db"), legacy.join("linked.db")).unwrap();
+    symlink(out("sub"), legacy.join("linked")).unwrap();
+    symlink(out("copies"), data.path().join(files::BRAIN_COPIES)).unwrap();
+    let linked_archive = tempfile::tempdir().unwrap();
+    symlink(
+        out("archive"),
+        linked_archive.path().join(files::LEGACY_ARCHIVE),
+    )
+    .unwrap();
+
+    for data in [data.path(), linked_archive.path()] {
+        assert_eq!(targets(data), Vec::<(String, bool)>::new());
+        assert_eq!(
+            scrub::confirmed_words(data, &[target]).unwrap(),
+            scrub::ScrubOutcome::default()
+        );
+    }
+    assert!(matches!(
+        db::open_plain_for_scrub(&legacy.join("linked.db")).unwrap(),
+        db::PlainTarget::Skip
+    ));
+    for rel in outside_dbs {
+        assert!(
+            has_words(&out(rel), &target_id),
+            "{rel} was scrubbed through a link"
+        );
+    }
+}

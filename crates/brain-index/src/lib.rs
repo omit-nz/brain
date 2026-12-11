@@ -14,6 +14,7 @@ pub mod people;
 pub mod profiles;
 mod recent;
 mod reindex;
+pub mod scrub;
 mod search;
 pub mod sessions;
 mod sharing;
