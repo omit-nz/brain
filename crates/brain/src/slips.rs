@@ -122,16 +122,28 @@ pub fn due(
                     }
                 }
             }
+            // The addressee's own words after the ask, in `room` or anywhere. A slip is brain's own
+            // writing, no reply from a session named `brain`, and a copy is the ask's, not new words.
+            let replied = |room: Option<&str>| {
+                posts.iter().any(|p| {
+                    p.0 > *at
+                        && room.is_none_or(|r| p.1 == r)
+                        && p.4.slip_of.is_none()
+                        && p.4.copy_of.is_none()
+                        && asks::name(&p.4.author) == owes
+                })
+            };
             // The addressee answering in the asker's own room read the ask, whatever its seen
             // set holds: that is where an asker looks for the answer.
-            let askers_room = format!("lane-{}", asks::name(&m.author).replace(' ', "-"));
-            seen_shown = seen_shown
-                || posts.iter().any(|p| {
-                    p.0 > *at
-                        && p.1 == askers_room
-                        && p.4.slip_of.is_none()
-                        && asks::name(&p.4.author) == owes
-                });
+            let mut lane = String::from("lane-");
+            for c in asks::name(&m.author).chars() {
+                if c.is_ascii_alphanumeric() {
+                    lane.push(c);
+                } else if !lane.ends_with('-') {
+                    lane.push('-');
+                }
+            }
+            seen_shown = seen_shown || replied(Some(lane.trim_end_matches('-')));
             if seen_shown {
                 known.insert(key, *at);
             }
@@ -141,15 +153,9 @@ pub fn due(
             // A seen set that cannot be read counts as shown, for this tick only: a slip is
             // raised on what brain knows, never on a read that failed.
             let shown = seen_shown || unread;
-            let answered = || {
-                // A slip is brain's own writing, no reply from a session named `brain`.
-                posts
-                    .iter()
-                    .any(|p| p.0 > *at && p.4.slip_of.is_none() && asks::name(&p.4.author) == owes)
-            };
             let kind = if !shown {
                 UNSHOWN
-            } else if seen_shown && now.duration_since(*at) >= UNANSWERED_AFTER && !answered() {
+            } else if seen_shown && now.duration_since(*at) >= UNANSWERED_AFTER && !replied(None) {
                 UNANSWERED
             } else {
                 continue;

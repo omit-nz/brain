@@ -933,3 +933,84 @@ fn a_post_in_the_askers_room_before_the_ask_shows_nothing() {
     ask(&h, SECOND, "For ana, from bo: the export is in.");
     assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
 }
+
+#[test]
+fn an_answer_for_one_of_two_addressees_shows_nothing_to_the_other() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    reads(&h, "lane-cy", "cy", ANA_READ);
+    ask(&h, SECOND, "For ana and cy, from bo: the export is in.");
+    at(
+        &h,
+        "2026-12-06T05:46:00Z",
+        &["room", "post", "--room", "lane-bo", "--as", "ana", "done"],
+    );
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+    let slips = slips_in(&h, "slips-inbox");
+    assert!(slips[0].contains("owes: cy"), "{slips:?}");
+}
+
+#[test]
+fn an_asker_named_with_an_underscore_has_its_lane_room_all_the_same() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    at(
+        &h,
+        SECOND,
+        &[
+            "room",
+            "post",
+            "--room",
+            "lane-big-bo",
+            "--as",
+            "big_bo",
+            "For ana, from big_bo: the export is in.",
+        ],
+    );
+    at(
+        &h,
+        "2026-12-06T05:46:00Z",
+        &[
+            "room",
+            "post",
+            "--room",
+            "lane-big-bo",
+            "--as",
+            "ana",
+            "done",
+        ],
+    );
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+}
+
+#[test]
+fn a_copy_of_the_addressees_own_ask_is_no_answer() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    reads(&h, "lane-bo", "bo", ANA_READ);
+    ask(&h, SECOND, "For ana, from bo: the export is in.");
+    // Ana asks bo from a room bo does not read: brain copies it into lane-bo under ana's name.
+    let said = at(
+        &h,
+        "2026-12-06T05:46:00Z",
+        &[
+            "room",
+            "post",
+            "--room",
+            "inbox",
+            "--as",
+            "ana",
+            "For bo, from ana: which export?",
+        ],
+    );
+    assert!(said.contains("copied to lane-bo"), "{said}");
+    tick(&h, "2026-12-06T07:24:36Z");
+    let slips = slips_in(&h, "slips-inbox");
+    assert!(slips.iter().any(|s| s.contains("owes: ana")), "{slips:?}");
+}
