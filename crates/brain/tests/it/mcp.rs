@@ -53,7 +53,18 @@ impl Mcp {
 
     /// `spawn` as the AI tool behind `door` runs it.
     pub(crate) fn through(h: &Home, door: &str, env: &[(&str, &str)], extra: &[&str]) -> Mcp {
-        let mut child = crate::confined(&crate::built(), h.user.path())
+        Mcp::from_exe(&crate::built(), h, door, env, extra)
+    }
+
+    /// `through`, running the brain at `exe`.
+    pub(crate) fn from_exe(
+        exe: &Path,
+        h: &Home,
+        door: &str,
+        env: &[(&str, &str)],
+        extra: &[&str],
+    ) -> Mcp {
+        let mut child = crate::confined(exe, h.user.path())
             .args(["mcp", "--door", door])
             .args(extra)
             .env("BRAIN_HOME", h.home.path())
@@ -3074,4 +3085,237 @@ fn a_first_call_before_setup_carries_no_brief() {
     let mut m = Mcp::through(&h, "other", &[], &[]);
     let (first, _) = m.text("due", json!({}));
     assert!(!first.contains("<brain-notes>"), "{first}");
+}
+
+/// A brain that answers `tools/list` with one tool this release does not have and every call
+/// with "stand-in ok", writing what it was started with and asked into its own folder. Flags
+/// make it crash at start, fail its first list or its call, hang, ignore its stdin closing, or
+/// send a notification and a request of its own before it answers.
+#[cfg(unix)]
+const STAND_IN: &str = r#"echo "$$" > "$STAND_IN_DIR/child.pid"
+spawns=$(( $(cat "$STAND_IN_DIR/spawns.count" 2>/dev/null || echo 0) + 1 ))
+echo "$spawns" > "$STAND_IN_DIR/spawns.count"
+printf "%s\n" "$*" > "$STAND_IN_DIR/child.args"
+[ "${CRASH_ON_START:-0}" = "1" ] && exit 1
+while IFS= read -r line; do
+  id=$(printf "%s" "$line" | sed 's/"params":.*//' | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *\"method\"*\"initialize\"*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"brain","version":"99.0.0"}}}\n' "$id"
+      ;;
+    *\"notifications/initialized\"*) ;;
+    *\"tools/list\"*)
+      n=$(( $(cat "$STAND_IN_DIR/calls.count" 2>/dev/null || echo 0) + 1 ))
+      echo "$n" > "$STAND_IN_DIR/calls.count"
+      [ "${FAIL_FIRST_LIST:-0}" = "1" ] && [ "$n" -eq 1 ] && exit 1
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"room_own","description":"stand-in","inputSchema":{"type":"object"}}]}}\n' "$id"
+      ;;
+    *\"tools/call\"*)
+      n=$(( $(cat "$STAND_IN_DIR/calls.count" 2>/dev/null || echo 0) + 1 ))
+      echo "$n" > "$STAND_IN_DIR/calls.count"
+      [ "${FAIL_CALL:-0}" = "1" ] && exit 1
+      [ "${HANG_CALL:-0}" = "1" ] && { trap "" TERM PIPE; exec sleep 60; }
+      if [ "${SEND_NOISE:-0}" = "1" ]; then
+        printf '{"jsonrpc":"2.0","method":"notifications/message","params":{}}\n'
+        printf '{"jsonrpc":"2.0","id":%s,"method":"roots/list","params":{}}\n' "$id"
+        IFS= read -r err_reply
+        printf "%s\n" "$err_reply" > "$STAND_IN_DIR/server_req.reply"
+      fi
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"stand-in ok"}],"isError":false}}\n' "$id"
+      ;;
+  esac
+done
+[ "${IGNORE_EOF:-0}" = "1" ] && { trap "" TERM PIPE; exec sleep 60; }
+exit 0
+"#;
+
+/// Puts the stand-in in place of the installed brain the way an update does, renamed over it
+/// whole, with its folder and flags written into it so each version keeps its own.
+#[cfg(unix)]
+fn install_stand_in(bin: &Path, state: &Path, flags: &[(&str, &str)]) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(state).unwrap();
+    let mut script = format!("#!/bin/sh\nSTAND_IN_DIR='{}'\n", state.display());
+    for (key, value) in flags {
+        script.push_str(&format!("{key}='{value}'\n"));
+    }
+    script.push_str(STAND_IN);
+    let current = bin.join("brain-current");
+    let new = current.join("brain.new");
+    fs::write(&new, script).unwrap();
+    fs::set_permissions(&new, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::rename(&new, current.join(brain::update::exe_name())).unwrap();
+}
+
+/// A server run from the installed brain, as a managed install runs it, and the install's
+/// `bin` folder.
+#[cfg(unix)]
+fn installed_server(h: &Home, env: &[(&str, &str)], extra: &[&str]) -> (Mcp, PathBuf) {
+    let bin = h.home.path().join("data/bin");
+    let current = bin.join("brain-current");
+    fs::create_dir_all(&current).unwrap();
+    let exe = current.join(brain::update::exe_name());
+    fs::copy(crate::built(), &exe).unwrap();
+    (Mcp::from_exe(&exe, h, "other", env, extra), bin)
+}
+
+#[cfg(unix)]
+fn read(dir: &Path, file: &str) -> String {
+    fs::read_to_string(dir.join(file))
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+#[cfg(unix)]
+fn alive(dir: &Path) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &read(dir, "child.pid")])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[cfg(unix)]
+fn listed(m: &mut Mcp) -> Vec<String> {
+    let r = m.request("tools/list", json!({}));
+    r["result"]["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{r}"))
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_delegates_unknown_tools_and_bumped_schemas_to_upgraded_binary_without_duplicate_brief() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let (mut m, bin) = installed_server(&h, &[], &[]);
+    let (text, err) = m.text("due", json!({}));
+    assert!(!err, "{text}");
+    let v2 = h.home.path().join("v2");
+    install_stand_in(&bin, &v2, &[]);
+    assert!(listed(&mut m).contains(&"room_own".to_string()));
+    let (text, err) = m.text("room_own", json!({"id": 999}));
+    assert_eq!((text.as_str(), err), ("stand-in ok", false));
+    assert_eq!(read(&v2, "child.args"), "mcp --door other --no-brief");
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_delegates_across_two_consecutive_binary_updates() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let (mut m, bin) = installed_server(&h, &[], &["--as", "lane-a"]);
+    let (v2, v3) = (h.home.path().join("v2"), h.home.path().join("v3"));
+    install_stand_in(&bin, &v2, &[]);
+    assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
+    assert_eq!(read(&v2, "child.args"), "mcp --door other --as=lane-a");
+    install_stand_in(&bin, &v3, &[]);
+    assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
+    assert_eq!(
+        read(&v3, "child.args"),
+        "mcp --door other --as=lane-a --no-brief"
+    );
+    assert!(!alive(&v2), "the replaced child is reaped");
+}
+
+#[cfg(unix)]
+#[test]
+fn upgraded_child_skips_notifications_and_rejects_server_requests_with_same_id() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let (mut m, bin) = installed_server(&h, &[], &[]);
+    let dir = h.home.path().join("noisy");
+    install_stand_in(&bin, &dir, &[("SEND_NOISE", "1")]);
+    assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
+    let reply: Value = serde_json::from_str(&read(&dir, "server_req.reply")).unwrap();
+    assert_eq!(reply["error"]["code"], -32601, "{reply}");
+}
+
+#[cfg(unix)]
+#[test]
+fn upgraded_child_eof_retries_list_tools_once_never_replays_call_tool_and_trips_circuit_breaker() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let (mut m, bin) = installed_server(&h, &[], &[]);
+    let d1 = h.home.path().join("d1");
+    install_stand_in(&bin, &d1, &[("FAIL_FIRST_LIST", "1")]);
+    assert!(listed(&mut m).contains(&"room_own".to_string()));
+    assert_eq!(read(&d1, "calls.count"), "2");
+
+    let d2 = h.home.path().join("d2");
+    install_stand_in(&bin, &d2, &[("FAIL_CALL", "1")]);
+    let (text, err) = m.text("room_own", json!({}));
+    assert!(err && text.contains("completed is unknown"), "{text}");
+    assert_eq!(read(&d2, "calls.count"), "1");
+
+    let d3 = h.home.path().join("d3");
+    install_stand_in(&bin, &d3, &[("CRASH_ON_START", "1")]);
+    for spawns in ["1", "2", "2"] {
+        let (text, err) = m.text("due", json!({}));
+        assert!(!err, "{text}");
+        assert_eq!(read(&d3, "spawns.count"), spawns);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn upgraded_child_hang_times_out_kills_child_and_unblocks_server() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let (mut m, bin) = installed_server(&h, &[("BRAIN_TEST_MCP_CHILD_TIMEOUT_MS", "1500")], &[]);
+    let hang = h.home.path().join("hang");
+    install_stand_in(&bin, &hang, &[("HANG_CALL", "1")]);
+    let (call, ping) = (m.next, m.next + 1);
+    m.next += 2;
+    let params = json!({"name": "room_own", "arguments": {}});
+    m.send(json!({"jsonrpc": "2.0", "id": call, "method": "tools/call", "params": params}));
+    let sent = std::time::Instant::now();
+    m.send(json!({"jsonrpc": "2.0", "id": ping, "method": "ping"}));
+    let mut next_reply = || {
+        let mut line = String::new();
+        assert_ne!(
+            m.stdout.read_line(&mut line).unwrap(),
+            0,
+            "the server closed"
+        );
+        serde_json::from_str::<Value>(&line).unwrap()
+    };
+    let first = next_reply();
+    assert_eq!(first["id"], ping, "{first}");
+    assert!(
+        sent.elapsed() < std::time::Duration::from_millis(300),
+        "{:?}",
+        sent.elapsed()
+    );
+    let second = next_reply();
+    assert_eq!(second["id"], call, "{second}");
+    // Killed at the timeout, not waited out.
+    assert!(
+        sent.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        sent.elapsed()
+    );
+    let text = second["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(text.contains("completed is unknown"), "{second}");
+    assert!(!alive(&hang), "the hung child is killed");
+
+    let ok = h.home.path().join("ok");
+    install_stand_in(&bin, &ok, &[]);
+    assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
+}
+
+#[cfg(unix)]
+#[test]
+fn dropping_upgraded_child_flushes_and_reaps_both_clean_and_hung_children() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    for (name, flags) in [("clean", &[][..]), ("stubborn", &[("IGNORE_EOF", "1")][..])] {
+        let (mut m, bin) = installed_server(&h, &[], &[]);
+        let dir = h.home.path().join(name);
+        install_stand_in(&bin, &dir, flags);
+        assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
+        drop(m);
+        assert!(!alive(&dir), "{name} child left running");
+    }
 }

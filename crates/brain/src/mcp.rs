@@ -9,10 +9,13 @@
 
 use std::cell::Cell;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Context;
 use brain::brief;
@@ -27,7 +30,7 @@ use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
+use brain_platform::fs::{FileStamp, Privacy, create_dir_private, file_stamp, write_atomic};
 use brain_platform::{process, service};
 use brain_report::{Door, Event};
 use jiff::ToSpan;
@@ -35,12 +38,18 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use ll_core::embed::EmbeddingProvider;
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
-use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
+use rmcp::model::{
+    CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
+    ErrorData, Implementation, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
+    ResultType, ServerCapabilities, ServerConfig,
+};
+use rmcp::service::RequestContext;
+use rmcp::{RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::calls;
 use crate::capture::{self, Capture};
@@ -391,8 +400,19 @@ struct State {
     data: PathBuf,
     activity: PathBuf,
     door: Door,
+    /// The `--door` this server was started with, word for word, for a newer brain to start with.
+    door_name: String,
     /// Whether a call has been given the brief, which one call of a server is.
     brief_sent: AtomicBool,
+    /// The installed brain and its stamp when this server started, when this server is it: a
+    /// changed stamp is an update.
+    installed_exe: Option<(PathBuf, FileStamp)>,
+    /// How often in a row the newer brain with this stamp has failed. Apart from `upgraded`, and
+    /// held only to count, so no call waits on another's exchange to read it.
+    upgrade_failures: Mutex<Option<(FileStamp, u8)>>,
+    /// The newer brain calls go to, started by the first call after an update. Locked only on the
+    /// blocking pool, since an exchange with it waits.
+    upgraded: Mutex<Option<(FileStamp, UpgradedChild)>>,
     clock: Box<dyn Clock>,
     records: calls::Records,
     gaps: Mutex<Vec<usage::Logged>>,
@@ -498,6 +518,73 @@ impl State {
             out.clear();
         }
         out
+    }
+
+    /// The stamp of an installed brain newer than this server, while calls should go to it: not
+    /// while the install is being replaced, and not once it has failed `MAX_CHILD_FAILURES` times
+    /// in a row, until another update.
+    fn upgrade_target(&self) -> Option<FileStamp> {
+        let (exe, started) = self.installed_exe.as_ref()?;
+        let now = file_stamp(exe).ok().filter(|now| now != started)?;
+        match *self.failures() {
+            Some((stamp, n)) if stamp == now && n >= MAX_CHILD_FAILURES => None,
+            _ => Some(now),
+        }
+    }
+
+    fn failures(&self) -> MutexGuard<'_, Option<(FileStamp, u8)>> {
+        self.upgrade_failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn failed(&self, stamp: FileStamp, e: &anyhow::Error) {
+        eprintln!(
+            "{}",
+            terminal(&format!("brain: the updated brain's server failed: {e:#}"))
+        );
+        let mut failures = self.failures();
+        let n = match *failures {
+            Some((at, n)) if at == stamp => n.saturating_add(1),
+            _ => 1,
+        };
+        *failures = Some((stamp, n));
+    }
+
+    /// Sends `method` to the newer brain with `stamp`, starting it unless it is the one running,
+    /// with the client's `hello`. Waits on the child, so it runs on the blocking pool.
+    fn send_on(&self, stamp: FileStamp, hello: Value, method: &str, params: Value) -> Sent {
+        let Some((exe, _)) = &self.installed_exe else {
+            return Sent::NotStarted;
+        };
+        let mut held = self.upgraded.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut child = match held.take() {
+            Some((at, child)) if at == stamp => child,
+            replaced => {
+                drop(replaced);
+                // A session has one brief, whichever server gives it.
+                let briefed = self.brief_sent.swap(true, Ordering::Relaxed);
+                match UpgradedChild::start(exe, self, briefed, hello) {
+                    Ok(child) => child,
+                    Err(e) => {
+                        self.brief_sent.store(briefed, Ordering::Relaxed);
+                        self.failed(stamp, &e);
+                        return Sent::NotStarted;
+                    }
+                }
+            }
+        };
+        match child.request(method, params) {
+            Ok(answer) => {
+                *self.failures() = None;
+                *held = Some((stamp, child));
+                Sent::Answered(answer)
+            }
+            Err(e) => {
+                self.failed(stamp, &e);
+                Sent::Lost
+            }
+        }
     }
 
     /// The embedder, loaded once.
@@ -1610,12 +1697,224 @@ impl Server {
     }
 }
 
+impl Server {
+    /// Sends a request on to the newer brain an update installed, when there is one; `None`
+    /// while calls are this server's to answer.
+    async fn send_on(
+        &self,
+        method: &'static str,
+        params: Value,
+        context: &RequestContext<RoleServer>,
+    ) -> Option<Sent> {
+        let stamp = self.state.upgrade_target()?;
+        let hello = json!(context.peer.peer_info().as_deref());
+        let state = self.state.clone();
+        let sent = tokio::task::spawn_blocking(move || state.send_on(stamp, hello, method, params));
+        Some(sent.await.unwrap_or(Sent::Lost))
+    }
+}
+
+/// What the newer brain gave back, as this server's own error when it is not what was asked.
+fn answered<T: serde::de::DeserializeOwned>(
+    answer: Result<Value, ErrorData>,
+) -> Result<T, ErrorData> {
+    serde_json::from_value(answer?)
+        .map_err(|e| ErrorData::internal_error(format!("the updated brain's reply: {e}"), None))
+}
+
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("brain", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS.to_string())
+    }
+
+    /// The newer brain's tools after an update, asked again when it goes mid-list, which changes
+    /// nothing; its failures stop that. This release's own otherwise.
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        loop {
+            match self.send_on("tools/list", json!({}), &context).await {
+                Some(Sent::Answered(answer)) => return answered(answer),
+                Some(Sent::Lost) => continue,
+                Some(Sent::NotStarted) | None => break,
+            }
+        }
+        let hints = context
+            .protocol_version()
+            .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28);
+        Ok(ListToolsResult {
+            result_type: Some(ResultType::COMPLETE),
+            tools: self.tool_router.list_all(),
+            meta: None,
+            next_cursor: None,
+            ttl_ms: hints.then_some(0),
+            cache_scope: hints.then_some(CacheScope::Public),
+        })
+    }
+
+    /// A call goes to the newer brain after an update, and never twice: one that went with the
+    /// call may have done it. Answered here when there is none or it would not start.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        match self.send_on("tools/call", json!(&request), &context).await {
+            Some(Sent::Answered(answer)) => answered::<CallToolResult>(answer).map(Into::into),
+            Some(Sent::Lost) => Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                "the updated brain MCP process closed or timed out before replying; whether {} completed is unknown, so check current state before repeating a write call",
+                request.name
+            ))])
+            .into()),
+            Some(Sent::NotStarted) | None => {
+                let call = ToolCallContext::new(self, request, context);
+                self.tool_router.call(call).await
+            }
+        }
+    }
+}
+
+/// How long the newer brain may take over one exchange before it is taken as gone.
+const CHILD_IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// Failures in a row of one installed brain before calls are answered here again.
+const MAX_CHILD_FAILURES: u8 = 2;
+
+/// What became of a request sent on to the newer brain.
+enum Sent {
+    /// It would not start, so the request never reached it.
+    NotStarted,
+    /// It went while it had the request, which may have been carried out.
+    Lost,
+    Answered(Result<Value, ErrorData>),
+}
+
+/// The server of a brain an update installed after this one started. Its tools, and the
+/// schemas it has moved the files on to, are the ones the files now need.
+struct UpgradedChild {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: mpsc::Receiver<std::io::Result<String>>,
+    next: u64,
+}
+
+impl UpgradedChild {
+    fn start(
+        exe: &Path,
+        state: &State,
+        briefed: bool,
+        hello: Value,
+    ) -> anyhow::Result<UpgradedChild> {
+        let mut args = vec!["mcp".to_string(), "--door".into(), state.door_name.clone()];
+        if let Some(name) = &state.name {
+            args.push(format!("--as={name}"));
+        }
+        if briefed {
+            args.push("--no-brief".into());
+        }
+        let mut child = Command::new(exe)
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .with_context(|| format!("starting {}", exe.display()))?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let (lines_to, lines) = mpsc::channel();
+        // A reader of its own, so a wait for a reply can end.
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                if lines_to.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut started = UpgradedChild {
+            child,
+            stdin,
+            lines,
+            next: 1,
+        };
+        if let Err(refused) = started.request("initialize", hello)? {
+            anyhow::bail!("it refused to start: {}", refused.message);
+        }
+        started.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
+        Ok(started)
+    }
+
+    fn send(&mut self, frame: Value) -> anyhow::Result<()> {
+        let stdin = self.stdin.as_mut().context("its input is closed")?;
+        writeln!(stdin, "{frame}")?;
+        stdin.flush()?;
+        Ok(())
+    }
+
+    /// Sends `method` and waits for its reply, within `CHILD_IO_TIMEOUT`. A request of the
+    /// child's own is answered as one this server does not take, and a notification is passed
+    /// over; a line that is not JSON is the end of it.
+    fn request(&mut self, method: &str, params: Value) -> anyhow::Result<Result<Value, ErrorData>> {
+        let id = self.next;
+        self.next += 1;
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
+        let timeout =
+            daemon::test_ms("BRAIN_TEST_MCP_CHILD_TIMEOUT_MS").unwrap_or(CHILD_IO_TIMEOUT);
+        let until = Instant::now() + timeout;
+        loop {
+            let line = match self
+                .lines
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+            {
+                Ok(line) => line?,
+                Err(RecvTimeoutError::Timeout) => {
+                    anyhow::bail!("no reply to {method} within {timeout:?}")
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    anyhow::bail!("it closed before replying to {method}")
+                }
+            };
+            let frame: Value =
+                serde_json::from_str(&line).context("it wrote a line that is not JSON-RPC")?;
+            let their_id = frame.get("id").filter(|id| !id.is_null());
+            match (frame.get("method"), their_id) {
+                (Some(_), Some(their_id)) => {
+                    let refused = ErrorData::new(
+                        ErrorCode::METHOD_NOT_FOUND,
+                        "brain takes no requests from the server it hands calls to",
+                        None,
+                    );
+                    self.send(json!({"jsonrpc": "2.0", "id": their_id, "error": refused}))?;
+                }
+                (None, Some(their_id)) if their_id.as_u64() == Some(id) => {
+                    return Ok(match frame.get("error") {
+                        Some(error) => Err(serde_json::from_value(error.clone())?),
+                        None => Ok(frame.get("result").cloned().unwrap_or_default()),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Drop for UpgradedChild {
+    /// Its input closed, it finishes writing its records and goes; one still there after a moment
+    /// is killed, so none outlives this server.
+    fn drop(&mut self) {
+        drop(self.stdin.take());
+        let until = Instant::now() + Duration::from_millis(250);
+        while Instant::now() < until {
+            if !matches!(self.child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -1652,11 +1951,19 @@ pub fn run(
     dirs: &Dirs,
     clock: Box<dyn Clock>,
     door: Door,
+    door_name: String,
     name: Option<String>,
+    no_brief: bool,
 ) -> anyhow::Result<()> {
     if let Some(n) = &name {
         room::check_name(n)?;
     }
+    let install = update::install_dir(&dirs.bin);
+    let exe = install.join(update::exe_name());
+    let installed_exe = match file_stamp(&exe) {
+        Ok(stamp) if update::runs_from(&install) => Some((exe, stamp)),
+        _ => None,
+    };
     let state = State {
         ledger: Mutex::new(None),
         provider: OnceLock::new(),
@@ -1671,7 +1978,11 @@ pub fn run(
         data: dirs.data.clone(),
         activity: dirs.data.join("activity.db"),
         door,
-        brief_sent: AtomicBool::new(false),
+        door_name,
+        brief_sent: AtomicBool::new(no_brief),
+        installed_exe,
+        upgrade_failures: Mutex::new(None),
+        upgraded: Mutex::new(None),
         clock,
         records: calls::Records::start()?,
         gaps: Mutex::default(),
