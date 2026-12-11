@@ -168,7 +168,7 @@ impl Hours {
         }
         let path = data.join(FILE);
         // An empty one is left to the door that marks it made.
-        if fs::metadata(&path).is_ok_and(|m| m.len() == 0) {
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == 0) {
             return Ok(None);
         }
         let conn = db::open_existing(&path, MIGRATIONS, Durability::Full)?;

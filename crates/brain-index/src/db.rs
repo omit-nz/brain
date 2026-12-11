@@ -131,7 +131,8 @@ pub fn open_existing(
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     match Connection::open_with_flags(path, flags) {
         Ok(conn) => settle(conn, path, migrations, durability).map(Some),
-        // On Windows a file being deleted is not yet NotFound: that open is an error, not `None`.
+        // `None` only when the file is gone: on Windows one being deleted is not yet NotFound, so
+        // its open stays an error.
         Err(e)
             if e.sqlite_error_code() == Some(rusqlite::ErrorCode::CannotOpen)
                 && std::fs::symlink_metadata(path)

@@ -617,6 +617,20 @@ fn open_existing_leaves_an_empty_hours_db_to_the_door() {
     fs::write(dir.path().join("hours.db"), b"").unwrap();
     assert!(Hours::open_existing(dir.path()).unwrap().is_none());
     assert_eq!(fs::metadata(dir.path().join("hours.db")).unwrap().len(), 0);
+    drop(Hours::open_in(dir.path(), tz()).unwrap());
+    assert!(dir.path().join("hours.made").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn open_existing_refuses_hours_that_are_a_link_to_an_empty_file() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("empty"), b"").unwrap();
+    std::os::unix::fs::symlink(dir.path().join("empty"), dir.path().join("hours.db")).unwrap();
+    let Err(e) = Hours::open_existing(dir.path()) else {
+        panic!("a linked hours.db opened");
+    };
+    assert!(e.to_string().contains("is a link"), "{e}");
 }
 
 #[test]
