@@ -609,6 +609,26 @@ fn a_first_open_cut_short_still_marks_hours_made() {
     assert!(dir.path().join("hours.made").exists());
 }
 
+/// Cut short after its tables are made, a first open has already marked hours made: a record that
+/// holds tables is one no later open marks.
+#[cfg(unix)]
+#[test]
+fn a_first_open_cut_short_after_its_tables_still_marks_hours_made() {
+    let dir = TempDir::new().unwrap();
+    // A folder taken for a migration copy from an earlier run fails the open once the tables
+    // have committed, where it drops the earlier copies.
+    let copy = dir.path().join("hours.db.v0");
+    fs::create_dir(&copy).unwrap();
+    fs::File::open(&copy)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    assert!(Hours::open_in(dir.path(), tz()).is_err());
+    fs::remove_dir(&copy).unwrap();
+    drop(Hours::open_in(dir.path(), tz()).unwrap());
+    assert!(dir.path().join("hours.made").exists());
+}
+
 /// Switched to WAL, a first open has written SQLite's first page before any table: cut short
 /// there, it leaves `hours.db` holding nothing, though not empty.
 fn first_page_only(dir: &Path) {

@@ -120,6 +120,15 @@ pub fn open_existing(
         .transpose()
 }
 
+/// Switches the database at `path`, made empty, to WAL, which writes SQLite's first page and no
+/// table. A first open that marks what it made marks between this and `open`: cut short before
+/// the mark, the database holds nothing and is made again; after it, the mark is there.
+pub fn start(path: &Path) -> anyhow::Result<()> {
+    let conn = open_never_making(path)?
+        .with_context(|| format!("{} was removed while it was being made", path.display()))?;
+    use_wal(&conn)
+}
+
 /// Whether the database at `path` holds no table: gone, or as a first open cut short leaves it,
 /// before SQLite wrote a byte or after switching it to WAL wrote its first page.
 pub fn holds_nothing(path: &Path) -> anyhow::Result<bool> {

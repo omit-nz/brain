@@ -147,10 +147,13 @@ impl Hours {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => db::holds_nothing(&path)?,
             Err(e) => return Err(e.into()),
         };
-        let conn = db::open(&path, MIGRATIONS, Durability::Full)?;
+        // Marked once hours.db is no longer empty, so the marker never reads it as lost, and
+        // before any table, so a record holding tables always has its marker.
         if made {
+            db::start(&path)?;
             mark_made(data)?;
         }
+        let conn = db::open(&path, MIGRATIONS, Durability::Full)?;
         Ok(Hours {
             conn,
             data: data.to_path_buf(),
