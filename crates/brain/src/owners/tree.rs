@@ -398,6 +398,11 @@ pub fn ready(data: &Path, o: &Owner, log: &mut File) -> anyhow::Result<Ready> {
             r.git(&[&"reset", &"-q", &"--hard", &head])?;
             r.checked = head;
         }
+    } else {
+        let at = r.git(&[&"rev-parse", &"HEAD"])?.trim().to_string();
+        if at != head {
+            writeln!(log, "the copy stayed on {at}: it is not clean")?;
+        }
     }
     keep(&beside(&r.copy, "checked"), r.checked.as_bytes())?;
     r.cwd = r.copy.join(o.folder.strip_prefix(&r.top)?);

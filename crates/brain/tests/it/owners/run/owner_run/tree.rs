@@ -294,6 +294,10 @@ fn a_dirty_copy_is_not_moved() {
     assert_eq!(r.go("true"), "done");
     assert_eq!(r.subject(&r.copy(), "HEAD"), "first");
     assert!(r.copy().join("dirty.txt").exists());
+    // A copy that stays behind says so, so the folder's newer rules are not missed in silence.
+    let first = r.git(&r.copy(), &["rev-parse", "HEAD"]);
+    let said = format!("the copy stayed on {first}: it is not clean");
+    assert!(r.log_text().contains(&said), "{}", r.log_text());
 }
 
 #[test]

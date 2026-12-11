@@ -304,6 +304,16 @@ mod run {
     }
 
     #[test]
+    fn room_own_refuses_the_persons_own_name() {
+        let (h, _daemon, _repo, top) = ready();
+        let mut m = Mcp::start(&h);
+        let mut args = declaration("app", &top);
+        args["as"] = json!("Robin");
+        let said = refused(&mut m, &h, args);
+        assert!(said.contains("your own name"), "{said}");
+    }
+
+    #[test]
     fn room_own_refuses_a_file_and_stores_a_folder_canonical() {
         let (h, _daemon, _repo, top) = ready();
         let file = top.join("file.txt");

@@ -1518,6 +1518,13 @@ impl Server {
             }
             room::check_name(&a.reader)?;
             let key = asks::name(&a.reader);
+            // The owner's own posts never start it, and its name marks posts seen: it cannot be
+            // the person's.
+            ensure!(
+                key != asks::name(&config.me),
+                "{} is your own name; an owner needs a name of its own",
+                a.reader
+            );
             if let Some(held) = Store::open(&s.dirs.data)?
                 .owners()?
                 .into_iter()
