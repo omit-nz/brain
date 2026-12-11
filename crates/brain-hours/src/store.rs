@@ -67,8 +67,8 @@ fn had(data: &Path) -> bool {
     data.join(files::HOURS_MADE).exists() || copies::has_any(&data.join(files::HOURS_COPIES))
 }
 
-/// Whether hours were kept here and `hours.db` is gone or cut to nothing, which holds nothing: by
-/// the file's size alone, so it is cheap to ask often.
+/// Whether hours were kept here and `hours.db` is gone or empty: by the file's size alone, so it
+/// is cheap to ask often.
 pub fn lost(data: &Path) -> bool {
     !fs::metadata(data.join(FILE)).is_ok_and(|m| m.is_file() && m.len() > 0) && had(data)
 }
@@ -160,16 +160,17 @@ impl Hours {
         // Made exclusively, so only the open that makes the record marks it.
         let made = match create_new(data, Path::new(FILE), b"", Privacy::Private) {
             Ok(()) => true,
-            // Empty, it is still being made or its maker was cut short; `lost` reads it the same.
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                fs::metadata(&path).is_ok_and(|m| m.len() == 0)
-            }
+            // Holding nothing, it is still being made or its maker was cut short.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => db::holds_nothing(&path)?,
             Err(e) => return Err(e.into()),
         };
-        let conn = db::open(&path, LEGACY_HOURS_MIGRATIONS, Durability::Full)?;
+        // Marked once hours.db is no longer empty, so the marker never reads it as lost, and
+        // before any table, so a record holding tables always has its marker.
         if made {
+            db::start(&path)?;
             mark_made(data)?;
         }
+        let conn = db::open(&path, LEGACY_HOURS_MIGRATIONS, Durability::Full)?;
         Ok(Hours {
             conn,
             data: data.to_path_buf(),
@@ -184,8 +185,8 @@ impl Hours {
             return Err(Restoring.into());
         }
         let path = data.join(FILE);
-        // An empty one is left to the door that marks it made.
-        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == 0) {
+        // One holding nothing is left to the door that marks it made.
+        if db::holds_nothing(&path)? {
             return Ok(None);
         }
         let conn = db::open_existing(&path, LEGACY_HOURS_MIGRATIONS, Durability::Full)?;

@@ -113,7 +113,42 @@ pub fn open_existing(
     durability: Durability,
 ) -> anyhow::Result<Option<Connection>> {
     LazyLock::force(&STARTED);
-    // Owner-only before SQLite opens it, as `open` makes it: a read-only file would open read-only.
+    let Some(conn) = open_never_making(path)? else {
+        return Ok(None);
+    };
+    // Empty, or cut to nothing since the look: reading it writes nothing.
+    if conn.query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0))? == 0 {
+        return Ok(None);
+    }
+    settle(conn, path, migrations, durability).map(Some)
+}
+
+/// Switches the database at `path`, made empty, to WAL, which writes SQLite's first page and no
+/// table. A first open that marks what it made marks between this and `open`: cut short before
+/// the mark, the database holds nothing and is made again; after it, the mark is there. It leaves
+/// synchronous alone, so a power cut can leave the mark beside a 0-length file, which a later open
+/// restores as fresh and loses nothing.
+pub fn start(path: &Path) -> anyhow::Result<()> {
+    let conn = open_never_making(path)?
+        .with_context(|| format!("{} was removed while it was being made", path.display()))?;
+    use_wal(&conn)
+}
+
+/// Whether the database at `path` holds no table: gone, or as a first open cut short leaves it,
+/// before SQLite wrote a byte or after switching it to WAL wrote its first page.
+pub fn holds_nothing(path: &Path) -> anyhow::Result<bool> {
+    let Some(conn) = open_never_making(path)? else {
+        return Ok(true);
+    };
+    conn.query_row("SELECT count(*) = 0 FROM sqlite_master", [], |r| r.get(0))
+        .with_context(|| format!("reading {}", path.display()))
+}
+
+/// The database at `path` opened read and write, never made: `None` only when the file is gone,
+/// since on Windows one being deleted is not yet NotFound, so its open stays an error.
+fn open_never_making(path: &Path) -> anyhow::Result<Option<Connection>> {
+    // Owner-only before SQLite opens it, as `open` makes it: a read-only file would open
+    // read-only, and leave its `-wal` and `-shm` read-only for every open after.
     if !tighten_private_file(path)
         .with_context(|| format!("making {} owner-only", path.display()))?
     {
@@ -121,16 +156,11 @@ pub fn open_existing(
     }
     wait_at_gate(GATE);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = match Connection::open_with_flags(path, flags) {
-        Ok(conn) => conn,
-        Err(e) if gone(&e, path) => return Ok(None),
-        Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
-    };
-    // Empty, or cut to nothing since the look: reading it writes nothing.
-    if conn.query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0))? == 0 {
-        return Ok(None);
+    match Connection::open_with_flags(path, flags) {
+        Ok(conn) => Ok(Some(conn)),
+        Err(e) if gone(&e, path) => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("opening {}", path.display())),
     }
-    settle(conn, path, migrations, durability).map(Some)
 }
 
 /// Opens the database at `path` read and write as it is: it is never made, migrated or switched

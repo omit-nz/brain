@@ -609,6 +609,80 @@ fn a_first_open_cut_short_still_marks_hours_made() {
     assert!(dir.path().join("hours.made").exists());
 }
 
+/// Cut short after its tables are made, a first open has already marked hours made: a record that
+/// holds tables is one no later open marks.
+#[cfg(unix)]
+#[test]
+fn a_first_open_cut_short_after_its_tables_still_marks_hours_made() {
+    let dir = TempDir::new().unwrap();
+    // A folder taken for a migration copy from an earlier run fails the open once the tables
+    // have committed, where it drops the earlier copies.
+    let copy = dir.path().join("hours.db.v0");
+    fs::create_dir(&copy).unwrap();
+    fs::File::open(&copy)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    assert!(Hours::open_in(dir.path(), tz()).is_err());
+    fs::remove_dir(&copy).unwrap();
+    drop(Hours::open_in(dir.path(), tz()).unwrap());
+    assert!(dir.path().join("hours.made").exists());
+}
+
+/// Switched to WAL, a first open has written SQLite's first page before any table: cut short
+/// there, it leaves `hours.db` holding nothing, though not empty.
+fn first_page_only(dir: &Path) {
+    let conn = Connection::open(dir.join("hours.db")).unwrap();
+    conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))
+        .unwrap();
+    drop(conn);
+    assert!(fs::metadata(dir.join("hours.db")).unwrap().len() > 0);
+}
+
+#[test]
+fn a_first_open_cut_short_after_the_first_page_still_marks_hours_made() {
+    let dir = TempDir::new().unwrap();
+    first_page_only(dir.path());
+    drop(Hours::open_in(dir.path(), tz()).unwrap());
+    assert!(dir.path().join("hours.made").exists());
+}
+
+#[test]
+fn open_existing_leaves_hours_holding_nothing_to_the_door() {
+    let dir = TempDir::new().unwrap();
+    first_page_only(dir.path());
+    assert!(Hours::open_existing(dir.path()).unwrap().is_none());
+    let conn = Connection::open(dir.path().join("hours.db")).unwrap();
+    let tables: i64 = conn
+        .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(tables, 0);
+}
+
+/// Looking at what a read-only `hours.db` holds must not open it read-only first: SQLite would
+/// leave its `-wal` and `-shm` read-only beside it, and every later write would fail.
+#[cfg(unix)]
+#[test]
+fn either_open_writes_to_a_read_only_hours_db() {
+    use std::os::unix::fs::PermissionsExt;
+    type Open = fn(&Path) -> Hours;
+    let opens: [Open; 2] = [
+        |d| Hours::open_in(d, tz()).unwrap(),
+        |d| Hours::open_existing(d).unwrap().unwrap(),
+    ];
+    for open in opens {
+        let dir = seeded_hours();
+        let db = dir.path().join("hours.db");
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o444)).unwrap();
+        let hours = open(dir.path());
+        hours.set_switch(Switch::Off).unwrap();
+        for end in ["-wal", "-shm"] {
+            let m = fs::metadata(dir.path().join(format!("hours.db{end}"))).unwrap();
+            assert_eq!(m.permissions().mode() & 0o777, 0o600, "hours.db{end}");
+        }
+    }
+}
+
 /// A background look leaves a first open cut short to the door, which marks it; migrated here,
 /// it would be a record no open marks.
 #[test]
