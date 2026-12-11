@@ -179,6 +179,9 @@ enum Command {
         /// unless given.
         #[arg(long = "as")]
         name: Option<String>,
+        /// The session has had its brief from the server this one takes over from.
+        #[arg(long, hide = true)]
+        no_brief: bool,
     },
     /// Connect an AI tool to the installed brain.
     Connect {
@@ -735,12 +738,17 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             door,
             hand_over,
             name,
+            no_brief,
         } => {
+            let door_name = door
+                .to_possible_value()
+                .expect("every door has a name")
+                .get_name()
+                .to_string();
             if hand_over {
-                let d = door.to_possible_value().expect("every door has a name");
-                mcp::hand_over(dirs, d.get_name(), name.as_deref())?;
+                mcp::hand_over(dirs, &door_name, name.as_deref())?;
             }
-            mcp::run(dirs, clock, door.into(), name)
+            mcp::run(dirs, clock, door.into(), door_name, name, no_brief)
         }
         Command::Connect {
             tool: ConnectTool::ClaudeCode,
