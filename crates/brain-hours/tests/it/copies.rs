@@ -291,12 +291,36 @@ fn an_emptied_hours_db_is_restored_by_the_writer() {
     assert_seeded_present(dir.path());
 }
 
-#[test]
-fn a_copy_marks_hours_kept_from_before_copies() {
+/// The state a removal in the documented order leaves for a moment: copies and marker gone,
+/// `hours.db` still there. Whoever looks at it then must not write the marker back, or the record
+/// the removal takes next reads as lost and comes back fresh.
+fn seeded_hours_with_marker_removed() -> TempDir {
     let dir = seeded_hours();
     fs::remove_file(dir.path().join("hours.made")).unwrap();
+    dir
+}
+
+#[test]
+fn an_open_of_hours_already_there_writes_no_marker() {
+    let dir = seeded_hours_with_marker_removed();
+    drop(Hours::open_in(dir.path(), tz()).unwrap());
+    assert!(!dir.path().join("hours.made").exists());
+}
+
+#[test]
+fn ready_for_hours_already_there_writes_no_marker() {
+    let dir = seeded_hours_with_marker_removed();
+    assert_eq!(ready(dir.path(), now()).unwrap(), None);
+    assert!(!dir.path().join("hours.made").exists());
+}
+
+#[test]
+fn a_copy_of_hours_already_there_writes_no_marker_and_its_copy_shows_them_kept() {
+    let dir = seeded_hours_with_marker_removed();
     assert!(copy_today(dir.path(), day(0)).unwrap());
-    assert!(dir.path().join("hours.made").exists());
+    assert!(!dir.path().join("hours.made").exists());
+    fs::remove_file(dir.path().join("hours.db")).unwrap();
+    assert!(brain_hours::lost(dir.path()));
 }
 
 /// A client taken off the list leaves no word of its own in a copy, not even in a page SQLite
@@ -561,4 +585,57 @@ fn a_copy_not_due_waits_for_nothing() {
     writer.execute_batch("BEGIN IMMEDIATE").unwrap();
     assert!(!copy_today(dir.path(), day(0)).unwrap());
     writer.execute_batch("COMMIT").unwrap();
+}
+
+/// What a background look finds after a removal in the documented order: no marker, no copies, no
+/// record. Only a person's door makes hours again, never `open_existing`.
+#[test]
+fn open_existing_makes_no_hours_where_there_are_none() {
+    let dir = TempDir::new().unwrap();
+    assert!(Hours::open_existing(dir.path()).unwrap().is_none());
+    assert!(!dir.path().join("hours.db").exists());
+    assert!(!dir.path().join("hours.made").exists());
+}
+
+/// An open that finds `hours.db` empty, as a first open cut short leaves it, marks hours made.
+#[test]
+fn a_first_open_cut_short_still_marks_hours_made() {
+    let dir = TempDir::new().unwrap();
+    // A folder where SQLite keeps its log fails the open after `hours.db` is made.
+    fs::create_dir(dir.path().join("hours.db-wal")).unwrap();
+    assert!(Hours::open_in(dir.path(), tz()).is_err());
+    fs::remove_dir(dir.path().join("hours.db-wal")).unwrap();
+    drop(Hours::open_in(dir.path(), tz()).unwrap());
+    assert!(dir.path().join("hours.made").exists());
+}
+
+/// A background look leaves a first open cut short to the door, which marks it; migrated here,
+/// it would be a record no open marks.
+#[test]
+fn open_existing_leaves_an_empty_hours_db_to_the_door() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("hours.db"), b"").unwrap();
+    assert!(Hours::open_existing(dir.path()).unwrap().is_none());
+    assert_eq!(fs::metadata(dir.path().join("hours.db")).unwrap().len(), 0);
+    drop(Hours::open_in(dir.path(), tz()).unwrap());
+    assert!(dir.path().join("hours.made").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn open_existing_refuses_hours_that_are_a_link_to_an_empty_file() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("empty"), b"").unwrap();
+    std::os::unix::fs::symlink(dir.path().join("empty"), dir.path().join("hours.db")).unwrap();
+    let Err(e) = Hours::open_existing(dir.path()) else {
+        panic!("a linked hours.db opened");
+    };
+    assert!(format!("{e:#}").contains("is a link"), "{e:#}");
+}
+
+#[test]
+fn open_existing_opens_the_hours_that_are_there() {
+    let dir = seeded_hours();
+    let hours = Hours::open_existing(dir.path()).unwrap().unwrap();
+    assert_eq!(hours.switch().unwrap(), Switch::On);
 }

@@ -1,13 +1,16 @@
 //! The one place a connection to any of brain's databases opens: the store, the index, the
 //! activity store and the sessions store; and the one place the store is attached to a connection.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, bail};
 use brain_platform::clock::{Clock, SystemClock};
-use brain_platform::fs::{create_dir_private, ensure_private_file, remove, replace_file};
+use brain_platform::fs::{
+    create_dir_private, ensure_private_file, remove, replace_file, tighten_private_file,
+};
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
@@ -74,7 +77,17 @@ pub fn open(
     };
     create_dir_private(dir)?;
     ensure_private_file(dir, Path::new(name))?;
-    let mut conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+    settle(conn, path, migrations, durability)
+}
+
+/// What `open` does with a database it has open: pragmas, then the schema brought up to date.
+fn settle(
+    mut conn: Connection,
+    path: &Path,
+    migrations: &Migrations,
+    durability: Durability,
+) -> anyhow::Result<Connection> {
     conn.pragma_update(None, "busy_timeout", BUSY_MS as i64)?;
     use_wal(&conn)?;
     let sync = match durability {
@@ -95,15 +108,33 @@ pub fn open(
 }
 
 /// `open`, for a database that must already exist: `None`, and nothing made, when it does not.
+/// SQLite is told not to make it, so one removed after the last look stays removed.
 pub fn open_existing(
     path: &Path,
     migrations: &Migrations,
     durability: Durability,
 ) -> anyhow::Result<Option<Connection>> {
-    if !path.is_file() {
+    LazyLock::force(&STARTED);
+    // Owner-only before SQLite opens it, as `open` makes it: a read-only file would open read-only.
+    if !tighten_private_file(path)
+        .with_context(|| format!("making {} owner-only", path.display()))?
+    {
         return Ok(None);
     }
-    open(path, migrations, durability).map(Some)
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    match Connection::open_with_flags(path, flags) {
+        Ok(conn) => settle(conn, path, migrations, durability).map(Some),
+        // `None` only when the file is gone: on Windows one being deleted is not yet NotFound, so
+        // its open stays an error.
+        Err(e)
+            if e.sqlite_error_code() == Some(rusqlite::ErrorCode::CannotOpen)
+                && std::fs::symlink_metadata(path)
+                    .is_err_and(|e| e.kind() == ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e).with_context(|| format!("opening {}", path.display())),
+    }
 }
 
 /// Opens the database at `path` read and write as it is: it is never made, migrated or switched

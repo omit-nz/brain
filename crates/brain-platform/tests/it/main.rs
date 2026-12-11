@@ -7,7 +7,8 @@ use brain_platform::clock::{Clock, FixedClock};
 use brain_platform::dirs::{Dirs, parse_brain_home};
 use brain_platform::fs::{
     DirId, Lock, Privacy, archive, create_dir_private, create_new, dir_id, ensure_private_file,
-    file_id, remove, rename_within, replace_file, replace_unchanged, stable_ids, write_atomic,
+    file_id, remove, rename_within, replace_file, replace_unchanged, stable_ids,
+    tighten_private_file, write_atomic,
 };
 
 #[cfg(unix)]
@@ -905,4 +906,61 @@ fn a_save_made_while_a_replace_waits_stands() {
     let err = done.unwrap_err().to_string();
     assert!(err.contains("changed since it was read"), "{err}");
     assert_eq!(fs::read(&path).unwrap(), b"the person's save");
+}
+
+#[test]
+fn tighten_private_file_makes_nothing_and_tightens_what_is_there() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("index.db");
+    assert!(!tighten_private_file(&path).unwrap());
+    assert!(!path.exists());
+    fs::write(&path, b"kept").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    assert!(tighten_private_file(&path).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), b"kept");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let folder = root.path().join("folder.db");
+    fs::create_dir(&folder).unwrap();
+    let e = tighten_private_file(&folder).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o700, 0o700, "the folder lost its owner's way in");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn tighten_private_file_refuses_a_link_at_the_file_or_its_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let real = root.path().join("real");
+    fs::create_dir(&real).unwrap();
+    fs::write(real.join("x.db"), b"").unwrap();
+    fs::set_permissions(real.join("x.db"), fs::Permissions::from_mode(0o644)).unwrap();
+    std::os::unix::fs::symlink(real.join("x.db"), root.path().join("x.db")).unwrap();
+    std::os::unix::fs::symlink(&real, root.path().join("link")).unwrap();
+    for path in [
+        root.path().join("x.db"),
+        root.path().join("link").join("x.db"),
+    ] {
+        let e = tighten_private_file(&path).unwrap_err();
+        assert!(e.to_string().contains("is a link"), "{e}");
+    }
+    let mode = fs::metadata(real.join("x.db"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o644);
 }
