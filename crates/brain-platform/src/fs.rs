@@ -227,6 +227,40 @@ pub fn ensure_private_file(root: &Path, rel: &Path) -> io::Result<()> {
     }
 }
 
+/// Makes the file at `path` owner-only, as `ensure_private_file` does one that is there, but never
+/// makes it: `false` when there is none. A link, at the file or at its folder, and anything that
+/// is not a file are refused.
+pub fn tighten_private_file(path: &Path) -> io::Result<bool> {
+    for at in [path, path.parent().unwrap_or(path)] {
+        if is_link(at) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("{} is a link", at.display()),
+            ));
+        }
+    }
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+        Ok(m) if !m.is_file() => {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("{} is not a file", path.display()),
+            ));
+        }
+        Ok(_) => {}
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        match fs::set_permissions(path, fs::Permissions::from_mode(0o600)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+            r => r?,
+        }
+    }
+    Ok(true)
+}
+
 /// Creates `path` and any missing parents owner-only (`0700` on Unix) from the start, and makes an
 /// existing `path` owner-only. Refuses a `path` that is a link. The check and the create are two
 /// steps, so a process racing to plant a link between them wins; brain's own folders are not

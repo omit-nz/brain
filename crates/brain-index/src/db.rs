@@ -8,7 +8,9 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, bail};
 use brain_platform::clock::{Clock, SystemClock};
-use brain_platform::fs::{create_dir_private, ensure_private_file, is_link, remove, replace_file};
+use brain_platform::fs::{
+    create_dir_private, ensure_private_file, remove, replace_file, tighten_private_file,
+};
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
@@ -113,20 +115,9 @@ pub fn open_existing(
     durability: Durability,
 ) -> anyhow::Result<Option<Connection>> {
     LazyLock::force(&STARTED);
-    // Refused as `open` refuses them, the folder too.
-    for at in [path, path.parent().unwrap_or(path)] {
-        if is_link(at) {
-            bail!("{} is a link", at.display());
-        }
-    }
     // Owner-only before SQLite opens it, as `open` makes it: a read-only file would open read-only.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        match std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            r => r.with_context(|| format!("making {} owner-only", path.display()))?,
-        }
+    if !tighten_private_file(path)? {
+        return Ok(None);
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     match Connection::open_with_flags(path, flags) {

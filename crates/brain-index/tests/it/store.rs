@@ -141,6 +141,12 @@ fn open_existing_says_what_is_there_but_cannot_be_opened() {
     let path = dir.path().join("x.db");
     fs::create_dir(&path).unwrap();
     assert!(db::open_existing(&path, FIRST, Durability::Full).is_err());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o700, 0o700, "the folder lost its owner's way in");
+    }
 }
 
 #[cfg(unix)]
