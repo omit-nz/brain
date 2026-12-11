@@ -976,7 +976,7 @@ fn a_gate_set_for_a_thread_holds_no_other_thread() {
     let gated = std::thread::spawn({
         let gate = gate.clone();
         move || {
-            brain_platform::fs::gate_this_thread("BRAIN_TEST_THREAD_GATE", &gate);
+            let _gated = brain_platform::fs::gate_this_thread("BRAIN_TEST_THREAD_GATE", &gate);
             brain_platform::fs::wait_at_gate("BRAIN_TEST_THREAD_GATE");
         }
     });
@@ -991,4 +991,41 @@ fn a_gate_set_for_a_thread_holds_no_other_thread() {
     assert!(waiting.exists() && !gated.is_finished());
     fs::remove_file(&waiting).unwrap();
     gated.join().unwrap();
+}
+
+/// A thread's gate is gone once its guard is dropped, on return or on a panic, so a thread that
+/// is used again is not held by the last test's gate.
+#[test]
+fn a_thread_gate_is_gone_once_its_guard_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("gate");
+    let waiting = gate.with_extension("waiting");
+    let var = "BRAIN_TEST_DROPPED_GATE";
+    fs::write(&gate, b"").unwrap();
+    let used_again = std::thread::spawn({
+        let gate = gate.clone();
+        move || {
+            drop(brain_platform::fs::gate_this_thread(var, &gate));
+            brain_platform::fs::wait_at_gate(var);
+            let unwound = std::panic::catch_unwind(|| {
+                let _gated = brain_platform::fs::gate_this_thread(var, &gate);
+                panic!("a test failed at its gate");
+            });
+            assert!(unwound.is_err());
+            brain_platform::fs::wait_at_gate(var);
+        }
+    });
+    // A run held at a gate says so by its `.waiting` file: let it go and note it, so a gate that
+    // outlived its guard fails the test and never hangs it.
+    let mut held = false;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !used_again.is_finished() && std::time::Instant::now() < until {
+        if waiting.exists() {
+            held = true;
+            let _ = fs::remove_file(&waiting);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    used_again.join().unwrap();
+    assert!(!held, "a gate outlived its guard");
 }

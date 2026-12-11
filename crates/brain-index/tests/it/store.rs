@@ -1837,7 +1837,7 @@ fn a_copy_blocks_a_removal_until_it_is_in_place() {
         let data = f.data.path().to_path_buf();
         let gate = gate.clone();
         move || {
-            brain_platform::fs::gate_this_thread("BRAIN_TEST_COPY_GATE", &gate);
+            let _gated = brain_platform::fs::gate_this_thread("BRAIN_TEST_COPY_GATE", &gate);
             store::copy_today(&data, day(7)).unwrap()
         }
     });

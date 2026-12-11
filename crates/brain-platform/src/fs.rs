@@ -305,16 +305,33 @@ thread_local! {
     static GATES: std::cell::RefCell<Vec<(String, PathBuf)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// A gate set for one thread, until it is dropped.
+#[must_use]
+pub struct ThreadGate(usize);
+
+impl Drop for ThreadGate {
+    fn drop(&mut self) {
+        GATES.with(|g| g.borrow_mut().truncate(self.0));
+    }
+}
+
 /// Gates `var` for the calling thread only, to the file `gate`, so tests that share a process
 /// each hold their own run at a gate, where the environment would be every test's.
-pub fn gate_this_thread(var: &str, gate: &Path) {
-    GATES.with(|g| g.borrow_mut().push((var.to_string(), gate.to_path_buf())));
+pub fn gate_this_thread(var: &str, gate: &Path) -> ThreadGate {
+    GATES.with(|g| {
+        let mut g = g.borrow_mut();
+        g.push((var.to_string(), gate.to_path_buf()));
+        ThreadGate(g.len() - 1)
+    })
 }
 
 /// A test that acts while a run is part-way makes the file `var` names: the run renames it to
 /// `<name>.waiting` to say it is there, and waits until that is gone. A gate set for the thread
 /// by `gate_this_thread` is the one a run on that thread meets; otherwise it is the environment's.
 pub fn wait_at_gate(var: &str) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
     let here = GATES.with(|g| {
         g.borrow()
             .iter()
@@ -322,10 +339,7 @@ pub fn wait_at_gate(var: &str) {
             .find(|(v, _)| v == var)
             .map(|(_, gate)| gate.clone())
     });
-    let gate = here
-        .or_else(|| std::env::var_os(var).map(PathBuf::from))
-        .filter(|_| cfg!(debug_assertions));
-    let Some(gate) = gate else {
+    let Some(gate) = here.or_else(|| std::env::var_os(var).map(PathBuf::from)) else {
         return;
     };
     let waiting = gate.with_extension("waiting");

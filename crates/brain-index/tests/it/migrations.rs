@@ -249,7 +249,7 @@ fn at_the_gate<T: Send + 'static>(
     let opening = std::thread::spawn({
         let gate = gate.clone();
         move || {
-            brain_platform::fs::gate_this_thread(GATE, &gate);
+            let _gated = brain_platform::fs::gate_this_thread(GATE, &gate);
             open()
         }
     });
