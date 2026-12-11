@@ -8,7 +8,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Instant;
 
@@ -52,7 +52,7 @@ pub fn main(dirs: &Dirs, room: &str, clock: &dyn Clock) -> anyhow::Result<()> {
     let Some(newest) = listed.last() else {
         return Ok(());
     };
-    let Some(_slot) = slot(&dirs.data) else {
+    let Some(_slot) = slot(&dirs.data)? else {
         return Ok(());
     };
     let grace = test_ms("BRAIN_TEST_OWNER_GRACE_MS").unwrap_or(GRACE);
@@ -61,37 +61,47 @@ pub fn main(dirs: &Dirs, room: &str, clock: &dyn Clock) -> anyhow::Result<()> {
     let day_start = clock.today().to_zoned(TimeZone::system())?.timestamp();
     let (begun, stale) = activity.begin_run(room, newest, now, day_start)?;
     // A killed owner-run's command may still run: stopped, unless its group id is another's now.
-    for (pgid, started) in stale {
+    let stopped = stale.into_iter().try_for_each(|(pgid, started)| {
         if group::start_time(pgid)?.as_deref() == Some(started.as_str()) {
             group::stop_group(pgid, grace)?;
         }
-    }
+        anyhow::Ok(())
+    });
     let Begun::Run { id } = begun else {
-        return Ok(());
+        return stopped;
     };
-    let mut log = create_private(&dirs.data.join("owners").join(format!("{room}.log")))?;
-    let run = Started {
-        activity: &activity,
-        id,
-        grace,
-        stop: &stop,
-    };
-    let (how, exit) = match run.command(&owner, &mut log) {
-        Ok(Ended::Exited(Some(0))) => {
-            // Only what the run was started for: a post may share its second with one listed.
-            let left = waiting(&vault, &dirs.data, &owner, &machine)?;
-            let done = !left.iter().any(|name| listed.contains(name));
-            (if done { How::Done } else { How::Unseen }, Some(0))
-        }
-        Ok(Ended::Exited(code)) => (How::Failed, code),
-        Ok(Ended::TimedOut) => (How::TimedOut, None),
-        Ok(Ended::Stopped) => (How::Failed, None),
+    let mut log = None;
+    let ran = stopped.and_then(|()| {
+        let path = dirs.data.join("owners").join(format!("{room}.log"));
+        let log = log.insert(create_private(&path).with_context(|| path.display().to_string())?);
+        let run = Started {
+            activity: &activity,
+            id,
+            grace,
+            stop: &stop,
+        };
+        Ok(match run.command(&owner, log)? {
+            Ended::Exited(Some(0)) => {
+                // Only what the run was started for: a post may share its second with one listed.
+                let left = waiting(&vault, &dirs.data, &owner, &machine)?;
+                let done = !left.iter().any(|name| listed.contains(name));
+                (if done { How::Done } else { How::Unseen }, Some(0))
+            }
+            Ended::Exited(code) => (How::Failed, code),
+            Ended::TimedOut => (How::TimedOut, None),
+            Ended::Stopped => (How::Failed, None),
+        })
+    });
+    // A failure goes in the log when there is one, and to the caller when there is not.
+    let (how, exit, unsaid) = match ran {
+        Ok((how, exit)) => (how, exit, None),
         Err(e) => {
-            writeln!(log, "{e:#}")?;
-            (How::Failed, None)
+            let said = log.as_mut().is_some_and(|l| writeln!(l, "{e:#}").is_ok());
+            (How::Failed, None, (!said).then_some(e))
         }
     };
-    activity.end_run(id, how, exit, clock.now())
+    activity.end_run(id, how, exit, clock.now())?;
+    unsaid.map_or(Ok(()), Err)
 }
 
 /// The file names of the posts waiting for `owner`, oldest first.
@@ -109,12 +119,14 @@ fn waiting(
 }
 
 /// One of the machine's run slots, if one is free.
-pub fn slot(data: &Path) -> Option<Lock> {
-    (0..SLOTS).find_map(|n| {
-        Lock::try_acquire(&data.join("owners").join(format!("slot-{n}.lock")))
-            .ok()
-            .flatten()
-    })
+pub fn slot(data: &Path) -> anyhow::Result<Option<Lock>> {
+    for n in 0..SLOTS {
+        let path = data.join("owners").join(format!("slot-{n}.lock"));
+        if let Some(lock) = Lock::try_acquire(&path).with_context(|| path.display().to_string())? {
+            return Ok(Some(lock));
+        }
+    }
+    Ok(None)
 }
 
 /// `start` with `{prompt}`, `{room}`, `{as}` and `{copy}` filled wherever they stand, in one pass
@@ -183,6 +195,10 @@ impl Started<'_> {
             .env_clear()
             .envs(env(&owner.env));
         let output = log.try_clone()?;
+        // A stop that came while the run was being set up starts nothing.
+        if self.stop.load(Ordering::SeqCst) {
+            return Ok(Ended::Stopped);
+        }
         let mut group = Group::start(command)?;
         let (read, copied) = mpsc::channel();
         if let Some(from) = group.output() {
@@ -224,7 +240,7 @@ fn env(declared: &BTreeMap<String, String>) -> BTreeMap<OsString, OsString> {
 }
 
 /// Copies `output` into `log` up to `LOG_CAP`, then reads the rest away, so the command is never
-/// held on a full pipe.
+/// held on a full pipe; a log that cannot be written keeps nothing more.
 fn keep(mut output: impl Read, mut log: File) -> io::Result<()> {
     let mut left = LOG_CAP;
     let mut buf = [0; 64 * 1024];
@@ -234,14 +250,25 @@ fn keep(mut output: impl Read, mut log: File) -> io::Result<()> {
             return Ok(());
         }
         let kept = n.min(left as usize);
-        log.write_all(&buf[..kept])?;
-        left -= kept as u64;
+        left = match log.write_all(&buf[..kept]) {
+            Ok(()) => left - kept as u64,
+            Err(_) => 0,
+        };
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_reads_on_when_the_log_cannot_be_written() {
+        let mut output = io::Cursor::new(vec![b'a'; 3 * 64 * 1024]);
+        // Opened only to read, so every write to it fails.
+        let unwritable = File::open(std::env::current_exe().unwrap()).unwrap();
+        keep(&mut output, unwritable).unwrap();
+        assert_eq!(output.position(), 3 * 64 * 1024);
+    }
 
     #[test]
     fn fill_fills_four_names_anywhere_and_nothing_else() {

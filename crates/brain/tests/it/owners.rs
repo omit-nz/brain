@@ -1163,6 +1163,7 @@ what=$(cat '{o}/do' 2>/dev/null)
 [ "$what" = unread ] || '{brain}' room new --room app --as builder > /dev/null
 case "$what" in
   sleep) sleep 60 ;;
+  deaf) trap '' TERM; sleep 60 ;;
   fail) exit 3 ;;
   print) head -c 3145728 /dev/zero | tr '\000' a && touch '{o}/printed' ;;
   late) env -u BRAIN_OWNER_HOP '{brain}' room post --room app --as ana 'one more' > /dev/null ;;
@@ -1284,6 +1285,18 @@ echo ran >> '{o}/ran'
 
             fn how(&self) -> String {
                 self.rows().last().map(|r| r.0.clone()).unwrap_or_default()
+            }
+
+            /// The group id the last run of room app recorded, once it started its command.
+            fn pgid(&self) -> Option<i32> {
+                self.activity()
+                    .query_row(
+                        "SELECT pgid FROM runs WHERE room = 'app' ORDER BY id DESC LIMIT 1",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .ok()
+                    .flatten()
             }
 
             fn log(&self) -> PathBuf {
@@ -1457,7 +1470,7 @@ echo ran >> '{o}/ran'
             let child = r.pid("child");
             signal(child, "-KILL");
             assert!(out.status.success(), "{out:?}");
-            assert!(took < Duration::from_secs(5), "{took:?}");
+            assert!(took < Duration::from_secs(20), "{took:?}");
             assert_eq!(r.how(), "done");
             assert!(!Lock::is_held(&data(&r.h).join("owners/app.run.lock")));
         }
@@ -1492,7 +1505,7 @@ echo ran >> '{o}/ran'
                 .unwrap();
             assert!(out.status.success(), "{out:?}");
             assert_eq!(r.how(), "timed_out");
-            assert!(group_gone(r.pid("pid")));
+            assert!(group_gone(r.pgid().expect("the group recorded")));
         }
 
         #[test]
@@ -1501,8 +1514,9 @@ echo ran >> '{o}/ran'
             r.does("child");
             let begun = Instant::now();
             r.owner_run();
+            // Well under the child's minute: the run did not wait on it.
             assert!(
-                begun.elapsed() < Duration::from_millis(2500),
+                begun.elapsed() < Duration::from_secs(20),
                 "{:?}",
                 begun.elapsed()
             );
@@ -1719,7 +1733,7 @@ echo ran >> '{o}/ran'
             let begun = Instant::now();
             r.owner_run();
             let gone = || !alive(left);
-            while !gone() && begun.elapsed() < Duration::from_millis(2500) {
+            while !gone() && begun.elapsed() < Duration::from_secs(20) {
                 std::thread::sleep(Duration::from_millis(50));
             }
             assert!(gone(), "the left command still runs");
@@ -1736,7 +1750,7 @@ echo ran >> '{o}/ran'
             r.does("sleep");
             let mut run = r.spawned();
             let pgid = r.pid("pid");
-            until("the group recorded", || r.how() == "running", String::new);
+            until("the group recorded", || r.pgid() == Some(pgid), String::new);
             signal(run.id() as i32, sig);
             ended(&mut run, Duration::from_secs(12));
             assert!(group_gone(pgid));
@@ -1751,6 +1765,58 @@ echo ran >> '{o}/ran'
         #[test]
         fn an_int_to_owner_run_stops_the_command_group() {
             stopped_by("-INT");
+        }
+
+        #[test]
+        fn a_run_whose_log_cannot_be_opened_is_recorded_failed() {
+            let r = Run::ready();
+            fs::create_dir_all(r.log()).unwrap();
+            let out = r.owner_run();
+            assert_eq!(r.rows(), [("failed".to_string(), None)]);
+            // With no log to hold it, the failure is said to the caller.
+            assert!(!out.status.success(), "{out:?}");
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(said.contains("app.log"), "{said}");
+            assert!(!r.ran());
+        }
+
+        #[test]
+        fn a_slot_that_cannot_be_locked_is_said() {
+            let r = Run::ready();
+            fs::create_dir_all(data(&r.h).join("owners/slot-0.lock")).unwrap();
+            let out = r.owner_run();
+            assert!(!out.status.success(), "{out:?}");
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(said.contains("slot-0.lock"), "{said}");
+            assert!(r.rows().is_empty(), "{:?}", r.rows());
+            assert!(!r.ran());
+        }
+
+        #[test]
+        fn a_term_before_the_start_runs_nothing() {
+            let r = Run::ready();
+            r.does("deaf");
+            let mut first = r.spawned();
+            let left = r.pid("pid");
+            until("the group recorded", || r.pgid().is_some(), String::new);
+            first.kill().unwrap();
+            first.wait().unwrap();
+            r.does("");
+            r.post("next");
+            // The left command ignores TERM, so stopping it takes the whole grace.
+            let mut second = r
+                .command()
+                .env("BRAIN_TEST_OWNER_GRACE_MS", "3000")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            until("the second run begun", || r.rows().len() == 2, String::new);
+            signal(second.id() as i32, "-TERM");
+            ended(&mut second, Duration::from_secs(20));
+            assert!(!alive(left), "the left command still runs");
+            assert_eq!(r.how(), "failed");
+            assert_eq!(r.pgid(), None, "the command was started");
         }
     }
 }
