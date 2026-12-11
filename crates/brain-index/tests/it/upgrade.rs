@@ -872,32 +872,40 @@ fn a_cache_that_may_not_be_opened_does_not_stop_a_start() {
     assert_eq!(record_ids(&f), ids);
 }
 
-/// A file made unreadable after a writer's start is made owner-only again by the next reader,
-/// as its open makes it, rather than shutting every reader out until the next start.
+/// A file made unreadable after a writer's start is made owner-only again by the next reader
+/// that opens it, as its open makes it, rather than shutting every reader out until the next
+/// start.
 #[cfg(unix)]
-#[test]
-fn files_that_may_not_be_opened_open_for_a_reader() {
+fn reader_opens_locked(name: &str, open: impl Fn(&Path) -> anyhow::Result<()>) {
     use std::os::unix::fs::PermissionsExt;
     let (f, ids) = copied_vault();
-    let lock = |name: &str| {
-        let path = data_file(&f, name);
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
-        path
-    };
-    let owner_only = |path: &Path| {
-        let mode = fs::metadata(path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "{}: {mode:o}", path.display());
-    };
-    let cache = lock(files::CACHE);
-    drop(Index::open(f.data.path()).unwrap());
-    owner_only(&cache);
-    let brain = lock(files::BRAIN);
-    let current =
-        brain_index::store::Store::open_current(f.data.path(), std::time::Duration::from_secs(1));
-    drop(current.unwrap());
-    owner_only(&brain);
+    let path = data_file(&f, name);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    open(f.data.path()).unwrap();
+    let mode = fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "{name}: {mode:o}");
     assert_eq!(f.fts("alpha"), ["a.md"]);
     assert_eq!(record_ids(&f), ids);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cache_that_may_not_be_opened_opens_for_the_index() {
+    reader_opens_locked(files::CACHE, |data| Index::open(data).map(drop));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_store_that_may_not_be_opened_opens_for_the_index() {
+    reader_opens_locked(files::BRAIN, |data| Index::open(data).map(drop));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_store_that_may_not_be_opened_opens_for_a_copy() {
+    reader_opens_locked(files::BRAIN, |data| {
+        brain_index::store::Store::open_current(data, std::time::Duration::from_secs(1)).map(drop)
+    });
 }
 
 // After a restore, a confirmation the copy never saw.
