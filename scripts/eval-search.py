@@ -6,7 +6,7 @@ its own copy of one vault and its index, and exits 1 when the release is blocked
 
 With --check-ranking-parity it also compares, in memory, what each release ranked for every measured
 case: the path, score, overtaken_by and older_than of each hit and close note, whether the reply was
-a gap, and the paths a `due` case lists. A score must match to the last bit, and a note is known by
+a gap, and the paths a `due` case lists. A score must be exactly equal, and a note is known by
 its path, since each scratch store mints its own ids. Any difference blocks the release, whether or
 not the case passes. It prints a line of parity: pass or fail per case and parity: M/N, never a rank,
 a score or a count.
@@ -94,7 +94,8 @@ def is_sentinel_stub(conn):
     """Whether the database holds only the schema_version 999 an upgrade leaves in its old place."""
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone():
         return False
-    return conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone() == ("999",)
+    row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+    return row is not None and str(row[0]) == "999"
 
 
 def home(binary, root, vault, data, runtime):
@@ -253,7 +254,7 @@ def due_ranking(said):
 
 
 def rankings_match(expected, actual):
-    """Exact: the same notes in the same order, to the bit in every score."""
+    """Exact: the same notes in the same order, every score exactly equal."""
     return expected == actual
 
 

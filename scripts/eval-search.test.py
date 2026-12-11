@@ -342,8 +342,11 @@ def test_skips_999_sentinel_stubs_without_empty_files():
         table(root / "real.db", "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)",
               "INSERT INTO meta VALUES ('schema_version', '4')")
         sqlite3.connect(root / "empty.db").close()
+        table(root / "int.db", "CREATE TABLE meta (key TEXT PRIMARY KEY, value)",
+              "INSERT INTO meta VALUES ('schema_version', 999)")
         for name, expected, label in (
                 ("stub.db", True, "999 stub"),
+                ("int.db", True, "999 stored as an integer"),
                 ("real.db", False, "normal schema_version"),
                 ("empty.db", False, "empty sqlite without meta")):
             conn = sqlite3.connect(f"file:{root / name}?mode=ro", uri=True)
@@ -452,8 +455,11 @@ def test_parity_output_matches_strict_privacy_allowlist():
         re.compile(r"^case \d+: not measured( \([^)]+\))?$"),
         re.compile(r"^[0-9.]+ against [0-9.]+: \d+ of \d+ measured cases pass; parity: \d+/\d+; "
                    r"(not blocked|BLOCKED by \d+)$"))
+    unmeasured = one + [case(2, [], ["old.md"], status="open_in_0.2.6")]
     for label, candidate in (("pass", a), ("fail", b)):
-        code, said, _ = run(one, a, candidate, extra_args=PARITY)
+        code, said, _ = run(unmeasured, a, candidate, extra_args=PARITY)
+        check(f"a case not measured is named beside parity: {label}",
+              "case 2: not measured (open_in_0.2.6)" in said and "parity: " in said, said)
         lines = [line for line in said.splitlines() if line.strip()]
         check(f"parity {label} output matches strict privacy allowlist",
               bool(lines) and all(any(p.match(line) for p in allowed) for line in lines), said)
