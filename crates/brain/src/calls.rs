@@ -2,7 +2,7 @@
 //! came back. No reply is kept, nor the words of a note being written. The notes a reply named are
 //! the call's sources, so a note that is removed takes the calls that named it with it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
@@ -17,6 +17,7 @@ use brain_reflex::TRACES;
 use brain_reflex::trace::{Call, Error, Kind, Reply, Store};
 use jiff::Timestamp;
 use serde::Serializer;
+use serde::ser::SerializeMap;
 use serde_json::{Value, json};
 
 use crate::import::Archive;
@@ -47,6 +48,31 @@ pub fn counted<S: Serializer>(text: &str, s: S) -> Result<S::Ok, S::Error> {
 pub fn counted_if_given<S: Serializer>(text: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
     match text {
         Some(text) => counted(text, s),
+        None => s.serialize_none(),
+    }
+}
+
+/// What is kept of an environment: its keys, since a value can be a secret.
+pub fn keys_only<S: Serializer>(
+    env: &Option<BTreeMap<String, String>>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    match env {
+        Some(env) => s.collect_seq(env.keys()),
+        None => s.serialize_none(),
+    }
+}
+
+/// What is kept of a command: its program and how many words it has, since an argument can be a
+/// secret.
+pub fn program_only<S: Serializer>(start: &Option<Vec<String>>, s: S) -> Result<S::Ok, S::Error> {
+    match start {
+        Some(start) => {
+            let mut kept = s.serialize_map(Some(2))?;
+            kept.serialize_entry("program", &start.first())?;
+            kept.serialize_entry("count", &start.len())?;
+            kept.end()
+        }
         None => s.serialize_none(),
     }
 }

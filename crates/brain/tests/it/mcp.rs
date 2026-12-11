@@ -211,6 +211,60 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
     h
 }
 
+fn tool_names(m: &mut Mcp) -> Vec<String> {
+    let r = m.request("tools/list", json!({}));
+    r["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn with_owners_off_room_own_is_not_listed() {
+    let h = indexed(&[]);
+    let names = tool_names(&mut Mcp::start(&h));
+    assert!(names.iter().any(|n| n == "room_join"), "{names:?}");
+    assert!(!names.iter().any(|n| n == "room_own"), "{names:?}");
+}
+
+#[test]
+fn the_server_lists_room_own_when_owners_are_on() {
+    let h = indexed(&[]);
+    crate::owners::turn_owners_on(&h);
+    let mut m = Mcp::start(&h);
+    assert_eq!(tool_names(&mut m).len(), 22);
+    let r = m.request("tools/list", json!({}));
+    let own = r["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "room_own")
+        .unwrap()
+        .clone();
+    let description = own["description"].as_str().unwrap();
+    assert!(
+        description.contains("Call only when the person asks for an owner"),
+        "{description}"
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn room_own_outside_macos_says_so() {
+    let h = indexed(&[]);
+    crate::owners::turn_owners_on(&h);
+    let repo = tempfile::tempdir().unwrap();
+    let (said, err) = Mcp::start(&h).text(
+        "room_own",
+        json!({"room": "app", "as": "builder", "folder": repo.path(), "start": ["x"]}),
+    );
+    assert!(err, "{said}");
+    assert!(said.contains("macOS"), "{said}");
+    assert!(!h.home.path().join("data/requests").exists());
+}
+
 #[test]
 fn the_server_lists_the_twenty_one_tools() {
     let h = indexed(&[]);

@@ -339,16 +339,8 @@ pub struct Message {
     /// For a slip brain posted: the ask's id, and who was not shown it.
     pub slip_of: Option<(String, String)>,
     /// Made by an owner run.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "owners read it from the next task")
-    )]
     pub hop: bool,
     /// The machine it was written on; none for a post from before machines were named.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "owners read it from the next task")
-    )]
     pub machine: Option<String>,
 }
 
@@ -495,7 +487,7 @@ pub(crate) fn peek_new(
 /// lock, no stamp, nothing marked seen.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "owners read it from the next task")
+    expect(dead_code, reason = "owner runs read it from a later task")
 )]
 pub(crate) fn unseen(
     vault: &Vault,

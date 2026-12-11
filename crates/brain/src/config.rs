@@ -48,6 +48,21 @@ pub struct Config {
     pub rooms: RoomsConfig,
     #[serde(default, skip_serializing_if = "HoursConfig::is_default")]
     pub hours: HoursConfig,
+    #[serde(default, skip_serializing_if = "OwnersConfig::is_default")]
+    pub owners: OwnersConfig,
+}
+
+/// Whether a room can have an owner: a command brain starts when a post lands there.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OwnersConfig {
+    pub enabled: bool,
+}
+
+impl OwnersConfig {
+    fn is_default(&self) -> bool {
+        *self == OwnersConfig::default()
+    }
 }
 
 /// Where brain posts in rooms of its own accord.
@@ -275,6 +290,7 @@ impl Config {
             guards: GuardsConfig::default(),
             rooms: RoomsConfig::default(),
             hours: HoursConfig::default(),
+            owners: OwnersConfig::default(),
         }
     }
 

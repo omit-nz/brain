@@ -339,10 +339,12 @@ fn rust_files(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
 /// The files that name `CLAUDE.md`, exactly as written: brain reaches an AI tool through its MCP
 /// door and its own `claude mcp` command, never by writing the person's instructions file. Naming
 /// the file is the proxy for writing it; a path built from pieces would slip past, and review
-/// catches that.
+/// catches that. The owners' protected list names it so a run's change to it is undone, and is
+/// never a writer of it, so that one file is let through by name.
 fn naming_claude_md(files: &[(PathBuf, String)]) -> Vec<String> {
     files
         .iter()
+        .filter(|(path, _)| !path.ends_with("crates/brain/src/owners/protected.rs"))
         .filter(|(_, text)| text.contains("CLAUDE.md"))
         .map(|(path, _)| path.display().to_string())
         .collect()
@@ -447,8 +449,22 @@ fn a_file_naming_claude_md_is_caught() {
             PathBuf::from("crates/brain/src/ok.rs"),
             "fn ok() {}".to_string(),
         ),
+        (
+            PathBuf::from("crates/brain/src/owners/protected.rs"),
+            "pub const ANY_DEPTH: [&str; 1] = [\"CLAUDE.md\"];".to_string(),
+        ),
+        (
+            PathBuf::from("crates/brain/src/owners/tree.rs"),
+            "let undo = copy.join(\"CLAUDE.md\");".to_string(),
+        ),
     ];
-    assert_eq!(naming_claude_md(&files), ["crates/brain/src/connect.rs"]);
+    assert_eq!(
+        naming_claude_md(&files),
+        [
+            "crates/brain/src/connect.rs",
+            "crates/brain/src/owners/tree.rs"
+        ]
+    );
 }
 
 /// Why a package distribution file could install beyond the person's own home, if it could.

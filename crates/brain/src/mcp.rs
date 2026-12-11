@@ -7,26 +7,27 @@
 //! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
 //! posts only inside `<post>` fences, escaped, with control characters stripped.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::SystemTime;
 
-use anyhow::Context;
+use anyhow::{Context, bail, ensure};
 use brain::brief;
 use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
 use brain::update;
 use brain_index::OtherVault;
 use brain_index::activity::{Activity, Reported};
-use brain_index::store::{Lost, Updating};
+use brain_index::store::{Lost, Store, Updating};
 use brain_index::{Due, Hit, Index, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
 use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
-use brain_platform::{process, service};
+use brain_platform::{dialog, group, process, service};
 use brain_report::{Door, Event};
 use jiff::ToSpan;
 use jiff::civil::Date;
@@ -40,6 +41,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::asks;
 use crate::calls;
 use crate::capture::{self, Capture};
 use crate::config::Config;
@@ -49,6 +51,10 @@ use crate::misses;
 use crate::offer;
 use crate::open::{self, Open};
 use crate::out::terminal;
+use crate::owners::{
+    self,
+    request::{self, Declaration, Request},
+};
 use crate::post_write::{capped, quoted};
 use crate::room::{self, Post};
 use crate::share;
@@ -95,6 +101,7 @@ A tool whose reply is only how to set brain up has no result until brain is set 
 const NO_DAEMON: &str = "brain's background updating is not running, so notes added or changed since the last index may be missing or out of date here. Say so in plain words if it could affect your answer.";
 const NO_RECORD: &str = "brain needs to update its record of your notes before it can answer, and its background updating is not running. Say so in plain words.";
 const NO_WINDOW: &str = "brain's background updating is not running, so it cannot ask them on their screen, and what is shared has not changed. Say so in plain words.";
+const NO_OWNER_WINDOW: &str = "brain's background updating is not running, so it cannot ask them on their screen, and no owner has changed. Say so in plain words.";
 
 /// The index still holds another vault's notes, which only a writer rebuilds. A writer at work
 /// may also be failing every pass, so asking again is not all that is said.
@@ -859,6 +866,26 @@ struct ShareArgs {
 struct ShareOffArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+struct RoomOwnArgs {
+    /// The room the owner answers.
+    room: String,
+    /// The name the owner reads and posts as.
+    #[serde(rename = "as")]
+    reader: String,
+    /// The folder it answers for, in a git repository.
+    folder: String,
+    /// The whole command as a list, its program first, with {prompt} where brain puts its prompt;
+    /// needed unless removing.
+    #[serde(serialize_with = "calls::program_only")]
+    start: Option<Vec<String>>,
+    /// What the command needs set; this session's PATH unless PATH is given.
+    #[serde(serialize_with = "calls::keys_only")]
+    env: Option<BTreeMap<String, String>>,
+    /// True removes the room's owner.
+    remove: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct TurnUpdatingOnArgs {
     /// Whether they said yes in chat.
     agreed: bool,
@@ -1410,6 +1437,105 @@ impl Server {
     }
 
     #[tool(
+        description = "Declare an owner for a room: a command brain starts when a post lands there and nobody holds the room. Give the whole command as start, with {prompt} where brain puts its fixed prompt, and the tool rules your agent needs to run with nobody present. Call only when the person asks for an owner; they say yes in a window before anything runs."
+    )]
+    async fn room_own(&self, Parameters(a): Parameters<RoomOwnArgs>) -> Result<String, String> {
+        self.blocking("room_own", a, |s, a| {
+            let config = Config::load(&s.dirs)?;
+            ensure!(
+                config.owners.enabled,
+                "owners are off; [owners] enabled in brain's config.toml turns them on"
+            );
+            let name = s.name.as_deref().unwrap_or(&config.me);
+            ensure!(
+                std::env::var_os("BRAIN_OWNER_HOP").is_none()
+                    && !owners::running_as(&s.dirs, name)?,
+                "an owner run cannot declare or remove an owner"
+            );
+            room::check_room(&a.room)?;
+            let ask_here = || -> anyhow::Result<()> {
+                ensure!(
+                    dialog::supported(),
+                    "brain can only ask on macOS, so owners are macOS only for now"
+                );
+                if !daemon::running(&s.dirs) {
+                    bail!(left_stopped(&s.dirs, NO_OWNER_WINDOW));
+                }
+                Ok(())
+            };
+            let at = s.clock.now();
+            if a.remove == Some(true) {
+                ask_here()?;
+                request::ask(&s.dirs, &Request::Remove { room: a.room.clone(), at })?;
+                return Ok(format!(
+                    "Asked brain to remove the owner of {}; nothing starts for it once it has.",
+                    a.room
+                ));
+            }
+            room::check_name(&a.reader)?;
+            let key = asks::name(&a.reader);
+            if let Some(held) = Store::open(&s.dirs.data)?
+                .owners()?
+                .into_iter()
+                .find(|o| o.room != a.room && asks::name(&o.reader) == key)
+            {
+                bail!(
+                    "{} already owns room {}; one name owns one room",
+                    held.reader,
+                    held.room
+                );
+            }
+            ask_here()?;
+            let folder = std::fs::canonicalize(&a.folder)
+                .ok()
+                .filter(|f| f.is_dir())
+                .with_context(|| format!("{:?} is not a folder", a.folder))?;
+            let mut start = a.start.unwrap_or_default();
+            ensure!(
+                !start.is_empty(),
+                "start is needed: the whole command, its program first, with {{prompt}} where brain puts its prompt"
+            );
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let program = group::resolve(&start[0], &path).map_err(|e| match e.kind() {
+                std::io::ErrorKind::InvalidInput => anyhow::anyhow!(
+                    "{} is a relative path: give the program by name or by its full path",
+                    start[0]
+                ),
+                _ => e.into(),
+            })?;
+            start[0] = program
+                .into_os_string()
+                .into_string()
+                .map_err(|p| anyhow::anyhow!("{p:?} is not a path brain can store"))?;
+            let mut env = a.env.unwrap_or_default();
+            if let Some(key) = env.keys().find(|k| owners::brain_key(k)) {
+                bail!("{key} is a key brain sets for a run itself; leave it out of env");
+            }
+            if !env.contains_key("PATH")
+                && let Ok(path) = std::env::var("PATH")
+            {
+                env.insert("PATH".into(), path);
+            }
+            let repo = owners::repo_of(&folder)
+                .context("owners need a folder in a git repository for now")?;
+            request::ask(
+                &s.dirs,
+                &Request::Declare(Declaration {
+                    room: a.room,
+                    reader: a.reader,
+                    folder,
+                    repo: repo.common,
+                    start,
+                    env,
+                    at,
+                }),
+            )?;
+            Ok("Asked the person to say yes in a window; nothing runs until they do.".into())
+        })
+        .await
+    }
+
+    #[tool(
         description = "Turn brain's background updating back on after this person said yes in chat, or record that they said no. Ask them first, once; never call it on your own say-so."
     )]
     async fn turn_updating_on(
@@ -1650,9 +1776,13 @@ pub fn run(
         records: calls::Records::start()?,
         gaps: Mutex::default(),
     };
+    let mut tool_router = Server::tool_router();
+    if !matches!(Config::find(dirs), Ok(Some(c)) if c.owners.enabled) {
+        tool_router.remove_route("room_own");
+    }
     let server = Server {
         state: Arc::new(state),
-        tool_router: Server::tool_router(),
+        tool_router,
     };
     let state = server.state.clone();
     // A configured server whose vault is gone is refused here, not at its first call. One whose
