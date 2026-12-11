@@ -730,6 +730,11 @@ fn file_stamp_changes_across_in_place_write_atomic_replace_and_symlink_repoint()
     let linked = file_stamp(&at("link")).unwrap();
     fs::rename(at("v2"), at("v1")).unwrap();
     assert_ne!(file_stamp(&at("link")).unwrap(), linked, "target replaced");
+    assert_eq!(
+        file_stamp(&at("link")).unwrap(),
+        file_stamp(&at("v1")).unwrap(),
+        "a link's stamp is its target's"
+    );
 
     fs::write(at("v3"), b"ccc").unwrap();
     fs::remove_file(at("link")).unwrap();
@@ -737,9 +742,9 @@ fn file_stamp_changes_across_in_place_write_atomic_replace_and_symlink_repoint()
     std::os::unix::fs::symlink(at("v3"), at("link")).unwrap();
     #[cfg(windows)]
     std::os::windows::fs::symlink_file(at("v3"), at("link")).unwrap();
-    assert_ne!(
+    assert_eq!(
         file_stamp(&at("link")).unwrap(),
-        file_stamp(&at("v1")).unwrap(),
+        file_stamp(&at("v3")).unwrap(),
         "link repointed"
     );
 
