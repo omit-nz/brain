@@ -1390,7 +1390,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             let author = author.unwrap_or_else(|| config.me.clone());
             let p = room::post(
                 &vault,
-                &dirs.data,
+                dirs,
                 &name,
                 &author,
                 &config.me,

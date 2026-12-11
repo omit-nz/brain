@@ -1152,7 +1152,7 @@ impl Server {
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
             let p = room::post(
                 &vault,
-                &s.data,
+                &s.dirs,
                 name,
                 author,
                 &me,

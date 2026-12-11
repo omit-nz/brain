@@ -295,6 +295,7 @@ fn post(
             .find(|r| vault.root.join(room::folder(r)).is_dir())
             .unwrap_or_else(|| slip.room.clone()),
     };
+    let machine = crate::machine::id(data)?;
     activity.mark_slip_posting(slip.id, Some(&to))?;
     let text = format!(
         "Slip: {} asked {} in {} at {}, and {} has not been shown it. {}. Post: {}",
@@ -308,6 +309,7 @@ fn post(
     );
     let written = room::write(
         vault,
+        &machine,
         &to,
         "brain",
         now,
@@ -500,6 +502,8 @@ pub fn cases(
 
 #[cfg(test)]
 mod tests {
+    use brain_platform::dirs::Dirs;
+
     use super::*;
     use brain_platform::fs::{Privacy, create_dir_private, rename_within, write_atomic};
 
@@ -534,7 +538,7 @@ mod tests {
     }
 
     fn reads(vault: &Vault, data: &Path, room: &str, reader: &str, at: &str) {
-        room::write(vault, room, reader, ts(at), "up", None, &[]).unwrap();
+        room::write(vault, "m", room, reader, ts(at), "up", None, &[]).unwrap();
         room::read_new(vault, data, room, reader, ts(at), room::keep_all, |p| {
             ((), p.posts.len())
         })
@@ -542,7 +546,11 @@ mod tests {
     }
 
     fn post(vault: &Vault, data: &Path, room: &str, author: &str, at: &str, text: &str) {
-        room::post(vault, data, room, author, "", ts(at), text, None).unwrap();
+        let dirs = Dirs {
+            data: data.into(),
+            ..Dirs::from_home(data)
+        };
+        room::post(vault, &dirs, room, author, "", ts(at), text, None).unwrap();
     }
 
     /// Two asks for ana posted where ana does not read, half an hour after ana last read.
@@ -711,6 +719,7 @@ mod tests {
         .unwrap();
         room::write(
             &vault,
+            "m",
             "elsewhere",
             "ana [1a2b3c]",
             ts("2026-12-06T05:52:36Z"),
@@ -780,6 +789,7 @@ mod tests {
         .unwrap();
         room::write(
             &vault,
+            "m",
             "elsewhere",
             "brain",
             ts("2026-12-06T07:52:36Z"),

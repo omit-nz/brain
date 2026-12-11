@@ -97,6 +97,7 @@ fn a_post_has_the_frontmatter_of_a_message() {
     let lines: Vec<&str> = fm.lines().collect();
     let id = lines[0].strip_prefix("id: ").unwrap();
     assert_eq!(uuid::Uuid::parse_str(id).unwrap().get_version_num(), 7);
+    let machine = fs::read_to_string(h.home.path().join("data/machine-id")).unwrap();
     assert_eq!(
         &lines[1..],
         [
@@ -105,6 +106,7 @@ fn a_post_has_the_frontmatter_of_a_message() {
             "posted: 2026-11-26T08:00:00Z",
             "title: Release go",
             "visibility: private",
+            &format!("machine: {}", machine.trim()),
         ]
     );
     assert_eq!(body, "Ship it\n");
@@ -884,4 +886,90 @@ fn a_post_is_said_on_the_local_day() {
         let found = h.json(&["search", "--json", "--rooms", "hall rental bond"]);
         assert_eq!(found["hits"][0]["said"], day, "{tz}");
     }
+}
+
+/// The value of `key` in a post file's frontmatter, if it has one.
+fn front(text: &str, key: &str) -> Option<String> {
+    let fm = text.strip_prefix("---\n")?.split_once("---\n")?.0;
+    fm.lines()
+        .find_map(|l| l.strip_prefix(&format!("{key}: ")))
+        .map(String::from)
+}
+
+#[test]
+fn every_post_carries_this_machines_id() {
+    let h = home();
+    let first = room(&h, T, &["post", "one", "--as", "ana"]);
+    let second = room(&h, T, &["post", "two", "--as", "bo"]);
+    let id_file = h.home.path().join("data/machine-id");
+    let id = fs::read_to_string(&id_file).unwrap();
+    assert!(uuid::Uuid::parse_str(id.trim()).is_ok(), "{id}");
+    for rel in [first, second] {
+        let text = read(&h, rel.trim());
+        assert_eq!(
+            front(&text, "machine").as_deref(),
+            Some(id.trim()),
+            "{text}"
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&id_file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn a_post_made_in_an_owner_run_carries_a_hop_and_so_do_its_copies() {
+    let h = home();
+    reads(&h, "b", "bob", ASKED);
+    let out = h
+        .brain()
+        .env("BRAIN_OWNER_HOP", "1")
+        .args(["--now", ASKED, "room", "post", "--room", "a", "--as", "ana"])
+        .arg("For bob: the spring catalogue")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let post = holding(&h, "a", "spring catalogue");
+    let copy = holding(&h, "b", "spring catalogue");
+    assert!(copy.contains("posted_in: a"), "{copy}");
+    for text in [&post, &copy] {
+        assert_eq!(front(text, "hop").as_deref(), Some("\"1\""), "{text}");
+    }
+
+    room(
+        &h,
+        ASKED,
+        &[
+            "post",
+            "--room",
+            "a",
+            "--as",
+            "ana",
+            "For bob: the autumn list",
+        ],
+    );
+    for text in [
+        holding(&h, "a", "autumn list"),
+        holding(&h, "b", "autumn list"),
+    ] {
+        assert_eq!(front(&text, "hop"), None, "{text}");
+    }
+}
+
+/// The one post in `room_name` whose text holds `words`.
+fn holding(h: &Home, room_name: &str, words: &str) -> String {
+    let found: Vec<String> = in_room(h, room_name)
+        .iter()
+        .map(|f| read(h, &format!("rooms/{room_name}/{f}")))
+        .filter(|t| t.contains(words))
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    found.into_iter().next().unwrap()
 }

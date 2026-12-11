@@ -1433,6 +1433,22 @@ fn room_post_names_the_room_it_copied_to() {
 }
 
 #[test]
+fn a_post_through_the_mcp_tool_in_an_owner_run_carries_a_hop() {
+    let h = indexed(&[]);
+    let mut m = Mcp::spawn(&h, &[("BRAIN_OWNER_HOP", "1")], &["--as", "ana"]);
+    let (text, err) = m.text("room_post", json!({"text": "done", "room": "kiln"}));
+    assert!(!err, "{text}");
+    let dir = h.vault.path().join("rooms/kiln");
+    let posts: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(posts.len(), 1);
+    let post = fs::read_to_string(&posts[0]).unwrap();
+    assert!(post.contains("\nhop: \"1\"\n"), "{post}");
+}
+
+#[test]
 fn a_room_post_reaches_another_reader_once() {
     let h = indexed(&[]);
     let mut chief = Mcp::start_as(&h, "chief");
