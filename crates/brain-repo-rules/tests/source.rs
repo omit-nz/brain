@@ -1055,10 +1055,10 @@ fn undeclared_migrations(sources: &[Source], files: &[String]) -> Vec<String> {
             if steps.windows(2).any(|w| w[0].0 >= w[1].0) {
                 bad.push(format!("{}: {namespace} steps do not ascend", s.path));
             }
-            let namespace = if legacy {
-                format!("legacy {namespace}")
+            let home = if legacy {
+                format!("legacy {namespace} ({})", s.path)
             } else {
-                namespace
+                format!("{namespace} ({})", s.path)
             };
             let mut dirs: Vec<String> = Vec::new();
             for (_, file) in steps {
@@ -1082,9 +1082,7 @@ fn undeclared_migrations(sources: &[Source], files: &[String]) -> Vec<String> {
                 bad.push(format!("{}: {namespace} steps span directories", s.path));
             }
             for dir in dirs {
-                if !homes.iter().any(|h| h.0 == dir && h.1 == namespace) {
-                    homes.push((dir, namespace.clone()));
-                }
+                homes.push((dir, home.clone()));
             }
         }
     }
@@ -1113,8 +1111,10 @@ fn d1_migrations(name: &str, wrangler: &str) -> Vec<String> {
     let dbs = wrangler.get("d1_databases").and_then(|d| d.as_array());
     dbs.into_iter()
         .flatten()
-        .filter_map(|db| db.get("migrations_dir")?.as_str())
-        .map(|dir| {
+        .map(|db| {
+            // wrangler's own default when a database names no directory.
+            let dir = db.get("migrations_dir").and_then(|d| d.as_str());
+            let dir = dir.unwrap_or("migrations");
             let dir = dir.trim_start_matches("./").trim_end_matches('/');
             format!("crates/{name}/{dir}/")
         })
@@ -1148,13 +1148,17 @@ fn every_migration_file_is_a_declared_step() {
         };
         d1.extend(d1_migrations(&name, &text));
     }
-    assert_eq!(d1, ["crates/brain-usage/migrations/"]);
+    assert_eq!(
+        d1,
+        ["crates/brain-usage/migrations/"],
+        "a Worker's D1 migrations moved; this list is all the rule leaves out"
+    );
     assert_eq!(
         d1_migrations(
             "w",
             "[[d1_databases]]\nmigrations_dir = \"./d1/\"\n[[d1_databases]]\nbinding = \"B\""
         ),
-        ["crates/w/d1/"]
+        ["crates/w/d1/", "crates/w/migrations/"]
     );
     assert_eq!(d1_migrations("w", "name = \"w\""), Vec::<String>::new());
     files.retain(|f| !d1.iter().any(|d| f.starts_with(d)));
@@ -1222,7 +1226,9 @@ fn every_migration_file_is_a_declared_step() {
             "crates/brain-x/src/split.rs: x steps span directories",
             "crates/brain-hours/migrations/brain_hours/0001_hours_truth.sql is the step of 2 \
              declarations",
-            "crates/brain-hours/migrations/brain_hours holds steps of hours, legacy hours, x",
+            "crates/brain-hours/migrations/brain_hours holds steps of hours \
+             (crates/brain-hours/src/store.rs), legacy hours (crates/brain-hours/src/old.rs), \
+             x (crates/brain-hours/src/twice.rs)",
         ]
     );
 }
