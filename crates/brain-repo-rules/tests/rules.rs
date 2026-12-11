@@ -637,6 +637,54 @@ fn only_the_daemon_grants_a_share() {
     assert_eq!(granting(&planted).len(), 4);
 }
 
+/// The files outside the two that may which set or remove an owner: the store writes the row,
+/// and only the daemon asks it to, after a person's yes. Test modules are left out.
+fn setting_owners(files: &[(PathBuf, String)]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, text) in files {
+        let name = path.to_string_lossy().replace('\\', "/");
+        let may =
+            name.ends_with("brain-index/src/owners.rs") || name.ends_with("brain/src/daemon.rs");
+        let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+        if !may && (code.contains("set_owner(") || code.contains("remove_owner(")) {
+            found.push(name);
+        }
+    }
+    found
+}
+
+#[test]
+fn only_the_daemon_sets_an_owner() {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root().join("crates")).unwrap() {
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    assert!(files.len() > 20);
+    assert_eq!(setting_owners(&files), Vec::<String>::new());
+    let planted = [
+        ("crates/brain/src/mcp.rs", "store.set_owner(&owner)?;"),
+        (
+            "crates/brain/src/owners/request.rs",
+            "Store::open(data)?.remove_owner(room)?;",
+        ),
+        (
+            "crates/brain/src/cli.rs",
+            "#[cfg(test)]\nmod tests { fn t() { store.set_owner(&o); } }",
+        ),
+    ]
+    .map(|(p, t)| (PathBuf::from(p), t.to_string()));
+    assert_eq!(
+        setting_owners(&planted),
+        [
+            "crates/brain/src/mcp.rs",
+            "crates/brain/src/owners/request.rs"
+        ]
+    );
+}
+
 #[test]
 fn only_the_scoped_view_names_shared() {
     let mut files = Vec::new();

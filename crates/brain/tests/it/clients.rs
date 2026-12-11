@@ -179,7 +179,7 @@ pub(crate) mod window {
     }
 
     /// Names an empty file as the old capture's, which gives hours something to ask about.
-    fn name_a_capture(h: &Home) {
+    pub(crate) fn name_a_capture(h: &Home) {
         let old = h.home.path().join("old-screen.db");
         fs::write(&old, "").unwrap();
         let config = h.home.path().join("config/config.toml");

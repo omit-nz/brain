@@ -281,7 +281,7 @@ pub(crate) fn refuse_link(vault: &Vault, rel: &Path) -> anyhow::Result<()> {
 /// The post file names in `room`, in posting order: plain `.md` files not starting with `.`, so
 /// a writer's temporary file is never read half written, and holding no control character, so
 /// each is one line of a seen set. A missing room holds none.
-fn post_names(vault: &Vault, room: &str) -> anyhow::Result<Vec<String>> {
+pub(crate) fn post_names(vault: &Vault, room: &str) -> anyhow::Result<Vec<String>> {
     refuse_link(vault, Path::new(ROOMS))?;
     let dir = folder(room);
     refuse_link(vault, &dir)?;

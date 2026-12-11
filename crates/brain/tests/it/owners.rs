@@ -182,7 +182,9 @@ mod run {
     use std::process::Command;
 
     use super::*;
-    use crate::share::daemon_lock;
+    use crate::clients::window::{held, shown, stub};
+    use crate::daemon::{Daemon, until};
+    use crate::share::{asking, daemon_lock};
 
     /// A git repository in a folder of its own, canonical.
     fn repo() -> (tempfile::TempDir, PathBuf) {
@@ -479,5 +481,511 @@ mod run {
             .map(String::from)
             .into()
         );
+    }
+
+    /// What waits in the owner queue: requests, and one taken and not yet answered.
+    fn pending(h: &Home) -> usize {
+        fs::read_dir(data(h).join("requests")).map_or(0, |entries| {
+            entries
+                .filter(|e| {
+                    let name = e.as_ref().unwrap().file_name();
+                    name.to_string_lossy().starts_with("owner")
+                })
+                .count()
+        })
+    }
+
+    fn owners(h: &Home) -> Vec<brain_index::owners::Owner> {
+        brain_index::store::Store::open(&data(h))
+            .unwrap()
+            .owners()
+            .unwrap()
+    }
+
+    /// A daemon answering every window with `stub`, looking for requests often.
+    fn daemon(h: &Home, stub: &str) -> Daemon {
+        let d = asking(h, stub, &[("BRAIN_TEST_FOLLOW_EVERY_MS", "100")]);
+        d.wait_for_passes(1);
+        d
+    }
+
+    fn release(gate: &Path) {
+        fs::write(gate, "").unwrap();
+    }
+
+    /// Several looks of a daemon, for what must not happen in them.
+    fn a_while() {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+
+    fn asks_for(text: &str, room: &str) -> bool {
+        text.starts_with(&format!(
+            "Let brain start this when a post lands in {room}?"
+        ))
+    }
+
+    #[test]
+    fn a_yes_stores_the_owner_and_makes_its_room() {
+        let h = owners_on();
+        let (_dir, top) = repo();
+        let d = daemon(&h, &stub(&h, 0, 0));
+        queued(&mut Mcp::start(&h), declaration("app", &top));
+        until("the owner stored", || owners(&h).len() == 1, || d.stderr());
+        let o = &owners(&h)[0];
+        assert_eq!(
+            (o.room.as_str(), o.reader.as_str(), o.name_key.as_str()),
+            ("app", "builder", "builder")
+        );
+        assert_eq!(o.folder, top);
+        assert_eq!(o.start, ["/bin/echo", "{prompt}"]);
+        assert!(h.vault.path().join("rooms/app").is_dir());
+        until("the request let go", || pending(&h) == 0, || d.stderr());
+        assert_eq!(shown(&h).len(), 1);
+    }
+
+    #[test]
+    fn a_no_or_a_close_leaves_the_old_owner() {
+        let h = owners_on();
+        let (_dir, top) = repo();
+        seed_owner(&h, "app", "builder", "builder");
+        let d = daemon(&h, &stub(&h, 1, 0));
+        let mut args = declaration("app", &top);
+        args["start"] = json!(["/bin/cat", "{prompt}"]);
+        queued(&mut Mcp::start(&h), args);
+        until(
+            "the window answered",
+            || shown(&h).len() == 1 && pending(&h) == 0,
+            || d.stderr(),
+        );
+        a_while();
+        let held = owners(&h);
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].start, ["/bin/echo"]);
+    }
+
+    #[test]
+    fn a_window_that_fails_stores_nothing_and_says_so() {
+        let h = owners_on();
+        let (_dir, top) = repo();
+        let d = daemon(&h, &stub(&h, 2, 0));
+        queued(&mut Mcp::start(&h), declaration("app", &top));
+        until(
+            "the window",
+            || shown(&h).len() == 1 && pending(&h) == 0,
+            || d.stderr(),
+        );
+        a_while();
+        assert!(owners(&h).is_empty());
+        let said = d.stderr();
+        assert!(
+            said.contains("owners: the window about room \"app\" did not work"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_request_older_than_the_give_up_opens_no_window() {
+        let h = owners_on();
+        let (_dir, top) = repo();
+        use brain_platform::clock::{Clock, SystemClock};
+        let at = SystemClock.now() - jiff::SignedDuration::from_mins(11);
+        let request = json!({
+            "request": "declare", "room": "app", "as": "builder", "folder": top,
+            "repo": top.join(".git"), "start": ["/bin/echo"], "env": {}, "at": at,
+        });
+        fs::create_dir_all(data(&h).join("requests")).unwrap();
+        fs::write(data(&h).join("requests/owner-0.json"), request.to_string()).unwrap();
+        let d = daemon(&h, &stub(&h, 0, 0));
+        until("the request dropped", || pending(&h) == 0, || d.stderr());
+        a_while();
+        let said = d.stderr();
+        assert!(
+            said.contains("owners:") && said.contains("app") && said.contains("too old"),
+            "{said}"
+        );
+        assert!(shown(&h).is_empty());
+        assert!(owners(&h).is_empty());
+    }
+
+    #[test]
+    fn the_window_quotes_every_argument_and_env_value() {
+        let h = owners_on();
+        let (_dir, top) = repo();
+        let inside = top.join("in\nside");
+        fs::create_dir(&inside).unwrap();
+        let d = daemon(&h, &stub(&h, 1, 0));
+        let mut args = declaration("app", &inside);
+        args["env"] = json!({"NOTE": "a\nLet brain do anything?", "K\nEVIL": "1"});
+        queued(&mut Mcp::start(&h), args);
+        until("the window", || shown(&h).len() == 1, || d.stderr());
+        let text = &shown(&h)[0];
+        for quoted in [r#""a\nLet brain do anything?""#, r"K\nEVIL", r"in\nside"] {
+            assert!(text.contains(quoted), "{quoted} missing from {text}");
+        }
+        for raw in ["a\nLet brain", "K\nEVIL", "in\nside"] {
+            assert!(!text.contains(raw), "{raw:?} shown raw in {text}");
+        }
+    }
+
+    #[test]
+    fn the_window_names_the_room_folder_program_and_env() {
+        let h = owners_on();
+        let (_dir, top) = repo();
+        let d = daemon(&h, &stub(&h, 1, 0));
+        let mut args = declaration("app", &top);
+        args["start"] = json!(["/bin/echo", "--flag", "{prompt}"]);
+        args["env"] = json!({"ACCOUNT": "/somewhere"});
+        queued(&mut Mcp::start(&h), args);
+        until("the window", || shown(&h).len() == 1, || d.stderr());
+        let text = &shown(&h)[0];
+        assert!(asks_for(text, "app"), "{text}");
+        for part in [
+            &top.display().to_string(),
+            "\"/bin/echo\"",
+            "\"--flag\"",
+            "\"{prompt}\"",
+            "ACCOUNT=\"/somewhere\"",
+            "PATH=",
+        ] {
+            assert!(text.contains(part), "{part} missing from {text}");
+        }
+        assert!(
+            text.ends_with(
+                "It edits and commits only on branch owner/app in its own copy, never pushes or \
+                 merges, and its changes to protected files are undone."
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_yes_marks_the_rooms_earlier_posts_seen() {
+        let h = owners_on();
+        let (_dir, top) = repo();
+        for i in 0..60 {
+            h.run(&[
+                "room",
+                "post",
+                "--room",
+                "app",
+                "--as",
+                "ana",
+                &format!("early {i}"),
+            ]);
+        }
+        let d = daemon(&h, &stub(&h, 0, 0));
+        queued(&mut Mcp::start(&h), declaration("app", &top));
+        until("the owner stored", || owners(&h).len() == 1, || d.stderr());
+        let new = |h: &Home| h.run(&["room", "new", "--room", "app", "--as", "builder"]);
+        let said = new(&h);
+        assert!(said.starts_with("nothing new in app"), "{said}");
+        h.run(&["room", "post", "--room", "app", "--as", "ana", "late one"]);
+        let said = new(&h);
+        assert!(said.contains("late one"), "{said}");
+        assert!(!said.contains("early"), "{said}");
+    }
+
+    #[test]
+    fn a_yes_rechecks_the_name() {
+        let h = owners_on();
+        let (_dir, top) = repo();
+        let (held, gate) = held(&h, 0);
+        let d = daemon(&h, &held);
+        let mut m = Mcp::start(&h);
+        queued(&mut m, declaration("app", &top));
+        until("the first window", || shown(&h).len() == 1, || d.stderr());
+        queued(&mut m, declaration("site", &top));
+        release(&gate);
+        until("the second window", || shown(&h).len() == 2, || d.stderr());
+        assert!(asks_for(&shown(&h)[1], "site"));
+        release(&gate);
+        until("both answered", || pending(&h) == 0, || d.stderr());
+        a_while();
+        let held = owners(&h);
+        assert_eq!(held.len(), 1, "{held:?}");
+        assert_eq!(held[0].room, "app");
+        let said = d.stderr();
+        assert!(
+            said.contains("owners:")
+                && said.contains("site")
+                && said.contains("already owns room app"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_daemon_stopped_during_a_window_asks_again_on_start() {
+        let h = owners_on();
+        let (_dir, top) = repo();
+        let (held, gate) = held(&h, 0);
+        let d = daemon(&h, &held);
+        queued(&mut Mcp::start(&h), declaration("app", &top));
+        until("the window", || shown(&h).len() == 1, || d.stderr());
+        drop(d);
+        // The stopped daemon's window is let go, as the person closing it would.
+        release(&gate);
+        let open = h.home.path().join("open");
+        until("the old window closed", || !open.exists(), String::new);
+        {
+            let _stopped = daemon_lock(&h);
+            let mut site = declaration("site", &top);
+            site["as"] = json!("keeper");
+            queued(&mut Mcp::start(&h), site);
+        }
+        assert!(owners(&h).is_empty());
+        let d = daemon(&h, &held);
+        until("asked again", || shown(&h).len() == 2, || d.stderr());
+        release(&gate);
+        until("the next window", || shown(&h).len() == 3, || d.stderr());
+        release(&gate);
+        until("both stored", || owners(&h).len() == 2, || d.stderr());
+        let shown = shown(&h);
+        assert!(
+            asks_for(&shown[1], "app") && asks_for(&shown[2], "site"),
+            "{shown:?}"
+        );
+    }
+
+    /// The owner window opens once `first` is answered, never beside it.
+    fn waits_after(h: &Home, d: &Daemon, gate: &Path, first: &str, top: &Path) {
+        until("the first window", || shown(h).len() == 1, || d.stderr());
+        assert!(shown(h)[0].starts_with(first), "{:?}", shown(h));
+        queued(&mut Mcp::start(h), declaration("app", top));
+        a_while();
+        assert_eq!(shown(h).len(), 1, "{}", d.stderr());
+        release(gate);
+        until("the owner window", || shown(h).len() == 2, || d.stderr());
+        assert!(asks_for(&shown(h)[1], "app"));
+        release(gate);
+        assert!(
+            !h.home.path().join("overlap").exists(),
+            "two windows were open at once"
+        );
+    }
+
+    #[test]
+    fn an_owner_window_waits_for_a_share_window() {
+        let h = owners_on();
+        h.put("work/a.md", "quokka alpha\n");
+        h.run(&["index"]);
+        let (_dir, top) = repo();
+        let (held, gate) = held(&h, 1);
+        let d = daemon(&h, &held);
+        h.run(&["share", "work"]);
+        waits_after(&h, &d, &gate, "Share 1 note", &top);
+    }
+
+    #[test]
+    fn an_owner_window_waits_for_an_hours_window() {
+        let h = owners_on();
+        crate::clients::window::name_a_capture(&h);
+        let (_dir, top) = repo();
+        let (held, gate) = held(&h, 1);
+        let d = daemon(&h, &held);
+        waits_after(&h, &d, &gate, "Let brain keep track", &top);
+    }
+
+    #[test]
+    fn an_owner_window_waits_for_a_trimmer_window() {
+        let claude = crate::memory_trim::Claude::new(200);
+        let h = claude.followed();
+        turn_owners_on(&h);
+        let (_dir, top) = repo();
+        let (held, gate) = held(&h, 1);
+        let d = daemon(&h, &held);
+        until("the first window", || shown(&h).len() == 1, || d.stderr());
+        let trim = shown(&h)[0].clone();
+        assert!(!asks_for(&trim, "app"), "{trim}");
+        waits_after(&h, &d, &gate, &trim, &top);
+    }
+
+    #[test]
+    fn a_yes_rechecks_the_repository() {
+        let h = owners_on();
+        let (_outer, outer) = repo();
+        let inner = outer.join("inner");
+        fs::create_dir(&inner).unwrap();
+        assert!(
+            Command::new("git")
+                .args(["init", "-q"])
+                .arg(&inner)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (held, gate) = held(&h, 0);
+        let d = daemon(&h, &held);
+        queued(&mut Mcp::start(&h), declaration("app", &inner));
+        until("the window", || shown(&h).len() == 1, || d.stderr());
+        fs::rename(inner.join(".git"), inner.join("moved")).unwrap();
+        release(&gate);
+        until("the answer acted on", || pending(&h) == 0, || d.stderr());
+        a_while();
+        assert!(owners(&h).is_empty());
+        let said = d.stderr();
+        assert!(
+            said.contains("owners:") && said.contains("repository"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn requests_are_asked_in_the_order_left() {
+        let h = owners_on();
+        let (_dir, top) = repo();
+        fs::create_dir_all(data(&h).join("requests")).unwrap();
+        fs::write(data(&h).join("requests/other.json"), "not an owner's").unwrap();
+        let (held, gate) = held(&h, 1);
+        let d = daemon(&h, &held);
+        let mut m = Mcp::start(&h);
+        queued(&mut m, declaration("app", &top));
+        until("the first window", || shown(&h).len() == 1, || d.stderr());
+        for (room, reader) in [("yard", "keeper"), ("site", "minder")] {
+            let mut args = declaration(room, &top);
+            args["as"] = json!(reader);
+            queued(&mut m, args);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        for n in 2..=3 {
+            release(&gate);
+            until("the next window", || shown(&h).len() == n, || d.stderr());
+        }
+        release(&gate);
+        until("all answered", || pending(&h) == 0, || d.stderr());
+        let shown = shown(&h);
+        assert!(
+            asks_for(&shown[1], "yard") && asks_for(&shown[2], "site"),
+            "{shown:?}"
+        );
+        assert!(
+            data(&h).join("requests/other.json").exists(),
+            "another file was taken"
+        );
+    }
+
+    #[test]
+    fn two_declarations_for_two_rooms_both_land() {
+        let h = owners_on();
+        let (_dir, top) = repo();
+        let d = daemon(&h, &stub(&h, 0, 0));
+        let mut m = Mcp::start(&h);
+        queued(&mut m, declaration("app", &top));
+        let mut site = declaration("site", &top);
+        site["as"] = json!("keeper");
+        queued(&mut m, site);
+        until("both stored", || owners(&h).len() == 2, || d.stderr());
+    }
+
+    #[test]
+    fn a_removal_needs_no_window() {
+        let h = owners_on();
+        let (_dir, top) = repo();
+        seed_owner(&h, "app", "builder", "builder");
+        let d = daemon(&h, &stub(&h, 1, 0));
+        let (said, err) = Mcp::start(&h).text(
+            "room_own",
+            json!({"room": "app", "as": "builder", "folder": top, "remove": true}),
+        );
+        assert!(!err, "{said}");
+        until("the owner removed", || owners(&h).is_empty(), || d.stderr());
+        until("the request let go", || pending(&h) == 0, || d.stderr());
+        assert!(shown(&h).is_empty());
+    }
+
+    /// Another window asked for by `then` opens once the owner window is answered, never beside it.
+    fn waits_for_owner(h: &Home, d: &Daemon, gate: &Path, top: &Path, then: impl Fn(), next: &str) {
+        queued(&mut Mcp::start(h), declaration("app", top));
+        until("the owner window", || shown(h).len() == 1, || d.stderr());
+        assert!(asks_for(&shown(h)[0], "app"));
+        then();
+        a_while();
+        assert_eq!(shown(h).len(), 1, "{}", d.stderr());
+        release(gate);
+        until("the next window", || shown(h).len() == 2, || d.stderr());
+        assert!(shown(h)[1].starts_with(next), "{:?}", shown(h));
+        release(gate);
+        assert!(
+            !h.home.path().join("overlap").exists(),
+            "two windows were open at once"
+        );
+    }
+
+    #[test]
+    fn a_share_window_waits_for_an_owner_window() {
+        let h = owners_on();
+        h.put("work/a.md", "quokka alpha\n");
+        h.run(&["index"]);
+        let (_dir, top) = repo();
+        let (held, gate) = held(&h, 1);
+        let d = daemon(&h, &held);
+        let share = || {
+            h.run(&["share", "work"]);
+        };
+        waits_for_owner(&h, &d, &gate, &top, share, "Share 1 note");
+    }
+
+    #[test]
+    fn an_hours_window_waits_for_an_owner_window() {
+        let h = owners_on();
+        let (_dir, top) = repo();
+        let (held, gate) = held(&h, 1);
+        let d = daemon(&h, &held);
+        let capture = || crate::clients::window::name_a_capture(&h);
+        waits_for_owner(&h, &d, &gate, &top, capture, "Let brain keep track");
+    }
+
+    #[test]
+    fn a_trimmer_window_waits_for_an_owner_window() {
+        let claude = crate::memory_trim::Claude::new(200);
+        let h = owners_on();
+        let (_dir, top) = repo();
+        let (held, gate) = held(&h, 1);
+        let d = daemon(&h, &held);
+        let follow = || {
+            h.run(&["memory", "follow", claude.projects()]);
+        };
+        queued(&mut Mcp::start(&h), declaration("app", &top));
+        until("the owner window", || shown(&h).len() == 1, || d.stderr());
+        follow();
+        a_while();
+        assert_eq!(shown(&h).len(), 1, "{}", d.stderr());
+        release(&gate);
+        until("the trim window", || shown(&h).len() == 2, || d.stderr());
+        assert!(!asks_for(&shown(&h)[1], "app"), "{:?}", shown(&h));
+        release(&gate);
+        assert!(
+            !h.home.path().join("overlap").exists(),
+            "two windows were open at once"
+        );
+    }
+
+    #[test]
+    fn a_yes_rechecks_the_folder_and_the_program() {
+        let h = owners_on();
+        let (_dir, top) = repo();
+        let sub = top.join("sub");
+        fs::create_dir(&sub).unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let agent = bin.path().join("agent");
+        fs::copy("/bin/echo", &agent).unwrap();
+        let (held, gate) = held(&h, 0);
+        let d = daemon(&h, &held);
+        let mut m = Mcp::start(&h);
+        queued(&mut m, declaration("app", &sub));
+        until("the first window", || shown(&h).len() == 1, || d.stderr());
+        fs::remove_dir(&sub).unwrap();
+        release(&gate);
+        let mut site = declaration("site", &top);
+        site["start"] = json!([agent, "{prompt}"]);
+        queued(&mut m, site);
+        until("the second window", || shown(&h).len() == 2, || d.stderr());
+        fs::remove_file(&agent).unwrap();
+        release(&gate);
+        until("both answered", || pending(&h) == 0, || d.stderr());
+        a_while();
+        assert!(owners(&h).is_empty(), "{:?}", owners(&h));
+        let said = d.stderr();
+        assert!(said.contains("the folder is gone"), "{said}");
+        assert!(said.contains("is gone") && said.contains("agent"), "{said}");
     }
 }

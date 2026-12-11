@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, ensure};
 use brain::update;
 use brain_index::activity::Activity;
+use brain_index::owners::Owner;
 use brain_index::store::{DOUBT, MOVED, Store, Updating};
 use brain_index::vaults::Doubted;
 use brain_index::{Index, Reindexed, Scores, embed};
@@ -21,7 +22,7 @@ use brain_note::{Vault, mark};
 use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{DirId, Lock, is_folder};
+use brain_platform::fs::{DirId, Lock, create_dir_private, is_folder};
 use brain_platform::process;
 use brain_report::Event;
 use ll_core::embed::EmbeddingProvider;
@@ -33,9 +34,11 @@ use crate::config::Config;
 use crate::import::{self, Archive, Followed, Written};
 use crate::memory_trim::Trimmer;
 use crate::out::terminal;
+use crate::owners::request::{self, Declaration, Request};
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
+use crate::{asks, owners, room};
 use crate::{gaps, hours_bridge, hours_cmd, plugin, slips, usage};
 use brain_platform::fs::wait_at_gate;
 
@@ -287,6 +290,112 @@ fn answered(
     );
     eprintln!("{}", terminal(&said));
     Ok(None)
+}
+
+/// The window open about an owner declaration.
+struct Owning {
+    request: Declaration,
+    answer: Receiver<io::Result<Answer>>,
+}
+
+/// One look at the owner requests, which never waits: the open window's answer, or else, when
+/// `free` (no other window is open), the next request. What came of either is said in the log.
+fn owner_turn(
+    dirs: &Dirs,
+    vault: &Vault,
+    now: jiff::Timestamp,
+    open: &mut Option<Owning>,
+    free: bool,
+) {
+    let said = match open.take() {
+        Some(owning) => match owning.answer.try_recv() {
+            Err(TryRecvError::Empty) => {
+                *open = Some(owning);
+                return;
+            }
+            got => {
+                let room = &owning.request.room;
+                let kept = match got {
+                    Ok(Ok(Answer::Yes)) => owner_yes(dirs, vault, &owning.request, now)
+                        .map(|()| format!("room {room:?} is owned as the window was answered")),
+                    Ok(Ok(_)) => Ok(format!("room {room:?} keeps its owner: the window said no")),
+                    Ok(Err(e)) => Err(anyhow::Error::from(e)
+                        .context(format!("the window about room {room:?} did not work"))),
+                    Err(e) => Err(anyhow::Error::from(e).context("the window's thread stopped")),
+                };
+                request::done(dirs).and(kept)
+            }
+        },
+        None if free => match request::take(dirs, now) {
+            Ok(None) => return,
+            Ok(Some(Request::Remove { room, .. })) => Store::open(&dirs.data)
+                .and_then(|s| s.remove_owner(&room))
+                .and_then(|_| request::done(dirs))
+                .map(|()| format!("room {room:?} has no owner")),
+            Ok(Some(Request::Declare(d))) => {
+                let (title, text, yes) = request::window(&d);
+                let (tx, answer) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(dialog::ask(&Ask::Confirm {
+                        title,
+                        text: &text,
+                        yes,
+                    }));
+                });
+                *open = Some(Owning { request: d, answer });
+                return;
+            }
+            Err(e) => Err(e),
+        },
+        None => return,
+    };
+    let said = said.unwrap_or_else(|e| format!("{e:#}"));
+    eprintln!("{}", terminal(&format!("owners: {said}")));
+}
+
+/// Stores the owner the person said yes to, once what the window showed still holds, makes its
+/// room, and marks the posts already there seen by it, so its first run reads only what came after.
+fn owner_yes(
+    dirs: &Dirs,
+    vault: &Vault,
+    d: &Declaration,
+    now: jiff::Timestamp,
+) -> anyhow::Result<()> {
+    let checked = || -> anyhow::Result<()> {
+        ensure!(is_folder(&d.folder), "the folder is gone");
+        ensure!(
+            Path::new(&d.start[0]).is_file(),
+            "the program {:?} is gone",
+            d.start[0]
+        );
+        ensure!(
+            owners::repo_of(&d.folder)?.common == d.repo,
+            "the folder's repository changed since the window asked; declare the owner again"
+        );
+        let names = room::post_names(vault, &d.room)?;
+        Store::open(&dirs.data)?.set_owner(&Owner {
+            room: d.room.clone(),
+            reader: d.reader.clone(),
+            name_key: asks::name(&d.reader),
+            folder: d.folder.clone(),
+            repo: d.repo.clone(),
+            start: d.start.clone(),
+            env: d.env.clone(),
+            declared: now,
+        })?;
+        let folder = vault.root.join(room::folder(&d.room));
+        if !is_folder(&folder) {
+            create_dir_private(&folder)?;
+        }
+        room::mark_seen(
+            vault,
+            &dirs.data,
+            &d.room,
+            &d.reader,
+            &names.iter().collect::<Vec<_>>(),
+        )
+    };
+    checked().with_context(|| format!("room {:?}: the yes was not kept", d.room))
 }
 
 /// One batch of past sessions, and how long to wait for the next. Each failure is said once,
@@ -554,6 +663,7 @@ fn serve(
     let mut next = Instant::now();
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
+    let mut owning = None;
     say_unanswered(dirs, clock.now());
     // The next pass is the routine one, and nothing has asked for it sooner.
     let mut routine = false;
@@ -589,7 +699,7 @@ fn serve(
         let polled = last_request.is_none_or(|t: Instant| t.elapsed() >= requests_every());
         // A window says how many notes a folder holds, so a waiting request gets a pass of its
         // own first: a note saved a moment ago is counted.
-        let request = polled && asking.is_none() && share::waiting(dirs);
+        let request = polled && asking.is_none() && owning.is_none() && share::waiting(dirs);
         due |= request;
         routine &= !request;
         if due {
@@ -719,7 +829,11 @@ fn serve(
             }
             follow_said = said;
             let said = trimmer
-                .turn(dirs, clock.now(), asking.is_some() || hours.is_asking())
+                .turn(
+                    dirs,
+                    clock.now(),
+                    asking.is_some() || owning.is_some() || hours.is_asking(),
+                )
                 .unwrap_or_else(|e| Some(format!("memory trim: {e:#}")));
             if said.is_some() && said != trim_said {
                 eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
@@ -746,7 +860,11 @@ fn serve(
             // taken from its window and not kept would be asked for again.
             if bridging.is_none() {
                 let said = hours
-                    .turn(dirs, clock.now(), asking.is_some() || trimmer.is_asking())
+                    .turn(
+                        dirs,
+                        clock.now(),
+                        asking.is_some() || owning.is_some() || trimmer.is_asking(),
+                    )
                     .err()
                     .map(|e| format!("{e:#}"));
                 if said.is_some() && said != hours_said {
@@ -761,6 +879,9 @@ fn serve(
             if request || asking.is_some() {
                 share_turn(dirs, &vault, &idx, clock.now(), &mut asking);
             }
+            // One window at a time: an owner's waits for any share, hours or trim window.
+            let free = asking.is_none() && !hours.is_asking() && !trimmer.is_asking();
+            owner_turn(dirs, &vault, clock.now(), &mut owning, free);
         }
         if Instant::now() >= next_sessions {
             next_sessions = Instant::now() + read_sessions(dirs, &**clock, &mut sessions_said);

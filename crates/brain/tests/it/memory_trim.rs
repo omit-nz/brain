@@ -12,13 +12,13 @@ use super::Home;
 const PROJECT: &str = "-some-project";
 
 /// A followed projects folder with one project whose index lists `n` feedback memories.
-struct Claude {
+pub(crate) struct Claude {
     projects: tempfile::TempDir,
     index: String,
 }
 
 impl Claude {
-    fn new(n: usize) -> Claude {
+    pub(crate) fn new(n: usize) -> Claude {
         Claude::named(n, PROJECT)
     }
 
@@ -61,10 +61,14 @@ impl Claude {
         fs::write(self.dir().join("MEMORY.md"), &self.index).unwrap();
     }
 
-    fn followed(&self) -> Home {
+    pub(crate) fn projects(&self) -> &str {
+        self.projects.path().to_str().unwrap()
+    }
+
+    pub(crate) fn followed(&self) -> Home {
         let h = Home::new();
         h.init();
-        h.run(&["memory", "follow", self.projects.path().to_str().unwrap()]);
+        h.run(&["memory", "follow", self.projects()]);
         h
     }
 }
