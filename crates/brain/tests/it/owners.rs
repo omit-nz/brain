@@ -615,11 +615,21 @@ mod run {
         fs::create_dir(&inside).unwrap();
         let d = daemon(&h, &stub(&h, 1, 0));
         let mut args = declaration("app", &inside);
-        args["env"] = json!({"NOTE": "a\nLet brain do anything?", "K\nEVIL": "1"});
+        args["env"] = json!({
+            "NOTE": "a\nLet brain do anything?",
+            "K\nEVIL": "1",
+            "It never runs Y": "1",
+        });
         queued(&mut Mcp::start(&h), args);
         until("the window", || shown(&h).len() == 1, || d.stderr());
         let text = &shown(&h)[0];
-        for quoted in [r#""a\nLet brain do anything?""#, r"K\nEVIL", r"in\nside"] {
+        let folder = format!("{inside:?}");
+        for quoted in [
+            r#""a\nLet brain do anything?""#,
+            r#""K\nEVIL"="#,
+            r#""It never runs Y"="#,
+            &folder,
+        ] {
             assert!(text.contains(quoted), "{quoted} missing from {text}");
         }
         for raw in ["a\nLet brain", "K\nEVIL", "in\nside"] {
@@ -640,12 +650,12 @@ mod run {
         let text = &shown(&h)[0];
         assert!(asks_for(text, "app"), "{text}");
         for part in [
-            &top.display().to_string(),
+            &format!("{top:?}"),
             "\"/bin/echo\"",
             "\"--flag\"",
             "\"{prompt}\"",
-            "ACCOUNT=\"/somewhere\"",
-            "PATH=",
+            "\"ACCOUNT\"=\"/somewhere\"",
+            "\"PATH\"=",
         ] {
             assert!(text.contains(part), "{part} missing from {text}");
         }
@@ -987,5 +997,113 @@ mod run {
         let said = d.stderr();
         assert!(said.contains("the folder is gone"), "{said}");
         assert!(said.contains("is gone") && said.contains("agent"), "{said}");
+    }
+
+    /// A request written by hand into the owner queue, as anything able to write there could.
+    fn left(h: &Home, request: Value) {
+        fs::create_dir_all(data(h).join("requests")).unwrap();
+        fs::write(data(h).join("requests/owner-0.json"), request.to_string()).unwrap();
+    }
+
+    fn now() -> jiff::Timestamp {
+        use brain_platform::clock::{Clock, SystemClock};
+        SystemClock.now()
+    }
+
+    #[test]
+    fn a_post_during_the_yes_stays_unseen() {
+        let h = owners_on();
+        let (_dir, top) = repo();
+        h.run(&["room", "post", "--room", "app", "--as", "ana", "early one"]);
+        let gate = h.home.path().join("owner-gate");
+        fs::write(&gate, "").unwrap();
+        let d = asking(
+            &h,
+            &stub(&h, 0, 0),
+            &[
+                ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+                ("BRAIN_TEST_OWNER_GATE", gate.to_str().unwrap()),
+            ],
+        );
+        d.wait_for_passes(1);
+        queued(&mut Mcp::start(&h), declaration("app", &top));
+        let waiting = gate.with_extension("waiting");
+        until("the yes held", || waiting.exists(), || d.stderr());
+        h.run(&["room", "post", "--room", "app", "--as", "ana", "during"]);
+        fs::remove_file(&waiting).unwrap();
+        until("the owner stored", || owners(&h).len() == 1, || d.stderr());
+        let said = h.run(&["room", "new", "--room", "app", "--as", "builder"]);
+        assert!(said.contains("during"), "{said}");
+        assert!(!said.contains("early"), "{said}");
+    }
+
+    #[test]
+    fn a_yes_that_fails_part_way_stores_no_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = owners_on();
+        let (_dir, top) = repo();
+        let rooms = h.vault.path().join("rooms");
+        fs::create_dir(&rooms).unwrap();
+        fs::set_permissions(&rooms, fs::Permissions::from_mode(0o500)).unwrap();
+        let d = daemon(&h, &stub(&h, 0, 0));
+        queued(&mut Mcp::start(&h), declaration("app", &top));
+        until("the answer acted on", || pending(&h) == 0, || d.stderr());
+        a_while();
+        fs::set_permissions(&rooms, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(owners(&h).is_empty(), "{:?}", owners(&h));
+        let said = d.stderr();
+        assert!(
+            said.contains("room \"app\": the yes was not kept"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_request_with_no_program_is_refused_and_the_daemon_stays_up() {
+        let h = owners_on();
+        let (_dir, top) = repo();
+        left(
+            &h,
+            json!({
+                "request": "declare", "room": "app", "as": "builder", "folder": top,
+                "repo": top.join(".git"), "start": [], "env": {}, "at": now(),
+            }),
+        );
+        let d = daemon(&h, &stub(&h, 0, 0));
+        until(
+            "the request refused",
+            || d.stderr().contains("names no program"),
+            || d.stderr(),
+        );
+        assert!(owners(&h).is_empty());
+        let mut site = declaration("site", &top);
+        site["as"] = json!("keeper");
+        queued(&mut Mcp::start(&h), site);
+        until(
+            "the next owner stored",
+            || owners(&h).len() == 1,
+            || d.stderr(),
+        );
+    }
+
+    #[test]
+    fn a_removal_that_keeps_failing_is_said_once() {
+        let h = owners_on();
+        seed_owner(&h, "app", "builder", "builder");
+        let d = daemon(&h, &stub(&h, 1, 0));
+        // The running daemon keeps its own handle; every new open finds no store.
+        let db = data(&h).join(brain_index::files::STORE);
+        let aside = db.with_extension("aside");
+        fs::rename(&db, &aside).unwrap();
+        left(&h, json!({"request": "remove", "room": "app", "at": now()}));
+        until(
+            "the removal failed",
+            || d.stderr().contains("owners:"),
+            || d.stderr(),
+        );
+        a_while();
+        fs::rename(&aside, &db).unwrap();
+        let said = d.stderr();
+        assert_eq!(said.matches("owners:").count(), 1, "{said}");
     }
 }

@@ -25,7 +25,7 @@ pub const REQUEST: &str = "share.json";
 /// A request the daemon is reading.
 const TAKING: &str = "share.taking";
 /// How old a request can be and still open a window.
-pub(crate) const STALE: SignedDuration = SignedDuration::from_mins(10);
+const STALE: SignedDuration = SignedDuration::from_mins(10);
 /// The store's key for what the last window did.
 pub const RESULT: &str = "share.result";
 /// The store's key that is not empty while a window waits for its answer.

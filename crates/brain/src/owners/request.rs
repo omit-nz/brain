@@ -125,23 +125,19 @@ fn oldest(dirs: &Dirs) -> anyhow::Result<Option<String>> {
     Ok(waiting.into_iter().min().map(|(_, name)| name))
 }
 
-/// The title, text and button of the window asking for a yes to `d`. Every argument and env
-/// value is quoted and escaped, so none can pass for the window's own words.
+/// The title, text and button of the window asking for a yes to `d`. The folder, every argument
+/// and every env key and value is quoted and escaped, so none can pass for the window's own words.
 pub fn window(d: &Declaration) -> (&'static str, String, &'static str) {
     let start: Vec<String> = d.start.iter().map(|a| format!("{a:?}")).collect();
-    let env: Vec<String> = d
-        .env
-        .iter()
-        .map(|(k, v)| format!("{}={v:?}", k.escape_debug()))
-        .collect();
+    let env: Vec<String> = d.env.iter().map(|(k, v)| format!("{k:?}={v:?}")).collect();
     let room = &d.room;
     let text = format!(
-        "Let brain start this when a post lands in {room}? {} in {}, with {}. It reads the \
+        "Let brain start this when a post lands in {room}? {} in {:?}, with {}. It reads the \
          room's posts and sends them to the model it runs, and it loads that folder's own agent \
          settings. It edits and commits only on branch owner/{room} in its own copy, never pushes \
          or merges, and its changes to protected files are undone.",
         start.join(" "),
-        d.folder.to_string_lossy().escape_debug(),
+        d.folder,
         env.join(", "),
     );
     ("Start an owner?", text, "Start")

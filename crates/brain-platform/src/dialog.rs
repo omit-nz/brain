@@ -4,6 +4,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
 
 use crate::process::spawn_alone;
 
@@ -65,6 +66,24 @@ pub fn ask(ask: &Ask<'_>) -> io::Result<Answer> {
         ));
     }
     run(Path::new(OSASCRIPT), &args, false)
+}
+
+/// Opens a confirm window on a thread of its own, for a loop that must not wait: the answer
+/// arrives on the receiver.
+pub fn ask_beside(
+    title: &'static str,
+    text: String,
+    yes: &'static str,
+) -> Receiver<io::Result<Answer>> {
+    let (tx, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(ask(&Ask::Confirm {
+            title,
+            text: &text,
+            yes,
+        }));
+    });
+    answer
 }
 
 /// What `osascript` is given for `ask`.

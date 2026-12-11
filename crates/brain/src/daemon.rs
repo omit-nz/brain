@@ -20,7 +20,7 @@ use brain_index::vaults::Doubted;
 use brain_index::{Index, Reindexed, Scores, embed};
 use brain_note::{Vault, mark};
 use brain_platform::clock::Clock;
-use brain_platform::dialog::{self, Answer, Ask};
+use brain_platform::dialog::{self, Answer};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{DirId, Lock, create_dir_private, is_folder};
 use brain_platform::process;
@@ -217,16 +217,11 @@ fn open_window(
         offs,
         window: (title, text, yes),
     } = opened;
-    let (tx, answer) = mpsc::channel();
-    std::thread::spawn(move || {
-        let (text, yes) = (&text, yes);
-        let _ = tx.send(dialog::ask(&Ask::Confirm { title, text, yes }));
-    });
     Ok(Some(Asking {
         vault,
         folder,
         offs,
-        answer,
+        answer: dialog::ask_beside(title, text, yes),
     }))
 }
 
@@ -299,19 +294,20 @@ struct Owning {
 }
 
 /// One look at the owner requests, which never waits: the open window's answer, or else, when
-/// `free` (no other window is open), the next request. What came of either is said in the log.
+/// `free` (no other window is open), the next request. What came of either is the line to say;
+/// a look with nothing to say is `None`.
 fn owner_turn(
     dirs: &Dirs,
     vault: &Vault,
     now: jiff::Timestamp,
     open: &mut Option<Owning>,
     free: bool,
-) {
+) -> Option<String> {
     let said = match open.take() {
         Some(owning) => match owning.answer.try_recv() {
             Err(TryRecvError::Empty) => {
                 *open = Some(owning);
-                return;
+                return None;
             }
             got => {
                 let room = &owning.request.room;
@@ -327,34 +323,30 @@ fn owner_turn(
             }
         },
         None if free => match request::take(dirs, now) {
-            Ok(None) => return,
+            Ok(None) => return None,
             Ok(Some(Request::Remove { room, .. })) => Store::open(&dirs.data)
                 .and_then(|s| s.remove_owner(&room))
                 .and_then(|_| request::done(dirs))
                 .map(|()| format!("room {room:?} has no owner")),
             Ok(Some(Request::Declare(d))) => {
                 let (title, text, yes) = request::window(&d);
-                let (tx, answer) = mpsc::channel();
-                std::thread::spawn(move || {
-                    let _ = tx.send(dialog::ask(&Ask::Confirm {
-                        title,
-                        text: &text,
-                        yes,
-                    }));
-                });
+                let answer = dialog::ask_beside(title, text, yes);
                 *open = Some(Owning { request: d, answer });
-                return;
+                return None;
             }
             Err(e) => Err(e),
         },
-        None => return,
+        None => return None,
     };
-    let said = said.unwrap_or_else(|e| format!("{e:#}"));
-    eprintln!("{}", terminal(&format!("owners: {said}")));
+    Some(format!(
+        "owners: {}",
+        said.unwrap_or_else(|e| format!("{e:#}"))
+    ))
 }
 
-/// Stores the owner the person said yes to, once what the window showed still holds, makes its
-/// room, and marks the posts already there seen by it, so its first run reads only what came after.
+/// Makes the room of the owner the person said yes to and marks the posts already there seen by
+/// it, so its first run reads only what came after, then stores it, once what the window showed
+/// still holds. The owner is stored last, so a yes that was not kept stored nothing.
 fn owner_yes(
     dirs: &Dirs,
     vault: &Vault,
@@ -363,26 +355,18 @@ fn owner_yes(
 ) -> anyhow::Result<()> {
     let checked = || -> anyhow::Result<()> {
         ensure!(is_folder(&d.folder), "the folder is gone");
+        let program = d.start.first().context("the request names no program")?;
         ensure!(
-            Path::new(&d.start[0]).is_file(),
-            "the program {:?} is gone",
-            d.start[0]
+            Path::new(program).is_file(),
+            "the program {program:?} is gone"
         );
         ensure!(
             owners::repo_of(&d.folder)?.common == d.repo,
             "the folder's repository changed since the window asked; declare the owner again"
         );
         let names = room::post_names(vault, &d.room)?;
-        Store::open(&dirs.data)?.set_owner(&Owner {
-            room: d.room.clone(),
-            reader: d.reader.clone(),
-            name_key: asks::name(&d.reader),
-            folder: d.folder.clone(),
-            repo: d.repo.clone(),
-            start: d.start.clone(),
-            env: d.env.clone(),
-            declared: now,
-        })?;
+        // A post that lands from here on is the owner's to read.
+        wait_at_gate("BRAIN_TEST_OWNER_GATE");
         let folder = vault.root.join(room::folder(&d.room));
         if !is_folder(&folder) {
             create_dir_private(&folder)?;
@@ -393,7 +377,17 @@ fn owner_yes(
             &d.room,
             &d.reader,
             &names.iter().collect::<Vec<_>>(),
-        )
+        )?;
+        Store::open(&dirs.data)?.set_owner(&Owner {
+            room: d.room.clone(),
+            reader: d.reader.clone(),
+            name_key: asks::name(&d.reader),
+            folder: d.folder.clone(),
+            repo: d.repo.clone(),
+            start: d.start.clone(),
+            env: d.env.clone(),
+            declared: now,
+        })
     };
     checked().with_context(|| format!("room {:?}: the yes was not kept", d.room))
 }
@@ -651,6 +645,7 @@ fn serve(
     let mut follow_said = None;
     let mut trimmer = Trimmer::default();
     let mut trim_said = None;
+    let mut owner_said = None;
     let mut hours = hours_cmd::Turn::default();
     let mut hours_said = None;
     let bridge_every = test_ms("BRAIN_TEST_BRIDGE_EVERY_MS").unwrap_or(BRIDGE_EVERY);
@@ -881,7 +876,12 @@ fn serve(
             }
             // One window at a time: an owner's waits for any share, hours or trim window.
             let free = asking.is_none() && !hours.is_asking() && !trimmer.is_asking();
-            owner_turn(dirs, &vault, clock.now(), &mut owning, free);
+            // A request that keeps failing is taken again every poll: its line is said once.
+            let said = owner_turn(dirs, &vault, clock.now(), &mut owning, free);
+            if said.is_some() && said != owner_said {
+                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
+            }
+            owner_said = said;
         }
         if Instant::now() >= next_sessions {
             next_sessions = Instant::now() + read_sessions(dirs, &**clock, &mut sessions_said);

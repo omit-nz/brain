@@ -637,7 +637,7 @@ fn only_the_daemon_grants_a_share() {
     assert_eq!(granting(&planted).len(), 4);
 }
 
-/// The files outside the two that may which set or remove an owner: the store writes the row,
+/// The files, outside the two that may, which set or remove an owner: the store writes the row,
 /// and only the daemon asks it to, after a person's yes. Test modules are left out.
 fn setting_owners(files: &[(PathBuf, String)]) -> Vec<String> {
     let mut found = Vec::new();
