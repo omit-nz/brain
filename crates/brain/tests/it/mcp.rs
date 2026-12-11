@@ -3336,11 +3336,11 @@ fn dropping_upgraded_child_lets_a_clean_child_finish_and_kills_a_hung_one() {
     assert_eq!(read(&h.home.path().join("clean"), "eof"), "done");
 }
 
-/// A session's brief goes with the first call a server answers: not lost to a newer brain that
+/// A session's brief goes with the first call a server carries out: not lost to a newer brain that
 /// would not start, nor to one that only listed its tools before another update replaced it.
 #[cfg(unix)]
 #[test]
-fn the_brief_goes_with_the_first_answered_call_whichever_server_answers() {
+fn the_brief_goes_with_the_first_call_a_server_carries_out() {
     let h = indexed(&[("due.md", &note(1, "review: 2020-01-01"))]);
     let (mut m, bin) = installed_server(&h, &[], &[]);
     let crashed = h.home.path().join("crashed");
