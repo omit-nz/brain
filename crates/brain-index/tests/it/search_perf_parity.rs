@@ -892,8 +892,9 @@ fn assert_same(label: &str, hits: &[Hit], want: &[RefHit]) {
         assert_eq!(h.overtaken_by, w.overtaken_by, "{at}: overtaken_by");
         assert_eq!(h.older_than, w.older_than, "{at}: older_than");
         assert_eq!(h.added, w.added, "{at}: added");
-        assert!(
-            (h.score - w.score).abs() < 1e-12,
+        assert_eq!(
+            h.score.to_bits(),
+            w.score.to_bits(),
             "{at}: score {} against {}",
             h.score,
             w.score

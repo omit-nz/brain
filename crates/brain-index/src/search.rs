@@ -1063,13 +1063,7 @@ impl Index {
         while let Some(r) = rows.next()? {
             let (id, path) = (r.get::<_, i64>(0)?, r.get_ref(1)?.as_str()?);
             let stem = file_stem(path);
-            lowered.clear();
-            if stem.is_ascii() {
-                lowered.push_str(stem);
-                lowered.make_ascii_lowercase();
-            } else {
-                lowered.push_str(&stem.to_lowercase());
-            }
+            recent::lower_into(&mut lowered, stem);
             let source = sources.contains(&id);
             let target = targets.contains(lowered.as_str());
             if !source && !target {
@@ -1405,6 +1399,26 @@ mod tests {
             assert_eq!(found.hits.len(), RERANK_TOP);
             assert_eq!(tail.len(), 6);
             assert!(tail.keys().all(|p| p.starts_with("rooms/noisy/")));
+
+            // The fallback is the unreranked search: the same hits, in the same order, the same
+            // scores to the bit.
+            let plain = idx
+                .search(
+                    &Query {
+                        rerank: false,
+                        limit: RERANK_TOP,
+                        include_rooms: true,
+                        ..query("orchard")
+                    },
+                    None,
+                )
+                .unwrap();
+            let bits = |hits: &[Hit]| -> Vec<(String, u64)> {
+                hits.iter()
+                    .map(|h| (h.path.clone(), h.score.to_bits()))
+                    .collect()
+            };
+            assert_eq!(bits(&found.hits), bits(&plain.hits));
         }
     }
 
@@ -1582,6 +1596,32 @@ mod tests {
         assert_eq!(idx.probes.borrow().declaration_loads, 1);
         assert_eq!(overtaken_by(&idx, today), marked);
         assert_eq!(idx.probes.borrow().declaration_loads, 2);
+    }
+
+    /// A note a declaration names that is deleted after the notes were scanned does not break the
+    /// load: the declarations are one snapshot, not three reads a commit can come between. The
+    /// note is gone from the view, so nothing is marked on it.
+    #[test]
+    fn a_target_deleted_mid_load_is_read_from_the_same_snapshot() {
+        let t = TestIndex::new();
+        t.put("a.md", "quince paste\n");
+        t.put("b.md", "quince notes\n");
+        let mut idx = t.index();
+        t.pass(&mut idx);
+        t.sql()
+            .execute("UPDATE notes SET corrects = 'b.md' WHERE path = 'a.md'", [])
+            .unwrap();
+        let second = t.sql();
+        recent::test_between_declaration_reads(Box::new(move || {
+            second
+                .execute("DELETE FROM notes WHERE path = 'b.md'", [])
+                .unwrap();
+        }));
+        let today = jiff::civil::date(2026, 12, 10);
+        assert_eq!(
+            overtaken_by(&idx, today),
+            vec![("a.md".to_string(), None), ("b.md".to_string(), None)]
+        );
     }
 
     /// A note's link to itself is no link: it would take a share of the note's weight as a seed.

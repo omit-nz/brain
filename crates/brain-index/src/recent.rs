@@ -322,8 +322,21 @@ fn hold(holders: &mut HashMap<String, Holders>, name: &str, path: &str) {
     }
 }
 
+// Run once by the next `load_declarations` on this thread, between its scan of the notes and its
+// read of the notes they name: where a test commits another connection's write.
+#[cfg(test)]
+thread_local! {
+    static BETWEEN_READS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn test_between_declaration_reads(hook: Box<dyn FnOnce()>) {
+    BETWEEN_READS.with(|h| *h.borrow_mut() = Some(hook));
+}
+
 /// `name` lowercased into `into`, without a new string for the plain ASCII a path mostly is.
-fn lower_into(into: &mut String, name: &str) {
+pub(crate) fn lower_into(into: &mut String, name: &str) {
     into.clear();
     if name.is_ascii() {
         into.push_str(name);
@@ -343,6 +356,9 @@ struct Declared {
 /// is resolved over every note, so a name means the same in each view, but only the names a
 /// declaration uses are looked for.
 pub(crate) fn load_declarations(conn: &Connection) -> anyhow::Result<DeclarationGraph> {
+    // One snapshot: a note deleted between the reads would leave an edge with no node.
+    let tx = conn.unchecked_transaction()?;
+    let conn = &*tx;
     let mut st = conn.prepare_cached(&format!(
         "SELECT {NODE}, n.corrects, n.supersedes FROM known n
          WHERE n.corrects IS NOT NULL OR n.supersedes IS NOT NULL"
@@ -411,6 +427,10 @@ pub(crate) fn load_declarations(conn: &Connection) -> anyhow::Result<Declaration
             let target = named(name).or_else(|| named(link.as_deref()?));
             declares.extend(target.map(|t| (over, t.to_owned(), false)));
         }
+    }
+    #[cfg(test)]
+    if let Some(hook) = BETWEEN_READS.with(|h| h.borrow_mut().take()) {
+        hook();
     }
     let declaring: HashSet<&str> = graph.nodes.iter().map(|n| n.path.as_str()).collect();
     let missing: HashSet<&str> = declares
