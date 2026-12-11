@@ -523,12 +523,12 @@ impl State {
     /// The stamp of an installed brain newer than this server, while calls should go to it: not
     /// while the install is being replaced, and not once it has failed `MAX_CHILD_FAILURES` times
     /// in a row, until another update.
-    fn upgrade_target(&self) -> Option<FileStamp> {
+    fn upgrade_target(&self) -> Option<(PathBuf, FileStamp)> {
         let (exe, started) = self.installed_exe.as_ref()?;
         let now = file_stamp(exe).ok().filter(|now| now != started)?;
         match *self.failures() {
             Some((stamp, n)) if stamp == now && n >= MAX_CHILD_FAILURES => None,
-            _ => Some(now),
+            _ => Some((exe.clone(), now)),
         }
     }
 
@@ -551,12 +551,15 @@ impl State {
         *failures = Some((stamp, n));
     }
 
-    /// Sends `method` to the newer brain with `stamp`, starting it unless it is the one running,
-    /// with the client's `hello`. Waits on the child, so it runs on the blocking pool.
-    fn send_on(&self, stamp: FileStamp, hello: Value, method: &str, params: Value) -> Sent {
-        let Some((exe, _)) = &self.installed_exe else {
-            return Sent::NotStarted;
-        };
+    /// Sends `method` to the newer brain `exe` with `stamp`, starting it unless it is the one
+    /// running, with the client's `hello`. Waits on the child, so it runs on the blocking pool.
+    fn send_on(
+        &self,
+        (exe, stamp): (PathBuf, FileStamp),
+        hello: Value,
+        method: &str,
+        params: Value,
+    ) -> Sent {
         let mut held = self.upgraded.lock().unwrap_or_else(PoisonError::into_inner);
         let mut child = match held.take() {
             Some((at, child)) if at == stamp => child,
@@ -564,7 +567,7 @@ impl State {
                 drop(replaced);
                 // A session has one brief, whichever server gives it.
                 let briefed = self.brief_sent.swap(true, Ordering::Relaxed);
-                match UpgradedChild::start(exe, self, briefed, hello) {
+                match UpgradedChild::start(&exe, self, briefed, hello) {
                     Ok(child) => child,
                     Err(e) => {
                         self.brief_sent.store(briefed, Ordering::Relaxed);
@@ -1706,10 +1709,11 @@ impl Server {
         params: Value,
         context: &RequestContext<RoleServer>,
     ) -> Option<Sent> {
-        let stamp = self.state.upgrade_target()?;
+        let target = self.state.upgrade_target()?;
         let hello = json!(context.peer.peer_info().as_deref());
         let state = self.state.clone();
-        let sent = tokio::task::spawn_blocking(move || state.send_on(stamp, hello, method, params));
+        let sent =
+            tokio::task::spawn_blocking(move || state.send_on(target, hello, method, params));
         Some(sent.await.unwrap_or(Sent::Lost))
     }
 }
