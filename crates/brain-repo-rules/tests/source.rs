@@ -986,7 +986,57 @@ fn released_migrations_are_this_versions() {
     assert_eq!(
         manifest["workspace"]["package"]["version"].as_str(),
         Some(RELEASED_IN),
-        "a new version adds every namespace's steps to RELEASED and sets RELEASED_IN"
+        "a new version sets RELEASED_IN and adds every step it ships to RELEASED"
+    );
+}
+
+/// Every declared step `RELEASED` does not hold: at a tag, a step that ships unpinned.
+fn unreleased_steps(sources: &[Source]) -> Vec<String> {
+    let mut bad = Vec::new();
+    for s in sources {
+        for (namespace, steps) in declared_migrations(&s.text) {
+            let released = RELEASED
+                .iter()
+                .find(|(n, _)| *n == namespace)
+                .map_or(&[][..], |(_, ids)| *ids);
+            for (id, _) in steps {
+                if !released.contains(&id.as_str()) {
+                    bad.push(format!("{namespace}: {id} ships and is not in RELEASED"));
+                }
+            }
+        }
+    }
+    bad
+}
+
+/// Run by the release workflow on its tag, where every step ships; between releases a merged
+/// step waits for the next version's `RELEASED`.
+#[test]
+#[ignore = "run by the release workflow on its tag"]
+fn every_shipped_step_is_released() {
+    assert_eq!(unreleased_steps(&repo_sources()), Vec::<String>::new());
+}
+
+#[test]
+fn the_release_runs_the_shipped_step_check() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert!(workflow.contains("--ignored every_shipped_step_is_released"));
+}
+
+#[test]
+fn the_shipped_scan_catches_a_step_not_released() {
+    let text = "Migrations {\n namespace: \"hours\", steps: &[\
+                (\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\")), \
+                (\"0002_more\", include_str!(\"../migrations/0002_more.sql\"))] };\n\
+                Migrations {\n namespace: \"new\", steps: &[\
+                (\"0001_new\", include_str!(\"../migrations/0001_new.sql\"))] };";
+    let found = unreleased_steps(&[src("a", "crates/a/src/a.rs", text)]);
+    assert_eq!(
+        found,
+        [
+            "hours: 0002_more ships and is not in RELEASED",
+            "new: 0001_new ships and is not in RELEASED"
+        ]
     );
 }
 
