@@ -145,6 +145,17 @@ fn open_existing_says_what_is_there_but_cannot_be_opened() {
 
 #[cfg(unix)]
 #[test]
+fn open_existing_refuses_a_linked_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    drop(db::open(&real.join("x.db"), FIRST, Durability::Full).unwrap());
+    std::os::unix::fs::symlink(&real, dir.path().join("link")).unwrap();
+    let path = dir.path().join("link").join("x.db");
+    assert!(db::open_existing(&path, FIRST, Durability::Full).is_err());
+}
+
+#[cfg(unix)]
+#[test]
 fn open_existing_refuses_a_link() {
     let dir = tempfile::tempdir().unwrap();
     let real = dir.path().join("real.db");

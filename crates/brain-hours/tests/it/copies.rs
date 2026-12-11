@@ -597,8 +597,7 @@ fn open_existing_makes_no_hours_where_there_are_none() {
     assert!(!dir.path().join("hours.made").exists());
 }
 
-/// The open that made `hours.db` and was cut short before its schema went in still says hours
-/// were kept, so the open after it, which finds the file there, has nothing left to mark.
+/// An open that finds `hours.db` empty, as a first open cut short leaves it, marks hours made.
 #[test]
 fn a_first_open_cut_short_still_marks_hours_made() {
     let dir = TempDir::new().unwrap();
@@ -608,6 +607,16 @@ fn a_first_open_cut_short_still_marks_hours_made() {
     fs::remove_dir(dir.path().join("hours.db-wal")).unwrap();
     drop(Hours::open_in(dir.path(), tz()).unwrap());
     assert!(dir.path().join("hours.made").exists());
+}
+
+/// A background look leaves a first open cut short to the door, which marks it; migrated here,
+/// it would be a record no open marks.
+#[test]
+fn open_existing_leaves_an_empty_hours_db_to_the_door() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("hours.db"), b"").unwrap();
+    assert!(Hours::open_existing(dir.path()).unwrap().is_none());
+    assert_eq!(fs::metadata(dir.path().join("hours.db")).unwrap().len(), 0);
 }
 
 #[test]

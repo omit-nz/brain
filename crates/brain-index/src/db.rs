@@ -113,8 +113,11 @@ pub fn open_existing(
     durability: Durability,
 ) -> anyhow::Result<Option<Connection>> {
     LazyLock::force(&STARTED);
-    if is_link(path) {
-        bail!("{} is a link", path.display());
+    // Refused as `open` refuses them, the folder too.
+    for at in [path, path.parent().unwrap_or(path)] {
+        if is_link(at) {
+            bail!("{} is a link", at.display());
+        }
     }
     // Owner-only before SQLite opens it, as `open` makes it: a read-only file would open read-only.
     #[cfg(unix)]
@@ -128,6 +131,7 @@ pub fn open_existing(
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     match Connection::open_with_flags(path, flags) {
         Ok(conn) => settle(conn, path, migrations, durability).map(Some),
+        // On Windows a file being deleted is not yet NotFound: that open is an error, not `None`.
         Err(e)
             if e.sqlite_error_code() == Some(rusqlite::ErrorCode::CannotOpen)
                 && std::fs::symlink_metadata(path)

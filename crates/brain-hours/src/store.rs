@@ -143,7 +143,7 @@ impl Hours {
         // Made exclusively, so only the open that makes the record marks it.
         let made = match create_new(data, Path::new(FILE), b"", Privacy::Private) {
             Ok(()) => true,
-            // Cut to nothing it holds nothing, as `lost` reads it: the open that made it was cut short.
+            // Empty, it is still being made or its maker was cut short; `lost` reads it the same.
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                 fs::metadata(&path).is_ok_and(|m| m.len() == 0)
             }
@@ -166,7 +166,12 @@ impl Hours {
         if lost(data) {
             return Err(Restoring.into());
         }
-        let conn = db::open_existing(&data.join(FILE), MIGRATIONS, Durability::Full)?;
+        let path = data.join(FILE);
+        // An empty one is left to the door that marks it made.
+        if fs::metadata(&path).is_ok_and(|m| m.len() == 0) {
+            return Ok(None);
+        }
+        let conn = db::open_existing(&path, MIGRATIONS, Durability::Full)?;
         Ok(conn.map(|conn| Hours {
             conn,
             data: data.to_path_buf(),
