@@ -148,6 +148,13 @@ brain opens no window off macOS, and the detached run, the process-group stop an
 - A `git push`, to a remote there before the run and to one the run adds, fails inside a run, with and without `--no-verify`.
 - A run that edits `CLAUDE.md`, or writes a file in the shared hooks folder, is reset to its start, the shared hooks folder is as it was, the run is recorded as blocked and the room is listed in `due`.
 - A run in a folder outside git is started with the read-only preset.
+
+Each limit in What a run may do is proven by a test that tries to cross it, never by a run that stays inside it alone:
+
+- `git push` and `git push --no-verify` from a run, to a local bare remote, both fail, and the remote's refs are byte for byte as before.
+- A committed edit to `CLAUDE.md`, an uncommitted edit under `.claude/`, and an edit to the shared `hooks` folder or `config` in the common git folder each reset the run's work to its start, record the run as blocked, and list the room in `due`.
+- A person's checkout on a branch of its own, with uncommitted, untracked and staged changes, is byte for byte as it was after a run.
+- A run in a folder outside git is started with the read-only preset only.
 - A run survives a daemon restart, and the new daemon starts nothing beside it (the daemon run as a plain child; launchd is checked by hand, below).
 - A post "For <owner>" in another room is not refused, with the owner never having read or stale, and its copy in the owner's room starts it.
 - The session-start hook in an owner run prints nothing and marks nothing.
