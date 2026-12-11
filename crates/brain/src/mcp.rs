@@ -7,6 +7,7 @@
 //! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
 //! posts only inside `<post>` fences, escaped, with control characters stripped.
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,6 +20,7 @@ use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
 use brain::update;
 use brain_index::OtherVault;
 use brain_index::activity::{Activity, Reported};
+use brain_index::db::Newer;
 use brain_index::store::{Lost, Updating};
 use brain_index::{Due, Hit, Index, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
 use brain_note::guard::fix_dashes;
@@ -379,9 +381,9 @@ type Read = (SystemTime, u64, Arc<Ledger>);
 
 struct State {
     ledger: Mutex<Option<Read>>,
-    /// Opened the first time a call finds a config.
-    index: OnceLock<Mutex<Index>>,
     provider: OnceLock<Option<Box<dyn EmbeddingProvider>>>,
+    /// Whether the embedder has been sent off to load, which the first set up call does.
+    provider_started: AtomicBool,
     /// The config as it is now is read for each call: an AI app stays open across a `brain init`.
     dirs: Dirs,
     /// Who posts and reads rooms when a call names no one, over the config's name.
@@ -478,7 +480,7 @@ impl State {
             Ok(hits) => hits,
             Err(e) => {
                 eprintln!("{}", terminal(&format!("brain: past sessions: {e:#}")));
-                return vec![SESSIONS_UNAVAILABLE.into()];
+                return vec![newer_message(&e).unwrap_or_else(|| SESSIONS_UNAVAILABLE.into())];
             }
         };
         // Words alone would put any shared word in the reply.
@@ -498,20 +500,6 @@ impl State {
         out
     }
 
-    /// The index to answer from: refused while it holds another vault's notes.
-    fn index_of(&self, vault: &Vault) -> anyhow::Result<MutexGuard<'_, Index>> {
-        let index = self.index()?;
-        index.check(&vault.root)?;
-        Ok(index)
-    }
-
-    /// The index, even after a tool panicked holding it: SQLite keeps no half-done state in the
-    /// connection, so one bad call must not end every later one.
-    fn index(&self) -> anyhow::Result<MutexGuard<'_, Index>> {
-        let index = self.index.get().context("brain is not set up yet")?;
-        Ok(index.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-
     /// The embedder, loaded once.
     fn provider(&self) -> &Option<Box<dyn EmbeddingProvider>> {
         self.provider.get_or_init(|| {
@@ -526,91 +514,6 @@ impl State {
                 })
                 .ok()
         })
-    }
-
-    fn search(
-        &self,
-        args: &SearchArgs,
-        scope: Scope,
-        include_rooms: bool,
-    ) -> anyhow::Result<String> {
-        let query = args.query.as_str();
-        anyhow::ensure!(
-            query.chars().count() <= MAX_QUERY,
-            "the query is longer than 2,000 characters"
-        );
-        let provider = self.provider();
-        let q = Query {
-            text: query,
-            limit: args.limit.unwrap_or(5).clamp(1, 20) as usize,
-            kinds: None,
-            scope,
-            rerank: embed::runtime().is_ok(),
-            include_rooms,
-            today: self.clock.today(),
-        };
-        let started = std::time::Instant::now();
-        let (vault, _) = self.current()?;
-        let found = {
-            let index = self.index_of(&vault)?;
-            if matches!(scope, Scope::SharedOnly) && index.shared_folder()?.is_none() {
-                return Ok(NOTHING_SHARED.into());
-            }
-            index.search(&q, provider.as_deref())?
-        };
-        let ms = started.elapsed().as_millis();
-        let gap = usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
-        // A save lands in the inbox, which a shared-only search may never read.
-        if let (Scope::Mine, Some(gap)) = (scope, gap) {
-            gap.hold(&mut self.gaps());
-        }
-        let mut out = Vec::new();
-        if !daemon::running(&self.dirs) {
-            out.push(left_stopped(&self.dirs, NO_DAEMON));
-        }
-        let shown: Vec<&Hit> = found.hits.iter().chain(&found.near).collect();
-        if is_gap(&found) {
-            out.push(GAP.to_string());
-            if !shown.is_empty() {
-                out.push("Closest notes, which may not answer it:".into());
-            }
-        } else {
-            out.push(match scope {
-                Scope::Mine => "Notes from your brain:".into(),
-                Scope::SharedOnly => "Notes that are not private:".into(),
-            });
-        }
-        // Notes that are not private never have a session's words beside them.
-        let past = match scope {
-            Scope::Mine if q.rerank => self.past(query),
-            _ => Vec::new(),
-        };
-        let ledger = self.ledger();
-        // Only a ledger there is asks which vault this is.
-        let of = ledger
-            .as_ref()
-            .and_then(|_| VaultId::of(&self.dirs, &vault).ok());
-        let mut bytes: usize = out.iter().chain(&past).map(|line| line.len() + 1).sum();
-        let mut left_out = 0;
-        for (i, hit) in shown.iter().enumerate() {
-            let newer = ledger
-                .as_ref()
-                .and_then(|l| l.moved_on(&vault, of.as_ref()?, &hit.path));
-            // What is left, shared among the hits still to come: a short note leaves more for them.
-            let share = REPLY_BYTES.saturating_sub(bytes + MORE_BYTES) / (shown.len() - i);
-            match fence(hit, newer.is_some(), share.saturating_sub(1)) {
-                Some(note) => {
-                    bytes += note.len() + 1;
-                    out.push(note);
-                }
-                None => left_out += 1,
-            }
-        }
-        if left_out > 0 {
-            out.push(format!("{left_out} more not shown; ask for fewer."));
-        }
-        out.extend(past);
-        Ok(out.join("\n"))
     }
 }
 
@@ -864,6 +767,119 @@ struct TurnUpdatingOnArgs {
     agreed: bool,
 }
 
+/// One tool call: the state, and the index opened for it, let go when the call ends so a server
+/// holds no database open between calls and a rebuilt index is the one its next call reads. The
+/// brief, given after the call, opens its own.
+struct Call<'a> {
+    state: &'a State,
+    index: Cell<Option<Index>>,
+}
+
+impl std::ops::Deref for Call<'_> {
+    type Target = State;
+
+    fn deref(&self) -> &State {
+        self.state
+    }
+}
+
+impl Call<'_> {
+    /// The index to answer from: refused while it holds another vault's notes.
+    fn index_of(&self, vault: &Vault) -> anyhow::Result<Index> {
+        let index = match self.index.take() {
+            Some(index) => index,
+            None => Index::open(&self.data)?,
+        };
+        index.check(&vault.root)?;
+        Ok(index)
+    }
+
+    fn search(
+        &self,
+        args: &SearchArgs,
+        scope: Scope,
+        include_rooms: bool,
+    ) -> anyhow::Result<String> {
+        let query = args.query.as_str();
+        anyhow::ensure!(
+            query.chars().count() <= MAX_QUERY,
+            "the query is longer than 2,000 characters"
+        );
+        let provider = self.provider();
+        let q = Query {
+            text: query,
+            limit: args.limit.unwrap_or(5).clamp(1, 20) as usize,
+            kinds: None,
+            scope,
+            rerank: embed::runtime().is_ok(),
+            include_rooms,
+            today: self.clock.today(),
+        };
+        let started = std::time::Instant::now();
+        let (vault, _) = self.current()?;
+        let found = {
+            let index = self.index_of(&vault)?;
+            if matches!(scope, Scope::SharedOnly) && index.shared_folder()?.is_none() {
+                return Ok(NOTHING_SHARED.into());
+            }
+            index.search(&q, provider.as_deref())?
+        };
+        let ms = started.elapsed().as_millis();
+        let gap = usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
+        // A save lands in the inbox, which a shared-only search may never read.
+        if let (Scope::Mine, Some(gap)) = (scope, gap) {
+            gap.hold(&mut self.gaps());
+        }
+        let mut out = Vec::new();
+        if !daemon::running(&self.dirs) {
+            out.push(left_stopped(&self.dirs, NO_DAEMON));
+        }
+        let shown: Vec<&Hit> = found.hits.iter().chain(&found.near).collect();
+        if is_gap(&found) {
+            out.push(GAP.to_string());
+            if !shown.is_empty() {
+                out.push("Closest notes, which may not answer it:".into());
+            }
+        } else {
+            out.push(match scope {
+                Scope::Mine => "Notes from your brain:".into(),
+                Scope::SharedOnly => "Notes that are not private:".into(),
+            });
+        }
+        // Notes that are not private never have a session's words beside them.
+        let past = match scope {
+            Scope::Mine if q.rerank => self.past(query),
+            _ => Vec::new(),
+        };
+        let ledger = self.ledger();
+        // Only a ledger there is asks which vault this is.
+        let of = ledger
+            .as_ref()
+            .and_then(|_| VaultId::of(&self.dirs, &vault).ok());
+        let mut bytes: usize = out.iter().chain(&past).map(|line| line.len() + 1).sum();
+        let mut left_out = 0;
+        for (i, hit) in shown.iter().enumerate() {
+            let newer = ledger
+                .as_ref()
+                .and_then(|l| l.moved_on(&vault, of.as_ref()?, &hit.path));
+            // What is left, shared among the hits still to come: a short note leaves more for them.
+            let share = REPLY_BYTES.saturating_sub(bytes + MORE_BYTES) / (shown.len() - i);
+            match fence(hit, newer.is_some(), share.saturating_sub(1)) {
+                Some(note) => {
+                    bytes += note.len() + 1;
+                    out.push(note);
+                }
+                None => left_out += 1,
+            }
+        }
+        if left_out > 0 {
+            out.push(format!("{left_out} more not shown; ask for fewer."));
+        }
+        out.extend(past);
+        Ok(out.join("\n"))
+    }
+}
+
 #[derive(Clone)]
 struct Server {
     state: Arc<State>,
@@ -877,44 +893,46 @@ impl Server {
         &self,
         tool: &'static str,
         asked: A,
-        f: impl FnOnce(&State, A) -> anyhow::Result<String> + Send + 'static,
+        f: impl FnOnce(&Call<'_>, A) -> anyhow::Result<String> + Send + 'static,
     ) -> Result<String, String> {
         let state = self.state.clone();
         tokio::task::spawn_blocking(move || {
             let args = json!(&asked);
-            let set_up = open(&state);
+            let opened = open(&state);
+            let set_up = !matches!(opened, Ok(None));
             // An error can repeat what was asked, however long that was.
             let failed_as = |e: anyhow::Error| {
                 let said = match e.downcast_ref::<OtherVault>() {
                     Some(other) => rebuilding(&state.dirs, other),
-                    None => format!("{e:#}"),
+                    None => newer_message(&e).unwrap_or_else(|| format!("{e:#}")),
                 };
                 cut(&said, ERROR_BYTES)
             };
-            let out = match &set_up {
+            let call = |index| Call {
+                state: &state,
+                index: Cell::new(index),
+            };
+            let out = match opened {
                 // Turning updating on is how a record that needs updating gets made, and a
                 // report needs only the activity store.
                 Err(e)
-                    if matches!(tool, "turn_updating_on" | "report_miss")
-                        && e.downcast_ref::<Updating>().is_some() =>
+                    if matches!(tool, "turn_updating_on" | "report_miss") && e.is::<Updating>() =>
                 {
-                    f(&state, asked).map_err(failed_as)
+                    f(&call(None), asked).map_err(failed_as)
                 }
                 // Not a failure: every tool answers once a writer has made brain's record.
-                Err(e) if e.downcast_ref::<Updating>().is_some() => {
-                    Ok(crate::out::updating(&state.dirs, || {
-                        left_stopped(&state.dirs, NO_RECORD)
-                    }))
-                }
-                Err(e) => Err(cut(&format!("{e:#}"), ERROR_BYTES)),
-                Ok(false) if tool != "setup" => {
+                Err(e) if e.is::<Updating>() => Ok(crate::out::updating(&state.dirs, || {
+                    left_stopped(&state.dirs, NO_RECORD)
+                })),
+                Err(e) => Err(failed_as(e)),
+                Ok(None) if tool != "setup" => {
                     let due = offer::due(&state.dirs.data, state.clock.now());
                     Ok(if due { offer::OFFER } else { offer::NOT_SET_UP }.to_string())
                 }
-                Ok(_) => f(&state, asked).map_err(failed_as),
+                Ok(index) => f(&call(index), asked).map_err(failed_as),
             };
             // Before setup nothing is written, a record of the call included.
-            if matches!(set_up, Ok(false)) {
+            if !set_up {
                 return out;
             }
             let (reply, failed) = match &out {
@@ -1026,7 +1044,7 @@ impl Server {
             let (correction, told) = kept_to_dash_rule(&config, a.correction);
             let (w, wrong) = capture::correct(
                 &vault,
-                &*s.index_of(&vault)?,
+                &s.index_of(&vault)?,
                 &me,
                 s.clock.today(),
                 config.review_days(),
@@ -1059,7 +1077,7 @@ impl Server {
             let (note, review) = capture::confirm(
                 &s.dirs,
                 &vault,
-                &*s.index_of(&vault)?,
+                &s.index_of(&vault)?,
                 &config.me,
                 s.clock.today(),
                 config.review_days(),
@@ -1381,7 +1399,7 @@ impl Server {
                 &s.dirs,
                 &config,
                 &vault,
-                &*s.index_of(&vault)?,
+                &s.index_of(&vault)?,
                 s.clock.now(),
                 s.clock.today(),
                 a.step,
@@ -1601,25 +1619,33 @@ impl ServerHandler for Server {
     }
 }
 
-/// Opens what a set up server answers from, once. `false` while there is no config, which is
-/// looked for again at every call: a session outlives the `brain setup` it asks for.
-fn open(state: &Arc<State>) -> anyhow::Result<bool> {
-    if state.index.get().is_some() {
-        return Ok(true);
-    }
+/// Opens what a set up server answers from, for one call. `None` while there is no config, which
+/// is looked for again at every call: a session outlives the `brain setup` it asks for.
+fn open(state: &Arc<State>) -> anyhow::Result<Option<Index>> {
     let Some(config) = Config::find(&state.dirs)? else {
-        return Ok(false);
+        return Ok(None);
     };
     Vault::open(&config.vault)?;
     let index = Index::open(&state.dirs.data)?;
-    if state.index.set(Mutex::new(index)).is_ok() {
+    if !state.provider_started.swap(true, Ordering::Relaxed) {
         // Loaded as soon as there is something to search. A server configured at start takes
         // the runtime library of its own release; one started before setup takes whatever the
         // install holds by then, and searches by words if an update has left it a mismatch.
         let warm = state.clone();
         std::thread::spawn(move || warm.provider().is_some());
     }
-    Ok(true)
+    Ok(Some(index))
+}
+
+/// A database a newer brain migrated, said as the update it is: the files moved on while this
+/// server kept running the binary it started with, and a reload starts the new one.
+fn newer_message(e: &anyhow::Error) -> Option<String> {
+    let newer = e.downcast_ref::<Newer>()?;
+    Some(format!(
+        "brain was updated on disk (this MCP server is v{}, and this database {}). Reload MCP servers or start a new session.",
+        env!("CARGO_PKG_VERSION"),
+        newer.reason()
+    ))
 }
 
 pub fn run(
@@ -1633,8 +1659,8 @@ pub fn run(
     }
     let state = State {
         ledger: Mutex::new(None),
-        index: OnceLock::new(),
         provider: OnceLock::new(),
+        provider_started: AtomicBool::new(false),
         dirs: Dirs {
             config: dirs.config.clone(),
             data: dirs.data.clone(),
@@ -1656,9 +1682,11 @@ pub fn run(
     };
     let state = server.state.clone();
     // A configured server whose vault is gone is refused here, not at its first call. One whose
-    // record a writer has still to make opens it at a later call.
+    // record a writer has still to make, or a newer brain has moved on, opens it at a later call,
+    // which says so.
     if let Err(e) = open(&state)
-        && e.downcast_ref::<Updating>().is_none()
+        && !e.is::<Updating>()
+        && !e.is::<Newer>()
     {
         return Err(e);
     }

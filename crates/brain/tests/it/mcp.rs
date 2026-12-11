@@ -99,6 +99,11 @@ impl Mcp {
         hung_up.elapsed()
     }
 
+    #[cfg(target_os = "linux")]
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     pub(crate) fn exited(&mut self) {
         self.child.wait().unwrap();
     }
@@ -1214,6 +1219,157 @@ fn the_mcp_server_never_writes_the_index() {
     assert_eq!(h.json(&["status", "--json"])["notes"], 2);
 }
 
+/// A server holds no database open between calls, so an index rebuilt under it (a new file in
+/// place of the old) is what its next call reads, and Windows lets the old file go meanwhile.
+#[test]
+fn mcp_reads_replaced_index_on_next_call_without_holding_idle_handle() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let mut m = Mcp::start(&h);
+    let (text, _) = m.text("search_my_brain", json!({"query": "celadon"}));
+    assert!(!text.contains("kiln.md"), "{text}");
+    let data = h.home.path().join("data");
+    #[cfg(target_os = "linux")]
+    {
+        // The call's record is written a moment after its reply, so the fds are read until clear.
+        let fds = format!("/proc/{}/fd", m.pid());
+        let held = || -> Vec<PathBuf> {
+            fs::read_dir(&fds)
+                .unwrap()
+                .filter_map(|e| fs::read_link(e.ok()?.path()).ok())
+                .filter(|p| p.starts_with(&data))
+                .collect()
+        };
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !held().is_empty() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(held(), Vec::<PathBuf>::new());
+    }
+    let index = brain_index::files::INDEX;
+    fs::remove_file(data.join(index)).unwrap();
+    for side in ["-wal", "-shm"] {
+        let _ = fs::remove_file(data.join(format!("{index}{side}")));
+    }
+    h.put("kiln.md", "celadon glaze\n");
+    h.run(&["index"]);
+    let (text, err) = m.text("search_my_brain", json!({"query": "celadon"}));
+    assert!(!err, "{text}");
+    assert!(text.contains("kiln.md"), "{text}");
+}
+
+/// Opening the index at every call stays well inside what a person would notice. The mean is
+/// printed for the read against the few milliseconds Principle 2 asks; the bound catches a
+/// regression of tens of milliseconds on the slowest runner.
+#[test]
+fn due_round_trips_with_per_call_index_open_stay_within_budget() {
+    let h = indexed(&[("kiln.md", "celadon glaze firing schedule\n")]);
+    let mut m = Mcp::start(&h);
+    m.text("due", json!({}));
+    let started = std::time::Instant::now();
+    for _ in 0..25 {
+        let (text, err) = m.text("due", json!({}));
+        assert!(!err, "{text}");
+    }
+    let mean = started.elapsed() / 25;
+    println!("due round trip mean: {} us", mean.as_micros());
+    assert!(mean < std::time::Duration::from_millis(50), "{mean:?}");
+}
+
+/// Calls sent together each open their own index, and saves and reads all go through.
+#[test]
+fn concurrent_captures_and_searches_succeed_without_index_mutex() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    let calls = [
+        (
+            "capture",
+            json!({"text": "the kiln is fired on mondays", "title": "Kiln day"}),
+        ),
+        (
+            "capture",
+            json!({"text": "glaze is mixed on fridays", "title": "Glaze day"}),
+        ),
+        ("due", json!({})),
+        ("due", json!({})),
+    ];
+    let first = m.next;
+    let mut left = calls.len();
+    for (tool, args) in calls {
+        let id = m.next;
+        m.next += 1;
+        let params = json!({"name": tool, "arguments": args});
+        m.send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params}));
+    }
+    while left > 0 {
+        let mut line = String::new();
+        assert_ne!(
+            m.stdout.read_line(&mut line).unwrap(),
+            0,
+            "the server closed"
+        );
+        let v: Value = serde_json::from_str(&line).unwrap();
+        if v["id"].as_u64().is_some_and(|id| id >= first) {
+            assert!(v["result"].is_object(), "{v}");
+            assert_ne!(v["result"]["isError"], true, "{v}");
+            left -= 1;
+        }
+    }
+    for name in ["kiln-day.md", "glaze-day.md"] {
+        assert!(
+            h.vault.path().join("0-inbox").join(name).is_file(),
+            "{name}"
+        );
+    }
+}
+
+/// A server outside the managed install whose databases a newer brain has migrated says so and
+/// asks for a reload, both when a store moves on under a running session and when the server
+/// starts against one.
+#[test]
+fn newer_schema_outside_managed_install_reports_actionable_reload_message() {
+    let newer = |db: &Path, namespace: &str| {
+        rusqlite::Connection::open(db)
+            .unwrap()
+            .execute(
+                "INSERT INTO schema_migrations (namespace, id, applied_at) \
+                 VALUES (?1, '9999_future', '2026-12-11T00:00:00Z')",
+                [namespace],
+            )
+            .unwrap();
+    };
+    let reload = "Reload MCP servers or start a new session.";
+
+    let h = one_session();
+    let mut m = reranking(&h);
+    newer(&h.home.path().join("data/transcripts.db"), "sessions");
+    let text = search(&mut m, "search_my_brain", ASKED);
+    assert!(
+        text.contains("brain was updated on disk (this MCP server is v"),
+        "{text}"
+    );
+    assert!(
+        text.contains("has migration 9999_future of sessions"),
+        "{text}"
+    );
+    assert!(text.contains(reload), "{text}");
+    assert!(!text.contains("; update brain)"), "{text}");
+    drop(m);
+
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    newer(
+        &h.home.path().join("data").join(brain_index::files::STORE),
+        "store",
+    );
+    let mut m = Mcp::start(&h);
+    assert!(m.init["result"].is_object(), "{}", m.init);
+    let (text, _) = m.text("due", json!({}));
+    assert!(
+        text.contains("has migration 9999_future of store"),
+        "{text}"
+    );
+    assert!(text.contains(reload), "{text}");
+}
+
 /// The offer is for a person, once, and runs on this platform: `brain start` refuses outside macOS.
 #[cfg(target_os = "macos")]
 const NO_DAEMON: &str = "brain's background updating is not running, so notes added or changed since the last index may be missing or out of date here. Say so in plain words if it could affect your answer. Do not start it yourself, and give no command. Ask the person once, in plain words, whether brain should turn it back on: on their yes call turn_updating_on with agreed true, on their no call it with agreed false, and do not ask again.";
@@ -2180,12 +2336,12 @@ fn an_unreadable_config_is_an_error_not_an_offer() {
 }
 
 #[test]
-fn a_server_opens_the_index_once() {
+fn a_server_opens_the_index_at_every_call() {
     let h = indexed(&[("plan.md", "the quokka waters the orchard\n")]);
     let mut m = Mcp::start(&h);
     let search = |m: &mut Mcp| m.text("search_my_brain", json!({"query": "quokka"}));
     assert!(search(&mut m).0.contains("waters the orchard"));
-    // Any new open refuses a database from a newer brain.
+    // A new open refuses a database from a newer brain, which a server holding it would not.
     rusqlite::Connection::open(h.index_db())
         .unwrap()
         .execute(
@@ -2195,7 +2351,9 @@ fn a_server_opens_the_index_once() {
         )
         .unwrap();
     let (text, failed) = search(&mut m);
-    assert!(!failed && text.contains("waters the orchard"), "{text}");
+    assert!(failed, "{text}");
+    assert!(text.contains("has migration 9999_newer of index"), "{text}");
+    assert!(text.contains("Reload MCP servers"), "{text}");
 }
 
 #[test]
