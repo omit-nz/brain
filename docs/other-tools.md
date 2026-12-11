@@ -22,10 +22,10 @@ ChatGPT runs on OpenAI's servers, so it reaches brain through OpenAI's [Secure M
 
 1. On platform.openai.com, under organization settings, make a tunnel and link it to your ChatGPT workspace.
 2. Make an API key set to Restricted, with Tunnels: Read and Use, and nothing else.
-3. Install `tunnel-client`. Save the key in a file only you can read; on a Mac, copy the key, then run:
+3. Install `tunnel-client`. Save the key in a file only you can read. Run this, then paste the key and press return; nothing shows as you paste:
 
    ```bash
-   (umask 077; pbpaste > ~/.openai-tunnel-key)
+   (umask 077; read -rs k && printf %s "$k" > ~/.openai-tunnel-key)
    ```
 
    Then leave this running:
@@ -58,7 +58,7 @@ Each tried once, in a new chat that did not name brain: a question was answered 
 
 ## What leaves, and who can reach it
 
-- **What leaves.** What a tool call returns (matching notes, and where those are on, past sessions, room posts, clients and hours; up to 32,000 bytes a reply) goes to OpenAI, as anything typed into ChatGPT does, and so does what ChatGPT hands brain to save. For ChatGPT it travels through OpenAI's tunnel. No server of omit's is involved.
-- **Who can reach it.** Codex: whoever is logged in to the computer. ChatGPT: brain asks for no sign in of its own, so whoever can use the tunnel or the plugin can read your notes and change what brain holds: save, correct, post and stop sharing. ChatGPT's approval prompt goes to whoever is asking, not to you. Leaving the plugin unpublished may not be enough, since the tunnel belongs to the organization and workspace. Use this only where you are the one person with Tunnels Use and the right to add a custom server, and keep the key private.
+- **What leaves.** What a tool call returns (matching notes, room posts and clients, and past sessions and hours where those are on; up to 32,000 bytes a reply) goes to OpenAI, as anything typed into ChatGPT does, and so does what ChatGPT hands brain to save. For ChatGPT it travels through OpenAI's tunnel. No server of omit's is involved.
+- **Who can reach it.** Codex: whoever is logged in to the computer. ChatGPT: brain asks for no sign in of its own, so whoever can use the tunnel or the plugin can do whatever brain's tools do: read all of the above, and change it, for example save or correct a note, post to a room, add or remove a client, move hours, stop sharing or turn background updating on. If ChatGPT asks for approval, it asks whoever is using it, not you. Leaving the plugin unpublished may not be enough, since the tunnel belongs to the organization and workspace. Use this only where you are the one person with Tunnels Use and the right to add a custom server, and keep the key private.
 - **When it works.** While the computer is awake and `tunnel-client` is running. Closing its window or logging out stops it; brain does not start it for you.
 - **What OpenAI does with an answer.** Its pages do not say, for a custom server, whether answers are kept or trained on beyond your training data preferences.
