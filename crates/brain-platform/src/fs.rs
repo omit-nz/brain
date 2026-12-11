@@ -448,6 +448,26 @@ pub fn file_id(path: &Path) -> io::Result<Option<FileId>> {
     }))
 }
 
+/// Who a file is and when it last changed, read through any link to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    pub id: Option<FileId>,
+    pub modified: Option<SystemTime>,
+    pub len: u64,
+}
+
+/// The stamp of the file `path` leads to: a write in place, a file renamed over it, or a link
+/// pointed elsewhere each change it. An error when the file or a link's target is missing.
+pub fn file_stamp(path: &Path) -> io::Result<FileStamp> {
+    let meta = fs::metadata(path)?;
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    Ok(FileStamp {
+        id: file_id(&target).ok().flatten(),
+        modified: meta.modified().ok(),
+        len: meta.len(),
+    })
+}
+
 /// A folder's identity, which follows it through a rename on its volume. Its text is only ever
 /// compared with another of this machine's, or read back to find the folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
