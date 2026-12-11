@@ -16,8 +16,9 @@ export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 export GITHUB_REPOSITORY=example/repo FIXTURES=$work/fixtures
 failed=0
 
-# gh api repos/<repo>/commits/<sha>/pulls reads the commit's file; gh release view reads the
-# body file. Anything else fails.
+# gh api repos/<repo>/commits/<sha>/pulls reads the commit's file, failing every time while a
+# fail- file names the commit and once for each drop- file; gh release view reads the body file.
+# Anything else fails.
 mkdir -p "$work/bin" "$FIXTURES"
 cat >"$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -25,6 +26,9 @@ case "$1 $2" in
   "api repos/example/repo/commits/"*)
     sha=${2#repos/example/repo/commits/}
     [ ! -f "$FIXTURES/fail-${sha%/pulls}" ] || { echo "HTTP 502" >&2; exit 1; }
+    for drop in "$FIXTURES/drop-${sha%/pulls}"-*; do
+      [ ! -f "$drop" ] || { rm "$drop"; echo "unexpected end of JSON input" >&2; exit 1; }
+    done
     cat "$FIXTURES/${sha%/pulls}" 2>/dev/null || echo '[]' ;;
   "release view")
     [ -f "$FIXTURES/body-$3" ] || { echo "release not found" >&2; exit 1; }
@@ -120,6 +124,14 @@ brain now does two.
 
 - first
 - second'
+
+# A reply dropped now and then, as one was among the 246 lookups of 0.9.0, is asked again.
+cp "$work/out" "$work/whole"
+first=$(git rev-list --reverse v0.1.0..v0.1.1 | head -1)
+: >"$FIXTURES/drop-$first-1"
+: >"$FIXTURES/drop-$first-2"
+expect 0 "a lookup that fails twice is asked again" write v0.1.0 v0.1.1
+is "and the notes are whole" "$(cat "$work/whole")"
 
 # Bodies that would break the page, or publish what nobody wrote for it.
 commit "fix: a (#10)"
