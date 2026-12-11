@@ -29,6 +29,25 @@ fn calls(h: &Home) -> Vec<Value> {
     h.json(&["calls", "--json"]).as_array().unwrap().clone()
 }
 
+/// The calls, once `n` have been written. A record is written after its reply, and a server hung
+/// up on waits for its queue only so long, so a slow runner's last records are read with the
+/// server still up.
+fn written(h: &Home, n: usize) -> Vec<Value> {
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        let held = calls(h);
+        if held.len() >= n {
+            return held;
+        }
+        assert!(
+            Instant::now() < until,
+            "{} of {n} calls written",
+            held.len()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The trace files' bytes, the log beside them included.
 fn kept(h: &Home) -> String {
     let mut bytes = Vec::new();
@@ -451,12 +470,18 @@ fn a_name_that_is_none_is_kept_as_its_length() {
     }
     let (said, err) = m.text("room_new", json!({"room": "Marmot words", "as": "me"}));
     assert!(err, "{said}");
+    // The last record is written after its reply, as a slow runner writes them all. The store is
+    // held only once brain has made it: a file the test made first takes no record.
+    written(&h, 4);
+    let late = db(&h);
+    late.execute_batch("BEGIN IMMEDIATE").unwrap();
     // Words that would pass as a name, in a call refused for something else.
     let refused = json!({"room": "Not A Room", "as": "the stoat cannot pay", "text": "t"});
     let (said, err) = m.text("room_post", refused);
     assert!(err, "{said}");
+    late.execute_batch("COMMIT").unwrap();
+    let held = written(&h, 5);
     drop(m);
-    let held = calls(&h);
     assert_eq!(
         held[0]["args"],
         json!({"room": "10 characters", "as": "20 characters", "text": "1 characters", "title": null})
