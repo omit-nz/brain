@@ -193,14 +193,9 @@ pub(crate) fn classify_event(
 }
 
 /// Whether a watch writes its liveness stamp now: at most once in `STAMP_EVERY`, or in `reread`
-/// when that is shorter, unless `force`.
-pub(crate) fn should_stamp(
-    last: Option<Instant>,
-    now: Instant,
-    reread: Duration,
-    force: bool,
-) -> bool {
-    force || last.is_none_or(|t| now.saturating_duration_since(t) >= reread.min(STAMP_EVERY))
+/// when that is shorter, or at once when it never has.
+pub(crate) fn should_stamp(last: Option<Instant>, now: Instant, reread: Duration) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t) >= reread.min(STAMP_EVERY))
 }
 
 /// Queues a follow-up read of each of `rooms` at `now + delay`. A room already queued keeps its
@@ -238,8 +233,8 @@ pub(crate) fn take_due_dirs(
 /// What a watch reads on its next wake.
 #[derive(Debug, PartialEq, Eq)]
 enum Pending {
-    /// Every follow; `force_stamp` writes each liveness stamp however lately it was written.
-    All { force_stamp: bool },
+    /// Every follow.
+    All,
     /// The follows of these rooms, by lower case name.
     Rooms(BTreeSet<String>),
 }
@@ -262,11 +257,11 @@ impl Wake<'_> {
         match dispatch {
             Dispatch::Ignore => {}
             Dispatch::Reload => {
-                *self.pending = Pending::All { force_stamp: false };
+                *self.pending = Pending::All;
                 *self.reload = true;
             }
             Dispatch::RescanAll => {
-                *self.pending = Pending::All { force_stamp: false };
+                *self.pending = Pending::All;
                 *self.reload |= has_follows_file;
                 *self.rearm = true;
             }
@@ -387,8 +382,8 @@ pub(crate) fn hear(
     // A room is never made here, since a person who removed it meant it: the rooms folder is
     // watched whole, once, for any room in it to come, and the vault for the rooms folder. inotify
     // watches a folder, not a path, so each is watched again whenever the rooms folder comes or
-    // goes. Says whether the rooms folder is watched.
-    let arm = |w: &mut notify::RecommendedWatcher| -> notify::Result<bool> {
+    // goes.
+    let arm = |w: &mut notify::RecommendedWatcher| -> notify::Result<()> {
         let _ = w.unwatch(&vault.root);
         let _ = w.unwatch(&rooms);
         let rooms_watched = brain_platform::fs::is_folder(&rooms)
@@ -400,7 +395,7 @@ pub(crate) fn hear(
             let _ = w.unwatch(at);
             watch_if_there(w, at, RecursiveMode::NonRecursive);
         }
-        Ok(rooms_watched)
+        Ok(())
     };
     let deaf = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_DEAF_WATCH").is_some();
     let reread = test_ms("BRAIN_TEST_REREAD_MS").unwrap_or(REREAD);
@@ -447,9 +442,8 @@ pub(crate) fn hear(
     };
     let mut reload = true;
     let mut rearm = true;
-    let mut rooms_watched = false;
-    // The first pass reads every follow and stamps each, before `ready` is said.
-    let mut pending = Pending::All { force_stamp: true };
+    // The first pass reads every follow, and stamps each as none has been stamped, before `ready` is said.
+    let mut pending = Pending::All;
     let mut by_room: HashMap<String, Vec<usize>> = HashMap::new();
     let mut last_stamp: HashMap<(String, String), Instant> = HashMap::new();
     // The rooms, by lower case name, with a post left for the rest of its write, and when they are
@@ -476,28 +470,24 @@ pub(crate) fn hear(
             });
             dir_due.retain(|room, _| by_room.contains_key(room));
             unsettled_rooms.retain(|room| by_room.contains_key(room));
-            rearm |= rooms_watched != brain_platform::fs::is_folder(&rooms);
             reload = false;
         }
         if rearm {
-            rooms_watched = arm(&mut watcher).context("watching the room")?;
+            arm(&mut watcher).context("watching the room")?;
             rearm = false;
         }
-        let (indices, force_stamp) =
-            match std::mem::replace(&mut pending, Pending::Rooms(BTreeSet::new())) {
-                Pending::All { force_stamp } => {
-                    ((0..current.len()).collect::<Vec<_>>(), force_stamp)
-                }
-                Pending::Rooms(names) => {
-                    let mut at: Vec<usize> = names
-                        .iter()
-                        .flat_map(|n| by_room.get(n).into_iter().flatten().copied())
-                        .collect();
-                    at.sort_unstable();
-                    at.dedup();
-                    (at, false)
-                }
-            };
+        let indices = match std::mem::replace(&mut pending, Pending::Rooms(BTreeSet::new())) {
+            Pending::All => (0..current.len()).collect::<Vec<_>>(),
+            Pending::Rooms(names) => {
+                let mut at: Vec<usize> = names
+                    .iter()
+                    .flat_map(|n| by_room.get(n).into_iter().flatten().copied())
+                    .collect();
+                at.sort_unstable();
+                at.dedup();
+                at
+            }
+        };
         // Follows whose first read is still to come on this pass.
         let mut to_read = indices.len();
         let mut scanned_rooms: BTreeSet<String> = BTreeSet::new();
@@ -510,12 +500,7 @@ pub(crate) fn hear(
             let key = (f.room.clone(), f.reader.clone());
             // One stamp a wake, however many pages the read takes.
             let mut want_stamp = f.mark.is_some()
-                && should_stamp(
-                    last_stamp.get(&key).copied(),
-                    Instant::now(),
-                    reread,
-                    force_stamp,
-                );
+                && should_stamp(last_stamp.get(&key).copied(), Instant::now(), reread);
             let mut first = true;
             let marked = room::reader_file(&f.room, &f.reader, "watch");
             let ours = || {
@@ -722,10 +707,6 @@ pub(crate) fn hear(
                             Err(TryRecvError::Disconnected) => bail!("the room's watch stopped"),
                         }
                     }
-                    // The rooms folder made since the watch last looked is watched whole.
-                    if !rooms_watched && brain_platform::fs::is_folder(&rooms) {
-                        rearm = true;
-                    }
                     break;
                 }
                 // Windows reports a watched folder going as an error: watch what is there again,
@@ -750,12 +731,11 @@ pub(crate) fn hear(
                         next_reread = now + reread;
                         reload = also.is_some();
                         rearm = true;
-                        dir_due.clear();
                         // This pass reads the unsettled rooms too.
                         if settle_at.is_some_and(|s| now >= s) {
                             settle_at = None;
                         }
-                        pending = Pending::All { force_stamp: true };
+                        pending = Pending::All;
                         break;
                     }
                     let mut due = take_due_dirs(&mut dir_due, now);
@@ -1125,32 +1105,23 @@ mod tests {
     }
 
     #[test]
-    fn should_stamp_throttles_bursts_and_honors_short_reread_and_force() {
+    fn should_stamp_stamps_a_new_reader_then_throttles_bursts_and_honors_short_reread() {
         let t0 = Instant::now();
-        assert!(should_stamp(None, t0, REREAD, false));
+        assert!(should_stamp(None, t0, REREAD));
         assert!(!should_stamp(
             Some(t0),
             t0 + Duration::from_secs(10),
-            REREAD,
-            false
+            REREAD
         ));
-        assert!(should_stamp(Some(t0), t0 + STAMP_EVERY, REREAD, false));
+        assert!(should_stamp(Some(t0), t0 + STAMP_EVERY, REREAD));
         // Short test reread interval caps the throttle window.
         let short = Duration::from_millis(200);
         assert!(!should_stamp(
             Some(t0),
             t0 + Duration::from_millis(100),
-            short,
-            false
+            short
         ));
-        assert!(should_stamp(Some(t0), t0 + short, short, false));
-        // Reread timeout forces a stamp even inside the window.
-        assert!(should_stamp(
-            Some(t0),
-            t0 + Duration::from_millis(1),
-            REREAD,
-            true
-        ));
+        assert!(should_stamp(Some(t0), t0 + short, short));
     }
 
     #[test]
@@ -1230,7 +1201,7 @@ mod tests {
     fn a_follows_event_reads_everything_and_reloads_without_watching_again() {
         let (pending, reload, rearm, dir_due) =
             owed(Pending::Rooms(names(&["alpha"])), Dispatch::Reload, true);
-        assert_eq!(pending, Pending::All { force_stamp: false });
+        assert_eq!(pending, Pending::All);
         assert!(reload);
         assert!(!rearm);
         assert!(dir_due.is_empty());
@@ -1243,7 +1214,7 @@ mod tests {
             Dispatch::RescanAll,
             false,
         );
-        assert_eq!(pending, Pending::All { force_stamp: false });
+        assert_eq!(pending, Pending::All);
         assert!(rearm);
         assert!(!reload, "a session with no follows file has none to read");
         let (_, reload, _, _) = owed(Pending::Rooms(BTreeSet::new()), Dispatch::RescanAll, true);
@@ -1259,12 +1230,8 @@ mod tests {
         );
         assert_eq!(pending, Pending::Rooms(names(&["alpha", "beta"])));
         assert!(!reload && !rearm);
-        let (pending, _, _, _) = owed(
-            Pending::All { force_stamp: true },
-            rooms_event(&["beta"], &[]),
-            true,
-        );
-        assert_eq!(pending, Pending::All { force_stamp: true });
+        let (pending, _, _, _) = owed(Pending::All, rooms_event(&["beta"], &[]), true);
+        assert_eq!(pending, Pending::All);
     }
 
     #[test]

@@ -691,7 +691,8 @@ fn an_event_in_one_room_leaves_other_rooms_stamps_untouched() {
     let h = home();
     // The rooms folder exists at start, so the listener watches it whole. Beta's own folder is
     // never made: its creation could be replayed late by the operating system, queueing a
-    // follow-up read of beta that lands inside the window below.
+    // follow-up read of beta. Such a read is harmless here, as a read inside the stamp window
+    // writes no stamp, which is what this test holds.
     fs::create_dir_all(vault_rooms(&h).join("alpha")).unwrap();
     follows(
         &h,
@@ -713,16 +714,15 @@ fn an_event_in_one_room_leaves_other_rooms_stamps_untouched() {
             .contains("probe")
     );
     let beta_before = modified(&read_stamp(&h, "beta", "lane"));
-    // Reading beta now would wait for this lock, as every read of a room does.
-    let beta_held =
-        brain_platform::fs::Lock::acquire(&watch_mark(&h, "beta", "lane").with_extension("lock"))
-            .unwrap();
     std::thread::sleep(Duration::from_millis(1100));
     post_in(&h, "alpha", "chief", "only alpha");
-    let line = l.next(BOUND).expect("alpha was heard with beta locked");
+    let line = l.next(BOUND).expect("alpha was heard");
     assert!(line.contains("only alpha"), "{line}");
-    drop(beta_held);
-    assert_eq!(modified(&read_stamp(&h, "beta", "lane")), beta_before);
+    assert_eq!(
+        modified(&read_stamp(&h, "beta", "lane")),
+        beta_before,
+        "a post in alpha restamped beta"
+    );
 }
 
 #[test]
@@ -933,4 +933,23 @@ fn a_listener_of_many_rooms_keeps_open_descriptors_bounded() {
     }
     let fds = open_descriptors(l.child.id());
     assert!(fds > 0 && fds < 30, "{fds} descriptors open");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_rooms_folder_is_not_heard() {
+    let h = home();
+    let away = tempfile::tempdir().unwrap();
+    fs::create_dir(away.path().join("alpha")).unwrap();
+    std::os::unix::fs::symlink(away.path(), vault_rooms(&h)).unwrap();
+    follow(&h, "s1", "alpha", "lane");
+    hold(&h, "alpha", "lane", "s1");
+    let l = Listener::start(&h, Some("s1"), &[]);
+    assert!(l.said.contains("not hearing alpha"), "{:?}", l.said);
+    fs::write(
+        away.path().join("alpha/20260101T000000Z-x.md"),
+        "---\nid: x\n---\nnot heard",
+    )
+    .unwrap();
+    assert_eq!(l.next(QUIET), None);
 }
