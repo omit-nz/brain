@@ -11,6 +11,7 @@ mod pool;
 mod profiles;
 mod profiles_measure;
 mod search;
+mod search_perf_parity;
 mod sessions;
 mod sharing;
 mod store;
