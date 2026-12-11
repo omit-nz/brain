@@ -100,6 +100,10 @@ The connection itself is OpenAI's tunnel around the server brain already has: `t
 
 The page states only what the proof below showed, names the plan it was shown on, and marks the rest as not yet tried.
 
+## What the proof changed, 11 Dec
+
+A Business workspace was there to use on 11 Dec, which replaces "no Business workspace is bought" below, and the line that the page calls ChatGPT not yet proven. Both halves were then tried on the maintainer's Mac against a scratch brain. Reading worked in Codex and ChatGPT without brain being named. Saving from ChatGPT needed a custom instructions block; `docs/other-tools.md` has it and what was and was not shown. Having the connector's own wording save "remember that..." was not enough. "Answers the person's account alone" under Part 3 is also withdrawn: it was not shown, and the page now says leaving the plugin unpublished may not be enough.
+
 ## Proof
 
 - Part 1: the tests above, and `scripts/test.sh` whole.
