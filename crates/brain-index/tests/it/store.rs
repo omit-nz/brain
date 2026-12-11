@@ -158,7 +158,7 @@ fn open_existing_refuses_a_linked_folder() {
     std::os::unix::fs::symlink(&real, dir.path().join("link")).unwrap();
     let path = dir.path().join("link").join("x.db");
     let e = db::open_existing(&path, FIRST, Durability::Full).unwrap_err();
-    assert!(e.to_string().contains("is a link"), "{e}");
+    assert!(format!("{e:#}").contains("is a link"), "{e:#}");
 }
 
 #[cfg(unix)]

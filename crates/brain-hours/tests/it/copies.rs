@@ -630,7 +630,7 @@ fn open_existing_refuses_hours_that_are_a_link_to_an_empty_file() {
     let Err(e) = Hours::open_existing(dir.path()) else {
         panic!("a linked hours.db opened");
     };
-    assert!(e.to_string().contains("is a link"), "{e}");
+    assert!(format!("{e:#}").contains("is a link"), "{e:#}");
 }
 
 #[test]

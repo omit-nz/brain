@@ -116,7 +116,9 @@ pub fn open_existing(
 ) -> anyhow::Result<Option<Connection>> {
     LazyLock::force(&STARTED);
     // Owner-only before SQLite opens it, as `open` makes it: a read-only file would open read-only.
-    if !tighten_private_file(path)? {
+    if !tighten_private_file(path)
+        .with_context(|| format!("making {} owner-only", path.display()))?
+    {
         return Ok(None);
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;

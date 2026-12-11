@@ -930,5 +930,37 @@ fn tighten_private_file_makes_nothing_and_tightens_what_is_there() {
     }
     let folder = root.path().join("folder.db");
     fs::create_dir(&folder).unwrap();
-    assert!(tighten_private_file(&folder).is_err());
+    let e = tighten_private_file(&folder).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o700, 0o700, "the folder lost its owner's way in");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn tighten_private_file_refuses_a_link_at_the_file_or_its_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let real = root.path().join("real");
+    fs::create_dir(&real).unwrap();
+    fs::write(real.join("x.db"), b"").unwrap();
+    fs::set_permissions(real.join("x.db"), fs::Permissions::from_mode(0o644)).unwrap();
+    std::os::unix::fs::symlink(real.join("x.db"), root.path().join("x.db")).unwrap();
+    std::os::unix::fs::symlink(&real, root.path().join("link")).unwrap();
+    for path in [
+        root.path().join("x.db"),
+        root.path().join("link").join("x.db"),
+    ] {
+        let e = tighten_private_file(&path).unwrap_err();
+        assert!(e.to_string().contains("is a link"), "{e}");
+    }
+    let mode = fs::metadata(real.join("x.db"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o644);
 }

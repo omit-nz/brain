@@ -229,7 +229,9 @@ pub fn ensure_private_file(root: &Path, rel: &Path) -> io::Result<()> {
 
 /// Makes the file at `path` owner-only, as `ensure_private_file` does one that is there, but never
 /// makes it: `false` when there is none. A link, at the file or at its folder, and anything that
-/// is not a file are refused.
+/// is not a file are refused. The check and the change are two steps, so a link planted between
+/// them has its target changed; brain's own folders are not shared with other users, so that race
+/// is accepted.
 pub fn tighten_private_file(path: &Path) -> io::Result<bool> {
     for at in [path, path.parent().unwrap_or(path)] {
         if is_link(at) {
