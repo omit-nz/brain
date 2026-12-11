@@ -122,7 +122,9 @@ pub fn open_existing(
 
 /// Switches the database at `path`, made empty, to WAL, which writes SQLite's first page and no
 /// table. A first open that marks what it made marks between this and `open`: cut short before
-/// the mark, the database holds nothing and is made again; after it, the mark is there.
+/// the mark, the database holds nothing and is made again; after it, the mark is there. It leaves
+/// synchronous alone, so a power cut can leave the mark beside a 0-length file, which a later open
+/// restores as fresh and loses nothing.
 pub fn start(path: &Path) -> anyhow::Result<()> {
     let conn = open_never_making(path)?
         .with_context(|| format!("{} was removed while it was being made", path.display()))?;
