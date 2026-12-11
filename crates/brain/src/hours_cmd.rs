@@ -7,8 +7,9 @@ use std::io;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use anyhow::{Context, bail};
-use brain_hours::{FILE, Hours, Put, Switch, Week};
-use brain_index::store::Updating;
+use brain_hours::{FILE, Hours, Put, Restoring, Switch, Week};
+use brain_index::copies::Restored;
+use brain_index::store::{HOURS_RESTORED, Store, Updating};
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
@@ -49,16 +50,39 @@ pub fn open(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Hours> {
             let Some(_writer) = Lock::try_acquire(&writer_lock(dirs))? else {
                 return Err(e);
             };
-            brain_hours::ready(&dirs.data, now)?;
+            ready(dirs, now)?;
             Hours::open(&dirs.data)
         }
         opened => opened,
     }
 }
 
+/// `brain_hours::ready`, for the holder of `writer.lock`: a record brought back is said here and
+/// left as a notice, since what changed after its copy is gone.
+pub fn ready(dirs: &Dirs, now: Timestamp) -> anyhow::Result<()> {
+    let said = match brain_hours::ready(&dirs.data, now)? {
+        None => return Ok(()),
+        Some(Restored::FromCopy(day)) => format!(
+            "brain lost its record of your hours and brought back its copy of {day}; \
+             clients, hours and whether hours are kept, as you changed them after that day, are \
+             as they were then"
+        ),
+        Some(Restored::Fresh) => "brain lost its record of your hours and had no copy it could \
+             read, so it started a fresh one; the clients and hours it kept before are not in it"
+            .to_string(),
+    };
+    eprintln!("{said}");
+    match Store::open(&dirs.data) {
+        Ok(store) => store.notify(HOURS_RESTORED, &said),
+        // With no record of the notes yet, there is nowhere to leave it.
+        Err(e) if e.is::<Updating>() => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// Whether `e` says the record of hours is missing or cannot be read.
 fn lost(e: &anyhow::Error) -> bool {
-    e.is::<Updating>()
+    e.is::<Restoring>()
         || e.chain().any(|c| {
             c.downcast_ref::<rusqlite::Error>()
                 .and_then(rusqlite::Error::sqlite_error_code)

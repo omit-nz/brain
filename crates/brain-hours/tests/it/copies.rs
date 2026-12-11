@@ -1,10 +1,14 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use brain_hours::{
-    AppType, Client, Hours, SignKind, Source, Span, Switch, copy_today, ready, set_aside,
+    AppType, Client, Hours, Restoring, SignKind, Source, Span, Switch, copy_today, ready,
+    set_aside,
 };
-use brain_index::store::Updating;
+use brain_index::copies::Restored;
 use brain_platform::clock::day_start;
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -240,14 +244,42 @@ fn an_open_never_makes_hours_over_lost_ones() {
     lose_logs(dir.path());
     fs::remove_file(dir.path().join("hours.db")).unwrap();
     let err = Hours::open_in(dir.path(), tz()).err().unwrap();
-    assert!(err.is::<Updating>(), "{err:#}");
+    assert!(err.is::<Restoring>(), "{err:#}");
     assert!(!dir.path().join("hours.db").exists());
 
     // The copies alone show hours were kept here.
     fs::remove_file(dir.path().join("hours.made")).unwrap();
     let err = Hours::open_in(dir.path(), tz()).err().unwrap();
-    assert!(err.is::<Updating>(), "{err:#}");
+    assert!(err.is::<Restoring>(), "{err:#}");
     assert!(!dir.path().join("hours.db").exists());
+}
+
+#[test]
+fn an_open_never_makes_hours_over_an_emptied_one() {
+    let dir = seeded_hours();
+    assert!(copy_today(dir.path(), day(0)).unwrap());
+    lose_logs(dir.path());
+    let hours = dir.path().join("hours.db");
+    fs::write(&hours, b"").unwrap();
+    let err = Hours::open_in(dir.path(), tz()).err().unwrap();
+    assert!(err.is::<Restoring>(), "{err:#}");
+    assert_eq!(fs::metadata(&hours).unwrap().len(), 0);
+    assert_eq!(
+        ready(dir.path(), now()).unwrap(),
+        Some(Restored::FromCopy(day(0)))
+    );
+    assert_seeded_present(dir.path());
+}
+
+/// A first open makes `hours.db` empty a moment before it writes its first page, so an empty one
+/// where hours were never kept is being made, and the writer leaves it.
+#[test]
+fn ready_leaves_an_empty_hours_db_a_first_open_is_making() {
+    let dir = TempDir::new().unwrap();
+    let hours = dir.path().join("hours.db");
+    fs::write(&hours, b"").unwrap();
+    assert_eq!(ready(dir.path(), now()).unwrap(), None);
+    assert!(hours.is_file());
 }
 
 #[test]
@@ -342,4 +374,105 @@ fn hours_turned_off_stay_off_in_a_restored_record() {
         h.directory().unwrap().client("acme").unwrap().name,
         "Acme Ltd"
     );
+}
+
+fn only_copy(data: &Path) -> PathBuf {
+    let mut copies: Vec<PathBuf> = fs::read_dir(data.join("hours-copies"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    copies.pop().unwrap()
+}
+
+fn has_acme(copy: &Path) -> bool {
+    Connection::open(copy)
+        .unwrap()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM clients WHERE id = 'acme')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// A copy another connection holds is waited for, never taken for one SQLite cannot read.
+#[test]
+fn a_scrub_waits_for_a_copy_in_use_and_keeps_it() {
+    let dir = seeded_hours();
+    assert!(copy_today(dir.path(), day(0)).unwrap());
+    let copy = only_copy(dir.path());
+    let (held, holding) = mpsc::channel();
+    let holder = thread::spawn({
+        let copy = copy.clone();
+        move || {
+            let conn = Connection::open(&copy).unwrap();
+            conn.execute_batch("BEGIN EXCLUSIVE").unwrap();
+            held.send(()).unwrap();
+            thread::sleep(Duration::from_millis(100));
+            conn.execute_batch("COMMIT").unwrap();
+        }
+    });
+    holding.recv().unwrap();
+    Hours::open_in(dir.path(), tz())
+        .unwrap()
+        .client_remove("acme")
+        .unwrap();
+    holder.join().unwrap();
+    assert!(copy.is_file());
+    assert!(!has_acme(&copy));
+}
+
+/// The one copy the scrub deletes is one SQLite cannot read: nothing in it can be changed.
+#[test]
+fn a_copy_sqlite_cannot_read_is_deleted_by_the_scrub() {
+    let dir = seeded_hours();
+    assert!(copy_today(dir.path(), day(0)).unwrap());
+    let good = only_copy(dir.path());
+    let bad = dir.path().join("hours-copies").join(format!("2.{}.db", day(1)));
+    fs::write(&bad, "not a database").unwrap();
+    Hours::open_in(dir.path(), tz())
+        .unwrap()
+        .client_remove("acme")
+        .unwrap();
+    assert!(!bad.exists());
+    assert!(!has_acme(&good));
+}
+
+/// A change being written when a copy falls due is in the copy, so a removal's scrub, which runs
+/// after it commits, never misses a copy read before.
+#[test]
+fn a_copy_waits_for_a_change_being_written() {
+    let dir = seeded_hours();
+    let writer = Connection::open(dir.path().join("hours.db")).unwrap();
+    writer
+        .execute_batch("BEGIN IMMEDIATE; DELETE FROM clients WHERE id = 'acme';")
+        .unwrap();
+    let copying = thread::spawn({
+        let data = dir.path().to_path_buf();
+        move || copy_today(&data, day(0)).unwrap()
+    });
+    // Long enough for a copy that does not wait to have read.
+    thread::sleep(Duration::from_millis(200));
+    writer.execute_batch("COMMIT").unwrap();
+    assert!(copying.join().unwrap());
+    assert!(!has_acme(&only_copy(dir.path())));
+}
+
+/// A copy SQLite reads but cannot change is kept, and the removal says why it did not reach it.
+#[cfg(unix)]
+#[test]
+fn a_copy_that_cannot_be_written_is_kept_and_the_removal_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = seeded_hours();
+    assert!(copy_today(dir.path(), day(0)).unwrap());
+    let copy = only_copy(dir.path());
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o400)).unwrap();
+    let removed = Hours::open_in(dir.path(), tz())
+        .unwrap()
+        .client_remove("acme");
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o600)).unwrap();
+    let err = removed.err().unwrap();
+    assert!(format!("{err:#}").contains("readonly"), "{err:#}");
+    assert!(has_acme(&copy));
 }

@@ -176,7 +176,7 @@ pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed
     if config.hours.old_capture.is_none() && !dirs.data.join(FILE).is_file() {
         return Ok(Passed::Unnamed);
     }
-    let hours = Hours::open(&dirs.data)?;
+    let hours = crate::hours_cmd::open(dirs, now)?;
     if !hours.is_on()? {
         return Ok(Passed::Off);
     }

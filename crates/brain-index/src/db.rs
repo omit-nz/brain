@@ -196,7 +196,8 @@ pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
 }
 
 /// A daily copy opened to change in place, as it is: never made, migrated or switched to WAL,
-/// with deletes overwritten and a removed row's children removed with it.
+/// with deletes overwritten and a removed row's children removed with it. A copy another holds
+/// is waited for as long as rusqlite waits on any open, five seconds.
 pub fn open_copy(path: &Path) -> rusqlite::Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;

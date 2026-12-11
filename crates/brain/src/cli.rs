@@ -623,6 +623,10 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             );
             Ok(())
         }
+        Err(e) if e.chain().any(|c| c.is::<brain_hours::Restoring>()) => {
+            println!("{}", brain_hours::Restoring);
+            Ok(())
+        }
         done => done,
     }
 }

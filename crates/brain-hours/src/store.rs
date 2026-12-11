@@ -1,5 +1,6 @@
 //! `hours.db`: the client directory and the switch.
 
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -8,12 +9,11 @@ use anyhow::{Context, bail};
 use brain_index::copies::{self, Copied, Restored};
 use brain_index::db::{self, Durability};
 use brain_index::files;
-use brain_index::store::Updating;
 use brain_platform::fs::{Privacy, remove, write_atomic};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 
 use crate::directory::{Client, Directory, DirectoryClient, Project, Sign, SignKind};
 
@@ -30,6 +30,18 @@ const COPIED: Copied<'static> = Copied {
     label: "hours",
 };
 
+/// The record of hours is lost, and the holder of `writer.lock` is bringing it back.
+#[derive(Debug)]
+pub struct Restoring;
+
+impl fmt::Display for Restoring {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("brain is bringing back its record of your hours; ask again in a moment")
+    }
+}
+
+impl std::error::Error for Restoring {}
+
 /// Says hours were kept here, so a missing `hours.db` is lost, not yet made.
 fn mark_made(data: &Path) -> anyhow::Result<()> {
     if !data.join(files::HOURS_MADE).exists() {
@@ -43,6 +55,12 @@ fn had(data: &Path) -> bool {
     data.join(files::HOURS_MADE).exists() || copies::has_any(&data.join(files::HOURS_COPIES))
 }
 
+/// Whether hours were kept here and `hours.db` is gone or cut to nothing, which holds nothing: by
+/// the file's size alone, so it is cheap to ask often.
+pub fn lost(data: &Path) -> bool {
+    !fs::metadata(data.join(FILE)).is_ok_and(|m| m.is_file() && m.len() > 0) && had(data)
+}
+
 /// Makes a daily copy of `hours.db` in `hours-copies/`. With no `hours.db` it does nothing, so a
 /// person who never kept hours gains no folder, and a lost one never rotates its copies away.
 pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
@@ -50,9 +68,13 @@ pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
     if !path.is_file() {
         return Ok(false);
     }
-    let made = copies::copy_today(data, &COPIED, today, || {
-        db::open_current(&path, MIGRATIONS, Duration::from_secs(5))
-    })?;
+    let open = || db::open_current(&path, MIGRATIONS, Duration::from_secs(5));
+    // A change waits until the copy is in place, so it is in the copy or the copy is there for
+    // its scrub to find: a removal never lands between the copy's read and its rename.
+    let held = open()?;
+    held.execute_batch("BEGIN IMMEDIATE")?;
+    let made = copies::copy_today(data, &COPIED, today, open)?;
+    drop(held);
     mark_made(data)?;
     Ok(made)
 }
@@ -62,30 +84,27 @@ pub fn set_aside(data: &Path) -> Vec<String> {
     copies::set_aside(data, FILE)
 }
 
-/// Brings back a lost or unreadable `hours.db` from its newest copy that reads whole. Called only
-/// by the holder of `writer.lock`; an `open` finds a lost one `Updating` and makes none.
-pub fn ready(data: &Path, now: Timestamp) -> anyhow::Result<()> {
+/// Brings back a lost or unreadable `hours.db` from its newest copy that reads whole, and says
+/// where from when it did. Called only by the holder of `writer.lock`; an `open` finds a lost one
+/// `Restoring` and makes none. An empty `hours.db` where hours were never kept is one a first open
+/// is making, and is left to it.
+pub fn ready(data: &Path, now: Timestamp) -> anyhow::Result<Option<Restored>> {
     let path = data.join(FILE);
-    // One cut to nothing holds nothing, so it is lost.
-    if fs::metadata(&path).is_ok_and(|m| m.len() == 0) {
+    if lost(data) {
         db::clear(&path)?;
     }
     if path.is_file() {
         mark_made(data)?;
     }
     copies::move_unreadable_aside(data, FILE, now)?;
-    if !path.is_file() && had(data) {
-        match copies::restore(data, &COPIED, MIGRATIONS, |_, _| Ok(()))? {
-            Restored::FromCopy(day) => {
-                eprintln!("brain restored its record of your hours from its copy of {day}");
-            }
-            Restored::Fresh => {
-                eprintln!("brain could not read its record of your hours and started a fresh one");
-                drop(db::open(&path, MIGRATIONS, Durability::Full)?);
-            }
-        }
+    if path.is_file() || !had(data) {
+        return Ok(None);
     }
-    Ok(())
+    let restored = copies::restore(data, &COPIED, MIGRATIONS, |_, _| Ok(()))?;
+    if restored == Restored::Fresh {
+        drop(db::open(&path, MIGRATIONS, Durability::Full)?);
+    }
+    Ok(Some(restored))
 }
 
 pub struct Hours {
@@ -111,11 +130,11 @@ impl Hours {
     }
 
     /// `open`, with days and weeks counted in `tz`.
-    /// A lost `hours.db` is `Updating`: only `ready`, under `writer.lock`, brings it back.
+    /// A lost `hours.db` is `Restoring`: only `ready`, under `writer.lock`, brings it back.
     pub fn open_in(data: &Path, tz: TimeZone) -> anyhow::Result<Hours> {
         let path = data.join(FILE);
-        if !path.is_file() && had(data) {
-            return Err(Updating.into());
+        if lost(data) {
+            return Err(Restoring.into());
         }
         let conn = db::open(&path, MIGRATIONS, Durability::Full)?;
         mark_made(data)?;
@@ -222,7 +241,7 @@ impl Hours {
 
     /// Runs `sql` with `arg` in every daily copy once the record has committed, so a copy brought
     /// back never undoes it: through a plain connection, so a copy is never migrated or switched
-    /// to WAL. A copy it cannot be run in is deleted instead.
+    /// to WAL. A copy SQLite cannot read is deleted instead; any other failure is the caller's.
     fn in_every_copy(&self, sql: &str, arg: &str) -> anyhow::Result<()> {
         let dir = self.data.join(files::HOURS_COPIES);
         let Ok(entries) = fs::read_dir(&dir) else {
@@ -237,8 +256,16 @@ impl Hours {
                 conn.execute(sql, [arg])?;
                 conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
             });
-            if scrubbed.is_err() {
-                remove(&path).with_context(|| format!("removing {}", path.display()))?;
+            match scrubbed {
+                Err(e)
+                    if matches!(
+                        e.sqlite_error_code(),
+                        Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
+                    ) =>
+                {
+                    remove(&path).with_context(|| format!("removing {}", path.display()))?;
+                }
+                done => done.with_context(|| format!("changing {}", path.display()))?,
             }
         }
         Ok(())

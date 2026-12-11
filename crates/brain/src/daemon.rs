@@ -336,7 +336,10 @@ pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow:
             u.records, u.ids_kept, u.vectors_kept
         );
     }
-    brain_hours::ready(&dirs.data, now)?;
+    // Hours are not the notes: a record of them that cannot come back keeps no note from serving.
+    if let Err(e) = hours_cmd::ready(dirs, now) {
+        eprintln!("{}", terminal(&format!("{e:#}")));
+    }
     Index::open(&dirs.data)
 }
 
@@ -545,6 +548,7 @@ fn serve(
     let mut trim_said = None;
     let mut hours = hours_cmd::Turn::default();
     let mut hours_said = None;
+    let mut ready_said = None;
     let bridge_every = test_ms("BRAIN_TEST_BRIDGE_EVERY_MS").unwrap_or(BRIDGE_EVERY);
     let mut last_bridge: Option<Instant> = None;
     let mut bridging: Option<JoinHandle<Option<String>>> = None;
@@ -567,6 +571,17 @@ fn serve(
     // A doubt may be left by an earlier daemon, so the first pass that goes through takes it back.
     let mut doubted = true;
     loop {
+        // A record of hours gone while brain runs is brought back at the next turn: every hours
+        // door waits on it, since only this process may.
+        if brain_hours::lost(&dirs.data) {
+            let said = hours_cmd::ready(dirs, clock.now())
+                .err()
+                .map(|e| format!("{e:#}"));
+            if said.is_some() && said != ready_said {
+                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
+            }
+            ready_said = said;
+        }
         // An unreadable config is a passing state, not another vault.
         if Config::load(dirs).is_ok_and(|c| c.vault != root) {
             eprintln!("the vault has changed; starting over on it");
@@ -674,8 +689,8 @@ fn serve(
                 if let Err(e) = brain_index::store::copy_today(&dirs.data, clock.today()) {
                     eprintln!("{}", terminal(&format!("{e:#}")));
                 }
-                // A record of hours lost while brain runs is brought back within the hour.
-                if let Err(e) = brain_hours::ready(&dirs.data, clock.now())
+                // An unreadable record of hours is brought back within the hour.
+                if let Err(e) = hours_cmd::ready(dirs, clock.now())
                     .and_then(|()| brain_hours::copy_today(&dirs.data, clock.today()))
                 {
                     eprintln!("{}", terminal(&format!("{e:#}")));

@@ -988,3 +988,78 @@ fn daemon_copies_hours_daily_and_status_names_set_aside_hours_store() {
     let json: serde_json::Value = serde_json::from_str(&h.run(&["status", "--json"])).unwrap();
     assert_eq!(json["hours_unreadable"], json!([name]));
 }
+
+/// Hours kept, with a copy, and the record then deleted with its logs.
+fn lose_hours(h: &Home) -> PathBuf {
+    let data = h.home.path().join("data");
+    h.run(&["clients", "add", "c1", "Acme"]);
+    assert!(brain_hours::copy_today(&data, jiff::civil::date(2026, 11, 30)).unwrap());
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(data.join(format!("{}{end}", files::HOURS)));
+    }
+    data
+}
+
+#[test]
+fn brain_clients_brings_back_a_deleted_hours_db_with_no_daemon() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    h.run(&["index"]);
+    lose_hours(&h);
+    let list = h.run(&["clients"]);
+    assert!(list.contains("c1  Acme"), "{list}");
+    let said = "brain lost its record of your hours and brought back its copy of 2026-11-30";
+    let text = h.run(&["status"]);
+    assert!(text.contains(said), "{text}");
+    assert!(!h.run(&["status"]).contains(said));
+}
+
+#[test]
+fn daemon_brings_back_lost_hours_while_it_runs() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_EMBEDDER", "1"),
+            ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+        ],
+    );
+    d.wait_for_passes(1);
+    lose_hours(&h);
+    let said = std::cell::RefCell::new(Vec::new());
+    until(
+        "the client back while the daemon runs",
+        || {
+            let list = h.run(&["clients"]);
+            let back = list.contains("c1  Acme");
+            said.borrow_mut().push(list);
+            back
+        },
+        || d.stderr(),
+    );
+    let said = said.into_inner();
+    assert!(said.iter().all(|s| !s.contains("notes")), "{said:?}");
+}
+
+/// Hours are not the notes: a record of hours that cannot come back keeps no note from serving.
+#[cfg(unix)]
+#[test]
+fn daemon_starts_when_hours_cannot_be_restored() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    let data = h.home.path().join("data");
+    fs::write(data.join(files::HOURS_MADE), "").unwrap();
+    let copies = data.join(files::HOURS_COPIES);
+    fs::create_dir(&copies).unwrap();
+    fs::set_permissions(&copies, fs::Permissions::from_mode(0o000)).unwrap();
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
+    d.wait_for_passes(1);
+    let hits = found(&h, "alpha");
+    fs::set_permissions(&copies, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(hits["hits"][0]["path"], "a.md", "{hits}");
+}

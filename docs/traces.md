@@ -51,9 +51,11 @@ their `-wal` and `-shm` neighbours, and `activity.db`, which keeps the gaps and 
 reported, the slips and which asks brain showed to whom, by the ask's id
 and the session name, written at the read and dropped by the daemon after a week
 ([usage.md](usage.md)). Your clients and hours are in `hours.db`, there too: each client's name, sites,
-contacts, projects and signs, and the hours counted, with a copy a day of
-the last seven days in `hours-copies`; delete `hours.db`, its neighbours,
-`hours.made` and `hours-copies` to remove them.
+contacts, projects and signs, and the hours counted, with a copy from each
+of the last seven days brain ran in `hours-copies`, and any record brain
+could not read set aside as `hours.db.unreadable-` and a number; delete
+`hours.db`, its neighbours, those set aside, `hours.made` and `hours-copies`
+to remove them.
 
 Each `new`, `join` or `watch` read of a room writes `room-readers/<hash>.read` in the data folder:
 when the reader last read, the room and the reader's name, so a post addressed to it can tell where

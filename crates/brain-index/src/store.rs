@@ -32,8 +32,10 @@ pub const MOVED: &str = "moved";
 /// The notice that a pass cannot tell which folder is the vault, so no note is read until a
 /// person says.
 pub const DOUBT: &str = "doubt";
+/// The notice that brain lost its record of hours and brought it back from a copy or anew.
+pub const HOURS_RESTORED: &str = "hours_restored";
 /// Every notice there is, in the order a door says them.
-pub const NOTICES: [&str; 3] = [SILENT_SHARED, MOVED, DOUBT];
+pub const NOTICES: [&str; 4] = [SILENT_SHARED, MOVED, DOUBT, HOURS_RESTORED];
 
 /// A place a notice is said, once at each.
 #[derive(Debug, Clone, Copy)]
@@ -456,16 +458,15 @@ fn hashed(path: &str) -> String {
     }
 }
 
-/// How many daily copies are kept.
+/// The store's daily copies.
 const COPIED: Copied<'static> = Copied {
     file: files::STORE,
     dir: files::COPIES,
     label: "notes",
 };
 
-/// Makes a copy of the store in `store-copies/`, numbered one above the highest there, unless that
-/// one is dated `today`; then removes all but the `KEPT` highest numbered, and any a cut run left
-/// half made. `true` when it made one. The number orders them, so a clock set wrong deletes none.
+/// Makes today's copy of the store in `store-copies/`, as `copies::copy_today` does. `true` when
+/// it made one.
 pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
     copies::copy_today(data, &COPIED, today, || Ok(Store::open(data)?.conn))
 }
