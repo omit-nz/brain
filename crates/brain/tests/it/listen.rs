@@ -953,3 +953,18 @@ fn a_linked_rooms_folder_is_not_heard() {
     .unwrap();
     assert_eq!(l.next(QUIET), None);
 }
+
+#[test]
+fn a_rooms_folder_made_after_startup_is_heard() {
+    let h = home();
+    follow(&h, "s1", "alpha", "lane");
+    hold(&h, "alpha", "lane", "s1");
+    assert!(
+        !vault_rooms(&h).exists(),
+        "the rooms folder is there already"
+    );
+    let l = Listener::start(&h, Some("s1"), &[]);
+    post_in(&h, "alpha", "chief", "first of the folder");
+    let line = l.next(BOUND).expect("the post in the new folder was heard");
+    assert!(line.contains("first of the folder"), "{line}");
+}
