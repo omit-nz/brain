@@ -60,11 +60,12 @@ map("### " + (.title | heading)
 '
 
 # merged <sha>: the merged pull requests that hold the commit. A lookup that fails is asked
-# twice more: a release makes one for every commit, and GitHub drops a reply now and then.
+# twice more: a release makes one for every commit, and GitHub drops a reply now and then. An
+# empty reply is a failed one, or the commit would leave the notes unsaid.
 merged() {
   local pulls try
   for try in 1 2 3; do
-    if pulls=$(gh api "repos/$repo/commits/$1/pulls"); then
+    if pulls=$(gh api "repos/$repo/commits/$1/pulls") && jq -e 'type == "array"' >/dev/null <<<"$pulls"; then
       jq 'map(select(.merged_at != null) | {number, title, body})' <<<"$pulls"
       return
     fi
