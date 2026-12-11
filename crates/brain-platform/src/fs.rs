@@ -357,7 +357,21 @@ pub fn wait_at_gate(var: &str) {
     }
 }
 
-/// A release build has no gates.
+/// A release build has no gates: the test seam compiles, and holds nothing.
+#[cfg(not(debug_assertions))]
+#[must_use]
+pub struct ThreadGate(std::marker::PhantomData<*const ()>);
+
+#[cfg(not(debug_assertions))]
+impl Drop for ThreadGate {
+    fn drop(&mut self) {}
+}
+
+#[cfg(not(debug_assertions))]
+pub fn gate_this_thread(_var: &str, _gate: &Path) -> ThreadGate {
+    ThreadGate(std::marker::PhantomData)
+}
+
 #[cfg(not(debug_assertions))]
 pub fn wait_at_gate(_var: &str) {}
 

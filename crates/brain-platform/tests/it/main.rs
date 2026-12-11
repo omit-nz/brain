@@ -967,7 +967,6 @@ fn tighten_private_file_refuses_a_link_at_the_file_or_its_folder() {
 
 /// A gate set for one thread holds that thread's run and no other: tests that share a process
 /// each gate their own run.
-#[cfg(debug_assertions)]
 #[test]
 fn a_gate_set_for_a_thread_holds_no_other_thread() {
     let dir = tempfile::tempdir().unwrap();
@@ -996,7 +995,6 @@ fn a_gate_set_for_a_thread_holds_no_other_thread() {
 
 /// A thread's gate is gone once its guard is dropped, on return or on a panic, so a thread that
 /// is used again is not held by the last test's gate.
-#[cfg(debug_assertions)]
 #[test]
 fn a_thread_gate_is_gone_once_its_guard_is_dropped() {
     let dir = tempfile::tempdir().unwrap();
@@ -1033,7 +1031,6 @@ fn a_thread_gate_is_gone_once_its_guard_is_dropped() {
 }
 
 /// A guard truncates its own thread's gates, so it must never be dropped on another thread.
-#[cfg(debug_assertions)]
 #[test]
 fn a_thread_gate_guard_cannot_cross_threads() {
     trait Fallback {
