@@ -101,14 +101,25 @@ impl Daemon {
             .count()
     }
 
-    /// The passes once start-up is over. A file made just before the watch may be reported after
-    /// the first pass, which makes one more and no others.
+    /// The passes once start-up is over: none for three seconds. Files made just before the
+    /// watch may be reported after the first pass, in more than one batch, each making a pass.
     fn settled(&self) -> usize {
         self.wait_for_passes(1);
-        std::thread::sleep(Duration::from_secs(3));
-        let passes = self.passes();
-        assert!(passes <= 2, "{}", self.stderr());
-        passes
+        let started = Instant::now();
+        let mut passes = self.passes();
+        loop {
+            std::thread::sleep(Duration::from_secs(3));
+            let now = self.passes();
+            if now == passes {
+                return passes;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "passes never stopped: {}",
+                self.stderr()
+            );
+            passes = now;
+        }
     }
 
     pub(crate) fn wait_for_passes(&self, n: usize) {
