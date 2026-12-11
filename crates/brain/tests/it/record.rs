@@ -954,11 +954,7 @@ fn daemon_copies_hours_daily_and_status_names_set_aside_hours_store() {
     d.wait_for_passes(1);
     until(
         "an hours daily copy written",
-        || {
-            fs::read_dir(data.join(files::HOURS_COPIES)).is_ok_and(|mut entries| {
-                entries.any(|e| e.is_ok_and(|e| e.file_name().to_string_lossy().ends_with(".db")))
-            })
-        },
+        || hours_copies(&data) > 0,
         || d.stderr(),
     );
     drop(d);
@@ -988,6 +984,18 @@ fn daemon_copies_hours_daily_and_status_names_set_aside_hours_store() {
     assert!(text.contains(&said), "{text}");
     let json: serde_json::Value = serde_json::from_str(&h.run(&["status", "--json"])).unwrap();
     assert_eq!(json["hours_unreadable"], json!([name]));
+}
+
+/// The finished daily copies of hours: a copy being made is a `.tmp` file until it is whole.
+fn hours_copies(data: &Path) -> usize {
+    fs::read_dir(data.join(files::HOURS_COPIES)).map_or(0, |entries| {
+        entries
+            .filter(|e| {
+                e.as_ref()
+                    .is_ok_and(|e| e.file_name().to_string_lossy().ends_with(".db"))
+            })
+            .count()
+    })
 }
 
 /// Hours kept, with a copy of 30 November.
@@ -1158,7 +1166,7 @@ fn daemon_leaves_hours_removed_in_the_documented_order() {
     d.wait_for_passes(1);
     until(
         "the daemon's own copy",
-        || fs::read_dir(data.join(files::HOURS_COPIES)).is_ok_and(|d| d.count() == 2),
+        || hours_copies(&data) == 2,
         || d.stderr(),
     );
     fs::remove_dir_all(data.join(files::HOURS_COPIES)).unwrap();
