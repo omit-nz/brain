@@ -6,7 +6,7 @@ use std::fmt;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 pub enum Privacy {
     /// Owner-only (`0600` on Unix): stores, ledgers, keys. On Windows the file takes the ACL of
@@ -320,6 +320,90 @@ pub fn remove_any(path: &Path) -> io::Result<()> {
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
         _ => remove(path),
     }
+}
+
+/// A test that acts while a run is part-way makes the file `var` names: the run renames it to
+/// `<name>.waiting` to say it is there, and waits until that is gone.
+pub fn wait_at_gate(var: &str) {
+    let gate = std::env::var_os(var).filter(|_| cfg!(debug_assertions));
+    let Some(gate) = gate.map(PathBuf::from) else {
+        return;
+    };
+    let waiting = gate.with_extension("waiting");
+    let (Some(folder), Some(from), Some(to)) =
+        (gate.parent(), gate.file_name(), waiting.file_name())
+    else {
+        return;
+    };
+    if rename_within(folder, Path::new(from), Path::new(to)).is_ok() {
+        while waiting.exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// Creates or truncates the file at `path`, owner-only (`0600` on Unix) even when it was not.
+pub fn create_private(path: &Path) -> io::Result<fs::File> {
+    let file = fs::File::create(path)?;
+    if let Some(perms) = permissions(Privacy::Private) {
+        file.set_permissions(perms)?;
+    }
+    Ok(file)
+}
+
+/// Replaces `to` with a copy of `from`, each file keeping its mode; a missing `from` leaves `to`
+/// absent. A link to a file arrives as a plain file with its target's bytes and mode, so a
+/// person's linked hooks still run in the copy; any other link is left out, so the copy holds none.
+pub fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+    remove_any(to)?;
+    match fs::symlink_metadata(from) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(_) => copy_folder(from, to),
+    }
+}
+
+fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        if entry.file_type()?.is_dir() {
+            copy_folder(&src, &dst)?;
+        } else if fs::metadata(&src).is_ok_and(|m| m.is_file()) {
+            fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether `a` and `b` hold the same names, and each file the same bytes and mode. A link is a
+/// difference: a copy made by `copy_tree` holds none.
+pub fn same_tree(a: &Path, b: &Path) -> io::Result<bool> {
+    let (ma, mb) = (fs::symlink_metadata(a)?, fs::symlink_metadata(b)?);
+    if ma.is_dir() && mb.is_dir() {
+        let names = |p: &Path| -> io::Result<Vec<_>> {
+            let mut names = fs::read_dir(p)?
+                .map(|e| e.map(|e| e.file_name()))
+                .collect::<io::Result<Vec<_>>>()?;
+            names.sort();
+            Ok(names)
+        };
+        let here = names(a)?;
+        if here != names(b)? {
+            return Ok(false);
+        }
+        for name in here {
+            if !same_tree(&a.join(&name), &b.join(&name))? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    Ok(ma.is_file()
+        && mb.is_file()
+        && ma.permissions() == mb.permissions()
+        && fs::read(a)? == fs::read(b)?)
 }
 
 /// Moves `rel` under `archive_dir`, keeping its relative path and adding `-1`, `-2` on a clash.

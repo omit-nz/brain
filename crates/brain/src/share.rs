@@ -18,7 +18,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::daemon;
-use crate::import::wait_at_gate;
+use brain_platform::fs::wait_at_gate;
 
 pub const REQUESTS: &str = "requests";
 pub const REQUEST: &str = "share.json";

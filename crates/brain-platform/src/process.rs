@@ -3,7 +3,8 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command};
+use std::sync::{Mutex, PoisonError};
 
 /// Runs `program` with `args` in place of this process, so whoever started this one (an AI app
 /// speaking MCP over stdin and stdout) talks to `program` directly. On Unix the process image is
@@ -31,6 +32,16 @@ pub fn replace_with(program: &Path, args: &[OsString], envs: &[(&str, OsString)]
             Err(e) => e,
         }
     }
+}
+
+/// Starts `command` while no other `spawn_alone` starts one. Off Linux a pipe is made open to
+/// every child and only then closed to them, so a child starting on another thread could hold
+/// this one's pipes open for as long as it runs: a source's output past its time limit, or the
+/// answer of a window until a source ends.
+pub fn spawn_alone(command: &mut Command) -> io::Result<Child> {
+    static SPAWN: Mutex<()> = Mutex::new(());
+    let _starting = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+    command.spawn()
 }
 
 /// Whether the reader at the other end of `fd`, a pipe this process writes, has gone, asked

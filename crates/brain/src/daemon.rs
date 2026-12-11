@@ -30,7 +30,6 @@ use notify::{EventKind, EventKindMask, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, NoCache};
 
 use crate::config::Config;
-use crate::import::wait_at_gate;
 use crate::import::{self, Archive, Followed, Written};
 use crate::memory_trim::Trimmer;
 use crate::out::terminal;
@@ -38,6 +37,7 @@ use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
 use crate::{gaps, hours_bridge, hours_cmd, plugin, slips, usage};
+use brain_platform::fs::wait_at_gate;
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
