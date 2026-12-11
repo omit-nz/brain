@@ -17,28 +17,51 @@ use brain_index::activity::Activity;
 use brain_index::owners::{Begun, GRACE, How, Owner, RUN_LIMIT, SLOTS};
 use brain_index::store::Store;
 use brain_note::Vault;
-use brain_platform::clock::Clock;
+use brain_platform::clock::{Clock, day_start};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, create_private, is_folder};
 use brain_platform::group::{self, Ended, Group};
 use jiff::tz::TimeZone;
 
-use super::{PROMPT, brain_key, eligible, run_lock, tree};
+use super::{Check, PROMPT, brain_key, check, run_lock, start_all_waiting, tree, waiting};
 use crate::config::Config;
 use crate::daemon::test_ms;
-use crate::{machine, room};
+use crate::{daemon, machine};
 
 /// The most of a run's output its log keeps.
 const LOG_CAP: u64 = 1 << 20;
 
 /// Runs `room`'s owner once, when a post waits for it and the limits allow. Every way it ends
-/// without starting the command is quiet; a run that started is recorded however it ends.
+/// without starting the command is quiet; a run that started is recorded however it ends, and
+/// once its locks are freed, while the daemon runs, every owned room is checked again, so posts
+/// that came during it, or an owner held back for a slot, start with no wait.
 pub fn main(dirs: &Dirs, room: &str, clock: &dyn Clock) -> anyhow::Result<()> {
+    let vault = Vault::open(&Config::load(dirs)?.vault)?;
+    let mut began = false;
+    let ran = once(dirs, &vault, room, clock, &mut began);
+    let next = if began && daemon::running(dirs) {
+        start_all_waiting(dirs, &vault, clock.now(), &std::env::current_exe()?)
+    } else {
+        Ok(())
+    };
+    ran.and(next)
+}
+
+fn once(
+    dirs: &Dirs,
+    vault: &Vault,
+    room: &str,
+    clock: &dyn Clock,
+    began: &mut bool,
+) -> anyhow::Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     group::on_term(stop.clone())?;
     let Some(_run) = Lock::try_acquire(&run_lock(&dirs.data, room))? else {
         return Ok(());
     };
+    if check(dirs, vault, room, clock.now())? != Check::Go {
+        return Ok(());
+    }
     let Some(owner) = Store::open(&dirs.data)?
         .owners()?
         .into_iter()
@@ -46,9 +69,8 @@ pub fn main(dirs: &Dirs, room: &str, clock: &dyn Clock) -> anyhow::Result<()> {
     else {
         return Ok(());
     };
-    let vault = Vault::open(&Config::load(dirs)?.vault)?;
     let machine = machine::id(&dirs.data)?;
-    let listed = waiting(&vault, &dirs.data, &owner, &machine)?;
+    let listed = waiting(vault, &dirs.data, &owner, &machine)?;
     let Some(newest) = listed.last() else {
         return Ok(());
     };
@@ -58,8 +80,8 @@ pub fn main(dirs: &Dirs, room: &str, clock: &dyn Clock) -> anyhow::Result<()> {
     let grace = test_ms("BRAIN_TEST_OWNER_GRACE_MS").unwrap_or(GRACE);
     let activity = Activity::open(&dirs.data.join("activity.db"))?;
     let now = clock.now();
-    let day_start = clock.today().to_zoned(TimeZone::system())?.timestamp();
-    let (begun, stale) = activity.begin_run(room, newest, now, day_start)?;
+    let day = day_start(now, &TimeZone::system());
+    let (begun, stale) = activity.begin_run(room, newest, now, day)?;
     // A killed owner-run's command may still run: stopped, unless its group id is another's now.
     let stopped = stale.into_iter().try_for_each(|(pgid, started)| {
         if group::start_time(pgid)?.as_deref() == Some(started.as_str()) {
@@ -70,6 +92,7 @@ pub fn main(dirs: &Dirs, room: &str, clock: &dyn Clock) -> anyhow::Result<()> {
     let Begun::Run { id } = begun else {
         return stopped;
     };
+    *began = true;
     let mut log = None;
     let ran = stopped.and_then(|()| {
         let path = dirs.data.join("owners").join(format!("{room}.log"));
@@ -86,7 +109,7 @@ pub fn main(dirs: &Dirs, room: &str, clock: &dyn Clock) -> anyhow::Result<()> {
         let (how, exit) = match run.command(&owner, &ready, env, log)? {
             Ended::Exited(Some(0)) => {
                 // Only what the run was started for: a post may share its second with one listed.
-                let left = waiting(&vault, &dirs.data, &owner, &machine)?;
+                let left = waiting(vault, &dirs.data, &owner, &machine)?;
                 let done = !left.iter().any(|name| listed.contains(name));
                 (if done { How::Done } else { How::Unseen }, Some(0))
             }
@@ -122,24 +145,10 @@ pub fn main(dirs: &Dirs, room: &str, clock: &dyn Clock) -> anyhow::Result<()> {
     unsaid.map_or(Ok(()), Err)
 }
 
-/// The file names of the posts waiting for `owner`, oldest first.
-fn waiting(
-    vault: &Vault,
-    data: &Path,
-    owner: &Owner,
-    machine: &str,
-) -> anyhow::Result<Vec<String>> {
-    Ok(room::unseen(vault, data, &owner.room, &owner.reader)?
-        .into_iter()
-        .filter(|p| p.read.as_ref().is_ok_and(|m| eligible(m, owner, machine)))
-        .map(|p| p.file)
-        .collect())
-}
-
 /// One of the machine's run slots, if one is free.
 pub fn slot(data: &Path) -> anyhow::Result<Option<Lock>> {
     for n in 0..SLOTS {
-        let path = data.join("owners").join(format!("slot-{n}.lock"));
+        let path = super::slot_lock(data, n);
         if let Some(lock) = Lock::try_acquire(&path).with_context(|| path.display().to_string())? {
             return Ok(Some(lock));
         }

@@ -872,3 +872,41 @@ fn a_named_room_read_marks_nothing_seen() {
         "{new}"
     );
 }
+
+#[test]
+fn a_hop_posts_ask_to_an_owner_raises_no_slip() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    super::owners::turn_owners_on(&h);
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    brain_index::store::Store::open(&h.home.path().join("data"))
+        .unwrap()
+        .set_owner(&brain_index::owners::Owner {
+            room: "lane-ana".into(),
+            reader: "ana".into(),
+            name_key: "ana".into(),
+            folder: "/work/app".into(),
+            repo: "/work/app/.git".into(),
+            start: vec!["/bin/echo".into()],
+            env: Default::default(),
+            declared: START.parse().unwrap(),
+        })
+        .unwrap();
+    let hop = h
+        .brain()
+        .env("BRAIN_OWNER_HOP", "1")
+        .args(["--now", FIRST, "room", "post", "--room", "lane-bo"])
+        .args([
+            "--as",
+            "bo [c4e2a9]",
+            "For ana, from a run: the export is in.",
+        ])
+        .output()
+        .unwrap();
+    assert!(hop.status.success(), "{hop:?}");
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    // The same ask from no run is raised.
+    ask(&h, SECOND, "For ana, from bo: next job.");
+    assert_eq!(tick(&h, "2026-12-06T07:24:37Z").trim(), "1 slip posted");
+}

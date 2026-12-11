@@ -2,7 +2,7 @@
 //! watches the vault and brings the index up to date after any change that can matter, so a
 //! saved note is searchable seconds later. `brain index` and `brain import` defer to it.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -61,6 +61,8 @@ const REQUESTS_EVERY: Duration = Duration::from_secs(1);
 const BATCH_APART: Duration = Duration::from_secs(1);
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 const BRIDGE_EVERY: Duration = Duration::from_secs(3600);
+/// How often every owned room is checked, so a start missed while the daemon was down happens.
+const OWNERS_EVERY: Duration = Duration::from_secs(600);
 
 pub fn writer_lock(dirs: &Dirs) -> PathBuf {
     dirs.data.join(brain_index::files::WRITER_LOCK)
@@ -637,6 +639,8 @@ fn serve(
     let mut last_slips: Option<Instant> = None;
     let mut slipping: Option<JoinHandle<()>> = None;
     let slips_every = test_ms("BRAIN_TEST_SLIPS_EVERY_MS").unwrap_or(slips::EVERY);
+    // Started on the first turn that finds owners on, so turning them on needs no restart.
+    let mut owners_feed: Option<mpsc::Sender<String>> = None;
     // Kept from one recheck to the next, so each asks the cross-encoder only for what is new.
     let scores = Arc::new(Mutex::new(Scores::default()));
     let mut last_send: Option<Instant> = None;
@@ -915,6 +919,9 @@ fn serve(
             let (provider, clock, scores) = (provider.clone(), clock.clone(), scores.clone());
             rechecking = Some(recheck(&dirs.data, &store, provider, clock, scores));
         }
+        if owners_feed.is_none() && Config::load(dirs).is_ok_and(|c| c.owners.enabled) {
+            owners_feed = Some(start_owners(dirs, &vault.root, clock.clone()));
+        }
         if last_slips.is_none_or(|t: Instant| t.elapsed() >= slips_every)
             && slipping.as_ref().is_none_or(JoinHandle::is_finished)
         {
@@ -954,6 +961,15 @@ fn serve(
             if matters(&vault.root, event) {
                 due = true;
                 routine = false;
+            }
+            if let (Some(feed), Ok(happened)) = (&owners_feed, event) {
+                for room in happened
+                    .iter()
+                    .flat_map(|e| &e.paths)
+                    .filter_map(|p| room_of(&vault.root, p))
+                {
+                    let _ = feed.send(room);
+                }
             }
         }
     }
@@ -1040,6 +1056,59 @@ fn recheck(
             Err(e) => eprintln!("{}", terminal(&format!("recheck failed: {e:#}"))),
         }
     })
+}
+
+/// The room anything at `path` is in: a check of a room with nothing new starts nothing.
+fn room_of(root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root.join(room::ROOMS)).ok()?;
+    Some(rel.components().next()?.as_os_str().to_str()?.to_string())
+}
+
+/// Starts owners beside the daemon's loop: one room at a time from `feed`, every owned room each
+/// `OWNERS_EVERY` and once at the start, so no save waits on a check.
+fn start_owners(dirs: &Dirs, root: &Path, clock: Arc<dyn Clock>) -> mpsc::Sender<String> {
+    let (feed, rooms) = mpsc::channel::<String>();
+    let (dirs, root) = (dirs.clone(), root.to_path_buf());
+    let every = test_ms("BRAIN_TEST_OWNERS_BACKSTOP_MS").unwrap_or(OWNERS_EVERY);
+    std::thread::spawn(move || {
+        let mut next = Instant::now();
+        let mut said = None;
+        loop {
+            let mut waiting = BTreeSet::new();
+            match rooms.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                Ok(room) => {
+                    waiting.insert(room);
+                    waiting.extend(rooms.try_iter());
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            let all = Instant::now() >= next;
+            if all {
+                next = Instant::now() + every;
+            }
+            let started = Vault::open(&root).and_then(|vault| {
+                let brain = std::env::current_exe()?;
+                if all {
+                    return owners::start_all_waiting(&dirs, &vault, clock.now(), &brain);
+                }
+                waiting.iter().try_for_each(|room| {
+                    owners::start_if_waiting(&dirs, &vault, room, clock.now(), &brain).map(drop)
+                })
+            });
+            // A check that keeps failing is said once, until it fails another way; a store being
+            // updated is no failure.
+            let now_said = started
+                .err()
+                .filter(|e| !e.is::<Updating>())
+                .map(|e| format!("owners: {e:#}"));
+            if now_said.is_some() && now_said != said && is_folder(&root) {
+                eprintln!("{}", terminal(now_said.as_deref().unwrap_or_default()));
+            }
+            said = now_said;
+        }
+    });
+    feed
 }
 
 /// Raises the asks nobody was shown beside the daemon's loop: a tick reads a week of rooms and

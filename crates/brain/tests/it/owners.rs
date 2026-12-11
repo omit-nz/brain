@@ -1539,23 +1539,34 @@ echo ran >> '{o}/ran'
 
         #[test]
         fn a_run_over_the_days_limit_starts_nothing_and_is_recorded_once() {
-            let r = Run::ready();
-            r.owner_run();
-            fs::remove_file(r.out().join("ran")).unwrap();
-            let at = jiff::Timestamp::from_second(now().as_second())
+            // Local noon, with every row an hour or more before it: no burst limit decides it.
+            let noon = now()
+                .to_zoned(jiff::tz::TimeZone::system())
+                .date()
+                .at(12, 0, 0, 0)
+                .to_zoned(jiff::tz::TimeZone::system())
                 .unwrap()
-                .to_string();
+                .timestamp();
+            let at = |secs: i64| {
+                jiff::Timestamp::from_second(noon.as_second() - secs)
+                    .unwrap()
+                    .to_string()
+            };
+            let r = Run::ready();
+            r.command().args(["--now", &at(3600)]).output().unwrap();
+            assert_eq!(r.how(), "done");
+            fs::remove_file(r.out().join("ran")).unwrap();
             let db = r.activity();
             for _ in 1..10 {
                 db.execute(
                     "INSERT INTO runs(room, started, how, newest) VALUES ('app', ?1, 'done', 'x')",
-                    [&at],
+                    [&at(2 * 3600)],
                 )
                 .unwrap();
             }
             for text in ["one more", "and another"] {
                 r.post(text);
-                r.owner_run();
+                r.command().args(["--now", &at(0)]).output().unwrap();
             }
             let over: Vec<_> = r.rows().into_iter().filter(|r| r.0 == "over_day").collect();
             assert_eq!(over.len(), 1, "{:?}", r.rows());
@@ -1696,12 +1707,20 @@ echo ran >> '{o}/ran'
             assert!(out.status.success(), "{out:?}");
             assert_eq!(r.how(), "done");
             let db = r.activity();
-            let site: u32 = db
-                .query_row("SELECT count(*) FROM runs WHERE room = 'site'", [], |r| {
+            let site = || -> u32 {
+                db.query_row("SELECT count(*) FROM runs WHERE room = 'site'", [], |r| {
                     r.get(0)
                 })
-                .unwrap();
-            assert_eq!(site, 0);
+                .unwrap()
+            };
+            // A start would be a process of its own: give it the time it takes.
+            std::thread::sleep(Duration::from_secs(2));
+            assert_eq!(site(), 0);
+            // With the daemon running, the same end starts site's run.
+            let _daemon = daemon_lock(&r.h);
+            r.post("and again");
+            r.owner_run();
+            until("site's run", || site() == 1, String::new);
         }
 
         #[test]
@@ -1758,6 +1777,7 @@ echo ran >> '{o}/ran'
             other.wait().unwrap();
         }
 
+        mod start;
         mod tree;
 
         fn stopped_by(sig: &str) {

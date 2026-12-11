@@ -258,6 +258,10 @@ enum Command {
     /// Run a room's owner once, for the posts waiting for it: what the owners thread starts.
     #[command(hide = true)]
     OwnerRun { room: String },
+    /// Check a room's owner once, as the owners thread does, start its run if it may, and say
+    /// what the check found.
+    #[command(hide = true)]
+    OwnerStart { room: String },
     #[command(hide = true)]
     ReleaseVerify { archive: PathBuf },
     /// Print the folder an install lives in, for scripts/install.sh.
@@ -691,6 +695,13 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
         Command::OwnerRun { room } => crate::owners::run::main(dirs, &room, &*clock),
+        Command::OwnerStart { room } => {
+            let vault = Vault::open(&Config::load(dirs)?.vault)?;
+            let exe = std::env::current_exe()?;
+            let found = crate::owners::start_if_waiting(dirs, &vault, &room, clock.now(), &exe)?;
+            println!("{found:?}");
+            Ok(())
+        }
         Command::Listen => crate::push::listen(dirs, &*clock, &mut std::io::stdout().lock()),
         Command::Slips { json, action } => slips_cmd(dirs, &*clock, json, action),
         Command::Clients { action } => {

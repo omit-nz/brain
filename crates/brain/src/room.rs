@@ -18,8 +18,9 @@ use sha2::{Digest, Sha256};
 
 use crate::asks;
 use crate::capture::slug;
-use crate::machine;
+use crate::config::Config;
 use crate::slips;
+use crate::{machine, owners};
 
 pub const DEFAULT_ROOM: &str = "squads";
 pub(crate) const ROOMS: &str = "rooms";
@@ -116,6 +117,9 @@ pub fn post(
     check_room(room)?;
     check_name(author)?;
     let data = &dirs.data;
+    // A config that does not load turns no owner on: the post routes as it always did.
+    let on = Config::load(dirs).is_ok_and(|c| c.owners.enabled);
+    let owners = owners::stored(data, on)?;
     let mut homes: Vec<String> = Vec::new();
     let names = asks::addressees(text, me);
     // Read once a post, not once an addressee; a post with none reads nothing.
@@ -123,6 +127,13 @@ pub fn post(
         .then(|| asks::Readers::load(vault, data))
         .transpose()?;
     for name in &names {
+        // An owner reads its own room, and a run starts there: it is never too long unread.
+        if let Some(o) = owners.iter().find(|o| o.name_key == *name) {
+            if o.room != room && !homes.contains(&o.room) {
+                homes.push(o.room.clone());
+            }
+            continue;
+        }
         let readings = readers
             .as_ref()
             .map(|r| r.of(data, name))
@@ -150,7 +161,12 @@ pub fn post(
         }
     }
     let machine = machine::id(data)?;
-    let hop: &[(&str, &str)] = if std::env::var_os("BRAIN_OWNER_HOP").is_some() {
+    // A run's post carries its hop even where its agent's tool dropped the environment.
+    let running = owners.iter().any(|o| {
+        asks::name(&o.reader) == asks::name(author)
+            && Lock::is_held(&owners::run_lock(data, &o.room))
+    });
+    let hop: &[(&str, &str)] = if running || std::env::var_os("BRAIN_OWNER_HOP").is_some() {
         &[(HOP, "1")]
     } else {
         &[]
