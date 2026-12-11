@@ -48,7 +48,8 @@ pub fn main(dirs: &Dirs, room: &str, clock: &dyn Clock) -> anyhow::Result<()> {
     };
     let vault = Vault::open(&Config::load(dirs)?.vault)?;
     let machine = machine::id(&dirs.data)?;
-    let Some(newest) = waiting(&vault, &dirs.data, &owner, &machine, None)?.pop() else {
+    let listed = waiting(&vault, &dirs.data, &owner, &machine)?;
+    let Some(newest) = listed.last() else {
         return Ok(());
     };
     let Some(_slot) = slot(&dirs.data) else {
@@ -58,7 +59,7 @@ pub fn main(dirs: &Dirs, room: &str, clock: &dyn Clock) -> anyhow::Result<()> {
     let activity = Activity::open(&dirs.data.join("activity.db"))?;
     let now = clock.now();
     let day_start = clock.today().to_zoned(TimeZone::system())?.timestamp();
-    let (begun, stale) = activity.begin_run(room, &newest, now, day_start)?;
+    let (begun, stale) = activity.begin_run(room, newest, now, day_start)?;
     // A killed owner-run's command may still run: stopped, unless its group id is another's now.
     for (pgid, started) in stale {
         if group::start_time(pgid)?.as_deref() == Some(started.as_str()) {
@@ -77,15 +78,10 @@ pub fn main(dirs: &Dirs, room: &str, clock: &dyn Clock) -> anyhow::Result<()> {
     };
     let (how, exit) = match run.command(&owner, &mut log) {
         Ok(Ended::Exited(Some(0))) => {
-            let left = waiting(&vault, &dirs.data, &owner, &machine, Some(&newest))?;
-            (
-                if left.is_empty() {
-                    How::Done
-                } else {
-                    How::Unseen
-                },
-                Some(0),
-            )
+            // Only what the run was started for: a post may share its second with one listed.
+            let left = waiting(&vault, &dirs.data, &owner, &machine)?;
+            let done = !left.iter().any(|name| listed.contains(name));
+            (if done { How::Done } else { How::Unseen }, Some(0))
         }
         Ok(Ended::Exited(code)) => (How::Failed, code),
         Ok(Ended::TimedOut) => (How::TimedOut, None),
@@ -98,17 +94,15 @@ pub fn main(dirs: &Dirs, room: &str, clock: &dyn Clock) -> anyhow::Result<()> {
     activity.end_run(id, how, exit, clock.now())
 }
 
-/// The file names of the posts waiting for `owner`, oldest first, up to `upto` when given.
+/// The file names of the posts waiting for `owner`, oldest first.
 fn waiting(
     vault: &Vault,
     data: &Path,
     owner: &Owner,
     machine: &str,
-    upto: Option<&str>,
 ) -> anyhow::Result<Vec<String>> {
     Ok(room::unseen(vault, data, &owner.room, &owner.reader)?
         .into_iter()
-        .filter(|p| upto.is_none_or(|upto| p.file.as_str() <= upto))
         .filter(|p| p.read.as_ref().is_ok_and(|m| eligible(m, owner, machine)))
         .map(|p| p.file)
         .collect())
@@ -255,7 +249,7 @@ mod tests {
             "--x={room}/{as}",
             "{prompt}",
             "Edit({copy}/AGENTS.md)",
-            "{other}",
+            "{other}-{room}",
         ]
         .map(String::from)
         .into();
@@ -268,7 +262,7 @@ mod tests {
         );
         assert!(!filled[1].contains('{'), "{}", filled[1]);
         assert_eq!(filled[2], "Edit(/c/copy/AGENTS.md)");
-        assert_eq!(filled[3], "{other}");
+        assert_eq!(filled[3], "{other}-app");
         let filled = fill(&start, "app", "x{copy}", Path::new("/c/copy"));
         assert_eq!(filled[0], "--x=app/x{copy}");
         assert!(filled[1].contains("as x{copy}."), "{}", filled[1]);

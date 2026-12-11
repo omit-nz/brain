@@ -1164,7 +1164,7 @@ what=$(cat '{o}/do' 2>/dev/null)
 case "$what" in
   sleep) sleep 60 ;;
   fail) exit 3 ;;
-  print) head -c 3145728 /dev/zero | tr '\000' a ;;
+  print) head -c 3145728 /dev/zero | tr '\000' a && touch '{o}/printed' ;;
   late) env -u BRAIN_OWNER_HOP '{brain}' room post --room app --as ana 'one more' > /dev/null ;;
   child) sleep 60 & echo $! > '{o}/child' ;;
   setsid) python3 -c 'import os,time; os.setsid(); time.sleep(30)' & echo $! > '{o}/child' ;;
@@ -1565,7 +1565,23 @@ echo ran >> '{o}/ran'
             assert_eq!(r.how(), "failed");
             let log = fs::read_to_string(r.log()).unwrap();
             assert!(log.contains("the folder is gone"), "{log}");
+            // A file left where the folder was is no folder either.
+            fs::write(&sub, "").unwrap();
+            r.post("again");
+            r.owner_run();
+            assert_eq!(r.how(), "failed");
+            let log = fs::read_to_string(r.log()).unwrap();
+            assert!(log.contains("the folder is gone"), "{log}");
             assert!(!r.ran());
+        }
+
+        #[test]
+        fn a_run_takes_the_free_slot() {
+            let r = Run::ready();
+            let _held = r.lock("slot-1.lock");
+            r.owner_run();
+            assert!(r.ran());
+            assert_eq!(r.how(), "done");
         }
 
         #[test]
@@ -1621,6 +1637,7 @@ echo ran >> '{o}/ran'
             let meta = fs::metadata(r.log()).unwrap();
             assert_eq!(meta.len(), 1_048_576);
             assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+            assert!(r.out().join("printed").exists(), "the output was cut short");
             assert_eq!(r.how(), "done");
         }
 
