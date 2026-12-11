@@ -127,12 +127,13 @@ def run(cases, last, candidate, index=INDEXED, runtime=True, args=None, due=({},
             names = ("store.db",)
         elif layout in ("brain", "brain_with_stubs"):
             vault = os.path.realpath(root / "vault")
-            table(data / "brain.db", "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)",
-                  "INSERT INTO meta VALUES ('schema_version', '1')",
-                  "CREATE TABLE vaults (id TEXT PRIMARY KEY, path TEXT)",
-                  "CREATE TABLE sources (vault TEXT, path TEXT)",
-                  f"INSERT INTO vaults VALUES ('v', '{vault}')",
-                  f"INSERT INTO sources VALUES ('v', '{vault}')")
+            with sqlite3.connect(data / "brain.db") as db:
+                db.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+                db.execute("INSERT INTO meta VALUES ('schema_version', '1')")
+                db.execute("CREATE TABLE vaults (id TEXT PRIMARY KEY, path TEXT)")
+                db.execute("CREATE TABLE sources (vault TEXT, path TEXT)")
+                db.execute("INSERT INTO vaults VALUES ('v', ?)", [vault])
+                db.execute("INSERT INTO sources VALUES ('v', ?)", [vault])
             table(data / "cache.db", "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)",
                   "INSERT INTO meta VALUES ('vault', 'v')")
             names = ("brain.db", "cache.db")
