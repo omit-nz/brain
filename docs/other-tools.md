@@ -10,26 +10,35 @@ Use your brain from OpenAI's tools as well as from Claude. Your notes stay where
 brain connect codex
 ```
 
-It registers brain with the Codex CLI and changes nothing else; start a new session afterwards. On 0.8.0, run `codex mcp add brain -- "$(command -v brain)" mcp --door other` instead.
+It runs Codex's own `codex mcp remove brain` and `codex mcp add`, so it replaces a server named `brain` that you added yourself, and a `BRAIN_HOME`, `XDG_DATA_HOME` or `XDG_CONFIG_HOME` you have set goes into the entry. Start a new session afterwards. On 0.8.0, run `codex mcp add brain -- "$HOME/.local/bin/brain" mcp --door other` instead; it carries none of those variables.
 
-Tried with Codex CLI 0.175.0 signed in to ChatGPT: asked a question without naming brain, it searched and answered from the note, with no approval prompt.
+Tried with Codex CLI 0.175.0 signed in to ChatGPT: asked a question without naming brain, it searched and answered from the note, in a run that would have rejected an approval prompt.
 
 ## ChatGPT
 
-You need a ChatGPT plan that allows a custom MCP server. OpenAI's help page names Business, Enterprise and Edu. This was tried on Business, in the web app, and on no other plan.
+You need a ChatGPT plan that allows a custom MCP server. OpenAI's help page names Business, Enterprise and Edu, and in a Business workspace only an owner or admin can add one. This was tried on Business, in the web app, and on no other plan.
 
-ChatGPT runs on OpenAI's servers, so it reaches brain through OpenAI's [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). `tunnel-client`, OpenAI's program, runs on your computer and connects out. Nothing listens for incoming connections.
+ChatGPT runs on OpenAI's servers, so it reaches brain through OpenAI's [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). `tunnel-client`, OpenAI's program, runs on your computer and connects out, so nothing on your computer is open to the internet. It does serve a status and log page to your own computer only.
 
 1. On platform.openai.com, under organization settings, make a tunnel and link it to your ChatGPT workspace.
 2. Make an API key set to Restricted, with Tunnels: Read and Use, and nothing else.
-3. Install `tunnel-client`, put the key in `CONTROL_PLANE_API_KEY`, and leave this running:
+3. Install `tunnel-client`. Save the key in a file only you can read; on a Mac, copy the key, then run:
+
+   ```bash
+   (umask 077; pbpaste > ~/.openai-tunnel-key)
+   ```
+
+   Then leave this running:
 
    ```bash
    tunnel-client run \
      --control-plane.tunnel-id tunnel_... \
-     --control-plane.api-key env:CONTROL_PLANE_API_KEY \
-     --mcp.command "/usr/bin/env -u CONTROL_PLANE_API_KEY $(command -v brain) mcp --door other"
+     --control-plane.api-key "file:$HOME/.openai-tunnel-key" \
+     --mcp.command "'$HOME/.local/bin/brain' mcp --door other" \
+     --health.listen-addr 127.0.0.1:0
    ```
+
+   Without the last line the status page sits on port 8080.
 
 4. In ChatGPT, under Plugins, add a custom MCP server. Choose Tunnel, pick yours, set authentication to none, and leave it unpublished.
 5. Under Settings, Personalization, Custom instructions, add this below anything already there:
@@ -45,11 +54,11 @@ ChatGPT runs on OpenAI's servers, so it reaches brain through OpenAI's [Secure M
 
 Step 5 is not optional if you want ChatGPT to save. Without it, "remember that..." went to ChatGPT's own memory and brain got nothing. Turning ChatGPT's memory off is not needed, though it keeps everything in one place.
 
-With step 5, each tried once, in a new chat that did not name brain: a question was answered from a note, "remember that..." was saved, and a decision said in passing was offered for saving and not written until agreed. Your own instructions may pull against the block, and a model can still miss.
+Each tried once, in a new chat that did not name brain: a question was answered from a note (before step 5 was added); with step 5, "remember that..." was saved, and a decision said in passing was offered for saving with nothing written. Your own instructions may pull against the block, and a model can still miss.
 
 ## What leaves, and who can reach it
 
-- **What leaves.** What a tool call returns (the notes that match, up to 32,000 bytes a reply) goes to OpenAI, as anything typed into ChatGPT does, and so does what ChatGPT hands brain to save. For ChatGPT it travels through OpenAI's tunnel. No server of omit's is involved.
-- **Who can reach it.** Codex: whoever is logged in to the computer. ChatGPT: brain asks for no sign in of its own, so whoever can use the tunnel or the plugin can search your notes. Link the tunnel only to your own organization and workspace, keep the key private, and do not publish the plugin to a workspace with other people in it.
-- **When it works.** While the computer is awake and `tunnel-client` is running. Closing its window, logging out or sleep ends it; brain does not start it for you.
+- **What leaves.** What a tool call returns (matching notes, and where those are on, past sessions, room posts, clients and hours; up to 32,000 bytes a reply) goes to OpenAI, as anything typed into ChatGPT does, and so does what ChatGPT hands brain to save. For ChatGPT it travels through OpenAI's tunnel. No server of omit's is involved.
+- **Who can reach it.** Codex: whoever is logged in to the computer. ChatGPT: brain asks for no sign in of its own, so whoever can use the tunnel or the plugin can read your notes and change what brain holds: save, correct, post and stop sharing. ChatGPT's approval prompt goes to whoever is asking, not to you. Leaving the plugin unpublished may not be enough, since the tunnel belongs to the organization and workspace. Use this only where you are the one person with Tunnels Use and the right to add a custom server, and keep the key private.
+- **When it works.** While the computer is awake and `tunnel-client` is running. Closing its window or logging out stops it; brain does not start it for you.
 - **What OpenAI does with an answer.** Its pages do not say, for a custom server, whether answers are kept or trained on beyond your training data preferences.
