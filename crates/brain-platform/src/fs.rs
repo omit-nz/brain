@@ -356,10 +356,14 @@ pub fn create_private(path: &Path) -> io::Result<fs::File> {
 /// person's linked hooks still run in the copy; any other link is left out, so the copy holds none.
 pub fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     remove_any(to)?;
-    match fs::symlink_metadata(from) {
+    match fs::metadata(from) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
-        Ok(_) => copy_folder(from, to),
+        Ok(meta) if meta.is_dir() => copy_folder(from, to),
+        Ok(_) => Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("{} is not a folder", from.display()),
+        )),
     }
 }
 
@@ -377,10 +381,17 @@ fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether `a` and `b` hold the same names, and each file the same bytes and mode. A link is a
-/// difference: a copy made by `copy_tree` holds none.
+/// Whether `a` and `b` hold the same names, and each file the same bytes and mode; two missing
+/// folders are the same. A link is a difference: a copy made by `copy_tree` holds none.
 pub fn same_tree(a: &Path, b: &Path) -> io::Result<bool> {
-    let (ma, mb) = (fs::symlink_metadata(a)?, fs::symlink_metadata(b)?);
+    let meta = |p: &Path| match fs::symlink_metadata(p) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        found => found.map(Some),
+    };
+    let (ma, mb) = match (meta(a)?, meta(b)?) {
+        (Some(ma), Some(mb)) => (ma, mb),
+        (ma, mb) => return Ok(ma.is_none() && mb.is_none()),
+    };
     if ma.is_dir() && mb.is_dir() {
         let names = |p: &Path| -> io::Result<Vec<_>> {
             let mut names = fs::read_dir(p)?

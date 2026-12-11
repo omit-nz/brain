@@ -103,8 +103,10 @@ mod unix {
         ));
         g.stop(GRACE).unwrap();
         assert!(gone_soon(child), "the child is left");
-        let mut rest = Vec::new();
-        out.read_to_end(&mut rest).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(out.read_to_end(&mut Vec::new()).is_ok()));
+        let ended = rx.recv_timeout(Duration::from_secs(1));
+        assert_eq!(ended, Ok(true), "the output never reached its end");
     }
 
     #[test]
@@ -216,9 +218,58 @@ mod unix {
         // A locale that names days in French on this computer, set by a run, changes nothing.
         unsafe { std::env::set_var("LC_ALL", "fr_FR.UTF-8") };
         assert_eq!(start_time(pid).unwrap(), first);
+        // Nor does a laptop's time zone moving between two runs.
+        unsafe { std::env::set_var("TZ", "Pacific/Auckland") };
+        let here = start_time(pid).unwrap();
+        unsafe { std::env::set_var("TZ", "America/New_York") };
+        assert_eq!(start_time(pid).unwrap(), here);
         stop_group(pid, GRACE).unwrap();
         assert!(gone_soon(pid));
         assert_eq!(start_time(pid).unwrap(), None);
+    }
+
+    #[test]
+    fn stop_group_takes_a_group_whose_leader_is_unreaped() {
+        use std::os::unix::process::CommandExt;
+        let mut child = sh("exit 0").process_group(0).spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        stop_group(child.id() as i32, GRACE).unwrap();
+        child.wait().unwrap();
+    }
+
+    /// Only ids that signal nothing when unguarded: 0 names no group and -5 one system process
+    /// this user may not signal. An id of 1, every process the user owns, is held by the same
+    /// comparison and never run here.
+    #[test]
+    fn stop_group_refuses_a_group_id_below_two() {
+        for pgid in [0, -5] {
+            let err = stop_group(pgid, Duration::ZERO).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidInput, "{pgid}");
+        }
+    }
+
+    #[test]
+    fn same_tree_reads_a_missing_side() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        assert!(same_tree(&a, &b).unwrap());
+        fs::create_dir(&b).unwrap();
+        assert!(!same_tree(&a, &b).unwrap());
+        assert!(!same_tree(&b, &a).unwrap());
+    }
+
+    #[test]
+    fn copy_tree_of_a_file_or_a_dangling_link_makes_no_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("to");
+        let file = dir.path().join("file");
+        fs::write(&file, "").unwrap();
+        assert!(copy_tree(&file, &to).is_err());
+        assert!(!to.exists());
+        let dangling = dir.path().join("dangling");
+        symlink(dir.path().join("nowhere"), &dangling).unwrap();
+        copy_tree(&dangling, &to).unwrap();
+        assert!(!to.exists());
     }
 
     fn mode(p: &Path) -> u32 {
@@ -350,6 +401,14 @@ mod unix {
             resolve("/nope/x", &path).unwrap_err().kind(),
             ErrorKind::NotFound
         );
+        // Others may run it; this user may not.
+        let theirs = dir.path().join("theirs");
+        fs::write(&theirs, "#!/bin/sh\n").unwrap();
+        set_mode(&theirs, 0o655);
+        assert_eq!(
+            resolve(theirs.to_str().unwrap(), &path).unwrap_err().kind(),
+            ErrorKind::NotFound
+        );
         assert_eq!(
             resolve("./agent", &path).unwrap_err().kind(),
             ErrorKind::InvalidInput
@@ -367,20 +426,24 @@ mod unix {
         use std::process::Stdio;
         let done = Arc::new(AtomicBool::new(false));
         let quick_done = done.clone();
-        // Slow children start on another thread all the while, each holding whatever it inherits.
+        // Sixteen slow children start on another thread all the while, each replaced as it ends,
+        // each holding whatever it inherits.
         let slow = std::thread::spawn(move || {
-            let mut children = Vec::new();
+            let mut pool = Vec::new();
             while !quick_done.load(Ordering::SeqCst) {
-                let mut c = Command::new("sleep");
-                c.arg("3").stdout(Stdio::piped());
-                children.push(spawn_alone(&mut c).unwrap());
+                pool.retain_mut(|c: &mut std::process::Child| c.try_wait().unwrap().is_none());
+                if pool.len() < 16 {
+                    let mut c = Command::new("sleep");
+                    c.arg("1").stdout(Stdio::piped());
+                    pool.push(spawn_alone(&mut c).unwrap());
+                }
             }
-            for mut child in children {
+            for mut child in pool {
                 let _ = child.kill();
                 let _ = child.wait();
             }
         });
-        for _ in 0..50 {
+        for _ in 0..200 {
             let mut c = Command::new("true");
             c.stdout(Stdio::piped());
             let mut child = spawn_alone(&mut c).unwrap();
@@ -389,7 +452,7 @@ mod unix {
             child.stdout.take().unwrap().read_to_end(&mut out).unwrap();
             child.wait().unwrap();
             assert!(
-                started.elapsed() < Duration::from_secs(1),
+                started.elapsed() < Duration::from_millis(500),
                 "a pipe was held open"
             );
         }

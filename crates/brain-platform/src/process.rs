@@ -39,9 +39,14 @@ pub fn replace_with(program: &Path, args: &[OsString], envs: &[(&str, OsString)]
 /// this one's pipes open for as long as it runs: a source's output past its time limit, or the
 /// answer of a window until a source ends.
 pub fn spawn_alone(command: &mut Command) -> io::Result<Child> {
+    alone(|| command.spawn())
+}
+
+/// Runs `start` while no `spawn_alone` starts a child: for a start that makes its own pipe first.
+pub fn alone<T>(start: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     static SPAWN: Mutex<()> = Mutex::new(());
     let _starting = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
-    command.spawn()
+    start()
 }
 
 /// Whether the reader at the other end of `fd`, a pipe this process writes, has gone, asked

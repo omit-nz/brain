@@ -32,13 +32,17 @@ impl Group {
     #[cfg(unix)]
     pub fn start(mut command: Command) -> io::Result<Group> {
         use std::os::unix::process::CommandExt;
-        let (reader, writer) = io::pipe()?;
-        command
-            .process_group(0)
-            .stdin(std::process::Stdio::null())
-            .stdout(writer.try_clone()?)
-            .stderr(writer);
-        let child = crate::process::spawn_alone(&mut command)?;
+        // The pipe is made under the spawn lock too: off Linux it is open to every child until
+        // it is closed to them.
+        let (child, reader) = crate::process::alone(|| {
+            let (reader, writer) = io::pipe()?;
+            command
+                .process_group(0)
+                .stdin(std::process::Stdio::null())
+                .stdout(writer.try_clone()?)
+                .stderr(writer);
+            Ok((command.spawn()?, reader))
+        })?;
         Ok(Group {
             child,
             output: Some(reader),
@@ -78,11 +82,13 @@ impl Group {
     }
 
     /// Stops the group as `stop_group` does, then reaps the leader. A leader that has exited is
-    /// reaped first: macOS refuses to signal a group whose only member is an unreaped leader.
+    /// reaped before every signal, so it never stands as a member that has ended.
     pub fn stop(&mut self, grace: Duration) -> io::Result<()> {
         let pgid = self.id();
         let child = &mut self.child;
-        stop_pgid(pgid, grace, &mut || matches!(child.try_wait(), Ok(Some(_))))?;
+        stop_pgid(pgid, grace, &mut || {
+            let _ = child.try_wait();
+        })?;
         self.child.wait()?;
         Ok(())
     }
@@ -128,12 +134,11 @@ pub fn on_term(_: Arc<AtomicBool>) -> io::Result<()> {
 /// folder in it would be read from wherever the program runs, so it is refused.
 #[cfg(unix)]
 pub fn resolve(program: &str, path: &OsStr) -> io::Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     let executable = |at: &Path| -> Option<PathBuf> {
         let real = at.canonicalize().ok()?;
-        let meta = std::fs::metadata(&real).ok()?;
-        (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some(real)
+        let runs = rustix::fs::access(&real, rustix::fs::Access::EXEC_OK).is_ok();
+        (std::fs::metadata(&real).ok()?.is_file() && runs).then_some(real)
     };
     let named = Path::new(program);
     let found = if named.is_absolute() {
@@ -162,63 +167,78 @@ pub fn resolve(_: &str, _: &OsStr) -> io::Result<PathBuf> {
 }
 
 /// Stops the process group `pgid`: SIGTERM, then SIGKILL once `grace` has passed if any member is
-/// left. A group with no member left is stopped.
+/// left. A group with no member left is stopped. An id below 2 names no one group (1 is every
+/// process this user may signal), so it is refused.
 pub fn stop_group(pgid: i32, grace: Duration) -> io::Result<()> {
-    stop_pgid(pgid, grace, &mut || false)
+    stop_pgid(pgid, grace, &mut || {})
 }
 
-/// `stop_group`, with `reap` called when the system refuses the group, which macOS does when its
-/// one member is a leader that ended unreaped; `reap` says whether it reaped it, and a refusal
-/// after that is a group with no member left.
+/// `stop_group`, with `reap` called before every signal, so a leader that is this process's child
+/// and has ended is gone from the group rather than standing in it unreaped.
 #[cfg(unix)]
-fn stop_pgid(pgid: i32, grace: Duration, reap: &mut dyn FnMut() -> bool) -> io::Result<()> {
+fn stop_pgid(pgid: i32, grace: Duration, reap: &mut dyn FnMut()) -> io::Result<()> {
     use rustix::io::Errno;
     use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
-    let group = Pid::from_raw(pgid).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    // Whether a member was there to take `send`.
-    let mut sent = |send: &dyn Fn() -> rustix::io::Result<()>| match send() {
-        Ok(()) => Ok(true),
-        Err(Errno::SRCH) => Ok(false),
-        Err(Errno::PERM) if reap() => match send() {
-            Ok(()) => Ok(true),
-            Err(Errno::SRCH | Errno::PERM) => Ok(false),
+    let group = (pgid > 1)
+        .then(|| Pid::from_raw(pgid))
+        .flatten()
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, format!("{pgid} is no group"))
+        })?;
+    // Whether a member is there. macOS refuses a group whose members have all ended unreaped by
+    // their parents: they are there until reaped, and a SIGKILL refused that way has nothing left
+    // to kill.
+    let mut there = |send: &dyn Fn() -> rustix::io::Result<()>| {
+        reap();
+        match send() {
+            Ok(()) | Err(Errno::PERM) => Ok(true),
+            Err(Errno::SRCH) => Ok(false),
             Err(e) => Err(io::Error::from(e)),
-        },
-        Err(e) => Err(io::Error::from(e)),
+        }
     };
-    if !sent(&|| kill_process_group(group, Signal::TERM))? {
+    if !there(&|| kill_process_group(group, Signal::TERM))? {
         return Ok(());
     }
     let end = Instant::now() + grace;
     while Instant::now() < end {
-        if !sent(&|| test_kill_process_group(group))? {
+        if !there(&|| test_kill_process_group(group))? {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    sent(&|| kill_process_group(group, Signal::KILL))?;
+    there(&|| kill_process_group(group, Signal::KILL))?;
     Ok(())
 }
 
 #[cfg(not(unix))]
-fn stop_pgid(_: i32, _: Duration, _: &mut dyn FnMut() -> bool) -> io::Result<()> {
+fn stop_pgid(_: i32, _: Duration, _: &mut dyn FnMut()) -> io::Result<()> {
     Err(unsupported())
 }
 
-/// When process `pid` started, as `ps` prints it with `LC_ALL=C`; `None` when there is no such
-/// process. Compared only for equality, so a pid the system reused reads as another process.
+/// When process `pid` started, as `ps` prints it in the C locale and UTC, so neither a locale nor a
+/// time zone changed between two reads makes one process look like two; `None` when there is no
+/// such process. Compared only for equality, so a pid the system reused reads as another process.
 #[cfg(unix)]
 pub fn start_time(pid: i32) -> io::Result<Option<String>> {
     use std::process::Stdio;
     let mut ps = Command::new("/bin/ps");
     ps.args(["-o", "lstart=", "-p", &pid.to_string()])
         .env("LC_ALL", "C")
+        .env("TZ", "UTC0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let out = crate::process::spawn_alone(&mut ps)?.wait_with_output()?;
     let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    Ok((out.status.success() && !said.is_empty()).then_some(said))
+    match out.status.code() {
+        Some(0) if !said.is_empty() => Ok(Some(said)),
+        // `ps` says no such process by printing nothing and exiting 1.
+        Some(1) if said.is_empty() => Ok(None),
+        _ => Err(io::Error::other(format!(
+            "ps -p {pid} failed: {}",
+            out.status
+        ))),
+    }
 }
 
 #[cfg(not(unix))]
