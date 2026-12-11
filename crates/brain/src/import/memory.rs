@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use brain_index::sessions::project_under;
 use brain_note::memory_trim::{Facts, Group, is_memory};
 use brain_note::{
     Frontmatter, Kind, MAX_NOTE_BYTES, Skip, Split, Value, WITHHELD, holds_secret, text_of,
@@ -12,20 +13,38 @@ use brain_platform::fs::is_link;
 
 use super::{Source, Written, follow::source_of};
 
-/// Every memory file to import, in a stable order. A project or memory folder that is a link is
-/// skipped as one, so a tree reached twice is read once.
-/// Whether a project under `root` holds a memory file, by names alone.
-pub fn any(root: &Path) -> bool {
-    let listed = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
-    listed(root).any(|project| {
-        listed(&project.path().join("memory"))
-            .any(|file| is_memory(&file.file_name().to_string_lossy()))
+/// The folder in `left_out` that leaves out what is at `path` in the project `name`: by the
+/// project's own name, or by the project's under `from` that `path` is a link into.
+pub fn left_out_by<'a>(
+    from: &Path,
+    name: &str,
+    path: &Path,
+    left_out: &'a [PathBuf],
+) -> Option<&'a PathBuf> {
+    let behind = leads_into(from, path);
+    left_out.iter().find(|folder| {
+        project_under(name, folder)
+            || behind
+                .as_ref()
+                .is_some_and(|(project, _)| project_under(project, folder))
     })
 }
 
+/// The project under `from` whose memory `path` leads into, and what is left of the way there.
+pub(super) fn leads_into(from: &Path, path: &Path) -> Option<(String, PathBuf)> {
+    let target = path.canonicalize().ok()?;
+    let mut parts = target.strip_prefix(from).ok()?.components();
+    let project = parts.next()?.as_os_str().to_str()?.to_string();
+    (parts.next()?.as_os_str() == "memory").then(|| (project, parts.as_path().to_path_buf()))
+}
+
+/// Every memory file to import, in a stable order. A project or memory folder that is a link is
+/// skipped as one, so a tree reached twice is read once. A project under a `left_out` folder is
+/// not read.
 pub fn sources(
     root: &Path,
     dst_folder: &Path,
+    left_out: &[PathBuf],
     skipped: &mut Vec<(String, Skip)>,
 ) -> anyhow::Result<Vec<Source>> {
     let mut out = Vec::new();
@@ -40,6 +59,10 @@ pub fn sources(
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
         let dir = project.join("memory");
+        if let Some(folder) = left_out_by(&from, &name, &dir, left_out) {
+            skipped.push((format!("memory/{name}"), Skip::LeftOut(folder.clone())));
+            continue;
+        }
         if is_link(&project) || is_link(&dir) {
             skipped.push((format!("memory/{name}"), Skip::Link));
             continue;
@@ -68,7 +91,9 @@ pub fn sources(
             }
             let key = format!("memory/{name}/{fname}");
             if is_link(&file) {
-                skipped.push((key, Skip::Link));
+                let why = left_out_by(&from, &name, &file, left_out)
+                    .map_or(Skip::Link, |folder| Skip::LeftOut(folder.clone()));
+                skipped.push((key, why));
                 continue;
             }
             let mut modified = None;
@@ -95,6 +120,15 @@ pub fn sources(
         }
     }
     Ok(out)
+}
+
+/// Whether a project under `root` holds a memory file, by names alone.
+pub fn any(root: &Path) -> bool {
+    let listed = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
+    listed(root).any(|project| {
+        listed(&project.path().join("memory"))
+            .any(|file| is_memory(&file.file_name().to_string_lossy()))
+    })
 }
 
 fn kind_of(t: &str) -> Kind {

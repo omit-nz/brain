@@ -1,5 +1,6 @@
 //! `brain setup`: what it decides, in what order it writes, and what it leaves alone.
 
+use brain_index::sessions::project_name;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -888,7 +889,7 @@ fn guided_asks_about_sessions_before_any_is_read() {
         at("Send the day's usage counts to omit?"),
         at("Read past Claude Code sessions? (on/off) [on]"),
         at("Days of sessions to keep (7 to 365) [90]"),
-        at("Folders to leave out, separated by commas []"),
+        at("Folders to leave out of sessions and auto-memory, separated by commas []"),
         at("Also read what agents said? 0 agent files (on/off) [off]"),
     ];
     assert!(order.is_sorted(), "{said}");
@@ -1297,4 +1298,35 @@ fn an_obsidian_vault_with_no_notes_is_refused() {
     set.init_without_setup();
     set.put(".obsidian/app.json", "{}");
     ran(&set, &["--auto"], "");
+}
+
+#[test]
+fn setup_names_what_leaving_a_folder_out_takes_in() {
+    let h = Home::new();
+    let followed = projects(&h);
+    let kiln = work("kiln");
+    let shed = format!("{}-shed", project_name(Path::new(&kiln)));
+    fs::create_dir_all(followed.join(&shed).join("memory")).unwrap();
+    let said = ran(&h, &["--auto", "--leave-out", &kiln], "");
+    let line = format!("also left out: the memory of {shed}.");
+    assert!(said.lines().any(|l| l == line), "{said}");
+}
+
+#[test]
+fn guided_asks_what_to_leave_out_when_only_memory_is_read() {
+    let h = Home::new();
+    fs::create_dir_all(h.user.path().join(".claude/projects")).unwrap();
+    // Name, folder, memory, usage, sessions, then the folders to leave out.
+    let input = format!("Ann Example\n\non\n\noff\n{}\n", work("loom"));
+    let said = ran(&h, &["--guided"], &input);
+    assert!(
+        said.contains("Folders to leave out of sessions and auto-memory"),
+        "{said}"
+    );
+    assert!(!said.contains("Days of sessions"), "{said}");
+    let status = h.run(&["transcripts", "status"]);
+    assert!(
+        status.contains(&format!("left out: {}", work("loom"))),
+        "{status}"
+    );
 }

@@ -36,6 +36,8 @@ pub struct Followed {
     pub kept: Vec<String>,
     /// Sources that could not be taken, and why.
     pub skipped: Vec<(String, String)>,
+    /// Why the pass failed, when it still archived what is left out before it did.
+    pub lost: Option<String>,
     /// Each change made, for the pass's trace.
     pub(super) changes: Vec<Change>,
 }
@@ -102,14 +104,27 @@ pub fn sync(
         );
     }
     let mut skipped = Vec::new();
-    let all = memory::sources(followed, &vault.layout.memory, &mut skipped)?;
+    let folders = crate::sessions::left_out(dirs)?;
+    let all = memory::sources(followed, &vault.layout.memory, &folders, &mut skipped)?;
     let mut ledger = Ledger::load(dirs)?;
     let of = VaultId::of(dirs, vault)?;
-    if all.is_empty() && ledger.holds_memory_of(followed, vault, &of) {
-        bail!(
-            "{} holds no memory file, while brain has copies from it; nothing changed",
+    // What is left out, each a project or one memory of it.
+    let left_out: Vec<String> = skipped
+        .iter()
+        .filter(|(_, why)| matches!(why, Skip::LeftOut(_)))
+        .map(|(key, _)| key.clone())
+        .collect();
+    // A followed folder with none of what brain copied from it is taken for lost: nothing in it is
+    // gone. What the person left out is archived all the same, since that reads no source.
+    let lost = all.is_empty() && ledger.holds_memory_of(followed, vault, &of, &left_out);
+    let refusal = lost.then(|| {
+        format!(
+            "{} holds no memory file, while brain has copies from it; nothing changed for them",
             followed.display()
-        );
+        )
+    });
+    if let Some(why) = refusal.as_ref().filter(|_| left_out.is_empty()) {
+        bail!("{why}");
     }
     let found: Vec<String> = all.iter().map(|s| s.key.clone()).collect();
     let mut archive = Archive::load(dirs)?;
@@ -132,6 +147,7 @@ pub fn sync(
         .iter()
         .filter(|(key, _)| key.matches('/').count() == 1)
         .map(|(key, _)| format!("{key}/"))
+        .chain(lost.then(|| "memory/".to_string()))
         .collect();
     out.skipped
         .extend(skipped.into_iter().map(|(key, why)| (key, why.describe())));
@@ -222,7 +238,11 @@ pub fn sync(
         vault,
         &of,
         followed,
-        Look { second, unread },
+        Look {
+            second,
+            unread,
+            left_out,
+        },
         &mut ledger,
         &mut archive,
         &mut out,
@@ -235,6 +255,7 @@ pub fn sync(
         settle(&mut ledger, vault, &written)?;
         ledger.save(dirs)?;
     }
+    out.lost = refusal;
     Ok(out)
 }
 
@@ -483,13 +504,8 @@ fn renamed(
 /// among the followed projects.
 fn project_behind(followed: &Path, link: &str) -> Option<String> {
     let project = link.strip_prefix("memory/")?;
-    let target = followed.join(project).join("memory").canonicalize().ok()?;
-    let beside = target.strip_prefix(followed).ok()?;
-    let name = beside
-        .parent()?
-        .to_str()
-        .filter(|n| !n.contains(['/', '\\']))?;
-    (beside.ends_with("memory") && !name.is_empty()).then(|| name.to_string())
+    let (name, rest) = memory::leads_into(followed, &followed.join(project).join("memory"))?;
+    rest.as_os_str().is_empty().then_some(name)
 }
 
 /// What a pass found that bears on archiving.
@@ -498,10 +514,13 @@ struct Look {
     second: Vec<String>,
     /// `memory/<project>/` of each project not read.
     unread: Vec<String>,
+    /// `memory/<project>` or `memory/<project>/<file>` of what the person left out.
+    left_out: Vec<String>,
 }
 
 /// The one way a copy is archived. Due are those whose source was not found on this pass and the
-/// one before, and the `second` copies of memories already under another name. Each is recorded,
+/// one before, those of a project the person left out, at once, and the `second` copies of
+/// memories already under another name. Each is recorded,
 /// and the record saved, before any file moves, so a pass cut short never loses where one went.
 #[allow(clippy::too_many_arguments)]
 fn archive_due(
@@ -520,11 +539,18 @@ fn archive_due(
             due.push(key.clone());
             continue;
         }
-        if !key.starts_with("memory/")
-            || entry.from.as_deref() != Some(followed)
-            || !entry.of(of)
-            || look.unread.iter().any(|project| key.starts_with(project))
+        if !key.starts_with("memory/") || entry.from.as_deref() != Some(followed) || !entry.of(of) {
+            continue;
+        }
+        if look
+            .left_out
+            .iter()
+            .any(|out| Path::new(key).starts_with(out))
         {
+            due.push(key.clone());
+            continue;
+        }
+        if look.unread.iter().any(|project| key.starts_with(project)) {
             continue;
         }
         // Any other answer than "not found" means unread, not gone.
@@ -656,6 +682,7 @@ mod tests {
             Look {
                 second: vec![key.clone()],
                 unread: Vec::new(),
+                left_out: Vec::new(),
             },
             &mut ledger,
             &mut Archive::default(),

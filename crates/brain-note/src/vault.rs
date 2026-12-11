@@ -22,6 +22,8 @@ pub enum Skip {
     Credential,
     /// A room post brain copied to the room its addressee reads: its original is searched.
     RoomCopy,
+    /// The memory of a project under a folder the person left out.
+    LeftOut(PathBuf),
 }
 
 /// The frontmatter key naming the post a room copy was made of.
@@ -72,6 +74,7 @@ impl Skip {
             Skip::RoomCopy => {
                 "room copy: a post copied to its addressee's room; the original is searched".into()
             }
+            Skip::LeftOut(folder) => format!("left out: {}", folder.display()),
         }
     }
 }

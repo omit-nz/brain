@@ -641,6 +641,41 @@ pub fn under(cwd: &str, folder: &Path) -> bool {
     !cwd.is_empty() && Path::new(cwd).starts_with(folder)
 }
 
+/// The name Claude Code gives the project folder of a working folder, as far as it can be known:
+/// of a longer one, what Claude Code keeps before the suffix of its own.
+pub fn project_name(folder: &Path) -> String {
+    // A trailing separator is dropped, the root's own kept.
+    let mut name = mapped(&folder.components().as_path().to_string_lossy());
+    name.truncate(NAME_KEPT);
+    name
+}
+
+/// Whether a project folder is `folder`'s or one below it. The name cannot tell a separator from a
+/// dash, so a dashed sibling counts too.
+pub fn project_under(project: &str, folder: &Path) -> bool {
+    // The root is trimmed to nothing, so every project is below it.
+    let folder = folder.to_string_lossy();
+    let mut stem = mapped(folder.trim_end_matches(std::path::is_separator));
+    // Claude Code keeps this much of a longer name and adds a suffix of its own.
+    stem.truncate(NAME_KEPT);
+    !folder.is_empty()
+        && project
+            .strip_prefix(&stem)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+}
+
+const NAME_KEPT: usize = 200;
+
+fn mapped(path: &str) -> String {
+    // One dash per UTF-16 unit, as Claude Code's own replacement counts them.
+    path.chars()
+        .flat_map(|c| match c.is_ascii_alphanumeric() {
+            true => std::iter::repeat_n(c, 1),
+            false => std::iter::repeat_n('-', c.len_utf16()),
+        })
+        .collect()
+}
+
 fn meta(conn: &Connection, key: &str) -> anyhow::Result<Option<String>> {
     Ok(conn
         .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))

@@ -1,9 +1,9 @@
-//! `brain connect`: registers the installed brain as an AI tool's MCP server, and its hooks as a
-//! plugin, through that tool's own commands, so brain never edits another app's settings or
-//! instructions.
+//! `brain connect`: registers the installed brain as an AI tool's MCP server, and for Claude Code
+//! its hooks as a plugin, through that tool's own commands, so brain never edits another app's
+//! settings or instructions.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 use anyhow::Context;
 use brain::update;
@@ -25,8 +25,7 @@ pub fn installed(dirs: &Dirs) -> anyhow::Result<PathBuf> {
     Ok(exe)
 }
 
-/// `brain connect claude-code`: `claude mcp add` at user scope, after removing any brain added
-/// before, so a second connect replaces the first instead of failing on the name.
+/// `brain connect claude-code`: `claude mcp add` at user scope, and the plugin.
 pub fn claude_code(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Result<()> {
     if let Some(n) = name {
         crate::room::check_name(n)?;
@@ -35,19 +34,15 @@ pub fn claude_code(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyh
     if !indexes.is_empty() {
         show_at_start(dirs, indexes)?;
     }
-    let _ = Command::new("claude")
-        .args(["mcp", "remove", "--scope", "user", "brain"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let status = Command::new("claude")
-        .args(["mcp", "add", "--scope", "user", "brain", "--"])
-        .arg(&exe)
-        .args(["mcp", "--door", "claude-code"])
-        // One word, so a name starting with `-` is never read as a flag.
-        .args(name.map(|n| format!("--as={n}")))
-        .status()
-        .context("running claude; is Claude Code installed and on your PATH?")?;
+    let status = register(
+        "claude",
+        &["--scope", "user"],
+        &[],
+        &exe,
+        "claude-code",
+        name,
+    )
+    .context("running claude; is Claude Code installed and on your PATH?")?;
     // The remove above has already run, so a brain connected before is gone too.
     anyhow::ensure!(
         status.success(),
@@ -58,6 +53,63 @@ pub fn claude_code(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyh
     )?;
     println!("Claude Code can now search your brain; start a new session.");
     Ok(())
+}
+
+/// `brain connect codex`: the MCP server only. Codex has no session start for hooks or an index
+/// to hang on.
+pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Result<()> {
+    if let Some(n) = name {
+        crate::room::check_name(n)?;
+    }
+    anyhow::ensure!(
+        indexes.is_empty(),
+        "an index is what a Claude Code session starts with; Codex has none"
+    );
+    let exe = installed(dirs)?;
+    // Codex starts a server with only a few of the caller's variables, so the ones that say where
+    // the brain is go into the entry.
+    let places: Vec<String> = ["BRAIN_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"]
+        .iter()
+        .filter_map(|name| Some(format!("{name}={}", std::env::var(name).ok()?)))
+        .collect();
+    let env: Vec<&str> = places.iter().flat_map(|place| ["--env", place]).collect();
+    let status = register("codex", &[], &env, &exe, "other", name)
+        .context("running codex; is Codex installed and on your PATH?")?;
+    anyhow::ensure!(
+        status.success(),
+        "codex mcp add failed ({status}); brain is not connected to Codex now, so run brain connect codex again"
+    );
+    println!("Codex can now search your brain; start a new session.");
+    Ok(())
+}
+
+/// `<program> mcp remove` then `<program> mcp add`, so a second connect replaces the first. The
+/// remove's result is ignored: a first connect has nothing to remove.
+fn register(
+    program: &str,
+    scope: &[&str],
+    env: &[&str],
+    exe: &Path,
+    door: &str,
+    name: Option<&str>,
+) -> std::io::Result<ExitStatus> {
+    let mcp = |verb| {
+        let mut command = Command::new(program);
+        command.args(["mcp", verb]).args(scope).arg("brain");
+        command
+    };
+    let _ = mcp("remove")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    mcp("add")
+        .args(env)
+        .arg("--")
+        .arg(exe)
+        .args(["mcp", "--door", door])
+        // One word, so a name starting with `-` is never read as a flag.
+        .args(name.map(|n| format!("--as={n}")))
+        .status()
 }
 
 /// Names the memory folders every session starts with.

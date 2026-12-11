@@ -250,11 +250,104 @@ fn the_server_lists_the_twenty_one_tools() {
         search["description"],
         "Search this person's own notes. Call it before answering or writing about their work."
     );
+    // ChatGPT asks before every call of a tool without the read only hint.
+    assert_eq!(
+        read_only(tools),
+        [
+            "due",
+            "room_list",
+            "search_company",
+            "search_my_brain",
+            "setup"
+        ]
+    );
+    for t in tools {
+        if read_only(tools).contains(&t["name"].as_str().unwrap()) {
+            assert_eq!(t["annotations"]["destructiveHint"], false, "{t}");
+            assert_eq!(t["annotations"]["openWorldHint"], false, "{t}");
+        } else {
+            assert!(t.get("annotations").is_none(), "{t}");
+        }
+    }
     assert_eq!(m.init["result"]["serverInfo"]["name"], "brain");
     assert_eq!(
         m.init["result"]["serverInfo"]["version"],
         env!("CARGO_PKG_VERSION")
     );
+}
+
+/// The tools marked read only, by name.
+fn read_only(tools: &[Value]) -> Vec<&str> {
+    let mut names: Vec<&str> = tools
+        .iter()
+        .filter(|t| t["annotations"]["readOnlyHint"] == true)
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The hint says a call changes nothing the person, another session or a later call can read
+/// back. brain's use records and its indexes are excepted by name, but for what a room read marks.
+#[test]
+fn a_read_only_tool_changes_nothing_a_person_reads() {
+    let h = indexed(&[("a.md", "Zeppelins are rigid airships.\n")]);
+    h.run(&[
+        "room",
+        "post",
+        "--room",
+        "zeppelin",
+        "--as",
+        "ana",
+        "For bo: the zeppelin is due",
+    ]);
+    h.share_all();
+    let mut m = Mcp::start_as(&h, "bo");
+    let listed = m.request("tools/list", json!({}));
+    let marked = read_only(listed["result"]["tools"].as_array().unwrap());
+    let kept = || {
+        let home = h.home.path();
+        [
+            home.join("data"),
+            home.join("config"),
+            h.vault.path().to_path_buf(),
+        ]
+        .map(|root| {
+            let mut files = snapshot(&root);
+            files.retain(|(path, _)| {
+                let name = path.file_name().unwrap().to_string_lossy();
+                !["activity.db", "traces.db", "index-2.db", "transcripts.db"]
+                    .iter()
+                    .any(|store| name.starts_with(store))
+            });
+            files
+        })
+    };
+    // What a person reads out of activity.db: what was shown, and the misses reported.
+    let read = || {
+        let db = h.home.path().join("data/activity.db");
+        let db = rusqlite::Connection::open(db).unwrap();
+        ["shown", "misses"].map(|table| {
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+        })
+    };
+    let before = (kept(), read());
+    // A search no note answers is the one that writes a gap.
+    let unanswered = ("search_my_brain", json!({"query": "okapi"}));
+    for tool in marked {
+        let (_, args) = each_tool("zeppelin")
+            .into_iter()
+            .find(|(called, _)| *called == tool)
+            .unwrap_or_else(|| panic!("{tool} is marked read only and has no call here"));
+        let (text, failed) = m.text(tool, args);
+        assert!(!failed, "{tool}: {text}");
+    }
+    let (text, failed) = m.text(unanswered.0, unanswered.1);
+    assert!(!failed, "{text}");
+    assert_eq!((kept(), read()), before);
 }
 
 #[test]
@@ -284,6 +377,19 @@ fn the_instructions_say_search_first_and_offer_capture() {
     let h = indexed(&[]);
     let m = Mcp::start(&h);
     assert_eq!(m.init["result"]["instructions"], INSTRUCTIONS);
+}
+
+/// ChatGPT answered "remember that..." from its own memory and saved nothing (live, 11 Dec).
+#[test]
+fn a_request_to_remember_is_said_to_mean_capture() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start(&h);
+    let r = m.request("tools/list", json!({}));
+    let tools = r["result"]["tools"].as_array().unwrap();
+    let capture = tools.iter().find(|t| t["name"] == "capture").unwrap();
+    let said = capture["description"].as_str().unwrap();
+    assert!(said.contains("remember, note or save"), "{said}");
+    assert!(said.contains("memory file on this computer"), "{said}");
 }
 
 #[test]
@@ -1857,7 +1963,7 @@ const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup`
 const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 16] {
+fn each_tool(word: &str) -> [(&'static str, Value); 17] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
@@ -1867,6 +1973,7 @@ fn each_tool(word: &str) -> [(&'static str, Value); 16] {
         ("room_post", json!({"room": word, "text": word})),
         ("room_new", json!({"room": word})),
         ("room_list", json!({})),
+        ("room_read", json!({"room": word, "as": "bo"})),
         ("setup", json!({})),
         ("confirm", json!({"target": "a.md"})),
         ("tutorial", json!({})),

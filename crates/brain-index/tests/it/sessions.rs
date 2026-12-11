@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use brain_index::sessions::{Exchange, Hit, Parsed, Sessions, Switch, Taken, Which};
+use brain_index::sessions::{
+    Exchange, Hit, Parsed, Sessions, Switch, Taken, Which, project_name, project_under,
+};
 use jiff::Timestamp;
 use jiff::civil::{Date, date};
 use jiff::tz::TimeZone;
@@ -784,4 +786,63 @@ fn opening_only_an_existing_store_makes_none() {
             .unwrap()
             .is_some()
     );
+}
+
+#[test]
+fn a_project_is_named_as_claude_code_names_it() {
+    // Pairs read off real project folders, 10 Dec 2026.
+    for (folder, name) in [
+        (
+            "/private/tmp/ll-probe.T4KmMm",
+            "-private-tmp-ll-probe-T4KmMm",
+        ),
+        (
+            "/private/tmp/ios-app-evals/iteration-4/_grade/f4d30cc6",
+            "-private-tmp-ios-app-evals-iteration-4--grade-f4d30cc6",
+        ),
+        (
+            "/Users/a/Downloads/Claude Data Dec 30 2025/r2",
+            "-Users-a-Downloads-Claude-Data-Dec-30-2025-r2",
+        ),
+        ("/Users/a/.config/rex", "-Users-a--config-rex"),
+        // A folder typed with a trailing separator names the same project.
+        ("/work/kiln/", "-work-kiln"),
+        // The root keeps its separator: Claude Code names its project `-`.
+        ("/", "-"),
+        // Claude Code counts UTF-16 units: a character outside them all is two dashes.
+        ("/w/\u{1F600}kiln", "-w---kiln"),
+    ] {
+        assert_eq!(project_name(Path::new(folder)), name);
+    }
+}
+
+#[test]
+fn a_project_belongs_to_its_folder_and_what_is_below_it() {
+    let f = Path::new("/work/kiln");
+    assert!(project_under("-work-kiln", f));
+    assert!(project_under("-work-kiln-glazes-2026", f));
+    assert!(!project_under("-work-kil", f));
+    assert!(!project_under("-work-kilns", f));
+    assert!(!project_under("", f));
+    assert!(!project_under("-work-kiln", Path::new("")));
+    // The root leaves out every session, so every memory with it.
+    assert!(project_under("-work-kiln", Path::new("/")));
+}
+
+#[test]
+fn a_name_claude_code_cut_short_is_still_left_out() {
+    // Past 200 characters it keeps the first 200 and adds a suffix of its own.
+    let folder = format!("/work/{}", "k".repeat(250));
+    let cut = format!("-work-{}-1a2b3c", "k".repeat(194));
+    assert!(project_under(&cut, Path::new(&folder)));
+    // The name brain works out for it is cut the same way, so the two match.
+    let folder = Path::new(&folder);
+    assert!(project_under(&project_name(folder), folder));
+    assert!(!project_under("-work-kk-1a2b3c", folder));
+}
+
+#[test]
+fn a_dashed_sibling_is_left_out_too() {
+    // The name cannot tell `/` from `-`, and the wide reading is the safe one.
+    assert!(project_under("-work-kiln-shed", Path::new("/work/kiln")));
 }
