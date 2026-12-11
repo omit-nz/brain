@@ -550,6 +550,13 @@ impl std::fmt::Display for Newer {
     }
 }
 
+impl Newer {
+    /// What the database holds that this brain does not know.
+    pub fn reason(&self) -> &str {
+        &self.0
+    }
+}
+
 impl std::error::Error for Newer {}
 
 /// Brings `conn`'s schema up to date with `migrations`, recording each step it runs by name.
