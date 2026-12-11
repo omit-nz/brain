@@ -1,0 +1,540 @@
+#!/usr/bin/env python3
+"""Tests for scripts/perf-bench.py: determinism, isolation, load-aware gating, and end-to-end CLI."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+import pathlib
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPT = pathlib.Path(__file__).with_name("perf-bench.py")
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location("perf_bench", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+PB = load_module()
+
+# Lightweight stand-in brain binary for end-to-end harness verification.
+STANDIN_BRAIN = """#!/usr/bin/env python3
+import json, os, pathlib, sqlite3, sys, time
+
+args = sys.argv[1:]
+if not args:
+    sys.exit(2)
+
+cmd = args[0]
+if cmd == "--version":
+    print("brain 0.9.0-stub (protocol 1)")
+    sys.exit(0)
+
+# Assert isolation inside the child process: HOME and BRAIN_HOME must stay under the temp root.
+home = pathlib.Path(os.environ["BRAIN_HOME"]).resolve()
+proc_home = pathlib.Path(os.environ["HOME"]).resolve()
+if "brain-perf-" not in str(home) or "brain-perf-" not in str(proc_home):
+    sys.exit(f"non-isolated env: HOME={proc_home} BRAIN_HOME={home}")
+data = home / "data"
+cfg = home / "config" / "config.toml"
+
+if cmd == "init":
+    vault = pathlib.Path(args[args.index("--vault") + 1])
+    if any(vault.iterdir()):
+        sys.exit("vault must be empty on init")
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(f'vault = "{vault}"\\n', encoding="utf-8")
+    data.mkdir(parents=True, exist_ok=True)
+    sys.exit(0)
+
+if cmd == "index":
+    data.mkdir(parents=True, exist_ok=True)
+    db_path = data / "index-2.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(title, body)")
+    conn.commit()
+    conn.close()
+    print("10 added, 0 changed, 0 moved, 0 removed, 0 skipped")
+    sys.exit(0)
+
+if cmd in ("search", "due", "status"):
+    print("ok")
+    sys.exit(0)
+
+if cmd == "hook":
+    _ = sys.stdin.read()
+    sys.exit(0)
+
+if cmd == "room":
+    sub = args[1] if len(args) > 1 else ""
+    if sub in ("new", "post"):
+        print("ok")
+        sys.exit(0)
+    if sub == "watch":
+        room = args[args.index("--room") + 1]
+        vault = pathlib.Path(cfg.read_text(encoding="utf-8").split('"')[1])
+        rdir = vault / "rooms" / room
+        before = set(p.name for p in rdir.iterdir()) if rdir.is_dir() else set()
+        print(f"watching {room} as stub", file=sys.stderr, flush=True)
+        deadline = time.time() + 10.0
+        while time.time() < deadline:
+            now = set(p.name for p in rdir.iterdir()) if rdir.is_dir() else set()
+            diff = sorted(now - before)
+            if diff:
+                print(f'<post room="{room}">{diff[0]}</post>', flush=True)
+                sys.exit(0)
+            time.sleep(0.01)
+        sys.exit(1)
+
+if cmd == "listen":
+    sess = os.environ.get("CLAUDE_CODE_SESSION_ID", "stub")
+    vault = pathlib.Path(cfg.read_text(encoding="utf-8").split('"')[1])
+    follows = json.loads((data / "push" / f"{sess}.json").read_text(encoding="utf-8"))
+    seen = {}
+    for f in follows:
+        rdir = vault / "rooms" / f["room"]
+        seen[f["room"]] = set(p.name for p in rdir.iterdir()) if rdir.is_dir() else set()
+    print(f"listening for {sess}", file=sys.stderr, flush=True)
+    while True:
+        for f in follows:
+            rname = f["room"]
+            rdir = vault / "rooms" / rname
+            if not rdir.is_dir():
+                continue
+            cur = set(p.name for p in rdir.iterdir())
+            for name in sorted(cur - seen[rname]):
+                seen[rname].add(name)
+                print(f'<post room="{rname}">{name}</post>', flush=True)
+        time.sleep(0.01)
+
+if cmd == "daemon":
+    vault = pathlib.Path(cfg.read_text(encoding="utf-8").split('"')[1])
+    db_path = data / "index-2.db"
+    print("pass 1: 0 added, 0 changed, 0 moved, 0 removed, 0 skipped", file=sys.stderr, flush=True)
+    seen = set()
+    while True:
+        notes_dir = vault / "notes"
+        if notes_dir.is_dir():
+            for p in notes_dir.iterdir():
+                if p.name.startswith("incr-") and p.name not in seen:
+                    seen.add(p.name)
+                    txt = p.read_text(encoding="utf-8")
+                    conn = sqlite3.connect(db_path)
+                    conn.execute("INSERT INTO notes_fts(title, body) VALUES (?, ?)", (p.name, txt))
+                    conn.commit()
+                    conn.close()
+        time.sleep(0.02)
+
+if cmd == "mcp":
+    for raw in sys.stdin:
+        raw = raw.strip()
+        if not raw:
+            continue
+        msg = json.loads(raw)
+        method = msg.get("method")
+        if method == "initialize":
+            resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": "2024-11-05", "capabilities": {}}}
+            print(json.dumps(resp), flush=True)
+        elif method == "tools/list":
+            resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": [{"name": "search_my_brain"}]}}
+            print(json.dumps(resp), flush=True)
+        elif method == "tools/call":
+            resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": "ok"}]}}
+            print(json.dumps(resp), flush=True)
+    sys.exit(0)
+
+sys.exit(2)
+"""
+
+
+def tree_digest(root: pathlib.Path) -> list[tuple[str, str]]:
+    items = []
+    for p in sorted(root.rglob("*")):
+        if p.is_file():
+            rel = p.relative_to(root).as_posix()
+            items.append((rel, hashlib.sha256(p.read_bytes()).hexdigest()))
+    return items
+
+
+class PerfBenchTests(unittest.TestCase):
+    def test_synthetic_vault_is_byte_deterministic(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            v1 = pathlib.Path(td) / "v1"
+            v2 = pathlib.Path(td) / "v2"
+            v3 = pathlib.Path(td) / "v3"
+            s1 = PB.generate_synthetic_vault(v1, num_notes=60, num_rooms=4, posts_per_room=2, seed=42)
+            s2 = PB.generate_synthetic_vault(v2, num_notes=60, num_rooms=4, posts_per_room=2, seed=42)
+            PB.generate_synthetic_vault(v3, num_notes=60, num_rooms=4, posts_per_room=2, seed=99)
+            self.assertEqual(s1, s2)
+            self.assertEqual(tree_digest(v1), tree_digest(v2))
+            self.assertNotEqual(tree_digest(v1), tree_digest(v3))
+            self.assertGreater(s1["due_notes"], 0)
+            self.assertGreater(s1["supersedes_notes"], 0)
+            self.assertGreater(s1["wikilinks"], 0)
+
+    def test_isolation_refuses_home_live_dirs_and_outside_temp(self) -> None:
+        real_home = pathlib.Path.home().resolve()
+        for bad in (
+            real_home,
+            real_home / "omit-brain",
+            real_home / "omit-brain" / "notes",
+            real_home / "omit-brain2",
+            real_home / "dev",
+            real_home / "Library" / "Application Support" / "nz.omit.brain",
+            real_home / ".local" / "share" / "brain",
+            pathlib.Path(tempfile.gettempdir()).resolve(),
+        ):
+            with self.assertRaises(RuntimeError, msg=f"expected refusal for {bad}"):
+                PB.assert_isolated_dir(bad)
+
+        with tempfile.TemporaryDirectory() as td:
+            bh = pathlib.Path(td) / "brain_home"
+            fh = pathlib.Path(td) / "home"
+            with self.assertRaises(RuntimeError):
+                PB.make_isolated_env(real_home, fh)
+            with self.assertRaises(RuntimeError):
+                PB.make_isolated_env(bh, real_home / "Library" / "Application Support" / "nz.omit.brain")
+            env = PB.make_isolated_env(bh, fh)
+            self.assertEqual(env["BRAIN_HOME"], str(bh))
+            self.assertEqual(env["HOME"], str(fh))
+            self.assertEqual(env["BRAIN_LAUNCHCTL"], "/usr/bin/false")
+            self.assertTrue(env["TMPDIR"].startswith(str(bh)))
+
+    def test_mach_ticks_to_ms_apple_silicon_scaling(self) -> None:
+        # Apple Silicon timebase is 125/3 ns per tick (24 MHz clock).
+        self.assertAlmostEqual(PB.mach_ticks_to_ms(24_000, 125, 3), 1.0, places=6)
+        self.assertAlmostEqual(PB.mach_ticks_to_ms(1_000_000, 1, 1), 1.0, places=6)
+        self.assertEqual(PB.mach_ticks_to_ms(100, 125, 0), 0.0)
+
+    def test_run_timed_cmd_drains_large_stdout_and_stderr_without_deadlock(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            bh = pathlib.Path(td) / "brain_home"
+            fh = pathlib.Path(td) / "home"
+            fh.mkdir()
+            env = PB.make_isolated_env(bh, fh)
+            code = (
+                "import sys; "
+                "sys.stderr.write('E' * 131072); sys.stderr.flush(); "
+                "sys.stdout.write('O' * 131072); sys.stdout.flush()"
+            )
+            rc, wall_ms, _, _, out, err = PB.run_timed_cmd([sys.executable, "-c", code], env)
+            self.assertEqual(rc, 0)
+            self.assertGreater(wall_ms, 0.0)
+            self.assertEqual(len(out), 131072)
+            self.assertEqual(len(err), 131072)
+
+    def test_debug_binary_refused_without_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            dbg = pathlib.Path(td) / "target" / "debug" / "brain"
+            dbg.parent.mkdir(parents=True)
+            dbg.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            dbg.chmod(0o755)
+            with self.assertRaises(SystemExit):
+                PB.check_binary_release(dbg, allow_debug=False)
+            PB.check_binary_release(dbg, allow_debug=True)
+
+    def test_percentiles_and_find_fts_db_phase0(self) -> None:
+        s = PB.summarize_ms([10.0, 20.0, 30.0, 40.0, 50.0])
+        self.assertEqual(s["n"], 5)
+        self.assertEqual(s["min_ms"], 10.0)
+        self.assertEqual(s["p50_ms"], 30.0)
+        self.assertEqual(s["max_ms"], 50.0)
+        self.assertAlmostEqual(s["p95_ms"], 48.0, places=3)
+
+        with tempfile.TemporaryDirectory() as td:
+            d = pathlib.Path(td)
+            (d / "index-2.db").write_bytes(b"")
+            self.assertEqual(PB.find_fts_db(d).name, "index-2.db")
+            (d / "cache.db").write_bytes(b"")
+            self.assertEqual(PB.find_fts_db(d).name, "cache.db")
+
+    def test_compare_regression_noise_and_budget_rules(self) -> None:
+        def make_report(search_p95: float, hook_p95: float, lock_p99: float, noisy: bool) -> dict:
+            return {
+                "meta": {"noisy": noisy},
+                "scales": {
+                    "1000": {
+                        "mcp_search": {"p50_ms": search_p95 * 0.6, "p95_ms": search_p95},
+                        "hooks_and_cli": {
+                            "hook_session_start": {"p50_ms": hook_p95 * 0.8, "p95_ms": hook_p95},
+                        },
+                    }
+                },
+                "daemon": {
+                    "notes": 1000,
+                    "sqlite_lock_contention_search": {"n": 50, "p95_ms": lock_p99 * 0.8, "p99_ms": lock_p99, "errors": 0}
+                },
+                "rooms": {"scales": {}},
+            }
+
+        base = make_report(search_p95=8.0, hook_p95=10.0, lock_p99=20.0, noisy=False)
+
+        # Quiet regression > 15% and > 2 ms fails.
+        reg = make_report(search_p95=14.0, hook_p95=10.5, lock_p99=20.0, noisy=False)
+        diff = PB.compare_reports(base, reg)
+        statuses = {r["metric"]: r["status"] for r in diff["rows"]}
+        self.assertEqual(statuses["1k.mcp_search_p50_ms"], "REGRESSED")
+        self.assertEqual(statuses["1k.mcp_search_p95_ms"], "REGRESSED")
+        self.assertEqual(statuses["1k.hook_session_start_p95_ms"], "PASS")
+        self.assertEqual(diff["regressed_count"], 2)
+
+        # Small absolute jitter (<= 2 ms) does not trigger REGRESSED even if > 15%.
+        small_base = make_report(search_p95=3.0, hook_p95=10.0, lock_p99=20.0, noisy=False)
+        small_cand = make_report(search_p95=4.5, hook_p95=10.0, lock_p99=20.0, noisy=False)
+        small_diff = PB.compare_reports(small_base, small_cand)
+        self.assertEqual(small_diff["regressed_count"], 0)
+
+        # Noisy candidate converts REGRESSED into NOISY so high host load never fakes a failure.
+        noisy_reg = make_report(search_p95=25.0, hook_p95=10.0, lock_p99=20.0, noisy=True)
+        noisy_diff = PB.compare_reports(base, noisy_reg)
+        noisy_statuses = {r["metric"]: r["status"] for r in noisy_diff["rows"]}
+        self.assertEqual(noisy_statuses["1k.mcp_search_p95_ms"], "NOISY")
+        self.assertEqual(noisy_diff["regressed_count"], 0)
+        self.assertTrue(noisy_diff["noisy"])
+
+        # Absolute ceiling without relative regression emits OVER_BUDGET.
+        over_base = make_report(search_p95=18.0, hook_p95=10.0, lock_p99=20.0, noisy=False)
+        over_cand = make_report(search_p95=18.5, hook_p95=10.0, lock_p99=20.0, noisy=False)
+        over_diff = PB.compare_reports(over_base, over_cand)
+        over_statuses = {r["metric"]: r["status"] for r in over_diff["rows"]}
+        self.assertEqual(over_statuses["1k.mcp_search_p95_ms"], "OVER_BUDGET")
+        self.assertEqual(over_diff["over_budget_count"], 1)
+
+        # Significant speedup emits IMPROVED.
+        fast = make_report(search_p95=4.0, hook_p95=6.0, lock_p99=10.0, noisy=False)
+        fast_diff = PB.compare_reports(base, fast)
+        fast_statuses = {r["metric"]: r["status"] for r in fast_diff["rows"]}
+        self.assertEqual(fast_statuses["1k.mcp_search_p95_ms"], "IMPROVED")
+
+        # Missing candidate metric emits MISSING and fails --fail-on-regression.
+        missing_cand = {"meta": {"noisy": False}, "scales": {}, "daemon": {}, "rooms": {"scales": {}}}
+        miss_diff = PB.compare_reports(base, missing_cand)
+        self.assertGreater(miss_diff["missing_count"], 0)
+        self.assertTrue(all(r["status"] == "MISSING" for r in miss_diff["rows"]))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            p_base = root / "base.json"
+            p_over = root / "over.json"
+            p_miss = root / "miss.json"
+            p_err = root / "err.json"
+            p_zero = root / "zero.json"
+            p_base.write_text(json.dumps(over_base), encoding="utf-8")
+            p_over.write_text(json.dumps(over_cand), encoding="utf-8")
+            p_miss.write_text(json.dumps(missing_cand), encoding="utf-8")
+
+            # Contention errors > 0 fail even when noisy=True.
+            err_cand = make_report(search_p95=8.0, hook_p95=10.0, lock_p99=20.0, noisy=True)
+            err_cand["daemon"]["sqlite_lock_contention_search"]["errors"] = 3
+            p_err.write_text(json.dumps(err_cand), encoding="utf-8")
+
+            # n == 0 drops lock p99 metric -> MISSING -> fails --fail-on-regression.
+            zero_cand = make_report(search_p95=8.0, hook_p95=10.0, lock_p99=20.0, noisy=False)
+            zero_cand["daemon"]["sqlite_lock_contention_search"]["n"] = 0
+            p_zero.write_text(json.dumps(zero_cand), encoding="utf-8")
+
+            # Noisy over-budget without regression demotes to NOISY and passes --fail-on-regression.
+            noisy_base = make_report(search_p95=30.0, hook_p95=10.0, lock_p99=20.0, noisy=True)
+            noisy_cand = make_report(search_p95=30.0, hook_p95=10.0, lock_p99=20.0, noisy=True)
+            p_nbase = root / "nbase.json"
+            p_ncand = root / "ncand.json"
+            p_nbase.write_text(json.dumps(noisy_base), encoding="utf-8")
+            p_ncand.write_text(json.dumps(noisy_cand), encoding="utf-8")
+            noisy_over_diff = PB.compare_reports(noisy_base, noisy_cand)
+            self.assertEqual(noisy_over_diff["over_budget_count"], 0)
+            self.assertEqual(
+                {r["metric"]: r["status"] for r in noisy_over_diff["rows"]}["1k.mcp_search_p95_ms"],
+                "NOISY",
+            )
+            self.assertEqual(PB.main(["compare", str(p_nbase), str(p_ncand), "--fail-on-regression"]), 0)
+
+            # Different profiles fail with a clear profile-mismatch error.
+            quick_rep = make_report(search_p95=8.0, hook_p95=10.0, lock_p99=20.0, noisy=False)
+            quick_rep["meta"]["profile"] = "quick"
+            phase0_rep = make_report(search_p95=8.0, hook_p95=10.0, lock_p99=20.0, noisy=False)
+            phase0_rep["meta"]["profile"] = "phase0"
+            with self.assertRaises(ValueError):
+                PB.compare_reports(quick_rep, phase0_rep)
+            p_q = root / "quick.json"
+            p_p0 = root / "phase0.json"
+            p_q.write_text(json.dumps(quick_rep), encoding="utf-8")
+            p_p0.write_text(json.dumps(phase0_rep), encoding="utf-8")
+            self.assertEqual(PB.main(["compare", str(p_q), str(p_p0), "--fail-on-regression"]), 2)
+
+            self.assertEqual(PB.main(["compare", str(p_base), str(p_over), "--fail-on-regression"]), 1)
+            self.assertEqual(PB.main(["compare", str(p_base), str(p_miss), "--fail-on-regression"]), 1)
+            self.assertEqual(PB.main(["compare", str(p_base), str(p_err), "--fail-on-regression"]), 1)
+            self.assertEqual(PB.main(["compare", str(p_base), str(p_zero), "--fail-on-regression"]), 1)
+
+    def test_extract_key_metrics_phase0_report(self) -> None:
+        phase0_report = {
+            "meta": {"profile": "phase0", "noisy": False},
+            "scales": {
+                "1000": {
+                    "indexing": {"index_ms": 120.5},
+                    "db_sizes_mb": {"brain.db": 0.8, "cache.db": 1.3},
+                    "mcp_boot": {"tools_list_total": {"p95_ms": 11.2}},
+                    "mcp_search": {"p50_ms": 5.1, "p95_ms": 9.8},
+                    "hooks_and_cli": {
+                        "hook_session_start": {"p50_ms": 9.0, "p95_ms": 11.1},
+                    },
+                },
+                "10000": {
+                    "indexing": {"index_ms": 1100.0},
+                    "db_sizes_mb": {"brain.db": 5.5, "cache.db": 11.2},
+                    "mcp_search": {"p50_ms": 14.0, "p95_ms": 22.0},
+                    "hooks_and_cli": {
+                        "hook_session_start": {"p50_ms": 11.0, "p95_ms": 13.5},
+                    },
+                },
+            },
+            "daemon": {
+                "notes": 1000,
+                "max_rss_mb": 20.5,
+                "incremental_save_to_searchable": {"n": 3, "p95_ms": 110.0},
+                "sqlite_lock_contention_search": {"n": 40, "p95_ms": 18.0, "p99_ms": 24.5, "errors": 0},
+            },
+            "rooms": {"scales": {}},
+        }
+        flat = PB.extract_key_metrics(phase0_report)
+        self.assertEqual(flat["1k.mcp_search_p95_ms"], 9.8)
+        self.assertEqual(flat["10k.mcp_search_p95_ms"], 22.0)
+        self.assertEqual(flat["10k.hook_session_start_p95_ms"], 13.5)
+        self.assertEqual(flat["1k.lock_contention_search_p99_ms"], 24.5)
+        self.assertEqual(flat["1k.daemon_max_rss_mb"], 20.5)
+
+    def test_failure_paths_rooms_and_daemon_early_exit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            # 1. Stub whose `listen` exits immediately without printing ready.
+            bad_listen = root / "release" / "brain-bad-listen"
+            bad_listen.parent.mkdir(parents=True)
+            bad_listen.write_text(
+                STANDIN_BRAIN.replace('if cmd == "listen":', 'if cmd == "listen":\n    sys.exit(1)\nif False:'),
+                encoding="utf-8",
+            )
+            bad_listen.chmod(bad_listen.stat().st_mode | stat.S_IXUSR)
+            with self.assertRaises(RuntimeError):
+                PB.bench_rooms_surface(str(bad_listen), room_counts=(2,), trials=1, seed=1)
+
+            # 2. Stub whose `room post` fails non-zero.
+            bad_post = root / "release" / "brain-bad-post"
+            bad_post.write_text(
+                STANDIN_BRAIN.replace('if sub in ("new", "post"):', 'if sub == "post":\n        sys.exit(1)\n    if sub == "new":'),
+                encoding="utf-8",
+            )
+            bad_post.chmod(bad_post.stat().st_mode | stat.S_IXUSR)
+            with self.assertRaises(RuntimeError):
+                PB.bench_rooms_surface(str(bad_post), room_counts=(2,), trials=1, seed=1)
+
+            # 3. Stub whose `room watch` exits immediately without printing ready (must not spin).
+            bad_watch = root / "release" / "brain-bad-watch"
+            bad_watch.write_text(
+                STANDIN_BRAIN.replace('if sub == "watch":', 'if sub == "watch":\n        sys.exit(1)\n    if False:'),
+                encoding="utf-8",
+            )
+            bad_watch.chmod(bad_watch.stat().st_mode | stat.S_IXUSR)
+            with self.assertRaises(RuntimeError):
+                PB.bench_rooms_surface(str(bad_watch), room_counts=(2,), trials=1, seed=1)
+
+            # 4. Stub whose `daemon` exits early without completing pass 1.
+            bad_daemon = root / "release" / "brain-bad-daemon"
+            bad_daemon.write_text(
+                STANDIN_BRAIN.replace('if cmd == "daemon":', 'if cmd == "daemon":\n    sys.exit(1)\nif False:'),
+                encoding="utf-8",
+            )
+            bad_daemon.chmod(bad_daemon.stat().st_mode | stat.S_IXUSR)
+            with self.assertRaises(RuntimeError):
+                PB.bench_daemon_surface(str(bad_daemon), num_notes=10, seed=1, idle_window_s=0.0, incr_trials=1, burst_notes=2, burst_wait_s=0.1)
+
+            # 5. init_empty_vault disables usage telemetry sends in config.toml and errors if missing.
+            tmp_w, v_w, bh_w, _, env_w = PB.isolated_workspace("brain-perf-usage-")
+            try:
+                PB.init_empty_vault(str(bad_daemon), v_w, env_w)
+                cfg_text = (bh_w / "config" / "config.toml").read_text(encoding="utf-8")
+                self.assertIn("[usage]", cfg_text)
+                self.assertIn("send = false", cfg_text)
+            finally:
+                import shutil
+                shutil.rmtree(tmp_w, ignore_errors=True)
+
+            bad_init = root / "release" / "brain-no-cfg"
+            bad_init.write_text(
+                "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n",
+                encoding="utf-8",
+            )
+            bad_init.chmod(bad_init.stat().st_mode | stat.S_IXUSR)
+            tmp_nc, v_nc, _, _, env_nc = PB.isolated_workspace("brain-perf-nocfg-")
+            try:
+                with self.assertRaises(RuntimeError):
+                    PB.init_empty_vault(str(bad_init), v_nc, env_nc)
+            finally:
+                import shutil
+                shutil.rmtree(tmp_nc, ignore_errors=True)
+
+    def test_end_to_end_cli_run_and_compare_with_standin_brain(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            stub = root / "release" / "brain"
+            stub.parent.mkdir(parents=True)
+            stub.write_text(STANDIN_BRAIN, encoding="utf-8")
+            stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+
+            out_a = root / "a.json"
+            out_b = root / "b.json"
+            md_diff = root / "diff.md"
+
+            rc = PB.main([
+                "run",
+                "--bin", str(stub),
+                "--profile", "smoke",
+                "--max-load-ratio", "100.0",
+                "--out", str(out_a),
+            ])
+            self.assertEqual(rc, 0)
+            rep_a = json.loads(out_a.read_text(encoding="utf-8"))
+            self.assertEqual(rep_a["meta"]["schema_version"], PB.SCHEMA_VERSION)
+            self.assertIn("20", rep_a["scales"])
+            self.assertIn("3", rep_a["rooms"]["scales"])
+            self.assertEqual(rep_a["daemon"]["sqlite_lock_contention_search"]["errors"], 0)
+            self.assertGreater(rep_a["daemon"]["incremental_save_to_searchable"]["n"], 0)
+
+            # Mutate a copy to simulate a regression and verify CLI compare exit code 1.
+            rep_b = json.loads(out_a.read_text(encoding="utf-8"))
+            rep_b["meta"]["noisy"] = False
+            rep_a["meta"]["noisy"] = False
+            out_a.write_text(json.dumps(rep_a), encoding="utf-8")
+            rep_b["scales"]["20"]["mcp_search"]["p95_ms"] = (
+                rep_b["scales"]["20"]["mcp_search"]["p95_ms"] * 3.0 + 20.0
+            )
+            out_b.write_text(json.dumps(rep_b), encoding="utf-8")
+
+            rc_cmp = subprocess.run(
+                [
+                    sys.executable, "-I", str(SCRIPT),
+                    "compare", str(out_a), str(out_b),
+                    "--markdown", str(md_diff),
+                    "--fail-on-regression",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(rc_cmp.returncode, 1)
+            md_text = md_diff.read_text(encoding="utf-8")
+            self.assertIn("REGRESSED", md_text)
+            self.assertIn("20.mcp_search_p95_ms", md_text)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
