@@ -654,11 +654,11 @@ fn either_open_writes_to_a_read_only_hours_db() {
         let dir = seeded_hours();
         let db = dir.path().join("hours.db");
         fs::set_permissions(&db, fs::Permissions::from_mode(0o444)).unwrap();
-        open(dir.path()).set_switch(Switch::Off).unwrap();
+        let hours = open(dir.path());
+        hours.set_switch(Switch::Off).unwrap();
         for end in ["-wal", "-shm"] {
-            if let Ok(m) = fs::metadata(dir.path().join(format!("hours.db{end}"))) {
-                assert_eq!(m.permissions().mode() & 0o077, 0, "hours.db{end}");
-            }
+            let m = fs::metadata(dir.path().join(format!("hours.db{end}"))).unwrap();
+            assert_eq!(m.permissions().mode() & 0o077, 0, "hours.db{end}");
         }
     }
 }

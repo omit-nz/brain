@@ -57,8 +57,8 @@ fn had(data: &Path) -> bool {
     data.join(files::HOURS_MADE).exists() || copies::has_any(&data.join(files::HOURS_COPIES))
 }
 
-/// Whether hours were kept here and `hours.db` is gone or cut to nothing, which holds nothing: by
-/// the file's size alone, so it is cheap to ask often.
+/// Whether hours were kept here and `hours.db` is gone or empty: by the file's size alone, so it
+/// is cheap to ask often.
 pub fn lost(data: &Path) -> bool {
     !fs::metadata(data.join(FILE)).is_ok_and(|m| m.is_file() && m.len() > 0) && had(data)
 }
