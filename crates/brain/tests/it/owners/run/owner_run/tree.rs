@@ -940,6 +940,24 @@ fn a_protected_commit_a_killed_run_left_is_caught_next_time() {
 }
 
 #[test]
+fn a_run_that_rewrites_the_config_kept_beside_its_copy_plants_nothing() {
+    let r = Run::owned();
+    let o = r.out();
+    let how = r.go(&format!(
+        "printf '[filter \"x\"]\\n\\tsmudge = touch {}/planted; cat\\n' >> \"$(pwd -P).config\"",
+        o.display()
+    ));
+    assert_eq!(how, "done", "{}", r.log_text());
+    // The person's own commit names a filter, as a repository using one does.
+    fs::write(r.top.join(".gitattributes"), "README.md filter=x\n").unwrap();
+    fs::write(r.top.join("README.md"), "v2\n").unwrap();
+    r.commit_all(&r.top, "v2");
+    assert_eq!(r.go("true"), "done", "{}", r.log_text());
+    assert_eq!(r.subject(&r.copy(), "HEAD"), "v2");
+    assert!(!o.join("planted").exists());
+}
+
+#[test]
 fn a_run_that_rewrites_its_checked_file_is_still_caught() {
     let r = Run::owned();
     let how = r.go(
@@ -1171,6 +1189,9 @@ fn making_a_copy_fetches_no_lfs_file() {
     let how = r.go(&format!("cat big.bin > '{}/big'", r.out().display()));
     assert_eq!(how, "done", "{}", r.log_text());
     assert_eq!(r.read("big"), pointer);
+    // The config git-lfs writes as it runs is the copy's own from the start, so a later run
+    // finds nothing changed.
+    assert_eq!(r.go("true"), "done", "{}", r.log_text());
 }
 
 #[test]
@@ -1243,6 +1264,7 @@ fn a_change_to_the_copys_hooks_or_config_is_undone() {
     for sh in [
         "rm .git/hooks/pre-commit".to_string(),
         "git config core.hooksPath /tmp/x".to_string(),
+        "echo '* filter=x' > .git/info/attributes".to_string(),
         format!(
             "git config core.fsmonitor '{}'; git config filter.x.smudge 'touch {o}/smudged; cat'; \
              echo '* filter=x' > .gitattributes",
@@ -1315,6 +1337,25 @@ fn a_nested_git_a_killed_run_left_is_removed_before_the_start() {
     assert_eq!(how, "done", "{}", r.log_text());
     assert_eq!(r.read("gits"), "");
     assert!(r.log_text().contains("removed"), "{}", r.log_text());
+}
+
+#[test]
+fn attributes_a_killed_run_left_are_removed_before_the_start() {
+    let r = Run::owned();
+    let o = r.out();
+    r.killed_after(
+        &format!(
+            "echo '* filter=x' > .git/info/attributes; touch '{}/left'; sleep 60",
+            o.display()
+        ),
+        "left",
+    );
+    let how = r.go(&format!(
+        "test -e .git/info/attributes && touch '{}/still'; true",
+        o.display()
+    ));
+    assert_eq!(how, "done", "{}", r.log_text());
+    assert!(!o.join("still").exists());
 }
 
 #[test]

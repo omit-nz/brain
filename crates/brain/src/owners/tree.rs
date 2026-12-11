@@ -143,6 +143,56 @@ fn beside(copy: &Path, what: &str) -> PathBuf {
     copy.with_extension(what)
 }
 
+/// The keys a `--local --no-checkout` clone writes that a copy keeps, read from the config kept
+/// beside it as a git config of those keys alone. A value that is not one plain word is dropped.
+fn base(path: &OsStr, copy: &Path) -> anyhow::Result<Vec<u8>> {
+    const KEPT: [&str; 8] = [
+        "core.repositoryformatversion",
+        "core.filemode",
+        "core.bare",
+        "core.logallrefupdates",
+        "core.ignorecase",
+        "core.precomposeunicode",
+        "extensions.objectformat",
+        "extensions.refstorage",
+    ];
+    let listed = out(
+        path,
+        copy,
+        &[
+            &"config",
+            &"--file",
+            &beside(copy, "config"),
+            &"--list",
+            &"-z",
+        ],
+    )?;
+    let mut text = String::new();
+    let mut section = "";
+    for entry in listed.split('\0') {
+        let Some((key, value)) = entry.split_once('\n') else {
+            continue;
+        };
+        let key = key.to_lowercase();
+        let Some((head, name)) = KEPT
+            .iter()
+            .find(|k| k.eq_ignore_ascii_case(&key))
+            .and_then(|k| k.split_once('.'))
+        else {
+            continue;
+        };
+        if value.is_empty() || !value.chars().all(|c| c.is_ascii_alphanumeric()) {
+            continue;
+        }
+        if head != section {
+            text.push_str(&format!("[{head}]\n"));
+            section = head;
+        }
+        text.push_str(&format!("\t{name} = {value}\n"));
+    }
+    Ok(text.into_bytes())
+}
+
 fn keep(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(io::Error::new(ErrorKind::InvalidInput, "no file name"));
@@ -232,10 +282,10 @@ pub fn ready(data: &Path, o: &Owner, log: &mut File) -> anyhow::Result<Ready> {
             remove_any(&nested)?;
             writeln!(log, "removed {} from the copy", nested.display())?;
         }
-        keep(
-            &copy.join(".git/config"),
-            &fs::read(beside(&copy, "config"))?,
-        )?;
+        // A run can write the config kept beside its copy, so only the keys a clone writes are
+        // read back from it, and attributes that could name a filter are not kept.
+        keep(&copy.join(".git/config"), &base(&path, &copy)?)?;
+        remove_any(&copy.join(".git/info/attributes"))?;
     } else {
         remove_any(&copy)?;
         create_dir_private(copy.parent().context("the copy has no folder")?)?;
@@ -255,6 +305,7 @@ pub fn ready(data: &Path, o: &Owner, log: &mut File) -> anyhow::Result<Ready> {
             &beside(&copy, "config"),
             &fs::read(copy.join(".git/config"))?,
         )?;
+        keep(&copy.join(".git/config"), &base(&path, &copy)?)?;
         out(
             &path,
             &copy,
@@ -415,8 +466,8 @@ fn nested_gits(copy: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// Puts back the copy's config and hooks as owner-run wrote them, and removes any repository
-/// nested in it: whether anything had to be. A `.git` that is no longer sound is an error, so
+/// Puts back the copy's config and hooks as owner-run wrote them, and removes its attributes and
+/// any repository nested in it: whether anything had to be. A `.git` that is no longer sound is an error, so
 /// nothing more runs in it.
 pub fn restore(r: &Ready) -> anyhow::Result<bool> {
     ensure!(
@@ -433,6 +484,11 @@ pub fn restore(r: &Ready) -> anyhow::Result<bool> {
     let config = r.copy.join(".git/config");
     if fs::read(&config).ok().as_deref() != Some(&r.wrote[..]) {
         keep(&config, &r.wrote)?;
+        changed = true;
+    }
+    let attributes = r.copy.join(".git/info/attributes");
+    if fs::symlink_metadata(&attributes).is_ok() {
+        remove_any(&attributes)?;
         changed = true;
     }
     let mut kept = vec![(beside(&r.copy, "hooks"), r.copy.join(".git/hooks"))];
