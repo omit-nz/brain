@@ -322,9 +322,14 @@ fn a_read_only_tool_changes_nothing_a_person_reads() {
             let mut files = snapshot(&root);
             files.retain(|(path, _)| {
                 let name = path.file_name().unwrap().to_string_lossy();
-                !["activity.db", "traces.db", "index-2.db", "transcripts.db"]
-                    .iter()
-                    .any(|store| name.starts_with(store))
+                ![
+                    "activity.db",
+                    "traces.db",
+                    brain_index::files::CACHE,
+                    "transcripts.db",
+                ]
+                .iter()
+                .any(|store| name.starts_with(store))
             });
             files
         })

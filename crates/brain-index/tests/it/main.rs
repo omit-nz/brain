@@ -38,15 +38,26 @@ fn today() -> jiff::civil::Date {
 /// Makes the store and the index in `data`, as setup and the upgrade do; a reader never makes them.
 fn make(data: &Path) {
     let store = brain_index::store::MIGRATIONS;
-    drop(db::open(&data.join(files::STORE), store, Durability::Full).unwrap());
-    drop(
-        db::open(
-            &data.join(files::INDEX),
-            db::INDEX_MIGRATIONS,
-            Durability::Normal,
+    drop(db::open(&data.join(files::BRAIN), store, Durability::Full).unwrap());
+    let index = db::open(
+        &data.join(files::CACHE),
+        db::INDEX_MIGRATIONS,
+        Durability::Normal,
+    )
+    .unwrap();
+    // Ignored once there, so a second make writes nothing.
+    index
+        .execute(
+            "INSERT OR IGNORE INTO meta(key, value) VALUES ('index_ready', '1')",
+            [],
         )
-        .unwrap(),
-    );
+        .unwrap();
+    drop(index);
+    if !data.join(files::BRAIN_MADE).exists() {
+        let made = Path::new(files::BRAIN_MADE);
+        brain_platform::fs::write_atomic(data, made, b"", brain_platform::fs::Privacy::Private)
+            .unwrap();
+    }
 }
 
 struct Fixture {
@@ -73,11 +84,11 @@ impl Fixture {
     }
 
     fn db(&self) -> PathBuf {
-        self.data.path().join(files::INDEX)
+        self.data.path().join(files::CACHE)
     }
 
     fn store_db(&self) -> PathBuf {
-        self.data.path().join(files::STORE)
+        self.data.path().join(files::BRAIN)
     }
 
     fn index(&self) -> Index {
@@ -434,7 +445,7 @@ fn the_index_rebuilds_from_the_vault_and_the_store() {
             .file_name()
             .unwrap()
             .to_string_lossy()
-            .starts_with(files::INDEX)
+            .starts_with(files::CACHE)
         {
             fs::remove_file(path).unwrap();
         }

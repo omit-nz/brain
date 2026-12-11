@@ -1,26 +1,27 @@
 //! Readies the record files in a data folder before a writer's first pass: an index of a release
 //! before the store becomes a store and a new index, keeping every id and every vector and
-//! writing no note. One decision list, rows in order; a run cut short anywhere is finished by the
-//! next.
+//! writing no note, and every namespace of both files is brought up to date. One decision list,
+//! rows in order; a run cut short anywhere is finished by the next.
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
+use anyhow::bail;
 use brain_note::mark::{self, Mark};
 use brain_note::{Entry, Note, Vault, rel_key};
 use brain_platform::dialog;
 use brain_platform::fs::{Privacy, file_id, remove, write_atomic};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use crate::db::{self, Durability};
 use crate::embed::{RECIPE, input};
 use crate::reindex::{abort_at, insert, new_vault, sha256, stat};
 use crate::vaults::Recognised;
-use crate::{Index, files, store, vaults};
+use crate::{Index, activity, copies, files, sessions, store, vaults};
 
 /// What an upgrade kept.
 #[derive(Debug, Default)]
@@ -30,51 +31,115 @@ pub struct Upgraded {
     pub vectors_kept: usize,
 }
 
+/// A namespace another part of brain keeps in `files::BRAIN` or `files::CACHE`, which a writer's
+/// start brings up to date with the rest.
+pub struct ExtraFold<'a> {
+    pub migrations: &'a db::Migrations<'a>,
+    pub carry_on_rebuild: Option<&'a Carry>,
+}
+
+/// What of a `files::CACHE` being replaced its rebuild keeps: from the old file, to the new.
+pub type Carry = dyn Fn(&Connection, &Connection) -> anyhow::Result<()> + Sync;
+
+/// `ready_with` no namespace but brain-index's own: a bundle's data folder, which no other part
+/// of brain writes.
+pub fn ready(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<Option<Upgraded>> {
+    ready_with(data, vault, now, &[], &[])
+}
+
 /// Makes the store and the index in `data` when either is missing, from the old index and the
-/// vault, and clears what an older release or a cut run left. Called only by the holder of
+/// vault, brings every namespace of both files up to date, `extra_brain` and `extra_cache` with
+/// them, and clears what an older release or a cut run left. Called only by the holder of
 /// `writer.lock`, before its first pass. `Some` when it built either file from an older release's
 /// index; a new vault's files are made, not upgraded.
-pub fn ready(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<Option<Upgraded>> {
+pub fn ready_with(
+    data: &Path,
+    vault: &Vault,
+    now: Timestamp,
+    extra_brain: &[ExtraFold<'_>],
+    extra_cache: &[ExtraFold<'_>],
+) -> anyhow::Result<Option<Upgraded>> {
     let at = |name: &str| data.join(name);
+    let brain: Vec<&db::Migrations> = [
+        store::MIGRATIONS,
+        sessions::BRAIN_SESSIONS_MIGRATIONS,
+        activity::BRAIN_ACTIVITY_MIGRATIONS,
+    ]
+    .into_iter()
+    .chain(extra_brain.iter().map(|e| e.migrations))
+    .collect();
     // One a 0.6.0 reader made again holds no notes, and is no release to upgrade from.
     let old = old_notes(data);
     let mut up = None::<Upgraded>;
-    // U0. A store cut to nothing holds nothing, so it is lost and U1 restores it; and a run cut
-    // between the store's rename and its marker.
-    if fs::metadata(at(files::STORE)).is_ok_and(|m| m.len() == 0) {
-        db::clear(&at(files::STORE))?;
-    }
-    if at(files::STORE).is_file() && !at(files::MADE).exists() {
-        made(data)?;
+    // U0. A store cut to nothing holds nothing, so it is lost and U1 restores it.
+    if fs::metadata(at(files::BRAIN)).is_ok_and(|m| m.len() == 0) {
+        db::clear(&at(files::BRAIN))?;
     }
     // An unreadable store is set aside here, and is lost like any other.
     store::move_unreadable_aside(data, now)?;
     // U1. A store this folder shows it had, by its marker or its copies, with no old index to
     // migrate from.
-    let had = at(files::MADE).exists()
-        || fs::read_dir(at(files::COPIES)).is_ok_and(|mut d| d.next().is_some());
-    if !at(files::STORE).is_file() && had && !old {
-        match store::restore(data, now.to_zoned(TimeZone::system()).date())? {
+    let had = at(files::BRAIN_MADE).exists() || copies::has_any(&at(files::BRAIN_COPIES));
+    // One that reads but holds no record of the notes is no store: it is kept, set aside whole.
+    if had && lacks_store(&at(files::BRAIN))? {
+        copies::move_aside_existing(data, files::BRAIN, now)?;
+    }
+    if !at(files::BRAIN).is_file() && had && !old {
+        let today = now.to_zoned(TimeZone::system()).date();
+        match store::restore_with(data, today, &brain)? {
             store::Restored::FromCopy(day) => {
                 eprintln!("brain restored its record of your notes from its copy of {day}");
             }
+            // U2 walks the vault, so each note keeps the id its file holds.
             store::Restored::Fresh => {
                 eprintln!("brain could not read its record of your notes and started a fresh one")
             }
         }
     }
+    // A release before `files::BRAIN` kept the store in `files::STORE`, which only the Stage A
+    // upgrade folds in: until then nothing is made over it.
+    if !at(files::BRAIN).is_file()
+        && !old
+        && (at(files::STORE).exists()
+            || at(files::MADE).exists()
+            || copies::has_any(&at(files::COPIES)))
+    {
+        bail!("pre-Phase-0 {} awaits Stage A upgrade", files::STORE);
+    }
     // U2. A store from an earlier release is migrated here, the one place a writer starts, so no
     // reader or writer finds it behind.
-    if !at(files::STORE).is_file() {
-        let (records, ids_kept) = build_store(data, vault, old, now)?;
+    if !at(files::BRAIN).is_file() {
+        let (records, ids_kept) = build_store(data, vault, old, now, &brain)?;
         let u = up.get_or_insert_with(Upgraded::default);
         (u.records, u.ids_kept) = (records, ids_kept);
     } else {
-        drop(store::Store::open(data)?);
+        for migrations in &brain {
+            drop(db::open(&at(files::BRAIN), migrations, Durability::Full)?);
+        }
+        if !at(files::BRAIN_MADE).exists() {
+            made(data)?;
+        }
     }
-    // U3.
-    if !at(files::INDEX).is_file() {
-        up.get_or_insert_with(Upgraded::default).vectors_kept = build_index(data, vault, now)?;
+    // U3. The index is a cache: one SQLite cannot read is cleared, never carried from, and one no
+    // pass finished is built again.
+    if copies::unreadable(&at(files::CACHE)) {
+        db::clear(&at(files::CACHE))?;
+    }
+    let ready = match db::open_read_only(&at(files::CACHE))? {
+        Some(conn) => crate::index_ready(&conn)?,
+        None => false,
+    };
+    let cache: Vec<&db::Migrations> = [db::INDEX_MIGRATIONS, sessions::CACHE_SESSIONS_MIGRATIONS]
+        .into_iter()
+        .chain(extra_cache.iter().map(|e| e.migrations))
+        .collect();
+    if ready {
+        for migrations in &cache {
+            drop(db::open(&at(files::CACHE), migrations, Durability::Normal)?);
+        }
+    } else {
+        up.get_or_insert_with(Upgraded::default).vectors_kept =
+            build_index(data, vault, now, &cache[1..], extra_cache)?;
     }
     // The folder's mark, once the store has its name: a vault with none is marked from its row.
     mark_unmarked(data, vault)?;
@@ -91,7 +156,7 @@ pub fn ready(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<Optio
     // U5.
     for entry in fs::read_dir(data)? {
         let name = entry?.file_name().to_string_lossy().into_owned();
-        let ours = [files::STORE, files::INDEX].iter().any(|f| {
+        let ours = [files::BRAIN, files::CACHE].iter().any(|f| {
             name.starts_with(&files::building(f))
                 || name.starts_with(&format!("{f}.")) && name.contains(".tmp.")
         });
@@ -100,6 +165,22 @@ pub fn ready(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<Optio
         }
     }
     Ok(up.filter(|_| old))
+}
+
+/// Whether the database at `path` names the steps run in it, but none of the store's. One that
+/// names none is left to its open.
+fn lacks_store(path: &Path) -> anyhow::Result<bool> {
+    let Some(conn) = db::open_read_only(path)? else {
+        return Ok(false);
+    };
+    if !db::has_table(&conn, "schema_migrations")? {
+        return Ok(false);
+    }
+    Ok(conn.query_row(
+        "SELECT count(*) = 0 FROM schema_migrations WHERE namespace = ?1",
+        [store::MIGRATIONS.namespace],
+        |r| r.get(0),
+    )?)
 }
 
 /// Writes `.brain` from the store's row for the vault at `vault` when it has none. Best effort:
@@ -121,7 +202,7 @@ fn mark_unmarked(data: &Path, vault: &Vault) -> anyhow::Result<()> {
 fn made(data: &Path) -> anyhow::Result<()> {
     Ok(write_atomic(
         data,
-        Path::new(files::MADE),
+        Path::new(files::BRAIN_MADE),
         b"",
         Privacy::Private,
     )?)
@@ -144,12 +225,15 @@ fn build_store(
     vault: &Vault,
     old: bool,
     now: Timestamp,
+    migrations: &[&db::Migrations],
 ) -> anyhow::Result<(usize, usize)> {
     let found = mark::read(&vault.root)
         .map_err(|e| anyhow::anyhow!(vaults::unreadable(&vault.root, &e)))?;
-    let built = data.join(files::building(files::STORE));
+    let built = data.join(files::building(files::BRAIN));
     db::clear(&built)?;
-    drop(db::open(&built, store::MIGRATIONS, Durability::Full)?);
+    for migrations in migrations {
+        drop(db::open(&built, migrations, Durability::Full)?);
+    }
     let held = old_holders(data)?;
     let notes = read(vault);
 
@@ -185,6 +269,12 @@ fn build_store(
         insert(&tx, source, id, &r.path, &r.note, file, today, &at)?;
         abort_at(&format!("store-records:{}", i + 1));
     }
+    // Built from the vault and any old index here, so no store of a release before it waits to
+    // be folded in.
+    tx.execute(
+        "INSERT INTO store.meta(key, value) VALUES ('legacy_folded', '1')",
+        [],
+    )?;
     let silent = notes.iter().filter(|r| r.note.silent).count();
     if old && silent > 0 {
         tx.execute(
@@ -199,7 +289,7 @@ fn build_store(
     conn.execute("DETACH DATABASE store", [])?;
     drop(conn);
     let conn = db::open(&built, store::MIGRATIONS, Durability::Full)?;
-    db::seal(conn, &built, &data.join(files::STORE))?;
+    db::seal(conn, &built, &data.join(files::BRAIN))?;
     abort_at("store-renamed");
     made(data)?;
     Ok((notes.len(), kept))
@@ -276,10 +366,17 @@ fn read(vault: &Vault) -> Vec<Read> {
     out
 }
 
-/// U3: a new index, its vectors copied from the old one by the text they were made from, filled by
-/// a pass and renamed into place. Returns the vectors kept.
-fn build_index(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<usize> {
-    let mut idx = Index::building(data)?;
+/// U3: a new index beside the namespaces `extra` of its file, its vectors copied from a 0.6.0
+/// index by the text they were made from, filled by a pass, given what `folds` carry and the
+/// vectors of any index it replaces, and renamed into place. Returns the 0.6.0 vectors kept.
+fn build_index(
+    data: &Path,
+    vault: &Vault,
+    now: Timestamp,
+    extra: &[&db::Migrations],
+    folds: &[ExtraFold<'_>],
+) -> anyhow::Result<usize> {
+    let mut idx = Index::building_with(data, extra)?;
     let today = now.to_zoned(TimeZone::system()).date().to_string();
     let mut kept = 0;
     if let Some(old) = open_old(data)? {
@@ -323,9 +420,31 @@ fn build_index(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<usi
         tx.commit()?;
     }
     idx.reindex(vault, now)?;
+    let mut model = None;
+    if let Some(from) = db::open_read_only(&data.join(files::CACHE))? {
+        // A file only other namespaces wrote holds no index tables.
+        if db::has_table(&from, "vectors")? {
+            model = from
+                .query_row("SELECT value FROM meta WHERE key = 'model'", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()?;
+        }
+        for carry in folds.iter().filter_map(|f| f.carry_on_rebuild) {
+            carry(&from, &idx.conn)?;
+        }
+    }
+    if let Some(model) = model {
+        idx.take_vectors(data, &model)?;
+    }
+    idx.conn.execute(
+        "INSERT INTO main.meta(key, value) VALUES ('index_ready', '1')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [],
+    )?;
     abort_at("index-built");
-    let built = data.join(files::building(files::INDEX));
-    db::seal(idx.conn, &built, &data.join(files::INDEX))?;
+    let built = data.join(files::building(files::CACHE));
+    db::seal(idx.conn, &built, &data.join(files::CACHE))?;
     Ok(kept)
 }
 

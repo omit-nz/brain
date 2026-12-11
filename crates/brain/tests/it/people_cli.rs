@@ -17,7 +17,7 @@ const LEE: &str = "00112233445566778899aabbccddeeff";
 const NOTE_LEE: &str = r#"{"scope":"record","source":"meet","evidence":"abcdefghijklmnopqrst","who":[{"names":["Lee Example"]}]}"#;
 
 fn store_path(home: &Home) -> PathBuf {
-    Dirs::from_home(home.home.path()).data.join(files::STORE)
+    Dirs::from_home(home.home.path()).data.join(files::BRAIN)
 }
 
 /// A home whose store is at `schema`, as the daemon leaves one.
@@ -26,6 +26,7 @@ fn home_at(schema: usize) -> Home {
     let path = store_path(&home);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     drop(db::open(&path, &MIGRATIONS.first(schema), Durability::Full).unwrap());
+    std::fs::write(path.with_file_name(files::BRAIN_MADE), "").unwrap();
     home
 }
 

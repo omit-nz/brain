@@ -148,7 +148,7 @@ pub fn move_aside_existing(
 
 /// Whether SQLite says the file at `path` is not a database it can read whole. Any other failure
 /// says nothing of what it holds, and is left to the open that follows.
-fn unreadable(path: &Path) -> bool {
+pub(crate) fn unreadable(path: &Path) -> bool {
     match db::quick_check(path) {
         Ok(said) => said != "ok",
         Err(e) => matches!(

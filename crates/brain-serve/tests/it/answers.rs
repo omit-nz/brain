@@ -173,3 +173,20 @@ fn the_cross_encoder_reads_a_full_passage_beside_a_full_question() {
     eprintln!("SCORES {answering} {silent}");
     assert!(answering > silent + 1.0, "{answering} {silent}");
 }
+
+/// A bundle's data folder holds brain's two databases and the marker of the record, nothing of a
+/// release before them and no daily copies.
+#[test]
+fn bundle_build_creates_only_brain_db_cache_db_and_brain_made() {
+    use brain_index::files;
+    let dir = tempfile::tempdir().unwrap();
+    let release = release(&[("capital.md", CAPITAL)]);
+    let built = build(dir.path(), &release, &models(), None, at(2000)).unwrap();
+    let mut names: Vec<String> = std::fs::read_dir(built.data())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| !n.ends_with("-wal") && !n.ends_with("-shm"))
+        .collect();
+    names.sort();
+    assert_eq!(names, [files::BRAIN, files::BRAIN_MADE, files::CACHE]);
+}
