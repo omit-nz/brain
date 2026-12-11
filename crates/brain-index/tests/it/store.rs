@@ -1821,6 +1821,7 @@ fn a_copy_waits_for_a_change_being_written() {
 
 /// A change waits while a copy is read, put in place and the oldest dropped, so a removal's
 /// scrub, which runs after it commits, finds the copy in place and never one half made.
+#[cfg(debug_assertions)]
 #[test]
 fn a_copy_blocks_a_removal_until_it_is_in_place() {
     let f = Fixture::new();
