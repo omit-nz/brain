@@ -872,6 +872,34 @@ fn a_cache_that_may_not_be_opened_does_not_stop_a_start() {
     assert_eq!(record_ids(&f), ids);
 }
 
+/// A file made unreadable after a writer's start is made owner-only again by the next reader,
+/// as its open makes it, rather than shutting every reader out until the next start.
+#[cfg(unix)]
+#[test]
+fn files_that_may_not_be_opened_open_for_a_reader() {
+    use std::os::unix::fs::PermissionsExt;
+    let (f, ids) = copied_vault();
+    let lock = |name: &str| {
+        let path = data_file(&f, name);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        path
+    };
+    let owner_only = |path: &Path| {
+        let mode = fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{}: {mode:o}", path.display());
+    };
+    let cache = lock(files::CACHE);
+    drop(Index::open(f.data.path()).unwrap());
+    owner_only(&cache);
+    let brain = lock(files::BRAIN);
+    let current =
+        brain_index::store::Store::open_current(f.data.path(), std::time::Duration::from_secs(1));
+    drop(current.unwrap());
+    owner_only(&brain);
+    assert_eq!(f.fts("alpha"), ["a.md"]);
+    assert_eq!(record_ids(&f), ids);
+}
+
 // After a restore, a confirmation the copy never saw.
 
 fn days_ago(n: i64) -> jiff::civil::Date {

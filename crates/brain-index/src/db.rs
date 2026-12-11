@@ -142,7 +142,10 @@ pub fn open_current(
     durability: Durability,
     busy: Duration,
 ) -> anyhow::Result<Connection> {
-    if !has_bytes(path) {
+    // Owner-only first, as in `open_existing`: one made unreadable since would shut readers out.
+    let there = tighten_private_file(path)
+        .with_context(|| format!("making {} owner-only", path.display()))?;
+    if !there || !has_bytes(path) {
         return Err(crate::store::Updating.into());
     }
     wait_at_gate(GATE);
