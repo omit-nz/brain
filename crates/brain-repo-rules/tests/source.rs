@@ -1037,6 +1037,106 @@ fn released_migrations_are_this_versions() {
     );
 }
 
+/// Each migration file that is not the include of exactly one declared step, and each
+/// declaration whose step ids do not ascend: either way, the files on disk in name order would
+/// not be the steps a database runs. `files` are paths from the repo root with `/`.
+fn undeclared_migrations(sources: &[Source], files: &[String]) -> Vec<String> {
+    let mut bad = Vec::new();
+    let mut included: Vec<String> = Vec::new();
+    for s in sources {
+        for Declared {
+            namespace, steps, ..
+        } in declared_migrations(&s.text)
+        {
+            if steps.windows(2).any(|w| w[0].0 >= w[1].0) {
+                bad.push(format!("{}: {namespace} steps do not ascend", s.path));
+            }
+            for (_, file) in steps {
+                let mut path: Vec<&str> = s.path.split('/').collect();
+                path.pop();
+                for part in file.split('/') {
+                    match part {
+                        ".." => drop(path.pop()),
+                        part => path.push(part),
+                    }
+                }
+                included.push(path.join("/"));
+            }
+        }
+    }
+    for file in files {
+        let n = included.iter().filter(|i| *i == file).count();
+        if n != 1 {
+            bad.push(format!("{file} is the step of {n} declarations"));
+        }
+    }
+    bad
+}
+
+fn migration_files(dir: &Path, out: &mut Vec<String>) {
+    for e in fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            migration_files(&p, out);
+        } else if p.extension().is_some_and(|x| x == "sql") {
+            let rel = p.strip_prefix(root()).unwrap();
+            let rel: Vec<_> = rel.iter().map(|c| c.to_string_lossy()).collect();
+            out.push(rel.join("/"));
+        }
+    }
+}
+
+#[test]
+fn every_migration_file_is_a_declared_step() {
+    let mut files = Vec::new();
+    for (_, dir) in crate_dirs() {
+        // A Worker's migrations are applied to D1 by wrangler, not declared as steps.
+        if dir.join("migrations").is_dir() && !dir.join("wrangler.toml").exists() {
+            migration_files(&dir.join("migrations"), &mut files);
+        }
+    }
+    assert!(!files.is_empty(), "no migration files found");
+    let sources = repo_sources();
+    assert_eq!(
+        undeclared_migrations(&sources, &files),
+        Vec::<String>::new()
+    );
+
+    let stray = "crates/brain-hours/migrations/brain_hours/0002_stray.sql".to_string();
+    let mut planted = files.clone();
+    planted.push(stray.clone());
+    assert_eq!(
+        undeclared_migrations(&sources, &planted),
+        [format!("{stray} is the step of 0 declarations")]
+    );
+
+    let twice = src(
+        "brain-hours",
+        "crates/brain-hours/src/twice.rs",
+        "const TWICE: &db::Migrations = &db::Migrations { namespace: \"twice\", steps: &[\
+         (\"0001_hours_truth\", include_str!(\"../migrations/brain_hours/0001_hours_truth.sql\"))] };",
+    );
+    let backwards = src(
+        "brain-hours",
+        "crates/brain-hours/src/backwards.rs",
+        "const BACK: &db::Migrations = &db::Migrations { namespace: \"back\", steps: &[\
+         (\"0002_b\", include_str!(\"../migrations/back/0002_b.sql\")), \
+         (\"0001_a\", include_str!(\"../migrations/back/0001_a.sql\"))] };",
+    );
+    let mut more = repo_sources();
+    more.push(twice);
+    more.push(backwards);
+    assert_eq!(
+        undeclared_migrations(&more, &files),
+        [
+            "crates/brain-hours/src/backwards.rs: back steps do not ascend".to_string(),
+            "crates/brain-hours/migrations/brain_hours/0001_hours_truth.sql is the step of 2 \
+             declarations"
+                .to_string(),
+        ]
+    );
+}
+
 /// Every declared step `RELEASED`, or `LEGACY_RELEASED` for a `LEGACY_` constant, does not
 /// hold: at a tag, a step that ships unpinned.
 fn unreleased_steps(sources: &[Source]) -> Vec<String> {

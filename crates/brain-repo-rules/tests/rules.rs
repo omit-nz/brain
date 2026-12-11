@@ -1573,8 +1573,10 @@ fn a_migration_that_loses_what_was_told_is_caught() {
     }
 }
 
-/// A schema built from migration SQL as it lies on disk, each directory's files in step order.
-fn schema(dirs: &[&str]) -> rusqlite::Connection {
+/// A schema built from migration SQL as it lies on disk, each directory's files in name order,
+/// which `every_migration_file_is_a_declared_step` holds to the declared order. With `first`,
+/// only each directory's first step.
+fn schema(dirs: &[&str], first: bool) -> rusqlite::Connection {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     for dir in dirs {
         let mut files: Vec<PathBuf> = fs::read_dir(root().join(dir))
@@ -1584,6 +1586,9 @@ fn schema(dirs: &[&str]) -> rusqlite::Connection {
             .collect();
         files.sort();
         assert!(!files.is_empty(), "{dir} holds no migration");
+        if first {
+            files.truncate(1);
+        }
         for file in files {
             conn.execute_batch(&fs::read_to_string(&file).unwrap())
                 .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
@@ -1592,111 +1597,141 @@ fn schema(dirs: &[&str]) -> rusqlite::Connection {
     conn
 }
 
-/// A table's columns, foreign keys and indexes, with the tables its keys point at named through
-/// `name` and the indexes' own names left out.
-fn shape(conn: &rusqlite::Connection, table: &str, name: &dyn Fn(&str) -> String) -> Vec<String> {
-    let rows = |sql: &str, arg: &str| -> Vec<Vec<String>> {
-        let mut st = conn.prepare(sql).unwrap();
-        let n = st.column_count();
-        st.query_map([arg], |r| {
-            (0..n)
-                .map(|i| {
-                    Ok(match r.get(i)? {
-                        rusqlite::types::Value::Text(t) => t,
-                        v => format!("{v:?}"),
-                    })
-                })
-                .collect()
-        })
-        .unwrap()
-        .map(Result::unwrap)
-        .collect()
-    };
-    let mut out: Vec<String> = rows(
-        "SELECT cid, name, type, \"notnull\", dflt_value, pk, hidden FROM pragma_table_xinfo(?1)",
-        table,
-    )
-    .into_iter()
-    .map(|mut c| {
-        // A full text table has a hidden column named after the table itself.
-        if c[1] == table {
-            c[1] = name(table);
+/// The words of `sql`, comments and spacing gone, with every name and quoted name passed
+/// through `name`.
+fn words(sql: &str, name: &dyn Fn(&str) -> String) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = sql.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => {}
+            '-' if chars.peek() == Some(&'-') => {
+                chars.by_ref().find(|&c| c == '\n');
+            }
+            '\'' | '"' => {
+                let mut inner = String::new();
+                while let Some(d) = chars.next() {
+                    if d == c && chars.next_if_eq(&c).is_none() {
+                        break;
+                    }
+                    inner.push(d);
+                }
+                out.push(format!("{c}{}{c}", name(&inner)));
+            }
+            c if c.is_alphanumeric() || c == '_' => {
+                let mut word = c.to_string();
+                while let Some(d) = chars.next_if(|d| d.is_alphanumeric() || *d == '_') {
+                    word.push(d);
+                }
+                out.push(name(&word));
+            }
+            c => out.push(c.to_string()),
         }
-        format!("column {}", c.join(" "))
-    })
-    .collect();
-    assert!(!out.is_empty(), "{table} does not exist");
-    for k in rows(
-        "SELECT id, seq, \"table\", \"from\", \"to\", on_update, on_delete, \"match\" \
-         FROM pragma_foreign_key_list(?1)",
-        table,
-    ) {
-        let target = name(&k[2]);
-        out.push(format!(
-            "key {} {} {target} {}",
-            k[0],
-            k[1],
-            k[3..].join(" ")
-        ));
     }
-    let mut indexes = Vec::new();
-    for i in rows(
-        "SELECT l.name, l.\"unique\", l.origin, l.partial, m.sql FROM pragma_index_list(?1) l \
-         LEFT JOIN sqlite_master m ON m.name = l.name",
-        table,
-    ) {
-        let columns: Vec<String> = rows(
-            "SELECT seqno, cid, name, \"desc\", coll FROM pragma_index_xinfo(?1) WHERE key",
-            &i[0],
-        )
-        .into_iter()
-        .map(|c| c.join(" "))
-        .collect();
-        // What follows the index's own name and table: its terms and any WHERE.
-        let body = i[4].find('(').map_or("", |at| &i[4][at..]);
-        indexes.push(format!(
-            "index {} {} {} {columns:?} {body}",
-            i[1], i[2], i[3]
-        ));
-    }
-    indexes.sort();
-    out.extend(indexes);
     out
 }
 
-/// Each legacy file's tables and the names they take in `brain.db` or `cache.db`.
-const TAKEN: &[(&str, &[(&str, &str)])] = &[
-    (
-        "crates/brain-index/migrations/activity",
-        &[
-            ("meta", "activity_meta"),
-            ("counts", "activity_counts"),
+/// A table's own statement, then those of its indexes and triggers, each without its own name.
+fn shape(conn: &rusqlite::Connection, table: &str, name: &dyn Fn(&str) -> String) -> Vec<String> {
+    let mut st = conn
+        .prepare(
+            "SELECT type, name, sql FROM sqlite_master WHERE tbl_name = ?1 AND sql IS NOT NULL \
+             ORDER BY type <> 'table'",
+        )
+        .unwrap();
+    let rows: Vec<(String, String, String)> = st
+        .query_map([table], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(
+        rows.first().is_some_and(|r| r.0 == "table"),
+        "{table} does not exist"
+    );
+    let mut out: Vec<String> = rows
+        .into_iter()
+        .map(|(kind, own, sql)| {
+            let mut w = words(&sql, name);
+            if kind != "table" {
+                let at = w.iter().position(|x| *x == own).unwrap();
+                w.remove(at);
+            }
+            format!("{kind} {}", w.join(" "))
+        })
+        .collect();
+    out[1..].sort();
+    out
+}
+
+/// The tables and virtual tables of `conn`, by name.
+fn tables(conn: &rusqlite::Connection) -> Vec<String> {
+    let mut st = conn
+        .prepare(
+            "SELECT name FROM pragma_table_list WHERE schema = 'main' \
+             AND type IN ('table', 'virtual') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+             ORDER BY name",
+        )
+        .unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// `name` as the first of a pair names it, or as it is.
+fn renamed(pairs: &[(&str, &str)], name: &str) -> String {
+    pairs
+        .iter()
+        .find(|(from, _)| *from == name)
+        .map_or(name, |(_, to)| to)
+        .to_string()
+}
+
+/// A legacy directory and the tables it gives `brain.db` or `cache.db`.
+struct Taken {
+    dir: &'static str,
+    /// Whether its triggers carry over.
+    triggers: bool,
+    /// Each table's new name, with the name it had.
+    names: &'static [(&'static str, &'static str)],
+}
+
+const TAKEN: &[Taken] = &[
+    Taken {
+        dir: "crates/brain-index/migrations/activity",
+        triggers: true,
+        names: &[
+            ("activity_meta", "meta"),
+            ("activity_counts", "counts"),
             ("gaps", "gaps"),
-            ("sends", "activity_sends"),
+            ("activity_sends", "sends"),
             ("misses", "misses"),
             ("slips", "slips"),
-            ("shown", "room_shown"),
+            ("room_shown", "shown"),
         ],
-    ),
-    (
-        "crates/brain-index/migrations/sessions",
-        &[
-            ("meta", "session_meta"),
-            ("exchanges", "session_exchanges"),
-            ("records", "session_records"),
-            ("seen", "session_seen"),
-            ("titles", "session_titles"),
-            ("exchanges_fts", "session_exchanges_fts"),
-            ("reads", "session_reads"),
-            ("tombstones", "session_tombstones"),
-            ("skips", "session_skips"),
-            ("buried", "session_buried"),
+    },
+    Taken {
+        dir: "crates/brain-index/migrations/sessions",
+        triggers: true,
+        names: &[
+            ("session_meta", "meta"),
+            ("session_exchanges", "exchanges"),
+            ("session_records", "records"),
+            ("session_seen", "seen"),
+            ("session_titles", "titles"),
+            ("session_exchanges_fts", "exchanges_fts"),
+            ("session_reads", "reads"),
+            ("session_tombstones", "tombstones"),
+            ("session_skips", "skips"),
+            ("session_buried", "buried"),
         ],
-    ),
-    (
-        "crates/brain-hours/migrations",
-        &[
-            ("meta", "hours_meta"),
+    },
+    // The directory_version triggers go: brain.db counts directory changes in Rust.
+    Taken {
+        dir: "crates/brain-hours/migrations",
+        triggers: false,
+        names: &[
+            ("hours_meta", "meta"),
             ("clients", "clients"),
             ("client_domains", "client_domains"),
             ("client_contacts", "client_contacts"),
@@ -1706,16 +1741,29 @@ const TAKEN: &[(&str, &[(&str, &str)])] = &[
             ("hour_spans", "hour_spans"),
             ("weeks", "weeks"),
         ],
-    ),
-    (
-        "crates/brain-reflex/migrations",
-        &[
-            ("meta", "reflex_meta"),
-            ("verdicts", "reflex_verdicts"),
-            ("verdict_sources", "reflex_verdict_sources"),
-            ("picks", "reflex_picks"),
+    },
+    Taken {
+        dir: "crates/brain-reflex/migrations",
+        triggers: true,
+        names: &[
+            ("reflex_meta", "meta"),
+            ("reflex_verdicts", "verdicts"),
+            ("reflex_verdict_sources", "verdict_sources"),
+            ("reflex_picks", "picks"),
         ],
-    ),
+    },
+];
+
+const BRAIN_DIRS: &[&str] = &[
+    "crates/brain-index/migrations/store",
+    "crates/brain-index/migrations/brain_sessions",
+    "crates/brain-index/migrations/brain_activity",
+    "crates/brain-hours/migrations/brain_hours",
+];
+
+const CACHE_DIRS: &[&str] = &[
+    "crates/brain-index/migrations/cache_sessions",
+    "crates/brain-reflex/migrations/cache_verdicts",
 ];
 
 /// The tables `cache.db` mirrors from `brain.db` to fence a restore, by their name in each.
@@ -1729,83 +1777,57 @@ const FENCED: &[(&str, &str)] = &[
     ("fence_declined_person_facts", "person_facts"),
 ];
 
-/// The new namespaces keep every legacy table they take over, column, key and index alike, and
-/// `cache.db`'s fence mirror keeps the columns and keys of what it mirrors.
+/// The first step of each new namespace keeps every legacy table it takes over as it was:
+/// columns, keys, checks, indexes and triggers alike. Later steps grow under
+/// `store_migrations_only_add`, but `cache.db`'s fence mirror keeps up with what it mirrors at
+/// every step.
 #[test]
 fn new_namespaces_keep_the_tables_they_take() {
-    let brain = schema(&[
-        "crates/brain-index/migrations/store",
-        "crates/brain-index/migrations/brain_sessions",
-        "crates/brain-index/migrations/brain_activity",
-        "crates/brain-hours/migrations/brain_hours",
-    ]);
-    let cache = schema(&[
-        "crates/brain-index/migrations/cache_sessions",
-        "crates/brain-reflex/migrations/cache_verdicts",
-    ]);
-    let tables = |conn: &rusqlite::Connection| -> Vec<String> {
-        let mut st = conn
-            .prepare(
-                "SELECT name FROM sqlite_master WHERE type = 'table' \
-                 AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%_fts_%' ORDER BY name",
-            )
-            .unwrap();
-        st.query_map([], |r| r.get(0))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect()
-    };
+    let (brain, cache) = (schema(BRAIN_DIRS, true), schema(CACHE_DIRS, true));
     let cached = tables(&cache);
+    for Taken {
+        dir,
+        triggers,
+        names: pairs,
+    } in TAKEN
+    {
+        let legacy = schema(&[dir], false);
+        let mut had: Vec<String> = pairs.iter().map(|(_, old)| old.to_string()).collect();
+        had.sort();
+        assert_eq!(tables(&legacy), had, "{dir}: a table left out of TAKEN");
+        for (new, old) in *pairs {
+            let now = if cached.contains(&new.to_string()) {
+                &cache
+            } else {
+                &brain
+            };
+            let mut was = shape(&legacy, old, &str::to_string);
+            if !triggers {
+                was.retain(|s| !s.starts_with("trigger "));
+            }
+            assert_eq!(
+                shape(now, new, &|n| renamed(pairs, n)),
+                was,
+                "{dir}: {new} is not the {old} it takes over"
+            );
+        }
+    }
+
+    let (brain, cache) = (schema(BRAIN_DIRS, false), schema(CACHE_DIRS, false));
     let mut fences: Vec<&str> = FENCED.iter().map(|(f, _)| *f).collect();
     fences.sort();
     assert_eq!(
-        cached
+        tables(&cache)
             .iter()
             .filter(|t| t.starts_with("fence_"))
             .collect::<Vec<_>>(),
         fences,
         "a fence table left out of FENCED"
     );
-    for (dir, names) in TAKEN {
-        let legacy = schema(&[dir]);
-        let mut listed: Vec<String> = names.iter().map(|(old, _)| old.to_string()).collect();
-        listed.sort();
-        assert_eq!(tables(&legacy), listed, "{dir}: a table left out of TAKEN");
-        let new_name = |old: &str| {
-            names
-                .iter()
-                .find(|(o, _)| *o == old)
-                .map_or(old.to_string(), |(_, n)| n.to_string())
-        };
-        for (old, new) in *names {
-            let now = if cached.iter().any(|t| t == new) {
-                &cache
-            } else {
-                &brain
-            };
-            assert_eq!(
-                shape(now, new, &str::to_string),
-                shape(&legacy, old, &new_name),
-                "{dir}: {new} is not the {old} it takes over"
-            );
-        }
-    }
-    let source = |fence: &str| {
-        FENCED
-            .iter()
-            .find(|(f, _)| *f == fence)
-            .map_or(fence.to_string(), |(_, s)| s.to_string())
-    };
-    let columns_and_keys = |shape: Vec<String>| -> Vec<String> {
-        shape
-            .into_iter()
-            .filter(|s| !s.starts_with("index"))
-            .collect()
-    };
     for (fence, mirrored) in FENCED {
         assert_eq!(
-            columns_and_keys(shape(&cache, fence, &source)),
-            columns_and_keys(shape(&brain, mirrored, &str::to_string)),
+            shape(&cache, fence, &|n| renamed(FENCED, n))[0],
+            shape(&brain, mirrored, &str::to_string)[0],
             "{fence} does not mirror {mirrored}"
         );
     }
