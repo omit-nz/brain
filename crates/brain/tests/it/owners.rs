@@ -1167,7 +1167,9 @@ case "$what" in
   print) head -c 3145728 /dev/zero | tr '\000' a && touch '{o}/printed' ;;
   late) env -u BRAIN_OWNER_HOP '{brain}' room post --room app --as ana 'one more' > /dev/null ;;
   child) sleep 60 & echo $! > '{o}/child' ;;
-  setsid) python3 -c 'import os,time; os.setsid(); time.sleep(30)' & echo $! > '{o}/child' ;;
+  setsid) python3 -c 'import os,time; os.setsid(); open("{o}/left", "w").close(); time.sleep(30)' &
+    echo $! > '{o}/child'
+    until [ -e '{o}/left' ]; do sleep 0.05; done ;;
 esac
 echo ran >> '{o}/ran'
 "#,
