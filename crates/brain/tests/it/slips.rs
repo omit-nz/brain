@@ -866,61 +866,78 @@ fn a_named_room_read_marks_nothing_seen() {
     );
 }
 
-/// bo asks ana in lane-bo, ana reads only lane-ana, and ana answers by `room`'s post.
-fn asked_and_answered(h: &Home, room: &str, author: &str, answered: &str) {
+/// bo asks ana in lane-bo, ana reads only lane-ana, and `author` posts `text` in `room` after.
+fn asked_and_answered(h: &Home, room: &str, author: &str, text: &str) -> String {
     tick(h, START);
     reads(h, "lane-ana", "ana", ANA_READ);
     ask(h, SECOND, "For ana, from bo: the export is in.");
     at(
         h,
-        answered,
-        &[
-            "room",
-            "post",
-            "--room",
-            room,
-            "--as",
-            author,
-            "done, it is out",
-        ],
-    );
+        "2026-12-06T05:46:00Z",
+        &["room", "post", "--room", room, "--as", author, text],
+    )
 }
 
+const ANSWER: &str = "For bo, from ana: done, it is out.";
+
 #[test]
-fn an_ask_answered_in_the_askers_room_is_shown() {
+fn an_ask_answered_to_the_asker_is_shown() {
     let h = home();
     slips_room(&h, "slips-inbox");
-    asked_and_answered(&h, "lane-bo", "ana", "2026-12-06T05:46:00Z");
+    asked_and_answered(&h, "lane-bo", "ana", ANSWER);
     assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
     assert!(slips_in(&h, "slips-inbox").is_empty());
 }
 
+/// Where the answer is posted says nothing: it is the address that says who it answers.
 #[test]
-fn an_ask_answered_by_a_session_of_the_addressee_is_shown() {
+fn an_answer_to_the_asker_in_any_room_shows_the_ask() {
     let h = home();
     slips_room(&h, "slips-inbox");
-    asked_and_answered(&h, "lane-bo", "ana [c4e2a9]", "2026-12-06T05:46:00Z");
+    asked_and_answered(&h, "zed-room", "ana", ANSWER);
     assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
 }
 
 #[test]
-fn an_answer_elsewhere_than_the_askers_room_shows_nothing() {
+fn an_ask_answered_by_a_session_of_the_addressee_to_a_session_of_the_asker_is_shown() {
     let h = home();
     slips_room(&h, "slips-inbox");
-    asked_and_answered(&h, "lane-zed", "ana", "2026-12-06T05:46:00Z");
+    asked_and_answered(
+        &h,
+        "lane-bo",
+        "ana [c4e2a9]",
+        "For the Bo (lane) c4e2a9, from ana: done.",
+    );
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+}
+
+/// A post in the asker's room that names nobody is no answer: a room alone is never evidence.
+#[test]
+fn an_unaddressed_post_in_the_askers_room_shows_nothing() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    asked_and_answered(&h, "lane-bo", "ana", "done, it is out");
     assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
 }
 
 #[test]
-fn a_post_of_someone_else_in_the_askers_room_shows_nothing() {
+fn a_post_by_the_addressee_to_someone_else_shows_nothing() {
     let h = home();
     slips_room(&h, "slips-inbox");
-    asked_and_answered(&h, "lane-bo", "cy", "2026-12-06T05:46:00Z");
+    asked_and_answered(&h, "lane-bo", "ana", "For cy, from ana: done.");
     assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
 }
 
 #[test]
-fn a_post_in_the_askers_room_before_the_ask_shows_nothing() {
+fn an_answer_to_the_asker_by_someone_else_shows_nothing() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    asked_and_answered(&h, "lane-bo", "cy", "For bo, from cy: done.");
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+}
+
+#[test]
+fn an_answer_to_the_asker_before_the_ask_shows_nothing() {
     let h = home();
     slips_room(&h, "slips-inbox");
     tick(&h, START);
@@ -928,7 +945,7 @@ fn a_post_in_the_askers_room_before_the_ask_shows_nothing() {
     at(
         &h,
         FIRST,
-        &["room", "post", "--room", "lane-bo", "--as", "ana", "hello"],
+        &["room", "post", "--room", "lane-bo", "--as", "ana", ANSWER],
     );
     ask(&h, SECOND, "For ana, from bo: the export is in.");
     assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
@@ -945,45 +962,23 @@ fn an_answer_for_one_of_two_addressees_shows_nothing_to_the_other() {
     at(
         &h,
         "2026-12-06T05:46:00Z",
-        &["room", "post", "--room", "lane-bo", "--as", "ana", "done"],
+        &["room", "post", "--room", "lane-bo", "--as", "ana", ANSWER],
     );
     assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
     let slips = slips_in(&h, "slips-inbox");
     assert!(slips[0].contains("owes: cy"), "{slips:?}");
 }
 
+/// The person is never an addressee who owes, but an answer to them is still an answer.
 #[test]
-fn an_asker_named_with_an_underscore_has_its_lane_room_all_the_same() {
+fn an_answer_to_the_person_shows_their_ask() {
     let h = home();
     slips_room(&h, "slips-inbox");
-    tick(&h, START);
-    reads(&h, "lane-ana", "ana", ANA_READ);
-    at(
-        &h,
-        SECOND,
-        &[
-            "room",
-            "post",
-            "--room",
-            "lane-big-bo",
-            "--as",
-            "big_bo",
-            "For ana, from big_bo: the export is in.",
-        ],
-    );
-    at(
-        &h,
-        "2026-12-06T05:46:00Z",
-        &[
-            "room",
-            "post",
-            "--room",
-            "lane-big-bo",
-            "--as",
-            "ana",
-            "done",
-        ],
-    );
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let me = config.lines().find(|l| l.starts_with("me = ")).unwrap();
+    fs::write(&path, config.replacen(me, "me = \"bo\"", 1)).unwrap();
+    asked_and_answered(&h, "zed-room", "ana", ANSWER);
     assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
 }
 
@@ -1010,100 +1005,21 @@ fn a_copy_of_the_addressees_own_ask_is_no_answer() {
         ],
     );
     assert!(said.contains("copied to lane-bo"), "{said}");
+    // With the original gone, only the copy speaks to bo.
+    let original = said.lines().next().unwrap().trim();
+    fs::remove_file(h.vault.path().join(original)).unwrap();
     tick(&h, "2026-12-06T07:24:36Z");
     let slips = slips_in(&h, "slips-inbox");
     assert!(slips.iter().any(|s| s.contains("owes: ana")), "{slips:?}");
 }
 
-/// Ana asked by `asker` in `room`, and answering in `answer_room` after it.
-fn asked_by_and_answered(h: &Home, asker: &str, room: &str, answer_room: &str) -> String {
-    slips_room(h, "slips-inbox");
-    tick(h, START);
-    reads(h, "lane-ana", "ana", ANA_READ);
-    let text = format!("For ana, from {asker}: the export is in.");
-    at(
-        h,
-        SECOND,
-        &["room", "post", "--room", room, "--as", asker, &text],
-    );
-    at(
-        h,
-        "2026-12-06T05:46:00Z",
-        &["room", "post", "--room", answer_room, "--as", "ana", "done"],
-    )
-}
-
-/// A lane room is spelt from the name as it was posted, so what brain drops to compare names
-/// (a leading "the", a trailing " lane", an aside) is still in the room's name.
+/// Once an answer shows the ask was read, it stays read: the answer gone later leaves an ask
+/// read and not answered, never one not shown.
 #[test]
-fn a_lane_room_is_spelt_from_the_name_as_posted() {
-    for (asker, lane) in [
-        ("fix lane", "lane-fix-lane"),
-        ("the chief", "lane-the-chief"),
-        ("fix (review)", "lane-fix-review"),
-        ("fix lane [c4e2a9]", "lane-fix-lane"),
-        ("The Chief c4e2a9", "lane-the-chief"),
-        ("fix lane c4e2a9.", "lane-fix-lane"),
-        ("fix lane\u{a0}c4e2a9", "lane-fix-lane"),
-    ] {
-        let h = home();
-        asked_by_and_answered(&h, asker, lane, lane);
-        assert_eq!(
-            tick(&h, "2026-12-06T07:24:36Z").trim(),
-            "0 slips posted",
-            "{asker}"
-        );
-    }
-}
-
-#[test]
-fn an_asker_name_with_runs_of_marks_has_its_lane_room_all_the_same() {
-    for (asker, lane) in [
-        ("big__bo", "lane-big-bo"),
-        ("bo!", "lane-bo"),
-        ("big. bo", "lane-big-bo"),
-        ("_bo", "lane-bo"),
-        ("big\u{a0}bo", "lane-big-bo"),
-    ] {
-        let h = home();
-        asked_by_and_answered(&h, asker, lane, lane);
-        assert_eq!(
-            tick(&h, "2026-12-06T07:24:36Z").trim(),
-            "0 slips posted",
-            "{asker}"
-        );
-    }
-}
-
-/// A room name spells only a to z, digits and dashes, so a name with any other character, or with
-/// no letter or digit at all, has no lane room: an answer in the room the rest of it spells is
-/// someone else's.
-#[test]
-fn an_asker_a_room_name_cannot_spell_has_no_lane_room() {
-    for (asker, answered_in) in [
-        ("josé", "lane-jos"),
-        ("jose\u{301}", "lane-jose"),
-        ("bo \u{1f680}", "lane-bo"),
-        ("李", "lane"),
-        ("__", "lane"),
-        ("__", "lane-"),
-    ] {
-        let h = home();
-        asked_by_and_answered(&h, asker, "squads", answered_in);
-        assert_eq!(
-            tick(&h, "2026-12-06T07:24:36Z").trim(),
-            "1 slip posted",
-            "{asker}"
-        );
-    }
-}
-
-/// Once an answer in the asker's lane shows the ask was read, it stays read: the answer gone
-/// later leaves an ask read and not answered, never one not shown.
-#[test]
-fn an_ask_answered_in_the_lane_stays_shown_after_the_answer_goes() {
+fn an_answered_ask_stays_shown_after_the_answer_goes() {
     let h = home();
-    let answer = asked_by_and_answered(&h, "bo", "lane-bo", "lane-bo");
+    slips_room(&h, "slips-inbox");
+    let answer = asked_and_answered(&h, "lane-bo", "ana", ANSWER);
     assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
     fs::remove_file(h.vault.path().join(answer.trim())).unwrap();
     assert_eq!(tick(&h, "2026-12-06T17:52:36Z").trim(), "0 slips posted");
