@@ -1037,12 +1037,14 @@ fn released_migrations_are_this_versions() {
     );
 }
 
-/// Each migration file that is not the include of exactly one declared step, and each
-/// declaration whose step ids do not ascend: either way, the files on disk in name order would
-/// not be the steps a database runs. `files` are paths from the repo root with `/`.
+/// Each migration file that is not the include of exactly one declared step, each declaration
+/// whose step ids do not ascend or whose steps span directories, and each directory holding
+/// steps of two namespaces: any of these, and the files of a directory in name order would not
+/// be the steps a database runs. `files` are paths from the repo root with `/`.
 fn undeclared_migrations(sources: &[Source], files: &[String]) -> Vec<String> {
     let mut bad = Vec::new();
     let mut included: Vec<String> = Vec::new();
+    let mut homes: Vec<(String, String)> = Vec::new();
     for s in sources {
         for Declared {
             namespace, steps, ..
@@ -1051,16 +1053,31 @@ fn undeclared_migrations(sources: &[Source], files: &[String]) -> Vec<String> {
             if steps.windows(2).any(|w| w[0].0 >= w[1].0) {
                 bad.push(format!("{}: {namespace} steps do not ascend", s.path));
             }
+            let mut dirs: Vec<String> = Vec::new();
             for (_, file) in steps {
                 let mut path: Vec<&str> = s.path.split('/').collect();
                 path.pop();
                 for part in file.split('/') {
                     match part {
+                        "." => {}
                         ".." => drop(path.pop()),
                         part => path.push(part),
                     }
                 }
-                included.push(path.join("/"));
+                let file = path.join("/");
+                let dir = file.rsplit_once('/').map_or("", |(dir, _)| dir).to_string();
+                if !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
+                included.push(file);
+            }
+            if dirs.len() > 1 {
+                bad.push(format!("{}: {namespace} steps span directories", s.path));
+            }
+            for dir in dirs {
+                if !homes.iter().any(|h| h.0 == dir && h.1 == namespace) {
+                    homes.push((dir, namespace.clone()));
+                }
             }
         }
     }
@@ -1068,6 +1085,12 @@ fn undeclared_migrations(sources: &[Source], files: &[String]) -> Vec<String> {
         let n = included.iter().filter(|i| *i == file).count();
         if n != 1 {
             bad.push(format!("{file} is the step of {n} declarations"));
+        }
+    }
+    homes.sort();
+    for pair in homes.windows(2) {
+        if pair[0].0 == pair[1].0 {
+            bad.push(format!("{} holds steps of two namespaces", pair[0].0));
         }
     }
     bad
@@ -1089,12 +1112,23 @@ fn migration_files(dir: &Path, out: &mut Vec<String>) {
 #[test]
 fn every_migration_file_is_a_declared_step() {
     let mut files = Vec::new();
-    for (_, dir) in crate_dirs() {
-        // A Worker's migrations are applied to D1 by wrangler, not declared as steps.
-        if dir.join("migrations").is_dir() && !dir.join("wrangler.toml").exists() {
+    let mut d1 = Vec::new();
+    for (name, dir) in crate_dirs() {
+        if dir.join("migrations").is_dir() {
             migration_files(&dir.join("migrations"), &mut files);
         }
+        // A Worker's D1 migrations are applied by wrangler, not declared as steps.
+        let Ok(text) = fs::read_to_string(dir.join("wrangler.toml")) else {
+            continue;
+        };
+        let wrangler: toml::Table = text.parse().unwrap();
+        for db in wrangler["d1_databases"].as_array().unwrap() {
+            let at = db["migrations_dir"].as_str().unwrap();
+            d1.push(format!("crates/{name}/{at}/"));
+        }
     }
+    assert!(!d1.is_empty(), "no D1 migrations found");
+    files.retain(|f| !d1.iter().any(|d| f.starts_with(d)));
     assert!(!files.is_empty(), "no migration files found");
     let sources = repo_sources();
     assert_eq!(
@@ -1110,29 +1144,50 @@ fn every_migration_file_is_a_declared_step() {
         [format!("{stray} is the step of 0 declarations")]
     );
 
-    let twice = src(
-        "brain-hours",
-        "crates/brain-hours/src/twice.rs",
-        "const TWICE: &db::Migrations = &db::Migrations { namespace: \"twice\", steps: &[\
-         (\"0001_hours_truth\", include_str!(\"../migrations/brain_hours/0001_hours_truth.sql\"))] };",
+    let declared = |path: &str, steps: &str| {
+        src(
+            "brain-x",
+            path,
+            &format!(
+                "const M: &db::Migrations = &db::Migrations {{ namespace: \"x\", steps: &[{steps}] }};"
+            ),
+        )
+    };
+    let dotted = declared(
+        "crates/brain-x/src/a.rs",
+        "(\"0001_a\", include_str!(\"./../migrations/x/0001_a.sql\"))",
     );
-    let backwards = src(
-        "brain-hours",
-        "crates/brain-hours/src/backwards.rs",
-        "const BACK: &db::Migrations = &db::Migrations { namespace: \"back\", steps: &[\
-         (\"0002_b\", include_str!(\"../migrations/back/0002_b.sql\")), \
-         (\"0001_a\", include_str!(\"../migrations/back/0001_a.sql\"))] };",
+    assert_eq!(
+        undeclared_migrations(
+            &[dotted],
+            &["crates/brain-x/migrations/x/0001_a.sql".into()]
+        ),
+        Vec::<String>::new()
     );
+
     let mut more = repo_sources();
-    more.push(twice);
-    more.push(backwards);
+    more.push(declared(
+        "crates/brain-hours/src/twice.rs",
+        "(\"0001_hours_truth\", include_str!(\"../migrations/brain_hours/0001_hours_truth.sql\"))",
+    ));
+    more.push(declared(
+        "crates/brain-x/src/backwards.rs",
+        "(\"0002_b\", include_str!(\"../migrations/back/0002_b.sql\")), \
+         (\"0001_a\", include_str!(\"../migrations/back/0001_a.sql\"))",
+    ));
+    more.push(declared(
+        "crates/brain-x/src/split.rs",
+        "(\"0001_a\", include_str!(\"../migrations/one/0001_a.sql\")), \
+         (\"0002_b\", include_str!(\"../migrations/two/0002_b.sql\"))",
+    ));
     assert_eq!(
         undeclared_migrations(&more, &files),
         [
-            "crates/brain-hours/src/backwards.rs: back steps do not ascend".to_string(),
+            "crates/brain-x/src/backwards.rs: x steps do not ascend",
+            "crates/brain-x/src/split.rs: x steps span directories",
             "crates/brain-hours/migrations/brain_hours/0001_hours_truth.sql is the step of 2 \
-             declarations"
-                .to_string(),
+             declarations",
+            "crates/brain-hours/migrations/brain_hours holds steps of two namespaces",
         ]
     );
 }

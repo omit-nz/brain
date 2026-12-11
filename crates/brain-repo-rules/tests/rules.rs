@@ -1632,7 +1632,21 @@ fn words(sql: &str, name: &dyn Fn(&str) -> String) -> Vec<String> {
 }
 
 /// A table's own statement, then those of its indexes and triggers, each without its own name.
-fn shape(conn: &rusqlite::Connection, table: &str, name: &dyn Fn(&str) -> String) -> Vec<String> {
+/// A word that is the second name of one of `pairs` becomes its first, unless it is one of the
+/// table's own columns.
+fn shape(conn: &rusqlite::Connection, table: &str, pairs: &[(&str, &str)]) -> Vec<String> {
+    let mut st = conn
+        .prepare("SELECT name FROM pragma_table_xinfo(?1) WHERE hidden = 0")
+        .unwrap();
+    let columns: Vec<String> = st
+        .query_map([table], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let name = |word: &str| match pairs.iter().find(|(_, from)| *from == word) {
+        Some((to, _)) if !columns.iter().any(|c| c == word) => to.to_string(),
+        _ => word.to_string(),
+    };
     let mut st = conn
         .prepare(
             "SELECT type, name, sql FROM sqlite_master WHERE tbl_name = ?1 AND sql IS NOT NULL \
@@ -1651,9 +1665,12 @@ fn shape(conn: &rusqlite::Connection, table: &str, name: &dyn Fn(&str) -> String
     let mut out: Vec<String> = rows
         .into_iter()
         .map(|(kind, own, sql)| {
-            let mut w = words(&sql, name);
+            let mut w = words(&sql, &name);
             if kind != "table" {
-                let at = w.iter().position(|x| *x == own).unwrap();
+                let at = w
+                    .iter()
+                    .position(|x| *x == own)
+                    .unwrap_or_else(|| panic!("{own} is not a word of {sql}"));
                 w.remove(at);
             }
             format!("{kind} {}", w.join(" "))
@@ -1663,28 +1680,21 @@ fn shape(conn: &rusqlite::Connection, table: &str, name: &dyn Fn(&str) -> String
     out
 }
 
-/// The tables and virtual tables of `conn`, by name.
+/// What `conn`'s schema holds, by the table or view each statement belongs to; full text
+/// shadow tables are their table's own.
 fn tables(conn: &rusqlite::Connection) -> Vec<String> {
     let mut st = conn
         .prepare(
-            "SELECT name FROM pragma_table_list WHERE schema = 'main' \
-             AND type IN ('table', 'virtual') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
-             ORDER BY name",
+            "SELECT DISTINCT m.tbl_name FROM sqlite_master m \
+             LEFT JOIN pragma_table_list t ON t.schema = 'main' AND t.name = m.tbl_name \
+             WHERE m.sql IS NOT NULL AND t.type IS NOT 'shadow' \
+             AND m.tbl_name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY 1",
         )
         .unwrap();
     st.query_map([], |r| r.get(0))
         .unwrap()
         .map(Result::unwrap)
         .collect()
-}
-
-/// `name` as the first of a pair names it, or as it is.
-fn renamed(pairs: &[(&str, &str)], name: &str) -> String {
-    pairs
-        .iter()
-        .find(|(from, _)| *from == name)
-        .map_or(name, |(_, to)| to)
-        .to_string()
 }
 
 /// A legacy directory and the tables it gives `brain.db` or `cache.db`.
@@ -1801,12 +1811,12 @@ fn new_namespaces_keep_the_tables_they_take() {
             } else {
                 &brain
             };
-            let mut was = shape(&legacy, old, &str::to_string);
+            let mut was = shape(&legacy, old, pairs);
             if !triggers {
                 was.retain(|s| !s.starts_with("trigger "));
             }
             assert_eq!(
-                shape(now, new, &|n| renamed(pairs, n)),
+                shape(now, new, &[]),
                 was,
                 "{dir}: {new} is not the {old} it takes over"
             );
@@ -1826,8 +1836,8 @@ fn new_namespaces_keep_the_tables_they_take() {
     );
     for (fence, mirrored) in FENCED {
         assert_eq!(
-            shape(&cache, fence, &|n| renamed(FENCED, n))[0],
-            shape(&brain, mirrored, &str::to_string)[0],
+            shape(&cache, fence, &[])[0],
+            shape(&brain, mirrored, FENCED)[0],
             "{fence} does not mirror {mirrored}"
         );
     }
