@@ -7,7 +7,7 @@ Status: design + Step 1 baseline, 11 Dec 2026. Target commit baseline: `omit-nz/
 Serves `VISION.md` principles:
 - **2, never in the way, always helpful**: measurement adds zero runtime cost to normal hooks, saves, or MCP calls. Benchmarks run out-of-band against isolated temp homes; passive production timing piggybacks on existing telemetry or in-memory ring buffers with `< 0.1 ms` overhead and zero extra blocking I/O or new SQLite databases.
 - **4, make it work, then right, then fast**: gives every speed fix and Phase 0 storage change reproducible before/after proof so regressions are caught before merge and optimizations target verified bottlenecks rather than guesses.
-- **5, local first**: synthetic benchmark corpora never touch `~/omit-brain`, live `BRAIN_HOME`, or `~/.claude/projects`. Passive production timings store numeric buckets/microseconds only, never note text, queries, or paths.
+- **5, local first**: synthetic benchmark corpora never touch a live vault, live `BRAIN_HOME`, or `~/.claude/projects`. Passive production timings store numeric buckets/microseconds only, never note text, queries, or paths.
 - **7, a recall regression is a top bug**: every search optimization pairs `scripts/perf-bench.py` with `scripts/eval-search.py --check-ranking-parity` so latency gains never degrade recall.
 
 ## Verified Baseline Summary (`origin/main` `221e09e9`, v0.9.0)
@@ -85,7 +85,7 @@ Zero runtime cost: the harness lives exclusively in `scripts/` and invokes a pin
 #### Fair Comparison Discipline (Anti-Flake, Load-Aware)
 - **Pinned release binary**: records binary SHA-256, `brain --version`, git commit (when available), binary size in bytes, macOS/Linux OS + CPU core count, and whether `ORT_DYLIB_PATH` is active. Refuses debug builds unless `--allow-debug` is passed explicitly.
 - **Warmup discipline**: every timed loop runs 2 to 3 unmeasured warmup iterations first so SQLite page cache, APFS/filesystem dentry cache, and dyld/mmap pages are warm and steady-state.
-- **Host load and thermal hygiene**: samples `os.getloadavg()` before and after each surface. If `load_1m > 0.65 * ncpu` (default threshold, configurable via `--max-load-ratio`), the run marks `"noisy": true` with the exact load readings. In `compare`, a noisy run emits `NOISY` instead of a false `REGRESSED` failure, preventing bogus alerts when parallel lanes are compiling.
+- **Host load and thermal hygiene**: samples `os.getloadavg()` before and after each surface. If `load_1m > 0.65 * ncpu` (default threshold, configurable via `--max-load-ratio`), the run marks `"noisy": true` with the exact load readings. In `compare`, a noisy run emits `NOISY` instead of a false `REGRESSED` failure, preventing bogus alerts when other builds are running.
 - **Single-slot execution**: all surfaces run strictly sequentially with zero parallel child benchmark floods; `os.wait4` captures exact per-child `ru_maxrss` and user/sys CPU time, and macOS `libproc` (`proc_pidinfo(PROC_PIDTASKINFO)`) samples steady-state RSS, threads, CPU ns, and unix syscalls for long-lived processes (`daemon`, `mcp`, `listen`).
 - **Companions**: `scripts/perf-bench.test.py` tests corpus determinism, isolation invariants, percentile/diff math, noisy-load gating, budget evaluation, and end-to-end execution against a lightweight stand-in `brain` binary (`python3 -I` safe, zero external Python deps).
 
