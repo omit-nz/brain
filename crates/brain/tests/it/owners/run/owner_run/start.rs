@@ -526,12 +526,31 @@ fn a_failed_run_starts_again_only_for_a_newer_post() {
 #[test]
 fn a_fourth_start_in_ten_minutes_waits_for_the_backstop() {
     let r = Run::ready();
-    r.insert_runs("done", ago(600 - 12), 3);
+    let first = ago(600 - 30);
+    let window_end = first.as_second() + 600;
+    r.insert_runs("done", first, 3);
     assert_eq!(r.start(), "Burst");
     let d = r.daemon("1000");
+    // The start-up check came inside the window, so only a later check can start the run.
+    assert!(now().as_second() < window_end, "{}", d.stderr());
     assert!(!r.ran(), "{}", d.stderr());
+    while now().as_second() < window_end {
+        std::thread::sleep(Duration::from_millis(100));
+    }
     until("the backstop's run", || r.ran(), || d.stderr());
     assert_eq!(r.finished(4), "done");
+    let started: String = r
+        .activity()
+        .query_row(
+            "SELECT started FROM runs ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        started.parse::<jiff::Timestamp>().unwrap().as_second() >= window_end,
+        "{started}"
+    );
 }
 
 #[test]
@@ -543,6 +562,10 @@ fn over_the_days_limit_the_thread_starts_nothing_until_the_next_day() {
         .unwrap()
         .to_string();
     assert_eq!(r.start_in("app", Some(&tomorrow)), "Go");
+    // The run that Go detached checks again at the real time, and starts nothing.
+    a_while();
+    assert_eq!(r.rows().len(), 1, "{:?}", r.rows());
+    assert!(!r.ran());
 }
 
 #[test]
@@ -559,13 +582,19 @@ fn a_second_owner_run_in_the_gap_redoes_nothing() {
 }
 
 #[test]
-fn a_run_survives_a_daemon_restart_and_nothing_starts_beside_it() {
+fn a_run_survives_a_daemon_restart_and_a_post_during_it_runs_next() {
     let r = Run::new();
     r.own(&r.top.clone(), &[]);
     r.gated();
     let d = r.daemon("500");
     r.post("go");
     let pid = r.pid("pid");
+    until(
+        "the first run read the room",
+        || r.out().join("waiting").exists(),
+        || d.stderr(),
+    );
+    r.post("during it");
     drop(d);
     let d = r.daemon("500");
     a_while();
@@ -574,9 +603,8 @@ fn a_run_survives_a_daemon_restart_and_nothing_starts_beside_it() {
     assert_eq!(r.rows().len(), 1, "{:?}", r.rows());
     assert_eq!(r.how(), "running");
     r.open_gate();
-    assert_eq!(r.finished(1), "done");
-    a_while();
-    assert_eq!(r.rows().len(), 1, "{:?}", r.rows());
+    assert_eq!(r.finished(2), "done");
+    assert_eq!(r.rows()[0].0, "done");
 }
 
 #[test]
@@ -673,6 +701,11 @@ fn a_post_while_the_store_stays_busy_fails() {
             .output()
             .unwrap();
     assert!(!out.status.success(), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("database is locked"), "{said}");
+    // The owners are read before anything is written: the post is not there.
+    let app = r.h.vault.path().join("rooms/app");
+    assert!(fs::read_dir(&app).map_or(true, |mut d| d.next().is_none()));
 }
 
 fn owners_lines(d: &Daemon) -> usize {
@@ -724,4 +757,79 @@ fn a_store_being_updated_is_not_said_as_a_failed_check() {
     std::thread::sleep(Duration::from_secs(2));
     fs::rename(&aside, &db).unwrap();
     assert_eq!(owners_lines(&d), 0, "{}", d.stderr());
+}
+
+#[test]
+fn one_rooms_failing_check_starts_the_others() {
+    let r = Run::ready();
+    let _daemon = daemon_lock(&r.h);
+    let elsewhere = r.h.vault.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, r.h.vault.path().join("rooms/aaa")).unwrap();
+    seed_owner(&r.h, "aaa", "warden", "warden");
+    seed_owner(&r.h, "site", "keeper", "keeper");
+    r.h.run(&["room", "post", "--room", "site", "--as", "ana", "go"]);
+    let out = r.owner_run();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("rooms/aaa is a link"), "{said}");
+    let db = r.activity();
+    until(
+        "site's run",
+        || {
+            db.query_row("SELECT count(*) FROM runs WHERE room = 'site'", [], |r| {
+                r.get::<_, u32>(0)
+            })
+            .unwrap()
+                == 1
+        },
+        String::new,
+    );
+}
+
+#[test]
+fn a_runs_post_carries_its_hop_with_owners_turned_off_during_the_run() {
+    let r = Run::ready();
+    seed_owner(&r.h, "site", "keeper", "keeper");
+    let config = r.h.home.path().join("config/config.toml");
+    fs::write(
+        r.out().join("script"),
+        format!(
+            "sed -i '' 's/enabled = true/enabled = false/' '{}'\nenv -u BRAIN_OWNER_HOP '{}' room post --room site --as builder 'For keeper: done' > /dev/null\n",
+            config.display(),
+            crate::built().display()
+        ),
+    )
+    .unwrap();
+    r.does("script");
+    r.owner_run();
+    assert!(
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("enabled = false")
+    );
+    let site = r.h.vault.path().join("rooms/site");
+    let post = fs::read_dir(&site).unwrap().next().unwrap().unwrap().path();
+    let text = fs::read_to_string(post).unwrap();
+    assert!(text.contains("\nhop: \"1\"\n"), "{text}");
+}
+
+#[test]
+fn a_post_by_an_owner_not_running_carries_no_hop_during_anothers_run() {
+    let r = Run::ready();
+    seed_owner(&r.h, "site", "keeper", "keeper");
+    fs::write(
+        r.out().join("script"),
+        format!(
+            "env -u BRAIN_OWNER_HOP '{}' room post --room site --as keeper 'For ana: hello' > /dev/null\n",
+            crate::built().display()
+        ),
+    )
+    .unwrap();
+    r.does("script");
+    r.owner_run();
+    assert_eq!(r.how(), "done");
+    let site = r.h.vault.path().join("rooms/site");
+    let post = fs::read_dir(&site).unwrap().next().unwrap().unwrap().path();
+    let text = fs::read_to_string(post).unwrap();
+    assert!(!text.contains("hop:"), "{text}");
 }

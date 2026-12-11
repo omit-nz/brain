@@ -62,20 +62,37 @@ pub enum Check {
     OverDay,
 }
 
+/// What a `Go` found: the room's owner and the posts waiting for it, oldest first.
+pub struct Ready {
+    pub owner: Owner,
+    pub listed: Vec<String>,
+}
+
 /// Whether `room`'s owner may start now. Reads only: no post is marked seen and no lock taken.
 pub fn check(dirs: &Dirs, vault: &Vault, room: &str, now: Timestamp) -> anyhow::Result<Check> {
+    Ok(ready(dirs, vault, room, now)?.err().unwrap_or(Check::Go))
+}
+
+/// `check`, with what it read when it says `Go`.
+pub fn ready(
+    dirs: &Dirs,
+    vault: &Vault,
+    room: &str,
+    now: Timestamp,
+) -> anyhow::Result<Result<Ready, Check>> {
     if !Config::load(dirs)?.owners.enabled {
-        return Ok(Check::Off);
+        return Ok(Err(Check::Off));
     }
     let Some(owner) = Store::open(&dirs.data)?
         .owners()?
         .into_iter()
         .find(|o| o.room == room)
     else {
-        return Ok(Check::Nothing);
+        return Ok(Err(Check::Nothing));
     };
-    let Some(newest) = waiting(vault, &dirs.data, &owner, &machine::id(&dirs.data)?)?.pop() else {
-        return Ok(Check::Nothing);
+    let listed = waiting(vault, &dirs.data, &owner, &machine::id(&dirs.data)?)?;
+    let Some(newest) = listed.last() else {
+        return Ok(Err(Check::Nothing));
     };
     let holder = std::fs::read_to_string(dirs.data.join(room::reader_file(
         room,
@@ -87,28 +104,28 @@ pub fn check(dirs: &Dirs, vault: &Vault, room: &str, now: Timestamp) -> anyhow::
         .strip_prefix("session:")
         .is_some_and(|id| push::alive(&dirs.data, id))
     {
-        return Ok(Check::Held);
+        return Ok(Err(Check::Held));
     }
     let activity = Activity::open(&dirs.data.join("activity.db"))?;
     if activity.started_since(room, now - SignedDuration::try_from(BURST.1)?)? >= BURST.0 {
-        return Ok(Check::Burst);
+        return Ok(Err(Check::Burst));
     }
     if let Some(last) = activity.last_runs()?.into_iter().find(|r| r.room == room) {
         let unfinished = matches!(
             last.how,
             How::Failed | How::TimedOut | How::Blocked | How::Unseen
         );
-        if unfinished && room::order(&newest) <= room::order(&last.newest) {
-            return Ok(Check::SameAgain);
+        if unfinished && room::order(newest) <= room::order(&last.newest) {
+            return Ok(Err(Check::SameAgain));
         }
         if last.how == How::OverDay && last.started >= day_start(now, &TimeZone::system()) {
-            return Ok(Check::OverDay);
+            return Ok(Err(Check::OverDay));
         }
     }
     if (0..SLOTS).all(|n| Lock::is_held(&slot_lock(&dirs.data, n))) {
-        return Ok(Check::NoSlot);
+        return Ok(Err(Check::NoSlot));
     }
-    Ok(Check::Go)
+    Ok(Ok(Ready { owner, listed }))
 }
 
 /// Starts `brain owner-run <room>` with `brain` when nothing runs for the room and `check` says
@@ -130,17 +147,37 @@ pub fn start_if_waiting(
     Ok(checked)
 }
 
-/// `start_if_waiting` for every owned room.
+/// `start_waiting` for every owned room.
 pub fn start_all_waiting(
     dirs: &Dirs,
     vault: &Vault,
     now: Timestamp,
     brain: &Path,
 ) -> anyhow::Result<()> {
-    for o in Store::open(&dirs.data)?.owners()? {
-        start_if_waiting(dirs, vault, &o.room, now, brain)?;
+    let owners = Store::open(&dirs.data)?.owners()?;
+    start_waiting(
+        dirs,
+        vault,
+        owners.iter().map(|o| o.room.as_str()),
+        now,
+        brain,
+    )
+}
+
+/// `start_if_waiting` for each of `rooms`: one room's failing check holds up no other, and the
+/// first failure is returned once every room was checked.
+pub fn start_waiting<'a>(
+    dirs: &Dirs,
+    vault: &Vault,
+    rooms: impl IntoIterator<Item = &'a str>,
+    now: Timestamp,
+    brain: &Path,
+) -> anyhow::Result<()> {
+    let mut first = Ok(());
+    for room in rooms {
+        first = first.and(start_if_waiting(dirs, vault, room, now, brain).map(drop));
     }
-    Ok(())
+    first
 }
 
 /// The file names of the posts waiting for `owner`, oldest first.
@@ -181,13 +218,32 @@ pub fn run_lock(data: &Path, room: &str) -> PathBuf {
     data.join("owners").join(format!("{room}.run.lock"))
 }
 
-/// Whether an owner reading as `name` is running now.
-pub fn running_as(dirs: &Dirs, name: &str) -> anyhow::Result<bool> {
+/// Whether an owner reading as `name` is running now, whatever the config says now: the store is
+/// read only while some room's run lock is held.
+pub fn running_as(data: &Path, name: &str) -> anyhow::Result<bool> {
+    let entries = match std::fs::read_dir(data.join("owners")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        entries => entries?,
+    };
+    let mut held = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if let Some(room) = path
+            .file_name()
+            .and_then(|f| f.to_str()?.strip_suffix(".run.lock"))
+            && Lock::is_held(&path)
+        {
+            held.push(room.to_string());
+        }
+    }
+    if held.is_empty() {
+        return Ok(false);
+    }
     let name = asks::name(name);
-    Ok(Store::open(&dirs.data)?
+    Ok(Store::open(data)?
         .owners()?
         .iter()
-        .any(|o| asks::name(&o.reader) == name && Lock::is_held(&run_lock(&dirs.data, &o.room))))
+        .any(|o| held.contains(&o.room) && asks::name(&o.reader) == name))
 }
 
 /// Whether brain sets the environment key `key` for a run itself, so no declaration may.

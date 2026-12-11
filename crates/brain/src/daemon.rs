@@ -639,8 +639,9 @@ fn serve(
     let mut last_slips: Option<Instant> = None;
     let mut slipping: Option<JoinHandle<()>> = None;
     let slips_every = test_ms("BRAIN_TEST_SLIPS_EVERY_MS").unwrap_or(slips::EVERY);
-    // Started on the first turn that finds owners on, so turning them on needs no restart.
-    let mut owners_feed: Option<mpsc::Sender<String>> = None;
+    // Started on the first turn that finds owners on, so turning them on needs no restart, and
+    // again on the turn after it died.
+    let mut owners_feed: Option<(mpsc::Sender<String>, JoinHandle<()>)> = None;
     // Kept from one recheck to the next, so each asks the cross-encoder only for what is new.
     let scores = Arc::new(Mutex::new(Scores::default()));
     let mut last_send: Option<Instant> = None;
@@ -919,7 +920,9 @@ fn serve(
             let (provider, clock, scores) = (provider.clone(), clock.clone(), scores.clone());
             rechecking = Some(recheck(&dirs.data, &store, provider, clock, scores));
         }
-        if owners_feed.is_none() && Config::load(dirs).is_ok_and(|c| c.owners.enabled) {
+        if owners_feed.as_ref().is_none_or(|(_, t)| t.is_finished())
+            && Config::load(dirs).is_ok_and(|c| c.owners.enabled)
+        {
             owners_feed = Some(start_owners(dirs, &vault.root, clock.clone()));
         }
         if last_slips.is_none_or(|t: Instant| t.elapsed() >= slips_every)
@@ -962,7 +965,7 @@ fn serve(
                 due = true;
                 routine = false;
             }
-            if let (Some(feed), Ok(happened)) = (&owners_feed, event) {
+            if let (Some((feed, _)), Ok(happened)) = (&owners_feed, event) {
                 for room in happened
                     .iter()
                     .flat_map(|e| &e.paths)
@@ -1066,11 +1069,15 @@ fn room_of(root: &Path, path: &Path) -> Option<String> {
 
 /// Starts owners beside the daemon's loop: one room at a time from `feed`, every owned room each
 /// `OWNERS_EVERY` and once at the start, so no save waits on a check.
-fn start_owners(dirs: &Dirs, root: &Path, clock: Arc<dyn Clock>) -> mpsc::Sender<String> {
+fn start_owners(
+    dirs: &Dirs,
+    root: &Path,
+    clock: Arc<dyn Clock>,
+) -> (mpsc::Sender<String>, JoinHandle<()>) {
     let (feed, rooms) = mpsc::channel::<String>();
     let (dirs, root) = (dirs.clone(), root.to_path_buf());
     let every = test_ms("BRAIN_TEST_OWNERS_BACKSTOP_MS").unwrap_or(OWNERS_EVERY);
-    std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         let mut next = Instant::now();
         let mut said = None;
         loop {
@@ -1092,9 +1099,13 @@ fn start_owners(dirs: &Dirs, root: &Path, clock: Arc<dyn Clock>) -> mpsc::Sender
                 if all {
                     return owners::start_all_waiting(&dirs, &vault, clock.now(), &brain);
                 }
-                waiting.iter().try_for_each(|room| {
-                    owners::start_if_waiting(&dirs, &vault, room, clock.now(), &brain).map(drop)
-                })
+                owners::start_waiting(
+                    &dirs,
+                    &vault,
+                    waiting.iter().map(String::as_str),
+                    clock.now(),
+                    &brain,
+                )
             });
             // A check that keeps failing is said once, until it fails another way; a store being
             // updated is no failure.
@@ -1108,7 +1119,7 @@ fn start_owners(dirs: &Dirs, root: &Path, clock: Arc<dyn Clock>) -> mpsc::Sender
             said = now_said;
         }
     });
-    feed
+    (feed, thread)
 }
 
 /// Raises the asks nobody was shown beside the daemon's loop: a tick reads a week of rooms and

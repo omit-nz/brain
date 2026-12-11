@@ -162,15 +162,12 @@ pub fn post(
     }
     let machine = machine::id(data)?;
     // A run's post carries its hop even where its agent's tool dropped the environment.
-    let running = owners.iter().any(|o| {
-        asks::name(&o.reader) == asks::name(author)
-            && Lock::is_held(&owners::run_lock(data, &o.room))
-    });
-    let hop: &[(&str, &str)] = if running || std::env::var_os("BRAIN_OWNER_HOP").is_some() {
-        &[(HOP, "1")]
-    } else {
-        &[]
-    };
+    let hop: &[(&str, &str)] =
+        if std::env::var_os("BRAIN_OWNER_HOP").is_some() || owners::running_as(data, author)? {
+            &[(HOP, "1")]
+        } else {
+            &[]
+        };
     let mut posted = write(vault, &machine, room, author, now, text, title, hop)?;
     let id = posted.id.to_string();
     for home in homes {

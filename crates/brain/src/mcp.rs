@@ -433,7 +433,7 @@ impl State {
         }
         // Codex passes the server few variables, so the hop may not reach it.
         if std::env::var_os("BRAIN_OWNER_HOP").is_some()
-            || r#as.is_some_and(|name| owners::running_as(&self.dirs, name).unwrap_or(false))
+            || r#as.is_some_and(|name| owners::running_as(&self.dirs.data, name).unwrap_or(false))
         {
             return None;
         }
@@ -1458,7 +1458,7 @@ impl Server {
             let name = s.name.as_deref().unwrap_or(&config.me);
             ensure!(
                 std::env::var_os("BRAIN_OWNER_HOP").is_none()
-                    && !owners::running_as(&s.dirs, name)?,
+                    && !owners::running_as(&s.dirs.data, name)?,
                 "an owner run cannot declare or remove an owner"
             );
             room::check_room(&a.room)?;

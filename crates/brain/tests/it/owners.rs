@@ -47,7 +47,7 @@ fn requests(h: &Home) -> Vec<Value> {
 
 /// Seeds an owner of `room` reading as `reader`, as the daemon stores one after a yes: `key` is
 /// the name as `asks::name` keeps it.
-fn seed_owner(h: &Home, room: &str, reader: &str, key: &str) {
+pub(crate) fn seed_owner(h: &Home, room: &str, reader: &str, key: &str) {
     let store = brain_index::store::Store::open(&data(h)).unwrap();
     store
         .set_owner(&brain_index::owners::Owner {

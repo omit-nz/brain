@@ -880,19 +880,7 @@ fn a_hop_posts_ask_to_an_owner_raises_no_slip() {
     super::owners::turn_owners_on(&h);
     tick(&h, START);
     reads(&h, "lane-ana", "ana", ANA_READ);
-    brain_index::store::Store::open(&h.home.path().join("data"))
-        .unwrap()
-        .set_owner(&brain_index::owners::Owner {
-            room: "lane-ana".into(),
-            reader: "ana".into(),
-            name_key: "ana".into(),
-            folder: "/work/app".into(),
-            repo: "/work/app/.git".into(),
-            start: vec!["/bin/echo".into()],
-            env: Default::default(),
-            declared: START.parse().unwrap(),
-        })
-        .unwrap();
+    super::owners::seed_owner(&h, "lane-ana", "ana", "ana");
     let hop = h
         .brain()
         .env("BRAIN_OWNER_HOP", "1")

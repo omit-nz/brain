@@ -486,7 +486,8 @@ impl Lock {
         }
     }
 
-    /// Whether a writer holds the lock, by a shared probe that never blocks one.
+    /// Whether a writer holds the lock, by a shared probe that never waits: a writer's try in the
+    /// probe's instant finds it held, and its caller's next check starts it.
     pub fn is_held(path: &Path) -> bool {
         match fs::File::open(path) {
             Ok(file) => matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)),

@@ -15,7 +15,6 @@ use std::time::Instant;
 use anyhow::{Context, ensure};
 use brain_index::activity::Activity;
 use brain_index::owners::{Begun, GRACE, How, Owner, RUN_LIMIT, SLOTS};
-use brain_index::store::Store;
 use brain_note::Vault;
 use brain_platform::clock::{Clock, day_start};
 use brain_platform::dirs::Dirs;
@@ -23,7 +22,7 @@ use brain_platform::fs::{Lock, create_private, is_folder};
 use brain_platform::group::{self, Ended, Group};
 use jiff::tz::TimeZone;
 
-use super::{Check, PROMPT, brain_key, check, run_lock, start_all_waiting, tree, waiting};
+use super::{PROMPT, Ready, brain_key, ready, run_lock, start_all_waiting, tree, waiting};
 use crate::config::Config;
 use crate::daemon::test_ms;
 use crate::{daemon, machine};
@@ -59,21 +58,11 @@ fn once(
     let Some(_run) = Lock::try_acquire(&run_lock(&dirs.data, room))? else {
         return Ok(());
     };
-    if check(dirs, vault, room, clock.now())? != Check::Go {
-        return Ok(());
-    }
-    let Some(owner) = Store::open(&dirs.data)?
-        .owners()?
-        .into_iter()
-        .find(|o| o.room == room)
-    else {
+    let Ok(Ready { owner, listed }) = ready(dirs, vault, room, clock.now())? else {
         return Ok(());
     };
+    let newest = listed.last().expect("a Go has a post waiting");
     let machine = machine::id(&dirs.data)?;
-    let listed = waiting(vault, &dirs.data, &owner, &machine)?;
-    let Some(newest) = listed.last() else {
-        return Ok(());
-    };
     let Some(_slot) = slot(&dirs.data)? else {
         return Ok(());
     };
