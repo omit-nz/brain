@@ -45,6 +45,7 @@ pub fn recheck(
             kinds: None,
             scope: Scope::Mine,
             rerank: embed::runtime().is_ok(),
+            include_rooms: false,
             today: clock.today(),
         };
         if !is_gap(&index.search_remembering(&q, provider, scores)?) {

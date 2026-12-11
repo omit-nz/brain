@@ -220,7 +220,7 @@ pub fn listen(dirs: &Dirs, clock: &dyn Clock, out: &mut impl Write) -> anyhow::R
                         room,
                         reader,
                         named,
-                        mark: mark.clone(),
+                        mark: Some(mark.clone()),
                     },
                 )
                 .collect()
@@ -243,6 +243,7 @@ pub fn listen(dirs: &Dirs, clock: &dyn Clock, out: &mut impl Write) -> anyhow::R
         Some(&also),
         Lost::Skip,
         false,
+        &[],
         &format!("listening for {session}"),
         clock,
         out,

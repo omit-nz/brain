@@ -27,6 +27,7 @@ fn query(text: &str) -> Query<'_> {
         kinds: None,
         scope: Scope::Mine,
         rerank: true,
+        include_rooms: false,
         today: TODAY,
     }
 }
@@ -146,6 +147,7 @@ fn a_future_date_counts_from_its_day() {
     let on = |today| {
         let q = Query {
             rerank: false,
+            include_rooms: false,
             today,
             ..query("quince")
         };
@@ -670,12 +672,25 @@ fn post(f: &Fixture, more: &str) {
     );
 }
 
+/// `words` with room posts asked for; unasked, the post is not listed.
+fn post_words(f: &Fixture, text: &str) -> Found {
+    assert!(!paths(&words(f, text)).contains(&POST));
+    search(
+        f,
+        &Query {
+            rerank: false,
+            include_rooms: true,
+            ..query(text)
+        },
+    )
+}
+
 #[test]
 fn a_room_post_is_said_on_the_day_it_was_posted() {
     let f = Fixture::new();
     post(&f, "");
     assert_eq!(
-        hit(&words(&f, "hall rental bond"), POST).said,
+        hit(&post_words(&f, "hall rental bond"), POST).said,
         Some(date(2026, 11, 20))
     );
 }
@@ -685,7 +700,7 @@ fn a_post_holding_both_keys_is_said_when_posted() {
     let f = Fixture::new();
     post(&f, "date: 2026-11-02\n");
     assert_eq!(
-        hit(&words(&f, "hall rental bond"), POST).said,
+        hit(&post_words(&f, "hall rental bond"), POST).said,
         Some(date(2026, 11, 20))
     );
 }

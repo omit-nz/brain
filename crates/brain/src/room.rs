@@ -432,9 +432,45 @@ pub fn read_new<T>(
     );
     let seen = seen_by(data, room, reader)?;
     let names = post_names(vault, room)?;
+    let page = page_of(vault, room, &names, |n| seen.contains(n), keep);
+    let (out, shown) = render(&page);
+    let shown = &page.posts[..shown];
+    let files: BTreeSet<&String> = shown.iter().map(|p| &p.file).collect();
+    save_seen(data, room, reader, &names, &seen, &files)?;
+    slips::read_by(data, reader, shown);
+    Ok(out)
+}
+
+/// The page `read_new` would give `reader`, less the files `passed` names, read without a trace:
+/// no lock, no stamp, nothing marked seen and no ask counted as shown.
+pub(crate) fn peek_new(
+    vault: &Vault,
+    data: &Path,
+    room: &str,
+    reader: &str,
+    passed: impl Fn(&str) -> bool,
+    keep: impl Fn(&Post) -> bool,
+) -> anyhow::Result<Page> {
+    check_room(room)?;
+    check_name(reader)?;
+    let seen = seen_by(data, room, reader)?;
+    let names = post_names(vault, room)?;
+    let skip = |n: &str| seen.contains(n) || passed(n);
+    Ok(page_of(vault, room, &names, skip, keep))
+}
+
+/// The posts among `names` that `skip` does not name and `keep` wants, oldest first, at most
+/// `PAGE`.
+fn page_of(
+    vault: &Vault,
+    room: &str,
+    names: &[String],
+    skip: impl Fn(&str) -> bool,
+    keep: impl Fn(&Post) -> bool,
+) -> Page {
     let mut posts: Vec<Post> = names
         .iter()
-        .filter(|n| !seen.contains(*n))
+        .filter(|n| !skip(n))
         .map(|file| Post {
             read: read_post(vault, room, file),
             rel: rel_key(&folder(room).join(file)),
@@ -444,13 +480,7 @@ pub fn read_new<T>(
         .collect();
     let more = posts.len().saturating_sub(PAGE);
     posts.truncate(PAGE);
-    let page = Page { posts, more };
-    let (out, shown) = render(&page);
-    let shown = &page.posts[..shown];
-    let files: BTreeSet<&String> = shown.iter().map(|p| &p.file).collect();
-    save_seen(data, room, reader, &names, &seen, &files)?;
-    slips::read_by(data, reader, shown);
-    Ok(out)
+    Page { posts, more }
 }
 
 /// Adds `files` to `reader`'s seen set for `room`, for a reader that renders a page outside the
