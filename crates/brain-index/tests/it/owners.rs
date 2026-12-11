@@ -54,8 +54,8 @@ fn minutes(n: i64) -> SignedDuration {
 
 /// `begin_run` for `room` at `at`, ended `done` when it ran.
 fn run(a: &Activity, room: &str, at: Timestamp) -> Begun {
-    let begun = a.begin_run(room, "post", at, day_start()).unwrap();
-    if let Begun::Run { id, .. } = begun {
+    let (begun, _) = a.begin_run(room, "post", at, day_start()).unwrap();
+    if let Begun::Run { id } = begun {
         a.end_run(id, How::Done, Some(0), at + minutes(1)).unwrap();
     }
     begun
@@ -97,7 +97,11 @@ fn two_owners_cannot_share_a_name() {
     let err = s
         .set_owner(&owner("site", "builder", &["other"]))
         .unwrap_err();
-    assert!(err.to_string().contains("app"), "{err:#}");
+    // The holder is named as it was stored, not as the refused owner spells it.
+    assert!(
+        err.to_string().starts_with("Builder already owns room app"),
+        "{err:#}"
+    );
     let owners = s.owners().unwrap();
     assert_eq!(owners.len(), 1);
     assert_eq!(owners[0].room, "app");
@@ -179,8 +183,8 @@ fn a_new_day_starts_the_count_again() {
     ));
     let tomorrow = day_start() + SignedDuration::from_hours(24);
     let on = |at: Timestamp| {
-        let begun = a.begin_run("app", "post", at, tomorrow).unwrap();
-        if let Begun::Run { id, .. } = begun {
+        let (begun, _) = a.begin_run("app", "post", at, tomorrow).unwrap();
+        if let Begun::Run { id } = begun {
             a.end_run(id, How::Done, Some(0), at).unwrap();
         }
         begun
@@ -202,12 +206,12 @@ fn a_new_day_starts_the_count_again() {
 fn a_running_row_left_by_a_killed_run_is_ended_failed() {
     let (dir, a) = activity();
     let at = day_start() + minutes(60);
-    let Begun::Run { id, stale } = a.begin_run("app", "p1", at, day_start()).unwrap() else {
+    let (Begun::Run { id }, stale) = a.begin_run("app", "p1", at, day_start()).unwrap() else {
         panic!("not a run");
     };
     assert!(stale.is_empty());
     a.started(id, 42, Some("t".into())).unwrap();
-    let Begun::Run { stale, .. } = a
+    let (Begun::Run { .. }, stale) = a
         .begin_run("app", "p2", at + minutes(11), day_start())
         .unwrap()
     else {
@@ -230,7 +234,7 @@ fn a_running_row_left_by_a_killed_run_is_ended_failed() {
         ("failed".into(), Some("2026-12-11T01:11:00Z".into()))
     );
     // A run killed before its group was recorded has none to stop.
-    let Begun::Run { stale, .. } = a
+    let (Begun::Run { .. }, stale) = a
         .begin_run("app", "p3", at + minutes(22), day_start())
         .unwrap()
     else {
@@ -239,11 +243,71 @@ fn a_running_row_left_by_a_killed_run_is_ended_failed() {
     assert!(stale.is_empty());
 }
 
+/// A run killed as the day's last leaves its group to stop, whatever the next begin decides.
+#[test]
+fn a_killed_runs_group_is_handed_back_when_the_day_is_over() {
+    let (_dir, a) = activity();
+    let first = day_start() + minutes(60);
+    for i in 0..9 {
+        run(&a, "app", first + minutes(11 * i));
+    }
+    let tenth = first + minutes(11 * 9);
+    let (Begun::Run { id }, _) = a.begin_run("app", "p", tenth, day_start()).unwrap() else {
+        panic!("not a run");
+    };
+    a.started(id, 42, Some("t".into())).unwrap();
+    let (begun, stale) = a
+        .begin_run("app", "p", tenth + minutes(11), day_start())
+        .unwrap();
+    assert!(matches!(begun, Begun::OverDay { first: true }), "{begun:?}");
+    assert_eq!(stale, [(42, "t".to_string())]);
+}
+
+/// So is one killed in a burst.
+#[test]
+fn a_killed_runs_group_is_handed_back_in_a_burst() {
+    let (_dir, a) = activity();
+    let first = day_start() + minutes(60);
+    run(&a, "app", first);
+    run(&a, "app", first + minutes(1));
+    let (Begun::Run { id }, _) = a
+        .begin_run("app", "p", first + minutes(2), day_start())
+        .unwrap()
+    else {
+        panic!("not a run");
+    };
+    a.started(id, 42, Some("t".into())).unwrap();
+    let (begun, stale) = a
+        .begin_run("app", "p", first + minutes(3), day_start())
+        .unwrap();
+    assert!(matches!(begun, Begun::Burst), "{begun:?}");
+    assert_eq!(stale, [(42, "t".to_string())]);
+}
+
+#[test]
+fn last_runs_holds_each_rooms_newest() {
+    let (_dir, a) = activity();
+    let at = day_start() + minutes(60);
+    run(&a, "a", at);
+    run(&a, "b", at + minutes(1));
+    let (Begun::Run { id }, _) = a
+        .begin_run("a", "p", at + minutes(11), day_start())
+        .unwrap()
+    else {
+        panic!("not a run");
+    };
+    a.end_run(id, How::Failed, Some(1), at + minutes(12))
+        .unwrap();
+    let last = a.last_runs().unwrap();
+    let got: Vec<(&str, How)> = last.iter().map(|r| (r.room.as_str(), r.how)).collect();
+    assert_eq!(got, [("a", How::Failed), ("b", How::Done)]);
+}
+
 #[test]
 fn a_kept_run_is_marked() {
     let (_dir, a) = activity();
     let at = day_start() + minutes(60);
-    let Begun::Run { id, .. } = a.begin_run("app", "p", at, day_start()).unwrap() else {
+    let (Begun::Run { id }, _) = a.begin_run("app", "p", at, day_start()).unwrap() else {
         panic!("not a run");
     };
     a.end_run(id, How::Blocked, Some(0), at + minutes(2))
@@ -284,9 +348,13 @@ fn two_begins_at_once_never_both_pass_a_limit() {
     while !waiting.exists() {
         std::thread::sleep(Duration::from_millis(5));
     }
+    // The park is timed from when the second begin starts, however late its thread is scheduled.
+    let ready = std::sync::Arc::new(std::sync::Barrier::new(2));
     let second = {
         let path = path.clone();
+        let ready = ready.clone();
         std::thread::spawn(move || {
+            ready.wait();
             let started = Instant::now();
             let begun = Activity::open(&path)
                 .unwrap()
@@ -294,11 +362,12 @@ fn two_begins_at_once_never_both_pass_a_limit() {
             (begun, started.elapsed())
         })
     };
+    ready.wait();
     std::thread::sleep(Duration::from_millis(200));
     std::fs::remove_file(&waiting).unwrap();
-    let parked = parked.join().unwrap().unwrap();
+    let (parked, _) = parked.join().unwrap().unwrap();
     let (second, waited) = second.join().unwrap();
-    let second = second.unwrap();
+    let (second, _) = second.unwrap();
     assert!(matches!(parked, Begun::Run { .. }), "{parked:?}");
     assert!(
         matches!(second, Begun::OverDay { first: true }),

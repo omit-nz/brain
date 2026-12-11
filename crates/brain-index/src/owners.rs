@@ -58,6 +58,16 @@ pub enum How {
 }
 
 impl How {
+    const ALL: [How; 7] = [
+        How::Running,
+        How::Done,
+        How::Failed,
+        How::TimedOut,
+        How::Blocked,
+        How::Unseen,
+        How::OverDay,
+    ];
+
     fn as_str(self) -> &'static str {
         match self {
             How::Running => "running",
@@ -71,26 +81,15 @@ impl How {
     }
 
     fn parse(text: &str) -> Option<How> {
-        [
-            How::Running,
-            How::Done,
-            How::Failed,
-            How::TimedOut,
-            How::Blocked,
-            How::Unseen,
-            How::OverDay,
-        ]
-        .into_iter()
-        .find(|how| how.as_str() == text)
+        How::ALL.into_iter().find(|how| how.as_str() == text)
     }
 }
 
 /// What `begin_run` let happen.
 #[derive(Debug)]
 pub enum Begun {
-    /// A run may start: its row, and the process groups of the room's runs that were killed
-    /// with brain, as `(pgid, leader_start)`.
-    Run { id: i64, stale: Vec<(i32, String)> },
+    /// A run may start: its row.
+    Run { id: i64 },
     /// The room started too many runs in the last `BURST.1`; nothing is written.
     Burst,
     /// The day's limit is reached; `first` when this is the room's first refusal of the day.
@@ -153,18 +152,15 @@ impl Store {
     /// reads as is refused, naming that room.
     pub fn set_owner(&self, owner: &Owner) -> anyhow::Result<()> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let holder: Option<String> = tx
+        let holder: Option<(String, String)> = tx
             .query_row(
-                "SELECT room FROM owners WHERE name_key = ?1 AND room != ?2",
+                "SELECT reader, room FROM owners WHERE name_key = ?1 AND room != ?2",
                 params![owner.name_key, owner.room],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        if let Some(holder) = holder {
-            bail!(
-                "{} already owns room {holder}; one name owns one room",
-                owner.reader
-            );
+        if let Some((reader, room)) = holder {
+            bail!("{reader} already owns room {room}; one name owns one room");
         }
         tx.execute(
             "INSERT OR REPLACE INTO owners(room, reader, name_key, folder, repo, start, env,
@@ -206,14 +202,16 @@ fn started_after(tx: &rusqlite::Connection, room: &str, since: Timestamp) -> any
 impl Activity {
     /// Decides in one write lock whether `room` may start a run at `now` for the post `newest`,
     /// and records it when it may. The caller holds the room's run lock, so a `running` row of
-    /// the room is a run killed with brain: it is ended `failed` and its group handed back.
+    /// the room is a run killed with brain: it is ended `failed`, and its process group, as
+    /// `(pgid, leader_start)`, is handed back beside whatever was decided, since its command may
+    /// still run.
     pub fn begin_run(
         &self,
         room: &str,
         newest: &str,
         now: Timestamp,
         day_start: Timestamp,
-    ) -> anyhow::Result<Begun> {
+    ) -> anyhow::Result<(Begun, Vec<(i32, String)>)> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let stale = {
             let mut st = tx.prepare(
@@ -256,11 +254,10 @@ impl Activity {
             )?;
             Begun::Run {
                 id: tx.last_insert_rowid(),
-                stale,
             }
         };
         tx.commit()?;
-        Ok(begun)
+        Ok((begun, stale))
     }
 
     /// The runs `room` started after `since`.
