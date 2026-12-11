@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -278,14 +278,20 @@ fn a_quiet_followed_room_still_counts_as_read() {
     post_in(&h, "squads", "chief", "make the room");
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "s1");
-    let l = Listener::start(&h, Some("s1"), &[("BRAIN_TEST_REREAD_MS", "300")]);
+    let l = Listener::start(&h, Some("s1"), &[("BRAIN_TEST_REREAD_MS", "1500")]);
     assert!(l.next(BOUND).is_some());
     let read = watch_mark(&h, "squads", "lane").with_extension("read");
-    let stamp = || fs::metadata(&read).and_then(|m| m.modified()).unwrap();
+    // None while the file cannot be read, which sorts below every time and so is waited out.
+    let stamp = || fs::metadata(&read).and_then(|m| m.modified()).ok();
     let heard = stamp();
-    // Read again on the re-read, with nothing new to show.
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(stamp() > heard, "the quiet room was not read again");
+    assert!(heard.is_some(), "no read stamp");
+    // Read again on the re-read, with nothing new to show: waited for, since a loaded runner takes
+    // longer than the interval.
+    let until = Instant::now() + BOUND;
+    while stamp() <= heard {
+        assert!(Instant::now() < until, "the quiet room was not read again");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// `brain listen` whose stdout nobody reads, once it has said what it is doing.
@@ -351,8 +357,8 @@ fn a_closed_reader_ends_the_listener_and_keeps_its_follows() {
 
 #[cfg(unix)]
 fn ends_within(child: &mut Child, within: Duration) -> Option<std::process::ExitStatus> {
-    let end = std::time::Instant::now() + within;
-    while std::time::Instant::now() < end {
+    let end = Instant::now() + within;
+    while Instant::now() < end {
         if let Some(s) = child.try_wait().unwrap() {
             return Some(s);
         }
