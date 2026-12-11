@@ -104,8 +104,8 @@ pub struct Run {
     pub ended: Option<Timestamp>,
     pub exit: Option<i32>,
     pub how: How,
-    /// The newest post the run was started for.
-    pub newest: String,
+    /// The posts the run was started for.
+    pub listed: Vec<String>,
     /// The copy left behind when the run's commits could not be brought back.
     pub kept: Option<String>,
     /// The size of that copy as the run kept it.
@@ -202,7 +202,7 @@ fn started_after(tx: &rusqlite::Connection, room: &str, since: Timestamp) -> any
 }
 
 impl Activity {
-    /// Decides in one write lock whether `room` may start a run at `now` for the post `newest`,
+    /// Decides in one write lock whether `room` may start a run at `now` for the posts `listed`,
     /// and records it when it may. The caller holds the room's run lock, so a `running` row of
     /// the room is a run killed with brain: it is ended `failed`, and its process group, as
     /// `(pgid, leader_start)`, is handed back beside whatever was decided, since its command may
@@ -210,7 +210,7 @@ impl Activity {
     pub fn begin_run(
         &self,
         room: &str,
-        newest: &str,
+        listed: &[String],
         now: Timestamp,
         day_start: Timestamp,
     ) -> anyhow::Result<(Begun, Vec<(i32, String)>)> {
@@ -229,6 +229,7 @@ impl Activity {
             params![room, seconds(now)],
         )?;
         let day = seconds(day_start);
+        let listed = listed.join("\n");
         let (room_day, machine_day): (u32, u32) = tx.query_row(
             "SELECT count(*) FILTER (WHERE room = ?1), count(*) FROM runs
              WHERE how != 'over_day' AND started >= ?2",
@@ -240,19 +241,19 @@ impl Activity {
         wait_at_gate("BRAIN_TEST_BEGIN_GATE");
         let begun = if room_day >= DAY_ROOM || machine_day >= DAY_MACHINE {
             let wrote = tx.execute(
-                "INSERT INTO runs(room, started, how, newest)
+                "INSERT INTO runs(room, started, how, listed)
                  SELECT ?1, ?2, 'over_day', ?3
                  WHERE NOT EXISTS (SELECT 1 FROM runs WHERE room = ?1 AND how = 'over_day'
                                                           AND started >= ?4)",
-                params![room, seconds(now), newest, day],
+                params![room, seconds(now), listed, day],
             )?;
             Begun::OverDay { first: wrote == 1 }
         } else if burst >= BURST.0 {
             Begun::Burst
         } else {
             tx.execute(
-                "INSERT INTO runs(room, started, how, newest) VALUES (?1, ?2, 'running', ?3)",
-                params![room, seconds(now), newest],
+                "INSERT INTO runs(room, started, how, listed) VALUES (?1, ?2, 'running', ?3)",
+                params![room, seconds(now), listed],
             )?;
             Begun::Run {
                 id: tx.last_insert_rowid(),
@@ -302,7 +303,7 @@ impl Activity {
     /// Each room's newest run, by room.
     pub fn last_runs(&self) -> anyhow::Result<Vec<Run>> {
         let mut st = self.conn.prepare(
-            "SELECT room, started, ended, exit, how, newest, kept, coalesce(kept_bytes, 0) FROM runs r
+            "SELECT room, started, ended, exit, how, listed, kept, coalesce(kept_bytes, 0) FROM runs r
              WHERE id = (SELECT max(id) FROM runs WHERE room = r.room)
              ORDER BY room",
         )?;
@@ -317,7 +318,7 @@ impl Activity {
                     .transpose()?,
                 exit: r.get(3)?,
                 how: How::parse(&how).ok_or_else(|| unread(4, format!("no run ends {how}")))?,
-                newest: r.get(5)?,
+                listed: r.get::<_, String>(5)?.lines().map(String::from).collect(),
                 kept: r.get(6)?,
                 kept_bytes: r.get::<_, i64>(7)?.try_into().unwrap_or(0),
             })

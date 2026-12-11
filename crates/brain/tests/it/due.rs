@@ -448,7 +448,7 @@ mod owners {
         let db = rusqlite::Connection::open(data(h).join("activity.db")).unwrap();
         let at = jiff::Timestamp::from_second(SystemClock.now().as_second() - secs).unwrap();
         db.execute(
-            "INSERT INTO runs(room, started, ended, how, newest, kept) VALUES (?1, ?2, ?2, ?3, 'x', ?4)",
+            "INSERT INTO runs(room, started, ended, how, listed, kept) VALUES (?1, ?2, ?2, ?3, 'x', ?4)",
             rusqlite::params![room, at.to_string(), how, kept],
         )
         .unwrap();

@@ -54,7 +54,9 @@ fn minutes(n: i64) -> SignedDuration {
 
 /// `begin_run` for `room` at `at`, ended `done` when it ran.
 fn run(a: &Activity, room: &str, at: Timestamp) -> Begun {
-    let (begun, _) = a.begin_run(room, "post", at, day_start()).unwrap();
+    let (begun, _) = a
+        .begin_run(room, &["post".to_string()], at, day_start())
+        .unwrap();
     if let Begun::Run { id } = begun {
         a.end_run(id, How::Done, Some(0), at + minutes(1)).unwrap();
     }
@@ -183,7 +185,9 @@ fn a_new_day_starts_the_count_again() {
     ));
     let tomorrow = day_start() + SignedDuration::from_hours(24);
     let on = |at: Timestamp| {
-        let (begun, _) = a.begin_run("app", "post", at, tomorrow).unwrap();
+        let (begun, _) = a
+            .begin_run("app", &["post".to_string()], at, tomorrow)
+            .unwrap();
         if let Begun::Run { id } = begun {
             a.end_run(id, How::Done, Some(0), at).unwrap();
         }
@@ -206,13 +210,16 @@ fn a_new_day_starts_the_count_again() {
 fn a_running_row_left_by_a_killed_run_is_ended_failed() {
     let (dir, a) = activity();
     let at = day_start() + minutes(60);
-    let (Begun::Run { id }, stale) = a.begin_run("app", "p1", at, day_start()).unwrap() else {
+    let (Begun::Run { id }, stale) = a
+        .begin_run("app", &["p1".to_string()], at, day_start())
+        .unwrap()
+    else {
         panic!("not a run");
     };
     assert!(stale.is_empty());
     a.started(id, 42, Some("t".into())).unwrap();
     let (Begun::Run { .. }, stale) = a
-        .begin_run("app", "p2", at + minutes(11), day_start())
+        .begin_run("app", &["p2".to_string()], at + minutes(11), day_start())
         .unwrap()
     else {
         panic!("not a run");
@@ -221,7 +228,7 @@ fn a_running_row_left_by_a_killed_run_is_ended_failed() {
     let last = a.last_runs().unwrap();
     assert_eq!(last.len(), 1);
     assert_eq!(last[0].how, How::Running);
-    assert_eq!(last[0].newest, "p2");
+    assert_eq!(last[0].listed, ["p2"]);
     let killed: (String, Option<String>) =
         rusqlite::Connection::open(dir.path().join("activity.db"))
             .unwrap()
@@ -235,7 +242,7 @@ fn a_running_row_left_by_a_killed_run_is_ended_failed() {
     );
     // A run killed before its group was recorded has none to stop.
     let (Begun::Run { .. }, stale) = a
-        .begin_run("app", "p3", at + minutes(22), day_start())
+        .begin_run("app", &["p3".to_string()], at + minutes(22), day_start())
         .unwrap()
     else {
         panic!("not a run");
@@ -252,12 +259,15 @@ fn a_killed_runs_group_is_handed_back_when_the_day_is_over() {
         run(&a, "app", first + minutes(11 * i));
     }
     let tenth = first + minutes(11 * 9);
-    let (Begun::Run { id }, _) = a.begin_run("app", "p", tenth, day_start()).unwrap() else {
+    let (Begun::Run { id }, _) = a
+        .begin_run("app", &["p".to_string()], tenth, day_start())
+        .unwrap()
+    else {
         panic!("not a run");
     };
     a.started(id, 42, Some("t".into())).unwrap();
     let (begun, stale) = a
-        .begin_run("app", "p", tenth + minutes(11), day_start())
+        .begin_run("app", &["p".to_string()], tenth + minutes(11), day_start())
         .unwrap();
     assert!(matches!(begun, Begun::OverDay { first: true }), "{begun:?}");
     assert_eq!(stale, [(42, "t".to_string())]);
@@ -271,14 +281,14 @@ fn a_killed_runs_group_is_handed_back_in_a_burst() {
     run(&a, "app", first);
     run(&a, "app", first + minutes(1));
     let (Begun::Run { id }, _) = a
-        .begin_run("app", "p", first + minutes(2), day_start())
+        .begin_run("app", &["p".to_string()], first + minutes(2), day_start())
         .unwrap()
     else {
         panic!("not a run");
     };
     a.started(id, 42, Some("t".into())).unwrap();
     let (begun, stale) = a
-        .begin_run("app", "p", first + minutes(3), day_start())
+        .begin_run("app", &["p".to_string()], first + minutes(3), day_start())
         .unwrap();
     assert!(matches!(begun, Begun::Burst), "{begun:?}");
     assert_eq!(stale, [(42, "t".to_string())]);
@@ -291,7 +301,7 @@ fn last_runs_holds_each_rooms_newest() {
     run(&a, "a", at);
     run(&a, "b", at + minutes(1));
     let (Begun::Run { id }, _) = a
-        .begin_run("a", "p", at + minutes(11), day_start())
+        .begin_run("a", &["p".to_string()], at + minutes(11), day_start())
         .unwrap()
     else {
         panic!("not a run");
@@ -307,7 +317,10 @@ fn last_runs_holds_each_rooms_newest() {
 fn a_kept_run_is_marked() {
     let (_dir, a) = activity();
     let at = day_start() + minutes(60);
-    let (Begun::Run { id }, _) = a.begin_run("app", "p", at, day_start()).unwrap() else {
+    let (Begun::Run { id }, _) = a
+        .begin_run("app", &["p".to_string()], at, day_start())
+        .unwrap()
+    else {
         panic!("not a run");
     };
     a.end_run(id, How::Blocked, Some(0), at + minutes(2))
@@ -342,7 +355,7 @@ fn two_begins_at_once_never_both_pass_a_limit() {
         std::thread::spawn(move || {
             Activity::open(&path)
                 .unwrap()
-                .begin_run("d", "p", at, day_start())
+                .begin_run("d", &["p".to_string()], at, day_start())
         })
     };
     let waiting = gate.with_extension("waiting");
@@ -357,9 +370,10 @@ fn two_begins_at_once_never_both_pass_a_limit() {
         std::thread::spawn(move || {
             ready.wait();
             let started = Instant::now();
-            let begun = Activity::open(&path)
-                .unwrap()
-                .begin_run("e", "p", at, day_start());
+            let begun =
+                Activity::open(&path)
+                    .unwrap()
+                    .begin_run("e", &["p".to_string()], at, day_start());
             (begun, started.elapsed())
         })
     };

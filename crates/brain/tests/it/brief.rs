@@ -547,7 +547,7 @@ fn the_brief_names_owners_waiting() {
         ("web", "done", None),
     ] {
         db.execute(
-            "INSERT INTO runs(room, started, how, newest, kept) VALUES (?1, '2026-12-11T08:00:00Z', ?2, 'x', ?3)",
+            "INSERT INTO runs(room, started, how, listed, kept) VALUES (?1, '2026-12-11T08:00:00Z', ?2, 'x', ?3)",
             rusqlite::params![room, how, kept],
         )
         .unwrap();
@@ -573,7 +573,7 @@ fn the_brief_names_no_owner_while_the_store_is_updating() {
     let db = rusqlite::Connection::open(data.join("activity.db")).unwrap();
     for (room, how, kept) in [("app", "failed", None), ("site", "done", Some(&copy))] {
         db.execute(
-            "INSERT INTO runs(room, started, how, newest, kept) VALUES (?1, '2026-12-11T08:00:00Z', ?2, 'x', ?3)",
+            "INSERT INTO runs(room, started, how, listed, kept) VALUES (?1, '2026-12-11T08:00:00Z', ?2, 'x', ?3)",
             rusqlite::params![room, how, kept.map(|c| c.to_str().unwrap())],
         )
         .unwrap();

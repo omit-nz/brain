@@ -63,7 +63,6 @@ fn once(
     let Ok(Ready { owner, listed }) = ready(dirs, vault, room, clock.now())? else {
         return Ok(());
     };
-    let newest = listed.last().expect("a Go has a post waiting");
     let machine = machine::id(&dirs.data)?;
     let Some(_slot) = slot(&dirs.data)? else {
         return Ok(());
@@ -72,7 +71,7 @@ fn once(
     let activity = Activity::open(&dirs.data.join("activity.db"))?;
     let now = clock.now();
     let day = day_start(now, &TimeZone::system());
-    let (begun, stale) = activity.begin_run(room, newest, now, day)?;
+    let (begun, stale) = activity.begin_run(room, &listed, now, day)?;
     // A killed owner-run's command may still run: stopped, unless its group id is another's now.
     let stopped = stale.into_iter().try_for_each(|(pgid, started)| {
         if group::start_time(pgid)?.as_deref() == Some(started.as_str()) {

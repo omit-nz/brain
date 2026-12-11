@@ -1569,7 +1569,7 @@ echo ran >> '{o}/ran'
             let db = r.activity();
             for _ in 1..10 {
                 db.execute(
-                    "INSERT INTO runs(room, started, how, newest) VALUES ('app', ?1, 'done', 'x')",
+                    "INSERT INTO runs(room, started, how, listed) VALUES ('app', ?1, 'done', 'x')",
                     [&at(2 * 3600)],
                 )
                 .unwrap();
@@ -1764,7 +1764,7 @@ echo ran >> '{o}/ran'
                 .to_string();
             r.activity()
                 .execute(
-                    "INSERT INTO runs(room, started, how, newest, pgid, leader_start)
+                    "INSERT INTO runs(room, started, how, listed, pgid, leader_start)
                      VALUES ('app', ?1, 'running', 'x', ?2, 'Thu Jan  1 00:00:00 1970')",
                     rusqlite::params![at, other.id()],
                 )
@@ -1875,7 +1875,7 @@ fn brain_owners_lists_owners_and_last_runs() {
     rusqlite::Connection::open(data(&h).join("activity.db"))
         .unwrap()
         .execute(
-            "INSERT INTO runs(room, started, how, newest) VALUES ('app', '2026-12-11T08:00:00Z', 'failed', 'x')",
+            "INSERT INTO runs(room, started, how, listed) VALUES ('app', '2026-12-11T08:00:00Z', 'failed', 'x')",
             [],
         )
         .unwrap();

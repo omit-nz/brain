@@ -9,7 +9,7 @@ CREATE TABLE runs (
     ended TEXT,
     exit INTEGER,
     how TEXT NOT NULL CHECK (how IN ('running', 'done', 'failed', 'timed_out', 'blocked', 'unseen', 'over_day')),
-    newest TEXT NOT NULL,
+    listed TEXT NOT NULL,
     kept TEXT,
     kept_bytes INTEGER,
     pgid INTEGER,

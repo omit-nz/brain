@@ -92,9 +92,9 @@ pub fn ready(
         return Ok(Err(Check::Nothing));
     };
     let listed = waiting(vault, &dirs.data, &owner, &machine::id(&dirs.data)?)?;
-    let Some(newest) = listed.last() else {
+    if listed.is_empty() {
         return Ok(Err(Check::Nothing));
-    };
+    }
     let holder = std::fs::read_to_string(dirs.data.join(room::reader_file(
         room,
         &owner.reader,
@@ -116,7 +116,8 @@ pub fn ready(
             last.how,
             How::Failed | How::TimedOut | How::Blocked | How::Unseen
         );
-        if unfinished && room::order(newest) <= room::order(&last.newest) {
+        // Post names hold whole seconds, so a newer post can sort before one the run listed.
+        if unfinished && listed.iter().all(|name| last.listed.contains(name)) {
             return Ok(Err(Check::SameAgain));
         }
         if last.how == How::OverDay && last.started >= day_start(now, &TimeZone::system()) {

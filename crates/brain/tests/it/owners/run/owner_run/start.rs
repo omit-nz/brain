@@ -105,7 +105,7 @@ impl Run {
         let db = self.activity();
         for _ in 0..n {
             db.execute(
-                "INSERT INTO runs(room, started, how, newest) VALUES ('app', ?1, ?2, 'x')",
+                "INSERT INTO runs(room, started, how, listed) VALUES ('app', ?1, ?2, 'x')",
                 [&at.to_string(), how],
             )
             .unwrap();
@@ -652,12 +652,40 @@ fn every_unfinished_end_needs_a_newer_post() {
         brain_index::activity::Activity::open(&data(&r.h).join("activity.db")).unwrap();
         r.activity()
             .execute(
-                "INSERT INTO runs(room, started, how, newest) VALUES ('app', ?1, ?2, ?3)",
+                "INSERT INTO runs(room, started, how, listed) VALUES ('app', ?1, ?2, ?3)",
                 [&ago(3600).to_string(), how, &newest],
             )
             .unwrap();
         assert_eq!(r.start(), "SameAgain", "{how}");
     }
+}
+
+#[test]
+fn a_post_in_the_same_second_that_sorts_first_is_newer_than_a_failed_run() {
+    let r = Run::ready();
+    let dir = r.h.vault.path().join("rooms/app");
+    let post = fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
+    let seen = post.file_name().to_string_lossy().into_owned();
+    brain_index::activity::Activity::open(&data(&r.h).join("activity.db")).unwrap();
+    r.activity()
+        .execute(
+            "INSERT INTO runs(room, started, how, listed) VALUES ('app', ?1, 'failed', ?2)",
+            [&ago(3600).to_string(), &seen],
+        )
+        .unwrap();
+    assert_eq!(r.start(), "SameAgain");
+    // A post written later in the same second, its name sorting before the one the run saw.
+    let (second, _) = seen.split_once("Z-").unwrap();
+    let text: String = fs::read_to_string(post.path())
+        .unwrap()
+        .lines()
+        .map(|l| match l.starts_with("id:") {
+            true => "id: 01a26500-0000-7000-8000-000000000001\n".to_string(),
+            false => format!("{l}\n"),
+        })
+        .collect();
+    fs::write(dir.join(format!("{second}Z-0a.md")), text).unwrap();
+    assert_eq!(r.start(), "Go");
 }
 
 #[test]
