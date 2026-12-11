@@ -63,18 +63,19 @@ An always on tunnel also raises what is at stake. brain asks for no sign in of i
 `search_my_brain`, `search_company`, `capture`, `correct`, `confirm`, `due`, `report_miss`.
 
 - The other tools are not listed, and a call to one by name is refused by the server and changes nothing.
+- `--notes-only` is passed on by `--hand-over` (`mcp.rs:74-77`), which today rebuilds the arguments from `--door` and `--name` alone and would serve everything.
 - It has its own instructions, which name no tool it lacks. So do its replies: where the full server says "call turn_updating_on", or offers setup, this one says plainly what is wrong and that it is fixed on the computer, from Claude, Codex or a terminal.
 - It is a flag, not a door. `--door` keeps its meaning, and Codex stays on the full set.
 - What a search returns does not change: it still includes room posts that are notes in the vault, and past sessions where those are on. The tools that post, share, manage clients and hours, or change settings are what is gone.
 - `confirm` is in the set and rewrites a note's frontmatter, as it does today.
 
-Tests: the list is exactly the seven; each other tool, called by name, is an error and leaves the vault, the stores, the config and `launchctl` untouched, with the test driven from the full list so a new tool is refused until someone adds it on purpose; no instruction, description or reply of this server names a tool outside the set, in each of the not set up, updating and stopped states.
+Tests: the list is exactly the seven; each other tool, called by name, is an error and leaves the vault, the stores, the config and `launchctl` untouched, with the test driven from the full list so a new tool is refused until someone adds it on purpose; no text of this server holds the identifier of a tool outside the set that has a `_` in it, nor "setup tool", "tutorial tool", "clients tool", "hours tool" or "share tool" (several tool names are ordinary words, so a bare word search cannot hold); the not set up, updating and stopped replies are pinned whole; `--hand-over --notes-only` serves the seven.
 
-`docs/other-tools.md` adds the flag to the command it gives.
+`docs/other-tools.md` gives the flag and names the first release that has it. For an earlier release it keeps the command without it and says that ChatGPT then gets every tool. What it says leaves the computer, and who can do what over the tunnel, are rewritten to match.
 
 ## Part 2: the tunnel as a login item
 
-A second login item, `nz.omit.brain.tunnel`, runs `tunnel-client` itself. No brain process sits between launchd and it. `service.rs` takes the label and the arguments from its caller, so the daemon and the tunnel share one path, including the rule about scratch brains.
+A second login item, `nz.omit.brain.tunnel`, runs `tunnel-client` itself. No brain process sits between launchd and it. `service.rs` takes from its caller the label, the arguments, when to restart and what its messages call the item, so the daemon and the tunnel share one path, including the rule about scratch brains. The tunnel restarts after any exit; the daemon keeps its rule of not restarting after a clean one.
 
 It runs:
 
@@ -82,56 +83,69 @@ It runs:
 tunnel-client run
   --control-plane.tunnel-id <id>
   --control-plane.api-key file:<data>/tunnel/key
-  --mcp.command "'<installed brain>' mcp --door other --notes-only"
+  --mcp.command "<installed brain, quoted by mcp.rs's quote> mcp --door other --notes-only"
   --health.unix-socket <data>/tunnel/health.sock
   --log.level info
   --log.http-raw-unsafe=false
 ```
 
 - `<data>/tunnel` is a folder only the user can open (0700), and the key file is 0600. The socket is protected by the folder.
+- A socket path longer than the system allows (about 103 bytes) stops `tunnel-client` from starting, which launchd would retry for ever. A long `BRAIN_HOME` can do that, so connect refuses it.
 - Starts at login, and again if it exits. Output goes to `~/Library/Logs/brain/tunnel.log`.
 - `BRAIN_HOME`, when set, goes into the item's environment, as it does for the daemon.
 - **Updates.** The daemon restarts a loaded tunnel item every time the daemon starts. An update restarts the daemon, by `launchctl` or by exec, so the server is replaced on both paths with no rule of its own.
-- `brain stop` stops both. `brain start` starts the tunnel again if its item exists.
-- If `tunnel-client` is not found, nothing is written and brain says how to get it. The path found is written into the item whole, since launchd gives a login item a short `PATH`.
+- Only `brain start` and connecting start the tunnel. Saying yes to background updating, `brain setup` and `brain init` never do, though they start the daemon.
+- `brain stop` stops the tunnel first, whether or not the daemon was loaded.
+- The daemon's own `PATH` as a login item is short and has no Homebrew in it, so it looks for the program at `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`, in that order, and writes the path it found (the link, not what it points to, so `brew upgrade` keeps working). The path never comes from a tool or a request file, since the program is handed the key. Debug builds take an override for tests. If it is not found, nothing is written and brain says how to get it.
 
 ## Part 3: connecting and disconnecting
 
-One new tool, `chatgpt`, on the full server only, with `connect` (takes the tunnel id) and `disconnect`. `brain connect chatgpt --tunnel-id <id>` and `brain connect chatgpt --off` do the same for a terminal and for tests.
+One new tool, `chatgpt`, on the full server only (22 tools), with `connect` (takes the tunnel id), `status` and `disconnect`. `brain connect chatgpt --tunnel-id <id>` and `brain connect chatgpt --off` do the same for a terminal and for tests.
 
-**Connect.** The tool leaves a request and the daemon opens one window, with a hidden field:
+The tunnel id must be `tunnel_` followed by lowercase hex, checked by the tool, the command and the daemon. It comes from an AI and is shown in a window and written into a login item, so nothing else gets through.
+
+**Connect.** The tool replies at once that a window is open; it does not wait, since a person may take minutes and Codex waits 60 seconds. The daemon opens one window, with a hidden field:
 
 > **Connect ChatGPT to brain**
 > Tunnel: tunnel_...
-> ChatGPT will be able to search your notes and add to them, through OpenAI. What a search finds goes to OpenAI. Anyone who can use this tunnel can do the same.
-> Paste the tunnel's key.
+> ChatGPT will be able to search your notes and past sessions, add notes, mark one as replaced or still true, and list what is due. What brain answers goes to OpenAI. Anyone who can use this tunnel can do the same.
+> Paste the tunnel's key, then press Connect.
 >
 > [Not now] [Connect]
 
-"Not now" is the default, and a close or five minutes without an answer is a no. On Connect, brain writes the key, writes and loads the item, and does not report success until the control plane has answered a poll. If it has not within a short wait, the item stays and the reply says what `tunnel-client` reports.
+Connect is the default button here, so that paste then Return does what it looks like. An empty field, "Not now", a close or five minutes without an answer is a no. On Connect the daemon writes the key, writes and loads the item, and keeps what came of it, which `chatgpt` `status` and `brain status` say.
 
+- The request is read, expires, is replaced and is reported lost as a share request is. As with sharing, a count goes up on every request and every disconnect, and a yes to a window that is no longer the latest does nothing.
 - The window shows the tunnel id because the request comes from an AI, which can be talked into asking by text it read. Nothing connects without a key the person pastes themselves.
-- A request while a tunnel is already connected is refused, and says to disconnect first.
+- A request while a tunnel item exists, working or not, is refused and says to disconnect first.
 - The key is read from the window and goes only to the key file. It is never a tool argument, so it is in no trace.
 
-**Disconnect** needs no window. It stops and removes the item and deletes the key file. It says that the plugin in ChatGPT and the key on OpenAI's site are the person's to remove.
+**Disconnect** needs no window. It cancels any connect window still waiting, stops and removes the item and deletes the key file. It works before setup and while the record is updating, as `report_miss` does. Its description tells the AI to call it only when the person asks. It says that the plugin in ChatGPT and the key on OpenAI's site are the person's to remove.
+
+A tunnel started by hand from today's page serves every tool and keeps its key in `~/.openai-tunnel-key`. Connect's reply and the page say to stop it and delete that file.
 
 ## Part 4: status
 
-`brain status` gains one line when a tunnel item exists, from the socket: connected, with when OpenAI last answered; or not connected, with `tunnel-client`'s reason; or not running. It never reads `/readyz`. `brain stop` and a disconnected brain show nothing or "stopped", never connected.
+When a tunnel item exists, `brain status` and its JSON say one of four things, read from the socket:
+
+- **connected**: `control-plane` is `ok` and the `mcp` component is not `closed`, with when OpenAI last answered;
+- **starting**: either is not yet known, which lasts up to the first long poll, about 30 seconds;
+- **not connected**: with the reason `tunnel-client` gives (a refused key shows only as an HTTP 401), or that brain's server keeps exiting;
+- **stopped**: nothing answers the socket. An answer brain cannot read is "not connected".
+
+Both halves are needed: with a server that exits at once, OpenAI is still answered and `/readyz` still says ready. brain never reads `/readyz`.
 
 ## Proof
 
 - Part 1: the tests above, and `scripts/test.sh`.
-- Parts 2 to 4: stubs for `launchctl`, the window and `tunnel-client` (debug builds only, as the others are). The cases: a scratch brain leaves another's item alone; the item carries no key; the key file and folder modes; refusal when the program is missing; the daemon's start restarts a loaded item; disconnect leaves nothing; status for each of the three states.
+- Parts 2 to 4: stubs for `launchctl`, the window and `tunnel-client`. The cases: a scratch brain leaves another's item alone; the item carries no key; the key file and folder modes; a bad tunnel id; refusal when the program is missing or the socket path is too long; a second request while a window is open; disconnect while a window is open, then yes; a yes given twice; the daemon's start restarts a loaded item; turning updating on leaves the tunnel stopped; `brain stop` with the daemon not loaded; disconnect leaves nothing; status in each state, including a server that exits at once.
 - Against the real `tunnel-client` with a made up key and a scratch brain: the item's exact arguments open no TCP port, and the `--mcp.command` line starts brain from a path with a space in it.
-- Live, with the maintainer, on a scratch brain: connect from Codex, ask ChatGPT, restart the Mac, ask again, disconnect.
+- Live, with the maintainer, on a scratch brain: connect from Codex, check that ChatGPT lists the seven tools and no other, ask it, restart the Mac, ask again, disconnect. The scratch brain is installed under its own `BRAIN_HOME`, its daemon is started again by hand after the restart, and the maintainer's own brain is left stopped or untouched, since it may take the scratch item.
 
 ## Left to the builder
 
 - How the router is built for the narrow set.
 - The window's stand in for a hidden field in tests.
-- How long connect waits for the first poll.
 - Whether `tunnel.log` needs a size limit: while offline it logs each retry, and how far the retry backs off was not seen.
 
 ## My calls
@@ -140,6 +154,8 @@ One new tool, `chatgpt`, on the full server only, with `connect` (takes the tunn
 - brain runs no tunnel code; launchd runs OpenAI's program. `brew services` is not used: it reads one shared config file under Homebrew.
 - A status page on a private socket instead of any port.
 - One window that both asks and takes the key.
+- Connected means OpenAI answers and brain's server is up. What ChatGPT's side thinks cannot be read from here.
+- A yes to background updating does not reopen ChatGPT's access.
 - Past sessions stay in what a search returns. Taking them out would make ChatGPT's answers poorer than Codex's, and the window says that what a search finds goes to OpenAI.
 - macOS only.
 - Two pull requests: Part 1, then Parts 2 to 4 with the page.
