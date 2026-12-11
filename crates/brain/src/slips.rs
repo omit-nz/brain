@@ -122,39 +122,23 @@ pub fn due(
                     }
                 }
             }
-            // The addressee's own words after the ask, in `room` or anywhere. A slip is brain's own
-            // writing, no reply from a session named `brain`, and a copy repeats a post, not new
-            // words.
-            let replied = |room: Option<&str>| {
+            // The addressee's own words after the ask, addressed `to` the asker or to anyone. A
+            // slip is brain's own writing, no reply from a session named `brain`, and a copy
+            // repeats a post, not new words. The person counts as an addressee here: an answer to
+            // them is still an answer.
+            let asker = asks::name(&m.author);
+            let replied = |to: Option<&str>| {
                 posts.iter().any(|p| {
                     p.0 > *at
-                        && room.is_none_or(|r| p.1 == r)
                         && p.4.slip_of.is_none()
                         && p.4.copy_of.is_none()
                         && asks::name(&p.4.author) == owes
+                        && to.is_none_or(|t| asks::addressees(&p.4.body, "").iter().any(|n| n == t))
                 })
             };
-            // The addressee answering in the asker's own room read the ask, whatever its seen
-            // set holds: that is where an asker looks for the answer. A room spells a name in
-            // letters and digits, a dash for each run of other ASCII or whitespace, from the name
-            // as posted or as brain compares it; a name with a character no room name can spell
-            // has no lane room.
-            let lane = |name: &str| {
-                let mut slug = String::new();
-                for c in name.chars() {
-                    if c.is_ascii_alphanumeric() {
-                        slug.push(c);
-                    } else if !c.is_ascii() && !c.is_whitespace() {
-                        return None;
-                    } else if !slug.is_empty() && !slug.ends_with('-') {
-                        slug.push('-');
-                    }
-                }
-                let slug = slug.trim_end_matches('-');
-                (!slug.is_empty()).then(|| format!("lane-{slug}"))
-            };
-            let lanes = [lane(&asks::posted(&m.author)), lane(&asks::name(&m.author))];
-            seen_shown = seen_shown || lanes.iter().flatten().any(|r| replied(Some(r)));
+            // An answer to the asker read the ask, whatever its seen set holds, wherever it was
+            // posted: the address says whom it answers, as it says whom an ask is for.
+            seen_shown = seen_shown || replied(Some(&asker));
             if seen_shown {
                 known.insert(key, *at);
             }

@@ -19,38 +19,22 @@ pub fn name(raw: &str) -> String {
     if let Some(at) = n.find(['(', '[']) {
         n.truncate(at);
     }
-    let n = without_id(trimmed(&n));
+    // A bare session id at its end goes, and the marks before it: a last word of six or more hex
+    // digits, one a digit.
+    let mut n = trimmed(&n);
+    if let Some((before, id)) = n.rsplit_once(char::is_whitespace)
+        && id.len() >= 6
+        && id.bytes().all(|b| b.is_ascii_hexdigit())
+        && id.bytes().any(|b| b.is_ascii_digit())
+    {
+        n = trimmed(before);
+    }
     let n = n.strip_prefix("the ").unwrap_or(n);
     n.strip_suffix(" lane").unwrap_or(n).trim().to_string()
 }
 
-/// A name as its session posted it, lowercased, with anything from a `[` on and a bare session id
-/// at its end cut: `Fix Lane [c4e2a9]` is `fix lane`. An aside after a bare id stays, id and all.
-pub fn posted(raw: &str) -> String {
-    let mut n = raw.to_lowercase();
-    if let Some(at) = n.find('[') {
-        n.truncate(at);
-    }
-    without_id(trimmed(&n)).to_string()
-}
-
 fn trimmed(n: &str) -> &str {
     n.trim_matches(|c: char| c.is_whitespace() || ".,;:-".contains(c))
-}
-
-/// `n` without a bare session id at its end, and the marks before it: a last word of six or more
-/// hex digits, one a digit.
-fn without_id(n: &str) -> &str {
-    match n.rsplit_once(char::is_whitespace) {
-        Some((before, id))
-            if id.len() >= 6
-                && id.bytes().all(|b| b.is_ascii_hexdigit())
-                && id.bytes().any(|b| b.is_ascii_digit()) =>
-        {
-            trimmed(before)
-        }
-        _ => n,
-    }
 }
 
 /// A body's first non-empty line, where its address is.
@@ -295,7 +279,6 @@ mod tests {
     fn a_bare_id_goes_after_any_space_and_takes_the_marks_before_it() {
         for raw in ["bo - c4e2a9", "bo. c4e2a9", "bo\u{a0}c4e2a9", "Bo\tc4e2a9"] {
             assert_eq!(name(raw), "bo", "{raw:?}");
-            assert_eq!(posted(raw), "bo", "{raw:?}");
         }
     }
 
