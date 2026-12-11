@@ -32,7 +32,7 @@ fn calls(h: &Home) -> Vec<Value> {
 /// The calls, once `n` have been written. A record is written after its reply, and a server hung
 /// up on waits for its queue only so long, so a slow runner's last records are read with the
 /// server still up.
-fn written(h: &Home, n: usize) -> Vec<Value> {
+pub(crate) fn written(h: &Home, n: usize) -> Vec<Value> {
     let until = Instant::now() + Duration::from_secs(60);
     loop {
         let held = calls(h);
@@ -77,7 +77,7 @@ fn a_call_is_recorded_with_what_was_asked_and_what_came_back() {
     let (text, err) = m.text("search_my_brain", asked.clone());
     assert!(!err && text.contains(ID), "{text}");
     let (due, _) = m.text("due", json!({"within_days": 7}));
-    let held = calls(&h);
+    let held = written(&h, 2);
     assert_eq!(held.len(), 2, "{held:?}");
     // Newest first.
     assert_eq!(held[0]["tool"], "due");
@@ -147,8 +147,8 @@ fn no_note_text_is_kept() {
         "report_slip",
         json!({"room": "squads", "post": posted, "owes": "ana", "what": "never seen"}),
     );
+    let held = written(&h, 10);
     drop(m);
-    let held = calls(&h);
     assert_eq!(held.len(), 10, "{held:?}");
     let of = |tool: &str| held.iter().find(|c| c["tool"] == tool).unwrap();
     assert_eq!(
@@ -193,9 +193,11 @@ fn no_note_text_is_kept() {
 #[test]
 fn a_question_too_long_to_be_one_is_kept_as_its_length() {
     let h = one_note();
-    let (text, err) = Mcp::start(&h).text("search_my_brain", json!({"query": "x".repeat(2_001)}));
+    let mut m = Mcp::start(&h);
+    let (text, err) = m.text("search_my_brain", json!({"query": "x".repeat(2_001)}));
     assert!(err, "{text}");
-    let held = calls(&h);
+    let held = written(&h, 1);
+    drop(m);
     assert_eq!(
         held[0]["args"],
         json!({"query": "2001 characters", "limit": null})
@@ -210,6 +212,7 @@ fn a_removed_note_takes_the_calls_that_named_it() {
     let mut m = Mcp::start(&h);
     m.text("search_my_brain", json!({"query": "orchard"}));
     m.text("room_list", json!({}));
+    written(&h, 2);
     drop(m);
     fs::remove_file(h.vault.path().join("plan.md")).unwrap();
     // Gone on the second pass running (spec, "two passes running").
@@ -223,7 +226,10 @@ fn a_removed_note_takes_the_calls_that_named_it() {
 #[test]
 fn a_call_is_dropped_after_30_days() {
     let h = one_note();
-    Mcp::start(&h).text("room_list", json!({}));
+    let mut m = Mcp::start(&h);
+    m.text("room_list", json!({}));
+    written(&h, 1);
+    drop(m);
     let aged = "UPDATE runs SET started_ns = started_ns - ?1";
     let day = 24 * 60 * 60 * 1_000_000_000_i64;
     db(&h).execute(aged, [29 * day]).unwrap();
@@ -239,6 +245,7 @@ fn the_command_prints_the_last_calls_newest_first() {
     m.text("room_list", json!({}));
     m.text("search_my_brain", json!({"query": "orchard"}));
     let (due, _) = m.text("due", json!({"within_days": 7}));
+    written(&h, 3);
     drop(m);
     // Runs that are no tool call are not calls.
     let store = Store::open(&h.home.path().join("data").join(TRACES)).unwrap();
@@ -352,8 +359,8 @@ fn a_corrected_note_is_kept_as_a_source_and_never_by_name() {
     h.run(&["index"]);
     let (said, err) = m.text("correct", json!({"target": path, "correction": "no"}));
     assert!(!err, "{said}");
+    let held = written(&h, 2);
     drop(m);
-    let held = calls(&h);
     assert_eq!(
         held[0]["args"]["target"],
         format!("{} characters", path.len())
@@ -380,8 +387,9 @@ fn a_calls_notes_are_written_with_it() {
         )
         .unwrap();
     m.text("search_my_brain", json!({"query": "orchard"}));
+    let held = written(&h, 2);
     drop(m);
-    assert_eq!(calls(&h)[0]["notes"], json!([ID]));
+    assert_eq!(held[0]["notes"], json!([ID]));
 }
 
 #[test]
@@ -404,8 +412,11 @@ fn a_client_that_quits_after_the_reply_still_leaves_the_call() {
 fn a_question_of_2000_characters_is_kept_as_asked() {
     let h = one_note();
     let query = "x".repeat(2_000);
-    Mcp::start(&h).text("search_my_brain", json!({"query": query}));
-    assert_eq!(calls(&h)[0]["args"]["query"], query);
+    let mut m = Mcp::start(&h);
+    m.text("search_my_brain", json!({"query": query}));
+    let held = written(&h, 1);
+    drop(m);
+    assert_eq!(held[0]["args"]["query"], query);
 }
 
 #[test]
@@ -424,6 +435,7 @@ fn a_failed_call_and_two_notes_print_as_such() {
     m.text("due", json!({}));
     let (_, err) = m.text("correct", json!({"target": "no.md", "correction": "x"}));
     assert!(err);
+    written(&h, 2);
     drop(m);
     let said = h.run(&["calls"]);
     let lines: Vec<&str> = said.lines().collect();
@@ -444,7 +456,10 @@ fn a_trace_store_that_cannot_be_written_leaves_the_reply_alone() {
 #[test]
 fn the_count_asked_for_is_of_calls() {
     let h = one_note();
-    Mcp::start(&h).text("room_list", json!({}));
+    let mut m = Mcp::start(&h);
+    m.text("room_list", json!({}));
+    written(&h, 1);
+    drop(m);
     // A run cut short before its call was written is no call.
     let store = Store::open(&h.home.path().join("data").join(TRACES)).unwrap();
     Run::record(&store, "mcp").finish().unwrap();
@@ -502,7 +517,10 @@ fn a_name_that_is_none_is_kept_as_its_length() {
 #[test]
 fn without_an_index_the_calls_wait_for_brains_record() {
     let h = one_note();
-    Mcp::start(&h).text("room_list", json!({}));
+    let mut m = Mcp::start(&h);
+    m.text("room_list", json!({}));
+    written(&h, 1);
+    drop(m);
     let index = h.index_db();
     fs::remove_file(&index).unwrap();
     let said = h.run(&["calls"]);
@@ -518,8 +536,10 @@ fn a_note_listed_as_left_open_takes_its_calls_with_it() {
         "open.md",
         &format!("---\nid: {ID}\nowner: robin\ndate: {today}\n---\n## Open\n"),
     )]);
-    Mcp::start(&h).text("due", json!({}));
-    assert_eq!(calls(&h)[0]["notes"], json!([ID]));
+    let mut m = Mcp::start(&h);
+    m.text("due", json!({}));
+    assert_eq!(written(&h, 1)[0]["notes"], json!([ID]));
+    drop(m);
     fs::remove_file(h.vault.path().join("open.md")).unwrap();
     // Gone on the second pass running (spec, "two passes running").
     h.run(&["index"]);
@@ -534,7 +554,8 @@ fn a_note_named_twice_in_one_reply_is_one_note() {
         "open.md",
         &format!("---\nid: {ID}\nowner: robin\ndate: {today}\nreview: {today}\n---\n## Open\n"),
     )]);
-    let (said, _) = Mcp::start(&h).text("due", json!({}));
+    let mut m = Mcp::start(&h);
+    let (said, _) = m.text("due", json!({}));
     assert_eq!(said.matches(ID).count(), 2, "{said}");
-    assert_eq!(calls(&h)[0]["notes"], json!([ID]));
+    assert_eq!(written(&h, 1)[0]["notes"], json!([ID]));
 }

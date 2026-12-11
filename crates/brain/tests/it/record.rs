@@ -686,6 +686,7 @@ fn a_rebind_keeps_traces_and_the_ledger_records() {
     let root = init_over_old(&h);
     let mut mcp = Mcp::start(&h);
     mcp.call("search_my_brain", json!({ "query": "gamma" }));
+    super::calls::written(&h, 1);
     drop(mcp);
     let ledger = h.home.path().join("data/import-ledger.json");
     fs::write(&ledger, "{}").unwrap();
