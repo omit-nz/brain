@@ -121,11 +121,26 @@ pub fn open_existing(
     {
         return Ok(None);
     }
+    open_unmade(path)?
+        .map(|conn| settle(conn, path, migrations, durability))
+        .transpose()
+}
+
+/// Whether the database at `path` holds no table: gone, or as a first open cut short leaves it,
+/// before SQLite wrote a byte or after switching it to WAL wrote its first page.
+pub fn holds_nothing(path: &Path) -> anyhow::Result<bool> {
+    let Some(conn) = open_unmade(path)? else {
+        return Ok(true);
+    };
+    Ok(conn.query_row("SELECT count(*) = 0 FROM sqlite_master", [], |r| r.get(0))?)
+}
+
+/// The database at `path` opened as it is, never made: `None` only when the file is gone, since
+/// on Windows one being deleted is not yet NotFound, so its open stays an error.
+fn open_unmade(path: &Path) -> anyhow::Result<Option<Connection>> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     match Connection::open_with_flags(path, flags) {
-        Ok(conn) => settle(conn, path, migrations, durability).map(Some),
-        // `None` only when the file is gone: on Windows one being deleted is not yet NotFound, so
-        // its open stays an error.
+        Ok(conn) => Ok(Some(conn)),
         Err(e)
             if e.sqlite_error_code() == Some(rusqlite::ErrorCode::CannotOpen)
                 && std::fs::symlink_metadata(path)

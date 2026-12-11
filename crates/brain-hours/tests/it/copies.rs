@@ -609,6 +609,33 @@ fn a_first_open_cut_short_still_marks_hours_made() {
     assert!(dir.path().join("hours.made").exists());
 }
 
+/// Switched to WAL, a first open has written SQLite's first page before any table: cut short
+/// there, it leaves `hours.db` holding nothing, though not empty.
+fn first_page_only(dir: &Path) {
+    let conn = Connection::open(dir.join("hours.db")).unwrap();
+    conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))
+        .unwrap();
+    drop(conn);
+    assert!(fs::metadata(dir.join("hours.db")).unwrap().len() > 0);
+}
+
+#[test]
+fn a_first_open_cut_short_after_the_first_page_still_marks_hours_made() {
+    let dir = TempDir::new().unwrap();
+    first_page_only(dir.path());
+    drop(Hours::open_in(dir.path(), tz()).unwrap());
+    assert!(dir.path().join("hours.made").exists());
+}
+
+#[test]
+fn open_existing_leaves_hours_holding_nothing_to_the_door() {
+    let dir = TempDir::new().unwrap();
+    first_page_only(dir.path());
+    assert!(Hours::open_existing(dir.path()).unwrap().is_none());
+    drop(Hours::open_in(dir.path(), tz()).unwrap());
+    assert!(dir.path().join("hours.made").exists());
+}
+
 /// A background look leaves a first open cut short to the door, which marks it; migrated here,
 /// it would be a record no open marks.
 #[test]

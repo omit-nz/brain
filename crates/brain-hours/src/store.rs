@@ -52,6 +52,12 @@ fn mark_made(data: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether `hours.db` is a file holding no table: still being made, or its maker was cut short,
+/// before or after SQLite wrote its first page. A link is not, so the open goes on to refuse it.
+fn unmade(path: &Path) -> anyhow::Result<bool> {
+    Ok(fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) && db::holds_nothing(path)?)
+}
+
 /// Whether this folder shows it kept hours, by its marker or its copies.
 fn had(data: &Path) -> bool {
     data.join(files::HOURS_MADE).exists() || copies::has_any(&data.join(files::HOURS_COPIES))
@@ -143,10 +149,7 @@ impl Hours {
         // Made exclusively, so only the open that makes the record marks it.
         let made = match create_new(data, Path::new(FILE), b"", Privacy::Private) {
             Ok(()) => true,
-            // Empty, it is still being made or its maker was cut short; `lost` reads it the same.
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                fs::metadata(&path).is_ok_and(|m| m.len() == 0)
-            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => unmade(&path)?,
             Err(e) => return Err(e.into()),
         };
         let conn = db::open(&path, MIGRATIONS, Durability::Full)?;
@@ -167,8 +170,8 @@ impl Hours {
             return Err(Restoring.into());
         }
         let path = data.join(FILE);
-        // An empty one is left to the door that marks it made.
-        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == 0) {
+        // One holding nothing is left to the door that marks it made.
+        if unmade(&path)? {
             return Ok(None);
         }
         let conn = db::open_existing(&path, MIGRATIONS, Durability::Full)?;
