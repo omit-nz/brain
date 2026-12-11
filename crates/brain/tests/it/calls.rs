@@ -29,14 +29,26 @@ fn calls(h: &Home) -> Vec<Value> {
     h.json(&["calls", "--json"]).as_array().unwrap().clone()
 }
 
-/// The calls, once `n` have been written. A record is written after its reply, and a server hung
-/// up on waits for its queue only so long, so a slow runner's last records are read with the
-/// server still up.
+/// The calls, once `n` have been written whole. A record is written after its reply, and a server
+/// hung up on waits for its queue only so long, so a slow runner's last records are read with the
+/// server still up. A call is listed as soon as its row is made, before its reply is filled in.
 pub(crate) fn written(h: &Home, n: usize) -> Vec<Value> {
+    wait(h, n, true)
+}
+
+/// The calls, once `n` rows are made, whether or not their replies are filled in.
+fn begun(h: &Home, n: usize) -> Vec<Value> {
+    wait(h, n, false)
+}
+
+fn wait(h: &Home, n: usize, whole: bool) -> Vec<Value> {
     let until = Instant::now() + Duration::from_secs(60);
     loop {
         let held = calls(h);
-        if held.len() >= n {
+        let ready = held
+            .iter()
+            .filter(|c| !whole || !c["reply_bytes"].is_null());
+        if ready.count() >= n {
             return held;
         }
         assert!(
@@ -66,7 +78,10 @@ fn kept(h: &Home) -> String {
 }
 
 fn db(h: &Home) -> rusqlite::Connection {
-    rusqlite::Connection::open(h.home.path().join("data").join(TRACES)).unwrap()
+    let db = rusqlite::Connection::open(h.home.path().join("data").join(TRACES)).unwrap();
+    // A record's later writes may still be committing when the test takes the store.
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db
 }
 
 #[test]
@@ -387,7 +402,8 @@ fn a_calls_notes_are_written_with_it() {
         )
         .unwrap();
     m.text("search_my_brain", json!({"query": "orchard"}));
-    let held = written(&h, 2);
+    // The trigger keeps the second reply from being filled in.
+    let held = begun(&h, 2);
     drop(m);
     assert_eq!(held[0]["notes"], json!([ID]));
 }
