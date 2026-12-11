@@ -1170,11 +1170,13 @@ fn daemon_leaves_hours_removed_in_the_documented_order() {
         ],
     );
     d.wait_for_passes(1);
+    // The usage line ends the hourly look, after the daemon's copy and its marker.
     until(
-        "the daemon's own copy",
-        || hours_copies(&data) == 2,
+        "the daemon's hourly look done",
+        || d.stderr().contains("usage: "),
         || d.stderr(),
     );
+    assert_eq!(hours_copies(&data), 2, "{}", d.stderr());
     fs::remove_dir_all(data.join(files::HOURS_COPIES)).unwrap();
     fs::remove_file(data.join(files::HOURS_MADE)).unwrap();
     until(
