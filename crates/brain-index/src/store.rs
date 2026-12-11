@@ -58,11 +58,23 @@ pub(crate) fn said_key(kind: &str, door: Door) -> String {
     format!("{}.said.{door}", notice_key(kind))
 }
 
-pub const MIGRATIONS: &[&str] = &[
-    include_str!("../migrations/store/0001_store.sql"),
-    include_str!("../migrations/store/0002_shown.sql"),
-    include_str!("../migrations/store/0003_people.sql"),
-];
+pub const MIGRATIONS: &db::Migrations = &db::Migrations {
+    namespace: "store",
+    steps: &[
+        (
+            "0001_store",
+            include_str!("../migrations/store/0001_store.sql"),
+        ),
+        (
+            "0002_shown",
+            include_str!("../migrations/store/0002_shown.sql"),
+        ),
+        (
+            "0003_people",
+            include_str!("../migrations/store/0003_people.sql"),
+        ),
+    ],
+};
 
 /// The store does not exist yet: brain is still making it.
 #[derive(Debug)]

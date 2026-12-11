@@ -732,14 +732,20 @@ fn a_copy_never_takes_the_typed_flag_away() {
     }
 }
 
-const FIRST_SCHEMA: &str = include_str!("../../migrations/sessions/0001_sessions.sql");
+/// The sessions store as the release before the typed migration made it.
+const FIRST: &brain_index::db::Migrations = &brain_index::db::Migrations {
+    namespace: "sessions",
+    steps: &[(
+        "0001_sessions",
+        include_str!("../../migrations/sessions/0001_sessions.sql"),
+    )],
+};
 
 #[test]
 fn typed_migration_reads_every_file_again() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("transcripts.db");
-    let old =
-        brain_index::db::open(&path, &[FIRST_SCHEMA], brain_index::db::Durability::Normal).unwrap();
+    let old = brain_index::db::open(&path, FIRST, brain_index::db::Durability::Normal).unwrap();
     old.execute_batch(
         "INSERT INTO reads(file, size, mtime_ns, withheld) VALUES ('a.jsonl', 1, 1, 0);
          INSERT INTO exchanges(uuid, session, at, until, agent, text)
@@ -758,12 +764,8 @@ fn typed_migration_reads_every_file_again() {
 #[test]
 fn old_daemon_refuses_typed_store() {
     let store = Store::new();
-    let err = brain_index::db::open(
-        &store.path(),
-        &[FIRST_SCHEMA],
-        brain_index::db::Durability::Normal,
-    )
-    .unwrap_err();
+    let err = brain_index::db::open(&store.path(), FIRST, brain_index::db::Durability::Normal)
+        .unwrap_err();
     assert!(
         err.downcast_ref::<brain_index::sessions::Newer>().is_some(),
         "{err:#}"

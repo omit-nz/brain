@@ -18,10 +18,19 @@ pub use crate::db::Newer;
 use crate::search::{every_word, is_topic};
 use crate::{RERANK_FLOOR, db};
 
-const MIGRATIONS: &[&str] = &[
-    include_str!("../migrations/sessions/0001_sessions.sql"),
-    include_str!("../migrations/sessions/0002_typed.sql"),
-];
+const MIGRATIONS: &db::Migrations = &db::Migrations {
+    namespace: "sessions",
+    steps: &[
+        (
+            "0001_sessions",
+            include_str!("../migrations/sessions/0001_sessions.sql"),
+        ),
+        (
+            "0002_typed",
+            include_str!("../migrations/sessions/0002_typed.sql"),
+        ),
+    ],
+};
 
 /// Days kept when the person has set none, and the least and most they can set.
 pub const DAYS: u16 = 90;

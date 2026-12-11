@@ -1027,7 +1027,8 @@ fn a_store_from_a_newer_brain_is_never_set_aside() {
     rusqlite::Connection::open(&store)
         .unwrap()
         .execute(
-            "UPDATE meta SET value = '99' WHERE key = 'schema_version'",
+            "INSERT INTO schema_migrations(namespace, id, applied_at)
+             VALUES ('sessions', '9999_newer', '2026-12-11T00:00:00Z')",
             [],
         )
         .unwrap();

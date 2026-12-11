@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use brain_index::db::{self, Durability};
+use brain_index::db::{self, Durability, Migrations};
 use brain_index::store::{self, MIGRATIONS, Store, Updating};
 use brain_index::{Index, files};
 use brain_note::Vault;
@@ -17,6 +17,14 @@ const ONE: &str = "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
                    CREATE TABLE t(x TEXT NOT NULL);
                    INSERT INTO t VALUES ('a');";
 const TWO: &str = "INSERT INTO t VALUES ('b');";
+const FIRST: &Migrations = &Migrations {
+    namespace: "t",
+    steps: &[("0001", ONE)],
+};
+const BOTH: &Migrations = &Migrations {
+    namespace: "t",
+    steps: &[("0001", ONE), ("0002", TWO)],
+};
 
 fn rows(path: &Path) -> String {
     Connection::open(path)
@@ -49,7 +57,7 @@ fn age(path: &Path) {
 fn a_durable_database_syncs_fully() {
     let dir = tempfile::tempdir().unwrap();
     let sync = |name: &str, d: Durability| -> i64 {
-        let conn = db::open(&dir.path().join(name), &[ONE], d).unwrap();
+        let conn = db::open(&dir.path().join(name), FIRST, d).unwrap();
         conn.query_row("PRAGMA synchronous", [], |r| r.get(0))
             .unwrap()
     };
@@ -61,13 +69,13 @@ fn a_durable_database_syncs_fully() {
 fn a_migration_is_preceded_by_a_copy() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
-    drop(db::open(&path, &[ONE], Durability::Full).unwrap());
+    drop(db::open(&path, FIRST, Durability::Full).unwrap());
     assert_eq!(
         copies(dir.path()),
         Vec::<String>::new(),
         "a first open copies nothing"
     );
-    drop(db::open(&path, &[ONE, TWO], Durability::Full).unwrap());
+    drop(db::open(&path, BOTH, Durability::Full).unwrap());
     assert_eq!(copies(dir.path()), ["store.db.v1"]);
     assert_eq!(rows(&dir.path().join("store.db.v1")), "a");
     assert_eq!(rows(&path), "a,b");
@@ -77,9 +85,9 @@ fn a_migration_is_preceded_by_a_copy() {
 fn the_copy_stays_in_the_process_that_migrated() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
-    drop(db::open(&path, &[ONE], Durability::Full).unwrap());
-    drop(db::open(&path, &[ONE, TWO], Durability::Full).unwrap());
-    drop(db::open(&path, &[ONE, TWO], Durability::Full).unwrap());
+    drop(db::open(&path, FIRST, Durability::Full).unwrap());
+    drop(db::open(&path, BOTH, Durability::Full).unwrap());
+    drop(db::open(&path, BOTH, Durability::Full).unwrap());
     assert_eq!(copies(dir.path()), ["store.db.v1"]);
 }
 
@@ -87,11 +95,11 @@ fn the_copy_stays_in_the_process_that_migrated() {
 fn the_copy_goes_at_the_next_clean_start() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
-    drop(db::open(&path, &[ONE], Durability::Full).unwrap());
-    drop(db::open(&path, &[ONE, TWO], Durability::Full).unwrap());
+    drop(db::open(&path, FIRST, Durability::Full).unwrap());
+    drop(db::open(&path, BOTH, Durability::Full).unwrap());
     // Written before this process started, as a copy from an earlier run is.
     age(&dir.path().join("store.db.v1"));
-    drop(db::open(&path, &[ONE, TWO], Durability::Full).unwrap());
+    drop(db::open(&path, BOTH, Durability::Full).unwrap());
     assert_eq!(copies(dir.path()), Vec::<String>::new());
 }
 
@@ -99,12 +107,12 @@ fn the_copy_goes_at_the_next_clean_start() {
 fn a_left_copy_does_not_block_the_next_migration() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
-    drop(db::open(&path, &[ONE], Durability::Full).unwrap());
+    drop(db::open(&path, FIRST, Durability::Full).unwrap());
     // A run cut short left both a copy and a half-written one.
     fs::write(dir.path().join("store.db.v1"), b"old").unwrap();
     let half = format!("store.db.v1.tmp.{}", std::process::id());
     fs::write(dir.path().join(half), b"half").unwrap();
-    drop(db::open(&path, &[ONE, TWO], Durability::Full).unwrap());
+    drop(db::open(&path, BOTH, Durability::Full).unwrap());
     assert_eq!(rows(&dir.path().join("store.db.v1")), "a");
     assert_eq!(rows(&path), "a,b");
     #[cfg(unix)]
@@ -122,7 +130,7 @@ fn a_left_copy_does_not_block_the_next_migration() {
 fn open_existing_creates_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sub").join("x.db");
-    let got = db::open_existing(&path, &[ONE], Durability::Full).unwrap();
+    let got = db::open_existing(&path, FIRST, Durability::Full).unwrap();
     assert!(got.is_none());
     assert!(!dir.path().join("sub").exists());
 }
@@ -222,11 +230,12 @@ fn every_released_store_upgrades_with_what_it_was_told() {
         assert!(kept, "{} lost what it was told", fixture.display());
     }
     // The check goes red when a migration loses what was told.
-    let losing: Vec<&str> = MIGRATIONS
-        .iter()
-        .copied()
-        .chain(["UPDATE notes SET owner = NULL;"])
-        .collect();
+    let mut steps = MIGRATIONS.steps.to_vec();
+    steps.push(("9999_lose_owners", "UPDATE notes SET owner = NULL;"));
+    let losing = Migrations {
+        namespace: MIGRATIONS.namespace,
+        steps: &steps,
+    };
     let kept = keeps_what_it_was_told(&fixtures[0], |data| {
         drop(db::open(&data.join("store.db"), &losing, Durability::Full).unwrap())
     });
@@ -1338,10 +1347,7 @@ fn an_attached_store_from_before_its_migrations_waits_for_the_update() {
     let f = Fixture::new();
     drop(f.index());
     f.store()
-        .execute(
-            "UPDATE meta SET value = '0' WHERE key = 'schema_version'",
-            [],
-        )
+        .execute("DELETE FROM schema_migrations WHERE id = '0003_people'", [])
         .unwrap();
     let err = Index::open(f.data.path()).err().unwrap();
     assert!(err.downcast_ref::<Updating>().is_some(), "{err:#}");
@@ -1411,13 +1417,14 @@ fn an_attached_store_from_a_newer_brain_is_refused() {
     drop(f.index());
     f.store()
         .execute(
-            "UPDATE meta SET value = '99' WHERE key = 'schema_version'",
+            "INSERT INTO schema_migrations(namespace, id, applied_at)
+             VALUES ('store', '9999_newer', '2026-12-11T00:00:00Z')",
             [],
         )
         .unwrap();
     let err = format!("{:#}", Index::open(f.data.path()).err().unwrap());
     assert!(
-        err.contains("schema version 99") && err.contains(&format!("brain's {}", MIGRATIONS.len())),
+        err.contains("9999_newer") && err.contains("update brain"),
         "{err}"
     );
 }

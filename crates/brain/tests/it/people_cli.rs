@@ -25,12 +25,12 @@ fn home_at(schema: usize) -> Home {
     let home = Home::new();
     let path = store_path(&home);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    drop(db::open(&path, &MIGRATIONS[..schema], Durability::Full).unwrap());
+    drop(db::open(&path, &MIGRATIONS.first(schema), Durability::Full).unwrap());
     home
 }
 
 fn home() -> Home {
-    home_at(MIGRATIONS.len())
+    home_at(MIGRATIONS.steps.len())
 }
 
 fn people(home: &Home, command: &str, stdin: &str) -> Output {

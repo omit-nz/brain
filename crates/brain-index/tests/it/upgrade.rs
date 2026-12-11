@@ -615,7 +615,14 @@ fn a_writer_start_migrates_a_store_behind_its_schema() {
     let f = Fixture::new();
     f.put("a.md", "a note\n");
     // A store from before the first migration: a database, at schema 0.
-    drop(db::open(&data_file(&f, files::STORE), &[], db::Durability::Full).unwrap());
+    drop(
+        db::open(
+            &data_file(&f, files::STORE),
+            &brain_index::store::MIGRATIONS.first(0),
+            db::Durability::Full,
+        )
+        .unwrap(),
+    );
     assert!(fs::metadata(data_file(&f, files::STORE)).unwrap().len() > 0);
     ready(f.data.path(), &f.vault(), crate::now()).unwrap();
     Index::open(f.data.path()).unwrap();
@@ -813,18 +820,19 @@ fn a_store_from_a_newer_brain_is_not_moved_aside() {
     let (f, _) = copied_vault();
     f.store()
         .execute(
-            "UPDATE meta SET value = '99' WHERE key = 'schema_version'",
+            "INSERT INTO schema_migrations(namespace, id, applied_at)
+             VALUES ('store', '9999_newer', '2026-12-11T00:00:00Z')",
             [],
         )
         .unwrap();
     assert!(ready(f.data.path(), &f.vault(), crate::now()).is_err());
     assert!(brain_index::store::set_aside(f.data.path()).is_empty());
-    let version: String = one(
+    let newer: i64 = one(
         &f.store(),
-        "SELECT value FROM meta WHERE key = 'schema_version'",
+        "SELECT count(*) FROM schema_migrations WHERE id = '9999_newer'",
         [],
     );
-    assert_eq!(version, "99");
+    assert_eq!(newer, 1);
 }
 
 #[cfg(unix)]

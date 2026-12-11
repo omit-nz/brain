@@ -195,7 +195,7 @@ fn the_index_holds_no_unscoped_shared_view() {
     // An index of schema 1, which holds the old view, loses it when it is opened.
     drop(idx);
     fs::remove_file(f.db()).unwrap();
-    let first = &brain_index::db::INDEX_MIGRATIONS[..1];
+    let first = &brain_index::db::INDEX_MIGRATIONS.first(1);
     drop(brain_index::db::open(&f.db(), first, brain_index::db::Durability::Normal).unwrap());
     assert_eq!(views(&f), 1);
     drop(Index::open(f.data.path()).unwrap());

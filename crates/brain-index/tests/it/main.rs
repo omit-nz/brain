@@ -3,6 +3,7 @@ mod edges;
 mod embed;
 mod identity;
 mod latest;
+mod migrations;
 mod newer;
 mod people_consent;
 mod people_store;
@@ -562,13 +563,14 @@ fn a_newer_schema_is_refused() {
     drop(f.index());
     f.sql()
         .execute(
-            "UPDATE meta SET value = '99' WHERE key = 'schema_version'",
+            "INSERT INTO schema_migrations(namespace, id, applied_at)
+             VALUES ('index', '9999_newer', '2026-12-11T00:00:00Z')",
             [],
         )
         .unwrap();
     let err = format!("{:#}", Index::open(f.data.path()).err().unwrap());
     assert!(
-        err.contains("schema version 99") && err.contains("brain's 2"),
+        err.contains("9999_newer") && err.contains("update brain"),
         "{err}"
     );
 }

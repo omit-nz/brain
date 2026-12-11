@@ -11,15 +11,42 @@ use brain_platform::fs::{create_dir_private, ensure_private_file, remove, replac
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
-/// The index's migrations in order; a database's schema version is how many have run.
-pub const INDEX_MIGRATIONS: &[&str] = &[
-    include_str!("../migrations/index2/0001_index.sql"),
-    include_str!("../migrations/index2/0002_drop_unscoped_view.sql"),
-];
+/// A database's migrations: steps known by name within `namespace`, in the order they run. Each
+/// step that has run is a row of `schema_migrations`, so several namespaces can share one file,
+/// and a step merged in below one already run still runs.
+pub struct Migrations<'a> {
+    pub namespace: &'a str,
+    /// `(id, sql)`.
+    pub steps: &'a [(&'a str, &'a str)],
+}
+
+impl<'a> Migrations<'a> {
+    /// The first `n` steps, as a brain that knew only those had them.
+    pub fn first(&self, n: usize) -> Migrations<'a> {
+        Migrations {
+            namespace: self.namespace,
+            steps: &self.steps[..n],
+        }
+    }
+}
+
+pub const INDEX_MIGRATIONS: &Migrations = &Migrations {
+    namespace: "index",
+    steps: &[
+        (
+            "0001_index",
+            include_str!("../migrations/index2/0001_index.sql"),
+        ),
+        (
+            "0002_drop_unscoped_view",
+            include_str!("../migrations/index2/0002_drop_unscoped_view.sql"),
+        ),
+    ],
+};
 
 /// How hard a database holds what it is told. `Full` is for what brain cannot read again from
 /// anywhere else: every commit is synced, and before a migration changes its schema a copy of it
-/// is kept beside it, `<file>.v<version>`, until a later run opens it.
+/// is kept beside it, `<file>.v<n>` with `n` the steps run in it, until a later run opens it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Durability {
     Normal,
@@ -37,7 +64,7 @@ static STARTED: LazyLock<SystemTime> = LazyLock::new(|| SystemClock.now().into()
 /// wrong.
 pub fn open(
     path: &Path,
-    migrations: &[&str],
+    migrations: &Migrations,
     durability: Durability,
 ) -> anyhow::Result<Connection> {
     LazyLock::force(&STARTED);
@@ -70,7 +97,7 @@ pub fn open(
 /// `open`, for a database that must already exist: `None`, and nothing made, when it does not.
 pub fn open_existing(
     path: &Path,
-    migrations: &[&str],
+    migrations: &Migrations,
     durability: Durability,
 ) -> anyhow::Result<Option<Connection>> {
     if !path.is_file() {
@@ -84,7 +111,7 @@ pub fn open_existing(
 /// `Newer`, and a lock held past `busy` is an error.
 pub fn open_current(
     path: &Path,
-    migrations: &[&str],
+    migrations: &Migrations,
     busy: Duration,
 ) -> anyhow::Result<Connection> {
     if !path.is_file() {
@@ -97,7 +124,7 @@ pub fn open_current(
     conn.pragma_update(None, "synchronous", "FULL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "secure_delete", "ON")?;
-    if version(&conn, migrations)? < migrations.len() {
+    if Applied::read(&conn, "main", migrations)?.behind() {
         return Err(crate::store::Updating.into());
     }
     Ok(conn)
@@ -110,7 +137,7 @@ pub fn attach(
     conn: &Connection,
     path: &Path,
     schema: &str,
-    migrations: &[&str],
+    migrations: &Migrations,
 ) -> anyhow::Result<()> {
     if !path.is_file() {
         return Err(crate::store::Updating.into());
@@ -118,22 +145,7 @@ pub fn attach(
     conn.execute("ATTACH DATABASE ?1 AS ?2", [uri(path), schema.to_string()])
         .with_context(|| format!("attaching {}", path.display()))?;
     conn.pragma_update(Some(schema), "synchronous", "FULL")?;
-    let found: Option<String> = conn
-        .query_row(
-            &format!("SELECT value FROM \"{schema}\".meta WHERE key = 'schema_version'"),
-            [],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let found: usize = found.map(|v| v.parse()).transpose()?.unwrap_or(0);
-    if found > migrations.len() {
-        return Err(Newer {
-            found,
-            ours: migrations.len(),
-        }
-        .into());
-    }
-    if found < migrations.len() {
+    if Applied::read(conn, schema, migrations)?.behind() {
         return Err(crate::store::Updating.into());
     }
     Ok(())
@@ -292,16 +304,91 @@ fn use_wal(conn: &Connection) -> anyhow::Result<()> {
     bail!("this database stayed locked for {BUSY_MS} ms while switching to WAL")
 }
 
-/// How many of `migrations` have run on `conn`'s database; one from a newer brain is refused.
-fn version(conn: &Connection, migrations: &[&str]) -> anyhow::Result<usize> {
-    let has_meta: bool = conn.query_row(
-        "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
-        [],
+/// Which of a namespace's steps have run in a database, as one reading of it.
+struct Applied {
+    /// Whether the file names its steps; one from before names holds only a count in `meta`.
+    named: bool,
+    /// Per step of the namespace, in order, whether it has run.
+    done: Vec<bool>,
+    /// Every step run in the file, of every namespace: the count a brain from before names reads.
+    total: usize,
+}
+
+impl Applied {
+    /// Reads `schema`'s database. A step of the namespace this brain does not know, or a count
+    /// from before names above its own, is from a newer brain and refused. Steps of another
+    /// namespace are not this one's to judge.
+    fn read(conn: &Connection, schema: &str, migrations: &Migrations) -> anyhow::Result<Applied> {
+        let ours = migrations.steps.len();
+        if !has_table(conn, schema, "schema_migrations")? {
+            let found = counted(conn, schema)?;
+            if found > ours {
+                return Err(Newer(format!(
+                    "has schema version {found}, newer than this brain's {ours}"
+                ))
+                .into());
+            }
+            return Ok(Applied {
+                named: false,
+                done: (0..ours).map(|i| i < found).collect(),
+                total: found,
+            });
+        }
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id FROM \"{schema}\".schema_migrations WHERE namespace = ?1"
+        ))?;
+        let ran = stmt
+            .query_map([migrations.namespace], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if let Some(id) = ran
+            .iter()
+            .find(|id| !migrations.steps.iter().any(|(ours, _)| ours == id))
+        {
+            return Err(Newer(format!(
+                "has migration {id} of {}, which this brain does not know",
+                migrations.namespace
+            ))
+            .into());
+        }
+        let total: i64 = conn.query_row(
+            &format!("SELECT count(*) FROM \"{schema}\".schema_migrations"),
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(Applied {
+            named: true,
+            done: migrations
+                .steps
+                .iter()
+                .map(|(id, _)| ran.iter().any(|r| r == id))
+                .collect(),
+            total: total as usize,
+        })
+    }
+
+    fn behind(&self) -> bool {
+        self.done.contains(&false)
+    }
+}
+
+fn has_table(conn: &Connection, schema: &str, name: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        &format!(
+            "SELECT count(*) > 0 FROM \"{schema}\".sqlite_master WHERE type = 'table' AND name = ?1"
+        ),
+        [name],
         |r| r.get(0),
-    )?;
-    let version: usize = if has_meta {
-        conn.query_row(
-            "SELECT value FROM meta WHERE key = 'schema_version'",
+    )
+}
+
+/// The count of steps run that `meta` holds, as every brain has written it; none without `meta`.
+fn counted(conn: &Connection, schema: &str) -> anyhow::Result<usize> {
+    if !has_table(conn, schema, "meta")? {
+        return Ok(0);
+    }
+    Ok(conn
+        .query_row(
+            &format!("SELECT value FROM \"{schema}\".meta WHERE key = 'schema_version'"),
             [],
             |r| r.get::<_, String>(0),
         )
@@ -309,68 +396,83 @@ fn version(conn: &Connection, migrations: &[&str]) -> anyhow::Result<usize> {
         .map(|v| v.parse())
         .transpose()
         .context("schema_version is not a number")?
-        .unwrap_or(0)
-    } else {
-        0
-    };
-    if version > migrations.len() {
-        return Err(Newer {
-            found: version,
-            ours: migrations.len(),
-        }
-        .into());
-    }
-    Ok(version)
+        .unwrap_or(0))
 }
 
 /// A database a newer brain wrote: refused, and nothing is wrong with it.
 #[derive(Debug)]
-pub struct Newer {
-    found: usize,
-    ours: usize,
-}
+pub struct Newer(String);
 
 impl std::fmt::Display for Newer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "this database has schema version {}, newer than this brain's {}; update brain",
-            self.found, self.ours
-        )
+        write!(f, "this database {}; update brain", self.0)
     }
 }
 
 impl std::error::Error for Newer {}
 
-/// Brings `conn`'s schema up to date. With `copy`, a database at version 1 or more is first
-/// copied beside it.
-fn migrate(conn: &mut Connection, migrations: &[&str], copy: Option<&Path>) -> anyhow::Result<()> {
-    // A database already up to date is only read, so opening it never waits on a writer.
-    if version(conn, migrations)? == migrations.len() {
+/// Brings `conn`'s schema up to date with `migrations`, recording each step it runs by name.
+/// A file from before names first gets the names of the steps its count says ran, which never
+/// run again. With `copy`, a database with any step run is first copied beside it when a step is
+/// to run. The count in `meta` stays every step run in the file, so a brain from before names
+/// still refuses a newer file.
+fn migrate(
+    conn: &mut Connection,
+    migrations: &Migrations,
+    copy: Option<&Path>,
+) -> anyhow::Result<()> {
+    // A database already up to date is only read, so opening it never waits on a writer. A file
+    // from before names is written once, to name its steps.
+    let applied = Applied::read(conn, "main", migrations)?;
+    if applied.named && !applied.behind() {
         return Ok(());
     }
-    // Immediate: the write lock is taken before the version is read again, so two openers never
-    // both read the old version and race to upgrade.
+    // Immediate: the write lock is taken before the steps are read again, so two openers never
+    // both read the old state and race to upgrade.
     let mut tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut version = version(&tx, migrations)?;
+    let mut applied = Applied::read(&tx, "main", migrations)?;
     if let Some(path) = copy
-        && version > 0
+        && applied.total > 0
+        && applied.behind()
     {
         // VACUUM cannot run inside a transaction, so the lock is let go for the copy and taken
         // again; another opener may have migrated meanwhile, which the second read sees.
         tx.rollback()?;
-        keep_copy(conn, path, version)?;
+        keep_copy(conn, path, applied.total)?;
         tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        version = self::version(&tx, migrations)?;
+        applied = Applied::read(&tx, "main", migrations)?;
     }
-    for sql in &migrations[version..] {
-        tx.execute_batch(sql)?;
+    if !applied.named {
+        tx.execute_batch(
+            "CREATE TABLE schema_migrations (
+                 namespace TEXT NOT NULL,
+                 id TEXT NOT NULL,
+                 applied_at TEXT NOT NULL,
+                 PRIMARY KEY (namespace, id)
+             )",
+        )?;
     }
-    tx.execute(
-        "INSERT INTO meta(key, value) VALUES ('schema_version', ?1)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        [migrations.len().to_string()],
-    )?;
+    for ((id, sql), done) in migrations.steps.iter().zip(applied.done) {
+        if done && applied.named {
+            continue;
+        }
+        if !done {
+            tx.execute_batch(sql)?;
+        }
+        tx.execute(
+            "INSERT INTO schema_migrations(namespace, id, applied_at)
+             VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
+            [migrations.namespace, id],
+        )?;
+    }
+    if has_table(&tx, "main", "meta")? {
+        tx.execute(
+            "INSERT INTO meta(key, value)
+             SELECT 'schema_version', count(*) FROM schema_migrations WHERE true
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )?;
+    }
     tx.commit()?;
     Ok(())
 }
