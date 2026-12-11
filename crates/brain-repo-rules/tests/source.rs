@@ -895,9 +895,21 @@ const RELEASED_IN: &str = "0.9.0";
 
 /// The steps of each namespace as brain `RELEASED_IN` ships them. A file from before names is
 /// given the first of these by its count, and a named file holds them, so each stays among the
-/// first steps of its namespace, in this order, under this id.
+/// first steps of its namespace, in this order, under this id. A namespace no release has shipped
+/// yet has no steps here, so it is still declared once.
 const RELEASED: &[(&str, &[&str])] = &[
     ("index", &["0001_index", "0002_drop_unscoped_view"]),
+    ("store", &["0001_store", "0002_shown", "0003_people"]),
+    ("sessions", &[]),
+    ("activity", &[]),
+    ("hours", &[]),
+    ("sessions_cache", &[]),
+    ("verdicts", &[]),
+];
+
+/// The steps of the files brain 0.9.0 kept apart, which `LEGACY_*` constants keep to bring such a
+/// file up to date before it is folded: exactly these, never more.
+const LEGACY_RELEASED: &[(&str, &[&str])] = &[
     (
         "activity",
         &[
@@ -908,18 +920,29 @@ const RELEASED: &[(&str, &[&str])] = &[
             "0005_slips",
         ],
     ),
-    ("store", &["0001_store", "0002_shown", "0003_people"]),
     ("sessions", &["0001_sessions", "0002_typed"]),
     ("hours", &["0001_hours"]),
     ("verdicts", &["0001_verdicts"]),
 ];
 
-/// Every `Migrations { namespace: "..", steps }` written out in `text`: its namespace and its
-/// steps as `(id, file the step includes)`.
-fn declared_migrations(text: &str) -> Vec<(String, Vec<(String, String)>)> {
+/// A `Migrations { namespace: "..", steps }` written out in a source.
+struct Declared {
+    /// Held by a `LEGACY_` constant: the steps of a file brain kept apart before.
+    legacy: bool,
+    namespace: String,
+    /// `(id, file the step includes)`.
+    steps: Vec<(String, String)>,
+}
+
+/// Every `Migrations { namespace: "..", steps }` written out in `text`.
+fn declared_migrations(text: &str) -> Vec<Declared> {
     let mut out = Vec::new();
     let mut rest = text;
     while let Some(at) = rest.find("Migrations {") {
+        let legacy = rest[..at]
+            .rsplit('\n')
+            .next()
+            .is_some_and(|line| line.contains("const LEGACY_"));
         rest = &rest[at + "Migrations {".len()..];
         let Some(named) = rest.trim_start().strip_prefix("namespace: \"") else {
             continue;
@@ -935,18 +958,28 @@ fn declared_migrations(text: &str) -> Vec<(String, Vec<(String, String)>)> {
                 (id.to_string(), w[1][..w[1].find('"').unwrap()].to_string())
             })
             .collect();
-        out.push((namespace, steps));
+        out.push(Declared {
+            legacy,
+            namespace,
+            steps,
+        });
     }
     out
 }
 
 /// A step whose id is not its file's name or is listed twice, and a namespace whose released
-/// steps are no longer its first, or that is declared other than once.
+/// steps are no longer its first (a legacy one's, no longer all of it), or that is declared
+/// other than once.
 fn released_migrations(sources: &[Source]) -> Vec<String> {
     let mut bad = Vec::new();
-    let mut found: Vec<(String, Vec<String>)> = Vec::new();
+    let mut found: Vec<(bool, String, Vec<String>)> = Vec::new();
     for s in sources {
-        for (namespace, steps) in declared_migrations(&s.text) {
+        for Declared {
+            legacy,
+            namespace,
+            steps,
+        } in declared_migrations(&s.text)
+        {
             for (n, (id, file)) in steps.iter().enumerate() {
                 let stem = file.rsplit('/').next().unwrap().trim_end_matches(".sql");
                 if stem != id {
@@ -956,19 +989,33 @@ fn released_migrations(sources: &[Source]) -> Vec<String> {
                     bad.push(format!("{}: step {id} is listed twice", s.path));
                 }
             }
-            found.push((namespace, steps.into_iter().map(|(id, _)| id).collect()));
+            found.push((
+                legacy,
+                namespace,
+                steps.into_iter().map(|(id, _)| id).collect(),
+            ));
         }
     }
-    for (namespace, released) in RELEASED {
+    let pins = RELEASED.iter().map(|pin| (false, pin));
+    let pins = pins.chain(LEGACY_RELEASED.iter().map(|pin| (true, pin)));
+    for (legacy, (namespace, released)) in pins {
+        let label = if legacy {
+            format!("legacy {namespace}")
+        } else {
+            namespace.to_string()
+        };
         let ids: Vec<&Vec<String>> = found
             .iter()
-            .filter(|(n, _)| n == namespace)
-            .map(|(_, ids)| ids)
+            .filter(|(l, n, _)| *l == legacy && n == namespace)
+            .map(|(_, _, ids)| ids)
             .collect();
         match ids[..] {
-            [ids] if ids.len() >= released.len() && ids[..released.len()] == **released => {}
-            [ids] => bad.push(format!("{namespace}: {ids:?} does not start {released:?}")),
-            _ => bad.push(format!("{namespace}: declared {} times", ids.len())),
+            [ids]
+                if ids.len() >= released.len()
+                    && ids[..released.len()] == **released
+                    && (!legacy || ids.len() == released.len()) => {}
+            [ids] => bad.push(format!("{label}: {ids:?} does not keep {released:?}")),
+            _ => bad.push(format!("{label}: declared {} times", ids.len())),
         }
     }
     bad
@@ -990,18 +1037,29 @@ fn released_migrations_are_this_versions() {
     );
 }
 
-/// Every declared step `RELEASED` does not hold: at a tag, a step that ships unpinned.
+/// Every declared step `RELEASED`, or `LEGACY_RELEASED` for a `LEGACY_` constant, does not
+/// hold: at a tag, a step that ships unpinned.
 fn unreleased_steps(sources: &[Source]) -> Vec<String> {
     let mut bad = Vec::new();
     for s in sources {
-        for (namespace, steps) in declared_migrations(&s.text) {
-            let released = RELEASED
+        for Declared {
+            legacy,
+            namespace,
+            steps,
+        } in declared_migrations(&s.text)
+        {
+            let (list, pins) = if legacy {
+                ("LEGACY_RELEASED", LEGACY_RELEASED)
+            } else {
+                ("RELEASED", RELEASED)
+            };
+            let released = pins
                 .iter()
                 .find(|(n, _)| *n == namespace)
                 .map_or(&[][..], |(_, ids)| *ids);
             for (id, _) in steps {
                 if !released.contains(&id.as_str()) {
-                    bad.push(format!("{namespace}: {id} ships and is not in RELEASED"));
+                    bad.push(format!("{namespace}: {id} ships and is not in {list}"));
                 }
             }
         }
@@ -1020,16 +1078,20 @@ fn every_shipped_step_is_released() {
 
 #[test]
 fn the_shipped_scan_catches_a_step_not_released() {
-    let text = "Migrations {\n namespace: \"hours\", steps: &[\
+    let text = "const LEGACY_HOURS_MIGRATIONS: &db::Migrations = &db::Migrations {\n \
+                namespace: \"hours\", steps: &[\
                 (\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\")), \
                 (\"0002_more\", include_str!(\"../migrations/0002_more.sql\"))] };\n\
+                Migrations {\n namespace: \"hours\", steps: &[\
+                (\"0001_hours_truth\", include_str!(\"../migrations/0001_hours_truth.sql\"))] };\n\
                 Migrations {\n namespace: \"new\", steps: &[\
                 (\"0001_new\", include_str!(\"../migrations/0001_new.sql\"))] };";
     let found = unreleased_steps(&[src("a", "crates/a/src/a.rs", text)]);
     assert_eq!(
         found,
         [
-            "hours: 0002_more ships and is not in RELEASED",
+            "hours: 0002_more ships and is not in LEGACY_RELEASED",
+            "hours: 0001_hours_truth ships and is not in RELEASED",
             "new: 0001_new ships and is not in RELEASED"
         ]
     );
@@ -1037,10 +1099,12 @@ fn the_shipped_scan_catches_a_step_not_released() {
 
 #[test]
 fn the_migration_scan_catches_a_renamed_moved_or_mismatched_step() {
-    let hours = |steps: &str| {
+    let hours = |legacy: &str, active: &str| {
         let text = format!(
-            "const M: &db::Migrations = &db::Migrations {{\n    namespace: \"hours\",\n    \
-             steps: &[{steps}],\n}};"
+            "pub const LEGACY_HOURS_MIGRATIONS: &db::Migrations = &db::Migrations {{\n    \
+             namespace: \"hours\",\n    steps: &[{legacy}],\n}};\n\n\
+             pub const BRAIN_HOURS_MIGRATIONS: &db::Migrations = &db::Migrations {{\n    \
+             namespace: \"hours\",\n    steps: &[{active}],\n}};"
         );
         let mut all: Vec<Source> = repo_sources()
             .into_iter()
@@ -1049,11 +1113,13 @@ fn the_migration_scan_catches_a_renamed_moved_or_mismatched_step() {
         all.push(src("brain-hours", "crates/brain-hours/src/store.rs", &text));
         released_migrations(&all)
     };
-    let fine = hours(
-        "(\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\")),\n\
-         (\n \"0002_more\",\n include_str!(\"../migrations/0002_more.sql\"),\n )",
+    let released = "(\n \"0001_hours\",\n include_str!(\"../migrations/0001_hours.sql\"),\n )";
+    let truth =
+        "(\"0001_hours_truth\", include_str!(\"../migrations/brain_hours/0001_hours_truth.sql\"))";
+    let grown = format!(
+        "{truth}, (\"0002_more\", include_str!(\"../migrations/brain_hours/0002_more.sql\"))"
     );
-    assert_eq!(fine, Vec::<String>::new());
+    assert_eq!(hours(released, &grown), Vec::<String>::new());
     for wrong in [
         "(\"0001_clients\", include_str!(\"../migrations/0001_clients.sql\"))",
         "(\"0001_hours\", include_str!(\"../migrations/0001_other.sql\"))",
@@ -1061,24 +1127,69 @@ fn the_migration_scan_catches_a_renamed_moved_or_mismatched_step() {
          (\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\"))",
         "(\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\")), \
          (\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\"))",
+        "(\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\")), \
+         (\"0002_more\", include_str!(\"../migrations/0002_more.sql\"))",
     ] {
-        assert_eq!(hours(wrong).len(), 1, "{wrong} passed the migration scan");
+        assert!(
+            !hours(wrong, truth).is_empty(),
+            "{wrong} passed the migration scan"
+        );
+    }
+    let moved =
+        "(\"0001_hours_truth\", include_str!(\"../migrations/brain_hours/0001_other.sql\"))";
+    assert_eq!(hours(released, moved).len(), 1);
+
+    // A frozen copy and the namespace it became are declared side by side, and each is held to
+    // its own release.
+    let mut all = repo_sources();
+    assert_eq!(released_migrations(&all), Vec::<String>::new());
+    let sessions = all
+        .iter_mut()
+        .find(|s| s.path == "crates/brain-index/src/sessions.rs")
+        .unwrap();
+    sessions.text = sessions.text.replace("0002_typed", "0002_kind");
+    assert_eq!(
+        released_migrations(&all),
+        [
+            "legacy sessions: [\"0001_sessions\", \"0002_kind\"] does not keep [\"0001_sessions\", \"0002_typed\"]"
+        ]
+    );
+    // Only its name sets a frozen copy apart: under another, its namespace is declared twice and
+    // the frozen one not at all.
+    for (path, name, namespace) in [
+        ("crates/brain-index/src/activity.rs", "ACTIVITY", "activity"),
+        ("crates/brain-index/src/sessions.rs", "SESSIONS", "sessions"),
+        ("crates/brain-hours/src/store.rs", "HOURS", "hours"),
+        ("crates/brain-reflex/src/store.rs", "VERDICTS", "verdicts"),
+    ] {
+        let mut all = repo_sources();
+        let file = all.iter_mut().find(|s| s.path == path).unwrap();
+        file.text = file
+            .text
+            .replace(&format!("const LEGACY_{name}_"), &format!("const {name}_"));
+        assert_eq!(
+            released_migrations(&all),
+            [
+                format!("{namespace}: declared 2 times"),
+                format!("legacy {namespace}: declared 0 times")
+            ]
+        );
     }
     let twice = [
         src(
             "a",
             "crates/a/src/a.rs",
-            "Migrations {\n namespace: \"hours\", steps: &[] };",
+            "Migrations {\n namespace: \"sessions_cache\", steps: &[] };",
         ),
         src(
             "b",
             "crates/b/src/b.rs",
-            "Migrations {\n namespace: \"hours\", steps: &[] };",
+            "Migrations {\n namespace: \"sessions_cache\", steps: &[] };",
         ),
     ];
     assert!(
         released_migrations(&twice)
             .iter()
-            .any(|f| f == "hours: declared 2 times")
+            .any(|f| f == "sessions_cache: declared 2 times")
     );
 }

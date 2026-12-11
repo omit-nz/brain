@@ -1387,7 +1387,8 @@ fn every_store_schema_has_a_fixture() {
     }
 }
 
-/// What a person told brain lives in these tables and columns of the store; no pass reads it again.
+/// What a person told brain lives in these tables and columns of `brain.db`; no pass reads it
+/// again.
 const TOLD: &[&str] = &[
     "owner",
     "confirmed",
@@ -1404,6 +1405,26 @@ const TOLD: &[&str] = &[
     "people",
     "person_names",
     "person_facts",
+    "clients",
+    "client_domains",
+    "client_contacts",
+    "projects",
+    "project_signs",
+    "settings",
+    "hour_spans",
+    "weeks",
+    "hours_meta",
+    "session_meta",
+    "session_skips",
+    "session_tombstones",
+    "session_buried",
+    "activity_meta",
+    "activity_counts",
+    "activity_sends",
+    "gaps",
+    "misses",
+    "slips",
+    "room_shown",
 ];
 
 /// Whether a store migration does anything but add: a statement may only create, add a column,
@@ -1439,21 +1460,46 @@ fn removes_told(sql: &str) -> bool {
     })
 }
 
+/// The migration directories of `brain.db`: `store`, and `brain_<namespace>` for the others.
+const BRAIN_DB_MIGRATIONS: &[&str] = &[
+    "crates/brain-index/migrations/store",
+    "crates/brain-index/migrations/brain_sessions",
+    "crates/brain-index/migrations/brain_activity",
+    "crates/brain-hours/migrations/brain_hours",
+];
+
 #[test]
 fn store_migrations_only_add() {
-    let dir = root().join("crates/brain-index/migrations/store");
-    let mut seen = 0;
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        let sql = fs::read_to_string(&path).unwrap();
-        assert!(
-            !removes_told(&sql),
-            "{} removes what was told",
-            path.display()
-        );
-        seen += 1;
+    for dir in BRAIN_DB_MIGRATIONS {
+        let mut seen = 0;
+        for entry in fs::read_dir(root().join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            let sql = fs::read_to_string(&path).unwrap();
+            assert!(
+                !removes_told(&sql),
+                "{} removes what was told",
+                path.display()
+            );
+            seen += 1;
+        }
+        assert!(seen > 0, "{dir} holds no migration");
     }
-    assert!(seen > 0);
+    for krate in fs::read_dir(root().join("crates")).unwrap() {
+        let Ok(dirs) = fs::read_dir(krate.unwrap().path().join("migrations")) else {
+            continue;
+        };
+        for dir in dirs {
+            let path = dir.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy();
+            let rel = path.strip_prefix(root()).unwrap().to_string_lossy();
+            if name == "store" || name.starts_with("brain_") {
+                assert!(
+                    BRAIN_DB_MIGRATIONS.contains(&&*rel.replace('\\', "/")),
+                    "{rel} is not checked"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1479,8 +1525,39 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "UPDATE person_facts SET state = 'granted';",
         "UPDATE people SET kind = 'self';",
         "UPDATE person_names SET folded = '';",
+        "UPDATE clients SET name = 'x';",
+        "UPDATE session_skips SET folder = '';",
+        "UPDATE activity_counts SET n = 0;",
+        "UPDATE misses SET truth = '';",
+        "CREATE TRIGGER t AFTER INSERT ON clients BEGIN SELECT 1; END;",
     ] {
         assert!(removes_told(planted), "{planted}");
+    }
+    // What hours, sessions and activity were told, now in `brain.db` beside the store.
+    for table in [
+        "clients",
+        "client_domains",
+        "client_contacts",
+        "projects",
+        "project_signs",
+        "settings",
+        "hour_spans",
+        "weeks",
+        "hours_meta",
+        "session_meta",
+        "session_skips",
+        "session_tombstones",
+        "session_buried",
+        "activity_meta",
+        "activity_counts",
+        "activity_sends",
+        "gaps",
+        "misses",
+        "slips",
+        "room_shown",
+    ] {
+        let planted = format!("UPDATE {table} SET x = 0;");
+        assert!(removes_told(&planted), "{planted}");
     }
     for fine in [
         "ALTER TABLE notes ADD COLUMN x TEXT;",

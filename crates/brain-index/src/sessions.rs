@@ -18,7 +18,8 @@ pub use crate::db::Newer;
 use crate::search::{every_word, is_topic};
 use crate::{RERANK_FLOOR, db};
 
-const MIGRATIONS: &db::Migrations = &db::Migrations {
+/// The session steps of brain 0.9.0's own file, frozen as that release shipped them.
+pub const LEGACY_SESSIONS_MIGRATIONS: &db::Migrations = &db::Migrations {
     namespace: "sessions",
     steps: &[
         (
@@ -30,6 +31,25 @@ const MIGRATIONS: &db::Migrations = &db::Migrations {
             include_str!("../migrations/sessions/0002_typed.sql"),
         ),
     ],
+};
+
+/// The sessions namespace of `files::BRAIN`: the switch, and what keeps a session from being read.
+pub const BRAIN_SESSIONS_MIGRATIONS: &db::Migrations = &db::Migrations {
+    namespace: "sessions",
+    steps: &[(
+        "0001_sessions_truth",
+        include_str!("../migrations/brain_sessions/0001_sessions_truth.sql"),
+    )],
+};
+
+/// The sessions namespace of `files::CACHE`: what was said, its word index, and a copy of what
+/// keeps a session from being read.
+pub const CACHE_SESSIONS_MIGRATIONS: &db::Migrations = &db::Migrations {
+    namespace: "sessions_cache",
+    steps: &[(
+        "0001_sessions_cache",
+        include_str!("../migrations/cache_sessions/0001_sessions_cache.sql"),
+    )],
 };
 
 /// Days kept when the person has set none, and the least and most they can set.
@@ -171,7 +191,7 @@ impl Sessions {
     /// The store at `path`. Opened by another `version` of brain, whose rule may know more keys,
     /// it first drops what now looks like holding one.
     pub fn open(path: &Path, now: Timestamp, version: &str) -> anyhow::Result<Sessions> {
-        let conn = db::open(path, MIGRATIONS, db::Durability::Normal)?;
+        let conn = db::open(path, LEGACY_SESSIONS_MIGRATIONS, db::Durability::Normal)?;
         let mut sessions = Sessions { conn, now };
         if meta(&sessions.conn, "brain")?.as_deref() != Some(version) {
             sessions.scrub(version)?;
@@ -543,7 +563,7 @@ impl Sessions {
     /// Takes over from the store at `old` what is never to be read: its tombstones and the
     /// folders left out.
     pub fn take_over(&mut self, old: &Path) -> anyhow::Result<()> {
-        let from = db::open(old, MIGRATIONS, db::Durability::Normal)?;
+        let from = db::open(old, LEGACY_SESSIONS_MIGRATIONS, db::Durability::Normal)?;
         let tombstones = {
             let mut st = from.prepare("SELECT kind, value, last, folder, made FROM tombstones")?;
             let rows = st.query_map([], |r| {

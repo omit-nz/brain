@@ -1,5 +1,9 @@
 //! The names of brain's record files in its data folder.
 
+/// What brain was told and what it keeps, a namespace for each part: never rebuilt.
+pub const BRAIN: &str = "brain.db";
+/// What brain can make again or lose: the vault's index, past sessions' words, hook verdicts.
+pub const CACHE: &str = "cache.db";
 /// What brain was told and what it found: never rebuilt.
 pub const STORE: &str = "store.db";
 /// What the files say, keyed by record id: rebuilt from the vault and the store.

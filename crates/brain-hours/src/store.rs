@@ -17,9 +17,19 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 
 use crate::directory::{Client, Directory, DirectoryClient, Project, Sign, SignKind};
 
-const MIGRATIONS: &db::Migrations = &db::Migrations {
+/// The hours steps of brain 0.9.0's own file, frozen as that release shipped them.
+pub const LEGACY_HOURS_MIGRATIONS: &db::Migrations = &db::Migrations {
     namespace: "hours",
     steps: &[("0001_hours", include_str!("../migrations/0001_hours.sql"))],
+};
+
+/// The hours namespace of `files::BRAIN`.
+pub const BRAIN_HOURS_MIGRATIONS: &db::Migrations = &db::Migrations {
+    namespace: "hours",
+    steps: &[(
+        "0001_hours_truth",
+        include_str!("../migrations/brain_hours/0001_hours_truth.sql"),
+    )],
 };
 
 pub const FILE: &str = files::HOURS;
@@ -68,7 +78,7 @@ pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
     if !path.is_file() {
         return Ok(false);
     }
-    let open = || db::open_current(&path, MIGRATIONS, Duration::from_secs(5));
+    let open = || db::open_current(&path, LEGACY_HOURS_MIGRATIONS, Duration::from_secs(5));
     // A change waits until the copy is in place, so it is in the copy or the copy is there for
     // its scrub to find: a removal never lands between the copy's read and its rename.
     let mut held = None;
@@ -105,9 +115,9 @@ pub fn ready(data: &Path, now: Timestamp) -> anyhow::Result<Option<Restored>> {
     if path.is_file() || !had(data) {
         return Ok(None);
     }
-    let restored = copies::restore(data, &COPIED, MIGRATIONS, |_, _| Ok(()))?;
+    let restored = copies::restore(data, &COPIED, LEGACY_HOURS_MIGRATIONS, |_, _| Ok(()))?;
     if restored == Restored::Fresh {
-        drop(db::open(&path, MIGRATIONS, Durability::Full)?);
+        drop(db::open(&path, LEGACY_HOURS_MIGRATIONS, Durability::Full)?);
     }
     Ok(Some(restored))
 }
@@ -141,7 +151,7 @@ impl Hours {
         if lost(data) {
             return Err(Restoring.into());
         }
-        let conn = db::open(&path, MIGRATIONS, Durability::Full)?;
+        let conn = db::open(&path, LEGACY_HOURS_MIGRATIONS, Durability::Full)?;
         mark_made(data)?;
         Ok(Hours {
             conn,
@@ -441,5 +451,77 @@ impl Hours {
             )?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every table, index and trigger of `conn`, by name.
+    fn names(conn: &Connection) -> Vec<String> {
+        let mut st = conn
+            .prepare("SELECT name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY name")
+            .unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    #[test]
+    fn fresh_brain_db_applies_hours_beside_the_other_namespaces_without_meta_collision() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join(files::BRAIN);
+        for migrations in [
+            brain_index::store::MIGRATIONS,
+            brain_index::sessions::BRAIN_SESSIONS_MIGRATIONS,
+            brain_index::activity::BRAIN_ACTIVITY_MIGRATIONS,
+        ] {
+            drop(db::open(&path, migrations, Durability::Full).unwrap());
+        }
+        let before =
+            names(&db::open(&path, brain_index::store::MIGRATIONS, Durability::Full).unwrap());
+        let conn = db::open(&path, BRAIN_HOURS_MIGRATIONS, Durability::Full).unwrap();
+
+        let added: Vec<String> = names(&conn)
+            .into_iter()
+            .filter(|n| !before.contains(n))
+            .collect();
+        assert_eq!(
+            added,
+            [
+                "client_contacts",
+                "client_domains",
+                "clients",
+                "hour_spans",
+                "hour_spans_start",
+                "hours_meta",
+                "project_signs",
+                "projects",
+                "settings",
+                "weeks",
+            ]
+        );
+        let steps: String = conn
+            .query_row(
+                "SELECT group_concat(id) FROM schema_migrations WHERE namespace = 'hours'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(steps, "0001_hours_truth");
+
+        // The count starts at nothing, and no trigger moves it: a client added here is not counted.
+        conn.execute("INSERT INTO clients(id, name) VALUES ('c', 'C')", [])
+            .unwrap();
+        let version: String = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'directory_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, "0");
     }
 }
