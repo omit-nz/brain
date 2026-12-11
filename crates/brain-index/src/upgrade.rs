@@ -97,9 +97,9 @@ pub fn ready_with(
         }
     }
     // A release before `files::BRAIN` kept the store in `files::STORE`, which only the Stage A
-    // upgrade folds in: until then nothing is made over it.
+    // upgrade folds in: until then nothing is made over it, not even from an older index left
+    // beside it, whose notes that store already holds.
     if !at(files::BRAIN).is_file()
-        && !old
         && (at(files::STORE).exists()
             || at(files::MADE).exists()
             || copies::has_any(&at(files::COPIES)))

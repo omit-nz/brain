@@ -1073,11 +1073,20 @@ fn pre_phase0_store_db_is_not_overwritten_before_stage_a() {
     upgrade(&f);
     fs::write(data_file(&f, files::STORE), "").unwrap();
     upgrade(&f);
-    // A release before the store that left its index with notes is upgraded from it as before.
+    // An index with notes left by a release before the store is not upgraded from over the store
+    // that release's successor made.
     let f = Fixture::new();
     with_six(&f);
-    fs::write(data_file(&f, files::STORE), "").unwrap();
-    assert_eq!(upgrade(&f).unwrap().ids_kept, 3);
+    let store = brain_index::store::MIGRATIONS;
+    drop(db::open(&data_file(&f, files::STORE), store, db::Durability::Full).unwrap());
+    let before = data_names(&f);
+    let err = ready(f.data.path(), &f.vault(), crate::now()).unwrap_err();
+    assert_eq!(
+        format!("{err:#}"),
+        "pre-Phase-0 store.db awaits Stage A upgrade",
+        "old index beside store.db"
+    );
+    assert_eq!(data_names(&f), before, "old index beside store.db");
     for live in [files::HOURS, "activity.db", "transcripts.db"] {
         let f = Fixture::new();
         f.put("a.md", "alpha\n");
