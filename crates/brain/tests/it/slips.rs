@@ -1014,3 +1014,77 @@ fn a_copy_of_the_addressees_own_ask_is_no_answer() {
     let slips = slips_in(&h, "slips-inbox");
     assert!(slips.iter().any(|s| s.contains("owes: ana")), "{slips:?}");
 }
+
+/// Ana asked by `asker` in `room`, and answering in `answer_room` after it.
+fn asked_by_and_answered(h: &Home, asker: &str, room: &str, answer_room: &str) -> String {
+    slips_room(h, "slips-inbox");
+    tick(h, START);
+    reads(h, "lane-ana", "ana", ANA_READ);
+    let text = format!("For ana, from {asker}: the export is in.");
+    at(
+        h,
+        SECOND,
+        &["room", "post", "--room", room, "--as", asker, &text],
+    );
+    at(
+        h,
+        "2026-12-06T05:46:00Z",
+        &["room", "post", "--room", answer_room, "--as", "ana", "done"],
+    )
+}
+
+#[test]
+fn a_lane_named_with_lane_at_its_end_is_the_askers_room() {
+    let h = home();
+    asked_by_and_answered(&h, "fix lane", "lane-fix-lane", "lane-fix-lane");
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+}
+
+#[test]
+fn an_asker_name_with_runs_of_marks_has_its_lane_room_all_the_same() {
+    for (asker, lane) in [
+        ("big__bo", "lane-big-bo"),
+        ("bo!", "lane-bo"),
+        ("big. bo", "lane-big-bo"),
+    ] {
+        let h = home();
+        asked_by_and_answered(&h, asker, lane, lane);
+        assert_eq!(
+            tick(&h, "2026-12-06T07:24:36Z").trim(),
+            "0 slips posted",
+            "{asker}"
+        );
+    }
+}
+
+/// A room name cannot spell a letter outside a to z, so a name with one has no lane room: an
+/// answer in the room its other letters spell is someone else's.
+#[test]
+fn an_asker_a_room_name_cannot_spell_has_no_lane_room() {
+    for (asker, answered_in) in [("josé", "lane-jos"), ("李", "lane")] {
+        let h = home();
+        asked_by_and_answered(&h, asker, "squads", answered_in);
+        assert_eq!(
+            tick(&h, "2026-12-06T07:24:36Z").trim(),
+            "1 slip posted",
+            "{asker}"
+        );
+    }
+}
+
+/// Once an answer in the asker's lane shows the ask was read, it stays read: the answer gone
+/// later leaves an ask read and not answered, never one not shown.
+#[test]
+fn an_ask_answered_in_the_lane_stays_shown_after_the_answer_goes() {
+    let h = home();
+    let answer = asked_by_and_answered(&h, "bo", "lane-bo", "lane-bo");
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    fs::remove_file(h.vault.path().join(answer.trim())).unwrap();
+    assert_eq!(tick(&h, "2026-12-06T17:52:36Z").trim(), "0 slips posted");
+    let listed = h.run(&["slips"]);
+    assert_eq!(
+        listed.matches("unanswered (shadow, not posted)").count(),
+        1,
+        "{listed}"
+    );
+}

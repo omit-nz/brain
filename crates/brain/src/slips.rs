@@ -123,7 +123,8 @@ pub fn due(
                 }
             }
             // The addressee's own words after the ask, in `room` or anywhere. A slip is brain's own
-            // writing, no reply from a session named `brain`, and a copy is the ask's, not new words.
+            // writing, no reply from a session named `brain`, and a copy repeats a post, not new
+            // words.
             let replied = |room: Option<&str>| {
                 posts.iter().any(|p| {
                     p.0 > *at
@@ -134,16 +135,24 @@ pub fn due(
                 })
             };
             // The addressee answering in the asker's own room read the ask, whatever its seen
-            // set holds: that is where an asker looks for the answer.
-            let mut lane = String::from("lane-");
-            for c in asks::name(&m.author).chars() {
+            // set holds: that is where an asker looks for the answer. The room spells the name in
+            // letters and digits, a dash for each run of anything else, and may keep a " lane" the
+            // name ends in; a name with a letter no room name can spell has no lane room.
+            let name = asks::name(&m.author);
+            let mut slug = String::new();
+            for c in name.chars() {
                 if c.is_ascii_alphanumeric() {
-                    lane.push(c);
-                } else if !lane.ends_with('-') {
-                    lane.push('-');
+                    slug.push(c);
+                } else if !slug.is_empty() && !slug.ends_with('-') {
+                    slug.push('-');
                 }
             }
-            seen_shown = seen_shown || replied(Some(lane.trim_end_matches('-')));
+            let slug = slug.trim_end_matches('-');
+            if !slug.is_empty() && !name.chars().any(|c| c.is_alphanumeric() && !c.is_ascii()) {
+                let lane = format!("lane-{slug}");
+                seen_shown =
+                    seen_shown || replied(Some(&lane)) || replied(Some(&format!("{lane}-lane")));
+            }
             if seen_shown {
                 known.insert(key, *at);
             }
