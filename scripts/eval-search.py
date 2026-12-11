@@ -4,6 +4,13 @@ its own copy of one vault and its index, and exits 1 when the release is blocked
 
     scripts/eval-search.py <cases.jsonl> --candidate target/release/brain --last 0.2.5
 
+With --check-ranking-parity it also compares, in memory, what each release ranked for every measured
+case: the path, score, overtaken_by and older_than of each hit and close note, whether the reply was
+a gap, and the paths a `due` case lists. A score must match to the last bit, and a note is known by
+its path, since each scratch store mints its own ids. Any difference blocks the release, whether or
+not the case passes. It prints a line of parity: pass or fail per case and parity: M/N, never a rank,
+a score or a count.
+
 The cases are private, so this runs on the maintainer's machine before a tag, never in CI. It prints
 case ids, versions and results only, never a question, a note or what brain said of either. It
 refuses to judge when a case names a note that is not there, when no case can be measured, or when
@@ -28,7 +35,9 @@ must_not_present_as_current note may be there.
 """
 
 import argparse
+import contextlib
 import json
+import math
 import os
 import pathlib
 import platform
@@ -47,6 +56,8 @@ ASKED = 10
 DUE_SHOWN = 20
 HOME = pathlib.Path.home()
 DATA = HOME / "Library/Application Support/nz.omit.brain"
+# brain.db and cache.db, or a release before them: the store and its index, or the index alone.
+SEED_DBS = ("brain.db", "cache.db", "store.db", "index-2.db", "index.db")
 
 
 def run(binary, env, *args):
@@ -79,6 +90,13 @@ def release(version, candidate, into):
     return str(into / f"brain-{version}" / "brain")
 
 
+def is_sentinel_stub(conn):
+    """Whether the database holds only the schema_version 999 an upgrade leaves in its old place."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone():
+        return False
+    return conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone() == ("999",)
+
+
 def home(binary, root, vault, data, runtime):
     """A scratch brain home for `binary` over its own copy of the vault, seeded from the installed
     index so only what this binary reads differently is read again."""
@@ -91,21 +109,28 @@ def home(binary, root, vault, data, runtime):
         shutil.copytree(data / "models", scratch / "data/models")
     (scratch / "config/config.toml").write_text(
         f'vault = "{copy}"\nme = "{me(data)}"\n\n[usage]\nsend = false\n')
-    # The store and its index, or a release before the store's index, each moved to the copy: the
-    # store names a vault by its canonical path, the old index by the path it was given.
-    for name in ("store.db", "index-2.db", "index.db"):
+    # Each database moved to the copy: brain.db and the store name a vault by its canonical path,
+    # the old index by the path it was given. A 999 stub, which an upgrade leaves where a database
+    # was, is no seed and leaves no file.
+    for name in SEED_DBS:
         seed = data / name
         if not seed.exists():
             continue
-        with sqlite3.connect(f"file:{seed}?mode=ro", uri=True) as source, \
-                sqlite3.connect(scratch / "data" / name) as copied:
-            source.backup(copied)
-            if name == "store.db":
-                moved = [os.path.realpath(copy), os.path.realpath(vault)]
-                copied.execute("UPDATE vaults SET path = ? WHERE path = ?", moved)
-                copied.execute("UPDATE sources SET path = ? WHERE path = ?", moved)
-            elif name == "index.db":
-                copied.execute("UPDATE meta SET value = ? WHERE key = 'vault'", [str(copy)])
+        try:
+            with contextlib.closing(sqlite3.connect(f"file:{seed}?mode=ro", uri=True)) as source:
+                if is_sentinel_stub(source):
+                    continue
+                with contextlib.closing(sqlite3.connect(scratch / "data" / name)) as copied:
+                    source.backup(copied)
+                    with copied:
+                        if name in ("brain.db", "store.db"):
+                            moved = [os.path.realpath(copy), os.path.realpath(vault)]
+                            copied.execute("UPDATE vaults SET path = ? WHERE path = ?", moved)
+                            copied.execute("UPDATE sources SET path = ? WHERE path = ?", moved)
+                        elif name == "index.db":
+                            copied.execute("UPDATE meta SET value = ? WHERE key = 'vault'", [str(copy)])
+        except sqlite3.DatabaseError:
+            sys.exit(f"{name} could not be read")
     env = scratch_env(scratch)
     env["ORT_DYLIB_PATH"] = runtime
     said = run(binary, env, "index")
@@ -182,17 +207,82 @@ def due_passes(case, said):
     return paths.issuperset(case["expect"]) and paths.isdisjoint(case["must_not_present_as_current"])
 
 
-def answers(binary, env, cases):
-    out = {}
+def note_path(row):
+    """A note is known by its path: each scratch store mints its own ids."""
+    if not isinstance(row, dict) or not isinstance(row["path"], str) or not row["path"]:
+        raise ValueError("a row without a path")
+    return row["path"]
+
+
+def score_of(row):
+    score = row.get("score")
+    if score is None:
+        return None
+    if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score):
+        raise ValueError("a score that is no number")
+    return float(score)
+
+
+def optional_str(row, key):
+    value = row.get(key)
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{key} is no string")
+    return value
+
+
+def ranked(rows):
+    return [(note_path(r), score_of(r), optional_str(r, "overtaken_by"), optional_str(r, "older_than"))
+            for r in rows]
+
+
+def search_ranking(found):
+    if not isinstance(found["gap"], bool) or not isinstance(found["hits"], list):
+        raise ValueError("a search reply of the wrong shape")
+    near = found.get("near", [])
+    if not isinstance(near, list):
+        raise ValueError("a search reply of the wrong shape")
+    return {"kind": "search", "gap": found["gap"], "hits": ranked(found["hits"]), "near": ranked(near)}
+
+
+def due_ranking(said):
+    rows = {"due": said, "open": []} if isinstance(said, list) else said
+    if not isinstance(rows["due"], list) or not isinstance(rows["open"], list):
+        raise ValueError("a due reply of the wrong shape")
+    return {"kind": "due", "due": [note_path(r) for r in rows["due"][:DUE_SHOWN]],
+            "open": [note_path(r) for r in rows["open"]]}
+
+
+def rankings_match(expected, actual):
+    """Exact: the same notes in the same order, to the bit in every score."""
+    return expected == actual
+
+
+def answers(binary, env, cases, collect_ranking=False):
+    """Whether each measured case passes, and with `collect_ranking` what was ranked for it."""
+    out, rankings = {}, {}
     for case in filter(measured, cases):
-        if call := due_call(case):
-            within = str(call.get("within_days", 14))
+        due = due_call(case)
+        if due:
+            within = str(due.get("within_days", 14))
             said = run(binary, env, "due", "--within", within, "--json")
-            out[case["id"]] = due_passes(case, json.loads(said))
         else:
             said = run(binary, env, "search", "--json", "--limit", str(ASKED), case["question"])
-            out[case["id"]] = passes(case, json.loads(said[said.index("{"):]))
-    return out
+        try:
+            if due:
+                reply = json.loads(said)
+                out[case["id"]] = due_passes(case, reply)
+                if collect_ranking:
+                    rankings[case["id"]] = due_ranking(reply)
+            else:
+                reply = json.loads(said[said.index("{"):])
+                out[case["id"]] = passes(case, reply)
+                if collect_ranking:
+                    rankings[case["id"]] = search_ranking(reply)
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError):
+            if not collect_ranking:
+                raise
+            sys.exit(f"case {case['id']}: malformed {'due' if due else 'search'} output")
+    return out, rankings
 
 
 def runtime(data):
@@ -212,6 +302,8 @@ def main():
     args.add_argument("--last", required=True, help="the last release's version, or its binary")
     args.add_argument("--vault", type=pathlib.Path, default=HOME / "omit-brain")
     args.add_argument("--data", type=pathlib.Path, default=data)
+    args.add_argument("--check-ranking-parity", action="store_true",
+                      help="also block on any difference in what the two releases ranked")
     args = args.parse_args()
     cases = [json.loads(line) for line in args.cases.read_text().splitlines() if line.strip()]
     check(cases, args.vault)
@@ -224,13 +316,13 @@ def main():
             (root / "release").mkdir()
             last = release(last, candidate, root / "release")
         last = str(pathlib.Path(last).resolve())
-        versions, results = {}, {}
+        versions, results, rankings = {}, {}, {}
         for name, binary in (("last", last), ("candidate", candidate)):
             versions[name] = run(binary, scratch_env(root / "tool"), "--version").split()[1]
             env = home(binary, root / name, args.vault, args.data, found)
-            results[name] = answers(binary, env, cases)
+            results[name], rankings[name] = answers(binary, env, cases, args.check_ranking_parity)
     version = versions["candidate"]
-    blocked = 0
+    blocked = matched = passed_all = 0
     for case in cases:
         n = case["id"]
         if n not in results["candidate"]:
@@ -239,14 +331,19 @@ def main():
             continue
         passed = results["candidate"][n]
         required = case.get("required_for") == version
-        blocks = not passed and (required or results["last"][n])
+        same = not args.check_ranking_parity or rankings_match(rankings["last"][n], rankings["candidate"][n])
+        blocks = (not passed and (required or results["last"][n])) or not same
         blocked += blocks
-        word = "pass" if passed else "FAIL, blocks" if blocks else "fail"
+        matched += same
+        passed_all += passed and same
+        word = "pass" if passed and same else "FAIL, blocks" if blocks else "fail"
+        parity = f", parity: {'pass' if same else 'fail'}" if args.check_ranking_parity else ""
         print(f"case {n}: {word} (last release: {'pass' if results['last'][n] else 'fail'}"
-              f"{', required' if required else ''})")
+              f"{', required' if required else ''}{parity})")
     tried = results["candidate"]
+    parity = f"parity: {matched}/{len(tried)}; " if args.check_ranking_parity else ""
     print(f"{version} against {versions['last']}: "
-          f"{sum(tried.values())} of {len(tried)} measured cases pass; "
+          f"{passed_all} of {len(tried)} measured cases pass; {parity}"
           f"{'BLOCKED by ' + str(blocked) if blocked else 'not blocked'}")
     sys.exit(1 if blocked else 0)
 

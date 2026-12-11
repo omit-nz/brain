@@ -6,12 +6,18 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import sqlite3
 import subprocess
 import sys
 import tempfile
 
 SCRIPT = pathlib.Path(__file__).with_name("eval-search.py")
+
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("eval_search", SCRIPT)
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
 
 # A stand-in brain: `search` and `due` answer from the table written beside it, and `index` writes
 # to its vault and index as a real one would.
@@ -25,7 +31,17 @@ elif sys.argv[1] == "index":
     vault = pathlib.Path((home / "config/config.toml").read_text().split('"')[1])
     with (vault / "secret-note.md").open("a") as note:
         note.write("an id\\\\n")
-    if (home / "data/store.db").exists():
+    if (home / "data/brain.db").exists():
+        if (home / "data/store.db").exists() or (home / "data/index-2.db").exists():
+            sys.exit("a 999 stub was copied")
+        if not (home / "data/cache.db").exists():
+            sys.exit("cache.db was not copied")
+        with sqlite3.connect(home / "data/brain.db") as db:
+            held = db.execute("SELECT path FROM vaults UNION ALL SELECT path FROM sources")
+            if held.fetchall() != [(os.path.realpath(vault),)] * 2:
+                sys.exit("the store is of another vault")
+            db.execute("INSERT INTO meta VALUES ('indexed', 'yes')")
+    elif (home / "data/store.db").exists():
         with sqlite3.connect(home / "data/store.db") as db:
             held = db.execute("SELECT path FROM vaults UNION ALL SELECT path FROM sources")
             if held.fetchall() != [(os.path.realpath(vault),)] * 2:
@@ -44,6 +60,9 @@ elif sys.argv[1] == "search":
     if table["answers"] is None:
         sys.exit("secret-note.md could not answer " + sys.argv[-1])
     found = table["answers"].get(sys.argv[-1], [])
+    if isinstance(found, (str, dict)):
+        print(found if isinstance(found, str) else json.dumps(found))
+        sys.exit(0)
     near = [h for h in found if h.get("near")]
     hits = [h for h in found if not h.get("near")]
     gap = not hits or any(h.get("gap") for h in hits)
@@ -79,8 +98,19 @@ def listed(due=(), left_open=()):
     return {"due": [hit(p) for p in due], "open": [hit(p) for p in left_open], "open_more": 0}
 
 
+def table(db, *statements):
+    with sqlite3.connect(db) as conn:
+        for statement in statements:
+            conn.execute(statement)
+
+
+def stub(db):
+    table(db, "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)",
+          "INSERT INTO meta VALUES ('schema_version', '999')")
+
+
 def run(cases, last, candidate, index=INDEXED, runtime=True, args=None, due=({}, {}),
-        store=False):
+        store=False, layout=None, extra_args=()):
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
         (root / "vault").mkdir()
@@ -92,7 +122,25 @@ def run(cases, last, candidate, index=INDEXED, runtime=True, args=None, due=({},
         if runtime:
             (data / "bin/brain-current/lib").mkdir(parents=True)
             (data / "bin/brain-current/lib/libonnxruntime.dylib").write_text("runtime\n")
-        if store:
+        if layout == "corrupt":
+            (data / "store.db").write_bytes(b"not a sqlite file\n")
+            names = ("store.db",)
+        elif layout in ("brain", "brain_with_stubs"):
+            vault = os.path.realpath(root / "vault")
+            table(data / "brain.db", "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)",
+                  "INSERT INTO meta VALUES ('schema_version', '1')",
+                  "CREATE TABLE vaults (id TEXT PRIMARY KEY, path TEXT)",
+                  "CREATE TABLE sources (vault TEXT, path TEXT)",
+                  f"INSERT INTO vaults VALUES ('v', '{vault}')",
+                  f"INSERT INTO sources VALUES ('v', '{vault}')")
+            table(data / "cache.db", "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)",
+                  "INSERT INTO meta VALUES ('vault', 'v')")
+            names = ("brain.db", "cache.db")
+            if layout == "brain_with_stubs":
+                stub(data / "store.db")
+                stub(data / "index-2.db")
+                names += ("store.db", "index-2.db")
+        elif store:
             # As a release with its own record leaves it: the store names the vault by its path.
             with sqlite3.connect(data / "store.db") as db:
                 db.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
@@ -123,7 +171,8 @@ def run(cases, last, candidate, index=INDEXED, runtime=True, args=None, due=({},
         given = ["--last", bins[0]] if args is None else args
         done = subprocess.run(
             [sys.executable, str(SCRIPT), str(root / "cases.jsonl"), *given,
-             "--candidate", bins[1], "--vault", str(root / "vault"), "--data", str(data)],
+             "--candidate", bins[1], "--vault", str(root / "vault"), "--data", str(data),
+             *extra_args],
             capture_output=True, text=True, timeout=120,
             env={k: v for k, v in os.environ.items() if not k.startswith(("BRAIN", "ORT_"))})
         kept = (root / "vault/secret-note.md").read_text() == "words\n" and \
@@ -277,16 +326,184 @@ code, said, _ = run(one, good, None)
 check("a failing search prints neither", code != 0 and "search failed (1)" in said and
       "secret-note" not in said and QUESTION not in said, said)
 
-sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("eval_search", SCRIPT)
-gate = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(gate)
+def test_seeds_brain_and_cache_rebinds_paths():
+    code, said, kept = run(one, good, good, layout="brain")
+    check("brain.db and cache.db seed each release, moved to the copied vault",
+          code == 0 and kept and "case 1: pass" in said, said)
+
+
+def test_skips_999_sentinel_stubs_without_empty_files():
+    code, said, kept = run(one, good, good, layout="brain_with_stubs")
+    check("999 sentinel stubs are skipped without leaving destination files",
+          code == 0 and kept and "case 1: pass" in said, said)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        stub(root / "stub.db")
+        table(root / "real.db", "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)",
+              "INSERT INTO meta VALUES ('schema_version', '4')")
+        sqlite3.connect(root / "empty.db").close()
+        for name, expected, label in (
+                ("stub.db", True, "999 stub"),
+                ("real.db", False, "normal schema_version"),
+                ("empty.db", False, "empty sqlite without meta")):
+            conn = sqlite3.connect(f"file:{root / name}?mode=ro", uri=True)
+            try:
+                check(f"is_sentinel_stub detects {label}", gate.is_sentinel_stub(conn) is expected)
+            finally:
+                conn.close()
+
+
+def test_corrupt_seed_db_fails_loudly():
+    code, said, kept = run(one, good, good, layout="corrupt")
+    check("corrupt seed db fails loudly without traceback or private data",
+          code != 0 and kept and "store.db could not be read" in said and
+          "Traceback" not in said and "secret-note" not in said and QUESTION not in said, said)
+
+
+PARITY = ["--check-ranking-parity"]
+MARKED = dict(overtaken_by="new.md", older_than="old.md")
+
+
+def test_parity_passes_identical_and_ignores_timing_fields():
+    base = {QUESTION: [hit("secret-note.md", id="uuid-1", score=0.9),
+                       hit("new.md", id="uuid-2", score=0.45)]}
+    timed = {QUESTION: [hit("secret-note.md", id="uuid-1", score=0.9, elapsed_ms=99),
+                        hit("new.md", id="uuid-2", score=0.45, elapsed_ms=12)]}
+    code, said, kept = run(one, base, base, extra_args=PARITY)
+    check("identical rankings pass parity with parity: 1/1",
+          code == 0 and kept and "parity: pass" in said and "parity: 1/1" in said and
+          "not blocked" in said, said)
+    code, said, _ = run(one, base, timed, extra_args=PARITY)
+    check("extra non-ranking timing fields still pass parity",
+          code == 0 and "parity: 1/1" in said and "not blocked" in said, said)
+
+
+def test_parity_keys_by_path_not_uuid():
+    last = {QUESTION: [hit("secret-note.md", id="01930000-0000-7000-8000-000000000001", score=0.9)]}
+    cand = {QUESTION: [hit("secret-note.md", id="01930000-0000-7000-8000-000000000002", score=0.9)]}
+    code, said, _ = run(one, last, cand, extra_args=PARITY)
+    check("fresh store-minted UUIDs on identical paths and scores pass parity",
+          code == 0 and "parity: 1/1" in said and "not blocked" in said, said)
+
+
+def test_parity_fails_on_order_count_score_gap_and_marks():
+    first = hit("secret-note.md", id="uuid-1", score=0.90, **MARKED)
+    second = hit("new.md", id="uuid-2", score=0.50)
+    base = {QUESTION: [first, second]}
+    divergences = (
+        ("swapped rank order", [second, first]),
+        ("dropped hit", [first]),
+        ("exact f64 score drift (1e-9)",
+         [hit("secret-note.md", id="uuid-1", score=0.900000001, **MARKED), second]),
+        ("overtaken_by changed", [hit("secret-note.md", id="uuid-1", score=0.90,
+                                      older_than="old.md"), second]),
+        ("older_than changed", [hit("secret-note.md", id="uuid-1", score=0.90,
+                                    overtaken_by="new.md"), second]),
+        ("gap flip", [hit("secret-note.md", id="uuid-1", score=0.90, gap=True, **MARKED), second]),
+        ("near hit divergence", [first, second, hit("old.md", id="uuid-3", score=0.10, near=True)]))
+    for label, hits in divergences:
+        code, said, _ = run(one, base, {QUESTION: hits}, extra_args=PARITY)
+        check(f"parity fails on {label}",
+              code == 1 and "parity: fail" in said and "parity: 0/1" in said and
+              "BLOCKED by 1" in said, said)
+
+
+def test_parity_blocks_even_when_both_pass_or_both_fail():
+    a = {QUESTION: [hit("secret-note.md", id="u1", score=0.9), hit("new.md", id="u2", score=0.8)]}
+    b = {QUESTION: [hit("new.md", id="u2", score=0.9), hit("secret-note.md", id="u1", score=0.8)]}
+    code, said, _ = run(one, a, b)
+    check("without the flag, swapped top-5 hits pass and no parity is printed",
+          code == 0 and "parity:" not in said, said)
+    code, said, _ = run(one, a, b, extra_args=PARITY)
+    check("with the flag, swapped top-5 hits block even when both pass",
+          code == 1 and "case 1: FAIL, blocks" in said and "0 of 1 measured cases pass" in said and
+          "parity: fail" in said and "parity: 0/1" in said and "BLOCKED by 1" in said, said)
+    old = {QUESTION: [hit("old.md", id="u3", score=0.4)]}
+    new = {QUESTION: [hit("new.md", id="u2", score=0.4)]}
+    code, said, _ = run(one, old, old, extra_args=PARITY)
+    check("both failing identically passes parity",
+          code == 0 and "parity: pass" in said and "parity: 1/1" in said, said)
+    code, said, _ = run(one, old, new, extra_args=PARITY)
+    check("both failing differently blocks under parity",
+          code == 1 and "parity: fail" in said and "parity: 0/1" in said and
+          "BLOCKED by 1" in said, said)
+
+
+def test_parity_covers_due_cases():
+    due_cases = [due_case(1, ["new.md"])]
+    same = {"7": listed(["new.md", "old.md"], ["secret-note.md"])}
+    reordered = {"7": listed(["old.md", "new.md"], ["secret-note.md"])}
+    code, said, _ = run(due_cases, good, good, due=(same, same), extra_args=PARITY)
+    check("identical due rankings pass parity",
+          code == 0 and "parity: pass" in said and "parity: 1/1" in said and
+          "not blocked" in said, said)
+    code, said, _ = run(due_cases, good, good, due=(same, reordered), extra_args=PARITY)
+    check("reordered due rankings fail parity without printing paths",
+          code == 1 and "parity: fail" in said and "parity: 0/1" in said and
+          "new.md" not in said and "old.md" not in said and "secret-note" not in said, said)
+
+
+def test_parity_output_matches_strict_privacy_allowlist():
+    a = {QUESTION: [hit("secret-note.md", id="secret-uuid-1", score=0.912345, **MARKED)]}
+    b = {QUESTION: [hit("new.md", id="secret-uuid-2", score=0.234567)]}
+    allowed = (
+        re.compile(r"^case \d+: (pass|fail|FAIL, blocks) \(last release: (pass|fail)(, required)?, "
+                   r"parity: (pass|fail)\)$"),
+        re.compile(r"^case \d+: not measured( \([^)]+\))?$"),
+        re.compile(r"^[0-9.]+ against [0-9.]+: \d+ of \d+ measured cases pass; parity: \d+/\d+; "
+                   r"(not blocked|BLOCKED by \d+)$"))
+    for label, candidate in (("pass", a), ("fail", b)):
+        code, said, _ = run(one, a, candidate, extra_args=PARITY)
+        lines = [line for line in said.splitlines() if line.strip()]
+        check(f"parity {label} output matches strict privacy allowlist",
+              bool(lines) and all(any(p.match(line) for p in allowed) for line in lines), said)
+
+
+def test_parity_refuses_malformed_output_and_missing_scores():
+    scored = {QUESTION: [hit("secret-note.md", id="u1", score=0.9)]}
+    unscored = {QUESTION: [hit("secret-note.md", id="u1")]}
+    code, said, _ = run(one, scored, unscored, extra_args=PARITY)
+    check("missing score on candidate fails parity",
+          code == 1 and "parity: fail" in said and "parity: 0/1" in said, said)
+    for label, bad in (
+            ("non-json stdout", "not json secret-note.md"),
+            ("string hit element", {"gap": False, "hits": ["secret-note.md"]}),
+            ("bad overtaken_by type",
+             {"gap": False, "hits": [{"path": "secret-note.md", "overtaken_by": 123}]})):
+        code, said, _ = run(one, scored, {QUESTION: bad}, extra_args=PARITY)
+        check(f"malformed search output ({label}) exits cleanly without traceback or private data",
+              code != 0 and "case 1: malformed search output" in said and
+              "Traceback" not in said and "secret-note" not in said and QUESTION not in said, said)
+    loose = {QUESTION: {"gap": False, "hits": [{"path": "secret-note.md", "overtaken_by": 123}]}}
+    code, said, _ = run(one, scored, loose)
+    check("without the flag, a non-string overtaken_by reads as before",
+          code == 0 and "case 1: pass" in said and "parity:" not in said, said)
+    for bad in (float("nan"), float("inf"), True, "0.9"):
+        try:
+            gate.score_of({"path": "secret-note.md", "score": bad})
+            rejected = False
+        except ValueError:
+            rejected = True
+        check(f"score_of rejects {bad!r}", rejected)
+
+
+test_seeds_brain_and_cache_rebinds_paths()
+test_skips_999_sentinel_stubs_without_empty_files()
+test_corrupt_seed_db_fails_loudly()
+test_parity_passes_identical_and_ignores_timing_fields()
+test_parity_keys_by_path_not_uuid()
+test_parity_fails_on_order_count_score_gap_and_marks()
+test_parity_blocks_even_when_both_pass_or_both_fail()
+test_parity_covers_due_cases()
+test_parity_output_matches_strict_privacy_allowlist()
+test_parity_refuses_malformed_output_and_missing_scores()
 
 
 def slow(command, **_):
     raise subprocess.TimeoutExpired(command, 1)
 
 
+real_run = gate.subprocess.run
 gate.subprocess.run = slow
 try:
     gate.run("brain", {}, "search", QUESTION)
@@ -295,6 +512,8 @@ except SystemExit as stopped:
     said = str(stopped)
 except subprocess.TimeoutExpired as error:
     said = str(error)
+finally:
+    gate.subprocess.run = real_run
 check("a search that never ends prints no question", "search did not finish" in said and
       QUESTION not in said, said)
 
