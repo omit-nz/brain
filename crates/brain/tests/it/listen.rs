@@ -281,8 +281,10 @@ fn a_quiet_followed_room_still_counts_as_read() {
     let l = Listener::start(&h, Some("s1"), &[("BRAIN_TEST_REREAD_MS", "1500")]);
     assert!(l.next(BOUND).is_some());
     let read = watch_mark(&h, "squads", "lane").with_extension("read");
-    let stamp = || fs::metadata(&read).and_then(|m| m.modified()).unwrap();
+    // None while the file cannot be read, which sorts below every time and so is waited out.
+    let stamp = || fs::metadata(&read).and_then(|m| m.modified()).ok();
     let heard = stamp();
+    assert!(heard.is_some(), "no read stamp");
     // Read again on the re-read, with nothing new to show: waited for, since a loaded runner takes
     // longer than the interval.
     let until = Instant::now() + BOUND;
