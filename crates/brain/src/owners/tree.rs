@@ -95,14 +95,20 @@ pub fn copies(data: &Path, path: &OsStr) -> anyhow::Result<Vec<(PathBuf, bool)>>
         return Ok(out);
     };
     for room in rooms {
-        let room = room?.path();
+        let room = room?;
+        // A folder the person opens holds files of their own, such as Finder's.
+        if !room.file_type()?.is_dir() {
+            continue;
+        }
+        let room = room.path();
         let name = room.file_name().unwrap_or_default().to_string_lossy();
         for copy in fs::read_dir(&room)? {
-            let copy = copy?.path();
+            let copy = copy?;
             // A copy is a folder named by its key alone; what owner-run keeps beside it is not.
-            if copy.extension().is_some() {
+            if !copy.file_type()?.is_dir() || copy.path().extension().is_some() {
                 continue;
             }
+            let copy = copy.path();
             let tip = answer(
                 path,
                 &copy,
@@ -113,24 +119,17 @@ pub fn copies(data: &Path, path: &OsStr) -> anyhow::Result<Vec<(PathBuf, bool)>>
                     &format!("refs/heads/owner/{name}"),
                 ],
             )?;
-            let holds = match tip {
-                None => false,
-                Some(tip) => {
-                    // A repository gone, or a path that is not UTF-8, fails the git command:
-                    // the commits count as held.
-                    let repo = PathBuf::from(
-                        String::from_utf8_lossy(
-                            &fs::read(beside(&copy, "repo")).unwrap_or_default(),
-                        )
-                        .into_owned(),
-                    );
-                    answer(
-                        path,
-                        &repo,
-                        &[&"cat-file", &"-e", &format!("{tip}^{{commit}}")],
-                    )?
-                    .is_none()
-                }
+            // A repository gone, or a path that is not UTF-8, fails the git command, and one
+            // never named asks no git: either way the commits count as held.
+            let holds = match (tip, fs::read(beside(&copy, "repo"))) {
+                (None, _) => false,
+                (Some(_), Err(_)) => true,
+                (Some(tip), Ok(repo)) => answer(
+                    path,
+                    &PathBuf::from(String::from_utf8_lossy(&repo).into_owned()),
+                    &[&"cat-file", &"-e", &format!("{tip}^{{commit}}")],
+                )?
+                .is_none(),
             };
             out.push((copy, holds));
         }

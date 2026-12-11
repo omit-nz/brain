@@ -2,7 +2,7 @@
 //! with owners on: search my brain, search the company, capture, correct, due, confirm,
 //! report_miss, report_slip, share and share_off, room_post, room_new, room_join, room_leave,
 //! room_read and room_list for the person's sessions to talk through a room, room_own to declare
-//! a command that answers one (with owner rooms waiting on the person listed by due), clients for the client list hours are placed on, hours for a week of them and
+//! a command that answers one, clients for the client list hours are placed on, hours for a week of them and
 //! the person's fixes, turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
 //! how to set brain up. Set up, it reads the index and writes new notes into the vault; the
 //! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
@@ -191,6 +191,28 @@ fn lost_part(lost: &[Lost]) -> String {
     out
 }
 
+/// The owner rooms waiting on the person, within an eighth of what `due` may say, so the due
+/// notes keep room beside full open and lost parts.
+fn owners_part(owners: &[(String, String)]) -> String {
+    let mut out = String::new();
+    let mut listed = 0;
+    for (_, line) in owners {
+        if out.len() + 1 + line.len() > DUE_BYTES / 8 - MORE_BYTES {
+            continue;
+        }
+        out.push('\n');
+        out.push_str(line);
+        listed += 1;
+    }
+    if listed < owners.len() {
+        out.push_str(&format!(
+            "\n{} more not listed: `brain due` names them all.",
+            owners.len() - listed
+        ));
+    }
+    out
+}
+
 /// The notes left open, newest first, as many as are shown and fit in half the reply.
 fn open_part(open: &Open) -> String {
     let mut out = String::new();
@@ -230,11 +252,12 @@ fn due_reply(
     lost: &[Lost],
     owners: &[(String, String)],
 ) -> String {
-    let mut left = format!("{}{}", open_part(open), lost_part(lost));
-    for (_, line) in owners {
-        left.push('\n');
-        left.push_str(line);
-    }
+    let left = format!(
+        "{}{}{}",
+        open_part(open),
+        lost_part(lost),
+        owners_part(owners)
+    );
     if due.is_empty() {
         return format!("Nothing of theirs is due.{left}");
     }
@@ -1926,5 +1949,44 @@ mod tests {
             let part = open_part(&left((0..30).map(|n| written(path(n))).collect(), 3));
             assert!(part.len() <= DUE_BYTES / 2, "{len}: {}", part.len());
         }
+    }
+
+    /// Owner rooms past their share are counted, so a full reply stays inside its budget.
+    #[test]
+    fn due_reply_keeps_owner_lines_in_budget() {
+        let today: Date = "2026-01-02".parse().expect("a date");
+        let path = |n| format!("{}{n}.md", "a".repeat(400));
+        let due: Vec<Due> = (0..30)
+            .map(|n| Due {
+                note: uuid::Uuid::nil(),
+                path: path(n),
+                title: "t".into(),
+                review: today,
+                kind: Kind::Knowledge,
+            })
+            .collect();
+        let lost: Vec<Lost> = (0..40)
+            .map(|n| Lost {
+                id: uuid::Uuid::nil(),
+                path: path(n),
+                what: vec!["owned"],
+                gone_at: jiff::Timestamp::UNIX_EPOCH,
+            })
+            .collect();
+        let owners: Vec<(String, String)> = (0..40)
+            .map(|n| (format!("room{n}"), format!("owner{n} {}", "o".repeat(140))))
+            .collect();
+        let open = left((0..30).map(|n| written(path(n))).collect(), 3);
+        let reply = due_reply(&due, today, 14, &open, &lost, &owners);
+        assert!(reply.len() <= DUE_BYTES, "{}", reply.len());
+        assert!(reply.contains("\nowner0 "), "{reply}");
+        assert!(!reply.contains("\nowner39 "), "{reply}");
+        assert_eq!(
+            reply
+                .matches(" more not listed: `brain due` names them all.")
+                .count(),
+            2,
+            "{reply}"
+        );
     }
 }

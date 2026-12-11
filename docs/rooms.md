@@ -25,7 +25,7 @@ A run starts when a post written on this computer after your yes waits in the ro
 
 What a run may do: read, edit, test and commit, in a git copy of its own at `<data>/owners/trees/<room>/`, never in your checkout. It cannot push: brain removes the copy's remote and every way to reach one. Once it ends, brain checks that it changed none of the files an agent loads as its instructions (`CLAUDE.md`, `AGENTS.md`, `.claude/` and the rest, at any depth, and `.github/workflows/` at the top), and only then fetches its branch into your repository as `owner/<room>`, never forced. A run that touched one is undone and listed in `due` as blocked. A branch you have checked out refuses the fetch, and the commits stay in the copy, which `due` names.
 
-Limits: a run stops after ten minutes; a room starts at most three runs in ten minutes, ten a day, and the computer thirty a day, two at a time. A run that did not end done is listed in `due`, in a session's brief and by `brain owners` until one ends done. A run that failed or was blocked starts again only for a newer post.
+Limits: a run stops after ten minutes; a room starts at most three runs in ten minutes, ten a day, and the computer thirty a day, two at a time. A run that did not end done is listed in `due`, in a session's brief and by `brain owners` until one ends done. A run that did not end done starts again only for a newer post.
 
 The command is yours to write, as an argument list, and brain fills `{prompt}`, `{room}`, `{as}` and `{copy}` (the top of the run's copy). With nobody there to answer, a run can use only what its command allows, so allow brain's room tools by name and deny the protected files and the git and GitHub commands that leave the copy. For Claude Code in a git folder:
 

@@ -1647,18 +1647,14 @@ fn owners_cmd(dirs: &Dirs) -> anyhow::Result<()> {
     } else {
         Vec::new()
     };
-    let stored = owners::stored(data, true)?;
+    // While the store updates its owners are unknown, and a copy is never said to be removed.
+    let stored = brain_index::store::Store::open_current(data, std::time::Duration::from_secs(2))?
+        .owners()?;
     for o in &stored {
-        let last = runs.iter().find(|r| r.room == o.room).map_or_else(
-            || "no run yet".to_string(),
-            |r| {
-                format!(
-                    "last run {} at {}",
-                    owners::said(r.how),
-                    owners::at(r.ended.unwrap_or(r.started))
-                )
-            },
-        );
+        let last = runs
+            .iter()
+            .find(|r| r.room == o.room)
+            .map_or_else(|| "no run yet".to_string(), owners::last_run);
         println!(
             "{}",
             terminal(&format!(

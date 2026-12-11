@@ -1502,6 +1502,10 @@ fn brain_owners_lists_kept_copies() {
         r.top.as_os_str().as_encoded_bytes(),
     )
     .unwrap();
+    // Finder's files in the folders a person opens are no copies, nor rooms.
+    let trees = data(&r.h).join("owners/trees");
+    fs::write(trees.join(".DS_Store"), "finder").unwrap();
+    fs::write(trees.join("app/.DS_Store"), "finder").unwrap();
     let said = r.h.run(&["owners"]);
     let copy = r.copy();
     let line_of = |path: &Path| {
@@ -1542,4 +1546,38 @@ fn brain_owners_lists_kept_copies() {
         .find(|l| l.contains(&copy.file_name().unwrap().to_string_lossy().to_string()))
         .unwrap();
     assert!(current.contains("holds commits"), "{current}");
+    // A copy that lost the file naming its repository asks no git where `brain owners` runs,
+    // though the folder it runs in holds the copy's tip.
+    fs::remove_file(copy.with_extension("repo")).unwrap();
+    let out =
+        r.h.brain()
+            .current_dir(&r.top)
+            .args(["owners"])
+            .output()
+            .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8(out.stdout).unwrap();
+    let current = said
+        .lines()
+        .find(|l| l.contains(&copy.file_name().unwrap().to_string_lossy().to_string()))
+        .unwrap();
+    assert!(current.contains("holds commits"), "{current}");
+    // While the store is updating its owners are unknown: no copy is said to be removed.
+    rusqlite::Connection::open(data(&r.h).join(brain_index::files::STORE))
+        .unwrap()
+        .execute(
+            "DELETE FROM schema_migrations WHERE rowid = \
+             (SELECT max(rowid) FROM schema_migrations WHERE namespace = 'store')",
+            [],
+        )
+        .unwrap();
+    let out = r.h.brain().args(["owners"]).output().unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    let key = copy.file_name().unwrap().to_string_lossy().to_string();
+    assert!(
+        !said
+            .lines()
+            .any(|l| l.contains(&key) && l.contains("removed")),
+        "{said}"
+    );
 }

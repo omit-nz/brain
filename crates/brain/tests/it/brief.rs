@@ -558,3 +558,39 @@ fn the_brief_names_owners_waiting() {
         "{said}"
     );
 }
+
+#[test]
+fn the_brief_names_no_owner_while_the_store_is_updating() {
+    let h = brain(&[]);
+    h.run(&["index"]);
+    super::owners::turn_owners_on(&h);
+    super::owners::seed_owner(&h, "app", "builder", "builder");
+    super::owners::seed_owner(&h, "site", "keeper", "keeper");
+    let data = h.home.path().join("data");
+    let copy = data.join("owners/trees/site/0123456789abcdef");
+    std::fs::create_dir_all(&copy).unwrap();
+    brain_index::activity::Activity::open(&data.join("activity.db")).unwrap();
+    let db = rusqlite::Connection::open(data.join("activity.db")).unwrap();
+    for (room, how, kept) in [("app", "failed", None), ("site", "done", Some(&copy))] {
+        db.execute(
+            "INSERT INTO runs(room, started, how, newest, kept) VALUES (?1, '2026-12-11T08:00:00Z', ?2, 'x', ?3)",
+            rusqlite::params![room, how, kept.map(|c| c.to_str().unwrap())],
+        )
+        .unwrap();
+    }
+    // As an update leaves it until the daemon migrates: one migration not yet applied.
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute(
+            "DELETE FROM schema_migrations WHERE rowid = \
+             (SELECT max(rowid) FROM schema_migrations WHERE namespace = 'store')",
+            [],
+        )
+        .unwrap();
+    // Owners the store cannot say are unknown, never removed.
+    let out = hook(&h, "session-start", &Claude::new(), Path::new("/nowhere"));
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(!said.contains("Owners waiting"), "{said}");
+}

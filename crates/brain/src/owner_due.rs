@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use brain_index::activity::Activity;
-use brain_index::owners::{How, Owner};
+use brain_index::owners::{How, Owner, Run};
 use brain_index::store::{Store, Updating};
 use brain_platform::fs::is_folder;
 use brain_platform::group;
@@ -34,7 +34,12 @@ pub fn listed(data: &Path) -> anyhow::Result<Vec<(String, String)>> {
     if !record.is_file() {
         return Ok(Vec::new());
     }
-    let owners = stored(data, true)?;
+    // Owners the store cannot say while it updates are unknown, never removed: nothing is listed.
+    let owners = match Store::open_current(data, Duration::from_secs(2)) {
+        Ok(store) => store.owners()?,
+        Err(e) if e.is::<Updating>() => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
     let mut out = Vec::new();
     for run in Activity::open(&record)?.last_runs()? {
         let room = run.room.clone();
@@ -57,9 +62,8 @@ pub fn listed(data: &Path) -> anyhow::Result<Vec<(String, String)>> {
                 ""
             };
             let line = format!(
-                "Owner of {room}: last run {} at {}; see {}{again}.",
-                said(run.how),
-                at(run.ended.unwrap_or(run.started)),
+                "Owner of {room}: {}; see {}{again}.",
+                last_run(&run),
                 data.join("owners").join(format!("{room}.log")).display()
             );
             out.push((room.clone(), line));
@@ -73,6 +77,15 @@ pub fn listed(data: &Path) -> anyhow::Result<Vec<(String, String)>> {
         }
     }
     Ok(out)
+}
+
+/// How the run ended and when, as due and `brain owners` say it.
+pub fn last_run(run: &Run) -> String {
+    format!(
+        "last run {} at {}",
+        said(run.how),
+        at(run.ended.unwrap_or(run.started))
+    )
 }
 
 /// How a run ended, in words.
