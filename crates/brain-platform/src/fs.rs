@@ -115,6 +115,19 @@ pub fn replace_unchanged(
     })
 }
 
+#[cfg(any(test, feature = "count-syncs"))]
+thread_local! {
+    static SYNCS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How many writes on this thread flushed their bytes to disk. A test of another crate reads it
+/// before and after a call to see whether that call wrote durably.
+#[cfg(any(test, feature = "count-syncs"))]
+#[doc(hidden)]
+pub fn syncs_on_this_thread() -> u32 {
+    SYNCS.with(std::cell::Cell::get)
+}
+
 pub fn write_atomic(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> io::Result<()> {
     write_checked(root, rel, bytes, privacy, true, |_| Ok(()))
 }
@@ -157,8 +170,8 @@ fn write_checked(
         tmp.as_file().set_permissions(p)?;
     }
     if sync {
-        #[cfg(test)]
-        tests::SYNCS.with(|s| s.set(s.get() + 1));
+        #[cfg(any(test, feature = "count-syncs"))]
+        SYNCS.with(|s| s.set(s.get() + 1));
         tmp.as_file().sync_all()?;
     }
     let (file, from) = tmp.keep().map_err(|e| e.error)?;
@@ -736,7 +749,6 @@ mod tests {
 
     thread_local! {
         pub(super) static DENIALS: Cell<u32> = const { Cell::new(0) };
-        pub(super) static SYNCS: Cell<u32> = const { Cell::new(0) };
     }
 
     /// A rename Windows denies for a moment (see `persist_new`) is waited out and lands.

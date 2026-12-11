@@ -1005,4 +1005,37 @@ mod tests {
             format!("{AT}\nr\nme\n")
         );
     }
+
+    #[test]
+    fn a_read_stamp_is_written_without_a_sync() {
+        let (_d, v) = vault();
+        let data = tempfile::tempdir().unwrap();
+        say(&v, "a", "hello");
+        let syncs = |stamp: bool| {
+            let before = brain_platform::fs::syncs_on_this_thread();
+            read_new_stamped(
+                &v,
+                data.path(),
+                "r",
+                "me",
+                AT.parse().unwrap(),
+                stamp,
+                keep_all,
+                |page| ((), page.posts.len()),
+            )
+            .unwrap();
+            brain_platform::fs::syncs_on_this_thread() - before
+        };
+        // The first read saves what it showed, a durable write; the second shows nothing.
+        let without = syncs(false);
+        assert!(without > 0, "the read saved nothing durably");
+        let stamp_path = data.path().join(reader_file("r", "me", "read"));
+        assert!(!stamp_path.exists());
+        let with = syncs(true);
+        assert!(stamp_path.exists());
+        assert_eq!(
+            with, 0,
+            "a read that shows nothing and stamps must not sync"
+        );
+    }
 }
