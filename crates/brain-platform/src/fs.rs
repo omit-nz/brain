@@ -157,8 +157,29 @@ pub fn create_new(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> io
     let mut tmp = temp_in(parent_dirs(root, &path)?, privacy)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
-    tmp.persist_noclobber(&path).map_err(|e| e.error)?;
-    Ok(())
+    persist_new(tmp, &path)
+}
+
+/// Renames `tmp` to `path` unless a file is there (`AlreadyExists`). Windows can deny this rename
+/// for a moment with "access denied" for no cause brain can see (sixteen `brain add` processes
+/// with one title met it on CI, 10 Dec 2026), so it is tried again for up to five seconds.
+fn persist_new(mut tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        let e = match injected() {
+            Err(e) => e,
+            Ok(()) => match tmp.persist_noclobber(path) {
+                Ok(_) => return Ok(()),
+                Err(e) => {
+                    tmp = e.file;
+                    e.error
+                }
+            },
+        };
+        if !wait_if_denied(&e, &mut tries) {
+            return Err(e);
+        }
+    }
 }
 
 /// A temporary file beside its target, created with the mode `privacy` asks for.
@@ -193,10 +214,8 @@ fn permissions(_: Privacy) -> Option<fs::Permissions> {
 pub fn ensure_private_file(root: &Path, rel: &Path) -> io::Result<()> {
     let path = checked(root, rel)?;
     let parent = parent_dirs(root, &path)?;
-    let tmp = temp_in(parent, Privacy::Private)?;
-    match tmp.persist_noclobber(&path) {
-        Ok(_) => Ok(()),
-        Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
+    match persist_new(temp_in(parent, Privacy::Private)?, &path) {
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -204,7 +223,7 @@ pub fn ensure_private_file(root: &Path, rel: &Path) -> io::Result<()> {
             }
             Ok(())
         }
-        Err(e) => Err(e.error),
+        r => r,
     }
 }
 
@@ -258,14 +277,32 @@ fn rename_when_free(from: &Path, to: &Path, check: impl Fn() -> io::Result<()>) 
     let mut tries = 0;
     loop {
         check()?;
-        match fs::rename(from, to) {
-            Err(e) if cfg!(windows) && e.kind() == ErrorKind::PermissionDenied && tries < 50 => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
+        match injected().and_then(|()| fs::rename(from, to)) {
+            Err(e) if wait_if_denied(&e, &mut tries) => {}
             r => return r,
         }
     }
+}
+
+/// Whether a Windows "access denied" is worth another try, waiting 100 ms before it, fifty at most.
+/// A unit test stands in for Windows.
+fn wait_if_denied(e: &io::Error, tries: &mut u32) -> bool {
+    if !(cfg!(windows) || cfg!(test)) || e.kind() != ErrorKind::PermissionDenied || *tries >= 50 {
+        return false;
+    }
+    *tries += 1;
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    true
+}
+
+/// What the OS says before a rename is tried: nothing in a build; in a unit test, the denials the
+/// test asked for, one per rename.
+fn injected() -> io::Result<()> {
+    #[cfg(test)]
+    if tests::DENIALS.with(|d| d.replace(d.get().saturating_sub(1))) > 0 {
+        return Err(io::Error::from(ErrorKind::PermissionDenied));
+    }
+    Ok(())
 }
 
 /// Removes the file at `path`; one already gone is no error, so processes clearing the same
@@ -671,4 +708,54 @@ fn volume_and_file(path: &Path, _: &fs::Metadata) -> io::Result<(u64, u128, Stri
         u128::from_le_bytes(info.FileId.Identifier),
         String::from_utf16_lossy(&name[..len]),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static DENIALS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// A rename Windows denies for a moment (see `persist_new`) is waited out and lands.
+    #[test]
+    fn a_rename_denied_for_a_moment_is_tried_again() {
+        let root = tempfile::tempdir().unwrap();
+        let writes: [fn(&Path, &Path) -> io::Result<()>; 3] = [
+            |root, rel| create_new(root, rel, b"new", Privacy::Normal),
+            ensure_private_file,
+            |root, rel| write_atomic(root, rel, b"new", Privacy::Normal),
+        ];
+        for (n, write) in writes.into_iter().enumerate() {
+            let rel = PathBuf::from(format!("{n}.md"));
+            DENIALS.with(|d| d.set(3));
+            write(root.path(), &rel).unwrap();
+            assert_eq!(DENIALS.with(Cell::get), 0, "write {n} never asked the OS");
+            assert!(root.path().join(&rel).is_file());
+        }
+    }
+    /// A denial that outlasts the tries is the writer's error, and leaves no temp file behind.
+    #[test]
+    fn a_rename_denied_for_good_fails_and_leaves_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let writes: [fn(&Path, &Path) -> io::Result<()>; 3] = [
+            |root, rel| create_new(root, rel, b"new", Privacy::Normal),
+            ensure_private_file,
+            |root, rel| write_atomic(root, rel, b"new", Privacy::Normal),
+        ];
+        std::thread::scope(|s| {
+            for (n, write) in writes.into_iter().enumerate() {
+                let root = root.path();
+                s.spawn(move || {
+                    DENIALS.with(|d| d.set(u32::MAX));
+                    let err = write(root, Path::new(&format!("{n}.md"))).unwrap_err();
+                    assert_eq!(err.kind(), ErrorKind::PermissionDenied, "write {n}");
+                });
+            }
+        });
+        let left: Vec<_> = fs::read_dir(root.path()).unwrap().collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
 }
