@@ -716,10 +716,18 @@ fn a_peek_takes_no_watch_from_another() {
     let h = home();
     post(&h, "writer", "one");
     let mut owner = Watch::start(&h, &["--as", "reader", "--named"], &[]);
-    let held = reader_state(&h);
+    // The watch mark alone: the owner's own read stamp moves as it reads, and that a peek writes
+    // nothing is pinned with no watch running.
+    let mark = || {
+        let mut files = reader_state(&h);
+        files.retain(|(path, _)| path.ends_with(".watch"));
+        files
+    };
+    let held = mark();
+    assert_eq!(held.len(), 1, "{held:?}");
     let got = once(&h, &["--as", "reader", "--peek"]);
     assert!(got[0].contains(">one</post>"), "{got:?}");
-    assert_eq!(reader_state(&h), held);
+    assert_eq!(mark(), held);
     post(&h, "writer", "reader, two");
     let line = owner.next(BOUND).expect("the watch gave way to a peek");
     assert!(line.contains(">reader, two</post>"), "{line}");
