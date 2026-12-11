@@ -545,6 +545,8 @@ enum UsageAction {
 enum ConnectTool {
     /// Claude Code, through `claude mcp add`.
     ClaudeCode,
+    /// Codex, through `codex mcp add`.
+    Codex,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -732,6 +734,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             name,
             indexes,
         } => connect::claude_code(dirs, name.as_deref(), &indexes),
+        Command::Connect {
+            tool: ConnectTool::Codex,
+            name,
+            indexes,
+        } => connect::codex(dirs, name.as_deref(), &indexes),
         Command::Show { target } => show(dirs, &target),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
         Command::Status { json } => status(dirs, clock.now(), json),
