@@ -173,6 +173,11 @@ fn told(path: &Path) -> Vec<Vec<Value>> {
             "SELECT id, person, scope, source, state, at, evidence_key FROM person_facts
              ORDER BY id",
         ),
+        (
+            "owners",
+            "SELECT room, reader, name_key, folder, repo, start, env, declared FROM owners
+             ORDER BY room",
+        ),
     ];
     let mut out = Vec::new();
     for (table, q) in queries {

@@ -37,11 +37,15 @@ const MIGRATIONS: &db::Migrations = &db::Migrations {
             "0005_slips",
             include_str!("../migrations/activity/0005_slips.sql"),
         ),
+        (
+            "0006_owner_runs",
+            include_str!("../migrations/activity/0006_owner_runs.sql"),
+        ),
     ],
 };
 
 pub struct Activity {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 /// A question no note answered.

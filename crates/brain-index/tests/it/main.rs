@@ -5,6 +5,7 @@ mod identity;
 mod latest;
 mod migrations;
 mod newer;
+mod owners;
 mod people_consent;
 mod people_store;
 mod pool;

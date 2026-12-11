@@ -1404,6 +1404,7 @@ const TOLD: &[&str] = &[
     "people",
     "person_names",
     "person_facts",
+    "owners",
 ];
 
 /// Whether a store migration does anything but add: a statement may only create, add a column,
