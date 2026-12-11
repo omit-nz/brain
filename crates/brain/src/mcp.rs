@@ -9,10 +9,12 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::SystemTime;
 
 use anyhow::Context;
+use brain::brief;
 use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
 use brain::update;
 use brain_index::OtherVault;
@@ -387,6 +389,8 @@ struct State {
     data: PathBuf,
     activity: PathBuf,
     door: Door,
+    /// Whether a call has been given the brief, which one call of a server is.
+    brief_sent: AtomicBool,
     clock: Box<dyn Clock>,
     records: calls::Records,
     gaps: Mutex<Vec<usage::Logged>>,
@@ -409,6 +413,28 @@ impl State {
         let now = self.clock.now();
         usage::withdraw(&self.activity, now, self.door, &mut kept, &written.indexed);
         usage::let_go(&mut self.gaps(), &judged, &kept);
+    }
+
+    /// What a session starts with, for the first call from a tool that runs no session start
+    /// hook. Claude Code's hook gives it, so its calls never do. A brief that cannot be read is
+    /// said on stderr and takes nothing from the call.
+    fn brief(&self) -> Option<String> {
+        if self.door == Door::ClaudeCode || self.brief_sent.swap(true, Ordering::Relaxed) {
+            return None;
+        }
+        let made = Config::load(&self.dirs).and_then(|config| {
+            brief::first_call(
+                &self.data,
+                &config.vault,
+                &config.me,
+                self.clock.today(),
+                &config.session.indexes,
+            )
+        });
+        made.unwrap_or_else(|e| {
+            eprintln!("{}", terminal(&format!("brain: brief: {e:#}")));
+            None
+        })
     }
 
     /// The vault and the owner's name, as configured now.
@@ -887,7 +913,14 @@ impl Server {
                 reply,
                 failed,
             );
-            out
+            // After the record, which counts what the tool itself said.
+            match state.brief() {
+                Some(brief) => {
+                    let ahead = |said: String| format!("{brief}\n\n{said}");
+                    out.map(ahead).map_err(ahead)
+                }
+                None => out,
+            }
         })
         .await
         .unwrap_or_else(|e| Err(format!("brain failed: {e}")))
@@ -1596,6 +1629,7 @@ pub fn run(
         data: dirs.data.clone(),
         activity: dirs.data.join("activity.db"),
         door,
+        brief_sent: AtomicBool::new(false),
         clock,
         records: calls::Records::start()?,
         gaps: Mutex::default(),

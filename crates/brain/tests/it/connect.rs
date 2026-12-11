@@ -8,6 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::Home;
+use super::mcp::Mcp;
 
 /// What every "not installed" message tells a person to do: the package on macOS, the script
 /// elsewhere.
@@ -637,7 +638,9 @@ fn setup_ends_by_starting_the_tutorial() {
     assert!(setup.contains("`tutorial` tool with step 1"), "{setup}");
     // "That last one" is the sessions question, so nothing is asked between them.
     assert!(
-        setup.contains("reads their past Claude Code sessions. Say with that last one"),
+        setup.contains(
+            "reads their past Claude Code, Codex and Antigravity sessions. Say with that last one"
+        ),
         "{setup}"
     );
 }
@@ -838,21 +841,141 @@ fn connect_codex_refuses_a_bad_name_before_running_codex() {
     assert!(!stub.path().join("calls").exists(), "codex was never run");
 }
 
+/// Codex and Gemini CLI have no session start hook: the folders named are shown with the first
+/// call their MCP server answers.
 #[test]
-fn connect_codex_refuses_an_index() {
+fn connect_saves_the_indexes_a_first_call_shows() {
+    for tool in ["codex", "gemini"] {
+        let h = Home::new();
+        h.init();
+        install(&h);
+        let memory = tempfile::tempdir().unwrap();
+        fs::write(memory.path().join("MEMORY.md"), "- the day rate\n").unwrap();
+        let stub = stub(tool);
+        let home = tempfile::tempdir().unwrap();
+        let index = ["--index", memory.path().to_str().unwrap()];
+        let out = connect_to(&h, stub.path(), home.path(), tool, &index);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let config = fs::read_to_string(h.home.path().join("config/config.toml")).unwrap();
+        let saved = memory.path().canonicalize().unwrap();
+        assert!(config.contains(&saved.display().to_string()), "{config}");
+        let mut m = Mcp::through(&h, "other", &[], &[]);
+        let (first, _) = m.text("room_list", serde_json::json!({}));
+        assert!(first.contains("- the day rate"), "{tool}: {first}");
+        let missing = ["--index", "/no/such/folder"];
+        let out = connect_to(&h, stub.path(), home.path(), tool, &missing);
+        assert!(!out.status.success());
+        assert!(stderr(&out).contains("/no/such/folder"), "{}", stderr(&out));
+    }
+}
+
+const GEMINI_CAN: &str = "Gemini CLI can now search your brain; start a new session.";
+
+/// A connect to Gemini CLI with `path` as `PATH` and a home of its own.
+fn connect_gemini(h: &Home, path: &Path, more: &[&str]) -> std::process::Output {
+    let home = tempfile::tempdir().unwrap();
+    connect_to(h, path, home.path(), "gemini", more)
+}
+
+/// `gemini mcp add` defaults to the project, takes no `--`, and its `-e` goes before the name.
+#[test]
+fn connect_registers_the_installed_brain_for_gemini() {
     let h = Home::new();
-    h.init();
+    let exe = install(&h);
+    let stub = stub("gemini");
+    let out = connect_gemini(&h, stub.path(), &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let calls = fs::read_to_string(stub.path().join("calls")).unwrap();
+    assert_eq!(
+        calls.lines().collect::<Vec<_>>(),
+        [
+            "mcp remove --scope user brain".to_string(),
+            format!(
+                "mcp add --scope user -e BRAIN_HOME={} brain {} mcp --door other",
+                h.home.path().display(),
+                exe.display()
+            ),
+        ]
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), GEMINI_CAN);
+}
+
+#[test]
+fn connect_gemini_writes_every_folder_variable_and_the_name() {
+    let h = Home::new();
+    let exe = install(&h);
+    let stub = failing_on("gemini", "none");
+    let out = h
+        .brain()
+        .env("PATH", stub.path())
+        .env("XDG_DATA_HOME", "/data home")
+        .env("XDG_CONFIG_HOME", "/config")
+        .args(["connect", "gemini", "--as=-chief of staff"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let calls = fs::read_to_string(stub.path().join("calls")).unwrap();
+    let add: Vec<&str> = calls.lines().skip_while(|l| *l != "add").collect();
+    let brain_home = format!("BRAIN_HOME={}", h.home.path().display());
+    assert_eq!(
+        add,
+        [
+            "add",
+            "--scope",
+            "user",
+            "-e",
+            &brain_home,
+            "-e",
+            "XDG_DATA_HOME=/data home",
+            "-e",
+            "XDG_CONFIG_HOME=/config",
+            "brain",
+            exe.to_str().unwrap(),
+            "mcp",
+            "--door",
+            "other",
+            "--as=-chief of staff",
+        ]
+    );
+}
+
+#[test]
+fn connect_gemini_says_what_went_wrong() {
+    let h = Home::new();
+    let refused = stub("gemini");
+    let out = connect_gemini(&h, refused.path(), &[]);
+    assert!(stderr(&out).contains(HOW_TO_INSTALL), "{}", stderr(&out));
     install(&h);
-    let config = || fs::read_to_string(h.home.path().join("config/config.toml")).unwrap();
-    let before = config();
-    let memory = tempfile::tempdir().unwrap();
-    let stub = stub("codex");
-    let index = ["--index", memory.path().to_str().unwrap()];
-    let out = connect_codex(&h, stub.path(), &index);
+    let out = connect_gemini(&h, refused.path(), &["--as", "two\nlines"]);
+    assert!(stderr(&out).contains("a name is"), "{}", stderr(&out));
+    assert!(
+        !refused.path().join("calls").exists(),
+        "gemini was never run"
+    );
+
+    let empty = tempfile::tempdir().unwrap();
+    let out = connect_gemini(&h, empty.path(), &[]);
     assert!(!out.status.success());
-    assert!(stderr(&out).contains("Codex has none"), "{}", stderr(&out));
-    assert!(!stub.path().join("calls").exists(), "codex was never run");
-    assert_eq!(config(), before);
+    assert!(
+        stderr(&out).contains("is Gemini CLI installed"),
+        "{}",
+        stderr(&out)
+    );
+
+    let failing = failing_on("gemini", "add");
+    let out = connect_gemini(&h, failing.path(), &[]);
+    assert!(!out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("can now search"));
+    assert!(
+        stderr(&out).contains("brain is not connected to Gemini CLI"),
+        "{}",
+        stderr(&out)
+    );
+
+    // A first connect has nothing to remove.
+    let nothing = failing_on("gemini", "remove");
+    let out = connect_gemini(&h, nothing.path(), &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
 }
 
 #[test]

@@ -2,6 +2,8 @@
 //! said back to a prompt nobody typed. Only the words said are taken, never a tool's input or
 //! output, and a turn that looks like it holds a key is left out before anything is cut from it.
 
+mod format;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, Read};
 
@@ -11,8 +13,10 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::Value;
 
+pub use format::Lines;
+
 /// A line past this, as one holding a pasted image, is passed over.
-const LINE_BYTES: u64 = 4 * 1024 * 1024;
+pub const LINE_BYTES: u64 = 4 * 1024 * 1024;
 
 const TITLE_CHARS: usize = 80;
 
@@ -116,10 +120,15 @@ struct Reading {
     titles: Vec<(String, [Option<String>; 2])>,
 }
 
-pub fn parse(lines: impl BufRead, agents: bool, nested: bool) -> std::io::Result<Parsed> {
+pub fn parse(
+    lines: impl BufRead,
+    format: Lines,
+    agents: bool,
+    nested: bool,
+) -> std::io::Result<Parsed> {
     let mut reading = Reading::default();
     reading.out.agents = agents;
-    records(lines, |record| match record {
+    records(lines, format, |record| match record {
         Some(record) => reading.take(record, agents, nested),
         None => reading.passed_over(),
     })?;
@@ -130,11 +139,12 @@ pub fn parse(lines: impl BufRead, agents: bool, nested: bool) -> std::io::Result
 /// what folder, added to `ids`.
 pub fn record_ids(
     lines: impl BufRead,
+    format: Lines,
     taken: impl Fn(Option<Timestamp>, Option<&str>) -> bool,
     ids: &mut BTreeSet<String>,
 ) -> std::io::Result<()> {
     let mut folder: Option<String> = None;
-    records(lines, |record| {
+    records(lines, format, |record| {
         let Some(record) = record else {
             return;
         };
@@ -152,7 +162,11 @@ pub fn record_ids(
 }
 
 /// Each record of a session file in turn; `None` for a line too long to read.
-fn records(mut lines: impl BufRead, mut each: impl FnMut(Option<Record>)) -> std::io::Result<()> {
+fn records(
+    mut lines: impl BufRead,
+    mut format: Lines,
+    mut each: impl FnMut(Option<Record>),
+) -> std::io::Result<()> {
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -161,16 +175,15 @@ fn records(mut lines: impl BufRead, mut each: impl FnMut(Option<Record>)) -> std
             .read_until(b'\n', &mut line)?
             == 0
         {
+            format.end(&mut each);
             return Ok(());
         }
         if line.len() as u64 > LINE_BYTES && !line.ends_with(b"\n") {
             lines.skip_until(b'\n')?;
-            each(None);
+            format.passed_over(&mut each);
             continue;
         }
-        if let Ok(record) = serde_json::from_slice::<Record>(&line) {
-            each(Some(record));
-        }
+        format.line(&line, &mut each);
     }
 }
 
@@ -470,7 +483,7 @@ mod tests {
     }
 
     fn read(records: &[Value]) -> Parsed {
-        parse(file(records).as_bytes(), false, false).unwrap()
+        parse(file(records).as_bytes(), Lines::claude_code(), false, false).unwrap()
     }
 
     fn texts(read: &Parsed) -> Vec<&str> {
@@ -554,7 +567,7 @@ mod tests {
         ];
         let out = read(&records);
         assert_eq!(texts(&out), ["a real question\n\nthe real answer"]);
-        let all = parse(file(&records).as_bytes(), true, false).unwrap();
+        let all = parse(file(&records).as_bytes(), Lines::claude_code(), true, false).unwrap();
         let mut got: Vec<_> = all
             .exchanges
             .iter()
@@ -806,7 +819,7 @@ mod tests {
         let mut text = file(&[user("u1", "before")]);
         text.push_str("{not json\n\n[1,2]\n{\"type\":\"user\"}\n");
         text.push_str(&file(&[said("a1", "after")]));
-        let out = parse(text.as_bytes(), false, false).unwrap();
+        let out = parse(text.as_bytes(), Lines::claude_code(), false, false).unwrap();
         assert_eq!(texts(&out), ["before\n\nafter"]);
     }
 
@@ -822,7 +835,7 @@ mod tests {
             user("u9", "tail")
         );
         let text = tail + &file(&[user("u1", "next line")]);
-        let out = parse(text.as_bytes(), false, false).unwrap();
+        let out = parse(text.as_bytes(), Lines::claude_code(), false, false).unwrap();
         assert_eq!(texts(&out), ["next line"]);
     }
 
@@ -1008,7 +1021,7 @@ mod tests {
             ended("a8", "answered again"),
             queued,
         ];
-        let out = parse(file(&records).as_bytes(), true, false).unwrap();
+        let out = parse(file(&records).as_bytes(), Lines::claude_code(), true, false).unwrap();
         let mut got = typed(&out);
         got.sort();
         assert_eq!(
@@ -1134,19 +1147,25 @@ mod tests {
     #[test]
     fn a_nested_file_is_all_agent() {
         let records = [user("u1", "look at the shelf"), said("a1", "looked")];
-        let out = parse(file(&records).as_bytes(), true, true).unwrap();
+        let out = parse(file(&records).as_bytes(), Lines::claude_code(), true, true).unwrap();
         assert_eq!(out.exchanges.len(), 1);
         assert!(out.exchanges[0].agent);
         assert!(out.titles.is_empty(), "{:?}", out.titles);
-        let unticked = parse(file(&records).as_bytes(), false, true).unwrap();
+        let unticked = parse(file(&records).as_bytes(), Lines::claude_code(), false, true).unwrap();
         assert!(unticked.exchanges.is_empty());
         // Nothing in it names the person's session, whether said or titled.
         let named = json!({"type": "custom-title", "customTitle": "Briefing", "sessionId": "s1"});
-        let out = parse(file(&[named, records[0].clone()]).as_bytes(), true, true).unwrap();
+        let out = parse(
+            file(&[named, records[0].clone()]).as_bytes(),
+            Lines::claude_code(),
+            true,
+            true,
+        )
+        .unwrap();
         assert!(out.titles.is_empty(), "{:?}", out.titles);
         let mut aside = records[0].clone();
         aside["isSidechain"] = json!(true);
-        let out = parse(file(&[aside]).as_bytes(), true, false).unwrap();
+        let out = parse(file(&[aside]).as_bytes(), Lines::claude_code(), true, false).unwrap();
         assert!(out.titles.is_empty(), "{:?}", out.titles);
     }
 }

@@ -1,5 +1,6 @@
-//! What a Claude Code session starts with: the notes due for review and the memory indexes the
-//! person named. It judges nothing, so it is not a reflex and is not shadowed.
+//! What a session starts with: the notes due for review and the memory indexes the person named.
+//! Claude Code is given it by its session start hook; a tool with no such hook, by the first call
+//! it makes of brain's MCP server. It judges nothing, so it is not a reflex and is not shadowed.
 
 use std::path::{Path, PathBuf};
 
@@ -8,6 +9,7 @@ use brain_index::sessions::project_name;
 use brain_index::store::{Door, Updating};
 use brain_platform::fs::is_link;
 use brain_reflex::{Cx, Point, Standing};
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -46,32 +48,9 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
         Ok((env.clock.today().to_string(), Vec::new()))
     })?;
     let due: Due = cx.read("due", &json!({ "by": today }), |env| {
-        // Until a writer has made brain's record there is nothing due, and a hook makes none.
-        let index = match Index::open(&env.data) {
-            Err(e) if e.is::<Updating>() => {
-                return Ok((Due::default(), Vec::new()));
-            }
-            index => index?,
-        };
-        // Another vault's due notes are nothing to show; the indexes still are.
-        if let Err(e) = index.check(&env.vault) {
-            eprintln!("{}", crate::out::terminal(&format!("brain: {e}")));
-            return Ok((Due::default(), Vec::new()));
-        }
-        let due = index.due(&env.me, today.parse()?)?;
-        let all = due.len();
-        // Only what is shown is read into the trace: thousands can be due at once.
-        let shown: Vec<Overdue> = due
-            .into_iter()
-            .take(DUE_SHOWN)
-            .map(|d| Overdue {
-                id: d.note,
-                path: d.path,
-                title: d.title.chars().take(TITLE_CHARS).collect(),
-            })
-            .collect();
-        let sources = shown.iter().map(|d| format!("note:{}", d.id)).collect();
-        Ok((Due { shown, all }, sources))
+        let due = due_notes(&env.data, &env.vault, &env.me, today.parse()?)?;
+        let sources = due.shown.iter().map(|d| format!("note:{}", d.id)).collect();
+        Ok((due, sources))
     })?;
     let folders: Vec<String> = cx.read("indexes", &Value::Null, |env| {
         let folders = env
@@ -102,23 +81,79 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
     }
     // Read last, so nothing after it can fail the brief once it is marked as said.
     let notice: Option<String> = cx.read("notice", &Value::Null, |env| {
-        let index = match Index::open(&env.data) {
-            Err(e) if e.is::<Updating>() => return Ok((None, Vec::new())),
-            index => index?,
-        };
-        let unsaid = index.notices(Door::Session)?;
-        for (kind, text) in &unsaid {
-            if let Err(e) = index.said(kind, Door::Session, text) {
-                eprintln!("{}", crate::out::terminal(&format!("brain: {e:#}")));
-            }
-        }
-        let texts: Vec<String> = unsaid.into_iter().map(|(_, text)| text).collect();
-        Ok(((!texts.is_empty()).then(|| texts.join("\n\n")), Vec::new()))
+        Ok((unsaid_notice(&env.data)?, Vec::new()))
     })?;
-    if due.all == 0 && indexes.is_empty() {
-        return Ok(notice);
+    Ok(compose(notice, &due, &indexes))
+}
+
+/// What a tool with no session start hook is given with its first call: what a Claude Code
+/// session starts with. No session is named, so every index in `indexes` is read.
+pub fn first_call(
+    data: &Path,
+    vault: &Path,
+    me: &str,
+    today: Date,
+    indexes: &[PathBuf],
+) -> anyhow::Result<Option<String>> {
+    let due = due_notes(data, vault, me, today)?;
+    let indexes: Vec<(String, String)> = indexes
+        .iter()
+        .filter_map(|folder| {
+            let text = index_of(folder, &Value::Null)?;
+            Some((folder.join("MEMORY.md").display().to_string(), text))
+        })
+        .collect();
+    Ok(compose(unsaid_notice(data)?, &due, &indexes))
+}
+
+fn due_notes(data: &Path, vault: &Path, me: &str, by: Date) -> anyhow::Result<Due> {
+    // Until a writer has made brain's record there is nothing due, and a hook makes none.
+    let index = match Index::open(data) {
+        Err(e) if e.is::<Updating>() => return Ok(Due::default()),
+        index => index?,
+    };
+    // Another vault's due notes are nothing to show; the indexes still are.
+    if let Err(e) = index.check(vault) {
+        eprintln!("{}", crate::out::terminal(&format!("brain: {e}")));
+        return Ok(Due::default());
     }
-    Ok(Some(assemble(notice.as_deref(), &due, &indexes)))
+    let due = index.due(me, by)?;
+    let all = due.len();
+    // Only what is shown is read into the trace: thousands can be due at once.
+    let shown = due
+        .into_iter()
+        .take(DUE_SHOWN)
+        .map(|d| Overdue {
+            id: d.note,
+            path: d.path,
+            title: d.title.chars().take(TITLE_CHARS).collect(),
+        })
+        .collect();
+    Ok(Due { shown, all })
+}
+
+/// What brain has to tell a session that it has not told one, marked as told.
+fn unsaid_notice(data: &Path) -> anyhow::Result<Option<String>> {
+    let index = match Index::open(data) {
+        Err(e) if e.is::<Updating>() => return Ok(None),
+        index => index?,
+    };
+    let unsaid = index.notices(Door::Session)?;
+    for (kind, text) in &unsaid {
+        if let Err(e) = index.said(kind, Door::Session, text) {
+            eprintln!("{}", crate::out::terminal(&format!("brain: {e:#}")));
+        }
+    }
+    let texts: Vec<String> = unsaid.into_iter().map(|(_, text)| text).collect();
+    Ok((!texts.is_empty()).then(|| texts.join("\n\n")))
+}
+
+/// The brief, or the notice alone when there is nothing of the person's to fence.
+fn compose(notice: Option<String>, due: &Due, indexes: &[(String, String)]) -> Option<String> {
+    if due.all == 0 && indexes.is_empty() {
+        return notice;
+    }
+    Some(assemble(notice.as_deref(), due, indexes))
 }
 
 /// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session or it cannot

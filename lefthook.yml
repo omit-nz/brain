@@ -1,0 +1,10 @@
+# The same checks on every commit, whichever AI tool wrote it, or none. Turn them on once in a
+# clone with `lefthook install` or `git config core.hooksPath .githooks`.
+commit-msg:
+  commands:
+    message:
+      run: sh scripts/commit-msg.sh "{1}"
+pre-commit:
+  commands:
+    dashes:
+      run: sh scripts/no-dashes.sh --staged

@@ -44,7 +44,7 @@ pub struct SetupArgs {
     /// Send the day's usage counts to omit.
     #[arg(long, value_enum)]
     usage: Option<Switch>,
-    /// Read past Claude Code sessions.
+    /// Read past Claude Code, Codex and Antigravity sessions.
     #[arg(long, value_enum)]
     sessions: Option<Switch>,
     /// Read what a session's agents said too.
@@ -71,6 +71,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     let before = Config::find(dirs)?;
     let home = std::env::home_dir().context("this computer names no home folder")?;
     let projects = sessions::projects()?;
+    let sources = sessions::sources()?;
 
     let held = before.as_ref().map(|c| c.me.clone());
     let mut found = None;
@@ -146,7 +147,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     // What is left out is left out of auto-memory too, so it is asked when that will be copied.
     let copies = memory.map_or(follows_unasked, |m| matches!(m, Switch::On));
     // A store that cannot be read is named in the report, and nothing is asked or written of it.
-    let past = past_choices(dirs, clock, &home, &projects, guided, copies, past);
+    let past = past_choices(dirs, clock, &home, &sources, guided, copies, past);
     // Asked last, so answers written for the questions before it still reach them.
     let review_days = match args.review_days {
         None if guided => ask_days(before.as_ref())?,
@@ -173,7 +174,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         .filter(|_| copies);
     let past_line = past
         .and_then(|past| {
-            sessions::choose(dirs, clock.now(), &projects, copied_from.as_deref(), &past)
+            sessions::choose(dirs, clock.now(), &sources, copied_from.as_deref(), &past)
         })
         .unwrap_or_else(|e| sessions::unreadable(&e));
     let found = memory_folder.clone();
@@ -270,7 +271,7 @@ fn past_choices(
     dirs: &Dirs,
     clock: &dyn Clock,
     home: &Path,
-    projects: &Path,
+    sources: &[sessions::TranscriptSource],
     guided: bool,
     memory: bool,
     given: Choices,
@@ -283,7 +284,11 @@ fn past_choices(
     if past.switch.is_none() {
         let answered = match guided {
             // Enter changes nothing: a shown `off` stays recorded.
-            true => ask_switch("Read past Claude Code sessions?", !said_no, None)?,
+            true => ask_switch(
+                "Read past Claude Code, Codex and Antigravity sessions?",
+                !said_no,
+                None,
+            )?,
             false => None,
         };
         past.switch = answered.or((!said_no).then_some(Switch::On));
@@ -319,7 +324,7 @@ fn past_choices(
             .collect();
     }
     if sessions && past.agents.is_none() {
-        let files = cli::plural(sessions::agent_files(projects), "agent file");
+        let files = cli::plural(sessions::agent_files(sources), "agent file");
         past.agents = ask_switch(
             &format!("Also read what agents said? {files}"),
             before.is_some_and(|s| s.agents),
