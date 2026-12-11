@@ -865,3 +865,209 @@ fn a_named_room_read_marks_nothing_seen() {
         "{new}"
     );
 }
+
+/// bo asks ana in lane-bo, ana reads only lane-ana, and `author` posts `text` in `room` after.
+fn asked_and_answered(h: &Home, room: &str, author: &str, text: &str) -> String {
+    tick(h, START);
+    reads(h, "lane-ana", "ana", ANA_READ);
+    ask(h, SECOND, "For ana, from bo: the export is in.");
+    at(
+        h,
+        "2026-12-06T05:46:00Z",
+        &["room", "post", "--room", room, "--as", author, text],
+    )
+}
+
+const ANSWER: &str = "For bo, from ana: done, it is out.";
+
+#[test]
+fn an_ask_answered_to_the_asker_is_shown() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    asked_and_answered(&h, "lane-bo", "ana", ANSWER);
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    assert!(slips_in(&h, "slips-inbox").is_empty());
+}
+
+/// Where the answer is posted says nothing: it is the address that says who it answers.
+#[test]
+fn an_answer_to_the_asker_in_any_room_shows_the_ask() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    asked_and_answered(&h, "zed-room", "ana", ANSWER);
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+}
+
+#[test]
+fn an_ask_answered_by_a_session_of_the_addressee_to_a_session_of_the_asker_is_shown() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    asked_and_answered(
+        &h,
+        "lane-bo",
+        "ana [c4e2a9]",
+        "For the Bo (lane) c4e2a9, from ana: done.",
+    );
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+}
+
+/// A post in the asker's room that names nobody is no answer: a room alone is never evidence.
+#[test]
+fn an_unaddressed_post_in_the_askers_room_shows_nothing() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    asked_and_answered(&h, "lane-bo", "ana", "done, it is out");
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+}
+
+#[test]
+fn a_post_by_the_addressee_to_someone_else_shows_nothing() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    asked_and_answered(&h, "lane-bo", "ana", "For cy, from ana: done.");
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+}
+
+#[test]
+fn an_answer_to_the_asker_by_someone_else_shows_nothing() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    asked_and_answered(&h, "lane-bo", "cy", "For bo, from cy: done.");
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+}
+
+#[test]
+fn an_answer_to_the_asker_before_the_ask_shows_nothing() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    at(
+        &h,
+        FIRST,
+        &["room", "post", "--room", "lane-bo", "--as", "ana", ANSWER],
+    );
+    ask(&h, SECOND, "For ana, from bo: the export is in.");
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+}
+
+#[test]
+fn an_answer_for_one_of_two_addressees_shows_nothing_to_the_other() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    reads(&h, "lane-cy", "cy", ANA_READ);
+    ask(&h, SECOND, "For ana and cy, from bo: the export is in.");
+    at(
+        &h,
+        "2026-12-06T05:46:00Z",
+        &["room", "post", "--room", "lane-bo", "--as", "ana", ANSWER],
+    );
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+    let slips = slips_in(&h, "slips-inbox");
+    assert!(slips[0].contains("owes: cy"), "{slips:?}");
+}
+
+/// The person is never an addressee who owes, but an answer to them is still an answer.
+#[test]
+fn an_answer_to_the_person_shows_their_ask() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let me = config.lines().find(|l| l.starts_with("me = ")).unwrap();
+    fs::write(&path, config.replacen(me, "me = \"bo\"", 1)).unwrap();
+    asked_and_answered(&h, "zed-room", "ana", ANSWER);
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+}
+
+#[test]
+fn a_copy_of_the_addressees_own_ask_is_no_answer() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    reads(&h, "lane-bo", "bo", ANA_READ);
+    ask(&h, SECOND, "For ana, from bo: the export is in.");
+    // Ana asks bo from a room bo does not read: brain copies it into lane-bo under ana's name.
+    let said = at(
+        &h,
+        "2026-12-06T05:46:00Z",
+        &[
+            "room",
+            "post",
+            "--room",
+            "inbox",
+            "--as",
+            "ana",
+            "For bo, from ana: which export?",
+        ],
+    );
+    assert!(said.contains("copied to lane-bo"), "{said}");
+    // With the original gone, only the copy speaks to bo.
+    let original = said.lines().next().unwrap().trim();
+    fs::remove_file(h.vault.path().join(original)).unwrap();
+    tick(&h, "2026-12-06T07:24:36Z");
+    let slips = slips_in(&h, "slips-inbox");
+    assert!(slips.iter().any(|s| s.contains("owes: ana")), "{slips:?}");
+}
+
+/// Twelve hours on, a copy is no post of the addressee's either: only the words it repeats were,
+/// and they are gone.
+#[test]
+fn a_copy_is_no_post_against_unanswered() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    reads(&h, "lane-bo", "bo", ANA_READ);
+    ask(&h, SECOND, "For ana, from bo: the export is in.");
+    at(
+        &h,
+        "2026-12-06T05:40:00Z",
+        &["room", "new", "--room", "lane-ana", "--as", "ana"],
+    );
+    let said = at(
+        &h,
+        "2026-12-06T05:46:00Z",
+        &[
+            "room",
+            "post",
+            "--room",
+            "inbox",
+            "--as",
+            "ana",
+            "For bo, from ana: which export?",
+        ],
+    );
+    assert!(said.contains("copied to lane-bo"), "{said}");
+    let original = said.lines().next().unwrap().trim();
+    fs::remove_file(h.vault.path().join(original)).unwrap();
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    tick(&h, "2026-12-06T17:52:36Z");
+    let listed = h.run(&["slips"]);
+    assert_eq!(
+        listed.matches("unanswered (shadow, not posted)").count(),
+        1,
+        "{listed}"
+    );
+}
+
+/// Once an answer shows the ask was read, it stays read: the answer gone later leaves an ask
+/// read and not answered, never one not shown.
+#[test]
+fn an_answered_ask_stays_shown_after_the_answer_goes() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    let answer = asked_and_answered(&h, "lane-bo", "ana", ANSWER);
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    fs::remove_file(h.vault.path().join(answer.trim())).unwrap();
+    assert_eq!(tick(&h, "2026-12-06T17:52:36Z").trim(), "0 slips posted");
+    let listed = h.run(&["slips"]);
+    assert_eq!(
+        listed.matches("unanswered (shadow, not posted)").count(),
+        1,
+        "{listed}"
+    );
+}

@@ -1,13 +1,14 @@
 use std::cell::RefCell;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 use brain_platform::clock::{Clock, FixedClock};
 use brain_platform::dirs::{Dirs, parse_brain_home};
 use brain_platform::fs::{
     DirId, Lock, Privacy, archive, create_dir_private, create_new, dir_id, ensure_private_file,
-    file_id, remove, rename_within, replace_file, replace_unchanged, stable_ids, write_atomic,
+    file_id, file_stamp, remove, rename_within, replace_file, replace_unchanged, stable_ids,
+    write_atomic,
 };
 
 #[cfg(unix)]
@@ -699,6 +700,57 @@ fn a_link_is_not_followed() {
         file_id(&link).unwrap().unwrap(),
     );
     assert_ne!(l.file, t.file);
+}
+
+/// The stamp of an installed binary moves when it is written in place, replaced, or its link is
+/// pointed elsewhere, so a running server sees an update however the install made it.
+#[test]
+fn file_stamp_changes_across_in_place_write_atomic_replace_and_symlink_repoint() {
+    let dir = main_disk();
+    let at = |name: &str| dir.path().join(name);
+    fs::write(at("v1"), b"one").unwrap();
+    let before = file_stamp(&at("v1")).unwrap();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(at("v1"))
+        .unwrap()
+        .write_all(b" more")
+        .unwrap();
+    assert_ne!(file_stamp(&at("v1")).unwrap(), before);
+
+    fs::write(at("v1"), b"aaa").unwrap();
+    fs::write(at("v2"), b"bbb").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(at("v1"), at("link")).unwrap();
+    #[cfg(windows)]
+    if let Err(e) = std::os::windows::fs::symlink_file(at("v1"), at("link")) {
+        println!("skipped: this runner may not make a symbolic link: {e}");
+        return;
+    }
+    let linked = file_stamp(&at("link")).unwrap();
+    fs::rename(at("v2"), at("v1")).unwrap();
+    assert_ne!(file_stamp(&at("link")).unwrap(), linked, "target replaced");
+    assert_eq!(
+        file_stamp(&at("link")).unwrap(),
+        file_stamp(&at("v1")).unwrap(),
+        "a link's stamp is its target's"
+    );
+
+    fs::write(at("v3"), b"ccc").unwrap();
+    fs::remove_file(at("link")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(at("v3"), at("link")).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(at("v3"), at("link")).unwrap();
+    assert_eq!(
+        file_stamp(&at("link")).unwrap(),
+        file_stamp(&at("v3")).unwrap(),
+        "link repointed"
+    );
+
+    assert!(file_stamp(&at("missing")).is_err());
+    fs::remove_file(at("v3")).unwrap();
+    assert!(file_stamp(&at("link")).is_err(), "a broken link");
 }
 
 #[test]

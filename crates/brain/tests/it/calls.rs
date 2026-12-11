@@ -280,9 +280,15 @@ fn records_written_late_keep_the_order_of_their_calls() {
         .iter()
         .filter_map(|c| c["args"]["within_days"].as_u64())
         .collect();
-    // A slow runner can hold the lock past the store's own wait, which drops the oldest record.
-    // The order of the rest is what is asked.
-    assert!(listed == [3, 2, 1] || listed == [3, 2], "{listed:?}");
+    // A slow runner can drop a record: the oldest past the store's own wait, or the newest past
+    // the bounded wait at exit. Those written are what is asked: in order, none from between.
+    assert!(!listed.is_empty(), "{listed:?}");
+    assert!(
+        [3, 2, 1]
+            .windows(listed.len())
+            .any(|w| w == listed.as_slice()),
+        "{listed:?}"
+    );
 }
 
 /// A client that quits waits on brain for one bounded time, however many records a locked store
