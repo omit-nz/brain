@@ -1044,6 +1044,7 @@ fn a_lane_room_is_spelt_from_the_name_as_posted() {
         ("fix lane [c4e2a9]", "lane-fix-lane"),
         ("The Chief c4e2a9", "lane-the-chief"),
         ("fix lane c4e2a9.", "lane-fix-lane"),
+        ("fix lane\u{a0}c4e2a9", "lane-fix-lane"),
     ] {
         let h = home();
         asked_by_and_answered(&h, asker, lane, lane);

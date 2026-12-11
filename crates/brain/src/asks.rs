@@ -38,7 +38,8 @@ fn trimmed(n: &str) -> &str {
     n.trim_matches(|c: char| c.is_whitespace() || ".,;:-".contains(c))
 }
 
-/// `n` without a bare session id at its end: a last word of six or more hex digits, one a digit.
+/// `n` without a bare session id at its end, and the marks before it: a last word of six or more
+/// hex digits, one a digit.
 fn without_id(n: &str) -> &str {
     match n.rsplit_once(char::is_whitespace) {
         Some((before, id))
@@ -59,8 +60,8 @@ pub fn first_line(body: &str) -> Option<&str> {
 
 /// The names a post's body is addressed to, normalised, each once, in order: its first
 /// non-empty line opens "For ", and the address runs to the first `:`, `. ` or " from " (the
-/// sender) and is split on `,`, `&` and " and ". What a bracket holds is an aside, and names nobody.
-/// The person's own name, `me`, is never one.
+/// sender) and is split on `,`, `&` and " and ". What a bracket holds is an aside, and names
+/// nobody. The person's own name, `me`, is never one.
 pub fn addressees(body: &str, me: &str) -> Vec<String> {
     let Some(rest) = first_line(body).and_then(|l| {
         l.get(..4)
