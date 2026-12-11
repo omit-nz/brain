@@ -149,14 +149,17 @@ fn a_step_this_brain_does_not_know_is_from_a_newer_one() {
     }
 }
 
-/// The count in `meta` is what a brain before names reads; it is every step run in the file.
+/// The count in `meta` is what a brain before names reads to refuse a newer file, so it is every
+/// step run in the file, of every namespace.
 #[test]
-fn the_count_keeps_a_brain_from_before_names_out_of_a_newer_file() {
+fn the_count_is_every_step_run_in_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("t.db");
     before_names(&path, &[A1, A2], 2);
     db::open(&path, THREE, Durability::Normal).unwrap();
     assert_eq!(count(&path), "3");
+    db::open(&path, B, Durability::Normal).unwrap();
+    assert_eq!(count(&path), "4");
 }
 
 #[test]
@@ -210,4 +213,15 @@ fn a_copy_is_kept_only_when_a_step_runs() {
     assert_eq!(kept_copies(dir.path()), Vec::<String>::new());
     db::open(&path, THREE, Durability::Full).unwrap();
     assert_eq!(kept_copies(dir.path()), ["t.db.v2"]);
+}
+
+#[test]
+fn a_copy_is_numbered_by_every_step_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.db");
+    db::open(&path, TWO, Durability::Full).unwrap();
+    db::open(&path, B, Durability::Full).unwrap();
+    assert_eq!(kept_copies(dir.path()), ["t.db.v2"]);
+    db::open(&path, THREE, Durability::Full).unwrap();
+    assert_eq!(kept_copies(dir.path()), ["t.db.v2", "t.db.v3"]);
 }

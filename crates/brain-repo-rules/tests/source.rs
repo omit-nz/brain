@@ -888,3 +888,132 @@ fn no_model_endpoint_in_sources() {
     ];
     assert_eq!(model_doors(&kept), Vec::<String>::new());
 }
+
+/// The steps of each namespace as brain 0.9.0 shipped them. A file from before names is given
+/// these names by its count, and a named file holds them, so each stays the first steps of its
+/// namespace, in this order, under this id.
+const RELEASED: &[(&str, &[&str])] = &[
+    ("index", &["0001_index", "0002_drop_unscoped_view"]),
+    (
+        "activity",
+        &[
+            "0001_activity",
+            "0002_sends",
+            "0003_misses",
+            "0004_one_gap_a_question",
+            "0005_slips",
+        ],
+    ),
+    ("store", &["0001_store", "0002_shown", "0003_people"]),
+    ("sessions", &["0001_sessions", "0002_typed"]),
+    ("hours", &["0001_hours"]),
+    ("verdicts", &["0001_verdicts"]),
+];
+
+/// Every `Migrations { namespace: "..", steps }` written out in `text`: its namespace and its
+/// steps as `(id, file the step includes)`.
+fn declared_migrations(text: &str) -> Vec<(String, Vec<(String, String)>)> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("Migrations {") {
+        rest = &rest[at + "Migrations {".len()..];
+        let Some(named) = rest.trim_start().strip_prefix("namespace: \"") else {
+            continue;
+        };
+        let namespace = named[..named.find('"').unwrap()].to_string();
+        let block = &named[..named.find("};").unwrap_or(named.len())];
+        let pieces: Vec<&str> = block.split("include_str!(\"").collect();
+        let steps = pieces
+            .windows(2)
+            .map(|w| {
+                let before = w[0].trim_end().trim_end_matches(',');
+                let id = before[..before.len() - 1].rsplit('"').next().unwrap();
+                (id.to_string(), w[1][..w[1].find('"').unwrap()].to_string())
+            })
+            .collect();
+        out.push((namespace, steps));
+    }
+    out
+}
+
+/// A step whose id is not its file's name, and a namespace whose released steps are no longer
+/// its first, or that is declared other than once.
+fn released_migrations(sources: &[Source]) -> Vec<String> {
+    let mut bad = Vec::new();
+    let mut found: Vec<(String, Vec<String>)> = Vec::new();
+    for s in sources {
+        for (namespace, steps) in declared_migrations(&s.text) {
+            for (id, file) in &steps {
+                let stem = file.rsplit('/').next().unwrap().trim_end_matches(".sql");
+                if stem != id {
+                    bad.push(format!("{}: step {id} includes {file}", s.path));
+                }
+            }
+            found.push((namespace, steps.into_iter().map(|(id, _)| id).collect()));
+        }
+    }
+    for (namespace, released) in RELEASED {
+        let ids: Vec<&Vec<String>> = found
+            .iter()
+            .filter(|(n, _)| n == namespace)
+            .map(|(_, ids)| ids)
+            .collect();
+        match ids[..] {
+            [ids] if ids.len() >= released.len() && ids[..released.len()] == **released => {}
+            [ids] => bad.push(format!("{namespace}: {ids:?} does not start {released:?}")),
+            _ => bad.push(format!("{namespace}: declared {} times", ids.len())),
+        }
+    }
+    bad
+}
+
+#[test]
+fn released_migrations_keep_their_names_and_places() {
+    assert_eq!(released_migrations(&repo_sources()), Vec::<String>::new());
+}
+
+#[test]
+fn the_migration_scan_catches_a_renamed_moved_or_mismatched_step() {
+    let hours = |steps: &str| {
+        let text = format!(
+            "const M: &db::Migrations = &db::Migrations {{\n    namespace: \"hours\",\n    \
+             steps: &[{steps}],\n}};"
+        );
+        let mut all: Vec<Source> = repo_sources()
+            .into_iter()
+            .filter(|s| !s.text.contains("namespace: \"hours\""))
+            .collect();
+        all.push(src("brain-hours", "crates/brain-hours/src/store.rs", &text));
+        released_migrations(&all)
+    };
+    let fine = hours(
+        "(\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\")),\n\
+         (\n \"0002_more\",\n include_str!(\"../migrations/0002_more.sql\"),\n )",
+    );
+    assert_eq!(fine, Vec::<String>::new());
+    for wrong in [
+        "(\"0001_clients\", include_str!(\"../migrations/0001_clients.sql\"))",
+        "(\"0001_hours\", include_str!(\"../migrations/0001_other.sql\"))",
+        "(\"0000_first\", include_str!(\"../migrations/0000_first.sql\")), \
+         (\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\"))",
+    ] {
+        assert_eq!(hours(wrong).len(), 1, "{wrong} passed the migration scan");
+    }
+    let twice = [
+        src(
+            "a",
+            "crates/a/src/a.rs",
+            "Migrations {\n namespace: \"hours\", steps: &[] };",
+        ),
+        src(
+            "b",
+            "crates/b/src/b.rs",
+            "Migrations {\n namespace: \"hours\", steps: &[] };",
+        ),
+    ];
+    assert!(
+        released_migrations(&twice)
+            .iter()
+            .any(|f| f == "hours: declared 2 times")
+    );
+}

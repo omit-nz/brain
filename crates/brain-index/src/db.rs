@@ -442,6 +442,9 @@ fn migrate(
         tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         applied = Applied::read(&tx, "main", migrations)?;
     }
+    if applied.named && !applied.behind() {
+        return Ok(());
+    }
     if !applied.named {
         tx.execute_batch(
             "CREATE TABLE schema_migrations (
@@ -453,14 +456,11 @@ fn migrate(
         )?;
     }
     for ((id, sql), done) in migrations.steps.iter().zip(applied.done) {
-        if done && applied.named {
-            continue;
-        }
         if !done {
             tx.execute_batch(sql)?;
         }
         tx.execute(
-            "INSERT INTO schema_migrations(namespace, id, applied_at)
+            "INSERT OR IGNORE INTO schema_migrations(namespace, id, applied_at)
              VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
             [migrations.namespace, id],
         )?;
