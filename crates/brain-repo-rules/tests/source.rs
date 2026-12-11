@@ -1010,17 +1010,12 @@ fn unreleased_steps(sources: &[Source]) -> Vec<String> {
 }
 
 /// Run by the release workflow on its tag, where every step ships; between releases a merged
-/// step waits for the next version's `RELEASED`.
+/// step waits for the next version's `RELEASED`. `the_release_checks_every_shipped_step` keeps
+/// the workflow running it by this name.
 #[test]
 #[ignore = "run by the release workflow on its tag"]
 fn every_shipped_step_is_released() {
     assert_eq!(unreleased_steps(&repo_sources()), Vec::<String>::new());
-}
-
-#[test]
-fn the_release_runs_the_shipped_step_check() {
-    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
-    assert!(workflow.contains("--ignored every_shipped_step_is_released"));
 }
 
 #[test]

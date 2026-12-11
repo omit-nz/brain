@@ -45,7 +45,7 @@ jobs:
           scripts/semver.sh release "$version"
           echo "VERSION=$version" >>"$GITHUB_ENV"
       - name: Every migration step it ships is pinned
-        run: cargo test --locked -p brain-repo-rules --test source -- --ignored every_shipped_step_is_released
+        run: cargo test --locked -p brain-repo-rules --test source -- --ignored --exact every_shipped_step_is_released
       - name: Target
         run: |
           case "${{ matrix.os }}" in
