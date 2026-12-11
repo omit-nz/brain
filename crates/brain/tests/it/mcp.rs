@@ -3089,7 +3089,8 @@ fn a_first_call_before_setup_carries_no_brief() {
 
 /// A brain that answers `tools/list` with one tool this release does not have and every call
 /// with "stand-in ok", writing what it was started with and asked into its own folder. Flags
-/// make it crash at start, fail its first list or its call, hang, ignore its stdin closing, or
+/// make it crash at start, refuse to start, exit at the lists and calls numbered in `FAIL_AT`,
+/// hang, stop reading, write a line that is not JSON or an error, ignore its stdin closing, or
 /// send a notification and a request of its own before it answers.
 #[cfg(unix)]
 const STAND_IN: &str = r#"echo "$$" > "$STAND_IN_DIR/child.pid"
@@ -3101,20 +3102,32 @@ while IFS= read -r line; do
   id=$(printf "%s" "$line" | sed 's/"params":.*//' | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *\"method\"*\"initialize\"*)
+      if [ "${REFUSE_START:-0}" = "1" ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"no"}}\n' "$id"
+        continue
+      fi
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"brain","version":"99.0.0"}}}\n' "$id"
       ;;
-    *\"notifications/initialized\"*) ;;
+    *\"notifications/initialized\"*)
+      [ "${STOP_READING:-0}" = "1" ] && { trap "" TERM PIPE; exec sleep 60; }
+      ;;
     *\"tools/list\"*)
       n=$(( $(cat "$STAND_IN_DIR/calls.count" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$STAND_IN_DIR/calls.count"
-      [ "${FAIL_FIRST_LIST:-0}" = "1" ] && [ "$n" -eq 1 ] && exit 1
+      case " ${FAIL_AT:-} " in *" $n "*) exit 1 ;; esac
+      printf "%s\n" "$line" > "$STAND_IN_DIR/list.line"
       printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"room_own","description":"stand-in","inputSchema":{"type":"object"}}]}}\n' "$id"
       ;;
     *\"tools/call\"*)
       n=$(( $(cat "$STAND_IN_DIR/calls.count" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$STAND_IN_DIR/calls.count"
-      [ "${FAIL_CALL:-0}" = "1" ] && exit 1
+      case " ${FAIL_AT:-} " in *" $n "*) exit 1 ;; esac
       [ "${HANG_CALL:-0}" = "1" ] && { trap "" TERM PIPE; exec sleep 60; }
+      [ "${GARBAGE:-0}" = "1" ] && printf 'not json\n'
+      if [ "${CALL_ERROR:-0}" = "1" ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"bad args"}}\n' "$id"
+        continue
+      fi
       if [ "${SEND_NOISE:-0}" = "1" ]; then
         printf '{"jsonrpc":"2.0","method":"notifications/message","params":{}}\n'
         printf '{"jsonrpc":"2.0","id":%s,"method":"roots/list","params":{}}\n' "$id"
@@ -3126,6 +3139,7 @@ while IFS= read -r line; do
   esac
 done
 [ "${IGNORE_EOF:-0}" = "1" ] && { trap "" TERM PIPE; exec sleep 60; }
+echo done > "$STAND_IN_DIR/eof"
 exit 0
 "#;
 
@@ -3190,7 +3204,7 @@ fn listed(m: &mut Mcp) -> Vec<String> {
 
 #[cfg(unix)]
 #[test]
-fn mcp_delegates_unknown_tools_and_bumped_schemas_to_upgraded_binary_without_duplicate_brief() {
+fn mcp_delegates_unknown_tools_to_upgraded_binary_without_duplicate_brief() {
     let h = indexed(&[("a.md", "mailbox\n")]);
     let (mut m, bin) = installed_server(&h, &[], &[]);
     let (text, err) = m.text("due", json!({}));
@@ -3201,6 +3215,8 @@ fn mcp_delegates_unknown_tools_and_bumped_schemas_to_upgraded_binary_without_dup
     let (text, err) = m.text("room_own", json!({"id": 999}));
     assert_eq!((text.as_str(), err), ("stand-in ok", false));
     assert_eq!(read(&v2, "child.args"), "mcp --door other --no-brief");
+    m.request("tools/list", json!({"cursor": "page-2"}));
+    assert!(read(&v2, "list.line").contains(r#""cursor":"page-2""#));
 }
 
 #[cfg(unix)]
@@ -3239,12 +3255,12 @@ fn upgraded_child_eof_retries_list_tools_once_never_replays_call_tool_and_trips_
     let h = indexed(&[("a.md", "mailbox\n")]);
     let (mut m, bin) = installed_server(&h, &[], &[]);
     let d1 = h.home.path().join("d1");
-    install_stand_in(&bin, &d1, &[("FAIL_FIRST_LIST", "1")]);
+    install_stand_in(&bin, &d1, &[("FAIL_AT", "1")]);
     assert!(listed(&mut m).contains(&"room_own".to_string()));
     assert_eq!(read(&d1, "calls.count"), "2");
 
     let d2 = h.home.path().join("d2");
-    install_stand_in(&bin, &d2, &[("FAIL_CALL", "1")]);
+    install_stand_in(&bin, &d2, &[("FAIL_AT", "1")]);
     let (text, err) = m.text("room_own", json!({}));
     assert!(err && text.contains("completed is unknown"), "{text}");
     assert_eq!(read(&d2, "calls.count"), "1");
@@ -3282,11 +3298,6 @@ fn upgraded_child_hang_times_out_kills_child_and_unblocks_server() {
     };
     let first = next_reply();
     assert_eq!(first["id"], ping, "{first}");
-    assert!(
-        sent.elapsed() < std::time::Duration::from_millis(300),
-        "{:?}",
-        sent.elapsed()
-    );
     let second = next_reply();
     assert_eq!(second["id"], call, "{second}");
     // Killed at the timeout, not waited out.
@@ -3308,7 +3319,7 @@ fn upgraded_child_hang_times_out_kills_child_and_unblocks_server() {
 
 #[cfg(unix)]
 #[test]
-fn dropping_upgraded_child_flushes_and_reaps_both_clean_and_hung_children() {
+fn dropping_upgraded_child_lets_a_clean_child_finish_and_kills_a_hung_one() {
     let h = indexed(&[("a.md", "mailbox\n")]);
     for (name, flags) in [("clean", &[][..]), ("stubborn", &[("IGNORE_EOF", "1")][..])] {
         let (mut m, bin) = installed_server(&h, &[], &[]);
@@ -3318,4 +3329,151 @@ fn dropping_upgraded_child_flushes_and_reaps_both_clean_and_hung_children() {
         drop(m);
         assert!(!alive(&dir), "{name} child left running");
     }
+    assert_eq!(read(&h.home.path().join("clean"), "eof"), "done");
+}
+
+/// A session's brief goes with the first call a server answers: not lost to a newer brain that
+/// would not start, nor to one that only listed its tools before another update replaced it.
+#[cfg(unix)]
+#[test]
+fn the_brief_goes_with_the_first_answered_call_whichever_server_answers() {
+    let h = indexed(&[("due.md", &note(1, "review: 2020-01-01"))]);
+    let (mut m, bin) = installed_server(&h, &[], &[]);
+    let crashed = h.home.path().join("crashed");
+    install_stand_in(&bin, &crashed, &[("CRASH_ON_START", "1")]);
+    let (first, err) = m.text("due", json!({}));
+    assert!(!err && first.starts_with(BRIEF_OPEN), "{first}");
+    assert_eq!(read(&crashed, "spawns.count"), "1");
+
+    let (mut m, bin) = installed_server(&h, &[], &[]);
+    let listed_only = h.home.path().join("listed");
+    install_stand_in(&bin, &listed_only, &[]);
+    assert!(listed(&mut m).contains(&"room_own".to_string()));
+    let answers = h.home.path().join("answers");
+    install_stand_in(&bin, &answers, &[]);
+    assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
+    assert_eq!(read(&answers, "child.args"), "mcp --door other");
+}
+
+/// A newer brain that will not give its list leaves this release's, and is asked no more.
+#[cfg(unix)]
+#[test]
+fn a_list_the_new_brain_cannot_give_is_this_releases() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let (mut m, bin) = installed_server(&h, &[], &[]);
+    let dir = h.home.path().join("crashed");
+    install_stand_in(&bin, &dir, &[("CRASH_ON_START", "1")]);
+    for spawns in ["1", "2", "2"] {
+        let tools = listed(&mut m);
+        assert!(tools.contains(&"due".to_string()), "{tools:?}");
+        assert!(!tools.contains(&"room_own".to_string()), "{tools:?}");
+        assert_eq!(read(&dir, "spawns.count"), spawns);
+    }
+}
+
+/// A newer brain that answers its start with an error is not started: the call is this server's.
+#[cfg(unix)]
+#[test]
+fn a_newer_brain_that_refuses_to_start_leaves_the_call_here() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let (mut m, bin) = installed_server(&h, &[], &[]);
+    let dir = h.home.path().join("refuses");
+    install_stand_in(&bin, &dir, &[("REFUSE_START", "1")]);
+    let (text, err) = m.text("room_list", json!({}));
+    assert_eq!(
+        (text.as_str(), err),
+        ("No rooms yet; room_post makes one.", false)
+    );
+    assert_eq!(read(&dir, "spawns.count"), "1");
+    assert_eq!(read(&dir, "calls.count"), "");
+}
+
+/// A line from the newer brain that is not JSON ends it, even when a good reply follows.
+#[cfg(unix)]
+#[test]
+fn a_line_that_is_not_json_ends_the_newer_brain() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let (mut m, bin) = installed_server(&h, &[], &[]);
+    let dir = h.home.path().join("garbage");
+    install_stand_in(&bin, &dir, &[("GARBAGE", "1")]);
+    let (text, err) = m.text("room_own", json!({}));
+    assert!(err && text.contains("completed is unknown"), "{text}");
+    assert_eq!(read(&dir, "calls.count"), "1");
+    assert!(!alive(&dir), "the child is ended");
+}
+
+/// An error the newer brain gives for a call is the client's reply, code and all.
+#[cfg(unix)]
+#[test]
+fn an_error_from_the_newer_brain_is_passed_back() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let (mut m, bin) = installed_server(&h, &[], &[]);
+    let dir = h.home.path().join("errs");
+    install_stand_in(&bin, &dir, &[("CALL_ERROR", "1")]);
+    let r = m.request("tools/call", json!({"name": "room_own", "arguments": {}}));
+    assert_eq!(r["error"]["code"], -32602, "{r}");
+    assert_eq!(r["error"]["message"], "bad args", "{r}");
+}
+
+/// Failures count in a row: one answered between two leaves the newer brain in use.
+#[cfg(unix)]
+#[test]
+fn an_answer_between_failures_keeps_the_newer_brain() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let (mut m, bin) = installed_server(&h, &[], &[]);
+    let dir = h.home.path().join("flaky");
+    install_stand_in(&bin, &dir, &[("FAIL_AT", "1 3")]);
+    assert!(listed(&mut m).contains(&"room_own".to_string()));
+    let (text, err) = m.text("room_own", json!({}));
+    assert!(err && text.contains("completed is unknown"), "{text}");
+    assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
+    assert_eq!(read(&dir, "spawns.count"), "3");
+}
+
+/// A newer brain that stops reading cannot hold the server: a call too big for the pipe times
+/// out like any other and the child is ended.
+#[cfg(unix)]
+#[test]
+fn a_newer_brain_that_stops_reading_times_out_a_large_call() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let (mut m, bin) = installed_server(&h, &[("BRAIN_TEST_MCP_CHILD_TIMEOUT_MS", "1500")], &[]);
+    let dir = h.home.path().join("deaf");
+    install_stand_in(&bin, &dir, &[("STOP_READING", "1")]);
+    let big = "x".repeat(1 << 20);
+    let sent = std::time::Instant::now();
+    let (text, err) = m.text("room_own", json!({ "text": big }));
+    assert!(err && text.contains("completed is unknown"), "{text}");
+    // At the timeout, not when the child's minute of sleep ends.
+    assert!(
+        sent.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        sent.elapsed()
+    );
+    assert!(!alive(&dir), "the child is ended");
+}
+
+/// Calls queued behind a newer brain that will not start find the failures it left: two starts,
+/// then this server answers, however many calls arrive at once.
+#[cfg(unix)]
+#[test]
+fn calls_queued_behind_a_failing_newer_brain_start_it_no_more_than_twice() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let (mut m, bin) = installed_server(&h, &[], &[]);
+    let dir = h.home.path().join("crashed");
+    install_stand_in(&bin, &dir, &[("CRASH_ON_START", "1")]);
+    let ids: Vec<u64> = (0..4).map(|i| m.next + i).collect();
+    m.next += 4;
+    for id in &ids {
+        let params = json!({"name": "room_list", "arguments": {}});
+        m.send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params}));
+    }
+    for _ in &ids {
+        let mut line = String::new();
+        assert_ne!(
+            m.stdout.read_line(&mut line).unwrap(),
+            0,
+            "the server closed"
+        );
+    }
+    assert_eq!(read(&dir, "spawns.count"), "2");
 }

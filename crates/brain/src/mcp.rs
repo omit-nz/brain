@@ -11,7 +11,7 @@ use std::cell::Cell;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -551,34 +551,33 @@ impl State {
         *failures = Some((stamp, n));
     }
 
-    /// Sends `method` to the newer brain `exe` with `stamp`, starting it unless it is the one
-    /// running, with the client's `hello`. Waits on the child, so it runs on the blocking pool.
-    fn send_on(
-        &self,
-        (exe, stamp): (PathBuf, FileStamp),
-        hello: Value,
-        method: &str,
-        params: Value,
-    ) -> Sent {
+    /// Sends `method` to the newer brain an update installed, starting it unless it is the one
+    /// running, with the client's `hello`; `None` while calls are this server's to answer. Waits
+    /// on the child, so it runs on the blocking pool, and reads the install under the lock, so a
+    /// call queued behind another sees what that one left.
+    fn send_on(&self, hello: Value, method: &str, params: Value) -> Option<Sent> {
         let mut held = self.upgraded.lock().unwrap_or_else(PoisonError::into_inner);
+        let (exe, stamp) = self.upgrade_target()?;
         let mut child = match held.take() {
             Some((at, child)) if at == stamp => child,
             replaced => {
                 drop(replaced);
-                // A session has one brief, whichever server gives it.
-                let briefed = self.brief_sent.swap(true, Ordering::Relaxed);
+                let briefed = self.brief_sent.load(Ordering::Relaxed);
                 match UpgradedChild::start(&exe, self, briefed, hello) {
                     Ok(child) => child,
                     Err(e) => {
-                        self.brief_sent.store(briefed, Ordering::Relaxed);
                         self.failed(stamp, &e);
-                        return Sent::NotStarted;
+                        return Some(Sent::NotStarted);
                     }
                 }
             }
         };
-        match child.request(method, params) {
+        Some(match child.request(method, params) {
             Ok(answer) => {
+                // A session has one brief, given with the first call a server answers.
+                if method == "tools/call" {
+                    self.brief_sent.store(true, Ordering::Relaxed);
+                }
                 *self.failures() = None;
                 *held = Some((stamp, child));
                 Sent::Answered(answer)
@@ -587,7 +586,7 @@ impl State {
                 self.failed(stamp, &e);
                 Sent::Lost
             }
-        }
+        })
     }
 
     /// The embedder, loaded once.
@@ -1709,12 +1708,11 @@ impl Server {
         params: Value,
         context: &RequestContext<RoleServer>,
     ) -> Option<Sent> {
-        let target = self.state.upgrade_target()?;
+        self.state.installed_exe.as_ref()?;
         let hello = json!(context.peer.peer_info().as_deref());
         let state = self.state.clone();
-        let sent =
-            tokio::task::spawn_blocking(move || state.send_on(target, hello, method, params));
-        Some(sent.await.unwrap_or(Sent::Lost))
+        let sent = tokio::task::spawn_blocking(move || state.send_on(hello, method, params));
+        sent.await.unwrap_or(Some(Sent::Lost))
     }
 }
 
@@ -1735,14 +1733,15 @@ impl ServerHandler for Server {
     }
 
     /// The newer brain's tools after an update, asked again when it goes mid-list, which changes
-    /// nothing; its failures stop that. This release's own otherwise.
+    /// nothing, as many times as it may fail. This release's own otherwise.
     async fn list_tools(
         &self,
-        _: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        loop {
-            match self.send_on("tools/list", json!({}), &context).await {
+        let params = json!(request.unwrap_or_default());
+        for _ in 0..MAX_CHILD_FAILURES {
+            match self.send_on("tools/list", params.clone(), &context).await {
                 Some(Sent::Answered(answer)) => return answered(answer),
                 Some(Sent::Lost) => continue,
                 Some(Sent::NotStarted) | None => break,
@@ -1801,7 +1800,7 @@ enum Sent {
 /// schemas it has moved the files on to, are the ones the files now need.
 struct UpgradedChild {
     child: Child,
-    stdin: Option<ChildStdin>,
+    to_stdin: Option<mpsc::Sender<Value>>,
     lines: mpsc::Receiver<std::io::Result<String>>,
     next: u64,
 }
@@ -1827,10 +1826,22 @@ impl UpgradedChild {
             .stderr(Stdio::inherit())
             .spawn()
             .with_context(|| format!("starting {}", exe.display()))?;
-        let stdin = child.stdin.take();
+        let mut stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");
+        let (to_stdin, frames) = mpsc::channel::<Value>();
+        // A writer and a reader of their own, so a wait for a reply ends even when the child has
+        // stopped reading or writing.
+        std::thread::spawn(move || {
+            for frame in frames {
+                if writeln!(stdin, "{frame}")
+                    .and_then(|()| stdin.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         let (lines_to, lines) = mpsc::channel();
-        // A reader of its own, so a wait for a reply can end.
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 if lines_to.send(line).is_err() {
@@ -1840,7 +1851,7 @@ impl UpgradedChild {
         });
         let mut started = UpgradedChild {
             child,
-            stdin,
+            to_stdin: Some(to_stdin),
             lines,
             next: 1,
         };
@@ -1852,10 +1863,10 @@ impl UpgradedChild {
     }
 
     fn send(&mut self, frame: Value) -> anyhow::Result<()> {
-        let stdin = self.stdin.as_mut().context("its input is closed")?;
-        writeln!(stdin, "{frame}")?;
-        stdin.flush()?;
-        Ok(())
+        self.to_stdin
+            .as_ref()
+            .and_then(|to_stdin| to_stdin.send(frame).ok())
+            .context("its input is closed")
     }
 
     /// Sends `method` and waits for its reply, within `CHILD_IO_TIMEOUT`. A request of the
@@ -1909,7 +1920,7 @@ impl Drop for UpgradedChild {
     /// Its input closed, it finishes writing its records and goes; one still there after a moment
     /// is killed, so none outlives this server.
     fn drop(&mut self) {
-        drop(self.stdin.take());
+        drop(self.to_stdin.take());
         let until = Instant::now() + Duration::from_millis(250);
         while Instant::now() < until {
             if !matches!(self.child.try_wait(), Ok(None)) {
