@@ -708,6 +708,16 @@ fn a_post_while_the_store_stays_busy_fails() {
     assert!(fs::read_dir(&app).map_or(true, |mut d| d.next().is_none()));
 }
 
+#[test]
+fn a_post_for_no_one_waits_on_no_busy_store() {
+    let r = Run::new();
+    let db = rusqlite::Connection::open(data(&r.h).join(brain_index::files::STORE)).unwrap();
+    db.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+        .unwrap();
+    let said = r.post_as("app", "ana", "hello");
+    assert!(said.starts_with("rooms/app/"), "{said}");
+}
+
 fn owners_lines(d: &Daemon) -> usize {
     d.stderr()
         .lines()

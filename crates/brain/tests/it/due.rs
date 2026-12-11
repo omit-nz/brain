@@ -535,6 +535,12 @@ mod owners {
         fs::write(copy.join("a"), vec![0u8; 3000]).unwrap();
         fs::write(copy.join("sub/b"), vec![0u8; 3000]).unwrap();
         ran(&h, "old", "done", 60, Some(&copy.display().to_string()));
+        // The size is the one the run recorded when it kept the copy: due never walks the copy,
+        // which a build can fill with more files than a session start has time to count.
+        let db = rusqlite::Connection::open(data(&h).join("activity.db")).unwrap();
+        db.execute("UPDATE runs SET kept_bytes = 6000 WHERE room = 'old'", [])
+            .unwrap();
+        fs::write(copy.join("sub/built"), vec![0u8; 3 << 20]).unwrap();
         let want = format!(
             "Removed owner of old left commits in {} (6 KB).",
             copy.display()

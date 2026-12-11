@@ -33,10 +33,6 @@ The command is yours to write, as an argument list, and brain fills `{prompt}`, 
 ["claude", "-p", "{prompt}", "--model", "<model>", "--allowedTools", "mcp__brain__room_new,mcp__brain__room_post,Read,Grep,Glob,Edit,Write,Bash", "--disallowedTools", "Edit(/{copy}/**/.claude/**),Write(/{copy}/**/.claude/**),Edit(/{copy}/**/.codex/**),Write(/{copy}/**/.codex/**),Edit(/{copy}/**/.mcp.json),Write(/{copy}/**/.mcp.json),Edit(/{copy}/**/CLAUDE.md),Write(/{copy}/**/CLAUDE.md),Edit(/{copy}/**/CLAUDE.local.md),Write(/{copy}/**/CLAUDE.local.md),Edit(/{copy}/**/AGENTS.md),Write(/{copy}/**/AGENTS.md),Edit(/{copy}/**/AGENTS.override.md),Write(/{copy}/**/AGENTS.override.md),Edit(/{copy}/**/CONTEXT.md),Write(/{copy}/**/CONTEXT.md),Edit(/{copy}/.github/workflows/**),Write(/{copy}/.github/workflows/**),Bash(git push *),Bash(git merge *),Bash(git -c *),Bash(gh pr merge *),Bash(gh api *)"]
 ```
 
-The prompt sits right after `-p`: Claude Code reads every argument after `--allowedTools` or `--disallowedTools` up to the next flag as a tool name, so a prompt placed after them would be read as one. `{copy}` is a full path, so each file pattern starts `//`. For Codex:
+The prompt sits right after `-p`: Claude Code reads every argument after `--allowedTools` or `--disallowedTools` up to the next flag as a tool name, so a prompt placed after them would be read as one. `{copy}` is a full path, so each file pattern starts `//`. brain's check after the run holds whatever the command denies.
 
-```
-["codex", "exec", "-m", "<model>", "-s", "workspace-write", "--add-dir", "{copy}", "{prompt}"]
-```
-
-`--add-dir {copy}` lets a run in a subfolder commit at the copy's top. brain's check after the run holds whatever the command denies.
+There is no Codex line yet: Codex's `workspace-write` sandbox keeps the `.git` folder of every folder it may write read only, so a Codex run can edit the copy but never commit, and nothing it does comes back.

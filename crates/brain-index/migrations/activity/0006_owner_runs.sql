@@ -1,6 +1,7 @@
 -- Owner runs: one row a run, and one `over_day` row for a room's first refusal of a day. Times are
 -- `YYYY-MM-DDTHH:MM:SSZ`, so text order is time order. `pgid` and `leader_start` name the run's
--- process group, so a run killed with brain can be stopped by the next one.
+-- process group, so a run killed with brain can be stopped by the next one. `kept_bytes` is the
+-- size of the copy `kept` names, counted as the run kept it, so `due` never walks a copy.
 CREATE TABLE runs (
     id INTEGER PRIMARY KEY,
     room TEXT NOT NULL,
@@ -10,6 +11,7 @@ CREATE TABLE runs (
     how TEXT NOT NULL CHECK (how IN ('running', 'done', 'failed', 'timed_out', 'blocked', 'unseen', 'over_day')),
     newest TEXT NOT NULL,
     kept TEXT,
+    kept_bytes INTEGER,
     pgid INTEGER,
     leader_start TEXT
 );

@@ -120,7 +120,7 @@ fn once(
         }
         let tip = tree::passed(&ready)?;
         if matches!(how, How::Done | How::Unseen) && !tree::bring_back(&ready, &tip)? {
-            activity.kept(id, &ready.copy.to_string_lossy())?;
+            activity.kept(id, &ready.copy.to_string_lossy(), super::bytes(&ready.copy))?;
         }
         Ok((how, exit))
     });

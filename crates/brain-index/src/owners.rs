@@ -108,6 +108,8 @@ pub struct Run {
     pub newest: String,
     /// The copy left behind when the run's commits could not be brought back.
     pub kept: Option<String>,
+    /// The size of that copy as the run kept it.
+    pub kept_bytes: u64,
 }
 
 /// `at` to the whole second, as the record writes every time, so text order is time order.
@@ -288,17 +290,19 @@ impl Activity {
         Ok(())
     }
 
-    /// Marks run `id` as one whose commits could not be brought back, left in `copy`.
-    pub fn kept(&self, id: i64, copy: &str) -> anyhow::Result<()> {
-        self.conn
-            .execute("UPDATE runs SET kept = ?2 WHERE id = ?1", params![id, copy])?;
+    /// Marks run `id` as one whose commits could not be brought back, left in `copy` of `bytes`.
+    pub fn kept(&self, id: i64, copy: &str, bytes: u64) -> anyhow::Result<()> {
+        self.conn.execute(
+            "UPDATE runs SET kept = ?2, kept_bytes = ?3 WHERE id = ?1",
+            params![id, copy, i64::try_from(bytes).unwrap_or(i64::MAX)],
+        )?;
         Ok(())
     }
 
     /// Each room's newest run, by room.
     pub fn last_runs(&self) -> anyhow::Result<Vec<Run>> {
         let mut st = self.conn.prepare(
-            "SELECT room, started, ended, exit, how, newest, kept FROM runs r
+            "SELECT room, started, ended, exit, how, newest, kept, coalesce(kept_bytes, 0) FROM runs r
              WHERE id = (SELECT max(id) FROM runs WHERE room = r.room)
              ORDER BY room",
         )?;
@@ -315,6 +319,7 @@ impl Activity {
                 how: How::parse(&how).ok_or_else(|| unread(4, format!("no run ends {how}")))?,
                 newest: r.get(5)?,
                 kept: r.get(6)?,
+                kept_bytes: r.get::<_, i64>(7)?.try_into().unwrap_or(0),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

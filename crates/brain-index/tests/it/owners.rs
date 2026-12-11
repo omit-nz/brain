@@ -312,9 +312,10 @@ fn a_kept_run_is_marked() {
     };
     a.end_run(id, How::Blocked, Some(0), at + minutes(2))
         .unwrap();
-    a.kept(id, "/c").unwrap();
+    a.kept(id, "/c", 6000).unwrap();
     let last = a.last_runs().unwrap();
     assert_eq!(last[0].kept.as_deref(), Some("/c"));
+    assert_eq!(last[0].kept_bytes, 6000);
     assert_eq!(last[0].how, How::Blocked);
     assert_eq!(last[0].exit, Some(0));
     assert_eq!(last[0].ended, Some(at + minutes(2)));

@@ -28,7 +28,8 @@ pub fn stored(data: &Path, enabled: bool) -> anyhow::Result<Vec<Owner>> {
 
 /// What `due` says of the owner rooms waiting on the person, a room with each line: a current
 /// owner's last run that did not end done, or kept commits it could not bring back, and a
-/// removed owner's copy while its last run kept one there. Read from the record: no git runs.
+/// removed owner's copy while its last run kept one there. Read from the record alone: no git
+/// runs and no copy is walked.
 pub fn listed(data: &Path) -> anyhow::Result<Vec<(String, String)>> {
     let record = data.join("activity.db");
     if !record.is_file() {
@@ -49,7 +50,7 @@ pub fn listed(data: &Path) -> anyhow::Result<Vec<(String, String)>> {
                 let line = format!(
                     "Removed owner of {room} left commits in {} ({}).",
                     copy.display(),
-                    size(copy)
+                    in_units(run.kept_bytes)
                 );
                 out.push((room, line));
             }
@@ -108,22 +109,23 @@ pub fn at(t: Timestamp) -> String {
         .to_string()
 }
 
-/// What the files under `path` hold, in whole kilobytes, megabytes or gigabytes.
-pub fn size(path: &Path) -> String {
-    fn bytes(path: &Path) -> u64 {
-        let Ok(entries) = std::fs::read_dir(path) else {
-            return 0;
-        };
-        entries
-            .flatten()
-            .map(|e| match e.file_type() {
-                Ok(t) if t.is_dir() => bytes(&e.path()),
-                Ok(t) if t.is_file() => e.metadata().map_or(0, |m| m.len()),
-                _ => 0,
-            })
-            .sum()
-    }
-    let n = bytes(path);
+/// What the files under `path` hold, in bytes.
+pub fn bytes(path: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => bytes(&e.path()),
+            Ok(t) if t.is_file() => e.metadata().map_or(0, |m| m.len()),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// `n` bytes in whole kilobytes, megabytes or gigabytes.
+pub fn in_units(n: u64) -> String {
     let (unit, of) = [("GB", 1 << 30), ("MB", 1 << 20)]
         .into_iter()
         .find(|(_, of)| n >= *of)

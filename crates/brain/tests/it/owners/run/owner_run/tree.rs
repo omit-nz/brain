@@ -340,13 +340,23 @@ fn a_branch_the_person_checked_out_is_never_forced() {
     fs::write(t.join("mine.txt"), "mine\n").unwrap();
     r.commit_all(t, "mine");
     let before = r.person(t);
-    let how = r.go("echo 2 > two && git add two && git commit -qm two");
+    let how = r.go("head -c 2097152 /dev/zero > two && git add two && git commit -qm two");
     assert_eq!(how, "done", "{}", r.log_text());
     assert_eq!(r.person(t), before);
     assert_eq!(r.subject(t, "owner/app"), "mine");
     assert_eq!(r.subject(&r.copy(), "owner/app"), "two");
     let kept = PathBuf::from(r.kept().expect("the run kept"));
     assert_eq!(kept.canonicalize().unwrap(), r.copy());
+    // The copy's size is recorded as it is kept, so due reads it without walking the copy.
+    let bytes: i64 = r
+        .activity()
+        .query_row(
+            "SELECT kept_bytes FROM runs WHERE room = 'app' ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(bytes >= 2 << 20, "{bytes}");
 }
 
 #[test]

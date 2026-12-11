@@ -1682,7 +1682,7 @@ fn owners_cmd(dirs: &Dirs) -> anyhow::Result<()> {
             terminal(&format!(
                 "copy {}  {}  {whose}{held}",
                 copy.display(),
-                owners::size(&copy)
+                owners::in_units(owners::bytes(&copy))
             ))
         );
     }

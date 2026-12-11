@@ -117,11 +117,12 @@ pub fn post(
     check_room(room)?;
     check_name(author)?;
     let data = &dirs.data;
-    // A config that does not load turns no owner on: the post routes as it always did.
-    let on = Config::load(dirs).is_ok_and(|c| c.owners.enabled);
+    let names = asks::addressees(text, me);
+    // A config that does not load turns no owner on: the post routes as it always did. A post
+    // naming no one needs no owner, so it never waits on the store.
+    let on = !names.is_empty() && Config::load(dirs).is_ok_and(|c| c.owners.enabled);
     let owners = owners::stored(data, on)?;
     let mut homes: Vec<String> = Vec::new();
-    let names = asks::addressees(text, me);
     // Read once a post, not once an addressee; a post with none reads nothing.
     let readers = (!names.is_empty())
         .then(|| asks::Readers::load(vault, data))
