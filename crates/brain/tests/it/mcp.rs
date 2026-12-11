@@ -1268,11 +1268,12 @@ fn mcp_reads_replaced_index_on_next_call_without_holding_idle_handle() {
     assert!(text.contains("kiln.md"), "{text}");
 }
 
-/// Opening the index at every call stays well inside what a person would notice. The mean is
-/// printed for the read against the few milliseconds Principle 2 asks; the bound catches a
-/// regression of tens of milliseconds on the slowest runner.
+/// Opening the index, which every call now does, stays well inside what a person would notice.
+/// The bound is on the open alone, since a call's round trip also holds work an open does not
+/// change, such as writing its record. Both means are printed for the read against the few
+/// milliseconds Principle 2 asks.
 #[test]
-fn due_round_trips_with_per_call_index_open_stay_within_budget() {
+fn per_call_index_open_stays_within_budget() {
     let h = indexed(&[("kiln.md", "celadon glaze firing schedule\n")]);
     let mut m = Mcp::start(&h);
     m.text("due", json!({}));
@@ -1281,8 +1282,17 @@ fn due_round_trips_with_per_call_index_open_stay_within_budget() {
         let (text, err) = m.text("due", json!({}));
         assert!(!err, "{text}");
     }
+    println!(
+        "due round trip mean: {} us",
+        (started.elapsed() / 25).as_micros()
+    );
+    let data = h.home.path().join("data");
+    let started = std::time::Instant::now();
+    for _ in 0..25 {
+        brain_index::Index::open(&data).unwrap();
+    }
     let mean = started.elapsed() / 25;
-    println!("due round trip mean: {} us", mean.as_micros());
+    println!("index open mean: {} us", mean.as_micros());
     assert!(mean < std::time::Duration::from_millis(50), "{mean:?}");
 }
 
