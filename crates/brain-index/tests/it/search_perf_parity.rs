@@ -1324,3 +1324,102 @@ fn an_overtaker_of_another_kind_is_not_listed() {
     assert_eq!(paths_of(&hits), ["old.md"]);
     assert_eq!(hits[0].overtaken_by.as_deref(), Some("new.md"));
 }
+
+fn reached(idx: &Index, scope: Scope) -> HashSet<String> {
+    let found = idx.search(&plain_query("quince", scope), None).unwrap();
+    found.hits.into_iter().map(|h| h.path).collect()
+}
+
+/// An open index reads the link graph again after a pass of its own, a write by another
+/// connection, and a change of the folder shared, and a notes' links reach four hops out.
+#[test]
+fn cached_links_invalidate_on_reindex_external_write_and_share_change() {
+    let f = Fixture::new();
+    f.put("seed.md", "quince plan [[h1]]\n");
+    for i in 1..=4 {
+        f.put(&format!("h{i}.md"), &format!("hop {i} [[h{}]]\n", i + 1));
+    }
+    f.put("h5.md", "hop 5\n");
+    f.put("island.md", "alone\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let first = reached(&idx, Scope::Mine);
+    assert!(first.contains("h4.md") && first.contains("h5.md"));
+    assert!(!first.contains("island.md"));
+
+    // A pass of this index adds a hop beyond the last.
+    f.put("h6.md", "hop 6\n");
+    f.put("h5.md", "hop 5 [[h6]]\n");
+    f.pass(&mut idx);
+    assert!(reached(&idx, Scope::Mine).contains("h6.md"));
+
+    // Another connection links the island.
+    f.sql()
+        .execute(
+            "INSERT INTO links(source_id, target)
+             VALUES ((SELECT id FROM notes WHERE path = 'seed.md'), 'island')",
+            [],
+        )
+        .unwrap();
+    assert!(reached(&idx, Scope::Mine).contains("island.md"));
+
+    // A note in a folder not shared carries the walk no further.
+    f.put("pub/a.md", "quince plan [[mid]]\n");
+    f.put("priv/mid.md", "middle [[far]]\n");
+    f.put("pub/far.md", "far\n");
+    f.pass(&mut idx);
+    f.share(Some("pub"));
+    assert!(!reached(&idx, Scope::SharedOnly).contains("pub/far.md"));
+    assert!(reached(&idx, Scope::Mine).contains("pub/far.md"));
+    f.share_all();
+    assert!(reached(&idx, Scope::SharedOnly).contains("pub/far.md"));
+    f.share(Some("pub"));
+    assert!(!reached(&idx, Scope::SharedOnly).contains("pub/far.md"));
+}
+
+/// Links that run through several notes, round a cycle and both ways reach every note, and a
+/// link to a name that two notes share goes to the later path, in either view.
+#[test]
+fn ppr_preserves_multi_hop_and_duplicate_stem_last_path_wins() {
+    let f = Fixture::new();
+    f.put("seed.md", "quince plan [[h1]] [[c0]] [[b1]] [[dup]]\n");
+    for i in 1..=3 {
+        f.put(&format!("h{i}.md"), &format!("hop {i} [[h{}]]\n", i + 1));
+    }
+    f.put("h4.md", "hop 4\n");
+    for i in 0..4 {
+        f.put(
+            &format!("c{i}.md"),
+            &format!("round [[c{}]]\n", (i + 1) % 4),
+        );
+    }
+    f.put("b1.md", "both [[b2]]\n");
+    f.put("b2.md", "ways [[b1]]\n");
+    f.put("a/dup.md", "first\n");
+    f.put("z/dup.md", "last\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share_all();
+    for scope in [Scope::Mine, Scope::SharedOnly] {
+        let got = reached(&idx, scope);
+        for want in [
+            "h1.md", "h2.md", "h3.md", "h4.md", "c0.md", "c1.md", "c2.md", "c3.md", "b1.md",
+            "b2.md", "z/dup.md",
+        ] {
+            assert!(got.contains(want), "{scope:?}: {want} not reached");
+        }
+        assert!(!got.contains("a/dup.md"), "{scope:?}");
+    }
+}
+
+/// A link to a name in capitals ending in a sigma finds its note, as lowercasing the whole name
+/// reads it, not letter by letter.
+#[test]
+fn a_link_finds_a_note_named_in_greek_capitals() {
+    let f = Fixture::new();
+    f.put("seed.md", "quince plan [[ΟΔΟΣ]]\n");
+    f.put("ΟΔΟΣ.md", "road\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    assert!(reached(&idx, Scope::Mine).contains("ΟΔΟΣ.md"));
+}

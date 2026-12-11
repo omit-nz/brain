@@ -56,6 +56,7 @@ impl std::error::Error for OtherVault {}
 
 pub struct Index {
     conn: Connection,
+    search_cache: std::cell::RefCell<search::SearchCache>,
     #[cfg(test)]
     probes: std::cell::RefCell<search::SearchProbes>,
 }
@@ -95,6 +96,7 @@ impl Index {
         sharing::attach(&conn)?;
         Ok(Index {
             conn,
+            search_cache: Default::default(),
             #[cfg(test)]
             probes: Default::default(),
         })

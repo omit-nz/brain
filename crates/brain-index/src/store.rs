@@ -621,6 +621,17 @@ pub fn restore(data: &Path, today: Date) -> anyhow::Result<Restored> {
     Ok(Restored::Fresh)
 }
 
+/// Chooses `folder` as the shared one of every vault, for the tests that change the store under
+/// an open index.
+#[cfg(test)]
+pub(crate) fn test_set_shared_folder(data: &Path, folder: Option<&str>) {
+    let conn = db::open(&data.join(files::STORE), MIGRATIONS, Durability::Full).unwrap();
+    let rows = conn
+        .execute("UPDATE vaults SET shared_folder = ?1", [folder])
+        .unwrap();
+    assert!(rows > 0, "no vault row to share");
+}
+
 /// A copy opened to read, when SQLite finds it whole.
 fn whole(path: &Path) -> Option<Connection> {
     let conn = db::open_read_only(path).ok()??;

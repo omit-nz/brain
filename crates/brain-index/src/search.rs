@@ -3,6 +3,7 @@
 //! reads every lane through `shared_notes`, so a private note never takes a place in the results.
 
 use std::cmp::Ordering;
+use std::collections::hash_map::Entry;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::Path;
 
@@ -207,6 +208,9 @@ mod tokenizer {
 pub(crate) struct SearchProbes {
     pub(crate) hydration_queries: usize,
     pub(crate) hydrated_rows: usize,
+    pub(crate) links_loads: usize,
+    /// Run once, as the link graph is about to be read from the index.
+    pub(crate) between_generation_and_load: Option<Box<dyn FnOnce() + Send>>,
 }
 
 /// The hashes of a question and of a note's text as the cross-encoder is given them.
@@ -425,10 +429,10 @@ fn one_post_per_room_by<T>(items: &mut Vec<T>, path_of: impl Fn(&T) -> &str) {
     items.extend(rest);
 }
 
-fn stem(path: &str) -> String {
+fn file_stem(path: &str) -> &str {
     Path::new(path)
         .file_stem()
-        .map(|s| s.to_string_lossy().to_lowercase())
+        .and_then(|s| s.to_str())
         .unwrap_or_default()
 }
 
@@ -580,9 +584,9 @@ impl Index {
             .map(|(p, _)| p)
             .collect();
         if !seeds.is_empty() {
-            let links = self.links(items)?;
-            let ranked = links.walk(&seeds);
-            add_weighted_rrf(&mut fused, weights.ppr, ranked.into_iter());
+            self.with_links(items, |links| {
+                add_weighted_rrf(&mut fused, weights.ppr, links.walk(&seeds).into_iter());
+            })?;
         }
 
         let need = q.limit.max(RERANK_TOP);
@@ -953,36 +957,125 @@ impl Index {
         Ok(())
     }
 
+    /// What the database had been through when it was read: commits by other connections to the
+    /// index and to the store, and this connection's own writes.
+    fn generation(&self) -> anyhow::Result<DbGeneration> {
+        let version = |schema: &str| {
+            self.conn
+                .query_row(&format!("PRAGMA {schema}.data_version"), [], |r| r.get(0))
+        };
+        Ok(DbGeneration {
+            main_version: version("main")?,
+            store_version: version("store")?,
+            local_changes: self.conn.total_changes(),
+        })
+    }
+
+    /// Runs `f` on the links between notes in `items`, read again only when the database has
+    /// changed since they were. The generation is read before the links are, so a commit that
+    /// lands between the two is held under the older one and read again next time.
+    fn with_links<R>(&self, items: &'static str, f: impl FnOnce(&Links) -> R) -> anyhow::Result<R> {
+        let generation = self.generation()?;
+        let mut cache = self.search_cache.borrow_mut();
+        if cache.generation != Some(generation) {
+            *cache = SearchCache {
+                generation: Some(generation),
+                links: HashMap::new(),
+            };
+        }
+        let links = match cache.links.entry(items) {
+            Entry::Occupied(held) => held.into_mut(),
+            Entry::Vacant(room) => {
+                #[cfg(test)]
+                {
+                    let mut probes = self.probes.borrow_mut();
+                    probes.links_loads += 1;
+                    if let Some(write) = probes.between_generation_and_load.take() {
+                        write();
+                    }
+                }
+                room.insert(self.load_links(items)?)
+            }
+        };
+        Ok(f(links))
+    }
+
     /// Links between notes in `items`, both ways, with targets resolved by lowercased file stem
-    /// as wikilinks are. A note outside `items` is not in the graph, so it cannot be reached.
-    fn links(&self, items: &str) -> anyhow::Result<Links> {
+    /// as wikilinks are. A note outside `items` is not in the graph, so it cannot be reached, and
+    /// a note that no link in the graph names is left out: it would score nothing.
+    fn load_links(&self, items: &str) -> anyhow::Result<Links> {
+        let mut st = self.conn.prepare_cached(&format!(
+            "SELECT l.source_id, l.target FROM links l JOIN {items} n ON n.id = l.source_id"
+        ))?;
+        let edges: Vec<(i64, String)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        if edges.is_empty() {
+            return Ok(Links::new(Vec::new()));
+        }
+        let sources: HashSet<i64> = edges.iter().map(|(source, _)| *source).collect();
+        let targets: HashSet<&str> = edges.iter().map(|(_, target)| target.as_str()).collect();
+
+        // Paths come in order, so the last note of a stem is the one a link to it reaches.
         let mut st = self
             .conn
-            .prepare(&format!("SELECT path FROM {items} ORDER BY path"))?;
-        let paths: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-        let at: HashMap<&str, usize> = paths.iter().map(String::as_str).zip(0..).collect();
-        let by_stem: HashMap<String, usize> = paths.iter().map(|p| stem(p)).zip(0..).collect();
-        let mut st = self.conn.prepare(&format!(
-            "SELECT n.path, l.target FROM links l JOIN {items} n ON n.id = l.source_id"
-        ))?;
-        let mut joins = Vec::new();
-        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
-            let (source, target) = row?;
-            let (Some(&source), Some(&target)) = (at.get(source.as_str()), by_stem.get(&target))
+            .prepare_cached(&format!("SELECT id, path FROM {items} ORDER BY path"))?;
+        let mut paths = Vec::new();
+        let mut at: HashMap<i64, usize> = HashMap::new();
+        let mut by_stem: HashMap<String, usize> = HashMap::new();
+        let mut lowered = String::new();
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let (id, path) = (r.get::<_, i64>(0)?, r.get_ref(1)?.as_str()?);
+            let stem = file_stem(path);
+            lowered.clear();
+            if stem.is_ascii() {
+                lowered.push_str(stem);
+                lowered.make_ascii_lowercase();
+            } else {
+                lowered.push_str(&stem.to_lowercase());
+            }
+            let source = sources.contains(&id);
+            let target = targets.contains(lowered.as_str());
+            if !source && !target {
+                continue;
+            }
+            if source {
+                at.insert(id, paths.len());
+            }
+            if target {
+                by_stem.insert(lowered.clone(), paths.len());
+            }
+            paths.push(path.to_owned());
+        }
+        let mut links = Links::new(paths);
+        for (source, target) in &edges {
+            let (Some(&source), Some(&target)) = (at.get(source), by_stem.get(target.as_str()))
             else {
                 continue;
             };
             if target != source {
-                joins.push((source, target));
+                links.join(source, target);
             }
-        }
-        drop(at);
-        let mut links = Links::new(paths);
-        for (source, target) in joins {
-            links.join(source, target);
         }
         Ok(links)
     }
+}
+
+/// What a search held between calls, valid for one generation of the database.
+#[derive(Default)]
+pub(crate) struct SearchCache {
+    generation: Option<DbGeneration>,
+    /// The links of each items table.
+    links: HashMap<&'static str, Links>,
+}
+
+/// The state of the database that a held answer was read in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DbGeneration {
+    main_version: i64,
+    store_version: i64,
+    local_changes: u64,
 }
 
 #[cfg(test)]
@@ -1082,6 +1175,16 @@ mod tests {
                 Privacy::Normal,
             )
             .unwrap();
+        }
+
+        /// A second connection to the index file, as another process holds it.
+        fn sql(&self) -> rusqlite::Connection {
+            db::open(
+                &self.data.path().join(files::INDEX),
+                db::INDEX_MIGRATIONS,
+                Durability::Normal,
+            )
+            .unwrap()
         }
 
         fn index(&self) -> Index {
@@ -1265,5 +1368,118 @@ mod tests {
             assert_eq!(tail.len(), 6);
             assert!(tail.keys().all(|p| p.starts_with("rooms/noisy/")));
         }
+    }
+
+    fn found(idx: &Index, scope: Scope) -> Vec<String> {
+        let q = Query {
+            scope,
+            ..query("quince")
+        };
+        idx.search(&q, None)
+            .unwrap()
+            .hits
+            .into_iter()
+            .map(|h| h.path)
+            .collect()
+    }
+
+    fn link_a_to(t: &TestIndex, target: &str) {
+        t.sql()
+            .execute(
+                "INSERT INTO links(source_id, target)
+                 VALUES ((SELECT id FROM notes WHERE path = 'a.md'), ?1)",
+                [target],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn search_cache_reuses_links_and_invalidates_on_mutations() {
+        let t = TestIndex::new();
+        t.put("a.md", "quince paste\n");
+        t.put("b.md", "orchard notes\n");
+        t.put("c.md", "cellar shelves\n");
+        let mut idx = t.index();
+        t.pass(&mut idx);
+        let loads = |idx: &Index| idx.probes.borrow().links_loads;
+        for _ in 0..3 {
+            assert_eq!(found(&idx, Scope::Mine), ["a.md"]);
+        }
+        assert_eq!(loads(&idx), 1);
+
+        // A pass of this index.
+        t.put("a.md", "quince paste [[b]]\n");
+        t.pass(&mut idx);
+        assert_eq!(found(&idx, Scope::Mine), ["a.md", "b.md"]);
+        assert_eq!(found(&idx, Scope::Mine), ["a.md", "b.md"]);
+        assert_eq!(loads(&idx), 2);
+
+        // A write by another connection.
+        link_a_to(&t, "c");
+        assert_eq!(found(&idx, Scope::Mine), ["a.md", "b.md", "c.md"]);
+        assert_eq!(loads(&idx), 3);
+
+        // The folder shared is chosen in the store.
+        crate::store::test_set_shared_folder(t.data.path(), Some(""));
+        assert_eq!(found(&idx, Scope::Mine), ["a.md", "b.md", "c.md"]);
+        assert_eq!(loads(&idx), 4);
+        assert_eq!(found(&idx, Scope::SharedOnly), ["a.md", "b.md", "c.md"]);
+        assert_eq!(loads(&idx), 5);
+        assert_eq!(found(&idx, Scope::SharedOnly), ["a.md", "b.md", "c.md"]);
+        assert_eq!(loads(&idx), 5);
+    }
+
+    /// A commit between reading the generation and reading the graph is held under the older
+    /// generation, so the next search reads the graph again.
+    #[test]
+    fn the_generation_is_read_before_the_graph() {
+        let t = TestIndex::new();
+        t.put("a.md", "quince paste\n");
+        t.put("b.md", "orchard notes\n");
+        let mut idx = t.index();
+        t.pass(&mut idx);
+        let second = t.sql();
+        idx.probes.borrow_mut().between_generation_and_load = Some(Box::new(move || {
+            second
+                .execute(
+                    "INSERT INTO links(source_id, target)
+                     VALUES ((SELECT id FROM notes WHERE path = 'a.md'), 'b')",
+                    [],
+                )
+                .unwrap();
+        }));
+        assert_eq!(found(&idx, Scope::Mine), ["a.md", "b.md"]);
+        assert_eq!(idx.probes.borrow().links_loads, 1);
+        assert_eq!(found(&idx, Scope::Mine), ["a.md", "b.md"]);
+        assert_eq!(idx.probes.borrow().links_loads, 2);
+    }
+
+    /// A note's link to itself is no link: it would take a share of the note's weight as a seed.
+    #[test]
+    fn a_note_linking_to_itself_weighs_as_if_it_did_not() {
+        let t = TestIndex::new();
+        t.put("a.md", "quince paste [[b]] [[a]]\n");
+        t.put("b.md", "orchard notes\n");
+        t.put("f.md", "quince paste [[g]]\n");
+        t.put("g.md", "cellar shelves\n");
+        let mut idx = t.index();
+        t.pass(&mut idx);
+        let got = found(&idx, Scope::Mine);
+        assert_eq!(&got[2..], ["b.md", "g.md"], "{got:?}");
+    }
+
+    /// A note that no link in the graph names, or leaves from, would score nothing and is not read
+    /// into it.
+    #[test]
+    fn the_graph_holds_only_notes_a_link_names() {
+        let t = TestIndex::new();
+        t.put("a.md", "quince paste [[b]]\n");
+        t.put("b.md", "orchard notes\n");
+        t.put("c.md", "cellar shelves\n");
+        let mut idx = t.index();
+        t.pass(&mut idx);
+        assert_eq!(idx.load_links("notes").unwrap().nodes(), 2);
+        link_a_to(&t, "gone");
+        assert_eq!(idx.load_links("notes").unwrap().nodes(), 2);
     }
 }
