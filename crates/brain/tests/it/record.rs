@@ -1078,9 +1078,12 @@ fn daemon_starts_when_hours_cannot_be_restored() {
 }
 
 fn set_aside_hours(data: &Path) -> bool {
-    fs::read_dir(data)
-        .unwrap()
-        .any(|e| e.unwrap().file_name().to_string_lossy().starts_with("hours.db.unreadable-"))
+    fs::read_dir(data).unwrap().any(|e| {
+        e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("hours.db.unreadable-")
+    })
 }
 
 #[test]
@@ -1119,7 +1122,11 @@ fn daemon_brings_back_an_unreadable_hours_db_while_it_runs() {
         || fs::write(&hours, "not a database").is_ok(),
         || d.stderr(),
     );
-    until("hours.db set aside", || set_aside_hours(&data), || d.stderr());
+    until(
+        "hours.db set aside",
+        || set_aside_hours(&data),
+        || d.stderr(),
+    );
     until(
         "the client back while the daemon runs",
         || h.run(&["clients"]).contains("c1  Acme"),
@@ -1192,7 +1199,11 @@ fn brain_clients_remove_run_again_finishes_the_copies() {
     let data = keep_hours(&h);
     let copy = data.join(files::HOURS_COPIES).join("1.2026-11-30.db");
     fs::set_permissions(&copy, fs::Permissions::from_mode(0o400)).unwrap();
-    let out = h.brain().args(["clients", "remove", "c1"]).output().unwrap();
+    let out = h
+        .brain()
+        .args(["clients", "remove", "c1"])
+        .output()
+        .unwrap();
     fs::set_permissions(&copy, fs::Permissions::from_mode(0o600)).unwrap();
     assert!(!out.status.success());
     let said = h.run(&["clients", "remove", "c1"]);
@@ -1239,7 +1250,11 @@ fn daemon_brings_back_a_record_of_hours_with_a_bad_page_within_the_hour() {
     );
     d.wait_for_passes(1);
     until("a page spoiled", || spoil_a_page(&hours), || d.stderr());
-    until("hours.db set aside", || set_aside_hours(&data), || d.stderr());
+    until(
+        "hours.db set aside",
+        || set_aside_hours(&data),
+        || d.stderr(),
+    );
     until(
         "the client back while the daemon runs",
         || {

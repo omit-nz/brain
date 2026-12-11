@@ -5,8 +5,7 @@ use std::thread;
 use std::time::Duration;
 
 use brain_hours::{
-    AppType, Client, Hours, Restoring, SignKind, Source, Span, Switch, copy_today, ready,
-    set_aside,
+    AppType, Client, Hours, Restoring, SignKind, Source, Span, Switch, copy_today, ready, set_aside,
 };
 use brain_index::copies::Restored;
 use brain_platform::clock::day_start;
@@ -429,7 +428,10 @@ fn a_copy_sqlite_cannot_read_is_deleted_by_the_scrub() {
     let dir = seeded_hours();
     assert!(copy_today(dir.path(), day(0)).unwrap());
     let good = only_copy(dir.path());
-    let bad = dir.path().join("hours-copies").join(format!("2.{}.db", day(1)));
+    let bad = dir
+        .path()
+        .join("hours-copies")
+        .join(format!("2.{}.db", day(1)));
     fs::write(&bad, "not a database").unwrap();
     Hours::open_in(dir.path(), tz())
         .unwrap()
@@ -534,13 +536,20 @@ fn a_removal_run_again_finishes_the_copies() {
 fn a_removal_passes_over_a_copy_gone_since_the_folder_was_read() {
     let dir = seeded_hours();
     assert!(copy_today(dir.path(), day(0)).unwrap());
-    let gone = dir.path().join("hours-copies").join(format!("2.{}.db", day(1)));
+    let gone = dir
+        .path()
+        .join("hours-copies")
+        .join(format!("2.{}.db", day(1)));
     std::os::unix::fs::symlink(dir.path().join("rotated-away.db"), &gone).unwrap();
     Hours::open_in(dir.path(), tz())
         .unwrap()
         .client_remove("acme")
         .unwrap();
-    assert!(!has_acme(&dir.path().join("hours-copies").join(format!("1.{}.db", day(0)))));
+    assert!(!has_acme(
+        &dir.path()
+            .join("hours-copies")
+            .join(format!("1.{}.db", day(0)))
+    ));
 }
 
 /// On a day already copied, a copy takes no lock, so a change being written never waits on it.
