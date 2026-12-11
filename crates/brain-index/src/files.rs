@@ -10,15 +10,13 @@ pub const BRAIN_COPIES: &str = "brain-copies";
 pub const BRAIN_MADE: &str = "brain.made";
 /// Where the stores of a release before `BRAIN` are kept once folded into it, never deleted.
 pub const LEGACY_ARCHIVE: &str = "legacy-pre-brain-db";
-/// What brain was told and what it found: never rebuilt.
+/// The store of a release before `BRAIN`'s: a writer's start makes nothing over it.
 pub const STORE: &str = "store.db";
-/// What the files say, keyed by record id: rebuilt from the vault and the store.
-pub const INDEX: &str = "index-2.db";
 /// The index of a release before the store, read once by the upgrade.
 pub const OLD_INDEX: &str = "index.db";
-/// The store's daily copies.
+/// `STORE`'s daily copies, from a release before `BRAIN`'s.
 pub const COPIES: &str = "store-copies";
-/// Says a store was made here once, so a missing one is restored from its copies, not built anew.
+/// Said a store was made here, in a release before `BRAIN`'s.
 pub const MADE: &str = "store.made";
 /// What brain knows of clients, projects and placed hour spans: never rebuilt.
 pub const HOURS: &str = "hours.db";
