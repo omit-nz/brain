@@ -68,7 +68,7 @@ A thread of the daemon's, started every 10 minutes (as `recheck` is, daemon.rs:7
 - **Ask**: a post, not a copy, with at least one addressee. Its copies are found by `copy_of`. A name that is the author's own owes no slip: a handoff to your successor is delivered as any ask is, and never raised, since the successor reads under the same name (chief of staff, 8 Dec).
 - **Shown**: the addressee's seen set, under any candidate name, holds the ask in its room or a copy in the copy's room. Recorded in the copy's own frontmatter, so a later change of home never reopens an ask. A read that shows a session an ask addressed to its name, `room_read` and `brain room read` included when they name their reader (never guessed; chief of staff, 8 Dec), keeps that in `activity.db`'s `shown`, and so does a tick that finds it in a seen set; once there it is never worked out again, so a copy deleted, moved or locked later raises nothing. Every tick looks at every ask in the window, due or not. A seen set that cannot be read counts as shown for that tick only. A read whose row cannot be written, or one by an older brain, is left to the tick's look, so a copy changed before that tick can still raise a slip (chief of staff, 8 Dec). An ask is shown too once its addressee posts after it, in any room, a post addressed to the asker (the person counting as an addressee here), never a copy or a slip; kept in `shown` the same way, so the answer deleted later raises nothing (chief of staff and gemini, 12 Dec; the measured weakness is above).
 - **Slip**: an ask not shown to an addressee `SLIP_AFTER` (2 hours) after it was posted.
-- **Shadow slip**: an ask shown but with no post from the addressee in any room 12 hours after it. Recorded, never posted, so the next step starts from live numbers.
+- **Shadow slip**: an ask shown but with no post from the addressee in any room, never a copy or a slip, 12 hours after it. Recorded, never posted, so the next step starts from live numbers.
 - **No backfill**: the first tick stores `slips_since` (now) in `activity.db`'s `meta`; asks posted before it are never raised. At most 10 slips are posted a tick; the rest wait for the next.
 
 Each slip is raised once:
@@ -116,7 +116,7 @@ Over a real week of rooms, run read-only against a copy, the script prints copie
 ## Calls
 
 1. `LIVE` = 2 hours, and an open watch counts as live through its 60 s re-read.
-2. `SLIP_AFTER` = 2 hours, closed by being shown, which an answer addressed to the asker also shows; a reply alone closes nothing; unanswered past 12 hours is a shadow slip.
+2. `SLIP_AFTER` = 2 hours, closed by being shown, which an answer addressed to the asker also shows; a post not addressed to the asker closes nothing; unanswered past 12 hours is a shadow slip.
 3. Slips room: config, unset means the asker's home.
 4. The public fixture is hand-written; real posts stay out of the repository.
 5. One gone addressee refuses the whole post.
