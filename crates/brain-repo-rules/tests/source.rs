@@ -1213,6 +1213,10 @@ fn every_migration_file_is_a_declared_step() {
         "(\"0001_a\", include_str!(\"../migrations/one/0001_a.sql\")), \
          (\"0002_b\", include_str!(\"../migrations/two/0002_b.sql\"))",
     ));
+    more.push(declared(
+        "crates/brain-x/src/again.rs",
+        "(\"0003_c\", include_str!(\"../migrations/one/0003_c.sql\"))",
+    ));
     more.push(src(
         "brain-hours",
         "crates/brain-hours/src/old.rs",
@@ -1229,6 +1233,8 @@ fn every_migration_file_is_a_declared_step() {
             "crates/brain-hours/migrations/brain_hours holds steps of hours \
              (crates/brain-hours/src/store.rs), legacy hours (crates/brain-hours/src/old.rs), \
              x (crates/brain-hours/src/twice.rs)",
+            "crates/brain-x/migrations/one holds steps of x (crates/brain-x/src/again.rs), \
+             x (crates/brain-x/src/split.rs)",
         ]
     );
 }
