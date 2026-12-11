@@ -11,6 +11,7 @@ use anyhow::Context;
 use brain_note::{COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Vault, rel_key, text_of};
 use brain_platform::fs::{
     Lock, Privacy, create_dir_private, create_new, is_folder, is_link, write_atomic,
+    write_atomic_unsynced,
 };
 use jiff::Timestamp;
 use sha2::{Digest, Sha256};
@@ -418,18 +419,36 @@ pub fn read_new<T>(
     keep: impl Fn(&Post) -> bool,
     render: impl FnOnce(&Page) -> (T, usize),
 ) -> anyhow::Result<T> {
+    read_new_stamped(vault, data, room, reader, now, true, keep, render)
+}
+
+/// `read_new`, stamping the reader only when `stamp` is true, for a caller that stamps the reader
+/// some other way. The stamp is a soft liveness mark, so it is replaced without a flush to disk.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn read_new_stamped<T>(
+    vault: &Vault,
+    data: &Path,
+    room: &str,
+    reader: &str,
+    now: Timestamp,
+    stamp: bool,
+    keep: impl Fn(&Post) -> bool,
+    render: impl FnOnce(&Page) -> (T, usize),
+) -> anyhow::Result<T> {
     check_room(room)?;
     check_name(reader)?;
     create_dir_private(data)?;
     let _one_reader = Lock::acquire(&data.join(lock_file(room, reader)))?;
-    let stamp = format!("{}\n{room}\n{reader}\n", now.strftime("%Y-%m-%dT%H:%M:%SZ"));
-    // A stamp that cannot be written costs only how live this reader looks, never its read.
-    let _ = write_atomic(
-        data,
-        &reader_file(room, reader, "read"),
-        stamp.as_bytes(),
-        Privacy::Private,
-    );
+    if stamp {
+        let text = format!("{}\n{room}\n{reader}\n", now.strftime("%Y-%m-%dT%H:%M:%SZ"));
+        // A stamp that cannot be written costs only how live this reader looks, never its read.
+        let _ = write_atomic_unsynced(
+            data,
+            &reader_file(room, reader, "read"),
+            text.as_bytes(),
+            Privacy::Private,
+        );
+    }
     let seen = seen_by(data, room, reader)?;
     let names = post_names(vault, room)?;
     let page = page_of(vault, room, &names, |n| seen.contains(n), keep);
@@ -945,5 +964,45 @@ mod tests {
         if let Err(e) = listed.as_ref() {
             assert!(going(e), "{e:#}");
         }
+    }
+
+    #[test]
+    fn read_new_stamped_false_skips_stamp_while_marking_seen() {
+        let (_d, v) = vault();
+        let data = tempfile::tempdir().unwrap();
+        say(&v, "a", "hello");
+        let stamp_path = data.path().join(reader_file("r", "me", "read"));
+        let got = read_new_stamped(
+            &v,
+            data.path(),
+            "r",
+            "me",
+            AT.parse().unwrap(),
+            false,
+            keep_all,
+            |page| (page.posts.len(), page.posts.len()),
+        )
+        .unwrap();
+        assert_eq!(got, 1);
+        assert!(!stamp_path.exists(), "stamp = false must not create .read");
+        assert_eq!(seen_by(data.path(), "r", "me").unwrap().len(), 1);
+
+        // Calling with stamp = true writes the exact 3-line stamp format.
+        let again = read_new_stamped(
+            &v,
+            data.path(),
+            "r",
+            "me",
+            AT.parse().unwrap(),
+            true,
+            keep_all,
+            |page| (page.posts.len(), page.posts.len()),
+        )
+        .unwrap();
+        assert_eq!(again, 0);
+        assert_eq!(
+            fs::read_to_string(&stamp_path).unwrap(),
+            format!("{AT}\nr\nme\n")
+        );
     }
 }

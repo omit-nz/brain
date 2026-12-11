@@ -583,4 +583,21 @@ mod tests {
         assert_eq!(name("bo [c4e2a9]"), name("The BO"));
         assert_eq!(name("ana"), "ana");
     }
+
+    #[test]
+    fn an_empty_read_stamp_is_skipped() {
+        let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let vault = Vault::open(dir.path()).unwrap();
+        read(&vault, data.path(), "other", "bo", "2026-12-06T04:44:29Z");
+        write_atomic(
+            data.path(),
+            &crate::room::reader_file("r", "bo", "read"),
+            b"",
+            Privacy::Private,
+        )
+        .unwrap();
+        let found = readers(&vault, data.path(), "bo").unwrap();
+        let rooms: Vec<&str> = found.iter().map(|r| r.room.as_str()).collect();
+        assert_eq!(rooms, ["other"]);
+    }
 }
