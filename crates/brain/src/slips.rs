@@ -122,6 +122,16 @@ pub fn due(
                     }
                 }
             }
+            // The addressee answering in the asker's own room read the ask, whatever its seen
+            // set holds: that is where an asker looks for the answer.
+            let askers_room = format!("lane-{}", asks::name(&m.author).replace(' ', "-"));
+            seen_shown = seen_shown
+                || posts.iter().any(|p| {
+                    p.0 > *at
+                        && p.1 == askers_room
+                        && p.4.slip_of.is_none()
+                        && asks::name(&p.4.author) == owes
+                });
             if seen_shown {
                 known.insert(key, *at);
             }

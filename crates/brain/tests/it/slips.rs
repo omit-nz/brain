@@ -865,3 +865,71 @@ fn a_named_room_read_marks_nothing_seen() {
         "{new}"
     );
 }
+
+/// bo asks ana in lane-bo, ana reads only lane-ana, and ana answers by `room`'s post.
+fn asked_and_answered(h: &Home, room: &str, author: &str, answered: &str) {
+    tick(h, START);
+    reads(h, "lane-ana", "ana", ANA_READ);
+    ask(h, SECOND, "For ana, from bo: the export is in.");
+    at(
+        h,
+        answered,
+        &[
+            "room",
+            "post",
+            "--room",
+            room,
+            "--as",
+            author,
+            "done, it is out",
+        ],
+    );
+}
+
+#[test]
+fn an_ask_answered_in_the_askers_room_is_shown() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    asked_and_answered(&h, "lane-bo", "ana", "2026-12-06T05:46:00Z");
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    assert!(slips_in(&h, "slips-inbox").is_empty());
+}
+
+#[test]
+fn an_ask_answered_by_a_session_of_the_addressee_is_shown() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    asked_and_answered(&h, "lane-bo", "ana [c4e2a9]", "2026-12-06T05:46:00Z");
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+}
+
+#[test]
+fn an_answer_elsewhere_than_the_askers_room_shows_nothing() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    asked_and_answered(&h, "lane-zed", "ana", "2026-12-06T05:46:00Z");
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+}
+
+#[test]
+fn a_post_of_someone_else_in_the_askers_room_shows_nothing() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    asked_and_answered(&h, "lane-bo", "cy", "2026-12-06T05:46:00Z");
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+}
+
+#[test]
+fn a_post_in_the_askers_room_before_the_ask_shows_nothing() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    at(
+        &h,
+        FIRST,
+        &["room", "post", "--room", "lane-bo", "--as", "ana", "hello"],
+    );
+    ask(&h, SECOND, "For ana, from bo: the export is in.");
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+}
