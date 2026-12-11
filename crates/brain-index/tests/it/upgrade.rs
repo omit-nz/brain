@@ -847,13 +847,15 @@ fn a_store_from_a_newer_brain_is_not_moved_aside() {
 #[test]
 fn a_store_that_may_not_be_opened_is_not_moved_aside() {
     use std::os::unix::fs::PermissionsExt;
-    let (f, _) = copied_vault();
+    let (f, ids) = copied_vault();
     let store = data_file(&f, files::BRAIN);
     fs::set_permissions(&store, fs::Permissions::from_mode(0o000)).unwrap();
-    // brain makes its own file its own again as it opens it.
-    let _ = ready(f.data.path(), &f.vault(), crate::now());
-    assert!(store.is_file());
+    // brain makes its own file its own again before it opens it.
+    ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+    let mode = fs::metadata(&store).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "{mode:o}");
     assert!(brain_index::store::set_aside(f.data.path()).is_empty());
+    assert_eq!(record_ids(&f), ids);
 }
 
 // After a restore, a confirmation the copy never saw.
