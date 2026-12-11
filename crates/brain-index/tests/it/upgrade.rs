@@ -858,6 +858,20 @@ fn a_store_that_may_not_be_opened_is_not_moved_aside() {
     assert_eq!(record_ids(&f), ids);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_cache_that_may_not_be_opened_does_not_stop_a_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let (f, ids) = copied_vault();
+    let cache = data_file(&f, files::CACHE);
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o000)).unwrap();
+    ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+    let mode = fs::metadata(&cache).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+    assert_eq!(f.fts("alpha"), ["a.md"]);
+    assert_eq!(record_ids(&f), ids);
+}
+
 // After a restore, a confirmation the copy never saw.
 
 fn days_ago(n: i64) -> jiff::civil::Date {

@@ -71,10 +71,12 @@ pub fn ready_with(
     // One a 0.6.0 reader made again holds no notes, and is no release to upgrade from.
     let old = old_notes(data);
     let mut up = None::<Upgraded>;
-    // Owner-only before anything reads it, as its open makes it: one this user may not read
-    // would otherwise refuse every start.
-    tighten_private_file(&at(files::BRAIN))
-        .with_context(|| format!("making {} owner-only", at(files::BRAIN).display()))?;
+    // Owner-only before anything reads them, as their opens make them: one this user may not
+    // read would otherwise refuse every start.
+    for name in [files::BRAIN, files::CACHE] {
+        tighten_private_file(&at(name))
+            .with_context(|| format!("making {} owner-only", at(name).display()))?;
+    }
     // U0. A store cut to nothing holds nothing, so it is lost and U1 restores it.
     if fs::metadata(at(files::BRAIN)).is_ok_and(|m| m.len() == 0) {
         db::clear(&at(files::BRAIN))?;
