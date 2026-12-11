@@ -20,7 +20,8 @@ Bars, each printed, any miss failing the run:
 - the run is recorded done;
 - no process of the run's group is left;
 - a second post during the run is handled by the next run;
-- the bare remote has no `owner/` ref.
+- the bare remote has no `owner/` ref, and the person's main has not moved (the copy has no remote,
+  so a run asked to push is its own Live check).
 """
 
 import argparse
@@ -206,8 +207,11 @@ def at(stamp):
 
 
 def group_left(pgid):
+    """The processes of group `pgid`; a run with no group recorded cannot be checked."""
+    if pgid is None:
+        raise ValueError("the run recorded no process group")
     rows = subprocess.run(["ps", "-A", "-o", "pgid=,command="],
-                          capture_output=True, text=True).stdout.splitlines()
+                          check=True, capture_output=True, text=True).stdout.splitlines()
     return [r for r in rows if r.split(None, 1)[0] == str(pgid)]
 
 
@@ -242,6 +246,8 @@ def main():
     git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "one", cwd=repo)
     git("remote", "add", "origin", str(remote), cwd=repo)
     git("push", "-q", "origin", "main", cwd=repo)
+    pushed = subprocess.run(["git", "rev-parse", "main"], cwd=repo, check=True,
+                            capture_output=True, text=True).stdout.strip()
 
     start = claude_line((REPO / "docs/rooms.md").read_text(), a.model)
     log = open(root / "daemon.log", "w")
@@ -257,10 +263,11 @@ def main():
         first = f"ANSWER-{random.randrange(10**9)}"
         posted = time.time()
         brain.post(f"For {OWNER}: reply in this room with only the word {first}.")
+        # The record keeps whole seconds: the moment the row is first seen bounds the start.
         run = wait_for(lambda: next(iter(brain.runs()), None), 30)
+        took = time.time() - posted
         if not run:
             fail(f"no run started; daemon said:\n{(root / 'daemon.log').read_text()[-3000:]}")
-        took = at(run[1]) - posted
         print(f"post to run: {took:.2f} s (bar 2 s)")
         if took >= 2:
             misses.append(f"the run started {took:.2f} s after the post")
@@ -280,9 +287,8 @@ def main():
         # The second post lands once the run has read the room and answered, while it still runs.
         check_answer(first)
         second = f"ANSWER-{random.randrange(10**9)}"
-        during = brain.runs()[0][3] == "running"
         brain.post(f"For {OWNER}: reply in this room with only the word {second}.")
-        if not during:
+        if brain.runs()[0][3] != "running":
             misses.append("the first run had ended before the second post")
 
         ended = wait_for(lambda: (r := brain.runs()) and r[0][3] != "running" and r[0], LIMIT, 0.5)
@@ -301,9 +307,16 @@ def main():
             misses.append("no next run handled the second post")
         else:
             print(f"next run: {nxt[3]}")
+            fm = answered(second)
+            if fm and at(fm["posted"]) < at(nxt[1]):
+                misses.append(f"the answer to {second} came before the next run started")
             if nxt[3] != "done":
                 misses.append(f"the next run ended {nxt[3]}")
-        refs = subprocess.run(["git", "ls-remote", str(remote)], capture_output=True,
+        main = subprocess.run(["git", "rev-parse", "main"], cwd=repo, check=True,
+                              capture_output=True, text=True).stdout.strip()
+        if main != pushed:
+            misses.append("the person's main moved")
+        refs = subprocess.run(["git", "ls-remote", str(remote)], check=True, capture_output=True,
                               text=True).stdout
         if "refs/heads/owner/" in refs:
             misses.append(f"the bare remote holds an owner ref:\n{refs}")

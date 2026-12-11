@@ -9,6 +9,7 @@ import pathlib
 import sys
 import tempfile
 
+sys.dont_write_bytecode = True
 SCRIPT = pathlib.Path(__file__).with_name("owner-start.py")
 DOC = SCRIPT.parent.parent / "docs/rooms.md"
 
@@ -44,6 +45,16 @@ post = "---\nid: 1\nauthor: builder\nposted: '2026-12-12T00:00:00Z'\nhop: '1'\n-
 check("frontmatter", s.front(post),
       {"id": "1", "author": "builder", "posted": "2026-12-12T00:00:00Z", "hop": "1"})
 check("no frontmatter", s.front("ANSWER-7\n"), {})
+written = ('---\nid: 01a2\nroom: app\nauthor: builder\nposted: 2026-12-11T14:13:20Z\n'
+           'title: "For tester: done"\nvisibility: private\nmachine: 01a3\nhop: "1"\n---\nx\n')
+fm = s.front(written)
+check("a post as brain writes it", (fm["author"], fm["hop"], fm["title"]),
+      ("builder", "1", "For tester: done"))
+try:
+    s.group_left(None)
+    failed.append("a run with no group was read as having none left")
+except ValueError:
+    pass
 
 with tempfile.TemporaryDirectory() as tmp:
     tmp = pathlib.Path(tmp)
