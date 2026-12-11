@@ -42,20 +42,17 @@ fn begun(h: &Home, n: usize) -> Vec<Value> {
 }
 
 fn wait(h: &Home, n: usize, whole: bool) -> Vec<Value> {
-    let until = Instant::now() + Duration::from_secs(60);
+    let until = Instant::now() + Duration::from_secs(20);
     loop {
         let held = calls(h);
         let ready = held
             .iter()
-            .filter(|c| !whole || !c["reply_bytes"].is_null());
-        if ready.count() >= n {
+            .filter(|c| !whole || !c["reply_bytes"].is_null())
+            .count();
+        if ready >= n {
             return held;
         }
-        assert!(
-            Instant::now() < until,
-            "{} of {n} calls written",
-            held.len()
-        );
+        assert!(Instant::now() < until, "{ready} of {n} calls written");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
