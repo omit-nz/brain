@@ -658,7 +658,7 @@ fn either_open_writes_to_a_read_only_hours_db() {
         hours.set_switch(Switch::Off).unwrap();
         for end in ["-wal", "-shm"] {
             let m = fs::metadata(dir.path().join(format!("hours.db{end}"))).unwrap();
-            assert_eq!(m.permissions().mode() & 0o077, 0, "hours.db{end}");
+            assert_eq!(m.permissions().mode() & 0o777, 0o600, "hours.db{end}");
         }
     }
 }
