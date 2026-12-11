@@ -135,24 +135,25 @@ pub fn due(
                 })
             };
             // The addressee answering in the asker's own room read the ask, whatever its seen
-            // set holds: that is where an asker looks for the answer. The room spells the name in
-            // letters and digits, a dash for each run of anything else, and may keep a " lane" the
-            // name ends in; a name with a letter no room name can spell has no lane room.
-            let name = asks::name(&m.author);
-            let mut slug = String::new();
-            for c in name.chars() {
-                if c.is_ascii_alphanumeric() {
-                    slug.push(c);
-                } else if !slug.is_empty() && !slug.ends_with('-') {
-                    slug.push('-');
+            // set holds: that is where an asker looks for the answer. A room spells a name in
+            // letters and digits, a dash for each run of anything else, from the name as posted or
+            // as brain compares it; a name with a character no room name can spell has no lane.
+            let lane = |name: &str| {
+                let mut slug = String::new();
+                for c in name.chars() {
+                    if c.is_ascii_alphanumeric() {
+                        slug.push(c);
+                    } else if !c.is_ascii() && !c.is_whitespace() {
+                        return None;
+                    } else if !slug.is_empty() && !slug.ends_with('-') {
+                        slug.push('-');
+                    }
                 }
-            }
-            let slug = slug.trim_end_matches('-');
-            if !slug.is_empty() && !name.chars().any(|c| c.is_alphanumeric() && !c.is_ascii()) {
-                let lane = format!("lane-{slug}");
-                seen_shown =
-                    seen_shown || replied(Some(&lane)) || replied(Some(&format!("{lane}-lane")));
-            }
+                let slug = slug.trim_end_matches('-');
+                (!slug.is_empty()).then(|| format!("lane-{slug}"))
+            };
+            let lanes = [lane(&m.author.to_lowercase()), lane(&asks::name(&m.author))];
+            seen_shown = seen_shown || lanes.iter().flatten().any(|r| replied(Some(r)));
             if seen_shown {
                 known.insert(key, *at);
             }
