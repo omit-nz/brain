@@ -300,6 +300,26 @@ impl Activity {
         Ok(())
     }
 
+    /// The last commit known clean in the copy at `copy`, as owner-run recorded it.
+    pub fn checked(&self, copy: &str) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT checked FROM copies WHERE copy = ?1", [copy], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    /// Records `commit` as the last known clean in the copy at `copy`.
+    pub fn set_checked(&self, copy: &str, commit: &str) -> anyhow::Result<()> {
+        self.conn.execute(
+            "INSERT INTO copies(copy, checked) VALUES (?1, ?2)
+             ON CONFLICT(copy) DO UPDATE SET checked = excluded.checked",
+            params![copy, commit],
+        )?;
+        Ok(())
+    }
+
     /// Each room's newest run, by room.
     pub fn last_runs(&self) -> anyhow::Result<Vec<Run>> {
         let mut st = self.conn.prepare(

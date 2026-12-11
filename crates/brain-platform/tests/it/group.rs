@@ -12,13 +12,14 @@ fn process_groups_are_unsupported_here() {
 }
 
 #[test]
-fn same_tree_tells_a_folder_from_a_file() {
+fn tree_tells_a_folder_from_a_file() {
     let dir = tempfile::tempdir().unwrap();
     let (a, b) = (dir.path().join("a"), dir.path().join("b"));
     std::fs::create_dir_all(&a).unwrap();
     std::fs::create_dir_all(b.join("x")).unwrap();
     std::fs::write(a.join("x"), "").unwrap();
-    assert!(!brain_platform::fs::same_tree(&a, &b).unwrap());
+    let tree = brain_platform::fs::tree;
+    assert_ne!(tree(&a).unwrap(), tree(&b).unwrap());
 }
 
 #[cfg(unix)]
@@ -32,7 +33,7 @@ mod unix {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
-    use brain_platform::fs::{copy_tree, create_private, same_tree};
+    use brain_platform::fs::{copy_tree, create_private, tree};
     use brain_platform::group::{Ended, Group, detach, resolve, start_time, stop_group};
 
     const GRACE: Duration = Duration::from_millis(300);
@@ -249,13 +250,21 @@ mod unix {
     }
 
     #[test]
-    fn same_tree_reads_a_missing_side() {
+    fn tree_reads_a_missing_folder_and_never_follows_a_link() {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = (dir.path().join("a"), dir.path().join("b"));
-        assert!(same_tree(&a, &b).unwrap());
+        assert_eq!(tree(&a).unwrap(), None);
         fs::create_dir(&b).unwrap();
-        assert!(!same_tree(&a, &b).unwrap());
-        assert!(!same_tree(&b, &a).unwrap());
+        fs::write(b.join("x"), "x").unwrap();
+        let held = tree(&b).unwrap();
+        symlink(&b, &a).unwrap();
+        assert_ne!(tree(&a).unwrap(), held);
+        fs::remove_file(&a).unwrap();
+        fs::create_dir(&a).unwrap();
+        fs::write(a.join("x"), "x").unwrap();
+        assert_eq!(tree(&a).unwrap(), held);
+        fs::set_permissions(a.join("x"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_ne!(tree(&a).unwrap(), held);
     }
 
     #[test]
@@ -292,24 +301,24 @@ mod unix {
     }
 
     #[test]
-    fn same_tree_sees_bytes_modes_and_names() {
+    fn tree_sees_bytes_modes_and_names() {
         let dir = tempfile::tempdir().unwrap();
         let a = hooks(dir.path());
         let b = dir.path().join("b");
         copy_tree(&a, &b).unwrap();
-        assert!(same_tree(&a, &b).unwrap());
+        assert_eq!(tree(&a).unwrap(), tree(&b).unwrap());
         fs::write(b.join("notes"), "wordz\n").unwrap();
-        assert!(!same_tree(&a, &b).unwrap());
+        assert_ne!(tree(&a).unwrap(), tree(&b).unwrap());
         copy_tree(&a, &b).unwrap();
         set_mode(&b.join("pre-commit"), 0o644);
-        assert!(!same_tree(&a, &b).unwrap());
+        assert_ne!(tree(&a).unwrap(), tree(&b).unwrap());
         copy_tree(&a, &b).unwrap();
         fs::write(b.join("extra"), "").unwrap();
-        assert!(!same_tree(&a, &b).unwrap());
+        assert_ne!(tree(&a).unwrap(), tree(&b).unwrap());
         copy_tree(&a, &b).unwrap();
         fs::remove_file(b.join("notes")).unwrap();
         fs::create_dir(b.join("notes")).unwrap();
-        assert!(!same_tree(&a, &b).unwrap());
+        assert_ne!(tree(&a).unwrap(), tree(&b).unwrap());
     }
 
     #[test]

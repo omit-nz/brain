@@ -10,9 +10,11 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use anyhow::{Context, ensure};
+use brain_index::activity::Activity;
 use brain_index::owners::Owner;
 use brain_platform::fs::{
-    Privacy, copy_tree, create_dir_private, is_folder, remove, remove_any, same_tree, write_atomic,
+    Entry, Privacy, copy_tree, create_dir_private, is_folder, remove, remove_any, tree,
+    write_atomic,
 };
 use brain_platform::process::spawn_alone;
 use sha2::{Digest, Sha256};
@@ -240,6 +242,8 @@ pub struct Ready {
     /// The repository's own hooks folder inside its checkout, relative to its top, and whether
     /// the person committed it.
     hooks: Option<(String, bool)>,
+    /// Each hooks folder owner-run put in the copy: what it put there, where from, and where.
+    put: Vec<(Option<Vec<Entry>>, PathBuf, PathBuf)>,
     /// The folders brain owns above the copy, whose files an agent reads from its parents.
     above: Vec<PathBuf>,
 }
@@ -256,7 +260,7 @@ impl Ready {
 
 /// Makes or puts back `o`'s copy and checks it, before the command starts. A failure's text is
 /// the line the log gets.
-pub fn ready(data: &Path, o: &Owner, log: &mut File) -> anyhow::Result<Ready> {
+pub fn ready(data: &Path, o: &Owner, activity: &Activity, log: &mut File) -> anyhow::Result<Ready> {
     let repo = repo_of(&o.folder)?;
     ensure!(
         repo.common == o.repo,
@@ -273,18 +277,21 @@ pub fn ready(data: &Path, o: &Owner, log: &mut File) -> anyhow::Result<Ready> {
     let head = top(&[&"rev-parse", &"--verify", &"HEAD^{commit}"])?
         .trim()
         .to_string();
+    // A run may leave its copy, or its room's folder, a link: the link goes, never what it names.
+    if let Some(link) = link_above(&copy) {
+        remove_any(link)?;
+    }
     if fs::symlink_metadata(copy.join(".git")).is_ok() && !sound(&copy)? {
         remove_any(&copy)?;
     }
-    // A copy without the files kept beside it was left part-made: it is made again.
-    if is_folder(&copy.join(".git"))
-        && beside(&copy, "config").is_file()
-        && beside(&copy, "checked").is_file()
-    {
-        for nested in nested_gits(&copy)? {
-            remove_any(&nested)?;
-            writeln!(log, "removed {} from the copy", nested.display())?;
-        }
+    let key = copy.to_string_lossy().into_owned();
+    // A copy without its config kept beside it or a clean commit on record was left part-made:
+    // it is made again.
+    let known = activity
+        .checked(&key)?
+        .filter(|_| is_folder(&copy.join(".git")) && beside(&copy, "config").is_file());
+    let checked = if let Some(known) = known {
+        known
     } else {
         remove_any(&copy)?;
         create_dir_private(copy.parent().context("the copy has no folder")?)?;
@@ -316,18 +323,23 @@ pub fn ready(data: &Path, o: &Owner, log: &mut File) -> anyhow::Result<Ready> {
             &beside(&copy, "config"),
             &fs::read(copy.join(".git/config"))?,
         )?;
-        keep(&beside(&copy, "checked"), head.as_bytes())?;
         keep(
             &beside(&copy, "repo"),
             repo.top.as_os_str().as_encoded_bytes(),
         )?;
-    }
+        head.clone()
+    };
     // A run can write the config kept beside its copy, so only the keys a clone writes are read
     // back from it, and attributes that could name a filter are not kept.
     keep(&copy.join(".git/config"), &base(&path, &copy)?)?;
     remove_any(&copy.join(".git/info/attributes"))?;
+    for nested in nested_gits(&path, &copy)? {
+        remove_any(&copy.join(&nested))?;
+        writeln!(log, "removed {nested} from the copy")?;
+    }
     let in_copy = |args: &[&dyn AsRef<OsStr>]| out(&path, &copy, args);
-    copy_tree(&repo.common.join("hooks"), &copy.join(".git/hooks"))?;
+    let mut sources = vec![(repo.common.join("hooks"), copy.join(".git/hooks"))];
+    copy_tree(&sources[0].0, &sources[0].1)?;
     let local = |key: &str| answer(&path, &repo.top, &[&"config", &"--local", &"--get", &key]);
     let mut hooks = None;
     if let Some(set) = local("core.hooksPath")? {
@@ -343,7 +355,7 @@ pub fn ready(data: &Path, o: &Owner, log: &mut File) -> anyhow::Result<Ready> {
                 let tracked = !top(&[&"ls-files", &"--", &rel])?.is_empty();
                 if !tracked {
                     copy_tree(&repo.top.join(&rel), &copy.join(&rel))?;
-                    copy_tree(&repo.top.join(&rel), &beside(&copy, "hookspath"))?;
+                    sources.push((repo.top.join(&rel), copy.join(&rel)));
                 }
                 in_copy(&[&"config", &"core.hooksPath", &rel])?;
                 hooks = Some((rel, tracked));
@@ -358,13 +370,15 @@ pub fn ready(data: &Path, o: &Owner, log: &mut File) -> anyhow::Result<Ready> {
             in_copy(&[&"config", &key, &value])?;
         }
     }
-    copy_tree(&copy.join(".git/hooks"), &beside(&copy, "hooks"))?;
+    let put = sources
+        .into_iter()
+        .map(|(from, to)| Ok((tree(&to)?, from, to)))
+        .collect::<io::Result<_>>()?;
     let mut r = Ready {
         cwd: PathBuf::new(),
         wrote: fs::read(copy.join(".git/config"))?,
-        checked: fs::read_to_string(beside(&copy, "checked"))?
-            .trim()
-            .to_string(),
+        checked,
+        put,
         top: repo.top.clone(),
         room: o.room.clone(),
         above: copy
@@ -413,7 +427,7 @@ pub fn ready(data: &Path, o: &Owner, log: &mut File) -> anyhow::Result<Ready> {
             writeln!(log, "the copy stayed on {at}: it is not clean")?;
         }
     }
-    keep(&beside(&r.copy, "checked"), r.checked.as_bytes())?;
+    activity.set_checked(&key, &r.checked)?;
     r.cwd = r.copy.join(o.folder.strip_prefix(&r.top)?);
     ensure!(
         is_folder(&r.cwd) && !holds_link_to(&r.copy, &r.cwd),
@@ -430,9 +444,21 @@ fn holds_link_to(top: &Path, below: &Path) -> bool {
         .any(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink()))
 }
 
-/// Whether the copy's `.git` is a real folder of its own: no file pointing elsewhere, no
-/// `commondir` and no link anywhere in it.
+/// The highest link among the copy, its room's folder and `<data>/owners/trees`, the folders a
+/// run can reach from its own.
+fn link_above(copy: &Path) -> Option<&Path> {
+    copy.ancestors()
+        .take(3)
+        .filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink()))
+        .last()
+}
+
+/// Whether the copy's `.git` is a real folder of its own, reached through no link: no file
+/// pointing elsewhere, no `commondir` and no link anywhere in it.
 fn sound(copy: &Path) -> io::Result<bool> {
+    if link_above(copy).is_some() {
+        return Ok(false);
+    }
     let git = copy.join(".git");
     let meta = match fs::symlink_metadata(&git) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
@@ -457,63 +483,78 @@ fn is_git(name: &OsStr) -> bool {
     name.to_str().is_some_and(|n| fold(n) == ".git")
 }
 
-/// Every `.git` below the copy's top: a nested repository, or a file sending git elsewhere.
-fn nested_gits(copy: &Path) -> io::Result<Vec<PathBuf>> {
-    fn walk(dir: &Path, found: &mut Vec<PathBuf>) -> io::Result<()> {
+/// Every `.git` below the copy's top, relative to it: a nested repository, or a file sending git
+/// elsewhere. One in a wholly ignored folder hides nothing the copy could commit, so an installed
+/// dependency's checkout is left alone.
+fn nested_gits(path: &OsStr, copy: &Path) -> anyhow::Result<Vec<String>> {
+    fn walk(dir: &Path, skip: &[PathBuf], found: &mut Vec<PathBuf>) -> io::Result<()> {
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
+            if skip.contains(&entry.path()) {
+                continue;
+            }
             if is_git(&entry.file_name()) {
                 found.push(entry.path());
             } else if entry.file_type()?.is_dir() {
-                walk(&entry.path(), found)?;
+                walk(&entry.path(), skip, found)?;
             }
         }
         Ok(())
     }
+    let status = out(
+        path,
+        copy,
+        &[
+            &"status",
+            &"-z",
+            &"--porcelain",
+            &"--ignored=matching",
+            &"--untracked-files=normal",
+        ],
+    )?;
+    let skip: Vec<PathBuf> = status
+        .split('\0')
+        .filter_map(|e| e.strip_prefix("!! ")?.strip_suffix('/'))
+        .map(|d| copy.join(d))
+        .chain([copy.join(".git")])
+        .collect();
     let mut found = Vec::new();
-    for entry in fs::read_dir(copy)? {
-        let entry = entry?;
-        if !is_git(&entry.file_name()) && entry.file_type()?.is_dir() {
-            walk(&entry.path(), &mut found)?;
-        }
-    }
-    Ok(found)
+    walk(copy, &skip, &mut found)?;
+    Ok(found
+        .iter()
+        .filter_map(|p| p.strip_prefix(copy).ok())
+        .map(|p| p.display().to_string())
+        .collect())
 }
 
 /// Puts back the copy's config and hooks as owner-run wrote them, and removes its attributes and
-/// any repository nested in it: whether anything had to be. A `.git` that is no longer sound is an error, so
-/// nothing more runs in it.
-pub fn restore(r: &Ready) -> anyhow::Result<bool> {
+/// any repository nested in it: what had to be, by name. A `.git` that is no longer sound is an
+/// error, so nothing more runs in it.
+pub fn restore(r: &Ready) -> anyhow::Result<Vec<String>> {
     ensure!(
         sound(&r.copy)?,
         "the copy's git folder was changed; the next run makes the copy again"
     );
-    // A run may rewrite the clean commit kept beside its copy; the one read before it stands.
-    keep(&beside(&r.copy, "checked"), r.checked.as_bytes())?;
-    let mut changed = false;
-    for nested in nested_gits(&r.copy)? {
-        remove_any(&nested)?;
-        changed = true;
-    }
+    let mut changed = Vec::new();
     let config = r.copy.join(".git/config");
     if fs::read(&config).ok().as_deref() != Some(&r.wrote[..]) {
         keep(&config, &r.wrote)?;
-        changed = true;
+        changed.push("the copy's git config".to_string());
     }
     let attributes = r.copy.join(".git/info/attributes");
     if fs::symlink_metadata(&attributes).is_ok() {
         remove_any(&attributes)?;
-        changed = true;
+        changed.push("the copy's git attributes".to_string());
     }
-    let mut kept = vec![(beside(&r.copy, "hooks"), r.copy.join(".git/hooks"))];
-    if let Some((rel, false)) = &r.hooks {
-        kept.push((beside(&r.copy, "hookspath"), r.copy.join(rel)));
-    }
-    for (saved, live) in kept {
-        if !same_tree(&saved, &live)? {
-            copy_tree(&saved, &live)?;
-            changed = true;
+    for (put, from, live) in &r.put {
+        if tree(live)? != *put {
+            copy_tree(from, live)?;
+            changed.push(format!("the hooks in {}", live.display()));
         }
+    }
+    for nested in nested_gits(&r.path, &r.copy)? {
+        remove_any(&r.copy.join(&nested))?;
+        changed.push(nested);
     }
     Ok(changed)
 }
@@ -650,9 +691,9 @@ pub fn undo(r: &Ready) -> anyhow::Result<()> {
 }
 
 /// Records the copy's branch as clean, after a run that passed: the commit it points at.
-pub fn passed(r: &Ready) -> anyhow::Result<String> {
+pub fn passed(r: &Ready, activity: &Activity) -> anyhow::Result<String> {
     let tip = tip(r)?.context("the copy's branch is gone")?;
-    keep(&beside(&r.copy, "checked"), tip.as_bytes())?;
+    activity.set_checked(&r.copy.to_string_lossy(), &tip)?;
     Ok(tip)
 }
 

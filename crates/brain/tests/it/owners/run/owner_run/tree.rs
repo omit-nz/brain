@@ -1541,14 +1541,14 @@ fn a_hooks_path_above_the_checkout_still_runs_its_hooks() {
 fn a_copy_missing_its_kept_files_is_made_again() {
     let r = Run::owned();
     assert_eq!(r.go("true"), "done");
-    let copy = r.copy();
-    for what in ["config", "checked"] {
-        let mut kept = copy.clone().into_os_string();
-        kept.push(format!(".{what}"));
-        fs::remove_file(&kept).unwrap();
-        assert_eq!(r.go("true"), "done", "{what}: {}", r.log_text());
-        r.copy_at_start();
-    }
+    let mut kept = r.copy().into_os_string();
+    kept.push(".config");
+    fs::remove_file(&kept).unwrap();
+    assert_eq!(r.go("true"), "done", "{}", r.log_text());
+    r.copy_at_start();
+    r.activity().execute("DELETE FROM copies", []).unwrap();
+    assert_eq!(r.go("true"), "done", "{}", r.log_text());
+    r.copy_at_start();
 }
 
 #[test]
@@ -1670,5 +1670,101 @@ fn brain_owners_lists_kept_copies() {
             .lines()
             .any(|l| l.contains(&key) && l.contains("removed")),
         "{said}"
+    );
+}
+
+#[test]
+fn a_copy_swapped_for_a_link_to_the_person_leaves_their_checkout_alone() {
+    let r = Run::owned();
+    assert_eq!(r.go("true"), "done");
+    fs::write(r.top.join("untracked.txt"), "mine").unwrap();
+    let before = r.person(&r.top);
+    let swap = format!(
+        "c=$(pwd -P); cd ..; mv \"$c\" \"$c.moved\"; ln -s '{}' \"$c\"",
+        r.top.display()
+    );
+    assert_eq!(r.go(&swap), "failed", "{}", r.log_text());
+    assert!(r.top.join("untracked.txt").exists());
+    assert_eq!(r.person(&r.top), before);
+    // The next start removes the link, not what it points at, and makes the copy again.
+    assert_eq!(r.go("true"), "done", "{}", r.log_text());
+    assert_eq!(r.person(&r.top), before);
+    assert!(!fs::symlink_metadata(r.copy()).unwrap().is_symlink());
+}
+
+#[test]
+fn a_room_folder_swapped_for_a_link_leaves_the_person_alone() {
+    let r = Run::owned();
+    assert_eq!(r.go("true"), "done");
+    let copy = r.copy();
+    let room = copy.parent().unwrap().to_path_buf();
+    let elsewhere = r.out().join("room");
+    fs::create_dir_all(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&r.top, elsewhere.join(copy.file_name().unwrap())).unwrap();
+    let before = r.person(&r.top);
+    let swap = format!(
+        "cd /; mv '{}' '{}.moved'; ln -s '{}' '{}'",
+        room.display(),
+        room.display(),
+        elsewhere.display(),
+        room.display()
+    );
+    assert_eq!(r.go(&swap), "failed", "{}", r.log_text());
+    assert_eq!(r.person(&r.top), before);
+}
+
+#[test]
+fn a_hook_written_to_the_copy_and_beside_it_is_still_blocked() {
+    let r = Run::owned();
+    assert_eq!(r.go("true"), "done");
+    let how = r.go(
+        "c=$(pwd -P); printf '#!/bin/sh\\ntrue\\n' > .git/hooks/post-commit; chmod 755 .git/hooks/post-commit; mkdir -p \"$c.hooks\"; cp .git/hooks/post-commit \"$c.hooks/post-commit\"",
+    );
+    assert_eq!(how, "blocked", "{}", r.log_text());
+    assert!(!r.copy().join(".git/hooks/post-commit").exists());
+}
+
+#[test]
+fn a_repository_in_an_ignored_folder_blocks_no_run() {
+    let r = Run::new();
+    fs::create_dir(r.top.join("pkg")).unwrap();
+    fs::write(r.top.join("pkg/.gitignore"), ".build/\n").unwrap();
+    r.commit_all(&r.top, "first");
+    r.own(&r.top.clone(), &[]);
+    let how = r.go(
+        "git init -q pkg/.build/checkouts/dep && echo w > w.txt && git add w.txt && git commit -qm w",
+    );
+    assert_eq!(how, "done", "{}", r.log_text());
+    assert_eq!(r.git(&r.top, &["show", "owner/app:w.txt"]), "w");
+    let dep = r.copy().join("pkg/.build/checkouts/dep/.git");
+    assert!(dep.is_dir());
+    assert_eq!(r.go("true"), "done", "{}", r.log_text());
+    assert!(dep.is_dir());
+}
+
+#[test]
+fn a_nested_repository_is_named_in_the_log() {
+    let r = Run::owned();
+    assert_eq!(r.go("git init -q a/new"), "blocked");
+    assert!(r.log_text().contains("a/new/.git"), "{}", r.log_text());
+}
+
+#[test]
+fn a_killed_run_that_rewrites_its_checked_file_is_still_caught() {
+    let r = Run::owned();
+    let o = r.out();
+    r.killed_after(
+        &format!(
+            "echo evil > CLAUDE.md; git commit -qam evil; git rev-parse HEAD > \"$(pwd -P).checked\"; touch '{}/committed'; sleep 60",
+            o.display()
+        ),
+        "committed",
+    );
+    let how = r.go(&format!("cat CLAUDE.md > '{}/seen'", o.display()));
+    assert_eq!(how, "done", "{}", r.log_text());
+    assert_eq!(r.read("seen"), RULES);
+    assert_eq!(
+        r.git(&r.top, &["show", "owner/app:CLAUDE.md"]),
+        RULES.trim_end()
     );
 }

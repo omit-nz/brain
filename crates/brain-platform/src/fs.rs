@@ -381,40 +381,37 @@ fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether `a` and `b` hold the same names, and each file the same bytes and mode; two missing
-/// folders are the same. A link is a difference: a copy made by `copy_tree` holds none.
-pub fn same_tree(a: &Path, b: &Path) -> io::Result<bool> {
-    let meta = |p: &Path| match fs::symlink_metadata(p) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        found => found.map(Some),
-    };
-    let (ma, mb) = match (meta(a)?, meta(b)?) {
-        (Some(ma), Some(mb)) => (ma, mb),
-        (ma, mb) => return Ok(ma.is_none() && mb.is_none()),
-    };
-    if ma.is_dir() && mb.is_dir() {
-        let names = |p: &Path| -> io::Result<Vec<_>> {
-            let mut names = fs::read_dir(p)?
+/// One name below a folder, by its path there: its kind, and a file's mode and bytes.
+pub type Entry = (PathBuf, fs::FileType, Option<(fs::Permissions, Vec<u8>)>);
+
+/// What `path` holds, to compare with what it holds later: itself and every name below it,
+/// sorted, a link by its kind alone, never followed; `None` when it is missing.
+pub fn tree(path: &Path) -> io::Result<Option<Vec<Entry>>> {
+    fn add(path: &Path, rel: PathBuf, found: &mut Vec<Entry>) -> io::Result<()> {
+        let meta = fs::symlink_metadata(path)?;
+        let kind = meta.file_type();
+        let file = if kind.is_file() {
+            Some((meta.permissions(), fs::read(path)?))
+        } else {
+            None
+        };
+        found.push((rel.clone(), kind, file));
+        if kind.is_dir() {
+            let mut names = fs::read_dir(path)?
                 .map(|e| e.map(|e| e.file_name()))
                 .collect::<io::Result<Vec<_>>>()?;
             names.sort();
-            Ok(names)
-        };
-        let here = names(a)?;
-        if here != names(b)? {
-            return Ok(false);
-        }
-        for name in here {
-            if !same_tree(&a.join(&name), &b.join(&name))? {
-                return Ok(false);
+            for name in names {
+                add(&path.join(&name), rel.join(&name), found)?;
             }
         }
-        return Ok(true);
+        Ok(())
     }
-    Ok(ma.is_file()
-        && mb.is_file()
-        && ma.permissions() == mb.permissions()
-        && fs::read(a)? == fs::read(b)?)
+    let mut found = Vec::new();
+    match add(path, PathBuf::new(), &mut found) {
+        Err(e) if e.kind() == ErrorKind::NotFound && found.is_empty() => Ok(None),
+        done => done.map(|()| Some(found)),
+    }
 }
 
 /// Moves `rel` under `archive_dir`, keeping its relative path and adding `-1`, `-2` on a clash.

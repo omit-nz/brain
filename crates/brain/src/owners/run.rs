@@ -94,7 +94,7 @@ fn once(
             stop: &stop,
         };
         startable(&owner)?;
-        let ready = tree::ready(&dirs.data, &owner, log)?;
+        let ready = tree::ready(&dirs.data, &owner, &activity, log)?;
         let env = env(&owner.env, tree::env(&dirs.data, room)?);
         let (how, exit) = match run.command(&owner, &ready, env, log)? {
             Ended::Exited(Some(0)) => {
@@ -107,17 +107,16 @@ fn once(
             Ended::TimedOut => (How::TimedOut, None),
             Ended::Stopped => (How::Failed, None),
         };
-        let found = if tree::restore(&ready)? {
-            vec!["the copy's git config or hooks".to_string()]
-        } else {
-            tree::protected_changes(&ready)?
-        };
+        let mut found = tree::restore(&ready)?;
+        if found.is_empty() {
+            found = tree::protected_changes(&ready)?;
+        }
         if !found.is_empty() {
             tree::undo(&ready)?;
             writeln!(log, "blocked, undone: {}", found.join(", "))?;
             return Ok((How::Blocked, exit));
         }
-        let tip = tree::passed(&ready)?;
+        let tip = tree::passed(&ready, &activity)?;
         if matches!(how, How::Done | How::Unseen) && !tree::bring_back(&ready, &tip)? {
             activity.kept(id, &ready.copy.to_string_lossy(), super::bytes(&ready.copy))?;
         }

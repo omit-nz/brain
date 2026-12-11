@@ -1546,6 +1546,10 @@ impl Server {
                 !start.is_empty(),
                 "start is needed: the whole command, its program first, with {{prompt}} where brain puts its prompt"
             );
+            ensure!(
+                !start.iter().any(|arg| arg.contains('\0')),
+                "start holds a NUL, which no program can be given"
+            );
             let path = std::env::var_os("PATH").unwrap_or_default();
             let program = group::resolve(&start[0], &path).map_err(|e| match e.kind() {
                 std::io::ErrorKind::InvalidInput => anyhow::anyhow!(
@@ -1561,6 +1565,13 @@ impl Server {
             let mut env = a.env.unwrap_or_default();
             if let Some(key) = env.keys().find(|k| owners::brain_key(k)) {
                 bail!("{key} is a key brain sets for a run itself; leave it out of env");
+            }
+            if let Some(key) = env
+                .iter()
+                .find(|(k, v)| k.is_empty() || k.contains(['=', '\0']) || v.contains('\0'))
+                .map(|(k, _)| k)
+            {
+                bail!("env {key:?} cannot be set: a key is a name without = or NUL, and no value holds a NUL");
             }
             if !env.contains_key("PATH")
                 && let Ok(path) = std::env::var("PATH")

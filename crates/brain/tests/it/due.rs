@@ -477,7 +477,12 @@ mod owners {
         let log = data(&h).join("owners/app.log");
         for said in [due(&h), command(&h)] {
             let l = line(&said, "Owner of app: last run failed at ");
-            assert!(l.ends_with(&format!("; see {}.", log.display())), "{l}");
+            let end = if cfg!(unix) {
+                "."
+            } else {
+                "; declare the owner again."
+            };
+            assert!(l.ends_with(&format!("; see {}{end}", log.display())), "{l}");
         }
         assert_eq!(json(&h)["owners"][0]["room"], "app");
         // A run going now is not one that ended.
@@ -587,10 +592,12 @@ mod owners {
         ran(&h, "app", "failed", 60, None);
         let l = line(&due(&h), "Owner of app: last run failed at ");
         assert!(l.ends_with("; declare the owner again."), "{l}");
-        // A program still there gets no such end.
-        seed_owner(&h, "site", "keeper", "keeper");
-        ran(&h, "site", "failed", 60, None);
-        let l = line(&due(&h), "Owner of site: last run failed at ");
-        assert!(!l.contains("declare"), "{l}");
+        // A program still there gets no such end; brain finds no program off unix.
+        if cfg!(unix) {
+            seed_owner(&h, "site", "keeper", "keeper");
+            ran(&h, "site", "failed", 60, None);
+            let l = line(&due(&h), "Owner of site: last run failed at ");
+            assert!(!l.contains("declare"), "{l}");
+        }
     }
 }

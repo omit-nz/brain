@@ -56,11 +56,16 @@ pub(crate) fn seed_owner(h: &Home, room: &str, reader: &str, key: &str) {
             name_key: key.into(),
             folder: PathBuf::from("/work/app"),
             repo: PathBuf::from("/work/app/.git"),
-            start: vec!["/bin/echo".into()],
+            start: vec![echo()],
             env: Default::default(),
             declared: "2026-12-11T08:00:00Z".parse().unwrap(),
         })
         .unwrap();
+}
+
+/// `/bin/echo` as brain resolves a program, canonical: `/bin` is a link on Linux.
+fn echo() -> String {
+    fs::canonicalize("/bin/echo").map_or("/bin/echo".into(), |p| p.display().to_string())
 }
 
 fn declaration(room: &str, folder: &Path) -> Value {
@@ -311,6 +316,26 @@ mod run {
         args["as"] = json!("Robin");
         let said = refused(&mut m, &h, args);
         assert!(said.contains("your own name"), "{said}");
+    }
+
+    #[test]
+    fn room_own_refuses_what_no_run_could_start_with() {
+        let (h, _daemon, _repo, top) = ready();
+        let mut m = Mcp::start(&h);
+        let mut args = declaration("app", &top);
+        args["start"] = json!(["/bin/echo", "a\0b"]);
+        assert!(refused(&mut m, &h, args).contains("NUL"));
+        for env in [
+            json!({"A": "1\0x"}),
+            json!({"A\0": "1"}),
+            json!({"A=B": "1"}),
+            json!({"": "1"}),
+        ] {
+            let mut args = declaration("app", &top);
+            args["env"] = env;
+            let said = refused(&mut m, &h, args);
+            assert!(said.contains("env"), "{said}");
+        }
     }
 
     #[test]

@@ -335,6 +335,17 @@ fn a_kept_run_is_marked() {
 }
 
 #[test]
+fn a_copys_clean_commit_is_kept_per_copy() {
+    let (_dir, a) = activity();
+    assert_eq!(a.checked("/c").unwrap(), None);
+    a.set_checked("/c", "one").unwrap();
+    a.set_checked("/d", "two").unwrap();
+    a.set_checked("/c", "three").unwrap();
+    assert_eq!(a.checked("/c").unwrap().as_deref(), Some("three"));
+    assert_eq!(a.checked("/d").unwrap().as_deref(), Some("two"));
+}
+
+#[test]
 fn two_begins_at_once_never_both_pass_a_limit() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("activity.db");

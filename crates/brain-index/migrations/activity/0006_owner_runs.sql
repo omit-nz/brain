@@ -16,3 +16,10 @@ CREATE TABLE runs (
     leader_start TEXT
 );
 CREATE INDEX runs_by_room ON runs(room, started);
+
+-- The last commit known clean in each owner's copy, by the copy's path: kept here and not beside
+-- the copy, where a run that is killed could leave its own.
+CREATE TABLE copies (
+    copy TEXT PRIMARY KEY,
+    checked TEXT NOT NULL
+);
