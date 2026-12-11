@@ -18,7 +18,7 @@ Tried with Codex CLI 0.175.0 signed in to ChatGPT: asked a question without nami
 
 You need a ChatGPT plan that allows a custom MCP server. OpenAI's help page names Business, Enterprise and Edu, and in a Business workspace only an owner or admin can add one. This was tried on Business, in the web app, and on no other plan.
 
-ChatGPT runs on OpenAI's servers, so it reaches brain through OpenAI's [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). `tunnel-client`, OpenAI's program, runs on your computer and connects out, so nothing on your computer is open to the internet. It does serve a status and log page to your own computer only.
+ChatGPT runs on OpenAI's servers, so it reaches brain through OpenAI's [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). `tunnel-client`, OpenAI's program, runs on your computer and connects out, so nothing on your computer is open to the internet. It does serve a status and log page, with no sign in.
 
 1. On platform.openai.com, under organization settings, make a tunnel and link it to your ChatGPT workspace.
 2. Make an API key set to Restricted, with Tunnels: Read and Use, and nothing else.
@@ -35,10 +35,10 @@ ChatGPT runs on OpenAI's servers, so it reaches brain through OpenAI's [Secure M
      --control-plane.tunnel-id tunnel_... \
      --control-plane.api-key "file:$HOME/.openai-tunnel-key" \
      --mcp.command "'$HOME/.local/bin/brain' mcp --door other" \
-     --health.listen-addr 127.0.0.1:0
+     --health.unix-socket "$HOME/.openai-tunnel.sock"
    ```
 
-   Without the last line the status page sits on port 8080.
+   Keep the last line: it puts that page on a file only your user can connect to. Without it the page sits on port 8080, where any program or user on the computer can read it and change the log level.
 
 4. In ChatGPT, under Plugins, add a custom MCP server. Choose Tunnel, pick yours, set authentication to none, and leave it unpublished.
 5. Under Settings, Personalization, Custom instructions, add this below anything already there:

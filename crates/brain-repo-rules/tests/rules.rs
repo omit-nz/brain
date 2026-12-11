@@ -1767,3 +1767,24 @@ fn people_are_asked_before_a_model_loads() {
     ));
     assert!(!people_before_prepare("runtime::prepare(&dirs)?;"));
 }
+
+/// Each `tunnel-client run` a page gives, up to the end of its code block.
+fn tunnel_commands(page: &str) -> Vec<&str> {
+    page.split("tunnel-client run")
+        .skip(1)
+        .filter_map(|rest| rest.split_once("```").map(|(command, _)| command))
+        .filter(|command| command.contains("--control-plane.tunnel-id"))
+        .collect()
+}
+
+/// `tunnel-client` serves a status page with no sign in, on a port unless it is given a socket.
+#[test]
+fn a_documented_tunnel_opens_no_port() {
+    let page = fs::read_to_string(root().join("docs/other-tools.md")).unwrap();
+    let commands = tunnel_commands(&page);
+    assert!(!commands.is_empty(), "the page gives no tunnel command");
+    for command in commands {
+        assert!(command.contains("--health.unix-socket"), "{command}");
+        assert!(!command.contains("--health.listen-addr"), "{command}");
+    }
+}
