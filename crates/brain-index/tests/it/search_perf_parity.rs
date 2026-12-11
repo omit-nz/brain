@@ -12,7 +12,7 @@ use brain_index::{HashEmbedder, Hit, Index, Query, Scope, is_gap};
 use brain_note::sharing::Sharing;
 use brain_note::{Disclosure, Kind, Place};
 use jiff::civil::Date;
-use ll_core::embed::EmbeddingProvider;
+use ll_core::embed::{EmbeddingProvider, ModelConfig};
 use ll_core::scoring::{
     FtsConfig, FusionWeights, add_weighted_rrf, dot_product, try_fts_bm25_query,
 };
@@ -1011,4 +1011,209 @@ fn search_pipeline_matches_reference_scoring_on_seeded_corpus() {
     let reached = hold_to_reference(&f, &idx, "everything shared");
     assert!(reached.shared_only > 0);
     hold_to_reference(&f, &cold, "another index, everything shared");
+}
+
+fn plain_query(text: &str, scope: Scope) -> Query<'_> {
+    Query {
+        text,
+        limit: 300,
+        kinds: None,
+        scope,
+        rerank: false,
+        include_rooms: false,
+        today: TODAY,
+    }
+}
+
+fn found_paths(idx: &Index, scope: Scope, provider: &HashEmbedder) -> Vec<String> {
+    let found = idx.search(&plain_query("quince plan", scope), Some(provider));
+    found.unwrap().hits.into_iter().map(|h| h.path).collect()
+}
+
+/// A damaged vector is a note not yet embedded: search skips it and carries on, the next pass
+/// counts it pending and writes it again, and the 200 notes a tie keeps are the first by path.
+#[test]
+fn zero_copy_vector_scan_skips_and_heals_corrupt_blobs_and_preserves_ties() {
+    let f = Fixture::new();
+    for i in 0..230 {
+        f.put(
+            &format!("tied/s{i:03}.md"),
+            "# Tied\n\ntied copy of the quince plan\n",
+        );
+    }
+    f.put("healthy.md", "# Healthy\n\nseparate concept\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share_all();
+    let p = HashEmbedder::new(384);
+    idx.embed_pending(&p, 300, crate::today()).unwrap();
+    assert_eq!(idx.stats().unwrap().pending, 0);
+    let want: Vec<String> = (0..200).map(|i| format!("tied/s{i:03}.md")).collect();
+    for scope in [Scope::Mine, Scope::SharedOnly] {
+        assert_eq!(found_paths(&idx, scope, &p), want, "{scope:?}");
+    }
+
+    const TIED_HASH: &str = "(SELECT text_hash FROM notes WHERE path = 'tied/s000.md')";
+    let clean: Vec<u8> = f
+        .sql()
+        .query_row(
+            &format!("SELECT data FROM vectors WHERE text_hash = {TIED_HASH}"),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(clean.len(), 384 * 4);
+    for damage in [
+        "substr(data, 1, 1533)",
+        "substr(data, 1, 1532)",
+        "'not-a-blob'",
+        // Text as long as the blob it stands in for.
+        "hex(zeroblob(768))",
+    ] {
+        f.sql()
+            .execute(
+                &format!("UPDATE vectors SET data = {damage} WHERE text_hash = {TIED_HASH}"),
+                [],
+            )
+            .unwrap();
+        for scope in [Scope::Mine, Scope::SharedOnly] {
+            let got = found_paths(&idx, scope, &p);
+            assert!(
+                got.contains(&"healthy.md".to_string()),
+                "{damage} {scope:?}"
+            );
+        }
+        // The skipped vector gives its notes no place in the vector lane: they score on words only.
+        let q = plain_query("quince plan", Scope::Mine);
+        let score_of = |hits: Vec<brain_index::Hit>| {
+            hits.into_iter()
+                .find(|h| h.path == "tied/s000.md")
+                .map(|h| h.score)
+        };
+        let hybrid = score_of(idx.search(&q, Some(&p)).unwrap().hits);
+        let words = score_of(idx.search(&q, None).unwrap().hits);
+        assert!(words.is_some());
+        assert_eq!(hybrid, words, "{damage}");
+        idx.embed_batch(&p, 0, crate::today()).unwrap();
+        assert_eq!(idx.stats().unwrap().pending, 230, "{damage}");
+        let out = idx.embed_pending(&p, 300, crate::today()).unwrap();
+        assert!(out.done >= 1, "{damage}");
+        assert_eq!(idx.stats().unwrap().pending, 0, "{damage}");
+        for scope in [Scope::Mine, Scope::SharedOnly] {
+            assert_eq!(found_paths(&idx, scope, &p), want, "{damage} {scope:?}");
+        }
+        f.sql()
+            .execute(
+                &format!("UPDATE vectors SET data = ?1 WHERE text_hash = {TIED_HASH}"),
+                [&clean],
+            )
+            .unwrap();
+    }
+}
+
+/// `HashEmbedder::new(64)` and `HashEmbedder::new(384)` share the model id "hash", so a vector
+/// of one width stands under the name of the other until a pass counts it pending.
+#[test]
+fn dim_change_marks_notes_pending_and_converges_to_zero() {
+    let f = Fixture::new();
+    for (i, word) in ["orchard", "kiln", "ledger", "harvest", "boiler"]
+        .iter()
+        .enumerate()
+    {
+        f.put(&format!("n{i}.md"), &format!("the {word} note\n"));
+    }
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    idx.embed_pending(&HashEmbedder::new(64), 10, crate::today())
+        .unwrap();
+    assert_eq!(idx.stats().unwrap().pending, 0);
+
+    let wide = HashEmbedder::new(384);
+    idx.embed_batch(&wide, 1, crate::today()).unwrap();
+    assert_eq!(idx.stats().unwrap().pending, 4);
+    idx.embed_pending(&wide, 10, crate::today()).unwrap();
+    assert_eq!(idx.stats().unwrap().pending, 0);
+    let q = plain_query("kiln", Scope::Mine);
+    let hits = idx.search(&q, Some(&wide)).unwrap().hits;
+    assert_eq!(hits[0].path, "n1.md");
+}
+
+/// An embedder whose vectors are not the width it declares.
+struct Misdeclared {
+    config: ModelConfig,
+}
+
+impl EmbeddingProvider for Misdeclared {
+    fn embed_batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+        Ok(texts.iter().map(|_| vec![0.25; 16]).collect())
+    }
+
+    fn config(&self) -> &ModelConfig {
+        &self.config
+    }
+}
+
+#[test]
+fn provider_dim_mismatch_fails_loud_and_never_loops() {
+    let f = Fixture::new();
+    f.put("a.md", "the quince plan\n");
+    f.put("b.md", "the kiln glaze\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let bad = Misdeclared {
+        config: ModelConfig::new("misdeclared".into(), 384, 512),
+    };
+    let out = idx.embed_pending(&bad, 10, crate::today()).unwrap();
+    assert_eq!(out.done, 0);
+    assert!(out.stopped.is_some());
+    let stored: i64 = f
+        .sql()
+        .query_row(
+            "SELECT count(*) FROM vectors WHERE model = 'misdeclared'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, 0);
+}
+
+/// An embedder that gets the first vector of a batch right and the rest short, which the check
+/// `ll-core` makes on the first vector alone does not see.
+struct ShortAfterFirst {
+    config: ModelConfig,
+}
+
+impl EmbeddingProvider for ShortAfterFirst {
+    fn embed_batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+        Ok((0..texts.len())
+            .map(|i| vec![0.25; if i == 0 { 384 } else { 16 }])
+            .collect())
+    }
+
+    fn config(&self) -> &ModelConfig {
+        &self.config
+    }
+}
+
+#[test]
+fn a_short_vector_after_the_first_of_a_batch_is_never_stored() {
+    let f = Fixture::new();
+    f.put("a.md", "the quince plan\n");
+    f.put("b.md", "the kiln glaze\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let short = ShortAfterFirst {
+        config: ModelConfig::new("short".into(), 384, 512),
+    };
+    let out = idx.embed_pending(&short, 10, crate::today()).unwrap();
+    assert_eq!((out.done, out.failed), (2, 0));
+    let wrong: i64 = f
+        .sql()
+        .query_row(
+            "SELECT count(*) FROM vectors WHERE model = 'short' AND length(data) != 384 * 4",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(wrong, 0);
 }

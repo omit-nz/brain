@@ -179,6 +179,10 @@ fn embed(provider: &dyn EmbeddingProvider, texts: &[String]) -> anyhow::Result<V
     if vecs.len() != texts.len() {
         bail!("{} vectors for {} texts", vecs.len(), texts.len());
     }
+    let dim = provider.config().dim;
+    if let Some(v) = vecs.iter().find(|v| v.len() != dim) {
+        bail!("a vector of {} dimensions from a model of {dim}", v.len());
+    }
     Ok(vecs)
 }
 
@@ -276,13 +280,15 @@ impl Index {
     ) -> anyhow::Result<Embedded> {
         let model = provider.config().model_id.clone();
         let mut out = Embedded::default();
-        // Search reads only this model's vectors, so a note with none of its own is pending.
+        // Search reads only this model's vectors, so a note with none of its own is pending, and
+        // so is one whose vector is not a blob of this model's width: search skips it.
         self.conn.execute(
             "UPDATE notes SET embedded = 0
              WHERE embedded = 1 AND NOT EXISTS (
                  SELECT 1 FROM vectors v
-                 WHERE v.model = ?1 AND v.recipe = ?2 AND v.text_hash = notes.text_hash)",
-            params![model, RECIPE],
+                 WHERE v.model = ?1 AND v.recipe = ?2 AND v.text_hash = notes.text_hash
+                   AND typeof(v.data) = 'blob' AND length(v.data) = ?3)",
+            params![model, RECIPE, provider.config().dim as i64 * 4],
         )?;
         self.conn.execute(
             "INSERT INTO meta(key, value) VALUES ('model', ?1)

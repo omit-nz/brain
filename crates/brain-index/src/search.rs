@@ -2,7 +2,8 @@
 //! by weighted reciprocal rank; the cross-encoder reranks the top when asked. A shared-only search
 //! reads every lane through `shared_notes`, so a private note never takes a place in the results.
 
-use std::collections::{HashMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::Context;
@@ -11,7 +12,7 @@ use jiff::civil::Date;
 use ll_core::embed::EmbeddingProvider;
 use ll_core::rerank::rerank;
 use ll_core::scoring::{
-    FtsConfig, FusionWeights, add_weighted_rrf, dot_product, fts_escape_or, try_fts_bm25_query,
+    FtsConfig, FusionWeights, add_weighted_rrf, fts_escape_or, try_fts_bm25_query,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -289,6 +290,96 @@ fn best(fused: HashMap<String, f64>, n: usize) -> Vec<(String, f64)> {
     best
 }
 
+/// The dot product of `query` with the little-endian `f32`s of `blob`, summed as
+/// `ll_core::scoring::dot_product` sums them. A blob of any other length is not a vector of this
+/// model, and has no score.
+pub(crate) fn dot_le_bytes(query: &[f32], blob: &[u8]) -> Option<f32> {
+    if blob.len() != query.len() * 4 {
+        return None;
+    }
+    Some(
+        query
+            .iter()
+            .zip(blob.as_chunks::<4>().0)
+            .map(|(&q, b)| q * f32::from_le_bytes(*b))
+            .sum(),
+    )
+}
+
+/// A path and its score, ordered so the worst of a pool is the greatest: the lowest score, and of
+/// equal scores the last path.
+struct WorstFirst {
+    score: f32,
+    path: String,
+}
+
+impl Ord for WorstFirst {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .score
+            .total_cmp(&self.score)
+            .then_with(|| self.path.cmp(&other.path))
+    }
+}
+
+impl PartialOrd for WorstFirst {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for WorstFirst {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for WorstFirst {}
+
+/// The `cap` best of the scored paths pushed, one entry for each path: what sorting them all and
+/// cutting gives, without keeping the rest. A path is copied only once it makes the pool.
+struct TopPool {
+    cap: usize,
+    heap: BinaryHeap<WorstFirst>,
+}
+
+impl TopPool {
+    fn new(cap: usize) -> TopPool {
+        TopPool {
+            cap,
+            heap: BinaryHeap::with_capacity(cap + 1),
+        }
+    }
+
+    fn push(&mut self, score: f32, path: &str) {
+        if self.heap.len() >= self.cap {
+            let Some(worst) = self.heap.peek() else {
+                return;
+            };
+            let better = score
+                .total_cmp(&worst.score)
+                .then_with(|| worst.path.as_str().cmp(path));
+            if better != Ordering::Greater {
+                return;
+            }
+            self.heap.pop();
+        }
+        self.heap.push(WorstFirst {
+            score,
+            path: path.to_owned(),
+        });
+    }
+
+    /// Best first, equal scores by path.
+    fn into_sorted(self) -> Vec<(String, f32)> {
+        self.heap
+            .into_sorted_vec()
+            .into_iter()
+            .map(|w| (w.path, w.score))
+            .collect()
+    }
+}
+
 fn snippet(body: &str) -> String {
     let flat = body.split_whitespace().collect::<Vec<_>>().join(" ");
     match flat.char_indices().nth(SNIPPET_CHARS) {
@@ -432,25 +523,27 @@ impl Index {
 
         if let Some(provider) = provider {
             let qv = provider.embed_query(text)?;
-            let mut st = self.conn.prepare(&format!(
+            let mut st = self.conn.prepare_cached(&format!(
                 "SELECT n.path, v.data FROM vectors v JOIN {items} n ON n.text_hash = v.text_hash
                  WHERE v.model = ?1 AND v.recipe = ?2"
             ))?;
-            let mut scored: Vec<(String, f32)> = st
-                .query_map(params![provider.config().model_id, RECIPE], |r| {
-                    let data: Vec<u8> = r.get(1)?;
-                    let v: Vec<f32> = data
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|b| f32::from_le_bytes(*b))
-                        .collect();
-                    Ok((r.get(0)?, dot_product(&qv, &v)))
-                })?
-                .collect::<Result<_, _>>()?;
+            let mut rows = st.query(params![provider.config().model_id, RECIPE])?;
+            let mut top = TopPool::new(POOL);
+            while let Some(r) = rows.next()? {
+                // A vector that is not this model's width, or not a blob, is a note not yet
+                // embedded: the next embed pass finds it pending and writes it again.
+                let Some(score) = r
+                    .get_ref(1)?
+                    .as_blob()
+                    .ok()
+                    .and_then(|b| dot_le_bytes(&qv, b))
+                else {
+                    continue;
+                };
+                top.push(score, r.get_ref(0)?.as_str()?);
+            }
             // Copies of a text tie here too, and go by path like every other tie.
-            scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            scored.truncate(POOL);
+            let scored = top.into_sorted();
             add_weighted_rrf(
                 &mut fused,
                 weights.vec,
@@ -772,5 +865,63 @@ mod tests {
         let fused: HashMap<String, f64> = (0..40).map(|i| (format!("n{i:02}.md"), 0.5)).collect();
         let kept: Vec<String> = best(fused, 3).into_iter().map(|(p, _)| p).collect();
         assert_eq!(kept, ["n00.md", "n01.md", "n02.md"]);
+    }
+
+    #[test]
+    fn dot_le_bytes_matches_ll_core_dot_product_bit_for_bit() {
+        let unit = |f: fn(f32) -> f32, k: f32| -> Vec<f32> {
+            let v: Vec<f32> = (0..384).map(|i| f(i as f32 * k) / 15.0).collect();
+            let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+            v.into_iter().map(|x| x / norm).collect()
+        };
+        let q = unit(f32::sin, 0.137);
+        let v = unit(f32::cos, 0.271);
+        let blob: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+        assert_eq!(
+            dot_le_bytes(&q, &blob).unwrap().to_bits(),
+            ll_core::scoring::dot_product(&q, &v).to_bits()
+        );
+    }
+
+    #[test]
+    fn dot_le_bytes_returns_none_on_mismatched_and_non_multiple_of_4_blobs() {
+        let q = vec![1.0_f32, 0.0, 0.0, 0.0];
+        let valid: Vec<u8> = q.iter().flat_map(|x| x.to_le_bytes()).collect();
+        assert!(dot_le_bytes(&q, &valid).is_some());
+        let mut unaligned = valid.clone();
+        unaligned.extend_from_slice(&[0xDE, 0xAD, 0xBE]);
+        assert_eq!(dot_le_bytes(&q, &unaligned), None);
+        assert_eq!(dot_le_bytes(&q, &valid[..12]), None);
+        let mut longer = valid;
+        longer.extend_from_slice(&0.0_f32.to_le_bytes());
+        assert_eq!(dot_le_bytes(&q, &longer), None);
+    }
+
+    #[test]
+    fn top_pool_matches_full_sort_with_ties_and_nans() {
+        let mut rows: Vec<(String, f32)> = (0..500)
+            .rev()
+            .map(|i| {
+                let score = match i {
+                    17 => f32::NAN,
+                    42 => -0.0,
+                    43 => 0.0,
+                    _ => ((i % 25) as f32) * 0.04,
+                };
+                (format!("n{i:03}.md"), score)
+            })
+            .collect();
+        let mut top = TopPool::new(POOL);
+        for (p, s) in &rows {
+            top.push(*s, p);
+        }
+        rows.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        rows.truncate(POOL);
+        let got = top.into_sorted();
+        assert_eq!(got.len(), rows.len());
+        for (g, w) in got.iter().zip(&rows) {
+            assert_eq!(g.0, w.0);
+            assert_eq!(g.1.to_bits(), w.1.to_bits());
+        }
     }
 }
