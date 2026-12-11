@@ -291,12 +291,36 @@ fn an_emptied_hours_db_is_restored_by_the_writer() {
     assert_seeded_present(dir.path());
 }
 
-#[test]
-fn a_copy_marks_hours_kept_from_before_copies() {
+/// The state a removal in the documented order leaves for a moment: copies and marker gone,
+/// `hours.db` still there. Whoever looks at it then must not write the marker back, or the record
+/// the removal takes next reads as lost and comes back fresh.
+fn seeded_hours_with_marker_removed() -> TempDir {
     let dir = seeded_hours();
     fs::remove_file(dir.path().join("hours.made")).unwrap();
+    dir
+}
+
+#[test]
+fn an_open_of_hours_already_there_writes_no_marker() {
+    let dir = seeded_hours_with_marker_removed();
+    drop(Hours::open_in(dir.path(), tz()).unwrap());
+    assert!(!dir.path().join("hours.made").exists());
+}
+
+#[test]
+fn ready_for_hours_already_there_writes_no_marker() {
+    let dir = seeded_hours_with_marker_removed();
+    assert_eq!(ready(dir.path(), now()).unwrap(), None);
+    assert!(!dir.path().join("hours.made").exists());
+}
+
+#[test]
+fn a_copy_of_hours_already_there_writes_no_marker_and_its_copy_shows_them_kept() {
+    let dir = seeded_hours_with_marker_removed();
     assert!(copy_today(dir.path(), day(0)).unwrap());
-    assert!(dir.path().join("hours.made").exists());
+    assert!(!dir.path().join("hours.made").exists());
+    fs::remove_file(dir.path().join("hours.db")).unwrap();
+    assert!(brain_hours::lost(dir.path()));
 }
 
 /// A client taken off the list leaves no word of its own in a copy, not even in a page SQLite
@@ -561,4 +585,30 @@ fn a_copy_not_due_waits_for_nothing() {
     writer.execute_batch("BEGIN IMMEDIATE").unwrap();
     assert!(!copy_today(dir.path(), day(0)).unwrap());
     writer.execute_batch("COMMIT").unwrap();
+}
+
+/// What a background look finds after a removal in the documented order: no marker, no copies, no
+/// record. Only a person's door makes hours again, never `open_existing`.
+#[test]
+fn open_existing_makes_no_hours_where_there_are_none() {
+    let dir = TempDir::new().unwrap();
+    assert!(Hours::open_existing(dir.path()).unwrap().is_none());
+    assert!(!dir.path().join("hours.db").exists());
+    assert!(!dir.path().join("hours.made").exists());
+
+    let kept = seeded_hours();
+    fs::remove_file(kept.path().join("hours.made")).unwrap();
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(kept.path().join(format!("hours.db{end}")));
+    }
+    assert!(Hours::open_existing(kept.path()).unwrap().is_none());
+    assert!(!kept.path().join("hours.db").exists());
+    assert!(!kept.path().join("hours.made").exists());
+}
+
+#[test]
+fn open_existing_opens_the_hours_that_are_there() {
+    let dir = seeded_hours();
+    let hours = Hours::open_existing(dir.path()).unwrap().unwrap();
+    assert_eq!(hours.switch().unwrap(), Switch::On);
 }

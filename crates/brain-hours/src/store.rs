@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use anyhow::{Context, bail};
 use brain_index::copies::{self, Copied, Restored};
 use brain_index::db::{self, Durability};
 use brain_index::files;
-use brain_platform::fs::{Privacy, remove, write_atomic};
+use brain_platform::fs::{Privacy, create_dir_private, create_new, remove, write_atomic};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -42,11 +43,12 @@ impl fmt::Display for Restoring {
 
 impl std::error::Error for Restoring {}
 
-/// Says hours were kept here, so a missing `hours.db` is lost, not yet made.
+/// Says hours were kept here, so a missing `hours.db` is lost, not yet made. Only the open that
+/// made `hours.db` writes it: one written after looking at a file that is there would outlive the
+/// removal that follows, which takes the marker before the record, and read the removed record as
+/// lost.
 fn mark_made(data: &Path) -> anyhow::Result<()> {
-    if !data.join(files::HOURS_MADE).exists() {
-        write_atomic(data, Path::new(files::HOURS_MADE), b"", Privacy::Private)?;
-    }
+    write_atomic(data, Path::new(files::HOURS_MADE), b"", Privacy::Private)?;
     Ok(())
 }
 
@@ -80,7 +82,6 @@ pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
         open()
     })?;
     drop(held);
-    mark_made(data)?;
     Ok(made)
 }
 
@@ -97,9 +98,6 @@ pub fn ready(data: &Path, now: Timestamp) -> anyhow::Result<Option<Restored>> {
     let path = data.join(FILE);
     if lost(data) {
         db::clear(&path)?;
-    }
-    if path.is_file() {
-        mark_made(data)?;
     }
     copies::move_unreadable_aside(data, FILE, now)?;
     if path.is_file() || !had(data) {
@@ -141,13 +139,36 @@ impl Hours {
         if lost(data) {
             return Err(Restoring.into());
         }
+        create_dir_private(data)?;
+        // Made exclusively, so only the open that makes the record marks it.
+        let made = match create_new(data, Path::new(FILE), b"", Privacy::Private) {
+            Ok(()) => true,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
+            Err(e) => return Err(e.into()),
+        };
         let conn = db::open(&path, MIGRATIONS, Durability::Full)?;
-        mark_made(data)?;
+        if made {
+            mark_made(data)?;
+        }
         Ok(Hours {
             conn,
             data: data.to_path_buf(),
             tz,
         })
+    }
+
+    /// `open`, for a record that must already be there: `None`, and nothing made, when it is not,
+    /// so a person who removed their hours never has them made again by a look in the background.
+    pub fn open_existing(data: &Path) -> anyhow::Result<Option<Hours>> {
+        if lost(data) {
+            return Err(Restoring.into());
+        }
+        let conn = db::open_existing(&data.join(FILE), MIGRATIONS, Durability::Full)?;
+        Ok(conn.map(|conn| Hours {
+            conn,
+            data: data.to_path_buf(),
+            tz: TimeZone::system(),
+        }))
     }
 
     /// Adds a client, or updates one with this id.

@@ -74,7 +74,17 @@ pub fn open(
     };
     create_dir_private(dir)?;
     ensure_private_file(dir, Path::new(name))?;
-    let mut conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+    settle(conn, path, migrations, durability)
+}
+
+/// What `open` does with a database it has open: pragmas, then the schema brought up to date.
+fn settle(
+    mut conn: Connection,
+    path: &Path,
+    migrations: &Migrations,
+    durability: Durability,
+) -> anyhow::Result<Connection> {
     conn.pragma_update(None, "busy_timeout", BUSY_MS as i64)?;
     use_wal(&conn)?;
     let sync = match durability {
@@ -94,16 +104,32 @@ pub fn open(
     Ok(conn)
 }
 
-/// `open`, for a database that must already exist: `None`, and nothing made, when it does not.
+/// `open`, for a database that must already exist: `None`, and nothing made, when it does not,
+/// even when it goes between a look and the open: SQLite is told not to make it.
 pub fn open_existing(
     path: &Path,
     migrations: &Migrations,
     durability: Durability,
 ) -> anyhow::Result<Option<Connection>> {
-    if !path.is_file() {
-        return Ok(None);
+    LazyLock::force(&STARTED);
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = match Connection::open_with_flags(path, flags) {
+        Ok(conn) => conn,
+        Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::CannotOpen) => {
+            return Ok(None);
+        }
+        Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
+    };
+    // `open` makes a file owner-only; one that is there already is tightened, never made.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        match std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
     }
-    open(path, migrations, durability).map(Some)
+    settle(conn, path, migrations, durability).map(Some)
 }
 
 /// Opens the database at `path` read and write as it is: it is never made, migrated or switched
