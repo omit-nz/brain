@@ -14,7 +14,7 @@ use ll_core::rerank::rerank;
 use ll_core::scoring::{
     FtsConfig, FusionWeights, add_weighted_rrf, fts_escape_or, try_fts_bm25_query,
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 
 use crate::Index;
 use crate::embed::RECIPE;
@@ -201,6 +201,14 @@ mod tokenizer {
     }
 }
 
+/// What a search read, for the tests that hold it to reading no more than it must.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct SearchProbes {
+    pub(crate) hydration_queries: usize,
+    pub(crate) hydrated_rows: usize,
+}
+
 /// The hashes of a question and of a note's text as the cross-encoder is given them.
 type Pair = ([u8; 32], [u8; 32]);
 
@@ -212,6 +220,9 @@ pub struct Scores {
     /// Each pair's score, and whether it was asked for since `keep_asked`.
     held: HashMap<Pair, (f64, bool)>,
     scored: usize,
+    /// A model that would not load: it scores nothing, whatever is asked.
+    #[cfg(test)]
+    force_empty: bool,
 }
 
 impl Scores {
@@ -234,9 +245,16 @@ impl Scores {
             .filter(|&i| !self.held.contains_key(&keys[i]))
             .collect();
         let unscored: Vec<(String, String)> = new.iter().map(|&i| docs[i].clone()).collect();
-        for r in rerank(text, &unscored, unscored.len()) {
-            self.held.insert(keys[new[r.index]], (r.score, false));
-            self.scored += 1;
+        // Nothing to ask is nothing to load the model for.
+        if !unscored.is_empty() {
+            #[cfg(test)]
+            if self.force_empty {
+                return Vec::new();
+            }
+            for r in rerank(text, &unscored, unscored.len()) {
+                self.held.insert(keys[new[r.index]], (r.score, false));
+                self.scored += 1;
+            }
         }
         let mut order: Vec<(usize, f64)> = keys
             .iter()
@@ -391,16 +409,20 @@ fn snippet(body: &str) -> String {
 /// Moves a room's posts after its best one below every other hit, in order: a room is one
 /// conversation, and its talk about a thing must not bury the note that records it.
 fn one_post_per_room(hits: &mut Vec<Hit>) {
+    one_post_per_room_by(hits, |h| h.path.as_str());
+}
+
+/// `one_post_per_room` for anything that has a path.
+fn one_post_per_room_by<T>(items: &mut Vec<T>, path_of: impl Fn(&T) -> &str) {
     let mut rooms = HashSet::new();
-    let (first, rest): (Vec<Hit>, Vec<Hit>) = std::mem::take(hits).into_iter().partition(|h| {
-        let room = h
-            .path
+    let (first, rest): (Vec<T>, Vec<T>) = std::mem::take(items).into_iter().partition(|item| {
+        let room = path_of(item)
             .strip_prefix("rooms/")
             .and_then(|p| p.split_once('/'));
         room.is_none_or(|(room, _)| rooms.insert(room.to_owned()))
     });
-    *hits = first;
-    hits.extend(rest);
+    *items = first;
+    items.extend(rest);
 }
 
 fn stem(path: &str) -> String {
@@ -445,7 +467,7 @@ impl Index {
         }
         // Decided on what the person typed, never on a topic cut out of it below.
         let short = is_topic(&text);
-        let (mut found, judged) = self.judged(&text, short, q, provider, &[], scores)?;
+        let (mut found, judged, tail) = self.judged(&text, short, q, provider, &[], scores)?;
         // Asking for the latest: the topic is also asked on its own, since a question's framing
         // can leave every note under the floor, and the answer is ordered by date.
         if found.reranked
@@ -454,7 +476,7 @@ impl Index {
             if let Some(topic) = topic {
                 // The whole question may have found a note the topic alone ranks too low to
                 // judge, as in a long note about many things, so those are judged on it too.
-                let (about, _) = self.judged(&topic, short, q, provider, &judged, scores)?;
+                let (about, ..) = self.judged(&topic, short, q, provider, &judged, scores)?;
                 if about.reranked {
                     for hit in about.hits {
                         if !found.hits.iter().any(|h| h.path == hit.path) {
@@ -477,14 +499,16 @@ impl Index {
             &mut found.hits
         };
         one_post_per_room(shown);
-        self.mark_overtaken(shown, q)?;
+        self.mark_overtaken(shown, &tail, q)?;
         shown.truncate(q.limit);
         Ok(found)
     }
 
     /// Every hit for `text`, ranked, and judged by the cross-encoder when the query asks, with the
     /// paths it judged: the top of the ranking and each of `also`. A `short` search also keeps the
-    /// judged notes `holding_all` of `text`.
+    /// judged notes `holding_all` of `text`. Only the top `limit` hits, and at least `RERANK_TOP`,
+    /// are read from the index; the score of each pooled note left below them comes last, for a
+    /// note that overtakes a hit to be read when it is needed.
     fn judged(
         &self,
         text: &str,
@@ -493,7 +517,7 @@ impl Index {
         provider: Option<&dyn EmbeddingProvider>,
         also: &[String],
         scores: &mut Scores,
-    ) -> anyhow::Result<(Found, Vec<String>)> {
+    ) -> anyhow::Result<(Found, Vec<String>, HashMap<String, f64>)> {
         let mut found = Found {
             hits: Vec::new(),
             near: Vec::new(),
@@ -561,17 +585,40 @@ impl Index {
             add_weighted_rrf(&mut fused, weights.ppr, ranked.into_iter());
         }
 
-        let mut hits = Vec::new();
-        for (path, score) in best(fused, POOL) {
-            hits.extend(self.hit(items, path, score, q)?);
+        let need = q.limit.max(RERANK_TOP);
+        let mut candidates = best(fused, POOL);
+        if let Some(kinds) = q.kinds {
+            candidates = self.filter_kinds(items, candidates, kinds)?;
         }
+        if !q.rerank {
+            one_post_per_room_by(&mut candidates, |(p, _)| p.as_str());
+        }
+        let tail = candidates.split_off(candidates.len().min(need));
+        let mut asked = candidates.clone();
+        if q.rerank {
+            for path in also {
+                if !asked.iter().any(|(p, _)| p == path) {
+                    asked.push((path.clone(), 0.0));
+                }
+            }
+        }
+        let mut by_path: HashMap<String, Hit> = self
+            .hits_batch(items, &asked, q)?
+            .into_iter()
+            .map(|h| (h.path.clone(), h))
+            .collect();
+        let mut hits: Vec<Hit> = candidates
+            .iter()
+            .filter_map(|(p, _)| by_path.get(p).cloned())
+            .collect();
 
         let mut judged = Vec::new();
+        let mut tail_scores = HashMap::new();
         if q.rerank {
             let mut pool = hits[..hits.len().min(RERANK_TOP)].to_vec();
             for path in also {
                 if !pool.iter().any(|h| h.path == *path) {
-                    pool.extend(self.hit(items, path.clone(), 0.0, q)?);
+                    pool.extend(by_path.get(path).cloned());
                 }
             }
             let docs: Vec<(String, String)> = pool
@@ -601,11 +648,40 @@ impl Index {
                 found.near = close.take(NEAR).collect();
                 hits = answers;
                 found.reranked = true;
+            } else {
+                // A room's posts go below every other hit, as in an unreranked search, so a note
+                // behind more posts than are read is not left out.
+                let mut all = candidates;
+                all.extend(tail);
+                one_post_per_room_by(&mut all, |(p, _)| p.as_str());
+                let tail = all.split_off(all.len().min(need));
+                let moved: Vec<(String, f64)> = all
+                    .iter()
+                    .filter(|(p, _)| !by_path.contains_key(p))
+                    .cloned()
+                    .collect();
+                by_path.extend(
+                    self.hits_batch(items, &moved, q)?
+                        .into_iter()
+                        .map(|h| (h.path.clone(), h)),
+                );
+                hits = all
+                    .iter()
+                    .filter_map(|(p, score)| {
+                        by_path.get(p).map(|h| Hit {
+                            score: *score,
+                            ..h.clone()
+                        })
+                    })
+                    .collect();
+                tail_scores = tail.into_iter().collect();
             }
+        } else {
+            tail_scores = tail.into_iter().collect();
         }
 
         found.hits = hits;
-        Ok((found, judged))
+        Ok((found, judged, tail_scores))
     }
 
     /// The paths in the scope's view holding the two rarest words of `text` that name something,
@@ -695,64 +771,99 @@ impl Index {
         Ok(paths.collect::<Result<_, _>>()?)
     }
 
-    /// The note at `path` as a hit, when the scope's view holds it and the query takes its kind.
-    fn hit(
+    /// The candidates the scope's view holds a note of a kind in `kinds` for, in their order.
+    fn filter_kinds(
         &self,
         items: &str,
-        path: String,
-        score: f64,
-        q: &Query<'_>,
-    ) -> anyhow::Result<Option<Hit>> {
+        candidates: Vec<(String, f64)>,
+        kinds: &[Kind],
+    ) -> anyhow::Result<Vec<(String, f64)>> {
+        let paths: Vec<&str> = candidates.iter().map(|(p, _)| p.as_str()).collect();
         let mut st = self.conn.prepare_cached(&format!(
-            "SELECT n.note, n.title, n.kind, {}, c.body, n.place, k.first_seen,
+            "SELECT n.path, n.kind FROM {items} n
+             WHERE n.path IN (SELECT value FROM json_each(?1))"
+        ))?;
+        let rows = st.query_map([serde_json::to_string(&paths)?], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut allowed = HashSet::new();
+        for row in rows {
+            let (path, kind) = row?;
+            if kinds.contains(&Kind::parse(&kind)) {
+                allowed.insert(path);
+            }
+        }
+        Ok(candidates
+            .into_iter()
+            .filter(|(p, _)| allowed.contains(p))
+            .collect())
+    }
+
+    /// The notes at the paths of `scored` as hits with the score beside each, in its order, in one
+    /// query: those the scope's view holds and the query takes the kind of. A path the view does
+    /// not hold is not a hit; any other failure is an error.
+    fn hits_batch(
+        &self,
+        items: &str,
+        scored: &[(String, f64)],
+        q: &Query<'_>,
+    ) -> anyhow::Result<Vec<Hit>> {
+        let paths: Vec<&str> = scored.iter().map(|(p, _)| p.as_str()).collect();
+        let mut st = self.conn.prepare_cached(&format!(
+            "SELECT n.path, n.note, n.title, n.kind, {}, c.body, n.place, k.first_seen,
                     k.changed, k.told_said
              FROM {items} n JOIN known k ON k.id = n.id JOIN notes_content c ON c.id = n.id
              {}
-             WHERE n.path = ?1",
+             WHERE n.path IN (SELECT value FROM json_each(?1))",
             sharing::EFFECTIVE,
             sharing::join_vault()
         ))?;
-        let row = st
-            .query_row([&path], |r| {
-                Ok((
-                    crate::record_id(r, 0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, Option<String>>(7)?,
-                    r.get::<_, Option<String>>(8)?,
-                ))
-            })
-            .optional()?;
-        // A path the view does not hold is not a hit; any other failure is an error.
-        let Some((note, title, kind, disclosure, body, place, first_seen, changed, dates)) = row
-        else {
-            return Ok(None);
-        };
-        let kind = Kind::parse(&kind);
-        if q.kinds.is_some_and(|ks| !ks.contains(&kind)) {
-            return Ok(None);
+        let mut rows = st.query([serde_json::to_string(&paths)?])?;
+        let by_score: HashMap<&str, f64> = scored.iter().map(|(p, s)| (p.as_str(), *s)).collect();
+        let mut found = HashMap::new();
+        #[cfg(test)]
+        let mut read = 0;
+        while let Some(r) = rows.next()? {
+            #[cfg(test)]
+            {
+                read += 1;
+            }
+            let kind = Kind::parse(&r.get::<_, String>(3)?);
+            if q.kinds.is_some_and(|ks| !ks.contains(&kind)) {
+                continue;
+            }
+            let path: String = r.get(0)?;
+            let body: String = r.get(5)?;
+            let changed: Option<String> = r.get(8)?;
+            let dates: Option<String> = r.get(9)?;
+            found.insert(
+                path.clone(),
+                Hit {
+                    note: crate::record_id(r, 1)?,
+                    title: r.get(2)?,
+                    kind,
+                    disclosure: Disclosure::parse(&r.get::<_, String>(4)?),
+                    place: Place::parse(&r.get::<_, String>(6)?),
+                    score: by_score[path.as_str()],
+                    snippet: snippet(&body),
+                    body,
+                    changed: changed.as_deref().map(str::parse).transpose()?,
+                    first_seen: r.get::<_, String>(7)?.parse()?,
+                    said: recent::said(dates.as_deref(), q.today),
+                    overtaken_by: None,
+                    older_than: None,
+                    added: false,
+                    path,
+                },
+            );
         }
-        Ok(Some(Hit {
-            note,
-            path,
-            title,
-            kind,
-            disclosure: Disclosure::parse(&disclosure),
-            place: Place::parse(&place),
-            score,
-            snippet: snippet(&body),
-            body,
-            changed: changed.as_deref().map(str::parse).transpose()?,
-            first_seen: first_seen.parse()?,
-            said: recent::said(dates.as_deref(), q.today),
-            overtaken_by: None,
-            older_than: None,
-            added: false,
-        }))
+        #[cfg(test)]
+        {
+            let mut probes = self.probes.borrow_mut();
+            probes.hydration_queries += 1;
+            probes.hydrated_rows += read;
+        }
+        Ok(scored.iter().filter_map(|(p, _)| found.remove(p)).collect())
     }
 
     /// Every note as far as a declaration can name it, `seen` when `view` holds it.
@@ -779,7 +890,12 @@ impl Index {
     /// Marks each hit within the limit that another note corrects or supersedes, and lists that
     /// note directly above it: from further down the search's own hits when it is one of them, or
     /// added when the hit it overtakes was itself judged.
-    fn mark_overtaken(&self, hits: &mut Vec<Hit>, q: &Query<'_>) -> anyhow::Result<()> {
+    fn mark_overtaken(
+        &self,
+        hits: &mut Vec<Hit>,
+        tail_scores: &HashMap<String, f64>,
+        q: &Query<'_>,
+    ) -> anyhow::Result<()> {
         let items = config(q).items_table;
         let declares: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM notes
@@ -802,18 +918,31 @@ impl Index {
             hits[i].overtaken_by = Some(by.to_string());
             hits[i].older_than = None;
             let listed = hits.iter().position(|h| h.path == by);
+            let below = listed.is_none() && tail_scores.contains_key(by);
             // Nothing to do when it is already above, or when it would be added over a hit the
-            // search never judged. Each is raised once, so a ring of declarations ends.
-            let settled = listed.map_or(hits[i].added, |at| at < i);
+            // search never judged. A hit ranked below those read is not added: it is the search's
+            // own, as if it were listed. Each is raised once, so a ring of declarations ends.
+            let settled = match listed {
+                Some(at) => at < i,
+                None => !below && hits[i].added,
+            };
             if settled || !raised.insert(by) {
                 i += 1;
                 continue;
             }
             let over = match listed {
                 Some(at) => Some(hits.remove(at)),
-                None => self
-                    .hit(items, by.to_string(), hits[i].score, q)?
-                    .map(|h| Hit { added: true, ..h }),
+                None => match tail_scores.get(by) {
+                    Some(&score) => self
+                        .hits_batch(items, &[(by.to_string(), score)], q)?
+                        .into_iter()
+                        .next(),
+                    None => self
+                        .hits_batch(items, &[(by.to_string(), hits[i].score)], q)?
+                        .into_iter()
+                        .next()
+                        .map(|h| Hit { added: true, ..h }),
+                },
             };
             // The one just placed here is looked at next: it may be overtaken in turn.
             match over {
@@ -859,6 +988,11 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::{self, Durability};
+    use crate::files;
+    use brain_note::Vault;
+    use brain_platform::clock::{Clock, SystemClock};
+    use brain_platform::fs::{Privacy, write_atomic};
 
     #[test]
     fn notes_the_rankings_score_the_same_go_by_path() {
@@ -922,6 +1056,214 @@ mod tests {
         for (g, w) in got.iter().zip(&rows) {
             assert_eq!(g.0, w.0);
             assert_eq!(g.1.to_bits(), w.1.to_bits());
+        }
+    }
+
+    /// A vault and an index of their own in two temporary folders, as the integration tests'
+    /// fixture makes them, for the tests that look at what a search reads.
+    struct TestIndex {
+        vault: tempfile::TempDir,
+        data: tempfile::TempDir,
+    }
+
+    impl TestIndex {
+        fn new() -> TestIndex {
+            TestIndex {
+                vault: tempfile::tempdir().unwrap(),
+                data: tempfile::tempdir().unwrap(),
+            }
+        }
+
+        fn put(&self, rel: &str, text: &str) {
+            write_atomic(
+                self.vault.path(),
+                Path::new(rel),
+                text.as_bytes(),
+                Privacy::Normal,
+            )
+            .unwrap();
+        }
+
+        fn index(&self) -> Index {
+            let store = crate::store::MIGRATIONS;
+            drop(
+                db::open(
+                    &self.data.path().join(files::STORE),
+                    store,
+                    Durability::Full,
+                )
+                .unwrap(),
+            );
+            let index = db::INDEX_MIGRATIONS;
+            drop(
+                db::open(
+                    &self.data.path().join(files::INDEX),
+                    index,
+                    Durability::Normal,
+                )
+                .unwrap(),
+            );
+            Index::open(self.data.path()).unwrap()
+        }
+
+        fn pass(&self, idx: &mut Index) {
+            let vault = Vault::open(self.vault.path()).unwrap();
+            idx.reindex(&vault, SystemClock.now()).unwrap();
+        }
+    }
+
+    fn query(text: &str) -> Query<'_> {
+        Query {
+            text,
+            limit: 5,
+            kinds: None,
+            scope: Scope::Mine,
+            rerank: false,
+            include_rooms: false,
+            today: SystemClock.today(),
+        }
+    }
+
+    #[test]
+    fn hits_batch_hydrates_in_one_query_capped_at_limit_max_rerank_top() {
+        let t = TestIndex::new();
+        for i in 0..80 {
+            t.put(&format!("n{i:02}.md"), "cobalt glaze\n");
+        }
+        let mut idx = t.index();
+        t.pass(&mut idx);
+        let found = idx.search(&query("cobalt"), None).unwrap();
+        assert_eq!(found.hits.len(), 5);
+        let probes = idx.probes.borrow();
+        assert_eq!(probes.hydration_queries, 1);
+        assert_eq!(probes.hydrated_rows, RERANK_TOP);
+    }
+
+    /// Holds the model's score for `title` and `body` against `query`, as if it had been asked.
+    fn hold_score(scores: &mut Scores, query: &str, title: &str, body: &str, score: f64) {
+        scores.held.insert(
+            (sha256(query), sha256(&passage(title, body))),
+            (score, false),
+        );
+    }
+
+    #[test]
+    fn hydration_reads_only_notes_of_the_kinds_asked_for() {
+        let t = TestIndex::new();
+        for i in 0..45 {
+            t.put(&format!("k{i:02}.md"), "cobalt cobalt cobalt\n");
+        }
+        for i in 0..3 {
+            t.put(&format!("r{i}.md"), "---\nkind: rule\n---\ncobalt\n");
+        }
+        let mut idx = t.index();
+        t.pass(&mut idx);
+        let q = Query {
+            kinds: Some(&[Kind::Rule]),
+            ..query("cobalt")
+        };
+        let found = idx.search(&q, None).unwrap();
+        assert_eq!(found.hits.len(), 3);
+        let probes = idx.probes.borrow();
+        assert_eq!(probes.hydration_queries, 1);
+        assert_eq!(probes.hydrated_rows, 3);
+    }
+
+    #[test]
+    fn an_overtaker_below_those_read_is_read_alone() {
+        let t = TestIndex::new();
+        t.put("old.md", "amber amber amber amber\n");
+        for i in 0..40 {
+            t.put(&format!("f{i:02}.md"), "amber amber\n");
+        }
+        t.put("new.md", "---\nsupersedes: old\n---\namber\n");
+        let mut idx = t.index();
+        t.pass(&mut idx);
+        let found = idx.search(&query("amber"), None).unwrap();
+        assert_eq!(found.hits[0].path, "new.md");
+        let probes = idx.probes.borrow();
+        assert_eq!(probes.hydration_queries, 2);
+        assert_eq!(probes.hydrated_rows, RERANK_TOP + 1);
+    }
+
+    /// Holds a score for each of `paths`, as the model would give it for the question `text`.
+    fn hold_all(idx: &Index, q: &Query<'_>, scores: &mut Scores, text: &str, held: &[(&str, f64)]) {
+        let asked: Vec<(String, f64)> = held.iter().map(|(p, _)| (p.to_string(), 0.0)).collect();
+        for (hit, (_, score)) in idx
+            .hits_batch(config(q).items_table, &asked, q)
+            .unwrap()
+            .iter()
+            .zip(held)
+        {
+            hold_score(scores, text, &hit.title, &hit.body, *score);
+        }
+    }
+
+    #[test]
+    fn judged_rerank_batches_pool_and_also_and_handles_model_fallback() {
+        let t = TestIndex::new();
+        for i in 0..40 {
+            t.put(&format!("n{i:02}.md"), "orchard harvest\n");
+        }
+        t.put("extra1.md", "unrelated\n");
+        let mut idx = t.index();
+        t.pass(&mut idx);
+        let q = Query {
+            limit: 40,
+            rerank: true,
+            ..query("orchard")
+        };
+        let also = vec!["extra1.md".to_string(), "n35.md".to_string()];
+        let mut held: Vec<(String, f64)> = (0..30).map(|i| (format!("n{i:02}.md"), -1.0)).collect();
+        held[0].1 = 1.0;
+        held.extend([("extra1.md".to_string(), 2.5), ("n35.md".to_string(), 2.0)]);
+        let held: Vec<(&str, f64)> = held.iter().map(|(p, s)| (p.as_str(), *s)).collect();
+        let mut scores = Scores::default();
+        hold_all(&idx, &q, &mut scores, "orchard", &held);
+        *idx.probes.borrow_mut() = SearchProbes::default();
+        let (found, judged, tail) = idx
+            .judged("orchard", false, &q, None, &also, &mut scores)
+            .unwrap();
+        assert!(found.reranked);
+        let paths: Vec<&str> = found.hits.iter().map(|h| h.path.as_str()).collect();
+        assert_eq!(paths, ["extra1.md", "n35.md", "n00.md"]);
+        assert_eq!(judged.len(), RERANK_TOP + 2);
+        assert_eq!(idx.probes.borrow().hydration_queries, 1);
+        assert!(tail.is_empty());
+
+        // A model that would not load leaves the fused order, with the posts of one room below
+        // the notes.
+        let t = TestIndex::new();
+        for i in 0..35 {
+            t.put(
+                &format!("rooms/noisy/p{i:02}.md"),
+                "orchard orchard orchard\n",
+            );
+        }
+        t.put("real.md", &format!("orchard {}\n", "crate ".repeat(30)));
+        let mut idx = t.index();
+        t.pass(&mut idx);
+        let q = Query {
+            rerank: true,
+            include_rooms: true,
+            ..query("orchard")
+        };
+        for also in [vec![], vec!["real.md".to_string()]] {
+            let mut scores = Scores {
+                force_empty: true,
+                ..Scores::default()
+            };
+            let (found, judged, tail) = idx
+                .judged("orchard", false, &q, None, &also, &mut scores)
+                .unwrap();
+            assert!(!found.reranked);
+            assert!(judged.is_empty());
+            assert!(found.hits[0].path.starts_with("rooms/noisy/"));
+            assert_eq!(found.hits[1].path, "real.md");
+            assert!(found.hits[1].score > 0.0);
+            assert_eq!(found.hits.len(), RERANK_TOP);
+            assert_eq!(tail.len(), 6);
+            assert!(tail.keys().all(|p| p.starts_with("rooms/noisy/")));
         }
     }
 }

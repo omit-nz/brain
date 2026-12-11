@@ -56,6 +56,8 @@ impl std::error::Error for OtherVault {}
 
 pub struct Index {
     conn: Connection,
+    #[cfg(test)]
+    probes: std::cell::RefCell<search::SearchProbes>,
 }
 
 impl Index {
@@ -91,7 +93,11 @@ impl Index {
              FROM main.notes n JOIN store.notes s ON s.id = n.note",
         )?;
         sharing::attach(&conn)?;
-        Ok(Index { conn })
+        Ok(Index {
+            conn,
+            #[cfg(test)]
+            probes: Default::default(),
+        })
     }
 
     /// The notices `door` has not said, each with its kind.

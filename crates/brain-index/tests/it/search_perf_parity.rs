@@ -1217,3 +1217,110 @@ fn a_short_vector_after_the_first_of_a_batch_is_never_stored() {
         .unwrap();
     assert_eq!(wrong, 0);
 }
+
+/// Hits for `text` as an unreranked search of the notes (and rooms, when asked) lists them.
+fn listed(idx: &Index, text: &str, kinds: Option<&[Kind]>, rooms: bool) -> Vec<Hit> {
+    let q = Query {
+        limit: 5,
+        kinds,
+        include_rooms: rooms,
+        ..plain_query(text, Scope::Mine)
+    };
+    idx.search(&q, None).unwrap().hits
+}
+
+fn paths_of(hits: &[Hit]) -> Vec<&str> {
+    hits.iter().map(|h| h.path.as_str()).collect()
+}
+
+/// A kind asked for is chosen from every candidate, not from the few a search reads.
+#[test]
+fn batched_hydration_preserves_kinds_filter_past_rerank_top() {
+    let f = Fixture::new();
+    for i in 0..45 {
+        f.put(&format!("k{i:02}.md"), "cobalt cobalt cobalt\n");
+    }
+    for i in 0..3 {
+        f.put(&format!("r{i}.md"), "---\nkind: rule\n---\ncobalt\n");
+    }
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let hits = listed(&idx, "cobalt", Some(&[Kind::Rule]), false);
+    assert_eq!(paths_of(&hits), ["r0.md", "r1.md", "r2.md"]);
+}
+
+/// A room's posts after its best go below the note that records the thing, wherever they rank.
+#[test]
+fn batched_hydration_preserves_room_post_demotion_past_rerank_top() {
+    let f = Fixture::new();
+    for i in 0..40 {
+        f.put(
+            &format!("rooms/noisy/p{i:02}.md"),
+            "granite granite granite\n",
+        );
+    }
+    f.put("granite.md", &format!("granite {}\n", "slab ".repeat(30)));
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let hits = listed(&idx, "granite", None, true);
+    assert_eq!(hits.len(), 5);
+    assert!(
+        hits[0].path.starts_with("rooms/noisy/"),
+        "{:?}",
+        paths_of(&hits)
+    );
+    assert_eq!(hits[1].path, "granite.md");
+}
+
+/// A note that supersedes a hit is listed above it with its own place and score, though it ranks
+/// below every note a search reads.
+#[test]
+fn batched_hydration_preserves_overtaker_from_unhydrated_pool_tail() {
+    let f = Fixture::new();
+    f.put("old.md", "amber amber amber amber\n");
+    for i in 0..40 {
+        f.put(&format!("f{i:02}.md"), "amber amber\n");
+    }
+    f.put("new.md", "---\nsupersedes: old\n---\namber\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let hits = listed(&idx, "amber", None, false);
+    assert_eq!(paths_of(&hits)[..2], ["new.md", "old.md"]);
+    assert!(!hits[0].added);
+    assert!(hits[0].score < hits[1].score);
+}
+
+/// The same through a note listed only because it overtakes: `c3` below the notes read replaces
+/// `c2`, which replaces `c1`.
+#[test]
+fn batched_hydration_preserves_added_chain_to_tail_overtaker() {
+    let f = Fixture::new();
+    f.put("c1.md", "amber amber amber amber\n");
+    for i in 0..40 {
+        f.put(&format!("f{i:02}.md"), "amber amber\n");
+    }
+    f.put("c2.md", "---\nsupersedes: c1\n---\nunrelated\n");
+    f.put("c3.md", "---\nsupersedes: c2\n---\namber\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let hits = listed(&idx, "amber", None, false);
+    assert_eq!(paths_of(&hits)[..3], ["c3.md", "c2.md", "c1.md"]);
+    assert!(!hits[0].added);
+    assert!(hits[0].score < hits[2].score);
+    assert!(hits[1].added);
+    assert_eq!(hits[1].overtaken_by.as_deref(), Some("c3.md"));
+    assert_eq!(hits[2].overtaken_by.as_deref(), Some("c2.md"));
+}
+
+/// A note of a kind the query does not take is not listed because it overtakes a hit.
+#[test]
+fn an_overtaker_of_another_kind_is_not_listed() {
+    let f = Fixture::new();
+    f.put("old.md", "---\nkind: rule\n---\namber\n");
+    f.put("new.md", "---\nsupersedes: old\n---\nsomething else\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let hits = listed(&idx, "amber", Some(&[Kind::Rule]), false);
+    assert_eq!(paths_of(&hits), ["old.md"]);
+    assert_eq!(hits[0].overtaken_by.as_deref(), Some("new.md"));
+}
