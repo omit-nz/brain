@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::config::Config;
 use crate::daemon::writer_lock;
+use crate::out::terminal;
 use crate::{hours_bridge, sessions};
 
 const TITLE: &str = "brain";
@@ -63,25 +64,26 @@ pub fn ready(dirs: &Dirs, now: Timestamp) -> anyhow::Result<()> {
     let said = match brain_hours::ready(&dirs.data, now)? {
         None => return Ok(()),
         Some(Restored::FromCopy(day)) => format!(
-            "brain lost its record of your hours and brought back its copy of {day}; \
-             clients, hours and whether hours are kept, as you changed them after that day, are \
-             as they were then"
+            "brain lost its record of your hours and brought back its copy of {day}; what you \
+             changed since that copy is gone, but clients you removed stay removed and hours you \
+             turned off stay off"
         ),
         Some(Restored::Fresh) => "brain lost its record of your hours and had no copy it could \
              read, so it started a fresh one; the clients and hours it kept before are not in it"
             .to_string(),
     };
     eprintln!("{said}");
-    match Store::open(&dirs.data) {
-        Ok(store) => store.notify(HOURS_RESTORED, &said),
-        // With no record of the notes yet, there is nowhere to leave it.
-        Err(e) if e.is::<Updating>() => Ok(()),
-        Err(e) => Err(e),
+    // The record of hours is back whatever the notes' record says; with none yet, there is
+    // nowhere to leave the notice.
+    match Store::open(&dirs.data).and_then(|store| store.notify(HOURS_RESTORED, &said)) {
+        Err(e) if !e.is::<Updating>() => eprintln!("{}", terminal(&format!("{e:#}"))),
+        _ => {}
     }
+    Ok(())
 }
 
 /// Whether `e` says the record of hours is missing or cannot be read.
-fn lost(e: &anyhow::Error) -> bool {
+pub(crate) fn lost(e: &anyhow::Error) -> bool {
     e.is::<Restoring>()
         || e.chain().any(|c| {
             c.downcast_ref::<rusqlite::Error>()

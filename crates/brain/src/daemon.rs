@@ -549,6 +549,7 @@ fn serve(
     let mut hours = hours_cmd::Turn::default();
     let mut hours_said = None;
     let mut ready_said = None;
+    let mut hours_unreadable = false;
     let bridge_every = test_ms("BRAIN_TEST_BRIDGE_EVERY_MS").unwrap_or(BRIDGE_EVERY);
     let mut last_bridge: Option<Instant> = None;
     let mut bridging: Option<JoinHandle<Option<String>>> = None;
@@ -571,9 +572,9 @@ fn serve(
     // A doubt may be left by an earlier daemon, so the first pass that goes through takes it back.
     let mut doubted = true;
     loop {
-        // A record of hours gone while brain runs is brought back at the next turn: every hours
-        // door waits on it, since only this process may.
-        if brain_hours::lost(&dirs.data) {
+        // A record of hours gone, emptied or found unreadable while brain runs is brought back at
+        // the next turn: every hours door waits on it, since only this process may.
+        if std::mem::take(&mut hours_unreadable) || brain_hours::lost(&dirs.data) {
             let said = hours_cmd::ready(dirs, clock.now())
                 .err()
                 .map(|e| format!("{e:#}"));
@@ -689,10 +690,7 @@ fn serve(
                 if let Err(e) = brain_index::store::copy_today(&dirs.data, clock.today()) {
                     eprintln!("{}", terminal(&format!("{e:#}")));
                 }
-                // An unreadable record of hours is brought back within the hour.
-                if let Err(e) = hours_cmd::ready(dirs, clock.now())
-                    .and_then(|()| brain_hours::copy_today(&dirs.data, clock.today()))
-                {
+                if let Err(e) = brain_hours::copy_today(&dirs.data, clock.today()) {
                     eprintln!("{}", terminal(&format!("{e:#}")));
                 }
                 match usage::send_due(dirs, &idx, &**clock) {
@@ -770,6 +768,7 @@ fn serve(
                 let said = hours
                     .turn(dirs, clock.now(), asking.is_some() || trimmer.is_asking())
                     .err()
+                    .inspect(|e| hours_unreadable = hours_cmd::lost(e))
                     .map(|e| format!("{e:#}"));
                 if said.is_some() && said != hours_said {
                     eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));

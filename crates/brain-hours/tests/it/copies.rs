@@ -476,3 +476,80 @@ fn a_copy_that_cannot_be_written_is_kept_and_the_removal_fails() {
     assert!(format!("{err:#}").contains("readonly"), "{err:#}");
     assert!(has_acme(&copy));
 }
+
+/// Three copies, the one the folder lists first made read only, and the path of each.
+#[cfg(unix)]
+fn copies_one_read_only(dir: &Path) -> (Vec<PathBuf>, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    for offset in 0..3 {
+        assert!(copy_today(dir, day(offset)).unwrap());
+    }
+    let all: Vec<PathBuf> = fs::read_dir(dir.join("hours-copies"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(all.len(), 3);
+    fs::set_permissions(&all[0], fs::Permissions::from_mode(0o400)).unwrap();
+    let locked = all[0].clone();
+    (all, locked)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_removal_scrubs_every_copy_past_one_it_cannot_change() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = seeded_hours();
+    let (all, locked) = copies_one_read_only(dir.path());
+    let removed = Hours::open_in(dir.path(), tz())
+        .unwrap()
+        .client_remove("acme");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+    let err = removed.err().unwrap();
+    assert!(format!("{err:#}").contains("readonly"), "{err:#}");
+    for copy in all.iter().filter(|c| **c != locked) {
+        assert!(!has_acme(copy), "{}", copy.display());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_removal_run_again_finishes_the_copies() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = seeded_hours();
+    let (all, locked) = copies_one_read_only(dir.path());
+    let h = Hours::open_in(dir.path(), tz()).unwrap();
+    assert!(h.client_remove("acme").is_err());
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+    h.client_remove("acme").unwrap();
+    for copy in &all {
+        assert!(!has_acme(copy), "{}", copy.display());
+    }
+    let err = h.client_remove("acme").err().unwrap();
+    assert_eq!(format!("{err:#}"), "no client acme");
+}
+
+/// A copy listed and then rotated away before the scrub reached it is passed over.
+#[cfg(unix)]
+#[test]
+fn a_removal_passes_over_a_copy_gone_since_the_folder_was_read() {
+    let dir = seeded_hours();
+    assert!(copy_today(dir.path(), day(0)).unwrap());
+    let gone = dir.path().join("hours-copies").join(format!("2.{}.db", day(1)));
+    std::os::unix::fs::symlink(dir.path().join("rotated-away.db"), &gone).unwrap();
+    Hours::open_in(dir.path(), tz())
+        .unwrap()
+        .client_remove("acme")
+        .unwrap();
+    assert!(!has_acme(&dir.path().join("hours-copies").join(format!("1.{}.db", day(0)))));
+}
+
+/// On a day already copied, a copy takes no lock, so a change being written never waits on it.
+#[test]
+fn a_copy_not_due_waits_for_nothing() {
+    let dir = seeded_hours();
+    assert!(copy_today(dir.path(), day(0)).unwrap());
+    let writer = Connection::open(dir.path().join("hours.db")).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(!copy_today(dir.path(), day(0)).unwrap());
+    writer.execute_batch("COMMIT").unwrap();
+}

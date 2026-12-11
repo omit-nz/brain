@@ -71,9 +71,14 @@ pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
     let open = || db::open_current(&path, MIGRATIONS, Duration::from_secs(5));
     // A change waits until the copy is in place, so it is in the copy or the copy is there for
     // its scrub to find: a removal never lands between the copy's read and its rename.
-    let held = open()?;
-    held.execute_batch("BEGIN IMMEDIATE")?;
-    let made = copies::copy_today(data, &COPIED, today, open)?;
+    let mut held = None;
+    let made = copies::copy_today(data, &COPIED, today, || {
+        let hold = open()?;
+        hold.execute_batch("BEGIN IMMEDIATE")
+            .context("copying brain's record of your hours")?;
+        held = Some(hold);
+        open()
+    })?;
     drop(held);
     mark_made(data)?;
     Ok(made)
@@ -212,8 +217,21 @@ impl Hours {
     /// Takes a client off the list, and off what the rules placed on it in weeks still open: a
     /// domain or a sign added in error goes only with its client, so that time is read afresh
     /// even when the client is back on the list by the next reading.
+    /// One taken off the list already is taken out of any copy that still holds it, so a removal a
+    /// copy failed is finished by running it again.
     pub fn client_remove(&self, id: &str) -> anyhow::Result<()> {
-        self.known_client(id)?;
+        let known = self.is_client(id)?;
+        if known {
+            self.remove_listed(id)?;
+        }
+        let scrubbed = self.in_every_copy("DELETE FROM clients WHERE id = ?1", id)?;
+        if !known && scrubbed == 0 {
+            bail!("no client {id}");
+        }
+        Ok(())
+    }
+
+    fn remove_listed(&self, id: &str) -> anyhow::Result<()> {
         self.transaction(|| {
             let placed: Vec<(String, i64, i64)> = self
                 .conn
@@ -235,28 +253,33 @@ impl Hours {
             self.conn
                 .execute("DELETE FROM clients WHERE id = ?1", [id])?;
             Ok(())
-        })?;
-        self.in_every_copy("DELETE FROM clients WHERE id = ?1", id)
+        })
     }
 
     /// Runs `sql` with `arg` in every daily copy once the record has committed, so a copy brought
     /// back never undoes it: through a plain connection, so a copy is never migrated or switched
-    /// to WAL. A copy SQLite cannot read is deleted instead; any other failure is the caller's.
-    fn in_every_copy(&self, sql: &str, arg: &str) -> anyhow::Result<()> {
+    /// to WAL. A copy SQLite cannot read is deleted instead; one that fails otherwise fails the
+    /// call once every other copy has been changed. The rows changed, in every copy.
+    fn in_every_copy(&self, sql: &str, arg: &str) -> anyhow::Result<usize> {
         let dir = self.data.join(files::HOURS_COPIES);
         let Ok(entries) = fs::read_dir(&dir) else {
-            return Ok(());
+            return Ok(0);
         };
+        let (mut changed, mut failed) = (0, None);
         for entry in entries {
             let path = entry?.path();
             if path.extension().is_none_or(|e| e != "db") {
                 continue;
             }
             let scrubbed = db::open_copy(&path).and_then(|conn| {
-                conn.execute(sql, [arg])?;
-                conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+                let n = conn.execute(sql, [arg])?;
+                conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+                Ok(n)
             });
             match scrubbed {
+                Ok(n) => changed += n,
+                // Rotated away since the folder was read.
+                Err(_) if !path.exists() => {}
                 Err(e)
                     if matches!(
                         e.sqlite_error_code(),
@@ -265,23 +288,30 @@ impl Hours {
                 {
                     remove(&path).with_context(|| format!("removing {}", path.display()))?;
                 }
-                done => done.with_context(|| format!("changing {}", path.display()))?,
+                Err(e) => {
+                    failed.get_or_insert(
+                        anyhow::Error::from(e).context(format!("changing {}", path.display())),
+                    );
+                }
             }
         }
-        Ok(())
+        failed.map_or(Ok(changed), Err)
     }
 
     /// Refuses an id no client has.
     pub(crate) fn known_client(&self, id: &str) -> anyhow::Result<()> {
-        let known: bool = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM clients WHERE id = ?1)",
-            [id],
-            |r| r.get(0),
-        )?;
-        if !known {
+        if !self.is_client(id)? {
             bail!("no client {id}");
         }
         Ok(())
+    }
+
+    fn is_client(&self, id: &str) -> anyhow::Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM clients WHERE id = ?1)",
+            [id],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn directory(&self) -> anyhow::Result<Directory> {

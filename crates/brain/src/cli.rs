@@ -1807,6 +1807,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let notices: Vec<&String> = unsaid.iter().map(|(_, text)| text).collect();
     let aside_stores = store::set_aside(&dirs.data);
     let aside_hours = brain_hours::set_aside(&dirs.data);
+    let hours_lost = brain_hours::lost(&dirs.data);
     let aside_store_lines: Vec<String> = [("notes", &aside_stores), ("hours", &aside_hours)]
         .into_iter()
         .flat_map(|(what, names)| names.iter().map(move |name| (what, name)))
@@ -1818,6 +1819,13 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 dirs.data.display()
             )
         })
+        .chain(hours_lost.then(|| {
+            format!(
+                "brain lost its record of your hours and has not brought it back from \
+                 {}; `brain clients` says what stops it while brain is not running",
+                dirs.data.join(brain_index::files::HOURS_COPIES).display()
+            )
+        }))
         .collect();
     // Marked once it is printed; if that cannot be written it is only said again.
     let said = || {
@@ -1866,6 +1874,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 "notices": notices,
                 "setup_unreadable": aside,
                 "hours_unreadable": aside_hours,
+                "hours_lost": hours_lost,
                 "store_unreadable": aside_stores,
                 "vault": config.vault,
                 "version": version,
@@ -1908,6 +1917,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             "notices": notices,
             "setup_unreadable": aside,
             "hours_unreadable": aside_hours,
+            "hours_lost": hours_lost,
             "store_unreadable": aside_stores,
             "vault": config.vault,
             "version": version,

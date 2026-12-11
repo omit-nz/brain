@@ -1060,6 +1060,125 @@ fn daemon_starts_when_hours_cannot_be_restored() {
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
     d.wait_for_passes(1);
     let hits = found(&h, "alpha");
+    let status = h.json(&["status", "--json"]);
     fs::set_permissions(&copies, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(hits["hits"][0]["path"], "a.md", "{hits}");
+    assert_eq!(status["hours_lost"], json!(true), "{status}");
+}
+
+/// Hours kept, with a copy, and the record then overwritten with what no SQLite reads.
+fn spoil_hours(h: &Home) -> PathBuf {
+    let data = h.home.path().join("data");
+    h.run(&["clients", "add", "c1", "Acme"]);
+    assert!(brain_hours::copy_today(&data, jiff::civil::date(2026, 11, 30)).unwrap());
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(data.join(format!("{}{end}", files::HOURS)));
+    }
+    data
+}
+
+fn set_aside_hours(data: &Path) -> bool {
+    fs::read_dir(data)
+        .unwrap()
+        .any(|e| e.unwrap().file_name().to_string_lossy().starts_with("hours.db.unreadable-"))
+}
+
+#[test]
+fn brain_index_brings_back_an_unreadable_hours_db() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    let data = spoil_hours(&h);
+    fs::write(data.join(files::HOURS), "not a database").unwrap();
+    h.run(&["index"]);
+    assert!(set_aside_hours(&data));
+    let n: i64 = Connection::open(data.join(files::HOURS))
+        .unwrap()
+        .query_row("SELECT count(*) FROM clients", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn daemon_brings_back_an_unreadable_hours_db_while_it_runs() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    let data = spoil_hours(&h);
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_EMBEDDER", "1"),
+            ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+        ],
+    );
+    d.wait_for_passes(1);
+    let hours = data.join(files::HOURS);
+    until(
+        "hours.db spoiled",
+        || fs::write(&hours, "not a database").is_ok(),
+        || d.stderr(),
+    );
+    until("hours.db set aside", || set_aside_hours(&data), || d.stderr());
+    until(
+        "the client back while the daemon runs",
+        || h.run(&["clients"]).contains("c1  Acme"),
+        || d.stderr(),
+    );
+}
+
+/// Removed in the order docs/traces.md gives, hours stay removed while the daemon runs.
+#[test]
+fn daemon_leaves_hours_removed_in_the_documented_order() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    let data = spoil_hours(&h);
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_EMBEDDER", "1"),
+            ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+        ],
+    );
+    d.wait_for_passes(1);
+    until(
+        "the daemon's own copy",
+        || fs::read_dir(data.join(files::HOURS_COPIES)).is_ok_and(|d| d.count() == 2),
+        || d.stderr(),
+    );
+    fs::remove_dir_all(data.join(files::HOURS_COPIES)).unwrap();
+    fs::remove_file(data.join(files::HOURS_MADE)).unwrap();
+    until(
+        "hours.db removed",
+        || {
+            ["", "-wal", "-shm"].iter().all(|end| {
+                let p = data.join(format!("{}{end}", files::HOURS));
+                fs::remove_file(&p).is_ok() || !p.exists()
+            })
+        },
+        || d.stderr(),
+    );
+    // Each pass comes after a turn's look at hours.
+    h.put("b.md", "beta\n");
+    d.wait_for_passes(2);
+    assert!(!data.join(files::HOURS).exists(), "{}", d.stderr());
+    assert!(!data.join(files::HOURS_COPIES).exists());
+}
+
+/// The record of hours is back whatever the notes' record says.
+#[test]
+fn a_restore_beside_an_unreadable_notes_record_still_answers() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    h.run(&["index"]);
+    let data = lose_hours(&h);
+    let store = data.join(files::STORE);
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", store.display()));
+    }
+    fs::write(&store, "not a database").unwrap();
+    let list = h.run(&["clients"]);
+    assert!(list.contains("c1  Acme"), "{list}");
 }
