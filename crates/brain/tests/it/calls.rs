@@ -78,10 +78,7 @@ fn kept(h: &Home) -> String {
 }
 
 fn db(h: &Home) -> rusqlite::Connection {
-    let db = rusqlite::Connection::open(h.home.path().join("data").join(TRACES)).unwrap();
-    // A record's later writes may still be committing when the test takes the store.
-    db.busy_timeout(Duration::from_secs(5)).unwrap();
-    db
+    rusqlite::Connection::open(h.home.path().join("data").join(TRACES)).unwrap()
 }
 
 #[test]
