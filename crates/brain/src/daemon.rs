@@ -336,6 +336,7 @@ pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow:
             u.records, u.ids_kept, u.vectors_kept
         );
     }
+    brain_hours::ready(&dirs.data, now)?;
     Index::open(&dirs.data)
 }
 
@@ -671,6 +672,12 @@ fn serve(
                 }
                 // One a day: a copy already made today is kept as it is.
                 if let Err(e) = brain_index::store::copy_today(&dirs.data, clock.today()) {
+                    eprintln!("{}", terminal(&format!("{e:#}")));
+                }
+                // A record of hours lost while brain runs is brought back within the hour.
+                if let Err(e) = brain_hours::ready(&dirs.data, clock.now())
+                    .and_then(|()| brain_hours::copy_today(&dirs.data, clock.today()))
+                {
                     eprintln!("{}", terminal(&format!("{e:#}")));
                 }
                 match usage::send_due(dirs, &idx, &**clock) {

@@ -10,6 +10,12 @@ pub const OLD_INDEX: &str = "index.db";
 pub const COPIES: &str = "store-copies";
 /// Says a store was made here once, so a missing one is restored from its copies, not built anew.
 pub const MADE: &str = "store.made";
+/// What brain knows of clients, projects and placed hour spans: never rebuilt.
+pub const HOURS: &str = "hours.db";
+/// The hours record's daily copies.
+pub const HOURS_COPIES: &str = "hours-copies";
+/// Says an hours record was made here once, so a missing one is restored from its copies, not built anew.
+pub const HOURS_MADE: &str = "hours.made";
 /// Held by the one process that writes the store and the index.
 pub const WRITER_LOCK: &str = "writer.lock";
 /// Held by the daemon alone, for as long as it serves.

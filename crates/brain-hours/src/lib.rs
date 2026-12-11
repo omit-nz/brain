@@ -19,4 +19,4 @@ pub use fold::fold;
 pub use lines::{Line, Lines, client_line, lines};
 pub use repo::{Repo, remote_form, resolve};
 pub use spans::{Accuracy, AppType, ClientMinutes, Day, Put, Rule, Source, Span, Stretch, Week};
-pub use store::{FILE, Hours, Switch};
+pub use store::{FILE, Hours, Switch, copy_today, ready, set_aside};

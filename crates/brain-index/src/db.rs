@@ -195,6 +195,15 @@ pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
     Ok(Some(Connection::open_with_flags(path, flags)?))
 }
 
+/// A daily copy opened to change in place, as it is: never made, migrated or switched to WAL,
+/// with deletes overwritten and a removed row's children removed with it.
+pub fn open_copy(path: &Path) -> rusqlite::Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
+    Ok(conn)
+}
+
 /// A connection to no file, for a database to be attached to.
 pub fn open_memory() -> anyhow::Result<Connection> {
     Ok(Connection::open_in_memory()?)

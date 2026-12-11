@@ -933,3 +933,58 @@ fn the_moved_question_says_only_where_brain_last_had_the_notes() {
     assert!(said.contains(&asked), "{said}");
     assert!(!said.contains("is gone"), "{said}");
 }
+
+#[test]
+fn daemon_copies_hours_daily_and_status_names_set_aside_hours_store() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    let data = h.home.path().join("data");
+
+    // Before hours exist, the daemon makes no hours.db and no hours-copies folder.
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
+    d.wait_for_passes(1);
+    drop(d);
+    assert!(!data.join(files::HOURS).exists());
+    assert!(!data.join(files::HOURS_COPIES).exists());
+
+    // Once hours exist, the daemon snapshots hours.db into hours-copies/.
+    h.run(&["clients", "add", "c1", "Acme"]);
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
+    d.wait_for_passes(1);
+    until(
+        "an hours daily copy written",
+        || {
+            fs::read_dir(data.join(files::HOURS_COPIES))
+                .is_ok_and(|mut entries| entries.any(|e| e.is_ok()))
+        },
+        || d.stderr(),
+    );
+    drop(d);
+
+    // Corrupting hours.db sets it aside, restores Acme from hours-copies/, and shows up in status.
+    let hours = data.join(files::HOURS);
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", hours.display()));
+    }
+    fs::write(&hours, "not a database").unwrap();
+
+    let list = h.run(&["clients"]);
+    assert!(list.contains("c1  Acme"), "{list}");
+
+    let name = fs::read_dir(&data)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .find(|n| n.starts_with("hours.db.unreadable-"))
+        .expect("the unreadable hours store is kept");
+    let said = format!(
+        "brain could not read its record of your hours and set it aside as {name}; \
+         it went on from the newest copy that read, or a fresh record; once you do not need it, \
+         delete the files in {} whose names start with {name}",
+        data.display()
+    );
+    let text = h.run(&["status"]);
+    assert!(text.contains(&said), "{text}");
+    let json: serde_json::Value = serde_json::from_str(&h.run(&["status", "--json"])).unwrap();
+    assert_eq!(json["hours_unreadable"], json!([name]));
+}

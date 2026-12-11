@@ -1509,7 +1509,7 @@ impl Server {
                     "{other} is not an action: add, domain, contact, remove, project, sign or list"
                 ),
             };
-            let hours = brain_hours::Hours::open(&s.dirs.data)?;
+            let hours = crate::hours_cmd::open(&s.dirs, s.clock.now())?;
             crate::clients_cmd::apply(&hours, action)
         })
         .await

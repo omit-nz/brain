@@ -1,9 +1,17 @@
 //! `hours.db`: the client directory and the switch.
 
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use anyhow::bail;
+use anyhow::{Context, bail};
+use brain_index::copies::{self, Copied, Restored};
 use brain_index::db::{self, Durability};
+use brain_index::files;
+use brain_index::store::Updating;
+use brain_platform::fs::{Privacy, remove, write_atomic};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -14,10 +22,75 @@ const MIGRATIONS: &db::Migrations = &db::Migrations {
     steps: &[("0001_hours", include_str!("../migrations/0001_hours.sql"))],
 };
 
-pub const FILE: &str = "hours.db";
+pub const FILE: &str = files::HOURS;
+
+const COPIED: Copied<'static> = Copied {
+    file: files::HOURS,
+    dir: files::HOURS_COPIES,
+    label: "hours",
+};
+
+/// Says hours were kept here, so a missing `hours.db` is lost, not yet made.
+fn mark_made(data: &Path) -> anyhow::Result<()> {
+    if !data.join(files::HOURS_MADE).exists() {
+        write_atomic(data, Path::new(files::HOURS_MADE), b"", Privacy::Private)?;
+    }
+    Ok(())
+}
+
+/// Whether this folder shows it kept hours, by its marker or its copies.
+fn had(data: &Path) -> bool {
+    data.join(files::HOURS_MADE).exists() || copies::has_any(&data.join(files::HOURS_COPIES))
+}
+
+/// Makes a daily copy of `hours.db` in `hours-copies/`. With no `hours.db` it does nothing, so a
+/// person who never kept hours gains no folder, and a lost one never rotates its copies away.
+pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
+    let path = data.join(FILE);
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let made = copies::copy_today(data, &COPIED, today, || {
+        db::open_current(&path, MIGRATIONS, Duration::from_secs(5))
+    })?;
+    mark_made(data)?;
+    Ok(made)
+}
+
+/// The unreadable hours records set aside in `data`, by name.
+pub fn set_aside(data: &Path) -> Vec<String> {
+    copies::set_aside(data, FILE)
+}
+
+/// Brings back a lost or unreadable `hours.db` from its newest copy that reads whole. Called only
+/// by the holder of `writer.lock`; an `open` finds a lost one `Updating` and makes none.
+pub fn ready(data: &Path, now: Timestamp) -> anyhow::Result<()> {
+    let path = data.join(FILE);
+    // One cut to nothing holds nothing, so it is lost.
+    if fs::metadata(&path).is_ok_and(|m| m.len() == 0) {
+        db::clear(&path)?;
+    }
+    if path.is_file() {
+        mark_made(data)?;
+    }
+    copies::move_unreadable_aside(data, FILE, now)?;
+    if !path.is_file() && had(data) {
+        match copies::restore(data, &COPIED, MIGRATIONS, |_, _| Ok(()))? {
+            Restored::FromCopy(day) => {
+                eprintln!("brain restored its record of your hours from its copy of {day}");
+            }
+            Restored::Fresh => {
+                eprintln!("brain could not read its record of your hours and started a fresh one");
+                drop(db::open(&path, MIGRATIONS, Durability::Full)?);
+            }
+        }
+    }
+    Ok(())
+}
 
 pub struct Hours {
     pub(crate) conn: Connection,
+    data: PathBuf,
     /// Where days and weeks start: 04:00 and Monday 04:00 here.
     pub(crate) tz: TimeZone,
 }
@@ -38,9 +111,17 @@ impl Hours {
     }
 
     /// `open`, with days and weeks counted in `tz`.
+    /// A lost `hours.db` is `Updating`: only `ready`, under `writer.lock`, brings it back.
     pub fn open_in(data: &Path, tz: TimeZone) -> anyhow::Result<Hours> {
+        let path = data.join(FILE);
+        if !path.is_file() && had(data) {
+            return Err(Updating.into());
+        }
+        let conn = db::open(&path, MIGRATIONS, Durability::Full)?;
+        mark_made(data)?;
         Ok(Hours {
-            conn: db::open(&data.join(FILE), MIGRATIONS, Durability::Full)?,
+            conn,
+            data: data.to_path_buf(),
             tz,
         })
     }
@@ -135,7 +216,32 @@ impl Hours {
             self.conn
                 .execute("DELETE FROM clients WHERE id = ?1", [id])?;
             Ok(())
-        })
+        })?;
+        self.in_every_copy("DELETE FROM clients WHERE id = ?1", id)
+    }
+
+    /// Runs `sql` with `arg` in every daily copy once the record has committed, so a copy brought
+    /// back never undoes it: through a plain connection, so a copy is never migrated or switched
+    /// to WAL. A copy it cannot be run in is deleted instead.
+    fn in_every_copy(&self, sql: &str, arg: &str) -> anyhow::Result<()> {
+        let dir = self.data.join(files::HOURS_COPIES);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return Ok(());
+        };
+        for entry in entries {
+            let path = entry?.path();
+            if path.extension().is_none_or(|e| e != "db") {
+                continue;
+            }
+            let scrubbed = db::open_copy(&path).and_then(|conn| {
+                conn.execute(sql, [arg])?;
+                conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            });
+            if scrubbed.is_err() {
+                remove(&path).with_context(|| format!("removing {}", path.display()))?;
+            }
+        }
+        Ok(())
     }
 
     /// Refuses an id no client has.
@@ -260,6 +366,7 @@ impl Hours {
     }
 
     /// Keeps the person's answer. `Unasked` forgets it, so the window may ask again.
+    /// Off reaches every daily copy too, so a restored record never turns hours back on.
     pub fn set_switch(&self, switch: Switch) -> anyhow::Result<()> {
         self.set_setting(
             SWITCH,
@@ -268,6 +375,14 @@ impl Hours {
                 Switch::On => Some("on"),
                 Switch::Off => Some("off"),
             },
-        )
+        )?;
+        if switch == Switch::Off {
+            self.in_every_copy(
+                "INSERT INTO settings(key, value) VALUES (?1, 'off')
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                SWITCH,
+            )?;
+        }
+        Ok(())
     }
 }
