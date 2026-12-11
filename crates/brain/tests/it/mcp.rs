@@ -2982,3 +2982,42 @@ fn a_first_call_before_setup_carries_no_brief() {
     let (first, _) = m.text("due", json!({}));
     assert!(!first.contains("<brain-notes>"), "{first}");
 }
+
+/// An owner run's agent reads the room it was started for: a brief before that is noise, and a
+/// notice it took would never reach the person.
+#[test]
+fn an_owner_runs_first_call_gets_no_brief() {
+    let h = crate::record::old_home();
+    h.run(&["index"]);
+    let data = h.home.path().join("data");
+    brain_index::store::Store::open(&data)
+        .unwrap()
+        .set_owner(&brain_index::owners::Owner {
+            room: "app".into(),
+            reader: "builder".into(),
+            name_key: "builder".into(),
+            folder: "/work/app".into(),
+            repo: "/work/app/.git".into(),
+            start: vec!["/bin/echo".into()],
+            env: Default::default(),
+            declared: "2026-12-11T08:00:00Z".parse().unwrap(),
+        })
+        .unwrap();
+    let mut hop = Mcp::through(&h, "other", &[("BRAIN_OWNER_HOP", "1")], &[]);
+    let (said, _) = hop.text("room_list", json!({}));
+    assert!(!said.contains("counted as shared"), "{said}");
+    drop(hop);
+    let held = brain_platform::fs::Lock::acquire(&data.join("owners/app.run.lock")).unwrap();
+    let mut named = Mcp::through(&h, "other", &[], &[]);
+    let (said, _) = named.text("room_new", json!({"room": "app", "as": "builder"}));
+    assert!(!said.contains("counted as shared"), "{said}");
+    let (said, _) = named.text("room_list", json!({}));
+    assert!(!said.contains("counted as shared"), "{said}");
+    drop((named, held));
+    let mut plain = Mcp::through(&h, "other", &[], &[]);
+    let (said, _) = plain.text("room_list", json!({}));
+    assert!(
+        said.starts_with("1 of your notes counted as shared only"),
+        "{said}"
+    );
+}

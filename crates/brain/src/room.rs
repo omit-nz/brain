@@ -485,10 +485,6 @@ pub(crate) fn peek_new(
 
 /// Every post in `room` unseen by `reader` that reads, oldest first, read without a trace: no
 /// lock, no stamp, nothing marked seen.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "owner runs read it from a later task")
-)]
 pub(crate) fn unseen(
     vault: &Vault,
     data: &Path,

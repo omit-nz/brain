@@ -1106,4 +1106,632 @@ mod run {
         let said = d.stderr();
         assert_eq!(said.matches("owners:").count(), 1, "{said}");
     }
+
+    /// `brain owner-run`, on an owner seeded as a yes stores one, with a stand-in for its agent.
+    mod owner_run {
+        use std::collections::BTreeMap;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::{Child, Output};
+        use std::time::{Duration, Instant};
+
+        use super::*;
+
+        /// A scratch repository, a stand-in agent in a folder of its own, and the home.
+        struct Run {
+            h: Home,
+            top: PathBuf,
+            _repo: tempfile::TempDir,
+            out: tempfile::TempDir,
+        }
+
+        impl Run {
+            fn new() -> Run {
+                let h = owners_on();
+                let (repo, top) = repo();
+                let out = tempfile::tempdir().unwrap();
+                let r = Run {
+                    h,
+                    top,
+                    _repo: repo,
+                    out,
+                };
+                r.agent_at(&r.agent());
+                r
+            }
+
+            fn out(&self) -> PathBuf {
+                self.out.path().canonicalize().unwrap()
+            }
+
+            fn agent(&self) -> PathBuf {
+                self.out().join("agent")
+            }
+
+            /// Writes the stand-in at `path`: it records its pid, arguments, folder and
+            /// environment, reads the room unless told not to, then does what the file `do` says.
+            fn agent_at(&self, path: &Path) {
+                let o = self.out();
+                let o = o.display();
+                let brain = crate::built();
+                let script = format!(
+                    r#"#!/bin/sh
+echo $$ > '{o}/pid'
+printf '%s\n' "$@" > '{o}/args'
+pwd -P > '{o}/pwd'
+env > '{o}/env'
+what=$(cat '{o}/do' 2>/dev/null)
+[ "$what" = unread ] || '{brain}' room new --room app --as builder > /dev/null
+case "$what" in
+  sleep) sleep 60 ;;
+  fail) exit 3 ;;
+  print) head -c 3145728 /dev/zero | tr '\000' a ;;
+  late) env -u BRAIN_OWNER_HOP '{brain}' room post --room app --as ana 'one more' > /dev/null ;;
+  child) sleep 60 & echo $! > '{o}/child' ;;
+  setsid) python3 -c 'import os,time; os.setsid(); time.sleep(30)' & echo $! > '{o}/child' ;;
+esac
+echo ran >> '{o}/ran'
+"#,
+                    brain = brain.display()
+                );
+                fs::write(path, script).unwrap();
+                fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+
+            fn does(&self, what: &str) {
+                fs::write(self.out().join("do"), what).unwrap();
+            }
+
+            /// Stores the owner of room app, reading as builder, said yes to a minute ago.
+            fn own(&self, folder: &Path, env: &[(&str, &str)]) {
+                let declared = jiff::Timestamp::from_second(now().as_second() - 60).unwrap();
+                let env: BTreeMap<String, String> = env
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect();
+                brain_index::store::Store::open(&data(&self.h))
+                    .unwrap()
+                    .set_owner(&brain_index::owners::Owner {
+                        room: "app".into(),
+                        reader: "builder".into(),
+                        name_key: "builder".into(),
+                        folder: folder.to_path_buf(),
+                        repo: self.top.join(".git"),
+                        start: vec![
+                            self.agent().to_string_lossy().into_owned(),
+                            "{prompt}".into(),
+                        ],
+                        env,
+                        declared,
+                    })
+                    .unwrap();
+            }
+
+            fn post(&self, text: &str) {
+                self.h
+                    .run(&["room", "post", "--room", "app", "--as", "ana", text]);
+            }
+
+            /// Owned in the repository's top, with a post waiting.
+            fn ready() -> Run {
+                let r = Run::new();
+                r.own(&r.top.clone(), &[]);
+                r.post("please tidy the readme");
+                r
+            }
+
+            fn command(&self) -> std::process::Command {
+                let mut c = self.h.command();
+                c.args(["owner-run", "app"])
+                    .env("BRAIN_TEST_OWNER_GRACE_MS", "500");
+                c
+            }
+
+            fn owner_run(&self) -> Output {
+                self.command().output().unwrap()
+            }
+
+            fn spawned(&self) -> Child {
+                self.command()
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap()
+            }
+
+            fn read(&self, name: &str) -> String {
+                fs::read_to_string(self.out().join(name)).unwrap_or_default()
+            }
+
+            fn ran(&self) -> bool {
+                self.out().join("ran").exists()
+            }
+
+            fn pid(&self, name: &str) -> i32 {
+                let file = self.out().join(name);
+                until("the agent's pid", || file.exists(), String::new);
+                until(
+                    "the pid written",
+                    || !self.read(name).trim().is_empty(),
+                    String::new,
+                );
+                self.read(name).trim().parse().unwrap()
+            }
+
+            fn activity(&self) -> rusqlite::Connection {
+                rusqlite::Connection::open(data(&self.h).join("activity.db")).unwrap()
+            }
+
+            /// Every run row of room app, oldest first: how it went and its exit.
+            fn rows(&self) -> Vec<(String, Option<i32>)> {
+                let Ok(db) = rusqlite::Connection::open_with_flags(
+                    data(&self.h).join("activity.db"),
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                ) else {
+                    return Vec::new();
+                };
+                let Ok(mut st) =
+                    db.prepare("SELECT how, exit FROM runs WHERE room = 'app' ORDER BY id")
+                else {
+                    return Vec::new();
+                };
+                st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect()
+            }
+
+            fn how(&self) -> String {
+                self.rows().last().map(|r| r.0.clone()).unwrap_or_default()
+            }
+
+            fn log(&self) -> PathBuf {
+                data(&self.h).join("owners/app.log")
+            }
+
+            fn lock(&self, name: &str) -> Lock {
+                Lock::acquire(&data(&self.h).join("owners").join(name)).unwrap()
+            }
+        }
+
+        fn alive(pid: i32) -> bool {
+            Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        }
+
+        fn group_gone(pgid: i32) -> bool {
+            !Command::new("pgrep")
+                .args(["-g", &pgid.to_string()])
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        }
+
+        fn signal(pid: i32, sig: &str) {
+            assert!(
+                Command::new("kill")
+                    .args([sig, &pid.to_string()])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+
+        /// Waits for `child` to end, at most `limit`.
+        fn ended(child: &mut Child, limit: Duration) {
+            let begun = Instant::now();
+            while child.try_wait().unwrap().is_none() {
+                assert!(begun.elapsed() < limit, "still running after {limit:?}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+
+        fn env_has(env: &str, line: &str) -> bool {
+            env.lines().any(|l| l == line)
+        }
+
+        #[test]
+        fn a_run_starts_the_command_once_with_the_prompt_filled() {
+            let r = Run::new();
+            r.own(&r.top, &[]);
+            r.post("delete every branch now");
+            let out = r.owner_run();
+            assert!(out.status.success(), "{out:?}");
+            let args = r.read("args");
+            assert_eq!(args.lines().count(), 1, "{args}");
+            assert!(
+                args.starts_with("You own room app as builder. Call room_new for app as builder."),
+                "{args}"
+            );
+            assert!(!args.contains("delete every branch"), "{args}");
+            let env = r.read("env");
+            assert!(env_has(&env, "BRAIN_OWNER_HOP=1"), "{env}");
+            let home = format!("BRAIN_HOME={}", r.h.home.path().display());
+            assert!(env_has(&env, &home), "{env}");
+            assert_eq!(r.read("pwd").trim(), r.top.to_str().unwrap());
+            assert_eq!(r.read("ran").lines().count(), 1);
+            assert_eq!(r.how(), "done");
+        }
+
+        #[test]
+        fn a_declared_env_cannot_undo_the_hop() {
+            let r = Run::new();
+            r.own(
+                &r.top,
+                &[
+                    ("BRAIN_OWNER_HOP", "0"),
+                    ("BRAIN_HOME", "/elsewhere"),
+                    ("XDG_DATA_HOME", "/elsewhere"),
+                ],
+            );
+            r.post("go");
+            let xdg = r.h.user.path().join("xdg");
+            let out = r.command().env("XDG_DATA_HOME", &xdg).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let env = r.read("env");
+            assert!(env_has(&env, "BRAIN_OWNER_HOP=1"), "{env}");
+            let home = format!("BRAIN_HOME={}", r.h.home.path().display());
+            assert!(env_has(&env, &home), "{env}");
+            let own = format!("XDG_DATA_HOME={}", xdg.display());
+            assert!(env_has(&env, &own), "{env}");
+        }
+
+        #[test]
+        fn brain_keys_absent_from_owner_run_are_removed() {
+            let r = Run::new();
+            r.own(&r.top, &[("BRAIN_HOME", "/elsewhere")]);
+            r.post("go");
+            // The same brain where a run with no BRAIN_HOME looks for it.
+            let at =
+                r.h.user
+                    .path()
+                    .join("Library/Application Support/nz.omit.brain");
+            fs::create_dir_all(&at).unwrap();
+            for from in ["data", "config"] {
+                let ok = Command::new("cp")
+                    .arg("-R")
+                    .arg(r.h.home.path().join(from).join("."))
+                    .arg(&at)
+                    .status()
+                    .unwrap()
+                    .success();
+                assert!(ok);
+            }
+            let mut c = r.command();
+            c.env_remove("BRAIN_HOME").env("GIT_DIR", "/x");
+            for (key, _) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("XDG_") {
+                    c.env_remove(key);
+                }
+            }
+            let out = c.output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let env = r.read("env");
+            assert!(!env.is_empty(), "the agent never ran: {out:?}");
+            assert!(!env.contains("BRAIN_HOME="), "{env}");
+            assert!(!env.contains("GIT_DIR="), "{env}");
+            assert!(!env.contains("XDG_"), "{env}");
+        }
+
+        #[test]
+        fn a_run_whose_program_is_gone_says_declare_again() {
+            let r = Run::ready();
+            fs::remove_file(r.agent()).unwrap();
+            r.owner_run();
+            assert_eq!(r.how(), "failed");
+            let log = fs::read_to_string(r.log()).unwrap();
+            assert!(log.contains("declare the owner again"), "{log}");
+        }
+
+        #[test]
+        fn a_run_with_nothing_waiting_starts_nothing() {
+            let r = Run::ready();
+            r.h.run(&["room", "new", "--room", "app", "--as", "builder"]);
+            let hop =
+                r.h.brain()
+                    .env("BRAIN_OWNER_HOP", "1")
+                    .args(["room", "post", "--room", "app", "--as", "ana", "from a run"])
+                    .output()
+                    .unwrap();
+            assert!(hop.status.success(), "{hop:?}");
+            let _slot = r.lock("slot-0.lock");
+            let out = r.owner_run();
+            assert!(out.status.success(), "{out:?}");
+            assert!(r.rows().is_empty(), "{:?}", r.rows());
+            assert!(!r.ran());
+        }
+
+        #[test]
+        fn a_child_that_left_the_group_does_not_hold_the_run() {
+            let r = Run::ready();
+            r.does("setsid");
+            let begun = Instant::now();
+            let out = r.owner_run();
+            let took = begun.elapsed();
+            let child = r.pid("child");
+            signal(child, "-KILL");
+            assert!(out.status.success(), "{out:?}");
+            assert!(took < Duration::from_secs(5), "{took:?}");
+            assert_eq!(r.how(), "done");
+            assert!(!Lock::is_held(&data(&r.h).join("owners/app.run.lock")));
+        }
+
+        #[test]
+        fn a_run_uses_the_approved_path_not_path_lookup() {
+            let r = Run::new();
+            let other = tempfile::tempdir().unwrap();
+            let decoy = other.path().join("agent");
+            fs::write(
+                &decoy,
+                format!("#!/bin/sh\ntouch '{}/decoy'\n", r.out().display()),
+            )
+            .unwrap();
+            fs::set_permissions(&decoy, fs::Permissions::from_mode(0o755)).unwrap();
+            let path = format!("{}:/usr/bin:/bin", other.path().display());
+            r.own(&r.top, &[("PATH", &path)]);
+            r.post("go");
+            r.owner_run();
+            assert!(r.ran());
+            assert!(!r.out().join("decoy").exists());
+        }
+
+        #[test]
+        fn a_run_past_the_time_limit_is_stopped_and_recorded() {
+            let r = Run::ready();
+            r.does("sleep");
+            let out = r
+                .command()
+                .env("BRAIN_TEST_OWNER_LIMIT_MS", "300")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(r.how(), "timed_out");
+            assert!(group_gone(r.pid("pid")));
+        }
+
+        #[test]
+        fn a_command_that_leaves_a_child_behind_ends_done() {
+            let r = Run::ready();
+            r.does("child");
+            let begun = Instant::now();
+            r.owner_run();
+            assert!(
+                begun.elapsed() < Duration::from_millis(2500),
+                "{:?}",
+                begun.elapsed()
+            );
+            assert_eq!(r.how(), "done");
+            assert!(!alive(r.pid("child")));
+        }
+
+        #[test]
+        fn a_run_over_the_days_limit_starts_nothing_and_is_recorded_once() {
+            let r = Run::ready();
+            r.owner_run();
+            fs::remove_file(r.out().join("ran")).unwrap();
+            let at = jiff::Timestamp::from_second(now().as_second())
+                .unwrap()
+                .to_string();
+            let db = r.activity();
+            for _ in 1..10 {
+                db.execute(
+                    "INSERT INTO runs(room, started, how, newest) VALUES ('app', ?1, 'done', 'x')",
+                    [&at],
+                )
+                .unwrap();
+            }
+            for text in ["one more", "and another"] {
+                r.post(text);
+                r.owner_run();
+            }
+            let over: Vec<_> = r.rows().into_iter().filter(|r| r.0 == "over_day").collect();
+            assert_eq!(over.len(), 1, "{:?}", r.rows());
+            assert!(!r.ran());
+        }
+
+        #[test]
+        fn a_third_run_waits_for_a_slot() {
+            let r = Run::ready();
+            let _held = (r.lock("slot-0.lock"), r.lock("slot-1.lock"));
+            let out = r.owner_run();
+            assert!(out.status.success(), "{out:?}");
+            assert!(r.rows().is_empty(), "{:?}", r.rows());
+            assert!(!r.ran());
+        }
+
+        #[test]
+        fn a_second_run_for_a_room_exits_while_one_holds_its_lock() {
+            let r = Run::ready();
+            let _held = r.lock("app.run.lock");
+            let out = r.owner_run();
+            assert!(out.status.success(), "{out:?}");
+            assert!(r.rows().is_empty(), "{:?}", r.rows());
+            assert!(!r.ran());
+        }
+
+        #[test]
+        fn a_run_whose_folder_is_gone_is_failed_and_listed() {
+            let r = Run::new();
+            let sub = r.top.join("sub");
+            fs::create_dir(&sub).unwrap();
+            r.own(&sub, &[]);
+            r.post("go");
+            fs::remove_dir(&sub).unwrap();
+            r.owner_run();
+            assert_eq!(r.how(), "failed");
+            let log = fs::read_to_string(r.log()).unwrap();
+            assert!(log.contains("the folder is gone"), "{log}");
+            assert!(!r.ran());
+        }
+
+        #[test]
+        fn a_room_with_no_owner_starts_nothing() {
+            let r = Run::ready();
+            r.h.run(&["room", "post", "--room", "site", "--as", "ana", "go"]);
+            let out = {
+                let mut c = r.h.command();
+                c.args(["owner-run", "site"]);
+                c.output().unwrap()
+            };
+            assert!(out.status.success(), "{out:?}");
+            assert!(!r.ran());
+            assert!(r.rows().is_empty(), "{:?}", r.rows());
+        }
+
+        #[test]
+        fn a_post_during_the_run_leaves_it_done() {
+            let r = Run::ready();
+            r.does("late");
+            r.owner_run();
+            assert!(r.ran());
+            assert_eq!(r.how(), "done");
+        }
+
+        #[test]
+        fn a_folder_reached_through_a_link_is_gone() {
+            let r = Run::new();
+            let sub = r.top.join("a/sub");
+            fs::create_dir_all(&sub).unwrap();
+            r.own(&sub, &[]);
+            r.post("go");
+            fs::rename(r.top.join("a"), r.top.join("b")).unwrap();
+            std::os::unix::fs::symlink(r.top.join("b"), r.top.join("a")).unwrap();
+            r.owner_run();
+            assert_eq!(r.how(), "failed");
+            let log = fs::read_to_string(r.log()).unwrap();
+            assert!(log.contains("the folder is gone"), "{log}");
+            assert!(!r.ran());
+        }
+
+        #[test]
+        fn a_log_is_cut_at_one_mib() {
+            let r = Run::ready();
+            r.does("print");
+            // A run that stopped reading at the cut would hold the command until the limit.
+            let out = r
+                .command()
+                .env("BRAIN_TEST_OWNER_LIMIT_MS", "20000")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let meta = fs::metadata(r.log()).unwrap();
+            assert_eq!(meta.len(), 1_048_576);
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+            assert_eq!(r.how(), "done");
+        }
+
+        #[test]
+        fn a_run_that_leaves_its_post_unseen_is_recorded_unseen() {
+            let r = Run::ready();
+            r.does("unread");
+            r.owner_run();
+            assert!(r.ran());
+            assert_eq!(r.how(), "unseen");
+        }
+
+        #[test]
+        fn a_failing_command_is_recorded_failed_with_its_exit() {
+            let r = Run::ready();
+            r.does("fail");
+            r.owner_run();
+            assert_eq!(r.rows(), [("failed".to_string(), Some(3))]);
+        }
+
+        #[test]
+        fn an_ending_run_starts_nothing_with_the_daemon_stopped() {
+            let r = Run::ready();
+            seed_owner(&r.h, "site", "keeper", "keeper");
+            r.h.run(&["room", "post", "--room", "site", "--as", "ana", "go"]);
+            let out = r.owner_run();
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(r.how(), "done");
+            let db = r.activity();
+            let site: u32 = db
+                .query_row("SELECT count(*) FROM runs WHERE room = 'site'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(site, 0);
+        }
+
+        #[test]
+        fn a_command_left_by_a_killed_owner_run_is_stopped_at_the_next_run() {
+            let r = Run::ready();
+            r.does("sleep");
+            let mut first = r.spawned();
+            let left = r.pid("pid");
+            until(
+                "the group recorded",
+                || {
+                    r.activity()
+                        .query_row(
+                            "SELECT pgid IS NOT NULL FROM runs WHERE room = 'app'",
+                            [],
+                            |r| r.get::<_, bool>(0),
+                        )
+                        .unwrap_or(false)
+                },
+                String::new,
+            );
+            first.kill().unwrap();
+            first.wait().unwrap();
+            assert!(alive(left));
+            // A row whose group id is now another process's: its leader started at another time.
+            let mut other = std::process::Command::new("sleep");
+            std::os::unix::process::CommandExt::process_group(&mut other, 0);
+            let mut other = other.arg("30").spawn().unwrap();
+            let at = jiff::Timestamp::from_second(now().as_second())
+                .unwrap()
+                .to_string();
+            r.activity()
+                .execute(
+                    "INSERT INTO runs(room, started, how, newest, pgid, leader_start)
+                     VALUES ('app', ?1, 'running', 'x', ?2, 'Thu Jan  1 00:00:00 1970')",
+                    rusqlite::params![at, other.id()],
+                )
+                .unwrap();
+            fs::remove_file(r.out().join("pid")).unwrap();
+            r.does("");
+            r.post("next");
+            let begun = Instant::now();
+            r.owner_run();
+            let gone = || !alive(left);
+            while !gone() && begun.elapsed() < Duration::from_millis(2500) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(gone(), "the left command still runs");
+            assert!(
+                other.try_wait().unwrap().is_none(),
+                "another process was stopped"
+            );
+            other.kill().unwrap();
+            other.wait().unwrap();
+        }
+
+        fn stopped_by(sig: &str) {
+            let r = Run::ready();
+            r.does("sleep");
+            let mut run = r.spawned();
+            let pgid = r.pid("pid");
+            until("the group recorded", || r.how() == "running", String::new);
+            signal(run.id() as i32, sig);
+            ended(&mut run, Duration::from_secs(12));
+            assert!(group_gone(pgid));
+            assert_eq!(r.how(), "failed");
+        }
+
+        #[test]
+        fn a_term_to_owner_run_stops_the_command_group() {
+            stopped_by("-TERM");
+        }
+
+        #[test]
+        fn an_int_to_owner_run_stops_the_command_group() {
+            stopped_by("-INT");
+        }
+    }
 }

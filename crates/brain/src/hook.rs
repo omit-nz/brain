@@ -76,6 +76,10 @@ fn post_write() -> anyhow::Result<Option<String>> {
 }
 
 fn run(point: Point) -> anyhow::Result<Option<String>> {
+    // A session an owner run started is no person's: what waits for them stays unsaid.
+    if point == Point::SessionStart && std::env::var_os("BRAIN_OWNER_HOP").is_some() {
+        return Ok(None);
+    }
     let dirs = Dirs::resolve()?;
     // Read first: `brain connect` probes with no payload, and that must write nothing.
     let payload = serde_json::from_str(&payload()?).context("the payload is not JSON")?;

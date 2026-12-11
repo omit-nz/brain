@@ -255,6 +255,9 @@ enum Command {
     /// can make a hook exit non-zero; it is listed so the parser knows every command.
     #[command(hide = true)]
     Hook { point: Option<String> },
+    /// Run a room's owner once, for the posts waiting for it: what the owners thread starts.
+    #[command(hide = true)]
+    OwnerRun { room: String },
     #[command(hide = true)]
     ReleaseVerify { archive: PathBuf },
     /// Print the folder an install lives in, for scripts/install.sh.
@@ -687,6 +690,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
+        Command::OwnerRun { room } => crate::owners::run::main(dirs, &room, &*clock),
         Command::Listen => crate::push::listen(dirs, &*clock, &mut std::io::stdout().lock()),
         Command::Slips { json, action } => slips_cmd(dirs, &*clock, json, action),
         Command::Clients { action } => {

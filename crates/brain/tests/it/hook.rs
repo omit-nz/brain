@@ -136,3 +136,35 @@ fn a_hook_error_line_holds_no_payload_text() {
     assert!(said.starts_with("brain: hook prompt:"), "{said}");
     assert!(!said.contains("zeppelin-sentinel"), "{said}");
 }
+
+/// A session an owner run started says and marks nothing: the notice waits for the person.
+#[test]
+fn the_session_start_hook_says_and_marks_nothing_in_an_owner_run() {
+    let h = crate::record::old_home();
+    h.run(&["index"]);
+    let payload = serde_json::json!({"session_id": "s-1", "cwd": "/nowhere"}).to_string();
+    let start = |hop: bool| {
+        let mut c = h.brain();
+        if hop {
+            c.env("BRAIN_OWNER_HOP", "1");
+        }
+        c.args(["hook", "session-start"])
+            .write_stdin(payload.clone())
+            .output()
+            .unwrap()
+    };
+    quiet(&start(true));
+    let said = String::from_utf8(start(false).stdout).unwrap();
+    assert!(said.contains("counted as shared"), "{said}");
+    // Only the session start keeps quiet: the run's other hooks do their work.
+    let out = h
+        .brain()
+        .env("BRAIN_OWNER_HOP", "1")
+        .args(["hook", "prompt"])
+        .write_stdin(r#"{"session_id":"s-1","prompt":"hi"}"#)
+        .output()
+        .unwrap();
+    quiet(&out);
+    let runs = traces(&h).runs().unwrap();
+    assert_eq!(runs.iter().filter(|r| r.name == "hook prompt").count(), 1);
+}

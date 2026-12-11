@@ -40,7 +40,7 @@ use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::asks;
 use crate::calls;
@@ -424,10 +424,17 @@ impl State {
     }
 
     /// What a session starts with, for the first call from a tool that runs no session start
-    /// hook. Claude Code's hook gives it, so its calls never do. A brief that cannot be read is
-    /// said on stderr and takes nothing from the call.
-    fn brief(&self) -> Option<String> {
+    /// hook. Claude Code's hook gives it, so its calls never do. An owner run's agent, known by
+    /// the hop or by the `as` of its call, gets none, and the notices wait for the person. A
+    /// brief that cannot be read is said on stderr and takes nothing from the call.
+    fn brief(&self, r#as: Option<&str>) -> Option<String> {
         if self.door == Door::ClaudeCode || self.brief_sent.swap(true, Ordering::Relaxed) {
+            return None;
+        }
+        // Codex passes the server few variables, so the hop may not reach it.
+        if std::env::var_os("BRAIN_OWNER_HOP").is_some()
+            || r#as.is_some_and(|name| owners::running_as(&self.dirs, name).unwrap_or(false))
+        {
             return None;
         }
         let made = Config::load(&self.dirs).and_then(|config| {
@@ -949,6 +956,7 @@ impl Server {
                 Ok(text) => (text, false),
                 Err(text) => (text, true),
             };
+            let r#as = args.get("as").and_then(Value::as_str).map(str::to_owned);
             state.records.record(
                 &state.dirs.data,
                 state.door.as_str(),
@@ -958,7 +966,7 @@ impl Server {
                 failed,
             );
             // After the record, which counts what the tool itself said.
-            match state.brief() {
+            match state.brief(r#as.as_deref()) {
                 Some(brief) => {
                     let ahead = |said: String| format!("{brief}\n\n{said}");
                     out.map(ahead).map_err(ahead)
