@@ -136,8 +136,9 @@ pub fn due(
             };
             // The addressee answering in the asker's own room read the ask, whatever its seen
             // set holds: that is where an asker looks for the answer. A room spells a name in
-            // letters and digits, a dash for each run of anything else, from the name as posted or
-            // as brain compares it; a name with a character no room name can spell has no lane.
+            // letters and digits, a dash for each run of other ASCII or whitespace, from the name
+            // as posted or as brain compares it; a name with a character no room name can spell
+            // has no lane room.
             let lane = |name: &str| {
                 let mut slug = String::new();
                 for c in name.chars() {
@@ -152,7 +153,7 @@ pub fn due(
                 let slug = slug.trim_end_matches('-');
                 (!slug.is_empty()).then(|| format!("lane-{slug}"))
             };
-            let lanes = [lane(&m.author.to_lowercase()), lane(&asks::name(&m.author))];
+            let lanes = [lane(&asks::posted(&m.author)), lane(&asks::name(&m.author))];
             seen_shown = seen_shown || lanes.iter().flatten().any(|r| replied(Some(r)));
             if seen_shown {
                 known.insert(key, *at);

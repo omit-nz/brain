@@ -1041,6 +1041,8 @@ fn a_lane_room_is_spelt_from_the_name_as_posted() {
         ("fix lane", "lane-fix-lane"),
         ("the chief", "lane-the-chief"),
         ("fix (review)", "lane-fix-review"),
+        ("fix lane [c4e2a9]", "lane-fix-lane"),
+        ("The Chief c4e2a9", "lane-the-chief"),
     ] {
         let h = home();
         asked_by_and_answered(&h, asker, lane, lane);
@@ -1059,6 +1061,7 @@ fn an_asker_name_with_runs_of_marks_has_its_lane_room_all_the_same() {
         ("bo!", "lane-bo"),
         ("big. bo", "lane-big-bo"),
         ("_bo", "lane-bo"),
+        ("big\u{a0}bo", "lane-big-bo"),
     ] {
         let h = home();
         asked_by_and_answered(&h, asker, lane, lane);

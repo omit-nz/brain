@@ -19,16 +19,37 @@ pub fn name(raw: &str) -> String {
     if let Some(at) = n.find(['(', '[']) {
         n.truncate(at);
     }
-    let mut n = n.trim_matches(|c: char| c.is_whitespace() || ".,;:-".contains(c));
-    if let Some((before, id)) = n.rsplit_once(' ')
-        && id.len() >= 6
-        && id.bytes().all(|b| b.is_ascii_hexdigit())
-        && id.bytes().any(|b| b.is_ascii_digit())
-    {
-        n = before.trim_end();
-    }
+    let n = without_id(trimmed(&n));
     let n = n.strip_prefix("the ").unwrap_or(n);
     n.strip_suffix(" lane").unwrap_or(n).trim().to_string()
+}
+
+/// A name as its session posted it, lowercased, with only the session id a session adds after
+/// it cut (bracketed or bare): `Fix Lane [c4e2a9]` is `fix lane`.
+pub fn posted(raw: &str) -> String {
+    let mut n = raw.to_lowercase();
+    if let Some(at) = n.find('[') {
+        n.truncate(at);
+    }
+    without_id(trimmed(&n)).to_string()
+}
+
+fn trimmed(n: &str) -> &str {
+    n.trim_matches(|c: char| c.is_whitespace() || ".,;:-".contains(c))
+}
+
+/// `n` without a bare session id at its end: a last word of six or more hex digits, one a digit.
+fn without_id(n: &str) -> &str {
+    match n.rsplit_once(' ') {
+        Some((before, id))
+            if id.len() >= 6
+                && id.bytes().all(|b| b.is_ascii_hexdigit())
+                && id.bytes().any(|b| b.is_ascii_digit()) =>
+        {
+            before.trim_end()
+        }
+        _ => n,
+    }
 }
 
 /// A body's first non-empty line, where its address is.
