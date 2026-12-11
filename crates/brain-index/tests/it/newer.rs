@@ -35,6 +35,7 @@ fn query(text: &str) -> Query<'_> {
         kinds: None,
         scope: Scope::Mine,
         rerank: true,
+        include_rooms: false,
         today: TODAY,
     }
 }
@@ -179,6 +180,19 @@ fn post(f: &Fixture, room: &str, day: &str, text: &str) -> String {
     path
 }
 
+/// `ask` with room posts asked for; unasked, no post is listed.
+fn ask_posts(f: &Fixture, text: &str) -> Found {
+    let unasked = ask(f, text);
+    assert!(paths(&unasked).iter().all(|p| !p.starts_with("rooms/")));
+    search(
+        f,
+        &Query {
+            include_rooms: true,
+            ..query(text)
+        },
+    )
+}
+
 #[test]
 fn a_newer_post_never_buries_a_note() {
     let f = Fixture::new();
@@ -192,7 +206,7 @@ fn a_newer_post_never_buries_a_note() {
         "2026-11-27",
         "Power went up, so each kiln firing now costs NZ$55 a load: that is the price from here on.",
     );
-    let found = ask(&f, NOW);
+    let found = ask_posts(&f, NOW);
     assert!(at(&found, OLD) < at(&found, &new), "{:?}", paths(&found));
     assert_eq!(marks(&found), []);
 }
@@ -212,7 +226,7 @@ fn a_newer_post_goes_above_an_older_post() {
         "2026-11-27",
         "Power went up, so each kiln firing now costs NZ$55 a load: that is the price from here on.",
     );
-    let found = ask(&f, NOW);
+    let found = ask_posts(&f, NOW);
     assert!(at(&found, &new) < at(&found, &old), "{:?}", paths(&found));
     assert_eq!(hit(&found, &old).older_than.as_deref(), Some(new.as_str()));
 }

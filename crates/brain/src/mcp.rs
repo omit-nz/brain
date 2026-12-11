@@ -502,7 +502,13 @@ impl State {
         })
     }
 
-    fn search(&self, query: &str, limit: Option<u32>, scope: Scope) -> anyhow::Result<String> {
+    fn search(
+        &self,
+        args: &SearchArgs,
+        scope: Scope,
+        include_rooms: bool,
+    ) -> anyhow::Result<String> {
+        let query = args.query.as_str();
         anyhow::ensure!(
             query.chars().count() <= MAX_QUERY,
             "the query is longer than 2,000 characters"
@@ -510,10 +516,11 @@ impl State {
         let provider = self.provider();
         let q = Query {
             text: query,
-            limit: limit.unwrap_or(5).clamp(1, 20) as usize,
+            limit: args.limit.unwrap_or(5).clamp(1, 20) as usize,
             kinds: None,
             scope,
             rerank: embed::runtime().is_ok(),
+            include_rooms,
             today: self.clock.today(),
         };
         let started = std::time::Instant::now();
@@ -625,6 +632,15 @@ struct SearchArgs {
     query: String,
     /// How many notes to return: 5 unless given, at most 20.
     limit: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct MySearchArgs {
+    #[serde(flatten)]
+    search: SearchArgs,
+    /// Room posts are left out of search; true searches them too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    include_rooms: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy)]
@@ -906,10 +922,10 @@ impl Server {
     )]
     async fn search_my_brain(
         &self,
-        Parameters(a): Parameters<SearchArgs>,
+        Parameters(a): Parameters<MySearchArgs>,
     ) -> Result<String, String> {
         self.blocking("search_my_brain", a, |s, a| {
-            s.search(&a.query, a.limit, Scope::Mine)
+            s.search(&a.search, Scope::Mine, a.include_rooms.unwrap_or(false))
         })
         .await
     }
@@ -927,7 +943,7 @@ impl Server {
         Parameters(a): Parameters<SearchArgs>,
     ) -> Result<String, String> {
         self.blocking("search_company", a, |s, a| {
-            s.search(&a.query, a.limit, Scope::SharedOnly)
+            s.search(&a, Scope::SharedOnly, false)
         })
         .await
     }

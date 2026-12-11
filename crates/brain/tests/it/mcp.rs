@@ -1457,6 +1457,42 @@ fn a_room_post_reaches_another_reader_once() {
 }
 
 #[test]
+fn search_leaves_room_posts_out_unless_asked() {
+    let h = indexed(&[(
+        "rooms/squads/20261126T080000Z-p.md",
+        "---\nauthor: lane\n---\nthe zanzibar deploy is green\n",
+    )]);
+    let mut m = Mcp::start(&h);
+    let (text, err) = m.text("search_my_brain", json!({"query": "zanzibar"}));
+    assert!(!err, "{text}");
+    assert!(!text.contains("<note "), "{text}");
+    let (text, err) = m.text(
+        "search_my_brain",
+        json!({"query": "zanzibar", "include_rooms": true}),
+    );
+    assert!(!err, "{text}");
+    assert!(text.contains("path=\"rooms/squads/"), "{text}");
+    // A post is never shared, so the company search has nothing to ask for.
+    let listed = m.request("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let takes = |name: &str| {
+        let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+        let mut keys: Vec<&String> = tool["inputSchema"]["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(
+        takes("search_my_brain"),
+        ["include_rooms", "limit", "query"]
+    );
+    assert_eq!(takes("search_company"), ["limit", "query"]);
+}
+
+#[test]
 fn room_read_returns_the_last_posts_newest_last_and_shows_nothing_as_seen() {
     let h = indexed(&[]);
     for (i, title) in ["first", "second", "third"].iter().enumerate() {

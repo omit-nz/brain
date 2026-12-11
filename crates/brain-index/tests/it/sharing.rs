@@ -14,6 +14,7 @@ fn query<'a>(text: &'a str, scope: Scope) -> Query<'a> {
         kinds: None,
         scope,
         rerank: false,
+        include_rooms: false,
         today: super::today(),
     }
 }

@@ -36,6 +36,9 @@ pub struct Query<'a> {
     pub kinds: Option<&'a [Kind]>,
     pub scope: Scope,
     pub rerank: bool,
+    /// Whether room posts are searched. They are read in their rooms, and there are far more of
+    /// them than notes.
+    pub include_rooms: bool,
     /// The day here, which decides whether a note's date has come.
     pub today: Date,
 }
@@ -250,23 +253,23 @@ impl Scores {
 
 const WEIGHTS: &str = "10.0, 5.0, 1.0";
 
-const MINE: FtsConfig =
-    FtsConfig::new("notes_fts", "notes_content", "notes", "id", "path", WEIGHTS);
+const fn over(items: &'static str) -> FtsConfig {
+    FtsConfig::new("notes_fts", "notes_content", items, "id", "path", WEIGHTS)
+}
 
-const SHARED: FtsConfig = FtsConfig::new(
-    "notes_fts",
-    "notes_content",
-    "shared_notes",
-    "id",
-    "path",
-    WEIGHTS,
-);
+const MINE: FtsConfig = over("(SELECT * FROM notes WHERE path NOT LIKE 'rooms/%')");
+const MINE_AND_ROOMS: FtsConfig = over("notes");
+const SHARED: FtsConfig = over("(SELECT * FROM shared_notes WHERE path NOT LIKE 'rooms/%')");
+const SHARED_AND_ROOMS: FtsConfig = over("shared_notes");
 
-/// The tables a scope searches; a shared-only search reads its view alone.
-fn config(scope: Scope) -> &'static FtsConfig {
-    match scope {
-        Scope::Mine => &MINE,
-        Scope::SharedOnly => &SHARED,
+/// What a query searches. Every lane reads its items from here alone, so a note left out takes no
+/// place in any pool; a shared-only search reads its view alone.
+fn config(q: &Query<'_>) -> &'static FtsConfig {
+    match (q.scope, q.include_rooms) {
+        (Scope::Mine, false) => &MINE,
+        (Scope::Mine, true) => &MINE_AND_ROOMS,
+        (Scope::SharedOnly, false) => &SHARED,
+        (Scope::SharedOnly, true) => &SHARED_AND_ROOMS,
     }
 }
 
@@ -374,7 +377,7 @@ impl Index {
         }
         // "Latest" is already ordered by date, and a question about the past wants its own time.
         if found.reranked && recent::latest(&text).is_none() && !recent::about_past(&text) {
-            self.newer_first(&mut found.hits, &text, config(q.scope))?;
+            self.newer_first(&mut found.hits, &text, config(q))?;
         }
         let shown = if found.hits.is_empty() {
             &mut found.near
@@ -406,7 +409,7 @@ impl Index {
             words: false,
             reranked: false,
         };
-        let config = config(q.scope);
+        let config = config(q);
         let items = config.items_table;
         let weights = FusionWeights::default();
         let mut fused = HashMap::new();
@@ -684,7 +687,7 @@ impl Index {
     /// note directly above it: from further down the search's own hits when it is one of them, or
     /// added when the hit it overtakes was itself judged.
     fn mark_overtaken(&self, hits: &mut Vec<Hit>, q: &Query<'_>) -> anyhow::Result<()> {
-        let items = config(q.scope).items_table;
+        let items = config(q).items_table;
         let declares: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM notes
                            WHERE corrects IS NOT NULL OR supersedes IS NOT NULL)",

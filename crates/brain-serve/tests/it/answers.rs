@@ -64,6 +64,7 @@ fn a_headline_with_a_colon_and_quotes_comes_back_as_cut() {
         kinds: None,
         scope: brain_index::Scope::Mine,
         rerank: false,
+        include_rooms: false,
         today: today(),
     };
     let found = index.search(&query, Some(&*models.embedder)).unwrap();
@@ -132,6 +133,7 @@ fn ask_order_and_notes_match_the_index_search() {
         kinds: None,
         scope: brain_index::Scope::Mine,
         rerank: true,
+        include_rooms: false,
         today: today(),
     };
     let found = index.search(&query, Some(&*models.embedder)).unwrap();

@@ -63,13 +63,24 @@ fn settled(vault: &Vault, p: &Post) -> bool {
             .map_or(true, |t| t.elapsed().map_or(true, |age| age >= SETTLE))
 }
 
+/// Whether a post's title or text holds one of `ignore`, in any case. One that cannot be read is
+/// never passed over.
+fn ignored(p: &Post, ignore: &[String]) -> bool {
+    p.read.as_ref().is_ok_and(|m| {
+        let text = format!("{}\n{}", m.title, m.body).to_lowercase();
+        ignore.iter().any(|i| text.contains(&i.to_lowercase()))
+    })
+}
+
 /// One room a reader hears: its posts are printed only while the room's watch mark holds `mark`.
+/// With no mark the room is only peeked at: this watch keeps what it was given to itself, and
+/// writes nothing.
 #[derive(Clone)]
 pub(crate) struct Follow {
     pub room: String,
     pub reader: String,
     pub named: bool,
-    pub mark: String,
+    pub mark: Option<String>,
 }
 
 /// What a follow does when its mark has been taken by a newer reader under its name.
@@ -81,49 +92,70 @@ pub(crate) enum Lost {
     Skip,
 }
 
-/// Writes each unseen post `keep` takes to `out` as one line, then again on every change to the
+/// What `brain room watch` was asked to hear.
+pub struct Watching<'a> {
+    pub rooms: &'a [String],
+    pub reader: &'a str,
+    /// Only posts naming the reader.
+    pub named: bool,
+    pub once: bool,
+    /// Give posts without taking the room's watch or marking anything seen.
+    pub peek: bool,
+    /// Posts holding one of these are not given.
+    pub ignore: &'a [String],
+}
+
+/// Writes each unseen post `keep` takes to `out` as one line, then again on every change to its
 /// room's folder, until the reader goes, a newer watch under the same name takes over, or, with
-/// `once`, a line was written. A post is marked seen only once its line is written, and the
-/// lines are written outside the reader's lock, so a reader that stops draining holds up no
-/// newer watch under its name.
-#[allow(clippy::too_many_arguments)]
+/// `once`, a line was written. A post is marked seen only once its line is written, or it is one
+/// to ignore, and the lines are written outside the reader's lock, so a reader that stops
+/// draining holds up no newer watch under its name.
 pub fn watch(
     vault: &Vault,
     data: &Path,
-    name: &str,
-    reader: &str,
-    named: bool,
-    once: bool,
+    w: &Watching,
     clock: &dyn Clock,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
-    room::check_room(name)?;
-    room::check_name(reader)?;
-    refuse_links(vault, name)?;
+    room::check_name(w.reader)?;
+    // Every room is checked before any is taken.
+    for name in w.rooms {
+        room::check_room(name)?;
+        refuse_links(vault, name)?;
+    }
     // The newest watch under a name wins: each read and each line first checks the mark is still
     // its own.
-    let mark = uuid::Uuid::now_v7().to_string();
-    create_dir_private(data)?;
-    write_atomic(
-        data,
-        &room::reader_file(name, reader, "watch"),
-        mark.as_bytes(),
-        Privacy::Private,
-    )?;
-    let follow = Follow {
-        room: name.to_string(),
-        reader: reader.to_string(),
-        named,
-        mark,
-    };
+    let mark = (!w.peek).then(|| uuid::Uuid::now_v7().to_string());
+    if let Some(mark) = &mark {
+        create_dir_private(data)?;
+        for name in w.rooms {
+            write_atomic(
+                data,
+                &room::reader_file(name, w.reader, "watch"),
+                mark.as_bytes(),
+                Privacy::Private,
+            )?;
+        }
+    }
+    let follows: Vec<Follow> = w
+        .rooms
+        .iter()
+        .map(|name| Follow {
+            room: name.clone(),
+            reader: w.reader.to_string(),
+            named: w.named,
+            mark: mark.clone(),
+        })
+        .collect();
     hear(
         vault,
         data,
-        &mut || vec![follow.clone()],
+        &mut || follows.clone(),
         None,
         Lost::Stop,
-        once,
-        &format!("watching {name} as {reader}"),
+        w.once,
+        w.ignore,
+        &format!("watching {} as {}", w.rooms.join(", "), w.reader),
         clock,
         out,
     )
@@ -141,6 +173,7 @@ pub(crate) fn hear(
     also: Option<&Path>,
     lost: Lost,
     once: bool,
+    ignore: &[String],
     ready: &str,
     clock: &dyn Clock,
     out: &mut impl Write,
@@ -220,6 +253,8 @@ pub(crate) fn hear(
     let mut reload = true;
     let mut printed = false;
     let mut said_ready = false;
+    // The posts a peek has given, which no seen set on disk records.
+    let mut peeked: std::collections::HashSet<PathBuf> = Default::default();
     loop {
         if reload {
             current = load(&mut said)?;
@@ -238,7 +273,11 @@ pub(crate) fn hear(
         for f in &current {
             let mut first = true;
             let marked = room::reader_file(&f.room, &f.reader, "watch");
-            let ours = || fs::read(data.join(&marked)).ok().as_deref() == Some(f.mark.as_bytes());
+            let ours = || {
+                f.mark.as_ref().is_none_or(|mark| {
+                    fs::read(data.join(&marked)).ok().as_deref() == Some(mark.as_bytes())
+                })
+            };
             let gave_way =
                 |said: &mut std::collections::HashSet<(String, String, &'static str)>| {
                     if matches!(lost, Lost::Stop)
@@ -262,31 +301,46 @@ pub(crate) fn hear(
                 }
                 said.remove(&(f.room.clone(), f.reader.clone(), "lost"));
                 // Each post's file, its line and the ask it puts to the reader; a post of the
-                // reader's own has no line.
-                let read = room::read_new(
-                    vault,
-                    data,
-                    &f.room,
-                    &f.reader,
-                    clock.now(),
-                    |p| {
-                        let wait = !settled(vault, p);
-                        unsettled.set(unsettled.get() || wait);
-                        !wait && keep(p, &f.reader, f.named)
-                    },
-                    |page| {
-                        let lines: Vec<_> = page
-                            .posts
-                            .iter()
-                            .map(|p| {
-                                let line = (!own(p, &f.reader))
-                                    .then(|| fence_post(p).replace('\n', "&#10;"));
-                                (p.file.clone(), line, slips::asked_of(p, &f.reader))
-                            })
-                            .collect();
-                        ((lines, page.more), 0)
-                    },
-                );
+                // reader's own, or one to ignore, has no line, and one ignored puts no ask.
+                let wanted = |p: &Post| {
+                    let wait = !settled(vault, p);
+                    unsettled.set(unsettled.get() || wait);
+                    !wait && keep(p, &f.reader, f.named)
+                };
+                let lines = |page: &room::Page| {
+                    let lines: Vec<_> = page
+                        .posts
+                        .iter()
+                        .map(|p| {
+                            let skipped = ignored(p, ignore);
+                            let line = (!skipped && !own(p, &f.reader))
+                                .then(|| fence_post(p).replace('\n', "&#10;"));
+                            let ask = slips::asked_of(p, &f.reader).filter(|_| !skipped);
+                            (p.file.clone(), line, ask)
+                        })
+                        .collect();
+                    (lines, page.more)
+                };
+                let read = match f.mark {
+                    Some(_) => room::read_new(
+                        vault,
+                        data,
+                        &f.room,
+                        &f.reader,
+                        clock.now(),
+                        wanted,
+                        |page| (lines(page), 0),
+                    ),
+                    None => room::peek_new(
+                        vault,
+                        data,
+                        &f.room,
+                        &f.reader,
+                        |file| peeked.contains(&room::folder(&f.room).join(file)),
+                        wanted,
+                    )
+                    .map(|page| lines(&page)),
+                };
                 let (lines, more) = match read {
                     Ok(read) => read,
                     // Windows denies a folder while it is being deleted: read it again once that
@@ -333,16 +387,17 @@ pub(crate) fn hear(
                     written.push(file);
                     asked.extend(ask);
                 }
-                slips::keep_asked(data, asked.into_iter());
                 // A post whose mark Windows denied while the room is deleted is shown again: at
                 // least once.
-                let marked = room::mark_seen(
-                    vault,
-                    data,
-                    &f.room,
-                    &f.reader,
-                    &written.iter().collect::<Vec<_>>(),
-                );
+                let marked = if f.mark.is_some() {
+                    slips::keep_asked(data, asked.into_iter());
+                    let files: Vec<_> = written.iter().collect();
+                    room::mark_seen(vault, data, &f.room, &f.reader, &files)
+                } else {
+                    let folder = room::folder(&f.room);
+                    peeked.extend(written.iter().map(|file| folder.join(file)));
+                    Ok(())
+                };
                 if gone {
                     return Ok(());
                 }
@@ -482,6 +537,19 @@ mod tests {
         }
     }
 
+    /// Watches room `r` as `reader` into a pipe that takes one line and then fails.
+    fn watch_one_line(vault: &Vault, data: &Path, reader: &str) {
+        let watching = Watching {
+            rooms: &["r".to_string()],
+            reader,
+            named: false,
+            once: false,
+            peek: false,
+            ignore: &[],
+        };
+        watch(vault, data, &watching, &SystemClock, &mut OneLine(false)).unwrap();
+    }
+
     /// An ask a watch could not write was not shown, and is still to be raised.
     #[test]
     fn a_failed_write_keeps_only_the_ask_it_wrote() {
@@ -492,17 +560,7 @@ mod tests {
             let at = jiff::Timestamp::from_second(1_800_000_000 + s).unwrap();
             room::write(&vault, "r", "w", at, t, None, &[]).unwrap();
         }
-        watch(
-            &vault,
-            data.path(),
-            "r",
-            "ana",
-            false,
-            false,
-            &SystemClock,
-            &mut OneLine(false),
-        )
-        .unwrap();
+        watch_one_line(&vault, data.path(), "ana");
         let store = data.path().join("activity.db");
         let activity = brain_index::activity::Activity::open(&store).unwrap();
         assert_eq!(activity.shown().unwrap().len(), 1);
@@ -517,17 +575,7 @@ mod tests {
             let at = jiff::Timestamp::from_second(1_800_000_000 + s).unwrap();
             room::write(&vault, "r", "w", at, t, None, &[]).unwrap();
         }
-        watch(
-            &vault,
-            data.path(),
-            "r",
-            "me",
-            false,
-            false,
-            &SystemClock,
-            &mut OneLine(false),
-        )
-        .unwrap();
+        watch_one_line(&vault, data.path(), "me");
         let left = room::read_new(
             &vault,
             data.path(),

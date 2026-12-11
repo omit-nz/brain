@@ -437,7 +437,9 @@ fn a_post_is_found_by_search_but_never_shared() {
     );
     h.run(&["index"]);
     h.share_all();
-    let mine = h.json(&["search", "--json", "zanzibar"]);
+    let unasked = h.json(&["search", "--json", "zanzibar"]);
+    assert_eq!(unasked["hits"].as_array().unwrap().len(), 0, "{unasked}");
+    let mine = h.json(&["search", "--json", "--rooms", "zanzibar"]);
     let paths: Vec<&str> = mine["hits"]
         .as_array()
         .unwrap()
@@ -445,7 +447,7 @@ fn a_post_is_found_by_search_but_never_shared() {
         .map(|x| x["path"].as_str().unwrap())
         .collect();
     assert_eq!(paths, [rel.trim()]);
-    let shared = h.json(&["search", "--json", "--shared-only", "zanzibar"]);
+    let shared = h.json(&["search", "--json", "--rooms", "--shared-only", "zanzibar"]);
     assert_eq!(shared["hits"].as_array().unwrap().len(), 0, "{shared}");
 }
 
@@ -855,7 +857,9 @@ fn a_copy_never_shows_beside_its_original_in_search() {
     ask(&h, ASKED);
     assert_eq!(in_room(&h, "lane-ana").len(), 2, "the copy is made");
     h.run(&["index"]);
-    let found = h.json(&["search", "--json", "spring catalogue print"]);
+    let unasked = h.json(&["search", "--json", "spring catalogue print"]);
+    assert_eq!(unasked["hits"].as_array().unwrap().len(), 0, "{unasked}");
+    let found = h.json(&["search", "--json", "--rooms", "spring catalogue print"]);
     let paths: Vec<&str> = found["hits"]
         .as_array()
         .unwrap()
@@ -877,7 +881,7 @@ fn a_post_is_said_on_the_local_day() {
         );
         let indexed = h.command().env("TZ", tz).arg("index").output().unwrap();
         assert!(indexed.status.success(), "{indexed:?}");
-        let found = h.json(&["search", "--json", "hall rental bond"]);
+        let found = h.json(&["search", "--json", "--rooms", "hall rental bond"]);
         assert_eq!(found["hits"][0]["said"], day, "{tz}");
     }
 }

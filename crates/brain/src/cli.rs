@@ -11,6 +11,7 @@ use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
 use brain_platform::service::{self, Launchctl};
 use brain_report::{Door, Event};
+use clap::builder::NonEmptyStringValueParser;
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use jiff::ToSpan;
 use serde_json::json;
@@ -277,6 +278,9 @@ struct SearchArgs {
     /// Only the notes in the folder you chose to share.
     #[arg(long)]
     shared_only: bool,
+    /// Include room posts in search results.
+    #[arg(long)]
+    rooms: bool,
 }
 
 #[derive(Subcommand)]
@@ -374,8 +378,9 @@ enum RoomAction {
     /// Each new post as one line as it lands, until the reader goes; the reader's own posts are
     /// passed over.
     Watch {
-        #[arg(long, default_value = room::DEFAULT_ROOM)]
-        room: String,
+        /// A room to watch; give it again for each further room.
+        #[arg(long = "room", value_name = "NAME", default_value = room::DEFAULT_ROOM)]
+        rooms: Vec<String>,
         /// Who is reading; the name brain was set up with unless given.
         #[arg(long = "as")]
         reader: Option<String>,
@@ -385,6 +390,12 @@ enum RoomAction {
         /// Stop after the first wake that prints a post.
         #[arg(long)]
         once: bool,
+        /// Read only: nothing is marked seen, and another watch under this name keeps going.
+        #[arg(long)]
+        peek: bool,
+        /// Pass over posts whose title or text holds this, in any case; give it again for more.
+        #[arg(long, value_name = "TEXT", value_parser = NonEmptyStringValueParser::new())]
+        ignore: Vec<String>,
     },
 }
 
@@ -1221,6 +1232,7 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
             Scope::Mine
         },
         rerank: embed::runtime().is_ok(),
+        include_rooms: s.rooms,
         today: clock.today(),
     };
     let started = std::time::Instant::now();
@@ -1446,19 +1458,25 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             }
         }
         RoomAction::Watch {
-            room: name,
+            rooms,
             reader,
             named,
             once,
+            peek,
+            ignore,
         } => {
-            let reader = reader.unwrap_or(config.me);
+            let watching = crate::room_watch::Watching {
+                rooms: &rooms,
+                reader: &reader.unwrap_or(config.me),
+                named,
+                once,
+                peek,
+                ignore: &ignore,
+            };
             crate::room_watch::watch(
                 &vault,
                 &dirs.data,
-                &name,
-                &reader,
-                named,
-                once,
+                &watching,
                 clock,
                 &mut std::io::stdout().lock(),
             )?;

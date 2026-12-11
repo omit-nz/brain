@@ -29,6 +29,7 @@ fn a_reranked_search_leaves_idle_threads_asleep() {
         kinds: None,
         scope: brain_index::Scope::Mine,
         rerank: true,
+        include_rooms: false,
         today: jiff::civil::date(2026, 11, 28),
     };
     // The first search loads the model, which is not what is measured.

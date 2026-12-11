@@ -659,3 +659,158 @@ fn an_open_watch_keeps_its_reader_stamped() {
         std::thread::sleep(Duration::from_millis(100));
     }
 }
+
+fn post_in(h: &Home, room: &str, text: &str) {
+    h.run(&[
+        "--now", T, "room", "post", text, "--room", room, "--as", "writer",
+    ]);
+}
+
+/// What `brain room watch <args> --once` prints before it stops.
+fn once(h: &Home, args: &[&str]) -> Vec<String> {
+    let mut w = Watch::start(h, &[args, &["--once"]].concat(), &[]);
+    let status = w.exits_within(BOUND).expect("--once never stopped");
+    assert!(status.success(), "{status:?}");
+    w.lines.iter().collect()
+}
+
+/// Every file of what readers have seen and hold, with its bytes.
+fn reader_state(h: &Home) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> = ["rooms", "room-readers"]
+        .iter()
+        .flat_map(|d| fs::read_dir(h.home.path().join("data").join(d)))
+        .flatten()
+        .map(|e| {
+            let path = e.unwrap().path();
+            let bytes = fs::read(&path).unwrap();
+            (path.display().to_string(), bytes)
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn asks_shown(h: &Home) -> usize {
+    let db = h.home.path().join("data/activity.db");
+    let activity = brain_index::activity::Activity::open(&db).unwrap();
+    activity.shown().unwrap().len()
+}
+
+#[test]
+fn a_peek_changes_nothing_a_reader_keeps() {
+    let h = home();
+    post(&h, "writer", "For reader: one");
+    for _ in 0..2 {
+        let got = once(&h, &["--as", "reader", "--peek"]);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].contains(">For reader: one</post>"), "{got:?}");
+    }
+    assert_eq!(reader_state(&h), []);
+    assert_eq!(asks_shown(&h), 0);
+    let got = once(&h, &["--as", "reader"]);
+    assert!(got[0].contains(">For reader: one</post>"), "{got:?}");
+}
+
+#[test]
+fn a_peek_takes_no_watch_from_another() {
+    let h = home();
+    post(&h, "writer", "one");
+    let mut owner = Watch::start(&h, &["--as", "reader", "--named"], &[]);
+    let held = reader_state(&h);
+    let got = once(&h, &["--as", "reader", "--peek"]);
+    assert!(got[0].contains(">one</post>"), "{got:?}");
+    assert_eq!(reader_state(&h), held);
+    post(&h, "writer", "reader, two");
+    let line = owner.next(BOUND).expect("the watch gave way to a peek");
+    assert!(line.contains(">reader, two</post>"), "{line}");
+    assert_eq!(owner.exits_within(Duration::from_secs(1)), None);
+}
+
+#[test]
+fn a_running_peek_gives_each_post_once() {
+    let h = home();
+    post(&h, "writer", "one");
+    post(&h, "writer", "[Heartbeat] alive");
+    let w = Watch::start(
+        &h,
+        &["--as", "reader", "--peek", "--ignore", "[heartbeat]"],
+        &[("BRAIN_TEST_REREAD_MS", "200")],
+    );
+    assert!(w.next(BOUND).unwrap().contains(">one</post>"));
+    assert_eq!(w.next(Duration::from_secs(1)), None, "given twice");
+    post(&h, "writer", "two");
+    assert!(w.next(BOUND).unwrap().contains(">two</post>"));
+    assert_eq!(w.next(Duration::from_secs(1)), None);
+    assert_eq!(reader_state(&h), []);
+}
+
+#[test]
+fn a_running_peek_goes_past_a_full_page() {
+    let h = home();
+    for i in 0..60 {
+        post(&h, "writer", &format!("note {i}"));
+    }
+    let got = once(&h, &["--as", "reader", "--peek"]);
+    assert_eq!(got.len(), 60);
+    assert!(got[59].contains(">note 59</post>"), "{}", got[59]);
+}
+
+#[test]
+fn a_watch_of_several_rooms_hears_each_and_no_other() {
+    let h = home();
+    let w = Watch::start(
+        &h,
+        &["--as", "reader", "--room", "alpha", "--room", "beta"],
+        &[],
+    );
+    post_in(&h, "alpha", "in alpha");
+    assert!(w.next(BOUND).unwrap().contains(">in alpha</post>"));
+    post_in(&h, "gamma", "in gamma");
+    post_in(&h, "beta", "in beta");
+    assert!(w.next(BOUND).unwrap().contains(">in beta</post>"));
+    assert_eq!(w.next(Duration::from_secs(1)), None);
+    drop(w);
+    let left = h.run(&["room", "new", "--room", "gamma", "--as", "reader"]);
+    assert!(left.contains("in gamma"), "{left}");
+}
+
+#[test]
+fn a_watch_refused_for_one_room_takes_no_other() {
+    let h = home();
+    for args in [
+        &["--room", "alpha", "--room", "../x"][..],
+        &["--ignore", ""][..],
+    ] {
+        let mut w = h.command();
+        let out = w
+            .args(["room", "watch", "--as", "reader"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{args:?} {out:?}");
+        assert_eq!(reader_state(&h), [], "{args:?}");
+    }
+}
+
+#[test]
+fn an_ignored_post_is_not_given_and_counts_as_seen() {
+    let h = home();
+    post(&h, "writer", "For reader: [Heartbeat] alive");
+    h.run(&[
+        "--now",
+        T,
+        "room",
+        "post",
+        "ping",
+        "--title",
+        "[HEARTBEAT] ping",
+        "--as",
+        "writer",
+    ]);
+    post(&h, "writer", "real work");
+    let got = once(&h, &["--as", "reader", "--ignore", "[heartbeat]"]);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].contains(">real work</post>"), "{got:?}");
+    assert_eq!(asks_shown(&h), 0, "an ask never given was not shown");
+    assert_eq!(new_titles(&h, "reader").trim(), "nothing new in squads");
+}

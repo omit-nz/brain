@@ -11,6 +11,7 @@ fn query(text: &str) -> Query<'_> {
         kinds: None,
         scope: Scope::Mine,
         rerank: false,
+        include_rooms: false,
         today: jiff::civil::date(2026, 11, 28),
     }
 }
@@ -873,12 +874,14 @@ fn a_rooms_other_posts_rank_below_the_notes() {
     );
     let mut idx = f.index();
     f.pass(&mut idx);
-    let hits = idx
-        .search(&query("kiln firing schedule"), None)
-        .unwrap()
-        .hits;
+    let asked = query("kiln firing schedule");
+    assert_eq!(paths(&idx.search(&asked, None).unwrap().hits), ["kiln.md"]);
+    let with_rooms = Query {
+        include_rooms: true,
+        ..asked
+    };
     assert_eq!(
-        paths(&hits),
+        paths(&idx.search(&with_rooms, None).unwrap().hits),
         [
             "rooms/lane/20261204T000000Z-kiln.md",
             "rooms/chief/20261201T000000Z-kiln.md",
@@ -886,5 +889,41 @@ fn a_rooms_other_posts_rank_below_the_notes() {
             "rooms/chief/20261202T000000Z-kiln.md",
             "rooms/chief/20261203T000000Z-kiln.md",
         ]
+    );
+}
+
+/// A busy room holds more posts on a note's subject than a search pools, so posts take a place
+/// from the note unless they are left out before the pool is cut.
+#[test]
+fn a_busy_room_never_crowds_a_note_out_of_search() {
+    let f = Fixture::new();
+    for i in 0..220 {
+        f.put(
+            &format!("rooms/noisy/post-{i:03}.md"),
+            "# deployment runbook\n\ndeployment runbook deployment runbook\n",
+        );
+    }
+    let aside = "the release goes out after the checks and the notes are read ".repeat(40);
+    f.put(
+        "ops/deployment-runbook.md",
+        &format!("# Releases\n\n{aside}\nThe deployment runbook: ship on Tuesdays.\n"),
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let asked = query("deployment runbook");
+    let p = Concepts::new();
+    for provider in [None, Some(&p as &dyn EmbeddingProvider)] {
+        let hits = idx.search(&asked, provider).unwrap().hits;
+        assert_eq!(paths(&hits), ["ops/deployment-runbook.md"]);
+    }
+    let with_rooms = Query {
+        include_rooms: true,
+        ..asked
+    };
+    let hits = idx.search(&with_rooms, None).unwrap().hits;
+    assert!(
+        hits[0].path.starts_with("rooms/noisy/"),
+        "{:?}",
+        paths(&hits)
     );
 }

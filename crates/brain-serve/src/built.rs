@@ -188,6 +188,7 @@ impl Built {
             kinds: None,
             scope: Scope::Mine,
             rerank: true,
+            include_rooms: false,
             today,
         };
         let found = judged(self.index.search(&query, Some(&*models.embedder))?)?;
