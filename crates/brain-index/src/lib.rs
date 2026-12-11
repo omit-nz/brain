@@ -344,8 +344,7 @@ impl Index {
         today: jiff::civil::Date,
         limit: usize,
     ) -> anyhow::Result<Vec<Shown>> {
-        let named = self.named("notes", today)?;
-        let overtaken = recent::overtakers(&named);
+        let overtaken = self.overtakers_for("notes", today)?;
         let mut out = self.shown(
             "n.told_review IS NULL AND (n.told_owner IS NULL OR n.told_owner = ?1)",
             [owner],
@@ -419,8 +418,7 @@ impl Index {
                 said,
             });
         }
-        let named = self.named("notes", today)?;
-        let overtaken = recent::overtakers(&named);
+        let overtaken = self.overtakers_for("notes", today)?;
         out.retain(|w| !overtaken.contains_key(w.path.as_str()));
         out.sort_by(|a, b| b.said.cmp(&a.said).then_with(|| a.path.cmp(&b.path)));
         Ok(out)

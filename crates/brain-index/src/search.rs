@@ -2,6 +2,7 @@
 //! by weighted reciprocal rank; the cross-encoder reranks the top when asked. A shared-only search
 //! reads every lane through `shared_notes`, so a private note never takes a place in the results.
 
+use std::cell::RefMut;
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -20,7 +21,7 @@ use rusqlite::params;
 use crate::Index;
 use crate::embed::RECIPE;
 use crate::links::Links;
-use crate::recent::{self, Named};
+use crate::recent::{self, DeclarationGraph};
 use crate::reindex::sha256;
 use crate::sharing;
 
@@ -202,6 +203,9 @@ mod tokenizer {
     }
 }
 
+#[cfg(test)]
+type ProbeHook = Box<dyn FnOnce() + Send>;
+
 /// What a search read, for the tests that hold it to reading no more than it must.
 #[cfg(test)]
 #[derive(Default)]
@@ -209,8 +213,11 @@ pub(crate) struct SearchProbes {
     pub(crate) hydration_queries: usize,
     pub(crate) hydrated_rows: usize,
     pub(crate) links_loads: usize,
+    pub(crate) declaration_loads: usize,
     /// Run once, as the link graph is about to be read from the index.
-    pub(crate) between_generation_and_load: Option<Box<dyn FnOnce() + Send>>,
+    pub(crate) between_generation_and_load: Option<ProbeHook>,
+    /// The same as the declarations are about to be.
+    pub(crate) between_generation_and_declarations: Option<ProbeHook>,
 }
 
 /// The hashes of a question and of a note's text as the cross-encoder is given them.
@@ -870,27 +877,6 @@ impl Index {
         Ok(scored.iter().filter_map(|(p, _)| found.remove(p)).collect())
     }
 
-    /// Every note as far as a declaration can name it, `seen` when `view` holds it.
-    pub(crate) fn named(&self, view: &str, today: jiff::civil::Date) -> anyhow::Result<Vec<Named>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT n.path, n.frontmatter_id, n.told_said, n.corrects, n.supersedes,
-                    v.id IS NOT NULL, MIN(COALESCE(NULLIF(n.birth_ns, 0), n.mtime_ns), n.mtime_ns)
-             FROM known n LEFT JOIN {view} v ON v.id = n.id"
-        ))?;
-        let notes = st.query_map([], |r| {
-            Ok(Named {
-                path: r.get(0)?,
-                id: r.get(1)?,
-                said: recent::said(r.get::<_, Option<String>>(2)?.as_deref(), today),
-                corrects: r.get(3)?,
-                supersedes: r.get(4)?,
-                seen: r.get(5)?,
-                file_ns: r.get(6)?,
-            })
-        })?;
-        Ok(notes.collect::<Result<_, _>>()?)
-    }
-
     /// Marks each hit within the limit that another note corrects or supersedes, and lists that
     /// note directly above it: from further down the search's own hits when it is one of them, or
     /// added when the hit it overtakes was itself judged.
@@ -901,60 +887,51 @@ impl Index {
         q: &Query<'_>,
     ) -> anyhow::Result<()> {
         let items = config(q).items_table;
-        let declares: bool = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM notes
-                           WHERE corrects IS NOT NULL OR supersedes IS NOT NULL)",
-            [],
-            |r| r.get(0),
-        )?;
-        if !declares {
-            return Ok(());
-        }
-        let notes = self.named(items, q.today)?;
-        let marks = recent::overtakers(&notes);
-        let mut raised = HashSet::new();
-        let mut i = 0;
-        while i < hits.len().min(q.limit) {
-            let Some(&by) = marks.get(hits[i].path.as_str()) else {
-                i += 1;
-                continue;
-            };
-            hits[i].overtaken_by = Some(by.to_string());
-            hits[i].older_than = None;
-            let listed = hits.iter().position(|h| h.path == by);
-            let below = listed.is_none() && tail_scores.contains_key(by);
-            // Nothing to do when it is already above, or when it would be added over a hit the
-            // search never judged. A hit ranked below those read is not added: it is the search's
-            // own, as if it were listed. Each is raised once, so a ring of declarations ends.
-            let settled = match listed {
-                Some(at) => at < i,
-                None => !below && hits[i].added,
-            };
-            if settled || !raised.insert(by) {
-                i += 1;
-                continue;
+        self.with_declarations(items, q.today, |marks| {
+            let mut raised = HashSet::new();
+            let mut i = 0;
+            while i < hits.len().min(q.limit) {
+                let Some(&by) = marks.get(hits[i].path.as_str()) else {
+                    i += 1;
+                    continue;
+                };
+                hits[i].overtaken_by = Some(by.to_string());
+                hits[i].older_than = None;
+                let listed = hits.iter().position(|h| h.path == by);
+                let below = listed.is_none() && tail_scores.contains_key(by);
+                // Nothing to do when it is already above, or when it would be added over a hit the
+                // search never judged. A hit ranked below those read is not added: it is the search's
+                // own, as if it were listed. Each is raised once, so a ring of declarations ends.
+                let settled = match listed {
+                    Some(at) => at < i,
+                    None => !below && hits[i].added,
+                };
+                if settled || !raised.insert(by) {
+                    i += 1;
+                    continue;
+                }
+                let over = match listed {
+                    Some(at) => Some(hits.remove(at)),
+                    None => match tail_scores.get(by) {
+                        Some(&score) => self
+                            .hits_batch(items, &[(by.to_string(), score)], q)?
+                            .into_iter()
+                            .next(),
+                        None => self
+                            .hits_batch(items, &[(by.to_string(), hits[i].score)], q)?
+                            .into_iter()
+                            .next()
+                            .map(|h| Hit { added: true, ..h }),
+                    },
+                };
+                // The one just placed here is looked at next: it may be overtaken in turn.
+                match over {
+                    Some(over) => hits.insert(i, over),
+                    None => i += 1,
+                }
             }
-            let over = match listed {
-                Some(at) => Some(hits.remove(at)),
-                None => match tail_scores.get(by) {
-                    Some(&score) => self
-                        .hits_batch(items, &[(by.to_string(), score)], q)?
-                        .into_iter()
-                        .next(),
-                    None => self
-                        .hits_batch(items, &[(by.to_string(), hits[i].score)], q)?
-                        .into_iter()
-                        .next()
-                        .map(|h| Hit { added: true, ..h }),
-                },
-            };
-            // The one just placed here is looked at next: it may be overtaken in turn.
-            match over {
-                Some(over) => hits.insert(i, over),
-                None => i += 1,
-            }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// What the database had been through when it was read: commits by other connections to the
@@ -971,33 +948,91 @@ impl Index {
         })
     }
 
-    /// Runs `f` on the links between notes in `items`, read again only when the database has
-    /// changed since they were. The generation is read before the links are, so a commit that
-    /// lands between the two is held under the older one and read again next time.
-    fn with_links<R>(&self, items: &'static str, f: impl FnOnce(&Links) -> R) -> anyhow::Result<R> {
+    /// The cache, emptied if the database has changed since what it holds was read. The
+    /// generation is read first, so what is read after it is held under it: a commit that lands
+    /// in between is held under the older one and read again next time.
+    fn current_cache(&self) -> anyhow::Result<RefMut<'_, SearchCache>> {
         let generation = self.generation()?;
         let mut cache = self.search_cache.borrow_mut();
         if cache.generation != Some(generation) {
             *cache = SearchCache {
                 generation: Some(generation),
-                links: HashMap::new(),
+                ..Default::default()
             };
         }
+        Ok(cache)
+    }
+
+    /// Runs `f` on the links between notes in `items`, read again only when the database has
+    /// changed since they were.
+    fn with_links<R>(&self, items: &'static str, f: impl FnOnce(&Links) -> R) -> anyhow::Result<R> {
+        let mut cache = self.current_cache()?;
         let links = match cache.links.entry(items) {
             Entry::Occupied(held) => held.into_mut(),
             Entry::Vacant(room) => {
                 #[cfg(test)]
-                {
-                    let mut probes = self.probes.borrow_mut();
-                    probes.links_loads += 1;
-                    if let Some(write) = probes.between_generation_and_load.take() {
-                        write();
-                    }
-                }
+                self.probe_load(|p| (&mut p.links_loads, &mut p.between_generation_and_load));
                 room.insert(self.load_links(items)?)
             }
         };
         Ok(f(links))
+    }
+
+    /// Runs `f` on which note each note is overtaken by on `today`, as `view` holds the notes. What
+    /// the declarations say is read again only when the database has changed since; the day is
+    /// not part of it, so a mark that comes with a date is found without reading them again.
+    fn with_declarations<R>(
+        &self,
+        view: &'static str,
+        today: Date,
+        f: impl FnOnce(&HashMap<&str, &str>) -> anyhow::Result<R>,
+    ) -> anyhow::Result<R> {
+        let mut cache = self.current_cache()?;
+        let cache = &mut *cache;
+        let graph = match &mut cache.declarations {
+            Some(held) => held,
+            empty => {
+                #[cfg(test)]
+                self.probe_load(|p| {
+                    (
+                        &mut p.declaration_loads,
+                        &mut p.between_generation_and_declarations,
+                    )
+                });
+                empty.insert(recent::load_declarations(&self.conn)?)
+            }
+        };
+        let seen = match cache.declaration_seen.entry(view) {
+            Entry::Occupied(held) => held.into_mut(),
+            Entry::Vacant(room) => room.insert(recent::seen_in(&self.conn, view, graph)?),
+        };
+        f(&recent::resolve_overtakers(graph, today, seen))
+    }
+
+    /// Counts a read of the index, and runs what a test wants done as it is about to be read:
+    /// `which` picks the counter and the thing to run.
+    #[cfg(test)]
+    fn probe_load(&self, which: fn(&mut SearchProbes) -> (&mut usize, &mut Option<ProbeHook>)) {
+        let mut probes = self.probes.borrow_mut();
+        let (loads, hook) = which(&mut probes);
+        *loads += 1;
+        if let Some(write) = hook.take() {
+            write();
+        }
+    }
+
+    /// Which note each note is overtaken by, by path, on `today` in `view`.
+    pub(crate) fn overtakers_for(
+        &self,
+        view: &'static str,
+        today: Date,
+    ) -> anyhow::Result<HashMap<String, String>> {
+        self.with_declarations(view, today, |marks| {
+            Ok(marks
+                .iter()
+                .map(|(target, over)| (target.to_string(), over.to_string()))
+                .collect())
+        })
     }
 
     /// Links between notes in `items`, both ways, with targets resolved by lowercased file stem
@@ -1068,6 +1103,9 @@ pub(crate) struct SearchCache {
     generation: Option<DbGeneration>,
     /// The links of each items table.
     links: HashMap<&'static str, Links>,
+    /// Who declares which notes, read over every note, and which of them each view holds.
+    declarations: Option<DeclarationGraph>,
+    declaration_seen: HashMap<&'static str, Vec<bool>>,
 }
 
 /// The state of the database that a held answer was read in.
@@ -1452,6 +1490,98 @@ mod tests {
         assert_eq!(idx.probes.borrow().links_loads, 1);
         assert_eq!(found(&idx, Scope::Mine), ["a.md", "b.md"]);
         assert_eq!(idx.probes.borrow().links_loads, 2);
+    }
+
+    fn overtaken_by(idx: &Index, today: Date) -> Vec<(String, Option<String>)> {
+        let q = Query {
+            today,
+            ..query("quince")
+        };
+        let mut hits: Vec<_> = idx
+            .search(&q, None)
+            .unwrap()
+            .hits
+            .into_iter()
+            .map(|h| (h.path, h.overtaken_by))
+            .collect();
+        hits.sort();
+        hits
+    }
+
+    /// Two notes naming each other mark neither until the later one's date has come; the
+    /// declarations are read from the index once, whatever day the search is for.
+    #[test]
+    fn search_cache_reuses_declarations_and_skips_reload_across_dates() {
+        let t = TestIndex::new();
+        t.put(
+            "a.md",
+            "---\ndate: 2026-12-05\nsupersedes: b\n---\nquince alpha\n",
+        );
+        t.put(
+            "b.md",
+            "---\ndate: 2026-12-01\nsupersedes: a\n---\nquince beta\n",
+        );
+        t.put("c.md", "quince gamma\n");
+        t.put("d.md", "quince delta\n");
+        let mut idx = t.index();
+        t.pass(&mut idx);
+        let loads = |idx: &Index| idx.probes.borrow().declaration_loads;
+        let day = |d| jiff::civil::date(2026, 12, d);
+        let plain = vec![
+            ("a.md".to_string(), None),
+            ("b.md".to_string(), None),
+            ("c.md".to_string(), None),
+            ("d.md".to_string(), None),
+        ];
+        assert_eq!(overtaken_by(&idx, day(2)), plain);
+        assert_eq!(overtaken_by(&idx, day(2)), plain);
+        assert_eq!(loads(&idx), 1);
+
+        let mut later = plain.clone();
+        later[1].1 = Some("a.md".to_string());
+        assert_eq!(overtaken_by(&idx, day(10)), later);
+        assert_eq!(loads(&idx), 1);
+
+        // A write by another connection.
+        t.sql()
+            .execute("UPDATE notes SET corrects = 'd.md' WHERE path = 'c.md'", [])
+            .unwrap();
+        let mut corrected = later.clone();
+        corrected[3].1 = Some("c.md".to_string());
+        assert_eq!(overtaken_by(&idx, day(10)), corrected);
+        assert_eq!(loads(&idx), 2);
+        assert_eq!(overtaken_by(&idx, day(2)), {
+            let mut early = plain.clone();
+            early[3].1 = Some("c.md".to_string());
+            early
+        });
+        assert_eq!(loads(&idx), 2);
+    }
+
+    /// A commit between reading the generation and reading the declarations is held under the
+    /// older generation, so the next search reads them again.
+    #[test]
+    fn the_generation_is_read_before_the_declarations() {
+        let t = TestIndex::new();
+        t.put("a.md", "quince paste\n");
+        t.put("b.md", "quince notes\n");
+        let mut idx = t.index();
+        t.pass(&mut idx);
+        let second = t.sql();
+        idx.probes.borrow_mut().between_generation_and_declarations = Some(Box::new(move || {
+            second
+                .execute("UPDATE notes SET corrects = 'b.md' WHERE path = 'a.md'", [])
+                .unwrap();
+        }));
+        let today = jiff::civil::date(2026, 12, 10);
+        let marked = vec![
+            ("a.md".to_string(), None),
+            ("b.md".to_string(), Some("a.md".to_string())),
+        ];
+        assert_eq!(overtaken_by(&idx, today), marked);
+        assert_eq!(idx.probes.borrow().declaration_loads, 1);
+        assert_eq!(overtaken_by(&idx, today), marked);
+        assert_eq!(idx.probes.borrow().declaration_loads, 2);
     }
 
     /// A note's link to itself is no link: it would take a share of the note's weight as a seed.

@@ -463,6 +463,31 @@ fn ref_overtakers(notes: &[RefNamed]) -> HashMap<&str, &str> {
         .collect()
 }
 
+/// Every note as far as a declaration can name it, `seen` when `items` holds it.
+fn ref_named(conn: &Connection, items: &str, today: Date) -> Vec<RefNamed> {
+    let mut st = conn
+        .prepare(&format!(
+            "SELECT n.path, n.frontmatter_id, n.told_said, n.corrects, n.supersedes,
+                    v.id IS NOT NULL, MIN(COALESCE(NULLIF(n.birth_ns, 0), n.mtime_ns), n.mtime_ns)
+             FROM known n LEFT JOIN {items} v ON v.id = n.id"
+        ))
+        .unwrap();
+    st.query_map([], |r| {
+        Ok(RefNamed {
+            path: r.get(0)?,
+            id: r.get(1)?,
+            said: ref_said(r.get::<_, Option<String>>(2)?.as_deref(), today),
+            corrects: r.get(3)?,
+            supersedes: r.get(4)?,
+            seen: r.get(5)?,
+            file_ns: r.get(6)?,
+        })
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
 fn ref_mark_overtaken(conn: &Connection, hits: &mut Vec<RefHit>, q: &Query<'_>) {
     let items = ref_config(q).items_table;
     let declares: bool = conn
@@ -476,28 +501,7 @@ fn ref_mark_overtaken(conn: &Connection, hits: &mut Vec<RefHit>, q: &Query<'_>) 
     if !declares {
         return;
     }
-    let mut st = conn
-        .prepare(&format!(
-            "SELECT n.path, n.frontmatter_id, n.told_said, n.corrects, n.supersedes,
-                    v.id IS NOT NULL, MIN(COALESCE(NULLIF(n.birth_ns, 0), n.mtime_ns), n.mtime_ns)
-             FROM known n LEFT JOIN {items} v ON v.id = n.id"
-        ))
-        .unwrap();
-    let notes: Vec<RefNamed> = st
-        .query_map([], |r| {
-            Ok(RefNamed {
-                path: r.get(0)?,
-                id: r.get(1)?,
-                said: ref_said(r.get::<_, Option<String>>(2)?.as_deref(), q.today),
-                corrects: r.get(3)?,
-                supersedes: r.get(4)?,
-                seen: r.get(5)?,
-                file_ns: r.get(6)?,
-            })
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
+    let notes = ref_named(conn, items, q.today);
     let marks = ref_overtakers(&notes);
     let mut raised = HashSet::new();
     let mut i = 0;
@@ -1410,6 +1414,190 @@ fn ppr_preserves_multi_hop_and_duplicate_stem_last_path_wins() {
         }
         assert!(!got.contains("a/dup.md"), "{scope:?}");
     }
+}
+
+/// The notes the whole index would hold overtaken on `today`, by the reference's reading.
+fn ref_overtaken(f: &Fixture, today: Date) -> HashSet<String> {
+    let notes = ref_named(&ref_conn(f), "notes", today);
+    ref_overtakers(&notes)
+        .keys()
+        .map(|p| p.to_string())
+        .collect()
+}
+
+/// Searches, `unconfirmed` and `written_since` on `idx` for three days in both views, each held
+/// to the reference. Returns how many hits were overtaken, and by whom in the view of the mine.
+fn hold_declarations(f: &Fixture, idx: &Index, phase: &str) -> usize {
+    let conn = ref_conn(f);
+    let mut overtaken = 0;
+    for today in [
+        jiff::civil::date(2026, 9, 1),
+        jiff::civil::date(2026, 12, 2),
+        jiff::civil::date(2026, 12, 10),
+    ] {
+        for scope in [Scope::Mine, Scope::SharedOnly] {
+            let q = Query {
+                today,
+                limit: 400,
+                ..plain_query("quince", scope)
+            };
+            let found = idx.search(&q, None).unwrap();
+            let want = ref_search(&conn, &q, None);
+            assert_same(
+                &format!("{phase}: {today} {scope:?}"),
+                &found.hits,
+                &want.hits,
+            );
+            overtaken += found
+                .hits
+                .iter()
+                .filter(|h| h.overtaken_by.is_some())
+                .count();
+        }
+        let gone = ref_overtaken(f, today);
+        let kept = idx.newest(today, usize::MAX).unwrap();
+        let open: Vec<&str> = kept
+            .iter()
+            .map(|n| n.path.as_str())
+            .filter(|p| !gone.contains(*p))
+            .collect();
+        let unconfirmed = idx.unconfirmed("robin", today, usize::MAX).unwrap();
+        let unconfirmed: Vec<&str> = unconfirmed.iter().map(|n| n.path.as_str()).collect();
+        assert_eq!(unconfirmed, open, "{phase}: {today} unconfirmed");
+        assert!(unconfirmed.len() < kept.len(), "{phase}: {today}");
+        let since = jiff::civil::date(2026, 10, 2);
+        let written: Vec<String> = idx
+            .written_since("robin", since, today)
+            .unwrap()
+            .into_iter()
+            .map(|w| w.path)
+            .collect();
+        let want: Vec<&str> = kept
+            .iter()
+            .filter(|n| n.path.contains("/decl/") && n.said.is_some_and(|d| d >= since))
+            .map(|n| n.path.as_str())
+            .filter(|p| !gone.contains(*p))
+            .collect();
+        assert_eq!(written, want, "{phase}: {today} written since");
+    }
+    overtaken
+}
+
+/// Declarations of every shape, on one open index, held to the reference in both views, on three
+/// days, and again after a write by another connection and a change in the store.
+#[test]
+fn targeted_overtakers_matches_full_named_overtakers_on_all_edge_cases() {
+    let f = Fixture::new();
+    for i in 0..120 {
+        let folder = ["pub", "priv"][i % 2];
+        f.put(
+            &format!("{folder}/plain/p{i:03}.md"),
+            &format!("quince filler {i}\n"),
+        );
+    }
+    let note = |path: &str, head: &str| {
+        f.put(
+            path,
+            &format!("---\nowner: robin\n{head}---\nquince {path}\n"),
+        );
+    };
+    let v7 = |n: usize| format!("0195f2{n:02x}-0000-7000-8000-{n:012x}");
+    // A correction by id and one by path, the first dated before what it corrects.
+    note(
+        "pub/decl/old.md",
+        &format!("id: {}\ndate: 2026-10-10\n", v7(1)),
+    );
+    note(
+        "pub/decl/fix-id.md",
+        &format!("date: 2026-10-01\ncorrects: {}\n", v7(1)),
+    );
+    note("pub/decl/older.md", "date: 2026-11-01\n");
+    note(
+        "pub/decl/fix-path.md",
+        "date: 2026-10-20\ncorrects: pub/decl/older.md\n",
+    );
+    // Supersedes by path, file name, stem, link with an alias, link with a heading, two lines.
+    for (i, how) in [
+        "pub/decl/t0.md",
+        "T1.MD",
+        "t2",
+        "\"[[t3|the third]]\"",
+        "\"[[t4#top]]\"",
+        "|-\n  t5\n  t6",
+    ]
+    .iter()
+    .enumerate()
+    {
+        note(&format!("pub/decl/t{i}.md"), "date: 2026-10-01\n");
+        note(
+            &format!("pub/decl/by{i}.md"),
+            &format!("date: 2026-10-20\nsupersedes: {how}\n"),
+        );
+    }
+    note("pub/decl/t6.md", "date: 2026-10-01\n");
+    // A target whose file name holds capitals, named in lowercase.
+    note("pub/decl/Nine.md", "date: 2026-10-01\n");
+    note(
+        "pub/decl/by-nine.md",
+        "date: 2026-10-20\nsupersedes: nine\n",
+    );
+    // A Greek name ending in a capital sigma, and the lowercase name that declares it.
+    note(
+        "pub/decl/\u{39f}\u{394}\u{39f}\u{3a3}.md",
+        "date: 2026-10-01\n",
+    );
+    note(
+        "pub/decl/greek.md",
+        "date: 2026-10-20\nsupersedes: \u{3bf}\u{3b4}\u{3bf}\u{3c2}\n",
+    );
+    // A stem that a shared and a private note both have: neither is marked, in either view.
+    note("pub/decl/x/plan.md", "date: 2026-10-01\n");
+    note("priv/decl/y/plan.md", "date: 2026-10-01\n");
+    note(
+        "pub/decl/by-plan.md",
+        "date: 2026-10-20\nsupersedes: plan\n",
+    );
+    // A private note that supersedes a shared one marks it in the view of the mine alone.
+    note("pub/decl/seen.md", "date: 2026-10-01\n");
+    note(
+        "priv/decl/new.md",
+        "date: 2026-10-20\nsupersedes: pub/decl/seen.md\n",
+    );
+    // Two that name each other, the later one's day not come until the tenth.
+    note("pub/decl/m1.md", "date: 2026-12-05\nsupersedes: m2\n");
+    note("pub/decl/m2.md", "date: 2026-12-01\nsupersedes: m1\n");
+    // A chain: c3 supersedes c2, which supersedes c1.
+    note("pub/decl/c1.md", "date: 2026-10-01\n");
+    note("pub/decl/c2.md", "date: 2026-10-10\nsupersedes: c1\n");
+    note("pub/decl/c3.md", "date: 2026-10-20\nsupersedes: c2\n");
+    // A pair left alone for the writes below.
+    note("pub/decl/late.md", "date: 2026-10-01\n");
+    note("pub/decl/later.md", "date: 2026-10-02\n");
+
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.share(Some("pub"));
+    let overtaken = hold_declarations(&f, &idx, "first");
+    assert!(overtaken >= 60, "{overtaken} hits overtaken");
+    assert_eq!(hold_declarations(&f, &idx, "again"), overtaken);
+
+    // Another connection writes a correction: the cache is read again.
+    f.sql()
+        .execute(
+            "UPDATE notes SET corrects = 'pub/decl/late.md' WHERE path = 'pub/decl/later.md'",
+            [],
+        )
+        .unwrap();
+    assert!(hold_declarations(&f, &idx, "external write") > overtaken);
+
+    // The store says the pair named each other was said on other days.
+    f.store()
+        .execute(
+            "UPDATE notes SET said = '2026-12-20' WHERE path = 'pub/decl/m2.md'",
+            [],
+        )
+        .unwrap();
+    hold_declarations(&f, &idx, "store write");
 }
 
 /// A link to a name in capitals ending in a sigma finds its note, as lowercasing the whole name
