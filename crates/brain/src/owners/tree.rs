@@ -143,20 +143,22 @@ fn beside(copy: &Path, what: &str) -> PathBuf {
     copy.with_extension(what)
 }
 
-/// The keys a `--local --no-checkout` clone writes that a copy keeps, read from the config kept
-/// beside it as a git config of those keys alone. A value that is not one plain word is dropped.
+/// The keys a `--local --no-checkout` clone and its first checkout write that a copy keeps, read
+/// from the config kept beside it as a git config of those keys alone; `core.bare` is never
+/// kept, so the copy is never read as bare. A value that is not one plain word is dropped.
 fn base(path: &OsStr, copy: &Path) -> anyhow::Result<Vec<u8>> {
     const KEPT: [&str; 8] = [
         "core.repositoryformatversion",
         "core.filemode",
-        "core.bare",
         "core.logallrefupdates",
         "core.ignorecase",
         "core.precomposeunicode",
         "extensions.objectformat",
         "extensions.refstorage",
+        "lfs.repositoryformatversion",
     ];
-    let listed = out(
+    // A file a run left unreadable gives no keys, as git's defaults are a clone's.
+    let listed = answer(
         path,
         copy,
         &[
@@ -166,7 +168,8 @@ fn base(path: &OsStr, copy: &Path) -> anyhow::Result<Vec<u8>> {
             &"--list",
             &"-z",
         ],
-    )?;
+    )?
+    .unwrap_or_default();
     let mut text = String::new();
     let mut section = "";
     for entry in listed.split('\0') {
@@ -282,10 +285,6 @@ pub fn ready(data: &Path, o: &Owner, log: &mut File) -> anyhow::Result<Ready> {
             remove_any(&nested)?;
             writeln!(log, "removed {} from the copy", nested.display())?;
         }
-        // A run can write the config kept beside its copy, so only the keys a clone writes are
-        // read back from it, and attributes that could name a filter are not kept.
-        keep(&copy.join(".git/config"), &base(&path, &copy)?)?;
-        remove_any(&copy.join(".git/info/attributes"))?;
     } else {
         remove_any(&copy)?;
         create_dir_private(copy.parent().context("the copy has no folder")?)?;
@@ -301,11 +300,6 @@ pub fn ready(data: &Path, o: &Owner, log: &mut File) -> anyhow::Result<Ready> {
             &copy,
         ])?;
         out(&path, &copy, &[&"remote", &"remove", &"origin"])?;
-        keep(
-            &beside(&copy, "config"),
-            &fs::read(copy.join(".git/config"))?,
-        )?;
-        keep(&copy.join(".git/config"), &base(&path, &copy)?)?;
         out(
             &path,
             &copy,
@@ -317,12 +311,21 @@ pub fn ready(data: &Path, o: &Owner, log: &mut File) -> anyhow::Result<Ready> {
                 &head,
             ],
         )?;
+        // After the checkout, so the key git-lfs writes as it first checks out is the copy's own.
+        keep(
+            &beside(&copy, "config"),
+            &fs::read(copy.join(".git/config"))?,
+        )?;
         keep(&beside(&copy, "checked"), head.as_bytes())?;
         keep(
             &beside(&copy, "repo"),
             repo.top.as_os_str().as_encoded_bytes(),
         )?;
     }
+    // A run can write the config kept beside its copy, so only the keys a clone writes are read
+    // back from it, and attributes that could name a filter are not kept.
+    keep(&copy.join(".git/config"), &base(&path, &copy)?)?;
+    remove_any(&copy.join(".git/info/attributes"))?;
     let in_copy = |args: &[&dyn AsRef<OsStr>]| out(&path, &copy, args);
     copy_tree(&repo.common.join("hooks"), &copy.join(".git/hooks"))?;
     let local = |key: &str| answer(&path, &repo.top, &[&"config", &"--local", &"--get", &key]);
@@ -399,8 +402,14 @@ pub fn ready(data: &Path, o: &Owner, log: &mut File) -> anyhow::Result<Ready> {
             r.checked = head;
         }
     } else {
+        // Said only when the copy would have moved, had it been clean.
+        let behind = answer(
+            &r.path,
+            &r.copy,
+            &[&"merge-base", &"--is-ancestor", &"HEAD", &head],
+        )?;
         let at = r.git(&[&"rev-parse", &"HEAD"])?.trim().to_string();
-        if at != head {
+        if behind.is_some() && at != head {
             writeln!(log, "the copy stayed on {at}: it is not clean")?;
         }
     }

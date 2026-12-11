@@ -301,6 +301,17 @@ fn a_dirty_copy_is_not_moved() {
 }
 
 #[test]
+fn a_dirty_copy_ahead_of_the_checkout_says_nothing_of_staying() {
+    let r = Run::owned();
+    assert_eq!(
+        r.go("echo 1 > one && git add one && git commit -qm one && echo x > dirty.txt"),
+        "done"
+    );
+    assert_eq!(r.go("true"), "done");
+    assert!(!r.log_text().contains("stayed on"), "{}", r.log_text());
+}
+
+#[test]
 fn a_copy_behind_the_checkout_moves_to_it() {
     let r = Run::owned();
     assert_eq!(r.go("true"), "done");
@@ -962,6 +973,18 @@ fn a_run_that_rewrites_the_config_kept_beside_its_copy_plants_nothing() {
 }
 
 #[test]
+fn a_run_that_breaks_the_config_kept_beside_its_copy_stops_no_later_run() {
+    for sh in [
+        "printf '[core]\\n\\tbare = true\\n' >> \"$(pwd -P).config\"",
+        "echo '[broken' > \"$(pwd -P).config\"",
+    ] {
+        let r = Run::owned();
+        assert_eq!(r.go(sh), "done", "{sh}: {}", r.log_text());
+        assert_eq!(r.go("true"), "done", "{sh}: {}", r.log_text());
+    }
+}
+
+#[test]
 fn a_run_that_rewrites_its_checked_file_is_still_caught() {
     let r = Run::owned();
     let how = r.go(
@@ -1189,13 +1212,26 @@ fn making_a_copy_fetches_no_lfs_file() {
          \tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n",
     )
     .unwrap();
+    // A repository using git-lfs holds its hooks, as git-lfs puts them there on its first run.
+    let lfs = Command::new("git-lfs")
+        .args(["update"])
+        .current_dir(t)
+        .env("HOME", r.h.user.path())
+        .output()
+        .unwrap();
+    assert!(lfs.status.success(), "{lfs:?}");
     r.own(&t.clone(), &[]);
     let how = r.go(&format!("cat big.bin > '{}/big'", r.out().display()));
     assert_eq!(how, "done", "{}", r.log_text());
     assert_eq!(r.read("big"), pointer);
     // The config git-lfs writes as it runs is the copy's own from the start, so a later run
-    // finds nothing changed.
-    assert_eq!(r.go("true"), "done", "{}", r.log_text());
+    // that has git-lfs run finds nothing changed.
+    assert_eq!(
+        r.go("cp big.bin more.bin && git add more.bin && git commit -qm more"),
+        "done",
+        "{}",
+        r.log_text()
+    );
 }
 
 #[test]
