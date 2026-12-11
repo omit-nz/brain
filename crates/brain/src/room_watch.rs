@@ -105,12 +105,16 @@ pub(crate) enum Dispatch {
     },
 }
 
-/// The positions in `follows` of each room's follows, by room name.
+/// The positions in `follows` of each room's follows, by room name in lower case, as a room's
+/// folder is matched without regard to case.
 #[allow(dead_code)]
 pub(crate) fn index_follows(follows: &[Follow]) -> HashMap<String, Vec<usize>> {
     let mut by_room: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, f) in follows.iter().enumerate() {
-        by_room.entry(f.room.clone()).or_default().push(i);
+        by_room
+            .entry(f.room.to_ascii_lowercase())
+            .or_default()
+            .push(i);
     }
     by_room
 }
@@ -967,6 +971,25 @@ mod tests {
         let by_room = index_follows(&follows);
         assert_eq!(by_room.get("squads"), Some(&vec![0, 2]));
         assert_eq!(by_room.get("board"), Some(&vec![1]));
+    }
+
+    #[test]
+    fn a_follow_of_a_mixed_case_room_hears_events_under_its_folded_name() {
+        let rooms = Path::new("/vault/rooms");
+        let follows = vec![follow_for("Alpha", "r")];
+        let by_room = index_follows(&follows);
+        assert_eq!(by_room.get("alpha"), Some(&vec![0]));
+        let ev = event_with(
+            notify::EventKind::Create(notify::event::CreateKind::File),
+            &[Path::new("/vault/rooms/alpha/20261211T000000Z-hi.md")],
+        );
+        assert_eq!(
+            classify_event(&ev, rooms, None, &by_room),
+            Dispatch::Rooms {
+                rooms: BTreeSet::from(["alpha".to_string()]),
+                dir_changed: BTreeSet::new(),
+            }
+        );
     }
 
     #[test]
