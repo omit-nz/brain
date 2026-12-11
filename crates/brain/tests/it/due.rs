@@ -421,3 +421,170 @@ fn status_names_ten_lost_notes_and_counts_the_rest() {
     );
     assert!(h.run(&["due"]).contains("lost track of key-10.md"));
 }
+
+/// Owner rooms whose last run did not end done.
+mod owners {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use serde_json::Value;
+
+    use super::super::owners::{seed_owner, turn_owners_on};
+    use super::*;
+
+    fn home() -> Home {
+        let h = indexed(&[]);
+        turn_owners_on(&h);
+        h
+    }
+
+    fn data(h: &Home) -> PathBuf {
+        h.home.path().join("data")
+    }
+
+    /// A run of `room` that ended `how` `secs` ago, kept in `kept` when given.
+    fn ran(h: &Home, room: &str, how: &str, secs: i64, kept: Option<&str>) {
+        brain_index::activity::Activity::open(&data(h).join("activity.db")).unwrap();
+        let db = rusqlite::Connection::open(data(h).join("activity.db")).unwrap();
+        let at = jiff::Timestamp::from_second(SystemClock.now().as_second() - secs).unwrap();
+        db.execute(
+            "INSERT INTO runs(room, started, ended, how, newest, kept) VALUES (?1, ?2, ?2, ?3, 'x', ?4)",
+            rusqlite::params![room, at.to_string(), how, kept],
+        )
+        .unwrap();
+    }
+
+    fn command(h: &Home) -> String {
+        h.run(&["due"])
+    }
+
+    fn json(h: &Home) -> Value {
+        serde_json::from_str(&h.run(&["due", "--json"])).unwrap()
+    }
+
+    fn line(text: &str, start: &str) -> String {
+        text.lines()
+            .find(|l| l.starts_with(start))
+            .unwrap_or_else(|| panic!("no line starting {start:?} in:\n{text}"))
+            .to_string()
+    }
+
+    #[test]
+    fn due_lists_an_owner_whose_last_run_failed_until_one_ends_done() {
+        let h = home();
+        seed_owner(&h, "app", "builder", "builder");
+        ran(&h, "app", "failed", 60, None);
+        let log = data(&h).join("owners/app.log");
+        for said in [due(&h), command(&h)] {
+            let l = line(&said, "Owner of app: last run failed at ");
+            assert!(l.ends_with(&format!("; see {}.", log.display())), "{l}");
+        }
+        assert_eq!(json(&h)["owners"][0]["room"], "app");
+        // A run going now is not one that ended.
+        ran(&h, "app", "running", 30, None);
+        assert!(!due(&h).contains("Owner of app"));
+        ran(&h, "app", "done", 10, None);
+        assert!(!due(&h).contains("Owner of app"));
+        assert!(!command(&h).contains("Owner of app"));
+        assert_eq!(json(&h)["owners"], json!([]));
+    }
+
+    #[test]
+    fn due_lists_a_run_that_left_posts_unseen() {
+        let h = home();
+        seed_owner(&h, "app", "builder", "builder");
+        ran(&h, "app", "unseen", 60, None);
+        line(&due(&h), "Owner of app: last run left posts unseen at ");
+        for (how, said) in [
+            ("timed_out", "timed out"),
+            ("over_day", "over the day's limit"),
+            ("blocked", "blocked"),
+        ] {
+            ran(&h, "app", how, 30, None);
+            line(&due(&h), &format!("Owner of app: last run {said} at "));
+        }
+    }
+
+    #[test]
+    fn due_lists_a_branch_that_could_not_be_brought_back() {
+        let h = home();
+        seed_owner(&h, "app", "builder", "builder");
+        let copy = data(&h).join("owners/trees/app/0123456789abcdef");
+        ran(&h, "app", "done", 60, Some(&copy.display().to_string()));
+        let want = format!(
+            "Owner of app: could not bring back owner/app; its commits are in {}.",
+            copy.display()
+        );
+        for said in [due(&h), command(&h)] {
+            assert!(said.lines().any(|l| l == want), "{said}");
+            assert!(!said.contains("last run"), "{said}");
+        }
+        assert_eq!(json(&h)["owners"][0]["line"], want.as_str());
+        // A run both blocked and kept says both.
+        ran(&h, "app", "blocked", 30, Some(&copy.display().to_string()));
+        let said = due(&h);
+        assert!(said.lines().any(|l| l == want), "{said}");
+        line(&said, "Owner of app: last run blocked at ");
+    }
+
+    #[test]
+    fn a_removed_owners_kept_copy_stays_in_due() {
+        let h = home();
+        let copy = data(&h).join("owners/trees/old/0123456789abcdef");
+        fs::create_dir_all(copy.join("sub")).unwrap();
+        fs::write(copy.join("a"), vec![0u8; 3000]).unwrap();
+        fs::write(copy.join("sub/b"), vec![0u8; 3000]).unwrap();
+        ran(&h, "old", "done", 60, Some(&copy.display().to_string()));
+        let want = format!(
+            "Removed owner of old left commits in {} (6 KB).",
+            copy.display()
+        );
+        for said in [due(&h), command(&h)] {
+            assert!(said.lines().any(|l| l == want), "{said}");
+        }
+        // A removed owner's run that kept nothing, or whose copy is gone, is not listed.
+        ran(&h, "gone", "failed", 60, None);
+        ran(&h, "moved", "done", 60, Some("/no/such/copy"));
+        let said = due(&h);
+        assert!(!said.contains("of gone"), "{said}");
+        assert!(!said.contains("of moved"), "{said}");
+    }
+
+    #[test]
+    fn a_removed_owners_room_leaves_due() {
+        let h = home();
+        seed_owner(&h, "app", "builder", "builder");
+        ran(&h, "app", "failed", 60, None);
+        line(&due(&h), "Owner of app: last run failed at ");
+        let store = brain_index::store::Store::open(&data(&h)).unwrap();
+        assert!(store.remove_owner("app").unwrap());
+        assert!(!due(&h).contains("app"));
+        assert!(!command(&h).contains("app"));
+    }
+
+    #[test]
+    fn due_says_declare_again_when_the_program_is_gone() {
+        let h = home();
+        let store = brain_index::store::Store::open(&data(&h)).unwrap();
+        store
+            .set_owner(&brain_index::owners::Owner {
+                room: "app".into(),
+                reader: "builder".into(),
+                name_key: "builder".into(),
+                folder: PathBuf::from("/work/app"),
+                repo: PathBuf::from("/work/app/.git"),
+                start: vec!["/no/such/agent".into()],
+                env: Default::default(),
+                declared: "2026-12-11T08:00:00Z".parse().unwrap(),
+            })
+            .unwrap();
+        ran(&h, "app", "failed", 60, None);
+        let l = line(&due(&h), "Owner of app: last run failed at ");
+        assert!(l.ends_with("; declare the owner again."), "{l}");
+        // A program still there gets no such end.
+        seed_owner(&h, "site", "keeper", "keeper");
+        ran(&h, "site", "failed", 60, None);
+        let l = line(&due(&h), "Owner of site: last run failed at ");
+        assert!(!l.contains("declare"), "{l}");
+    }
+}

@@ -218,7 +218,10 @@ fn a_session_before_brains_record_still_gets_its_indexes() {
 fn nothing_due_and_no_index_says_nothing() {
     let h = brain(&[]);
     h.run(&["index"]);
+    let record = h.home.path().join("data/activity.db");
+    let before = record.exists();
     assert_eq!(started(&h, &Claude::new(), Path::new("/nowhere")), None);
+    assert_eq!(record.exists(), before, "the brief made activity.db");
 }
 
 #[test]
@@ -308,7 +311,10 @@ fn the_brief_is_traced_with_what_it_read() {
         .filter(|s| s.parent.as_ref() == Some(&brief.id))
         .map(|s| s.name.as_str())
         .collect();
-    assert_eq!(reads, ["today", "due", "indexes", "index", "notice"]);
+    assert_eq!(
+        reads,
+        ["today", "due", "owners", "indexes", "index", "notice"]
+    );
     let sources: Vec<_> = spans.iter().flat_map(|s| s.sources.clone()).collect();
     assert!(sources.contains(&"note:0195f2e0-0000-7000-8000-000000000001".to_string()));
     let index = format!("file:{}", global.join("MEMORY.md").display());
@@ -521,4 +527,34 @@ fn a_locked_store_never_holds_the_session_for_the_notice() {
     assert!(said.contains("counted as shared"), "{said}");
     // The wait for a locked database is five seconds, which is all the hook is given.
     assert!(begun.elapsed().as_secs() < 4, "{:?}", begun.elapsed());
+}
+
+#[test]
+fn the_brief_names_owners_waiting() {
+    let h = brain(&[]);
+    h.run(&["index"]);
+    super::owners::turn_owners_on(&h);
+    super::owners::seed_owner(&h, "app", "builder", "builder");
+    super::owners::seed_owner(&h, "site", "keeper", "keeper");
+    super::owners::seed_owner(&h, "web", "weaver", "weaver");
+    let data = h.home.path().join("data");
+    brain_index::activity::Activity::open(&data.join("activity.db")).unwrap();
+    let db = rusqlite::Connection::open(data.join("activity.db")).unwrap();
+    // site's run was both blocked and kept: two lines in due, one room here.
+    for (room, how, kept) in [
+        ("app", "failed", None),
+        ("site", "blocked", Some("/a/copy")),
+        ("web", "done", None),
+    ] {
+        db.execute(
+            "INSERT INTO runs(room, started, how, newest, kept) VALUES (?1, '2026-12-11T08:00:00Z', ?2, 'x', ?3)",
+            rusqlite::params![room, how, kept],
+        )
+        .unwrap();
+    }
+    let said = started(&h, &Claude::new(), Path::new("/nowhere")).unwrap();
+    assert!(
+        said.contains("Owners waiting on you: app, site.\n"),
+        "{said}"
+    );
 }

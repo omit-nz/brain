@@ -8,12 +8,11 @@ pub mod tree;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
 use anyhow::{Context, ensure};
 use brain_index::activity::Activity;
 use brain_index::owners::{BURST, How, Owner, SLOTS};
-use brain_index::store::{Store, Updating};
+use brain_index::store::Store;
 use brain_note::Vault;
 use brain_platform::clock::day_start;
 use brain_platform::dirs::Dirs;
@@ -22,6 +21,8 @@ use brain_platform::group;
 use brain_platform::process::spawn_alone;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
+
+pub use brain::owner_due::{at, listed, program_gone, said, size, stored};
 
 use crate::config::Config;
 use crate::room::{self, Message};
@@ -192,20 +193,6 @@ pub fn waiting(
         .filter(|p| p.read.as_ref().is_ok_and(|m| eligible(m, owner, machine)))
         .map(|p| p.file)
         .collect())
-}
-
-/// The owners stored, for a post or a slip: none while owners are off, the store is missing or
-/// behind; a store still busy after two seconds is an error, so an addressed post is never
-/// routed as if its owner did not exist.
-pub fn stored(data: &Path, enabled: bool) -> anyhow::Result<Vec<Owner>> {
-    if !enabled {
-        return Ok(Vec::new());
-    }
-    match Store::open_current(data, Duration::from_secs(2)) {
-        Ok(store) => store.owners(),
-        Err(e) if e.is::<Updating>() => Ok(Vec::new()),
-        Err(e) => Err(e),
-    }
 }
 
 /// One of the machine's two run slots.

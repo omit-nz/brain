@@ -87,6 +87,58 @@ pub fn copy(data: &Path, o: &Owner) -> PathBuf {
     data.join("owners").join("trees").join(&o.room).join(key)
 }
 
+/// Every copy under `<data>/owners/trees/`, with whether its `owner/<room>` holds a commit the
+/// repository named beside it lacks; a repository that is gone counts as lacking it.
+pub fn copies(data: &Path, path: &OsStr) -> anyhow::Result<Vec<(PathBuf, bool)>> {
+    let mut out = Vec::new();
+    let Ok(rooms) = fs::read_dir(data.join("owners").join("trees")) else {
+        return Ok(out);
+    };
+    for room in rooms {
+        let room = room?.path();
+        let name = room.file_name().unwrap_or_default().to_string_lossy();
+        for copy in fs::read_dir(&room)? {
+            let copy = copy?.path();
+            // A copy is a folder named by its key alone; what owner-run keeps beside it is not.
+            if copy.extension().is_some() {
+                continue;
+            }
+            let tip = answer(
+                path,
+                &copy,
+                &[
+                    &"rev-parse",
+                    &"--verify",
+                    &"-q",
+                    &format!("refs/heads/owner/{name}"),
+                ],
+            )?;
+            let holds = match tip {
+                None => false,
+                Some(tip) => {
+                    // A repository gone, or a path that is not UTF-8, fails the git command:
+                    // the commits count as held.
+                    let repo = PathBuf::from(
+                        String::from_utf8_lossy(
+                            &fs::read(beside(&copy, "repo")).unwrap_or_default(),
+                        )
+                        .into_owned(),
+                    );
+                    answer(
+                        path,
+                        &repo,
+                        &[&"cat-file", &"-e", &format!("{tip}^{{commit}}")],
+                    )?
+                    .is_none()
+                }
+            };
+            out.push((copy, holds));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
 /// The file beside the copy owner-run keeps `what` in.
 fn beside(copy: &Path, what: &str) -> PathBuf {
     copy.with_extension(what)

@@ -2,7 +2,7 @@
 //! run lock, a slot and the record's limits, its command's group stopped whatever happens.
 
 use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -22,7 +22,9 @@ use brain_platform::fs::{Lock, create_private, is_folder};
 use brain_platform::group::{self, Ended, Group};
 use jiff::tz::TimeZone;
 
-use super::{PROMPT, Ready, brain_key, ready, run_lock, start_all_waiting, tree, waiting};
+use super::{
+    PROMPT, Ready, brain_key, program_gone, ready, run_lock, start_all_waiting, tree, waiting,
+};
 use crate::config::Config;
 use crate::daemon::test_ms;
 use crate::{daemon, machine};
@@ -195,9 +197,8 @@ fn startable(owner: &Owner) -> anyhow::Result<()> {
         is_folder(folder) && folder.canonicalize().ok().as_ref() == Some(folder),
         "the folder is gone"
     );
-    let program = owner.start.first().context("the owner names no program")?;
     ensure!(
-        group::resolve(program, OsStr::new("")).is_ok_and(|p| p == Path::new(program)),
+        !program_gone(owner),
         "the program is gone; declare the owner again"
     );
     Ok(())

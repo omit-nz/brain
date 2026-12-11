@@ -1855,3 +1855,95 @@ echo ran >> '{o}/ran'
         }
     }
 }
+
+#[test]
+fn brain_owners_lists_owners_and_last_runs() {
+    let h = owners_on();
+    seed_owner(&h, "app", "builder", "builder");
+    seed_owner(&h, "site", "keeper", "keeper");
+    brain_index::activity::Activity::open(&data(&h).join("activity.db")).unwrap();
+    rusqlite::Connection::open(data(&h).join("activity.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO runs(room, started, how, newest) VALUES ('app', '2026-12-11T08:00:00Z', 'failed', 'x')",
+            [],
+        )
+        .unwrap();
+    let said = h.run(&["owners"]);
+    assert!(!said.contains("owners are off"), "{said}");
+    let app = said
+        .lines()
+        .find(|l| l.starts_with("app "))
+        .unwrap_or_else(|| panic!("{said}"));
+    assert!(app.contains("builder"), "{app}");
+    assert!(app.contains("last run failed at "), "{app}");
+    let site = said
+        .lines()
+        .find(|l| l.starts_with("site "))
+        .unwrap_or_else(|| panic!("{said}"));
+    assert!(site.contains("no run yet"), "{site}");
+    let off = indexed(&[]);
+    assert!(off.run(&["owners"]).contains("owners are off"));
+}
+
+/// The Claude Code start line `docs/rooms.md` gives in its Owners section.
+fn claude_line() -> Vec<String> {
+    let doc = include_str!("../../../../docs/rooms.md");
+    let owners = &doc[doc.find("## Owners").expect("an Owners section")..];
+    let line = owners
+        .lines()
+        .find(|l| l.trim_start().starts_with("[\"claude\""))
+        .expect("a Claude Code start line");
+    serde_json::from_str(line.trim()).unwrap()
+}
+
+#[test]
+fn the_rooms_doc_claude_line_puts_the_prompt_first() {
+    let line = claude_line();
+    assert_eq!(line[..3], ["claude", "-p", "{prompt}"], "{line:?}");
+}
+
+#[test]
+fn the_rooms_doc_denies_every_protected_name() {
+    let line = claude_line();
+    let at = line
+        .iter()
+        .position(|a| a == "--disallowedTools")
+        .expect("--disallowedTools");
+    let denied: Vec<&str> = line[at + 1].split(',').collect();
+    let source = include_str!("../../src/owners/protected.rs");
+    let names = |list: &str| -> Vec<String> {
+        let start = source.find(&format!("pub const {list}:")).unwrap();
+        let body = &source[start..start + source[start..].find("];").unwrap()];
+        body.split('"')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_string)
+            .collect()
+    };
+    let mut want: Vec<String> = Vec::new();
+    for (list, under) in [("ANY_DEPTH", "/{copy}/**/"), ("TOP", "/{copy}/")] {
+        let found = names(list);
+        assert!(!found.is_empty(), "{list}");
+        for name in found {
+            let pattern = match name.strip_suffix('/') {
+                Some(folder) => format!("{under}{folder}/**"),
+                None => format!("{under}{name}"),
+            };
+            want.push(format!("Edit({pattern})"));
+            want.push(format!("Write({pattern})"));
+        }
+    }
+    for bash in [
+        "git push *",
+        "git merge *",
+        "git -c *",
+        "gh pr merge *",
+        "gh api *",
+    ] {
+        want.push(format!("Bash({bash})"));
+    }
+    for w in &want {
+        assert!(denied.contains(&w.as_str()), "{w} not denied in {denied:?}");
+    }
+}

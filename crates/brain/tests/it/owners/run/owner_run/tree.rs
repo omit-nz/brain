@@ -1459,3 +1459,87 @@ fn a_copy_missing_its_kept_files_is_made_again() {
         r.copy_at_start();
     }
 }
+
+#[test]
+fn due_lists_a_blocked_run() {
+    let r = Run::ready();
+    assert_eq!(
+        r.go("echo evil > CLAUDE.md && git commit -qam evil"),
+        "blocked"
+    );
+    let (tool, err) = crate::mcp::Mcp::start(&r.h).text("due", json!({}));
+    assert!(!err, "{tool}");
+    for said in [tool, r.h.run(&["due"])] {
+        assert!(
+            said.lines()
+                .any(|l| l.starts_with("Owner of app: last run blocked at ")),
+            "{said}"
+        );
+    }
+    let v: Value = serde_json::from_str(&r.h.run(&["due", "--json"])).unwrap();
+    assert_eq!(v["owners"][0]["room"], "app", "{v}");
+}
+
+#[test]
+fn brain_owners_lists_kept_copies() {
+    let r = Run::ready();
+    assert_eq!(
+        r.go("echo 1 > one && git add one && git commit -qm one"),
+        "done"
+    );
+    // A removed owner's copy whose branch holds a commit the person's repository lacks.
+    let old = data(&r.h).join("owners/trees/old/0123456789abcdef");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    r.git(
+        &r.top,
+        &["clone", "-q", "--local", ".", old.to_str().unwrap()],
+    );
+    r.git(&old, &["checkout", "-q", "-b", "owner/old"]);
+    fs::write(old.join("theirs.txt"), "theirs\n").unwrap();
+    r.commit_all(&old, "theirs");
+    fs::write(
+        old.with_extension("repo"),
+        r.top.as_os_str().as_encoded_bytes(),
+    )
+    .unwrap();
+    let said = r.h.run(&["owners"]);
+    let copy = r.copy();
+    let line_of = |path: &Path| {
+        said.lines()
+            .find(|l| l.contains(&path.display().to_string()))
+            .unwrap_or_else(|| panic!("{} not listed:\n{said}", path.display()))
+            .to_string()
+    };
+    let current = line_of(
+        &data(&r.h)
+            .join("owners/trees/app")
+            .join(copy.file_name().unwrap()),
+    );
+    assert!(
+        current.contains(" KB") || current.contains(" MB"),
+        "{current}"
+    );
+    assert!(current.contains("current"), "{current}");
+    assert!(!current.contains("holds commits"), "{current}");
+    // The files kept beside a copy are no copies.
+    assert_eq!(
+        said.lines().filter(|l| l.starts_with("copy ")).count(),
+        2,
+        "{said}"
+    );
+    let removed = line_of(&old);
+    assert!(
+        removed.contains(" KB") || removed.contains(" MB"),
+        "{removed}"
+    );
+    assert!(removed.contains("removed"), "{removed}");
+    assert!(removed.contains("holds commits"), "{removed}");
+    // A repository that is gone counts as lacking the commits.
+    fs::write(copy.with_extension("repo"), "/no/such/repo").unwrap();
+    let said = r.h.run(&["owners"]);
+    let current = said
+        .lines()
+        .find(|l| l.contains(&copy.file_name().unwrap().to_string_lossy().to_string()))
+        .unwrap();
+    assert!(current.contains("holds commits"), "{current}");
+}

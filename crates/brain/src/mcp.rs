@@ -2,7 +2,7 @@
 //! with owners on: search my brain, search the company, capture, correct, due, confirm,
 //! report_miss, report_slip, share and share_off, room_post, room_new, room_join, room_leave,
 //! room_read and room_list for the person's sessions to talk through a room, room_own to declare
-//! a command that answers one, clients for the client list hours are placed on, hours for a week of them and
+//! a command that answers one (with owner rooms waiting on the person listed by due), clients for the client list hours are placed on, hours for a week of them and
 //! the person's fixes, turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
 //! how to set brain up. Set up, it reads the index and writes new notes into the vault; the
 //! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
@@ -222,8 +222,19 @@ fn open_part(open: &Open) -> String {
 
 /// How many are due and of what kind, then the longest overdue that fit, then the notes left open,
 /// whose room is taken first.
-fn due_reply(due: &[Due], today: Date, within: i64, open: &Open, lost: &[Lost]) -> String {
-    let left = format!("{}{}", open_part(open), lost_part(lost));
+fn due_reply(
+    due: &[Due],
+    today: Date,
+    within: i64,
+    open: &Open,
+    lost: &[Lost],
+    owners: &[(String, String)],
+) -> String {
+    let mut left = format!("{}{}", open_part(open), lost_part(lost));
+    for (_, line) in owners {
+        left.push('\n');
+        left.push_str(line);
+    }
     if due.is_empty() {
         return format!("Nothing of theirs is due.{left}");
     }
@@ -1170,7 +1181,8 @@ impl Server {
             let due = index.due(&me, by)?;
             let open = open::notes(&index, &vault, &me, today)?;
             let lost = index.lost_told(s.clock.now())?;
-            Ok(due_reply(&due, today, within, &open, &lost))
+            let owners = crate::owners::listed(&s.dirs.data)?;
+            Ok(due_reply(&due, today, within, &open, &lost, &owners))
         })
         .await
     }
@@ -1846,6 +1858,7 @@ mod tests {
             14,
             &left(Vec::new(), 0),
             &[],
+            &[],
         );
         assert!(reply.contains("path=\"next.md\""), "{reply}");
         assert!(reply.contains("\n1 more not listed"), "{reply}");
@@ -1863,7 +1876,7 @@ mod tests {
                 gone_at: jiff::Timestamp::UNIX_EPOCH,
             })
             .collect();
-        let reply = due_reply(&[], today, 14, &left(Vec::new(), 0), &lost);
+        let reply = due_reply(&[], today, 14, &left(Vec::new(), 0), &lost, &[]);
         assert!(reply.len() <= DUE_BYTES, "{}", reply.len());
         assert!(reply.contains("0.md\""), "{reply}");
         assert!(
@@ -1908,7 +1921,7 @@ mod tests {
                     kind: Kind::Knowledge,
                 })
                 .collect();
-            let reply = due_reply(&due, today, 14, &left(Vec::new(), 0), &[]);
+            let reply = due_reply(&due, today, 14, &left(Vec::new(), 0), &[], &[]);
             assert!(reply.len() <= DUE_BYTES, "{len}: {}", reply.len());
             let part = open_part(&left((0..30).map(|n| written(path(n))).collect(), 3));
             assert!(part.len() <= DUE_BYTES / 2, "{len}: {}", part.len());

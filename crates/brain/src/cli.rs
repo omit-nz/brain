@@ -198,7 +198,9 @@ enum Command {
         action: MemoryAction,
     },
     /// Your kept notes whose review has come, oldest first and the oldest 20 of them (`--all` for
-    /// every one, coming ones last), then recent ones with something left open. `--json` prints `{due, open, open_more, open_unread}`, every due note in it.
+    /// every one, coming ones last), then recent ones with something left open, then owner rooms
+    /// waiting on you. `--json` prints `{due, lost, open, open_more, open_unread, owners}`, every
+    /// due note in it.
     Due {
         /// Print every due note, not the oldest 20.
         #[arg(long)]
@@ -262,6 +264,9 @@ enum Command {
     /// what the check found.
     #[command(hide = true)]
     OwnerStart { room: String },
+    /// List the rooms' owners with their last runs, and every copy their runs work in with its
+    /// size and whether it holds commits your repository lacks.
+    Owners,
     #[command(hide = true)]
     ReleaseVerify { archive: PathBuf },
     /// Print the folder an install lives in, for scripts/install.sh.
@@ -702,6 +707,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             println!("{found:?}");
             Ok(())
         }
+        Command::Owners => owners_cmd(dirs),
         Command::Listen => crate::push::listen(dirs, &*clock, &mut std::io::stdout().lock()),
         Command::Slips { json, action } => slips_cmd(dirs, &*clock, json, action),
         Command::Clients { action } => {
@@ -1552,6 +1558,7 @@ fn due(
     let due = index.due(&config.me, by)?;
     let open = open::notes(&index, &Vault::open(&config.vault)?, &config.me, today)?;
     let lost = index.lost_told(clock.now())?;
+    let owners = crate::owners::listed(&dirs.data)?;
     let shown = open.notes.iter().take(open::SHOWN);
     let more = open.notes.len().saturating_sub(open::SHOWN);
     if as_json {
@@ -1582,6 +1589,10 @@ fn due(
             "open": left,
             "open_more": more,
             "open_unread": open.unread,
+            "owners": owners
+                .iter()
+                .map(|(room, line)| json!({ "room": room, "line": line }))
+                .collect::<Vec<_>>(),
         });
         println!("{}", serde_json::to_string_pretty(&all)?);
         return Ok(());
@@ -1617,6 +1628,67 @@ fn due(
     }
     if let Some(line) = open.unread_line() {
         println!("{line}");
+    }
+    for (_, line) in &owners {
+        println!("{}", terminal(line));
+    }
+    Ok(())
+}
+
+fn owners_cmd(dirs: &Dirs) -> anyhow::Result<()> {
+    use crate::owners::{self, tree};
+    if !Config::load(dirs)?.owners.enabled {
+        println!("owners are off: `[owners] enabled = true` in config.toml turns them on");
+    }
+    let data = &dirs.data;
+    let record = data.join("activity.db");
+    let runs = if record.is_file() {
+        brain_index::activity::Activity::open(&record)?.last_runs()?
+    } else {
+        Vec::new()
+    };
+    let stored = owners::stored(data, true)?;
+    for o in &stored {
+        let last = runs.iter().find(|r| r.room == o.room).map_or_else(
+            || "no run yet".to_string(),
+            |r| {
+                format!(
+                    "last run {} at {}",
+                    owners::said(r.how),
+                    owners::at(r.ended.unwrap_or(r.started))
+                )
+            },
+        );
+        println!(
+            "{}",
+            terminal(&format!(
+                "{}  as {}  {}  {last}",
+                o.room,
+                o.reader,
+                o.folder.display()
+            ))
+        );
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for (copy, holds) in tree::copies(data, &path)? {
+        let whose = if stored.iter().any(|o| tree::copy(data, o) == copy) {
+            "current"
+        } else {
+            "removed"
+        };
+        let held = if holds {
+            ", holds commits your repository lacks"
+        } else {
+            ""
+        };
+        println!(
+            "{}",
+            terminal(&format!(
+                "copy {}  {}  {whose}{held}",
+                copy.display(),
+                owners::size(&copy)
+            ))
+        );
     }
     Ok(())
 }

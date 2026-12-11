@@ -6,7 +6,7 @@ For power users and scripts. Nobody needs one to use brain day to day.
 - `brain init`, `brain status`, `brain update`: set up over an empty folder or one of brain's own notes, see what the index holds, install the newest signed release.
 - `brain start`, `brain stop`, `brain daemon`: keep the index up to date at every login or in a terminal.
 - `brain share <folder>`, `brain share off`: ask to share one folder of your notes, which a system window asks you to confirm (macOS only at first), or share nothing again, at once.
-- `brain index`, `brain search`, `brain show`, `brain gaps`, `brain due`: index now, search, print a note, list unanswered questions, the oldest 20 notes due for review (`--all` for every one) and recent notes with something left open.
+- `brain index`, `brain search`, `brain show`, `brain gaps`, `brain due`: index now, search, print a note, list unanswered questions, the oldest 20 notes due for review (`--all` for every one), recent notes with something left open, and owner rooms whose last run did not end done.
 - `brain misses`, `brain misses report`, `brain misses cases`: list what sessions reported a search missed or showed wrong, report one, and print them as search test cases (`--into <file>` adds those a file does not have yet).
 - `brain slips`, `brain slips report`, `brain slips cases`: list the asks brain raised because their addressee was never shown them (and, marked shadow, those shown and never answered), report one, and print them as cases (`--into <file>` adds those a file does not have yet).
 - `brain add`, `brain correct`, `brain inbox`, `brain inbox keep`, `brain inbox skip`: write a note into the inbox, correct one, and work through the inbox.
@@ -22,6 +22,7 @@ For power users and scripts. Nobody needs one to use brain day to day.
 - `brain import learning-loop`: copy another brain's notes in. A copy gets no review date until you say it is still true: then brain asks again in 90 days, or `[review] days` in `config.toml` (7 to 365).
 - `brain import clear-review-dates --imported-on <day>`: take out the review dates 0.2.5 and earlier stamped on what they imported. It only lists them until `--apply`. A date you confirmed stays.
 - `brain room post`, `brain room new`, `brain room read`, `brain room list`: leave and read messages between sessions, and `brain room watch` hears a room live.
+- `brain owners` (from the next release): the rooms' owners with their last runs, and every copy their runs work in, with its size and whether it holds commits your repository lacks. It says so when owners are off. `brain owner-run` is the run itself, which brain starts; you never type it. See [rooms](rooms.md#owners).
 - `brain clients`, `brain clients add`, `brain clients domain`, `brain clients contact`, `brain clients project`, `brain clients sign`, `brain clients list`: the clients hours are placed on, and how their work is told apart.
 - `brain clients remove`: take a client off the list.
 - `brain clients import-old`: add the clients in a client file an earlier app on this computer kept.
