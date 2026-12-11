@@ -23,7 +23,7 @@ use brain_platform::fs::{Lock, create_private, is_folder};
 use brain_platform::group::{self, Ended, Group};
 use jiff::tz::TimeZone;
 
-use super::{PROMPT, brain_key, eligible, repo_of, run_lock};
+use super::{PROMPT, brain_key, eligible, run_lock, tree};
 use crate::config::Config;
 use crate::daemon::test_ms;
 use crate::{machine, room};
@@ -80,7 +80,10 @@ pub fn main(dirs: &Dirs, room: &str, clock: &dyn Clock) -> anyhow::Result<()> {
             grace,
             stop: &stop,
         };
-        Ok(match run.command(&owner, log)? {
+        startable(&owner)?;
+        let ready = tree::ready(&dirs.data, &owner, log)?;
+        let env = env(&owner.env, tree::env(&dirs.data, room)?);
+        let (how, exit) = match run.command(&owner, &ready, env, log)? {
             Ended::Exited(Some(0)) => {
                 // Only what the run was started for: a post may share its second with one listed.
                 let left = waiting(&vault, &dirs.data, &owner, &machine)?;
@@ -90,7 +93,22 @@ pub fn main(dirs: &Dirs, room: &str, clock: &dyn Clock) -> anyhow::Result<()> {
             Ended::Exited(code) => (How::Failed, code),
             Ended::TimedOut => (How::TimedOut, None),
             Ended::Stopped => (How::Failed, None),
-        })
+        };
+        let found = if tree::restore(&ready)? {
+            vec!["the copy's git config or hooks".to_string()]
+        } else {
+            tree::protected_changes(&ready)?
+        };
+        if !found.is_empty() {
+            tree::undo(&ready)?;
+            writeln!(log, "blocked, undone: {}", found.join(", "))?;
+            return Ok((How::Blocked, exit));
+        }
+        let tip = tree::passed(&ready)?;
+        if matches!(how, How::Done | How::Unseen) && !tree::bring_back(&ready, &tip)? {
+            activity.kept(id, &ready.copy.to_string_lossy())?;
+        }
+        Ok((how, exit))
     });
     // A failure goes in the log when there is one, and to the caller when there is not.
     let (how, exit, unsaid) = match ran {
@@ -172,28 +190,39 @@ struct Started<'a> {
     stop: &'a AtomicBool,
 }
 
+/// Whether the owner's folder and program are still the ones said yes to.
+fn startable(owner: &Owner) -> anyhow::Result<()> {
+    let folder = &owner.folder;
+    ensure!(
+        is_folder(folder) && folder.canonicalize().ok().as_ref() == Some(folder),
+        "the folder is gone"
+    );
+    let program = owner.start.first().context("the owner names no program")?;
+    ensure!(
+        group::resolve(program, OsStr::new("")).is_ok_and(|p| p == Path::new(program)),
+        "the program is gone; declare the owner again"
+    );
+    Ok(())
+}
+
 impl Started<'_> {
-    /// Starts the owner's command in its folder, as said yes to, and waits for it to end, the
-    /// time limit or a stop; its group is stopped whichever comes first.
-    fn command(&self, owner: &Owner, log: &mut File) -> anyhow::Result<Ended> {
-        let folder = &owner.folder;
-        ensure!(
-            is_folder(folder) && folder.canonicalize().ok().as_ref() == Some(folder),
-            "the folder is gone"
-        );
+    /// Starts the owner's command in its place in the copy, and waits for it to end, the time
+    /// limit or a stop; its group is stopped whichever comes first.
+    fn command(
+        &self,
+        owner: &Owner,
+        ready: &tree::Ready,
+        env: BTreeMap<OsString, OsString>,
+        log: &mut File,
+    ) -> anyhow::Result<Ended> {
         let program = owner.start.first().context("the owner names no program")?;
-        ensure!(
-            group::resolve(program, OsStr::new("")).is_ok_and(|p| p == Path::new(program)),
-            "the program is gone; declare the owner again"
-        );
-        let copy = repo_of(folder)?.top;
-        let args = fill(&owner.start[1..], &owner.room, &owner.reader, &copy);
+        let args = fill(&owner.start[1..], &owner.room, &owner.reader, &ready.copy);
         let mut command = Command::new(program);
         command
             .args(args)
-            .current_dir(folder)
+            .current_dir(&ready.cwd)
             .env_clear()
-            .envs(env(&owner.env));
+            .envs(env);
         let output = log.try_clone()?;
         // A stop that came while the run was being set up starts nothing.
         if self.stop.load(Ordering::SeqCst) {
@@ -226,8 +255,11 @@ impl Started<'_> {
 }
 
 /// The command's environment: owner-run's own with the owner's over it, then brain's own keys,
-/// whatever either held.
-fn env(declared: &BTreeMap<String, String>) -> BTreeMap<OsString, OsString> {
+/// `run`'s among them, whatever either held.
+fn env(
+    declared: &BTreeMap<String, String>,
+    run: Vec<(&'static str, OsString)>,
+) -> BTreeMap<OsString, OsString> {
     let mut env: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
     env.extend(declared.iter().map(|(k, v)| (k.into(), v.into())));
     env.retain(|k, _| !k.to_str().is_some_and(brain_key));
@@ -236,6 +268,7 @@ fn env(declared: &BTreeMap<String, String>) -> BTreeMap<OsString, OsString> {
         k.to_str()
             .is_some_and(|k| k == "BRAIN_HOME" || k.starts_with("XDG_"))
     }));
+    env.extend(run.into_iter().map(|(k, v)| (k.into(), v)));
     env
 }
 

@@ -1136,6 +1136,13 @@ mod run {
                     out,
                 };
                 r.agent_at(&r.agent());
+                let t = &r.top;
+                r.git(t, &["config", "user.name", "Ana"]);
+                r.git(t, &["config", "user.email", "ana@example.com"]);
+                fs::write(t.join("README.md"), "hello\n").unwrap();
+                fs::write(t.join("CLAUDE.md"), "the rules\n").unwrap();
+                r.git(t, &["add", "-A"]);
+                r.git(t, &["commit", "-qm", "first"]);
                 r
             }
 
@@ -1164,6 +1171,7 @@ what=$(cat '{o}/do' 2>/dev/null)
 case "$what" in
   sleep) sleep 60 ;;
   deaf) trap '' TERM; sleep 60 ;;
+  script) . '{o}/script' ;;
   fail) exit 3 ;;
   print) head -c 3145728 /dev/zero | tr '\000' a && touch '{o}/printed' ;;
   late) env -u BRAIN_OWNER_HOP '{brain}' room post --room app --as ana 'one more' > /dev/null ;;
@@ -1186,6 +1194,11 @@ echo ran >> '{o}/ran'
 
             /// Stores the owner of room app, reading as builder, said yes to a minute ago.
             fn own(&self, folder: &Path, env: &[(&str, &str)]) {
+                self.own_in(folder, &self.top, env);
+            }
+
+            /// As `own`, for a folder in the repository whose top is `top`.
+            fn own_in(&self, folder: &Path, top: &Path, env: &[(&str, &str)]) {
                 let declared = jiff::Timestamp::from_second(now().as_second() - 60).unwrap();
                 let env: BTreeMap<String, String> = env
                     .iter()
@@ -1198,7 +1211,7 @@ echo ran >> '{o}/ran'
                         reader: "builder".into(),
                         name_key: "builder".into(),
                         folder: folder.to_path_buf(),
-                        repo: self.top.join(".git"),
+                        repo: top.join(".git"),
                         start: vec![
                             self.agent().to_string_lossy().into_owned(),
                             "{prompt}".into(),
@@ -1367,7 +1380,7 @@ echo ran >> '{o}/ran'
             assert!(env_has(&env, "BRAIN_OWNER_HOP=1"), "{env}");
             let home = format!("BRAIN_HOME={}", r.h.home.path().display());
             assert!(env_has(&env, &home), "{env}");
-            assert_eq!(r.read("pwd").trim(), r.top.to_str().unwrap());
+            assert_eq!(r.read("pwd").trim(), r.copy().to_str().unwrap());
             assert_eq!(r.read("ran").lines().count(), 1);
             assert_eq!(r.how(), "done");
         }
@@ -1744,6 +1757,8 @@ echo ran >> '{o}/ran'
             other.kill().unwrap();
             other.wait().unwrap();
         }
+
+        mod tree;
 
         fn stopped_by(sig: &str) {
             let r = Run::ready();

@@ -4,6 +4,7 @@
 pub mod protected;
 pub mod request;
 pub mod run;
+pub mod tree;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
