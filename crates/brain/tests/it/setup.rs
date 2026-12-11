@@ -887,7 +887,7 @@ fn guided_asks_about_sessions_before_any_is_read() {
     let at = |question: &str| said.find(question).unwrap_or_else(|| panic!("{said}"));
     let order = [
         at("Send the day's usage counts to omit?"),
-        at("Read past Claude Code sessions? (on/off) [on]"),
+        at("Read past Claude Code, Codex and Antigravity sessions? (on/off) [on]"),
         at("Days of sessions to keep (7 to 365) [90]"),
         at("Folders to leave out of sessions and auto-memory, separated by commas []"),
         at("Also read what agents said? 0 agent files (on/off) [off]"),
@@ -908,7 +908,7 @@ fn guided_asks_about_sessions_before_any_is_read() {
     assert_eq!(reading(&h), "off");
     let said = ran(&h, &["--guided"], "\n\n\n\n\n");
     assert!(
-        said.contains("Read past Claude Code sessions? (on/off) [off]"),
+        said.contains("Read past Claude Code, Codex and Antigravity sessions? (on/off) [off]"),
         "{said}"
     );
     assert_eq!(reading(&h), "off");
@@ -1050,7 +1050,10 @@ fn setup_over_a_store_it_cannot_read_says_so_and_finishes() {
     fs::write(data.join("transcripts.db"), "not a database".repeat(300)).unwrap();
     // Guided asks nothing of a store it cannot read.
     let said = ran(&h, &["--guided"], "Ann Example\n\n\n\n");
-    assert!(!said.contains("Read past Claude Code sessions"), "{said}");
+    assert!(
+        !said.contains("Read past Claude Code, Codex and Antigravity sessions"),
+        "{said}"
+    );
     assert!(said.contains("brain transcripts reset"), "{said}");
     assert!(set_up(&h));
 }
@@ -1084,7 +1087,7 @@ fn auto_asks_before_it_runs_anything() {
     let ask = step("In auto, ask before you run anything");
     for said in [
         "end your turn",
-        "reads their past Claude Code sessions",
+        "reads their past Claude Code, Codex and Antigravity sessions",
         "as soon as setup finishes",
         "brain transcripts off",
         "go, or go without reading past sessions?",

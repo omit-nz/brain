@@ -21,3 +21,5 @@ Then `brain update` moves you to each new release once its signature checks. [do
 - Codex and ChatGPT: [docs/other-tools.md](other-tools.md).
 
 Each reaches your notes through the same twenty one tools: search your brain, search only the folder you chose to share, capture, correct, say a note is still true, due, six for rooms, report what a search missed, report an ask that slipped, ask to share a folder, stop sharing, turn background updating back on once you say yes, your clients, your hours, setup, and the guided first run.
+
+From the next release, `brain connect codex` and `brain connect gemini` connect Codex and Gemini CLI, each through that tool's own `mcp` command, and both take `--index <folder>`. Neither tool runs a session start hook, and nor does Claude Desktop, so from the next release the first brain tool call of a session carries what a Claude Code session starts with: the notes due for review and the memory indexes named.

@@ -143,8 +143,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - run: shellcheck scripts/*.sh pkg/scripts/postinstall .githooks/pre-commit
+      - run: shellcheck scripts/*.sh pkg/scripts/postinstall .githooks/pre-commit .githooks/commit-msg
       - run: bash scripts/test.test.sh
+      - run: sh scripts/hooks.test.sh
       - run: bash scripts/release-notes.test.sh
       - run: bash scripts/release-key.test.sh
       - run: bash scripts/install.test.sh

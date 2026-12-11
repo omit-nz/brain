@@ -558,6 +558,8 @@ enum ConnectTool {
     ClaudeCode,
     /// Codex, through `codex mcp add`.
     Codex,
+    /// Gemini CLI, through `gemini mcp add`.
+    Gemini,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -750,6 +752,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             name,
             indexes,
         } => connect::codex(dirs, name.as_deref(), &indexes),
+        Command::Connect {
+            tool: ConnectTool::Gemini,
+            name,
+            indexes,
+        } => connect::gemini(dirs, name.as_deref(), &indexes),
         Command::Show { target } => show(dirs, &target),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
         Command::Status { json } => status(dirs, clock.now(), json),

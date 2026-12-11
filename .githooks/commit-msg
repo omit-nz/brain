@@ -1,0 +1,6 @@
+#!/bin/sh
+# Commit message checks shared with lefthook.yml and CI.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+exec sh "$here/../scripts/commit-msg.sh" "$@"

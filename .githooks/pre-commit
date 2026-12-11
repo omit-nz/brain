@@ -1,7 +1,10 @@
 #!/bin/sh
-# Format and lint, as CI runs them, when a commit stages Rust or what configures its build.
+# Format, lint and dash check, as CI runs them.
 # Turn it on once in a clone, and its worktrees share it: git config core.hooksPath .githooks
 set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+sh "$here/../scripts/no-dashes.sh" --staged
 
 built='(\.rs|(^|/)(Cargo\.toml|Cargo\.lock|clippy\.toml|rustfmt\.toml|rust-toolchain\.toml))$'
 if git diff --cached --name-only | grep -qE "$built"; then

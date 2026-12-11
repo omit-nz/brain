@@ -1,8 +1,9 @@
-//! Past Claude Code sessions: their files read in place, never written, into a store of their
-//! own (`brain_index::sessions`). The daemon reads a batch at a time, newest first, and the
-//! `brain transcripts` commands say what is read.
+//! Past sessions of Claude Code, Codex CLI and Antigravity CLI: their files read in place, never
+//! written, into a store of their own (`brain_index::sessions`). The daemon reads a batch at a
+//! time, newest first, and the `brain transcripts` commands say what is read.
 
 mod parse;
+mod source;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -26,6 +27,8 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
+use self::source::{SessionFile, listed};
+pub use self::source::{TranscriptSource, sources};
 use crate::cli::{self, plural};
 use crate::config::Config;
 use crate::import::left_out_by;
@@ -44,8 +47,8 @@ const STORE: &str = "transcripts.db";
 const BEST_EFFORT: &str = "A turn that looks like it holds a key is left out, but that check is \
                            best effort: it misses some keys, any written in plain prose among them.";
 
-const STAYS: &str = "What stays: Claude Code's own session files, your notes and memories, and any \
-                     later session that quotes what is deleted.";
+const STAYS: &str = "What stays: your AI tools' own session files, your notes and memories, and \
+                     any later session that quotes what is deleted.";
 
 const LOG_KEPT: &str = "another program has the store open, so deleted words may stay in its \
                         log until that one closes.";
@@ -113,7 +116,7 @@ pub struct DeleteArgs {
     apply: bool,
 }
 
-/// Where Claude Code keeps its sessions.
+/// Where Claude Code keeps its projects, whose auto-memory brain can follow.
 pub fn projects() -> anyhow::Result<PathBuf> {
     let home = std::env::home_dir().context("this computer names no home folder")?;
     Ok(home.join(".claude").join("projects"))
@@ -189,76 +192,20 @@ impl Passed {
     }
 }
 
-/// A session file, as it was when listed.
-struct SessionFile {
-    path: PathBuf,
-    /// Its size and the time it last changed, in nanoseconds.
-    state: (u64, i64),
-    /// One of an agent's, under a session's own folder.
-    nested: bool,
-}
-
-/// Every session file under `projects`: `<project>/<session>.jsonl`, and with `agents` every
-/// file under `<project>/<session>/`. A link is passed over. A folder that cannot be listed is
-/// put in `failed`.
-fn listed(projects: &Path, agents: bool, failed: &mut Vec<(PathBuf, String)>) -> Vec<SessionFile> {
-    let mut files = Vec::new();
-    // Folders still to look in, with how deep each is: 0 the projects folder, 1 a project.
-    let mut folders = vec![(projects.to_path_buf(), 0)];
-    while let Some((folder, depth)) = folders.pop() {
-        let entries = match fs::read_dir(&folder) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && depth == 0 => break,
-            Err(e) => {
-                failed.push((folder, e.to_string()));
-                continue;
-            }
-        };
-        for entry in entries.filter_map(Result::ok) {
-            let path = entry.path();
-            if is_link(&path) {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            if meta.is_dir() {
-                if depth == 0 || agents {
-                    folders.push((path, depth + 1));
-                }
-            } else if depth > 0 && path.extension().is_some_and(|e| e == "jsonl") {
-                let Some(modified) = meta
-                    .modified()
-                    .ok()
-                    .and_then(|m| Timestamp::try_from(m).ok())
-                else {
-                    continue;
-                };
-                files.push(SessionFile {
-                    path,
-                    state: (meta.len(), modified.as_nanosecond() as i64),
-                    nested: depth > 1,
-                });
-            }
-        }
-    }
-    files
-}
-
 /// The files due: in the window, not as they were when last read, and never read or read from a
 /// copy `AGAIN` old; newest first.
-fn due(
+fn due<'a>(
     store: &Sessions,
     settings: &Settings,
-    projects: &Path,
+    sources: &'a [TranscriptSource],
     now: Timestamp,
     failed: &mut Vec<(PathBuf, String)>,
-) -> anyhow::Result<Vec<SessionFile>> {
+) -> anyhow::Result<Vec<SessionFile<'a>>> {
     let window = SignedDuration::from_hours(24 * i64::from(settings.days));
     let oldest = now.checked_sub(window)?.as_nanosecond();
     let again = now.checked_sub(AGAIN)?.as_nanosecond();
     let mut files = Vec::new();
-    for file in listed(projects, settings.agents, failed) {
+    for file in listed(sources, settings.agents, failed) {
         if i128::from(file.state.1) < oldest {
             continue;
         }
@@ -281,17 +228,22 @@ fn reading(settings: &Settings) -> &'static str {
 
 /// One pass: what is older than the window is dropped, and then, when reading is on, the files
 /// due are read whole until `budget` bytes are passed, always at least one.
-pub fn pass(dirs: &Dirs, projects: &Path, now: Timestamp, budget: u64) -> anyhow::Result<Passed> {
+pub fn pass(
+    dirs: &Dirs,
+    sources: &[TranscriptSource],
+    now: Timestamp,
+    budget: u64,
+) -> anyhow::Result<Passed> {
     let mut store = open(dirs, now)?;
     store.prune(now)?;
     let settings = store.settings()?;
     let mut out = Passed::default();
     // Whether or not reading is on: the file may be gone by the time it is.
-    bury(&mut store, projects, now, &mut out.failed)?;
+    bury(&mut store, sources, now, &mut out.failed)?;
     if reading(&settings) != "on" {
         return Ok(out);
     }
-    let files = due(&store, &settings, projects, now, &mut out.failed)?;
+    let files = due(&store, &settings, sources, now, &mut out.failed)?;
     let total = files.len();
     let mut bytes = 0;
     for (tried, file) in files.into_iter().enumerate() {
@@ -299,12 +251,14 @@ pub fn pass(dirs: &Dirs, projects: &Path, now: Timestamp, budget: u64) -> anyhow
             out.left = total - tried;
             break;
         }
-        let read = fs::File::open(&file.path)
-            .and_then(|f| parse::parse(BufReader::new(f), settings.agents, file.nested));
+        let read = file.lines().and_then(|lines| {
+            let text = BufReader::new(fs::File::open(&file.path)?);
+            Ok(parse::parse(text, lines, settings.agents, file.nested)?)
+        });
         let parsed = match read {
             Ok(parsed) => parsed,
             Err(e) => {
-                out.failed.push((file.path, e.to_string()));
+                out.failed.push((file.path, format!("{e:#}")));
                 continue;
             }
         };
@@ -321,19 +275,14 @@ pub fn pass(dirs: &Dirs, projects: &Path, now: Timestamp, budget: u64) -> anyhow
     Ok(out)
 }
 
-/// The session a file under `projects` belongs to, its own file or one of its agents'.
-fn session_of<'a>(projects: &Path, file: &'a Path) -> Option<&'a str> {
-    let name = file.strip_prefix(projects).ok()?;
-    let name = name.components().nth(1)?.as_os_str().to_str()?;
-    Some(name.strip_suffix(".jsonl").unwrap_or(name))
-}
-
 fn ids_in(
-    file: &Path,
+    file: &SessionFile,
     taken: impl Fn(Option<Timestamp>, Option<&str>) -> bool,
     ids: &mut BTreeSet<String>,
-) -> std::io::Result<()> {
-    parse::record_ids(BufReader::new(fs::File::open(file)?), taken, ids)
+) -> anyhow::Result<()> {
+    let lines = file.lines()?;
+    let text = BufReader::new(fs::File::open(&file.path)?);
+    Ok(parse::record_ids(text, lines, taken, ids)?)
 }
 
 /// Takes the record ids of every changed file of a deleted session, before any file is read: what
@@ -341,7 +290,7 @@ fn ids_in(
 /// copies.
 fn bury(
     store: &mut Sessions,
-    projects: &Path,
+    sources: &[TranscriptSource],
     now: Timestamp,
     failed: &mut Vec<(PathBuf, String)>,
 ) -> anyhow::Result<()> {
@@ -349,16 +298,16 @@ fn bury(
     if deleted.is_empty() {
         return Ok(());
     }
-    for file in listed(projects, true, &mut Vec::new()) {
-        if !session_of(projects, &file.path).is_some_and(|s| deleted.contains(s))
+    for file in listed(sources, true, &mut Vec::new()) {
+        if !file.session().is_some_and(|s| deleted.contains(&s))
             || store.buried(&file.path)? == Some(file.state)
         {
             continue;
         }
         let mut ids = BTreeSet::new();
-        match ids_in(&file.path, |_, _| true, &mut ids) {
+        match ids_in(&file, |_, _| true, &mut ids) {
             Ok(()) => store.bury(&file.path, file.state, &ids, now)?,
-            Err(e) => failed.push((file.path, e.to_string())),
+            Err(e) => failed.push((file.path, format!("{e:#}"))),
         }
     }
     Ok(())
@@ -372,15 +321,15 @@ struct Gone {
     unread: Vec<(PathBuf, String)>,
 }
 
-fn gone(projects: &Path, which: &Which) -> anyhow::Result<Gone> {
+fn gone(sources: &[TranscriptSource], which: &Which) -> anyhow::Result<Gone> {
     let mut out = Gone::default();
-    for file in listed(projects, true, &mut out.unread) {
+    for file in listed(sources, true, &mut out.unread) {
         let read = match which {
             Which::Session(session) => {
-                if session_of(projects, &file.path) != Some(session.as_str()) {
+                if file.session().as_ref() != Some(session) {
                     continue;
                 }
-                ids_in(&file.path, |_, _| true, &mut out.records)
+                ids_in(&file, |_, _| true, &mut out.records)
             }
             Which::Days { from, to, folders } => {
                 // Days with no folder hold by their dates alone, which a copy keeps.
@@ -392,12 +341,12 @@ fn gone(projects: &Path, which: &Which) -> anyhow::Result<Gone> {
                     at.is_some_and(|at| (*from..=*to).contains(&day_of(at)))
                         && cwd.is_some_and(|cwd| folders.iter().any(|f| under(cwd, f)))
                 };
-                ids_in(&file.path, taken, &mut out.records)
+                ids_in(&file, taken, &mut out.records)
             }
         };
         out.files += 1;
         if let Err(e) = read {
-            out.unread.push((file.path, e.to_string()));
+            out.unread.push((file.path, format!("{e:#}")));
         }
     }
     Ok(out)
@@ -419,7 +368,7 @@ pub fn held(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Held> {
     let counts = store.counts()?;
     let reading = reading(&settings);
     let to_read = if reading == "on" {
-        due(&store, &settings, &projects()?, now, &mut Vec::new())?.len()
+        due(&store, &settings, &sources()?, now, &mut Vec::new())?.len()
     } else {
         0
     };
@@ -479,7 +428,7 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
             format!(
                 "brain reads past sessions from {}: the last {} days, newest first, while its \
                  daemon runs. {BEST_EFFORT} `brain transcripts off` stops.",
-                projects()?.display(),
+                folders(&sources()?),
                 store.settings()?.days
             )
         }
@@ -666,7 +615,7 @@ fn delete(
         },
         _ => bail!("name a --session, or the days with --from and --to"),
     };
-    let gone = gone(&projects()?, &which)?;
+    let gone = gone(&sources()?, &which)?;
     let all = match args.apply {
         true => store.delete(&which, &gone.records, now)?,
         false => store.preview(&which, &gone.records)?,
@@ -795,9 +744,18 @@ pub fn recorded(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Settings>>
     Ok(Some(open(dirs, now)?.settings()?))
 }
 
-/// The agent files there are under `projects`, counted by name: none is opened.
-pub fn agent_files(projects: &Path) -> usize {
-    let files = listed(projects, true, &mut Vec::new());
+/// The folders sessions are read from, named for a person.
+fn folders(sources: &[TranscriptSource]) -> String {
+    let named: Vec<String> = sources
+        .iter()
+        .map(|s| s.root.display().to_string())
+        .collect();
+    named.join(", ")
+}
+
+/// The agent files there are among `sources`, counted by name: none is opened.
+pub fn agent_files(sources: &[TranscriptSource]) -> usize {
+    let files = listed(sources, true, &mut Vec::new());
     files.iter().filter(|f| f.nested).count()
 }
 
@@ -815,7 +773,7 @@ pub struct Choices {
 pub fn choose(
     dirs: &Dirs,
     now: Timestamp,
-    projects: &Path,
+    sources: &[TranscriptSource],
     followed: Option<&Path>,
     choices: &Choices,
 ) -> anyhow::Result<String> {
@@ -857,7 +815,7 @@ pub fn choose(
     if !settings.agents {
         line.push_str(&format!(
             " What agents said is not read ({} there); `brain transcripts agents on` reads it.",
-            plural(agent_files(projects), "agent file")
+            plural(agent_files(sources), "agent file")
         ));
     }
     line.push_str(&taken);
@@ -925,12 +883,12 @@ fn plain(path: &str) -> Option<String> {
 
 fn status(dirs: &Dirs, store: &Sessions, now: Timestamp) -> anyhow::Result<String> {
     let settings = store.settings()?;
-    let projects = projects()?;
+    let sources = sources()?;
     let mut lines = vec![
         format!(
             "reading: {}, from {}",
             reading(&settings),
-            projects.display()
+            folders(&sources)
         ),
         format!("kept: {} days", settings.days),
     ];
@@ -941,7 +899,7 @@ fn status(dirs: &Dirs, store: &Sessions, now: Timestamp) -> anyhow::Result<Strin
         } else {
             "not read (`brain transcripts agents on` reads them)"
         },
-        plural(agent_files(&projects), "agent file")
+        plural(agent_files(&sources), "agent file")
     ));
     for folder in store.skipped()? {
         lines.push(format!("left out: {}", folder.display()));
@@ -951,10 +909,10 @@ fn status(dirs: &Dirs, store: &Sessions, now: Timestamp) -> anyhow::Result<Strin
 }
 
 fn run(dirs: &Dirs, now: Timestamp) -> anyhow::Result<()> {
-    let projects = projects()?;
+    let sources = sources()?;
     let mut total = Passed::default();
     loop {
-        let passed = pass(dirs, &projects, now, BATCH_BYTES)?;
+        let passed = pass(dirs, &sources, now, BATCH_BYTES)?;
         total.added += passed.added;
         total.withheld += passed.withheld;
         total.files += passed.files;
@@ -1091,8 +1049,8 @@ mod tests {
         }
 
         fn pass(&self, budget: u64) -> Passed {
-            let projects = self.dir.path().join("projects");
-            pass(&self.dirs, &projects, self.now, budget).unwrap()
+            let projects = TranscriptSource::claude_code(self.dir.path().join("projects"));
+            pass(&self.dirs, &[projects], self.now, budget).unwrap()
         }
 
         fn found(&self, word: &str) -> bool {

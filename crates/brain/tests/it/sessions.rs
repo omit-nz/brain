@@ -1450,3 +1450,203 @@ fn skipping_a_folder_names_a_memory_file_that_is_a_link_into_it() {
     let said = skipped(&h, &kiln);
     assert!(takes_in(&said, "-loom/one.md"), "{said}");
 }
+
+const CODEX: &str = include_str!("../fixtures/sessions/codex-rollout.jsonl");
+const ANTIGRAVITY: &str = include_str!("../fixtures/sessions/antigravity-transcript.jsonl");
+
+/// A fixture of session `id` in `cwd`, said an hour ago. The key is built here, so none sits in
+/// the source.
+fn filled(fixture: &str, id: &str, cwd: &str) -> String {
+    let escaped = |s: &str| {
+        let quoted = Value::from(s).to_string();
+        quoted[1..quoted.len() - 1].to_string()
+    };
+    fixture
+        // Inside a string that is itself JSON, as Antigravity writes a tool's argument.
+        .replace("\\\"__CWD__", &format!("\\\"{}", escaped(&escaped(cwd))))
+        .replace("__CWD__", &escaped(cwd))
+        .replace("__ID__", id)
+        .replace("__AT__", &ago(HOUR).to_string())
+        .replace("__KEY__", &"q7".repeat(6))
+}
+
+fn put(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+    settle(path, HOUR as u64);
+}
+
+/// A Codex rollout of session `id`.
+fn rollout(h: &Home, id: &str, cwd: &str) -> PathBuf {
+    let path = h
+        .user
+        .path()
+        .join(format!(".codex/sessions/2026/12/11/rollout-{id}.jsonl"));
+    put(&path, &filled(CODEX, id, cwd));
+    path
+}
+
+fn antigravity_home(h: &Home) -> PathBuf {
+    h.user.path().join(".gemini/antigravity-cli")
+}
+
+/// An Antigravity conversation `id` holding `text`.
+fn conversation(h: &Home, id: &str, text: &str) -> PathBuf {
+    let path = antigravity_home(h)
+        .join("brain")
+        .join(id)
+        .join(".system_generated/logs/transcript.jsonl");
+    put(&path, text);
+    path
+}
+
+/// Antigravity's own record of where each conversation works.
+fn summaries(h: &Home, rows: &[(&str, &Path)]) {
+    fs::create_dir_all(antigravity_home(h)).unwrap();
+    let db =
+        rusqlite::Connection::open(antigravity_home(h).join("conversation_summaries.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY,
+             workspace_uris TEXT NOT NULL)",
+    )
+    .unwrap();
+    for (id, folder) in rows {
+        let uri = reqwest::Url::from_file_path(folder).unwrap().to_string();
+        db.execute(
+            "INSERT INTO conversation_summaries VALUES (?1, ?2)",
+            [*id, &json!([uri]).to_string()],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn codex_and_antigravity_sessions_are_read_as_claude_codes_are() {
+    let h = ready();
+    session(&h, "-work-kiln", "s1", &glaze("s1", "shino"));
+    rollout(&h, "c1", "/work/kiln");
+    conversation(&h, "a1", &filled(ANTIGRAVITY, "a1", "/work/kiln"));
+    // A second file beside the transcript, which holds the same words unshortened.
+    put(
+        &antigravity_home(&h).join("brain/a1/.system_generated/logs/transcript_full.jsonl"),
+        &filled(ANTIGRAVITY, "a1", "/work/kiln"),
+    );
+    let said = h.run(&["transcripts", "run"]);
+    assert!(said.contains("read 3 session files:"), "{said}");
+    assert!(said.contains("2 turns left out"), "{said}");
+    let celadon = found(&h, "celadon");
+    assert!(
+        celadon.contains("top shelf") && celadon.contains("c1  /work/kiln"),
+        "{celadon}"
+    );
+    let tenmoku = found(&h, "tenmoku");
+    assert!(
+        tenmoku.contains("bottom shelf") && tenmoku.contains("a1  "),
+        "{tenmoku}"
+    );
+    assert!(found(&h, "shino").contains("top shelf"));
+    // Neither what a tool was given or gave back, nor what was injected, is stored.
+    for word in [
+        "tool",
+        "thought",
+        "sandbox",
+        "house",
+        "environment_context",
+        "noon",
+        "system",
+    ] {
+        let hits = found(&h, word);
+        assert!(hits.contains("nothing said"), "{word}: {hits}");
+    }
+    let status = h.run(&["transcripts", "status"]);
+    assert!(
+        status.contains(".codex") && status.contains("antigravity-cli"),
+        "{status}"
+    );
+}
+
+#[test]
+fn a_left_out_folder_holds_for_codex_and_antigravity() {
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let real = work.path().canonicalize().unwrap();
+    let kiln = real.join("kiln");
+    fs::create_dir_all(&kiln).unwrap();
+    // As a session records it: without the prefix Windows resolves to.
+    let cwd = kiln.display().to_string().replace(r"\\?\", "");
+    rollout(&h, "c1", &cwd);
+    // Antigravity's own record says it works in the kiln, though the first file it opened is
+    // elsewhere.
+    let recorded = Path::new(&cwd);
+    summaries(&h, &[("a1", recorded)]);
+    conversation(&h, "a1", &filled(ANTIGRAVITY, "a1", "/elsewhere"));
+    h.run(&["transcripts", "skip", &cwd]);
+    h.run(&["transcripts", "run"]);
+    assert!(found(&h, "celadon").contains("nothing said"));
+    assert!(found(&h, "tenmoku").contains("nothing said"));
+    h.run(&["transcripts", "unskip", &cwd]);
+    h.run(&["transcripts", "run"]);
+    assert!(found(&h, "celadon").contains("top shelf"));
+    assert!(found(&h, "tenmoku").contains("bottom shelf"));
+}
+
+/// Where Antigravity's record cannot be read, no folder is guessed past a left out one.
+#[test]
+fn an_antigravity_record_that_cannot_be_read_holds_its_conversations_back() {
+    let h = ready();
+    put(
+        &antigravity_home(&h).join("conversation_summaries.db"),
+        "not a database, though it is named as one and long enough to be opened",
+    );
+    conversation(&h, "a1", &filled(ANTIGRAVITY, "a1", "/work/kiln"));
+    let said = h.run(&["transcripts", "run"]);
+    assert!(said.contains("could not read"), "{said}");
+    assert!(found(&h, "tenmoku").contains("nothing said"));
+}
+
+#[test]
+fn a_deleted_codex_or_antigravity_session_stays_deleted() {
+    let h = ready();
+    let first = rollout(&h, "c1", "/work/kiln");
+    conversation(&h, "a1", &filled(ANTIGRAVITY, "a1", "/work/kiln"));
+    h.run(&["transcripts", "run"]);
+    for id in ["c1", "a1"] {
+        let said = h.run(&["transcripts", "delete", "--session", id, "--apply"]);
+        assert!(said.contains("2 exchanges from 1 session"), "{said}");
+    }
+    assert!(found(&h, "celadon").contains("nothing said"));
+    assert!(found(&h, "tenmoku").contains("nothing said"));
+    // A resumed copy: the same records in a new rollout, under an id of its own.
+    let copy = first.with_file_name("rollout-c2.jsonl");
+    let text = fs::read_to_string(&first)
+        .unwrap()
+        .replace("\"id\":\"c1\"", "\"id\":\"c2\"");
+    put(&copy, &text);
+    h.run(&["transcripts", "run"]);
+    assert!(found(&h, "celadon").contains("nothing said"));
+}
+
+/// A conversation another agent started, and a Codex subagent's rollout, are what agents said.
+#[test]
+fn what_codex_and_antigravity_agents_said_waits_for_the_tick() {
+    let h = ready();
+    let path = rollout(&h, "c1", "/work/kiln");
+    let spawned = fs::read_to_string(&path)
+        .unwrap()
+        .replace("\"source\":\"cli\"", "\"source\":{\"subagent\":\"review\"}");
+    put(&path, &spawned);
+    let briefed = json!({
+        "step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE",
+        "created_at": ago(HOUR).to_string(), "content": "you are a subagent"
+    });
+    let text = filled(ANTIGRAVITY, "a1", "/work/kiln");
+    let (_, replies) = text.split_once('\n').unwrap();
+    conversation(&h, "a1", &format!("{briefed}\n{replies}"));
+    h.run(&["transcripts", "run"]);
+    assert!(found(&h, "celadon").contains("nothing said"));
+    assert!(found(&h, "bottom").contains("nothing said"));
+    h.run(&["transcripts", "agents", "on"]);
+    h.run(&["transcripts", "run"]);
+    assert!(found(&h, "celadon").contains("(agent)"));
+    assert!(found(&h, "bottom").contains("(agent)"));
+}
