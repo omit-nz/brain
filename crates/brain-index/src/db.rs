@@ -142,13 +142,7 @@ pub fn open_current(
     durability: Durability,
     busy: Duration,
 ) -> anyhow::Result<Connection> {
-    // Owner-only first, as in `open_existing` and `attach`: one made unreadable since would shut
-    // readers out.
-    let there = tighten_private_file(path)
-        .with_context(|| format!("making {} owner-only", path.display()))?;
-    if !there || !has_bytes(path) {
-        return Err(crate::store::Updating.into());
-    }
+    current_there(path)?;
     wait_at_gate(GATE);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = match Connection::open_with_flags(path, flags) {
@@ -175,11 +169,7 @@ pub fn attach(
     schema: &str,
     migrations: &Migrations,
 ) -> anyhow::Result<()> {
-    let there = tighten_private_file(path)
-        .with_context(|| format!("making {} owner-only", path.display()))?;
-    if !there || !has_bytes(path) {
-        return Err(crate::store::Updating.into());
-    }
+    current_there(path)?;
     wait_at_gate(GATE);
     match conn.execute("ATTACH DATABASE ?1 AS ?2", [uri(path), schema.to_string()]) {
         Ok(_) => {}
@@ -196,9 +186,16 @@ pub fn attach(
 /// A test removes or empties a database here, after an opener's look at it and before SQLite's.
 const GATE: &str = "BRAIN_TEST_OPEN_EXISTING_GATE";
 
-/// Whether `path` is a file with anything in it. SQLite opens an empty file as a new database.
-fn has_bytes(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
+/// `Updating` unless `path` is a file with anything in it, since SQLite opens an empty file as a
+/// new database. It is made owner-only first, as `open` makes it: one made unreadable since a
+/// writer's start would otherwise shut every reader out.
+fn current_there(path: &Path) -> anyhow::Result<()> {
+    let there = tighten_private_file(path)
+        .with_context(|| format!("making {} owner-only", path.display()))?;
+    if !there || !std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0) {
+        return Err(crate::store::Updating.into());
+    }
+    Ok(())
 }
 
 /// Whether SQLite could not open `path` because it is gone, removed after the last look. On
