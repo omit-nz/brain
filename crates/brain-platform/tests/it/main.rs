@@ -1029,3 +1029,25 @@ fn a_thread_gate_is_gone_once_its_guard_is_dropped() {
     used_again.join().unwrap();
     assert!(!held, "a gate outlived its guard");
 }
+
+/// A guard truncates its own thread's gates, so it must never be dropped on another thread.
+#[test]
+fn a_thread_gate_guard_cannot_cross_threads() {
+    trait Fallback {
+        const IS_SEND: bool = false;
+    }
+    impl<T> Fallback for T {}
+    struct Probe<T>(std::marker::PhantomData<T>);
+    #[allow(dead_code)]
+    impl<T: Send> Probe<T> {
+        const IS_SEND: bool = true;
+    }
+    macro_rules! is_send {
+        ($t:ty) => {
+            <Probe<$t>>::IS_SEND
+        };
+    }
+    let (plain, guard) = (is_send!(u8), is_send!(brain_platform::fs::ThreadGate));
+    assert!(plain, "the probe sees a Send type");
+    assert!(!guard);
+}
