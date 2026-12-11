@@ -1013,6 +1013,47 @@ fn a_copy_of_the_addressees_own_ask_is_no_answer() {
     assert!(slips.iter().any(|s| s.contains("owes: ana")), "{slips:?}");
 }
 
+/// Twelve hours on, a copy is no post of the addressee's either: only the words it repeats were,
+/// and they are gone.
+#[test]
+fn a_copy_is_no_post_against_unanswered() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    reads(&h, "lane-bo", "bo", ANA_READ);
+    ask(&h, SECOND, "For ana, from bo: the export is in.");
+    at(
+        &h,
+        "2026-12-06T05:40:00Z",
+        &["room", "new", "--room", "lane-ana", "--as", "ana"],
+    );
+    let said = at(
+        &h,
+        "2026-12-06T05:46:00Z",
+        &[
+            "room",
+            "post",
+            "--room",
+            "inbox",
+            "--as",
+            "ana",
+            "For bo, from ana: which export?",
+        ],
+    );
+    assert!(said.contains("copied to lane-bo"), "{said}");
+    let original = said.lines().next().unwrap().trim();
+    fs::remove_file(h.vault.path().join(original)).unwrap();
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    tick(&h, "2026-12-06T17:52:36Z");
+    let listed = h.run(&["slips"]);
+    assert_eq!(
+        listed.matches("unanswered (shadow, not posted)").count(),
+        1,
+        "{listed}"
+    );
+}
+
 /// Once an answer shows the ask was read, it stays read: the answer gone later leaves an ask
 /// read and not answered, never one not shown.
 #[test]
