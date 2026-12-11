@@ -1044,6 +1044,12 @@ fn daemon_brings_back_lost_hours_while_it_runs() {
         ],
     );
     d.wait_for_passes(1);
+    // Past the daemon's first hourly look, which would bring a lost record back on its own.
+    until(
+        "the daemon's own copy",
+        || hours_copies(&data) == 2,
+        || d.stderr(),
+    );
     let hours = data.join(files::HOURS);
     until(
         "hours.db deleted",
