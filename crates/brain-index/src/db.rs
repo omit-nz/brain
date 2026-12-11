@@ -115,13 +115,7 @@ pub fn open_existing(
     durability: Durability,
 ) -> anyhow::Result<Option<Connection>> {
     LazyLock::force(&STARTED);
-    // Owner-only before SQLite opens it, as `open` makes it: a read-only file would open read-only.
-    if !tighten_private_file(path)
-        .with_context(|| format!("making {} owner-only", path.display()))?
-    {
-        return Ok(None);
-    }
-    open_unmade(path)?
+    open_never_making(path)?
         .map(|conn| settle(conn, path, migrations, durability))
         .transpose()
 }
@@ -129,15 +123,23 @@ pub fn open_existing(
 /// Whether the database at `path` holds no table: gone, or as a first open cut short leaves it,
 /// before SQLite wrote a byte or after switching it to WAL wrote its first page.
 pub fn holds_nothing(path: &Path) -> anyhow::Result<bool> {
-    let Some(conn) = open_unmade(path)? else {
+    let Some(conn) = open_never_making(path)? else {
         return Ok(true);
     };
-    Ok(conn.query_row("SELECT count(*) = 0 FROM sqlite_master", [], |r| r.get(0))?)
+    conn.query_row("SELECT count(*) = 0 FROM sqlite_master", [], |r| r.get(0))
+        .with_context(|| format!("reading {}", path.display()))
 }
 
-/// The database at `path` opened as it is, never made: `None` only when the file is gone, since
-/// on Windows one being deleted is not yet NotFound, so its open stays an error.
-fn open_unmade(path: &Path) -> anyhow::Result<Option<Connection>> {
+/// The database at `path` opened read and write, never made: `None` only when the file is gone,
+/// since on Windows one being deleted is not yet NotFound, so its open stays an error.
+fn open_never_making(path: &Path) -> anyhow::Result<Option<Connection>> {
+    // Owner-only before SQLite opens it, as `open` makes it: a read-only file would open
+    // read-only, and leave its `-wal` and `-shm` read-only for every open after.
+    if !tighten_private_file(path)
+        .with_context(|| format!("making {} owner-only", path.display()))?
+    {
+        return Ok(None);
+    }
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     match Connection::open_with_flags(path, flags) {
         Ok(conn) => Ok(Some(conn)),

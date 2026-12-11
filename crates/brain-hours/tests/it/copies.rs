@@ -632,8 +632,35 @@ fn open_existing_leaves_hours_holding_nothing_to_the_door() {
     let dir = TempDir::new().unwrap();
     first_page_only(dir.path());
     assert!(Hours::open_existing(dir.path()).unwrap().is_none());
-    drop(Hours::open_in(dir.path(), tz()).unwrap());
-    assert!(dir.path().join("hours.made").exists());
+    let conn = Connection::open(dir.path().join("hours.db")).unwrap();
+    let tables: i64 = conn
+        .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(tables, 0);
+}
+
+/// Looking at what a read-only `hours.db` holds must not open it read-only first: SQLite would
+/// leave its `-wal` and `-shm` read-only beside it, and every later write would fail.
+#[cfg(unix)]
+#[test]
+fn either_open_writes_to_a_read_only_hours_db() {
+    use std::os::unix::fs::PermissionsExt;
+    type Open = fn(&Path) -> Hours;
+    let opens: [Open; 2] = [
+        |d| Hours::open_in(d, tz()).unwrap(),
+        |d| Hours::open_existing(d).unwrap().unwrap(),
+    ];
+    for open in opens {
+        let dir = seeded_hours();
+        let db = dir.path().join("hours.db");
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o444)).unwrap();
+        open(dir.path()).set_switch(Switch::Off).unwrap();
+        for end in ["-wal", "-shm"] {
+            if let Ok(m) = fs::metadata(dir.path().join(format!("hours.db{end}"))) {
+                assert_eq!(m.permissions().mode() & 0o077, 0, "hours.db{end}");
+            }
+        }
+    }
 }
 
 /// A background look leaves a first open cut short to the door, which marks it; migrated here,
