@@ -301,11 +301,31 @@ pub fn rename_within(root: &Path, from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(src, dst)
 }
 
+thread_local! {
+    static GATES: std::cell::RefCell<Vec<(String, PathBuf)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Gates `var` for the calling thread only, to the file `gate`, so tests that share a process
+/// each hold their own run at a gate, where the environment would be every test's.
+pub fn gate_this_thread(var: &str, gate: &Path) {
+    GATES.with(|g| g.borrow_mut().push((var.to_string(), gate.to_path_buf())));
+}
+
 /// A test that acts while a run is part-way makes the file `var` names: the run renames it to
-/// `<name>.waiting` to say it is there, and waits until that is gone.
+/// `<name>.waiting` to say it is there, and waits until that is gone. A gate set for the thread
+/// by `gate_this_thread` is the one a run on that thread meets; otherwise it is the environment's.
 pub fn wait_at_gate(var: &str) {
-    let gate = std::env::var_os(var).filter(|_| cfg!(debug_assertions));
-    let Some(gate) = gate.map(PathBuf::from) else {
+    let here = GATES.with(|g| {
+        g.borrow()
+            .iter()
+            .rev()
+            .find(|(v, _)| v == var)
+            .map(|(_, gate)| gate.clone())
+    });
+    let gate = here
+        .or_else(|| std::env::var_os(var).map(PathBuf::from))
+        .filter(|_| cfg!(debug_assertions));
+    let Some(gate) = gate else {
         return;
     };
     let waiting = gate.with_extension("waiting");

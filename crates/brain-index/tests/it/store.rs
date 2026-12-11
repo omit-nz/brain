@@ -1832,11 +1832,14 @@ fn a_copy_blocks_a_removal_until_it_is_in_place() {
     let gates = tempfile::tempdir().unwrap();
     let gate = gates.path().join("copy");
     fs::write(&gate, b"").unwrap();
-    // SAFETY: nextest runs each test in its own process, so no other thread reads the env.
-    unsafe { std::env::set_var("BRAIN_TEST_COPY_GATE", &gate) };
+    // Gated on the copying thread alone: other tests share this process under `cargo test`.
     let copying = std::thread::spawn({
         let data = f.data.path().to_path_buf();
-        move || store::copy_today(&data, day(7)).unwrap()
+        let gate = gate.clone();
+        move || {
+            brain_platform::fs::gate_this_thread("BRAIN_TEST_COPY_GATE", &gate);
+            store::copy_today(&data, day(7)).unwrap()
+        }
     });
     let waiting = gate.with_extension("waiting");
     while !waiting.exists() {
@@ -1855,7 +1858,6 @@ fn a_copy_blocks_a_removal_until_it_is_in_place() {
     );
     fs::remove_file(&waiting).unwrap();
     assert!(copying.join().unwrap());
-    unsafe { std::env::remove_var("BRAIN_TEST_COPY_GATE") };
     removal.execute_batch("BEGIN IMMEDIATE; COMMIT").unwrap();
 }
 

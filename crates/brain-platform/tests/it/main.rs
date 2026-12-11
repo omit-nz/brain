@@ -964,3 +964,31 @@ fn tighten_private_file_refuses_a_link_at_the_file_or_its_folder() {
         .mode();
     assert_eq!(mode & 0o777, 0o644);
 }
+
+/// A gate set for one thread holds that thread's run and no other: tests that share a process
+/// each gate their own run.
+#[test]
+fn a_gate_set_for_a_thread_holds_no_other_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("gate");
+    fs::write(&gate, b"").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let gated = std::thread::spawn({
+        let gate = gate.clone();
+        move || {
+            brain_platform::fs::gate_this_thread("BRAIN_TEST_THREAD_GATE", &gate);
+            brain_platform::fs::wait_at_gate("BRAIN_TEST_THREAD_GATE");
+        }
+    });
+    while !waiting.exists() {
+        assert!(!gated.is_finished(), "the run never reached its gate");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // Another thread's run at the same name goes straight on, and leaves the gate as it was.
+    std::thread::spawn(|| brain_platform::fs::wait_at_gate("BRAIN_TEST_THREAD_GATE"))
+        .join()
+        .unwrap();
+    assert!(waiting.exists() && !gated.is_finished());
+    fs::remove_file(&waiting).unwrap();
+    gated.join().unwrap();
+}

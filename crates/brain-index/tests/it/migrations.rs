@@ -245,9 +245,14 @@ fn at_the_gate<T: Send + 'static>(
     let gates = tempfile::tempdir().unwrap();
     let gate = gates.path().join("open");
     std::fs::write(&gate, b"").unwrap();
-    // SAFETY: nextest runs each test in its own process, so no other thread reads the env.
-    unsafe { std::env::set_var(GATE, &gate) };
-    let opening = std::thread::spawn(open);
+    // Gated on the opening thread alone: other tests share this process under `cargo test`.
+    let opening = std::thread::spawn({
+        let gate = gate.clone();
+        move || {
+            brain_platform::fs::gate_this_thread(GATE, &gate);
+            open()
+        }
+    });
     let waiting = gate.with_extension("waiting");
     while !waiting.exists() {
         assert!(!opening.is_finished(), "the open never reached its gate");
@@ -255,9 +260,7 @@ fn at_the_gate<T: Send + 'static>(
     }
     meanwhile();
     std::fs::remove_file(&waiting).unwrap();
-    let got = opening.join().unwrap();
-    unsafe { std::env::remove_var(GATE) };
-    got
+    opening.join().unwrap()
 }
 
 fn files_in(dir: &Path) -> Vec<String> {
