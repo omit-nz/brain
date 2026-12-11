@@ -12,6 +12,7 @@ mod profiles;
 mod profiles_measure;
 mod search;
 mod search_perf_parity;
+mod search_perf_timing;
 mod sessions;
 mod sharing;
 mod store;
