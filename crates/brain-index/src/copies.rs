@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use brain_platform::fs::{create_dir_private, remove, rename_within};
+use brain_platform::fs::{create_dir_private, remove, rename_within, wait_at_gate};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use rusqlite::{Connection, ErrorCode};
@@ -71,8 +71,13 @@ pub fn copy_today(
     for old in list(&dir)?.into_iter().skip(KEPT) {
         remove(&old.path)?;
     }
+    wait_at_gate(GATE);
     Ok(made)
 }
+
+/// A test acts here, with today's copy in place and the oldest gone, before the caller lets go of
+/// what its `open` held.
+const GATE: &str = "BRAIN_TEST_COPY_GATE";
 
 /// The copies in `dir`, the highest number first; none when there is no such folder.
 fn list(dir: &Path) -> anyhow::Result<Vec<Daily>> {

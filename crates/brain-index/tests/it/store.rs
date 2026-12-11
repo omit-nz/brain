@@ -1819,6 +1819,46 @@ fn a_copy_waits_for_a_change_being_written() {
     assert_eq!(written.as_deref(), Some("in the copy"));
 }
 
+/// A change waits while a copy is read, put in place and the oldest dropped, so a removal's
+/// scrub, which runs after it commits, finds the copy in place and never one half made.
+#[test]
+fn a_copy_blocks_a_removal_until_it_is_in_place() {
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    pass(&f);
+    for n in 0..7 {
+        assert!(copy_on(&f, n), "day {n}");
+    }
+    let gates = tempfile::tempdir().unwrap();
+    let gate = gates.path().join("copy");
+    fs::write(&gate, b"").unwrap();
+    // SAFETY: nextest runs each test in its own process, so no other thread reads the env.
+    unsafe { std::env::set_var("BRAIN_TEST_COPY_GATE", &gate) };
+    let copying = std::thread::spawn({
+        let data = f.data.path().to_path_buf();
+        move || store::copy_today(&data, day(7)).unwrap()
+    });
+    let waiting = gate.with_extension("waiting");
+    while !waiting.exists() {
+        assert!(!copying.is_finished(), "the copy never reached its gate");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let kept: Vec<String> = (2..=8).map(|k| copy_name(k, k as i64 - 1)).collect();
+    assert_eq!(copy_names(&f), kept);
+    let removal = f.store();
+    removal.busy_timeout(Duration::ZERO).unwrap();
+    let e = removal.execute_batch("BEGIN IMMEDIATE").unwrap_err();
+    assert_eq!(
+        e.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy),
+        "{e}"
+    );
+    fs::remove_file(&waiting).unwrap();
+    assert!(copying.join().unwrap());
+    unsafe { std::env::remove_var("BRAIN_TEST_COPY_GATE") };
+    removal.execute_batch("BEGIN IMMEDIATE; COMMIT").unwrap();
+}
+
 /// With today's copy made, a change being written holds nothing up.
 #[test]
 fn a_copy_not_due_waits_for_nothing() {
