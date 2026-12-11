@@ -1767,3 +1767,50 @@ fn people_are_asked_before_a_model_loads() {
     ));
     assert!(!people_before_prepare("runtime::prepare(&dirs)?;"));
 }
+
+/// Each line of a page that runs the tunnel, `\` continued lines joined.
+fn tunnel_commands(page: &str) -> Vec<String> {
+    page.replace("\\\n", " ")
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.contains("tunnel-client run"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// `tunnel-client` serves a status page with no sign in: on a port unless it is given a socket,
+/// and on a socket whose mode is the shell's umask.
+fn closed(command: &str) -> bool {
+    command.starts_with("(umask 077; tunnel-client run ")
+        && command.ends_with(r#" --health.unix-socket "$HOME/.openai-tunnel.sock")"#)
+        && !command.contains('#')
+}
+
+#[test]
+fn a_documented_tunnel_opens_nothing_to_others() {
+    let page = fs::read_to_string(root().join("docs/other-tools.md")).unwrap();
+    let commands = tunnel_commands(&page);
+    assert!(!commands.is_empty(), "the page gives no tunnel command");
+    for command in commands {
+        assert!(closed(&command), "{command}");
+    }
+}
+
+#[test]
+fn an_open_tunnel_command_is_caught() {
+    let socket = r#"--health.unix-socket "$HOME/.openai-tunnel.sock")"#;
+    let good = format!("(umask 077; tunnel-client run \\\n  --a b \\\n  {socket}");
+    assert!(tunnel_commands(&good).iter().all(|c| closed(c)));
+    for bad in [
+        good.replace("(umask 077; ", ""),
+        good.replace("--a b \\", "--a b"),
+        good.replace(socket, &format!("# {socket}")),
+        good.replace(socket, r#"--health.unix-socket "")"#),
+        good.replace(socket, "--health.listen-addr 127.0.0.1:0)"),
+        "tunnel-client run --profile brain".to_string(),
+        format!("{good}\nnohup tunnel-client run --profile brain &"),
+    ] {
+        let commands = tunnel_commands(&bad);
+        assert!(commands.iter().any(|c| !closed(c)), "{bad}");
+    }
+}
