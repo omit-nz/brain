@@ -1033,19 +1033,14 @@ fn asked_by_and_answered(h: &Home, asker: &str, room: &str, answer_room: &str) -
     )
 }
 
+/// A lane room is spelt from the name as it was posted, so what brain drops to compare names
+/// (a leading "the", a trailing " lane", an aside) is still in the room's name.
 #[test]
-fn a_lane_named_with_lane_at_its_end_is_the_askers_room() {
-    let h = home();
-    asked_by_and_answered(&h, "fix lane", "lane-fix-lane", "lane-fix-lane");
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
-}
-
-#[test]
-fn an_asker_name_with_runs_of_marks_has_its_lane_room_all_the_same() {
+fn a_lane_room_is_spelt_from_the_name_as_posted() {
     for (asker, lane) in [
-        ("big__bo", "lane-big-bo"),
-        ("bo!", "lane-bo"),
-        ("big. bo", "lane-big-bo"),
+        ("fix lane", "lane-fix-lane"),
+        ("the chief", "lane-the-chief"),
+        ("fix (review)", "lane-fix-review"),
     ] {
         let h = home();
         asked_by_and_answered(&h, asker, lane, lane);
@@ -1057,11 +1052,37 @@ fn an_asker_name_with_runs_of_marks_has_its_lane_room_all_the_same() {
     }
 }
 
-/// A room name cannot spell a letter outside a to z, so a name with one has no lane room: an
-/// answer in the room its other letters spell is someone else's.
+#[test]
+fn an_asker_name_with_runs_of_marks_has_its_lane_room_all_the_same() {
+    for (asker, lane) in [
+        ("big__bo", "lane-big-bo"),
+        ("bo!", "lane-bo"),
+        ("big. bo", "lane-big-bo"),
+        ("_bo", "lane-bo"),
+    ] {
+        let h = home();
+        asked_by_and_answered(&h, asker, lane, lane);
+        assert_eq!(
+            tick(&h, "2026-12-06T07:24:36Z").trim(),
+            "0 slips posted",
+            "{asker}"
+        );
+    }
+}
+
+/// A room name spells only a to z, digits and dashes, so a name with any other character, or with
+/// no letter or digit at all, has no lane room: an answer in the room the rest of it spells is
+/// someone else's.
 #[test]
 fn an_asker_a_room_name_cannot_spell_has_no_lane_room() {
-    for (asker, answered_in) in [("josé", "lane-jos"), ("李", "lane")] {
+    for (asker, answered_in) in [
+        ("josé", "lane-jos"),
+        ("jose\u{301}", "lane-jose"),
+        ("bo \u{1f680}", "lane-bo"),
+        ("李", "lane"),
+        ("__", "lane"),
+        ("__", "lane-"),
+    ] {
         let h = home();
         asked_by_and_answered(&h, asker, "squads", answered_in);
         assert_eq!(
