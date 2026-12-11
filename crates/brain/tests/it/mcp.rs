@@ -1268,10 +1268,10 @@ fn mcp_reads_replaced_index_on_next_call_without_holding_idle_handle() {
     assert!(text.contains("kiln.md"), "{text}");
 }
 
-/// Opening the index, which every call now does, stays well inside what a person would notice.
-/// The bound is on the open alone, since a call's round trip also holds work an open does not
-/// change, such as writing its record. Both means are printed for the read against the few
-/// milliseconds Principle 2 asks.
+/// Opening the index, which every call now does, and a whole call stay well inside what a person
+/// would notice. A call's round trip on the Windows runner took 100 ms and more, where it was
+/// never measured before calls opened the index, so there only the open is bounded. Both means are
+/// printed for the read against the few milliseconds Principle 2 asks.
 #[test]
 fn per_call_index_open_stays_within_budget() {
     let h = indexed(&[("kiln.md", "celadon glaze firing schedule\n")]);
@@ -1282,10 +1282,14 @@ fn per_call_index_open_stays_within_budget() {
         let (text, err) = m.text("due", json!({}));
         assert!(!err, "{text}");
     }
-    println!(
-        "due round trip mean: {} us",
-        (started.elapsed() / 25).as_micros()
-    );
+    let round_trip = started.elapsed() / 25;
+    println!("due round trip mean: {} us", round_trip.as_micros());
+    if !cfg!(windows) {
+        assert!(
+            round_trip < std::time::Duration::from_millis(50),
+            "{round_trip:?}"
+        );
+    }
     let data = h.home.path().join("data");
     let started = std::time::Instant::now();
     for _ in 0..25 {
