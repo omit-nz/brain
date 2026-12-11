@@ -1768,22 +1768,14 @@ fn people_are_asked_before_a_model_loads() {
     assert!(!people_before_prepare("runtime::prepare(&dirs)?;"));
 }
 
-/// Each `tunnel-client run` a page gives, its `\` continued lines joined as a shell reads them.
+/// Each line of a page that runs the tunnel, `\` continued lines joined.
 fn tunnel_commands(page: &str) -> Vec<String> {
-    let mut lines = page.lines().map(str::trim);
-    let mut commands = Vec::new();
-    while let Some(first) = lines.next() {
-        if first.starts_with("tunnel-client run") || first.starts_with("(umask") {
-            let mut command = first.to_string();
-            while let Some(head) = command.strip_suffix('\\') {
-                command = format!("{head}{}", lines.next().unwrap_or_default());
-            }
-            if command.contains("tunnel-client run") {
-                commands.push(command);
-            }
-        }
-    }
-    commands
+    page.replace("\\\n", " ")
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.contains("tunnel-client run"))
+        .map(str::to_string)
+        .collect()
 }
 
 /// `tunnel-client` serves a status page with no sign in: on a port unless it is given a socket,
@@ -1816,6 +1808,7 @@ fn an_open_tunnel_command_is_caught() {
         good.replace(socket, r#"--health.unix-socket "")"#),
         good.replace(socket, "--health.listen-addr 127.0.0.1:0)"),
         "tunnel-client run --profile brain".to_string(),
+        format!("{good}\nnohup tunnel-client run --profile brain &"),
     ] {
         let commands = tunnel_commands(&bad);
         assert!(commands.iter().any(|c| !closed(c)), "{bad}");
