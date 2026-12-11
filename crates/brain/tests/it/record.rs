@@ -989,11 +989,17 @@ fn daemon_copies_hours_daily_and_status_names_set_aside_hours_store() {
     assert_eq!(json["hours_unreadable"], json!([name]));
 }
 
-/// Hours kept, with a copy, and the record then deleted with its logs.
-fn lose_hours(h: &Home) -> PathBuf {
+/// Hours kept, with a copy of 30 November.
+fn keep_hours(h: &Home) -> PathBuf {
     let data = h.home.path().join("data");
     h.run(&["clients", "add", "c1", "Acme"]);
     assert!(brain_hours::copy_today(&data, jiff::civil::date(2026, 11, 30)).unwrap());
+    data
+}
+
+/// Hours kept, with a copy, and the record then deleted with its logs.
+fn lose_hours(h: &Home) -> PathBuf {
+    let data = keep_hours(h);
     for end in ["", "-wal", "-shm"] {
         let _ = fs::remove_file(data.join(format!("{}{end}", files::HOURS)));
     }
@@ -1061,20 +1067,14 @@ fn daemon_starts_when_hours_cannot_be_restored() {
     d.wait_for_passes(1);
     let hits = found(&h, "alpha");
     let status = h.json(&["status", "--json"]);
+    let text = h.run(&["status"]);
     fs::set_permissions(&copies, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(hits["hits"][0]["path"], "a.md", "{hits}");
     assert_eq!(status["hours_lost"], json!(true), "{status}");
-}
-
-/// Hours kept, with a copy, and the record then overwritten with what no SQLite reads.
-fn spoil_hours(h: &Home) -> PathBuf {
-    let data = h.home.path().join("data");
-    h.run(&["clients", "add", "c1", "Acme"]);
-    assert!(brain_hours::copy_today(&data, jiff::civil::date(2026, 11, 30)).unwrap());
-    for end in ["-wal", "-shm"] {
-        let _ = fs::remove_file(data.join(format!("{}{end}", files::HOURS)));
-    }
-    data
+    assert!(
+        text.contains("brain lost its record of your hours and has not brought it back"),
+        "{text}"
+    );
 }
 
 fn set_aside_hours(data: &Path) -> bool {
@@ -1088,7 +1088,7 @@ fn brain_index_brings_back_an_unreadable_hours_db() {
     let h = Home::new();
     h.init();
     h.put("a.md", "alpha\n");
-    let data = spoil_hours(&h);
+    let data = keep_hours(&h);
     fs::write(data.join(files::HOURS), "not a database").unwrap();
     h.run(&["index"]);
     assert!(set_aside_hours(&data));
@@ -1104,7 +1104,7 @@ fn daemon_brings_back_an_unreadable_hours_db_while_it_runs() {
     let h = Home::new();
     h.init();
     h.put("a.md", "alpha\n");
-    let data = spoil_hours(&h);
+    let data = keep_hours(&h);
     let d = Daemon::start_with(
         &h,
         &[
@@ -1133,7 +1133,7 @@ fn daemon_leaves_hours_removed_in_the_documented_order() {
     let h = Home::new();
     h.init();
     h.put("a.md", "alpha\n");
-    let data = spoil_hours(&h);
+    let data = keep_hours(&h);
     let d = Daemon::start_with(
         &h,
         &[
@@ -1181,4 +1181,71 @@ fn a_restore_beside_an_unreadable_notes_record_still_answers() {
     fs::write(&store, "not a database").unwrap();
     let list = h.run(&["clients"]);
     assert!(list.contains("c1  Acme"), "{list}");
+}
+
+#[cfg(unix)]
+#[test]
+fn brain_clients_remove_run_again_finishes_the_copies() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    h.init();
+    let data = keep_hours(&h);
+    let copy = data.join(files::HOURS_COPIES).join("1.2026-11-30.db");
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o400)).unwrap();
+    let out = h.brain().args(["clients", "remove", "c1"]).output().unwrap();
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(!out.status.success());
+    let said = h.run(&["clients", "remove", "c1"]);
+    assert!(said.contains("c1 is off the list"), "{said}");
+    let n: i64 = Connection::open(&copy)
+        .unwrap()
+        .query_row("SELECT count(*) FROM clients", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
+}
+
+/// A record of hours whose first pages read and whose last does not.
+fn spoil_a_page(hours: &Path) -> bool {
+    let Ok(mut bytes) = fs::read(hours) else {
+        return false;
+    };
+    let at = bytes.len() - 4096;
+    bytes[at..].fill(0xAB);
+    fs::write(hours, bytes).is_ok()
+}
+
+#[test]
+fn daemon_brings_back_a_record_of_hours_with_a_bad_page_within_the_hour() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    let data = keep_hours(&h);
+    let hours = data.join(files::HOURS);
+    let conn = Connection::open(&hours).unwrap();
+    for n in 0..400 {
+        conn.execute(
+            "INSERT INTO clients(id, name, active) VALUES (?1, ?2, 1)",
+            [format!("x{n}"), format!("Client number {n} of many")],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_EMBEDDER", "1"),
+            ("BRAIN_TEST_SEND_EVERY_MS", "200"),
+        ],
+    );
+    d.wait_for_passes(1);
+    until("a page spoiled", || spoil_a_page(&hours), || d.stderr());
+    until("hours.db set aside", || set_aside_hours(&data), || d.stderr());
+    until(
+        "the client back while the daemon runs",
+        || {
+            let out = h.brain().arg("clients").output().unwrap();
+            String::from_utf8_lossy(&out.stdout).contains("c1  Acme")
+        },
+        || d.stderr(),
+    );
 }

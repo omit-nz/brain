@@ -550,6 +550,7 @@ fn serve(
     let mut hours_said = None;
     let mut ready_said = None;
     let mut hours_unreadable = false;
+    let send_every = test_ms("BRAIN_TEST_SEND_EVERY_MS").unwrap_or(SEND_EVERY);
     let bridge_every = test_ms("BRAIN_TEST_BRIDGE_EVERY_MS").unwrap_or(BRIDGE_EVERY);
     let mut last_bridge: Option<Instant> = None;
     let mut bridging: Option<JoinHandle<Option<String>>> = None;
@@ -681,7 +682,7 @@ fn serve(
                 }
             }
             // At start and hourly; a pass comes at least every BACKSTOP, so the hour holds.
-            if last_send.is_none_or(|t: Instant| t.elapsed() >= SEND_EVERY) {
+            if last_send.is_none_or(|t: Instant| t.elapsed() >= send_every) {
                 last_send = Some(Instant::now());
                 if let Err(e) = brain_reflex::prune(&dirs.data, clock.now()) {
                     eprintln!("{}", terminal(&format!("pruning traces failed: {e:#}")));
@@ -690,7 +691,11 @@ fn serve(
                 if let Err(e) = brain_index::store::copy_today(&dirs.data, clock.today()) {
                     eprintln!("{}", terminal(&format!("{e:#}")));
                 }
-                if let Err(e) = brain_hours::copy_today(&dirs.data, clock.today()) {
+                // A record of hours that opens but does not read whole is brought back within the
+                // hour, by the check a turn's size look and open cannot make.
+                if let Err(e) = hours_cmd::ready(dirs, clock.now())
+                    .and_then(|()| brain_hours::copy_today(&dirs.data, clock.today()))
+                {
                     eprintln!("{}", terminal(&format!("{e:#}")));
                 }
                 match usage::send_due(dirs, &idx, &**clock) {
