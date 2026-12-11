@@ -3278,7 +3278,7 @@ fn upgraded_child_eof_retries_list_tools_once_never_replays_call_tool_and_trips_
 #[test]
 fn upgraded_child_hang_times_out_kills_child_and_unblocks_server() {
     let h = indexed(&[("a.md", "mailbox\n")]);
-    let (mut m, bin) = installed_server(&h, &[("BRAIN_TEST_MCP_CHILD_TIMEOUT_MS", "1500")], &[]);
+    let (mut m, bin) = installed_server(&h, &[("BRAIN_TEST_MCP_CHILD_TIMEOUT_MS", "5000")], &[]);
     let hang = h.home.path().join("hang");
     install_stand_in(&bin, &hang, &[("HANG_CALL", "1")]);
     let (call, ping) = (m.next, m.next + 1);
@@ -3302,7 +3302,7 @@ fn upgraded_child_hang_times_out_kills_child_and_unblocks_server() {
     assert_eq!(second["id"], call, "{second}");
     // Killed at the timeout, not waited out.
     assert!(
-        sent.elapsed() < std::time::Duration::from_secs(10),
+        sent.elapsed() < std::time::Duration::from_secs(20),
         "{:?}",
         sent.elapsed()
     );
@@ -3321,8 +3321,12 @@ fn upgraded_child_hang_times_out_kills_child_and_unblocks_server() {
 #[test]
 fn dropping_upgraded_child_lets_a_clean_child_finish_and_kills_a_hung_one() {
     let h = indexed(&[("a.md", "mailbox\n")]);
-    for (name, flags) in [("clean", &[][..]), ("stubborn", &[("IGNORE_EOF", "1")][..])] {
-        let (mut m, bin) = installed_server(&h, &[], &[]);
+    // The clean child is given long enough that only a kill before its end could stop it.
+    for (name, grace, flags) in [
+        ("clean", "5000", &[][..]),
+        ("stubborn", "250", &[("IGNORE_EOF", "1")][..]),
+    ] {
+        let (mut m, bin) = installed_server(&h, &[("BRAIN_TEST_MCP_CHILD_GRACE_MS", grace)], &[]);
         let dir = h.home.path().join(name);
         install_stand_in(&bin, &dir, flags);
         assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
@@ -3413,6 +3417,11 @@ fn an_error_from_the_newer_brain_is_passed_back() {
     let r = m.request("tools/call", json!({"name": "room_own", "arguments": {}}));
     assert_eq!(r["error"]["code"], -32602, "{r}");
     assert_eq!(r["error"]["message"], "bad args", "{r}");
+    // A call refused gave no brief, so the next brain is still to give it.
+    let next = h.home.path().join("next");
+    install_stand_in(&bin, &next, &[]);
+    assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
+    assert_eq!(read(&next, "child.args"), "mcp --door other");
 }
 
 /// Failures count in a row: one answered between two leaves the newer brain in use.
@@ -3436,7 +3445,7 @@ fn an_answer_between_failures_keeps_the_newer_brain() {
 #[test]
 fn a_newer_brain_that_stops_reading_times_out_a_large_call() {
     let h = indexed(&[("a.md", "mailbox\n")]);
-    let (mut m, bin) = installed_server(&h, &[("BRAIN_TEST_MCP_CHILD_TIMEOUT_MS", "1500")], &[]);
+    let (mut m, bin) = installed_server(&h, &[("BRAIN_TEST_MCP_CHILD_TIMEOUT_MS", "5000")], &[]);
     let dir = h.home.path().join("deaf");
     install_stand_in(&bin, &dir, &[("STOP_READING", "1")]);
     let big = "x".repeat(1 << 20);

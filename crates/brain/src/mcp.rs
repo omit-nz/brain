@@ -574,8 +574,10 @@ impl State {
         };
         Some(match child.request(method, params) {
             Ok(answer) => {
-                // A session has one brief, given with the first call a server answers.
-                if method == "tools/call" {
+                // A session has one brief, given with the first call a server carries out. An
+                // in-process call still running when the child answers may give it again: twice
+                // is better than never.
+                if method == "tools/call" && answer.is_ok() {
                     self.brief_sent.store(true, Ordering::Relaxed);
                 }
                 *self.failures() = None;
@@ -1921,7 +1923,9 @@ impl Drop for UpgradedChild {
     /// is killed, so none outlives this server.
     fn drop(&mut self) {
         drop(self.to_stdin.take());
-        let until = Instant::now() + Duration::from_millis(250);
+        let grace =
+            daemon::test_ms("BRAIN_TEST_MCP_CHILD_GRACE_MS").unwrap_or(Duration::from_millis(250));
+        let until = Instant::now() + grace;
         while Instant::now() < until {
             if !matches!(self.child.try_wait(), Ok(None)) {
                 return;
