@@ -16,7 +16,7 @@ fn monday() -> i64 {
 }
 
 fn hours() -> (TempDir, Hours) {
-    let dir = TempDir::new().unwrap();
+    let dir = crate::data();
     let h = Hours::open_in(dir.path(), tz()).unwrap();
     h.set_switch(Switch::On).unwrap();
     for (id, name) in [("a", "Acme"), ("b", "Bolt")] {
@@ -399,7 +399,7 @@ fn a_removal_that_fails_leaves_the_time_placed() {
         ..span("open", 0, 10, Some("a"), Source::Rules)
     })
     .unwrap();
-    rusqlite::Connection::open(d.path().join("hours.db"))
+    rusqlite::Connection::open(d.path().join("brain.db"))
         .unwrap()
         .execute_batch(
             "CREATE TRIGGER stays BEFORE DELETE ON clients BEGIN
@@ -524,8 +524,8 @@ fn hours_error_is_not_zero() {
     let (d, h) = hours();
     // Windows removes no file a connection holds.
     drop(h);
-    std::fs::remove_file(d.path().join("hours.db")).unwrap();
-    std::fs::create_dir(d.path().join("hours.db")).unwrap();
+    std::fs::remove_file(d.path().join("brain.db")).unwrap();
+    std::fs::create_dir(d.path().join("brain.db")).unwrap();
     assert!(Hours::open_in(d.path(), tz()).is_err());
 }
 

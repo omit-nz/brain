@@ -2,7 +2,7 @@ use brain_hours::{Client, Hours, SignKind, Switch};
 use tempfile::TempDir;
 
 fn hours() -> (TempDir, Hours) {
-    let dir = TempDir::new().unwrap();
+    let dir = crate::data();
     let h = Hours::open(dir.path()).unwrap();
     (dir, h)
 }

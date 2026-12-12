@@ -503,8 +503,8 @@ fn a_line_decides_before_the_repository() {
 }
 
 #[test]
-fn line_text_never_reaches_hours_db() {
-    let dir = TempDir::new().unwrap();
+fn line_text_never_reaches_brain_db() {
+    let dir = crate::data();
     let h = Hours::open_in(dir.path(), tz()).unwrap();
     h.set_switch(Switch::On).unwrap();
     h.client_add(&Client {
