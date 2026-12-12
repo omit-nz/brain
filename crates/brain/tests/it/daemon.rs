@@ -61,6 +61,7 @@ impl Daemon {
     }
 
     pub(crate) fn start_with(h: &Home, env: &[(&str, &str)]) -> Daemon {
+        crate::seed_models_for_runtime(h.home.path(), env);
         let mut child = crate::confined(&crate::built(), h.user.path())
             .arg("daemon")
             // A watch can be dead from the start, so a test that is not about the watcher
@@ -109,6 +110,18 @@ impl Daemon {
         let passes = self.passes();
         assert!(passes <= 2, "{}", self.stderr());
         passes
+    }
+
+    /// Waits for a line, then lets routine passes go by. A pass that finds nothing says nothing,
+    /// so what a test can show is that the lines it waited for were not said again: the wait is
+    /// for the line, which a slow machine only delays, and the pause after it is for the passes.
+    fn quiet_after(&self, line: &str) {
+        until(
+            &format!("\"{line}\""),
+            || self.stderr().contains(line),
+            || self.stderr(),
+        );
+        std::thread::sleep(Duration::from_secs(3));
     }
 
     pub(crate) fn wait_for_passes(&self, n: usize) {
@@ -295,6 +308,108 @@ fn hidden_folders_do_not_wake_it() {
     d.wait_for_passes(settled + 1);
 }
 
+/// A debounce longer than the latency target would hide every other saving. The best of several
+/// saves, so a busy machine slows some and fails none: a debounce of 500 ms fails all of them.
+#[test]
+fn a_save_is_heard_without_a_long_debounce() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::watching(&h);
+    d.settled();
+    let store = rusqlite::Connection::open(h.store_db()).unwrap();
+    let held = |path: &str| {
+        store
+            .query_row("SELECT count(*) FROM notes WHERE path = ?1", [path], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+            == 1
+    };
+    let quickest = (0..10)
+        .map(|n| {
+            let path = format!("n{n}.md");
+            let saved = Instant::now();
+            h.put(&path, "a save");
+            while !held(&path) {
+                assert!(saved.elapsed() < LIMIT, "{}", d.stderr());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let took = saved.elapsed();
+            std::thread::sleep(Duration::from_millis(200));
+            took
+        })
+        .min()
+        .unwrap();
+    assert!(quickest < Duration::from_millis(400), "{quickest:?}");
+}
+
+/// Editors that empty a note before writing it, or move it aside first, are read halfway by a
+/// pass when the two steps are further apart than the debounce. The second step puts it right.
+#[test]
+fn a_note_saved_in_two_steps_ends_up_whole() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", &note_with_id(1, "first words"));
+    let d = Daemon::watching(&h);
+    d.settled();
+    let apart = || std::thread::sleep(Duration::from_millis(200));
+    h.put("a.md", "");
+    apart();
+    h.put("a.md", &note_with_id(1, "emptied then written"));
+    until(
+        "the written note",
+        || found(&h, "emptied then written") == vec!["a.md"],
+        || d.stderr(),
+    );
+    fs::rename(h.vault.path().join("a.md"), h.vault.path().join("a.md~")).unwrap();
+    apart();
+    h.put("a.md", &note_with_id(1, "moved aside then written"));
+    until(
+        "the note written back",
+        || found(&h, "moved aside then written") == vec!["a.md"],
+        || d.stderr(),
+    );
+    assert_eq!(notes(&h), 1);
+}
+
+/// A first miss is called gone by the next pass, which another file's save must not bring at
+/// once: gone is not undone by the note coming back.
+#[test]
+fn a_note_put_back_just_after_a_miss_is_not_called_gone() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", &note_with_id(1, "kept words"));
+    // A hold far longer than the test takes to put the note back, however slow the machine.
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_BACKSTOP_MS", "600000"),
+            ("BRAIN_TEST_MISSED_HOLD_MS", "5000"),
+        ],
+    );
+    d.settled();
+    let before = d.passes();
+    fs::rename(h.vault.path().join("a.md"), h.vault.path().join("a.md~")).unwrap();
+    d.wait_for_passes(before + 1);
+    h.put("b.md", &note_with_id(2, "another save"));
+    std::thread::sleep(Duration::from_millis(200));
+    fs::rename(h.vault.path().join("a.md~"), h.vault.path().join("a.md")).unwrap();
+    until(
+        "both notes",
+        || found(&h, "kept words") == vec!["a.md"] && found(&h, "another save") == vec!["b.md"],
+        || d.stderr(),
+    );
+    let gone: i64 = rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM history WHERE what = 'gone'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(gone, 0, "{}", d.stderr());
+}
+
 #[test]
 fn the_watcher_does_not_walk_a_linked_folder() {
     let h = Home::new();
@@ -331,7 +446,12 @@ fn the_daemon_writes_no_id_into_a_note() {
     let plain = "a note with no id\n";
     h.put("plain.md", plain);
     d.wait_for_passes(2);
-    assert_eq!(found(&h, "plain"), ["plain.md"], "searchable without an id");
+    // A pass can catch the file made and not yet written; the next one has it.
+    until(
+        "searchable without an id",
+        || found(&h, "plain") == ["plain.md"],
+        || d.stderr(),
+    );
     std::thread::sleep(Duration::from_secs(8));
     assert_eq!(
         fs::read_to_string(h.vault.path().join("plain.md")).unwrap(),
@@ -478,14 +598,119 @@ fn a_save_the_watch_never_reports_is_indexed_by_the_routine_pass() {
     d.wait_for_passes(1);
     h.put("a.md", &note_with_id(1, "a note about pelicans"));
     wait_for_notes(&h, &d, 1);
+    // A routine pass that finds nothing says nothing.
+    d.quiet_after("before the watcher reported");
+    assert!(d.passes() <= 3, "{}", d.stderr());
+}
+
+/// A watch the system dropped (its event service restarted) reports nothing, and only the routine
+/// pass finds saves: the first it finds opens the watch again, once, and a pass follows at once
+/// that is no routine one, so it starts no second round.
+#[test]
+fn a_watch_that_reports_one_save_to_no_one_is_opened_again_once() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "2000"),
+        ],
+    );
+    d.wait_for_passes(1);
+    h.put("n.md", &note_with_id(1, "a note about pelicans"));
+    wait_for_notes(&h, &d, 1);
     until(
-        "the watcher's silence to be said",
-        || d.stderr().contains("before the watcher reported"),
+        "the watch to be opened again",
+        || d.stderr().contains("watching the notes folder again"),
         || d.stderr(),
     );
-    // A routine pass that finds nothing says nothing.
-    std::thread::sleep(Duration::from_secs(3));
-    assert!(d.passes() <= 3, "{}", d.stderr());
+    // The pass that follows the new watch is not a routine one, so it prints though it finds
+    // nothing: the first pass, the one that found the save, and that one.
+    until(
+        "the pass after the new watch",
+        || d.passes() >= 3,
+        || d.stderr(),
+    );
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(
+        d.stderr()
+            .matches("watching the notes folder again")
+            .count(),
+        1,
+        "{}",
+        d.stderr()
+    );
+}
+
+/// The pass that first indexes the notes finds them with no event, and no watch had been open
+/// before it: that is no dead watch.
+#[test]
+fn the_first_pass_does_not_open_the_watch_again() {
+    let h = Home::new();
+    h.init();
+    h.put("n.md", &note_with_id(1, "a note about pelicans"));
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "300"),
+        ],
+    );
+    d.wait_for_passes(1);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(
+        !d.stderr().contains("watching the notes folder again"),
+        "{}",
+        d.stderr()
+    );
+}
+
+/// A watcher that cannot be made at all ends nothing: it is said once, and the passes by the clock
+/// go on, each trying for a watch again.
+#[test]
+fn a_watch_that_cannot_be_opened_leaves_the_daemon_passing_by_the_clock() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_NO_WATCHER", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "300"),
+        ],
+    );
+    d.wait_for_passes(1);
+    h.put("n.md", &note_with_id(1, "a note about pelicans"));
+    wait_for_notes(&h, &d, 1);
+    h.put("m.md", &note_with_id(2, "a note about herons"));
+    wait_for_notes(&h, &d, 2);
+    assert_eq!(
+        d.stderr().matches("could not open a watch").count(),
+        1,
+        "{}",
+        d.stderr()
+    );
+}
+
+/// A watch that lives is left alone, however often a pass gets to a save first.
+#[test]
+fn a_live_watch_is_not_opened_again() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::watching(&h);
+    d.wait_for_passes(1);
+    for n in 1..=4 {
+        h.put(
+            &format!("n{n}.md"),
+            &note_with_id(n as usize, "a note about pelicans"),
+        );
+        wait_for_notes(&h, &d, n);
+    }
+    assert!(
+        !d.stderr().contains("watching the notes folder again"),
+        "{}",
+        d.stderr()
+    );
 }
 
 /// Routine passes come sooner than the old one did; what each pass tries again does not.
@@ -503,7 +728,7 @@ fn a_routine_pass_that_finds_nothing_repeats_no_failure() {
         ],
     );
     d.wait_for_passes(1);
-    std::thread::sleep(Duration::from_secs(3));
+    d.quiet_after("embedding stopped");
     let said = d.stderr().matches("no trace was purged").count();
     assert!((1..=2).contains(&said), "{}", d.stderr());
     let stopped = d.stderr().matches("embedding stopped").count();
@@ -1543,7 +1768,7 @@ fn a_slip_tick_while_the_folder_is_away_is_no_failure() {
     d.wait_for_passes(1);
     fs::rename(root.join("old"), trash(&h).join("x")).unwrap();
     said_waiting(&d);
-    assert!(!d.stderr().contains("slips failed"), "{}", d.stderr());
+    assert!(!d.stderr().contains("unread asks failed"), "{}", d.stderr());
 }
 
 #[test]
@@ -1928,7 +2153,7 @@ fn the_daemon_raises_a_slip_on_its_own() {
         all.extend_from_slice(args);
         h.run(&all)
     };
-    run(ago(4), &["slips", "tick"]);
+    run(ago(4), &["unread-asks", "tick"]);
     run(
         ago(4),
         &["room", "post", "--room", "lane-ana", "--as", "ana", "up"],
@@ -1965,7 +2190,7 @@ fn the_daemon_raises_a_slip_on_its_own() {
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(slips(), 1, "{}", d.stderr());
     assert_eq!(
-        d.stderr().matches("slips: 1 posted").count(),
+        d.stderr().matches("unread asks: 1 posted").count(),
         1,
         "{}",
         d.stderr()

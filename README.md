@@ -67,7 +67,7 @@ Your notes, the search and the index.
 - [Commands](docs/commands.md): for power users and scripts.
 - [Auto-memory](docs/memory.md): copies of Claude Code's memory that follow their sources.
 - [Past sessions](docs/sessions.md): what brain reads of your earlier Claude Code sessions.
-- [Rooms](docs/rooms.md): messages between your Claude sessions on one computer. A post for a session reaches the room it reads, and an ask it was never shown is raised and listed by `brain slips`.
+- [Rooms](docs/rooms.md): messages between your Claude sessions on one computer. A post for a session reaches the room it reads, and an ask it was never shown is raised and listed by `brain slips` (from the next release, `brain unread-asks`).
 - [Limits](docs/limits.md): what brain does not handle yet.
 - [What omit sees](docs/usage.md): every field of the daily count.
 - [What brain records about its own work](docs/traces.md), and when it is dropped.

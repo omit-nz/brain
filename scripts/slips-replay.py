@@ -144,9 +144,9 @@ def fixture(binary, root):
         ticks[stamp(t)] = live.ok(stamp(t), "slips", "tick").strip()
         t += timedelta(minutes=10)
     print(f"slips {live.slips('lane-bo')}")
-    posted = {at: said for at, said in ticks.items() if said != "0 slips posted"}
+    posted = {at: said for at, said in ticks.items() if said != "0 unread asks posted"}
     check("two slips within two hours and one tick of each ask, and no tick after posts again",
-          posted == {"2026-12-06T07:22:36Z": "2 slips posted"} and live.slips("lane-bo") == 2,
+          posted == {"2026-12-06T07:22:36Z": "2 unread asks posted"} and live.slips("lane-bo") == 2,
           ticks)
 
     gone = Brain(binary, root / "gone")

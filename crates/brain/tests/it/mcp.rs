@@ -64,6 +64,7 @@ impl Mcp {
         env: &[(&str, &str)],
         extra: &[&str],
     ) -> Mcp {
+        crate::seed_models_for_runtime(h.home.path(), env);
         let mut child = crate::confined(exe, h.user.path())
             .args(["mcp", "--door", door])
             .args(extra)
@@ -1977,12 +1978,7 @@ fn an_older_note_names_the_newer_to_the_ai_and_the_terminal() {
     assert!(text.contains("older_than=\"r&amp;d.md\""), "{text}");
     let ort = std::env::var("ORT_DYLIB_PATH").unwrap();
     let search = |args: &[&str]| {
-        let out = h
-            .brain()
-            .env("ORT_DYLIB_PATH", &ort)
-            .args(args)
-            .output()
-            .unwrap();
+        let out = h.brain_with_runtime(&ort).args(args).output().unwrap();
         assert!(
             out.status.success(),
             "{}",
@@ -2900,12 +2896,12 @@ fn report_slip_records_and_lists() {
     let args = json!({"room": "lane-bo", "post": rel, "owes": "ana", "what": "never answered"});
     assert_eq!(
         m.text("report_slip", args.clone()),
-        ("Recorded as slip 1.".to_string(), false)
+        ("Recorded as unread ask 1.".to_string(), false)
     );
     // Said twice, it is one slip.
     assert_eq!(
         m.text("report_slip", args),
-        ("Recorded as slip 1.".to_string(), false)
+        ("Recorded as unread ask 1.".to_string(), false)
     );
     // By the id a <post> fence shows, it is the same slip.
     let text = fs::read_to_string(h.vault.path().join(&rel)).unwrap();
@@ -2915,7 +2911,7 @@ fn report_slip_records_and_lists() {
             "report_slip",
             json!({"room": "lane-bo", "post": id, "owes": "ana", "what": "never answered"})
         ),
-        ("Recorded as slip 1.".to_string(), false)
+        ("Recorded as unread ask 1.".to_string(), false)
     );
     let (said, failed) = m.text(
         "report_slip",
@@ -2928,7 +2924,7 @@ fn report_slip_records_and_lists() {
     );
     drop(m);
     assert_eq!(snapshot(h.vault.path()), before);
-    let listed = h.json(&["slips", "--json"]);
+    let listed = h.json(&["unread-asks", "--json"]);
     let listed = listed.as_array().unwrap();
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0]["kind"], "reported");
@@ -2979,7 +2975,7 @@ fn report_slip_on_a_copy_keeps_the_ask_and_refuses_a_post_with_no_id() {
             "report_slip",
             json!({"room": "lane-ana", "post": copy_id, "owes": "ana"})
         ),
-        ("Recorded as slip 1.".to_string(), false)
+        ("Recorded as unread ask 1.".to_string(), false)
     );
     let (said, failed) = m.text(
         "report_slip",
@@ -2987,7 +2983,7 @@ fn report_slip_on_a_copy_keeps_the_ask_and_refuses_a_post_with_no_id() {
     );
     assert!(failed && said.contains("has no id"), "{said}");
     drop(m);
-    let listed = h.json(&["slips", "--json"]);
+    let listed = h.json(&["unread-asks", "--json"]);
     let listed = listed.as_array().unwrap();
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0]["room"], "lane-bo");

@@ -392,7 +392,7 @@ fn a_copy_a_watch_printed_and_since_deleted_raises_no_slip() {
     let now = SystemClock.now();
     let ago = |hours: i64| (now - jiff::SignedDuration::from_hours(hours)).to_string();
     let at = |t: &str, args: &[&str]| h.run(&[&["--now", t], args].concat());
-    at(&ago(2), &["slips", "tick"]);
+    at(&ago(2), &["unread-asks", "tick"]);
     let ana = ["--room", "lane-ana", "--as", "ana"];
     at(&ago(1), &[&["room", "post", "up"][..], &ana].concat());
     at(&ago(1), &[&["room", "new"][..], &ana].concat());
@@ -418,8 +418,8 @@ fn a_copy_a_watch_printed_and_since_deleted_raises_no_slip() {
             fs::remove_file(path).unwrap();
         }
     }
-    let tick = at(&ago(-3), &["slips", "tick"]);
-    assert_eq!(tick.trim(), "0 slips posted");
+    let tick = at(&ago(-3), &["unread-asks", "tick"]);
+    assert_eq!(tick.trim(), "0 unread asks posted");
 }
 
 #[test]
@@ -828,8 +828,16 @@ fn reader_state(h: &Home) -> Vec<(String, Vec<u8>)> {
         .iter()
         .flat_map(|d| fs::read_dir(h.home.path().join("data").join(d)))
         .flatten()
-        .map(|e| {
-            let path = e.unwrap().path();
+        .map(|e| e.unwrap().path())
+        // A write in flight is a `.brain-` file until it is renamed: gone by the time it is read.
+        .filter(|path| {
+            !path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".brain-")
+        })
+        .map(|path| {
             let bytes = fs::read(&path).unwrap();
             (path.display().to_string(), bytes)
         })
@@ -842,6 +850,49 @@ fn asks_shown(h: &Home) -> usize {
     let db = h.home.path().join("data/activity.db");
     let activity = brain_index::activity::Activity::open(&db).unwrap();
     activity.shown().unwrap().len()
+}
+
+/// What readers keep, bar the time each live reader last stamped itself: a watch that is still
+/// running stamps `.read` with the clock on every read, so its bytes change when the second turns.
+fn without_stamps(mut files: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
+    for (path, bytes) in &mut files {
+        if path.ends_with(".read") {
+            bytes.clear();
+        }
+    }
+    files
+}
+
+fn kept_state(h: &Home) -> Vec<(String, Vec<u8>)> {
+    without_stamps(reader_state(h))
+}
+
+#[test]
+fn a_stamp_a_second_later_or_a_write_in_flight_is_not_a_change_in_what_a_reader_keeps() {
+    let h = home();
+    post(&h, "writer", "For reader: one");
+    let _ = once(&h, &["--as", "reader"]);
+    let before = reader_state(&h);
+    let stamp = before
+        .iter()
+        .find(|(p, _)| p.ends_with(".read"))
+        .expect("a read leaves its stamp")
+        .0
+        .clone();
+    let text = fs::read_to_string(&stamp).unwrap();
+    // The stamp is `YYYY-MM-DDTHH:MM:SSZ` then the room and the reader: move its seconds.
+    let seconds = if &text[17..19] == "58" { "57" } else { "58" };
+    fs::write(&stamp, format!("{}{seconds}{}", &text[..17], &text[19..])).unwrap();
+    assert_ne!(reader_state(&h), before);
+    assert_eq!(kept_state(&h), without_stamps(before));
+    // The stamp's atomic write leaves its temporary file beside it until the rename.
+    let kept = kept_state(&h);
+    fs::write(
+        std::path::Path::new(&stamp).with_file_name(".brain-inflight"),
+        "x",
+    )
+    .unwrap();
+    assert_eq!(kept_state(&h), kept);
 }
 
 #[test]
@@ -864,10 +915,10 @@ fn a_peek_takes_no_watch_from_another() {
     let h = home();
     post(&h, "writer", "one");
     let mut owner = Watch::start(&h, &["--as", "reader", "--named"], &[]);
-    let held = reader_state(&h);
+    let held = kept_state(&h);
     let got = once(&h, &["--as", "reader", "--peek"]);
     assert!(got[0].contains(">one</post>"), "{got:?}");
-    assert_eq!(reader_state(&h), held);
+    assert_eq!(kept_state(&h), held);
     post(&h, "writer", "reader, two");
     let line = owner.next(BOUND).expect("the watch gave way to a peek");
     assert!(line.contains(">reader, two</post>"), "{line}");
