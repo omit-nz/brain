@@ -379,13 +379,18 @@ fn a_note_put_back_just_after_a_miss_is_not_called_gone() {
     let h = Home::new();
     h.init();
     h.put("a.md", &note_with_id(1, "kept words"));
-    let d = Daemon::watching(&h);
+    // A hold far longer than the test takes to put the note back, however slow the machine.
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_BACKSTOP_MS", "600000"),
+            ("BRAIN_TEST_MISSED_HOLD_MS", "5000"),
+        ],
+    );
     d.settled();
     let before = d.passes();
     fs::rename(h.vault.path().join("a.md"), h.vault.path().join("a.md~")).unwrap();
-    while d.passes() == before {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    d.wait_for_passes(before + 1);
     h.put("b.md", &note_with_id(2, "another save"));
     std::thread::sleep(Duration::from_millis(200));
     fs::rename(h.vault.path().join("a.md~"), h.vault.path().join("a.md")).unwrap();

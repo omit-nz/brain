@@ -53,8 +53,8 @@ const RETRY: Duration = Duration::from_secs(6);
 /// rename) is one pass. It counts from the first event and never waits for quiet: a longer one
 /// only delays every save. What a pass catches halfway, the event of the next step puts right.
 const DEBOUNCE: Duration = Duration::from_millis(50);
-/// After a pass first misses a note, the next one, which would call it gone and purge it, waits
-/// this long: a sync or an editor putting it back must not lose to another file being saved.
+/// After a pass first misses a note, or fails, the next one, which would call it gone and purge
+/// it, waits this long: a sync or an editor putting it back must not lose to another file's save.
 const MISSED_HOLD: Duration = Duration::from_secs(1);
 const EMBED_BATCH: usize = 32;
 const RECHECK_EVERY: Duration = Duration::from_secs(3600);
@@ -351,12 +351,30 @@ pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow:
     Index::open(&dirs.data)
 }
 
+/// `Index::reindex`, held back while `missed` is recent. Events wait in the channel meanwhile.
+fn pass(
+    idx: &mut Index,
+    vault: &Vault,
+    clock: &dyn Clock,
+    missed: &mut Option<Instant>,
+) -> anyhow::Result<Reindexed> {
+    if let Some(at) = *missed {
+        let hold = test_ms("BRAIN_TEST_MISSED_HOLD_MS").unwrap_or(MISSED_HOLD);
+        std::thread::sleep(hold.saturating_sub(at.elapsed()));
+    }
+    let done = idx.reindex(vault, clock.now());
+    let whole = done.as_ref().is_ok_and(|r| r.removed == 0);
+    *missed = (!whole).then(Instant::now);
+    done
+}
+
 /// One pass over the followed auto-memory, when one is followed and no other command holds the
 /// import ledger. The config is read each time, so following starts without a restart.
 fn follow_memory(
     dirs: &Dirs,
     idx: &mut Index,
     clock: &dyn Clock,
+    missed: &mut Option<Instant>,
 ) -> anyhow::Result<Option<Followed>> {
     let config = Config::load(dirs)?;
     let Some(followed) = &config.memory.projects else {
@@ -368,7 +386,7 @@ fn follow_memory(
     let vault = Vault::open(&config.vault)?;
     let w = Written::for_memory(&config.me, &vault);
     let done = import::sync(dirs, &vault, followed, &w, clock.today(), |vault| {
-        let r = idx.reindex(vault, clock.now())?;
+        let r = pass(idx, vault, clock, missed)?;
         forget(dirs, &r, clock.now());
         Ok(())
     })?;
@@ -541,6 +559,8 @@ fn serve(
     let store = usage::store(dirs);
     let mut passes = 0u64;
     let mut due = true;
+    // When the last pass missed a note or failed.
+    let mut missed = None;
     let mut embedding = false;
     let mut heard = false;
     let mut changed = false;
@@ -637,7 +657,7 @@ fn serve(
             let led_by_event = std::mem::take(&mut heard);
             let started = Instant::now();
             // A folder that is away is sought above and waited for: there is nothing to pass over.
-            match (!away).then(|| idx.reindex(&vault, clock.now())) {
+            match (!away).then(|| pass(&mut idx, &vault, &**clock, &mut missed)) {
                 None => next = Instant::now() + RETRY,
                 Some(Ok(r)) => {
                     let took = started.elapsed();
@@ -696,10 +716,6 @@ fn serve(
                         next = Instant::now();
                     }
                     changed |= r.added + r.changed + r.removed > 0;
-                    // Events wait in the channel meanwhile.
-                    if r.removed > 0 {
-                        std::thread::sleep(MISSED_HOLD);
-                    }
                 }
                 Some(Err(e)) => {
                     passes += 1;
@@ -754,7 +770,7 @@ fn serve(
         }
         if last_follow.is_none_or(|t: Instant| t.elapsed() >= follow_every()) {
             last_follow = Some(Instant::now());
-            let said = match follow_memory(dirs, &mut idx, &**clock) {
+            let said = match follow_memory(dirs, &mut idx, &**clock, &mut missed) {
                 Ok(Some(done)) => {
                     changed |= done.changed();
                     embedding |= done.changed() && provider.is_some();
