@@ -201,11 +201,6 @@ pub fn token_counter(tokenizer: &Path) -> anyhow::Result<TokenCount> {
     }))
 }
 
-/// `token_counter` over the embedding model's own tokenizer file.
-pub fn tokens() -> anyhow::Result<TokenCount> {
-    token_counter(&ensure_model()?.1)
-}
-
 impl Index {
     /// After a pass, takes over the vectors of `model` that the index in the data folder `data`
     /// holds for text some note here holds, so what did not change is not embedded again. A
