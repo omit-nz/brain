@@ -27,8 +27,10 @@ const REREAD: Duration = Duration::from_secs(60);
 /// How long a post that does not read is left for the rest of its write before it is named as
 /// unreadable: a sync tool or a notes app may write a file in more than one go.
 const SETTLE: Duration = Duration::from_secs(2);
+
 /// The most events one wake takes from the queue before it reads.
 const DRAIN_MAX: usize = 1024;
+
 /// The fewest seconds between two arms that an error event asked for.
 const REARM_GAP: Duration = Duration::from_secs(1);
 
@@ -435,9 +437,7 @@ pub(crate) fn hear(
         let _ = w.unwatch(&rooms);
         let rooms_watched = brain_platform::fs::is_folder(&rooms)
             && watch_if_there(w, &rooms, RecursiveMode::Recursive, &told);
-        if rooms_watched {
-            told.set(false);
-        } else {
+        if !rooms_watched {
             watch_if_there(w, &vault.root, RecursiveMode::NonRecursive, &told);
         }
         if let Some(at) = also_in {
@@ -448,7 +448,7 @@ pub(crate) fn hear(
     let deaf = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_DEAF_WATCH").is_some();
     let reread = test_ms("BRAIN_TEST_REREAD_MS").unwrap_or(REREAD);
     // A test makes each event cost this long, as a busy host does.
-    let event_cost = test_ms("BRAIN_TEST_EVENT_MS").unwrap_or_default();
+    let event_cost = test_ms("BRAIN_TEST_EVENT_MS");
     let denied = |e: &anyhow::Error| {
         e.chain().any(|c| {
             c.downcast_ref::<io::Error>()
@@ -754,11 +754,15 @@ pub(crate) fn hear(
                 .min(next_dir_due(&dir_due).unwrap_or(next_reread));
             match rx.recv_timeout(until.saturating_duration_since(now)) {
                 Ok(_) if deaf => {
-                    std::thread::sleep(event_cost);
+                    if let Some(cost) = event_cost {
+                        std::thread::sleep(cost);
+                    }
                     continue;
                 }
                 Ok(Ok(event)) => {
-                    std::thread::sleep(event_cost);
+                    if let Some(cost) = event_cost {
+                        std::thread::sleep(cost);
+                    }
                     let dispatch = classify_event(&event, &rooms, also, &by_room);
                     if dispatch == Dispatch::Ignore {
                         continue;
