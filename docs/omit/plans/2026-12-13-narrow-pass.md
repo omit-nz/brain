@@ -97,10 +97,10 @@ none
 - Modify: `crates/brain-platform/src/fs.rs`, `crates/brain-platform/Cargo.toml` (add the `Win32_Security` feature of windows-sys, which `OpenFileById` needs)
 - Test: the tests module of `crates/brain-platform/src/fs.rs`
 
-**Produces:** `pub fn file_gone(near: &Path, id: FileId) -> bool`. True only when the system says no file has that id: `near` is a folder on the volume (the vault root). False whenever it cannot tell.
+**Produces:** `pub fn file_gone(near: &Path, id: FileId) -> bool`. True only when the system says no file has that id: `near` is the file now at the record's path. False whenever it cannot tell.
 
-- macOS: `stat` of `/.vol/<device>/<inode>`; gone only on `ENOENT`, and only when the id's volume is the volume of `near` (brain's `volume` is `statvfs` `f_fsid`, the `/.vol` path needs `st_dev`, both read from `near`).
-- Windows: `OpenFileById` with `ExtendedFileIdType`, share read, write and delete, hint handle from `near`; gone only on error 87, and only when the id's volume serial is that of `near`.
+- macOS: `stat` of `/.vol/<device>/<inode>`; gone only on `ENOENT` (`EPERM` and `EACCES` are not gone), and only when the id's volume is the volume of `near` (brain's `volume` is `statvfs` `f_fsid`, the `/.vol` path needs `st_dev`, both read from `near`).
+- Windows: `OpenFileById` with `ExtendedFileIdType`, share read, write and delete, hint handle from `near`; gone only on error 87, only when the id's volume serial is that of `near`, and only once `near` itself opens by its own id (else false). `FILE_ID_128` is the id's `to_le_bytes()`, as `volume_and_file` reads it with `from_le_bytes`.
 - Other systems: always false.
 
 - [ ] Write the failing test `a_file_id_is_gone_only_when_no_file_has_it`: renamed, moved into a subfolder, kept as `a.md~`: false. Replaced by rename over it, deleted: true on macOS and Windows, false on Linux. An id with another volume number: false.
@@ -129,12 +129,12 @@ impl Index {
 The order of work, each step able to return `NeedsAll` before any write transaction:
 1. Guard 1: the last full pass of this `Index` succeeded and vault id, shared folder, save folder and `brain_note::RULES` equal what it saw, and `meta.rules` is current. A field on `Index`, cleared at the start of `reindex` and set at its end.
 2. Per path: load present records at it (spec "What it loads and probes"), read the file, run the three `EXISTS` probes. A file under 64 bytes is probed by path (`p` and `hashed_path(p)`, then its hash), never by `notes_file_hash`, which would walk every empty note (18 ms with 325,000 of them).
-3. `claim` over the loaded records, then guards 2 to 9.
+3. `claim` over the loaded records, then guards 2 to 9. Guard 8 needs both identities (`r.file` and `seen.file`, a missing one declines) and, for a replaced file, the old row's `main.notes.frontmatter_id` still carried.
 4. Write as `reindex` does: store, then index; `shown_under` for its claims; `main.skipped` rows of its own paths only; no `meta`, no `mend`, no `gone`, no scrub.
 
 The index reads the pass takes whole (`main.notes` twice, the `taken` union) are point lookups on `main.notes(note)`, `store.notes(id)`, `store.ids(id)`.
 
-- [ ] Write `narrow.rs`: one test per probe and per guard, each asserting `NeedsAll` and unchanged note rows, named `probe_hash`, `probe_file`, `probe_frontmatter_id`, `guard_1_rules_changed`, `guard_2_missed`, `guard_3_moved_or_revived`, `guard_4_skipped`, `guard_5_purge_owed`, `guard_6_one_file_twice`, `guard_7_no_file_id`, `guard_8_old_file_still_there` (the split batch: `mv a.md c.md`, new `a.md`, narrow over `a.md` only), `guard_9_other_case`. Plus `a_narrow_pass_adds_and_updates`, `a_narrow_pass_destroys_nothing`, `a_narrow_pass_stamps_no_rules`, `a_file_gone_before_the_read_needs_all`, `the_narrow_path_scans_no_table` (`EXPLAIN QUERY PLAN` of each statement shows no `SCAN` of a notes table). Run, see them fail to compile, then fail.
+- [ ] Write `narrow.rs`: one test per probe and per guard, each asserting `NeedsAll` and unchanged note rows, named `probe_hash`, `probe_file`, `probe_frontmatter_id`, `guard_1_rules_changed`, `guard_2_missed`, `guard_3_moved_or_revived`, `guard_4_skipped`, `guard_5_purge_owed`, `guard_6_one_file_twice`, `guard_7_no_file_id`, `guard_8_old_file_still_there` (the split batch: `mv a.md c.md`, new `a.md`, narrow over `a.md` only), `guard_8_no_identity` (both sides without an id), `guard_8_frontmatter_id_dropped` (`cp a.md c.md`, `a.md` replaced without its id), `guard_9_other_case`. Plus `a_narrow_pass_adds_and_updates`, `a_narrow_pass_destroys_nothing`, `a_narrow_pass_stamps_no_rules`, `a_file_gone_before_the_read_needs_all`, `the_narrow_path_scans_no_table` (`EXPLAIN QUERY PLAN` of each statement shows no `SCAN` of a notes table). Run, see them fail to compile, then fail.
 - [ ] Implement. Each refusal test is shown red by removing its guard, noted in the task report.
 - [ ] Run `scripts/test.sh`. Commit `feat: a pass over named files only`.
 
@@ -169,9 +169,9 @@ The index reads the pass takes whole (`main.notes` twice, the `taken` union) are
 
 **Consumes:** `batch`, `Index::reindex_paths`.
 
-A batch of `Paths` with no share request, no timed pass due and the folder present runs `reindex_paths` and, on `Done`, prints the `pass N:` line, sets `changed` and `embedding`, clears `heard` and leaves `next`, `took_before`, `tidied`, `owed`, `routine` and `missed` alone. `NeedsAll` or an error falls through to the full pass through `pass()`.
+A batch of `Paths` with no share request, no timed pass due and the folder present runs `reindex_paths` and, on `Done`, prints the `pass N:` line, sets `changed` and `embedding`, clears `heard` and leaves `next`, `took_before`, `tidied`, `owed`, `routine` and `missed` alone. `NeedsAll`, an error, or a timed pass due with the events sets `routine = false` and `heard = true` and runs the full pass through `pass()`.
 
-- [ ] Write the failing tests: `a_save_leaves_other_notes_rows_alone` (delete another note's index row, save, wait, the row is still gone; red on old, the mend puts it back), `a_miss_is_never_made_narrowly`, `the_routine_pass_still_comes_under_steady_saves` (a save every 200 ms, 2 s backstop, a deleted index row returns), `a_narrow_save_moves_no_timer_and_keeps_a_miss`.
+- [ ] Write the failing tests: `a_save_leaves_other_notes_rows_alone` (delete another note's index row, save, wait, the row is still gone; red on old, the mend puts it back), `a_miss_is_never_made_narrowly`, `the_routine_pass_still_comes_under_steady_saves` (a save every 200 ms, 2 s backstop, a deleted index row returns), `a_narrow_save_moves_no_timer_and_keeps_a_miss`, `a_declined_narrow_pass_is_an_event_pass` (an unreadable file: the `pass N:` line has no "found before the watcher reported it").
 - [ ] Implement. Move the four timing tests off fixed waits as the spec's "Tests that move with this change" says (a sentinel note for `settled`, routine passes counted for the purge test).
 - [ ] Run `scripts/test.sh`; the burst, two-step and put-back tests stay unchanged and green. Commit `feat: a save is indexed without reading the whole vault`.
 

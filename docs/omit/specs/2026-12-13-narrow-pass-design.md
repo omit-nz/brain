@@ -56,7 +56,7 @@ The other reads that take whole tables today become lookups for the paths' recor
 5. A purge would be owed (`owe` would run).
 6. Two files among the paths have one file identity (a hard link, or one file under two spellings on a disk that ignores case).
 7. A file with no record at its path has no file identity. On a disk without them, a change of case could not be told from a new note.
-8. The file at a record's path is not the record's file (another identity), and the record's file still exists under some name. On macOS that is one stat of `/.vol/<volume>/<file id>`; on Windows, an open by file id, where only error 87 says the file is gone (tried on NTFS); Linux has no such lookup, so there a replaced file is always needs all.
+8. A record at the path and the file there are not known to be one file: either has no file identity, or the identities differ and the old one still exists under some name, or cannot be asked about. Also a replaced file that no longer holds the frontmatter id its index row has (a copy of the old file elsewhere would take the record by it). On macOS the question is one stat of `/.vol/<device>/<inode>`, on a volume checked to be the vault's, and only `ENOENT` says gone; on Windows, an open by file id, where only error 87 says gone and only once the file at the path opens by its own id (a driver without the call answers 87 to everything); tried on NTFS. Linux has no such lookup, so there a replaced file is always needs all.
 9. A record loaded for a path is spelled there in another case. The load ignores case already, and a full pass at once spares up to 10 minutes of the note being found twice.
 
 All of these are decided before any write transaction opens (today `owe` is decided inside one).
@@ -92,7 +92,7 @@ Today an attachment or a temporary file starts a full pass. Under this table it 
 
 ### The daemon
 
-- A narrow pass does not move `next`, `took_before`, `tidied` or `owed`, and an event it serves does not clear `routine`. It clears `heard`, so the next full pass can still tell that the watcher missed something. The routine full pass comes when it would have, however often notes are saved. Without this a person who keeps typing would never get one.
+- A narrow pass does not move `next`, `took_before`, `tidied` or `owed`, and an event it serves does not clear `routine`. It clears `heard`, so the next full pass can still tell that the watcher missed something. A narrow pass that says needs all, fails or coincides with a timed pass leaves `heard` set and clears `routine` before the full pass runs, as an event does today. The routine full pass comes when it would have, however often notes are saved. Without this a person who keeps typing would never get one.
 - `share` requests, the watch reopening, a return from away, start-up, a failed pass, the timed pass after a miss (`RETRY`) and `brain reindex` are full passes, as today. A save elsewhere while a miss is pending still goes narrow: it neither confirms the miss nor waits for its hold.
 - A narrow pass does not go through `daemon::pass` and does not touch its `missed`. Passing through would clear a pending miss, and the next full pass would confirm it with no hold. A full pass it asks for goes through `pass` as always.
 - The narrow pass prints the same `pass N:` line and sets `changed` and `embedding` as an event-led pass does.
