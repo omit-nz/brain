@@ -6,9 +6,12 @@ use super::*;
 const RULES: &str = "the rules\n";
 
 impl Run {
-    /// git as the person runs it, in the scratch home.
+    /// git as the person runs it, in the scratch home. Auto maintenance is off: after a commit it
+    /// runs detached and holds `objects/maintenance.lock` for a moment, which a test that lists
+    /// the object folder would catch.
     fn git_out(&self, dir: &Path, args: &[&str]) -> Output {
         Command::new("git")
+            .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -1909,6 +1912,16 @@ fn a_run_cannot_write_through_a_hardlinked_object_into_the_persons_repository() 
          for f in $(find .git/objects -type f); do echo poisoned >> \"$f\"; done");
     assert_eq!(how, "done", "{}", r.log_text());
     assert_eq!(files_of(&objects), before);
+}
+
+#[test]
+fn the_persons_git_in_a_test_never_starts_auto_maintenance() {
+    let r = Run::owned();
+    assert_eq!(
+        r.git(&r.top, &["config", "--get", "maintenance.auto"]),
+        "false"
+    );
+    assert_eq!(r.git(&r.top, &["config", "--get", "gc.auto"]), "0");
 }
 
 #[test]
