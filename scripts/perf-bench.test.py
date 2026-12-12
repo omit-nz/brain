@@ -86,6 +86,13 @@ if cmd == "transcripts":
     conn.close()
     sys.exit(0)
 
+if cmd == "status" and "--json" in args:
+    conn = sqlite3.connect(data / "transcripts.db")
+    held = conn.execute("SELECT count(*) FROM exchanges").fetchone()[0]
+    conn.close()
+    print(json.dumps({"sessions": {"exchanges": held}}))
+    sys.exit(0)
+
 if cmd in ("search", "due", "status"):
     print("ok")
     sys.exit(0)
@@ -632,6 +639,9 @@ class PerfBenchTests(unittest.TestCase):
         out = root / "large.json"
         with (
             mock.patch.object(PB, "LARGE_SCALES", scales),
+            # Tiny scales need no floor, whatever this machine has free.
+            mock.patch.object(PB, "LARGE_DISK_FLOOR", 0),
+            mock.patch.object(PB, "LARGE_MEMORY_FLOOR", 0),
             mock.patch.object(tempfile, "tempdir", str(scratch)),
             mock.patch.object(PB.time, "sleep", lambda s, real=time.sleep: real(min(s, 0.05))),
             mock.patch.dict(os.environ, {"ORT_DYLIB_PATH": "/nowhere/libonnxruntime.dylib"}),
@@ -661,7 +671,7 @@ class PerfBenchTests(unittest.TestCase):
                 PB.compare_reports(rep, rep)
 
     def test_large_profile_refuses_a_scale_it_has_no_room_for(self) -> None:
-        with tempfile.TemporaryDirectory() as td, mock.patch.object(PB, "free_memory_bytes", lambda: 2 * 1024**3):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(PB, "free_memory_bytes", lambda: 0):
             rc, rep = self.large_run(pathlib.Path(td), {20: 60})
             self.assertEqual(rc, 1)
             self.assertIn("not enough free memory", rep["large"]["20"]["refused"])
@@ -675,51 +685,86 @@ class PerfBenchTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "download the model"):
                 self.large_run(root, {20: 60})
 
-    def test_large_profile_stops_a_scale_at_its_limit_and_cleans_up(self) -> None:
-        hung = STANDIN_BRAIN.replace('if cmd == "daemon":', 'if cmd == "daemon":\n    time.sleep(8)')
-        with tempfile.TemporaryDirectory() as td:
-            rc, rep = self.large_run(pathlib.Path(td), {20: 3}, hung)
-            self.assertEqual(rc, 1)
-            self.assertEqual(rep["large"]["20"], {"stopped": "passed its 3 s limit"})
+    def hung_daemon(self, pidfile: pathlib.Path) -> str:
+        """A stand-in whose daemon records its pid outside the scratch home and never gets ready."""
+        return STANDIN_BRAIN.replace(
+            'if cmd == "daemon":',
+            f'if cmd == "daemon":\n    pathlib.Path({str(pidfile)!r}).write_text(str(os.getpid()))\n'
+            '    time.sleep(60)',
+        )
 
-    def test_large_profile_removes_its_scratch_home_on_ctrl_c(self) -> None:
+    def assert_dead(self, pidfile: pathlib.Path) -> None:
+        pid = int(pidfile.read_text())
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        os.kill(pid, signal.SIGKILL)
+        self.fail("the daemon was left running")
+
+    def test_large_profile_stops_a_scale_at_its_limit_and_cleans_up(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            root = pathlib.Path(td)
-            stub = root / "release" / "brain"
-            stub.parent.mkdir(parents=True)
-            stub.write_text(
-                STANDIN_BRAIN.replace('if cmd == "daemon":', 'if cmd == "daemon":\n    time.sleep(8)'),
-                encoding="utf-8",
-            )
-            stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
-            scratch = root / "scratch"
-            scratch.mkdir()
-            code = (
-                "import importlib.util, sys; "
-                f"spec = importlib.util.spec_from_file_location('pb', {str(SCRIPT)!r}); "
-                "pb = importlib.util.module_from_spec(spec); spec.loader.exec_module(pb); "
-                "pb.LARGE_SCALES = {20: 60}; "
-                f"pb.main(['run', '--bin', {str(stub)!r}, '--profile', 'large'])"
-            )
-            proc = subprocess.Popen(
-                [sys.executable, "-I", "-c", code],
-                env={**os.environ, "TMPDIR": str(scratch)},
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            try:
-                deadline = time.time() + 30.0
-                while not list(scratch.glob("*/daemon.stderr.log")) and time.time() < deadline:
-                    time.sleep(0.05)
-                self.assertTrue(list(scratch.glob("*/daemon.stderr.log")), "the run never started its daemon")
-                os.killpg(proc.pid, signal.SIGINT)
-                proc.wait(timeout=20)
-            finally:
-                if proc.poll() is None:
-                    proc.kill()
-                    proc.wait()
-            self.assertEqual(list(scratch.iterdir()), [])
+            pidfile = pathlib.Path(td) / "daemon.pid"
+            rc, rep = self.large_run(pathlib.Path(td), {20: 10}, self.hung_daemon(pidfile))
+            self.assertEqual(rc, 1)
+            self.assertEqual(rep["large"]["20"], {"stopped": "passed its 10 s limit"})
+            self.assert_dead(pidfile)
+
+    def test_large_profile_cleans_up_and_reports_when_signalled(self) -> None:
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(sig=sig.name), tempfile.TemporaryDirectory() as td:
+                root = pathlib.Path(td)
+                pidfile = root / "daemon.pid"
+                stub = root / "release" / "brain"
+                stub.parent.mkdir(parents=True)
+                stub.write_text(self.hung_daemon(pidfile), encoding="utf-8")
+                stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+                scratch = root / "scratch"
+                scratch.mkdir()
+                out = root / "large.json"
+                # A background shell hands SIGINT down ignored, so the child takes it back.
+                code = (
+                    "import importlib.util, signal, sys; "
+                    "signal.signal(signal.SIGINT, signal.default_int_handler); "
+                    f"spec = importlib.util.spec_from_file_location('pb', {str(SCRIPT)!r}); "
+                    "pb = importlib.util.module_from_spec(spec); spec.loader.exec_module(pb); "
+                    "pb.LARGE_SCALES = {20: 60}; pb.LARGE_DISK_FLOOR = pb.LARGE_MEMORY_FLOOR = 0; "
+                    f"sys.exit(pb.main(['run', '--bin', {str(stub)!r}, '--profile', 'large', "
+                    f"'--out', {str(out)!r}]))"
+                )
+                proc = subprocess.Popen(
+                    [sys.executable, "-I", "-B", "-c", code],
+                    env={**os.environ, "TMPDIR": str(scratch)},
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                try:
+                    deadline = time.time() + 30.0
+                    while not (pidfile.is_file() and pidfile.read_text()) and time.time() < deadline:
+                        time.sleep(0.05)
+                    self.assertTrue(pidfile.is_file(), "the run never started its daemon")
+                    # To the harness alone, as `kill <pid>` would.
+                    os.kill(proc.pid, sig)
+                    self.assertEqual(proc.wait(timeout=20), 1)
+                finally:
+                    if proc.poll() is None:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                        proc.wait()
+                self.assert_dead(pidfile)
+                self.assertEqual(list(scratch.iterdir()), [])
+                rep = json.loads(out.read_text(encoding="utf-8"))
+                self.assertEqual(rep["large"]["20"], {"stopped": "interrupted"})
+
+    def test_large_profile_fails_a_scale_whose_past_exchanges_brain_does_not_hold(self) -> None:
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(PB, "generate_exchanges", lambda *a: None):
+            rc, rep = self.large_run(pathlib.Path(td), {20: 60})
+            self.assertEqual(rc, 1)
+            self.assertIn("holds 0 past exchanges", rep["large"]["20"]["failed"])
+
+    def test_the_hook_budget_in_the_report_is_brain_s(self) -> None:
+        hook = SCRIPT.parent.parent / "crates" / "brain" / "src" / "hook.rs"
+        self.assertIn(f"BUDGET: Duration = Duration::from_millis({PB.HOOK_BUDGET_MS});", hook.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

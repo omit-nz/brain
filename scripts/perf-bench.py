@@ -48,6 +48,9 @@ EXCHANGES_PER_NOTE = 550_000 / 312_000
 # What a scale needs free before it starts: a floor, then a share for each note and its exchanges.
 LARGE_DISK_FLOOR, LARGE_DISK_PER_NOTE = 2 * 1024**3, 24 * 1024
 LARGE_MEMORY_FLOOR, LARGE_MEMORY_PER_NOTE = 2 * 1024**3, 8 * 1024
+# How a scale ends without figures, and what brain allows a hook (`BUDGET` in hook.rs).
+UNFINISHED = ("refused", "stopped", "failed")
+HOOK_BUDGET_MS = 250
 LARGE_SEARCH_MODE = (
     "word search only: no ONNX Runtime and no model, so no vector search and no rerank, "
     "and search_my_brain reads no past exchanges"
@@ -1186,6 +1189,12 @@ def bench_large_scale(brain_bin: str, notes: int, seed: int, limit_s: int) -> di
             raise RuntimeError(f"brain transcripts on failed: {err.decode(errors='replace')}")
         data = bhome / "data"
         generate_exchanges(data / "transcripts.db", exchanges, seed)
+        rc, _, _, _, out, err = run_timed_cmd([brain_bin, "status", "--json"], env)
+        if rc != 0:
+            raise RuntimeError(f"brain status failed: {err.decode(errors='replace')}")
+        held = json.loads(out)["sessions"].get("exchanges")
+        if held != exchanges:
+            raise RuntimeError(f"brain holds {held} past exchanges, not the {exchanges} written")
         index_mb = sum(f.stat().st_size for f in data.rglob("*") if f.is_file()) / 1024**2
 
         client = McpClient(brain_bin, env)
@@ -1261,6 +1270,10 @@ def run_large(brain_bin: Path, seed: int, scales: tuple[int, ...]) -> dict[str, 
         )
     os.environ.pop("ORT_DYLIB_PATH", None)
     signal.signal(signal.SIGALRM, _on_alarm)
+    # A kill or a closed terminal unwinds as Ctrl-C does, unless the caller asked to ignore it.
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) != signal.SIG_IGN:
+            signal.signal(sig, signal.default_int_handler)
     out: dict[str, Any] = {}
     for notes in scales:
         short = short_of(notes)
@@ -1274,11 +1287,15 @@ def run_large(brain_bin: Path, seed: int, scales: tuple[int, ...]) -> dict[str, 
                 out[str(notes)] = bench_large_scale(str(brain_bin), notes, seed, limit_s)
             except ScaleTimeout:
                 out[str(notes)] = {"stopped": f"passed its {limit_s} s limit"}
+            except KeyboardInterrupt:
+                # The finished scales are still reported.
+                out[str(notes)] = {"stopped": "interrupted"}
+                break
             except Exception as exc:
                 out[str(notes)] = {"failed": str(exc)}
             finally:
                 signal.alarm(0)
-        for why in ("refused", "stopped", "failed"):
+        for why in UNFINISHED:
             if why in out[str(notes)]:
                 print(f"large: {notes} notes {why}: {out[str(notes)][why]}", file=sys.stderr, flush=True)
     return out
@@ -1700,11 +1717,11 @@ def render_large_markdown(report: dict[str, Any]) -> str:
         f"- Binary: `{meta['binary_version']}` (`{meta['binary_sha256'][:12]}`)",
         f"- Host: `{meta['platform']}`, {meta['ncpu']} CPUs (noisy={str(meta['noisy']).lower()})",
         f"- Search: {meta['search_mode']}.",
-        "- All notes and past exchanges are made up. brain gives up on a hook at 250 ms.",
+        f"- All notes and past exchanges are made up. brain gives up on a hook at {HOOK_BUDGET_MS} ms.",
     ]
     for notes, s in report["large"].items():
         lines += ["", f"### {notes} notes", ""]
-        why = next((k for k in ("refused", "stopped", "failed") if k in s), None)
+        why = next((k for k in UNFINISHED if k in s), None)
         if why:
             lines.append(f"{why.title()}: {s[why]}")
             continue
@@ -1809,7 +1826,7 @@ def main(argv: list[str] | None = None) -> int:
             args.markdown.parent.mkdir(parents=True, exist_ok=True)
             args.markdown.write_text(md, encoding="utf-8")
         print(md)
-        short = any(k in s for s in report.get("large", {}).values() for k in ("refused", "stopped", "failed"))
+        short = any(k in s for s in report.get("large", {}).values() for k in UNFINISHED)
         return 1 if short else 0
 
     if args.cmd == "compare":
