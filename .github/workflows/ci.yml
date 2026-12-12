@@ -1,7 +1,10 @@
 name: ci
 
 on:
+  # A branch with a pull request is checked by the pull request's own run, and the queue by its
+  # merge_group run; a push run on the branch too would be the same matrix twice.
   push:
+    branches: [main]
   pull_request:
   # The merge queue runs the same checks on the pull request merged into the queue's tip.
   merge_group:
