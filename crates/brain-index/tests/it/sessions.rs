@@ -790,6 +790,48 @@ fn opening_only_an_existing_store_makes_none() {
     );
 }
 
+/// A store cut to nothing is not a store: SQLite would read it as a new database and migrate it.
+#[test]
+fn opening_an_existing_store_leaves_an_empty_file_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcripts.db");
+    std::fs::write(&path, b"").unwrap();
+    assert!(
+        Sessions::open_existing(&path, at(28), "1")
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+}
+
+/// A store removed between the look and the open stays removed: SQLite is told not to make it.
+#[test]
+fn opening_an_existing_store_never_remakes_one_removed_under_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcripts.db");
+    drop(Sessions::open(&path, at(28), "1").unwrap());
+    let gates = tempfile::tempdir().unwrap();
+    let gate = gates.path().join("open");
+    std::fs::write(&gate, b"").unwrap();
+    // SAFETY: nextest runs each test in its own process, so no other thread reads the env.
+    unsafe { std::env::set_var("BRAIN_TEST_OPEN_EXISTING_GATE", &gate) };
+    let opening = {
+        let path = path.clone();
+        std::thread::spawn(move || Sessions::open_existing(&path, at(28), "1").map(|s| s.is_some()))
+    };
+    let waiting = gate.with_extension("waiting");
+    while !waiting.exists() {
+        assert!(!opening.is_finished(), "the open never reached its gate");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    brain_index::db::clear(&path).unwrap();
+    std::fs::remove_file(&waiting).unwrap();
+    let opened = opening.join().unwrap();
+    unsafe { std::env::remove_var("BRAIN_TEST_OPEN_EXISTING_GATE") };
+    assert!(!opened.unwrap(), "a removed store opened");
+    assert!(!path.exists(), "a removed store was made again");
+}
+
 #[test]
 fn a_project_is_named_as_claude_code_names_it() {
     // Pairs read off real project folders, 10 Dec 2026.
