@@ -105,7 +105,10 @@ fn a_run_is_bounded_by_its_padded_size() {
         let longest = run.iter().map(|t| (t.len() + 2).min(512)).max().unwrap();
         assert!(run.len() * longest <= 2048, "{} x {longest}", run.len());
     }
-    assert!(batches.iter().any(|run| run.len() > 4), "short notes share a run");
+    assert!(
+        batches.iter().any(|run| run.len() > 4),
+        "short notes share a run"
+    );
 }
 
 #[test]
