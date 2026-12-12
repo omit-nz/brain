@@ -23,6 +23,7 @@ jobs:
         shell: bash
     env:
       LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache
+      LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Toolchain
@@ -33,7 +34,7 @@ jobs:
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .model-cache
-          key: ll-core-models-0.2.3
+          key: ll-core-models-0.2.3-bge-small
       - name: ONNX Runtime
         run: |
           case "${{ matrix.os }}" in
