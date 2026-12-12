@@ -34,14 +34,15 @@ Save to searchable, p50 / p95 ms, release build, load about 9 to 11 on 15 cores.
 |---|---|---|---|---|
 | 31k | new | 70 / 82 | 71 / 84 | not run |
 | 31k | save just after another | not run | 73 / 83 | not run |
-| 312k | new | 68 / 85 | 70 / 85 | RESULT |
-| 312k | edit | 73 / 85 | 78 / 88 | RESULT |
-| 312k | save just after another | not run | 645 / 900 | RESULT |
-| 312k | text typed into a new empty note 0.5 s later | not run | 278 / 387 | RESULT |
+| 312k | new | 68 / 85 | 70 / 85 | 70 / 85 |
+| 312k | edit | 73 / 85 | 78 / 88 | 81 / 96 |
+| 312k | save just after another | not run | 645 / 900 | 76 / 85 |
+| 312k | text typed into a new empty note 0.5 s later | not run | 278 / 387 | 73 / 83 |
+| 312k | new empty note | 72 / 5,918 | 72 / 227 | 77 / 102 |
 
 - With today's embed round, 20 of 20 back-to-back saves at 312k waited on it (round p50 626 ms, p95 1,003 ms; 32 ms p50 at 31k). So the three statements in `embed.rs` are part of this work (Task 7).
-- Empty new notes: in the earlier runs with embeddings off, the only slow trials were the 11th and 12th empty saves at every size. The first routine full pass comes 60 s after start, and those trials fell there. It was followed at once by a second full pass because the throwaway code indexed a file in a folder the walk hides, which the next full pass called missing; Task 5's walk rule removes that. RESULT (trial by trial). An empty note is a save like any other: it waits only if a full pass is running, and a routine pass is at most about 2% of the time after the first (50 times a pass's cost between passes). The words typed next are read by whichever pass takes the save.
-- A 156k run once ended "not indexed in 180 s, or daemon gone" with its log lost. RESULT (hunt). The benchmark keeps the daemon's log from now on.
+- Empty new notes: in the earlier runs with embeddings off, the only slow trials were the 11th and 12th empty saves at every size. The first routine full pass comes 60 s after start, and those trials fell there. It was followed at once by a second full pass because the throwaway code indexed a file in a folder the walk hides, which the next full pass called missing; Task 5's walk rule removes that. Trial by trial at 312k, 20 empty saves a second apart across the first routine pass: trials 5 and 6 took 4.8 s and 4.7 s, each inside a full pass of 5.5 s; the other 18 took 65 to 179 ms. The second of those full passes is one the daemon asked for itself: the routine pass found the note saved during it before reading its event, took the watcher for deaf, reopened it and passed again at once. Today's code does the same for any save during a routine pass; Task 6 fixes it. An empty note is a save like any other: it waits only if a full pass is running, at most about 2% of the time after the first (50 times a pass's cost between passes). The words typed next are read by whichever pass takes the save.
+- A 156k run once ended "not indexed in 180 s, or daemon gone" with its log lost. The hunt (up to an hour of 156k runs) is in the post that carries this plan. The benchmark keeps the daemon's log from now on.
 - Guard 8 on Windows, tried on a CI runner (NTFS, two volumes): `OpenFileById` succeeds while the file exists under any name (renamed, moved, kept as a backup), and fails with error 87 once it is replaced by rename, or deleted. Deleted while another handle holds it, it still succeeds, which errs to a full pass. So "gone" is error 87 and nothing else. ReFS and network disks were not tried.
 
 ## Review Focus
@@ -172,6 +173,7 @@ The index reads the pass takes whole (`main.notes` twice, the `taken` union) are
 A batch of `Paths` with no share request, no timed pass due and the folder present runs `reindex_paths` and, on `Done`, prints the `pass N:` line, sets `changed` and `embedding`, clears `heard` and leaves `next`, `took_before`, `tidied`, `owed`, `routine` and `missed` alone. `NeedsAll`, an error, or a timed pass due with the events sets `routine = false` and `heard = true` and runs the full pass through `pass()`.
 
 - [ ] Write the failing tests: `a_save_leaves_other_notes_rows_alone` (delete another note's index row, save, wait, the row is still gone; red on old, the mend puts it back), `a_miss_is_never_made_narrowly`, `the_routine_pass_still_comes_under_steady_saves` (a save every 200 ms, 2 s backstop, a deleted index row returns), `a_narrow_save_moves_no_timer_and_keeps_a_miss`, `a_declined_narrow_pass_is_an_event_pass` (an unreadable file: the `pass N:` line has no "found before the watcher reported it").
+- [ ] Failing test `a_save_during_a_routine_pass_is_no_deaf_watch` (a slow pass in a debug build, a save while it runs: no "watcher reported nothing" line, one full pass). Before judging the watcher deaf, read what is queued: if it names notes, they were heard. Those events are then handled as usual.
 - [ ] Implement. Move the four timing tests off fixed waits as the spec's "Tests that move with this change" says (a sentinel note for `settled`, routine passes counted for the purge test).
 - [ ] Run `scripts/test.sh`; the burst, two-step and put-back tests stay unchanged and green. Commit `feat: a save is indexed without reading the whole vault`.
 
