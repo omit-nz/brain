@@ -71,6 +71,13 @@ pub fn verify(
         let said = String::from_utf8_lossy(&done.stderr);
         return Ok(Verdict::Refused(Refusal::Fsck(said.trim().to_string())));
     }
+    // A tag or a tree peels to what it names, so the tip must be the commit itself.
+    let kind = out(path, bare, &[&"cat-file", &"-t", &tip])?;
+    ensure!(
+        kind.trim() == "commit",
+        "{tip} is a {}, not a commit",
+        kind.trim()
+    );
     let done = run(path, bare, &[&"merge-base", &"--is-ancestor", &base, &tip])?;
     match done.status.code() {
         Some(0) => {}
@@ -92,6 +99,7 @@ pub fn verify(
             &"-m",
             &"--no-renames",
             &"--no-ext-diff",
+            &"--ignore-submodules=none",
             &"--no-show-signature",
             &"-z",
             &format!("{base}..{tip}"),
@@ -192,6 +200,49 @@ mod tests {
         let parent = f.git(&f.copy, &["rev-parse", "HEAD"]);
         let at = f.git(&f.copy, &["commit-tree", tree, "-p", &parent, "-m", "odd"]);
         f.git(&f.copy, &["update-ref", "refs/heads/owner/app", &at]);
+    }
+
+    #[test]
+    fn a_gitlink_is_refused_whatever_the_repository_says_of_submodules() {
+        let f = Fixture::new();
+        let target = "1".repeat(40);
+        advance(&f, &tree_of(&f, &[("160000", ".gitkeep", &target)]));
+        let bare = f.bare("run.git");
+        let tip = f.bring(&bare).unwrap().unwrap();
+        f.git(&bare, &["config", "diff.ignoreSubmodules", "all"]);
+        let path = std::env::var_os("PATH").unwrap();
+        let verdict = verify(&path, &bare, &f.base, &tip, None).unwrap();
+        assert_eq!(protected_names(verdict), [".gitkeep"]);
+    }
+
+    #[test]
+    fn a_tip_that_is_a_tag_is_refused() {
+        let f = Fixture::new();
+        f.git(&f.copy, &["tag", "-a", "-m", "t", "marker", "HEAD"]);
+        let tag = f.git(&f.copy, &["rev-parse", "marker"]);
+        let bare = f.bare("run.git");
+        f.bring(&bare).unwrap();
+        f.git(&bare, &["update-ref", "refs/tags/marker", &tag]);
+        let path = std::env::var_os("PATH").unwrap();
+        let err = verify(&path, &bare, &f.base, &tag, None).unwrap_err();
+        assert!(err.to_string().contains("not a commit"), "{err}");
+    }
+
+    #[test]
+    fn a_name_with_a_newline_and_a_quote_is_read_whole() {
+        let f = Fixture::new();
+        let blob = blob(&f, "x");
+        advance(
+            &f,
+            &tree_of(
+                &f,
+                &[
+                    ("100644", "a\"b\nAGENTS.md", &blob),
+                    ("100644", "ok", &blob),
+                ],
+            ),
+        );
+        assert_eq!(judged(&f, None), Verdict::Passed);
     }
 
     #[test]
