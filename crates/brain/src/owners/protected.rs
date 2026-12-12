@@ -1,7 +1,7 @@
 //! The files an owner run may not change: what an agent loads as its instructions, settings and
 //! tools, and what CI runs. This is the one place brain names them, and it never writes one: a run
-//! that changes one has the change undone. The repo rule that no source names `CLAUDE.md` exempts
-//! this file by name for that reason.
+//! that commits a change to one is blocked and none of its commits come back. The repo rule that
+//! no source names `CLAUDE.md` exempts this file by name for that reason.
 
 use std::path::{Component, Path};
 
