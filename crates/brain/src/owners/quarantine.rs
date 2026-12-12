@@ -291,6 +291,19 @@ pub(super) mod tests {
         write_atomic(root, Path::new(rel), text.as_bytes(), Privacy::Normal).unwrap();
     }
 
+    /// Makes `at` a named pipe; false where this machine cannot make one (a `mkfifo` that leaves
+    /// a plain file, as the one shipped with Git for Windows does, makes none).
+    fn fifo(at: &Path) -> bool {
+        let made = Command::new("mkfifo")
+            .arg(at)
+            .status()
+            .is_ok_and(|s| s.success());
+        made && fs::symlink_metadata(at).is_ok_and(|m| {
+            let t = m.file_type();
+            !t.is_file() && !t.is_dir() && !t.is_symlink()
+        })
+    }
+
     /// Makes `link` a link to `target`; false where this machine cannot make one.
     fn link(target: &Path, link: &Path) -> bool {
         let made = Command::new("ln")
@@ -536,17 +549,12 @@ pub(super) mod tests {
         assert!(err.contains("not a plain"), "{err}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_fifo_under_objects_is_refused_unread() {
         let f = Fixture::new();
         let fan = &f.tip[..2];
         let at = f.copy.join(".git/objects").join(fan).join("odd-pipe");
-        let made = Command::new("mkfifo")
-            .arg(&at)
-            .status()
-            .is_ok_and(|s| s.success());
-        if !made {
+        if !fifo(&at) {
             return;
         }
         let err = f.bring(&f.bare("run.git")).unwrap_err().to_string();
@@ -755,17 +763,12 @@ pub(super) mod tests {
         assert!(err.contains("not a plain"), "{err}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_fifo_as_the_ref_is_refused_unread() {
         let f = Fixture::new();
         let at = f.copy.join(".git/refs/heads/owner/app");
         remove(&at).unwrap();
-        let made = Command::new("mkfifo")
-            .arg(&at)
-            .status()
-            .is_ok_and(|s| s.success());
-        if !made {
+        if !fifo(&at) {
             return;
         }
         let err = f.bring(&f.bare("run.git")).unwrap_err().to_string();
