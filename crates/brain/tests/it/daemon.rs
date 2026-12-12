@@ -603,6 +603,38 @@ fn a_save_the_watch_never_reports_is_indexed_by_the_routine_pass() {
     assert!(d.passes() <= 3, "{}", d.stderr());
 }
 
+/// A save made while a routine pass runs is found by that pass before its event is read, which
+/// says nothing of the watcher.
+#[test]
+fn a_save_during_a_routine_pass_is_no_deaf_watch() {
+    let h = Home::new();
+    h.init();
+    let gate = h.user.path().join("routine-gate");
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_ROUTINE_GATE", gate.to_str().unwrap()),
+            ("BRAIN_TEST_BACKSTOP_MS", "500"),
+        ],
+    );
+    d.wait_for_passes(1);
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    until("the held routine pass", || waiting.exists(), || d.stderr());
+    h.put("a.md", &note_with_id(1, "a note about pelicans"));
+    // The watcher holds a save 50 ms before it is queued behind the pass.
+    std::thread::sleep(Duration::from_secs(2));
+    fs::remove_file(&waiting).unwrap();
+    wait_for_notes(&h, &d, 1);
+    // The line would come straight after the pass that indexed the note.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(
+        !d.stderr().contains("watching the notes folder again"),
+        "{}",
+        d.stderr()
+    );
+}
+
 /// A watch the system dropped (its event service restarted) reports nothing, and only the routine
 /// pass finds saves: the first it finds opens the watch again, once, and a pass follows at once
 /// that is no routine one, so it starts no second round.
