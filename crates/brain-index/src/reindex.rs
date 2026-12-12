@@ -77,6 +77,10 @@ const RECORDS_SQL: &str = "SELECT id, path, path_hashed, file_hash, words_hash, 
          line_status, shown_under
      FROM store.notes NOT INDEXED WHERE source = ?1 ORDER BY rowid";
 
+/// The records of one source owed a purge.
+const OWED_SQL: &str =
+    "SELECT id FROM store.notes WHERE source = ?1 AND purge_owed_at IS NOT NULL ORDER BY id";
+
 /// A file the walk found and the pass claims a record for.
 enum Found {
     /// Size and time as its record has them, its index row in place: not read.
@@ -751,9 +755,7 @@ impl Index {
 
     /// The records whose traces are owed a purge: gone, or no longer shared, and not purged yet.
     fn gone(&self, source: i64) -> anyhow::Result<Vec<Uuid>> {
-        let mut st = self.conn.prepare(
-            "SELECT id FROM store.notes WHERE source = ?1 AND purge_owed_at IS NOT NULL ORDER BY id",
-        )?;
+        let mut st = self.conn.prepare(OWED_SQL)?;
         st.query_map([source], |r| r.get::<_, String>(0))?
             .map(|id| Ok(id?.parse()?))
             .collect()
@@ -1146,5 +1148,14 @@ mod tests {
             .filter(|step: &String| step.contains("notes_here_path"))
             .collect();
         assert_eq!(walked, Vec::<String>::new());
+        let owed: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {OWED_SQL}"))
+            .unwrap()
+            .query_map([1], |r| r.get(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|step: &String| step.contains("notes_here_path"))
+            .collect();
+        assert_eq!(owed, Vec::<String>::new());
     }
 }
