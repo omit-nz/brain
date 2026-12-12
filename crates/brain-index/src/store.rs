@@ -129,7 +129,7 @@ pub(crate) fn gone(conn: &Connection, notes: &str) -> anyhow::Result<Vec<Gone>> 
                 EXISTS (SELECT 1 FROM supersessions s
                         WHERE s.from_note = n.id AND s.state = 'accepted'
                           AND s.kind IN ('corrects', 'supersedes'))
-         FROM {notes} n
+         FROM {notes} n NOT INDEXED
          WHERE n.here = 0 AND n.path_hashed = 0 AND n.gone_at IS NOT NULL
          ORDER BY n.path"
     ))?;

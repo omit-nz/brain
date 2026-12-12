@@ -70,6 +70,13 @@ struct Record {
     shown: Option<String>,
 }
 
+/// Every record of one source, in rowid order, which `claim` breaks ties by. `NOT INDEXED`: the
+/// path index would filter nothing here and sort every record through a temporary file.
+const RECORDS_SQL: &str = "SELECT id, path, path_hashed, file_hash, words_hash, volume, file_id,
+         birth_ns, here, missed, size, mtime_ns, line_owner, line_confirmed, line_review,
+         line_status, shown_under
+     FROM store.notes NOT INDEXED WHERE source = ?1 ORDER BY rowid";
+
 /// A file the walk found and the pass claims a record for.
 enum Found {
     /// Size and time as its record has them, its index row in place: not read.
@@ -703,12 +710,7 @@ impl Index {
             let (note, id) = row?;
             ids.entry(note).or_default().extend(id.parse::<Uuid>().ok());
         }
-        let mut st = self.conn.prepare(
-            "SELECT id, path, path_hashed, file_hash, words_hash, volume, file_id, birth_ns, here,
-                    missed, size, mtime_ns, line_owner, line_confirmed, line_review, line_status,
-                    shown_under
-             FROM store.notes WHERE source = ?1 ORDER BY rowid",
-        )?;
+        let mut st = self.conn.prepare(RECORDS_SQL)?;
         let rows = st.query_map([source], |r| {
             let id: String = r.get(0)?;
             let hash: Vec<u8> = r.get(3)?;
@@ -1110,4 +1112,29 @@ fn index_row(
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_records_of_a_pass_are_read_without_a_sort() {
+        let conn = crate::db::open_memory().unwrap();
+        conn.execute_batch("ATTACH ':memory:' AS store").unwrap();
+        for (_, sql) in store::MIGRATIONS.steps {
+            let sql = sql.replace("CREATE TABLE ", "CREATE TABLE store.");
+            let sql = sql.replace("CREATE UNIQUE INDEX ", "CREATE UNIQUE INDEX store.");
+            let sql = sql.replace("CREATE INDEX ", "CREATE INDEX store.");
+            conn.execute_batch(&sql).unwrap();
+        }
+        let plan: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {RECORDS_SQL}"))
+            .unwrap()
+            .query_map([1], |r| r.get(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(plan, ["SCAN store.notes"]);
+    }
 }
