@@ -100,6 +100,6 @@ Chief of staff, 13 December: read further, with 4 windows; a right answer is wor
 | every window, first 3 | 3 | 6 |
 | every window, all 30 | 4 | 5 |
 
-The rule mends 2 of the 7 deep cases that fail today and adds no answer where there is none. It leaves 5 failing. Reading everything the reranker is handed mends only 1 more and gives a false answer on one more, so the number of notes and windows is not what holds it back. Where the other misses lie (not among the 30, scored low on the right window, or outranked) was not broken down. Under the ruling's condition the work stops here.
+The rule mends 2 of the 7 deep cases that fail today and adds no answer where there is none. It leaves 5 failing. Reading everything the reranker is handed mends only 1 more and gives a false answer on one more, so the number of notes and windows is not what holds it back. Broken down, the 7 deep cases that fail today: 1 is never among the 30 (89th in the fused order); 3 are among them and score under the floor even on their best window; 3 would pass on a window, one of them outside the first 3. None is lost only by being outranked. Under the ruling's condition the work stops here: do not build this rule.
 
 The first 29 cases, for comparison: guard 4/5 to 5/5, test set 18/24 unchanged.
