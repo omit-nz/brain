@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ci=.github/workflows/ci.yml
 
+grep -qx '  pull_request:' "$ci" || { echo "ci.yml does not run on pull_request" >&2; exit 1; }
 grep -qx '  merge_group:' "$ci" || { echo "ci.yml does not run on merge_group" >&2; exit 1; }
 
 # A push to the queue's branch must not share a group with its merge_group run, or one cancels the other.
@@ -24,4 +25,9 @@ grep -q 'os: \[macos-15, ubuntu-24.04, windows-2025\]' "$ci" || { echo "the test
 
 # The title check needs a pull request's title, so it is that event's alone.
 grep -q "if: github.event_name == 'pull_request'" "$ci" || { echo "the title check is not held to pull_request" >&2; exit 1; }
+
+# A bare `push:` runs the whole matrix a second time for every commit on a pull request's branch
+# and for the queue's own branch; the pull_request and merge_group runs already cover them.
+awk '/^on:/{on=1;next} /^[a-z]/{on=0} on' "$ci" | grep -A1 -x '  push:' | grep -qx '    branches: \[main\]' \
+  || { echo "ci.yml runs on push to any branch, not main alone" >&2; exit 1; }
 echo ok

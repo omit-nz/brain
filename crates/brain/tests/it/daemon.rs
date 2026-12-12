@@ -308,6 +308,108 @@ fn hidden_folders_do_not_wake_it() {
     d.wait_for_passes(settled + 1);
 }
 
+/// A debounce longer than the latency target would hide every other saving. The best of several
+/// saves, so a busy machine slows some and fails none: a debounce of 500 ms fails all of them.
+#[test]
+fn a_save_is_heard_without_a_long_debounce() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::watching(&h);
+    d.settled();
+    let store = rusqlite::Connection::open(h.store_db()).unwrap();
+    let held = |path: &str| {
+        store
+            .query_row("SELECT count(*) FROM notes WHERE path = ?1", [path], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+            == 1
+    };
+    let quickest = (0..10)
+        .map(|n| {
+            let path = format!("n{n}.md");
+            let saved = Instant::now();
+            h.put(&path, "a save");
+            while !held(&path) {
+                assert!(saved.elapsed() < LIMIT, "{}", d.stderr());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let took = saved.elapsed();
+            std::thread::sleep(Duration::from_millis(200));
+            took
+        })
+        .min()
+        .unwrap();
+    assert!(quickest < Duration::from_millis(400), "{quickest:?}");
+}
+
+/// Editors that empty a note before writing it, or move it aside first, are read halfway by a
+/// pass when the two steps are further apart than the debounce. The second step puts it right.
+#[test]
+fn a_note_saved_in_two_steps_ends_up_whole() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", &note_with_id(1, "first words"));
+    let d = Daemon::watching(&h);
+    d.settled();
+    let apart = || std::thread::sleep(Duration::from_millis(200));
+    h.put("a.md", "");
+    apart();
+    h.put("a.md", &note_with_id(1, "emptied then written"));
+    until(
+        "the written note",
+        || found(&h, "emptied then written") == vec!["a.md"],
+        || d.stderr(),
+    );
+    fs::rename(h.vault.path().join("a.md"), h.vault.path().join("a.md~")).unwrap();
+    apart();
+    h.put("a.md", &note_with_id(1, "moved aside then written"));
+    until(
+        "the note written back",
+        || found(&h, "moved aside then written") == vec!["a.md"],
+        || d.stderr(),
+    );
+    assert_eq!(notes(&h), 1);
+}
+
+/// A first miss is called gone by the next pass, which another file's save must not bring at
+/// once: gone is not undone by the note coming back.
+#[test]
+fn a_note_put_back_just_after_a_miss_is_not_called_gone() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", &note_with_id(1, "kept words"));
+    // A hold far longer than the test takes to put the note back, however slow the machine.
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_BACKSTOP_MS", "600000"),
+            ("BRAIN_TEST_MISSED_HOLD_MS", "5000"),
+        ],
+    );
+    d.settled();
+    let before = d.passes();
+    fs::rename(h.vault.path().join("a.md"), h.vault.path().join("a.md~")).unwrap();
+    d.wait_for_passes(before + 1);
+    h.put("b.md", &note_with_id(2, "another save"));
+    std::thread::sleep(Duration::from_millis(200));
+    fs::rename(h.vault.path().join("a.md~"), h.vault.path().join("a.md")).unwrap();
+    until(
+        "both notes",
+        || found(&h, "kept words") == vec!["a.md"] && found(&h, "another save") == vec!["b.md"],
+        || d.stderr(),
+    );
+    let gone: i64 = rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM history WHERE what = 'gone'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(gone, 0, "{}", d.stderr());
+}
+
 #[test]
 fn the_watcher_does_not_walk_a_linked_folder() {
     let h = Home::new();
@@ -344,7 +446,12 @@ fn the_daemon_writes_no_id_into_a_note() {
     let plain = "a note with no id\n";
     h.put("plain.md", plain);
     d.wait_for_passes(2);
-    assert_eq!(found(&h, "plain"), ["plain.md"], "searchable without an id");
+    // A pass can catch the file made and not yet written; the next one has it.
+    until(
+        "searchable without an id",
+        || found(&h, "plain") == ["plain.md"],
+        || d.stderr(),
+    );
     std::thread::sleep(Duration::from_secs(8));
     assert_eq!(
         fs::read_to_string(h.vault.path().join("plain.md")).unwrap(),
