@@ -599,15 +599,17 @@ fn serve(
         if due {
             // The watch first, then the pass: what was saved before is found by the pass, what
             // comes after is heard by the watch.
+            // Not while the folder is away: there is nothing to watch, and nothing to say of it.
             let mut opened = false;
-            let up = watch
-                .ensure(|| {
-                    opened = true;
-                    open_watch(&vault.root, tx.clone())
-                })
-                .is_some();
+            let up = !away
+                && watch
+                    .ensure(|| {
+                        opened = true;
+                        open_watch(&vault.root, tx.clone())
+                    })
+                    .is_some();
             let was_open = up && !opened;
-            let heard = std::mem::take(&mut heard);
+            let led_by_event = std::mem::take(&mut heard);
             let started = Instant::now();
             // A folder that is away is sought above and waited for: there is nothing to pass over.
             match (!away).then(|| idx.reindex(&vault, clock.now())) {
@@ -657,7 +659,7 @@ fn serve(
                     // A pass found notes no event reported: the watch is dead or was slow. A new
                     // one costs nothing, and the pass after it, which is no routine one, finds
                     // what was saved while it opened.
-                    if found && !heard && was_open {
+                    if found && !led_by_event && was_open {
                         eprintln!(
                             "{}",
                             terminal(
@@ -843,8 +845,7 @@ fn serve(
         let mut events = Vec::new();
         match rx.recv_timeout(wait) {
             Ok(event) => events.push(event),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => {}
+            Err(_) => {}
         }
         events.extend(rx.try_iter());
         if deaf_watch() {
