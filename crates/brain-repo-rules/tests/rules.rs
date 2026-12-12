@@ -894,7 +894,7 @@ fn the_readme_says_what_stage_brain_is_at() {
 
 /// A release's notes are written from its pull requests, a step that cannot be passed over sees
 /// its body hold them, and no job publishes it: that waits for the signed package to be checked.
-fn published_with_notes(workflow: &str) -> Result<(), String> {
+fn drafted_with_notes(workflow: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
     let steps = |job: &str| {
         docs[0]["jobs"][job]["steps"]
@@ -915,7 +915,11 @@ fn published_with_notes(workflow: &str) -> Result<(), String> {
     }
     if !drafted
         .iter()
-        .any(|l| l.starts_with("gh release create ") && l.contains("$notes\""))
+        .any(|l| {
+            l.starts_with("gh release create ")
+                && l.contains(" --draft ")
+                && l.contains("$notes\"")
+        })
     {
         return Err("the draft is not given the notes".into());
     }
@@ -1088,9 +1092,9 @@ fn a_release_that_skips_the_shipped_step_check_is_found() {
 }
 
 #[test]
-fn a_release_is_published_with_notes() {
+fn a_release_is_drafted_with_notes() {
     let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
-    assert_eq!(published_with_notes(&workflow), Ok(()));
+    assert_eq!(drafted_with_notes(&workflow), Ok(()));
 }
 
 #[test]
@@ -1102,18 +1106,19 @@ fn a_release_published_without_notes_is_found() {
     for (from, to) in [
         ("notes=$(scripts/release-notes.sh write ", "notes=$(echo "),
         ("$notes\" dist/*", "\" dist/*"),
+        (" --draft --verify-tag", " --verify-tag"),
         (check, "run: 'true'"),
         (check, ignored.as_str()),
         (check, passed_over.as_str()),
     ] {
         assert!(workflow.contains(from), "nothing to plant on: {from}");
         let planted = workflow.replace(from, to);
-        assert!(published_with_notes(&planted).is_err(), "{to} passed");
+        assert!(drafted_with_notes(&planted).is_err(), "{to} passed");
     }
     let publishing = format!(
         "{workflow}      - run: gh release edit \"$GITHUB_REF_NAME\" --draft=false --prerelease\n"
     );
-    assert!(published_with_notes(&publishing).is_err(), "a publish step passed");
+    assert!(drafted_with_notes(&publishing).is_err(), "a publish step passed");
 }
 
 /// The limits in `page` that no test pins: a bullet naming none in its closing brackets, and a

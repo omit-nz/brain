@@ -79,8 +79,10 @@ jobs:
   upgrade:
     needs: build
     runs-on: ubuntu-24.04
+    # write, only so a release taken back to a draft can still be downloaded: the fix that
+    # follows it must start on its data folder too.
     permissions:
-      contents: read
+      contents: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -90,13 +92,17 @@ jobs:
         with:
           name: archive-ubuntu-24.04
           path: new
-      - name: Start it on the last release's data folder
+      # The token stays with the download: neither brain runs with it.
+      - name: The last release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           previous=$(scripts/semver.sh previous)
           gh release download "$previous" --pattern "*-x86_64-unknown-linux-gnu.tar.gz" --dir old
+      - name: Start it on the last release's data folder
+        run: |
+          set -euo pipefail
           mkdir a b
           tar -xzf old/*.tar.gz -C a
           tar -xzf new/*.tar.gz -C b

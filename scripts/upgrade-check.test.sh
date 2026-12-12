@@ -25,20 +25,37 @@ expect() {
   fi
 }
 
+ok='1 embedded, 0 failed, 0 pending'
+kept='  "id": "a1",'
+# candidate <name> <what index does> <what status does> <what search prints>
+candidate() {
+  brain "$1" "[ -f \"\$BRAIN_HOME/made\" ] || exit 1
+case \$1 in
+index) touch \"\$BRAIN_HOME/indexed\"; $2 ;;
+status) $3 ;;
+search) [ -f \"\$BRAIN_HOME/indexed\" ] && echo '$4' ;;
+esac"
+}
+
 # shellcheck disable=SC2016
-brain released '[ "$1" = index ] && touch "$BRAIN_HOME/made"; exit 0'
-# shellcheck disable=SC2016
-brain good '[ -f "$BRAIN_HOME/made" ] || exit 1
-[ "$1" = search ] && echo spare-key.md; exit 0'
-# shellcheck disable=SC2016
-brain refuses '[ "$1" = index ] && { echo "awaits an upgrade" >&2; exit 1; }; exit 0'
-# shellcheck disable=SC2016
-brain forgets '[ "$1" = search ] && echo "no notes"; exit 0'
+brain released 'case $1 in
+index) touch "$BRAIN_HOME/made" ;;
+search) echo "  \"id\": \"a1\"," ;;
+esac'
+candidate good "echo '$ok'" true "$kept"
+candidate refuses "echo 'awaits an upgrade' >&2; exit 1" true "$kept"
+candidate unembedded "echo 'embeddings skipped'" true "$kept"
+candidate no_status "echo '$ok'" 'exit 1' "$kept"
+candidate anew "echo '$ok'" true '  "id": "b2",'
+candidate forgets "echo '$ok'" true 'no notes'
 
 expect 0 "a candidate that opens the folder passes" good
 expect 1 "a candidate that refuses the folder fails" refuses
+expect 1 "a candidate that cannot embed fails" unembedded
+expect 1 "a candidate whose status fails fails" no_status
+expect 1 "a candidate that reads the folder anew fails" anew
+grep -q "did not keep the release's record" "$work/out" || { echo "FAIL: the new record is not said"; failures=1; }
 expect 1 "a candidate that loses the note fails" forgets
-grep -q "does not find the note" "$work/out" || { echo "FAIL: the lost note is not said"; failures=1; }
 
 [ "$failures" = 0 ] && echo "upgrade-check.test.sh: ok"
 exit "$failures"
