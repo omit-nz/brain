@@ -53,6 +53,9 @@ const RETRY: Duration = Duration::from_secs(6);
 /// rename) is one pass. It counts from the first event and never waits for quiet: a longer one
 /// only delays every save. What a pass catches halfway, the event of the next step puts right.
 const DEBOUNCE: Duration = Duration::from_millis(50);
+/// After a pass first misses a note, the next one, which would call it gone and purge it, waits
+/// this long: a sync or an editor putting it back must not lose to another file being saved.
+const MISSED_HOLD: Duration = Duration::from_secs(1);
 const EMBED_BATCH: usize = 32;
 const RECHECK_EVERY: Duration = Duration::from_secs(3600);
 const SEND_EVERY: Duration = Duration::from_secs(3600);
@@ -693,6 +696,10 @@ fn serve(
                         next = Instant::now();
                     }
                     changed |= r.added + r.changed + r.removed > 0;
+                    // Events wait in the channel meanwhile.
+                    if r.removed > 0 {
+                        std::thread::sleep(MISSED_HOLD);
+                    }
                 }
                 Some(Err(e)) => {
                     passes += 1;

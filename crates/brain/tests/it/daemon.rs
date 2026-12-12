@@ -316,12 +316,21 @@ fn a_save_is_heard_without_a_long_debounce() {
     h.init();
     let d = Daemon::watching(&h);
     d.settled();
+    let store = rusqlite::Connection::open(h.store_db()).unwrap();
+    let held = |path: &str| {
+        store
+            .query_row("SELECT count(*) FROM notes WHERE path = ?1", [path], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+            == 1
+    };
     let quickest = (0..10)
         .map(|n| {
-            let before = d.passes();
+            let path = format!("n{n}.md");
             let saved = Instant::now();
-            h.put(&format!("n{n}.md"), "a save");
-            while d.passes() == before {
+            h.put(&path, "a save");
+            while !held(&path) {
                 assert!(saved.elapsed() < LIMIT, "{}", d.stderr());
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -363,6 +372,39 @@ fn a_note_saved_in_two_steps_ends_up_whole() {
     assert_eq!(notes(&h), 1);
 }
 
+/// A first miss is called gone by the next pass, which another file's save must not bring at
+/// once: gone is not undone by the note coming back.
+#[test]
+fn a_note_put_back_just_after_a_miss_is_not_called_gone() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", &note_with_id(1, "kept words"));
+    let d = Daemon::watching(&h);
+    d.settled();
+    let before = d.passes();
+    fs::rename(h.vault.path().join("a.md"), h.vault.path().join("a.md~")).unwrap();
+    while d.passes() == before {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.put("b.md", &note_with_id(2, "another save"));
+    std::thread::sleep(Duration::from_millis(200));
+    fs::rename(h.vault.path().join("a.md~"), h.vault.path().join("a.md")).unwrap();
+    until(
+        "both notes",
+        || found(&h, "kept words") == vec!["a.md"] && found(&h, "another save") == vec!["b.md"],
+        || d.stderr(),
+    );
+    let gone: i64 = rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM history WHERE what = 'gone'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(gone, 0, "{}", d.stderr());
+}
+
 #[test]
 fn the_watcher_does_not_walk_a_linked_folder() {
     let h = Home::new();
@@ -399,7 +441,12 @@ fn the_daemon_writes_no_id_into_a_note() {
     let plain = "a note with no id\n";
     h.put("plain.md", plain);
     d.wait_for_passes(2);
-    assert_eq!(found(&h, "plain"), ["plain.md"], "searchable without an id");
+    // A pass can catch the file made and not yet written; the next one has it.
+    until(
+        "searchable without an id",
+        || found(&h, "plain") == ["plain.md"],
+        || d.stderr(),
+    );
     std::thread::sleep(Duration::from_secs(8));
     assert_eq!(
         fs::read_to_string(h.vault.path().join("plain.md")).unwrap(),
