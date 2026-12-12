@@ -143,12 +143,12 @@ pub fn ready_with(
         for migrations in &cache {
             drop(db::open(&at(files::CACHE), migrations, Durability::Normal)?);
         }
-        // What was fenced while no writer ran, or by a run cut short.
-        sessions::Sessions::open(data, now, env!("CARGO_PKG_VERSION"))?.reconcile()?;
     } else {
         up.get_or_insert_with(Upgraded::default).vectors_kept =
             build_index(data, vault, now, &cache[1..], extra_cache)?;
     }
+    // What was fenced while no writer ran, by a run cut short or during a rebuild.
+    sessions::Sessions::open(data, now, env!("CARGO_PKG_VERSION"))?.recheck()?;
     // The folder's mark, once the store has its name: a vault with none is marked from its row.
     mark_unmarked(data, vault)?;
     // U4. Best effort: on Windows a release before the store that still has it open keeps it.
@@ -442,6 +442,12 @@ fn build_index(
             carry(&from, &idx.conn)?;
         }
         if db::has_table(&from, "session_exchanges")? {
+            // A step added since the old file was written is run on it first.
+            drop(db::open(
+                &data.join(files::CACHE),
+                sessions::CACHE_SESSIONS_MIGRATIONS,
+                Durability::Normal,
+            )?);
             sessions::carry(&idx.conn, &data.join(files::CACHE))?;
         }
     }
@@ -452,8 +458,7 @@ fn build_index(
         Durability::Full,
         std::time::Duration::from_millis(db::BUSY_MS),
     )?;
-    sessions::mirror(&mut idx.conn, &truth)?;
-    sessions::mark(&idx.conn)?;
+    sessions::mirror(&mut idx.conn, &truth, true)?;
     drop(truth);
     if let Some(model) = model {
         idx.take_vectors(data, &model)?;

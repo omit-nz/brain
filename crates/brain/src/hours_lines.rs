@@ -202,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn hours_never_creates_the_session_store() {
+    fn hours_never_records_a_session_choice() {
         let h = Home::new();
         assert_eq!(h.pass().0, UNPLACED);
         let switch = crate::sessions::recorded(&h.dirs)

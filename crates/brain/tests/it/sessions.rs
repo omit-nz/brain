@@ -163,6 +163,30 @@ fn a_pass_reads_no_session_until_switched_on() {
     assert!(found(&h, "celadon").contains("top shelf"));
 }
 
+/// The copy of the fences beside the words is written again by every pass, so one a write could
+/// not reach is not left behind.
+#[test]
+fn a_pass_writes_the_fence_copy_again() {
+    let h = ready();
+    let kiln = work("kiln");
+    h.run(&["transcripts", "skip", &kiln]);
+    let cache =
+        rusqlite::Connection::open(h.home.path().join("data").join(brain_index::files::CACHE))
+            .unwrap();
+    let skips = || -> i64 {
+        cache
+            .query_row("SELECT count(*) FROM fence_session_skips", [], |r| r.get(0))
+            .unwrap()
+    };
+    let held = skips();
+    assert!(held > 0);
+    cache
+        .execute("DELETE FROM fence_session_skips", [])
+        .unwrap();
+    h.run(&["transcripts", "run"]);
+    assert_eq!(skips(), held);
+}
+
 #[test]
 fn a_session_is_read_while_it_is_worked_in() {
     let h = ready();

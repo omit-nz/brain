@@ -829,7 +829,7 @@ fn old_daemon_refuses_typed_store() {
 
 /// A store a person has never switched on is none, and looking makes nothing.
 #[test]
-fn hours_never_switches_sessions_on() {
+fn looking_for_a_store_nobody_switched_on_makes_nothing() {
     let none = tempfile::tempdir().unwrap();
     assert!(
         Sessions::open_existing(none.path(), at(28), "1")
@@ -932,41 +932,39 @@ fn a_delete_leaves_no_byte_in_cache_brain_or_copies() {
     assert_eq!(t.texts("unrelated").len(), 1);
 }
 
-/// A fence that reached `brain.db` with no mirror written leaves the mirror marked incomplete,
-/// and the next look puts it right.
+/// The process a cut delete runs in; it does nothing unless a test starts it.
 #[test]
-fn a_crash_between_the_fence_commit_and_the_mirror_leaves_it_incomplete() {
+fn the_cut_delete_child() {
     if let Ok(data) = std::env::var("BRAIN_TEST_FENCE_CRASH") {
         let mut s = Sessions::open(Path::new(&data), at(28), "1").unwrap();
         s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
             .unwrap();
-        return;
     }
-    let mut t = Store::new();
-    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
-    assert!(mirror_complete(t.dir.path()));
+}
+
+/// Deletes `s1` from the store at `data` in a process that dies once `brain.db` has the fence.
+fn cut_delete(data: &Path) {
     let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "sessions::a_crash_between_the_fence_commit_and_the_mirror_leaves_it_incomplete",
-            "--exact",
-        ])
-        .env("BRAIN_TEST_FENCE_CRASH", t.path())
+        .args(["sessions::the_cut_delete_child", "--exact"])
+        .env("BRAIN_TEST_FENCE_CRASH", data)
         .env("BRAIN_TEST_ABORT_AT", "fence-committed")
         .status()
         .unwrap();
     assert!(!status.success(), "the child did not stop at the gate");
+}
+
+/// A fence that reached `brain.db` with no mirror written leaves the mirror marked incomplete,
+/// and the next open puts it right before anything is searched.
+#[test]
+fn a_cut_delete_is_finished_at_the_next_open() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    assert!(mirror_complete(t.dir.path()));
+    cut_delete(t.dir.path());
     let data = t.path();
     assert!(!mirror_complete(&data));
-    assert_eq!(
-        count(
-            &data,
-            files::BRAIN,
-            "SELECT count(*) FROM session_tombstones WHERE kind = 'session'"
-        ),
-        1
-    );
-    let mut again = Sessions::open(&data, at(28), "1").unwrap();
-    assert_eq!(again.reconcile().unwrap().exchanges, 1);
+    let again = Sessions::open(&data, at(28), "1").unwrap();
+    assert!(again.search("glaze", 10, false, None).unwrap().is_empty());
     assert!(mirror_complete(&data));
     assert_eq!(
         count(
@@ -976,6 +974,212 @@ fn a_crash_between_the_fence_commit_and_the_mirror_leaves_it_incomplete() {
         ),
         1
     );
+}
+
+const ASIDE: &str = "transcripts-set-aside-2026-11-20.db";
+
+/// `u1` of `s1` both set aside and held again, then deleted by a run cut short.
+fn cut_delete_over_a_set_aside_store() -> Store {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let aside = t.path().join(ASIDE);
+    t.s.set_aside(&aside).unwrap();
+    t.s.set_switch(Switch::On).unwrap();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    cut_delete(t.dir.path());
+    t
+}
+
+fn decline(data: &Path) -> anyhow::Result<()> {
+    let held = store::Store::open(data)?;
+    let name = Name::new("Sam Potter").unwrap();
+    note_decline(&held, &[name], Scope::Record, Source::Told, "", at(28))
+}
+
+/// A no heard after a cut delete does not mark as done the scrub that delete still owes.
+#[test]
+fn a_decline_after_a_cut_delete_leaves_the_scrub_owed() {
+    let t = cut_delete_over_a_set_aside_store();
+    decline(t.dir.path()).unwrap();
+    assert!(!mirror_complete(t.dir.path()));
+    Sessions::open(t.dir.path(), at(28), "1").unwrap();
+    assert_eq!(
+        count(&t.path(), ASIDE, "SELECT count(*) FROM session_exchanges"),
+        0
+    );
+}
+
+fn facts(data: &Path) -> i64 {
+    count(data, files::BRAIN, "SELECT count(*) FROM person_facts")
+}
+
+#[test]
+fn a_no_is_kept_while_the_cache_is_locked() {
+    let t = Store::new();
+    let data = t.path();
+    let held = sql(&data, files::CACHE);
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    decline(&data).unwrap();
+    assert_eq!(facts(&data), 1);
+    held.execute_batch("ROLLBACK").unwrap();
+    Sessions::open(&data, at(28), "1")
+        .unwrap()
+        .reconcile()
+        .unwrap();
+    assert_eq!(
+        count(
+            &data,
+            files::CACHE,
+            "SELECT count(*) FROM fence_declined_people"
+        ),
+        1
+    );
+}
+
+#[test]
+fn a_no_is_kept_over_a_cache_that_cannot_be_read() {
+    let t = Store::new();
+    let data = t.path();
+    drop(t.s);
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(data.join(format!("{}{end}", files::CACHE)));
+    }
+    fs::write(
+        data.join(files::CACHE),
+        "not a database, but long enough to be read as one",
+    )
+    .unwrap();
+    decline(&data).unwrap();
+    assert_eq!(facts(&data), 1);
+}
+
+/// Whether `run`, started while `brain.db`'s write lock is held elsewhere, leaves the mirror's
+/// mark as it finds it until the lock is let go.
+fn waits_for_the_truth(data: &Path, run: impl FnOnce(&mut Sessions) + Send) {
+    let mut s = Sessions::open(data, at(28), "1").unwrap();
+    let before = mirror_complete(data);
+    let held = sql(data, files::BRAIN);
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(move || run(&mut s));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert_eq!(mirror_complete(data), before);
+        held.execute_batch("ROLLBACK").unwrap();
+        running.join().unwrap();
+    });
+}
+
+/// Unmarking before the lock is had leaves a gap in which a reconcile marks the old truth.
+#[test]
+fn a_fence_change_waits_before_it_unmarks() {
+    let t = Store::new();
+    waits_for_the_truth(t.dir.path(), |s| s.set_paused(true).unwrap());
+}
+
+#[test]
+fn a_reconcile_waits_for_a_fence_change() {
+    let t = Store::new();
+    let data = t.path();
+    // Opened before the mark goes, so the open does not mark it again.
+    let mut s = Sessions::open(&data, at(28), "1").unwrap();
+    let held = sql(&data, files::BRAIN);
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    sql(&data, files::CACHE)
+        .execute(
+            "DELETE FROM fence_meta WHERE key = 'fence_mirror_complete'",
+            [],
+        )
+        .unwrap();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(move || s.reconcile().unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!mirror_complete(&data));
+        held.execute_batch("ROLLBACK").unwrap();
+        running.join().unwrap();
+    });
+}
+
+/// A kept file the scrub fails on stops nothing else: the live words and their log go, and the
+/// mirror stays marked until the file can be done.
+#[test]
+fn a_kept_file_that_cannot_be_scrubbed_does_not_stop_a_delete() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "the qzvx7word shelf")]);
+    let archive = t.path().join(files::LEGACY_ARCHIVE);
+    fs::create_dir(&archive).unwrap();
+    let odd = archive.join("odd.db");
+    Connection::open(&odd)
+        .unwrap()
+        .execute_batch("CREATE TABLE exchanges(x); CREATE TABLE records(x)")
+        .unwrap();
+    // Another reader keeps the log from being dropped on close.
+    let _open = Sessions::open(t.dir.path(), at(28), "1").unwrap();
+    let gone =
+        t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+            .unwrap();
+    assert_eq!(gone.exchanges, 1);
+    assert!(!t.holds("qzvx7word"), "the words are still on disk");
+    assert!(!mirror_complete(t.dir.path()));
+    t.s.skip(Path::new("/work/shed")).unwrap();
+    fs::remove_file(&odd).unwrap();
+    t.s.reconcile().unwrap();
+    assert!(mirror_complete(t.dir.path()));
+}
+
+/// A copy of a session held only in a store set aside goes with the session it copied, and is
+/// not read again.
+#[test]
+fn a_delete_takes_a_fork_copy_set_aside_before() {
+    let mut t = Store::new();
+    t.take("fork.jsonl", vec![ex("u1", "s2", 20, "glaze shelf")]);
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let aside = t.path().join(ASIDE);
+    t.s.set_aside(&aside).unwrap();
+    t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+        .unwrap();
+    assert_eq!(
+        count(&t.path(), ASIDE, "SELECT count(*) FROM session_exchanges"),
+        0
+    );
+    t.s.set_switch(Switch::On).unwrap();
+    assert_eq!(
+        t.take("fork.jsonl", vec![ex("u1", "s2", 20, "glaze shelf")]),
+        Taken::Read {
+            stored: 0,
+            refused: 1
+        }
+    );
+}
+
+#[test]
+fn the_cut_set_aside_child() {
+    if let Ok(data) = std::env::var("BRAIN_TEST_ASIDE_CRASH") {
+        let data = Path::new(&data);
+        let mut s = Sessions::open(data, at(28), "1").unwrap();
+        s.set_aside(&data.join(ASIDE)).unwrap();
+    }
+}
+
+/// The copy is committed before the words are taken, so a cut leaves them in at least one of
+/// the two, and setting aside again finishes.
+#[test]
+fn a_set_aside_cut_after_the_copy_finishes_when_run_again() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["sessions::the_cut_set_aside_child", "--exact"])
+        .env("BRAIN_TEST_ASIDE_CRASH", t.path())
+        .env("BRAIN_TEST_ABORT_AT", "set-aside-copied")
+        .status()
+        .unwrap();
+    assert!(!status.success(), "the child did not stop at the gate");
+    let held = "SELECT count(*) FROM session_exchanges";
+    assert_eq!(count(&t.path(), files::CACHE, held), 1);
+    assert_eq!(count(&t.path(), ASIDE, held), 1);
+    let aside = t.path().join(ASIDE);
+    t.s.set_aside(&aside).unwrap();
+    assert_eq!(count(&t.path(), files::CACHE, held), 0);
+    assert_eq!(count(&t.path(), ASIDE, held), 1);
 }
 
 #[test]

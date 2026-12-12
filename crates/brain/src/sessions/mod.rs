@@ -218,6 +218,8 @@ pub fn pass(
 ) -> anyhow::Result<Passed> {
     let mut store = open(dirs, now)?;
     store.prune(now)?;
+    // Each pass writes the copy of the fences again, for a change that could not reach it.
+    store.reconcile()?;
     let settings = store.settings()?;
     let mut out = Passed::default();
     // Whether or not reading is on: the file may be gone by the time it is.

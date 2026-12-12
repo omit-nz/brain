@@ -1597,3 +1597,49 @@ fn a_rebuilt_cache_keeps_the_sessions_and_nothing_deleted() {
     upgrade(&f);
     assert_eq!(f.fts("alpha"), ["a.md"]);
 }
+
+/// A rebuild does not mark as done the scrub a cut delete still owes a store set aside, and a
+/// kept file that cannot be scrubbed does not stop the start.
+#[test]
+fn a_rebuild_scrubs_what_is_set_aside_before_marking_the_mirror() {
+    use brain_index::sessions::{CACHE_SESSIONS_MIGRATIONS, Sessions};
+
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    upgrade(&f);
+    let aside = data_file(&f, "transcripts-set-aside-2026-11-20.db");
+    drop(db::open(&aside, CACHE_SESSIONS_MIGRATIONS, db::Durability::Full).unwrap());
+    rusqlite::Connection::open(&aside)
+        .unwrap()
+        .execute(
+            "INSERT INTO session_exchanges(uuid, session, at, until, agent, typed, text)
+             VALUES ('u1', 's1', 1, 1, 0, 0, 'glaze shelf')",
+            [],
+        )
+        .unwrap();
+    rusqlite::Connection::open(data_file(&f, files::BRAIN))
+        .unwrap()
+        .execute(
+            "INSERT INTO session_tombstones(kind, value, made) VALUES ('session', 's1', 1)",
+            [],
+        )
+        .unwrap();
+    let archive = data_file(&f, files::LEGACY_ARCHIVE);
+    fs::create_dir(&archive).unwrap();
+    let odd = archive.join("odd.db");
+    rusqlite::Connection::open(&odd)
+        .unwrap()
+        .execute_batch("CREATE TABLE exchanges(x); CREATE TABLE records(x)")
+        .unwrap();
+    f.sql()
+        .execute("DELETE FROM meta WHERE key = 'index_ready'", [])
+        .unwrap();
+    upgrade(&f);
+    fs::remove_file(&odd).unwrap();
+    Sessions::open(f.data.path(), crate::now(), "1").unwrap();
+    let held: i64 = rusqlite::Connection::open(&aside)
+        .unwrap()
+        .query_row("SELECT count(*) FROM session_exchanges", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held, 0);
+}

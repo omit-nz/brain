@@ -22,7 +22,7 @@ use rusqlite::{
 pub use crate::db::Newer;
 use crate::reindex::abort_at;
 use crate::search::{every_word, is_topic};
-use crate::{RERANK_FLOOR, db, files, scrub, store};
+use crate::{RERANK_FLOOR, db, files, scrub};
 
 /// The session steps of brain 0.9.0's own file, frozen as that release shipped them.
 pub const LEGACY_SESSIONS_MIGRATIONS: &db::Migrations = &db::Migrations {
@@ -199,7 +199,7 @@ pub struct Sessions {
 
 impl Sessions {
     /// The store in `data`, which only a writer's start makes: before that it is
-    /// `store::Updating`. Opened by another `version` of brain, whose rule may know more keys, it
+    /// `crate::store::Updating`. Opened by another `version` of brain, whose rule may know more keys, it
     /// first drops what now looks like holding one.
     pub fn open(data: &Path, now: Timestamp, version: &str) -> anyhow::Result<Sessions> {
         let mut sessions = Sessions {
@@ -210,6 +210,10 @@ impl Sessions {
         };
         if meta(&sessions.truth, "brain")?.as_deref() != Some(version) {
             sessions.scrub(version)?;
+        }
+        // Nothing is read over a fence a run cut short never got beside the words.
+        if !marked(&sessions.conn)? {
+            sessions.reconcile()?;
         }
         Ok(sessions)
     }
@@ -308,55 +312,48 @@ impl Sessions {
         set_meta(&self.truth, "agents", flag(agents))
     }
 
-    /// Every change to what keeps a session from being read: the copy beside the words is marked
-    /// incomplete before `brain.db` commits and complete only once it holds the change, so a cut
-    /// between leaves it marked.
+    /// Every change to what keeps a session from being read. `brain.db`'s write lock is had
+    /// before the copy beside the words is marked incomplete, so no reconcile marks it again
+    /// over the fences as they stood, and a cut after the commit leaves it marked incomplete.
     fn fence(
         &mut self,
         change: impl FnOnce(&Connection) -> anyhow::Result<()>,
     ) -> anyhow::Result<Removed> {
-        unmark(&self.conn)?;
         let tx = write(&mut self.truth)?;
+        unmark(&self.conn)?;
         change(&tx)?;
         tx.commit()?;
         abort_at("fence-committed");
         self.reconcile()
     }
 
-    /// Brings `cache.db` to what `brain.db` says: its copy of the fences, and nothing they keep
-    /// out, here or in a store set aside or archived.
+    /// Looks over every exchange and kept store again, whatever the mark says: a writer's start
+    /// does, for a fence that reached `brain.db` some other way.
+    pub(crate) fn recheck(&mut self) -> anyhow::Result<()> {
+        self.fence(|_| Ok(()))?;
+        Ok(())
+    }
+
+    /// Brings `cache.db` to what `brain.db` says: its copy of the fences and, when that copy is
+    /// marked incomplete, nothing they keep out, here or in a store set aside or archived. A kept
+    /// file that cannot be scrubbed is said and leaves the mark off, so it is tried again.
     pub fn reconcile(&mut self) -> anyhow::Result<Removed> {
-        let changed = !marked(&self.conn)?;
-        let exchanges = mirror(&mut self.conn, &self.truth)?;
-        if changed {
-            self.scrub_kept()?;
+        // Held throughout, so what is mirrored is what stands when it is marked.
+        let truth = write(&mut self.truth)?;
+        let owed = !marked(&self.conn)?;
+        let exchanges = mirror(&mut self.conn, &truth, owed)?;
+        let mut log_kept = false;
+        if owed {
+            log_kept = !clear_log(&self.conn)?;
+            match scrub_kept(&self.data, &truth) {
+                Ok(()) => mark(&self.conn)?,
+                Err(e) => eprintln!("brain: {e:#}; it tries again at its next pass"),
+            }
         }
-        mark(&self.conn)?;
-        let log_kept = exchanges > 0 && !clear_log(&self.conn)?;
         Ok(Removed {
             exchanges,
             log_kept,
         })
-    }
-
-    /// Takes what is fenced out of the stores set aside and archived, under either of the names
-    /// their tables have had.
-    fn scrub_kept(&self) -> anyhow::Result<()> {
-        let refusals = Refusals::load(&self.truth, Timestamp::MIN)?;
-        if refusals.none(&self.truth)? {
-            return Ok(());
-        }
-        scrub::in_every_target(&self.data, |conn| {
-            let mut removed = 0;
-            for prefix in ["session_", ""] {
-                if db::has_table(conn, &format!("{prefix}exchanges"))? {
-                    let ids = refusals.kept_out(conn, &self.truth, prefix)?;
-                    removed += remove(conn, prefix, &ids)?;
-                }
-            }
-            Ok(removed)
-        })?;
-        Ok(())
     }
 
     /// Moves the words to a store of their own at `aside` and switches reading off; what was
@@ -369,13 +366,18 @@ impl Sessions {
         )?);
         self.set_switch(Switch::Off)?;
         db::attach(&self.conn, aside, "aside", CACHE_SESSIONS_MIGRATIONS)?;
+        // Two files are not committed as one: the copy is kept before the words are taken, and
+        // a run cut between copies over what it already has.
         let tx = write(&mut self.conn)?;
         for table in WORDS {
             tx.execute(
-                &format!("INSERT INTO aside.{table} SELECT * FROM main.{table}"),
+                &format!("INSERT OR IGNORE INTO aside.{table} SELECT * FROM main.{table}"),
                 [],
             )?;
         }
+        tx.commit()?;
+        abort_at("set-aside-copied");
+        let tx = write(&mut self.conn)?;
         for table in WORDS.iter().rev() {
             tx.execute(&format!("DELETE FROM main.{table}"), [])?;
         }
@@ -395,9 +397,10 @@ impl Sessions {
         read: &Parsed,
     ) -> anyhow::Result<Taken> {
         let now = self.now;
-        let tx = write(&mut self.conn)?;
         // Held until the words are in, so no command changes what keeps them out meanwhile.
+        // Had before `cache.db`'s, as every change to a fence has them.
         let truth = write(&mut self.truth)?;
+        let tx = write(&mut self.conn)?;
         let settings = settings(&truth)?;
         if settings.switch != Some(Switch::On) || settings.paused || settings.agents != read.agents
         {
@@ -593,6 +596,12 @@ impl Sessions {
             }
         }
         drop(held);
+        // A copy held only in a kept store is refused and scrubbed by its records too.
+        if let Which::Session(session) = which
+            && let Err(e) = kept_records(&self.data, session, &mut records)
+        {
+            eprintln!("brain: {e:#}");
+        }
         let made = now.as_millisecond();
         let removed = self.fence(|tx| {
             refuse_records(tx, &records, made)?;
@@ -722,6 +731,48 @@ impl Sessions {
     }
 }
 
+/// The names the word tables of a kept store have had.
+const PREFIXES: [&str; 2] = ["session_", ""];
+
+/// Takes what `truth` fences out of the stores set aside and archived.
+fn scrub_kept(data: &Path, truth: &Connection) -> anyhow::Result<()> {
+    let refusals = Refusals::load(truth, Timestamp::MIN)?;
+    if refusals.none(truth)? {
+        return Ok(());
+    }
+    scrub::in_every_target(data, |conn| {
+        let mut removed = 0;
+        for prefix in PREFIXES {
+            if db::has_table(conn, &format!("{prefix}exchanges"))? {
+                let ids = refusals.kept_out(conn, truth, prefix)?;
+                removed += remove(conn, prefix, &ids)?;
+            }
+        }
+        Ok(removed)
+    })?;
+    Ok(())
+}
+
+/// Adds to `records` those of every exchange a kept store saw under `session`.
+fn kept_records(data: &Path, session: &str, records: &mut BTreeSet<String>) -> anyhow::Result<()> {
+    scrub::in_every_target(data, |conn| {
+        for prefix in PREFIXES {
+            if !db::has_table(conn, &format!("{prefix}seen"))? {
+                continue;
+            }
+            let mut st = conn.prepare(&format!(
+                "SELECT r.record FROM {prefix}records r
+                 JOIN {prefix}seen s ON s.exchange = r.exchange WHERE s.session = ?1"
+            ))?;
+            for record in st.query_map([session], |r| r.get(0))? {
+                records.insert(record?);
+            }
+        }
+        Ok(0)
+    })?;
+    Ok(())
+}
+
 /// The word tables of `cache.db`, each before those that refer to it.
 const WORDS: [&str; 5] = [
     "session_exchanges",
@@ -784,25 +835,44 @@ pub fn skipped_in(data: &Path) -> anyhow::Result<Vec<PathBuf>> {
     skips(&truth(data)?)
 }
 
-/// Runs `change`, a change to `brain.db` of what keeps words from being read, between marking the
-/// copy beside the words incomplete and writing it whole. A `cache.db` not made yet has no copy to
-/// keep, and the next start writes one.
+/// How long a recorder's no waits for the copy beside the words, which the next pass writes
+/// whatever becomes of this try.
+const DOOR_BUSY: Duration = Duration::from_millis(100);
+
+/// Runs `change`, a change to `brain.db` of who may be recorded, and copies it beside the words.
+/// The copy never stops the change: a `cache.db` that is locked, unreadable or not made is left
+/// to the next reconcile. A change takes no words out, so it marks the copy complete only when it
+/// found it so.
 pub(crate) fn fenced<T>(
     data: &Path,
-    change: impl FnOnce() -> anyhow::Result<T>,
+    truth: &Connection,
+    change: impl FnOnce(&Connection) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
-    let kept = match cache(data) {
-        Ok(conn) => Some(conn),
-        Err(e) if e.is::<store::Updating>() => None,
-        Err(e) => return Err(e),
-    };
-    if let Some(conn) = &kept {
-        unmark(conn)?;
-    }
-    let out = change()?;
-    if let Some(mut conn) = kept {
-        mirror(&mut conn, &truth(data)?)?;
-        mark(&conn)?;
+    let tx = Transaction::new_unchecked(truth, TransactionBehavior::Immediate)?;
+    let cache = db::open_made(
+        data,
+        files::CACHE,
+        CACHE_SESSIONS_MIGRATIONS,
+        db::Durability::Normal,
+        DOOR_BUSY,
+    )
+    .ok();
+    let was_complete = cache.as_ref().is_some_and(|c| unmark(c).unwrap_or(false));
+    let out = change(&tx)?;
+    tx.commit()?;
+    if let Some(mut cache) = cache {
+        let copied = Transaction::new_unchecked(truth, TransactionBehavior::Immediate)
+            .map_err(anyhow::Error::from)
+            .and_then(|truth| {
+                mirror(&mut cache, &truth, false)?;
+                if was_complete {
+                    mark(&cache)?;
+                }
+                Ok(())
+            });
+        if let Err(e) = copied {
+            eprintln!("brain: {e:#}; the next pass copies it beside the words");
+        }
     }
     Ok(out)
 }
@@ -819,7 +889,7 @@ fn marked(cache: &Connection) -> anyhow::Result<bool> {
         == Some("1"))
 }
 
-pub(crate) fn mark(cache: &Connection) -> anyhow::Result<()> {
+fn mark(cache: &Connection) -> anyhow::Result<()> {
     cache.execute(
         "INSERT OR REPLACE INTO fence_meta(key, value) VALUES (?1, '1')",
         [MARK],
@@ -827,9 +897,9 @@ pub(crate) fn mark(cache: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn unmark(cache: &Connection) -> anyhow::Result<()> {
-    cache.execute("DELETE FROM fence_meta WHERE key = ?1", [MARK])?;
-    Ok(())
+/// Marks the copy incomplete, and says whether it was complete.
+fn unmark(cache: &Connection) -> anyhow::Result<bool> {
+    Ok(cache.execute("DELETE FROM fence_meta WHERE key = ?1", [MARK])? > 0)
 }
 
 /// What `brain.db` holds against reading, as the copy beside the words has it: table, the query
@@ -865,12 +935,21 @@ const FENCES: [(&str, &str); 7] = [
     ),
 ];
 
-/// Writes the fences of `truth` into `cache` and takes out what they keep out, in one
-/// transaction; says how many exchanges went. The mark of a whole copy is left to the caller.
-pub(crate) fn mirror(cache: &mut Connection, truth: &Connection) -> anyhow::Result<usize> {
+/// Writes the fences of `truth` into `cache` and, when `take_out`, removes what they keep out, in
+/// one transaction; says how many exchanges went. The mark of a whole copy is left to the caller.
+pub(crate) fn mirror(
+    cache: &mut Connection,
+    truth: &Connection,
+    take_out: bool,
+) -> anyhow::Result<usize> {
     let tx = write(cache)?;
     for (table, _) in FENCES.iter().rev() {
-        tx.execute(&format!("DELETE FROM {table} WHERE 1"), [])?;
+        // The mark is the caller's to keep or set.
+        let kept = match *table {
+            "fence_meta" => "key IS NOT ?1",
+            _ => "?1 IS NOT NULL",
+        };
+        tx.execute(&format!("DELETE FROM {table} WHERE {kept}"), [MARK])?;
     }
     for (table, query) in FENCES {
         let mut from = truth.prepare(query)?;
@@ -885,8 +964,11 @@ pub(crate) fn mirror(cache: &mut Connection, truth: &Connection) -> anyhow::Resu
             to.execute(params_from_iter(values))?;
         }
     }
-    let ids = Refusals::load(truth, Timestamp::MIN)?.kept_out(&tx, truth, "session_")?;
-    let removed = remove(&tx, "session_", &ids)?;
+    let mut removed = 0;
+    if take_out {
+        let ids = Refusals::load(truth, Timestamp::MIN)?.kept_out(&tx, truth, "session_")?;
+        removed = remove(&tx, "session_", &ids)?;
+    }
     tx.commit()?;
     Ok(removed)
 }

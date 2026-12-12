@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::str::FromStr;
 
 use jiff::Timestamp;
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use super::Name;
@@ -153,26 +153,25 @@ pub fn note_decline(
     evidence: &str,
     now: Timestamp,
 ) -> anyhow::Result<()> {
-    crate::sessions::fenced(&store.data, || {
-        write_decline(store, names, scope, source, evidence, now)
+    crate::sessions::fenced(&store.data, &store.conn, |tx| {
+        write_decline(tx, names, scope, source, evidence, now)
     })
 }
 
 fn write_decline(
-    store: &Store,
+    tx: &Connection,
     names: &[Name],
     scope: Scope,
     source: Source,
     evidence: &str,
     now: Timestamp,
 ) -> anyhow::Result<()> {
-    let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)?;
     let now = now.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let mut people = Vec::new();
     for name in names {
-        let found = people_named(&tx, name)?;
+        let found = people_named(tx, name)?;
         if found.is_empty() {
-            people.push(make(&tx, name, &now)?);
+            people.push(make(tx, name, &now)?);
         }
         people.extend(found);
     }
@@ -207,12 +206,11 @@ fn write_decline(
             ],
         )?;
     }
-    tx.commit()?;
     Ok(())
 }
 
 /// A person a source named, new to brain.
-fn make(tx: &Transaction, name: &Name, now: &str) -> rusqlite::Result<String> {
+fn make(tx: &Connection, name: &Name, now: &str) -> rusqlite::Result<String> {
     let id = Uuid::now_v7().to_string();
     tx.execute(
         "INSERT INTO people(id, display_name, kind, made_by, created_at)
