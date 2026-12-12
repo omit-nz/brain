@@ -153,6 +153,13 @@ Four tests lean on fixed waits or on an event arriving, and this change alters w
 - No change to search, ranking, embedding or the walk.
 - No in-memory copy of the records. Other processes write the store, and a cache would have to learn of it.
 
+## Argued and not taken
+
+Two adversarial reads before any code. What they found is above, except:
+
+- **A hand-written guard in place of `claim`.** It would be a second set of identity rules to keep in step with the first.
+- **Refusing a new file whose path differs only in case from a record's.** A case-only rename followed by an atomic rewrite, both unseen, ends the same under a full pass: a new note, and the old one missed.
+
 ## Open questions
 
 1. The gate here is p95 with embeddings off. The target was stated as 120 ms with neither. Must it hold with embeddings on? Then those three statements join this change (a partial index on the index database, no store migration).
