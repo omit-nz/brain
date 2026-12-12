@@ -536,6 +536,7 @@ pub(super) mod tests {
         assert!(err.contains("not a plain"), "{err}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_fifo_under_objects_is_refused_unread() {
         let f = Fixture::new();
@@ -754,6 +755,7 @@ pub(super) mod tests {
         assert!(err.contains("not a plain"), "{err}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_fifo_as_the_ref_is_refused_unread() {
         let f = Fixture::new();
@@ -786,6 +788,8 @@ pub(super) mod tests {
         let f = Fixture::new();
         let theirs = f.loose(&f.base);
         let bytes = fs::read(&theirs).unwrap();
+        // Git leaves a loose object read-only, which Windows will not rename over.
+        remove(&theirs).unwrap();
         put(
             &f.copy,
             &format!(".git/objects/{}/{}", &f.base[..2], &f.base[2..]),
