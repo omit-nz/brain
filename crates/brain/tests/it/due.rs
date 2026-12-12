@@ -377,7 +377,7 @@ fn a_lost_confirmation_is_named_for_seven_days() {
     );
     assert_eq!(h.json(&["status", "--json"])["lost"][0]["path"], "gate.md");
     let store =
-        rusqlite::Connection::open(h.home.path().join("data").join(brain_index::files::STORE))
+        rusqlite::Connection::open(h.home.path().join("data").join(brain_index::files::BRAIN))
             .unwrap();
     let eight = SystemClock.now() - jiff::SignedDuration::from_hours(24 * 8);
     store

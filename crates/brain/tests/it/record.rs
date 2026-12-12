@@ -32,7 +32,7 @@ pub(crate) fn old_home() -> Home {
     h.init();
     h.put("plan.md", &format!("---\nid: {ID}\n---\nthe quince plan\n"));
     let data = h.home.path().join("data");
-    for name in [files::STORE, files::MADE, files::INDEX] {
+    for name in [files::BRAIN, files::BRAIN_MADE, files::CACHE] {
         fs::remove_file(data.join(name)).unwrap();
     }
     let fixtures =
@@ -55,7 +55,7 @@ pub(crate) fn old_home() -> Home {
 /// Whether the store or the new index exists in the home's data folder.
 fn made_any(h: &Home) -> bool {
     let data = h.home.path().join("data");
-    data.join(files::STORE).exists() || data.join(files::INDEX).exists()
+    data.join(files::BRAIN).exists() || data.join(files::CACHE).exists()
 }
 
 #[test]
@@ -107,7 +107,7 @@ fn with_no_writer_running_brain_says_how_to_update() {
     let h = Home::new();
     h.init();
     let data = h.home.path().join("data");
-    for name in [files::STORE, files::MADE, files::INDEX] {
+    for name in [files::BRAIN, files::BRAIN_MADE, files::CACHE] {
         fs::remove_file(data.join(name)).unwrap();
     }
     let out = h.run(&["search", "x"]);
@@ -150,7 +150,7 @@ fn a_running_daemon_keeps_a_copy_of_the_store() {
     h.put("a.md", "alpha\n");
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
     d.wait_for_passes(1);
-    let copies = h.home.path().join("data").join(files::COPIES);
+    let copies = h.home.path().join("data").join(files::BRAIN_COPIES);
     until(
         "a copy of the store",
         || fs::read_dir(&copies).is_ok_and(|mut d| d.next().is_some()),
@@ -165,9 +165,9 @@ fn a_restored_store_is_said() {
     h.put("a.md", "alpha\n");
     h.run(&["index"]);
     let data = h.home.path().join("data");
-    let store = data.join(files::STORE);
-    fs::create_dir(data.join(files::COPIES)).unwrap();
-    let copy = data.join(files::COPIES).join("1.2026-11-30.db");
+    let store = data.join(files::BRAIN);
+    fs::create_dir(data.join(files::BRAIN_COPIES)).unwrap();
+    let copy = data.join(files::BRAIN_COPIES).join("1.2026-11-30.db");
     Connection::open(&store)
         .unwrap()
         .execute("VACUUM INTO ?1", [copy.to_str().unwrap()])
@@ -190,7 +190,7 @@ fn a_lost_store_with_no_copy_is_said() {
     h.init();
     h.put("a.md", "alpha\n");
     h.run(&["index"]);
-    let store = h.home.path().join("data").join(files::STORE);
+    let store = h.home.path().join("data").join(files::BRAIN);
     for end in ["", "-wal", "-shm"] {
         let _ = fs::remove_file(format!("{}{end}", store.display()));
     }
@@ -211,7 +211,7 @@ fn status_says_a_store_was_set_aside() {
     h.put("a.md", "alpha\n");
     h.run(&["index"]);
     let data = h.home.path().join("data");
-    let store = data.join(files::STORE);
+    let store = data.join(files::BRAIN);
     for end in ["-wal", "-shm"] {
         let _ = fs::remove_file(format!("{}{end}", store.display()));
     }
@@ -220,7 +220,7 @@ fn status_says_a_store_was_set_aside() {
     let name = fs::read_dir(&data)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .find(|n| n.starts_with("store.db.unreadable-"))
+        .find(|n| n.starts_with("brain.db.unreadable-"))
         .expect("the unreadable store is kept");
     let said = format!(
         "brain could not read its record of your notes and set it aside as {name}; \
@@ -286,7 +286,7 @@ fn a_session_over_another_folders_index_is_handed_no_command() {
 }
 
 fn record_ids(h: &Home) -> Vec<String> {
-    let c = Connection::open(h.home.path().join("data").join(files::STORE)).unwrap();
+    let c = Connection::open(h.home.path().join("data").join(files::BRAIN)).unwrap();
     let mut st = c.prepare("SELECT id FROM notes").unwrap();
     st.query_map([], |r| r.get(0))
         .unwrap()
@@ -305,7 +305,7 @@ fn the_daemon_upgrades_before_its_first_pass() {
         || !data.join(files::OLD_INDEX).exists(),
         || d.stderr(),
     );
-    assert!(data.join(files::STORE).is_file());
+    assert!(data.join(files::BRAIN).is_file());
     assert!(
         d.stderr().contains("brain upgraded its record"),
         "{}",
@@ -521,7 +521,7 @@ fn the_unreadable_mark_message_is_the_one_a_person_can_act_on() {
     h.put("kept.md", "quokka\n");
     h.run(&["index"]);
     let data = h.home.path().join("data");
-    for name in [files::STORE, files::MADE, files::INDEX] {
+    for name in [files::BRAIN, files::BRAIN_MADE, files::CACHE] {
         fs::remove_file(data.join(name)).unwrap();
     }
     fs::write(mark_path(&h), "id = \"x\"\nmade = true\n").unwrap();
@@ -534,7 +534,7 @@ fn the_unreadable_mark_message_is_the_one_a_person_can_act_on() {
     );
     fs::remove_file(mark_path(&h)).unwrap();
     h.run(&["index"]);
-    assert!(data.join(files::STORE).exists());
+    assert!(data.join(files::BRAIN).exists());
 }
 
 #[cfg(target_os = "macos")]
@@ -686,6 +686,7 @@ fn a_rebind_keeps_traces_and_the_ledger_records() {
     let root = init_over_old(&h);
     let mut mcp = Mcp::start(&h);
     mcp.call("search_my_brain", json!({ "query": "gamma" }));
+    super::calls::written(&h, 1);
     drop(mcp);
     let ledger = h.home.path().join("data/import-ledger.json");
     fs::write(&ledger, "{}").unwrap();
@@ -1204,7 +1205,7 @@ fn a_restore_beside_an_unreadable_notes_record_still_answers() {
     h.put("a.md", "alpha\n");
     h.run(&["index"]);
     let data = lose_hours(&h);
-    let store = data.join(files::STORE);
+    let store = data.join(files::BRAIN);
     for end in ["-wal", "-shm"] {
         let _ = fs::remove_file(format!("{}{end}", store.display()));
     }

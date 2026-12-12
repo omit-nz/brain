@@ -465,6 +465,23 @@ fn a_retired_vector_is_not_taken() {
     assert_eq!(held, 1);
 }
 
+/// A `cache.db` that holds no vectors, such as one only another namespace has written, gives none.
+#[test]
+fn a_cache_with_no_vectors_gives_none() {
+    let first = tempfile::tempdir().unwrap();
+    drop(
+        brain_index::db::open(
+            &first.path().join(brain_index::files::CACHE),
+            brain_index::sessions::CACHE_SESSIONS_MIGRATIONS,
+            brain_index::db::Durability::Normal,
+        )
+        .unwrap(),
+    );
+    let second = Fixture::with_notes(1);
+    let mut other = second.indexed();
+    assert_eq!(other.take_vectors(first.path(), "hash").unwrap(), 0);
+}
+
 #[test]
 fn a_counter_counts_past_the_models_window() {
     use tokenizers::models::wordlevel::WordLevel;

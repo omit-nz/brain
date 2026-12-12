@@ -1181,7 +1181,7 @@ mod tests {
         store.set_meta(share::OPEN, "yes").unwrap();
         // A stop between the two writes, as a window that cannot clear.
         brain_index::db::open(
-            &dirs.data.join(brain_index::files::STORE),
+            &dirs.data.join(brain_index::files::BRAIN),
             brain_index::store::MIGRATIONS,
             brain_index::db::Durability::Full,
         )
@@ -1204,7 +1204,7 @@ mod tests {
         let store = Store::open(&dirs.data).unwrap();
         store.set_meta(share::OPEN, "yes").unwrap();
         let conn = brain_index::db::open(
-            &dirs.data.join(brain_index::files::STORE),
+            &dirs.data.join(brain_index::files::BRAIN),
             brain_index::store::MIGRATIONS,
             brain_index::db::Durability::Full,
         )

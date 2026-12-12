@@ -469,6 +469,18 @@ impl Index {
         if !missed.is_empty() || !unsearched.is_empty() {
             crate::db::forget_wal(&self.conn, "main")?;
             crate::db::forget_wal(&self.conn, "store")?;
+            // And the copies, once the record has committed: a restore never brings them back.
+            let scrubbed: Vec<Uuid> = missed
+                .iter()
+                .filter(|&&i| records[i].missed)
+                .map(|&i| records[i].id)
+                .chain(unworded.iter().copied())
+                .collect();
+            if !scrubbed.is_empty()
+                && let Err(e) = crate::scrub::confirmed_words(&self.data, &scrubbed)
+            {
+                eprintln!("brain: could not finish scrubbing daily copies: {e:#}");
+            }
         }
 
         let model: Option<String> = self

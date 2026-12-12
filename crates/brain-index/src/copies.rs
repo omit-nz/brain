@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use brain_platform::fs::{create_dir_private, remove, rename_within};
+use brain_platform::fs::{create_dir_private, remove, rename_within, wait_at_gate};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use rusqlite::{Connection, ErrorCode};
@@ -71,8 +71,13 @@ pub fn copy_today(
     for old in list(&dir)?.into_iter().skip(KEPT) {
         remove(&old.path)?;
     }
+    wait_at_gate(GATE);
     Ok(made)
 }
+
+/// A test acts here, with today's copy in place and the oldest gone, before the caller lets go of
+/// what its `open` held.
+const GATE: &str = "BRAIN_TEST_COPY_GATE";
 
 /// The copies in `dir`, the highest number first; none when there is no such folder.
 fn list(dir: &Path) -> anyhow::Result<Vec<Daily>> {
@@ -104,10 +109,19 @@ fn aside_prefix(file: &str) -> String {
 /// Renames a database SQLite cannot read whole, with its `-wal` and `-shm`, to a name of its own,
 /// so a copy can take its place and nothing of it is lost.
 pub fn move_unreadable_aside(data: &Path, file: &str, now: Timestamp) -> anyhow::Result<()> {
-    let target = data.join(file);
-    if !unreadable(&target) {
-        return Ok(());
+    if unreadable(&data.join(file)) {
+        move_aside_existing(data, file, now)?;
     }
+    Ok(())
+}
+
+/// Renames `file` in `data`, with its `-wal` and `-shm`, to a set-aside name of its own, whatever
+/// it holds. Where it went, or `None` when none of the three was there.
+pub fn move_aside_existing(
+    data: &Path,
+    file: &str,
+    now: Timestamp,
+) -> anyhow::Result<Option<PathBuf>> {
     // The logs go first: a log left beside a missing database is deleted when another takes its place.
     const ENDS: [&str; 3] = ["-wal", "-shm", ""];
     let prefix = aside_prefix(file);
@@ -122,20 +136,24 @@ pub fn move_unreadable_aside(data: &Path, file: &str, now: Timestamp) -> anyhow:
         }
         second += 1;
     };
+    let mut moved = false;
     for end in ENDS {
         let from = format!("{file}{end}");
         let to = format!("{name}{end}");
         match rename_within(data, Path::new(&from), Path::new(&to)) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            moved => moved.with_context(|| format!("setting {from} aside"))?,
+            renamed => {
+                renamed.with_context(|| format!("setting {from} aside"))?;
+                moved = true;
+            }
         }
     }
-    Ok(())
+    Ok(moved.then(|| data.join(name)))
 }
 
 /// Whether SQLite says the file at `path` is not a database it can read whole. Any other failure
 /// says nothing of what it holds, and is left to the open that follows.
-fn unreadable(path: &Path) -> bool {
+pub(crate) fn unreadable(path: &Path) -> bool {
     match db::quick_check(path) {
         Ok(said) => said != "ok",
         Err(e) => matches!(
@@ -162,14 +180,18 @@ pub fn set_aside(data: &Path, file: &str) -> Vec<String> {
 }
 
 /// Puts the highest numbered copy in `spec.dir` that reads whole in place of `spec.file`, migrated
-/// to `migrations` beside the target and never inside `spec.dir`, running `after_migrate` before
-/// sealing.
+/// to each of `migrations` in turn beside the target and never inside `spec.dir`, running
+/// `after_migrate` before sealing. Each open is closed before the next, since Windows cannot
+/// replace a file still open.
 pub fn restore(
     data: &Path,
     spec: &Copied<'_>,
-    migrations: &db::Migrations,
+    migrations: &[&db::Migrations],
     after_migrate: impl FnOnce(&Connection, Date) -> anyhow::Result<()>,
 ) -> anyhow::Result<Restored> {
+    let (last, first) = migrations
+        .split_last()
+        .context("a restore names the migrations of its file")?;
     let built = data.join(files::building(spec.file));
     for copy in list(&data.join(spec.dir))? {
         let Some(conn) = whole(&copy.path) else {
@@ -178,7 +200,10 @@ pub fn restore(
         db::clear(&built)?;
         db::vacuum_into(&conn, &built)?;
         drop(conn);
-        let conn = db::open(&built, migrations, Durability::Full)?;
+        for migrations in first {
+            drop(db::open(&built, migrations, Durability::Full)?);
+        }
+        let conn = db::open(&built, last, Durability::Full)?;
         after_migrate(&conn, copy.day)?;
         db::seal(conn, &built, &data.join(spec.file))?;
         let migrated = format!("{}.v", files::building(spec.file));

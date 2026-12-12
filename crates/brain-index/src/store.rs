@@ -5,6 +5,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use anyhow::Context;
 use brain_note::mark;
 use brain_platform::fs::FileId;
 use jiff::civil::Date;
@@ -168,19 +169,32 @@ pub struct Store {
 }
 
 impl Store {
-    /// Opens the store in `data`. Only the upgrade and setup make one, so a missing store is
-    /// `Updating`, and nothing is made.
+    /// Opens the store in `data`. Only the upgrade and setup make one, so a store not yet made
+    /// here, or missing, is `Updating`, and nothing is made.
     pub fn open(data: &Path) -> anyhow::Result<Store> {
-        let conn = db::open_existing(&data.join(files::STORE), MIGRATIONS, Durability::Full)?
+        if !data.join(files::BRAIN_MADE).exists() {
+            return Err(Updating.into());
+        }
+        let conn = db::open_existing(&data.join(files::BRAIN), MIGRATIONS, Durability::Full)?
             .ok_or(Updating)?;
         Ok(Store { conn })
     }
 
     /// The store as it is, for a caller that must neither make nor migrate it and cannot wait
-    /// long: a missing one or one behind is `Updating`, and a lock held past `busy` is an error.
+    /// long: one not yet made here, missing or behind is `Updating`, and a lock held past `busy`
+    /// is an error.
     pub fn open_current(data: &Path, busy: Duration) -> anyhow::Result<Store> {
-        let conn = db::open_current(&data.join(files::STORE), MIGRATIONS, busy)?;
+        if !data.join(files::BRAIN_MADE).exists() {
+            return Err(Updating.into());
+        }
+        let conn = db::open_current(&data.join(files::BRAIN), MIGRATIONS, Durability::Full, busy)?;
         Ok(Store { conn })
+    }
+
+    /// SQLite's `synchronous` on this connection: 2 is a sync at every commit.
+    #[doc(hidden)]
+    pub fn synchronous_mode(&self) -> rusqlite::Result<i64> {
+        self.conn.query_row("PRAGMA synchronous", [], |r| r.get(0))
     }
 
     /// The id of the vault row whose path is `root`, and whether brain made the folder.
@@ -460,33 +474,58 @@ fn hashed(path: &str) -> String {
 
 /// The store's daily copies.
 const COPIED: Copied<'static> = Copied {
-    file: files::STORE,
-    dir: files::COPIES,
+    file: files::BRAIN,
+    dir: files::BRAIN_COPIES,
     label: "notes",
 };
 
-/// Makes today's copy of the store in `store-copies/`, as `copies::copy_today` does. `true` when
-/// it made one.
+/// Makes today's copy of the store in its copies folder, as `copies::copy_today` does. `true`
+/// when it made one. With no store it does nothing, so a lost one never rotates its copies away.
 pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
-    copies::copy_today(data, &COPIED, today, || Ok(Store::open(data)?.conn))
+    if !data.join(files::BRAIN).is_file() {
+        return Ok(false);
+    }
+    let open = || Ok(Store::open_current(data, Duration::from_secs(5))?.conn);
+    // A change waits until the copy is in place, so it is in the copy or the copy is there for
+    // its scrub to find: a removal never lands between the copy's read and its rename.
+    let mut held = None;
+    let made = copies::copy_today(data, &COPIED, today, || {
+        let hold = open()?;
+        hold.execute_batch("BEGIN IMMEDIATE")
+            .context("copying brain's record of your notes")?;
+        held = Some(hold);
+        open()
+    })?;
+    drop(held);
+    Ok(made)
 }
 
 /// Renames a store SQLite cannot read whole, with its `-wal` and `-shm`, to a name of its own, so
 /// a copy can take its place and nothing of it is lost.
 pub(crate) fn move_unreadable_aside(data: &Path, now: Timestamp) -> anyhow::Result<()> {
-    copies::move_unreadable_aside(data, files::STORE, now)
+    copies::move_unreadable_aside(data, files::BRAIN, now)
 }
 
 /// The unreadable stores set aside in `data`, by name.
 pub fn set_aside(data: &Path) -> Vec<String> {
-    copies::set_aside(data, files::STORE)
+    copies::set_aside(data, files::BRAIN)
 }
 
 /// Puts the highest numbered copy that reads whole in place of a lost store, migrated to this release's
-/// schema beside the store and never in `store-copies/`, and with no shared folder (spec: "never
-/// restored from a copy"). The index is kept: a pass drops every row whose record the copy lacks.
+/// schema beside the store and never in its copies folder, and with no shared folder (spec:
+/// "never restored from a copy"). The index is kept: a pass drops every row whose record the copy
+/// lacks.
 pub fn restore(data: &Path, today: Date) -> anyhow::Result<Restored> {
-    copies::restore(data, &COPIED, MIGRATIONS, |conn, copy_day| {
+    restore_with(data, today, &[MIGRATIONS])
+}
+
+/// `restore`, migrating the copy to each of `migrations` in turn: every namespace of the file.
+pub(crate) fn restore_with(
+    data: &Path,
+    today: Date,
+    migrations: &[&db::Migrations],
+) -> anyhow::Result<Restored> {
+    copies::restore(data, &COPIED, migrations, |conn, copy_day| {
         conn.execute("UPDATE vaults SET shared_folder = NULL", [])?;
         conn.execute(
             "INSERT INTO meta(key, value) VALUES (?1, ?2)
