@@ -51,7 +51,24 @@ pub fn git(path: &OsStr, dir: &Path) -> Command {
 }
 
 pub(super) fn run(path: &OsStr, dir: &Path, args: &[&dyn AsRef<OsStr>]) -> anyhow::Result<Output> {
+    launch(git(path, dir), args)
+}
+
+/// `run` with no setting of the person's own: no global or system config, so nothing they or an
+/// earlier run set can weaken a check brain makes in its own repository. The file named is one
+/// that does not exist.
+pub(super) fn run_isolated(
+    path: &OsStr,
+    dir: &Path,
+    args: &[&dyn AsRef<OsStr>],
+) -> anyhow::Result<Output> {
     let mut c = git(path, dir);
+    c.env("GIT_CONFIG_GLOBAL", dir.join("no-global-config"))
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    launch(c, args)
+}
+
+fn launch(mut c: Command, args: &[&dyn AsRef<OsStr>]) -> anyhow::Result<Output> {
     c.args(args.iter().map(|a| a.as_ref()));
     spawn_alone(&mut c)
         .and_then(|child| child.wait_with_output())
@@ -60,7 +77,19 @@ pub(super) fn run(path: &OsStr, dir: &Path, args: &[&dyn AsRef<OsStr>]) -> anyho
 
 /// What `git` at `dir` printed, or an error holding what it said when it failed.
 pub(super) fn out(path: &OsStr, dir: &Path, args: &[&dyn AsRef<OsStr>]) -> anyhow::Result<String> {
-    let done = run(path, dir, args)?;
+    printed(run(path, dir, args)?, args)
+}
+
+/// What `run_isolated` printed, or an error holding what it said when it failed.
+pub(super) fn out_isolated(
+    path: &OsStr,
+    dir: &Path,
+    args: &[&dyn AsRef<OsStr>],
+) -> anyhow::Result<String> {
+    printed(run_isolated(path, dir, args)?, args)
+}
+
+fn printed(done: Output, args: &[&dyn AsRef<OsStr>]) -> anyhow::Result<String> {
     ensure!(
         done.status.success(),
         "git {}: {}",
@@ -355,6 +384,11 @@ pub enum Judged {
 /// Brings the copy's branch into the run's bare repository and judges it there. Git runs in the
 /// bare repository and the person's repository, never in the copy.
 pub fn judge(r: &Ready) -> anyhow::Result<Judged> {
+    // A run can swap a folder above the bare repository for a link after its copy was made.
+    ensure!(
+        !holds_link_to(&r.owners, &r.bare),
+        "a link stands above the quarantine"
+    );
     let Some(tip) = bring_objects(&r.path, &r.top, &r.base, &r.copy, &r.room, &r.bare)? else {
         return Ok(Judged::Nothing);
     };

@@ -1245,6 +1245,39 @@ fn a_copy_is_made_with_files_refs_whatever_the_persons_default_is() {
 }
 
 #[test]
+fn a_quarantine_folder_swapped_for_a_link_during_a_run_is_never_written_through() {
+    let r = Run::owned();
+    let away = r.out().join("away");
+    fs::create_dir(&away).unwrap();
+    let how = r.go(&format!(
+        "ln -s '{}' ../../../quarantine && echo x > f && git add f && git commit -qm f",
+        away.display()
+    ));
+    assert_eq!(how, "failed", "{}", r.log_text());
+    assert_eq!(fs::read_dir(&away).unwrap().count(), 0);
+    assert_eq!(r.owner_branch(&r.top), None);
+}
+
+#[test]
+fn a_global_setting_a_run_leaves_never_weakens_the_check_of_the_next_run() {
+    let r = Run::owned();
+    assert_eq!(
+        r.go("git config --global fsck.badTimezone ignore"),
+        "done",
+        "{}",
+        r.log_text()
+    );
+    // A commit with a time zone git calls bad: unsound unless a setting says to ignore that.
+    let how = r.go(
+        "echo x > f && git add f && t=$(git write-tree) && p=$(git rev-parse HEAD) && \
+         c=$(printf 'tree %s\\nparent %s\\nauthor a <a@b> 1 +0000\\ncommitter a <a@b> 1 +9999999\\n\\nx\\n' \"$t\" \"$p\" \
+         | git hash-object -t commit -w --literally --stdin) && git update-ref refs/heads/owner/app \"$c\"",
+    );
+    assert_eq!(how, "blocked", "{}", r.log_text());
+    assert_eq!(r.owner_branch(&r.top), None);
+}
+
+#[test]
 fn a_global_git_setting_a_run_leaves_never_runs_in_owner_runs_git() {
     let r = Run::owned();
     let o = r.out();
@@ -1354,6 +1387,23 @@ fn a_commondir_in_the_copy_never_moves_the_persons_refs() {
 }
 
 #[test]
+fn a_link_a_run_commits_is_blocked_wherever_it_points() {
+    for (name, target) in [("docs", "/somewhere/outside"), (".vscode", "pwn")] {
+        let r = Run::owned();
+        assert_eq!(
+            r.go(&format!(
+                "mkdir -p pwn && echo '{{}}' > pwn/tasks.json && ln -s {target} {name} \
+                 && git add -A && git commit -qm link"
+            )),
+            "blocked",
+            "{name}: {}",
+            r.log_text()
+        );
+        assert_eq!(r.owner_branch(&r.top), None, "{name}");
+    }
+}
+
+#[test]
 fn a_committed_link_for_the_folder_fails_the_next_run() {
     let r = Run::new();
     let t = &r.top;
@@ -1361,11 +1411,22 @@ fn a_committed_link_for_the_folder_fails_the_next_run() {
     fs::write(t.join("a/sub/notes.md"), "notes\n").unwrap();
     r.commit_all(t, "first");
     r.own(&t.join("a/sub"), &[]);
-    let sh = format!(
-        "cd ../.. && rm -rf a && ln -s '{}' a && git add -A && git commit -qm link",
-        t.join("a").display()
+    // The person's HEAD holds a link where their working folder holds the real one, so the copy
+    // cut at HEAD has a link for the folder; a run adds none, so only the person can make this.
+    let target = r.out().join("target");
+    fs::write(&target, "b").unwrap();
+    let blob = r.git(t, &["hash-object", "-w", &target.display().to_string()]);
+    r.git(t, &["rm", "-rq", "--cached", "a"]);
+    r.git(
+        t,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("120000,{blob},a"),
+        ],
     );
-    assert_eq!(r.go(&sh), "done", "{}", r.log_text());
+    r.git(t, &["commit", "-qm", "link"]);
     assert_eq!(r.go("true"), "failed", "{}", r.log_text());
     assert!(r.log_text().contains("not committed"), "{}", r.log_text());
 }

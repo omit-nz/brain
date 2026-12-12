@@ -8,9 +8,9 @@ use std::path::Path;
 
 use anyhow::{bail, ensure};
 
-use super::protected::{above_protected, fold, protected};
+use super::protected::{fold, protected};
 use super::quarantine::is_oid;
-use super::tree::{out, run};
+use super::tree::{out_isolated, run_isolated};
 
 /// How a run's tip stands against its base.
 #[derive(Debug, PartialEq, Eq)]
@@ -61,7 +61,7 @@ pub fn verify(
     if tip == base {
         return Ok(Verdict::Unchanged);
     }
-    let done = run(
+    let done = run_isolated(
         path,
         bare,
         &[&"fsck", &"--strict", &"--full", &"--no-dangling"],
@@ -71,13 +71,13 @@ pub fn verify(
         return Ok(Verdict::Refused(Refusal::Fsck(said.trim().to_string())));
     }
     // A tag or a tree peels to what it names, so the tip must be the commit itself.
-    let kind = out(path, bare, &[&"cat-file", &"-t", &tip])?;
+    let kind = out_isolated(path, bare, &[&"cat-file", &"-t", &tip])?;
     ensure!(
         kind.trim() == "commit",
         "{tip} is a {}, not a commit",
         kind.trim()
     );
-    let done = run(path, bare, &[&"merge-base", &"--is-ancestor", &base, &tip])?;
+    let done = run_isolated(path, bare, &[&"merge-base", &"--is-ancestor", &base, &tip])?;
     match done.status.code() {
         Some(0) => {}
         Some(1) => return Ok(Verdict::Refused(Refusal::NotDescended)),
@@ -87,7 +87,7 @@ pub fn verify(
         ),
     }
     // Each commit against each parent, never the net: a later commit cannot hide an earlier one.
-    let raw = out(
+    let raw = out_isolated(
         path,
         bare,
         &[
@@ -96,6 +96,7 @@ pub fn verify(
             &"--raw",
             &"-r",
             &"-m",
+            &"--root",
             &"--no-renames",
             &"--no-ext-diff",
             &"--ignore-submodules=none",
@@ -123,16 +124,13 @@ pub fn verify(
 }
 
 /// Whether a commit that leaves `name` with `mode` (a git file mode, 000000 for a deletion) is
-/// one a run may not make: a protected name, a change to `.gitmodules`, or a link or gitlink
-/// under a name git reads as its own, `.gitattributes` and `.github` among them, or standing where
-/// a folder holding a protected name stands, which would make the name resolve elsewhere.
+/// one a run may not make: a protected name, a change to `.gitmodules`, or any link or gitlink.
+/// A link can make a protected name resolve to a file elsewhere in the tree, or to one outside it,
+/// so a run adds none and repoints none.
 fn forbidden(name: &str, mode: &str, tracked_hooks: Option<&str>) -> bool {
-    let folded = fold(name);
-    let mut parts = folded.split('/');
     protected(name, tracked_hooks)
-        || parts.clone().any(|p| p == ".gitmodules")
-        || (matches!(mode, "120000" | "160000")
-            && (parts.any(|p| p.starts_with(".git")) || above_protected(name, tracked_hooks)))
+        || fold(name).split('/').any(|p| p == ".gitmodules")
+        || matches!(mode, "120000" | "160000")
 }
 
 #[cfg(test)]
@@ -387,38 +385,70 @@ mod tests {
     }
 
     #[test]
-    fn a_link_where_a_folder_holding_a_protected_name_stands_is_refused() {
+    fn every_link_and_gitlink_a_run_adds_is_refused_wherever_it_points() {
+        let target = "1".repeat(40);
         for (mode, name, hooks) in [
             ("120000", ".vscode", None),
             ("160000", ".vscode", None),
             ("120000", "a", Some("a/b")),
-            ("120000", "A", Some("a/b/c")),
-            ("120000", "a/b", Some("a/b/c")),
+            ("120000", "docs", None),
+            ("160000", "vendor", None),
         ] {
             let f = Fixture::new();
             let oid = if mode == "160000" {
-                "1".repeat(40)
+                target.clone()
             } else {
-                blob(&f, "pwn")
+                // A target outside the tree, as a link a person would never want.
+                blob(&f, "/somewhere/else")
             };
-            let leaf = name.rsplit('/').next().unwrap();
-            let tree = if leaf == name {
-                tree_of(&f, &[(mode, name, &oid)])
-            } else {
-                let inner = tree_of(&f, &[(mode, leaf, &oid)]);
-                tree_of(&f, &[("40000", name.split('/').next().unwrap(), &inner)])
-            };
-            advance(&f, &tree);
-            let judged = judged(&f, hooks);
-            assert!(
-                matches!(judged, Verdict::Refused(_)),
-                "{mode} {name}: {judged:?}"
+            advance(&f, &tree_of(&f, &[(mode, name, &oid)]));
+            assert_eq!(
+                protected_names(judged(&f, hooks)),
+                [name.to_string()],
+                "{mode} {name}"
             );
-            assert_eq!(protected_names(judged), [name.to_string()], "{mode} {name}");
         }
         let f = Fixture::new();
-        advance(&f, &tree_of(&f, &[("120000", "docs", &blob(&f, "x"))]));
+        advance(&f, &tree_of(&f, &[("100644", "docs", &blob(&f, "text\n"))]));
         assert_eq!(judged(&f, Some("a/b")), Verdict::Passed);
+    }
+
+    #[test]
+    fn a_link_in_an_unrelated_root_commit_is_seen_whatever_the_log_is_set_to_show() {
+        let f = Fixture::new();
+        let link = blob(&f, "elsewhere");
+        f.git(&f.copy, &["checkout", "-q", "--orphan", "evil"]);
+        f.git(&f.copy, &["rm", "-rfq", "--cached", "."]);
+        f.git(
+            &f.copy,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("120000,{link},docs"),
+            ],
+        );
+        f.git(&f.copy, &["commit", "-qm", "root"]);
+        f.git(&f.copy, &["checkout", "-qf", "owner/app"]);
+        f.git(
+            &f.copy,
+            &[
+                "merge",
+                "-q",
+                "--allow-unrelated-histories",
+                "-s",
+                "ours",
+                "evil",
+                "-m",
+                "m",
+            ],
+        );
+        let bare = f.bare("run.git");
+        let tip = f.bring(&bare).unwrap().unwrap();
+        f.git(&bare, &["config", "log.showRoot", "false"]);
+        let path = std::env::var_os("PATH").unwrap();
+        let verdict = verify(&path, &bare, &f.base, &tip, None).unwrap();
+        assert_eq!(protected_names(verdict), ["docs"]);
     }
 
     #[test]

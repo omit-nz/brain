@@ -55,18 +55,6 @@ pub fn protected(name: &str, tracked_hooks: Option<&str>) -> bool {
     })
 }
 
-/// Whether `name` is a folder that holds a protected name of the top or the hooks folder: a link
-/// there would make that name resolve elsewhere, past the check.
-pub fn above_protected(name: &str, tracked_hooks: Option<&str>) -> bool {
-    let name = fold(name);
-    let name = name.trim_end_matches('/');
-    top_names(tracked_hooks).any(|p| {
-        fold(p.trim_end_matches('/'))
-            .strip_prefix(name)
-            .is_some_and(|rest| rest.starts_with('/'))
-    })
-}
-
 /// The names `protected` reads from the top of the repository: `TOP`, the hooks folder, and the
 /// folder above one that ends in `_`.
 fn top_names(tracked_hooks: Option<&str>) -> impl Iterator<Item = &str> {
@@ -175,27 +163,6 @@ mod tests {
         }
         let hooks = hooks_folder(top, "a/./b");
         assert!(protected("a/b/pre-commit", hooks.as_deref()));
-    }
-
-    #[test]
-    fn a_folder_holding_a_protected_name_of_the_top_is_above_it() {
-        for (name, hooks) in [
-            (".vscode", None),
-            (".VSCode/", None),
-            ("a", Some("a/b")),
-            ("a/b", Some("a/b/c")),
-        ] {
-            assert!(above_protected(name, hooks), "{name}");
-        }
-        for (name, hooks) in [
-            (".vscode/tasks.json", None),
-            (".vs", None),
-            ("docs", Some("a/b")),
-            ("a/b", Some("a/b")),
-            ("src", None),
-        ] {
-            assert!(!above_protected(name, hooks), "{name}");
-        }
     }
 
     #[test]
