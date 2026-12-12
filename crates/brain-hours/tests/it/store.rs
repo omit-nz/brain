@@ -1,11 +1,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use brain_hours::{Client, Hours, SignKind, Switch};
 use brain_index::db::{self, Durability};
 use brain_index::{files, store};
 use jiff::civil::Date;
-use rusqlite::Connection;
+use rusqlite::{Connection, ErrorCode};
 use tempfile::TempDir;
 
 fn day(offset: i64) -> Date {
@@ -188,6 +189,35 @@ fn a_placement_write_counts_the_directory_once() {
     assert_eq!(version(), "11");
 }
 
+/// A change holds the write from its start, so another writer waits its turn and never leaves it
+/// to fail on what it has read. One inside another is undone alone.
+#[test]
+fn a_change_takes_the_write_before_it_reads() {
+    let dir = crate::data();
+    let h = Hours::open(dir.path()).unwrap();
+    let other = Connection::open(dir.path().join(files::BRAIN)).unwrap();
+    other.busy_timeout(Duration::ZERO).unwrap();
+    let write = "INSERT INTO settings(key, value) VALUES ('other', '1')";
+    h.transaction(|| {
+        h.switch()?;
+        let refused = other.execute(write, []).unwrap_err();
+        assert_eq!(refused.sqlite_error_code(), Some(ErrorCode::DatabaseBusy));
+        h.client_add(&client("acme", "Acme Ltd"))?;
+        let inner = h.transaction(|| -> anyhow::Result<()> {
+            h.client_add(&client("cut", "Cut Short"))?;
+            anyhow::bail!("cut short")
+        });
+        assert!(inner.is_err());
+        Ok(())
+    })
+    .unwrap();
+    let listed = h.directory().unwrap();
+    assert!(listed.client("acme").is_some());
+    assert!(listed.client("cut").is_none());
+    // The write is let go with the change.
+    other.execute(write, []).unwrap();
+}
+
 /// A client taken off the list leaves no word of its own in a copy or the archive, not even in a
 /// page SQLite freed.
 #[test]
@@ -240,15 +270,74 @@ fn a_removal_run_again_finishes_the_copies() {
     assert_eq!(names(&archived), ["Kept Co"]);
 }
 
+/// A kept value of the store at `path`.
+fn kept(path: &Path, key: &str) -> String {
+    Connection::open(path)
+        .unwrap()
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+/// A copy restored after a removal no longer counts as read, so the hours it placed are read
+/// again without the client.
+#[test]
+fn a_copy_restored_after_a_removal_is_read_again() {
+    let dir = seeded();
+    assert!(store::copy_today(dir.path(), day(0)).unwrap());
+    let h = Hours::open(dir.path()).unwrap();
+    let before = h.setting("directory_version").unwrap();
+    h.client_remove("acme").unwrap();
+    drop(h);
+    restore_brain(dir.path());
+    let h = Hours::open(dir.path()).unwrap();
+    assert!(h.directory().unwrap().client("acme").is_none());
+    assert_ne!(h.setting("directory_version").unwrap(), before);
+}
+
+/// Only a copy the client is taken out of is counted, and the removal and its count are kept
+/// together or not at all, so a removal run again still counts it.
+#[test]
+fn a_copy_is_counted_with_what_a_removal_takes_out_of_it() {
+    let dir = seeded();
+    assert!(store::copy_today(dir.path(), day(0)).unwrap());
+    let copy = copies(dir.path()).pop().unwrap();
+    let before = kept(&copy, "directory_version");
+    let h = Hours::open(dir.path()).unwrap();
+    h.client_add(&client("late", "Late Co")).unwrap();
+    h.client_remove("late").unwrap();
+    assert_eq!(kept(&copy, "directory_version"), before);
+
+    Connection::open(&copy)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_count BEFORE UPDATE ON settings
+             BEGIN SELECT RAISE(ABORT, 'no count'); END",
+        )
+        .unwrap();
+    assert!(h.client_remove("acme").is_err());
+    assert_eq!(names(&copy), ["Acme Ltd", "Kept Co"]);
+    Connection::open(&copy)
+        .unwrap()
+        .execute_batch("DROP TRIGGER no_count")
+        .unwrap();
+    h.client_remove("acme").unwrap();
+    assert_eq!(names(&copy), ["Kept Co"]);
+    assert_ne!(kept(&copy, "directory_version"), before);
+}
+
 /// A copy made while hours were on never turns them back on without the person's yes.
 #[test]
 fn hours_off_stays_off_in_brain_copies() {
     let dir = seeded();
     assert!(store::copy_today(dir.path(), day(0)).unwrap());
+    let archived = archive_legacy(dir.path());
     Hours::open(dir.path())
         .unwrap()
         .set_switch(Switch::Off)
         .unwrap();
+    assert_eq!(kept(&archived, "hours"), "off");
     restore_brain(dir.path());
     let h = Hours::open(dir.path()).unwrap();
     assert_eq!(h.switch().unwrap(), Switch::Off);

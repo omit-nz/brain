@@ -2505,6 +2505,34 @@ fn a_hashed_path_is_in_no_file_of_the_data_folder() {
     drop(idx);
 }
 
+/// Hashing takes the write before it reads, so it waits its turn behind another writer and never
+/// fails on a record that writer changed.
+#[test]
+fn hashing_gone_paths_waits_for_another_writer() {
+    let f = Fixture::new();
+    f.put("a.md", "the gate code\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let id: uuid::Uuid = f.record_of("a.md").unwrap().parse().unwrap();
+    fs::remove_file(f.vault.path().join("a.md")).unwrap();
+    f.pass(&mut idx);
+    f.pass(&mut idx);
+    drop(idx);
+    let store = Store::open(f.data.path()).unwrap();
+    store.mark_purged(&[id]).unwrap();
+    let other = rusqlite::Connection::open(f.data.path().join(brain_index::files::BRAIN)).unwrap();
+    other
+        .execute_batch("BEGIN IMMEDIATE; INSERT INTO meta(key, value) VALUES ('held', '1');")
+        .unwrap();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        other.execute_batch("COMMIT").unwrap();
+    });
+    let later = crate::now() + jiff::SignedDuration::from_hours(24 * 8);
+    assert_eq!(store.hash_gone_paths(&[id], later).unwrap(), 1);
+    writer.join().unwrap();
+}
+
 /// The files of the data folder, copies aside, that hold `secret`.
 fn holding(f: &Fixture, secret: &str) -> Vec<String> {
     fs::read_dir(f.data.path())

@@ -366,6 +366,31 @@ mod tests {
             .collect()
     }
 
+    /// A commit refused leaves no change open, and nothing of it kept.
+    #[test]
+    fn a_change_refused_at_its_commit_is_rolled_back() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join(files::BRAIN);
+        let h = Hours {
+            conn: db::open(&path, BRAIN_HOURS_MIGRATIONS, Durability::Full).unwrap(),
+            data: data.path().to_path_buf(),
+            tz: TimeZone::UTC,
+        };
+        // A foreign key checked only at the commit, so the commit is what fails.
+        let failed = h.transaction(|| {
+            h.conn.execute_batch(
+                "PRAGMA defer_foreign_keys = ON;
+                 INSERT INTO client_domains VALUES ('nobody', 'a.example')",
+            )?;
+            Ok(())
+        });
+        assert!(failed.is_err());
+        assert!(h.conn.is_autocommit(), "the change is still open");
+        let domains = "SELECT count(*) FROM client_domains";
+        let held: i64 = h.conn.query_row(domains, [], |r| r.get(0)).unwrap();
+        assert_eq!(held, 0);
+    }
+
     #[test]
     fn fresh_brain_db_applies_hours_beside_the_other_namespaces_without_meta_collision() {
         let data = tempfile::tempdir().unwrap();
