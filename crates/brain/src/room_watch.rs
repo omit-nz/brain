@@ -2,6 +2,7 @@
 //! until the room's folder changes, so it starts nothing on a timer; a re-read every minute
 //! catches an event the operating system dropped.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Write};
@@ -98,6 +99,8 @@ pub(crate) enum Dispatch {
     Reload,
     /// The event says too little to tell which room: read every followed room.
     RescanAll,
+    /// The platform reported an error: as `RescanAll`, but arming again waits out the gap.
+    Failed,
     /// Posts changed in these followed rooms; `dir_changed` holds those whose own folder was
     /// made, moved or removed.
     Rooms {
@@ -273,6 +276,7 @@ struct Wake<'a> {
     reload: &'a mut bool,
     rearm: &'a mut bool,
     dir_due: &'a mut BTreeMap<String, Instant>,
+    errored: &'a mut bool,
     /// The rooms followed, by lower case name.
     followed: &'a HashMap<String, Vec<usize>>,
 }
@@ -289,6 +293,10 @@ impl Wake<'_> {
             Dispatch::Reload => {
                 *self.pending = Pending::All;
                 *self.reload = true;
+            }
+            Dispatch::Failed => {
+                *self.errored = true;
+                self.absorb(Dispatch::RescanAll, has_follows_file, follow_up);
             }
             Dispatch::RescanAll => {
                 *self.pending = Pending::All;
@@ -417,8 +425,9 @@ pub(crate) fn hear(
     // watched whole, once, for any room in it to come, and the vault for the rooms folder. inotify
     // watches a folder, not a path, so each is watched again whenever the rooms folder comes or
     // goes.
+
     // A watch that cannot start is said once, and the timed re-read carries on alone.
-    let told = std::cell::Cell::new(false);
+    let told = Cell::new(false);
     let arm = |w: &mut notify::RecommendedWatcher| {
         let _ = w.unwatch(&vault.root);
         let _ = w.unwatch(&rooms);
@@ -530,7 +539,7 @@ pub(crate) fn hear(
             let f = &current[idx];
             scanned_rooms.insert(f.room.to_ascii_lowercase());
             // Set when a post was left for the rest of its write.
-            let unsettled = std::cell::Cell::new(false);
+            let unsettled = Cell::new(false);
             let key = (f.room.clone(), f.reader.clone());
             // One stamp a wake, however many pages the read takes.
             let mut want_stamp = f.mark.is_some()
@@ -725,6 +734,7 @@ pub(crate) fn hear(
                         reload: &mut reload,
                         rearm: &mut rearm,
                         dir_due: &mut dir_due,
+                        errored: &mut errored,
                         followed: &by_room,
                     };
                     wake.absorb(dispatch, also.is_some(), reread.min(SETTLE));
@@ -736,8 +746,7 @@ pub(crate) fn hear(
                                 wake.absorb(dispatch, also.is_some(), reread.min(SETTLE));
                             }
                             Ok(Err(_)) => {
-                                errored = true;
-                                wake.absorb(Dispatch::RescanAll, also.is_some(), reread.min(SETTLE))
+                                wake.absorb(Dispatch::Failed, also.is_some(), reread.min(SETTLE))
                             }
                             Err(TryRecvError::Empty) => break,
                             Err(TryRecvError::Disconnected) => bail!("the room's watch stopped"),
@@ -748,16 +757,16 @@ pub(crate) fn hear(
                 // Windows reports a watched folder going as an error: watch what is there again,
                 // which fails for good only if watching itself does.
                 Ok(Err(_)) => {
-                    errored = true;
                     Wake {
                         pending: &mut pending,
                         reload: &mut reload,
                         rearm: &mut rearm,
                         dir_due: &mut dir_due,
+                        errored: &mut errored,
                         followed: &by_room,
                     }
                     .absorb(
-                        Dispatch::RescanAll,
+                        Dispatch::Failed,
                         also.is_some(),
                         reread.min(SETTLE),
                     );
@@ -808,7 +817,7 @@ fn watch_if_there(
     w: &mut notify::RecommendedWatcher,
     at: &Path,
     mode: RecursiveMode,
-    told: &std::cell::Cell<bool>,
+    told: &Cell<bool>,
 ) -> bool {
     let started = if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_WATCH_FAILS").is_some()
     {
@@ -1241,6 +1250,7 @@ mod tests {
             reload: &mut reload,
             rearm: &mut rearm,
             dir_due: &mut dir_due,
+            errored: &mut false,
             followed: &HashMap::from([("alpha".to_string(), vec![0])]),
         }
         .absorb(dispatch, has_follows_file, Duration::from_secs(2));
@@ -1269,6 +1279,28 @@ mod tests {
         assert!(!reload, "a session with no follows file has none to read");
         let (_, reload, _, _) = owed(Pending::Rooms(BTreeSet::new()), Dispatch::RescanAll, true);
         assert!(reload, "a rescan may have dropped a follows event");
+    }
+
+    #[test]
+    fn a_failed_event_rescans_and_marks_the_watch_errored() {
+        let (mut pending, mut reload, mut rearm, mut dir_due, mut errored) = (
+            Pending::Rooms(BTreeSet::new()),
+            false,
+            false,
+            BTreeMap::new(),
+            false,
+        );
+        Wake {
+            pending: &mut pending,
+            reload: &mut reload,
+            rearm: &mut rearm,
+            dir_due: &mut dir_due,
+            errored: &mut errored,
+            followed: &HashMap::new(),
+        }
+        .absorb(Dispatch::Failed, false, Duration::from_secs(2));
+        assert!(errored && rearm);
+        assert_eq!(pending, Pending::All);
     }
 
     #[test]
