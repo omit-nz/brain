@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use brain_note::holds_secret;
+use brain_platform::fs::wait_at_gate;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -18,6 +19,7 @@ use rusqlite::types::Value;
 use rusqlite::{
     Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
 };
+use uuid::Uuid;
 
 pub use crate::db::Newer;
 use crate::reindex::abort_at;
@@ -857,16 +859,29 @@ pub(crate) fn fenced<T>(
         DOOR_BUSY,
     )
     .ok();
-    let was_complete = cache.as_ref().is_some_and(|c| unmark(c).unwrap_or(false));
+    // A token in the mark's place reads as incomplete, and any later change to a fence takes it
+    // away, so the mark is never put back over one.
+    let token = Uuid::now_v7().to_string();
+    let mine = cache.as_ref().is_some_and(|c| {
+        c.execute(
+            "UPDATE fence_meta SET value = ?2 WHERE key = ?1 AND value = '1'",
+            [MARK, &token],
+        )
+        .is_ok_and(|changed| changed > 0)
+    });
     let out = change(&tx)?;
     tx.commit()?;
+    wait_at_gate("BRAIN_TEST_FENCED_COMMITTED_GATE");
     if let Some(mut cache) = cache {
         let copied = Transaction::new_unchecked(truth, TransactionBehavior::Immediate)
             .map_err(anyhow::Error::from)
             .and_then(|truth| {
                 mirror(&mut cache, &truth, false)?;
-                if was_complete {
-                    mark(&cache)?;
+                if mine {
+                    cache.execute(
+                        "UPDATE fence_meta SET value = '1' WHERE key = ?1 AND value = ?2",
+                        [MARK, &token],
+                    )?;
                 }
                 Ok(())
             });
@@ -897,9 +912,9 @@ fn mark(cache: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Marks the copy incomplete, and says whether it was complete.
-fn unmark(cache: &Connection) -> anyhow::Result<bool> {
-    Ok(cache.execute("DELETE FROM fence_meta WHERE key = ?1", [MARK])? > 0)
+fn unmark(cache: &Connection) -> anyhow::Result<()> {
+    cache.execute("DELETE FROM fence_meta WHERE key = ?1", [MARK])?;
+    Ok(())
 }
 
 /// What `brain.db` holds against reading, as the copy beside the words has it: table, the query
@@ -1136,19 +1151,19 @@ impl Refusals {
                 truth,
                 exchange.cwd.as_deref().unwrap_or_default(),
                 (exchange.at, exchange.until),
-                &exchange.session,
+                std::slice::from_ref(&exchange.session),
                 &records.cloned().collect::<Vec<_>>(),
             )?)
     }
 
-    /// Whether a fence keeps out what was said in `cwd` over `said`, under `session` or holding
-    /// any of `records`.
+    /// Whether a fence keeps out what was said in `cwd` over `said`, under any of `sessions` or
+    /// holding any of `records`.
     fn fenced(
         &self,
         truth: &Connection,
         cwd: &str,
         said: (Timestamp, Timestamp),
-        session: &str,
+        sessions: &[String],
         records: &[String],
     ) -> rusqlite::Result<bool> {
         let (first, last) = (day_of(said.0), day_of(said.1));
@@ -1160,8 +1175,10 @@ impl Refusals {
         }
         let mut dead = truth
             .prepare_cached("SELECT 1 FROM session_tombstones WHERE kind = ?1 AND value = ?2")?;
-        if dead.exists(["session", session])? {
-            return Ok(true);
+        for session in sessions {
+            if dead.exists(["session", session])? {
+                return Ok(true);
+            }
         }
         for record in records {
             if dead.exists(["record", record])? {
@@ -1193,6 +1210,9 @@ impl Refusals {
         let mut held = conn.prepare(&format!(
             "SELECT record FROM {prefix}records WHERE exchange = ?1"
         ))?;
+        let mut seen = conn.prepare(&format!(
+            "SELECT session FROM {prefix}seen WHERE exchange = ?1"
+        ))?;
         let mut rows = st.query([])?;
         while let Some(row) = rows.next()? {
             let id: i64 = row.get(0)?;
@@ -1200,12 +1220,15 @@ impl Refusals {
                 Timestamp::from_millisecond(row.get(i)?)
                     .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
             };
-            let session: String = row.get(4)?;
+            let mut sessions = seen
+                .query_map([id], |r| r.get(0))?
+                .collect::<Result<Vec<String>, _>>()?;
+            sessions.push(row.get(4)?);
             let records = held
                 .query_map([id], |r| r.get(0))?
                 .collect::<Result<Vec<String>, _>>()?;
             let cwd: String = row.get(1)?;
-            if self.fenced(truth, &cwd, (time(2)?, time(3)?), &session, &records)? {
+            if self.fenced(truth, &cwd, (time(2)?, time(3)?), &sessions, &records)? {
                 out.push(id);
             }
         }

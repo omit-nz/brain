@@ -1298,3 +1298,43 @@ fn a_dashed_sibling_is_left_out_too() {
     // The name cannot tell `/` from `-`, and the wide reading is the safe one.
     assert!(project_under("-work-kiln-shed", Path::new("/work/kiln")));
 }
+
+/// A delete whose fence lands while a no is being copied beside the words, and dies before its
+/// own copy, is still owed: the no does not mark it done.
+#[test]
+fn a_no_does_not_mark_complete_over_a_later_delete() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let data = t.path();
+    crate::migrations::at_gate(
+        "BRAIN_TEST_FENCED_COMMITTED_GATE",
+        || decline(&data).unwrap(),
+        || cut_delete(&data),
+    );
+    assert!(!mirror_complete(&data));
+    let again = Sessions::open(&data, at(28), "1").unwrap();
+    assert!(again.search("glaze", 10, false, None).unwrap().is_empty());
+}
+
+/// A fork's copy goes with a session tombstone alone, whichever of the two it is held under.
+#[test]
+fn a_session_fence_takes_an_exchange_seen_under_it() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    t.take("fork.jsonl", vec![ex("u1", "s2", 20, "glaze shelf")]);
+    let data = t.path();
+    sql(&data, files::BRAIN)
+        .execute(
+            "INSERT INTO session_tombstones(kind, value, made) VALUES ('session', 's1', 1)",
+            [],
+        )
+        .unwrap();
+    sql(&data, files::CACHE)
+        .execute(
+            "DELETE FROM fence_meta WHERE key = 'fence_mirror_complete'",
+            [],
+        )
+        .unwrap();
+    let again = Sessions::open(&data, at(28), "1").unwrap();
+    assert!(again.search("glaze", 10, false, None).unwrap().is_empty());
+}

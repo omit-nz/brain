@@ -238,29 +238,34 @@ const GATE: &str = "BRAIN_TEST_OPEN_EXISTING_GATE";
 
 /// Runs `open` on a thread that stops at the openers' gate, after their look at the file and
 /// before SQLite opens it, does `meanwhile` while it waits, and lets it go on.
-pub(crate) fn at_the_gate<T: Send + 'static>(
-    open: impl FnOnce() -> T + Send + 'static,
+pub(crate) fn at_the_gate<T: Send>(open: impl FnOnce() -> T + Send, meanwhile: impl FnOnce()) -> T {
+    at_gate(GATE, open, meanwhile)
+}
+
+/// `at_the_gate`, at the gate `var` names.
+pub(crate) fn at_gate<T: Send>(
+    var: &'static str,
+    open: impl FnOnce() -> T + Send,
     meanwhile: impl FnOnce(),
 ) -> T {
     let gates = tempfile::tempdir().unwrap();
     let gate = gates.path().join("open");
     std::fs::write(&gate, b"").unwrap();
-    // Gated on the opening thread alone: other tests share this process under `cargo test`.
-    let opening = std::thread::spawn({
-        let gate = gate.clone();
-        move || {
-            let _gated = brain_platform::fs::gate_this_thread(GATE, &gate);
+    std::thread::scope(|scope| {
+        // Gated on the opening thread alone: other tests share this process under `cargo test`.
+        let opening = scope.spawn(|| {
+            let _gated = brain_platform::fs::gate_this_thread(var, &gate);
             open()
+        });
+        let waiting = gate.with_extension("waiting");
+        while !waiting.exists() {
+            assert!(!opening.is_finished(), "the open never reached its gate");
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
-    });
-    let waiting = gate.with_extension("waiting");
-    while !waiting.exists() {
-        assert!(!opening.is_finished(), "the open never reached its gate");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    meanwhile();
-    std::fs::remove_file(&waiting).unwrap();
-    opening.join().unwrap()
+        meanwhile();
+        std::fs::remove_file(&waiting).unwrap();
+        opening.join().unwrap()
+    })
 }
 
 fn files_in(dir: &Path) -> Vec<String> {
