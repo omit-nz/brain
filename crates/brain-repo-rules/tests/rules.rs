@@ -1545,6 +1545,43 @@ fn store_migrations_only_add() {
     }
 }
 
+/// The two partial indexes `brain-index` builds when a writer starts, outside the migrations so
+/// a release that has the store at its schema version keeps reading it.
+fn names_a_due_index(sql: &str) -> bool {
+    ["notes_review", "notes_said"]
+        .iter()
+        .any(|n| sql.contains(n))
+}
+
+#[test]
+fn no_migration_names_an_index_the_store_builds_at_a_writers_start() {
+    fn walk(dir: &Path, seen: &mut usize) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, seen);
+            } else {
+                *seen += 1;
+                let sql = fs::read_to_string(&path).unwrap();
+                assert!(
+                    !names_a_due_index(&sql),
+                    "{} names an index the store builds at a writer's start",
+                    path.display()
+                );
+            }
+        }
+    }
+    let mut seen = 0;
+    for krate in fs::read_dir(root().join("crates")).unwrap() {
+        let dir = krate.unwrap().path().join("migrations");
+        if dir.is_dir() {
+            walk(&dir, &mut seen);
+        }
+    }
+    assert!(seen > 0, "no migration was read");
+    assert!(names_a_due_index("CREATE INDEX notes_said ON notes(said);"));
+}
+
 #[test]
 fn a_migration_that_loses_what_was_told_is_caught() {
     for planted in [

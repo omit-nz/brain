@@ -3177,3 +3177,194 @@ fn a_pass_that_forgets_no_words_leaves_the_copies_alone() {
     assert_eq!(f.pass(&mut idx).removed, 1);
     assert!(bad.exists());
 }
+
+// The partial indexes `due` and `written_since` search by: built by a writer's start, never by an
+// open, and never a change to what they answer.
+
+fn index_names(f: &Fixture) -> Vec<String> {
+    let c = f.store();
+    let mut st = c
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'index' \
+             AND name IN ('notes_review', 'notes_said') ORDER BY name",
+        )
+        .unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn opening_the_store_or_the_index_builds_no_due_index_and_waits_for_no_writer() {
+    let f = Fixture::new();
+    f.put(
+        "a.md",
+        "---\nowner: robin\nreview: 2026-12-01\n---\nalpha\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    drop(idx);
+    assert!(index_names(&f).is_empty());
+    let held = f.store();
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let started = std::time::Instant::now();
+    drop(Store::open(f.data.path()).unwrap());
+    drop(Index::open(f.data.path()).unwrap());
+    assert!(started.elapsed() < Duration::from_secs(1), "an open waited");
+    held.execute_batch("ROLLBACK").unwrap();
+    assert!(index_names(&f).is_empty(), "an open built an index");
+}
+
+#[test]
+fn due_and_written_since_answer_the_same_before_and_after_the_indexes_are_built() {
+    let f = Fixture::new();
+    let owned = |review: &str, date: &str| {
+        format!("---\nowner: robin\nreview: {review}\ndate: {date}\n---\nbody\n")
+    };
+    f.put("a.md", &owned("2026-12-01", "2026-12-01"));
+    f.put("b.md", &owned("2026-12-01", "2026-12-02"));
+    f.put("c.md", &owned("2026-11-01", "2026-11-05"));
+    f.put("d.md", &owned("2027-01-01", "2026-10-01"));
+    f.put("e.md", "---\nowner: robin\ndate: 2026-12-03\n---\nbody\n");
+    f.put("f.md", &owned("2026-11-02", "2026-12-04"));
+    f.put("g.md", &owned("2026-11-03", "2026-12-05"));
+    f.put("h.md", &owned("2026-11-04", "2026-12-06"));
+    f.put("i.md", &owned("2026-11-04", "2026-12-07"));
+    f.put("l.md", "---\nowner: robin\ndate: 2026-12-10\n---\nbody\n");
+    f.put("0-inbox/j.md", &owned("2026-11-01", "2026-12-08"));
+    f.put("private/k.md", &owned("2026-11-01", "2026-12-08"));
+    f.put("old.md", &owned("2026-11-06", "2026-12-09"));
+    f.put(
+        "new.md",
+        "---\nowner: robin\nsupersedes: old.md\n---\nlater\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    drop(idx);
+    let s = f.store();
+    for (path, set) in [
+        ("e.md", "review = '2026-12-05'"),
+        ("c.md", "review = NULL"),
+        ("d.md", "review = '2026-01-01'"),
+        ("f.md", "owner = 'dana'"),
+        ("g.md", "said = '2099-01-01 2026-12-10'"),
+        ("h.md", "said = '2020-01-01 2026-12-10'"),
+        ("i.md", "said = '2026-12-10 2020-01-01'"),
+        ("a.md", "said = NULL"),
+    ] {
+        let rows = s
+            .execute(&format!("UPDATE notes SET {set} WHERE path = ?1"), [path])
+            .unwrap();
+        assert_eq!(rows, 1, "{path}");
+    }
+    let today = jiff::civil::date(2026, 12, 12);
+    let answers = |idx: &Index| {
+        let due = |by| {
+            idx.due("robin", by)
+                .unwrap()
+                .into_iter()
+                .map(|d| (d.path, d.review.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let written = |since| {
+            idx.written_since("robin", since, today)
+                .unwrap()
+                .into_iter()
+                .map(|w| (w.path, w.said.to_string()))
+                .collect::<Vec<_>>()
+        };
+        (
+            due(today),
+            due(jiff::civil::date(2026, 11, 3)),
+            written(jiff::civil::date(2026, 12, 1)),
+            written(jiff::civil::date(2026, 12, 10)),
+            written(jiff::civil::date(2026, 12, 11)),
+            written(jiff::civil::date(2026, 12, 13)),
+            written(jiff::civil::date(-5, 1, 1)),
+        )
+    };
+    let before = Index::open(f.data.path()).unwrap();
+    assert!(!before.stats().unwrap().search_indexes_built);
+    let before = answers(&before);
+    brain_index::upgrade::ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+    assert_eq!(index_names(&f), ["notes_review", "notes_said"]);
+    let after = Index::open(f.data.path()).unwrap();
+    assert!(after.stats().unwrap().search_indexes_built);
+    assert_eq!(answers(&after), before);
+
+    let (due_all, due_early, since_dec_1, since_dec_10, since_dec_11, since_future, since_bc) =
+        before;
+    let paths = |rows: &[(String, String)]| rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>();
+    // c.md's review is told away and f.md is dana's; the ties go by path.
+    assert_eq!(
+        paths(&due_all),
+        [
+            "d.md", "g.md", "h.md", "i.md", "old.md", "a.md", "b.md", "e.md"
+        ]
+    );
+    assert_eq!(paths(&due_early), ["d.md", "g.md"]);
+    // The first candidate not after today is the day a note was written; a note told no day is not.
+    assert!(since_dec_1.contains(&("g.md".into(), "2026-12-10".into())));
+    assert!(since_dec_1.contains(&("i.md".into(), "2026-12-10".into())));
+    assert!(!paths(&since_dec_1).contains(&"h.md".to_string()), "2020");
+    assert!(!paths(&since_dec_1).contains(&"a.md".to_string()), "no day");
+    assert!(
+        !paths(&since_dec_1).contains(&"old.md".to_string()),
+        "overtaken"
+    );
+    assert!(!paths(&since_dec_1).contains(&"j.md".to_string()), "inbox");
+    assert_eq!(
+        paths(&since_dec_10),
+        ["g.md", "i.md", "l.md"],
+        "the day itself"
+    );
+    assert_eq!(paths(&since_dec_11), Vec::<String>::new());
+    assert_eq!(since_future, vec![]);
+    assert!(
+        paths(&since_bc).contains(&"h.md".to_string()),
+        "all dated notes"
+    );
+}
+
+#[test]
+fn the_due_indexes_leave_the_stores_schema_for_a_release_that_has_it_as_it_was() {
+    let f = Fixture::new();
+    f.put(
+        "a.md",
+        "---\nowner: robin\nreview: 2026-12-01\n---\nalpha\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    drop(idx);
+    let steps = |f: &Fixture| -> Vec<String> {
+        let c = f.store();
+        let mut st = c
+            .prepare("SELECT id FROM schema_migrations WHERE namespace = 'store' ORDER BY rowid")
+            .unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    brain_index::upgrade::ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+    assert_eq!(index_names(&f), ["notes_review", "notes_said"]);
+    assert_eq!(steps(&f), ["0001_store", "0002_shown", "0003_people"]);
+    // The release that built the store reads and writes it as before.
+    drop(
+        db::open_current(
+            &f.store_db(),
+            MIGRATIONS,
+            Durability::Full,
+            Duration::from_secs(1),
+        )
+        .unwrap(),
+    );
+    let c = f.store();
+    c.execute("UPDATE notes SET review = '2026-12-02'", [])
+        .unwrap();
+    assert_eq!(one::<String>(&c, "PRAGMA integrity_check", []), "ok");
+    // A second start builds nothing again.
+    brain_index::upgrade::ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+    assert_eq!(index_names(&f), ["notes_review", "notes_said"]);
+}

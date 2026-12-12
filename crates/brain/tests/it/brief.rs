@@ -522,3 +522,26 @@ fn a_locked_store_never_holds_the_session_for_the_notice() {
     // The wait for a locked database is five seconds, which is all the hook is given.
     assert!(begun.elapsed().as_secs() < 4, "{:?}", begun.elapsed());
 }
+
+/// A moved notes folder shows nothing due, and the notice waiting for the session is still said,
+/// once, on the one open the brief makes.
+#[test]
+fn another_vault_still_says_the_upgrade_notice_once() {
+    let h = upgraded();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let path = h.home.path().join("config/config.toml");
+    let config: Vec<String> = fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|l| match l.starts_with("vault") {
+            true => format!("vault = {}", json!(elsewhere.path())),
+            false => l.to_string(),
+        })
+        .collect();
+    fs::write(&path, config.join("\n")).unwrap();
+    let claude = Claude::new();
+    let said = started(&h, &claude, Path::new("/nowhere")).unwrap();
+    assert!(said.contains("counted as shared"), "{said}");
+    assert!(!said.contains("<brain-notes>"), "{said}");
+    assert_eq!(started(&h, &claude, Path::new("/nowhere")), None);
+}

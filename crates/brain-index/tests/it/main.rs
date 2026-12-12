@@ -1,4 +1,5 @@
 mod activity;
+mod due_perf_timing;
 mod edges;
 mod embed;
 mod identity;

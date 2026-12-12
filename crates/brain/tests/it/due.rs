@@ -421,3 +421,31 @@ fn status_names_ten_lost_notes_and_counts_the_rest() {
     );
     assert!(h.run(&["due"]).contains("lost track of key-10.md"));
 }
+
+const NOT_BUILT: &str =
+    "search indexes not built; they build at the next `brain index` or when the daemon starts";
+
+#[test]
+fn status_says_when_the_search_indexes_are_not_built_and_the_next_pass_builds_them() {
+    let h = Home::new();
+    h.init();
+    h.put(
+        "a.md",
+        "---\nowner: robin\nreview: 2020-01-01\n---\nalpha\n",
+    );
+    h.run(&["index"]);
+    assert!(!h.run(&["status"]).contains(NOT_BUILT));
+    assert_eq!(h.json(&["status", "--json"])["search_indexes_built"], true);
+
+    let store = rusqlite::Connection::open(h.store_db()).unwrap();
+    store
+        .execute_batch("DROP INDEX notes_review; DROP INDEX notes_said;")
+        .unwrap();
+    assert!(h.run(&["status"]).contains(NOT_BUILT));
+    assert_eq!(h.json(&["status", "--json"])["search_indexes_built"], false);
+    assert!(h.run(&["due"]).contains("a.md"), "due answers without them");
+
+    h.run(&["index"]);
+    assert!(!h.run(&["status"]).contains(NOT_BUILT));
+    assert_eq!(h.json(&["status", "--json"])["search_indexes_built"], true);
+}
