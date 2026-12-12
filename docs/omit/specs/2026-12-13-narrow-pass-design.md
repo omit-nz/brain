@@ -1,6 +1,6 @@
 # The narrow pass: a save is searchable without reading the whole vault
 
-Status: spec, not built. 13 December 2026. Written against `origin/main` at `e7f2b121`, assuming the shorter watcher hold of pull request 171 (50 ms, and `daemon::pass` holding 1 s after a miss) is in.
+Status: spec, not built. 13 December 2026. Written against `origin/main` at `e7f2b121`, assuming the shorter watcher hold of pull request 171 (50 ms, and `daemon::pass` holding 1 s after a miss) is in; it has since merged. Plan: `docs/omit/plans/2026-12-13-narrow-pass.md`.
 
 ## Why
 
@@ -41,7 +41,7 @@ For each path `p`, in the order the walk would give them, it loads this source's
 
 The hash and identity probes look only at this source, and compare `birth_ns` with `IS`, since it is null on some systems. The frontmatter probe looks at every source.
 
-The probes are `EXISTS` queries on `notes_file_hash`, the primary keys and two new indexes, `notes(source, path COLLATE NOCASE) WHERE here = 1` and `notes(source, file_id) WHERE file_id IS NOT NULL`. The load compares the path exactly after the lookup. The index ignores case for the folder query below, since a disk that ignores case may report a removed folder in another spelling (ASCII only; any other letter waits for the routine pass). Nothing about other records is loaded, so a note with a thousand identical template twins costs one lookup.
+The probes are `EXISTS` queries on `notes_file_hash`, the primary keys and two new indexes, `notes(source, here, path COLLATE NOCASE)` and `notes(source, file_id) WHERE file_id IS NOT NULL`. A file under 64 bytes is probed by its path (and the path's hash) on the first of these, never by file hash, which would walk every empty note. The load compares the path exactly after the lookup. The index ignores case for the folder query below, since a disk that ignores case may report a removed folder in another spelling (ASCII only; any other letter waits for the routine pass). Nothing about other records is loaded, so a note with a thousand identical template twins costs one lookup.
 
 The other reads that take whole tables today become lookups for the paths' records: the index's rows (`main.notes`, read twice), the set of every id held (the last probe replaces it) and the `main.skipped` delete with its scan for `embedded = -1`.
 
@@ -56,7 +56,7 @@ The other reads that take whole tables today become lookups for the paths' recor
 5. A purge would be owed (`owe` would run).
 6. Two files among the paths have one file identity (a hard link, or one file under two spellings on a disk that ignores case).
 7. A file with no record at its path has no file identity. On a disk without them, a change of case could not be told from a new note.
-8. The file at a record's path is not the record's file (another identity), and the record's file still exists under some name. On macOS that is one stat of `/.vol/<volume>/<file id>`; on Windows, an open by file id; Linux has no such lookup, so there a replaced file is always needs all.
+8. The file at a record's path is not the record's file (another identity), and the record's file still exists under some name. On macOS that is one stat of `/.vol/<volume>/<file id>`; on Windows, an open by file id, where only error 87 says the file is gone (tried on NTFS); Linux has no such lookup, so there a replaced file is always needs all.
 9. A record loaded for a path is spelled there in another case. The load ignores case already, and a full pass at once spares up to 10 minutes of the note being found twice.
 
 All of these are decided before any write transaction opens (today `owe` is decided inside one).
@@ -103,14 +103,14 @@ Today an attachment or a temporary file starts a full pass. Under this table it 
 - On Linux, an editor that saves by writing a new file and renaming it over the note takes the full pass on every save, since there is no way to ask whether the old file still exists. Editors that write in place stay narrow.
 - A save during a routine full pass still waits for it. The routine pass is at most about 2% of the time (50 times a pass's cost between passes), so it shows above p98, not at p95.
 - Renaming a note takes the full pass, so an app that makes `Untitled.md` and renames it pays for one full pass after the first save, and typing queues behind it.
-- A save during an embedding round waits for the round, and each round runs three statements over every note (`embed.rs`: the reset of `embedded`, the choice of what to embed and the pending count). The numbers above have embeddings off. The plan measures with them on and reports it. Fixing it is not this change.
+- A save during an embedding round waits for the round. Today each round also runs three statements over every note (`embed.rs`: the reset of `embedded`, the choice of what to embed and the pending count), which made a round 626 ms (median) at 312k and a save made just after another take 645 ms (p95 900). So they are part of this change: the reset runs only when the model or recipe changes, and the other two use a partial index on the index database.
 - A new note that is a byte-for-byte copy of another (64 bytes or more), a rename, a move and a delete take the full pass. They are as slow as today.
 - A followed assistant memory that changed still runs a full pass, as today, and a save during it waits.
 - A save that needs the full pass just after a miss waits for its 1 s hold, as with 171.
 
 ## The target
 
-Same method and table as above: a release build, a scratch copy with its own home, one note saved, 20 trials, load under the limit. Both a **new** note and an **edit** of an existing one are measured, plus a new empty note (the hash probe for short files walks every empty note's record) (a new note alone would miss a slow record lookup).
+Same method and table as above: a release build, a scratch copy with its own home, one note saved, 20 trials, load under the limit. Both a **new** note and an **edit** of an existing one are measured, plus a new empty note and a save made just after another (a new note alone would miss a slow record lookup).
 
 | notes | target, p95 |
 |---|---|
@@ -165,7 +165,7 @@ Four tests lean on fixed waits or on an event arriving, and this change alters w
 ## Not goals
 
 - No narrow path for renames, moves or deletes. They are rarer than saves and they are where identity and purging live.
-- No change to search, ranking, embedding or the walk.
+- No change to search, ranking, what is embedded or the walk.
 - No in-memory copy of the records. Other processes write the store, and a cache would have to learn of it.
 
 ## Argued and not taken
@@ -177,7 +177,7 @@ Two adversarial reads before any code. What they found is above, except:
 
 ## Open questions
 
-1. The gate here is p95 with embeddings off. The target was stated as 120 ms with neither. Must it hold with embeddings on? Then those three statements join this change (a partial index on the index database, no store migration).
+1. The gate is p95 with embeddings off; the figure with them on is measured and reported beside it.
 2. Do renames need a narrow path too, for apps that rename a new note at once?
 3. Two new indexes are a store migration. Is that acceptable in the release after the storage consolidation?
 4. A change the watcher misses is found within 10 minutes and no longer at the next save. Acceptable, or should the full pass's ceiling come down?
