@@ -275,7 +275,7 @@ fn a_copy_a_watch_printed_and_since_deleted_raises_no_slip() {
     let now = SystemClock.now();
     let ago = |hours: i64| (now - jiff::SignedDuration::from_hours(hours)).to_string();
     let at = |t: &str, args: &[&str]| h.run(&[&["--now", t], args].concat());
-    at(&ago(2), &["slips", "tick"]);
+    at(&ago(2), &["unread-asks", "tick"]);
     let ana = ["--room", "lane-ana", "--as", "ana"];
     at(&ago(1), &[&["room", "post", "up"][..], &ana].concat());
     at(&ago(1), &[&["room", "new"][..], &ana].concat());
@@ -301,8 +301,8 @@ fn a_copy_a_watch_printed_and_since_deleted_raises_no_slip() {
             fs::remove_file(path).unwrap();
         }
     }
-    let tick = at(&ago(-3), &["slips", "tick"]);
-    assert_eq!(tick.trim(), "0 slips posted");
+    let tick = at(&ago(-3), &["unread-asks", "tick"]);
+    assert_eq!(tick.trim(), "0 unread asks posted");
 }
 
 #[test]

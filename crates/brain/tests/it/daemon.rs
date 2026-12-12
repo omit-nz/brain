@@ -1543,7 +1543,7 @@ fn a_slip_tick_while_the_folder_is_away_is_no_failure() {
     d.wait_for_passes(1);
     fs::rename(root.join("old"), trash(&h).join("x")).unwrap();
     said_waiting(&d);
-    assert!(!d.stderr().contains("slips failed"), "{}", d.stderr());
+    assert!(!d.stderr().contains("unread asks failed"), "{}", d.stderr());
 }
 
 #[test]
@@ -1928,7 +1928,7 @@ fn the_daemon_raises_a_slip_on_its_own() {
         all.extend_from_slice(args);
         h.run(&all)
     };
-    run(ago(4), &["slips", "tick"]);
+    run(ago(4), &["unread-asks", "tick"]);
     run(
         ago(4),
         &["room", "post", "--room", "lane-ana", "--as", "ana", "up"],
@@ -1965,7 +1965,7 @@ fn the_daemon_raises_a_slip_on_its_own() {
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(slips(), 1, "{}", d.stderr());
     assert_eq!(
-        d.stderr().matches("slips: 1 posted").count(),
+        d.stderr().matches("unread asks: 1 posted").count(),
         1,
         "{}",
         d.stderr()

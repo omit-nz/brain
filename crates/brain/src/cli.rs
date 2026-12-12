@@ -125,8 +125,12 @@ enum Command {
     },
     /// Asks posted for someone who was never shown them or never answered, newest first; or
     /// report one, or fold them into a cases file.
-    #[command(args_conflicts_with_subcommands = true)]
-    Slips {
+    #[command(
+        name = "unread-asks",
+        alias = "slips",
+        args_conflicts_with_subcommands = true
+    )]
+    UnreadAsks {
         #[arg(long)]
         json: bool,
         #[command(subcommand)]
@@ -497,7 +501,7 @@ enum MissesAction {
 
 #[derive(Subcommand)]
 enum SlipsAction {
-    /// Report an ask that slipped: a post for someone that was never seen or never answered.
+    /// Report an ask that went unread: a post for someone that was never seen or never answered.
     Report {
         /// The room the ask was posted in.
         #[arg(long)]
@@ -512,13 +516,13 @@ enum SlipsAction {
         #[arg(long)]
         what: Option<String>,
     },
-    /// Every slip as a case, one JSON line each; with --into, append those the file does not
+    /// Every unread ask as a case, one JSON line each; with --into, append those the file does not
     /// have yet.
     Cases {
         #[arg(long)]
         into: Option<PathBuf>,
     },
-    /// Raise the slips due now, as the daemon does every ten minutes.
+    /// Raise the unread asks due now, as the daemon does every ten minutes.
     #[command(hide = true)]
     Tick,
 }
@@ -695,7 +699,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
         Command::Listen => crate::push::listen(dirs, &*clock, &mut std::io::stdout().lock()),
-        Command::Slips { json, action } => slips_cmd(dirs, &*clock, json, action),
+        Command::UnreadAsks { json, action } => slips_cmd(dirs, &*clock, json, action),
         Command::Clients { action } => {
             let hours = hours_cmd::open(dirs, clock.now())?;
             let action = clients_action(action.unwrap_or(ClientsAction::List));
@@ -1135,7 +1139,7 @@ fn slips_cmd(
                 })
                 .collect();
             if lines.is_empty() {
-                lines.push("no slips".into());
+                lines.push("no unread asks".into());
             }
             println!("{}", terminal(&lines.join("\n")));
         }
@@ -1153,7 +1157,7 @@ fn slips_cmd(
                 what: what.as_deref(),
             };
             let n = slips::report(&vault, &a, clock.now(), source, &r)?;
-            println!("slip {n}");
+            println!("unread ask {n}");
         }
         Some(SlipsAction::Cases { into }) => {
             let held = match &into {
@@ -1179,7 +1183,7 @@ fn slips_cmd(
         Some(SlipsAction::Tick) => {
             let store = usage::store(dirs);
             let n = slips::tick(&dirs.data, &store, &vault, &config, clock.now())?;
-            println!("{} posted", plural(n, "slip"));
+            println!("{} posted", plural(n, "unread ask"));
         }
     }
     Ok(())

@@ -2900,12 +2900,12 @@ fn report_slip_records_and_lists() {
     let args = json!({"room": "lane-bo", "post": rel, "owes": "ana", "what": "never answered"});
     assert_eq!(
         m.text("report_slip", args.clone()),
-        ("Recorded as slip 1.".to_string(), false)
+        ("Recorded as unread ask 1.".to_string(), false)
     );
     // Said twice, it is one slip.
     assert_eq!(
         m.text("report_slip", args),
-        ("Recorded as slip 1.".to_string(), false)
+        ("Recorded as unread ask 1.".to_string(), false)
     );
     // By the id a <post> fence shows, it is the same slip.
     let text = fs::read_to_string(h.vault.path().join(&rel)).unwrap();
@@ -2915,7 +2915,7 @@ fn report_slip_records_and_lists() {
             "report_slip",
             json!({"room": "lane-bo", "post": id, "owes": "ana", "what": "never answered"})
         ),
-        ("Recorded as slip 1.".to_string(), false)
+        ("Recorded as unread ask 1.".to_string(), false)
     );
     let (said, failed) = m.text(
         "report_slip",
@@ -2928,7 +2928,7 @@ fn report_slip_records_and_lists() {
     );
     drop(m);
     assert_eq!(snapshot(h.vault.path()), before);
-    let listed = h.json(&["slips", "--json"]);
+    let listed = h.json(&["unread-asks", "--json"]);
     let listed = listed.as_array().unwrap();
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0]["kind"], "reported");
@@ -2979,7 +2979,7 @@ fn report_slip_on_a_copy_keeps_the_ask_and_refuses_a_post_with_no_id() {
             "report_slip",
             json!({"room": "lane-ana", "post": copy_id, "owes": "ana"})
         ),
-        ("Recorded as slip 1.".to_string(), false)
+        ("Recorded as unread ask 1.".to_string(), false)
     );
     let (said, failed) = m.text(
         "report_slip",
@@ -2987,7 +2987,7 @@ fn report_slip_on_a_copy_keeps_the_ask_and_refuses_a_post_with_no_id() {
     );
     assert!(failed && said.contains("has no id"), "{said}");
     drop(m);
-    let listed = h.json(&["slips", "--json"]);
+    let listed = h.json(&["unread-asks", "--json"]);
     let listed = listed.as_array().unwrap();
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0]["room"], "lane-bo");

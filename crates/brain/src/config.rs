@@ -54,8 +54,10 @@ pub struct Config {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RoomsConfig {
-    /// The room slips go to; unset, each goes to the room its asker reads.
-    pub slips: Option<String>,
+    /// The room unread asks go to; unset, each goes to the room its asker reads. `slips` is the
+    /// old name.
+    #[serde(alias = "slips")]
+    pub unread_asks: Option<String>,
 }
 
 impl RoomsConfig {
@@ -310,11 +312,11 @@ impl Config {
             });
         let slips = self
             .rooms
-            .slips
+            .unread_asks
             .as_ref()
             .filter(|r| crate::room::check_room(r).is_err());
         let slips = slips.map(|r| {
-            format!("[rooms] slips = \"{r}\" is no room name; brain posts no slip until it is one")
+            format!("[rooms] unread_asks = \"{r}\" is no room name; brain posts no unread ask until it is one")
         });
         days.into_iter().chain(folders).chain(slips).collect()
     }

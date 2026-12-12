@@ -48,7 +48,7 @@ that named a session it deletes.
 Both files can be read by you alone, and neither is ever synced or sent. The usage report holds
 counts only and reads neither. To remove everything brain has recorded, delete the two files and
 their `-wal` and `-shm` neighbours, and `activity.db`, which keeps the gaps and the misses sessions
-reported, the slips and which asks brain showed to whom, by the ask's id
+reported, the unread asks and which asks brain showed to whom, by the ask's id
 and the session name, written at the read and dropped by the daemon after a week
 ([usage.md](usage.md)). Your clients and hours are in `hours.db`, there too: each client's name, sites,
 contacts, projects and signs, and the hours counted, with a copy from each
