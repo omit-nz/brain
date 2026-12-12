@@ -15,9 +15,28 @@ printf -- '---\ndate: 2026-01-01\n---\nThe spare key is under the blue pot.\n' >
 
 run() { HOME="$work/home" BRAIN_HOME="$work/brain" "$@"; }
 
+fail() {
+  echo "$*" >&2
+  exit 1
+}
+
+# The id brain gave the note: a brain that drops the release's record and reads the folder anew
+# still finds the note, under another id.
+note_id() {
+  local found
+  found=$(run "$1" search "spare key" --json)
+  grep -o '"id": *"[^"]*"' <<<"$found" | head -n1
+}
+
 run "$old" index
-run "$new" index
+before=$(note_id "$old") || fail "the release does not find the note it indexed"
+
+# A second note for the candidate to embed: one that cannot load its model still exits 0.
+printf 'The boiler manual is in the hall drawer.\n' >"$work/vault/boiler.md"
+made=$(run "$new" index)
+echo "$made"
+grep -q '^1 embedded, 0 failed, 0 pending$' <<<"$made" || fail "the candidate does not embed"
 run "$new" status
-found=$(run "$new" search "spare key")
-grep -q spare-key <<<"$found" || { echo "the candidate does not find the note the release indexed" >&2; exit 1; }
+after=$(note_id "$new") || fail "the candidate does not find the note the release indexed"
+[ "$after" = "$before" ] || fail "the candidate did not keep the release's record"
 echo "upgrade check: the candidate opens the last release's data folder"
