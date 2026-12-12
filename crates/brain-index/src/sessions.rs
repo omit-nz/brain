@@ -917,37 +917,101 @@ pub(crate) fn unmark(cache: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What `brain.db` holds against reading, as the copy beside the words has it: table, the query
-/// of `brain.db` it is filled from.
-const FENCES: [(&str, &str); 7] = [
-    (
-        "fence_meta",
-        "SELECT key, value FROM session_meta WHERE key IN ('switch', 'paused')",
-    ),
-    (
-        "fence_session_tombstones",
-        "SELECT kind, value, last, folder, made FROM session_tombstones",
-    ),
-    ("fence_session_skips", "SELECT folder FROM session_skips"),
-    (
-        "fence_session_buried",
-        "SELECT file, size, mtime_ns FROM session_buried",
-    ),
-    (
-        "fence_declined_people",
-        "SELECT id, display_name, kind, made_by, created_at FROM people
-         WHERE id IN (SELECT person FROM person_facts WHERE state = 'declined')",
-    ),
-    (
-        "fence_declined_person_names",
-        "SELECT id, person, name, folded, origin FROM person_names
-         WHERE person IN (SELECT person FROM person_facts WHERE state = 'declined')",
-    ),
-    (
-        "fence_declined_person_facts",
-        "SELECT id, person, scope, source, state, at, evidence_key FROM person_facts
-         WHERE state = 'declined'",
-    ),
+/// A table of `brain.db` whose rows can keep something from being read or recorded. The copy
+/// beside the words and a fold both read this list, so a fence added to it reaches both.
+pub(crate) struct Fence {
+    pub table: &'static str,
+    pub columns: &'static str,
+    /// Which of its rows do; `{facts}` is the same source's `person_facts`.
+    pub rows: &'static str,
+    /// Its copy beside the words in `cache.db`, when it has one.
+    pub mirror: Option<&'static str>,
+    /// Which rows that copy holds, when not `rows`: the switch and the pause go over however
+    /// they stand.
+    pub mirrored: Option<&'static str>,
+    /// What a row already there with its key gives way to.
+    pub clash: &'static str,
+    /// Whether a row names a `person`, and means nothing without them.
+    pub of_a_person: bool,
+}
+
+pub(crate) const FACTS: &str = "person_facts";
+
+/// Parents before their children.
+pub(crate) const FENCES: [Fence; 8] = [
+    Fence {
+        table: "session_meta",
+        columns: "key, value",
+        rows: "(key = 'switch' AND value = 'off') OR (key = 'paused' AND value = '1') \
+               OR (key = 'agents' AND value = '0')",
+        mirror: Some("fence_meta"),
+        mirrored: Some("key IN ('switch', 'paused')"),
+        clash: "REPLACE",
+        of_a_person: false,
+    },
+    Fence {
+        table: "session_tombstones",
+        columns: "kind, value, last, folder, made",
+        rows: "1",
+        mirror: Some("fence_session_tombstones"),
+        mirrored: None,
+        clash: "IGNORE",
+        of_a_person: false,
+    },
+    Fence {
+        table: "session_skips",
+        columns: "folder",
+        rows: "1",
+        mirror: Some("fence_session_skips"),
+        mirrored: None,
+        clash: "IGNORE",
+        of_a_person: false,
+    },
+    Fence {
+        table: "session_buried",
+        columns: "file, size, mtime_ns",
+        rows: "1",
+        mirror: Some("fence_session_buried"),
+        mirrored: None,
+        clash: "IGNORE",
+        of_a_person: false,
+    },
+    Fence {
+        table: "people",
+        columns: "id, display_name, kind, made_by, created_at",
+        rows: "id IN (SELECT person FROM {facts} WHERE state = 'declined')",
+        mirror: Some("fence_declined_people"),
+        mirrored: None,
+        clash: "IGNORE",
+        of_a_person: false,
+    },
+    Fence {
+        table: "person_names",
+        columns: "id, person, name, folded, origin",
+        rows: "person IN (SELECT person FROM {facts} WHERE state = 'declined')",
+        mirror: Some("fence_declined_person_names"),
+        mirrored: None,
+        clash: "IGNORE",
+        of_a_person: true,
+    },
+    Fence {
+        table: FACTS,
+        columns: "id, person, scope, source, state, at, evidence_key",
+        rows: "state = 'declined'",
+        mirror: Some("fence_declined_person_facts"),
+        mirrored: None,
+        clash: "IGNORE",
+        of_a_person: true,
+    },
+    Fence {
+        table: "settings",
+        columns: "key, value",
+        rows: "key = 'hours' AND value = 'off'",
+        mirror: None,
+        mirrored: None,
+        clash: "REPLACE",
+        of_a_person: false,
+    },
 ];
 
 /// Writes the fences of `truth` into `cache` and, when `take_out`, removes what they keep out, in
@@ -958,19 +1022,29 @@ pub(crate) fn mirror(
     take_out: bool,
 ) -> anyhow::Result<usize> {
     let tx = write(cache)?;
-    for (table, _) in FENCES.iter().rev() {
+    let copied = || FENCES.iter().filter_map(|f| Some((f.mirror?, f)));
+    for (table, _) in copied().rev() {
         // The mark is the caller's to keep or set.
-        let kept = match *table {
+        let kept = match table {
             "fence_meta" => "key IS NOT ?1",
             _ => "?1 IS NOT NULL",
         };
         tx.execute(&format!("DELETE FROM {table} WHERE {kept}"), [MARK])?;
     }
-    for (table, query) in FENCES {
-        let mut from = truth.prepare(query)?;
+    for (table, fence) in copied() {
+        let rows = fence.mirrored.unwrap_or(fence.rows);
+        let mut from = truth.prepare(&format!(
+            "SELECT {} FROM {} WHERE {}",
+            fence.columns,
+            fence.table,
+            rows.replace("{facts}", FACTS)
+        ))?;
         let columns = from.column_count();
         let slots = vec!["?"; columns].join(", ");
-        let mut to = tx.prepare(&format!("INSERT INTO {table} VALUES ({slots})"))?;
+        let mut to = tx.prepare(&format!(
+            "INSERT INTO {table}({}) VALUES ({slots})",
+            fence.columns
+        ))?;
         let mut rows = from.query([])?;
         while let Some(row) = rows.next()? {
             let values = (0..columns)

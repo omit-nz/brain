@@ -1,7 +1,8 @@
 //! Stage A of the upgrade: the records of a release before `brain.db`, folded into it. Each file
 //! is locked and copied into the archive, its newest copy is brought up to that release's last
 //! step and moved in one transaction, and every row is checked to have arrived. What either side
-//! holds against reading or recording is never replaced.
+//! holds against reading or recording is never replaced, and a `brain.db` that holds nothing is
+//! built beside its name, so it never exists without its rows.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::db::{self, Durability};
 use crate::reindex::abort_at;
+use crate::sessions::{FACTS, FENCES, Fence};
 use crate::{activity, copies, files, sessions, store};
 
 /// A file a release before `brain.db` kept, and what `brain.db` takes of it.
@@ -102,9 +104,10 @@ pub struct Read {
 /// Folds what `legacy` names in the data folder `data` into `brain.db`, whose namespaces are
 /// `brain`. A file is read unless `brain.made` is there and `brain.db` says its name is folded;
 /// then only what it holds against reading or recording is taken. A stub's newest copy is read
-/// only when `brain.db` does not say so, which is a `brain.db` that was lost. Called only by the
-/// holder of `writer.lock`. A fold that fails before its commit takes no row into `brain.db` and
-/// leaves every earlier release's file as it was.
+/// only when `brain.db` does not say so, which is a `brain.db` that was lost, as is one that
+/// holds nothing once `brain.made` is there. Called only by the holder of `writer.lock`. A fold
+/// that fails before its rows are in `brain.db` leaves it, and every earlier release's file, as
+/// they were.
 pub fn truth(
     data: &Path,
     now: Timestamp,
@@ -137,6 +140,8 @@ fn fold(
     let archive = data.join(files::LEGACY_ARCHIVE);
     let upgraded = data.join(files::BRAIN_MADE).exists();
     let folded = folded(&brain_db)?;
+    let new = folded.is_none();
+    let folded = folded.unwrap_or_default();
 
     // Every lock is taken before the first copy, so a busy file leaves nothing behind.
     let mut sources = Vec::new();
@@ -150,7 +155,7 @@ fn fold(
                     path.display()
                 );
             }
-            unreadable.push(l.file);
+            unreadable.push(l);
             continue;
         }
         let Some(conn) = db::hold(&path)? else {
@@ -194,20 +199,26 @@ fn fold(
         upgrading.push(to);
     }
 
-    // A copy of brain.db as it was, kept first; a new one is removed if the fold fails.
-    if fs::metadata(&brain_db).is_ok_and(|m| m.len() > 0) {
+    // One that holds nothing is built beside its name and put in place with its rows, so no door
+    // opens it half made. Else a copy of it as it was is kept first.
+    let target = if new {
+        let building = data.join(files::building(files::BRAIN));
+        // A cut run's.
+        db::clear(&building)?;
+        written.push(building.clone());
+        building
+    } else {
         let as_is = db::open_copy(&brain_db)?;
         let steps: i64 =
             as_is.query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0))?;
         written.push(db::keep_copy(&as_is, &brain_db, steps as usize)?);
-    } else {
-        written.push(brain_db.clone());
-    }
+        brain_db.clone()
+    };
     // With that copy kept, no step needs one of its own.
     for migrations in brain {
-        drop(db::open(&brain_db, migrations, Durability::Normal)?);
+        drop(db::open(&target, migrations, Durability::Normal)?);
     }
-    let mut conn = db::open(&brain_db, store::MIGRATIONS, Durability::Full)?;
+    let mut conn = db::open(&target, store::MIGRATIONS, Durability::Full)?;
     // Whole tables are replaced, in any order.
     conn.pragma_update(None, "foreign_keys", "OFF")?;
     for (i, ((l, _), path)) in sources.iter().zip(&upgrading).enumerate() {
@@ -215,30 +226,41 @@ fn fold(
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // Taken before any table is replaced, and put back after all are.
-    let mut kept = fences(&tx, |fence| {
+    let (mut kept, all) = fences(&tx, |fence| {
         Ok(db::has_table(&tx, fence.table)?.then(|| fence.table.to_string()))
-    })?;
+    });
+    all?;
     for (i, (l, _)) in sources.iter().enumerate() {
         if upgraded && folded.iter().any(|f| f == l.file) {
             // An earlier release ran again: its rows stay in the archive.
-            kept.extend(fences(&tx, |fence| {
-                Ok(l.tables
-                    .iter()
-                    .find(|(new, _)| *new == fence.table)
-                    .map(|(_, old)| format!("{}.{old}", schema(i))))
-            })?);
+            let (read, all) = fences(&tx, |fence| {
+                Ok(old_name(l, fence).map(|old| format!("{}.{old}", schema(i))))
+            });
+            all?;
+            kept.extend(read);
         } else {
             replace(&tx, &schema(i), l)?;
         }
+    }
+    let mut read_whole = true;
+    for l in &unreadable {
+        // All there is of it: what still reads is taken before it is set aside.
+        let (read, all) = salvage(&data.join(l.file), |fence| old_name(l, fence))?;
+        kept.extend(read);
+        read_whole &= all;
     }
     put(&tx, kept)?;
     mark_folded(&tx, "main")?;
     if !unreadable.is_empty() {
         say_unreadable(&tx, &unreadable)?;
     }
+    if !read_whole {
+        pause(&tx)?;
+    }
     let today = now.to_zoned(TimeZone::system()).date();
-    let lost = sources.iter().any(|(_, lock)| lock.is_none())
-        || !copies::set_aside(data, files::BRAIN).is_empty();
+    let lost = (upgraded && new)
+        || sources.iter().any(|(_, lock)| lock.is_none())
+        || !not_taken(data, &tx)?.is_empty();
     if lost {
         fail_closed(
             data,
@@ -246,8 +268,10 @@ fn fold(
             copied_on(&archive, legacy)?.unwrap_or(today),
             today,
         )?;
-    } else if upgraded {
-        // What an earlier release said since may be a no.
+    } else if upgraded || !copies::set_aside(data, files::BRAIN).is_empty() {
+        // What an earlier release said since may be a no. And until `brain.made` is there a cut
+        // fold takes the vaults from their file again, sharing what they shared before whatever
+        // the set aside `brain.db` recorded.
         store::stop_sharing(&tx)?;
     }
     // As every change to a fence does, so a mirror without what was added never counts as whole.
@@ -257,10 +281,14 @@ fn fold(
     }
     abort_at("fold-before-commit");
     tx.commit()?;
+    if new {
+        abort_at("fold-before-seal");
+        db::seal(conn, &target, &brain_db)?;
+    }
     written.clear();
     abort_at("fold-committed");
-    for file in unreadable {
-        copies::move_aside_existing(data, file, now)?;
+    for l in unreadable {
+        copies::move_aside_existing(data, l.file, now)?;
     }
     Ok(Held {
         read: sources
@@ -324,17 +352,21 @@ pub(crate) fn mark_folded(conn: &Connection, schema: &str) -> rusqlite::Result<(
     Ok(())
 }
 
-/// The legacy names `brain.db` says are folded; none with no `brain.db`.
-fn folded(brain_db: &Path) -> anyhow::Result<Vec<String>> {
+/// The legacy names `brain.db` says are folded. `None` when it holds nothing: it is not there, or
+/// no migration of it ever committed, as a run cut while it was first made leaves it.
+fn folded(brain_db: &Path) -> anyhow::Result<Option<Vec<String>>> {
     let Some(conn) = db::open_read_only(brain_db)? else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
+    if !db::has_table(&conn, "schema_migrations")? {
+        return Ok(None);
+    }
     if !db::has_table(&conn, "meta")? {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     }
     let mut st = conn.prepare("SELECT substr(key, 8) FROM meta WHERE key LIKE 'folded:%'")?;
     let rows = st.query_map([], |r| r.get(0))?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    Ok(Some(rows.collect::<Result<_, _>>()?))
 }
 
 /// The names in the folder `dir`; none when there is no such folder.
@@ -463,122 +495,120 @@ fn digest(conn: &Connection, sql: &str) -> rusqlite::Result<(usize, [u8; 32])> {
     Ok((count, hash.finalize().into()))
 }
 
-/// A table of `brain.db` whose rows can keep something from being read or recorded.
-struct Fence {
-    table: &'static str,
-    /// Its copy beside the words in `cache.db`, when it has one.
-    mirror: Option<&'static str>,
-    columns: &'static str,
-    /// Which of its rows do; `{facts}` is the same source's `person_facts`.
-    rows: &'static str,
-    /// What a row already there with its key gives way to.
-    clash: &'static str,
-}
-
-const FACTS: &str = "person_facts";
-
-/// Parents before their children.
-const FENCES: [Fence; 8] = [
-    Fence {
-        table: "session_meta",
-        mirror: Some("fence_meta"),
-        columns: "key, value",
-        rows: "(key = 'switch' AND value = 'off') OR (key = 'paused' AND value = '1')",
-        clash: "REPLACE",
-    },
-    Fence {
-        table: "session_tombstones",
-        mirror: Some("fence_session_tombstones"),
-        columns: "kind, value, last, folder, made",
-        rows: "1",
-        clash: "IGNORE",
-    },
-    Fence {
-        table: "session_skips",
-        mirror: Some("fence_session_skips"),
-        columns: "folder",
-        rows: "1",
-        clash: "IGNORE",
-    },
-    Fence {
-        table: "session_buried",
-        mirror: Some("fence_session_buried"),
-        columns: "file, size, mtime_ns",
-        rows: "1",
-        clash: "IGNORE",
-    },
-    Fence {
-        table: "people",
-        mirror: Some("fence_declined_people"),
-        columns: "id, display_name, kind, made_by, created_at",
-        rows: "id IN (SELECT person FROM {facts} WHERE state = 'declined')",
-        clash: "IGNORE",
-    },
-    Fence {
-        table: "person_names",
-        mirror: Some("fence_declined_person_names"),
-        columns: "id, person, name, folded, origin",
-        rows: "person IN (SELECT person FROM {facts} WHERE state = 'declined')",
-        clash: "IGNORE",
-    },
-    Fence {
-        table: FACTS,
-        mirror: Some("fence_declined_person_facts"),
-        columns: "id, person, scope, source, state, at, evidence_key",
-        rows: "state = 'declined'",
-        clash: "IGNORE",
-    },
-    Fence {
-        table: "settings",
-        mirror: None,
-        columns: "key, value",
-        rows: "key = 'hours' AND value = 'off'",
-        clash: "REPLACE",
-    },
-];
-
 type Fenced = Vec<(&'static Fence, Vec<Value>)>;
 
-/// The fences one source holds; `name` gives its name for a table, `None` where it has none.
+/// The name `legacy`'s file has for the table of `fence`, when it gives `brain.db` that table.
+fn old_name(legacy: &Legacy<'_>, fence: &Fence) -> Option<String> {
+    let found = legacy.tables.iter().find(|(new, _)| *new == fence.table);
+    found.map(|(_, old)| (*old).to_string())
+}
+
+/// The fences one source holds, and the first failure to read one of its tables, after which the
+/// others are still read. `name` gives its name for a table, `None` where it has none.
 fn fences(
     from: &Connection,
     name: impl Fn(&Fence) -> rusqlite::Result<Option<String>>,
-) -> rusqlite::Result<Fenced> {
-    let facts = FENCES.iter().find(|f| f.table == FACTS).map(&name);
-    let facts = facts.transpose()?.flatten().unwrap_or_default();
+) -> (Fenced, rusqlite::Result<()>) {
+    let facts = FENCES.iter().find(|f| f.table == FACTS);
+    let facts = facts
+        .and_then(|f| name(f).ok().flatten())
+        .unwrap_or_default();
     let mut out = Vec::new();
+    let mut all = Ok(());
     for fence in &FENCES {
-        let Some(table) = name(fence)? else {
-            continue;
-        };
-        let rows = fence.rows.replace("{facts}", &facts);
-        let mut st = from.prepare(&format!(
-            "SELECT {} FROM {table} WHERE {rows}",
-            fence.columns
-        ))?;
-        let columns = st.column_count();
-        let mut found = st.query([])?;
-        while let Some(row) = found.next()? {
-            let values = (0..columns).map(|i| row.get(i)).collect::<Result<_, _>>()?;
-            out.push((fence, values));
-        }
+        let read = name(fence).and_then(|table| match table {
+            Some(table) => read_fence(from, fence, &table, &facts, &mut out),
+            None => Ok(()),
+        });
+        all = all.and(read);
     }
-    Ok(out)
+    (out, all)
+}
+
+/// Adds to `out` the rows of `fence` that `table` holds.
+fn read_fence(
+    from: &Connection,
+    fence: &'static Fence,
+    table: &str,
+    facts: &str,
+    out: &mut Fenced,
+) -> rusqlite::Result<()> {
+    let rows = fence.rows.replace("{facts}", facts);
+    let mut st = from.prepare(&format!(
+        "SELECT {} FROM {table} WHERE {rows}",
+        fence.columns
+    ))?;
+    let columns = st.column_count();
+    let mut found = st.query([])?;
+    while let Some(row) = found.next()? {
+        let values = (0..columns).map(|i| row.get(i)).collect::<Result<_, _>>()?;
+        out.push((fence, values));
+    }
+    Ok(())
+}
+
+/// What still reads of the fences in the database at `path`, which may be damaged, and whether
+/// every table `name` gives did.
+fn salvage(path: &Path, name: impl Fn(&Fence) -> Option<String>) -> anyhow::Result<(Fenced, bool)> {
+    // One that cannot be opened reads as one with no table.
+    let from = match db::open_read_only(path) {
+        Ok(Some(conn)) => conn,
+        _ => db::open_memory()?,
+    };
+    let (read, all) = fences(&from, |fence| Ok(name(fence)));
+    Ok((read, all.is_ok()))
 }
 
 /// Adds `fences` to the `brain.db` `into`; nothing there is taken away.
 fn put(into: &Connection, fences: Fenced) -> rusqlite::Result<()> {
     for (fence, values) in fences {
         let slots = vec!["?"; values.len()].join(", ");
+        // The copy beside the words checks its keys, so a name or a fact whose person did not
+        // read would stop every copy after it.
+        let rows = if fence.of_a_person {
+            format!("SELECT {slots} WHERE EXISTS (SELECT 1 FROM people WHERE id = ?2)")
+        } else {
+            format!("VALUES ({slots})")
+        };
         into.execute(
             &format!(
-                "INSERT OR {} INTO {}({}) VALUES ({slots})",
+                "INSERT OR {} INTO {}({}) {rows}",
                 fence.clash, fence.table, fence.columns
             ),
             params_from_iter(values),
         )?;
     }
     Ok(())
+}
+
+fn pause(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO session_meta(key, value) VALUES (?1, ?2)",
+        params!["paused", "1"],
+    )?;
+    Ok(())
+}
+
+/// The key of `brain.db`'s `meta` that says the set aside `brain.db` named `name` gave every
+/// fence it had.
+fn taken(name: &str) -> String {
+    format!("taken:{name}")
+}
+
+/// The `brain.db`s set aside in `data` whose fences `brain` has not taken whole.
+fn not_taken(data: &Path, brain: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for name in copies::set_aside(data, files::BRAIN) {
+        let has: bool = brain.query_row(
+            "SELECT EXISTS (SELECT 1 FROM meta WHERE key = ?1)",
+            [taken(&name)],
+            |r| r.get(0),
+        )?;
+        if !has {
+            names.push(name);
+        }
+    }
+    Ok(names)
 }
 
 /// What a `brain.db` brought back from `copy_day` does before anything reads it: nothing is
@@ -593,40 +623,41 @@ pub(crate) fn fail_closed(
 ) -> anyhow::Result<()> {
     store::mark_restored(conn, copy_day, today)?;
     if !union_lost(data, conn)? {
-        conn.execute(
-            "INSERT OR REPLACE INTO session_meta(key, value) VALUES (?1, ?2)",
-            params!["paused", "1"],
-        )?;
+        pause(conn)?;
     }
     Ok(())
 }
 
-/// Adds the fences a lost `brain.db` left behind. Whether one of the places was whole: a set
-/// aside file whose fence tables all read, or a mirror marked complete in a sound `cache.db`.
+/// Adds the fences a lost `brain.db` left behind, every table that reads. Whether one of the
+/// places was whole: a set aside file whose fence tables all read, or a mirror marked complete in
+/// a sound `cache.db`, all of whose tables read.
 fn union_lost(data: &Path, into: &Connection) -> anyhow::Result<bool> {
     let mut whole = false;
-    for name in copies::set_aside(data, files::BRAIN) {
-        let held = db::open_read_only(&data.join(name)).ok().flatten();
-        let read = held.and_then(|c| fences(&c, |f| Ok(Some(f.table.to_string()))).ok());
-        if let Some(read) = read {
-            put(into, read)?;
+    for name in not_taken(data, into)? {
+        let (read, all) = salvage(&data.join(&name), |f| Some(f.table.to_string()))?;
+        put(into, read)?;
+        if all {
+            into.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, '1')",
+                [taken(&name)],
+            )?;
             whole = true;
         }
     }
-    if let Some(cache) = copies::whole(&data.join(files::CACHE))
-        && let Ok(read) = fences(&cache, |f| Ok(f.mirror.map(str::to_string)))
-    {
-        put(into, read)?;
-        whole |= sessions::marked(&cache)?;
+    let cache = data.join(files::CACHE);
+    let (read, all) = salvage(&cache, |f| f.mirror.map(str::to_string))?;
+    put(into, read)?;
+    if all && let Some(sound) = copies::whole(&cache) {
+        whole |= sessions::marked(&sound)?;
     }
     Ok(whole)
 }
 
 /// Leaves the notice that `unreadable` were set aside and the rest folded.
-fn say_unreadable(conn: &Connection, unreadable: &[&str]) -> rusqlite::Result<()> {
+fn say_unreadable(conn: &Connection, unreadable: &[&Legacy<'_>]) -> rusqlite::Result<()> {
     let text = unreadable
         .iter()
-        .map(|file| {
+        .map(|Legacy { file, .. }| {
             format!(
                 "brain could not read {file}, which an earlier release wrote. It kept it in its \
                  data folder as a file whose name starts {file}.unreadable- and upgraded the rest."

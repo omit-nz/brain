@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use brain_index::fold::{self, Held, Legacy};
-use brain_index::{Index, activity, copies, db, files, sessions, store, upgrade};
+use brain_index::{Index, activity, copies, db, files, scrub, sessions, store, upgrade};
 use rusqlite::Connection;
 
 use crate::{Fixture, now};
@@ -580,7 +580,7 @@ fn cut(f: &Fixture, point: &str) {
 
 #[test]
 fn a_cut_fold_is_done_again() {
-    for point in ["fold-before-commit", "fold-committed"] {
+    for point in ["fold-before-commit", "fold-before-seal", "fold-committed"] {
         let f = Fixture::new();
         all_old(&f);
         let before = legacy_bytes(&f);
@@ -590,12 +590,11 @@ fn a_cut_fold_is_done_again() {
             names(f.data.path()).contains(&"store.db.upgrading".to_string()),
             "{point}: not cut while folding"
         );
-        let committed = if point == "fold-committed" {
-            ALL_FOLDED.to_vec()
-        } else {
-            Vec::new()
-        };
-        assert_eq!(folded(&f), committed, "{point}");
+        let there = f.data.path().join(files::BRAIN).exists();
+        assert_eq!(there, point == "fold-committed", "{point}");
+        if there {
+            assert_eq!(folded(&f), ALL_FOLDED, "{point}");
+        }
 
         drop(run(&f));
 
@@ -947,45 +946,119 @@ fn a_main_build_folder_folds_its_hours_and_sessions() {
     );
 }
 
+/// The tables of `brain.db` that hold fences, and their copies beside the words, in one order.
+const IN_BRAIN: [&str; 7] = [
+    "session_meta",
+    "session_tombstones",
+    "session_skips",
+    "session_buried",
+    "people",
+    "person_names",
+    "person_facts",
+];
+const IN_MIRROR: [&str; 7] = [
+    "fence_meta",
+    "fence_session_tombstones",
+    "fence_session_skips",
+    "fence_session_buried",
+    "fence_declined_people",
+    "fence_declined_person_names",
+    "fence_declined_person_facts",
+];
+
+/// A fence of every kind, written into the tables named in the order of `IN_BRAIN`.
+fn fence_rows(of: [&str; 7]) -> String {
+    let [meta, tombstones, skips, buried, people, names, facts] = of;
+    format!(
+        "INSERT INTO {meta} VALUES ('switch', 'off');
+         INSERT INTO {tombstones} VALUES ('session', 's-other', '', '', 1);
+         INSERT INTO {skips} VALUES ('/other');
+         INSERT INTO {buried} VALUES ('other.jsonl', 1, 2);
+         INSERT INTO {people}
+             VALUES ('o', 'Person Other', 'person', 'user', '2026-01-01T00:00:00Z');
+         INSERT INTO {names} VALUES ('o:n', 'o', 'Person Other', 'person other', 'user');
+         INSERT INTO {facts} VALUES
+             ('o:f', 'o', 'record', 'told', 'declined', '2026-01-01T00:00:00Z', '');"
+    )
+}
+
+/// A `cache.db` whose copy of the fences holds `sql`.
+fn mirror_of(f: &Fixture, sql: &str) {
+    let cache = f.data.path().join(files::CACHE);
+    drop(
+        db::open(
+            &cache,
+            sessions::CACHE_SESSIONS_MIGRATIONS,
+            db::Durability::Full,
+        )
+        .unwrap(),
+    );
+    open(&cache).execute_batch(sql).unwrap();
+}
+
+const MARKED: &str = "INSERT INTO fence_meta VALUES ('fence_mirror_complete', '1');";
+
+/// Each fence `fence_rows` writes to a table of its own, as `brain.db` has it.
+const FENCED: [(&str, &str, &str); 6] = [
+    ("session_skips", "folder", "/other"),
+    ("session_tombstones", "value", "s-other"),
+    ("session_buried", "file", "other.jsonl"),
+    ("people", "id", "o"),
+    ("person_names", "id", "o:n"),
+    ("person_facts", "id", "o:f"),
+];
+
+fn holds(c: &Connection, (table, column_of, id): (&str, &str, &str)) -> bool {
+    let sql = format!("SELECT {column_of} FROM {table} WHERE {column_of} = '{id}'");
+    !column(c, &sql).is_empty()
+}
+
+fn switch(c: &Connection) -> Vec<String> {
+    column(c, "SELECT value FROM session_meta WHERE key = 'switch'")
+}
+
+fn paused(c: &Connection) -> bool {
+    !column(c, "SELECT value FROM session_meta WHERE key = 'paused'").is_empty()
+}
+
+fn shared(c: &Connection) -> Option<String> {
+    c.query_row("SELECT shared_folder FROM vaults", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// Overwrites the first page of `table` in the database at `path`, so SQLite reads the rest of
+/// the file and not it.
+fn break_table(path: &Path, table: &str) {
+    let c = open(path);
+    let (page, size): (usize, usize) = c
+        .query_row(
+            "SELECT rootpage, (SELECT page_size FROM pragma_page_size) FROM sqlite_master
+             WHERE name = ?1",
+            [table],
+            |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)? as usize)),
+        )
+        .unwrap();
+    c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    drop(c);
+    let mut bytes = fs::read(path).unwrap();
+    bytes[(page - 1) * size..page * size].fill(0xab);
+    fs::write(path, bytes).unwrap();
+}
+
+/// Gives the database at `path` a table no fold reads and then breaks it.
+fn break_a_page(path: &Path) {
+    open(path)
+        .execute_batch("CREATE TABLE bulk(x); INSERT INTO bulk VALUES (zeroblob(20000));")
+        .unwrap();
+    break_table(path, "bulk");
+}
+
 /// When the lost `brain.db`'s copies were made: in January 2026.
 const COPIED: i64 = 1_768_478_400;
 
 #[test]
 fn a_lost_brain_db_is_folded_from_the_newest_copies_as_a_restore() {
-    // What else holds the fences, whether it is whole, and what it holds.
-    let rows = |of: [&str; 7]| {
-        let [meta, tombstones, skips, buried, people, names, facts] = of;
-        format!(
-            "INSERT INTO {meta} VALUES ('switch', 'off');
-             INSERT INTO {tombstones} VALUES ('session', 's-other', '', '', 1);
-             INSERT INTO {skips} VALUES ('/other');
-             INSERT INTO {buried} VALUES ('other.jsonl', 1, 2);
-             INSERT INTO {people}
-                 VALUES ('o', 'Person Other', 'person', 'user', '2026-01-01T00:00:00Z');
-             INSERT INTO {names} VALUES ('o:n', 'o', 'Person Other', 'person other', 'user');
-             INSERT INTO {facts} VALUES
-                 ('o:f', 'o', 'record', 'told', 'declined', '2026-01-01T00:00:00Z', '');"
-        )
-    };
-    let mirrored = rows([
-        "fence_meta",
-        "fence_session_tombstones",
-        "fence_session_skips",
-        "fence_session_buried",
-        "fence_declined_people",
-        "fence_declined_person_names",
-        "fence_declined_person_facts",
-    ]);
-    let set_aside = rows([
-        "session_meta",
-        "session_tombstones",
-        "session_skips",
-        "session_buried",
-        "people",
-        "person_names",
-        "person_facts",
-    ]) + "INSERT INTO settings VALUES ('hours', 'off');";
-    let marked = "INSERT INTO fence_meta VALUES ('fence_mirror_complete', '1');";
+    let set_aside = fence_rows(IN_BRAIN) + "INSERT INTO settings VALUES ('hours', 'off');";
     for case in [
         "nothing",
         "mirror",
@@ -1025,17 +1098,9 @@ fn a_lost_brain_db_is_folded_from_the_newest_copies_as_a_restore() {
         let aside = f.data.path().join("brain.db.unreadable-1700000000");
         match case {
             "mirror" | "unmarked mirror" | "broken mirror" => {
-                drop(
-                    db::open(
-                        &cache,
-                        sessions::CACHE_SESSIONS_MIGRATIONS,
-                        db::Durability::Full,
-                    )
-                    .unwrap(),
-                );
-                open(&cache).execute_batch(&mirrored).unwrap();
+                mirror_of(&f, &fence_rows(IN_MIRROR));
                 if case != "unmarked mirror" {
-                    open(&cache).execute_batch(marked).unwrap();
+                    open(&cache).execute_batch(MARKED).unwrap();
                 }
                 if case == "broken mirror" {
                     break_index(&cache);
@@ -1079,29 +1144,14 @@ fn a_lost_brain_db_is_folded_from_the_newest_copies_as_a_restore() {
         );
         let whole = matches!(case, "mirror" | "set aside");
         assert_eq!(paused.is_empty(), whole, "{case}: {paused:?}");
-        let there = matches!(case, "mirror" | "unmarked mirror" | "set aside");
-        for (table, column_of, id) in [
-            ("session_skips", "folder", "/other"),
-            ("session_tombstones", "value", "s-other"),
-            ("session_buried", "file", "other.jsonl"),
-            ("people", "id", "o"),
-            ("person_names", "id", "o:n"),
-            ("person_facts", "id", "o:f"),
-        ] {
-            let found = column(
-                &brain,
-                &format!("SELECT {column_of} FROM {table} WHERE {column_of} = '{id}'"),
-            );
-            assert_eq!(!found.is_empty(), there, "{case}: {table}");
-        }
-        assert_eq!(
-            column(
-                &brain,
-                "SELECT value FROM session_meta WHERE key = 'switch'"
-            ),
-            [if there { "off" } else { "on" }],
-            "{case}"
+        let there = matches!(
+            case,
+            "mirror" | "unmarked mirror" | "broken mirror" | "set aside"
         );
+        for fence in FENCED {
+            assert_eq!(holds(&brain, fence), there, "{case}: {}", fence.0);
+        }
+        assert_eq!(switch(&brain), [if there { "off" } else { "on" }], "{case}");
         assert_eq!(
             column(&brain, "SELECT value FROM settings WHERE key = 'hours'"),
             if case == "set aside" {
@@ -1465,4 +1515,538 @@ fn fences_from_both_sides_survive_a_round_trip() {
             "{case}"
         );
     }
+}
+
+/// A `brain.db` lost after the upgrade, its files stubbed, whose fences only a mirror marked
+/// whole holds.
+fn lost() -> Fixture {
+    let f = Fixture::new();
+    let left = ["store.db", "activity.db", "transcripts.db"];
+    drop(old(&f, "store.db", 3));
+    drop(old(&f, "activity.db", 5));
+    drop(old(&f, "transcripts.db", 2));
+    drop(run(&f));
+    for file in left {
+        stub(&f.data.path().join(file));
+    }
+    remove_db(&f.data.path().join(files::BRAIN));
+    write_made(&f);
+    mirror_of(&f, &(fence_rows(IN_MIRROR) + MARKED));
+    f
+}
+
+/// The rows of each fence's copy beside the words, its mark aside.
+fn mirror_rows(f: &Fixture) -> Vec<Vec<String>> {
+    let cache = open(&f.data.path().join(files::CACHE));
+    IN_MIRROR
+        .iter()
+        .map(|table| {
+            let unmarked = match *table {
+                "fence_meta" => " WHERE key != 'fence_mirror_complete'",
+                _ => "",
+            };
+            dump(&cache, &format!("SELECT * FROM {table}{unmarked}"))
+        })
+        .collect()
+}
+
+/// A door that found an empty `brain.db` would copy it over the only fences left.
+#[test]
+fn a_lost_brain_db_never_exists_without_its_rows() {
+    for point in ["fold-before-commit", "fold-before-seal"] {
+        let f = lost();
+        let held = mirror_rows(&f);
+        cut(&f, point);
+
+        let door = sessions::Sessions::open(f.data.path(), now(), "probe");
+
+        assert_eq!(mirror_rows(&f), held, "{point}");
+        assert!(door.is_err(), "{point}: a door opened");
+        assert!(!f.data.path().join(files::BRAIN).exists(), "{point}");
+        drop(run(&f));
+        let brain = brain_db(&f);
+        for fence in FENCED {
+            assert!(holds(&brain, fence), "{point}: {}", fence.0);
+        }
+        assert_eq!(switch(&brain), ["off"], "{point}");
+    }
+}
+
+/// A kill between SQLite's switch to WAL and the first migration leaves a file with no table.
+#[test]
+fn a_brain_db_with_no_migrations_is_built_again() {
+    for left in ["PRAGMA journal_mode = WAL", "CREATE TABLE stray(x)"] {
+        let f = Fixture::new();
+        drop(old(&f, "activity.db", 5));
+        open(&f.data.path().join(files::BRAIN))
+            .execute_batch(left)
+            .unwrap();
+
+        run_at(f.data.path()).unwrap_or_else(|e| panic!("{left}: {e:#}"));
+
+        assert_eq!(
+            column(&brain_db(&f), "SELECT query FROM gaps"),
+            ["why"],
+            "{left}"
+        );
+        assert_eq!(folded(&f), ALL_FOLDED, "{left}");
+    }
+}
+
+/// The way back walked, then `brain.db` deleted: every file is real, and `brain.db` is lost all
+/// the same.
+#[test]
+fn a_brain_db_gone_after_the_upgrade_is_lost_though_every_file_is_real() {
+    for (empty, mirrored) in [(false, true), (false, false), (true, true), (true, false)] {
+        let case = format!("empty {empty}, mirrored {mirrored}");
+        let f = Fixture::new();
+        drop(old(&f, "store.db", 3));
+        drop(old(&f, "transcripts.db", 2));
+        open(&f.data.path().join("store.db"))
+            .execute("UPDATE vaults SET shared_folder = 'work'", [])
+            .unwrap();
+        write_made(&f);
+        if empty {
+            fs::write(f.data.path().join(files::BRAIN), b"").unwrap();
+        }
+        if mirrored {
+            mirror_of(&f, &(fence_rows(IN_MIRROR) + MARKED));
+        }
+
+        drop(run(&f));
+
+        let brain = brain_db(&f);
+        for fence in FENCED {
+            assert_eq!(holds(&brain, fence), mirrored, "{case}: {}", fence.0);
+        }
+        assert_eq!(
+            switch(&brain),
+            [if mirrored { "off" } else { "on" }],
+            "{case}"
+        );
+        assert_eq!(paused(&brain), !mirrored, "{case}");
+        assert_eq!(shared(&brain), None, "{case}");
+        assert_eq!(
+            column(&brain, "SELECT key FROM meta WHERE key = 'restored.gap'"),
+            ["restored.gap"],
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn a_building_file_a_cut_run_left_is_cleared_before_use() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    let building = f.data.path().join(files::building(files::BRAIN));
+    in_brain(&building, "INSERT INTO session_skips VALUES ('/stale')");
+
+    drop(run(&f));
+
+    let brain = brain_db(&f);
+    assert_eq!(column(&brain, "SELECT folder FROM session_skips"), [""; 0]);
+    assert!(!building.exists());
+}
+
+/// What a cut fold leaves half built holds what `brain.db` would, so a delete reaches it.
+#[test]
+fn a_scrub_reaches_a_building_file_a_cut_run_left() {
+    let note = "0198c000-0000-7000-8000-000000000001";
+    for suffix in ["", ".v3"] {
+        let f = Fixture::new();
+        let building = f.data.path().join(files::building(files::BRAIN) + suffix);
+        in_brain(
+            &building,
+            &format!(
+                "PRAGMA foreign_keys = OFF;
+                 INSERT INTO confirmed_words VALUES ('{note}', 'title', 'body');"
+            ),
+        );
+
+        scrub::confirmed_words(f.data.path(), &[note.parse().unwrap()]).unwrap();
+
+        assert_eq!(
+            column(&open(&building), "SELECT note FROM confirmed_words"),
+            [""; 0],
+            "{suffix}"
+        );
+        // Half made and brain's own, so one SQLite cannot read goes.
+        fs::write(&building, "not a database ".repeat(400)).unwrap();
+        scrub::confirmed_words(f.data.path(), &[note.parse().unwrap()]).unwrap();
+        assert!(!building.exists(), "{suffix}");
+    }
+}
+
+#[test]
+fn a_set_aside_brain_db_gives_every_fence_table_that_reads() {
+    for missing in ["session_buried", "settings", "people"] {
+        let f = Fixture::new();
+        let aside = f.data.path().join("brain.db.unreadable-1700000000");
+        in_brain(
+            &aside,
+            &(fence_rows(IN_BRAIN)
+                + &format!(
+                    "INSERT INTO settings VALUES ('hours', 'off');
+                     PRAGMA foreign_keys = OFF;
+                     DROP TABLE {missing};"
+                )),
+        );
+        drop(old(&f, "store.db", 3));
+        drop(old(&f, "transcripts.db", 2));
+
+        drop(run(&f));
+
+        let brain = brain_db(&f);
+        for fence in FENCED {
+            // A name or a fact goes in only with its person.
+            let gone = fence.0 == missing || missing == "people" && fence.0.starts_with("person_");
+            assert_eq!(holds(&brain, fence), !gone, "{missing}: {}", fence.0);
+        }
+        assert_eq!(switch(&brain), ["off"], "{missing}");
+        assert_eq!(
+            column(&brain, "SELECT value FROM settings WHERE key = 'hours'"),
+            if missing == "settings" {
+                &[][..]
+            } else {
+                &["off"]
+            },
+            "{missing}"
+        );
+        assert!(paused(&brain), "{missing}: counted whole");
+        // The copy beside the words checks its keys, so one orphan would stop every copy after.
+        write_made(&f);
+        mirror_of(&f, "");
+        sessions::Sessions::open(f.data.path(), now(), "probe")
+            .unwrap_or_else(|e| panic!("{missing}: {e:#}"));
+        assert_eq!(
+            column(
+                &open(&f.data.path().join(files::CACHE)),
+                "SELECT folder FROM fence_session_skips ORDER BY folder"
+            ),
+            ["/other", "/work/shed"],
+            "{missing}"
+        );
+    }
+}
+
+#[test]
+fn a_mirror_gives_every_fence_table_that_reads() {
+    for missing in ["fence_session_buried", "fence_declined_people"] {
+        let f = lost();
+        open(&f.data.path().join(files::CACHE))
+            .execute_batch(&format!("PRAGMA foreign_keys = OFF; DROP TABLE {missing};"))
+            .unwrap();
+
+        drop(run(&f));
+
+        let brain = brain_db(&f);
+        for (fence, copy) in FENCED.iter().zip(&IN_MIRROR[1..]) {
+            let gone = *copy == missing
+                || missing == "fence_declined_people" && fence.0.starts_with("person_");
+            assert_eq!(holds(&brain, *fence), !gone, "{missing}: {}", fence.0);
+        }
+        assert_eq!(switch(&brain), ["off"], "{missing}");
+        assert!(paused(&brain), "{missing}: counted whole");
+    }
+}
+
+/// `transcripts.db` and `activity.db` never had a copy, so a corrupt one is all there is.
+#[test]
+fn a_corrupt_file_with_no_copy_gives_its_fences_before_it_is_set_aside() {
+    for broken in ["a page", "tombstones", "all of it"] {
+        let f = Fixture::new();
+        drop(old(&f, "store.db", 3));
+        drop(old(&f, "transcripts.db", 2));
+        let path = f.data.path().join("transcripts.db");
+        open(&path)
+            .execute_batch(
+                "UPDATE meta SET value = 'off' WHERE key = 'switch';
+                 INSERT INTO meta VALUES ('paused', '1');",
+            )
+            .unwrap();
+        // A file whose pause reads could not show that the fold pauses.
+        if broken != "a page" {
+            open(&path)
+                .execute_batch("DELETE FROM meta WHERE key = 'paused'")
+                .unwrap();
+        }
+        match broken {
+            "a page" => break_a_page(&path),
+            "tombstones" => break_table(&path, "tombstones"),
+            _ => fs::write(&path, "not a database ".repeat(400)).unwrap(),
+        }
+
+        drop(run(&f));
+
+        assert_eq!(
+            copies::set_aside(f.data.path(), "transcripts.db").len(),
+            1,
+            "{broken}"
+        );
+        let brain = brain_db(&f);
+        let read = broken != "all of it";
+        let got = |sql: &str| column(&brain, sql);
+        assert_eq!(
+            got("SELECT folder FROM session_skips"),
+            if read { &["/work/shed"][..] } else { &[] },
+            "{broken}"
+        );
+        assert_eq!(
+            got("SELECT file FROM session_buried"),
+            if read { &["a.jsonl"][..] } else { &[] },
+            "{broken}"
+        );
+        assert_eq!(
+            got("SELECT value FROM session_tombstones"),
+            if broken == "a page" { &["r1"][..] } else { &[] },
+            "{broken}"
+        );
+        assert_eq!(
+            switch(&brain),
+            if read { &["off"][..] } else { &[] },
+            "{broken}"
+        );
+        assert!(paused(&brain), "{broken}");
+    }
+}
+
+/// Every fence table read is what keeps past sessions from being paused.
+#[test]
+fn a_corrupt_file_whose_fences_all_read_pauses_nothing() {
+    for (file, sql, then) in [
+        (
+            "transcripts.db",
+            "SELECT 1",
+            "SELECT folder FROM session_skips",
+        ),
+        (
+            "store.db",
+            "SELECT 1",
+            "SELECT state FROM person_facts WHERE id = 'f1'",
+        ),
+        (
+            "hours.db",
+            "UPDATE settings SET value = 'off' WHERE key = 'hours'",
+            "SELECT value FROM settings WHERE key = 'hours'",
+        ),
+    ] {
+        let f = Fixture::new();
+        drop(old(&f, "activity.db", 5));
+        drop(old(&f, file, 3));
+        let path = f.data.path().join(file);
+        open(&path).execute_batch(sql).unwrap();
+        break_a_page(&path);
+
+        drop(run(&f));
+
+        assert_eq!(copies::set_aside(f.data.path(), file).len(), 1, "{file}");
+        let brain = brain_db(&f);
+        assert_eq!(column(&brain, then).len(), 1, "{file}");
+        assert!(!paused(&brain), "{file}");
+    }
+}
+
+#[test]
+fn a_set_aside_legacy_file_is_reached_by_a_scrub_and_named() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    drop(old(&f, "transcripts.db", 2));
+    break_a_page(&f.data.path().join("transcripts.db"));
+    drop(run(&f));
+    let aside = copies::set_aside(f.data.path(), "transcripts.db");
+    let walked = scrub::walk_sqlite_targets(f.data.path());
+    assert!(
+        walked.contains(&(f.data.path().join(&aside[0]), false)),
+        "{aside:?}: {walked:?}"
+    );
+
+    let f = Fixture::new();
+    for file in files::TRUTH {
+        let aside = f.data.path().join(format!("{file}.unreadable-1700000000"));
+        fs::write(aside, "not a database ".repeat(400)).unwrap();
+    }
+
+    let outcome = scrub::confirmed_words(f.data.path(), &[]).unwrap();
+
+    for file in files::TRUTH {
+        assert!(
+            outcome
+                .warnings
+                .iter()
+                .any(|w| w.contains(&format!("{file}.unreadable-"))),
+            "{file}: {:?}",
+            outcome.warnings
+        );
+    }
+}
+
+#[test]
+fn a_set_aside_brain_db_taken_whole_is_not_taken_again() {
+    for whole in [true, false] {
+        let f = Fixture::new();
+        let aside = f.data.path().join("brain.db.unreadable-1700000000");
+        let torn = if whole {
+            ""
+        } else {
+            "DROP TABLE session_buried;"
+        };
+        in_brain(
+            &aside,
+            &format!("INSERT INTO session_skips VALUES ('/new'); {torn}"),
+        );
+        drop(old(&f, "store.db", 3));
+        drop(old(&f, "transcripts.db", 2));
+        drop(run(&f));
+        write_made(&f);
+        // The person lifts it, and an old release is then run again.
+        brain_db(&f)
+            .execute_batch(
+                "DELETE FROM session_skips WHERE folder = '/new';
+                 DELETE FROM session_meta WHERE key = 'paused';
+                 UPDATE meta SET value = 'as it was' WHERE key = 'restored.gap';",
+            )
+            .unwrap();
+        drop(old(&f, "activity.db", 5));
+
+        drop(run(&f));
+
+        let brain = brain_db(&f);
+        assert_eq!(
+            holds(&brain, ("session_skips", "folder", "/new")),
+            !whole,
+            "whole {whole}"
+        );
+        let gap = column(&brain, "SELECT value FROM meta WHERE key = 'restored.gap'");
+        assert_eq!(gap == ["as it was"], whole, "whole {whole}: {gap:?}");
+        assert_eq!(paused(&brain), !whole, "whole {whole}");
+    }
+}
+
+/// Until `brain.made` is there a cut fold takes the vaults from their file again, with whatever
+/// they shared before what the set aside `brain.db` may have recorded.
+#[test]
+fn a_cut_coming_forward_leaves_sharing_off() {
+    let f = Fixture::new();
+    in_brain(
+        &f.data.path().join("brain.db.unreadable-1700000000"),
+        "SELECT 1",
+    );
+    drop(old(&f, "store.db", 3));
+    open(&f.data.path().join("store.db"))
+        .execute("UPDATE vaults SET shared_folder = 'work'", [])
+        .unwrap();
+    cut(&f, "fold-committed");
+
+    drop(run(&f));
+
+    assert_eq!(shared(&brain_db(&f)), None);
+}
+
+/// Agents' sessions turned off on an old release run again stay off.
+#[test]
+fn agents_turned_off_in_a_file_stays_off() {
+    let f = Fixture::new();
+    drop(old(&f, "transcripts.db", 2));
+    drop(run(&f));
+    write_made(&f);
+    open(&f.data.path().join("transcripts.db"))
+        .execute("UPDATE meta SET value = '0' WHERE key = 'agents'", [])
+        .unwrap();
+
+    drop(run(&f));
+
+    assert_eq!(
+        column(
+            &brain_db(&f),
+            "SELECT value FROM session_meta WHERE key = 'agents'"
+        ),
+        ["0"]
+    );
+}
+
+/// The copy beside the words holds the switch however it stands, and of people only those who
+/// said no.
+#[test]
+fn the_mirror_holds_what_brain_db_fences() {
+    let f = Fixture::new();
+    all_old(&f);
+    drop(run(&f));
+    brain_db(&f)
+        .execute_batch(
+            "INSERT INTO session_meta VALUES ('paused', '0');
+             INSERT INTO people
+                 VALUES ('y', 'Person Yes', 'person', 'user', '2026-01-01T00:00:00Z');
+             INSERT INTO person_names VALUES ('y:n', 'y', 'Person Yes', 'person yes', 'user');
+             INSERT INTO person_facts VALUES
+                 ('y:f', 'y', 'record', 'told', 'granted', '2026-01-01T00:00:00Z', '');",
+        )
+        .unwrap();
+    write_made(&f);
+    mirror_of(&f, "");
+
+    sessions::Sessions::open(f.data.path(), now(), "probe").unwrap();
+
+    let brain = brain_db(&f);
+    let of = |table: &str, rows: &str| dump(&brain, &format!("SELECT * FROM {table}{rows}"));
+    let expected = [
+        of("session_meta", " WHERE key IN ('switch', 'paused')"),
+        of("session_tombstones", ""),
+        of("session_skips", ""),
+        of("session_buried", ""),
+        of("people", " WHERE id = 'p1'"),
+        of("person_names", " WHERE person = 'p1'"),
+        of("person_facts", " WHERE state = 'declined'"),
+    ];
+    assert!(expected.iter().all(|rows| !rows.is_empty()), "{expected:?}");
+    assert_eq!(mirror_rows(&f), expected);
+}
+
+/// Only a place that may be damaged is read table by table: a fence that cannot be read on the
+/// healthy path stops the fold.
+#[test]
+fn a_fence_that_cannot_be_read_on_the_healthy_path_stops_the_fold() {
+    // brain.db's own, with no hours file to replace the table.
+    let f = Fixture::new();
+    drop(old(&f, "activity.db", 5));
+    in_brain(
+        &f.data.path().join(files::BRAIN),
+        "DROP TABLE settings; CREATE TABLE settings(other TEXT);",
+    );
+    let err = format!("{:#}", run_at(f.data.path()).unwrap_err());
+    assert!(err.contains("no such column"), "{err}");
+
+    // A file's, when only its fences are taken.
+    let f = Fixture::new();
+    drop(old(&f, "transcripts.db", 2));
+    drop(run(&f));
+    write_made(&f);
+    open(&f.data.path().join("transcripts.db"))
+        .execute_batch("ALTER TABLE skips RENAME COLUMN folder TO other")
+        .unwrap();
+    let err = format!("{:#}", run_at(f.data.path()).unwrap_err());
+    assert!(err.contains("no such column"), "{err}");
+}
+
+/// A run cut between the stubs, so with no `brain.made`, and then `brain.db` lost.
+#[test]
+fn a_stub_read_before_the_upgrade_finished_is_a_lost_brain_db() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    drop(old(&f, "activity.db", 5));
+    open(&f.data.path().join("store.db"))
+        .execute("UPDATE vaults SET shared_folder = 'work'", [])
+        .unwrap();
+    drop(run(&f));
+    stub(&f.data.path().join("activity.db"));
+    remove_db(&f.data.path().join(files::BRAIN));
+
+    drop(run(&f));
+
+    let brain = brain_db(&f);
+    assert_eq!(shared(&brain), None);
+    assert!(paused(&brain));
+    assert_eq!(
+        column(&brain, "SELECT key FROM meta WHERE key = 'restored.gap'"),
+        ["restored.gap"]
+    );
 }
