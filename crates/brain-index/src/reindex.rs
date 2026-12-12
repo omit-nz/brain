@@ -1136,5 +1136,15 @@ mod tests {
             .map(Result::unwrap)
             .collect();
         assert_eq!(plan, ["SCAN store.notes"]);
+        let gone = store::gone_sql("store.notes");
+        let walked: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {gone}"))
+            .unwrap()
+            .query_map([], |r| r.get(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|step: &String| step.contains("notes_here_path"))
+            .collect();
+        assert_eq!(walked, Vec::<String>::new());
     }
 }
