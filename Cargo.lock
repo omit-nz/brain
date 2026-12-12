@@ -228,7 +228,7 @@ dependencies = [
 
 [[package]]
 name = "brain"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -267,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "brain-hours"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "brain-index",
@@ -279,7 +279,7 @@ dependencies = [
 
 [[package]]
 name = "brain-index"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "brain-note",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "brain-note"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "brain-platform",
@@ -320,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "brain-platform"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "directories",
@@ -332,7 +332,7 @@ dependencies = [
 
 [[package]]
 name = "brain-reflex"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "brain-index",
@@ -347,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "brain-release"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "base64 0.22.1",
  "brain-note",
@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "brain-repo-rules"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "brain-platform",
  "serde_json",
@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "brain-report"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "brain-serve"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "brain-index",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "brain-usage"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "brain-report",
  "ed25519-dalek",
