@@ -894,7 +894,7 @@ pub(crate) fn fenced<T>(
 
 const MARK: &str = "fence_mirror_complete";
 
-fn marked(cache: &Connection) -> anyhow::Result<bool> {
+pub(crate) fn marked(cache: &Connection) -> anyhow::Result<bool> {
     Ok(cache
         .query_row("SELECT value FROM fence_meta WHERE key = ?1", [MARK], |r| {
             r.get::<_, String>(0)
@@ -912,7 +912,7 @@ fn mark(cache: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn unmark(cache: &Connection) -> anyhow::Result<()> {
+pub(crate) fn unmark(cache: &Connection) -> anyhow::Result<()> {
     cache.execute("DELETE FROM fence_meta WHERE key = ?1", [MARK])?;
     Ok(())
 }

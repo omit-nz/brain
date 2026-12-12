@@ -35,8 +35,16 @@ pub const MOVED: &str = "moved";
 pub const DOUBT: &str = "doubt";
 /// The notice that brain lost its record of hours and brought it back from a copy or anew.
 pub const HOURS_RESTORED: &str = "hours_restored";
+/// The notice that the upgrade could not read a file of an earlier release and set it aside.
+pub const LEGACY_UNREADABLE: &str = "legacy_unreadable";
 /// Every notice there is, in the order a door says them.
-pub const NOTICES: [&str; 4] = [SILENT_SHARED, MOVED, DOUBT, HOURS_RESTORED];
+pub const NOTICES: [&str; 5] = [
+    SILENT_SHARED,
+    MOVED,
+    DOUBT,
+    HOURS_RESTORED,
+    LEGACY_UNREADABLE,
+];
 
 /// A place a notice is said, once at each.
 #[derive(Debug, Clone, Copy)]
@@ -79,6 +87,13 @@ pub const MIGRATIONS: &db::Migrations = &db::Migrations {
             include_str!("../migrations/store/0004_narrow_indexes.sql"),
         ),
     ],
+};
+
+/// The steps of brain 0.9.0's own store: the first of `MIGRATIONS`, which a copy of one is
+/// brought up to before it is folded.
+pub const LEGACY_STORE_MIGRATIONS: &db::Migrations = &db::Migrations {
+    namespace: MIGRATIONS.namespace,
+    steps: MIGRATIONS.steps.split_at(3).0,
 };
 
 /// The store does not exist yet: brain is still making it.
@@ -543,14 +558,30 @@ pub(crate) fn restore_with(
     migrations: &[&db::Migrations],
 ) -> anyhow::Result<Restored> {
     copies::restore(data, &COPIED, migrations, |conn, copy_day| {
-        conn.execute("UPDATE vaults SET shared_folder = NULL", [])?;
-        conn.execute(
-            "INSERT INTO meta(key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![RESTORED_GAP, format!("{copy_day} {today}")],
-        )?;
-        Ok(())
+        Ok(mark_restored(conn, copy_day, today)?)
     })
+}
+
+/// What a record brought back from `copy_day` says before anything reads it: nothing is shared,
+/// and the days up to `today` are ones it never saw.
+pub(crate) fn mark_restored(
+    conn: &Connection,
+    copy_day: Date,
+    today: Date,
+) -> rusqlite::Result<()> {
+    stop_sharing(conn)?;
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![RESTORED_GAP, format!("{copy_day} {today}")],
+    )?;
+    Ok(())
+}
+
+/// Shares nothing of any vault.
+pub(crate) fn stop_sharing(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute("UPDATE vaults SET shared_folder = NULL", [])?;
+    Ok(())
 }
 
 /// A file identity as the store's `volume`, `file_id` and `birth_ns` columns hold it: all three or

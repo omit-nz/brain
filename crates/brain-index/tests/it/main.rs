@@ -1,6 +1,7 @@
 mod activity;
 mod edges;
 mod embed;
+mod fold;
 mod identity;
 mod latest;
 mod migrations;

@@ -21,7 +21,7 @@ use crate::db::{self, Durability};
 use crate::embed::{RECIPE, input};
 use crate::reindex::{abort_at, insert, new_vault, sha256, stat};
 use crate::vaults::Recognised;
-use crate::{Index, activity, copies, files, sessions, store, vaults};
+use crate::{Index, activity, copies, files, fold, sessions, store, vaults};
 
 /// What an upgrade kept.
 #[derive(Debug, Default)]
@@ -36,6 +36,8 @@ pub struct Upgraded {
 pub struct ExtraFold<'a> {
     pub migrations: &'a db::Migrations<'a>,
     pub carry_on_rebuild: Option<&'a Carry>,
+    /// The file of a release before `brain.db` whose records this namespace takes.
+    pub legacy: Option<crate::fold::Legacy<'a>>,
 }
 
 /// What of a `files::CACHE` being replaced its rebuild keeps: from the old file, to the new.
@@ -276,6 +278,14 @@ fn build_store(
         let file = (r.size, r.mtime_ns, r.file);
         insert(&tx, source, id, &r.path, &r.note, file, today, &at)?;
         abort_at(&format!("store-records:{}", i + 1));
+    }
+    // A name no earlier release kept anything under counts as folded, so what one makes there
+    // later is never folded over this record.
+    if files::TRUTH
+        .iter()
+        .all(|file| fold::never_used(&data.join(file)))
+    {
+        fold::mark_folded(&tx, "store")?;
     }
     // Built from the vault and any old index here, so no store of a release before it waits to
     // be folded in.

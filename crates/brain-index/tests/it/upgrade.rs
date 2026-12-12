@@ -1355,10 +1355,12 @@ fn writer_ready_migrates_new_step_on_non_store_namespace_and_after_restore() {
             &[ExtraFold {
                 migrations: &brain,
                 carry_on_rebuild: None,
+                legacy: None,
             }],
             &[ExtraFold {
                 migrations: &cache,
                 carry_on_rebuild: carried.then_some(carry),
+                legacy: None,
             }],
         )
         .unwrap();

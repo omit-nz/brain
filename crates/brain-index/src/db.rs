@@ -146,6 +146,18 @@ fn open_never_making(path: &Path) -> anyhow::Result<Option<Connection>> {
     }
 }
 
+/// The database at `path` with its write lock held until the connection drops, set to overwrite
+/// what it deletes and to drop its tables with no foreign key in the way, neither of which SQLite
+/// changes once a transaction has begun. `None` when there is no file.
+pub(crate) fn hold(path: &Path) -> anyhow::Result<Option<Connection>> {
+    let Some(conn) = open_never_making(path)? else {
+        return Ok(None);
+    };
+    conn.execute_batch("PRAGMA secure_delete = ON; PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE")
+        .with_context(|| format!("locking {}", path.display()))?;
+    Ok(Some(conn))
+}
+
 /// Opens the database at `path` read and write as it is: it is never made, migrated or switched
 /// to WAL. A missing or empty one, or one behind `migrations`, is `Updating`, one from a newer
 /// brain is `Newer`, and a lock held past `busy` is an error.
@@ -368,10 +380,14 @@ fn copy_of(path: &Path, version: usize) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Copies the database `conn` holds to `copy_of(path, version)`.
-fn keep_copy(conn: &Connection, path: &Path, version: usize) -> anyhow::Result<()> {
-    vacuum_into(conn, &copy_of(path, version))
-        .with_context(|| format!("copying {} before migrating it", path.display()))
+/// Copies the database `conn` holds to `copy_of(path, version)`, and says where that is.
+pub(crate) fn keep_copy(conn: &Connection, path: &Path, version: usize) -> anyhow::Result<PathBuf> {
+    // Read before the copy is written, so this run never takes it for an earlier run's.
+    LazyLock::force(&STARTED);
+    let to = copy_of(path, version);
+    vacuum_into(conn, &to)
+        .with_context(|| format!("copying {} before changing it", path.display()))?;
+    Ok(to)
 }
 
 /// Copies the database `conn` holds to `to`, through an owner-only file of this process's own:

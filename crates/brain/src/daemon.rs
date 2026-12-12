@@ -341,6 +341,7 @@ pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow:
     let namespace = |migrations, carry_on_rebuild| brain_index::upgrade::ExtraFold {
         migrations,
         carry_on_rebuild,
+        legacy: None,
     };
     let verdicts: &brain_index::upgrade::Carry = &brain_reflex::carry;
     if let Some(u) = brain_index::upgrade::ready_with(

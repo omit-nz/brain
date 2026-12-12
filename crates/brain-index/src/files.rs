@@ -24,6 +24,12 @@ pub const HOURS: &str = "hours.db";
 pub const HOURS_COPIES: &str = "hours-copies";
 /// Says an hours record was made here once, so a missing one is restored from its copies, not built anew.
 pub const HOURS_MADE: &str = "hours.made";
+/// The past sessions of a release before `BRAIN`: the switch, what was deleted, and the words.
+pub const TRANSCRIPTS: &str = "transcripts.db";
+/// The activity record of a release before `BRAIN`.
+pub const ACTIVITY: &str = "activity.db";
+/// The names under which a release before `BRAIN` kept what cannot be made again.
+pub const TRUTH: [&str; 4] = [STORE, HOURS, TRANSCRIPTS, ACTIVITY];
 /// Held by the one process that writes the store and the index.
 pub const WRITER_LOCK: &str = "writer.lock";
 /// Held by the daemon alone, for as long as it serves.
