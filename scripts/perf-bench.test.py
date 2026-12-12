@@ -145,9 +145,9 @@ if cmd == "daemon":
         notes_dir = vault / "notes"
         if notes_dir.is_dir():
             for p in notes_dir.iterdir():
-                if p.name.startswith("incr-") and p.name not in seen:
+                # A note read before its writer finished is read again.
+                if p.name.startswith("incr-") and p.name not in seen and (txt := p.read_text(encoding="utf-8")).endswith("\\n"):
                     seen.add(p.name)
-                    txt = p.read_text(encoding="utf-8")
                     conn = sqlite3.connect(db_path)
                     conn.execute("INSERT INTO notes_fts(title, body) VALUES (?, ?)", (p.name, txt))
                     conn.commit()
