@@ -1328,7 +1328,11 @@ fn no_sessions_store_leaves_nothing_out_and_makes_none() {
 fn an_unreadable_skip_list_copies_nothing() {
     let (h, p) = following(&["one"]);
     p.write("two", "two first");
-    fs::write(h.home.path().join("data/transcripts.db"), "not a database").unwrap();
+    fs::write(
+        h.home.path().join("data/brain.db"),
+        "not a database".repeat(300),
+    )
+    .unwrap();
     let out = h.brain().args(["memory", "run"]).output().unwrap();
     assert!(!out.status.success());
     assert_eq!(copy(&h, "two"), None);
@@ -1432,7 +1436,11 @@ fn an_unreadable_skip_list_imports_nothing() {
     let from = tempfile::tempdir().unwrap();
     fs::write(from.path().join("a.md"), "a\n").unwrap();
     fs::create_dir_all(h.home.path().join("data")).unwrap();
-    fs::write(h.home.path().join("data/transcripts.db"), "not a database").unwrap();
+    fs::write(
+        h.home.path().join("data/brain.db"),
+        "not a database".repeat(300),
+    )
+    .unwrap();
     let out = h
         .brain()
         .args(["import", "learning-loop", "--from"])
@@ -1449,7 +1457,8 @@ fn an_unreadable_skip_list_imports_nothing() {
 fn a_skip_list_that_is_not_a_file_copies_nothing() {
     let (h, p) = following(&["one"]);
     p.write("two", "two first");
-    fs::create_dir_all(h.home.path().join("data/transcripts.db")).unwrap();
+    fs::remove_file(h.home.path().join("data/brain.db")).unwrap();
+    fs::create_dir_all(h.home.path().join("data/brain.db")).unwrap();
     let out = h.brain().args(["memory", "run"]).output().unwrap();
     assert!(!out.status.success(), "{out:?}");
     assert_eq!(copy(&h, "two"), None);

@@ -153,6 +153,19 @@ pub fn note_decline(
     evidence: &str,
     now: Timestamp,
 ) -> anyhow::Result<()> {
+    crate::sessions::fenced(&store.data, || {
+        write_decline(store, names, scope, source, evidence, now)
+    })
+}
+
+fn write_decline(
+    store: &Store,
+    names: &[Name],
+    scope: Scope,
+    source: Source,
+    evidence: &str,
+    now: Timestamp,
+) -> anyhow::Result<()> {
     let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)?;
     let now = now.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let mut people = Vec::new();

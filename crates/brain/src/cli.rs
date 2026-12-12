@@ -696,7 +696,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Hours { action, week, json } => {
             let said = match action {
                 None => hours_cmd::show(dirs, clock.now(), week.flatten().as_deref(), json)?,
-                Some(HoursAction::On) => hours_cmd::on(dirs, clock.now())?,
+                Some(HoursAction::On) => hours_cmd::on(dirs)?,
                 Some(HoursAction::Off) => hours_cmd::off(dirs)?,
                 Some(HoursAction::Bridge) => {
                     let vault = Vault::open(&Config::load(dirs)?.vault)?;

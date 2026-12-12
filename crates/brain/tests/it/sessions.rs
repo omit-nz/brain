@@ -432,7 +432,7 @@ fn a_key_is_never_in_the_store() {
         let word = format!("celadon{i}");
         assert!(found(&h, &word).contains("top shelf"), "{row}: not read");
     }
-    for file in ["transcripts.db", "transcripts.db-wal"] {
+    for file in ["cache.db", "cache.db-wal", "brain.db", "brain.db-wal"] {
         let bytes = fs::read(h.home.path().join("data").join(file)).unwrap_or_default();
         assert!(
             !bytes.windows(key.len()).any(|w| w == key.as_bytes()),
@@ -441,35 +441,24 @@ fn a_key_is_never_in_the_store() {
     }
 }
 
+/// The words are a cache: one that cannot be read is made again by the next writer start, and
+/// the switch, which is not in it, holds.
 #[test]
-fn a_garbage_store_is_named_and_notes_still_answer() {
-    let h = Home::new();
-    h.init();
+fn a_garbage_cache_is_made_again_and_the_switch_holds() {
+    let h = ready();
     fs::write(
         h.vault.path().join("kiln.md"),
         "the kiln log is by the door\n",
     )
     .unwrap();
+    let data = h.home.path().join("data");
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(data.join(format!("cache.db{end}")));
+    }
+    fs::write(data.join("cache.db"), "not a database".repeat(300)).unwrap();
     h.run(&["index"]);
-    fs::create_dir_all(h.home.path().join("data")).unwrap();
-    fs::write(
-        h.home.path().join("data/transcripts.db"),
-        "not a database".repeat(300),
-    )
-    .unwrap();
-    let status = h.run(&["status"]);
-    assert!(status.contains("brain transcripts reset"), "{status}");
+    assert_eq!(sessions_json(&h)["reading"], "on");
     assert!(h.run(&["search", "kiln log"]).contains("kiln.md"));
-    assert!(sessions_json(&h)["unreadable"].is_string());
-    let said = h.run(&["transcripts", "reset"]);
-    assert!(said.contains("off"), "{said}");
-    assert_eq!(sessions_json(&h)["reading"], "off");
-    // The old file is moved aside, not removed.
-    let kept = fs::read_dir(h.home.path().join("data"))
-        .unwrap()
-        .filter_map(Result::ok)
-        .any(|e| fs::read(e.path()).is_ok_and(|b| b.starts_with(b"not a database")));
-    assert!(kept);
 }
 
 #[test]
@@ -923,10 +912,12 @@ fn a_delete_says_what_it_could_not_cover() {
 }
 
 fn store_holds(h: &Home, needle: &str) -> bool {
-    ["transcripts.db", "transcripts.db-wal"].iter().any(|file| {
-        let bytes = fs::read(h.home.path().join("data").join(file)).unwrap_or_default();
-        bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
-    })
+    ["cache.db", "cache.db-wal", "brain.db", "brain.db-wal"]
+        .iter()
+        .any(|file| {
+            let bytes = fs::read(h.home.path().join("data").join(file)).unwrap_or_default();
+            bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+        })
 }
 
 /// A session is titled from its first question. Deleted or aged out, that question goes with the
@@ -975,10 +966,12 @@ fn a_title_never_outlives_the_words_it_was_made_from() {
 
 /// Holds a read of the store open, so its log cannot be emptied.
 pub(crate) fn reader(h: &Home) -> rusqlite::Connection {
-    let conn = rusqlite::Connection::open(h.home.path().join("data/transcripts.db")).unwrap();
+    let conn = rusqlite::Connection::open(h.home.path().join("data/cache.db")).unwrap();
     conn.execute_batch("BEGIN").unwrap();
-    conn.query_row("SELECT count(*) FROM exchanges", [], |r| r.get::<_, i64>(0))
-        .unwrap();
+    conn.query_row("SELECT count(*) FROM session_exchanges", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .unwrap();
     conn
 }
 
@@ -1023,7 +1016,7 @@ fn a_delete_leaves_no_list_of_what_it_took() {
 #[test]
 fn a_store_from_a_newer_brain_is_never_set_aside() {
     let h = ready();
-    let store = h.home.path().join("data/transcripts.db");
+    let store = h.home.path().join("data/brain.db");
     rusqlite::Connection::open(&store)
         .unwrap()
         .execute(
@@ -1062,14 +1055,6 @@ fn a_reset_keeps_what_was_deleted_and_left_out() {
     assert_eq!(exchanges(&h), 0);
     let status = h.run(&["transcripts", "status"]);
     assert!(status.contains("left out"), "{status}");
-    // A store that cannot be read gives nothing back, and the reset says so.
-    let data = h.home.path().join("data");
-    for end in ["-wal", "-shm"] {
-        let _ = fs::remove_file(data.join(format!("transcripts.db{end}")));
-    }
-    fs::write(data.join("transcripts.db"), "not a database".repeat(300)).unwrap();
-    let said = h.run(&["transcripts", "reset"]);
-    assert!(said.contains("can be read again"), "{said}");
 }
 
 /// Windows matches a folder whatever its case; the folders a session records have the case they
@@ -1267,12 +1252,11 @@ fn skip_help_names_auto_memory() {
 fn skip_with_no_notes_folder_still_says_memory_is_left_out() {
     let h = Home::new();
     let work = tempfile::tempdir().unwrap();
-    let before = skipped(&h, work.path());
     h.init();
     let unfollowed = skipped(&h, work.path());
     fs::write(h.home.path().join("config/config.toml"), "not [ toml").unwrap();
     let unreadable = skipped(&h, work.path());
-    for said in [before, unfollowed, unreadable] {
+    for said in [unfollowed, unreadable] {
         assert!(said.contains(MEMORY_TOO), "{said}");
         assert!(!said.contains("_archive"), "{said}");
     }

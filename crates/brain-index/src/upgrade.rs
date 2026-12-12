@@ -143,6 +143,8 @@ pub fn ready_with(
         for migrations in &cache {
             drop(db::open(&at(files::CACHE), migrations, Durability::Normal)?);
         }
+        // What was fenced while no writer ran, or by a run cut short.
+        sessions::Sessions::open(data, now, env!("CARGO_PKG_VERSION"))?.reconcile()?;
     } else {
         up.get_or_insert_with(Upgraded::default).vectors_kept =
             build_index(data, vault, now, &cache[1..], extra_cache)?;
@@ -439,7 +441,20 @@ fn build_index(
         for carry in folds.iter().filter_map(|f| f.carry_on_rebuild) {
             carry(&from, &idx.conn)?;
         }
+        if db::has_table(&from, "session_exchanges")? {
+            sessions::carry(&idx.conn, &data.join(files::CACHE))?;
+        }
     }
+    // What `brain.db` fences goes before the new file has its name.
+    let truth = db::open_current(
+        &data.join(files::BRAIN),
+        sessions::BRAIN_SESSIONS_MIGRATIONS,
+        Durability::Full,
+        std::time::Duration::from_millis(db::BUSY_MS),
+    )?;
+    sessions::mirror(&mut idx.conn, &truth)?;
+    sessions::mark(&idx.conn)?;
+    drop(truth);
     if let Some(model) = model {
         idx.take_vectors(data, &model)?;
     }

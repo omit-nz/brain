@@ -205,8 +205,10 @@ mod tests {
     fn hours_never_creates_the_session_store() {
         let h = Home::new();
         assert_eq!(h.pass().0, UNPLACED);
-        let store = h.dirs.data.join("transcripts.db");
-        assert!(!store.exists(), "{} was made", store.display());
+        let switch = crate::sessions::recorded(&h.dirs)
+            .unwrap()
+            .and_then(|s| s.switch);
+        assert_eq!(switch, None, "hours switched sessions");
     }
 
     #[test]

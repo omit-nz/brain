@@ -1500,7 +1500,6 @@ impl Server {
                 &config,
                 &vault,
                 &s.index_of(&vault)?,
-                s.clock.now(),
                 s.clock.today(),
                 a.step,
             )?;

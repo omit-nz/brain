@@ -339,14 +339,9 @@ fn a_read_only_tool_changes_nothing_a_person_reads() {
             let mut files = snapshot(&root);
             files.retain(|(path, _)| {
                 let name = path.file_name().unwrap().to_string_lossy();
-                ![
-                    "brain.db",
-                    "traces.db",
-                    brain_index::files::CACHE,
-                    "transcripts.db",
-                ]
-                .iter()
-                .any(|store| name.starts_with(store))
+                !["brain.db", "traces.db", brain_index::files::CACHE]
+                    .iter()
+                    .any(|store| name.starts_with(store))
             });
             files
         })
@@ -1372,7 +1367,7 @@ fn newer_schema_outside_managed_install_reports_actionable_reload_message() {
 
     let h = one_session();
     let mut m = reranking(&h);
-    newer(&h.home.path().join("data/transcripts.db"), "sessions");
+    newer(&h.home.path().join("data/brain.db"), "sessions");
     let text = search(&mut m, "search_my_brain", ASKED);
     assert!(
         text.contains("brain was updated on disk (this MCP server is v"),
@@ -2634,8 +2629,11 @@ fn no_reranker_means_no_session_hits() {
 #[test]
 fn a_store_that_cannot_be_read_is_said_and_notes_still_answer() {
     let h = indexed(&[("kiln.md", "the kiln log is by the door\n")]);
-    let data = h.home.path().join("data");
-    fs::write(data.join("transcripts.db"), "not a database".repeat(300)).unwrap();
+    h.run(&["transcripts", "on"]);
+    rusqlite::Connection::open(h.home.path().join("data/cache.db"))
+        .unwrap()
+        .execute_batch("DROP TABLE session_exchanges_fts;")
+        .unwrap();
     h.share_all();
     let mut m = reranking(&h);
     let text = search(&mut m, "search_my_brain", "where is the kiln log");

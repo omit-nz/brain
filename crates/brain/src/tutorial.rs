@@ -7,7 +7,6 @@ use brain_index::{Index, Shown};
 use brain_note::{Entry, Place, Vault, holds_secret, is_withheld};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
-use jiff::Timestamp;
 use jiff::civil::Date;
 
 use crate::config::Config;
@@ -35,7 +34,6 @@ pub fn step(
     config: &Config,
     vault: &Vault,
     index: &Index,
-    now: Timestamp,
     today: Date,
     asked: Option<u8>,
 ) -> anyhow::Result<Said> {
@@ -87,7 +85,7 @@ pub fn step(
                 "Step 3 of 4: no note is waiting to be confirmed. Call tutorial with step 4.".into()
             }
         },
-        _ => stands(dirs, config, vault, index, now, today, reached)?,
+        _ => stands(dirs, config, vault, index, today, reached)?,
     };
     Ok(Said {
         text,
@@ -134,7 +132,6 @@ fn stands(
     config: &Config,
     vault: &Vault,
     index: &Index,
-    now: Timestamp,
     today: Date,
     reached: Option<u8>,
 ) -> anyhow::Result<String> {
@@ -142,7 +139,7 @@ fn stands(
         Some(_) => "followed",
         None => "not followed",
     };
-    let past = match sessions::recorded(dirs, now) {
+    let past = match sessions::recorded(dirs) {
         Ok(recorded) => match recorded.and_then(|settings| settings.switch) {
             Some(Recorded::On) => "read",
             Some(Recorded::Off) => "off",
