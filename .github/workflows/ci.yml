@@ -154,6 +154,7 @@ jobs:
       - run: bash scripts/install.test.sh
       - run: bash scripts/fetch-ort.test.sh
       - run: bash scripts/ci-queue.test.sh
+      - run: bash scripts/upgrade-check.test.sh
       - run: npm ci --ignore-scripts --prefix mcpb/tool
       - run: bash scripts/verify-mcpb.test.sh
       - run: python3 -I scripts/eval-search.test.py
