@@ -199,7 +199,7 @@ impl Home {
         self.home
             .path()
             .join("data")
-            .join(brain_index::files::INDEX)
+            .join(brain_index::files::CACHE)
     }
 
     fn put(&self, rel: &str, text: &str) {
@@ -212,7 +212,7 @@ impl Home {
         self.home
             .path()
             .join("data")
-            .join(brain_index::files::STORE)
+            .join(brain_index::files::BRAIN)
     }
 
     /// Chooses `folder` as the shared one, the empty string being the whole vault, as the

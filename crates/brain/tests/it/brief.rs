@@ -201,17 +201,17 @@ fn a_session_before_brains_record_still_gets_its_indexes() {
     h.put("due.md", &note(1, "review: 2020-01-01"));
     let data = h.home.path().join("data");
     for name in [
-        brain_index::files::STORE,
-        brain_index::files::MADE,
-        brain_index::files::INDEX,
+        brain_index::files::BRAIN,
+        brain_index::files::BRAIN_MADE,
+        brain_index::files::CACHE,
     ] {
         fs::remove_file(data.join(name)).unwrap();
     }
     let said = started(&h, &claude, Path::new("/nowhere")).expect("a brief");
     assert!(said.contains("the day rate"), "{said}");
     assert!(!said.contains("Notes due for review"), "{said}");
-    assert!(!data.join(brain_index::files::STORE).exists());
-    assert!(!data.join(brain_index::files::INDEX).exists());
+    assert!(!data.join(brain_index::files::BRAIN).exists());
+    assert!(!data.join(brain_index::files::CACHE).exists());
 }
 
 #[test]

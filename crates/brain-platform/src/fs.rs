@@ -227,6 +227,42 @@ pub fn ensure_private_file(root: &Path, rel: &Path) -> io::Result<()> {
     }
 }
 
+/// Makes the file at `path` owner-only, as `ensure_private_file` does one that is there, but never
+/// makes it: `false` when there is none. A link, at the file or at its folder, and anything that
+/// is not a file are refused. The check and the change are two steps, so a link planted between
+/// them has its target changed; brain's own folders are not shared with other users, so that race
+/// is accepted.
+pub fn tighten_private_file(path: &Path) -> io::Result<bool> {
+    for at in [path, path.parent().unwrap_or(path)] {
+        if is_link(at) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("{} is a link", at.display()),
+            ));
+        }
+    }
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+        Ok(m) if !m.is_file() => {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("{} is not a file", path.display()),
+            ));
+        }
+        Ok(_) => {}
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        match fs::set_permissions(path, fs::Permissions::from_mode(0o600)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+            r => r?,
+        }
+    }
+    Ok(true)
+}
+
 /// Creates `path` and any missing parents owner-only (`0700` on Unix) from the start, and makes an
 /// existing `path` owner-only. Refuses a `path` that is a link. The check and the create are two
 /// steps, so a process racing to plant a link between them wins; brain's own folders are not
@@ -263,6 +299,26 @@ pub fn rename_within(root: &Path, from: &Path, to: &Path) -> io::Result<()> {
     }
     parent_dirs(root, &dst)?;
     fs::rename(src, dst)
+}
+
+/// A test that acts while a run is part-way makes the file `var` names: the run renames it to
+/// `<name>.waiting` to say it is there, and waits until that is gone.
+pub fn wait_at_gate(var: &str) {
+    let gate = std::env::var_os(var).filter(|_| cfg!(debug_assertions));
+    let Some(gate) = gate.map(PathBuf::from) else {
+        return;
+    };
+    let waiting = gate.with_extension("waiting");
+    let (Some(folder), Some(from), Some(to)) =
+        (gate.parent(), gate.file_name(), waiting.file_name())
+    else {
+        return;
+    };
+    if rename_within(folder, Path::new(from), Path::new(to)).is_ok() {
+        while waiting.exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 /// Puts `from` in place of `to`, replacing a file there: a reader sees the old file or the new
@@ -319,26 +375,6 @@ pub fn remove_any(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
         _ => remove(path),
-    }
-}
-
-/// A test that acts while a run is part-way makes the file `var` names: the run renames it to
-/// `<name>.waiting` to say it is there, and waits until that is gone.
-pub fn wait_at_gate(var: &str) {
-    let gate = std::env::var_os(var).filter(|_| cfg!(debug_assertions));
-    let Some(gate) = gate.map(PathBuf::from) else {
-        return;
-    };
-    let waiting = gate.with_extension("waiting");
-    let (Some(folder), Some(from), Some(to)) =
-        (gate.parent(), gate.file_name(), waiting.file_name())
-    else {
-        return;
-    };
-    if rename_within(folder, Path::new(from), Path::new(to)).is_ok() {
-        while waiting.exists() {
-            std::thread::sleep(Duration::from_millis(20));
-        }
     }
 }
 

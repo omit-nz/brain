@@ -228,7 +228,7 @@ mod tests {
     fn may_record_uses_the_indexes() {
         let dir = tempfile::tempdir().unwrap();
         let conn = db::open(
-            &dir.path().join(crate::files::STORE),
+            &dir.path().join(crate::files::BRAIN),
             crate::store::MIGRATIONS,
             Durability::Full,
         )

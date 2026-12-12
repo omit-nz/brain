@@ -10,8 +10,9 @@ use rusqlite::Connection;
 const BRIEF: Duration = Duration::from_millis(300);
 
 fn at_schema(data: &Path, schema: usize) -> Connection {
-    let path = data.join(files::STORE);
+    let path = data.join(files::BRAIN);
     drop(db::open(&path, &MIGRATIONS.first(schema), Durability::Full).unwrap());
+    fs::write(data.join(files::BRAIN_MADE), "").unwrap();
     Connection::open(path).unwrap()
 }
 
@@ -65,17 +66,17 @@ fn a_fact_state_is_declined_or_granted_and_its_time_has_a_fixed_width() {
 fn a_missing_store_is_not_made() {
     let data = tempfile::tempdir().unwrap();
     assert!(refusal(data.path()).is::<Updating>());
-    assert!(!data.path().join(files::STORE).exists());
+    assert!(!data.path().join(files::BRAIN).exists());
 }
 
 #[test]
 fn a_store_behind_is_not_migrated() {
     let data = tempfile::tempdir().unwrap();
     drop(at_schema(data.path(), 2));
-    let before = fs::read(data.path().join(files::STORE)).unwrap();
+    let before = fs::read(data.path().join(files::BRAIN)).unwrap();
     assert!(refusal(data.path()).is::<Updating>());
-    assert_eq!(fs::read(data.path().join(files::STORE)).unwrap(), before);
-    assert!(!data.path().join("store.db.v2").exists());
+    assert_eq!(fs::read(data.path().join(files::BRAIN)).unwrap(), before);
+    assert!(!data.path().join("brain.db.v2").exists());
 }
 
 #[test]

@@ -333,7 +333,7 @@ fn upgrade_child() {
 /// After a cut and a run that finishes, every id and vector is kept and nothing waits.
 fn finished_whole(f: &Fixture) {
     upgrade(f);
-    assert!(data_file(f, files::INDEX).exists());
+    assert!(data_file(f, files::CACHE).exists());
     assert!(!data_file(f, files::OLD_INDEX).exists());
     let ids: std::collections::HashMap<String, String> = record_ids(f).into_iter().collect();
     assert_eq!(ids["a.md"], ONE);
@@ -346,7 +346,7 @@ fn a_crash_mid_migration_leaves_no_store() {
     let f = Fixture::new();
     with_six(&f);
     cut(&f, "store-records:3");
-    assert!(!data_file(&f, files::STORE).exists());
+    assert!(!data_file(&f, files::BRAIN).exists());
     assert!(data_file(&f, files::OLD_INDEX).exists());
     finished_whole(&f);
 }
@@ -357,7 +357,7 @@ fn a_crash_after_the_store_keeps_every_vector() {
         let f = Fixture::new();
         with_six(&f);
         cut(&f, point);
-        assert!(data_file(&f, files::STORE).exists(), "{point}");
+        assert!(data_file(&f, files::BRAIN).exists(), "{point}");
         assert!(data_file(&f, files::OLD_INDEX).exists(), "{point}");
         finished_whole(&f);
     }
@@ -377,9 +377,9 @@ fn a_store_with_no_marker_gets_one() {
     let f = Fixture::new();
     with_six(&f);
     cut(&f, "store-renamed");
-    assert!(!data_file(&f, files::MADE).exists());
+    assert!(!data_file(&f, files::BRAIN_MADE).exists());
     upgrade(&f);
-    assert!(data_file(&f, files::MADE).exists());
+    assert!(data_file(&f, files::BRAIN_MADE).exists());
 }
 
 #[test]
@@ -388,11 +388,11 @@ fn leftovers_are_cleared() {
     with_six(&f);
     upgrade(&f);
     let left = [
-        "store.db.building",
-        "store.db.building-wal",
-        "index-2.db.building",
-        "index-2.db.building-shm",
-        "store.db.tmp.4242",
+        "brain.db.building",
+        "brain.db.building-wal",
+        "cache.db.building",
+        "cache.db.building-shm",
+        "brain.db.tmp.4242",
     ];
     for name in left {
         fs::write(data_file(&f, name), "x").unwrap();
@@ -445,7 +445,7 @@ fn a_new_vault_is_no_upgrade() {
     let f = Fixture::new();
     f.put("a.md", "alpha\n");
     assert!(upgrade(&f).is_none(), "no older release's index to upgrade");
-    assert!(data_file(&f, files::STORE).is_file());
+    assert!(data_file(&f, files::BRAIN).is_file());
     assert_eq!(f.count("SELECT count(*) FROM notes"), 1);
 }
 
@@ -462,11 +462,7 @@ fn a_stale_wal_does_not_mask_a_sealed_database() {
          CREATE TABLE t(x); INSERT INTO t VALUES (1);",
     )
     .unwrap();
-    fs::copy(
-        data_file(&f, "other.db-wal"),
-        data_file(&f, "index-2.db-wal"),
-    )
-    .unwrap();
+    fs::copy(data_file(&f, "other.db-wal"), data_file(&f, "cache.db-wal")).unwrap();
     drop(c);
     fs::remove_file(other).unwrap();
     upgrade(&f);
@@ -510,7 +506,7 @@ fn an_empty_old_index_does_not_stop_a_restore() {
     brain_index::store::copy_today(f.data.path(), crate::today()).unwrap();
     let ids = record_ids(&f);
     for end in ["", "-wal", "-shm"] {
-        let _ = fs::remove_file(format!("{}{end}", data_file(&f, files::STORE).display()));
+        let _ = fs::remove_file(format!("{}{end}", data_file(&f, files::BRAIN).display()));
     }
     old_brain(&f, &[]);
     upgrade(&f);
@@ -521,9 +517,9 @@ fn an_empty_old_index_does_not_stop_a_restore() {
 fn a_store_marker_beside_an_old_index_migrates() {
     let f = Fixture::new();
     with_six(&f);
-    fs::write(data_file(&f, files::MADE), "").unwrap();
+    fs::write(data_file(&f, files::BRAIN_MADE), "").unwrap();
     // A daily copy too: an index.db with notes still migrates (spec: "always migrates").
-    let copies = data_file(&f, files::COPIES);
+    let copies = data_file(&f, files::BRAIN_COPIES);
     fs::create_dir(&copies).unwrap();
     let copy = copies.join(format!("1.{}.db", crate::today()));
     drop(db::open(&copy, brain_index::store::MIGRATIONS, db::Durability::Full).unwrap());
@@ -542,7 +538,7 @@ fn a_second_computer_migrates() {
         &mark("0193b000-0000-7000-8000-0000000000ff", false),
     );
     upgrade(&f).unwrap();
-    assert!(data_file(&f, files::STORE).exists());
+    assert!(data_file(&f, files::BRAIN).exists());
     assert_eq!(
         one::<String>(&f.store(), "SELECT id FROM vaults", []),
         "0193b000-0000-7000-8000-0000000000ff"
@@ -582,10 +578,10 @@ fn an_unreadable_mark_stops_the_migration_and_says_why() {
         said.contains("brain cannot read .brain in") && said.contains("fix it or take it out"),
         "{said}"
     );
-    assert!(!data_file(&f, files::STORE).exists());
+    assert!(!data_file(&f, files::BRAIN).exists());
     fs::remove_file(f.vault.path().join(".brain")).unwrap();
     upgrade(&f).unwrap();
-    assert!(data_file(&f, files::STORE).exists());
+    assert!(data_file(&f, files::BRAIN).exists());
 }
 
 /// A vault brain made is marked by the first start, before any pass.
@@ -617,15 +613,27 @@ fn a_writer_start_migrates_a_store_behind_its_schema() {
     // A store from before the first migration: a database, at schema 0.
     drop(
         db::open(
-            &data_file(&f, files::STORE),
+            &data_file(&f, files::BRAIN),
             &brain_index::store::MIGRATIONS.first(0),
             db::Durability::Full,
         )
         .unwrap(),
     );
-    assert!(fs::metadata(data_file(&f, files::STORE)).unwrap().len() > 0);
+    assert!(fs::metadata(data_file(&f, files::BRAIN)).unwrap().len() > 0);
     ready(f.data.path(), &f.vault(), crate::now()).unwrap();
     Index::open(f.data.path()).unwrap();
+    assert!(brain_index::store::set_aside(f.data.path()).is_empty());
+    // One that names no steps at all, beside its marker, is migrated too.
+    let f = Fixture::new();
+    f.put("a.md", "a note\n");
+    Connection::open(data_file(&f, files::BRAIN))
+        .unwrap()
+        .execute_batch("CREATE TABLE t(x)")
+        .unwrap();
+    fs::write(data_file(&f, files::BRAIN_MADE), "").unwrap();
+    ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+    Index::open(f.data.path()).unwrap();
+    assert!(brain_index::store::set_aside(f.data.path()).is_empty());
 }
 
 /// A store cut to nothing, by a full disk or a crash, holds nothing: it is lost, and its copy
@@ -639,9 +647,9 @@ fn an_empty_store_file_is_restored_from_its_copy() {
     brain_index::store::copy_today(f.data.path(), crate::today()).unwrap();
     let ids = record_ids(&f);
     for end in ["-wal", "-shm"] {
-        let _ = fs::remove_file(format!("{}{end}", data_file(&f, files::STORE).display()));
+        let _ = fs::remove_file(format!("{}{end}", data_file(&f, files::BRAIN).display()));
     }
-    fs::write(data_file(&f, files::STORE), b"").unwrap();
+    fs::write(data_file(&f, files::BRAIN), b"").unwrap();
     upgrade(&f);
     assert_eq!(record_ids(&f), ids);
 }
@@ -718,7 +726,7 @@ const GARBAGE: &[u8] = b"not a database, a disk fault wrote over it";
 
 fn lose_logs(f: &Fixture) {
     for end in ["-wal", "-shm"] {
-        let _ = fs::remove_file(format!("{}{end}", data_file(f, files::STORE).display()));
+        let _ = fs::remove_file(format!("{}{end}", data_file(f, files::BRAIN).display()));
     }
 }
 
@@ -739,12 +747,12 @@ fn copied_vault() -> (Fixture, Vec<(String, String)>) {
 #[test]
 fn an_unreadable_store_is_moved_aside_and_restored() {
     let (f, ids) = copied_vault();
-    fs::write(data_file(&f, files::STORE), GARBAGE).unwrap();
-    fs::write(data_file(&f, "store.db-wal"), b"a log of the fault").unwrap();
+    fs::write(data_file(&f, files::BRAIN), GARBAGE).unwrap();
+    fs::write(data_file(&f, "brain.db-wal"), b"a log of the fault").unwrap();
     upgrade(&f);
     let aside = brain_index::store::set_aside(f.data.path());
     assert_eq!(aside.len(), 1, "{aside:?}");
-    assert!(aside[0].starts_with("store.db.unreadable-"), "{aside:?}");
+    assert!(aside[0].starts_with("brain.db.unreadable-"), "{aside:?}");
     assert_eq!(fs::read(data_file(&f, &aside[0])).unwrap(), GARBAGE);
     assert_eq!(
         fs::read(data_file(&f, &format!("{}-wal", aside[0]))).unwrap(),
@@ -761,7 +769,7 @@ fn an_unreadable_store_with_no_copy_starts_fresh_and_keeps_the_file() {
     f.put("a.md", "alpha\n");
     upgrade(&f);
     lose_logs(&f);
-    fs::write(data_file(&f, files::STORE), GARBAGE).unwrap();
+    fs::write(data_file(&f, files::BRAIN), GARBAGE).unwrap();
     upgrade(&f);
     let aside = brain_index::store::set_aside(f.data.path());
     assert_eq!(aside.len(), 1, "{aside:?}");
@@ -776,7 +784,7 @@ fn a_second_unreadable_store_does_not_replace_the_first() {
     let now = crate::now();
     for text in [&b"first fault"[..], b"second fault"] {
         lose_logs(&f);
-        fs::write(data_file(&f, files::STORE), text).unwrap();
+        fs::write(data_file(&f, files::BRAIN), text).unwrap();
         ready(f.data.path(), &f.vault(), now).unwrap();
     }
     let mut held: Vec<Vec<u8>> = brain_index::store::set_aside(f.data.path())
@@ -791,7 +799,7 @@ fn a_second_unreadable_store_does_not_replace_the_first() {
 #[test]
 fn a_store_that_fails_its_check_is_moved_aside() {
     let (f, ids) = copied_vault();
-    let store = data_file(&f, files::STORE);
+    let store = data_file(&f, files::BRAIN);
     let mut bytes = fs::read(&store).unwrap();
     let page = usize::from(u16::from_be_bytes([bytes[16], bytes[17]]));
     bytes[page..].fill(0xAB);
@@ -805,7 +813,7 @@ fn a_store_that_fails_its_check_is_moved_aside() {
 #[test]
 fn a_store_whose_schema_is_damaged_is_moved_aside() {
     let (f, ids) = copied_vault();
-    let store = data_file(&f, files::STORE);
+    let store = data_file(&f, files::BRAIN);
     let mut bytes = fs::read(&store).unwrap();
     let page = usize::from(u16::from_be_bytes([bytes[16], bytes[17]]));
     bytes[100..page].fill(0xAB);
@@ -839,13 +847,65 @@ fn a_store_from_a_newer_brain_is_not_moved_aside() {
 #[test]
 fn a_store_that_may_not_be_opened_is_not_moved_aside() {
     use std::os::unix::fs::PermissionsExt;
-    let (f, _) = copied_vault();
-    let store = data_file(&f, files::STORE);
+    let (f, ids) = copied_vault();
+    let store = data_file(&f, files::BRAIN);
     fs::set_permissions(&store, fs::Permissions::from_mode(0o000)).unwrap();
-    // brain makes its own file its own again as it opens it.
-    let _ = ready(f.data.path(), &f.vault(), crate::now());
-    assert!(store.is_file());
+    // brain makes its own file its own again before it opens it.
+    ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+    let mode = fs::metadata(&store).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "{mode:o}");
     assert!(brain_index::store::set_aside(f.data.path()).is_empty());
+    assert_eq!(record_ids(&f), ids);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cache_that_may_not_be_opened_does_not_stop_a_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let (f, ids) = copied_vault();
+    let cache = data_file(&f, files::CACHE);
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o000)).unwrap();
+    ready(f.data.path(), &f.vault(), crate::now()).unwrap();
+    let mode = fs::metadata(&cache).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+    assert_eq!(f.fts("alpha"), ["a.md"]);
+    assert_eq!(record_ids(&f), ids);
+}
+
+/// A file made unreadable after a writer's start is made owner-only again by the next reader
+/// that opens it, as its open makes it, rather than shutting every reader out until the next
+/// start.
+#[cfg(unix)]
+fn reader_opens_locked(name: &str, open: impl Fn(&Path) -> anyhow::Result<()>) {
+    use std::os::unix::fs::PermissionsExt;
+    let (f, ids) = copied_vault();
+    let path = data_file(&f, name);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    open(f.data.path()).unwrap();
+    let mode = fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "{name}: {mode:o}");
+    assert_eq!(f.fts("alpha"), ["a.md"]);
+    assert_eq!(record_ids(&f), ids);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cache_that_may_not_be_opened_opens_for_the_index() {
+    reader_opens_locked(files::CACHE, |data| Index::open(data).map(drop));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_store_that_may_not_be_opened_opens_for_the_index() {
+    reader_opens_locked(files::BRAIN, |data| Index::open(data).map(drop));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_store_that_may_not_be_opened_opens_for_a_copy() {
+    reader_opens_locked(files::BRAIN, |data| {
+        brain_index::store::Store::open_current(data, std::time::Duration::from_secs(1)).map(drop)
+    });
 }
 
 // After a restore, a confirmation the copy never saw.
@@ -884,7 +944,7 @@ fn restored_over(before: &[(&str, String)], after: &[&[(&str, String)]]) -> Fixt
         pass_at(&f, crate::now());
     }
     lose_logs(&f);
-    fs::remove_file(data_file(&f, files::STORE)).unwrap();
+    fs::remove_file(data_file(&f, files::BRAIN)).unwrap();
     upgrade(&f);
     pass_at(&f, crate::now());
     f
@@ -961,4 +1021,444 @@ fn a_confirmation_after_the_restore_takes_its_words() {
     f.put("a.md", &confirmed(days_ago(2), "other words"));
     pass_at(&f, tomorrow);
     assert_eq!(words_of(&f, "a.md").as_deref(), Some("confirmed again"));
+}
+
+/// The names in the data folder, logs left out.
+fn data_names(f: &Fixture) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(f.data.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| !n.ends_with("-wal") && !n.ends_with("-shm"))
+        .collect();
+    names.sort();
+    names
+}
+
+fn namespaces(path: &Path) -> Vec<String> {
+    let c = Connection::open(path).unwrap();
+    let mut st = c
+        .prepare("SELECT DISTINCT namespace FROM schema_migrations ORDER BY namespace")
+        .unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn legacy_folded(f: &Fixture) -> Option<String> {
+    use rusqlite::OptionalExtension;
+    f.store()
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'legacy_folded'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap()
+}
+
+#[test]
+fn a_fresh_home_creates_only_brain_db_and_cache_db() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    assert!(upgrade(&f).is_none());
+    assert_eq!(
+        data_names(&f),
+        [files::BRAIN, files::BRAIN_MADE, files::CACHE]
+    );
+    assert_eq!(legacy_folded(&f).as_deref(), Some("1"));
+    assert_eq!(
+        namespaces(&data_file(&f, files::BRAIN)),
+        ["activity", "sessions", "store"]
+    );
+    assert_eq!(
+        namespaces(&data_file(&f, files::CACHE)),
+        ["index", "sessions_cache"]
+    );
+    let store = brain_index::store::Store::open(f.data.path()).unwrap();
+    assert_eq!(store.synchronous_mode().unwrap(), 2);
+    let current =
+        brain_index::store::Store::open_current(f.data.path(), std::time::Duration::from_secs(1))
+            .unwrap();
+    assert_eq!(current.synchronous_mode().unwrap(), 2);
+    assert_eq!(f.fts("alpha"), ["a.md"]);
+    assert!(Index::open(f.data.path()).is_ok(), "a reader answers");
+}
+
+/// Something done to the file or folder at a path.
+type Change = fn(&Path);
+
+/// A release before `brain.db` kept its record in `store.db`, which only the Stage A upgrade folds
+/// in: until then a writer refuses the folder and makes nothing. The stores a reader of this
+/// release may already have made on a new folder are not that.
+#[test]
+fn pre_phase0_store_db_is_not_overwritten_before_stage_a() {
+    let plant: [(&str, Change); 3] = [
+        ("store.db", |data| {
+            let store = brain_index::store::MIGRATIONS;
+            drop(db::open(&data.join(files::STORE), store, db::Durability::Full).unwrap());
+        }),
+        ("store.made", |data| {
+            fs::write(data.join(files::MADE), "").unwrap()
+        }),
+        ("store-copies", |data| {
+            fs::create_dir(data.join(files::COPIES)).unwrap();
+            fs::write(data.join(files::COPIES).join("1.2026-12-01.db"), "").unwrap();
+        }),
+    ];
+    for (what, plant) in plant {
+        let f = Fixture::new();
+        f.put("a.md", "alpha\n");
+        plant(f.data.path());
+        let before = data_names(&f);
+        let err = ready(f.data.path(), &f.vault(), crate::now()).unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "pre-Phase-0 store.db awaits Stage A upgrade",
+            "{what}"
+        );
+        assert_eq!(data_names(&f), before, "{what}");
+    }
+    // Once this release's record is here, a store.db beside it is not its upgrade to wait for.
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    upgrade(&f);
+    fs::write(data_file(&f, files::STORE), "").unwrap();
+    upgrade(&f);
+    // An index with notes left by a release before the store is not upgraded from over the store
+    // that release's successor made.
+    let f = Fixture::new();
+    with_six(&f);
+    let store = brain_index::store::MIGRATIONS;
+    drop(db::open(&data_file(&f, files::STORE), store, db::Durability::Full).unwrap());
+    let before = data_names(&f);
+    let err = ready(f.data.path(), &f.vault(), crate::now()).unwrap_err();
+    assert_eq!(
+        format!("{err:#}"),
+        "pre-Phase-0 store.db awaits Stage A upgrade",
+        "old index beside store.db"
+    );
+    assert_eq!(data_names(&f), before, "old index beside store.db");
+    for live in [files::HOURS, "activity.db", "transcripts.db"] {
+        let f = Fixture::new();
+        f.put("a.md", "alpha\n");
+        let path = data_file(&f, live);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE t(x)")
+            .unwrap();
+        upgrade(&f);
+        assert!(data_file(&f, files::BRAIN_MADE).exists(), "{live}");
+        assert_eq!(f.fts("alpha"), ["a.md"], "{live}");
+    }
+}
+
+fn is_updating<T>(opened: anyhow::Result<T>) -> bool {
+    opened.err().is_some_and(|e| e.is::<Updating>())
+}
+
+/// Every reader of `brain.db` finds it updating, and none makes a file.
+fn readers_make_nothing(f: &Fixture, what: &str) {
+    let data = f.data.path();
+    assert!(
+        is_updating(brain_index::store::Store::open(data)),
+        "{what}: Store::open"
+    );
+    let current = brain_index::store::Store::open_current(data, std::time::Duration::from_secs(1));
+    assert!(is_updating(current), "{what}: Store::open_current");
+    assert!(is_updating(Index::open(data)), "{what}: Index::open");
+    for end in ["-wal", "-shm"] {
+        let log = data_file(f, &format!("{}{end}", files::BRAIN));
+        assert!(!log.exists(), "{what}: {}", log.display());
+    }
+}
+
+/// `brain.db` is lost while `brain-copies` holds a copy: no reader makes one, and the writer's
+/// start brings back the copy; with no copy that reads, it walks the vault again, keeping every
+/// note's own id.
+#[test]
+fn non_writer_after_brain_db_loss_creates_no_file_and_writer_restores_from_copy() {
+    let (f, ids) = copied_vault();
+    let brain = data_file(&f, files::BRAIN);
+
+    lose_logs(&f);
+    fs::remove_file(&brain).unwrap();
+    readers_make_nothing(&f, "deleted");
+    assert!(!brain.exists());
+    upgrade(&f);
+    assert_eq!(record_ids(&f), ids, "deleted");
+
+    lose_logs(&f);
+    fs::write(&brain, b"").unwrap();
+    readers_make_nothing(&f, "empty");
+    assert_eq!(fs::metadata(&brain).unwrap().len(), 0);
+    upgrade(&f);
+    assert_eq!(record_ids(&f), ids, "empty");
+
+    // A file whose namespaces hold no record of the notes is no record of them: set aside whole.
+    lose_logs(&f);
+    fs::remove_file(&brain).unwrap();
+    for m in [
+        brain_index::sessions::BRAIN_SESSIONS_MIGRATIONS,
+        brain_index::activity::BRAIN_ACTIVITY_MIGRATIONS,
+    ] {
+        drop(db::open(&brain, m, db::Durability::Full).unwrap());
+    }
+    upgrade(&f);
+    let aside = brain_index::store::set_aside(f.data.path());
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert_eq!(
+        namespaces(&data_file(&f, &aside[0])),
+        ["activity", "sessions"]
+    );
+    assert_eq!(record_ids(&f), ids, "without the store namespace");
+
+    // No copy reads: the vault is walked as for a new record, each note keeping its own id.
+    let f = Fixture::new();
+    f.put("a.md", &format!("---\nid: {ONE}\n---\nalpha\n"));
+    f.put("b.md", &format!("---\nid: {TWO}\n---\nbeta\n"));
+    upgrade(&f);
+    let copies = data_file(&f, files::BRAIN_COPIES);
+    fs::create_dir(&copies).unwrap();
+    fs::write(copies.join("1.2026-12-01.db"), GARBAGE).unwrap();
+    lose_logs(&f);
+    fs::remove_file(data_file(&f, files::BRAIN)).unwrap();
+    fs::remove_file(data_file(&f, files::BRAIN_MADE)).unwrap();
+    upgrade(&f);
+    assert_eq!(
+        record_ids(&f),
+        [
+            ("a.md".to_string(), ONE.to_string()),
+            ("b.md".to_string(), TWO.to_string())
+        ]
+    );
+    assert_eq!(legacy_folded(&f).as_deref(), Some("1"));
+    assert!(data_file(&f, files::BRAIN_MADE).exists());
+}
+
+/// Spoils every page of `path` after the first, so its header still reads.
+fn spoil_pages(path: &Path) {
+    let mut bytes = fs::read(path).unwrap();
+    let page = usize::from(u16::from_be_bytes([bytes[16], bytes[17]]));
+    bytes[page..].fill(0xAB);
+    fs::write(path, &bytes).unwrap();
+}
+
+/// The index is a cache: one SQLite cannot read is cleared and made again from the vault and the
+/// record, which stays as it was, and nothing of it is kept aside.
+#[test]
+fn unreadable_or_corrupt_cache_db_is_cleared_and_rebuilt_preserving_brain_db() {
+    let spoil: [(&str, Change); 2] = [
+        ("not a database", |cache| {
+            fs::write(cache, GARBAGE).unwrap();
+            let mut wal = cache.as_os_str().to_owned();
+            wal.push("-wal");
+            fs::write(wal, b"a log of the fault").unwrap();
+        }),
+        ("spoiled pages", spoil_pages),
+    ];
+    for (what, spoil) in spoil {
+        let (f, ids) = copied_vault();
+        let cache = data_file(&f, files::CACHE);
+        for end in ["-wal", "-shm"] {
+            let _ = fs::remove_file(format!("{}{end}", cache.display()));
+        }
+        let brain = brain_platform::fs::file_id(&data_file(&f, files::BRAIN)).unwrap();
+        spoil(&cache);
+        upgrade(&f);
+        assert_eq!(
+            one::<String>(&f.sql(), "PRAGMA quick_check", []),
+            "ok",
+            "{what}"
+        );
+        assert_eq!(f.fts("alpha"), ["a.md"], "{what}");
+        assert_eq!(record_ids(&f), ids, "{what}");
+        assert_eq!(
+            brain_platform::fs::file_id(&data_file(&f, files::BRAIN)).unwrap(),
+            brain,
+            "{what}"
+        );
+        assert!(
+            brain_index::store::set_aside(f.data.path()).is_empty(),
+            "{what}"
+        );
+        let kept: Vec<String> = data_names(&f)
+            .into_iter()
+            .filter(|n| n.starts_with(files::CACHE) && n.as_str() != files::CACHE)
+            .collect();
+        assert!(kept.is_empty(), "{what}: {kept:?}");
+        Index::open(f.data.path()).unwrap();
+    }
+}
+
+const EXTRA_ONE: &str = "CREATE TABLE extra_rows(x TEXT NOT NULL);";
+const EXTRA_TWO: &str = "INSERT INTO extra_rows VALUES ('second step');";
+const EXTRA_THREE: &str = "INSERT INTO extra_rows VALUES ('third step');";
+const EXTRA_STEPS: [(&str, &str); 3] = [
+    ("0001_extra", EXTRA_ONE),
+    ("0002_extra", EXTRA_TWO),
+    ("0003_extra", EXTRA_THREE),
+];
+
+/// A namespace a later part of brain adds to `brain.db`, at its first `n` steps.
+fn extra_brain(n: usize) -> db::Migrations<'static> {
+    db::Migrations {
+        namespace: "extra_brain",
+        steps: &EXTRA_STEPS[..n],
+    }
+}
+
+/// The same, in `cache.db`.
+fn extra_cache(n: usize) -> db::Migrations<'static> {
+    db::Migrations {
+        namespace: "extra_cache",
+        steps: &EXTRA_STEPS[..n],
+    }
+}
+
+fn extra_rows(path: &Path) -> Vec<String> {
+    let c = Connection::open(path).unwrap();
+    let mut st = c.prepare("SELECT x FROM extra_rows ORDER BY x").unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// Copies `extra_rows` from a `cache.db` being replaced into its rebuild.
+fn carry(from: &Connection, to: &Connection) -> anyhow::Result<()> {
+    let rows: Vec<String> = from
+        .prepare("SELECT x FROM extra_rows WHERE x LIKE 'kept%'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for x in rows {
+        to.execute("INSERT INTO main.extra_rows(x) VALUES (?1)", [x])?;
+    }
+    Ok(())
+}
+
+/// Every namespace of both files is brought up to date by a writer's start: when the files are
+/// made, when they are there, and when `brain.db` comes back from a copy; and a rebuilt `cache.db`
+/// keeps what its namespaces carry over.
+#[test]
+fn writer_ready_migrates_new_step_on_non_store_namespace_and_after_restore() {
+    use brain_index::upgrade::{Carry, ExtraFold, ready_with};
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    let start = |n: usize, carried: bool| {
+        let (brain, cache) = (extra_brain(n), extra_cache(n));
+        let carry: &Carry = &carry;
+        ready_with(
+            f.data.path(),
+            &f.vault(),
+            crate::now(),
+            &[ExtraFold {
+                migrations: &brain,
+                carry_on_rebuild: None,
+            }],
+            &[ExtraFold {
+                migrations: &cache,
+                carry_on_rebuild: carried.then_some(carry),
+            }],
+        )
+        .unwrap();
+    };
+    let (brain, cache) = (data_file(&f, files::BRAIN), data_file(&f, files::CACHE));
+
+    start(1, true);
+    assert_eq!(extra_rows(&brain), Vec::<String>::new(), "made");
+    assert_eq!(extra_rows(&cache), Vec::<String>::new(), "made");
+
+    Connection::open(&cache)
+        .unwrap()
+        .execute(
+            "INSERT INTO extra_rows VALUES ('kept across a rebuild')",
+            [],
+        )
+        .unwrap();
+    start(2, true);
+    assert_eq!(extra_rows(&brain), ["second step"], "there");
+    assert_eq!(
+        extra_rows(&cache),
+        ["kept across a rebuild", "second step"],
+        "there"
+    );
+
+    brain_index::store::copy_today(f.data.path(), crate::today()).unwrap();
+    lose_logs(&f);
+    fs::remove_file(&brain).unwrap();
+    let migration_copies = || -> Vec<String> {
+        data_names(&f)
+            .into_iter()
+            .filter(|n| n.starts_with(&format!("{}.v", files::BRAIN)))
+            .collect()
+    };
+    let before = migration_copies();
+    start(3, true);
+    assert_eq!(
+        extra_rows(&brain),
+        ["second step", "third step"],
+        "restored"
+    );
+    // Migrated before it was put in place, so no copy of it from before the step is kept.
+    assert_eq!(migration_copies(), before);
+
+    // An index no pass finished is made again, carrying what its namespaces keep.
+    Connection::open(&cache)
+        .unwrap()
+        .execute("DELETE FROM meta WHERE key = 'index_ready'", [])
+        .unwrap();
+    start(3, true);
+    assert_eq!(
+        extra_rows(&cache),
+        ["kept across a rebuild", "second step", "third step"],
+        "rebuilt"
+    );
+    assert_eq!(f.fts("alpha"), ["a.md"]);
+    // Without a carry, nothing of the old file is kept.
+    Connection::open(&cache)
+        .unwrap()
+        .execute("DELETE FROM meta WHERE key = 'index_ready'", [])
+        .unwrap();
+    start(3, false);
+    assert_eq!(
+        extra_rows(&cache),
+        ["second step", "third step"],
+        "rebuilt with no carry"
+    );
+}
+
+/// An index no pass finished is built again with the vectors of the one it replaces, and one only
+/// another namespace wrote is built over.
+#[test]
+fn an_unfinished_index_is_rebuilt_keeping_its_vectors() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    f.put("b.md", "beta\n");
+    upgrade(&f);
+    let mut idx = Index::open(f.data.path()).unwrap();
+    let made = idx
+        .embed_pending(&HashEmbedder::new(8), 16, crate::today())
+        .unwrap();
+    assert_eq!(made.done, 2);
+    drop(idx);
+    f.sql()
+        .execute("DELETE FROM meta WHERE key = 'index_ready'", [])
+        .unwrap();
+    upgrade(&f);
+    let mut idx = Index::open(f.data.path()).unwrap();
+    let e = idx
+        .embed_pending(&Refuses(HashEmbedder::new(8)), 16, crate::today())
+        .unwrap();
+    assert_eq!((e.done, e.pending), (0, 0));
+    drop(idx);
+
+    let cache = data_file(&f, files::CACHE);
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", cache.display()));
+    }
+    let sessions = brain_index::sessions::CACHE_SESSIONS_MIGRATIONS;
+    drop(db::open(&cache, sessions, db::Durability::Normal).unwrap());
+    upgrade(&f);
+    assert_eq!(f.fts("alpha"), ["a.md"]);
 }

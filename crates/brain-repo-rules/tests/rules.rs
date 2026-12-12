@@ -1451,7 +1451,8 @@ fn every_store_schema_has_a_fixture() {
     }
 }
 
-/// What a person told brain lives in these tables and columns of the store; no pass reads it again.
+/// What a person told brain lives in these tables and columns of `brain.db`; no pass reads it
+/// again.
 const TOLD: &[&str] = &[
     "owner",
     "confirmed",
@@ -1468,6 +1469,26 @@ const TOLD: &[&str] = &[
     "people",
     "person_names",
     "person_facts",
+    "clients",
+    "client_domains",
+    "client_contacts",
+    "projects",
+    "project_signs",
+    "settings",
+    "hour_spans",
+    "weeks",
+    "hours_meta",
+    "session_meta",
+    "session_skips",
+    "session_tombstones",
+    "session_buried",
+    "activity_meta",
+    "activity_counts",
+    "activity_sends",
+    "gaps",
+    "misses",
+    "slips",
+    "room_shown",
     "owners",
 ];
 
@@ -1504,21 +1525,46 @@ fn removes_told(sql: &str) -> bool {
     })
 }
 
+/// The migration directories of `brain.db`: `store`, and `brain_<namespace>` for the others.
+const BRAIN_DB_MIGRATIONS: &[&str] = &[
+    "crates/brain-index/migrations/store",
+    "crates/brain-index/migrations/brain_sessions",
+    "crates/brain-index/migrations/brain_activity",
+    "crates/brain-hours/migrations/brain_hours",
+];
+
 #[test]
 fn store_migrations_only_add() {
-    let dir = root().join("crates/brain-index/migrations/store");
-    let mut seen = 0;
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        let sql = fs::read_to_string(&path).unwrap();
-        assert!(
-            !removes_told(&sql),
-            "{} removes what was told",
-            path.display()
-        );
-        seen += 1;
+    for dir in BRAIN_DB_MIGRATIONS {
+        let mut seen = 0;
+        for entry in fs::read_dir(root().join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            let sql = fs::read_to_string(&path).unwrap();
+            assert!(
+                !removes_told(&sql),
+                "{} removes what was told",
+                path.display()
+            );
+            seen += 1;
+        }
+        assert!(seen > 0, "{dir} holds no migration");
     }
-    assert!(seen > 0);
+    for krate in fs::read_dir(root().join("crates")).unwrap() {
+        let Ok(dirs) = fs::read_dir(krate.unwrap().path().join("migrations")) else {
+            continue;
+        };
+        for dir in dirs {
+            let path = dir.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy();
+            let rel = path.strip_prefix(root()).unwrap().to_string_lossy();
+            if name == "store" || name.starts_with("brain_") {
+                assert!(
+                    BRAIN_DB_MIGRATIONS.contains(&&*rel.replace('\\', "/")),
+                    "{rel} is not checked"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1544,8 +1590,39 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "UPDATE person_facts SET state = 'granted';",
         "UPDATE people SET kind = 'self';",
         "UPDATE person_names SET folded = '';",
+        "UPDATE clients SET name = 'x';",
+        "UPDATE session_skips SET folder = '';",
+        "UPDATE activity_counts SET n = 0;",
+        "UPDATE misses SET truth = '';",
+        "CREATE TRIGGER t AFTER INSERT ON clients BEGIN SELECT 1; END;",
     ] {
         assert!(removes_told(planted), "{planted}");
+    }
+    // What hours, sessions and activity were told, now in `brain.db` beside the store.
+    for table in [
+        "clients",
+        "client_domains",
+        "client_contacts",
+        "projects",
+        "project_signs",
+        "settings",
+        "hour_spans",
+        "weeks",
+        "hours_meta",
+        "session_meta",
+        "session_skips",
+        "session_tombstones",
+        "session_buried",
+        "activity_meta",
+        "activity_counts",
+        "activity_sends",
+        "gaps",
+        "misses",
+        "slips",
+        "room_shown",
+    ] {
+        let planted = format!("UPDATE {table} SET x = 0;");
+        assert!(removes_told(&planted), "{planted}");
     }
     for fine in [
         "ALTER TABLE notes ADD COLUMN x TEXT;",
@@ -1558,6 +1635,276 @@ fn a_migration_that_loses_what_was_told_is_caught() {
         "-- drop nothing\nCREATE INDEX a ON notes(path);",
     ] {
         assert!(!removes_told(fine), "{fine}");
+    }
+}
+
+/// A schema built from migration SQL as it lies on disk, each directory's files in name order,
+/// which `every_migration_file_is_a_declared_step` holds to the declared order. With `first`,
+/// only each directory's first step.
+fn schema(dirs: &[&str], first: bool) -> rusqlite::Connection {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    for dir in dirs {
+        let mut files: Vec<PathBuf> = fs::read_dir(root().join(dir))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "sql"))
+            .collect();
+        files.sort();
+        assert!(!files.is_empty(), "{dir} holds no migration");
+        if first {
+            files.truncate(1);
+        }
+        for file in files {
+            conn.execute_batch(&fs::read_to_string(&file).unwrap())
+                .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        }
+    }
+    conn
+}
+
+/// The words of `sql`, comments and spacing gone, with every name and quoted name passed
+/// through `name`.
+fn words(sql: &str, name: &dyn Fn(&str) -> String) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = sql.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => {}
+            '-' if chars.peek() == Some(&'-') => {
+                chars.by_ref().find(|&c| c == '\n');
+            }
+            '\'' | '"' => {
+                let mut inner = String::new();
+                while let Some(d) = chars.next() {
+                    if d == c && chars.next_if_eq(&c).is_none() {
+                        break;
+                    }
+                    inner.push(d);
+                }
+                out.push(format!("{c}{}{c}", name(&inner)));
+            }
+            c if c.is_alphanumeric() || c == '_' => {
+                let mut word = c.to_string();
+                while let Some(d) = chars.next_if(|d| d.is_alphanumeric() || *d == '_') {
+                    word.push(d);
+                }
+                out.push(name(&word));
+            }
+            c => out.push(c.to_string()),
+        }
+    }
+    out
+}
+
+/// A table's own statement, then those of its indexes and triggers, each without its own name.
+/// A word that is the second name of one of `pairs` becomes its first, unless it is one of the
+/// table's own columns.
+fn shape(conn: &rusqlite::Connection, table: &str, pairs: &[(&str, &str)]) -> Vec<String> {
+    let mut st = conn
+        .prepare("SELECT name FROM pragma_table_xinfo(?1) WHERE hidden = 0")
+        .unwrap();
+    let columns: Vec<String> = st
+        .query_map([table], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let name = |word: &str| match pairs.iter().find(|(_, from)| *from == word) {
+        Some((to, _)) if !columns.iter().any(|c| c == word) => to.to_string(),
+        _ => word.to_string(),
+    };
+    let mut st = conn
+        .prepare(
+            "SELECT type, name, sql FROM sqlite_master WHERE tbl_name = ?1 AND sql IS NOT NULL \
+             ORDER BY type <> 'table'",
+        )
+        .unwrap();
+    let rows: Vec<(String, String, String)> = st
+        .query_map([table], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(
+        rows.first().is_some_and(|r| r.0 == "table"),
+        "{table} does not exist"
+    );
+    let mut out: Vec<String> = rows
+        .into_iter()
+        .map(|(kind, own, sql)| {
+            let mut w = words(&sql, &name);
+            if kind != "table" {
+                let at = w
+                    .iter()
+                    .position(|x| *x == own)
+                    .unwrap_or_else(|| panic!("{own} is not a word of {sql}"));
+                w.remove(at);
+            }
+            format!("{kind} {}", w.join(" "))
+        })
+        .collect();
+    out[1..].sort();
+    out
+}
+
+/// What `conn`'s schema holds, by the table or view each statement belongs to; full text
+/// shadow tables are their table's own.
+fn tables(conn: &rusqlite::Connection) -> Vec<String> {
+    let mut st = conn
+        .prepare(
+            "SELECT DISTINCT m.tbl_name FROM sqlite_master m \
+             LEFT JOIN pragma_table_list t ON t.schema = 'main' AND t.name = m.tbl_name \
+             WHERE m.sql IS NOT NULL AND t.type IS NOT 'shadow' \
+             AND m.tbl_name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY 1",
+        )
+        .unwrap();
+    st.query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// A legacy directory and the tables it gives `brain.db` or `cache.db`.
+struct Taken {
+    dir: &'static str,
+    /// Whether its triggers carry over.
+    triggers: bool,
+    /// Each table's new name, with the name it had.
+    names: &'static [(&'static str, &'static str)],
+}
+
+const TAKEN: &[Taken] = &[
+    Taken {
+        dir: "crates/brain-index/migrations/activity",
+        triggers: true,
+        names: &[
+            ("activity_meta", "meta"),
+            ("activity_counts", "counts"),
+            ("gaps", "gaps"),
+            ("activity_sends", "sends"),
+            ("misses", "misses"),
+            ("slips", "slips"),
+            ("room_shown", "shown"),
+        ],
+    },
+    Taken {
+        dir: "crates/brain-index/migrations/sessions",
+        triggers: true,
+        names: &[
+            ("session_meta", "meta"),
+            ("session_exchanges", "exchanges"),
+            ("session_records", "records"),
+            ("session_seen", "seen"),
+            ("session_titles", "titles"),
+            ("session_exchanges_fts", "exchanges_fts"),
+            ("session_reads", "reads"),
+            ("session_tombstones", "tombstones"),
+            ("session_skips", "skips"),
+            ("session_buried", "buried"),
+        ],
+    },
+    // The directory_version triggers go: brain.db counts directory changes in Rust.
+    Taken {
+        dir: "crates/brain-hours/migrations",
+        triggers: false,
+        names: &[
+            ("hours_meta", "meta"),
+            ("clients", "clients"),
+            ("client_domains", "client_domains"),
+            ("client_contacts", "client_contacts"),
+            ("projects", "projects"),
+            ("project_signs", "project_signs"),
+            ("settings", "settings"),
+            ("hour_spans", "hour_spans"),
+            ("weeks", "weeks"),
+        ],
+    },
+    Taken {
+        dir: "crates/brain-reflex/migrations",
+        triggers: true,
+        names: &[
+            ("reflex_meta", "meta"),
+            ("reflex_verdicts", "verdicts"),
+            ("reflex_verdict_sources", "verdict_sources"),
+            ("reflex_picks", "picks"),
+        ],
+    },
+];
+
+const BRAIN_DIRS: &[&str] = &[
+    "crates/brain-index/migrations/store",
+    "crates/brain-index/migrations/brain_sessions",
+    "crates/brain-index/migrations/brain_activity",
+    "crates/brain-hours/migrations/brain_hours",
+];
+
+const CACHE_DIRS: &[&str] = &[
+    "crates/brain-index/migrations/cache_sessions",
+    "crates/brain-reflex/migrations/cache_verdicts",
+];
+
+/// The tables `cache.db` mirrors from `brain.db` to fence a restore, by their name in each.
+const FENCED: &[(&str, &str)] = &[
+    ("fence_meta", "session_meta"),
+    ("fence_session_tombstones", "session_tombstones"),
+    ("fence_session_skips", "session_skips"),
+    ("fence_session_buried", "session_buried"),
+    ("fence_declined_people", "people"),
+    ("fence_declined_person_names", "person_names"),
+    ("fence_declined_person_facts", "person_facts"),
+];
+
+/// The first step of each new namespace keeps every legacy table it takes over as it was:
+/// columns, keys, checks, indexes and triggers alike. Later steps grow under
+/// `store_migrations_only_add`, but `cache.db`'s fence mirror keeps up with what it mirrors at
+/// every step.
+#[test]
+fn new_namespaces_keep_the_tables_they_take() {
+    let (brain, cache) = (schema(BRAIN_DIRS, true), schema(CACHE_DIRS, true));
+    let cached = tables(&cache);
+    for Taken {
+        dir,
+        triggers,
+        names: pairs,
+    } in TAKEN
+    {
+        let legacy = schema(&[dir], false);
+        let mut had: Vec<String> = pairs.iter().map(|(_, old)| old.to_string()).collect();
+        had.sort();
+        assert_eq!(tables(&legacy), had, "{dir}: a table left out of TAKEN");
+        for (new, old) in *pairs {
+            let now = if cached.contains(&new.to_string()) {
+                &cache
+            } else {
+                &brain
+            };
+            let mut was = shape(&legacy, old, pairs);
+            if !triggers {
+                was.retain(|s| !s.starts_with("trigger "));
+            }
+            assert_eq!(
+                shape(now, new, &[]),
+                was,
+                "{dir}: {new} is not the {old} it takes over"
+            );
+        }
+    }
+
+    let (brain, cache) = (schema(BRAIN_DIRS, false), schema(CACHE_DIRS, false));
+    let mut fences: Vec<&str> = FENCED.iter().map(|(f, _)| *f).collect();
+    fences.sort();
+    assert_eq!(
+        tables(&cache)
+            .iter()
+            .filter(|t| t.starts_with("fence_"))
+            .collect::<Vec<_>>(),
+        fences,
+        "a fence table left out of FENCED"
+    );
+    for (fence, mirrored) in FENCED {
+        assert_eq!(
+            shape(&cache, fence, &[])[0],
+            shape(&brain, mirrored, FENCED)[0],
+            "{fence} does not mirror {mirrored}"
+        );
     }
 }
 

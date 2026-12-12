@@ -141,7 +141,7 @@ fn a_step_this_brain_does_not_know_is_from_a_newer_one() {
     db::open(&path, THREE, Durability::Normal).unwrap();
     for refused in [
         db::open(&path, TWO, Durability::Normal).map(drop),
-        db::open_current(&path, TWO, std::time::Duration::ZERO).map(drop),
+        db::open_current(&path, TWO, Durability::Full, std::time::Duration::ZERO).map(drop),
         db::attach(&db::open_memory().unwrap(), &path, "x", TWO),
     ] {
         let err = refused.unwrap_err();
@@ -170,7 +170,8 @@ fn a_newer_file_from_before_names_is_refused_and_left_as_it_was() {
     let err = db::open(&path, TWO, Durability::Normal).unwrap_err();
     assert!(err.is::<Newer>(), "{err:#}");
     assert!(!has_table(&path, "schema_migrations"));
-    let err = db::open_current(&path, TWO, std::time::Duration::ZERO).unwrap_err();
+    let err =
+        db::open_current(&path, TWO, Durability::Full, std::time::Duration::ZERO).unwrap_err();
     assert!(err.is::<Newer>(), "{err:#}");
 }
 
@@ -184,7 +185,7 @@ fn another_namespace_in_the_same_file_runs_its_own_steps() {
     assert_eq!(names(&path, "b"), ["0001_b"]);
     assert_eq!(count(&path), "3");
     db::open(&path, TWO, Durability::Normal).unwrap();
-    db::open_current(&path, B, std::time::Duration::ZERO).unwrap();
+    db::open_current(&path, B, Durability::Full, std::time::Duration::ZERO).unwrap();
 }
 
 #[test]
@@ -192,14 +193,15 @@ fn a_reader_waits_for_a_file_behind_and_reads_one_from_before_names_as_it_is() {
     let dir = tempfile::tempdir().unwrap();
     let behind = dir.path().join("behind.db");
     before_names(&behind, &[A1], 1);
-    let err = db::open_current(&behind, TWO, std::time::Duration::ZERO).unwrap_err();
+    let err =
+        db::open_current(&behind, TWO, Durability::Full, std::time::Duration::ZERO).unwrap_err();
     assert!(err.is::<Updating>(), "{err:#}");
     let err = db::attach(&db::open_memory().unwrap(), &behind, "x", TWO).unwrap_err();
     assert!(err.is::<Updating>(), "{err:#}");
 
     let current = dir.path().join("current.db");
     before_names(&current, &[A1, A2], 2);
-    db::open_current(&current, TWO, std::time::Duration::ZERO).unwrap();
+    db::open_current(&current, TWO, Durability::Full, std::time::Duration::ZERO).unwrap();
     db::attach(&db::open_memory().unwrap(), &current, "x", TWO).unwrap();
     assert!(!has_table(&current, "schema_migrations"));
 }
@@ -224,4 +226,156 @@ fn a_copy_is_numbered_by_every_step_in_the_file() {
     assert_eq!(kept_copies(dir.path()), ["t.db.v2"]);
     db::open(&path, THREE, Durability::Full).unwrap();
     assert_eq!(kept_copies(dir.path()), ["t.db.v2", "t.db.v3"]);
+}
+
+/// No steps, so only the file itself can make an open wait.
+const NONE: &Migrations = &Migrations {
+    namespace: "none",
+    steps: &[],
+};
+
+const GATE: &str = "BRAIN_TEST_OPEN_EXISTING_GATE";
+
+/// Runs `open` on a thread that stops at the openers' gate, after their look at the file and
+/// before SQLite opens it, does `meanwhile` while it waits, and lets it go on.
+fn at_the_gate<T: Send + 'static>(
+    open: impl FnOnce() -> T + Send + 'static,
+    meanwhile: impl FnOnce(),
+) -> T {
+    let gates = tempfile::tempdir().unwrap();
+    let gate = gates.path().join("open");
+    std::fs::write(&gate, b"").unwrap();
+    // SAFETY: nextest runs each test in its own process, so no other thread reads the env.
+    unsafe { std::env::set_var(GATE, &gate) };
+    let opening = std::thread::spawn(open);
+    let waiting = gate.with_extension("waiting");
+    while !waiting.exists() {
+        assert!(!opening.is_finished(), "the open never reached its gate");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    meanwhile();
+    std::fs::remove_file(&waiting).unwrap();
+    let got = opening.join().unwrap();
+    unsafe { std::env::remove_var(GATE) };
+    got
+}
+
+fn files_in(dir: &Path) -> Vec<String> {
+    let mut found: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    found.sort();
+    found
+}
+
+/// Cuts the file at `path` to nothing, and its logs with it.
+fn empty(path: &Path) {
+    db::clear(path).unwrap();
+    std::fs::write(path, b"").unwrap();
+}
+
+/// A database removed or cut to nothing while an open looks at it is never made again: the open
+/// finds nothing and leaves nothing on disk, and SQLite never reads an empty file as a new one.
+#[test]
+fn open_existing_never_creates_missing_or_concurrently_removed_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.db");
+    let opened = |path: &Path| {
+        let path = path.to_path_buf();
+        move || db::open_existing(&path, TWO, Durability::Full).map(|c| c.is_some())
+    };
+
+    drop(db::open(&path, TWO, Durability::Normal).unwrap());
+    let got = at_the_gate(opened(&path), || db::clear(&path).unwrap());
+    assert!(!got.unwrap(), "a removed file opened");
+    assert_eq!(files_in(dir.path()), Vec::<String>::new());
+
+    drop(db::open(&path, TWO, Durability::Normal).unwrap());
+    let got = at_the_gate(opened(&path), || empty(&path));
+    assert!(!got.unwrap(), "a file cut to nothing opened");
+    assert_eq!(files_in(dir.path()), ["t.db"]);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+
+    assert!(!opened(&path)().unwrap(), "an empty file opened");
+    assert_eq!(files_in(dir.path()), ["t.db"]);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+
+    // The scrub's opener skips a copy removed under it, as rotation does.
+    drop(db::open(&path, TWO, Durability::Normal).unwrap());
+    let scrubbed = path.clone();
+    let got = at_the_gate(
+        move || {
+            matches!(
+                db::open_plain_for_scrub(&scrubbed),
+                Ok(db::PlainTarget::Skip)
+            )
+        },
+        || db::clear(&path).unwrap(),
+    );
+    assert!(got, "a removed copy was not skipped");
+    assert_eq!(files_in(dir.path()), Vec::<String>::new());
+    assert!(matches!(
+        db::open_plain_for_scrub(&path).unwrap(),
+        db::PlainTarget::Skip
+    ));
+
+    let folder = dir.path().join("folder.db");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(db::open_existing(&folder, TWO, Durability::Full).is_err());
+    #[cfg(unix)]
+    {
+        let real = dir.path().join("real.db");
+        drop(db::open(&real, TWO, Durability::Normal).unwrap());
+        let link = dir.path().join("link.db");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(db::open_existing(&link, TWO, Durability::Full).is_err());
+    }
+}
+
+/// A reader opens as it is told to sync, and a file that is gone, removed under it or empty is
+/// one being updated, whatever the steps.
+#[test]
+fn open_current_sets_requested_synchronous_mode_and_maps_missing_to_updating() {
+    let zero = std::time::Duration::ZERO;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.db");
+    drop(db::open(&path, TWO, Durability::Normal).unwrap());
+    let sync = |d: Durability| -> i64 {
+        db::open_current(&path, TWO, d, zero)
+            .unwrap()
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(sync(Durability::Normal), 1);
+    assert_eq!(sync(Durability::Full), 2);
+    let conn = db::open_current(&path, TWO, Durability::Full, zero).unwrap();
+    assert!(db::has_table(&conn, "a2").unwrap());
+    assert!(!db::has_table(&conn, "b").unwrap());
+    drop(conn);
+
+    let updating = |got: anyhow::Result<()>| got.is_err_and(|e| e.is::<Updating>());
+    let current = |path: &Path| {
+        let path = path.to_path_buf();
+        move || db::open_current(&path, NONE, Durability::Full, zero).map(drop)
+    };
+    let attached = |path: &Path| {
+        let path = path.to_path_buf();
+        move || db::attach(&db::open_memory().unwrap(), &path, "x", NONE)
+    };
+    let got = at_the_gate(current(&path), || db::clear(&path).unwrap());
+    assert!(updating(got), "open_current of a removed file");
+    assert_eq!(files_in(dir.path()), Vec::<String>::new());
+    drop(db::open(&path, TWO, Durability::Normal).unwrap());
+    let got = at_the_gate(attached(&path), || db::clear(&path).unwrap());
+    assert!(updating(got), "attach of a removed file");
+    assert_eq!(files_in(dir.path()), Vec::<String>::new());
+
+    assert!(updating(current(&path)()), "open_current of a missing file");
+    assert!(updating(attached(&path)()), "attach of a missing file");
+    std::fs::write(&path, b"").unwrap();
+    assert!(updating(current(&path)()), "open_current of an empty file");
+    assert!(updating(attached(&path)()), "attach of an empty file");
+    assert_eq!(files_in(dir.path()), ["t.db"]);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
 }

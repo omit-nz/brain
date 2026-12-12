@@ -211,9 +211,21 @@ impl Index {
     /// holds for text some note here holds, so what did not change is not embedded again. A
     /// vector for text no note holds is left behind. Returns how many it took.
     pub fn take_vectors(&mut self, data: &Path, model: &str) -> anyhow::Result<usize> {
-        let Some(from) = db::open_read_only(&data.join(files::INDEX))? else {
+        self.take_vectors_from(&data.join(files::CACHE), model)
+    }
+
+    /// `take_vectors`, from the database at `db_path`. One that holds no vectors gives none.
+    pub(crate) fn take_vectors_from(
+        &mut self,
+        db_path: &Path,
+        model: &str,
+    ) -> anyhow::Result<usize> {
+        let Some(from) = db::open_read_only(db_path)? else {
             return Ok(0);
         };
+        if !db::has_table(&from, "vectors")? {
+            return Ok(0);
+        }
         let rows: Vec<(Vec<u8>, Vec<u8>, String)> = from
             .prepare("SELECT text_hash, data, used FROM vectors WHERE model = ?1 AND recipe = ?2")?
             .query_map(params![model, RECIPE], |r| {

@@ -387,9 +387,14 @@ fn a_read_only_tool_changes_nothing_a_person_reads() {
             let mut files = snapshot(&root);
             files.retain(|(path, _)| {
                 let name = path.file_name().unwrap().to_string_lossy();
-                !["activity.db", "traces.db", "index-2.db", "transcripts.db"]
-                    .iter()
-                    .any(|store| name.starts_with(store))
+                ![
+                    "activity.db",
+                    "traces.db",
+                    brain_index::files::CACHE,
+                    "transcripts.db",
+                ]
+                .iter()
+                .any(|store| name.starts_with(store))
             });
             files
         })
@@ -1305,7 +1310,7 @@ fn mcp_reads_replaced_index_on_next_call_without_holding_idle_handle() {
         }
         assert_eq!(held(), Vec::<PathBuf>::new());
     }
-    let index = brain_index::files::INDEX;
+    let index = brain_index::files::CACHE;
     fs::remove_file(data.join(index)).unwrap();
     for side in ["-wal", "-shm"] {
         let _ = fs::remove_file(data.join(format!("{index}{side}")));
@@ -1431,7 +1436,7 @@ fn newer_schema_outside_managed_install_reports_actionable_reload_message() {
 
     let h = indexed(&[("a.md", "mailbox\n")]);
     newer(
-        &h.home.path().join("data").join(brain_index::files::STORE),
+        &h.home.path().join("data").join(brain_index::files::BRAIN),
         "store",
     );
     let mut m = Mcp::start(&h);

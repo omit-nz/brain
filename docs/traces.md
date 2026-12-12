@@ -51,8 +51,14 @@ their `-wal` and `-shm` neighbours, and `activity.db`, which keeps the gaps and 
 reported, the slips and which asks brain showed to whom, by the ask's id
 and the session name, written at the read and dropped by the daemon after a week
 ([usage.md](usage.md)). Your clients and hours are in `hours.db`, there too: each client's name, sites,
-contacts, projects and signs, and the hours counted; delete it and its
-neighbours to remove them.
+contacts, projects and signs, and the hours counted, with a copy from each
+of the last seven days brain ran in `hours-copies`, and any record brain
+could not read set aside as `hours.db.unreadable-` and a number. To remove
+them, delete `hours-copies` and `hours.made` first, then `hours.db`, its
+neighbours and those set aside: while the copies are there, brain brings a
+missing `hours.db` back. While `config.toml` names `[hours] old_capture`, the
+daemon makes a new, empty `hours.db` at its next hourly count, so take that
+line out first.
 
 Each `new`, `join` or `watch` read of a room writes `room-readers/<hash>.read` in the data folder:
 when the reader last read, the room and the reader's name, so a post addressed to it can tell where

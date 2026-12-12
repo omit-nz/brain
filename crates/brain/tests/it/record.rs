@@ -32,7 +32,7 @@ pub(crate) fn old_home() -> Home {
     h.init();
     h.put("plan.md", &format!("---\nid: {ID}\n---\nthe quince plan\n"));
     let data = h.home.path().join("data");
-    for name in [files::STORE, files::MADE, files::INDEX] {
+    for name in [files::BRAIN, files::BRAIN_MADE, files::CACHE] {
         fs::remove_file(data.join(name)).unwrap();
     }
     let fixtures =
@@ -55,7 +55,7 @@ pub(crate) fn old_home() -> Home {
 /// Whether the store or the new index exists in the home's data folder.
 fn made_any(h: &Home) -> bool {
     let data = h.home.path().join("data");
-    data.join(files::STORE).exists() || data.join(files::INDEX).exists()
+    data.join(files::BRAIN).exists() || data.join(files::CACHE).exists()
 }
 
 #[test]
@@ -107,7 +107,7 @@ fn with_no_writer_running_brain_says_how_to_update() {
     let h = Home::new();
     h.init();
     let data = h.home.path().join("data");
-    for name in [files::STORE, files::MADE, files::INDEX] {
+    for name in [files::BRAIN, files::BRAIN_MADE, files::CACHE] {
         fs::remove_file(data.join(name)).unwrap();
     }
     let out = h.run(&["search", "x"]);
@@ -150,7 +150,7 @@ fn a_running_daemon_keeps_a_copy_of_the_store() {
     h.put("a.md", "alpha\n");
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
     d.wait_for_passes(1);
-    let copies = h.home.path().join("data").join(files::COPIES);
+    let copies = h.home.path().join("data").join(files::BRAIN_COPIES);
     until(
         "a copy of the store",
         || fs::read_dir(&copies).is_ok_and(|mut d| d.next().is_some()),
@@ -165,9 +165,9 @@ fn a_restored_store_is_said() {
     h.put("a.md", "alpha\n");
     h.run(&["index"]);
     let data = h.home.path().join("data");
-    let store = data.join(files::STORE);
-    fs::create_dir(data.join(files::COPIES)).unwrap();
-    let copy = data.join(files::COPIES).join("1.2026-11-30.db");
+    let store = data.join(files::BRAIN);
+    fs::create_dir(data.join(files::BRAIN_COPIES)).unwrap();
+    let copy = data.join(files::BRAIN_COPIES).join("1.2026-11-30.db");
     Connection::open(&store)
         .unwrap()
         .execute("VACUUM INTO ?1", [copy.to_str().unwrap()])
@@ -190,7 +190,7 @@ fn a_lost_store_with_no_copy_is_said() {
     h.init();
     h.put("a.md", "alpha\n");
     h.run(&["index"]);
-    let store = h.home.path().join("data").join(files::STORE);
+    let store = h.home.path().join("data").join(files::BRAIN);
     for end in ["", "-wal", "-shm"] {
         let _ = fs::remove_file(format!("{}{end}", store.display()));
     }
@@ -211,7 +211,7 @@ fn status_says_a_store_was_set_aside() {
     h.put("a.md", "alpha\n");
     h.run(&["index"]);
     let data = h.home.path().join("data");
-    let store = data.join(files::STORE);
+    let store = data.join(files::BRAIN);
     for end in ["-wal", "-shm"] {
         let _ = fs::remove_file(format!("{}{end}", store.display()));
     }
@@ -220,7 +220,7 @@ fn status_says_a_store_was_set_aside() {
     let name = fs::read_dir(&data)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .find(|n| n.starts_with("store.db.unreadable-"))
+        .find(|n| n.starts_with("brain.db.unreadable-"))
         .expect("the unreadable store is kept");
     let said = format!(
         "brain could not read its record of your notes and set it aside as {name}; \
@@ -286,7 +286,7 @@ fn a_session_over_another_folders_index_is_handed_no_command() {
 }
 
 fn record_ids(h: &Home) -> Vec<String> {
-    let c = Connection::open(h.home.path().join("data").join(files::STORE)).unwrap();
+    let c = Connection::open(h.home.path().join("data").join(files::BRAIN)).unwrap();
     let mut st = c.prepare("SELECT id FROM notes").unwrap();
     st.query_map([], |r| r.get(0))
         .unwrap()
@@ -305,7 +305,7 @@ fn the_daemon_upgrades_before_its_first_pass() {
         || !data.join(files::OLD_INDEX).exists(),
         || d.stderr(),
     );
-    assert!(data.join(files::STORE).is_file());
+    assert!(data.join(files::BRAIN).is_file());
     assert!(
         d.stderr().contains("brain upgraded its record"),
         "{}",
@@ -521,7 +521,7 @@ fn the_unreadable_mark_message_is_the_one_a_person_can_act_on() {
     h.put("kept.md", "quokka\n");
     h.run(&["index"]);
     let data = h.home.path().join("data");
-    for name in [files::STORE, files::MADE, files::INDEX] {
+    for name in [files::BRAIN, files::BRAIN_MADE, files::CACHE] {
         fs::remove_file(data.join(name)).unwrap();
     }
     fs::write(mark_path(&h), "id = \"x\"\nmade = true\n").unwrap();
@@ -534,7 +534,7 @@ fn the_unreadable_mark_message_is_the_one_a_person_can_act_on() {
     );
     fs::remove_file(mark_path(&h)).unwrap();
     h.run(&["index"]);
-    assert!(data.join(files::STORE).exists());
+    assert!(data.join(files::BRAIN).exists());
 }
 
 #[cfg(target_os = "macos")]
@@ -686,6 +686,7 @@ fn a_rebind_keeps_traces_and_the_ledger_records() {
     let root = init_over_old(&h);
     let mut mcp = Mcp::start(&h);
     mcp.call("search_my_brain", json!({ "query": "gamma" }));
+    super::calls::written(&h, 1);
     drop(mcp);
     let ledger = h.home.path().join("data/import-ledger.json");
     fs::write(&ledger, "{}").unwrap();
@@ -932,4 +933,358 @@ fn the_moved_question_says_only_where_brain_last_had_the_notes() {
     let asked = format!("brain last had your notes at {}.", old.display());
     assert!(said.contains(&asked), "{said}");
     assert!(!said.contains("is gone"), "{said}");
+}
+
+#[test]
+fn daemon_copies_hours_daily_and_status_names_set_aside_hours_store() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    let data = h.home.path().join("data");
+
+    // Before hours exist, the daemon makes no hours.db and no hours-copies folder.
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
+    d.wait_for_passes(1);
+    drop(d);
+    assert!(!data.join(files::HOURS).exists());
+    assert!(!data.join(files::HOURS_COPIES).exists());
+
+    // Once hours exist, the daemon snapshots hours.db into hours-copies/.
+    h.run(&["clients", "add", "c1", "Acme"]);
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
+    d.wait_for_passes(1);
+    until(
+        "an hours daily copy written",
+        || hours_copies(&data) > 0,
+        || d.stderr(),
+    );
+    drop(d);
+
+    // Corrupting hours.db sets it aside, restores Acme from hours-copies/, and shows up in status.
+    let hours = data.join(files::HOURS);
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", hours.display()));
+    }
+    fs::write(&hours, "not a database").unwrap();
+
+    let list = h.run(&["clients"]);
+    assert!(list.contains("c1  Acme"), "{list}");
+
+    let name = fs::read_dir(&data)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .find(|n| n.starts_with("hours.db.unreadable-"))
+        .expect("the unreadable hours store is kept");
+    let said = format!(
+        "brain could not read its record of your hours and set it aside as {name}; \
+         it went on from the newest copy that read, or a fresh record; once you do not need it, \
+         delete the files in {} whose names start with {name}",
+        data.display()
+    );
+    let text = h.run(&["status"]);
+    assert!(text.contains(&said), "{text}");
+    let json: serde_json::Value = serde_json::from_str(&h.run(&["status", "--json"])).unwrap();
+    assert_eq!(json["hours_unreadable"], json!([name]));
+}
+
+/// The finished daily copies of hours: a copy being made is a `.tmp` file until it is whole.
+fn hours_copies(data: &Path) -> usize {
+    fs::read_dir(data.join(files::HOURS_COPIES)).map_or(0, |entries| {
+        entries
+            .filter(|e| {
+                e.as_ref()
+                    .is_ok_and(|e| e.file_name().to_string_lossy().ends_with(".db"))
+            })
+            .count()
+    })
+}
+
+/// Hours kept, with a copy of 30 November.
+fn keep_hours(h: &Home) -> PathBuf {
+    let data = h.home.path().join("data");
+    h.run(&["clients", "add", "c1", "Acme"]);
+    assert!(brain_hours::copy_today(&data, jiff::civil::date(2026, 11, 30)).unwrap());
+    data
+}
+
+/// Hours kept, with a copy, and the record then deleted with its logs.
+fn lose_hours(h: &Home) -> PathBuf {
+    let data = keep_hours(h);
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(data.join(format!("{}{end}", files::HOURS)));
+    }
+    data
+}
+
+#[test]
+fn brain_clients_brings_back_a_deleted_hours_db_with_no_daemon() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    h.run(&["index"]);
+    lose_hours(&h);
+    let list = h.run(&["clients"]);
+    assert!(list.contains("c1  Acme"), "{list}");
+    let said = "brain lost its record of your hours and brought back its copy of 2026-11-30";
+    let text = h.run(&["status"]);
+    assert!(text.contains(said), "{text}");
+    assert!(!h.run(&["status"]).contains(said));
+}
+
+#[test]
+fn daemon_brings_back_lost_hours_while_it_runs() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    let data = keep_hours(&h);
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_EMBEDDER", "1"),
+            ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+        ],
+    );
+    d.wait_for_passes(1);
+    // Past the daemon's first hourly look, which would bring a lost record back on its own.
+    until(
+        "the daemon's own copy",
+        || hours_copies(&data) == 2,
+        || d.stderr(),
+    );
+    let hours = data.join(files::HOURS);
+    until(
+        "hours.db deleted",
+        || fs::remove_file(&hours).is_ok(),
+        || d.stderr(),
+    );
+    let said = std::cell::RefCell::new(Vec::new());
+    until(
+        "the client back while the daemon runs",
+        || {
+            let list = h.run(&["clients"]);
+            let back = list.contains("c1  Acme");
+            said.borrow_mut().push(list);
+            back
+        },
+        || d.stderr(),
+    );
+    let said = said.into_inner();
+    assert!(said.iter().all(|s| !s.contains("notes")), "{said:?}");
+}
+
+/// Hours are not the notes: a record of hours that cannot come back keeps no note from serving.
+#[cfg(unix)]
+#[test]
+fn daemon_starts_when_hours_cannot_be_restored() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    let data = h.home.path().join("data");
+    fs::write(data.join(files::HOURS_MADE), "").unwrap();
+    let copies = data.join(files::HOURS_COPIES);
+    fs::create_dir(&copies).unwrap();
+    fs::set_permissions(&copies, fs::Permissions::from_mode(0o000)).unwrap();
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
+    d.wait_for_passes(1);
+    let hits = found(&h, "alpha");
+    let status = h.json(&["status", "--json"]);
+    let text = h.run(&["status"]);
+    fs::set_permissions(&copies, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(hits["hits"][0]["path"], "a.md", "{hits}");
+    assert_eq!(status["hours_lost"], json!(true), "{status}");
+    assert!(
+        text.contains("brain lost its record of your hours and has not brought it back"),
+        "{text}"
+    );
+}
+
+fn set_aside_hours(data: &Path) -> bool {
+    fs::read_dir(data).unwrap().any(|e| {
+        e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("hours.db.unreadable-")
+    })
+}
+
+#[test]
+fn brain_index_brings_back_an_unreadable_hours_db() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    let data = keep_hours(&h);
+    fs::write(data.join(files::HOURS), "not a database").unwrap();
+    h.run(&["index"]);
+    assert!(set_aside_hours(&data));
+    let n: i64 = Connection::open(data.join(files::HOURS))
+        .unwrap()
+        .query_row("SELECT count(*) FROM clients", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn daemon_brings_back_an_unreadable_hours_db_while_it_runs() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    let data = keep_hours(&h);
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_EMBEDDER", "1"),
+            ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+        ],
+    );
+    d.wait_for_passes(1);
+    let hours = data.join(files::HOURS);
+    until(
+        "hours.db spoiled",
+        || fs::write(&hours, "not a database").is_ok(),
+        || d.stderr(),
+    );
+    until(
+        "hours.db set aside",
+        || set_aside_hours(&data),
+        || d.stderr(),
+    );
+    until(
+        "the client back while the daemon runs",
+        || h.run(&["clients"]).contains("c1  Acme"),
+        || d.stderr(),
+    );
+}
+
+/// Removed in the order docs/traces.md gives, hours stay removed while the daemon runs.
+#[test]
+fn daemon_leaves_hours_removed_in_the_documented_order() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    let data = keep_hours(&h);
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_EMBEDDER", "1"),
+            ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+        ],
+    );
+    d.wait_for_passes(1);
+    // The usage line ends the hourly look, after the daemon's copy.
+    until(
+        "the daemon's hourly look done",
+        || d.stderr().contains("usage: "),
+        || d.stderr(),
+    );
+    assert_eq!(hours_copies(&data), 2, "{}", d.stderr());
+    fs::remove_dir_all(data.join(files::HOURS_COPIES)).unwrap();
+    fs::remove_file(data.join(files::HOURS_MADE)).unwrap();
+    until(
+        "hours.db removed",
+        || {
+            ["", "-wal", "-shm"].iter().all(|end| {
+                let p = data.join(format!("{}{end}", files::HOURS));
+                fs::remove_file(&p).is_ok() || !p.exists()
+            })
+        },
+        || d.stderr(),
+    );
+    // Each pass comes after a turn's look at hours.
+    h.put("b.md", "beta\n");
+    d.wait_for_passes(2);
+    assert!(!data.join(files::HOURS).exists(), "{}", d.stderr());
+    assert!(!data.join(files::HOURS_COPIES).exists());
+}
+
+/// The record of hours is back whatever the notes' record says.
+#[test]
+fn a_restore_beside_an_unreadable_notes_record_still_answers() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    h.run(&["index"]);
+    let data = lose_hours(&h);
+    let store = data.join(files::BRAIN);
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", store.display()));
+    }
+    fs::write(&store, "not a database").unwrap();
+    let list = h.run(&["clients"]);
+    assert!(list.contains("c1  Acme"), "{list}");
+}
+
+#[cfg(unix)]
+#[test]
+fn brain_clients_remove_run_again_finishes_the_copies() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    h.init();
+    let data = keep_hours(&h);
+    let copy = data.join(files::HOURS_COPIES).join("1.2026-11-30.db");
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o400)).unwrap();
+    let out = h
+        .brain()
+        .args(["clients", "remove", "c1"])
+        .output()
+        .unwrap();
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(!out.status.success());
+    let said = h.run(&["clients", "remove", "c1"]);
+    assert!(said.contains("c1 is off the list"), "{said}");
+    let n: i64 = Connection::open(&copy)
+        .unwrap()
+        .query_row("SELECT count(*) FROM clients", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
+}
+
+/// A record of hours whose first pages read and whose last does not.
+fn spoil_a_page(hours: &Path) -> bool {
+    let Ok(mut bytes) = fs::read(hours) else {
+        return false;
+    };
+    let at = bytes.len() - 4096;
+    bytes[at..].fill(0xAB);
+    fs::write(hours, bytes).is_ok()
+}
+
+#[test]
+fn daemon_brings_back_a_record_of_hours_with_a_bad_page_within_the_hour() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "alpha\n");
+    let data = keep_hours(&h);
+    let hours = data.join(files::HOURS);
+    let conn = Connection::open(&hours).unwrap();
+    for n in 0..400 {
+        conn.execute(
+            "INSERT INTO clients(id, name, active) VALUES (?1, ?2, 1)",
+            [format!("x{n}"), format!("Client number {n} of many")],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_EMBEDDER", "1"),
+            ("BRAIN_TEST_SEND_EVERY_MS", "200"),
+        ],
+    );
+    d.wait_for_passes(1);
+    until("a page spoiled", || spoil_a_page(&hours), || d.stderr());
+    until(
+        "hours.db set aside",
+        || set_aside_hours(&data),
+        || d.stderr(),
+    );
+    until(
+        "the client back while the daemon runs",
+        || {
+            let out = h.brain().arg("clients").output().unwrap();
+            String::from_utf8_lossy(&out.stdout).contains("c1  Acme")
+        },
+        || d.stderr(),
+    );
 }

@@ -192,12 +192,19 @@ fn the_index_holds_no_unscoped_shared_view() {
     let views =
         |f: &Fixture| f.count("SELECT count(*) FROM sqlite_master WHERE name = 'notes_shared'");
     assert_eq!(views(&f), 0);
-    // An index of schema 1, which holds the old view, loses it when it is opened.
+    // A filled index of schema 1, which holds the old view, loses it in place at a writer's start.
     drop(idx);
     fs::remove_file(f.db()).unwrap();
     let first = &brain_index::db::INDEX_MIGRATIONS.first(1);
-    drop(brain_index::db::open(&f.db(), first, brain_index::db::Durability::Normal).unwrap());
+    brain_index::db::open(&f.db(), first, brain_index::db::Durability::Normal)
+        .unwrap()
+        .execute(
+            "INSERT INTO meta(key, value) VALUES ('index_ready', '1')",
+            [],
+        )
+        .unwrap();
     assert_eq!(views(&f), 1);
+    upgrade::ready(f.data.path(), &f.vault(), super::now()).unwrap();
     drop(Index::open(f.data.path()).unwrap());
     assert_eq!(views(&f), 0);
 }

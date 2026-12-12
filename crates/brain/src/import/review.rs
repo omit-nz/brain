@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use brain_note::{Entry, Split, Vault, rel_key, text_of};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, replace_unchanged, set_modified, wait_at_gate};
+use brain_platform::fs::{Privacy, replace_unchanged, set_modified};
 use jiff::ToSpan;
 use jiff::civil::Date;
 use sha2::{Digest, Sha256};
@@ -21,6 +21,8 @@ use uuid::Uuid;
 
 use super::{Archive, Ledger, VaultId, hash};
 use crate::config::REVIEW_DAYS;
+
+pub use brain_platform::fs::wait_at_gate;
 
 /// The days an import spread its first reviews over.
 const SPREAD: u64 = 90;

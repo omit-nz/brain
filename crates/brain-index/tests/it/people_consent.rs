@@ -20,12 +20,13 @@ impl Fixture {
         let data = tempfile::tempdir().unwrap();
         drop(
             db::open(
-                &data.path().join(files::STORE),
+                &data.path().join(files::BRAIN),
                 MIGRATIONS,
                 Durability::Full,
             )
             .unwrap(),
         );
+        std::fs::write(data.path().join(files::BRAIN_MADE), "").unwrap();
         Fixture { data }
     }
 
@@ -38,7 +39,7 @@ impl Fixture {
     }
 
     fn sql(&self) -> Connection {
-        Connection::open(self.data().join(files::STORE)).unwrap()
+        Connection::open(self.data().join(files::BRAIN)).unwrap()
     }
 
     fn ask(&self, name: &str, scope: Scope) -> Verdict {
@@ -405,7 +406,7 @@ fn an_unreadable_row_after_a_no_is_still_no_answer() {
 fn may_record_writes_nothing() {
     let f = Fixture::new();
     f.decline("Ana Example", Source::Meet, "room", NOON);
-    let path = f.data().join(files::STORE);
+    let path = f.data().join(files::BRAIN);
     let before = std::fs::read(&path).unwrap();
     f.ask("Ana Example", Scope::Record);
     f.ask("Ben Example", Scope::Record);

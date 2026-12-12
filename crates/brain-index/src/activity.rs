@@ -14,7 +14,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use crate::db;
 
-const MIGRATIONS: &db::Migrations = &db::Migrations {
+/// The activity steps of brain 0.9.0's own file, frozen as that release shipped them.
+pub const LEGACY_ACTIVITY_MIGRATIONS: &db::Migrations = &db::Migrations {
     namespace: "activity",
     steps: &[
         (
@@ -42,6 +43,15 @@ const MIGRATIONS: &db::Migrations = &db::Migrations {
             include_str!("../migrations/activity/0006_owner_runs.sql"),
         ),
     ],
+};
+
+/// The activity namespace of `files::BRAIN`.
+pub const BRAIN_ACTIVITY_MIGRATIONS: &db::Migrations = &db::Migrations {
+    namespace: "activity",
+    steps: &[(
+        "0001_activity_truth",
+        include_str!("../migrations/brain_activity/0001_activity_truth.sql"),
+    )],
 };
 
 pub struct Activity {
@@ -132,7 +142,7 @@ pub struct Send {
 impl Activity {
     pub fn open(path: &Path) -> anyhow::Result<Activity> {
         Ok(Activity {
-            conn: db::open(path, MIGRATIONS, db::Durability::Normal)?,
+            conn: db::open(path, LEGACY_ACTIVITY_MIGRATIONS, db::Durability::Normal)?,
         })
     }
 

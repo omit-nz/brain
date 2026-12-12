@@ -4,6 +4,7 @@
 //! (counts and gaps) and what was said in past sessions.
 
 pub mod activity;
+pub mod copies;
 pub mod db;
 pub mod embed;
 pub mod files;
@@ -14,6 +15,7 @@ pub mod people;
 pub mod profiles;
 mod recent;
 mod reindex;
+pub mod scrub;
 mod search;
 pub mod sessions;
 mod sharing;
@@ -57,32 +59,48 @@ impl std::error::Error for OtherVault {}
 
 pub struct Index {
     conn: Connection,
+    /// The data folder, whose copies a pass scrubs of what it forgets.
+    data: PathBuf,
 }
 
 impl Index {
-    /// The index and the store in the data folder `data`. Neither is made here: until both exist
-    /// the answer is `Updating`.
+    /// The index and the store in the data folder `data`. Neither is made here: until a writer
+    /// has made the store here and a pass has filled the index, the answer is `Updating`.
     pub fn open(data: &Path) -> anyhow::Result<Index> {
-        let conn = db::open_existing(
-            &data.join(files::INDEX),
+        if !data.join(files::BRAIN_MADE).exists() {
+            return Err(store::Updating.into());
+        }
+        let conn = db::open_current(
+            &data.join(files::CACHE),
             db::INDEX_MIGRATIONS,
             db::Durability::Normal,
-        )?
-        .ok_or(store::Updating)?;
+            Duration::from_millis(db::BUSY_MS),
+        )?;
+        if !index_ready(&conn)? {
+            return Err(store::Updating.into());
+        }
         Index::with_store(conn, data)
     }
 
     /// A new index beside the store, built under a temporary name that the upgrade renames into
     /// place once a pass has filled it; a leftover from a cut run is started again.
     pub fn building(data: &Path) -> anyhow::Result<Index> {
-        let built = data.join(files::building(files::INDEX));
+        Index::building_with(data, &[])
+    }
+
+    /// `building`, with the namespaces `extra` that share the index's file made first.
+    pub(crate) fn building_with(data: &Path, extra: &[&db::Migrations]) -> anyhow::Result<Index> {
+        let built = data.join(files::building(files::CACHE));
         db::clear(&built)?;
+        for migrations in extra {
+            drop(db::open(&built, migrations, db::Durability::Normal)?);
+        }
         let conn = db::open(&built, db::INDEX_MIGRATIONS, db::Durability::Normal)?;
         Index::with_store(conn, data)
     }
 
     fn with_store(conn: Connection, data: &Path) -> anyhow::Result<Index> {
-        db::attach(&conn, &data.join(files::STORE), "store", store::MIGRATIONS)?;
+        db::attach(&conn, &data.join(files::BRAIN), "store", store::MIGRATIONS)?;
         conn.execute_batch(
             "CREATE TEMP VIEW known AS
              SELECT n.*, COALESCE(s.owner, n.owner) AS told_owner, s.review AS told_review,
@@ -92,7 +110,10 @@ impl Index {
              FROM main.notes n JOIN store.notes s ON s.id = n.note",
         )?;
         sharing::attach(&conn)?;
-        Ok(Index { conn })
+        Ok(Index {
+            conn,
+            data: data.to_path_buf(),
+        })
     }
 
     /// The notices `door` has not said, each with its kind.
@@ -467,6 +488,21 @@ pub(crate) fn record_id(r: &rusqlite::Row, i: usize) -> rusqlite::Result<uuid::U
     r.get::<_, String>(i)?.parse().map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
     })
+}
+
+/// Whether a pass has filled the index in `conn`'s main database: only then is it answered from.
+pub(crate) fn index_ready(conn: &Connection) -> rusqlite::Result<bool> {
+    if !db::has_table(conn, "meta")? {
+        return Ok(false);
+    }
+    let ready: Option<String> = conn
+        .query_row(
+            "SELECT value FROM main.meta WHERE key = 'index_ready'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(ready.as_deref() == Some("1"))
 }
 
 /// What the index holds, for `brain status`.

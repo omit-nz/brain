@@ -365,6 +365,7 @@ name = "brain-repo-rules"
 version = "0.9.0"
 dependencies = [
  "brain-platform",
+ "rusqlite",
  "serde_json",
  "sha2 0.11.1",
  "tempfile",
