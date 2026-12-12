@@ -440,7 +440,8 @@ mod tests {
     use super::*;
     use brain_hours::FILE;
     use brain_index::files;
-    use brain_platform::fs::create_dir_private;
+    use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
+    use std::path::Path;
 
     fn home() -> (tempfile::TempDir, Dirs) {
         let dir = tempfile::tempdir().unwrap();
@@ -471,7 +472,7 @@ mod tests {
     fn a_turn_leaves_an_empty_hours_db_to_the_door() {
         let (_dir, dirs) = home();
         let path = dirs.data.join(FILE);
-        std::fs::write(&path, b"").unwrap();
+        write_atomic(&dirs.data, Path::new(FILE), b"", Privacy::Private).unwrap();
         Turn::default()
             .turn(&dirs, Timestamp::UNIX_EPOCH, false)
             .unwrap();
@@ -485,7 +486,13 @@ mod tests {
     fn a_turn_says_nothing_of_a_lost_hours_db() {
         let (_dir, dirs) = home();
         let _writer = Lock::try_acquire(&writer_lock(&dirs)).unwrap().unwrap();
-        std::fs::write(dirs.data.join(files::HOURS_MADE), b"").unwrap();
+        write_atomic(
+            &dirs.data,
+            Path::new(files::HOURS_MADE),
+            b"",
+            Privacy::Private,
+        )
+        .unwrap();
         Turn::default()
             .turn(&dirs, Timestamp::UNIX_EPOCH, false)
             .unwrap();
