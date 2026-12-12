@@ -64,6 +64,15 @@ fn after_init_over_a_new_vault_nothing_old_is_shown() {
         "{status}"
     );
     assert!(h.run(&["status"]).contains("still holds"));
+    assert!(!h.run(&["status"]).contains("search indexes not built"));
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute_batch("DROP INDEX notes_review; DROP INDEX notes_said;")
+        .unwrap();
+    let said = h.run(&["status"]);
+    assert!(said.contains("still holds"), "{said}");
+    assert!(said.contains("search indexes not built"), "{said}");
+    assert_eq!(h.json(&["status", "--json"])["search_indexes_built"], false);
 }
 
 #[test]
