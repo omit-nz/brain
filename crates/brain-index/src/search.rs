@@ -16,7 +16,7 @@ use ll_core::scoring::{
 use rusqlite::{OptionalExtension, params};
 
 use crate::Index;
-use crate::embed::RECIPE;
+use crate::embed::{RECIPE, read_part};
 use crate::links::Links;
 use crate::recent::{self, Named};
 use crate::reindex::sha256;
@@ -143,7 +143,7 @@ pub fn is_gap(found: &Found) -> bool {
 
 /// What the cross-encoder is given of a note.
 fn passage(title: &str, body: &str) -> String {
-    format!("{title}\n{body}")
+    format!("{title}\n{}", read_part(body))
 }
 
 /// Whether a judged note is a hit: it scored at the floor, or a topic's every word is in it.
@@ -765,6 +765,14 @@ impl Index {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_reranker_is_given_no_more_of_a_note_than_the_embedder() {
+        let body = format!("aaaa{}", "ü€𝒳 ".repeat(20_000));
+        let given = super::passage("t", &body);
+        assert!(given.len() <= 2 + 64 * 1024, "{}", given.len());
+        assert!(body.starts_with(&given[2..]) && given.len() > 64 * 1024 - 2);
+    }
+
     use super::*;
 
     #[test]

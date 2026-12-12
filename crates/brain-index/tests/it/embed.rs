@@ -197,7 +197,8 @@ fn the_index_never_byte_cuts_embed_input() {
 #[test]
 fn a_very_large_note_is_read_only_far_past_the_window() {
     let f = Fixture::with_notes(0);
-    let body = "ü€😀 ".repeat(20_000);
+    // The four bytes put the limit inside a character.
+    let body = format!("aaaa{}", "ü€😀 ".repeat(20_000));
     f.put("huge.md", &body);
     let mut idx = f.indexed();
     let p = Picky::new("never", false);
