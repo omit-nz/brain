@@ -1,6 +1,6 @@
 # Long notes: the reranker reads past the head of the few notes that need it
 
-Status: spec, not built. 13 December 2026. Written against `origin/main` at `6b893f4b`, with the changes of omit-nz/brain#179 and #181 in mind. Built after #181, which adds `read_part`. It also waits for #156 (chief of staff, 13 December: `search.rs` is left alone until then), though nothing in the rule needs it.
+Status: spec, not built. 13 December 2026. Written against `origin/main` at `6b893f4b`, with the changes of omit-nz/brain#179 and #181 in mind. Built after #181, which adds `read_part`, as one small PR ahead of #156, which then merges it in (chief of staff, 13 December).
 
 ## Why
 
@@ -20,7 +20,7 @@ After the 30 pairs are scored, a note is read further when all three hold:
 - its score is under `RERANK_FLOOR`,
 - its body is over 2,000 bytes, a stand-in for "over 512 tokens".
 
-Its body, cut by `read_part` (#181), is split into windows of 1,200 bytes, one starting every 600. Each end of a window moves back to the nearest whitespace within 100 bytes, else to a character boundary. The 4 windows holding the most distinct words of the question are kept, the earlier one on a tie. The words are those `every_word` keeps of the text being scored (the topic on a "latest" second pass), lowercased; a window holds a word when its lowercased text contains it. Each window is scored as title and window. The note's score is the best of its head and its windows.
+Its body, cut by `read_part` (#181), is split into windows of 1,200 bytes, one starting every 600. Each end of a window inside the body moves back to the nearest whitespace within 100 bytes, else to a character boundary; the body's own start and end stay put. The 4 windows holding the most distinct words of the question are kept, the earlier one on a tie. The words are those `every_word` keeps of the text being scored (the topic on a "latest" second pass), without its quotes, lowercased; a window holds a word when its lowercased text contains it. Each window is scored as title and window. The note's score is the best of its head and its windows.
 
 Everything after that is unchanged: the floor, the close list, `holding_all`, newer wins and corrections all see one score per note.
 
@@ -72,6 +72,8 @@ No index change, no re-embedding, no new model.
 
 Sure of the cause. Less sure of the numbers 3, 4 and 1,200: they were tried against the same cases, and only one case moves. In its favour, 2, 4 and 8 windows, 1,200 and 1,600 bytes, windows picked by words or spread evenly, and windows counted in words all mend 102 and lose nothing. Against it, across 32 searches about 9 notes were lifted over the floor, and whether each of those is a right answer was not judged. The absent-subject questions are too easy to show a false answer.
 
+Untried (neon): starting the windows past the head, so none of the 4 is spent on text already scored.
+
 Not measured: Chinese or Japanese text, any machine but this one, Windows, a shared-only search.
 
 ## Done means
@@ -83,6 +85,6 @@ Not measured: Chinese or Japanese text, any machine but this one, Windows, a sha
 5. The search gate blocks nothing against the last release, with guard 102 passing.
 6. The added time is measured on the built binary, over the passes that read further, and reported beside the table above, with the close lists of the absent-subject questions compared before and after.
 
-## Open questions
+## Ruled
 
-Open question: is up to about 300 ms more at p95 on a search that reads further, and about 600 ms on a "latest" question that reads further twice, acceptable? Recommended: yes. It is a wrong answer today. 2 windows would roughly halve it (6 extra pairs a pass in place of 12), with less room for an answer the question's words miss.
+Chief of staff, 13 December: read further, with 4 windows; a right answer is worth about 200 to 310 ms on the searches that need it. One condition, since the numbers were tried on the cases they are judged on: at least 8 new cases, half with the answer deep in a long note and half where long notes do not hold the answer, frozen before the rule is run on them. Both sets are reported. If the new ones do not hold up, the work stops.
