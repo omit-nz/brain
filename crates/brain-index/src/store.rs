@@ -578,6 +578,27 @@ pub(crate) fn mark_restored(
     Ok(())
 }
 
+/// The days `brain.db` says it never saw, as `mark_restored` wrote them.
+pub(crate) fn gap(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT value FROM meta WHERE key = ?1",
+        [RESTORED_GAP],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// Widens the gap there to also cover `other`.
+pub(crate) fn widen_gap(conn: &Connection, other: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE meta SET value = min(substr(value, 1, 10), substr(?2, 1, 10))
+             || ' ' || max(substr(value, 12), substr(?2, 12))
+         WHERE key = ?1",
+        params![RESTORED_GAP, other],
+    )?;
+    Ok(())
+}
+
 /// Shares nothing of any vault.
 pub(crate) fn stop_sharing(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute("UPDATE vaults SET shared_folder = NULL", [])?;

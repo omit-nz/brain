@@ -230,6 +230,8 @@ fn fold(
         Ok(db::has_table(&tx, fence.table)?.then(|| fence.table.to_string()))
     });
     all?;
+    // A file's `meta` and a restore each write the gap over the one there.
+    let was = store::gap(&tx)?;
     for (i, (l, _)) in sources.iter().enumerate() {
         if upgraded && folded.iter().any(|f| f == l.file) {
             // An earlier release ran again: its rows stay in the archive.
@@ -249,6 +251,7 @@ fn fold(
         kept.extend(read);
         read_whole &= all;
     }
+    let merged = store::gap(&tx)?;
     put(&tx, kept)?;
     mark_folded(&tx, "main")?;
     if !unreadable.is_empty() {
@@ -273,6 +276,9 @@ fn fold(
         // fold takes the vaults from their file again, sharing what they shared before whatever
         // the set aside `brain.db` recorded.
         store::stop_sharing(&tx)?;
+    }
+    for gap in [was, merged].iter().flatten() {
+        store::widen_gap(&tx, gap)?;
     }
     // As every change to a fence does, so a mirror without what was added never counts as whole.
     // A cache that is missing or cannot be written is left to the writer start that rechecks it.

@@ -1903,7 +1903,7 @@ fn a_set_aside_brain_db_taken_whole_is_not_taken_again() {
             .execute_batch(
                 "DELETE FROM session_skips WHERE folder = '/new';
                  DELETE FROM session_meta WHERE key = 'paused';
-                 UPDATE meta SET value = 'as it was' WHERE key = 'restored.gap';",
+                 UPDATE meta SET value = '2001-01-01 2001-01-02' WHERE key = 'restored.gap';",
             )
             .unwrap();
         drop(old(&f, "activity.db", 5));
@@ -1917,7 +1917,11 @@ fn a_set_aside_brain_db_taken_whole_is_not_taken_again() {
             "whole {whole}"
         );
         let gap = column(&brain, "SELECT value FROM meta WHERE key = 'restored.gap'");
-        assert_eq!(gap == ["as it was"], whole, "whole {whole}: {gap:?}");
+        assert_eq!(
+            gap == ["2001-01-01 2001-01-02"],
+            whole,
+            "whole {whole}: {gap:?}"
+        );
         assert_eq!(paused(&brain), !whole, "whole {whole}");
     }
 }
@@ -1940,6 +1944,36 @@ fn a_cut_coming_forward_leaves_sharing_off() {
     drop(run(&f));
 
     assert_eq!(shared(&brain_db(&f)), None);
+}
+
+/// The days a file says brain never saw are kept beside those the fold adds, also by the run
+/// after a cut.
+#[test]
+fn a_cut_coming_forward_keeps_the_wider_gap() {
+    let f = Fixture::new();
+    in_brain(
+        &f.data.path().join("brain.db.unreadable-1700000000"),
+        "SELECT 1",
+    );
+    drop(old(&f, "store.db", 3));
+    open(&f.data.path().join("store.db"))
+        .execute(
+            "INSERT OR REPLACE INTO meta VALUES ('restored.gap', '2020-01-01 2020-01-05')",
+            [],
+        )
+        .unwrap();
+    let gap = || {
+        column(
+            &brain_db(&f),
+            "SELECT substr(value, 1, 10) FROM meta WHERE key = 'restored.gap'",
+        )
+    };
+
+    drop(run(&f));
+    assert_eq!(gap(), ["2020-01-01"]);
+    // As a run cut before `brain.made` is: every file is still real.
+    drop(run(&f));
+    assert_eq!(gap(), ["2020-01-01"]);
 }
 
 /// Agents' sessions turned off on an old release run again stay off.
