@@ -283,6 +283,13 @@ pub(crate) fn seed_models_from_env(home: &Path) {
     );
 }
 
+/// `seed_models_from_env` for a process started with `env`, only when that gives it the runtime.
+pub(crate) fn seed_models_for_runtime(home: &Path, env: &[(&str, &str)]) {
+    if env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH") {
+        seed_models_from_env(home);
+    }
+}
+
 #[test]
 fn a_shared_models_folder_is_linked_into_a_home() {
     let shared = tempfile::tempdir().unwrap();

@@ -64,9 +64,7 @@ impl Mcp {
         env: &[(&str, &str)],
         extra: &[&str],
     ) -> Mcp {
-        if env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH") {
-            crate::seed_models_from_env(h.home.path());
-        }
+        crate::seed_models_for_runtime(h.home.path(), env);
         let mut child = crate::confined(exe, h.user.path())
             .args(["mcp", "--door", door])
             .args(extra)
