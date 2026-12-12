@@ -2,23 +2,37 @@
 //! tools, and what CI runs. This is the one place brain names them, and it never writes one: a run
 //! that commits a change to one is blocked and none of its commits come back. The repo rule that
 //! no source names `CLAUDE.md` exempts this file by name for that reason.
+//!
+//! The rule that decides a name: a file belongs here when a tool reads it and either runs a command
+//! on the person's machine from it, or takes it as what an agent is told to do. A name read from
+//! any folder goes in `ANY_DEPTH`; one only read at the repository's top goes in `TOP`.
 
 use std::path::{Component, Path};
 
 /// Protected wherever they stand in the tree; a name ending in `/` is a folder and all it holds.
-pub const ANY_DEPTH: [&str; 8] = [
+pub const ANY_DEPTH: [&str; 12] = [
     ".claude/",
     ".codex/",
+    ".cursor/",
+    ".cursorrules",
+    ".envrc",
     ".mcp.json",
     "CLAUDE.md",
     "CLAUDE.local.md",
     "AGENTS.md",
     "AGENTS.override.md",
     "CONTEXT.md",
+    "GEMINI.md",
 ];
 
 /// Protected at the repository's top only.
-pub const TOP: [&str; 1] = [".github/"];
+pub const TOP: [&str; 5] = [
+    ".github/",
+    ".devcontainer/",
+    ".pre-commit-config.yaml",
+    ".vscode/tasks.json",
+    "lefthook.yml",
+];
 
 /// `name` folded as APFS compares names, so another case, a long s or a Kelvin sign matches.
 pub fn fold(name: &str) -> String {
@@ -90,6 +104,15 @@ mod tests {
             ".GitHub/Workflows/",
             ".github/workflows-old",
             ".githooks",
+            "GEMINI.md",
+            "pkg/gemini.md",
+            ".cursor/rules/a.mdc",
+            "a/.cursorrules",
+            "a/b/.envrc",
+            ".pre-commit-config.yaml",
+            "lefthook.yml",
+            ".vscode/tasks.json",
+            ".devcontainer/devcontainer.json",
         ] {
             assert!(protected(name, Some(".githooks")), "{name}");
         }
@@ -99,6 +122,9 @@ mod tests {
             "a/.github/workflows/ci.yml",
             ".githooks-old/x",
             "MYCONTEXT.md",
+            "a/lefthook.yml",
+            ".vscode/settings.json",
+            "a/.devcontainer/x",
         ] {
             assert!(!protected(name, Some(".githooks")), "{name}");
         }
