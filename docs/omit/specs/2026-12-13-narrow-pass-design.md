@@ -27,37 +27,43 @@ One pass, two scopes. `reindex` takes what to look at:
 
 The second scope is not a second set of rules. It is the same code over less input, plus one refusal made from values the pass already computes.
 
-### What it loads
+### What it loads and probes
 
-For each path `p`, the records `claim`'s six steps can reach, from this source:
+`claim` has six steps. A narrow pass can succeed only through steps 1, 5 and 6 over the records at the file's own path, because any match through steps 2, 3 or 4 with a record elsewhere is a move. So it loads the first kind and only asks whether the second kind exists.
 
-| step | records loaded | index |
+For each path `p`, in the order the walk would give them, it loads this source's records with `here = 1` at `p`, the missed one included. Then, for a file that must be read:
+
+| probe | when | a hit means |
 |---|---|---|
-| 1, 5 | every record with `here = 1` at `p`, the missed one included | new: `notes(source, path) WHERE here = 1` |
-| 1, 3 | every record with the file's hash (for a file under 64 bytes, only step 1 can use it, so only records at `p`) | `notes_file_hash` |
-| 2, 6 | the record holding the file's frontmatter id, as `id` or in `ids`, only when no present record sits at `p` (step 2 passes over such a file, so a note sharing its id with a copy still saves narrowly) | primary keys |
-| 4 | every record with the file's identity | new: `notes(file_id)` |
+| a record not loaded for `p` with this file hash, and either the file is 64 bytes or more, or the record's path is `p` or its hash | the hash is not the loaded record's own | needs all (step 3, or step 1 reviving a gone record) |
+| a record not loaded for `p` with this file identity | the hash is not the loaded record's own | needs all (step 4) |
+| a record holding the file's frontmatter id, in `notes` or `ids`, of any source | no present record at `p` | needs all (step 2, or step 6 refusing the id) |
 
-With each record, its `ids` (new index: `ids(note)`). The loading mirrors `claim`. A change to `claim` that reaches further must load further, and the differential test below is what catches it.
+The probes are `EXISTS` queries on `notes_file_hash`, the primary keys and two new indexes, `notes(source, path) WHERE here = 1` and `notes(file_id)`. Nothing about other records is loaded, so a note with a thousand identical template twins costs one lookup.
+
+The other reads that take whole tables today become lookups for the paths' records: the index's rows (`main.notes`, read twice), the set of every id held (the last probe replaces it) and the `main.skipped` delete with its scan for `embedded = -1`.
 
 ### What it refuses
 
-**Needs all**, with no note written, when any of these hold. All are values the pass computes today.
+**Needs all**, with no note written, when a probe hits or any of these hold:
 
-1. The last full pass of this process did not succeed, or the vault id, the shared folder or the rules version differ from what it saw. (A full pass clears this mark at its start and sets it at its end.)
+1. The last full pass of this process did not succeed, or the vault id, the shared folder, the save folder or the rules version differ from what it saw, or the index's rules version is not current. (A full pass clears this mark at its start and sets it at its end.)
 2. A record is missed: a loaded record is here and no file claims it.
 3. A record moves, returns or is revived: `moves` is not empty.
 4. A file is skipped for any reason (unreadable, too large, a link, a secret, a room copy), or `unsearched` or `unworded` is not empty.
 5. A purge would be owed (`owe` would run).
 6. Two files among the paths have one file identity (a hard link, or one file under two spellings on a disk that ignores case).
+7. A file with no record at its path has no file identity. On a disk without them, a change of case could not be told from a new note.
 
-So a narrow pass never sets `missed`, never calls a note gone, never owes a purge, never deletes `confirmed_words`, never deletes an index row and never scrubs. Everything destructive stays in the full pass, behind `daemon::pass` and its 1 s hold.
+So a narrow pass never sets `missed`, never calls a note gone, never owes a purge, never deletes `confirmed_words`, never deletes a note's index row and never scrubs. Everything destructive stays in the full pass.
 
-It also skips what only the full pass needs: the bulk `shown_under` update (guarded by 1), `mend`, the `gone` query and `forget`. It deletes `main.skipped` rows only for its own paths. An error from a narrow pass is treated as **needs all**.
+It writes no `meta`: the full pass stamps the rules version when none of the records it saw was kept unread, and a narrow pass has not seen them all. It also skips the bulk `shown_under` update (guarded by 1), `mend`, the `gone` query and `forget`. It deletes `main.skipped` rows only for its own paths. An error from a narrow pass is treated as **needs all**.
 
 ### Where it can differ from a full pass
 
-A narrow pass cannot see a file it was not told about. One case matters: `a.md` is renamed to `c.md` and a new `a.md` is written, and the pass handles `a.md` before it hears of `c.md`. The record stays with the new `a.md`, and `c.md` becomes a new note. A full pass would have moved the record to `c.md`. Nothing is deleted or purged, and history and confirmed words sit on the wrong one of the two until the person tells brain again. The watcher reports a rename at once, so its event is in the same batch or an earlier one as the later write, and either gives *all*. It takes a lost or late event. Today the next pass of any kind sees both files.
+A narrow pass cannot see a file it was not told about. One case is known: `a.md` is renamed to `c.md`, a new `a.md` is written, and a batch holds `a.md` without `c.md`. The record, with its history and confirmed words, stays with the new `a.md`, and `c.md` then becomes a new note. A full pass would have moved the record to `c.md`, and no later pass repairs it. Nothing is deleted or purged.
+
+The debouncer keeps one queue per path and expires each on its own, so two events of one action normally leave together but need not: a tick can fall between them. When they are in one batch, the probes and guard 3 refuse it. The window is narrow and real. Open question 2 asks whether to accept it.
 
 ### Which events are narrow
 
@@ -81,12 +87,14 @@ Today an attachment or a temporary file starts a full pass. Under this table it 
 
 - A narrow pass does not move `next`, `took_before`, `tidied` or `owed`. The routine full pass comes when it would have, however often notes are saved. Without this a person who keeps typing would never get one.
 - `share` requests, the watch reopening, a return from away, start-up, a failed pass, a pending miss (`RETRY`) and `brain reindex` are full passes, as today.
+- A narrow pass does not go through `daemon::pass` and does not touch its `missed`. Passing through would clear a pending miss, and the next full pass would confirm it with no hold. A full pass it asks for goes through `pass` as always.
 - The narrow pass prints the same `pass N:` line and sets `changed` and `embedding` as an event-led pass does.
 
 ## What gets slower or later
 
 - A change the watcher never reported was found by the next save's pass. Now it waits for the routine pass, at most 10 minutes. The reopen of a deaf watch is unchanged.
 - A save during a routine full pass still waits for it. The routine pass is at most about 2% of the time (50 times a pass's cost between passes), so it shows above p98, not at p95.
+- Renaming a note takes the full pass, so an app that makes `Untitled.md` and renames it pays for one full pass after the first save, and typing queues behind it.
 - A save during an embedding round waits for the round, and each round scans every note twice (`embed.rs`: the reset of `embedded` and the pending count). The numbers above have embeddings off. The plan measures with them on and reports it. Fixing it is not this change.
 - A new note that is a byte-for-byte copy of another (64 bytes or more), a rename, a move and a delete take the full pass. They are as slow as today.
 - A followed assistant memory that changed still runs a full pass, as today, and a save during it waits.
@@ -104,9 +112,11 @@ Same method and table as above: a release build, a scratch copy with its own hom
 
 The 50 ms hold and its 12 ms tick leave about 55 ms for the watcher, the pass and the commit. At 1k, where a full pass is small, a save took 86 ms median with 171, so this is plausible and not yet shown. If 31k passes and 312k does not, the pull request says so with the sample.
 
+The plan's first step is a spike: on the 312k copy, a throwaway narrow path, timing an edit and a new note. If it is over 120 ms, the cost is found before the plan is written.
+
 ## The migration
 
-Three indexes, added to the store's migrations (which only add). No table or row changes. As with any store migration, an older release refuses the folder afterwards. It ships no earlier than the storage consolidation's first release, in whatever naming that leaves.
+Two indexes, added to the store's migrations (which only add). No table or row changes. As with any store migration, an older release refuses the folder afterwards. It ships no earlier than the storage consolidation's first release, in whatever naming that leaves.
 
 ## Tests
 
@@ -114,11 +124,14 @@ Three indexes, added to the store's migrations (which only add). No table or row
 
 1. **A save leaves other notes' rows alone.** Delete another note's row from the index, save a note, wait for it, and the deleted row is still gone. Red on old (the mend puts it back).
 2. **Differential.** Generated edits to a small vault (write, edit, copy, rename, case-only rename, delete, delete then restore, swap, private folder, frontmatter id copied between files). For each, one copy of the store gets `Paths` over the changed files (falling to `All` when told) and another gets `All`. Notes, ids, history, confirmed words, purge owed and index rows are equal, new ids and times aside. Batches are also split in two, as a debouncer can; the one split named in "Where it can differ" has its own test that pins what happens.
-3. **Each refusal** (1 to 6): the case returns *needs all* and no note row changes. Red by removing that guard.
+3. **Each refusal** (each probe, and guards 1 to 7): the case returns *needs all* and no note row changes. Red by removing that guard.
 4. **A miss is never made or confirmed narrowly.** A note gone from disk whose event never arrives stays `missed = 0` through any number of saves of other notes. Red on old.
 5. **Events.** Unit tests of the table, one row each, including an atomic save (temporary file and target) giving only the target.
 6. **The routine pass still comes** under a save every 200 ms with a 2 s backstop (a row deleted from the index returns). Guards the rule that a narrow pass moves no timer. Red by moving it.
 7. `a_note_put_back_just_after_a_miss_is_not_called_gone`, `a_note_saved_in_two_steps_ends_up_whole` and the burst test stay green unchanged.
+
+8. **No scan.** `EXPLAIN QUERY PLAN` over every statement the narrow path runs shows no scan of a notes table. Red by dropping an index.
+9. **A narrow pass stamps no rules and keeps a pending miss.** With a note kept unread under old rules, and with a miss pending, a narrow save changes neither. Red by letting it write `meta`, or by routing it through `pass`.
 
 Before the plan, check on macOS, Linux and Windows which paths and kinds an atomic save, a rename and a folder move report, and feed test 5 from what they show.
 
@@ -139,6 +152,8 @@ Four tests lean on fixed waits or on an event arriving, and this change alters w
 
 ## Open questions
 
-1. The gate here is p95. The target was stated as 120 ms with no percentile.
-2. Three new indexes are a store migration. Is that acceptable in the release after the storage consolidation?
-3. A change the watcher misses is found within 10 minutes and no longer at the next save. Acceptable, or should the full pass's ceiling come down?
+1. The gate here is p95 with embeddings off. The target was stated as 120 ms with neither. Must it hold with embeddings on? Then the two whole-table scans in an embedding round join this change.
+2. Accept the rename-then-recreate window above? Waiting one more tick after each batch (about 12 of the 120 ms) would make it narrower, not close it.
+3. Do renames need a narrow path too, for apps that rename a new note at once?
+4. Two new indexes are a store migration. Is that acceptable in the release after the storage consolidation?
+5. A change the watcher misses is found within 10 minutes and no longer at the next save. Acceptable, or should the full pass's ceiling come down?
