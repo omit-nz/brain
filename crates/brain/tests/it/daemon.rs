@@ -528,6 +528,29 @@ fn a_watch_that_reports_one_save_to_no_one_is_opened_again_once() {
     );
 }
 
+/// The pass that first indexes the notes finds them with no event, and no watch had been open
+/// before it: that is no dead watch.
+#[test]
+fn the_first_pass_does_not_open_the_watch_again() {
+    let h = Home::new();
+    h.init();
+    h.put("n.md", &note_with_id(1, "a note about pelicans"));
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "300"),
+        ],
+    );
+    d.wait_for_passes(1);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(
+        !d.stderr().contains("watching the notes folder again"),
+        "{}",
+        d.stderr()
+    );
+}
+
 /// A watcher that cannot be made at all ends nothing: it is said once, and the passes by the clock
 /// go on, each trying for a watch again.
 #[test]
