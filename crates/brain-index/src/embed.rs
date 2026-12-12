@@ -10,6 +10,7 @@ use jiff::civil::Date;
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 use ll_core::models::bge_small::{BgeSmallProvider, ensure_model};
 use ort::environment::GlobalThreadPoolOptions;
+use rusqlite::OptionalExtension;
 use rusqlite::params;
 
 use crate::{Index, db, files};
@@ -201,6 +202,16 @@ pub fn token_counter(tokenizer: &Path) -> anyhow::Result<TokenCount> {
     }))
 }
 
+/// The notes a round embeds next, the newest first, and how many wait. Each reads the pending
+/// notes by `notes_pending`.
+#[doc(hidden)]
+pub const PENDING_SQL: &str = "SELECT n.id, n.path, n.text_hash, c.title, c.tags, c.body
+     FROM notes n JOIN notes_content c USING (id)
+     WHERE n.embedded = 0
+     ORDER BY n.mtime_ns < 0 DESC, n.mtime_ns DESC, n.id LIMIT ?1";
+#[doc(hidden)]
+pub const PENDING_COUNT_SQL: &str = "SELECT count(*) FROM notes WHERE embedded = 0";
+
 impl Index {
     /// After a pass, takes over the vectors of `model` that the index in the data folder `data`
     /// holds for text some note here holds, so what did not change is not embedded again. A
@@ -283,28 +294,45 @@ impl Index {
     ) -> anyhow::Result<Embedded> {
         let model = provider.config().model_id.clone();
         let mut out = Embedded::default();
-        // Search reads only this model's vectors, so a note with none of its own is pending.
-        self.conn.execute(
-            "UPDATE notes SET embedded = 0
-             WHERE embedded = 1 AND NOT EXISTS (
-                 SELECT 1 FROM vectors v
-                 WHERE v.model = ?1 AND v.recipe = ?2 AND v.text_hash = notes.text_hash)",
-            params![model, RECIPE],
-        )?;
-        self.conn.execute(
-            "INSERT INTO meta(key, value) VALUES ('model', ?1)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [&model],
-        )?;
+        // Search reads only this model's vectors, so a note with none of its own is pending. No
+        // vector is ever deleted and `index_row` flags a note by looking for one, so only a new
+        // model or recipe can leave a note marked done without it: the sweep over every note runs
+        // then and at no other time.
+        let made = format!("{model}/{RECIPE}");
+        let last: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'embedded_for'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if last.as_ref() != Some(&made) {
+            let tx = self.conn.transaction()?;
+            tx.execute(
+                "UPDATE notes SET embedded = 0
+                 WHERE embedded = 1 AND NOT EXISTS (
+                     SELECT 1 FROM vectors v
+                     WHERE v.model = ?1 AND v.recipe = ?2 AND v.text_hash = notes.text_hash)",
+                params![model, RECIPE],
+            )?;
+            tx.execute(
+                "INSERT INTO meta(key, value) VALUES ('embedded_for', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [&made],
+            )?;
+            // `index_row` flags by `model`, so it moves with `embedded_for` or not at all.
+            tx.execute(
+                "INSERT INTO meta(key, value) VALUES ('model', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [&model],
+            )?;
+            tx.commit()?;
+        }
         let today = today.to_string();
         for _ in 0..rounds {
             let pending: Vec<(i64, String, Vec<u8>, String)> = {
-                let mut st = self.conn.prepare(
-                    "SELECT n.id, n.path, n.text_hash, c.title, c.tags, c.body
-                     FROM notes n JOIN notes_content c USING (id)
-                     WHERE n.embedded = 0
-                     ORDER BY n.mtime_ns < 0 DESC, n.mtime_ns DESC, n.id LIMIT ?1",
-                )?;
+                let mut st = self.conn.prepare(PENDING_SQL)?;
                 st.query_map([batch as i64], |r| {
                     Ok((
                         r.get(0)?,
@@ -379,9 +407,7 @@ impl Index {
         }
         out.pending =
             self.conn
-                .query_row("SELECT count(*) FROM notes WHERE embedded = 0", [], |r| {
-                    r.get::<_, i64>(0)
-                })? as usize;
+                .query_row(PENDING_COUNT_SQL, [], |r| r.get::<_, i64>(0))? as usize;
         Ok(out)
     }
 }
