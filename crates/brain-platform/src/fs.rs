@@ -6,7 +6,7 @@ use std::fmt;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 pub enum Privacy {
     /// Owner-only (`0600` on Unix): stores, ledgers, keys. On Windows the file takes the ACL of
@@ -301,11 +301,47 @@ pub fn rename_within(root: &Path, from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(src, dst)
 }
 
+#[cfg(debug_assertions)]
+thread_local! {
+    static GATES: std::cell::RefCell<Vec<(String, PathBuf)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A gate set for one thread, until it is dropped. Not `Send`: it truncates its own thread's list.
+#[cfg(debug_assertions)]
+#[must_use]
+pub struct ThreadGate(usize, std::marker::PhantomData<*const ()>);
+
+#[cfg(debug_assertions)]
+impl Drop for ThreadGate {
+    fn drop(&mut self) {
+        GATES.with(|g| g.borrow_mut().truncate(self.0));
+    }
+}
+
+#[cfg(debug_assertions)]
+/// Gates `var` for the calling thread only, to the file `gate`, so tests that share a process
+/// each hold their own run at a gate, where the environment would be every test's.
+pub fn gate_this_thread(var: &str, gate: &Path) -> ThreadGate {
+    GATES.with(|g| {
+        let mut g = g.borrow_mut();
+        g.push((var.to_string(), gate.to_path_buf()));
+        ThreadGate(g.len() - 1, std::marker::PhantomData)
+    })
+}
+
 /// A test that acts while a run is part-way makes the file `var` names: the run renames it to
-/// `<name>.waiting` to say it is there, and waits until that is gone.
+/// `<name>.waiting` to say it is there, and waits until that is gone. A gate set for the thread
+/// by `gate_this_thread` is the one a run on that thread meets; otherwise it is the environment's.
+#[cfg(debug_assertions)]
 pub fn wait_at_gate(var: &str) {
-    let gate = std::env::var_os(var).filter(|_| cfg!(debug_assertions));
-    let Some(gate) = gate.map(PathBuf::from) else {
+    let here = GATES.with(|g| {
+        g.borrow()
+            .iter()
+            .rev()
+            .find(|(v, _)| v == var)
+            .map(|(_, gate)| gate.clone())
+    });
+    let Some(gate) = here.or_else(|| std::env::var_os(var).map(PathBuf::from)) else {
         return;
     };
     let waiting = gate.with_extension("waiting");
@@ -316,10 +352,28 @@ pub fn wait_at_gate(var: &str) {
     };
     if rename_within(folder, Path::new(from), Path::new(to)).is_ok() {
         while waiting.exists() {
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
 }
+
+/// A release build has no gates: the test seam compiles, and holds nothing.
+#[cfg(not(debug_assertions))]
+#[must_use]
+pub struct ThreadGate(std::marker::PhantomData<*const ()>);
+
+#[cfg(not(debug_assertions))]
+impl Drop for ThreadGate {
+    fn drop(&mut self) {}
+}
+
+#[cfg(not(debug_assertions))]
+pub fn gate_this_thread(_var: &str, _gate: &Path) -> ThreadGate {
+    ThreadGate(std::marker::PhantomData)
+}
+
+#[cfg(not(debug_assertions))]
+pub fn wait_at_gate(_var: &str) {}
 
 /// Puts `from` in place of `to`, replacing a file there: a reader sees the old file or the new
 /// one, never a mix. A link at `to` is replaced, never followed. On Windows a file another
