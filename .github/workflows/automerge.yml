@@ -1,0 +1,34 @@
+name: automerge
+
+# Runs main's copy of this file and of scripts/automerge.sh each time a ci run ends, never a pull
+# request's own copy, so no pull request can change the rule that merges it. Each run looks at
+# every open pull request labelled automerge at its own head, so a run cancelled behind another,
+# or a label added after ci passed, is picked up by the next ci run to end anywhere.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  merge:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+      # The ci runs at the head. The issue events come under pull-requests.
+      actions: read
+    # One at a time: two pull requests checked against the same main would both read as up to
+    # date, and land together untested.
+    concurrency:
+      group: automerge
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: scripts/automerge.sh sweep

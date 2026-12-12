@@ -148,6 +148,7 @@ jobs:
       - run: sh scripts/hooks.test.sh
       - run: bash scripts/release-notes.test.sh
       - run: bash scripts/release-key.test.sh
+      - run: bash scripts/automerge.test.sh
       - run: bash scripts/install.test.sh
       - run: bash scripts/fetch-ort.test.sh
       - run: npm ci --ignore-scripts --prefix mcpb/tool
@@ -170,4 +171,4 @@ jobs:
             https://github.com/gitleaks/gitleaks/releases/download/v8.28.0/gitleaks_8.28.0_linux_x64.tar.gz
           echo "a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
-          "$RUNNER_TEMP/gitleaks" git --redact --no-banner .
+          "$RUNNER_TEMP/gitleaks" git --redact --no-banner --ignore-gitleaks-allow .
