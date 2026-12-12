@@ -526,6 +526,19 @@ class PerfBenchTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 PB.bench_daemon_surface(str(bad_daemon), num_notes=10, seed=1, idle_window_s=0.0, incr_trials=1, burst_notes=2, burst_wait_s=0.1)
 
+            # A save that is never indexed: the error carries what the daemon had said.
+            deaf_daemon = root / "release" / "brain-deaf-daemon"
+            deaf_daemon.write_text(
+                STANDIN_BRAIN.replace(
+                    'seen = set()\n    while True:',
+                    'print("the daemon said why", file=sys.stderr, flush=True)\n    seen = set()\n    while False:',
+                ).replace('if cmd == "mcp":', 'if cmd == "daemon":\n    time.sleep(60)\n\nif cmd == "mcp":'),
+                encoding="utf-8",
+            )
+            deaf_daemon.chmod(deaf_daemon.stat().st_mode | stat.S_IXUSR)
+            with self.assertRaisesRegex(TimeoutError, "the daemon said why"):
+                PB.bench_daemon_surface(str(deaf_daemon), num_notes=10, seed=1, idle_window_s=0.0, incr_trials=1, burst_notes=2, burst_wait_s=0.1, save_wait_s=0.5)
+
             # 5. init_empty_vault disables usage telemetry sends in config.toml and errors if missing.
             tmp_w, v_w, bh_w, _, env_w = PB.isolated_workspace("brain-perf-usage-")
             try:
