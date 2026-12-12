@@ -1068,7 +1068,7 @@ fn a_killed_runs_filter_never_runs_at_the_next_start() {
     );
     let o = r.out();
     let how = r.go(&format!(
-        "git config --get-regexp filter > '{}/filters'; true",
+        "git config --local --get-regexp filter > '{}/filters'; true",
         o.display()
     ));
     assert_eq!(how, "done", "{}", r.log_text());

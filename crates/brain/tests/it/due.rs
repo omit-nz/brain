@@ -474,7 +474,7 @@ mod owners {
         let h = home();
         seed_owner(&h, "app", "builder", "builder");
         ran(&h, "app", "failed", 60, None);
-        let log = data(&h).join("owners/app.log");
+        let log = data(&h).join("owners").join("app.log");
         for said in [due(&h), command(&h)] {
             let l = line(&said, "Owner of app: last run failed at ");
             let end = if cfg!(unix) {
