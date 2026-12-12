@@ -575,3 +575,23 @@ fn a_note_named_twice_in_one_reply_is_one_note() {
     assert_eq!(said.matches(ID).count(), 2, "{said}");
     assert_eq!(written(&h, 1)[0]["notes"], json!([ID]));
 }
+
+/// The server keeps its trace store open between calls, and a purge must still be able to
+/// truncate the log while it does.
+#[test]
+fn a_purge_truncates_the_log_while_the_server_holds_the_store() {
+    let h = one_note();
+    let mut m = Mcp::start(&h);
+    m.text("search_my_brain", json!({"query": "orchard"}));
+    m.text("room_list", json!({}));
+    written(&h, 2);
+    let purged = brain_reflex::purge(&h.home.path().join("data"), &[format!("note:{ID}")]);
+    purged.unwrap();
+    m.text("room_list", json!({}));
+    written(&h, 2);
+    drop(m);
+    let held = calls(&h);
+    assert!(held.iter().all(|c| c["tool"] == "room_list"), "{held:?}");
+    assert_eq!(held.len(), 2);
+    assert!(!kept(&h).contains(ID));
+}
