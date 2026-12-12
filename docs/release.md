@@ -107,7 +107,7 @@ brain 0.9.0 wakes a Claude Code session on each new post in a room it joined, wi
 
 Paste this as the first paragraph under "What and why" in the pull request that sets 0.9.1, so `scripts/release-notes.sh` publishes it:
 
-brain 0.9.1 is 0.9.0 with a few fixes. After the system restarts its file event service, brain notices saved notes again without waiting for its timed pass. An ask that was already answered is no longer raised as never shown. If you run the ChatGPT tunnel from `docs/other-tools.md`, start it again with the command the page now gives: the old one left a status page on a local port that any program or user on the computer could reach. Nothing else changes and no data moves.
+brain 0.9.1 is 0.9.0 with a few fixes. After the system restarts its file event service, brain notices saved notes again without waiting for its timed pass. An ask whose addressee has since posted back to whoever asked now counts as seen, so it is no longer raised as never shown. If you run the ChatGPT tunnel from `docs/other-tools.md`, start it again with the command the page now gives: the old one left a status page on a local port that any program or user on the computer could reach. Nothing else changes and no data moves.
 
 
 ## The signing key
