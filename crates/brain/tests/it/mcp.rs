@@ -340,7 +340,7 @@ fn a_read_only_tool_changes_nothing_a_person_reads() {
             files.retain(|(path, _)| {
                 let name = path.file_name().unwrap().to_string_lossy();
                 ![
-                    "activity.db",
+                    "brain.db",
                     "traces.db",
                     brain_index::files::CACHE,
                     "transcripts.db",
@@ -353,9 +353,9 @@ fn a_read_only_tool_changes_nothing_a_person_reads() {
     };
     // What a person reads out of activity.db: what was shown, and the misses reported.
     let read = || {
-        let db = h.home.path().join("data/activity.db");
+        let db = h.home.path().join("data/brain.db");
         let db = rusqlite::Connection::open(db).unwrap();
-        ["shown", "misses"].map(|table| {
+        ["room_shown", "misses"].map(|table| {
             db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
                 r.get::<_, i64>(0)
             })

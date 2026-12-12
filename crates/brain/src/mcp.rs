@@ -1995,7 +1995,7 @@ pub fn run(
         },
         name,
         data: dirs.data.clone(),
-        activity: dirs.data.join("activity.db"),
+        activity: dirs.data.clone(),
         door,
         door_name,
         brief_sent: AtomicBool::new(no_brief),

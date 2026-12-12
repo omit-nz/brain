@@ -454,7 +454,7 @@ fn setup_switching_usage_off_holds_today_back() {
     ran(&h, &["--auto"], "");
     h.run(&["add", "a note"]);
     ran(&h, &["--usage", "off"], "");
-    let activity = Activity::open(&h.home.path().join("data/activity.db")).unwrap();
+    let activity = Activity::open(&h.home.path().join("data")).unwrap();
     let today = SystemClock.today();
     assert!(activity.send_from().unwrap().unwrap() > today);
 }

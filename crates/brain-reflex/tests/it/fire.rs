@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-use brain_reflex::{Point, REGISTRY, Reflex, Stage, Standing, TRACES, VERDICTS, fire};
+use brain_index::files;
+use brain_reflex::{Point, REGISTRY, Reflex, Stage, Standing, TRACES, fire};
 use omit_agent_trace::Kind;
 use serde_json::{Value, json};
 
@@ -145,10 +146,10 @@ fn a_verdict_is_written_before_it_is_said() {
     let env = home.env();
     std::fs::create_dir_all(&env.data).unwrap();
     home.verdicts();
-    rusqlite::Connection::open(env.data.join(VERDICTS))
+    rusqlite::Connection::open(env.data.join(files::CACHE))
         .unwrap()
         .execute_batch(
-            "CREATE TRIGGER no BEFORE INSERT ON verdicts BEGIN SELECT RAISE(ABORT, 'no'); END",
+            "CREATE TRIGGER no BEFORE INSERT ON reflex_verdicts BEGIN SELECT RAISE(ABORT, 'no'); END",
         )
         .unwrap();
     let out = fire(
@@ -234,7 +235,7 @@ fn the_trace_and_verdict_files_are_private() {
     for path in [
         env.data.clone(),
         env.data.join(TRACES),
-        env.data.join(VERDICTS),
+        env.data.join(files::CACHE),
     ] {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0, "{}", path.display());
@@ -269,15 +270,15 @@ fn old_unlabelled_verdicts_are_pruned() {
         )
         .unwrap();
     }
-    let db = rusqlite::Connection::open(env.data.join(VERDICTS)).unwrap();
+    let db = rusqlite::Connection::open(env.data.join(files::CACHE)).unwrap();
     db.execute(
-        "UPDATE verdicts SET label = 'right' WHERE session = 'labelled'",
+        "UPDATE reflex_verdicts SET label = 'right' WHERE session = 'labelled'",
         [],
     )
     .unwrap();
     db.execute(
-        "UPDATE picks SET label = 'wrong' WHERE verdict_id IN
-             (SELECT id FROM verdicts WHERE session = 'pick-labelled')",
+        "UPDATE reflex_picks SET label = 'wrong' WHERE verdict_id IN
+             (SELECT id FROM reflex_verdicts WHERE session = 'pick-labelled')",
         [],
     )
     .unwrap();
@@ -353,7 +354,7 @@ fn a_locked_verdict_store_is_not_waited_on() {
         &env,
     )
     .unwrap();
-    let _lock = locked(&env.data.join(VERDICTS));
+    let _lock = locked(&env.data.join(files::CACHE));
     // Untraced, so the clock is on the verdict store: a trace's writes alone have taken seconds
     // on a Windows runner.
     env.trace_wait = Duration::ZERO;
@@ -496,10 +497,10 @@ fn a_verdict_that_cannot_be_written_never_drops_a_standing() {
     let env = home.env();
     std::fs::create_dir_all(&env.data).unwrap();
     home.verdicts();
-    rusqlite::Connection::open(env.data.join(VERDICTS))
+    rusqlite::Connection::open(env.data.join(files::CACHE))
         .unwrap()
         .execute_batch(
-            "CREATE TRIGGER no BEFORE INSERT ON verdicts BEGIN SELECT RAISE(ABORT, 'no'); END",
+            "CREATE TRIGGER no BEFORE INSERT ON reflex_verdicts BEGIN SELECT RAISE(ABORT, 'no'); END",
         )
         .unwrap();
     let out = fire(
@@ -563,10 +564,10 @@ fn a_verdict_store_that_cannot_be_purged_still_purges_the_traces() {
     let env = home.env();
     let payload = home.payload("s-1", "alpha\n");
     fire(Point::Prompt, payload, &[], &[SHADOW], &env).unwrap();
-    rusqlite::Connection::open(env.data.join(VERDICTS))
+    rusqlite::Connection::open(env.data.join(files::CACHE))
         .unwrap()
         .execute_batch(
-            "CREATE TRIGGER no BEFORE DELETE ON verdicts BEGIN SELECT RAISE(ABORT, 'no'); END",
+            "CREATE TRIGGER no BEFORE DELETE ON reflex_verdicts BEGIN SELECT RAISE(ABORT, 'no'); END",
         )
         .unwrap();
     assert!(brain_reflex::purge(&env.data, &["session:s-1".to_string()]).is_err());
@@ -580,7 +581,7 @@ fn a_purge_waits_for_a_writer() {
     let env = home.env();
     let payload = home.payload("s-1", "alpha\n");
     fire(Point::Prompt, payload, &[], &[SHADOW], &env).unwrap();
-    let writer = rusqlite::Connection::open(env.data.join(VERDICTS)).unwrap();
+    let writer = rusqlite::Connection::open(env.data.join(files::CACHE)).unwrap();
     writer.execute_batch("BEGIN IMMEDIATE").unwrap();
     let held = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(500));

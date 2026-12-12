@@ -194,6 +194,21 @@ pub fn open_current(
     Ok(conn)
 }
 
+/// `open_current`, for a file of the data folder `data` that a door may not use until a writer
+/// has made the store there.
+pub fn open_made(
+    data: &Path,
+    file: &str,
+    migrations: &Migrations,
+    durability: Durability,
+    busy: Duration,
+) -> anyhow::Result<Connection> {
+    if !data.join(crate::files::BRAIN_MADE).exists() {
+        return Err(crate::store::Updating.into());
+    }
+    open_current(&data.join(file), migrations, durability, busy)
+}
+
 /// Attaches the database at `path` to `conn` as `schema`, read and written with full sync. It is
 /// never made or migrated here: a missing or empty one, or one behind `migrations`, is
 /// `Updating`, since only a writer makes and migrates; one from a newer brain is `Newer`.

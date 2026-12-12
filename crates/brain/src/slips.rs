@@ -198,9 +198,7 @@ pub(crate) fn keep_asked(data: &Path, asked: impl Iterator<Item = ((String, Stri
         return;
     }
     // Nothing is dropped here: only the tick forgets.
-    if let Err(e) =
-        Activity::open(&data.join("activity.db")).and_then(|a| a.keep_shown(&asked, Timestamp::MIN))
-    {
+    if let Err(e) = Activity::open(data).and_then(|a| a.keep_shown(&asked, Timestamp::MIN)) {
         eprintln!("unread asks: what was shown is not kept: {e:#}");
     }
 }
@@ -216,15 +214,9 @@ fn posts_in(vault: &Vault, room: &str, from: Timestamp) -> Option<Vec<room::Post
 /// Keeps every slip due at `now`, then posts up to `MOST_POSTED` unshown slips not yet posted,
 /// each as author `brain`; returns how many it posted. A slip whose post a crash left unmarked is
 /// marked, not posted again. A post that fails is said and the rest go on.
-pub fn tick(
-    data: &Path,
-    store: &Path,
-    vault: &Vault,
-    config: &Config,
-    now: Timestamp,
-) -> anyhow::Result<usize> {
+pub fn tick(data: &Path, vault: &Vault, config: &Config, now: Timestamp) -> anyhow::Result<usize> {
     let _one_tick = Lock::acquire(&data.join(LOCK))?;
-    let activity = Activity::open(store)?;
+    let activity = Activity::open(data)?;
     let since = activity.slips_since(now)?;
     // Pruning only keeps the stamps few: one that cannot go costs the tick nothing.
     if let Err(e) = asks::prune(vault, data, now - WINDOW) {
@@ -540,6 +532,7 @@ mod tests {
 
     fn home() -> (tempfile::TempDir, tempfile::TempDir, Vault) {
         let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        crate::usage::make(data.path());
         let vault = Vault::open(dir.path()).unwrap();
         (dir, data, vault)
     }
@@ -755,8 +748,10 @@ mod tests {
             |_| ((), 1),
         )
         .unwrap();
-        let store = data.path().join("activity.db");
-        assert_eq!(Activity::open(&store).unwrap().shown().unwrap().len(), 1);
+        assert_eq!(
+            Activity::open(data.path()).unwrap().shown().unwrap().len(),
+            1
+        );
     }
 
     /// A slip is written as `brain`, so it is no reply from a session of that name.
@@ -937,16 +932,8 @@ mod tests {
         reads(&vault, data.path(), "four", "bo", "2026-11-20T08:00:00Z");
         reads(&vault, data.path(), "five", "bo", "2026-12-05T08:00:00Z");
         assert_eq!(stamps(data.path()), 5);
-        let store = data.path().join("activity.db");
         let config = Config::new(dir.path().to_path_buf(), "me".into());
-        tick(
-            data.path(),
-            &store,
-            &vault,
-            &config,
-            ts("2026-12-06T08:00:00Z"),
-        )
-        .unwrap();
+        tick(data.path(), &vault, &config, ts("2026-12-06T08:00:00Z")).unwrap();
         // Ana's newest stays, though old, so ana can still be told gone; bo's old one goes.
         assert_eq!(stamps(data.path()), 2);
         let ana = asks::readers(&vault, data.path(), "ana").unwrap();
@@ -959,25 +946,10 @@ mod tests {
     #[test]
     fn a_tick_reads_each_stamp_once_however_many_slips_it_posts() {
         let (dir, data, vault) = two_asks();
-        let store = data.path().join("activity.db");
         let config = Config::new(dir.path().to_path_buf(), "me".into());
-        tick(
-            data.path(),
-            &store,
-            &vault,
-            &config,
-            ts("2026-12-06T04:52:36Z"),
-        )
-        .unwrap();
+        tick(data.path(), &vault, &config, ts("2026-12-06T04:52:36Z")).unwrap();
         asks::STAMP_READS.with(|n| n.set(0));
-        let posted = tick(
-            data.path(),
-            &store,
-            &vault,
-            &config,
-            ts("2026-12-06T07:24:36Z"),
-        )
-        .unwrap();
+        let posted = tick(data.path(), &vault, &config, ts("2026-12-06T07:24:36Z")).unwrap();
         assert_eq!(posted, 2);
         // One stamp, read by the prune and once by the tick.
         assert_eq!(stamps(data.path()), 1);

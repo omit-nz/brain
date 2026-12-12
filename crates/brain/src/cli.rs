@@ -673,12 +673,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let w = capture::write(&vault, &config.me, clock.today(), days, &c)?;
             println!("{}", terminal(&w.rel));
             let cli = Some(Door::Cli);
-            usage::count(
-                &usage::store(dirs),
-                clock.today(),
-                Event::CaptureWritten,
-                cli,
-            );
+            usage::count(&dirs.data, clock.today(), Event::CaptureWritten, cli);
             Ok(())
         }
         Command::Correct { target, text } => {
@@ -689,12 +684,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let days = config.review_days();
             let (w, _) = capture::correct(&vault, &idx, &config.me, today, days, &target, &text)?;
             println!("{}", terminal(&w.rel));
-            usage::count(
-                &usage::store(dirs),
-                today,
-                Event::Correction,
-                Some(Door::Cli),
-            );
+            usage::count(&dirs.data, today, Event::Correction, Some(Door::Cli));
             Ok(())
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
@@ -820,7 +810,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 }
             };
             result?;
-            usage::count(&usage::store(dirs), clock.today(), event, Some(Door::Cli));
+            usage::count(&dirs.data, clock.today(), event, Some(Door::Cli));
             Ok(())
         }
     }
@@ -1011,7 +1001,7 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
 }
 
 pub fn activity(dirs: &Dirs) -> anyhow::Result<Activity> {
-    Activity::open(&dirs.data.join("activity.db"))
+    Activity::open(&dirs.data)
 }
 
 fn misses_cmd(
@@ -1181,8 +1171,7 @@ fn slips_cmd(
             }
         }
         Some(SlipsAction::Tick) => {
-            let store = usage::store(dirs);
-            let n = slips::tick(&dirs.data, &store, &vault, &config, clock.now())?;
+            let n = slips::tick(&dirs.data, &vault, &config, clock.now())?;
             println!("{} posted", plural(n, "unread ask"));
         }
     }
@@ -1261,7 +1250,7 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
     let started = std::time::Instant::now();
     let found = idx.search(&q, provider.as_deref())?;
     let ms = started.elapsed().as_millis();
-    usage::searched(&usage::store(dirs), clock, Door::Cli, text, &found, ms);
+    usage::searched(&dirs.data, clock, Door::Cli, text, &found, ms);
     let gap = is_gap(&found);
     let answers = found.hits.len();
     let hits: Vec<_> = found.hits.into_iter().chain(found.near).collect();

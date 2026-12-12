@@ -346,7 +346,10 @@ fn an_activity_store_from_before_misses_gains_the_table() {
 fn each_store_names_itself_once() {
     let dir = made();
     let named = Activity::open(dir.path()).unwrap().store_id().unwrap();
-    assert_eq!(Activity::open(dir.path()).unwrap().store_id().unwrap(), named);
+    assert_eq!(
+        Activity::open(dir.path()).unwrap().store_id().unwrap(),
+        named
+    );
     let (_other, b) = store();
     assert_ne!(b.store_id().unwrap(), named);
 }
