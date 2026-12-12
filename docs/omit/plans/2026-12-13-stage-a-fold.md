@@ -77,6 +77,7 @@ none
 ## Handoffs
 
 - The narrow pass lane: its Task 1 moved here (decision 2).
+- Pull request #159 (due and written_since indexes, `notes_review` and `notes_said`): they stay out of the migrations, as its repo rule holds. The fold replaces rows and never drops a store table, and Task 7 keeps its index build in `ready_with` after `retire`. Whichever merges second merges main in.
 
 ## Library contract
 
