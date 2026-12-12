@@ -680,8 +680,16 @@ fn reader_state(h: &Home) -> Vec<(String, Vec<u8>)> {
         .iter()
         .flat_map(|d| fs::read_dir(h.home.path().join("data").join(d)))
         .flatten()
-        .map(|e| {
-            let path = e.unwrap().path();
+        .map(|e| e.unwrap().path())
+        // A write in flight is a `.brain-` file until it is renamed: gone by the time it is read.
+        .filter(|path| {
+            !path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".brain-")
+        })
+        .map(|path| {
             let bytes = fs::read(&path).unwrap();
             (path.display().to_string(), bytes)
         })
@@ -712,7 +720,7 @@ fn kept_state(h: &Home) -> Vec<(String, Vec<u8>)> {
 }
 
 #[test]
-fn a_reader_stamp_a_second_later_is_not_a_change_in_what_a_reader_keeps() {
+fn a_stamp_a_second_later_or_a_write_in_flight_is_not_a_change_in_what_a_reader_keeps() {
     let h = home();
     post(&h, "writer", "For reader: one");
     let _ = once(&h, &["--as", "reader"]);
@@ -729,6 +737,14 @@ fn a_reader_stamp_a_second_later_is_not_a_change_in_what_a_reader_keeps() {
     fs::write(&stamp, format!("{}{seconds}{}", &text[..17], &text[19..])).unwrap();
     assert_ne!(reader_state(&h), before);
     assert_eq!(kept_state(&h), without_stamps(before));
+    // The stamp's atomic write leaves its temporary file beside it until the rename.
+    let kept = kept_state(&h);
+    fs::write(
+        std::path::Path::new(&stamp).with_file_name(".brain-inflight"),
+        "x",
+    )
+    .unwrap();
+    assert_eq!(kept_state(&h), kept);
 }
 
 #[test]
