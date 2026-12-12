@@ -1141,7 +1141,12 @@ fn daemon_brings_back_an_unreadable_hours_db_while_it_runs() {
     let hours = data.join(files::HOURS);
     until(
         "hours.db spoiled",
-        || fs::write(&hours, "not a database").is_ok(),
+        // Renamed in whole: a write that truncates first shows the daemon an empty file, which it
+        // deletes as lost, and the spoil then lands on a file that is gone.
+        || {
+            let spoiled = data.join("spoiled");
+            fs::write(&spoiled, "not a database").is_ok() && fs::rename(&spoiled, &hours).is_ok()
+        },
         || d.stderr(),
     );
     until(
