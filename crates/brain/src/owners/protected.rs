@@ -48,20 +48,16 @@ pub fn protected(name: &str, tracked_hooks: Option<&str>) -> bool {
     ANY_DEPTH.iter().any(|p| {
         name.split('/')
             .any(|part| part == fold(p.trim_end_matches('/')))
-    }) || top_names(tracked_hooks).any(|p| {
-        let p = fold(p.trim_end_matches('/'));
-        name.strip_prefix(&p)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    })
-}
-
-/// The names `protected` reads from the top of the repository: `TOP`, the hooks folder, and the
-/// folder above one that ends in `_`.
-fn top_names(tracked_hooks: Option<&str>) -> impl Iterator<Item = &str> {
-    TOP.iter()
+    }) || TOP
+        .iter()
         .copied()
         .chain(tracked_hooks)
         .chain(tracked_hooks.and_then(|h| h.strip_suffix("/_")))
+        .any(|p| {
+            let p = fold(p.trim_end_matches('/'));
+            name.strip_prefix(&p)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
 }
 
 /// The folder below `top` that `core.hooksPath = set` names, as git reads it: `.`, `..` and doubled

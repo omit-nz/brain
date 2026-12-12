@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail, ensure};
 use brain_platform::fs::{Privacy, create_dir_private, create_new};
 
-use super::tree::out;
+use super::tree::{out, out_isolated};
 use crate::room::check_room;
 
 /// Seeds the bare repository `bare` from `person_repo` with `base`, then brings into it the
@@ -33,7 +33,7 @@ pub fn bring_objects(
         return Ok(None);
     };
     bring(&copy.join(".git/objects"), &bare.join("objects"), len)?;
-    out(path, bare, &[&"update-ref", &refname, &tip])?;
+    out_isolated(path, bare, &[&"update-ref", &refname, &tip])?;
     Ok(Some(tip))
 }
 

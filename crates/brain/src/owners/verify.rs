@@ -360,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_or_a_gitlink_under_a_git_name_is_refused_and_a_plain_file_is_not() {
+    fn a_link_or_a_gitlink_is_refused_and_a_plain_file_is_not() {
         let target = "1".repeat(40);
         for (mode, name, oid) in [
             ("120000", ".gitattributes", None),
