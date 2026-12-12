@@ -7,7 +7,7 @@ use std::io;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use anyhow::{Context, bail};
-use brain_hours::{FILE, Hours, Put, Restoring, Switch, Week};
+use brain_hours::{Hours, Put, Restoring, Switch, Week};
 use brain_index::copies::Restored;
 use brain_index::store::{HOURS_RESTORED, Store, Updating};
 use brain_platform::dialog::{self, Answer, Ask};
@@ -378,10 +378,19 @@ impl Turn {
             .hours
             .old_capture
             .is_some_and(|p| p.is_file());
-        if !source && !dirs.data.join(FILE).is_file() {
-            return Ok(());
-        }
-        let hours = open(dirs, now)?;
+        // Like the bridge's pass: only a named capture makes hours, a look in the background never
+        // does, so a record removed while it looks stays removed.
+        let hours = if source {
+            open(dirs, now)?
+        } else {
+            match open_existing(dirs, now) {
+                Ok(Some(hours)) => hours,
+                Ok(None) => return Ok(()),
+                // The loop brings it back at its next turn and says so itself.
+                Err(e) if e.is::<Restoring>() => return Ok(()),
+                Err(e) => return Err(e),
+            }
+        };
         if let Some((asked, answer)) = self.asking.take() {
             match answer.try_recv() {
                 Err(TryRecvError::Empty) => self.asking = Some((asked, answer)),
@@ -423,5 +432,63 @@ impl Turn {
         });
         self.asking = Some((asked, answer));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brain_hours::FILE;
+    use brain_index::files;
+    use brain_platform::fs::create_dir_private;
+
+    fn home() -> (tempfile::TempDir, Dirs) {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(&dir.path().join("home"));
+        create_dir_private(&dirs.data).unwrap();
+        Config::update(&dirs, |_| {
+            Ok(Config {
+                vault: dir.path().join("vault"),
+                me: "t".into(),
+                usage: Default::default(),
+                session: Default::default(),
+                memory: Default::default(),
+                setup: Default::default(),
+                meetings: Default::default(),
+                review: Default::default(),
+                guards: Default::default(),
+                rooms: Default::default(),
+                hours: Default::default(),
+            })
+        })
+        .unwrap();
+        (dir, dirs)
+    }
+
+    /// A look in the background never makes hours: a `hours.db` holding nothing, as a removal
+    /// leaves one a look had begun on, is left alone, not marked as made.
+    #[test]
+    fn a_turn_leaves_an_empty_hours_db_to_the_door() {
+        let (_dir, dirs) = home();
+        let path = dirs.data.join(FILE);
+        std::fs::write(&path, b"").unwrap();
+        Turn::default()
+            .turn(&dirs, Timestamp::UNIX_EPOCH, false)
+            .unwrap();
+        assert!(!dirs.data.join(files::HOURS_MADE).exists());
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+    }
+
+    /// With hours kept and `hours.db` gone, the turn says nothing: the loop brings it back and says
+    /// so itself.
+    #[test]
+    fn a_turn_says_nothing_of_a_lost_hours_db() {
+        let (_dir, dirs) = home();
+        let _writer = Lock::try_acquire(&writer_lock(&dirs)).unwrap().unwrap();
+        std::fs::write(dirs.data.join(files::HOURS_MADE), b"").unwrap();
+        Turn::default()
+            .turn(&dirs, Timestamp::UNIX_EPOCH, false)
+            .unwrap();
+        assert!(!dirs.data.join(FILE).exists());
     }
 }
