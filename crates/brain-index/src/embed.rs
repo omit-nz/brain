@@ -174,8 +174,28 @@ pub(crate) fn input(title: &str, tags: &str, body: &str) -> String {
     format!("{title}\n{tags}\n{body}")
 }
 
+/// The most tokens one run of the model holds, counting every text as long as the longest, which
+/// it is padded to. A run's memory grows with this, however many texts make it up.
+const RUN_TOKENS: usize = 2048;
+
 fn embed(provider: &dyn EmbeddingProvider, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
-    let vecs = provider.embed_documents(texts)?;
+    let mut vecs = Vec::with_capacity(texts.len());
+    let mut rest = texts;
+    while !rest.is_empty() {
+        // A token takes at least a byte, so the bytes and the two marks bound the tokens.
+        let mut longest = 0;
+        let fit = rest
+            .iter()
+            .zip(1..)
+            .take_while(|(text, n)| {
+                longest = longest.max((text.len() + 2).min(provider.config().max_tokens));
+                n * longest <= RUN_TOKENS
+            })
+            .count();
+        let (run, after) = rest.split_at(fit.max(1));
+        vecs.extend(provider.embed_documents(run)?);
+        rest = after;
+    }
     if vecs.len() != texts.len() {
         bail!("{} vectors for {} texts", vecs.len(), texts.len());
     }
