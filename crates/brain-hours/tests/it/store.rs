@@ -39,7 +39,12 @@ fn archive_legacy(data: &Path) -> PathBuf {
     let archive = data.join(files::LEGACY_ARCHIVE);
     brain_platform::fs::create_dir_private(&archive).unwrap();
     let path = archive.join("hours.db.1");
-    let conn = db::open(&path, brain_hours::LEGACY_HOURS_MIGRATIONS, Durability::Full).unwrap();
+    let conn = db::open(
+        &path,
+        brain_hours::LEGACY_HOURS_MIGRATIONS,
+        Durability::Full,
+    )
+    .unwrap();
     conn.execute(
         "INSERT INTO clients(id, name) VALUES ('acme', 'Acme Ltd'), ('kept', 'Kept Co')",
         [],

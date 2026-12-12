@@ -77,9 +77,9 @@ const RECORDS_SQL: &str = "SELECT id, path, path_hashed, file_hash, words_hash, 
          line_status, shown_under
      FROM store.notes NOT INDEXED WHERE source = ?1 ORDER BY rowid";
 
-/// The records of one source owed a purge.
-const OWED_SQL: &str =
-    "SELECT id FROM store.notes WHERE source = ?1 AND purge_owed_at IS NOT NULL ORDER BY id";
+/// The records of one source owed a purge. `NOT INDEXED`, as `RECORDS_SQL`.
+const OWED_SQL: &str = "SELECT id FROM store.notes NOT INDEXED
+     WHERE source = ?1 AND purge_owed_at IS NOT NULL ORDER BY id";
 
 /// A file the walk found and the pass claims a record for.
 enum Found {

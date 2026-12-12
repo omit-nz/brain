@@ -317,6 +317,7 @@ mod tests {
     #[test]
     fn a_long_list_is_cut() {
         let dir = tempfile::tempdir().unwrap();
+        crate::usage::make(dir.path());
         let hours = Hours::open(dir.path()).unwrap();
         for n in 0..400 {
             let add = Action::Add {
@@ -337,6 +338,7 @@ mod tests {
     #[test]
     fn a_long_or_empty_text_is_refused() {
         let dir = tempfile::tempdir().unwrap();
+        crate::usage::make(dir.path());
         let hours = Hours::open(dir.path()).unwrap();
         let add = |name: String| Action::Add {
             id: "c1".into(),

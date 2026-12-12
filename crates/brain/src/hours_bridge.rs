@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
-use brain_hours::{AppType, Hours, Segment, record};
+use brain_hours::{AppType, Hours, Segment, Switch, record};
 use brain_index::db;
 use brain_note::Vault;
 use brain_platform::dirs::Dirs;
@@ -112,7 +112,7 @@ pub struct Counted {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Passed {
-    /// The config names no capture's file, and there is no hours store.
+    /// The config names no capture's file, and hours were never switched on or off.
     Unnamed,
     /// Hours are off, so the file was not opened.
     Off,
@@ -173,15 +173,10 @@ impl Passed {
 /// All of a pass is kept or none of it.
 pub fn pass(dirs: &Dirs, vault: &Vault, now: Timestamp) -> anyhow::Result<Passed> {
     let config = Config::load(dirs)?;
-    // Hours are made by a person's door or by naming the old capture, never by a look in the
-    // background at a record that is not there.
-    let hours = match &config.hours.old_capture {
-        Some(_) => crate::hours_cmd::open(dirs, now)?,
-        None => match crate::hours_cmd::open_existing(dirs, now)? {
-            Some(hours) => hours,
-            None => return Ok(Passed::Unnamed),
-        },
-    };
+    let hours = Hours::open(&dirs.data)?;
+    if config.hours.old_capture.is_none() && hours.switch()? == Switch::Unasked {
+        return Ok(Passed::Unnamed);
+    }
     if !hours.is_on()? {
         return Ok(Passed::Off);
     }

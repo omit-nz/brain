@@ -1,6 +1,6 @@
 [package]
 name = "brain-hours"
-description = "Hours per client: the client directory and the spans, in hours.db, classified from metadata."
+description = "Hours per client: the client directory and the spans, in brain.db, classified from metadata."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

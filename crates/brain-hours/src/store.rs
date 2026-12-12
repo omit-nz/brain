@@ -1,20 +1,13 @@
-//! `hours.db`: the client directory and the switch.
+//! The hours namespace of `brain.db`: the client directory and the switch.
 
-use std::fmt;
-use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, bail};
-use brain_index::copies::{self, Copied, Restored};
+use anyhow::bail;
 use brain_index::db::{self, Durability};
-use brain_index::files;
-use brain_platform::fs::{Privacy, create_dir_private, create_new, remove, write_atomic};
-use jiff::Timestamp;
-use jiff::civil::Date;
+use brain_index::{files, scrub};
 use jiff::tz::TimeZone;
-use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Params, params};
 
 use crate::directory::{Client, Directory, DirectoryClient, Project, Sign, SignKind};
 
@@ -33,99 +26,8 @@ pub const BRAIN_HOURS_MIGRATIONS: &db::Migrations = &db::Migrations {
     )],
 };
 
-pub const FILE: &str = files::HOURS;
-
-const COPIED: Copied<'static> = Copied {
-    file: files::HOURS,
-    dir: files::HOURS_COPIES,
-    label: "hours",
-};
-
-/// The record of hours is lost, and the holder of `writer.lock` is bringing it back.
-#[derive(Debug)]
-pub struct Restoring;
-
-impl fmt::Display for Restoring {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("brain is bringing back its record of your hours; ask again in a moment")
-    }
-}
-
-impl std::error::Error for Restoring {}
-
-/// Says hours were kept here, so a missing `hours.db` is lost, not yet made. Only the open that
-/// made `hours.db` writes it: one written after looking at a file that is there would outlive the
-/// removal that follows, which takes the marker before the record, and read the removed record as
-/// lost.
-fn mark_made(data: &Path) -> anyhow::Result<()> {
-    write_atomic(data, Path::new(files::HOURS_MADE), b"", Privacy::Private)?;
-    Ok(())
-}
-
-/// Whether this folder shows it kept hours, by its marker or its copies.
-fn had(data: &Path) -> bool {
-    data.join(files::HOURS_MADE).exists() || copies::has_any(&data.join(files::HOURS_COPIES))
-}
-
-/// Whether hours were kept here and `hours.db` is gone or empty: by the file's size alone, so it
-/// is cheap to ask often.
-pub fn lost(data: &Path) -> bool {
-    !fs::metadata(data.join(FILE)).is_ok_and(|m| m.is_file() && m.len() > 0) && had(data)
-}
-
-/// Makes a daily copy of `hours.db` in `hours-copies/`. With no `hours.db` it does nothing, so a
-/// person who never kept hours gains no folder, and a lost one never rotates its copies away.
-pub fn copy_today(data: &Path, today: Date) -> anyhow::Result<bool> {
-    let path = data.join(FILE);
-    if !path.is_file() {
-        return Ok(false);
-    }
-    let open = || {
-        db::open_current(
-            &path,
-            LEGACY_HOURS_MIGRATIONS,
-            Durability::Full,
-            Duration::from_secs(5),
-        )
-    };
-    // A change waits until the copy is in place, so it is in the copy or the copy is there for
-    // its scrub to find: a removal never lands between the copy's read and its rename.
-    let mut held = None;
-    let made = copies::copy_today(data, &COPIED, today, || {
-        let hold = open()?;
-        hold.execute_batch("BEGIN IMMEDIATE")
-            .context("copying brain's record of your hours")?;
-        held = Some(hold);
-        open()
-    })?;
-    drop(held);
-    Ok(made)
-}
-
-/// The unreadable hours records set aside in `data`, by name.
-pub fn set_aside(data: &Path) -> Vec<String> {
-    copies::set_aside(data, FILE)
-}
-
-/// Brings back a lost or unreadable `hours.db` from its newest copy that reads whole, and says
-/// where from when it did. Called only by the holder of `writer.lock`; an `open` finds a lost one
-/// `Restoring` and makes none. An empty `hours.db` where hours were never kept is one a first open
-/// is making, and is left to it.
-pub fn ready(data: &Path, now: Timestamp) -> anyhow::Result<Option<Restored>> {
-    let path = data.join(FILE);
-    if lost(data) {
-        db::clear(&path)?;
-    }
-    copies::move_unreadable_aside(data, FILE, now)?;
-    if path.is_file() || !had(data) {
-        return Ok(None);
-    }
-    let restored = copies::restore(data, &COPIED, &[LEGACY_HOURS_MIGRATIONS], |_, _| Ok(()))?;
-    if restored == Restored::Fresh {
-        drop(db::open(&path, LEGACY_HOURS_MIGRATIONS, Durability::Full)?);
-    }
-    Ok(Some(restored))
-}
+/// How long a change waits for another, as a writer's open does.
+const BUSY: Duration = Duration::from_secs(5);
 
 pub struct Hours {
     pub(crate) conn: Connection,
@@ -149,28 +51,16 @@ impl Hours {
         Hours::open_in(data, TimeZone::system())
     }
 
-    /// `open`, with days and weeks counted in `tz`.
-    /// A lost `hours.db` is `Restoring`: only `ready`, under `writer.lock`, brings it back.
+    /// `open`, with days and weeks counted in `tz`. Never made here: until a writer has made the
+    /// store, `store::Updating`.
     pub fn open_in(data: &Path, tz: TimeZone) -> anyhow::Result<Hours> {
-        let path = data.join(FILE);
-        if lost(data) {
-            return Err(Restoring.into());
-        }
-        create_dir_private(data)?;
-        // Made exclusively, so only the open that makes the record marks it.
-        let made = match create_new(data, Path::new(FILE), b"", Privacy::Private) {
-            Ok(()) => true,
-            // Holding nothing, it is still being made or its maker was cut short.
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => db::holds_nothing(&path)?,
-            Err(e) => return Err(e.into()),
-        };
-        // Marked once hours.db is no longer empty, so the marker never reads it as lost, and
-        // before any table, so a record holding tables always has its marker.
-        if made {
-            db::start(&path)?;
-            mark_made(data)?;
-        }
-        let conn = db::open(&path, LEGACY_HOURS_MIGRATIONS, Durability::Full)?;
+        let conn = db::open_made(
+            data,
+            files::BRAIN,
+            BRAIN_HOURS_MIGRATIONS,
+            Durability::Full,
+            BUSY,
+        )?;
         Ok(Hours {
             conn,
             data: data.to_path_buf(),
@@ -178,33 +68,29 @@ impl Hours {
         })
     }
 
-    /// `open`, for a record that must already be there: `None`, and nothing made, when it is not,
-    /// so a person who removed their hours never has them made again by a look in the background.
-    pub fn open_existing(data: &Path) -> anyhow::Result<Option<Hours>> {
-        if lost(data) {
-            return Err(Restoring.into());
-        }
-        let path = data.join(FILE);
-        // One holding nothing is left to the door that marks it made.
-        if db::holds_nothing(&path)? {
-            return Ok(None);
-        }
-        let conn = db::open_existing(&path, LEGACY_HOURS_MIGRATIONS, Durability::Full)?;
-        Ok(conn.map(|conn| Hours {
-            conn,
-            data: data.to_path_buf(),
-            tz: TimeZone::system(),
-        }))
+    /// Makes a change that may place hours differently, and counts it in the same change when it
+    /// wrote something. A contact places nothing, and a client's domains, projects and signs go
+    /// only with the client.
+    fn placing(&self, sql: &str, params: impl Params) -> anyhow::Result<()> {
+        self.transaction(|| {
+            if self.conn.execute(sql, params)? > 0 {
+                self.conn.execute(
+                    "UPDATE settings SET value = value + 1 WHERE key = 'directory_version'",
+                    [],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     /// Adds a client, or updates one with this id.
     pub fn client_add(&self, client: &Client) -> anyhow::Result<()> {
-        self.conn.execute(
+        self.placing(
             "INSERT INTO clients(id, name, active) VALUES (?1, ?2, ?3)
-             ON CONFLICT(id) DO UPDATE SET name = excluded.name, active = excluded.active",
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, active = excluded.active
+             WHERE name IS NOT excluded.name OR active IS NOT excluded.active",
             params![client.id, client.name, client.active],
-        )?;
-        Ok(())
+        )
     }
 
     pub fn domain_add(&self, client_id: &str, domain: &str) -> anyhow::Result<()> {
@@ -214,11 +100,10 @@ impl Hours {
         if domain.is_empty() {
             bail!("a domain cannot be blank");
         }
-        self.conn.execute(
+        self.placing(
             "INSERT OR IGNORE INTO client_domains(client_id, domain) VALUES (?1, ?2)",
             params![client_id, domain.to_lowercase()],
-        )?;
-        Ok(())
+        )
     }
 
     pub fn contact_add(&self, client_id: &str, contact: &str) -> anyhow::Result<()> {
@@ -232,12 +117,12 @@ impl Hours {
 
     pub fn project_add(&self, id: &str, client_id: &str, name: &str) -> anyhow::Result<()> {
         self.known_client(client_id)?;
-        self.conn.execute(
+        self.placing(
             "INSERT INTO projects(id, client_id, name) VALUES (?1, ?2, ?3)
-             ON CONFLICT(id) DO UPDATE SET client_id = excluded.client_id, name = excluded.name",
+             ON CONFLICT(id) DO UPDATE SET client_id = excluded.client_id, name = excluded.name
+             WHERE client_id IS NOT excluded.client_id OR name IS NOT excluded.name",
             params![id, client_id, name],
-        )?;
-        Ok(())
+        )
     }
 
     pub fn sign_add(&self, project_id: &str, kind: SignKind, value: &str) -> anyhow::Result<()> {
@@ -254,11 +139,10 @@ impl Hours {
         if value.is_empty() {
             bail!("a sign cannot be blank");
         }
-        self.conn.execute(
+        self.placing(
             "INSERT OR IGNORE INTO project_signs(project_id, kind, value) VALUES (?1, ?2, ?3)",
             params![project_id, kind.as_str(), value],
-        )?;
-        Ok(())
+        )
     }
 
     /// Takes a client off the list, and off what the rules placed on it in weeks still open: a
@@ -271,7 +155,7 @@ impl Hours {
         if known {
             self.remove_listed(id)?;
         }
-        let scrubbed = self.in_every_copy("DELETE FROM clients WHERE id = ?1", id)?;
+        let scrubbed = self.in_every_copy("clients", "DELETE FROM clients WHERE id = ?1", id)?;
         if !known && scrubbed == 0 {
             bail!("no client {id}");
         }
@@ -297,52 +181,20 @@ impl Hours {
                     )?;
                 }
             }
-            self.conn
-                .execute("DELETE FROM clients WHERE id = ?1", [id])?;
-            Ok(())
+            self.placing("DELETE FROM clients WHERE id = ?1", [id])
         })
     }
 
-    /// Runs `sql` with `arg` in every daily copy once the record has committed, so a copy brought
-    /// back never undoes it: through a plain connection, so a copy is never migrated or switched
-    /// to WAL. A copy SQLite cannot read is deleted instead; one that fails otherwise fails the
-    /// call once every other copy has been changed. The rows changed, in every copy.
-    fn in_every_copy(&self, sql: &str, arg: &str) -> anyhow::Result<usize> {
-        let dir = self.data.join(files::HOURS_COPIES);
-        let Ok(entries) = fs::read_dir(&dir) else {
-            return Ok(0);
-        };
-        let (mut changed, mut failed) = (0, None);
-        for entry in entries {
-            let path = entry?.path();
-            if path.extension().is_none_or(|e| e != "db") {
-                continue;
+    /// Runs `sql` with `arg` in every copy and archived record holding `table`, once the change
+    /// has committed, so one brought back never undoes it. The rows changed, in all of them.
+    fn in_every_copy(&self, table: &str, sql: &str, arg: &str) -> anyhow::Result<usize> {
+        let outcome = scrub::in_every_target(&self.data, |conn| {
+            if !db::has_table(conn, table)? {
+                return Ok(0);
             }
-            let scrubbed = db::open_copy(&path).and_then(|conn| {
-                let n = conn.execute(sql, [arg])?;
-                conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-                Ok(n)
-            });
-            match scrubbed {
-                Ok(n) => changed += n,
-                // Rotated away since the folder was read.
-                Err(_) if !path.exists() => {}
-                Err(e)
-                    if matches!(
-                        e.sqlite_error_code(),
-                        Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
-                    ) =>
-                {
-                    remove(&path).with_context(|| format!("removing {}", path.display()))?;
-                }
-                Err(e) => {
-                    failed.get_or_insert(
-                        anyhow::Error::from(e).context(format!("changing {}", path.display())),
-                    );
-                }
-            }
-        }
-        failed.map_or(Ok(changed), Err)
+            conn.execute(sql, [arg])
+        })?;
+        Ok(outcome.changed)
     }
 
     /// Refuses an id no client has.
@@ -428,12 +280,19 @@ impl Hours {
         Ok(Directory { clients, projects })
     }
 
-    /// Runs `work` as one change: everything it writes is kept, or on a failure none of it.
+    /// Runs `work` as one change: everything it writes is kept, or on a failure none of it. One
+    /// inside another is part of it.
     pub fn transaction<T>(&self, work: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
-        let tx = self.conn.unchecked_transaction()?;
-        let out = work()?;
-        tx.commit()?;
-        Ok(out)
+        self.conn.execute_batch("SAVEPOINT hours")?;
+        let done = work().and_then(|out| {
+            self.conn.execute_batch("RELEASE hours")?;
+            Ok(out)
+        });
+        if done.is_err() {
+            // The failure that brought us here is the one to say.
+            let _ = self.conn.execute_batch("ROLLBACK TO hours; RELEASE hours");
+        }
+        done
     }
 
     /// One kept value, by its key.
@@ -470,7 +329,7 @@ impl Hours {
     }
 
     /// Keeps the person's answer. `Unasked` forgets it, so the window may ask again.
-    /// Off reaches every daily copy too, so a restored record never turns hours back on.
+    /// Off reaches every copy too, so a restored record never turns hours back on.
     pub fn set_switch(&self, switch: Switch) -> anyhow::Result<()> {
         self.set_setting(
             SWITCH,
@@ -482,6 +341,7 @@ impl Hours {
         )?;
         if switch == Switch::Off {
             self.in_every_copy(
+                "settings",
                 "INSERT INTO settings(key, value) VALUES (?1, 'off')
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 SWITCH,

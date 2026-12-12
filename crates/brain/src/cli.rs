@@ -630,10 +630,6 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             );
             Ok(())
         }
-        Err(e) if e.chain().any(|c| c.is::<brain_hours::Restoring>()) => {
-            println!("{}", brain_hours::Restoring);
-            Ok(())
-        }
         done => done,
     }
 }
@@ -691,7 +687,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Listen => crate::push::listen(dirs, &*clock, &mut std::io::stdout().lock()),
         Command::UnreadAsks { json, action } => slips_cmd(dirs, &*clock, json, action),
         Command::Clients { action } => {
-            let hours = hours_cmd::open(dirs, clock.now())?;
+            let hours = brain_hours::Hours::open(&dirs.data)?;
             let action = clients_action(action.unwrap_or(ClientsAction::List));
             let said = clients_cmd::apply(&hours, action)?;
             println!("{}", terminal(&said));
@@ -701,7 +697,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let said = match action {
                 None => hours_cmd::show(dirs, clock.now(), week.flatten().as_deref(), json)?,
                 Some(HoursAction::On) => hours_cmd::on(dirs, clock.now())?,
-                Some(HoursAction::Off) => hours_cmd::off(dirs, clock.now())?,
+                Some(HoursAction::Off) => hours_cmd::off(dirs)?,
                 Some(HoursAction::Bridge) => {
                     let vault = Vault::open(&Config::load(dirs)?.vault)?;
                     hours_bridge::pass(dirs, &vault, clock.now())?.said()
@@ -1807,8 +1803,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let unsaid = idx.notices(store::Door::Status)?;
     let notices: Vec<&String> = unsaid.iter().map(|(_, text)| text).collect();
     let aside_stores = store::set_aside(&dirs.data);
-    let aside_hours = brain_hours::set_aside(&dirs.data);
-    let hours_lost = brain_hours::lost(&dirs.data);
+    let aside_hours = brain_index::copies::set_aside(&dirs.data, brain_index::files::HOURS);
     let aside_store_lines: Vec<String> = [("notes", &aside_stores), ("hours", &aside_hours)]
         .into_iter()
         .flat_map(|(what, names)| names.iter().map(move |name| (what, name)))
@@ -1820,13 +1815,6 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 dirs.data.display()
             )
         })
-        .chain(hours_lost.then(|| {
-            format!(
-                "brain lost its record of your hours and has not brought it back from \
-                 {}; `brain clients` says what stops it while brain is not running",
-                dirs.data.join(brain_index::files::HOURS_COPIES).display()
-            )
-        }))
         .collect();
     // Marked once it is printed; if that cannot be written it is only said again.
     let said = || {
@@ -1875,7 +1863,6 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 "notices": notices,
                 "setup_unreadable": aside,
                 "hours_unreadable": aside_hours,
-                "hours_lost": hours_lost,
                 "store_unreadable": aside_stores,
                 "vault": config.vault,
                 "version": version,
@@ -1918,7 +1905,6 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             "notices": notices,
             "setup_unreadable": aside,
             "hours_unreadable": aside_hours,
-            "hours_lost": hours_lost,
             "store_unreadable": aside_stores,
             "vault": config.vault,
             "version": version,

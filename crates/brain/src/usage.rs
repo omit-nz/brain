@@ -409,13 +409,18 @@ pub fn set(dirs: &Dirs, clock: &dyn Clock, send: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The activity of a data folder a writer has made, for tests.
+/// A data folder a writer has made, with its activity and hours, for tests.
 #[cfg(test)]
 pub(crate) fn make(data: &Path) {
     use brain_index::{activity::BRAIN_ACTIVITY_MIGRATIONS, db, files};
     use brain_platform::fs::{Privacy, write_atomic};
     let brain = data.join(files::BRAIN);
-    drop(db::open(&brain, BRAIN_ACTIVITY_MIGRATIONS, db::Durability::Full).unwrap());
+    for migrations in [
+        BRAIN_ACTIVITY_MIGRATIONS,
+        brain_hours::BRAIN_HOURS_MIGRATIONS,
+    ] {
+        drop(db::open(&brain, migrations, db::Durability::Full).unwrap());
+    }
     let made = Path::new(files::BRAIN_MADE);
     write_atomic(data, made, b"", Privacy::Private).unwrap();
 }
