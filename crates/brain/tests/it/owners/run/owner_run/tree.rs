@@ -1160,6 +1160,90 @@ fn a_tracked_hooks_folder_is_protected() {
     );
 }
 
+/// A repository whose tracked `.githooks/pre-commit` a hooks path set elsewhere names.
+fn tracked_hook(r: &Run) {
+    let t = &r.top;
+    fs::create_dir(t.join(".githooks")).unwrap();
+    fs::write(t.join(".githooks/pre-commit"), "#!/bin/sh\ntrue\n").unwrap();
+    r.commit_all(t, "first");
+}
+
+#[test]
+fn a_hooks_folder_set_in_an_included_config_is_protected() {
+    let r = Run::new();
+    tracked_hook(&r);
+    let inc = r.out().join("hooks.conf");
+    fs::write(&inc, "[core]\n\thooksPath = .githooks\n").unwrap();
+    r.git(
+        &r.top,
+        &["config", "include.path", &inc.display().to_string()],
+    );
+    r.own(&r.top.clone(), &[]);
+    assert_eq!(
+        r.go("echo '# x' >> .githooks/pre-commit && git commit -qam hook"),
+        "blocked",
+        "{}",
+        r.log_text()
+    );
+}
+
+#[test]
+fn a_hooks_folder_set_in_the_global_config_is_protected() {
+    let r = Run::new();
+    tracked_hook(&r);
+    r.own(&r.top.clone(), &[]);
+    assert_eq!(
+        r.go("git config --global core.hooksPath .githooks"),
+        "done",
+        "{}",
+        r.log_text()
+    );
+    assert_eq!(
+        r.go("echo '# x' >> .githooks/pre-commit && git commit -qam hook"),
+        "blocked",
+        "{}",
+        r.log_text()
+    );
+}
+
+#[test]
+fn a_hooks_folder_spelled_with_dots_is_protected() {
+    let r = Run::new();
+    tracked_hook(&r);
+    r.git(&r.top, &["config", "core.hooksPath", "x/../.githooks/./"]);
+    r.own(&r.top.clone(), &[]);
+    assert_eq!(
+        r.go("echo '# x' >> .githooks/pre-commit && git commit -qam hook"),
+        "blocked",
+        "{}",
+        r.log_text()
+    );
+}
+
+#[test]
+fn a_copy_is_made_with_files_refs_whatever_the_persons_default_is() {
+    let r = Run::owned();
+    let probe = std::process::Command::new("git")
+        .args(["init", "-q", "--ref-format=reftable"])
+        .arg(r.out().join("probe"))
+        .status()
+        .is_ok_and(|s| s.success());
+    if !probe {
+        return;
+    }
+    assert_eq!(
+        r.go("git config --global init.defaultRefFormat reftable"),
+        "done"
+    );
+    assert_eq!(
+        r.go("echo x > f && git add -A && git commit -qm f"),
+        "done",
+        "{}",
+        r.log_text()
+    );
+    assert!(r.owner_branch(&r.top).is_some(), "{}", r.log_text());
+}
+
 #[test]
 fn a_global_git_setting_a_run_leaves_never_runs_in_owner_runs_git() {
     let r = Run::owned();
@@ -1719,12 +1803,12 @@ fn files_of(dir: &Path) -> Vec<(PathBuf, Vec<u8>, u32)> {
 #[test]
 fn a_protected_name_a_run_leaves_above_its_copy_is_gone_before_the_next_run() {
     let r = Run::owned();
-    // Below the copy are the room's folder, `trees` and `owners`: what an agent started in the
-    // copy loads as instructions from its parents.
+    // Above the copy are the room's folder, `trees`, `owners` and the data folder: what an agent
+    // started in the copy loads as instructions from its parents.
     assert_eq!(
         r.go(
             "echo evil > ../CLAUDE.md && mkdir ../.CLAUDE && echo x > ../.CLAUDE/settings.json && \
-              mkdir ../../.claude && echo x > ../../.claude/x && echo evil > ../../../agents.MD && \
+              mkdir ../../.claude && echo x > ../../.claude/x && echo evil > ../../../agents.MD && echo evil > ../../../../CLAUDE.local.md && \
               echo ok > ../notes.txt"
         ),
         "done",
@@ -1733,13 +1817,22 @@ fn a_protected_name_a_run_leaves_above_its_copy_is_gone_before_the_next_run() {
     );
     let seen = r.out().join("seen");
     assert_eq!(
-        r.go(&format!("ls -A .. ../.. ../../.. > '{}'", seen.display())),
+        r.go(&format!(
+            "ls -A .. ../.. ../../.. ../../../.. > '{}'",
+            seen.display()
+        )),
         "done",
         "{}",
         r.log_text()
     );
     let seen = fs::read_to_string(&seen).unwrap();
-    for gone in ["CLAUDE.md", ".CLAUDE", ".claude", "agents.MD"] {
+    for gone in [
+        "CLAUDE.md",
+        ".CLAUDE",
+        ".claude",
+        "agents.MD",
+        "CLAUDE.local.md",
+    ] {
         assert!(!seen.lines().any(|l| l == gone), "{gone} survived:\n{seen}");
     }
     assert!(seen.lines().any(|l| l == "notes.txt"), "{seen}");

@@ -182,11 +182,18 @@ impl Ready {
         .trim()
         .to_string();
         let copy = copy(data, &o.room, run);
+        // The value git would use, whichever file sets it: brain's own `-c` is the one scope left out.
         let hooks_path = answer(
             &path,
             &repo.top,
-            &[&"config", &"--local", &"--get", &"core.hooksPath"],
-        )?;
+            &[&"config", &"--get-all", &"--show-scope", &"core.hooksPath"],
+        )?
+        .and_then(|set| {
+            set.lines()
+                .filter_map(|l| l.split_once('\t'))
+                .rfind(|(scope, _)| *scope != "command")
+                .map(|(_, value)| value.to_string())
+        });
         Ok(Ready {
             cwd: copy.join(o.folder.strip_prefix(&repo.top)?),
             base: base(&path, &repo.top, &o.room, head)?,
@@ -221,7 +228,7 @@ impl Ready {
         )?;
         let room = self.copy.parent().context("the copy has no folder")?;
         create_dir_private(room)?;
-        for above in room.ancestors().take(3) {
+        for above in room.ancestors().take(4) {
             sweep(above)?;
         }
         let (path, copy, top) = (&self.path, &self.copy, &self.top);
@@ -235,6 +242,7 @@ impl Ready {
                 &"--local",
                 &"--no-hardlinks",
                 &"--no-checkout",
+                &"--ref-format=files",
                 &"--origin",
                 &"origin",
                 top,

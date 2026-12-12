@@ -18,7 +18,7 @@ pub const ANY_DEPTH: [&str; 8] = [
 ];
 
 /// Protected at the repository's top only.
-pub const TOP: [&str; 1] = [".github/workflows/"];
+pub const TOP: [&str; 1] = [".github/"];
 
 /// `name` folded as APFS compares names, so another case, a long s or a Kelvin sign matches.
 pub fn fold(name: &str) -> String {
@@ -26,28 +26,48 @@ pub fn fold(name: &str) -> String {
 }
 
 /// Whether the path `name`, relative to a repository's top, is one a run may not change: a folder
-/// of `TOP` or the hooks folder as a file or a folder, a name of `ANY_DEPTH` at any depth.
+/// of `TOP` or the hooks folder as a file or a folder (and the folder above one that ends in `_`,
+/// where the hook scripts of husky stand), a name of `ANY_DEPTH` at any depth.
 pub fn protected(name: &str, tracked_hooks: Option<&str>) -> bool {
     let name = fold(name);
     let name = name.trim_end_matches('/');
     ANY_DEPTH.iter().any(|p| {
         name.split('/')
             .any(|part| part == fold(p.trim_end_matches('/')))
-    }) || TOP.iter().copied().chain(tracked_hooks).any(|p| {
-        let p = fold(p.trim_end_matches('/'));
-        name.strip_prefix(&p)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    })
+    }) || TOP
+        .iter()
+        .copied()
+        .chain(tracked_hooks)
+        .chain(tracked_hooks.and_then(|h| h.strip_suffix("/_")))
+        .any(|p| {
+            let p = fold(p.trim_end_matches('/'));
+            name.strip_prefix(&p)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
 }
 
-/// The folder below `top` that `core.hooksPath = set` names, as a plain relative path with a leading
-/// `./` gone; `None` for a path that leaves `top` or is not a plain one.
+/// The folder below `top` that `core.hooksPath = set` names, as git reads it: `.`, `..` and doubled
+/// slashes gone. `None` for a path that leaves `top` or names `top` itself.
 pub fn hooks_folder(top: &Path, set: &str) -> Option<String> {
-    top.join(set)
-        .strip_prefix(top)
-        .ok()
-        .filter(|rel| rel.components().all(|c| matches!(c, Component::Normal(_))))
-        .map(|rel| rel.to_string_lossy().into_owned())
+    let joined = top.join(set);
+    let mut parts = Vec::new();
+    for c in joined.strip_prefix(top).ok()?.components() {
+        match c {
+            Component::Normal(part) => parts.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop()?;
+            }
+            _ => return None,
+        }
+    }
+    (!parts.is_empty()).then(|| {
+        parts
+            .iter()
+            .map(|p| p.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/")
+    })
 }
 
 #[cfg(test)]
@@ -68,6 +88,7 @@ mod tests {
             ".githooks/pre-commit",
             ".github/workflows",
             ".GitHub/Workflows/",
+            ".github/workflows-old",
             ".githooks",
         ] {
             assert!(protected(name, Some(".githooks")), "{name}");
@@ -77,7 +98,6 @@ mod tests {
             "notes.md",
             "a/.github/workflows/ci.yml",
             ".githooks-old/x",
-            ".github/workflows-old",
             "MYCONTEXT.md",
         ] {
             assert!(!protected(name, Some(".githooks")), "{name}");
@@ -92,8 +112,40 @@ mod tests {
             hooks_folder(top, "./.githooks").as_deref(),
             Some(".githooks")
         );
-        for set in ["../hooks", "/elsewhere/hooks", "a/../b"] {
+        for set in ["../hooks", "/elsewhere/hooks", "a/../../b", "a/..", "."] {
             assert_eq!(hooks_folder(top, set), None, "{set}");
         }
+    }
+
+    #[test]
+    fn a_hooks_path_git_reads_as_one_folder_is_one_folder_here() {
+        let top = Path::new("/repo");
+        for set in [
+            "a/./b",
+            "a//b",
+            "x/../a/b",
+            "./a/b/",
+            "a/b/../b",
+            "/repo/a/b",
+            "/repo/./a/b",
+        ] {
+            assert_eq!(hooks_folder(top, set).as_deref(), Some("a/b"), "{set}");
+        }
+        let hooks = hooks_folder(top, "a/./b");
+        assert!(protected("a/b/pre-commit", hooks.as_deref()));
+    }
+
+    #[test]
+    fn the_folder_above_a_husky_hooks_folder_and_all_of_dot_github_are_protected() {
+        for name in [
+            ".husky/pre-commit",
+            ".husky/_/husky.sh",
+            ".github/actions/x/action.yml",
+            ".github/copilot-instructions.md",
+        ] {
+            assert!(protected(name, Some(".husky/_")), "{name}");
+        }
+        assert!(!protected(".husky/pre-commit", None));
+        assert!(!protected("a/.github/actions/x", None));
     }
 }
