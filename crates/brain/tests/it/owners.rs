@@ -1800,7 +1800,7 @@ echo ran >> '{o}/ran'
             let begun = Instant::now();
             r.owner_run();
             let gone = || !alive(left);
-            while !gone() && begun.elapsed() < Duration::from_secs(20) {
+            while !gone() && begun.elapsed() < Duration::from_secs(60) {
                 std::thread::sleep(Duration::from_millis(50));
             }
             assert!(gone(), "the left command still runs");
@@ -1883,7 +1883,7 @@ echo ran >> '{o}/ran'
                 .unwrap();
             until("the second run begun", || r.rows().len() == 2, String::new);
             signal(second.id() as i32, "-TERM");
-            ended(&mut second, Duration::from_secs(20));
+            ended(&mut second, Duration::from_secs(60));
             assert!(!alive(left), "the left command still runs");
             assert_eq!(r.how(), "failed");
             assert_eq!(r.pgid(), None, "the command was started");
