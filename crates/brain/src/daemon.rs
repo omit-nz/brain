@@ -363,9 +363,13 @@ fn pass(
         std::thread::sleep(hold.saturating_sub(at.elapsed()));
     }
     let done = idx.reindex(vault, clock.now());
-    let whole = done.as_ref().is_ok_and(|r| r.removed == 0);
-    *missed = (!whole).then(Instant::now);
+    *missed = holds_the_next(&done).then(Instant::now);
     done
+}
+
+/// A failed pass may have committed a first miss before it failed, so it holds as a miss does.
+fn holds_the_next(done: &anyhow::Result<Reindexed>) -> bool {
+    !done.as_ref().is_ok_and(|r| r.removed == 0)
 }
 
 /// One pass over the followed auto-memory, when one is followed and no other command holds the
@@ -1173,6 +1177,20 @@ fn matters(root: &Path, result: &DebounceEventResult) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_miss_or_a_failed_pass_holds_the_next_one() {
+        let whole = Reindexed::default();
+        let missed = Reindexed {
+            removed: 1,
+            ..Reindexed::default()
+        };
+        assert!(!holds_the_next(&Ok(whole)));
+        assert!(holds_the_next(&Ok(missed)));
+        assert!(holds_the_next(&Err(anyhow::anyhow!(
+            "after the first write"
+        ))));
+    }
     use brain_platform::clock::SystemClock;
     use brain_platform::fs::{Privacy, create_dir_private, rename_within, write_atomic};
 
