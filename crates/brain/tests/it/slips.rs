@@ -1246,3 +1246,22 @@ fn the_old_config_key_is_checked_like_the_new_one() {
         "{status}"
     );
 }
+
+#[test]
+fn a_config_with_both_room_keys_still_loads_and_the_new_one_wins() {
+    let h = home();
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        format!("{config}\n[rooms]\nslips = \"old-inbox\"\nunread_asks = \"new-inbox\"\n"),
+    )
+    .unwrap();
+    two_asks(&h);
+    assert_eq!(
+        at(&h, "2026-12-06T07:24:36Z", &["unread-asks", "tick"]).trim(),
+        "2 unread asks posted"
+    );
+    assert_eq!(slips_in(&h, "new-inbox").len(), 2);
+    assert_eq!(slips_in(&h, "old-inbox").len(), 0);
+}

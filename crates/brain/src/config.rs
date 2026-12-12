@@ -52,12 +52,26 @@ pub struct Config {
 
 /// Where brain posts in rooms of its own accord.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, from = "RawRooms")]
 pub struct RoomsConfig {
     /// The room unread asks go to; unset, each goes to the room its asker reads. `slips` is the
-    /// old name.
-    #[serde(alias = "slips")]
+    /// old name; with both keys the new one wins.
     pub unread_asks: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawRooms {
+    unread_asks: Option<String>,
+    slips: Option<String>,
+}
+
+impl From<RawRooms> for RoomsConfig {
+    fn from(raw: RawRooms) -> Self {
+        RoomsConfig {
+            unread_asks: raw.unread_asks.or(raw.slips),
+        }
+    }
 }
 
 impl RoomsConfig {
