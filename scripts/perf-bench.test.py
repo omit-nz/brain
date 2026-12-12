@@ -8,11 +8,14 @@ import importlib.util
 import json
 import os
 import pathlib
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 SCRIPT = pathlib.Path(__file__).with_name("perf-bench.py")
 
@@ -66,6 +69,21 @@ if cmd == "index":
     conn.commit()
     conn.close()
     print("10 added, 0 changed, 0 moved, 0 removed, 0 skipped")
+    sys.exit(0)
+
+if cmd == "transcripts":
+    conn = sqlite3.connect(data / "transcripts.db")
+    if args[1] == "on":
+        conn.executescript(
+            "CREATE TABLE exchanges(id INTEGER PRIMARY KEY, uuid TEXT UNIQUE, session TEXT,"
+            " at INTEGER, until INTEGER, agent INTEGER, text TEXT, title TEXT, typed INTEGER);"
+        )
+        conn.commit()
+    elif "ORT_DYLIB_PATH" in os.environ:
+        sys.exit("a large run must not hand brain a runtime")
+    else:
+        print(conn.execute("SELECT count(*) FROM exchanges").fetchone()[0])
+    conn.close()
     sys.exit(0)
 
 if cmd in ("search", "due", "status"):
@@ -602,6 +620,106 @@ class PerfBenchTests(unittest.TestCase):
             md_text = md_diff.read_text(encoding="utf-8")
             self.assertIn("REGRESSED", md_text)
             self.assertIn("20.mcp_search_p95_ms", md_text)
+
+    def large_run(self, root: pathlib.Path, scales: dict[int, int], stub_text: str = STANDIN_BRAIN) -> tuple[int, dict]:
+        """`run --profile large` over tiny scales, with its scratch homes made under `root`."""
+        stub = root / "release" / "brain"
+        stub.parent.mkdir(parents=True, exist_ok=True)
+        stub.write_text(stub_text, encoding="utf-8")
+        stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+        scratch = root / "scratch"
+        scratch.mkdir(exist_ok=True)
+        out = root / "large.json"
+        with (
+            mock.patch.object(PB, "LARGE_SCALES", scales),
+            mock.patch.object(tempfile, "tempdir", str(scratch)),
+            mock.patch.object(PB.time, "sleep", lambda s, real=time.sleep: real(min(s, 0.05))),
+            mock.patch.dict(os.environ, {"ORT_DYLIB_PATH": "/nowhere/libonnxruntime.dylib"}),
+        ):
+            rc = PB.main(["run", "--bin", str(stub), "--profile", "large", "--out", str(out),
+                          "--markdown", str(root / "large.md")])
+        self.assertEqual(list(scratch.iterdir()), [], "a scratch home was left behind")
+        return rc, json.loads(out.read_text(encoding="utf-8"))
+
+    def test_large_profile_reports_every_figure_and_labels_word_search(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            rc, rep = self.large_run(root, {20: 60, 40: 60})
+            self.assertEqual(rc, 0, rep)
+            self.assertEqual(list(rep["large"]), ["20", "40"])
+            s = rep["large"]["40"]
+            self.assertEqual(s["exchanges"], round(40 * 550_000 / 312_000))
+            for key in ("incremental_save_to_searchable", "mcp_search", "exchange_search"):
+                self.assertGreater(s[key]["n"], 0, key)
+            self.assertGreater(s["index_mb"], 0)
+            self.assertGreaterEqual(s["peak_rss_mb"], s["max_rss_mb"])
+            self.assertNotIn("sqlite_lock_contention_search", s)
+            md = (root / "large.md").read_text(encoding="utf-8")
+            self.assertIn("word search only", md)
+            self.assertIn("hook wait, session start", md)
+            with self.assertRaises(ValueError):
+                PB.compare_reports(rep, rep)
+
+    def test_large_profile_refuses_a_scale_it_has_no_room_for(self) -> None:
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(PB, "free_memory_bytes", lambda: 2 * 1024**3):
+            rc, rep = self.large_run(pathlib.Path(td), {20: 60})
+            self.assertEqual(rc, 1)
+            self.assertIn("not enough free memory", rep["large"]["20"]["refused"])
+
+    def test_large_profile_refuses_a_binary_that_would_fetch_the_model(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            shipped = root / "release" / "lib" / "libonnxruntime.dylib"
+            shipped.parent.mkdir(parents=True)
+            shipped.write_bytes(b"")
+            with self.assertRaisesRegex(SystemExit, "download the model"):
+                self.large_run(root, {20: 60})
+
+    def test_large_profile_stops_a_scale_at_its_limit_and_cleans_up(self) -> None:
+        hung = STANDIN_BRAIN.replace('if cmd == "daemon":', 'if cmd == "daemon":\n    time.sleep(8)')
+        with tempfile.TemporaryDirectory() as td:
+            rc, rep = self.large_run(pathlib.Path(td), {20: 3}, hung)
+            self.assertEqual(rc, 1)
+            self.assertEqual(rep["large"]["20"], {"stopped": "passed its 3 s limit"})
+
+    def test_large_profile_removes_its_scratch_home_on_ctrl_c(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            stub = root / "release" / "brain"
+            stub.parent.mkdir(parents=True)
+            stub.write_text(
+                STANDIN_BRAIN.replace('if cmd == "daemon":', 'if cmd == "daemon":\n    time.sleep(8)'),
+                encoding="utf-8",
+            )
+            stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+            scratch = root / "scratch"
+            scratch.mkdir()
+            code = (
+                "import importlib.util, sys; "
+                f"spec = importlib.util.spec_from_file_location('pb', {str(SCRIPT)!r}); "
+                "pb = importlib.util.module_from_spec(spec); spec.loader.exec_module(pb); "
+                "pb.LARGE_SCALES = {20: 60}; "
+                f"pb.main(['run', '--bin', {str(stub)!r}, '--profile', 'large'])"
+            )
+            proc = subprocess.Popen(
+                [sys.executable, "-I", "-c", code],
+                env={**os.environ, "TMPDIR": str(scratch)},
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            try:
+                deadline = time.time() + 30.0
+                while not list(scratch.glob("*/daemon.stderr.log")) and time.time() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(list(scratch.glob("*/daemon.stderr.log")), "the run never started its daemon")
+                os.killpg(proc.pid, signal.SIGINT)
+                proc.wait(timeout=20)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+            self.assertEqual(list(scratch.iterdir()), [])
 
 
 if __name__ == "__main__":
