@@ -1673,22 +1673,16 @@ fn owners_cmd(dirs: &Dirs) -> anyhow::Result<()> {
             ))
         );
     }
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    for (copy, holds) in tree::copies(data, &path)? {
-        let whose = if stored.iter().any(|o| tree::copy(data, o) == copy) {
+    for (room, copy) in tree::copies(data)? {
+        let whose = if stored.iter().any(|o| o.room == room) {
             "current"
         } else {
             "removed"
         };
-        let held = if holds {
-            ", holds commits your repository lacks"
-        } else {
-            ""
-        };
         println!(
             "{}",
             terminal(&format!(
-                "copy {}  {}  {whose}{held}",
+                "copy {}  {}  {whose}",
                 copy.display(),
                 owners::in_units(owners::bytes(&copy))
             ))

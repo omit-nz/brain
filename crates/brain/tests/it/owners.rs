@@ -1415,7 +1415,7 @@ echo ran >> '{o}/ran'
             assert!(env_has(&env, "BRAIN_OWNER_HOP=1"), "{env}");
             let home = format!("BRAIN_HOME={}", r.h.home.path().display());
             assert!(env_has(&env, &home), "{env}");
-            assert_eq!(r.read("pwd").trim(), r.copy().to_str().unwrap());
+            assert_eq!(r.below_copy(), PathBuf::new());
             assert_eq!(r.read("ran").lines().count(), 1);
             assert_eq!(r.how(), "done");
         }

@@ -22,6 +22,7 @@ use brain_platform::fs::{Lock, create_private, is_folder};
 use brain_platform::group::{self, Ended, Group};
 use jiff::tz::TimeZone;
 
+use super::tree::Judged;
 use super::{
     PROMPT, Ready, brain_key, program_gone, ready, run_lock, start_all_waiting, tree, waiting,
 };
@@ -84,6 +85,8 @@ fn once(
     };
     *began = true;
     let mut log = None;
+    let mut made = None;
+    let mut keep = false;
     let ran = stopped.and_then(|()| {
         let path = dirs.data.join("owners").join(format!("{room}.log"));
         let log = log.insert(create_private(&path).with_context(|| path.display().to_string())?);
@@ -94,9 +97,10 @@ fn once(
             stop: &stop,
         };
         startable(&owner)?;
-        let ready = tree::ready(&dirs.data, &owner, &activity, log)?;
+        let ready = made.insert(tree::Ready::new(&dirs.data, &owner, id)?);
+        ready.make()?;
         let env = env(&owner.env, tree::env(&dirs.data, room)?);
-        let (how, exit) = match run.command(&owner, &ready, env, log)? {
+        let (how, exit) = match run.command(&owner, ready, env, log)? {
             Ended::Exited(Some(0)) => {
                 // Only what the run was started for: a post may share its second with one listed.
                 let left = waiting(vault, &dirs.data, &owner, &machine)?;
@@ -107,21 +111,22 @@ fn once(
             Ended::TimedOut => (How::TimedOut, None),
             Ended::Stopped => (How::Failed, None),
         };
-        let mut found = tree::restore(&ready)?;
-        if found.is_empty() {
-            found = tree::protected_changes(&ready)?;
-        }
-        if !found.is_empty() {
-            tree::undo(&ready)?;
-            writeln!(log, "blocked, undone: {}", found.join(", "))?;
-            return Ok((How::Blocked, exit));
-        }
-        let tip = tree::passed(&ready, &activity)?;
-        if matches!(how, How::Done | How::Unseen) && !tree::bring_back(&ready, &tip)? {
-            activity.kept(id, &ready.copy.to_string_lossy(), super::bytes(&ready.copy))?;
+        match tree::judge(ready)? {
+            Judged::Blocked(why) => {
+                writeln!(log, "blocked: {why}")?;
+                return Ok((How::Blocked, exit));
+            }
+            Judged::Tip(tip) if matches!(how, How::Done | How::Unseen) => {
+                keep = !tree::bring_back(ready, &tip)?;
+            }
+            Judged::Tip(_) | Judged::Nothing => {}
         }
         Ok((how, exit))
     });
+    let cleaned = made.map_or(Ok(()), |r| {
+        tree::finish(&r, keep, &activity, id, log.as_mut())
+    });
+    let ran = ran.and_then(|done| cleaned.map(|()| done));
     // A failure goes in the log when there is one, and to the caller when there is not.
     let (how, exit, unsaid) = match ran {
         Ok((how, exit)) => (how, exit, None),

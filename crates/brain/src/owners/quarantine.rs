@@ -18,7 +18,6 @@ use crate::room::check_room;
 /// objects of the copy's `owner/<room>` and the ref itself. The tip it returns is the copy's own
 /// word and is checked by nothing here: `None` when the copy has no such branch. The bare
 /// repository must not exist; an error leaves it behind, part made, for the caller to delete.
-#[cfg_attr(not(test), expect(dead_code, reason = "the run's flow calls it next"))]
 pub fn bring_objects(
     path: &OsStr,
     person_repo: &Path,
@@ -712,7 +711,7 @@ pub(super) mod tests {
         let filler = "#".repeat(1 << 20);
         let text = (0..9).map(|_| format!("{filler}\n")).collect::<String>();
         put(&f.copy, ".git/packed-refs", &text);
-        fs::remove_file(f.copy.join(".git/refs/heads/owner/app")).unwrap();
+        remove(&f.copy.join(".git/refs/heads/owner/app")).unwrap();
         let err = f.bring(&f.bare("run.git")).unwrap_err().to_string();
         assert!(err.contains("larger than any list"), "{err}");
     }
@@ -720,7 +719,7 @@ pub(super) mod tests {
     #[test]
     fn a_packed_refs_that_is_a_link_is_refused() {
         let f = Fixture::new();
-        fs::remove_file(f.copy.join(".git/refs/heads/owner/app")).unwrap();
+        remove(&f.copy.join(".git/refs/heads/owner/app")).unwrap();
         put(
             f.dir.path(),
             "elsewhere",
@@ -740,7 +739,14 @@ pub(super) mod tests {
     fn a_dot_git_that_is_a_link_is_refused() {
         let f = Fixture::new();
         let moved = f.dir.path().join("git-moved");
-        fs::rename(f.copy.join(".git"), &moved).unwrap();
+        assert!(
+            Command::new("mv")
+                .arg(f.copy.join(".git"))
+                .arg(&moved)
+                .status()
+                .unwrap()
+                .success()
+        );
         if !link(&moved, &f.copy.join(".git")) {
             return;
         }
@@ -752,7 +758,7 @@ pub(super) mod tests {
     fn a_fifo_as_the_ref_is_refused_unread() {
         let f = Fixture::new();
         let at = f.copy.join(".git/refs/heads/owner/app");
-        fs::remove_file(&at).unwrap();
+        remove(&at).unwrap();
         let made = Command::new("mkfifo")
             .arg(&at)
             .status()

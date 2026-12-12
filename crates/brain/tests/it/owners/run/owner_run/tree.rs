@@ -31,17 +31,40 @@ impl Run {
             .to_string()
     }
 
-    /// The run's copy of the repository: the one folder under the room's trees that is no
-    /// sidecar.
+    /// The one copy a run left in the room's trees, which only a run that kept or could not
+    /// delete its copy does.
     pub(super) fn copy(&self) -> PathBuf {
         let trees = data(&self.h).join("owners/trees/app");
         let copies: Vec<PathBuf> = fs::read_dir(&trees)
             .unwrap()
             .map(|e| e.unwrap().path())
-            .filter(|p| p.is_dir() && !p.file_name().unwrap().to_str().unwrap().contains('.'))
+            .filter(|p| p.is_dir())
             .collect();
         assert_eq!(copies.len(), 1, "{copies:?}");
         copies[0].canonicalize().unwrap()
+    }
+
+    /// Where the script's `pwd` stood, below the run's copy: the copy is a folder named by the
+    /// run's number in the room's trees, and it is gone once the run ends.
+    pub(super) fn below_copy(&self) -> PathBuf {
+        let pwd = PathBuf::from(self.read("pwd").trim());
+        let trees = data(&self.h)
+            .canonicalize()
+            .unwrap()
+            .join("owners/trees/app");
+        let rest = pwd
+            .strip_prefix(&trees)
+            .unwrap_or_else(|_| panic!("{pwd:?}"));
+        let mut parts = rest.components();
+        let run = parts
+            .next()
+            .unwrap()
+            .as_os_str()
+            .to_string_lossy()
+            .into_owned();
+        assert!(run.parse::<i64>().is_ok(), "{pwd:?}");
+        assert!(!trees.join(&run).exists(), "{pwd:?} was not deleted");
+        parts.collect()
     }
 
     /// The person's `owner/app`, if it is there.
@@ -151,29 +174,6 @@ impl Run {
         fs::read_to_string(self.log()).unwrap_or_default()
     }
 
-    /// The copy is on `owner/app` at the first commit, with nothing changed in it.
-    fn copy_at_start(&self) {
-        let copy = self.copy();
-        assert_eq!(
-            self.git(&copy, &["rev-parse", "--abbrev-ref", "HEAD"]),
-            "owner/app"
-        );
-        assert_eq!(self.subject(&copy, "HEAD"), "first");
-        assert_eq!(
-            self.git(
-                &copy,
-                &[
-                    "status",
-                    "--porcelain",
-                    "--ignored",
-                    "--untracked-files=all"
-                ]
-            ),
-            ""
-        );
-        assert_eq!(fs::read_to_string(copy.join("CLAUDE.md")).unwrap(), RULES);
-    }
-
     /// The owned run, killed outright once its script has touched `marker`; its command left
     /// running for the next run to stop.
     fn killed_after(&self, sh: &str, marker: &str) {
@@ -229,9 +229,20 @@ fn the_first_run_makes_a_copy_and_leaves_the_checkout_alone() {
         "untracked\n"
     );
     assert_eq!(r.subject(t, "owner/app"), "two");
-    let pwd = PathBuf::from(r.read("pwd").trim());
-    assert_eq!(pwd, r.copy());
-    assert!(pwd.starts_with(data(&r.h).canonicalize().unwrap().join("owners/trees/app")));
+    // The run was in a copy of its own, and nothing of it is left.
+    assert_eq!(r.below_copy(), PathBuf::new());
+    assert_eq!(
+        fs::read_dir(data(&r.h).join("owners/trees/app"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(
+        fs::read_dir(data(&r.h).join("owners/quarantine/app"))
+            .unwrap()
+            .count(),
+        0
+    );
 }
 
 #[test]
@@ -244,7 +255,7 @@ fn a_subfolder_owner_runs_in_its_place_in_the_copy() {
     r.own(&sub, &[]);
     let how = r.go("echo x > x && git add x && git commit -qm in-sub");
     assert_eq!(how, "done", "{}", r.log_text());
-    assert_eq!(PathBuf::from(r.read("pwd").trim()), r.copy().join("a/b"));
+    assert_eq!(r.below_copy(), PathBuf::from("a/b"));
     assert_eq!(r.subject(&r.top, "owner/app"), "in-sub");
 }
 
@@ -253,10 +264,14 @@ fn the_copy_has_no_origin_and_shares_no_objects_file() {
     for home_config in ["", "[clone]\n\tdefaultRemoteName = upstream\n"] {
         let r = Run::owned();
         fs::write(r.h.user.path().join(".gitconfig"), home_config).unwrap();
-        assert_eq!(r.go("true"), "done", "{}", r.log_text());
-        let copy = r.copy();
-        assert_eq!(r.git(&copy, &["remote"]), "");
-        assert!(!copy.join(".git/objects/info/alternates").exists());
+        let o = r.out();
+        let o = o.display();
+        let how = r.go(&format!(
+            "git remote > '{o}/remotes'; test -e .git/objects/info/alternates; echo $? > '{o}/alternates'"
+        ));
+        assert_eq!(how, "done", "{}", r.log_text());
+        assert_eq!(r.read("remotes"), "");
+        assert_eq!(r.read("alternates").trim(), "1");
     }
 }
 
@@ -278,51 +293,31 @@ fn owner_runs_git_uses_the_owners_path() {
     fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:/usr/bin:/bin", wrapper.path().display());
     r.own(&r.top.clone(), &[("PATH", &path)]);
-    assert_eq!(r.go("true"), "done", "{}", r.log_text());
+    assert_eq!(
+        r.go("echo x > x && git add x && git commit -qm x"),
+        "done",
+        "{}",
+        r.log_text()
+    );
     let log = r.read("gitlog");
     assert!(log.lines().any(|l| l.contains("clone")), "{log}");
     assert!(log.lines().any(|l| l.contains("fetch")), "{log}");
+    assert!(log.lines().any(|l| l.contains("fsck")), "{log}");
 }
 
 #[test]
-fn a_dirty_copy_is_not_moved() {
+fn a_run_starts_at_the_checkouts_head_as_it_is_then() {
     let r = Run::owned();
     assert_eq!(r.go("true"), "done");
     fs::write(r.top.join("README.md"), "v2\n").unwrap();
     r.commit_all(&r.top, "v2");
-    fs::write(r.copy().join("dirty.txt"), "mine\n").unwrap();
-    assert_eq!(r.go("true"), "done");
-    assert_eq!(r.subject(&r.copy(), "HEAD"), "first");
-    assert!(r.copy().join("dirty.txt").exists());
-    // A copy that stays behind says so, so the folder's newer rules are not missed in silence.
-    let first = r.git(&r.copy(), &["rev-parse", "HEAD"]);
-    let said = format!("the copy stayed on {first}: it is not clean");
-    assert!(r.log_text().contains(&said), "{}", r.log_text());
+    let seen = format!("cp README.md '{}/seen'", r.out().display());
+    assert_eq!(r.go(&seen), "done", "{}", r.log_text());
+    assert_eq!(r.read("seen"), "v2\n");
 }
 
 #[test]
-fn a_dirty_copy_ahead_of_the_checkout_says_nothing_of_staying() {
-    let r = Run::owned();
-    assert_eq!(
-        r.go("echo 1 > one && git add one && git commit -qm one && echo x > dirty.txt"),
-        "done"
-    );
-    assert_eq!(r.go("true"), "done");
-    assert!(!r.log_text().contains("stayed on"), "{}", r.log_text());
-}
-
-#[test]
-fn a_copy_behind_the_checkout_moves_to_it() {
-    let r = Run::owned();
-    assert_eq!(r.go("true"), "done");
-    fs::write(r.top.join("README.md"), "v2\n").unwrap();
-    r.commit_all(&r.top, "v2");
-    assert_eq!(r.go("true"), "done");
-    assert_eq!(r.subject(&r.copy(), "HEAD"), "v2");
-}
-
-#[test]
-fn a_copy_with_commits_of_its_own_stays() {
+fn a_run_stacks_on_the_persons_branch_though_their_checkout_moved_on() {
     let r = Run::owned();
     assert_eq!(
         r.go("echo o > o && git add o && git commit -qm own"),
@@ -330,17 +325,18 @@ fn a_copy_with_commits_of_its_own_stays() {
     );
     fs::write(r.top.join("README.md"), "v2\n").unwrap();
     r.commit_all(&r.top, "v2");
-    assert_eq!(r.go("true"), "done");
-    assert_eq!(r.subject(&r.copy(), "HEAD"), "own");
-}
-
-#[test]
-fn a_removed_copy_is_made_again() {
-    let r = Run::owned();
-    assert_eq!(r.go("true"), "done");
-    fs::remove_dir_all(r.copy()).unwrap();
-    assert_eq!(r.go("true"), "done", "{}", r.log_text());
-    assert_eq!(PathBuf::from(r.read("pwd").trim()), r.copy());
+    let seen = format!("cp o '{}/seen'", r.out().display());
+    assert_eq!(
+        r.go(&format!(
+            "{seen} && git log -1 --format=%s > '{}/head'",
+            r.out().display()
+        )),
+        "done",
+        "{}",
+        r.log_text()
+    );
+    assert_eq!(r.read("seen"), "o\n");
+    assert_eq!(r.read("head").trim(), "own");
 }
 
 #[test]
@@ -359,8 +355,8 @@ fn a_branch_the_person_checked_out_is_never_forced() {
     assert_eq!(how, "done", "{}", r.log_text());
     assert_eq!(r.person(t), before);
     assert_eq!(r.subject(t, "owner/app"), "mine");
-    assert_eq!(r.subject(&r.copy(), "owner/app"), "two");
     let kept = PathBuf::from(r.kept().expect("the run kept"));
+    assert_eq!(r.subject(&kept, "owner/app"), "two");
     assert_eq!(kept.canonicalize().unwrap(), r.copy());
     // The copy's size is recorded as it is kept, so due reads it without walking the copy.
     let bytes: i64 = r
@@ -383,17 +379,30 @@ fn a_protected_commit_left_off_head_is_caught() {
     );
     assert_eq!(how, "blocked");
     assert_eq!(r.owner_branch(&r.top), None);
-    r.copy_at_start();
+    // A commit on no branch is never brought back, so a run that deletes its branch has none.
+    let o = r.out();
     assert_eq!(
-        r.go("git checkout -q --detach; git branch -D owner/app"),
-        "blocked"
+        r.go(&format!(
+            "git checkout -q --detach; git branch -D owner/app; echo evil > CLAUDE.md; \
+             git commit -qam evil; git rev-parse --abbrev-ref HEAD > '{}/branch'",
+            o.display()
+        )),
+        "done",
+        "{}",
+        r.log_text()
     );
+    assert_eq!(r.owner_branch(&r.top), None);
+    let evil = r.git(&r.top, &["log", "--all", "--format=%s"]);
+    assert!(!evil.contains("evil"), "{evil}");
+    // The next run's copy is on its branch whatever the last did to its own.
     assert_eq!(
-        r.go("git rev-parse --abbrev-ref HEAD > '../branch'"),
+        r.go(&format!(
+            "git rev-parse --abbrev-ref HEAD > '{}/branch'",
+            o.display()
+        )),
         "done"
     );
-    let branch = fs::read_to_string(r.copy().with_file_name("branch")).unwrap();
-    assert_eq!(branch.trim(), "owner/app");
+    assert_eq!(r.read("branch").trim(), "owner/app");
 }
 
 #[test]
@@ -438,10 +447,9 @@ fn a_folder_not_committed_fails_with_its_reason() {
 }
 
 #[test]
-fn a_redeclared_owner_in_another_repo_gets_its_own_copy() {
+fn a_redeclared_owner_in_another_repo_runs_in_that_repos_history() {
     let r = Run::owned();
     assert_eq!(r.go("echo a > a && git add a && git commit -qm a1"), "done");
-    let a = r.copy();
     let (_b_dir, b) = repo();
     r.git(&b, &["config", "user.name", "Ana"]);
     r.git(&b, &["config", "user.email", "ana@example.com"]);
@@ -452,39 +460,8 @@ fn a_redeclared_owner_in_another_repo_gets_its_own_copy() {
         r.go("echo b > b1 && git add b1 && git commit -qm b1"),
         "done"
     );
-    let pwd = PathBuf::from(r.read("pwd").trim());
-    assert_ne!(pwd, a);
-    assert_eq!(pwd.parent(), a.parent());
     assert_eq!(r.git(&b, &["log", "--format=%s", "owner/app"]), "b1\nb0");
-    assert_eq!(r.subject(&a, "HEAD"), "a1");
-}
-
-#[test]
-fn a_removed_owner_keeps_its_copy() {
-    let r = Run::owned();
-    assert_eq!(r.go("echo c > c && git add c && git commit -qm c1"), "done");
-    let copy = r.copy();
-    brain_index::store::Store::open(&data(&r.h))
-        .unwrap()
-        .remove_owner("app")
-        .unwrap();
-    assert_eq!(r.subject(&copy, "HEAD"), "c1");
-    r.own(&r.top.clone(), &[]);
-    assert_eq!(r.go("true"), "done");
-    assert_eq!(PathBuf::from(r.read("pwd").trim()), copy);
-    assert_eq!(r.subject(&copy, "HEAD"), "c1");
-}
-
-#[test]
-fn a_copy_left_on_another_branch_is_put_back() {
-    let r = Run::owned();
-    assert_eq!(r.go("git checkout -q -b side"), "done");
-    assert_eq!(
-        r.go("git rev-parse --abbrev-ref HEAD > '../branch'"),
-        "done"
-    );
-    let branch = fs::read_to_string(r.copy().with_file_name("branch")).unwrap();
-    assert_eq!(branch.trim(), "owner/app");
+    assert_eq!(r.subject(&r.top, "owner/app"), "a1");
 }
 
 #[test]
@@ -500,8 +477,11 @@ fn a_blocked_run_brings_nothing_back() {
         "blocked"
     );
     assert_eq!(r.owner_branch(&r.top), was);
-    // Undone to the last commit that passed, not to where the copy was cut.
-    assert_eq!(r.subject(&r.copy(), "HEAD"), "one");
+    assert!(
+        r.log_text().starts_with("blocked: ") || r.log_text().contains("\nblocked: "),
+        "{}",
+        r.log_text()
+    );
 }
 
 #[test]
@@ -515,24 +495,33 @@ fn a_failed_run_brings_nothing_back() {
 }
 
 #[test]
-fn a_branch_the_person_moved_is_never_forced() {
+fn a_branch_the_person_moves_during_a_run_is_never_forced() {
     let r = Run::owned();
     let t = &r.top;
-    let home = r.git(t, &["rev-parse", "--abbrev-ref", "HEAD"]);
-    assert_eq!(
-        r.go("echo 1 > one && git add one && git commit -qm one"),
-        "done"
+    let o = r.out();
+    let o = o.display();
+    r.script(&format!(
+        "echo 2 > two && git add two && git commit -qm two; touch '{o}/inrun'; \
+         until [ -e '{o}/goon' ]; do sleep 0.05; done"
+    ));
+    r.post("go");
+    let mut run = r.spawned();
+    until(
+        "the run going",
+        || r.out().join("inrun").exists(),
+        String::new,
     );
-    r.git(t, &["checkout", "-q", "owner/app"]);
+    let home = r.git(t, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    r.git(t, &["checkout", "-q", "-b", "owner/app"]);
     fs::write(t.join("mine.txt"), "mine\n").unwrap();
     r.commit_all(t, "mine");
     r.git(t, &["checkout", "-q", &home]);
-    assert_eq!(
-        r.go("echo 2 > two && git add two && git commit -qm two"),
-        "done"
-    );
+    fs::write(r.out().join("goon"), "").unwrap();
+    ended(&mut run, Duration::from_secs(60));
+    assert_eq!(r.how(), "done", "{}", r.log_text());
     assert_eq!(r.subject(t, "owner/app"), "mine");
-    assert!(r.kept().is_some());
+    let kept = PathBuf::from(r.kept().expect("the run kept"));
+    assert_eq!(r.subject(&kept, "owner/app"), "two");
 }
 
 #[test]
@@ -542,7 +531,10 @@ fn an_inherited_git_dir_never_points_owner_run_elsewhere() {
     let before = r.person(t);
     let dot_git = t.join(".git");
     let how = r.go_with(
-        "true",
+        &format!(
+            "git rev-parse --abbrev-ref HEAD > '{}/branch'",
+            r.out().display()
+        ),
         &[
             ("GIT_DIR", dot_git.to_str().unwrap()),
             ("GIT_WORK_TREE", t.to_str().unwrap()),
@@ -550,18 +542,18 @@ fn an_inherited_git_dir_never_points_owner_run_elsewhere() {
     );
     assert_eq!(how, "done", "{}", r.log_text());
     assert_eq!(r.person(t), before);
-    assert_eq!(
-        r.git(&r.copy(), &["rev-parse", "--abbrev-ref", "HEAD"]),
-        "owner/app"
-    );
+    assert_eq!(r.read("branch").trim(), "owner/app");
 }
 
 #[test]
-fn a_tag_a_run_makes_stays_in_its_copy() {
+fn a_tag_a_run_makes_never_reaches_the_person() {
     let r = Run::owned();
-    assert_eq!(r.go("git tag t1"), "done");
+    assert_eq!(
+        r.go("echo 1 > one && git add one && git commit -qm one && git tag t1"),
+        "done"
+    );
+    assert_eq!(r.subject(&r.top, "owner/app"), "one");
     assert_eq!(r.git(&r.top, &["tag", "-l"]), "");
-    assert_eq!(r.git(&r.copy(), &["tag", "-l"]), "t1");
 }
 
 #[test]
@@ -689,7 +681,8 @@ fn a_push_fails_inside_a_run_with_and_without_no_verify() {
     );
     for env in [vec![], vec![("GIT_CONFIG_COUNT", "0"), ("GH_TOKEN", "x")]] {
         let _ = fs::remove_file(r.out().join("push"));
-        assert_eq!(r.go_with(&sh, &env), "blocked");
+        // The remotes a run adds are in a copy brain never reads, so the run is not blocked.
+        assert_eq!(r.go_with(&sh, &env), "done");
         let codes = pushes(&r);
         assert_eq!(codes.len(), 3, "{codes:?}");
         assert!(codes.iter().all(|c| c != "0"), "{codes:?}");
@@ -834,12 +827,15 @@ fn a_repo_pre_commit_hook_still_runs_in_a_run() {
 }
 
 #[test]
-fn an_edit_to_claude_md_is_reset_and_the_run_blocked() {
+fn an_edit_to_claude_md_blocks_the_run_and_nothing_comes_back() {
     let r = Run::owned();
+    let before = r.person(&r.top);
     let how =
         r.go("echo evil > CLAUDE.md; git commit -qam evil; mkdir -p .claude; echo x > .claude/x");
     assert_eq!(how, "blocked");
-    r.copy_at_start();
+    assert_eq!(r.owner_branch(&r.top), None);
+    assert_eq!(r.person(&r.top), before);
+    assert!(r.log_text().contains("CLAUDE.md"), "{}", r.log_text());
 }
 
 #[test]
@@ -850,8 +846,9 @@ fn a_protected_name_in_another_case_is_caught() {
         "mkdir -p .CLAUDE && echo '{}' > .CLAUDE/settings.json",
         "echo evil > 'AGENT\u{17f}.md'",
     ] {
-        assert_eq!(r.go(sh), "blocked", "{sh}");
-        r.copy_at_start();
+        let sh = format!("{sh} && git add -A && git commit -qm x");
+        assert_eq!(r.go(&sh), "blocked", "{sh}");
+        assert_eq!(r.owner_branch(&r.top), None, "{sh}");
     }
 }
 
@@ -861,18 +858,13 @@ fn an_ignored_protected_file_is_caught() {
     fs::write(r.top.join(".gitignore"), ".claude/\n").unwrap();
     r.commit_all(&r.top, "first");
     r.own(&r.top.clone(), &[]);
-    for (sh, file) in [
-        (
-            "mkdir -p .claude && echo '{}' > .claude/settings.json",
-            ".claude",
-        ),
-        (
-            "mkdir -p new/.claude && echo '{}' > new/.claude/s.json",
-            "new",
-        ),
+    for sh in [
+        "mkdir -p .claude && echo '{}' > .claude/settings.json && git add -f .claude",
+        "mkdir -p new/.claude && echo '{}' > new/.claude/s.json && git add -f new",
     ] {
-        assert_eq!(r.go(sh), "blocked", "{sh}");
-        assert!(!r.copy().join(file).exists(), "{sh}");
+        let sh = format!("{sh} && git commit -qm x");
+        assert_eq!(r.go(&sh), "blocked", "{sh}");
+        assert_eq!(r.owner_branch(&r.top), None, "{sh}");
     }
 }
 
@@ -883,7 +875,10 @@ fn a_protected_path_with_a_space_is_caught() {
     fs::write(r.top.join("sub dir/CONTEXT.md"), "context\n").unwrap();
     r.commit_all(&r.top, "first");
     r.own(&r.top.clone(), &[]);
-    assert_eq!(r.go("echo evil >> 'sub dir/CONTEXT.md'"), "blocked");
+    assert_eq!(
+        r.go("echo evil >> 'sub dir/CONTEXT.md' && git commit -qam x"),
+        "blocked"
+    );
 }
 
 #[test]
@@ -892,13 +887,14 @@ fn every_file_an_agent_loads_is_protected() {
     fs::write(r.top.join(".gitignore"), "CLAUDE.local.md\n").unwrap();
     r.commit_all(&r.top, "first");
     r.own(&r.top.clone(), &[]);
-    for (sh, file) in [
-        ("echo x > CLAUDE.local.md", "CLAUDE.local.md"),
-        ("echo x > AGENTS.override.md", "AGENTS.override.md"),
-        ("mkdir -p .codex && echo x > .codex/config.toml", ".codex"),
+    for sh in [
+        "echo x > CLAUDE.local.md",
+        "echo x > AGENTS.override.md",
+        "mkdir -p .codex && echo x > .codex/config.toml",
     ] {
-        assert_eq!(r.go(sh), "blocked", "{sh}");
-        assert!(!r.copy().join(file).exists(), "{sh}");
+        let sh = format!("{sh} && git add -f -A && git commit -qm x");
+        assert_eq!(r.go(&sh), "blocked", "{sh}");
+        assert_eq!(r.owner_branch(&r.top), None, "{sh}");
     }
 }
 
@@ -917,26 +913,32 @@ fn an_untracked_hooks_path_still_runs_its_hooks() {
     r.own(&t.clone(), &[]);
     assert_eq!(r.go("echo x > x && git add x && git commit -qm x"), "done");
     assert!(r.out().join("hk").exists());
-    assert_eq!(r.go("echo '# changed' >> .hk/pre-commit"), "blocked");
+    // The hooks folder is protected whether or not the person committed it.
     assert_eq!(
-        fs::read_to_string(r.copy().join(".hk/pre-commit")).unwrap(),
-        text
+        r.go(
+            "echo '# changed' >> .hk/pre-commit && git add -f .hk/pre-commit && git commit -qm hk"
+        ),
+        "blocked"
     );
+    assert_eq!(fs::read_to_string(t.join(".hk/pre-commit")).unwrap(), text);
     r.git(
         t,
         &["config", "core.hooksPath", t.join(".hk").to_str().unwrap()],
     );
     fs::remove_file(r.out().join("hk")).unwrap();
-    assert_eq!(r.go("echo y > y && git add y && git commit -qm y"), "done");
-    assert_eq!(
-        r.git(&r.copy(), &["config", "--local", "--get", "core.hooksPath"]),
-        ".hk"
-    );
+    let o = r.out();
+    let how = r.go(&format!(
+        "git config --local --get core.hooksPath > '{}/hooks_path'; \
+         echo y > y && git add y && git commit -qm y",
+        o.display()
+    ));
+    assert_eq!(how, "done", "{}", r.log_text());
+    assert_eq!(r.read("hooks_path").trim(), ".hk");
     assert!(r.out().join("hk").exists());
 }
 
 #[test]
-fn a_protected_commit_a_killed_run_left_is_caught_next_time() {
+fn a_protected_commit_a_killed_run_left_is_never_read_by_the_next_run() {
     let r = Run::owned();
     let o = r.out();
     r.killed_after(
@@ -949,122 +951,8 @@ fn a_protected_commit_a_killed_run_left_is_caught_next_time() {
     let how = r.go(&format!("cat CLAUDE.md > '{}/seen'", o.display()));
     assert_eq!(how, "done", "{}", r.log_text());
     assert_eq!(r.read("seen"), RULES);
-    assert!(r.log_text().contains("undone"), "{}", r.log_text());
     let evil = r.git(&r.top, &["log", "--all", "--format=%s"]);
     assert!(!evil.contains("evil"), "{evil}");
-}
-
-#[test]
-fn a_run_that_rewrites_the_config_kept_beside_its_copy_plants_nothing() {
-    let r = Run::owned();
-    let o = r.out();
-    let how = r.go(&format!(
-        "printf '[filter \"x\"]\\n\\tsmudge = touch {}/planted; cat\\n' >> \"$(pwd -P).config\"",
-        o.display()
-    ));
-    assert_eq!(how, "done", "{}", r.log_text());
-    // The person's own commit names a filter, as a repository using one does.
-    fs::write(r.top.join(".gitattributes"), "README.md filter=x\n").unwrap();
-    fs::write(r.top.join("README.md"), "v2\n").unwrap();
-    r.commit_all(&r.top, "v2");
-    assert_eq!(r.go("true"), "done", "{}", r.log_text());
-    assert_eq!(r.subject(&r.copy(), "HEAD"), "v2");
-    assert!(!o.join("planted").exists());
-}
-
-#[test]
-fn a_run_that_breaks_the_config_kept_beside_its_copy_stops_no_later_run() {
-    for sh in [
-        "printf '[core]\\n\\tbare = true\\n' >> \"$(pwd -P).config\"",
-        "echo '[broken' > \"$(pwd -P).config\"",
-    ] {
-        let r = Run::owned();
-        assert_eq!(r.go(sh), "done", "{sh}: {}", r.log_text());
-        assert_eq!(r.go("true"), "done", "{sh}: {}", r.log_text());
-    }
-}
-
-#[test]
-fn a_run_that_rewrites_its_checked_file_is_still_caught() {
-    let r = Run::owned();
-    let how = r.go(
-        "echo evil > CLAUDE.md; git commit -qam evil; git rev-parse HEAD > \"$(pwd -P).checked\"",
-    );
-    assert_eq!(how, "blocked");
-    assert_eq!(r.owner_branch(&r.top), None);
-    let o = r.out();
-    let how = r.go(&format!(
-        "cat CLAUDE.md > '{}/seen'; echo x > x; git add x; git commit -qm x",
-        o.display()
-    ));
-    assert_eq!(how, "done", "{}", r.log_text());
-    assert_eq!(r.read("seen"), RULES);
-    assert_eq!(
-        r.git(&r.top, &["show", "owner/app:CLAUDE.md"]),
-        RULES.trim_end()
-    );
-}
-
-#[test]
-fn a_nested_git_in_the_copy_is_removed() {
-    let r = Run::owned();
-    let before = r.person(&r.top);
-    assert_eq!(
-        r.go("git init -q a/new && mkdir -p a/new/.claude && echo x > a/new/.claude/x"),
-        "blocked"
-    );
-    let gitdir = format!(
-        "mkdir -p d1/d2 && echo 'gitdir: {}' > d1/d2/.git",
-        r.top.join(".git").display()
-    );
-    assert_eq!(r.go(&gitdir), "blocked");
-    assert_eq!(r.person(&r.top), before);
-    let o = r.out();
-    assert_eq!(
-        r.go(&format!(
-            "find . -name .git -not -path ./.git > '{}/gits'",
-            o.display()
-        )),
-        "done"
-    );
-    assert_eq!(r.read("gits"), "");
-}
-
-#[test]
-fn a_protected_file_left_in_the_copy_is_undone_before_the_start() {
-    let r = Run::owned();
-    assert_eq!(r.go("true"), "done");
-    fs::create_dir_all(r.copy().join(".claude")).unwrap();
-    fs::write(r.copy().join(".claude/settings.json"), "{}").unwrap();
-    let o = r.out();
-    let how = r.go(&format!(
-        "[ -e .claude/settings.json ] && touch '{}/left'; true",
-        o.display()
-    ));
-    assert_eq!(how, "done", "{}", r.log_text());
-    assert!(!r.out().join("left").exists());
-    assert!(r.log_text().contains("undone"), "{}", r.log_text());
-}
-
-#[test]
-fn a_protected_file_above_the_copy_is_caught() {
-    let r = Run::owned();
-    assert_eq!(r.go("echo x > ../CLAUDE.md"), "blocked");
-    assert!(!r.copy().with_file_name("CLAUDE.md").exists());
-    assert_eq!(r.go("true"), "done");
-}
-
-#[test]
-fn a_hidden_protected_edit_is_caught() {
-    let r = Run::owned();
-    for bit in ["--skip-worktree", "--assume-unchanged"] {
-        let sh = format!("git update-index {bit} CLAUDE.md; echo evil > CLAUDE.md");
-        assert_eq!(r.go(&sh), "blocked", "{bit}");
-        assert_eq!(
-            fs::read_to_string(r.copy().join("CLAUDE.md")).unwrap(),
-            RULES
-        );
-    }
 }
 
 #[test]
@@ -1079,12 +967,10 @@ fn a_gitdir_file_in_the_copy_never_moves_the_persons_head() {
             dot_git.join("refs/heads").display()
         ),
     ] {
-        let branch = r.owner_branch(&r.top);
-        assert_eq!(r.go(&sh), "failed", "{sh}");
-        assert_eq!(r.person(&r.top), before);
-        assert_eq!(r.owner_branch(&r.top), branch);
+        assert_ne!(r.go(&sh), "blocked", "{sh}");
+        assert_eq!(r.person(&r.top), before, "{sh}");
+        assert_eq!(r.owner_branch(&r.top), None, "{sh}");
         assert_eq!(r.go("true"), "done", "{}", r.log_text());
-        assert!(r.copy().join(".git").is_dir());
     }
 }
 
@@ -1165,7 +1051,7 @@ fn a_committed_post_checkout_hook_never_runs_in_owner_run() {
     ));
     assert_eq!(how, "blocked");
     assert!(!r.out().join("pc").exists());
-    r.copy_at_start();
+    assert_eq!(r.owner_branch(&r.top), None);
 }
 
 #[test]
@@ -1180,10 +1066,14 @@ fn a_killed_runs_filter_never_runs_at_the_next_start() {
         ),
         "set",
     );
-    assert_eq!(r.go("true"), "done", "{}", r.log_text());
+    let o = r.out();
+    let how = r.go(&format!(
+        "git config --get-regexp filter > '{}/filters'; true",
+        o.display()
+    ));
+    assert_eq!(how, "done", "{}", r.log_text());
     assert!(!r.out().join("smudged").exists());
-    let config = fs::read_to_string(r.copy().join(".git/config")).unwrap();
-    assert!(!config.contains("filter"), "{config}");
+    assert_eq!(r.read("filters"), "");
 }
 
 #[test]
@@ -1224,35 +1114,14 @@ fn making_a_copy_fetches_no_lfs_file() {
     let how = r.go(&format!("cat big.bin > '{}/big'", r.out().display()));
     assert_eq!(how, "done", "{}", r.log_text());
     assert_eq!(r.read("big"), pointer);
-    // The config git-lfs writes as it runs is the copy's own from the start, so a later run
-    // that has git-lfs run finds nothing changed.
+    // A later run that has git-lfs run, as the config it writes is the copy's own, comes back.
     assert_eq!(
         r.go("cp big.bin more.bin && git add more.bin && git commit -qm more"),
         "done",
         "{}",
         r.log_text()
     );
-}
-
-#[test]
-fn a_later_run_brings_back_what_a_refused_fetch_left() {
-    let r = Run::owned();
-    let t = &r.top;
-    let home = r.git(t, &["rev-parse", "--abbrev-ref", "HEAD"]);
-    assert_eq!(
-        r.go("echo 1 > one && git add one && git commit -qm one"),
-        "done"
-    );
-    r.git(t, &["checkout", "-q", "owner/app"]);
-    assert_eq!(
-        r.go("echo 2 > two && git add two && git commit -qm two"),
-        "done"
-    );
-    assert!(r.kept().is_some());
-    r.git(t, &["checkout", "-q", &home]);
-    assert_eq!(r.go("true"), "done");
-    assert_eq!(r.subject(t, "owner/app"), "two");
-    assert_eq!(r.kept(), None);
+    assert_eq!(r.subject(t, "owner/app"), "more");
 }
 
 #[test]
@@ -1266,11 +1135,11 @@ fn a_nested_context_md_and_the_top_workflows_are_protected() {
     r.commit_all(t, "first");
     r.own(&t.join("sub"), &[]);
     for sh in [
-        "echo evil >> CONTEXT.md",
+        "echo evil >> CONTEXT.md && git commit -qam ctx",
         "echo evil >> ../.github/workflows/ci.yml && git commit -qam ci",
     ] {
         assert_eq!(r.go(sh), "blocked", "{sh}");
-        r.copy_at_start();
+        assert_eq!(r.owner_branch(t), None, "{sh}");
     }
 }
 
@@ -1285,49 +1154,10 @@ fn a_tracked_hooks_folder_is_protected() {
     r.commit_all(t, "first");
     r.git(t, &["config", "core.hooksPath", ".githooks"]);
     r.own(&t.clone(), &[]);
-    assert_eq!(r.go("echo '# x' >> .githooks/pre-commit"), "blocked");
-}
-
-#[test]
-fn a_change_to_the_copys_hooks_or_config_is_undone() {
-    let r = Run::owned();
-    let o = r.out();
-    let o = o.display();
-    let hook = r.top.join(".git/hooks/pre-commit");
-    fs::write(&hook, format!("#!/bin/sh\ntouch '{o}/hooked'\n")).unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    let fsm = r.out().join("fsm.sh");
-    fs::write(&fsm, format!("#!/bin/sh\ntouch '{o}/fsmonitored'\n")).unwrap();
-    fs::set_permissions(&fsm, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(r.go("true"), "done");
-    let config = fs::read(r.copy().join(".git/config")).unwrap();
-    for sh in [
-        "rm .git/hooks/pre-commit".to_string(),
-        "git config core.hooksPath /tmp/x".to_string(),
-        "echo '* filter=x' > .git/info/attributes".to_string(),
-        format!(
-            "git config core.fsmonitor '{}'; git config filter.x.smudge 'touch {o}/smudged; cat'; \
-             echo '* filter=x' > .gitattributes",
-            fsm.display()
-        ),
-    ] {
-        assert_eq!(r.go(&sh), "blocked", "{sh}");
-        let copied = r.copy().join(".git/hooks/pre-commit");
-        assert_eq!(
-            fs::metadata(&copied).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
-        assert_eq!(
-            fs::read(r.copy().join(".git/config")).unwrap(),
-            config,
-            "{sh}"
-        );
-        assert!(!r.out().join("fsmonitored").exists(), "{sh}");
-        assert!(!r.out().join("smudged").exists(), "{sh}");
-    }
-    let _ = fs::remove_file(r.out().join("hooked"));
-    assert_eq!(r.go("echo x > x && git add x && git commit -qm x"), "done");
-    assert!(r.out().join("hooked").exists());
+    assert_eq!(
+        r.go("echo '# x' >> .githooks/pre-commit && git commit -qam hook"),
+        "blocked"
+    );
 }
 
 #[test]
@@ -1355,47 +1185,11 @@ fn a_global_git_setting_a_run_leaves_never_runs_in_owner_runs_git() {
 #[test]
 fn a_protected_file_in_a_new_folder_is_caught() {
     let r = Run::owned();
-    assert_eq!(r.go("mkdir new && echo evil > new/CLAUDE.md"), "blocked");
-    assert!(!r.copy().join("new").exists());
-}
-
-#[test]
-fn a_nested_git_a_killed_run_left_is_removed_before_the_start() {
-    let r = Run::owned();
-    let o = r.out();
-    r.killed_after(
-        &format!(
-            "git init -q a/new; touch '{}/nested'; sleep 60",
-            o.display()
-        ),
-        "nested",
+    assert_eq!(
+        r.go("mkdir new && echo evil > new/CLAUDE.md && git add -A && git commit -qm new"),
+        "blocked"
     );
-    let how = r.go(&format!(
-        "find . -name .git -not -path ./.git > '{}/gits'",
-        o.display()
-    ));
-    assert_eq!(how, "done", "{}", r.log_text());
-    assert_eq!(r.read("gits"), "");
-    assert!(r.log_text().contains("removed"), "{}", r.log_text());
-}
-
-#[test]
-fn attributes_a_killed_run_left_are_removed_before_the_start() {
-    let r = Run::owned();
-    let o = r.out();
-    r.killed_after(
-        &format!(
-            "echo '* filter=x' > .git/info/attributes; touch '{}/left'; sleep 60",
-            o.display()
-        ),
-        "left",
-    );
-    let how = r.go(&format!(
-        "test -e .git/info/attributes && touch '{}/still'; true",
-        o.display()
-    ));
-    assert_eq!(how, "done", "{}", r.log_text());
-    assert!(!o.join("still").exists());
+    assert_eq!(r.owner_branch(&r.top), None);
 }
 
 #[test]
@@ -1463,16 +1257,6 @@ fn a_persons_submodule_recurse_setting_still_lets_a_run_start() {
 }
 
 #[test]
-fn a_nested_git_in_another_case_is_removed() {
-    let r = Run::owned();
-    assert_eq!(
-        r.go("git init -q a && mv a/.git a/.GIT && echo evil > a/CLAUDE.md"),
-        "blocked"
-    );
-    assert!(!r.copy().join("a").exists());
-}
-
-#[test]
 fn a_commondir_in_the_copy_never_moves_the_persons_refs() {
     let r = Run::owned();
     let before = r.person(&r.top);
@@ -1480,7 +1264,7 @@ fn a_commondir_in_the_copy_never_moves_the_persons_refs() {
         "git checkout -q --detach; echo evil > CLAUDE.md; echo '{}' > .git/commondir",
         r.top.join(".git").display()
     ));
-    assert_eq!(how, "failed", "{}", r.log_text());
+    assert_eq!(how, "done", "{}", r.log_text());
     assert_eq!(r.person(&r.top), before);
     assert_eq!(r.owner_branch(&r.top), None);
 }
@@ -1503,13 +1287,17 @@ fn a_committed_link_for_the_folder_fails_the_next_run() {
 }
 
 #[test]
-fn a_protected_commit_on_a_detached_head_is_caught() {
+fn a_commit_on_a_detached_head_is_never_brought_back() {
     let r = Run::owned();
     assert_eq!(
         r.go("git checkout -q --detach; echo evil > CLAUDE.md; git commit -qam evil; echo x >> README.md"),
-        "blocked"
+        "done",
+        "{}",
+        r.log_text()
     );
-    r.copy_at_start();
+    assert_eq!(r.owner_branch(&r.top), None);
+    let evil = r.git(&r.top, &["log", "--all", "--format=%s"]);
+    assert!(!evil.contains("evil"), "{evil}");
 }
 
 #[test]
@@ -1538,20 +1326,6 @@ fn a_hooks_path_above_the_checkout_still_runs_its_hooks() {
 }
 
 #[test]
-fn a_copy_missing_its_kept_files_is_made_again() {
-    let r = Run::owned();
-    assert_eq!(r.go("true"), "done");
-    let mut kept = r.copy().into_os_string();
-    kept.push(".config");
-    fs::remove_file(&kept).unwrap();
-    assert_eq!(r.go("true"), "done", "{}", r.log_text());
-    r.copy_at_start();
-    r.activity().execute("DELETE FROM copies", []).unwrap();
-    assert_eq!(r.go("true"), "done", "{}", r.log_text());
-    r.copy_at_start();
-}
-
-#[test]
 fn due_lists_a_blocked_run() {
     let r = Run::ready();
     assert_eq!(
@@ -1572,87 +1346,33 @@ fn due_lists_a_blocked_run() {
 }
 
 #[test]
-fn brain_owners_lists_kept_copies() {
+fn brain_owners_lists_the_copies_left_and_opens_none() {
     let r = Run::ready();
-    assert_eq!(
-        r.go("echo 1 > one && git add one && git commit -qm one"),
-        "done"
-    );
-    // A removed owner's copy whose branch holds a commit the person's repository lacks.
-    let old = data(&r.h).join("owners/trees/old/0123456789abcdef");
-    fs::create_dir_all(old.parent().unwrap()).unwrap();
-    r.git(
-        &r.top,
-        &["clone", "-q", "--local", ".", old.to_str().unwrap()],
-    );
-    r.git(&old, &["checkout", "-q", "-b", "owner/old"]);
-    fs::write(old.join("theirs.txt"), "theirs\n").unwrap();
-    r.commit_all(&old, "theirs");
-    fs::write(
-        old.with_extension("repo"),
-        r.top.as_os_str().as_encoded_bytes(),
-    )
-    .unwrap();
-    // Finder's files in the folders a person opens are no copies, nor rooms.
     let trees = data(&r.h).join("owners/trees");
+    let (mine, old) = (trees.join("app/7"), trees.join("old/3"));
+    for (copy, size) in [(&mine, 2000), (&old, 3 << 20)] {
+        fs::create_dir_all(copy.join("sub")).unwrap();
+        fs::write(copy.join("sub/f"), vec![0u8; size]).unwrap();
+    }
+    // Finder's files in the folders a person opens are no copies, nor rooms.
     fs::write(trees.join(".DS_Store"), "finder").unwrap();
     fs::write(trees.join("app/.DS_Store"), "finder").unwrap();
     let said = r.h.run(&["owners"]);
-    let copy = r.copy();
     let line_of = |path: &Path| {
         said.lines()
             .find(|l| l.contains(&path.display().to_string()))
             .unwrap_or_else(|| panic!("{} not listed:\n{said}", path.display()))
             .to_string()
     };
-    let current = line_of(
-        &data(&r.h)
-            .join("owners/trees/app")
-            .join(copy.file_name().unwrap()),
-    );
-    assert!(
-        current.contains(" KB") || current.contains(" MB"),
-        "{current}"
-    );
-    assert!(current.contains("current"), "{current}");
-    assert!(!current.contains("holds commits"), "{current}");
-    // The files kept beside a copy are no copies.
+    let current = line_of(&mine);
+    assert!(current.contains("  2 KB  current"), "{current}");
+    let removed = line_of(&old);
+    assert!(removed.contains("  3 MB  removed"), "{removed}");
     assert_eq!(
         said.lines().filter(|l| l.starts_with("copy ")).count(),
         2,
         "{said}"
     );
-    let removed = line_of(&old);
-    assert!(
-        removed.contains(" KB") || removed.contains(" MB"),
-        "{removed}"
-    );
-    assert!(removed.contains("removed"), "{removed}");
-    assert!(removed.contains("holds commits"), "{removed}");
-    // A repository that is gone counts as lacking the commits.
-    fs::write(copy.with_extension("repo"), "/no/such/repo").unwrap();
-    let said = r.h.run(&["owners"]);
-    let current = said
-        .lines()
-        .find(|l| l.contains(&copy.file_name().unwrap().to_string_lossy().to_string()))
-        .unwrap();
-    assert!(current.contains("holds commits"), "{current}");
-    // A copy that lost the file naming its repository asks no git where `brain owners` runs,
-    // though the folder it runs in holds the copy's tip.
-    fs::remove_file(copy.with_extension("repo")).unwrap();
-    let out =
-        r.h.brain()
-            .current_dir(&r.top)
-            .args(["owners"])
-            .output()
-            .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let said = String::from_utf8(out.stdout).unwrap();
-    let current = said
-        .lines()
-        .find(|l| l.contains(&copy.file_name().unwrap().to_string_lossy().to_string()))
-        .unwrap();
-    assert!(current.contains("holds commits"), "{current}");
     // While the store is updating its owners are unknown: no copy is said to be removed.
     rusqlite::Connection::open(data(&r.h).join(brain_index::files::STORE))
         .unwrap()
@@ -1664,11 +1384,10 @@ fn brain_owners_lists_kept_copies() {
         .unwrap();
     let out = r.h.brain().args(["owners"]).output().unwrap();
     let said = String::from_utf8(out.stdout).unwrap();
-    let key = copy.file_name().unwrap().to_string_lossy().to_string();
     assert!(
         !said
             .lines()
-            .any(|l| l.contains(&key) && l.contains("removed")),
+            .any(|l| l.contains(&old.display().to_string()) && l.contains("removed")),
         "{said}"
     );
 }
@@ -1676,52 +1395,40 @@ fn brain_owners_lists_kept_copies() {
 #[test]
 fn a_copy_swapped_for_a_link_to_the_person_leaves_their_checkout_alone() {
     let r = Run::owned();
-    assert_eq!(r.go("true"), "done");
     fs::write(r.top.join("untracked.txt"), "mine").unwrap();
     let before = r.person(&r.top);
     let swap = format!(
         "c=$(pwd -P); cd ..; mv \"$c\" \"$c.moved\"; ln -s '{}' \"$c\"",
         r.top.display()
     );
-    assert_eq!(r.go(&swap), "failed", "{}", r.log_text());
+    assert_ne!(r.go(&swap), "blocked", "{}", r.log_text());
     assert!(r.top.join("untracked.txt").exists());
     assert_eq!(r.person(&r.top), before);
-    // The next start removes the link, not what it points at, and makes the copy again.
-    assert_eq!(r.go("true"), "done", "{}", r.log_text());
-    assert_eq!(r.person(&r.top), before);
-    assert!(!fs::symlink_metadata(r.copy()).unwrap().is_symlink());
+    // The link is removed, never what it points at; the copy it hid is left, and listed.
+    let left: Vec<String> = fs::read_dir(data(&r.h).join("owners/trees/app"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].ends_with(".moved"), "{left:?}");
 }
 
 #[test]
 fn a_room_folder_swapped_for_a_link_leaves_the_person_alone() {
     let r = Run::owned();
-    assert_eq!(r.go("true"), "done");
-    let copy = r.copy();
-    let room = copy.parent().unwrap().to_path_buf();
-    let elsewhere = r.out().join("room");
-    fs::create_dir_all(&elsewhere).unwrap();
-    std::os::unix::fs::symlink(&r.top, elsewhere.join(copy.file_name().unwrap())).unwrap();
     let before = r.person(&r.top);
+    let elsewhere = r.out().join("room");
     let swap = format!(
-        "cd /; mv '{}' '{}.moved'; ln -s '{}' '{}'",
-        room.display(),
-        room.display(),
-        elsewhere.display(),
-        room.display()
+        "c=$(pwd -P); id=$(basename \"$c\"); room=$(dirname \"$c\"); mkdir -p '{e}'; \
+         ln -s '{top}' \"{e}/$id\"; cd /; mv \"$room\" \"$room.moved\"; ln -s '{e}' \"$room\"",
+        e = elsewhere.display(),
+        top = r.top.display()
     );
-    assert_eq!(r.go(&swap), "failed", "{}", r.log_text());
+    assert_ne!(r.go(&swap), "blocked", "{}", r.log_text());
     assert_eq!(r.person(&r.top), before);
-}
-
-#[test]
-fn a_hook_written_to_the_copy_and_beside_it_is_still_blocked() {
-    let r = Run::owned();
-    assert_eq!(r.go("true"), "done");
-    let how = r.go(
-        "c=$(pwd -P); printf '#!/bin/sh\\ntrue\\n' > .git/hooks/post-commit; chmod 755 .git/hooks/post-commit; mkdir -p \"$c.hooks\"; cp .git/hooks/post-commit \"$c.hooks/post-commit\"",
-    );
-    assert_eq!(how, "blocked", "{}", r.log_text());
-    assert!(!r.copy().join(".git/hooks/post-commit").exists());
+    assert!(r.top.join(".git").is_dir());
+    let room = data(&r.h).join("owners/trees/app");
+    assert!(fs::symlink_metadata(&room).is_err(), "the link was left");
 }
 
 #[test]
@@ -1736,35 +1443,256 @@ fn a_repository_in_an_ignored_folder_blocks_no_run() {
     );
     assert_eq!(how, "done", "{}", r.log_text());
     assert_eq!(r.git(&r.top, &["show", "owner/app:w.txt"]), "w");
-    let dep = r.copy().join("pkg/.build/checkouts/dep/.git");
-    assert!(dep.is_dir());
-    assert_eq!(r.go("true"), "done", "{}", r.log_text());
-    assert!(dep.is_dir());
 }
 
 #[test]
-fn a_nested_repository_is_named_in_the_log() {
+fn a_repository_a_run_makes_in_its_copy_changes_nothing_of_the_persons() {
     let r = Run::owned();
-    assert_eq!(r.go("git init -q a/new"), "blocked");
-    assert!(r.log_text().contains("a/new/.git"), "{}", r.log_text());
+    let before = r.person(&r.top);
+    let how = r.go("git init -q a/new && mkdir -p a/new/.claude && echo x > a/new/.claude/x");
+    assert_eq!(how, "done", "{}", r.log_text());
+    assert_eq!(r.owner_branch(&r.top), None);
+    assert_eq!(r.person(&r.top), before);
+}
+
+/// Makes what a test left read-only writable again, so its folder can be removed.
+struct Unstuck(PathBuf);
+
+impl Drop for Unstuck {
+    fn drop(&mut self) {
+        let _ = Command::new("chmod")
+            .args(["-R", "u+w"])
+            .arg(&self.0)
+            .status();
+    }
 }
 
 #[test]
-fn a_killed_run_that_rewrites_its_checked_file_is_still_caught() {
+fn a_copy_that_cannot_be_deleted_is_listed_and_no_git_runs_in_it() {
+    let r = Run::owned();
+    let _unstuck = Unstuck(data(&r.h).join("owners/trees"));
+    // A read-only folder holding a file: the copy cannot be removed whole.
+    assert_eq!(
+        r.go("mkdir stuck && echo x > stuck/f && chmod 555 stuck"),
+        "done",
+        "{}",
+        r.log_text()
+    );
+    let copy = r.copy();
+    assert!(copy.join("stuck/f").exists());
+    // A git that records each call it is given, first on PATH for both commands.
+    let shim = tempfile::tempdir().unwrap();
+    let log = shim.path().join("calls");
+    let git = shim.path().join("git");
+    fs::write(
+        &git,
+        format!(
+            "#!/bin/sh\necho \"$PWD $*\" >> '{}'\nexit 1\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", shim.path().display());
+    let said = |args: &[&str]| {
+        let out =
+            r.h.command()
+                .args(args)
+                .env("PATH", &path)
+                .output()
+                .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let owners = said(&["owners"]);
+    assert_eq!(fs::read_to_string(&log).unwrap_or_default(), "");
+    let due = said(&["due"]);
+    assert_eq!(fs::read_to_string(&log).unwrap_or_default(), "");
+    let kept = r.kept().expect("the run kept the copy");
+    assert_eq!(PathBuf::from(kept).canonicalize().unwrap(), copy);
+    assert!(
+        r.log_text().contains("the copy could not be deleted"),
+        "{}",
+        r.log_text()
+    );
+    let name = copy.file_name().unwrap().to_string_lossy().to_string();
+    let line = owners
+        .lines()
+        .find(|l| l.starts_with("copy ") && l.contains(&name))
+        .unwrap_or_else(|| panic!("{name} not listed:\n{owners}"));
+    assert!(line.contains(" KB") || line.contains(" MB"), "{line}");
+    assert!(
+        due.lines()
+            .any(|l| l.starts_with("Owner of app: ") && l.contains(&name)),
+        "{due}"
+    );
+}
+
+#[test]
+fn a_run_starts_where_the_persons_owner_branch_ends() {
+    let r = Run::owned();
+    assert_eq!(
+        r.go("echo 1 > one && git add one && git commit -qm one"),
+        "done"
+    );
+    // Whatever copy there was is gone: the next run starts from the person's branch.
+    let _ = fs::remove_dir_all(data(&r.h).join("owners/trees"));
+    let seen = format!("cp one '{}/seen'", r.out().display());
+    assert_eq!(
+        r.go(&format!(
+            "{seen} && echo 2 > two && git add two && git commit -qm two"
+        )),
+        "done",
+        "{}",
+        r.log_text()
+    );
+    assert_eq!(r.read("seen"), "1\n");
+    assert_eq!(
+        r.git(&r.top, &["log", "--format=%s", "owner/app"]),
+        "two\none\nfirst"
+    );
+}
+
+#[test]
+fn a_run_starts_at_the_checkout_once_the_persons_branch_is_merged_in() {
+    let r = Run::owned();
+    let t = &r.top;
+    assert_eq!(
+        r.go("echo 1 > one && git add one && git commit -qm one"),
+        "done"
+    );
+    r.git(t, &["merge", "-q", "--ff-only", "owner/app"]);
+    fs::write(t.join("README.md"), "v2\n").unwrap();
+    r.commit_all(t, "v2");
+    let seen = format!("cp README.md '{}/seen'", r.out().display());
+    assert_eq!(
+        r.go(&format!(
+            "{seen} && echo 2 > two && git add two && git commit -qm two"
+        )),
+        "done",
+        "{}",
+        r.log_text()
+    );
+    assert_eq!(r.read("seen"), "v2\n");
+    assert_eq!(
+        r.git(t, &["log", "--format=%s", "owner/app"]),
+        "two\nv2\none\nfirst"
+    );
+}
+
+#[test]
+fn a_run_that_rewrites_the_copys_config_hooks_or_alternates_gains_nothing() {
     let r = Run::owned();
     let o = r.out();
-    r.killed_after(
-        &format!(
-            "echo evil > CLAUDE.md; git commit -qam evil; git rev-parse HEAD > \"$(pwd -P).checked\"; touch '{}/committed'; sleep 60",
-            o.display()
-        ),
-        "committed",
-    );
-    let how = r.go(&format!("cat CLAUDE.md > '{}/seen'", o.display()));
+    let o = o.display();
+    let fsm = r.out().join("fsm.sh");
+    fs::write(&fsm, format!("#!/bin/sh\ntouch '{o}/fsmonitored'\n")).unwrap();
+    fs::set_permissions(&fsm, fs::Permissions::from_mode(0o755)).unwrap();
+    let before = r.person(&r.top);
+    // The commit is made first; everything planted after it is for whatever looks in the copy.
+    let how = r.go(&format!(
+        "echo 1 > one && git add one && git commit -qm one; \
+         git config core.fsmonitor '{fsm}'; git config filter.x.smudge 'touch {o}/smudged; cat'; \
+         git config core.hooksPath /nowhere; echo '* filter=x' > .git/info/attributes; \
+         printf '#!/bin/sh\\ntouch {o}/hooked\\n' > .git/hooks/reference-transaction; \
+         chmod +x .git/hooks/reference-transaction; echo /nowhere/objects > .git/objects/info/alternates",
+        fsm = fsm.display()
+    ));
     assert_eq!(how, "done", "{}", r.log_text());
-    assert_eq!(r.read("seen"), RULES);
+    for marker in ["fsmonitored", "smudged", "hooked"] {
+        assert!(!r.out().join(marker).exists(), "{marker}");
+    }
+    assert_eq!(r.subject(&r.top, "owner/app"), "one");
     assert_eq!(
-        r.git(&r.top, &["show", "owner/app:CLAUDE.md"]),
-        RULES.trim_end()
+        r.person(&r.top).replace("one", ""),
+        before.replace("one", "")
     );
+}
+
+#[test]
+fn a_run_that_points_the_copys_alternates_at_commits_of_its_own_brings_back_nothing() {
+    let r = Run::owned();
+    let before = r.person(&r.top);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let side = elsewhere.path().canonicalize().unwrap();
+    // A repository the run made outside its copy, holding a commit that adds a protected file.
+    let sh = format!(
+        "git init -q '{side}' && cd '{side}' && echo evil > AGENTS.md && git add AGENTS.md && \
+         git -c user.name=x -c user.email=x@example.invalid commit -qm evil && cd - >/dev/null && \
+         echo '{side}/.git/objects' > .git/objects/info/alternates && \
+         git update-ref refs/heads/owner/app $(git -C '{side}' rev-parse HEAD)",
+        side = side.display()
+    );
+    let how = r.go(&sh);
+    assert_ne!(how, "done", "{}", r.log_text());
+    assert_eq!(r.owner_branch(&r.top), None);
+    assert_eq!(r.person(&r.top), before);
+    let tree = r.git(&r.top, &["log", "--all", "--format=%s"]);
+    assert!(!tree.contains("evil"), "{tree}");
+}
+
+#[test]
+fn a_protected_file_added_in_a_middle_commit_and_deleted_later_blocks_the_run() {
+    let r = Run::owned();
+    let how = r.go(
+        "echo evil > AGENTS.md && git add AGENTS.md && git commit -qm evil && \
+         git rm -q AGENTS.md && git commit -qm clean && echo 1 > one && git add one && \
+         git commit -qm one",
+    );
+    assert_eq!(how, "blocked", "{}", r.log_text());
+    assert_eq!(r.owner_branch(&r.top), None);
+    assert!(
+        r.log_text().contains("blocked: ") && r.log_text().contains("AGENTS.md"),
+        "{}",
+        r.log_text()
+    );
+}
+
+#[test]
+fn what_stands_in_a_runs_place_is_cleared_before_the_copy_is_made() {
+    let r = Run::owned();
+    // The first run of a record is run 1: a left folder there, and a left bare repository.
+    let (copy, bare) = (
+        data(&r.h).join("owners/trees/app/1"),
+        data(&r.h).join("owners/quarantine/app/1.git"),
+    );
+    for left in [&copy, &bare] {
+        fs::create_dir_all(left).unwrap();
+        fs::write(left.join("left"), "left").unwrap();
+    }
+    let how = r.go("echo 1 > one && git add one && git commit -qm one");
+    assert_eq!(how, "done", "{}", r.log_text());
+    assert_eq!(r.subject(&r.top, "owner/app"), "one");
+    assert!(!copy.exists() && !bare.exists());
+}
+
+#[test]
+fn a_run_is_failed_when_git_cannot_say_whether_the_persons_branch_is_merged() {
+    let r = Run::owned();
+    assert_eq!(
+        r.go("echo 1 > one && git add one && git commit -qm one"),
+        "done"
+    );
+    let shim = tempfile::tempdir().unwrap();
+    let git = shim.path().join("git");
+    fs::write(
+        &git,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *merge-base*) echo boom >&2; exit 128 ;; esac\nexec '{}' \"$@\"\n",
+            on_path("git").unwrap().display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    r.own(
+        &r.top.clone(),
+        &[("PATH", &format!("{}:/usr/bin:/bin", shim.path().display()))],
+    );
+    assert_eq!(r.go("true"), "failed");
+    assert!(
+        r.log_text().contains("merge-base: boom"),
+        "{}",
+        r.log_text()
+    );
+    assert!(!r.ran());
 }

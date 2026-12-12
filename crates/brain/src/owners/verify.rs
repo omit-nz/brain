@@ -47,7 +47,6 @@ impl fmt::Display for Refusal {
 
 /// Judges `tip` in `bare` against `base`: `tracked_hooks` is the folder `core.hooksPath` names in
 /// the person's repository, as `hooks_folder` gives it.
-#[cfg_attr(not(test), expect(dead_code, reason = "the run's flow calls it next"))]
 pub fn verify(
     path: &OsStr,
     bare: &Path,
@@ -136,7 +135,7 @@ fn forbidden(name: &str, mode: &str, tracked_hooks: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use brain_platform::fs::{Privacy, write_atomic};
 
     use super::super::quarantine::tests::{Fixture, put};
     use super::*;
@@ -175,7 +174,7 @@ mod tests {
             );
         }
         let file = f.home().join("tree.bin");
-        fs::write(&file, raw).unwrap();
+        write_atomic(&f.home(), Path::new("tree.bin"), &raw, Privacy::Private).unwrap();
         f.git(
             &f.copy,
             &[
