@@ -1,6 +1,6 @@
 # Long notes: the reranker reads past the head of the few notes that need it
 
-Status: spec, not built. 13 December 2026. Written against `origin/main` at `6b893f4b`, with the changes of omit-nz/brain#179 and #181 in mind. Built after #181, which adds `read_part`, as one small PR ahead of #156, which then merges it in (chief of staff, 13 December).
+Status: stopped, not built: the rule did not hold up on new cases (see the end). 13 December 2026. Written against `origin/main` at `6b893f4b`, with the changes of omit-nz/brain#179 and #181 in mind. Built after #181, which adds `read_part`, as one small PR ahead of #156, which then merges it in (chief of staff, 13 December).
 
 ## Why
 
@@ -88,3 +88,18 @@ Not measured: Chinese or Japanese text, any machine but this one, Windows, a sha
 ## Ruled
 
 Chief of staff, 13 December: read further, with 4 windows; a right answer is worth about 200 to 310 ms on the searches that need it. One condition, since the numbers were tried on the cases they are judged on: at least 8 new cases, half with the answer deep in a long note and half where long notes do not hold the answer, frozen before the rule is run on them. Both sets are reported. If the new ones do not hold up, the work stops.
+
+## The new cases: the rule does not hold up
+
+16 cases, written by an agent that was not told the rule and ran no search, over a scratch copy of the vault, and frozen before any run (`2026-12-13-brain-long-note-cases.jsonl` in the maintainer's reports folder, sha256 `01a6fe0c627d82032993955f76d8e15c434bddb066c9d8e1c4a740cb7aa91305`). 8 ask for a fact more than 3,500 bytes into a long note. 8 ask for a fact no note holds, on a subject a long note covers, and pass only on a gap. That the facts are in one note only, or in none, was checked by pattern search, not by reading the vault.
+
+| | deep answer (8) | nothing to say (8) |
+| --- | --- | --- |
+| today | 1 | 6 |
+| the rule | 3 | 6 |
+| every window, first 3 | 3 | 6 |
+| every window, all 30 | 4 | 5 |
+
+The rule mends 2 of the 7 deep cases that fail today and adds no answer where there is none. It leaves 5 failing. Reading everything the reranker is handed mends only 1 more and gives a false answer on one more, so the number of notes and windows is not what holds it back. Where the other misses lie (not among the 30, scored low on the right window, or outranked) was not broken down. Under the ruling's condition the work stops here.
+
+The first 29 cases, for comparison: guard 4/5 to 5/5, test set 18/24 unchanged.
