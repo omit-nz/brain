@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, bail};
+use anyhow::bail;
 use brain_note::Vault;
 use brain_platform::clock::Clock;
 use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
@@ -26,6 +26,8 @@ const REREAD: Duration = Duration::from_secs(60);
 /// How long a post that does not read is left for the rest of its write before it is named as
 /// unreadable: a sync tool or a notes app may write a file in more than one go.
 const SETTLE: Duration = Duration::from_secs(2);
+/// The fewest seconds between two arms that an error event asked for.
+const REARM_GAP: Duration = Duration::from_secs(1);
 
 /// A slip is written as `brain`, and is nobody's own, even a reader of that name.
 fn own(p: &Post, reader: &str) -> bool {
@@ -230,6 +232,32 @@ pub(crate) fn take_due_dirs(
     due
 }
 
+/// How long to wait before arming again: an error event rearms at most once a `REARM_GAP`, since
+/// a folder the platform cannot watch reports the same error at every arm.
+pub(crate) fn rearm_wait(armed: Instant, now: Instant, errored: bool) -> Duration {
+    if errored {
+        (armed + REARM_GAP).saturating_duration_since(now)
+    } else {
+        Duration::ZERO
+    }
+}
+
+/// The follows to read on this wake: every one, or those of the rooms named, each once.
+fn to_read(pending: Pending, by_room: &HashMap<String, Vec<usize>>, all: usize) -> Vec<usize> {
+    match pending {
+        Pending::All => (0..all).collect(),
+        Pending::Rooms(names) => {
+            let mut at: Vec<usize> = names
+                .iter()
+                .flat_map(|n| by_room.get(n).into_iter().flatten().copied())
+                .collect();
+            at.sort_unstable();
+            at.dedup();
+            at
+        }
+    }
+}
+
 /// What a watch reads on its next wake.
 #[derive(Debug, PartialEq, Eq)]
 enum Pending {
@@ -389,19 +417,20 @@ pub(crate) fn hear(
     // watched whole, once, for any room in it to come, and the vault for the rooms folder. inotify
     // watches a folder, not a path, so each is watched again whenever the rooms folder comes or
     // goes.
-    let arm = |w: &mut notify::RecommendedWatcher| -> notify::Result<()> {
+    // A watch that cannot start is said once, and the timed re-read carries on alone.
+    let told = std::cell::Cell::new(false);
+    let arm = |w: &mut notify::RecommendedWatcher| {
         let _ = w.unwatch(&vault.root);
         let _ = w.unwatch(&rooms);
         let rooms_watched = brain_platform::fs::is_folder(&rooms)
-            && watch_if_there(w, &rooms, RecursiveMode::Recursive);
+            && watch_if_there(w, &rooms, RecursiveMode::Recursive, &told);
         if !rooms_watched {
-            w.watch(&vault.root, RecursiveMode::NonRecursive)?;
+            watch_if_there(w, &vault.root, RecursiveMode::NonRecursive, &told);
         }
         if let Some(at) = also_in {
             let _ = w.unwatch(at);
-            watch_if_there(w, at, RecursiveMode::NonRecursive);
+            watch_if_there(w, at, RecursiveMode::NonRecursive, &told);
         }
-        Ok(())
     };
     let deaf = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_DEAF_WATCH").is_some();
     let reread = test_ms("BRAIN_TEST_REREAD_MS").unwrap_or(REREAD);
@@ -461,6 +490,9 @@ pub(crate) fn hear(
     // post elsewhere never shortens it.
     let mut dir_due: BTreeMap<String, Instant> = BTreeMap::new();
     let mut next_reread = Instant::now() + reread;
+    // When the watch was last armed, and whether an error event asked for it again.
+    let mut armed = Instant::now();
+    let mut errored = false;
     let mut printed = false;
     let mut said_ready = false;
     // The posts a peek has given, which no seen set on disk records.
@@ -479,21 +511,17 @@ pub(crate) fn hear(
             reload = false;
         }
         if rearm {
-            arm(&mut watcher).context("watching the room")?;
+            std::thread::sleep(rearm_wait(armed, Instant::now(), errored));
+            arm(&mut watcher);
+            armed = Instant::now();
+            errored = false;
             rearm = false;
         }
-        let indices = match std::mem::replace(&mut pending, Pending::Rooms(BTreeSet::new())) {
-            Pending::All => (0..current.len()).collect::<Vec<_>>(),
-            Pending::Rooms(names) => {
-                let mut at: Vec<usize> = names
-                    .iter()
-                    .flat_map(|n| by_room.get(n).into_iter().flatten().copied())
-                    .collect();
-                at.sort_unstable();
-                at.dedup();
-                at
-            }
-        };
+        let indices = to_read(
+            std::mem::replace(&mut pending, Pending::Rooms(BTreeSet::new())),
+            &by_room,
+            current.len(),
+        );
         // Follows whose first read is still to come on this pass.
         let mut to_read = indices.len();
         let mut scanned_rooms: BTreeSet<String> = BTreeSet::new();
@@ -708,6 +736,7 @@ pub(crate) fn hear(
                                 wake.absorb(dispatch, also.is_some(), reread.min(SETTLE));
                             }
                             Ok(Err(_)) => {
+                                errored = true;
                                 wake.absorb(Dispatch::RescanAll, also.is_some(), reread.min(SETTLE))
                             }
                             Err(TryRecvError::Empty) => break,
@@ -719,6 +748,7 @@ pub(crate) fn hear(
                 // Windows reports a watched folder going as an error: watch what is there again,
                 // which fails for good only if watching itself does.
                 Ok(Err(_)) => {
+                    errored = true;
                     Wake {
                         pending: &mut pending,
                         reload: &mut reload,
@@ -774,8 +804,19 @@ pub(crate) fn refuse_links(vault: &Vault, name: &str) -> anyhow::Result<()> {
 
 /// Watches `at` if it can, and says whether it does: a folder removed, or going, as it is
 /// watched is simply not there, whatever the platform calls the failure.
-fn watch_if_there(w: &mut notify::RecommendedWatcher, at: &Path, mode: RecursiveMode) -> bool {
-    match w.watch(at, mode) {
+fn watch_if_there(
+    w: &mut notify::RecommendedWatcher,
+    at: &Path,
+    mode: RecursiveMode,
+    told: &std::cell::Cell<bool>,
+) -> bool {
+    let started = if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_WATCH_FAILS").is_some()
+    {
+        Err(notify::Error::generic("a watch that cannot start"))
+    } else {
+        w.watch(at, mode)
+    };
+    match started {
         Ok(()) => true,
         Err(e) => {
             let gone = matches!(&e.kind, notify::ErrorKind::PathNotFound)
@@ -783,7 +824,7 @@ fn watch_if_there(w: &mut notify::RecommendedWatcher, at: &Path, mode: Recursive
                 || !at.is_dir();
             // Windows denies a folder that is being deleted. Whatever else stops a watch, the
             // folder above it and the minute's re-read still hear the room.
-            if !gone {
+            if !gone && !told.replace(true) {
                 let _ = writeln!(
                     io::stderr(),
                     "could not watch {}, so it is read again within a minute: {e}",
@@ -1228,6 +1269,34 @@ mod tests {
         assert!(!reload, "a session with no follows file has none to read");
         let (_, reload, _, _) = owed(Pending::Rooms(BTreeSet::new()), Dispatch::RescanAll, true);
         assert!(reload, "a rescan may have dropped a follows event");
+    }
+
+    #[test]
+    fn an_error_event_rearms_no_sooner_than_the_gap_and_a_rescan_at_once() {
+        let armed = Instant::now();
+        assert_eq!(rearm_wait(armed, armed, true), REARM_GAP);
+        assert_eq!(
+            rearm_wait(armed, armed + REARM_GAP * 2, true),
+            Duration::ZERO
+        );
+        assert_eq!(rearm_wait(armed, armed, false), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_room_event_reads_the_follows_of_its_rooms_and_no_others() {
+        let by_room = HashMap::from([
+            ("alpha".to_string(), vec![0, 2]),
+            ("beta".to_string(), vec![1]),
+        ]);
+        assert_eq!(
+            to_read(Pending::Rooms(names(&["alpha"])), &by_room, 3),
+            [0, 2]
+        );
+        assert_eq!(
+            to_read(Pending::Rooms(names(&["gone"])), &by_room, 3),
+            [] as [usize; 0]
+        );
+        assert_eq!(to_read(Pending::All, &by_room, 3), [0, 1, 2]);
     }
 
     #[test]

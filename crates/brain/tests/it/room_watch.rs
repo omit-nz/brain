@@ -34,6 +34,8 @@ struct Watch {
     child: Child,
     lines: Receiver<String>,
     err: BufReader<ChildStderr>,
+    /// What it said on stderr before it said it was watching.
+    said: String,
 }
 
 impl Watch {
@@ -49,9 +51,15 @@ impl Watch {
             .spawn()
             .unwrap();
         let mut err = BufReader::new(child.stderr.take().unwrap());
-        let mut first = String::new();
-        err.read_line(&mut first).unwrap();
-        assert!(first.starts_with("watching "), "{first:?}");
+        let mut said = String::new();
+        loop {
+            let mut line = String::new();
+            assert_ne!(err.read_line(&mut line).unwrap(), 0, "{said:?}");
+            if line.starts_with("watching ") {
+                break;
+            }
+            said += &line;
+        }
         let out = BufReader::new(child.stdout.take().unwrap());
         let (tx, lines) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -61,7 +69,12 @@ impl Watch {
                 }
             }
         });
-        Watch { child, lines, err }
+        Watch {
+            child,
+            lines,
+            err,
+            said,
+        }
     }
 
     fn next(&self, within: Duration) -> Option<String> {
@@ -121,6 +134,34 @@ fn a_deaf_watch_hears_nothing_until_its_reread() {
         got.push(rereads.next(BOUND).expect("the re-read never came"));
     }
     assert!(got[1].contains(">two</post>"), "{got:?}");
+}
+
+/// A watch that cannot start is said once, and the timed re-read carries on alone.
+#[test]
+fn a_watch_that_cannot_start_goes_on_reading_by_the_clock() {
+    let h = home();
+    post(&h, "writer", "before");
+    let mut w = Watch::start(
+        &h,
+        &["--as", "a"],
+        &[
+            ("BRAIN_TEST_WATCH_FAILS", "1"),
+            ("BRAIN_TEST_REREAD_MS", "300"),
+        ],
+    );
+    assert!(
+        w.next(BOUND)
+            .expect("the first read")
+            .contains(">before</post>")
+    );
+    post(&h, "writer", "after");
+    assert!(
+        w.next(BOUND)
+            .expect("the re-read")
+            .contains(">after</post>")
+    );
+    assert_eq!(w.exits_within(Duration::from_millis(500)), None, "it ended");
+    assert_eq!(w.said.matches("could not watch").count(), 1, "{}", w.said);
 }
 
 /// A post made once a watch says it is watching is never caught mid-write by the read it starts

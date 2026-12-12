@@ -687,7 +687,7 @@ fn modified(at: &std::path::Path) -> std::time::SystemTime {
 }
 
 #[test]
-fn an_event_in_one_room_leaves_other_rooms_stamps_untouched() {
+fn a_read_inside_the_stamp_window_writes_no_stamp() {
     let h = home();
     // The rooms folder exists at start, so the listener watches it whole. Beta's own folder is
     // never made: its creation could be replayed late by the operating system, queueing a
