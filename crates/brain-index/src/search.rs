@@ -142,7 +142,7 @@ pub fn is_gap(found: &Found) -> bool {
 }
 
 /// What the cross-encoder is given of a note.
-fn passage(title: &str, body: &str) -> String {
+pub(crate) fn passage(title: &str, body: &str) -> String {
     format!("{title}\n{}", read_part(body))
 }
 
