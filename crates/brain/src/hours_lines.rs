@@ -88,6 +88,7 @@ mod tests {
             create_dir_private(&dir.path().join("vault")).unwrap();
             create_dir_private(&dir.path().join("kiln")).unwrap();
             let vault = Vault::open(&dir.path().join("vault")).unwrap();
+            crate::usage::make(&dirs.data);
             let hours = Hours::open_in(&dirs.data, tz()).unwrap();
             hours.set_switch(Switch::On).unwrap();
             let acme = Client {

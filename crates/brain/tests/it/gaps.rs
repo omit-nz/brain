@@ -242,7 +242,7 @@ fn a_gap_is_filled_when_a_note_answers_it() {
     assert_eq!(g["open"].as_array().unwrap().len(), 0);
     assert_eq!(g["filled_last_30_days"], 1);
     assert!(h.run(&["gaps"]).contains("1 filled in the last 30 days"));
-    let activity = Activity::open(&h.home.path().join("data/activity.db")).unwrap();
+    let activity = Activity::open(&h.home.path().join("data")).unwrap();
     let today = activity.day(SystemClock.today()).unwrap();
     let filled: u64 = today
         .iter()
@@ -309,7 +309,7 @@ fn a_gap_taken_back_while_a_recheck_holds_it_is_not_counted_filled() {
         .unwrap();
     // The recheck has read the gap and is held before it searches.
     std::thread::sleep(std::time::Duration::from_millis(2500));
-    let activity = Activity::open(&h.home.path().join("data/activity.db")).unwrap();
+    let activity = Activity::open(&h.home.path().join("data")).unwrap();
     let today = SystemClock.today();
     let gap = activity.open_gaps(1).unwrap().remove(0);
     activity.withdraw_gap(gap.id, today, gap.door).unwrap();

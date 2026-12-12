@@ -3,7 +3,7 @@
 //! takes text. A count is never the reason an action fails.
 
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -29,14 +29,13 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 /// How far back a run sends days it missed.
 const CATCH_UP_DAYS: i64 = 7;
 
-/// The activity store beside the index.
-pub fn store(dirs: &Dirs) -> PathBuf {
-    dirs.data.join("activity.db")
-}
-
-/// Runs `record` against the store; what cannot be saved prints one line and is dropped.
-fn record(store: &Path, record: impl FnOnce(&Activity) -> anyhow::Result<()>) {
-    if let Err(e) = Activity::open(store).and_then(|a| record(&a)) {
+/// Runs `record` against the activity of the data folder `data`; what cannot be saved prints one line and is dropped.
+fn record(data: &Path, record: impl FnOnce(&Activity) -> anyhow::Result<()>) {
+    if let Err(e) = Activity::open(data).and_then(|a| record(&a)) {
+        // Nothing is counted until a writer has made the store.
+        if e.is::<brain_index::store::Updating>() {
+            return;
+        }
         eprintln!(
             "{}",
             terminal(&format!("brain: a usage count was not saved: {e:#}"))
@@ -45,8 +44,8 @@ fn record(store: &Path, record: impl FnOnce(&Activity) -> anyhow::Result<()>) {
 }
 
 /// Adds one to `event` today.
-pub fn count(store: &Path, today: Date, event: Event, door: Option<Door>) {
-    record(store, |a| a.count(today, event, door));
+pub fn count(data: &Path, today: Date, event: Event, door: Option<Door>) {
+    record(data, |a| a.count(today, event, door));
 }
 
 /// A search's time as one of four buckets, so the count says how fast without saying when.
@@ -96,7 +95,7 @@ pub fn let_go(held: &mut Vec<Logged>, judged: &[i64], kept: &[Logged]) {
 /// What every door records after a search: the question and its speed, and either the gap (its
 /// question kept in the gap log, never in a count) or, when a kept note answered, the answer.
 pub fn searched(
-    store: &Path,
+    data: &Path,
     clock: &dyn Clock,
     door: Door,
     query: &str,
@@ -105,7 +104,7 @@ pub fn searched(
 ) -> Option<Asked> {
     let today = clock.today();
     let mut asked = None;
-    record(store, |a| {
+    record(data, |a| {
         a.count(today, Event::Question, Some(door))?;
         a.count(today, latency(ms), Some(door))?;
         if is_gap(found) {
@@ -150,7 +149,7 @@ const BEFORE_A_SAVE: SignedDuration = SignedDuration::from_hours(1);
 /// Takes back each recent one of `logged` that the note just saved answers: the search before a
 /// save finds nothing because the thing is new, which is no miss.
 pub fn withdraw(
-    store: &Path,
+    data: &Path,
     now: Timestamp,
     door: Door,
     logged: &mut Vec<Logged>,
@@ -162,7 +161,7 @@ pub fn withdraw(
     }
     logged.retain(|gap| match brain_index::answers(&gap.query, title, body) {
         Ok(true) => {
-            record(store, |a| a.withdraw_gap(gap.id, gap.day, door));
+            record(data, |a| a.withdraw_gap(gap.id, gap.day, door));
             false
         }
         Ok(false) => true,
@@ -182,7 +181,7 @@ pub fn show(dirs: &Dirs, today: Date) -> anyhow::Result<()> {
         "Usage sending: off".into()
     }];
     lines.push("Today so far:".into());
-    let activity = Activity::open(&store(dirs))?;
+    let activity = Activity::open(&dirs.data)?;
     for (event, door, n) in activity.day(today)? {
         lines.push(format!(
             "{}  {}  {n}",
@@ -242,7 +241,7 @@ pub fn send_due(dirs: &Dirs, index: &Index, clock: &dyn Clock) -> anyhow::Result
         .check(&Config::load(dirs)?.vault)
         .is_ok()
         .then_some(index);
-    let activity = Activity::open(&store(dirs))?;
+    let activity = Activity::open(&dirs.data)?;
     let today = clock.today();
     // Nothing counted yet leaves nothing to send: the window starts today.
     let mut day =
@@ -285,7 +284,7 @@ pub fn send_due(dirs: &Dirs, index: &Index, clock: &dyn Clock) -> anyhow::Result
             } else if outcome.starts_with("refused") {
                 out.refused += 1;
             } else {
-                count(&store(dirs), today, Event::ErrorSend, None);
+                count(&dirs.data, today, Event::ErrorSend, None);
                 out.failed = Some(outcome);
                 break;
             }
@@ -399,7 +398,7 @@ fn install_key(dirs: &Dirs) -> anyhow::Result<SigningKey> {
 
 /// Marks a day that had sending off for part of it, so it is never sent.
 pub fn mark_switched(dirs: &Dirs, today: Date) -> anyhow::Result<()> {
-    Activity::open(&store(dirs))?.off(today)
+    Activity::open(&dirs.data)?.off(today)
 }
 
 /// `brain usage on|off`. Either way today had sending off for part of it, so it is never sent.
@@ -408,6 +407,22 @@ pub fn set(dirs: &Dirs, clock: &dyn Clock, send: bool) -> anyhow::Result<()> {
     mark_switched(dirs, clock.today())?;
     println!("Usage sending: {}", if send { "on" } else { "off" });
     Ok(())
+}
+
+/// A data folder a writer has made, with its activity and hours, for tests.
+#[cfg(test)]
+pub(crate) fn make(data: &Path) {
+    use brain_index::{activity::BRAIN_ACTIVITY_MIGRATIONS, db, files};
+    use brain_platform::fs::{Privacy, write_atomic};
+    let brain = data.join(files::BRAIN);
+    for migrations in [
+        BRAIN_ACTIVITY_MIGRATIONS,
+        brain_hours::BRAIN_HOURS_MIGRATIONS,
+    ] {
+        drop(db::open(&brain, migrations, db::Durability::Full).unwrap());
+    }
+    let made = Path::new(files::BRAIN_MADE);
+    write_atomic(data, made, b"", Privacy::Private).unwrap();
 }
 
 #[cfg(test)]
@@ -485,13 +500,8 @@ mod withdrawal {
             "Unrelated".to_string(),
             "Nothing to do with it.".to_string(),
         );
-        withdraw(
-            &dir.path().join("activity.db"),
-            now,
-            Door::Cli,
-            &mut logged,
-            &note,
-        );
+        make(dir.path());
+        withdraw(dir.path(), now, Door::Cli, &mut logged, &note);
         let kept: Vec<_> = logged.iter().map(|g| g.at.to_string()).collect();
         assert_eq!(kept, ["2026-12-05T02:00:00Z"]);
     }

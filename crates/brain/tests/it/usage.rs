@@ -104,9 +104,7 @@ fn the_mcp_door_counts_captures_corrections_and_gaps() {
 #[test]
 fn a_store_that_cannot_be_written_says_so_once_per_action() {
     let h = indexed(&[("a.md", "mailbox\n")]);
-    let store = h.home.path().join("data/activity.db");
-    let _ = fs::remove_file(&store);
-    fs::create_dir_all(&store).unwrap();
+    refuse_counts(&h);
     for query in ["mailbox", "zeppelin"] {
         let out = h.brain().args(["search", query]).output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
@@ -194,9 +192,9 @@ fn counts_never_hold_text() {
     m.text("search_my_brain", json!({"query": SENTINEL}));
     m.text("capture", json!({"text": SENTINEL, "title": SENTINEL}));
     drop(m);
-    let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
+    let db = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
     let columns: Vec<String> = db
-        .prepare("SELECT name FROM pragma_table_info('counts') ORDER BY cid")
+        .prepare("SELECT name FROM pragma_table_info('activity_counts') ORDER BY cid")
         .unwrap()
         .query_map([], |r| r.get(0))
         .unwrap()
@@ -204,7 +202,7 @@ fn counts_never_hold_text() {
         .collect();
     assert_eq!(columns, vec!["day", "kind", "door", "n"]);
     let rows: Vec<String> = db
-        .prepare("SELECT day || ' ' || kind || ' ' || door || ' ' || n FROM counts")
+        .prepare("SELECT day || ' ' || kind || ' ' || door || ' ' || n FROM activity_counts")
         .unwrap()
         .query_map([], |r| r.get(0))
         .unwrap()
@@ -216,12 +214,21 @@ fn counts_never_hold_text() {
     }
 }
 
+/// Makes every count fail to save, and nothing else.
+fn refuse_counts(h: &Home) {
+    rusqlite::Connection::open(h.home.path().join("data/brain.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no BEFORE INSERT ON activity_counts
+             BEGIN SELECT RAISE(ABORT, 'no'); END",
+        )
+        .unwrap();
+}
+
 #[test]
 fn a_count_that_cannot_be_written_never_fails_the_action() {
     let h = indexed(&[("a.md", "mailbox\n")]);
-    let store = h.home.path().join("data/activity.db");
-    let _ = fs::remove_file(&store);
-    fs::create_dir_all(&store).unwrap();
+    refuse_counts(&h);
     for args in [
         vec!["search", "mailbox"],
         vec!["search", "zeppelin"],
@@ -385,8 +392,8 @@ fn read_request(stream: &TcpStream) -> Received {
 
 /// The ledger as stored: `(day, body, signature, outcome)`, oldest first.
 fn ledger(h: &Home) -> Vec<(String, Vec<u8>, String, String)> {
-    let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
-    db.prepare("SELECT day, body, signature, outcome FROM sends ORDER BY day")
+    let db = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
+    db.prepare("SELECT day, body, signature, outcome FROM activity_sends ORDER BY day")
         .unwrap()
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
         .unwrap()
@@ -682,15 +689,17 @@ fn a_day_before_the_first_count_is_never_sent() {
 #[test]
 fn the_ledger_row_exists_before_the_request() {
     let h = counted(&["2026-11-24"]);
-    let db = h.home.path().join("data/activity.db");
+    let db = h.home.path().join("data/brain.db");
     let seen = Arc::new(Mutex::new(Vec::new()));
     let kept = seen.clone();
     let e = Endpoint::with(Answer::Status(204), move |r| {
         let c = rusqlite::Connection::open(&db).unwrap();
         let row: Option<Vec<u8>> = c
-            .query_row("SELECT body FROM sends WHERE day = '2026-11-24'", [], |x| {
-                x.get(0)
-            })
+            .query_row(
+                "SELECT body FROM activity_sends WHERE day = '2026-11-24'",
+                [],
+                |x| x.get(0),
+            )
             .ok();
         kept.lock()
             .unwrap()

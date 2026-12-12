@@ -127,27 +127,6 @@ pub fn open_existing(
     settle(conn, path, migrations, durability).map(Some)
 }
 
-/// Switches the database at `path`, made empty, to WAL, which writes SQLite's first page and no
-/// table. A first open that marks what it made marks between this and `open`: cut short before
-/// the mark, the database holds nothing and is made again; after it, the mark is there. It leaves
-/// synchronous alone, so a power cut can leave the mark beside a 0-length file, which a later open
-/// restores as fresh and loses nothing.
-pub fn start(path: &Path) -> anyhow::Result<()> {
-    let conn = open_never_making(path)?
-        .with_context(|| format!("{} was removed while it was being made", path.display()))?;
-    use_wal(&conn)
-}
-
-/// Whether the database at `path` holds no table: gone, or as a first open cut short leaves it,
-/// before SQLite wrote a byte or after switching it to WAL wrote its first page.
-pub fn holds_nothing(path: &Path) -> anyhow::Result<bool> {
-    let Some(conn) = open_never_making(path)? else {
-        return Ok(true);
-    };
-    conn.query_row("SELECT count(*) = 0 FROM sqlite_master", [], |r| r.get(0))
-        .with_context(|| format!("reading {}", path.display()))
-}
-
 /// The database at `path` opened read and write, never made: `None` only when the file is gone,
 /// since on Windows one being deleted is not yet NotFound, so its open stays an error.
 fn open_never_making(path: &Path) -> anyhow::Result<Option<Connection>> {
@@ -192,6 +171,21 @@ pub fn open_current(
         return Err(crate::store::Updating.into());
     }
     Ok(conn)
+}
+
+/// `open_current`, for a file of the data folder `data` that a door may not use until a writer
+/// has made the store there.
+pub fn open_made(
+    data: &Path,
+    file: &str,
+    migrations: &Migrations,
+    durability: Durability,
+    busy: Duration,
+) -> anyhow::Result<Connection> {
+    if !data.join(crate::files::BRAIN_MADE).exists() {
+        return Err(crate::store::Updating.into());
+    }
+    open_current(&data.join(file), migrations, durability, busy)
 }
 
 /// Attaches the database at `path` to `conn` as `schema`, read and written with full sync. It is

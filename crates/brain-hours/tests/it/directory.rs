@@ -2,7 +2,7 @@ use brain_hours::{Client, Hours, SignKind, Switch};
 use tempfile::TempDir;
 
 fn hours() -> (TempDir, Hours) {
-    let dir = TempDir::new().unwrap();
+    let dir = crate::data();
     let h = Hours::open(dir.path()).unwrap();
     (dir, h)
 }
@@ -89,9 +89,9 @@ fn a_client_is_renamed_by_adding_it_again_and_removed_at_once() {
 }
 
 #[test]
-fn hours_db_has_nowhere_to_keep_a_client_from_ai() {
+fn brain_db_has_nowhere_to_keep_a_client_from_ai() {
     let (d, _h) = hours();
-    let kept: Vec<String> = rusqlite::Connection::open(d.path().join("hours.db"))
+    let kept: Vec<String> = rusqlite::Connection::open(d.path().join("brain.db"))
         .unwrap()
         .prepare(
             "SELECT name FROM pragma_table_info('clients')
@@ -104,22 +104,6 @@ fn hours_db_has_nowhere_to_keep_a_client_from_ai() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(kept, ["active", "id", "name"]);
-}
-
-#[test]
-fn hours_db_is_owner_only() {
-    let (d, _h) = hours();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(d.path().join("hours.db"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o077, 0, "hours.db is {mode:o}");
-    }
-    #[cfg(not(unix))]
-    assert!(d.path().join("hours.db").is_file());
 }
 
 #[test]

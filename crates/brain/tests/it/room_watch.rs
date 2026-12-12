@@ -816,8 +816,8 @@ fn reader_state(h: &Home) -> Vec<(String, Vec<u8>)> {
 }
 
 fn asks_shown(h: &Home) -> usize {
-    let db = h.home.path().join("data/activity.db");
-    let activity = brain_index::activity::Activity::open(&db).unwrap();
+    let data = h.home.path().join("data");
+    let activity = brain_index::activity::Activity::open(&data).unwrap();
     activity.shown().unwrap().len()
 }
 

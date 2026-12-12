@@ -7,20 +7,15 @@ use std::io;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use anyhow::{Context, bail};
-use brain_hours::{Hours, Put, Restoring, Switch, Week};
-use brain_index::copies::Restored;
-use brain_index::store::{HOURS_RESTORED, Store, Updating};
+use brain_hours::{Hours, Put, Switch, Week};
+use brain_index::store::Updating;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::Lock;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use rusqlite::ErrorCode;
 use serde_json::{Value, json};
 
 use crate::config::Config;
-use crate::daemon::writer_lock;
-use crate::out::terminal;
 use crate::{hours_bridge, sessions};
 
 const TITLE: &str = "brain";
@@ -44,72 +39,9 @@ fn sessions_on(dirs: &Dirs, now: Timestamp) -> bool {
     )
 }
 
-/// `Hours::open`, first bringing back a lost or unreadable record when no writer is running to.
-pub fn open(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Hours> {
-    restoring(dirs, now, || Hours::open(&dirs.data))
-}
-
-/// `open`, for a record that must already be there: `None`, and nothing made, when it is not.
-pub fn open_existing(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Hours>> {
-    restoring(dirs, now, || Hours::open_existing(&dirs.data))
-}
-
-fn restoring<T>(
-    dirs: &Dirs,
-    now: Timestamp,
-    open: impl Fn() -> anyhow::Result<T>,
-) -> anyhow::Result<T> {
-    match open() {
-        Err(e) if lost(&e) => {
-            let Some(_writer) = Lock::try_acquire(&writer_lock(dirs))? else {
-                return Err(e);
-            };
-            ready(dirs, now)?;
-            open()
-        }
-        opened => opened,
-    }
-}
-
-/// `brain_hours::ready`, for the holder of `writer.lock`: a record brought back is said here and
-/// left as a notice, since what changed after its copy is gone.
-pub fn ready(dirs: &Dirs, now: Timestamp) -> anyhow::Result<()> {
-    let said = match brain_hours::ready(&dirs.data, now)? {
-        None => return Ok(()),
-        Some(Restored::FromCopy(day)) => format!(
-            "brain lost its record of your hours and brought back its copy of {day}; what you \
-             changed since that copy is gone, but clients you removed stay removed and hours you \
-             turned off stay off"
-        ),
-        Some(Restored::Fresh) => "brain lost its record of your hours and had no copy it could \
-             read, so it started a fresh one; the clients and hours it kept before are not in it"
-            .to_string(),
-    };
-    eprintln!("{said}");
-    // The record of hours is back whatever the notes' record says; with none yet, there is
-    // nowhere to leave the notice.
-    match Store::open(&dirs.data).and_then(|store| store.notify(HOURS_RESTORED, &said)) {
-        Err(e) if !e.is::<Updating>() => eprintln!("{}", terminal(&format!("{e:#}"))),
-        _ => {}
-    }
-    Ok(())
-}
-
-/// Whether `e` says the record of hours is missing or cannot be read.
-pub(crate) fn lost(e: &anyhow::Error) -> bool {
-    e.is::<Restoring>()
-        || e.chain().any(|c| {
-            c.downcast_ref::<rusqlite::Error>()
-                .and_then(rusqlite::Error::sqlite_error_code)
-                .is_some_and(|code| {
-                    matches!(code, ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
-                })
-        })
-}
-
 /// `brain hours on`: the window, here and now; only a yes turns hours on.
 pub fn on(dirs: &Dirs, now: Timestamp) -> anyhow::Result<String> {
-    let hours = open(dirs, now)?;
+    let hours = Hours::open(&dirs.data)?;
     if hours.is_on()? {
         return Ok("hours: on".into());
     }
@@ -135,8 +67,8 @@ pub fn on(dirs: &Dirs, now: Timestamp) -> anyhow::Result<String> {
     })
 }
 
-pub fn off(dirs: &Dirs, now: Timestamp) -> anyhow::Result<String> {
-    open(dirs, now)?.set_switch(Switch::Off)?;
+pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
+    Hours::open(&dirs.data)?.set_switch(Switch::Off)?;
     Ok("hours: off; nothing more is counted".into())
 }
 
@@ -247,7 +179,7 @@ pub fn show(
     as_json: bool,
 ) -> anyhow::Result<String> {
     let tz = TimeZone::system();
-    let hours = open(dirs, now)?;
+    let hours = Hours::open(&dirs.data)?;
     let week = hours.week(week_at(day, now, &tz)?)?;
     if as_json {
         Ok(serde_json::to_string_pretty(&week_json(
@@ -262,7 +194,7 @@ pub fn show(
 /// each with the kind of app that was in front of the person.
 pub fn tool_week(dirs: &Dirs, now: Timestamp, day: Option<&str>) -> anyhow::Result<String> {
     let tz = TimeZone::system();
-    let hours = open(dirs, now)?;
+    let hours = Hours::open(&dirs.data)?;
     let week = hours.week(week_at(day, now, &tz)?)?;
     let mut shown = week_json(&hours, &week, &tz)?;
     let mut stretches = week.unassigned.clone();
@@ -302,7 +234,7 @@ pub fn tool_move(
         })?;
         Ok(t.as_millisecond())
     };
-    let hours = open(dirs, now)?;
+    let hours = Hours::open(&dirs.data)?;
     let client = (to != "out").then_some(to);
     let put = hours.move_range(
         time("start", start)?,
@@ -326,7 +258,7 @@ pub fn tool_move(
 /// The tool's reopen: a request the daemon puts to the person in a window.
 pub fn tool_reopen(dirs: &Dirs, now: Timestamp, day: Option<&str>) -> anyhow::Result<String> {
     let tz = TimeZone::system();
-    let hours = open(dirs, now)?;
+    let hours = Hours::open(&dirs.data)?;
     let at = week_at(day, now, &tz)?;
     if !dialog::can_ask() && hours.week(at)?.reviewed {
         bail!(
@@ -378,18 +310,11 @@ impl Turn {
             .hours
             .old_capture
             .is_some_and(|p| p.is_file());
-        // Like the bridge's pass: only a named capture makes hours, a look in the background never
-        // does, so a record removed while it looks stays removed.
-        let hours = if source {
-            open(dirs, now)?
-        } else {
-            match open_existing(dirs, now) {
-                Ok(Some(hours)) => hours,
-                Ok(None) => return Ok(()),
-                // The loop brings it back at its next turn and says so itself.
-                Err(e) if e.is::<Restoring>() => return Ok(()),
-                Err(e) => return Err(e),
-            }
+        let hours = match Hours::open(&dirs.data) {
+            Ok(hours) => hours,
+            // No writer has made the store yet: there is nothing to ask about.
+            Err(e) if e.is::<Updating>() => return Ok(()),
+            Err(e) => return Err(e),
         };
         if let Some((asked, answer)) = self.asking.take() {
             match answer.try_recv() {
@@ -438,10 +363,8 @@ impl Turn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use brain_hours::FILE;
     use brain_index::files;
-    use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
-    use std::path::Path;
+    use brain_platform::fs::create_dir_private;
 
     fn home() -> (tempfile::TempDir, Dirs) {
         let dir = tempfile::tempdir().unwrap();
@@ -466,36 +389,12 @@ mod tests {
         (dir, dirs)
     }
 
-    /// A look in the background never makes hours: a `hours.db` holding nothing, as a removal
-    /// leaves one a look had begun on, is left alone, not marked as made.
     #[test]
-    fn a_turn_leaves_an_empty_hours_db_to_the_door() {
+    fn a_turn_before_brain_made_says_nothing_and_makes_nothing() {
         let (_dir, dirs) = home();
-        let path = dirs.data.join(FILE);
-        write_atomic(&dirs.data, Path::new(FILE), b"", Privacy::Private).unwrap();
         Turn::default()
             .turn(&dirs, Timestamp::UNIX_EPOCH, false)
             .unwrap();
-        assert!(!dirs.data.join(files::HOURS_MADE).exists());
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
-    }
-
-    /// With hours kept and `hours.db` gone, the turn says nothing: the loop brings it back and says
-    /// so itself.
-    #[test]
-    fn a_turn_says_nothing_of_a_lost_hours_db() {
-        let (_dir, dirs) = home();
-        let _writer = Lock::try_acquire(&writer_lock(&dirs)).unwrap().unwrap();
-        write_atomic(
-            &dirs.data,
-            Path::new(files::HOURS_MADE),
-            b"",
-            Privacy::Private,
-        )
-        .unwrap();
-        Turn::default()
-            .turn(&dirs, Timestamp::UNIX_EPOCH, false)
-            .unwrap();
-        assert!(!dirs.data.join(FILE).exists());
+        assert!(!dirs.data.join(files::BRAIN).exists());
     }
 }

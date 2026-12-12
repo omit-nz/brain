@@ -928,9 +928,9 @@ mod tests {
             let at = jiff::Timestamp::from_second(1_800_000_000 + s).unwrap();
             room::write(&vault, "r", "w", at, t, None, &[]).unwrap();
         }
+        crate::usage::make(data.path());
         watch_one_line(&vault, data.path(), "ana");
-        let store = data.path().join("activity.db");
-        let activity = brain_index::activity::Activity::open(&store).unwrap();
+        let activity = brain_index::activity::Activity::open(data.path()).unwrap();
         assert_eq!(activity.shown().unwrap().len(), 1);
     }
 

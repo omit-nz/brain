@@ -98,7 +98,7 @@ fn repo(at: &Path, remote: &str) {
 }
 
 fn hours() -> (TempDir, Hours) {
-    let dir = TempDir::new().unwrap();
+    let dir = crate::data();
     let h = Hours::open_in(dir.path(), tz()).unwrap();
     h.set_switch(Switch::On).unwrap();
     for (id, name) in [("a", "Acme"), ("b", "Bolt & Co")] {

@@ -999,28 +999,37 @@ impl Server {
                 };
                 cut(&said, ERROR_BYTES)
             };
+            let updating = || {
+                Ok(crate::out::updating(&state.dirs, || {
+                    left_stopped(&state.dirs, NO_RECORD)
+                }))
+            };
+            // A tool that went on without the record, and then needed it, is answered too.
+            let answered = |out: anyhow::Result<String>| match out {
+                Err(e) if e.chain().any(|c| c.is::<Updating>()) => updating(),
+                out => out.map_err(failed_as),
+            };
             let call = |index| Call {
                 state: &state,
                 index: Cell::new(index),
             };
             let out = match opened {
-                // Turning updating on is how a record that needs updating gets made, and a
-                // report needs only the activity store.
+                // Turning updating on is how a record that needs updating gets made. A report
+                // is kept while only the index is missing; while brain's record is behind,
+                // it answers that brain is updating.
                 Err(e)
                     if matches!(tool, "turn_updating_on" | "report_miss") && e.is::<Updating>() =>
                 {
-                    f(&call(None), asked).map_err(failed_as)
+                    answered(f(&call(None), asked))
                 }
                 // Not a failure: every tool answers once a writer has made brain's record.
-                Err(e) if e.is::<Updating>() => Ok(crate::out::updating(&state.dirs, || {
-                    left_stopped(&state.dirs, NO_RECORD)
-                })),
+                Err(e) if e.is::<Updating>() => updating(),
                 Err(e) => Err(failed_as(e)),
                 Ok(None) if tool != "setup" => {
                     let due = offer::due(&state.dirs.data, state.clock.now());
                     Ok(if due { offer::OFFER } else { offer::NOT_SET_UP }.to_string())
                 }
-                Ok(index) => f(&call(index), asked).map_err(failed_as),
+                Ok(index) => answered(f(&call(index), asked)),
             };
             // Before setup nothing is written, a record of the call included.
             if !set_up {
@@ -1618,7 +1627,7 @@ impl Server {
                     "{other} is not an action: add, domain, contact, remove, project, sign or list"
                 ),
             };
-            let hours = crate::hours_cmd::open(&s.dirs, s.clock.now())?;
+            let hours = brain_hours::Hours::open(&s.dirs.data)?;
             crate::clients_cmd::apply(&hours, action)
         })
         .await
@@ -1995,7 +2004,7 @@ pub fn run(
         },
         name,
         data: dirs.data.clone(),
-        activity: dirs.data.join("activity.db"),
+        activity: dirs.data.clone(),
         door,
         door_name,
         brief_sent: AtomicBool::new(no_brief),

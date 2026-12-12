@@ -1,11 +1,14 @@
+mod carry;
 mod fire;
 mod replay;
 
 use std::sync::Arc;
 
+use brain_index::{db, files};
 use brain_platform::clock::FixedClock;
 use brain_reflex::{
-    Act, Backend, Candidate, Cx, Env, Input, Point, Reflex, Stage, TRACES, Verdict, Verdicts,
+    Act, Backend, CACHE_VERDICTS_MIGRATIONS, Candidate, Cx, Env, Input, Point, Reflex, Stage,
+    TRACES, Verdict, Verdicts,
 };
 use omit_agent_trace::{Span, Store};
 use serde_json::{Value, json};
@@ -15,10 +18,18 @@ pub struct Home {
 }
 
 impl Home {
+    /// A data folder a writer has made, `cache.db` and all.
     pub fn temp() -> Home {
-        Home {
+        let home = Home {
             dir: tempfile::tempdir().unwrap(),
-        }
+        };
+        let data = home.env().data;
+        let cache = data.join(files::CACHE);
+        drop(db::open(&cache, CACHE_VERDICTS_MIGRATIONS, db::Durability::Normal).unwrap());
+        let made = std::path::Path::new(files::BRAIN_MADE);
+        brain_platform::fs::write_atomic(&data, made, b"", brain_platform::fs::Privacy::Private)
+            .unwrap();
+        home
     }
 
     pub fn env(&self) -> Env {
@@ -41,7 +52,7 @@ impl Home {
     }
 
     pub fn verdicts(&self) -> Verdicts {
-        Verdicts::open(&self.env().data.join(brain_reflex::VERDICTS)).unwrap()
+        Verdicts::open(&self.env().data).unwrap()
     }
 
     /// The one run recorded, by name and spans.

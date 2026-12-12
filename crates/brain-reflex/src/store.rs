@@ -4,9 +4,10 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
 
-use brain_index::db;
+use brain_index::{db, files};
 use jiff::{SignedDuration, Timestamp};
-use rusqlite::{Connection, params};
+use rusqlite::types::Value;
+use rusqlite::{Connection, params, params_from_iter};
 
 /// The verdict steps of brain 0.9.0's own file, frozen as that release shipped them.
 pub const LEGACY_VERDICTS_MIGRATIONS: &db::Migrations = &db::Migrations {
@@ -25,6 +26,47 @@ pub const CACHE_VERDICTS_MIGRATIONS: &db::Migrations = &db::Migrations {
         include_str!("../migrations/cache_verdicts/0001_verdicts_cache.sql"),
     )],
 };
+
+/// Copies every verdict of the `cache.db` being replaced, `from`, into its rebuild, `to`, so a
+/// rebuild loses none and a purged number is never given out again.
+pub fn carry(from: &Connection, to: &Connection) -> anyhow::Result<()> {
+    // Every table as it was at one moment, so no pick is read without its verdict.
+    let from = from.unchecked_transaction()?;
+    if !db::has_table(&from, "reflex_verdicts")? {
+        return Ok(());
+    }
+    let tx = to.unchecked_transaction()?;
+    // The verdicts before what points at them.
+    for table in [
+        "reflex_meta",
+        "reflex_verdicts",
+        "reflex_verdict_sources",
+        "reflex_picks",
+        "sqlite_sequence",
+    ] {
+        let mut read = from.prepare(&format!("SELECT * FROM {table}"))?;
+        let columns = read.column_count();
+        let places = vec!["?"; columns].join(", ");
+        // `sqlite_sequence` has no key to replace on, and the inserts above filled it.
+        if table == "sqlite_sequence" {
+            tx.execute(
+                "DELETE FROM sqlite_sequence WHERE name = 'reflex_verdicts'",
+                [],
+            )?;
+        }
+        let mut write = tx.prepare(&format!("INSERT INTO {table} VALUES ({places})"))?;
+        let mut rows = read.query([])?;
+        while let Some(row) = rows.next()? {
+            let values: Vec<Value> = (0..columns).map(|i| row.get(i)).collect::<Result<_, _>>()?;
+            if table == "sqlite_sequence" && values[0] != Value::Text("reflex_verdicts".into()) {
+                continue;
+            }
+            write.execute(params_from_iter(values))?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
 
 /// A hook has 250 ms in all, so it never waits long for another writer.
 const BUSY: Duration = Duration::from_millis(50);
@@ -69,9 +111,16 @@ pub struct Verdicts {
 }
 
 impl Verdicts {
-    pub fn open(path: &Path) -> anyhow::Result<Verdicts> {
-        let conn = db::open(path, LEGACY_VERDICTS_MIGRATIONS, db::Durability::Normal)?;
-        conn.busy_timeout(BUSY)?;
+    /// The verdicts in the data folder `data`, never made here: until a writer has made the
+    /// store, `brain_index::store::Updating`.
+    pub fn open(data: &Path) -> anyhow::Result<Verdicts> {
+        let conn = db::open_made(
+            data,
+            files::CACHE,
+            CACHE_VERDICTS_MIGRATIONS,
+            db::Durability::Normal,
+            BUSY,
+        )?;
         Ok(Verdicts { conn })
     }
 
@@ -83,7 +132,7 @@ impl Verdicts {
     pub fn insert(&mut self, row: &Row) -> anyhow::Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO verdicts(reflex, version, point, at, session, run, input_text, fired,
+            "INSERT INTO reflex_verdicts(reflex, version, point, at, session, run, input_text, fired,
                                   confidence, reason, acted, latency_ms, backend)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
@@ -105,14 +154,14 @@ impl Verdicts {
         let id = tx.last_insert_rowid();
         for (rank, p) in row.picks.iter().enumerate() {
             tx.execute(
-                "INSERT INTO picks(verdict_id, rank, key, score, text, passed)
+                "INSERT INTO reflex_picks(verdict_id, rank, key, score, text, passed)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![id, rank as i64, p.key, p.score, p.text, p.passed],
             )?;
         }
         for source in &row.sources {
             tx.execute(
-                "INSERT OR IGNORE INTO verdict_sources(verdict_id, source) VALUES (?1, ?2)",
+                "INSERT OR IGNORE INTO reflex_verdict_sources(verdict_id, source) VALUES (?1, ?2)",
                 params![id, source],
             )?;
         }
@@ -125,14 +174,14 @@ impl Verdicts {
         let mut st = self.conn.prepare(
             "SELECT id, reflex, version, point, at, session, run, input_text, fired, confidence,
                     reason, acted, latency_ms, backend
-             FROM verdicts ORDER BY id",
+             FROM reflex_verdicts ORDER BY id",
         )?;
         let mut picks = self.conn.prepare(
-            "SELECT key, score, text, passed FROM picks WHERE verdict_id = ?1 ORDER BY rank",
+            "SELECT key, score, text, passed FROM reflex_picks WHERE verdict_id = ?1 ORDER BY rank",
         )?;
-        let mut sources = self
-            .conn
-            .prepare("SELECT source FROM verdict_sources WHERE verdict_id = ?1 ORDER BY source")?;
+        let mut sources = self.conn.prepare(
+            "SELECT source FROM reflex_verdict_sources WHERE verdict_id = ?1 ORDER BY source",
+        )?;
         let mut rows = st.query([])?;
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
@@ -177,9 +226,9 @@ impl Verdicts {
         session: &str,
     ) -> anyhow::Result<HashSet<String>> {
         let mut st = self.conn.prepare(
-            "SELECT picks.key FROM picks JOIN verdicts ON verdicts.id = picks.verdict_id
-             WHERE verdicts.reflex = ?1 AND verdicts.backend = ?2 AND verdicts.session = ?3
-                 AND picks.passed",
+            "SELECT reflex_picks.key FROM reflex_picks JOIN reflex_verdicts ON reflex_verdicts.id = reflex_picks.verdict_id
+             WHERE reflex_verdicts.reflex = ?1 AND reflex_verdicts.backend = ?2 AND reflex_verdicts.session = ?3
+                 AND reflex_picks.passed",
         )?;
         let keys = st.query_map([reflex, backend, session], |r| r.get(0))?;
         Ok(keys.collect::<Result<_, _>>()?)
@@ -188,8 +237,8 @@ impl Verdicts {
     /// Removes every verdict that holds `source`'s text, labelled or not.
     pub fn purge(&self, source: &str) -> anyhow::Result<usize> {
         Ok(self.conn.execute(
-            "DELETE FROM verdicts WHERE id IN
-                 (SELECT verdict_id FROM verdict_sources WHERE source = ?1)",
+            "DELETE FROM reflex_verdicts WHERE id IN
+                 (SELECT verdict_id FROM reflex_verdict_sources WHERE source = ?1)",
             [source],
         )?)
     }
@@ -197,8 +246,8 @@ impl Verdicts {
     /// Removes the verdicts nobody labelled that are more than 90 days older than `now`.
     pub fn prune(&self, now: Timestamp) -> anyhow::Result<usize> {
         Ok(self.conn.execute(
-            "DELETE FROM verdicts WHERE at < ?1 AND label IS NULL AND id NOT IN
-                 (SELECT verdict_id FROM picks WHERE label IS NOT NULL)",
+            "DELETE FROM reflex_verdicts WHERE at < ?1 AND label IS NULL AND id NOT IN
+                 (SELECT verdict_id FROM reflex_picks WHERE label IS NOT NULL)",
             [(now - RETENTION).as_second()],
         )?)
     }
@@ -207,7 +256,6 @@ impl Verdicts {
 #[cfg(test)]
 mod tests {
     use brain_index::db::Durability;
-    use brain_index::files;
 
     use super::*;
 
@@ -220,6 +268,16 @@ mod tests {
             .unwrap()
             .map(Result::unwrap)
             .collect()
+    }
+
+    #[test]
+    fn a_reader_before_brain_made_creates_nothing() {
+        let data = tempfile::tempdir().unwrap();
+        let Err(e) = Verdicts::open(data.path()) else {
+            panic!("opened a folder no writer made");
+        };
+        assert!(e.is::<brain_index::store::Updating>(), "{e:#}");
+        assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
     }
 
     #[test]

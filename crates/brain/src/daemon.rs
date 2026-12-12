@@ -338,25 +338,25 @@ fn deaf_watch() -> bool {
 /// The index, for the holder of `writer.lock`: the store and the index are made, or upgraded from
 /// an older release's, before it opens.
 pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow::Result<Index> {
-    let namespace = |migrations| brain_index::upgrade::ExtraFold {
+    let namespace = |migrations, carry_on_rebuild| brain_index::upgrade::ExtraFold {
         migrations,
-        carry_on_rebuild: None,
+        carry_on_rebuild,
     };
+    let verdicts: &brain_index::upgrade::Carry = &brain_reflex::carry;
     if let Some(u) = brain_index::upgrade::ready_with(
         &dirs.data,
         vault,
         now,
-        &[namespace(brain_hours::BRAIN_HOURS_MIGRATIONS)],
-        &[namespace(brain_reflex::CACHE_VERDICTS_MIGRATIONS)],
+        &[namespace(brain_hours::BRAIN_HOURS_MIGRATIONS, None)],
+        &[namespace(
+            brain_reflex::CACHE_VERDICTS_MIGRATIONS,
+            Some(verdicts),
+        )],
     )? {
         eprintln!(
             "brain upgraded its record of your notes: {} notes, {} ids kept, {} vectors kept",
             u.records, u.ids_kept, u.vectors_kept
         );
-    }
-    // Hours are not the notes: a record of them that cannot come back keeps no note from serving.
-    if let Err(e) = hours_cmd::ready(dirs, now) {
-        eprintln!("{}", terminal(&format!("{e:#}")));
     }
     Index::open(&dirs.data)
 }
@@ -466,12 +466,7 @@ pub fn purge(dirs: &Dirs, ids: impl Iterator<Item = String>) -> bool {
 /// Installs a newer signed release over the install this daemon runs from, through the same
 /// checks `brain update` makes, and returns its version. A failure leaves this version running; a
 /// brain run from anywhere but its install (a dev build) never replaces anything.
-fn update_self(
-    dirs: &Dirs,
-    store: &Path,
-    clock: &dyn Clock,
-    from_dir: Option<&Path>,
-) -> Option<String> {
+fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Option<String> {
     let current = update::install_dir(&dirs.bin);
     if !update::runs_from(&current) {
         eprintln!("update: this brain was not run from its install, so it never updates itself");
@@ -493,7 +488,7 @@ fn update_self(
     installed
         .map_err(|e| {
             eprintln!("{}", terminal(&format!("update failed: {e:#}")));
-            usage::count(store, clock.today(), Event::ErrorUpdate, None);
+            usage::count(&dirs.data, clock.today(), Event::ErrorUpdate, None);
         })
         .ok()
         .flatten()
@@ -570,7 +565,6 @@ fn serve(
         Err(_) if !root.is_dir() => return Ok(None),
         started => started?,
     };
-    let store = usage::store(dirs);
     let mut passes = 0u64;
     let mut due = true;
     // When the last pass missed a note or failed.
@@ -594,8 +588,6 @@ fn serve(
     let mut trim_said = None;
     let mut hours = hours_cmd::Turn::default();
     let mut hours_said = None;
-    let mut ready_said = None;
-    let mut hours_unreadable = false;
     let send_every = test_ms("BRAIN_TEST_SEND_EVERY_MS").unwrap_or(SEND_EVERY);
     let bridge_every = test_ms("BRAIN_TEST_BRIDGE_EVERY_MS").unwrap_or(BRIDGE_EVERY);
     let mut last_bridge: Option<Instant> = None;
@@ -620,17 +612,6 @@ fn serve(
     let mut doubted = true;
     loop {
         let mut events = Vec::new();
-        // A record of hours gone, emptied or found unreadable while brain runs is brought back at
-        // the next turn: every hours door waits on it, since only this process may.
-        if std::mem::take(&mut hours_unreadable) || brain_hours::lost(&dirs.data) {
-            let said = hours_cmd::ready(dirs, clock.now())
-                .err()
-                .map(|e| format!("{e:#}"));
-            if said.is_some() && said != ready_said {
-                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
-            }
-            ready_said = said;
-        }
         // An unreadable config is a passing state, not another vault.
         if Config::load(dirs).is_ok_and(|c| c.vault != root) {
             eprintln!("the vault has changed; starting over on it");
@@ -757,7 +738,7 @@ fn serve(
                         report(Store::open(&dirs.data).and_then(|s| s.raise(DOUBT, question)));
                     }
                     eprintln!("{}", terminal(&format!("pass {passes} failed: {e:#}")));
-                    usage::count(&store, clock.today(), Event::ErrorIndex, None);
+                    usage::count(&dirs.data, clock.today(), Event::ErrorIndex, None);
                     next = Instant::now() + RETRY;
                     routine = false;
                     // A vault folder that went away and came back is a new folder to the
@@ -776,13 +757,6 @@ fn serve(
                 if let Err(e) = brain_index::store::copy_today(&dirs.data, clock.today()) {
                     eprintln!("{}", terminal(&format!("{e:#}")));
                 }
-                // A record of hours that opens but does not read whole is brought back within the
-                // hour, by the check a turn's size look and open cannot make.
-                if let Err(e) = hours_cmd::ready(dirs, clock.now())
-                    .and_then(|()| brain_hours::copy_today(&dirs.data, clock.today()))
-                {
-                    eprintln!("{}", terminal(&format!("{e:#}")));
-                }
                 match usage::send_due(dirs, &idx, &**clock) {
                     Ok(s) => eprintln!("{}", s.line()),
                     Err(e) => eprintln!("{}", terminal(&format!("usage: sending failed: {e:#}"))),
@@ -794,7 +768,7 @@ fn serve(
                 && last_update.is_none_or(|t: Instant| t.elapsed() >= UPDATE_EVERY)
             {
                 last_update = Some(Instant::now());
-                if let Some(v) = update_self(dirs, &store, &**clock, from_dir) {
+                if let Some(v) = update_self(dirs, &**clock, from_dir) {
                     return Ok(Some(v));
                 }
             }
@@ -858,7 +832,6 @@ fn serve(
                 let said = hours
                     .turn(dirs, clock.now(), asking.is_some() || trimmer.is_asking())
                     .err()
-                    .inspect(|e| hours_unreadable = hours_cmd::lost(e))
                     .map(|e| format!("{e:#}"));
                 if said.is_some() && said != hours_said {
                     eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
@@ -882,13 +855,13 @@ fn serve(
                 Ok(e) => {
                     if let Some(why) = &e.stopped {
                         eprintln!("{}", terminal(&format!("embedding stopped: {why}")));
-                        usage::count(&store, clock.today(), Event::ErrorEmbed, None);
+                        usage::count(&dirs.data, clock.today(), Event::ErrorEmbed, None);
                     }
                     e.pending > 0 && e.stopped.is_none()
                 }
                 Err(e) => {
                     eprintln!("{}", terminal(&format!("embedding failed: {e:#}")));
-                    usage::count(&store, clock.today(), Event::ErrorEmbed, None);
+                    usage::count(&dirs.data, clock.today(), Event::ErrorEmbed, None);
                     false
                 }
             };
@@ -903,13 +876,13 @@ fn serve(
             changed = false;
             last_recheck = Some(Instant::now());
             let (provider, clock, scores) = (provider.clone(), clock.clone(), scores.clone());
-            rechecking = Some(recheck(&dirs.data, &store, provider, clock, scores));
+            rechecking = Some(recheck(&dirs.data, provider, clock, scores));
         }
         if last_slips.is_none_or(|t: Instant| t.elapsed() >= slips_every)
             && slipping.as_ref().is_none_or(JoinHandle::is_finished)
         {
             last_slips = Some(Instant::now());
-            slipping = Some(raise_slips(dirs, &vault.root, &store, clock.clone()));
+            slipping = Some(raise_slips(dirs, &vault.root, clock.clone()));
         }
         let wait = if embedding || !events.is_empty() {
             Duration::ZERO
@@ -934,7 +907,7 @@ fn serve(
         due = Instant::now() >= next;
         for event in &events {
             if event.is_err() {
-                usage::count(&store, clock.today(), Event::ErrorWatch, None);
+                usage::count(&dirs.data, clock.today(), Event::ErrorWatch, None);
             }
             if matters(&vault.root, event) {
                 due = true;
@@ -1017,19 +990,18 @@ fn bridge(dirs: &Dirs, root: &Path, clock: Arc<dyn Clock>) -> JoinHandle<Option<
 /// reranked search, and a few hundred in turn would keep every save waiting for minutes.
 fn recheck(
     data: &Path,
-    store: &Path,
     provider: Option<Arc<dyn EmbeddingProvider>>,
     clock: Arc<dyn Clock>,
     scores: Arc<Mutex<Scores>>,
 ) -> JoinHandle<()> {
-    let (data, store) = (data.to_path_buf(), store.to_path_buf());
+    let data = data.to_path_buf();
     std::thread::spawn(move || {
         // Taken out and put back, as only one recheck runs at a time: the lock is never held
         // across one, so a recheck that panics loses the memory and no more.
         let mut told = std::mem::take(&mut *scores.lock().unwrap());
         let before = told.pairs_scored();
         let filled = Index::open(&data).and_then(|idx| {
-            let activity = Activity::open(&store)?;
+            let activity = Activity::open(&data)?;
             gaps::recheck(&idx, &activity, provider.as_deref(), &*clock, &mut told)
         });
         let scored = told.pairs_scored() - before;
@@ -1043,12 +1015,12 @@ fn recheck(
 
 /// Raises the asks nobody was shown beside the daemon's loop: a tick reads a week of rooms and
 /// every reader's seen sets, which no save should wait on.
-fn raise_slips(dirs: &Dirs, root: &Path, store: &Path, clock: Arc<dyn Clock>) -> JoinHandle<()> {
-    let (dirs, root, store) = (dirs.clone(), root.to_path_buf(), store.to_path_buf());
+fn raise_slips(dirs: &Dirs, root: &Path, clock: Arc<dyn Clock>) -> JoinHandle<()> {
+    let (dirs, root) = (dirs.clone(), root.to_path_buf());
     std::thread::spawn(move || {
         let raised = Vault::open(&root).and_then(|vault| {
             let config = Config::load(&dirs)?;
-            slips::tick(&dirs.data, &store, &vault, &config, clock.now())
+            slips::tick(&dirs.data, &vault, &config, clock.now())
         });
         match raised {
             Ok(0) => {}
