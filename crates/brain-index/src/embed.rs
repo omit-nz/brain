@@ -103,6 +103,12 @@ fn share_threads() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// How much of a note's text the model is given. The tokenizer reads all it gets before it cuts to
+/// the model's window, at a cost in memory far above the text's size. This is over a hundred bytes
+/// a token of the window, so what is cut off is past it, save after a run of blanks or of one
+/// unbroken word this long.
+const READ_BYTES: usize = 64 * 1024;
+
 /// A text every working embedder takes, used to tell a failing embedder from failing notes.
 const KNOWN_GOOD: &str = "brain";
 
@@ -322,7 +328,10 @@ impl Index {
             if pending.is_empty() {
                 break;
             }
-            let texts: Vec<String> = pending.iter().map(|(_, _, _, t)| t.clone()).collect();
+            let texts: Vec<String> = pending
+                .iter()
+                .map(|(_, _, _, t)| t[..t.floor_char_boundary(READ_BYTES)].to_string())
+                .collect();
             let results: Vec<Result<Vec<f32>, String>> = match embed(provider, &texts) {
                 Ok(vecs) => vecs.into_iter().map(Ok).collect(),
                 Err(batch_err) => {
