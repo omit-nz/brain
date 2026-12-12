@@ -913,14 +913,9 @@ fn drafted_with_notes(workflow: &str) -> Result<(), String> {
     {
         return Err("the notes are not written from the pull requests".into());
     }
-    if !drafted
-        .iter()
-        .any(|l| {
-            l.starts_with("gh release create ")
-                && l.contains(" --draft ")
-                && l.contains("$notes\"")
-        })
-    {
+    if !drafted.iter().any(|l| {
+        l.starts_with("gh release create ") && l.contains(" --draft ") && l.contains("$notes\"")
+    }) {
         return Err("the draft is not given the notes".into());
     }
     let verify = steps("verify")?;
@@ -960,8 +955,9 @@ fn starts_on_the_last_releases_data(workflow: &str) -> Result<(), String> {
     let checks = job["if"].is_badvalue()
         && job["steps"].as_vec().into_iter().flatten().any(|s| {
             s["run"].as_str().is_some_and(|run| {
-                run.lines()
-                    .any(|l| l.trim() == "bash scripts/upgrade-check.sh a/brain-*/brain b/brain-*/brain")
+                run.lines().any(|l| {
+                    l.trim() == "bash scripts/upgrade-check.sh a/brain-*/brain b/brain-*/brain"
+                })
             }) && s["if"].is_badvalue()
                 && s["continue-on-error"].is_badvalue()
         });
@@ -990,7 +986,10 @@ fn a_release_that_skips_the_upgrade_check_is_found() {
     ] {
         assert!(workflow.contains(from), "nothing to plant on: {from}");
         let planted = workflow.replace(from, to);
-        assert!(starts_on_the_last_releases_data(&planted).is_err(), "{to} passed");
+        assert!(
+            starts_on_the_last_releases_data(&planted).is_err(),
+            "{to} passed"
+        );
     }
 }
 
@@ -1021,7 +1020,10 @@ fn a_release_published_without_notes_is_found() {
     let publishing = format!(
         "{workflow}      - run: gh release edit \"$GITHUB_REF_NAME\" --draft=false --prerelease\n"
     );
-    assert!(drafted_with_notes(&publishing).is_err(), "a publish step passed");
+    assert!(
+        drafted_with_notes(&publishing).is_err(),
+        "a publish step passed"
+    );
 }
 
 /// The limits in `page` that no test pins: a bullet naming none in its closing brackets, and a
