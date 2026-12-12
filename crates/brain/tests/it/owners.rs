@@ -1543,6 +1543,37 @@ echo ran >> '{o}/ran'
         }
 
         #[test]
+        fn a_git_that_does_not_know_the_ref_format_option_still_starts_a_run() {
+            let r = Run::new();
+            let real = Command::new("sh")
+                .args(["-c", "command -v git"])
+                .output()
+                .unwrap()
+                .stdout;
+            let real = String::from_utf8(real).unwrap();
+            let shim = tempfile::tempdir().unwrap();
+            let git = shim.path().join("git");
+            fs::write(
+                &git,
+                format!(
+                    "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --ref-format*) exit 129;; esac; done\nexec {} \"$@\"\n",
+                    real.trim()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+            let path = format!(
+                "{}:{}",
+                shim.path().display(),
+                std::env::var("PATH").unwrap()
+            );
+            r.own(&r.top, &[("PATH", &path)]);
+            r.post("go");
+            r.owner_run();
+            assert!(r.ran());
+        }
+
+        #[test]
         fn a_run_past_the_time_limit_is_stopped_and_recorded() {
             let r = Run::ready();
             r.does("sleep");
@@ -1881,7 +1912,11 @@ echo ran >> '{o}/ran'
                 .stderr(std::process::Stdio::null())
                 .spawn()
                 .unwrap();
-            until("the second run begun", || r.rows().len() == 2, String::new);
+            let begun = Instant::now();
+            while r.rows().len() != 2 && begun.elapsed() < Duration::from_secs(60) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(r.rows().len(), 2, "the second run did not begin");
             signal(second.id() as i32, "-TERM");
             ended(&mut second, Duration::from_secs(60));
             assert!(!alive(left), "the left command still runs");
