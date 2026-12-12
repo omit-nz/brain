@@ -49,6 +49,10 @@ const IDLE_PER_PASS: u32 = 50;
 /// When a pass failed, or missed a note it will call gone on the next, the next pass comes this
 /// soon.
 const RETRY: Duration = Duration::from_secs(6);
+/// How long the watcher holds an event, so what one save does in a burst (a temporary file, a
+/// rename) is one pass. It counts from the first event and never waits for quiet: a longer one
+/// only delays every save. What a pass catches halfway, the event of the next step puts right.
+const DEBOUNCE: Duration = Duration::from_millis(50);
 const EMBED_BATCH: usize = 32;
 const RECHECK_EVERY: Duration = Duration::from_secs(3600);
 const SEND_EVERY: Duration = Duration::from_secs(3600);
@@ -922,11 +926,13 @@ fn open_watch(
     }
     // The default file-id cache walks the tree following links; the daemon needs no rename
     // pairing, so it keeps none, and the watcher itself follows no link, as the vault walk does not.
-    let config = notify_debouncer_full::Config::default().with_notify_config(
-        notify::Config::default()
-            .with_event_kinds(EventKindMask::CORE)
-            .with_follow_symlinks(false),
-    );
+    let config = notify_debouncer_full::Config::default()
+        .with_timeout(DEBOUNCE)
+        .with_notify_config(
+            notify::Config::default()
+                .with_event_kinds(EventKindMask::CORE)
+                .with_follow_symlinks(false),
+        );
     let mut watcher = notify_debouncer_full::new_debouncer_opt::<_, notify::RecommendedWatcher, _>(
         config, tx, NoCache,
     )?;
