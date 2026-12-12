@@ -696,6 +696,41 @@ fn asks_shown(h: &Home) -> usize {
     activity.shown().unwrap().len()
 }
 
+/// What readers keep, bar the time each live reader last stamped itself: a watch that is still
+/// running stamps `.read` with the clock on every read, so its bytes change when the second turns.
+fn without_stamps(mut files: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
+    for (path, bytes) in &mut files {
+        if path.ends_with(".read") {
+            bytes.clear();
+        }
+    }
+    files
+}
+
+fn kept_state(h: &Home) -> Vec<(String, Vec<u8>)> {
+    without_stamps(reader_state(h))
+}
+
+#[test]
+fn a_reader_stamp_a_second_later_is_not_a_change_in_what_a_reader_keeps() {
+    let h = home();
+    post(&h, "writer", "For reader: one");
+    let _ = once(&h, &["--as", "reader"]);
+    let before = reader_state(&h);
+    let stamp = before
+        .iter()
+        .find(|(p, _)| p.ends_with(".read"))
+        .expect("a read leaves its stamp")
+        .0
+        .clone();
+    let text = fs::read_to_string(&stamp).unwrap();
+    // The stamp is `YYYY-MM-DDTHH:MM:SSZ` then the room and the reader: move its seconds.
+    let seconds = if &text[17..19] == "58" { "57" } else { "58" };
+    fs::write(&stamp, format!("{}{seconds}{}", &text[..17], &text[19..])).unwrap();
+    assert_ne!(reader_state(&h), before);
+    assert_eq!(kept_state(&h), without_stamps(before));
+}
+
 #[test]
 fn a_peek_changes_nothing_a_reader_keeps() {
     let h = home();
@@ -716,10 +751,10 @@ fn a_peek_takes_no_watch_from_another() {
     let h = home();
     post(&h, "writer", "one");
     let mut owner = Watch::start(&h, &["--as", "reader", "--named"], &[]);
-    let held = reader_state(&h);
+    let held = kept_state(&h);
     let got = once(&h, &["--as", "reader", "--peek"]);
     assert!(got[0].contains(">one</post>"), "{got:?}");
-    assert_eq!(reader_state(&h), held);
+    assert_eq!(kept_state(&h), held);
     post(&h, "writer", "reader, two");
     let line = owner.next(BOUND).expect("the watch gave way to a peek");
     assert!(line.contains(">reader, two</post>"), "{line}");
