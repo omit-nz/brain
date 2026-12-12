@@ -7,6 +7,10 @@ ci=.github/workflows/ci.yml
 
 grep -qx '  merge_group:' "$ci" || { echo "ci.yml does not run on merge_group" >&2; exit 1; }
 
+# A push to the queue's branch must not share a group with its merge_group run, or one cancels the other.
+# shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
+grep -qF 'group: ci-${{ github.event_name }}-${{ github.ref }}' "$ci" || { echo "the ci concurrency group does not name the event" >&2; exit 1; }
+
 # Job-level conditions sit at four spaces; step-level ones (the title check) are deeper.
 if grep -n '^    if:' "$ci"; then
   echo "a ci job has a job-level condition: skipped on merge_group, its check never reports" >&2
