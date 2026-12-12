@@ -442,11 +442,6 @@ pub(crate) fn hear(
                 std::thread::sleep(gap);
             }
             watch_if_there(w, &vault.root, RecursiveMode::NonRecursive, &told);
-            // A rooms folder made since the look had no event to announce it, as nothing above it
-            // was watched: look again, now the vault is.
-            if brain_platform::fs::is_folder(&rooms) {
-                watch_if_there(w, &rooms, RecursiveMode::Recursive, &told);
-            }
         }
         if let Some(at) = also_in {
             let _ = w.unwatch(at);
