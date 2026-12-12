@@ -6,7 +6,9 @@ isolated temporary BRAIN_HOME and HOME directories. Never touches the caller's
 live brain, live daemon, or personal notes.
 
 Subcommands:
-  run       Execute a benchmark profile (quick, full, phase0) and emit JSON/Markdown.
+  run       Execute a benchmark profile (quick, full, phase0, large) and emit JSON/Markdown.
+            `large` is run by hand only, never in CI: hours and gigabytes at its top scales,
+            all of them or the one `--scale` names.
   compare   Compare candidate JSON against baseline JSON with load-aware gating.
   generate  Materialise a deterministic synthetic vault at a chosen directory.
 """
@@ -23,6 +25,7 @@ import platform
 import random
 import select
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -30,7 +33,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 DEFAULT_SEED = 20261211
 DEFAULT_MAX_LOAD_RATIO = 0.65
@@ -38,6 +41,20 @@ DEFAULT_MAX_REL_REGRESSION = 0.15
 DEFAULT_MIN_ABS_MS = 2.0
 
 SCHEMA_VERSION = 1
+
+# The `large` profile: note scales, each with its wall-clock limit in seconds.
+LARGE_SCALES = {10_000: 1800, 31_000: 3600, 156_000: 14400, 312_000: 28800}
+EXCHANGES_PER_NOTE = 550_000 / 312_000
+# What a scale needs free before it starts: a floor, then a share for each note and its exchanges.
+LARGE_DISK_FLOOR, LARGE_DISK_PER_NOTE = 2 * 1024**3, 24 * 1024
+LARGE_MEMORY_FLOOR, LARGE_MEMORY_PER_NOTE = 2 * 1024**3, 8 * 1024
+# How a scale ends without figures, and what brain allows a hook (`BUDGET` in hook.rs).
+UNFINISHED = ("refused", "stopped", "failed")
+HOOK_BUDGET_MS = 250
+LARGE_SEARCH_MODE = (
+    "word search only: no ONNX Runtime and no model, so no vector search and no rerank, "
+    "and search_my_brain reads no past exchanges"
+)
 
 TOPICS = (
     "billing", "onboarding", "deployment", "postgres", "sqlite", "auth",
@@ -727,7 +744,7 @@ def bench_hooks_and_cli(
 
 def measure_db_sizes_mb(data_dir: Path) -> dict[str, float]:
     sizes: dict[str, float] = {}
-    for name in ("store.db", "index-2.db", "activity.db", "traces.db", "brain.db", "cache.db"):
+    for name in ("store.db", "index-2.db", "activity.db", "traces.db", "brain.db", "cache.db", "transcripts.db"):
         p = data_dir / name
         if p.exists():
             sizes[name] = round(p.stat().st_size / (1024.0 * 1024.0), 3)
@@ -751,13 +768,17 @@ def bench_daemon_surface(
     incr_trials: int,
     burst_notes: int,
     burst_wait_s: float = 3.5,
+    ready_s: float = 30.0,
+    save_wait_s: float = 15.0,
+    after_index: Callable[[Path, Path, Path, dict[str, str], dict[str, Any]], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    tmp, vault, bhome, _, env = isolated_workspace(f"brain-perf-daemon-{num_notes}-")
+    tmp, vault, bhome, fhome, env = isolated_workspace(f"brain-perf-daemon-{num_notes}-")
     daemon_proc = None
     try:
         init_ms = init_empty_vault(brain_bin, vault, env)
         generate_synthetic_vault(vault, num_notes=num_notes, num_rooms=10, posts_per_room=3, seed=seed)
-        index_vault(brain_bin, env, init_ms, num_notes)
+        idx_stats = index_vault(brain_bin, env, init_ms, num_notes)
+        extra = after_index(vault, bhome, fhome, env, idx_stats) if after_index else {}
 
         daemon_log = tmp / "daemon.stderr.log"
         with daemon_log.open("wb") as err_f:
@@ -769,7 +790,7 @@ def bench_daemon_surface(
                 env=env,
             )
 
-            deadline = time.perf_counter() + 30.0
+            deadline = time.perf_counter() + ready_s
             daemon_ready = False
             while time.perf_counter() < deadline:
                 if daemon_proc.poll() is not None:
@@ -781,7 +802,7 @@ def bench_daemon_surface(
                 time.sleep(0.1)
             if not daemon_ready:
                 log_tail = daemon_log.read_text(errors="replace") if daemon_log.exists() else ""
-                raise TimeoutError(f"daemon did not complete pass 1 within 30s: {log_tail}")
+                raise TimeoutError(f"daemon did not complete pass 1 within {ready_s:.0f}s: {log_tail}")
 
             idle_result: dict[str, Any] = {}
             if idle_window_s > 0:
@@ -818,7 +839,7 @@ def bench_daemon_surface(
                     encoding="utf-8",
                 )
                 found_ns = None
-                poll_end = time.perf_counter() + 15.0
+                poll_end = time.perf_counter() + save_wait_s
                 while time.perf_counter() < poll_end:
                     conn = None
                     try:
@@ -837,7 +858,7 @@ def bench_daemon_surface(
                             conn.close()
                     time.sleep(0.015)
                 if found_ns is None:
-                    raise TimeoutError(f"daemon did not index incremental note {sentinel} within 15s")
+                    raise TimeoutError(f"daemon did not index incremental note {sentinel} within {save_wait_s:.0f}s")
                 save_to_searchable.append((found_ns - t_write) / 1e6)
                 time.sleep(0.6)
 
@@ -879,7 +900,7 @@ def bench_daemon_surface(
                     reader_thread.join(timeout=10)
                 client.close()
 
-            if not contended_ms and not contended_errors:
+            if burst_notes and not contended_ms and not contended_errors:
                 raise RuntimeError("no lock contention searches completed during burst window")
 
             daemon_proc.terminate()
@@ -887,6 +908,7 @@ def bench_daemon_surface(
             daemon_proc = None
 
         return {
+            **extra,
             "notes": num_notes,
             "idle": idle_result,
             "max_rss_mb": round(maxrss_to_mb(ru.ru_maxrss), 2),
@@ -897,6 +919,7 @@ def bench_daemon_surface(
             },
         }
     finally:
+        signal.alarm(0)  # A scale's time limit never cuts its own cleanup short.
         if daemon_proc is not None and daemon_proc.poll() is None:
             daemon_proc.kill()
             daemon_proc.wait()
@@ -1094,11 +1117,205 @@ def bench_rooms_surface(
     return {"scales": scales}
 
 
+def generate_exchanges(db_path: Path, count: int, seed: int) -> None:
+    """Write made-up past exchanges into the transcripts store the binary made."""
+    rng = random.Random(seed + count)
+    newest = int(time.time() * 1000)
+
+    def rows() -> Any:
+        for i in range(count):
+            topic, other = rng.choice(TOPICS), rng.choice(TOPICS)
+            client = rng.choice(CLIENTS)
+            # Inside the 90 days brain keeps, so none is pruned during the run.
+            at = newest - rng.randrange(30 * 86_400_000)
+            title = f"How is {client} {topic} set up?"
+            text = (
+                f"{title}\n\nThe {client} {topic} setup follows the {other} procedure: "
+                f"check the retry budget, the failover timeout and the pool size, record {i:06d}."
+            )
+            yield (f"bench-{i:07d}", f"bench-session-{i // 20:05d}", at, at, text, title)
+
+    conn = sqlite3.connect(db_path)
+    try:
+        with conn:
+            conn.executemany(
+                "INSERT INTO exchanges(uuid, session, at, until, agent, text, title, typed) "
+                "VALUES (?, ?, ?, ?, 0, ?, ?, 1)",
+                rows(),
+            )
+    finally:
+        conn.close()
+
+
+def free_memory_bytes() -> int:
+    if sys.platform == "darwin":
+        out = subprocess.check_output(["vm_stat"], text=True)
+        page = int(out.split("page size of ")[1].split()[0])
+        counts = dict(line.split(":", 1) for line in out.splitlines()[1:])
+        return page * sum(
+            int(counts[f"Pages {kind}"].strip(" ."))
+            for kind in ("free", "inactive", "speculative", "purgeable")
+        )
+    meminfo = Path("/proc/meminfo").read_text(encoding="utf-8")
+    return int(meminfo.split("MemAvailable:")[1].split()[0]) * 1024
+
+
+def short_of(notes: int) -> str | None:
+    """Why this computer cannot hold a scale now, or None when it can."""
+    for what, free, need in (
+        ("disk", shutil.disk_usage(tempfile.gettempdir()).free,
+         LARGE_DISK_FLOOR + notes * LARGE_DISK_PER_NOTE),
+        ("memory", free_memory_bytes(), LARGE_MEMORY_FLOOR + notes * LARGE_MEMORY_PER_NOTE),
+    ):
+        if free < need:
+            return f"not enough free {what}: {free / 1024**3:.1f} GB free, {need / 1024**3:.1f} GB needed"
+    return None
+
+
+class ScaleTimeout(BaseException):
+    """A scale passed its wall-clock limit. Not an Exception, so no broad handler swallows it."""
+
+
+def _on_alarm(signum: int, frame: Any) -> None:
+    raise ScaleTimeout
+
+
+def bench_large_scale(brain_bin: str, notes: int, seed: int, limit_s: int) -> dict[str, Any]:
+    exchanges = round(notes * EXCHANGES_PER_NOTE)
+
+    def measure(vault: Path, bhome: Path, fhome: Path, env: dict[str, str], idx: dict[str, Any]) -> dict[str, Any]:
+        rc, _, _, _, _, err = run_timed_cmd([brain_bin, "transcripts", "on"], env)
+        if rc != 0:
+            raise RuntimeError(f"brain transcripts on failed: {err.decode(errors='replace')}")
+        data = bhome / "data"
+        generate_exchanges(data / "transcripts.db", exchanges, seed)
+        rc, _, _, _, out, err = run_timed_cmd([brain_bin, "status", "--json"], env)
+        if rc != 0:
+            raise RuntimeError(f"brain status failed: {err.decode(errors='replace')}")
+        held = json.loads(out)["sessions"].get("exchanges")
+        if held != exchanges:
+            raise RuntimeError(f"brain holds {held} past exchanges, not the {exchanges} written")
+        index_mb = sum(f.stat().st_size for f in data.rglob("*") if f.is_file()) / 1024**2
+
+        client = McpClient(brain_bin, env)
+        try:
+            client.initialize()
+            for q in SEARCH_QUERIES[:2]:
+                client.call_tool("search_my_brain", {"query": q, "limit": 5})
+            search_ms = [
+                client.call_tool(
+                    "search_my_brain",
+                    {"query": SEARCH_QUERIES[i % len(SEARCH_QUERIES)], "limit": 5},
+                )[0]
+                for i in range(40)
+            ]
+            assert client.proc.stdin is not None
+            client.proc.stdin.close()
+            _, mcp_usage = reap_wait4(client.proc)
+        finally:
+            client.close()
+
+        past_ms: list[float] = []
+        past_rss: list[float] = []
+        for i in range(20):
+            rc, wall_ms, rss_mb, _, _, err = run_timed_cmd(
+                [brain_bin, "transcripts", "search", SEARCH_QUERIES[i % len(SEARCH_QUERIES)]], env
+            )
+            if rc != 0:
+                raise RuntimeError(f"brain transcripts search failed: {err.decode(errors='replace')}")
+            past_ms.append(wall_ms)
+            past_rss.append(rss_mb)
+
+        hooks = bench_hooks_and_cli(brain_bin, vault, fhome, env, 10)
+        return {
+            "exchanges": exchanges,
+            "indexing": idx,
+            "db_sizes_mb": measure_db_sizes_mb(data),
+            "index_mb": round(index_mb, 3),
+            "mcp_search": summarize_ms(search_ms),
+            "exchange_search": summarize_ms(past_ms),
+            "hooks_and_cli": hooks,
+            "peak_rss_mb": max(
+                idx["rss_max_mb"],
+                maxrss_to_mb(mcp_usage.ru_maxrss),
+                *past_rss,
+                *(h["rss_max_mb"] for h in hooks.values()),
+            ),
+        }
+
+    out = bench_daemon_surface(
+        brain_bin,
+        num_notes=notes,
+        seed=seed,
+        idle_window_s=10.0,
+        incr_trials=5,
+        burst_notes=0,
+        burst_wait_s=0.0,
+        ready_s=limit_s,
+        save_wait_s=600.0,
+        after_index=measure,
+    )
+    del out["sqlite_lock_contention_search"]
+    out["peak_rss_mb"] = round(max(out["peak_rss_mb"], out["max_rss_mb"]), 2)
+    return out
+
+
+def run_large(brain_bin: Path, seed: int, scales: tuple[int, ...]) -> dict[str, Any]:
+    """One scale at a time. A scale that is refused, too slow or broken says so and keeps the rest."""
+    shipped = brain_bin.resolve().parent / "lib"
+    if any(shipped.glob("*onnxruntime*")):
+        raise SystemExit(
+            f"{shipped} ships ONNX Runtime beside the binary, so it would download the model and "
+            "embed: point --bin at a build without it"
+        )
+    os.environ.pop("ORT_DYLIB_PATH", None)
+    signal.signal(signal.SIGALRM, _on_alarm)
+    # A kill or a closed terminal unwinds as Ctrl-C does, unless the caller asked to ignore it.
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) != signal.SIG_IGN:
+            signal.signal(sig, signal.default_int_handler)
+    out: dict[str, Any] = {}
+    for notes in scales:
+        short = short_of(notes)
+        if short:
+            out[str(notes)] = {"refused": short}
+        else:
+            limit_s = LARGE_SCALES[notes]
+            print(f"large: {notes} notes, limit {limit_s} s", file=sys.stderr, flush=True)
+            try:
+                signal.alarm(limit_s)
+                out[str(notes)] = bench_large_scale(str(brain_bin), notes, seed, limit_s)
+            except ScaleTimeout:
+                out[str(notes)] = {"stopped": f"passed its {limit_s} s limit"}
+            except KeyboardInterrupt:
+                # The finished scales are still reported.
+                out[str(notes)] = {"stopped": "interrupted"}
+                break
+            except Exception as exc:
+                out[str(notes)] = {"failed": str(exc)}
+            finally:
+                signal.alarm(0)
+        for why in UNFINISHED:
+            if why in out[str(notes)]:
+                print(f"large: {notes} notes {why}: {out[str(notes)][why]}", file=sys.stderr, flush=True)
+    return out
+
+
+def close_meta(meta: dict[str, Any], noisy_reasons: list[str], max_load_ratio: float) -> None:
+    load_end = host_load()
+    if is_noisy_load(load_end, max_load_ratio):
+        noisy_reasons.append(f"end load_ratio={load_end['load_ratio']} > {max_load_ratio}")
+    meta["host_load_end"] = load_end
+    meta["noisy"] = bool(noisy_reasons)
+    meta["noisy_reasons"] = noisy_reasons
+
+
 def run_benchmark(
     brain_bin: Path,
     profile: str,
     seed: int,
     max_load_ratio: float,
+    scale: int | None = None,
 ) -> dict[str, Any]:
     load_start = host_load()
     noisy_reasons: list[str] = []
@@ -1123,6 +1340,13 @@ def run_benchmark(
         "max_load_ratio": max_load_ratio,
         "host_load_start": load_start,
     }
+
+    if profile == "large":
+        large = run_large(brain_bin, seed, (scale,) if scale else tuple(LARGE_SCALES))
+        meta["ort_enabled"] = False
+        meta["search_mode"] = LARGE_SEARCH_MODE
+        close_meta(meta, noisy_reasons, max_load_ratio)
+        return {"meta": meta, "large": large}
 
     if profile == "smoke":
         note_scales = (20,)
@@ -1287,12 +1511,7 @@ def run_benchmark(
         else {"scales": {}}
     )
 
-    load_end = host_load()
-    if is_noisy_load(load_end, max_load_ratio):
-        noisy_reasons.append(f"end load_ratio={load_end['load_ratio']} > {max_load_ratio}")
-    meta["host_load_end"] = load_end
-    meta["noisy"] = bool(noisy_reasons)
-    meta["noisy_reasons"] = noisy_reasons
+    close_meta(meta, noisy_reasons, max_load_ratio)
 
     return {
         "meta": meta,
@@ -1385,6 +1604,8 @@ def compare_reports(
 ) -> dict[str, Any]:
     b_profile = baseline.get("meta", {}).get("profile")
     c_profile = candidate.get("meta", {}).get("profile")
+    if "large" in (b_profile, c_profile):
+        raise ValueError("large reports are read, not compared")
     if b_profile and c_profile and b_profile != c_profile:
         raise ValueError(
             f"cannot compare different benchmark profiles: baseline={b_profile!r}, candidate={c_profile!r}"
@@ -1488,8 +1709,44 @@ def render_comparison_markdown(diff: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def render_large_markdown(report: dict[str, Any]) -> str:
+    meta = report["meta"]
+    lines = [
+        "## Brain Performance Run (large)",
+        "",
+        f"- Binary: `{meta['binary_version']}` (`{meta['binary_sha256'][:12]}`)",
+        f"- Host: `{meta['platform']}`, {meta['ncpu']} CPUs (noisy={str(meta['noisy']).lower()})",
+        f"- Search: {meta['search_mode']}.",
+        f"- All notes and past exchanges are made up. brain gives up on a hook at {HOOK_BUDGET_MS} ms.",
+    ]
+    for notes, s in report["large"].items():
+        lines += ["", f"### {notes} notes", ""]
+        why = next((k for k in UNFINISHED if k in s), None)
+        if why:
+            lines.append(f"{why.title()}: {s[why]}")
+            continue
+        lines += ["| Metric | p50 | p95 |", "| --- | ---: | ---: |"]
+        for name, stats in (
+            ("save to searchable, daemon (ms)", s["incremental_save_to_searchable"]),
+            ("note search, words only (ms)", s["mcp_search"]),
+            (f"past exchange search, words only, {s['exchanges']} exchanges (ms)", s["exchange_search"]),
+            ("hook wait, session start (ms)", s["hooks_and_cli"]["hook_session_start"]),
+            ("hook wait, note write (ms)", s["hooks_and_cli"]["hook_post_write_note"]),
+        ):
+            lines.append(f"| {name} | {stats['p50_ms']} | {stats['p95_ms']} |")
+        lines += [
+            "",
+            f"- Daemon idle: {s['idle']['cpu_pct']}% CPU, {s['idle']['rss_mb']} MB resident",
+            f"- Peak resident memory of the measured processes: {s['peak_rss_mb']} MB",
+            f"- Index size on disk (brain's data folder): {s['index_mb']} MB",
+        ]
+    return "\n".join(lines) + "\n"
+
+
 def render_run_markdown(report: dict[str, Any]) -> str:
     meta = report["meta"]
+    if meta["profile"] == "large":
+        return render_large_markdown(report)
     lines = [
         f"## Brain Performance Run ({meta['profile']})",
         "",
@@ -1518,7 +1775,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p_run = sub.add_parser("run", help="Run benchmark profile against a pinned brain binary.")
     p_run.add_argument("--bin", required=True, type=Path, help="Path to release brain binary.")
-    p_run.add_argument("--profile", choices=("smoke", "quick", "full", "phase0"), default="quick")
+    p_run.add_argument("--profile", choices=("smoke", "quick", "full", "phase0", "large"), default="quick")
+    p_run.add_argument("--scale", type=int, choices=tuple(LARGE_SCALES), help="Run one `large` note scale.")
     p_run.add_argument("--seed", type=int, default=DEFAULT_SEED)
     p_run.add_argument("--max-load-ratio", type=float, default=DEFAULT_MAX_LOAD_RATIO)
     p_run.add_argument("--allow-debug", action="store_true")
@@ -1556,8 +1814,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "run":
+        if args.scale and args.profile != "large":
+            p_run.error("--scale goes with --profile large")
         check_binary_release(args.bin, allow_debug=args.allow_debug)
-        report = run_benchmark(args.bin, args.profile, args.seed, args.max_load_ratio)
+        report = run_benchmark(args.bin, args.profile, args.seed, args.max_load_ratio, args.scale)
         if args.out:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -1566,7 +1826,8 @@ def main(argv: list[str] | None = None) -> int:
             args.markdown.parent.mkdir(parents=True, exist_ok=True)
             args.markdown.write_text(md, encoding="utf-8")
         print(md)
-        return 0
+        short = any(k in s for s in report.get("large", {}).values() for k in UNFINISHED)
+        return 1 if short else 0
 
     if args.cmd == "compare":
         baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
