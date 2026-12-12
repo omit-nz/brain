@@ -707,7 +707,7 @@ impl Index {
             "SELECT id, path, path_hashed, file_hash, words_hash, volume, file_id, birth_ns, here,
                     missed, size, mtime_ns, line_owner, line_confirmed, line_review, line_status,
                     shown_under
-             FROM store.notes WHERE source = ?1",
+             FROM store.notes WHERE source = ?1 ORDER BY rowid",
         )?;
         let rows = st.query_map([source], |r| {
             let id: String = r.get(0)?;

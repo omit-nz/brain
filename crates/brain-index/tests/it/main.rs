@@ -626,3 +626,34 @@ fn the_index_file_is_private() {
         }
     }
 }
+
+#[test]
+fn records_come_in_rowid_order() {
+    let f = Fixture::new();
+    let mut idx = f.index();
+    let id = "0195f2e0-0000-7000-8000-0000000000b1";
+    f.put("b.md", &format!("---\nid: {id}\n---\nthe heron price\n"));
+    f.pass(&mut idx);
+    fs::remove_file(f.vault.path().join("b.md")).unwrap();
+    f.pass(&mut idx);
+    f.pass(&mut idx);
+    // A later record that sorts first by path and also answers to the same id.
+    f.store()
+        .execute_batch(&format!(
+            "CREATE TEMP TABLE twin AS SELECT * FROM notes WHERE path = 'b.md';
+             UPDATE twin SET id = '0195f2e0-0000-7000-8000-0000000000a9', path = 'a.md';
+             INSERT INTO notes SELECT * FROM twin;
+             INSERT INTO ids(id, note) VALUES('{id}', '0195f2e0-0000-7000-8000-0000000000a9');"
+        ))
+        .unwrap();
+    f.put(
+        "c.md",
+        &format!("---\nid: {id}\n---\nthe heron price, rewritten\n"),
+    );
+    f.pass(&mut idx);
+    let held: String = f
+        .store()
+        .query_row("SELECT id FROM notes WHERE path = 'c.md'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held, id);
+}

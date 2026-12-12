@@ -364,6 +364,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("store", "0001_store"),
             ("store", "0002_shown"),
             ("store", "0003_people"),
+            ("store", "0004_narrow_indexes"),
         ])
     );
     assert_eq!(
@@ -3177,4 +3178,20 @@ fn a_pass_that_forgets_no_words_leaves_the_copies_alone() {
     fs::remove_file(f.vault.path().join("a.md")).unwrap();
     assert_eq!(f.pass(&mut idx).removed, 1);
     assert!(bad.exists());
+}
+
+#[test]
+fn the_narrow_indexes_are_made() {
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().join(files::BRAIN);
+    drop(db::open(&path, MIGRATIONS, Durability::Full).unwrap());
+    let conn = Connection::open(&path).unwrap();
+    let names: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('notes_here_path', 'notes_file') ORDER BY name")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(names, ["notes_file", "notes_here_path"]);
 }

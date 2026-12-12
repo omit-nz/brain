@@ -74,6 +74,10 @@ pub const MIGRATIONS: &db::Migrations = &db::Migrations {
             "0003_people",
             include_str!("../migrations/store/0003_people.sql"),
         ),
+        (
+            "0004_narrow_indexes",
+            include_str!("../migrations/store/0004_narrow_indexes.sql"),
+        ),
     ],
 };
 
