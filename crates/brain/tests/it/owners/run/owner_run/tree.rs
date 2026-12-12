@@ -1357,6 +1357,8 @@ fn brain_owners_lists_the_copies_left_and_opens_none() {
     // Finder's files in the folders a person opens are no copies, nor rooms.
     fs::write(trees.join(".DS_Store"), "finder").unwrap();
     fs::write(trees.join("app/.DS_Store"), "finder").unwrap();
+    // A room's folder that is a link is never followed.
+    std::os::unix::fs::symlink(trees.join("old"), trees.join("linked")).unwrap();
     let said = r.h.run(&["owners"]);
     let line_of = |path: &Path| {
         said.lines()
@@ -1373,6 +1375,7 @@ fn brain_owners_lists_the_copies_left_and_opens_none() {
         2,
         "{said}"
     );
+    assert!(!said.contains("linked"), "{said}");
     // While the store is updating its owners are unknown: no copy is said to be removed.
     rusqlite::Connection::open(data(&r.h).join(brain_index::files::STORE))
         .unwrap()
