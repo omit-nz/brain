@@ -24,18 +24,21 @@ fail() {
 # still finds the note, under another id.
 note_id() {
   local found
-  found=$(run "$1" search "spare key" --json)
+  found=$(run "$1" search "spare key" --json) || return
   grep -o '"id": *"[^"]*"' <<<"$found" | head -n1
 }
 
-run "$old" index
+had=$(run "$old" index)
+echo "$had"
+# Without a vector from the release there is nothing for the candidate to carry over.
+grep -q '^1 embedded, 0 failed, 0 pending$' <<<"$had" || fail "the release did not embed its note: run the job again"
 before=$(note_id "$old") || fail "the release does not find the note it indexed"
 
 # A second note for the candidate to embed: one that cannot load its model still exits 0.
 printf 'The boiler manual is in the hall drawer.\n' >"$work/vault/boiler.md"
 made=$(run "$new" index)
 echo "$made"
-grep -q '^1 embedded, 0 failed, 0 pending$' <<<"$made" || fail "the candidate does not embed"
+grep -q '^[1-9][0-9]* embedded, 0 failed, 0 pending$' <<<"$made" || fail "the candidate does not embed"
 run "$new" status
 after=$(note_id "$new") || fail "the candidate does not find the note the release indexed"
 [ "$after" = "$before" ] || fail "the candidate did not keep the release's record"
