@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Counts the writes that flush to disk, for a test in another crate to read.
+count-syncs = []
+
 [dependencies]
 anyhow.workspace = true
 directories.workspace = true

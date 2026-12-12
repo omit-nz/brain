@@ -677,3 +677,294 @@ fn a_closed_reader_after_a_post_ends_the_listener() {
     assert!(ended.expect("it kept listening").success());
     assert!(data(&h).join("push/s1.json").exists());
 }
+
+fn read_stamp(h: &Home, room: &str, reader: &str) -> std::path::PathBuf {
+    watch_mark(h, room, reader).with_extension("read")
+}
+
+fn modified(at: &std::path::Path) -> std::time::SystemTime {
+    fs::metadata(at).and_then(|m| m.modified()).unwrap()
+}
+
+#[test]
+fn a_read_inside_the_stamp_window_writes_no_stamp() {
+    let h = home();
+    // The rooms folder exists at start, so the listener watches it whole. Beta's own folder is
+    // never made: its creation could be replayed late by the operating system, queueing a
+    // follow-up read of beta. Such a read is harmless here, as a read inside the stamp window
+    // writes no stamp, which is what this test holds.
+    fs::create_dir_all(vault_rooms(&h).join("alpha")).unwrap();
+    follows(
+        &h,
+        "s1",
+        json!([
+            {"kind": "room", "room": "beta", "as": "lane", "named": false},
+            {"kind": "room", "room": "alpha", "as": "lane", "named": false},
+        ]),
+    );
+    hold(&h, "beta", "lane", "s1");
+    hold(&h, "alpha", "lane", "s1");
+    let l = Listener::start(&h, Some("s1"), &[]);
+    // Once the listener has heard a post made after it started, what it was started with has
+    // been taken in.
+    post_in(&h, "alpha", "chief", "probe");
+    assert!(
+        l.next(BOUND)
+            .expect("the probe was heard")
+            .contains("probe")
+    );
+    let beta_before = modified(&read_stamp(&h, "beta", "lane"));
+    std::thread::sleep(Duration::from_millis(1100));
+    post_in(&h, "alpha", "chief", "only alpha");
+    let line = l.next(BOUND).expect("alpha was heard");
+    assert!(line.contains("only alpha"), "{line}");
+    assert_eq!(
+        modified(&read_stamp(&h, "beta", "lane")),
+        beta_before,
+        "a post in alpha restamped beta"
+    );
+}
+
+#[test]
+fn a_burst_in_one_room_throttles_read_stamp_writes() {
+    let h = home();
+    follow(&h, "s1", "squads", "lane");
+    hold(&h, "squads", "lane", "s1");
+    let l = Listener::start(&h, Some("s1"), &[]);
+    let read = read_stamp(&h, "squads", "lane");
+    let (before, text) = (modified(&read), fs::read_to_string(&read).unwrap());
+    std::thread::sleep(Duration::from_millis(1100));
+    for i in 0..5 {
+        post_in(&h, "squads", "chief", &format!("burst {i}"));
+    }
+    for _ in 0..5 {
+        assert!(l.next(BOUND).is_some());
+    }
+    assert_eq!(modified(&read), before, "a burst rewrote the read stamp");
+    assert_eq!(fs::read_to_string(&read).unwrap(), text);
+}
+
+#[test]
+fn two_readers_following_one_room_both_hear_a_post() {
+    let h = home();
+    fs::create_dir_all(vault_rooms(&h).join("squads")).unwrap();
+    follows(
+        &h,
+        "s1",
+        json!([
+            {"kind": "room", "room": "squads", "as": "alpha", "named": false},
+            {"kind": "room", "room": "squads", "as": "beta", "named": false},
+        ]),
+    );
+    hold(&h, "squads", "alpha", "s1");
+    hold(&h, "squads", "beta", "s1");
+    let l = Listener::start(&h, Some("s1"), &[]);
+    post_in(&h, "squads", "chief", "for both readers");
+    for _ in 0..2 {
+        let line = l.next(BOUND).expect("each reader heard the post");
+        assert!(line.contains("for both readers"), "{line}");
+    }
+    for reader in ["alpha", "beta"] {
+        let new = h.run(&["room", "new", "--room", "squads", "--as", reader]);
+        assert!(new.contains("nothing new in squads"), "{new}");
+    }
+}
+
+#[test]
+fn a_new_room_created_after_startup_is_heard_alongside_existing_rooms() {
+    let h = home();
+    post_in(&h, "alpha", "chief", "seed");
+    follows(
+        &h,
+        "s1",
+        json!([
+            {"kind": "room", "room": "alpha", "as": "lane", "named": false},
+            {"kind": "room", "room": "beta", "as": "lane", "named": false},
+        ]),
+    );
+    hold(&h, "alpha", "lane", "s1");
+    hold(&h, "beta", "lane", "s1");
+    let l = Listener::start(&h, Some("s1"), &[]);
+    assert!(l.next(BOUND).unwrap().contains("seed"));
+    post_in(&h, "beta", "chief", "fresh sibling");
+    let line = l.next(BOUND).expect("the new room was heard");
+    assert!(line.contains("fresh sibling"), "{line}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_room_beside_a_normal_room_is_refused_without_breaking_the_normal_room() {
+    let h = home();
+    post_in(&h, "alpha", "chief", "first");
+    let away = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(away.path(), vault_rooms(&h).join("evil")).unwrap();
+    follows(
+        &h,
+        "s1",
+        json!([
+            {"kind": "room", "room": "alpha", "as": "lane", "named": false},
+            {"kind": "room", "room": "evil", "as": "lane", "named": false},
+        ]),
+    );
+    hold(&h, "alpha", "lane", "s1");
+    hold(&h, "evil", "lane", "s1");
+    let l = Listener::start(&h, Some("s1"), &[]);
+    assert!(l.next(BOUND).unwrap().contains("first"));
+    assert!(l.said.contains("not hearing evil"), "{:?}", l.said);
+    fs::write(away.path().join("20260101T000000Z-x.md"), "not heard").unwrap();
+    assert_eq!(l.next(QUIET), None);
+    post_in(&h, "alpha", "chief", "alpha still works");
+    let line = l.next(BOUND).expect("the normal room was still heard");
+    assert!(line.contains("alpha still works"), "{line}");
+}
+
+#[test]
+fn recreating_rooms_folder_with_multiple_follows_resumes_all_rooms() {
+    let h = home();
+    follows(
+        &h,
+        "s1",
+        json!([
+            {"kind": "room", "room": "alpha", "as": "lane", "named": false},
+            {"kind": "room", "room": "beta", "as": "lane", "named": false},
+        ]),
+    );
+    hold(&h, "alpha", "lane", "s1");
+    hold(&h, "beta", "lane", "s1");
+    post_in(&h, "alpha", "chief", "alpha before");
+    post_in(&h, "beta", "chief", "beta before");
+    let l = Listener::start(&h, Some("s1"), &[]);
+    assert!(l.next(BOUND).is_some());
+    assert!(l.next(BOUND).is_some());
+    fs::remove_dir_all(vault_rooms(&h)).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    post_in(&h, "beta", "chief", "beta after");
+    post_in(&h, "alpha", "chief", "alpha after");
+    let heard = [
+        l.next(BOUND).expect("the first room was heard"),
+        l.next(BOUND).expect("the second room was heard"),
+    ];
+    for text in ["alpha after", "beta after"] {
+        assert!(heard.iter().any(|l| l.contains(text)), "{text}: {heard:?}");
+    }
+}
+
+#[test]
+fn unsettled_room_settles_while_another_room_is_busy() {
+    let h = home();
+    fs::create_dir_all(vault_rooms(&h).join("alpha")).unwrap();
+    follows(
+        &h,
+        "s1",
+        json!([
+            {"kind": "room", "room": "alpha", "as": "lane", "named": false},
+            {"kind": "room", "room": "beta", "as": "lane", "named": false},
+        ]),
+    );
+    hold(&h, "alpha", "lane", "s1");
+    hold(&h, "beta", "lane", "s1");
+    let l = Listener::start(&h, Some("s1"), &[]);
+    // Only the settle timer can name this post before the minute's re-read.
+    fs::write(
+        vault_rooms(&h).join("alpha/20260101T000000Z-bad.md"),
+        [0xff, 0xfe],
+    )
+    .unwrap();
+    let t0 = Instant::now();
+    let named = std::thread::scope(|s| {
+        // Beta posts every 400 ms for seven seconds, so it is never quiet.
+        s.spawn(|| {
+            for i in 0..17 {
+                post_in(&h, "beta", "chief", &format!("busy {i}"));
+                std::thread::sleep(Duration::from_millis(400));
+            }
+        });
+        let mut named = false;
+        while t0.elapsed() < Duration::from_secs(6) && !named {
+            named = l
+                .next(Duration::from_millis(100))
+                .is_some_and(|line| line.contains("unreadable="));
+        }
+        named
+    });
+    assert!(
+        named,
+        "alpha's unreadable post was not named while beta was busy"
+    );
+}
+
+/// How many descriptors process `pid` holds open.
+#[cfg(unix)]
+fn open_descriptors(pid: u32) -> usize {
+    if let Ok(dir) = fs::read_dir(format!("/proc/{pid}/fd")) {
+        return dir.count();
+    }
+    let out = std::process::Command::new("lsof")
+        .args(["-nP", "-p", &pid.to_string(), "-F", "f"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| {
+            l.strip_prefix('f')
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .count()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_listener_of_many_rooms_keeps_open_descriptors_bounded() {
+    let h = home();
+    let rooms: Vec<String> = (0..40).map(|i| format!("room-{i:02}")).collect();
+    let all: Vec<_> = rooms
+        .iter()
+        .map(|r| json!({"kind": "room", "room": r, "as": "lane", "named": false}))
+        .collect();
+    follows(&h, "s1", json!(all));
+    for r in &rooms {
+        hold(&h, r, "lane", "s1");
+        post_in(&h, r, "chief", "one");
+    }
+    let l = Listener::start(&h, Some("s1"), &[]);
+    // Each room's first read is done, and its descriptors closed, once its line is.
+    for _ in 0..40 {
+        assert!(l.next(BOUND).is_some());
+    }
+    let fds = open_descriptors(l.child.id());
+    assert!(fds > 0 && fds < 30, "{fds} descriptors open");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_rooms_folder_is_not_heard() {
+    let h = home();
+    let away = tempfile::tempdir().unwrap();
+    fs::create_dir(away.path().join("alpha")).unwrap();
+    std::os::unix::fs::symlink(away.path(), vault_rooms(&h)).unwrap();
+    follow(&h, "s1", "alpha", "lane");
+    hold(&h, "alpha", "lane", "s1");
+    let l = Listener::start(&h, Some("s1"), &[]);
+    assert!(l.said.contains("not hearing alpha"), "{:?}", l.said);
+    fs::write(
+        away.path().join("alpha/20260101T000000Z-x.md"),
+        "---\nid: x\n---\nnot heard",
+    )
+    .unwrap();
+    assert_eq!(l.next(QUIET), None);
+}
+
+#[test]
+fn a_rooms_folder_made_after_startup_is_heard() {
+    let h = home();
+    follow(&h, "s1", "alpha", "lane");
+    hold(&h, "alpha", "lane", "s1");
+    assert!(
+        !vault_rooms(&h).exists(),
+        "the rooms folder is there already"
+    );
+    let l = Listener::start(&h, Some("s1"), &[]);
+    post_in(&h, "alpha", "chief", "first of the folder");
+    let line = l.next(BOUND).expect("the post in the new folder was heard");
+    assert!(line.contains("first of the folder"), "{line}");
+}
