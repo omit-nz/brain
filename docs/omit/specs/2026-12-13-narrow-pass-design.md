@@ -16,60 +16,72 @@ At 156k the daemon was sampled during 20 saves: nearly all busy time is `Index::
 
 ## Vision
 
-Serves 2 (never in the way: a save is searchable at once, at any vault size). Keeps 6 (nothing deleted without a person's yes: the narrow pass cannot delete or purge anything) and 7 (search answers what it did: the narrow pass must produce the same rows as a full pass or decline). Keeps 5: no file is changed. Nothing for the person to do.
+Serves 2 (never in the way: a save is searchable at once, at any vault size). Keeps 6 (nothing deleted without a person's yes: the narrow pass cannot delete or purge anything) and 7 (search answers what it did: the narrow pass must produce the same rows as a full pass or decline, but for the two split cases named under "Where it can differ"). Keeps 5: no file is changed. Nothing for the person to do.
 
 ## The design
 
 One pass, two scopes. `reindex` takes what to look at:
 
 - **All**: today's pass, unchanged.
-- **Paths**: the `.md` files the events named. It reads those, loads only the records that could be theirs, runs the same `claim`, and writes only inserts and updates. If the answer would be anything else, it writes no note and says **needs all**, and the daemon runs the full pass in the same turn.
+- **Paths**: the `.md` files the events named. It reads those, loads only the records at their paths, runs the same `claim`, and writes only inserts and updates it can prove a full pass would make. Anything unproven writes no note and says **needs all**, and the daemon runs the full pass in the same turn.
 
-The second scope is not a second set of rules. It is the same code over less input, plus one refusal made from values the pass already computes.
+The second scope is not a second set of identity rules. It is the same code over less input, and one condition for writing.
 
-### What it loads and probes
+### When a save goes narrow
 
-`claim` has six steps. A narrow pass can succeed only through steps 1, 5 and 6 over the records at the file's own path, because any match through steps 2, 3 or 4 with a record elsewhere is a move. So it loads the first kind and only asks whether the second kind exists.
+The pass is narrow only for what it can prove. Its premise: this process's last full pass succeeded, under the same vault, shared folder, save folder and rules version, and the index's rules version is current. (A full pass clears this mark at its start and sets it at its end. The vault is found by reading, with `vaults::by_folder`; anything but the saved id is unproven.)
 
-For each path `p`, in the order the walk would give them, it loads this source's records with `here = 1` at `p`, the missed one included. Then, for a file that must be read:
+Then every named file must be proven to be one of two things.
 
-| probe | when | a hit means |
+**The note already here.** All of:
+
+- exactly one record that is here and not missed sits at this path, found ignoring ASCII case, and it spells the path as the file does;
+- the file and the record both have a file identity, and either they are the same or the record's old identity is proven to be no file's any more;
+- the note's index row is there, the file's frontmatter id is the one the row holds (none matching none), and an id it carries is the record's own, not an alias;
+- the file has one name (no second hard link);
+- its bytes are the record's own, or no other record holds those bytes or that identity.
+
+**A new note.** All of:
+
+- no record is here at this path, in any spelling;
+- the file has a file identity and one name;
+- no record holds its identity, its bytes or its frontmatter id.
+
+And, for the whole batch: no two named files share an identity, and the pass's whole effect is to insert or update those notes' rows. A skip (unreadable, too large, a link, a secret, a room copy), a move, a return, a miss or a purge owed is the full pass.
+
+Whatever cannot be established is not proven: no file identity (some disks), another volume, an error nobody expected, a replaced file on Linux. None of these needs a rule of its own.
+
+"Proven to be no file's any more" is, on macOS, one stat of `/.vol/<device>/<inode>` on a volume checked to be the vault's, where only `ENOENT` says so; on Windows, an open by file id, where only error 87 says so and only once the file at the path opens by its own id (a driver without the call answers 87 to everything; tried on NTFS). Linux has no such lookup.
+
+All of it is decided before any write transaction opens (today `owe` is decided inside one).
+
+### How it is checked
+
+`claim` has six steps, and a narrow pass can succeed only through steps 1, 5 and 6 over the records at the file's own path: a match through steps 2, 3 or 4 with a record elsewhere is a move. So it loads this source's records with `here = 1` at each path `p`, in the order the walk would give the paths, and only asks whether a record elsewhere could claim the file. The load ignores ASCII case, so a record in another spelling is seen and is unproven. A file the full pass would not read (same size and time, rules current, index row there) is not read and nothing is written for it.
+
+| probe | for | a hit means |
 |---|---|---|
-| a record not loaded for `p` with this file hash, and either the file is 64 bytes or more, or the record's path is `p` or its hash | the hash is not the loaded record's own | needs all (step 3, or step 1 reviving a gone record) |
-| a record not loaded for `p` with this file identity | the hash is not the loaded record's own | needs all (step 4) |
-| a record holding the file's frontmatter id, in `notes` or `ids`, of any source | no present record at `p` | needs all (step 2, or step 6 refusing the id) |
+| a record not loaded for `p` with this file hash, and either the file is 64 bytes or more, or the record's path is `p` or its hash | both cases; skipped for the note already here when its bytes are its own | needs all (step 3, or step 1 reviving a gone record) |
+| a record not loaded for `p` with this file identity | both cases; the same exemption | needs all (step 4) |
+| a record holding the file's frontmatter id, in `notes` or `ids`, of any source | a new note | needs all (step 2, or step 6 refusing the id) |
 
-The hash and identity probes look only at this source, and compare `birth_ns` with `IS`, since it is null on some systems. The frontmatter probe looks at every source.
+The hash and identity probes look only at this source, at gone records too, and compare `birth_ns` with `IS`, since it is null on some systems. The frontmatter probe looks at every source.
 
-The probes are `EXISTS` queries on `notes_file_hash`, the primary keys and two new indexes, `notes(source, here, path COLLATE NOCASE)` and `notes(source, file_id) WHERE file_id IS NOT NULL`. A file under 64 bytes is probed by its path (and the path's hash) on the first of these, never by file hash, which would walk every empty note. The load compares the path exactly after the lookup. The index ignores case for the folder query below, since a disk that ignores case may report a removed folder in another spelling (ASCII only; any other letter waits for the routine pass). Nothing about other records is loaded, so a note with a thousand identical template twins costs one lookup.
+The probes are `EXISTS` queries on `notes_file_hash`, the primary keys and two new indexes, `notes(source, here, path COLLATE NOCASE)` and `notes(source, file_id) WHERE file_id IS NOT NULL`. A file under 64 bytes is probed by its path (and the path's hash), never by file hash, which would walk every empty note. The index ignores case also for the folder query below, since a disk that ignores case may report a removed folder in another spelling (ASCII only; any other letter waits for the routine pass). Nothing about other records is loaded, aliases included, so a note with a thousand identical template twins costs one lookup.
 
 The other reads that take whole tables today become lookups for the paths' records: the index's rows (`main.notes`, read twice), the set of every id held (the last probe replaces it) and the `main.skipped` delete with its scan for `embedded = -1`.
 
-### What it refuses
-
-**Needs all**, with no note written, when a probe hits or any of these hold:
-
-1. The last full pass of this process did not succeed, or the vault id, the shared folder, the save folder or the rules version differ from what it saw, or the index's rules version is not current. (A full pass clears this mark at its start and sets it at its end.)
-2. A record is missed: a loaded record is here and no file claims it.
-3. A record moves, returns or is revived: `moves` is not empty.
-4. A file is skipped for any reason (unreadable, too large, a link, a secret, a room copy), or `unsearched` or `unworded` is not empty.
-5. A purge would be owed (`owe` would run).
-6. Two files among the paths have one file identity (a hard link, or one file under two spellings on a disk that ignores case).
-7. A file with no record at its path has no file identity. On a disk without them, a change of case could not be told from a new note.
-8. A record at the path and the file there are not known to be one file: either has no file identity, or the identities differ and the old one still exists under some name, or cannot be asked about. Also a replaced file that no longer holds the frontmatter id its index row has (a copy of the old file elsewhere would take the record by it). On macOS the question is one stat of `/.vol/<device>/<inode>`, on a volume checked to be the vault's, and only `ENOENT` says gone; on Windows, an open by file id, where only error 87 says gone and only once the file at the path opens by its own id (a driver without the call answers 87 to everything); tried on NTFS. Linux has no such lookup, so there a replaced file is always needs all.
-9. A record loaded for a path is spelled there in another case. The load ignores case already, and a full pass at once spares up to 10 minutes of the note being found twice.
-
-All of these are decided before any write transaction opens (today `owe` is decided inside one).
-
 So a narrow pass never sets `missed`, never calls a note gone, never owes a purge, never deletes `confirmed_words` except as `keep_words` does for any changed note (a `confirmed:` date inside a restored gap), never deletes a note's index row and never scrubs. Everything destructive stays in the full pass.
 
-It writes no `meta`: the full pass stamps the rules version when none of the records it saw was kept unread, and a narrow pass has not seen them all. It also skips the bulk `shown_under` update (guarded by 1), `mend`, the `gone` query and `forget`. It deletes `main.skipped` rows only for its own paths. An error from a narrow pass is treated as **needs all**.
+It writes no `meta`: the full pass stamps the rules version when none of the records it saw was kept unread, and a narrow pass has not seen them all. It also skips the bulk `shown_under` update (covered by the premise), `mend`, the `gone` query and `forget`. It deletes `main.skipped` rows only for its own paths. An error from a narrow pass is treated as **needs all**.
 
 ### Where it can differ from a full pass
 
 A narrow pass cannot see a file it was not told about. On a disk that ignores case, an event for a spelling the file no longer has reads the file all the same, and the record takes the old spelling until a full pass moves it.
 
-The one case that would not heal: `a.md` is renamed to `c.md`, a new `a.md` is written, and a batch holds `a.md` without `c.md` (the debouncer keeps one queue per path, so a tick can fall between them). Today's full pass on that batch walks the whole vault, sees `c.md`, and moves the record to it. A narrow pass that only looked at `a.md` would keep the history and confirmed words on the new file for good. Guard 8 refuses it: the old file still exists. An atomic save replaces the file too, and its old file is gone, so it stays narrow (on Linux it does not, see below).
+The debouncer keeps one queue per path, so a tick can fall between two events of one action, and a batch holds `a.md` without `c.md`. Where the named file can show that another file matters, the rule declines: `a.md` renamed to `c.md` and a new `a.md` written (the old identity still has a file), `cp a.md c.md` and `a.md` rewritten without its id, `ln a.md c.md` and a write (two names). An atomic save replaces the file too, and its old file is gone, so it stays narrow (on Linux it does not, see below).
+
+What no named file can show is what an unnamed file carries in its frontmatter. Two cases are left, each needing a copy made and handled in a later batch than the file it was copied from, within one tick: a backup carrying a note's own id while the note itself has none (the id line removed in the same moment), where a full pass would move the history to the backup and the narrow pass keeps it on the note; and two new files with one new id, where the one named first takes it though a full pass gives it to the first in walk order. Neither heals. Closing the second would send every new note with an id to the full pass, and brain's own captures and room posts write one.
 
 ### Which events are narrow
 
@@ -77,11 +89,13 @@ The one case that would not heal: `a.md` is renamed to `c.md`, a new `a.md` is w
 
 | path | result |
 |---|---|
-| inside a hidden folder | nothing |
+| any part of the path starts with `.` (a hidden folder or a hidden file, an editor's lock file included) | nothing |
 | `.md` that the walk would yield and is a regular file, with no link among its folders | that path |
 | `.md` behind a linked folder | nothing (the walk never goes there) |
+| `.md` the walk would not yield (a `_` folder, the archive) | nothing |
 | `.md` that is gone, is a folder or is itself a link | all |
 | not `.md`, event is not a create, rename or removal | nothing |
+| not `.md`, a link | all (the walk records any link) |
 | not `.md`, a regular file (a temporary file, an attachment) | nothing |
 | not `.md`, a folder | all |
 | not `.md`, gone | all if a record with `here = 1` sits under `path/` (a range query on the new index, ignoring case), else nothing |
@@ -101,6 +115,8 @@ Today an attachment or a temporary file starts a full pass. Under this table it 
 
 - A change the watcher never reported was found by the next save's pass. Now it waits for the routine pass, at most 10 minutes. The reopen of a deaf watch is unchanged.
 - On Linux, an editor that saves by writing a new file and renaming it over the note takes the full pass on every save, since there is no way to ask whether the old file still exists. Editors that write in place stay narrow.
+- On a disk without file identity (some network and removable disks) every save takes the full pass, as today.
+- An editor that keeps the old file as a backup takes the full pass, since the old file still exists.
 - A save during a routine full pass still waits for it. The routine pass is at most about 2% of the time (50 times a pass's cost between passes), so it shows above p98, not at p95.
 - Renaming a note takes the full pass, so an app that makes `Untitled.md` and renames it pays for one full pass after the first save, and typing queues behind it.
 - A save during an embedding round waits for the round. Today each round also runs three statements over every note (`embed.rs`: the reset of `embedded`, the choice of what to embed and the pending count), which made a round 626 ms (median) at 312k and a save made just after another take 645 ms (p95 900). So they are part of this change: the reset runs only when the model or recipe changes, and the other two use a partial index on the index database.
@@ -122,7 +138,7 @@ The 50 ms hold and its 12 ms tick leave about 55 ms for the watcher, the pass an
 
 ### The spike
 
-A throwaway narrow path (the loading, the probes and `claim`, without guards 1 and 4 to 9) with #171, release build, a scratch copy, embeddings off, 20 saves of each kind, median / p95 in ms. Load was uneven (1 minute average 7 to 44 on 15 cores).
+A throwaway narrow path (the loading, the probes and `claim`, without the premise or the proof) with #171, release build, a scratch copy, embeddings off, 20 saves of each kind, median / p95 in ms. Load was uneven (1 minute average 7 to 44 on 15 cores).
 
 | notes | new note | edit | new empty note |
 |---|---|---|---|
@@ -134,22 +150,22 @@ So the target is reachable. The long tail on empty notes is about as long as a r
 
 ## The migration
 
-Two indexes, added to the store's migrations (which only add). No table or row changes. As with any store migration, an older release refuses the folder afterwards. It ships no earlier than the storage consolidation's first release, in whatever naming that leaves.
+Two indexes, added to the store's migrations (which only add). No table or row changes. As with any store migration, an older brain that opens this store refuses it afterwards. It ships in a release after the storage consolidation's first one, in whatever naming that leaves, so this work does not merge until that release is tagged.
 
 ## Tests
 
-"Red on old" means the test fails on the code before this change. The refusal tests have no old path to fail, so each is shown red by taking its guard out.
+"Red on old" means the test fails on the code before this change. The refusal tests have no old path to fail, so each is shown red by taking its condition out.
 
 1. **A save leaves other notes' rows alone.** Delete another note's row from the index, save a note, wait for it, and the deleted row is still gone. Red on old (the mend puts it back).
-2. **Differential.** Generated edits to a small vault (write, edit, copy, rename, case-only rename, delete, delete then restore, swap, private folder, frontmatter id copied between files). For each, one copy of the store gets `Paths` over the changed files (falling to `All` when told) and another gets `All`. Notes, ids, history, confirmed words, purge owed and index rows are equal, new ids and times aside. Batches are also split in two, as a debouncer can.
-3. **Each refusal** (each probe, and guards 1 to 9; guard 8 has the rename-then-recreate split batch as its case, which fails without it): the case returns *needs all* and no note row changes. Red by removing that guard.
+2. **Differential.** Generated edits to a small vault (write, edit, atomic save, copy, rename, rename then a new file at the old path, hard link then write, case-only rename, delete, delete then restore, swap, private folder, frontmatter id copied between files). For each, one copy of the store gets `Paths` over the changed files (falling to `All` when told) and another gets `All`. Notes, ids, history, confirmed words, purge owed and index rows are equal, new ids and times aside. Batches are also split in two, as a debouncer can.
+3. **Each unproven case** returns *needs all* and changes no note row: each probe, each premise condition, a missed record at the path, another spelling, no file identity, an old file that still exists, a changed, dropped or alias id, a second name, two named files with one identity, a skip and a purge owed. Each is shown red by removing its condition. The split batches (rename then recreate, copy then rewrite, hard link then write) are cases of this and of test 2.
 4. **A miss is never made or confirmed narrowly.** A note gone from disk whose event never arrives stays `missed = 0` through any number of saves of other notes. Red on old.
 5. **Events.** Unit tests of the table, one row each, including an atomic save (temporary file and target) giving only the target.
 6. **The routine pass still comes** under a save every 200 ms with a 2 s backstop (a row deleted from the index returns). Guards the rule that a narrow pass moves no timer. Red by moving it.
 7. `a_note_put_back_just_after_a_miss_is_not_called_gone`, `a_note_saved_in_two_steps_ends_up_whole` and the burst test stay green unchanged.
 
 8. **No scan.** `EXPLAIN QUERY PLAN` over every statement the narrow path runs shows no scan of a notes table. Red by dropping an index.
-9. **A narrow pass stamps no rules and keeps a pending miss.** With a note kept unread under old rules, and with a miss pending, a narrow save changes neither. Red by letting it write `meta`, or by routing it through `pass`.
+9. **A narrow pass keeps a pending miss.** With a miss pending, a narrow save does not clear it. Red by routing it through `pass`. Old rules are a premise case of test 3, which is why there is no separate test of the rules stamp.
 
 Before the plan, check on macOS, Linux and Windows which paths and kinds an atomic save, a rename and a folder move report, and feed test 5 from what they show.
 
@@ -173,11 +189,15 @@ Four tests lean on fixed waits or on an event arriving, and this change alters w
 Two adversarial reads before any code. What they found is above, except:
 
 - **A hand-written guard in place of `claim`.** It would be a second set of identity rules to keep in step with the first.
-- **Refusing a new file whose path differs only in case from a record's.** A case-only rename followed by an atomic rewrite, both unseen, ends the same under a full pass: a new note, and the old one missed.
+- **A list of refusals.** The first version had nine, and each read found one more way in. The rule above asks for proof instead, so a new odd case is unproven rather than unlisted.
+- **Sending every new note with an id to the full pass.** See "Where it can differ".
 
-## Open questions
+## Answered
 
 1. The gate is p95 with embeddings off; the figure with them on is measured and reported beside it.
-2. Do renames need a narrow path too, for apps that rename a new note at once?
-3. Two new indexes are a store migration. Is that acceptable in the release after the storage consolidation?
-4. A change the watcher misses is found within 10 minutes and no longer at the next save. Acceptable, or should the full pass's ceiling come down?
+2. Renames stay full. Measure first.
+3. The two indexes ship in a release after the storage consolidation's first.
+
+## Open question
+
+A change the watcher misses is found within 10 minutes and no longer at the next save. Acceptable, or should the full pass's ceiling come down?
