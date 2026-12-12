@@ -178,3 +178,38 @@ fn a_writer_start_has_every_namespace() {
         ["index", "sessions_cache", "verdicts"]
     );
 }
+
+#[test]
+fn a_rebuilt_cache_keeps_the_verdicts() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "the heron price\n");
+    h.run(&["index"]);
+    let cache = h.home.path().join("data").join(brain_index::files::CACHE);
+    rusqlite::Connection::open(&cache)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO reflex_meta(key, value) VALUES ('k', 'v');
+             INSERT INTO reflex_verdicts(id, reflex, version, backend, point, at, input_text,
+                 fired, confidence, reason, acted, latency_ms, label)
+             VALUES (7, 'r', 1, 'rule', 'prompt', 0, 'words', 1, 0.5, 'why', 0, 3, 'right');
+             INSERT INTO reflex_verdict_sources(verdict_id, source) VALUES (7, 'note:a');
+             INSERT INTO reflex_picks(verdict_id, rank, key, score, text, passed, label)
+             VALUES (7, 0, 'a', 0.5, 'alpha', 1, 'wrong');
+             DELETE FROM meta WHERE key = 'index_ready';",
+        )
+        .unwrap();
+    h.run(&["index"]);
+    let row: String = rusqlite::Connection::open(&cache)
+        .unwrap()
+        .query_row(
+            "SELECT concat_ws('|', m.value, v.id, v.label, s.source, p.text, p.label)
+             FROM reflex_meta m, reflex_verdicts v
+             JOIN reflex_verdict_sources s ON s.verdict_id = v.id
+             JOIN reflex_picks p ON p.verdict_id = v.id",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(row, "v|7|right|note:a|alpha|wrong");
+}

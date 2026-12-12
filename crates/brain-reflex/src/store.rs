@@ -223,6 +223,16 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_before_brain_made_creates_nothing() {
+        let data = tempfile::tempdir().unwrap();
+        let Err(e) = Verdicts::open(data.path()) else {
+            panic!("opened a folder no writer made");
+        };
+        assert!(e.is::<brain_index::store::Updating>(), "{e:#}");
+        assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn fresh_cache_db_applies_verdicts_beside_the_other_namespaces_without_meta_collision() {
         let data = tempfile::tempdir().unwrap();
         let path = data.path().join(files::CACHE);
