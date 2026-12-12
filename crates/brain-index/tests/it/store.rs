@@ -135,6 +135,61 @@ fn open_existing_creates_nothing() {
     assert!(!dir.path().join("sub").exists());
 }
 
+#[test]
+fn open_existing_says_what_is_there_but_cannot_be_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.db");
+    fs::create_dir(&path).unwrap();
+    assert!(db::open_existing(&path, FIRST, Durability::Full).is_err());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o700, 0o700, "the folder lost its owner's way in");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn open_existing_refuses_a_linked_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    drop(db::open(&real.join("x.db"), FIRST, Durability::Full).unwrap());
+    std::os::unix::fs::symlink(&real, dir.path().join("link")).unwrap();
+    let path = dir.path().join("link").join("x.db");
+    let e = db::open_existing(&path, FIRST, Durability::Full).unwrap_err();
+    assert!(format!("{e:#}").contains("is a link"), "{e:#}");
+}
+
+#[cfg(unix)]
+#[test]
+fn open_existing_refuses_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real.db");
+    drop(db::open(&real, FIRST, Durability::Full).unwrap());
+    let path = dir.path().join("x.db");
+    std::os::unix::fs::symlink(&real, &path).unwrap();
+    assert!(db::open_existing(&path, FIRST, Durability::Full).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn open_existing_opens_a_read_only_file_to_write_and_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.db");
+    drop(db::open(&path, FIRST, Durability::Full).unwrap());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+    let conn = db::open_existing(&path, BOTH, Durability::Full)
+        .unwrap()
+        .unwrap();
+    conn.execute("INSERT INTO t VALUES ('c')", []).unwrap();
+    drop(conn);
+    assert_eq!(rows(&path), "a,b,c");
+    let mode = fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
 /// Every row of what a person told brain, in a fixed order, each column as SQLite holds it.
 fn told(path: &Path) -> Vec<Vec<Value>> {
     let conn = Connection::open(path).unwrap();

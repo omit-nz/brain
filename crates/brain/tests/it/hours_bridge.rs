@@ -1278,3 +1278,17 @@ fn bridge_places_an_app_by_its_sign_but_never_a_terminal() {
         assert_eq!(placed(uid), None, "{uid}");
     }
 }
+
+/// `brain hours bridge` with no daemon running brings a lost record back, as `brain hours` does.
+#[test]
+fn a_bridge_with_no_daemon_brings_back_a_lost_record() {
+    let b = Bridge::new();
+    let data = b.h.home.path().join("data");
+    assert!(brain_hours::copy_today(&data, jiff::civil::date(2026, 11, 2)).unwrap());
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(data.join(format!("hours.db{end}")));
+    }
+    let said = b.pass(NOW);
+    assert!(!said.contains("notes"), "{said}");
+    assert!(data.join("hours.db").is_file());
+}

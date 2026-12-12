@@ -1,13 +1,16 @@
 //! The one place a connection to any of brain's databases opens: the store, the index, the
 //! activity store and the sessions store; and the one place the store is attached to a connection.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, bail};
 use brain_platform::clock::{Clock, SystemClock};
-use brain_platform::fs::{create_dir_private, ensure_private_file, remove, replace_file};
+use brain_platform::fs::{
+    create_dir_private, ensure_private_file, remove, replace_file, tighten_private_file,
+};
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
@@ -74,7 +77,17 @@ pub fn open(
     };
     create_dir_private(dir)?;
     ensure_private_file(dir, Path::new(name))?;
-    let mut conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+    settle(conn, path, migrations, durability)
+}
+
+/// What `open` does with a database it has open: pragmas, then the schema brought up to date.
+fn settle(
+    mut conn: Connection,
+    path: &Path,
+    migrations: &Migrations,
+    durability: Durability,
+) -> anyhow::Result<Connection> {
     conn.pragma_update(None, "busy_timeout", BUSY_MS as i64)?;
     use_wal(&conn)?;
     let sync = match durability {
@@ -95,15 +108,61 @@ pub fn open(
 }
 
 /// `open`, for a database that must already exist: `None`, and nothing made, when it does not.
+/// SQLite is told not to make it, so one removed after the last look stays removed.
 pub fn open_existing(
     path: &Path,
     migrations: &Migrations,
     durability: Durability,
 ) -> anyhow::Result<Option<Connection>> {
-    if !path.is_file() {
+    LazyLock::force(&STARTED);
+    open_never_making(path)?
+        .map(|conn| settle(conn, path, migrations, durability))
+        .transpose()
+}
+
+/// Switches the database at `path`, made empty, to WAL, which writes SQLite's first page and no
+/// table. A first open that marks what it made marks between this and `open`: cut short before
+/// the mark, the database holds nothing and is made again; after it, the mark is there. It leaves
+/// synchronous alone, so a power cut can leave the mark beside a 0-length file, which a later open
+/// restores as fresh and loses nothing.
+pub fn start(path: &Path) -> anyhow::Result<()> {
+    let conn = open_never_making(path)?
+        .with_context(|| format!("{} was removed while it was being made", path.display()))?;
+    use_wal(&conn)
+}
+
+/// Whether the database at `path` holds no table: gone, or as a first open cut short leaves it,
+/// before SQLite wrote a byte or after switching it to WAL wrote its first page.
+pub fn holds_nothing(path: &Path) -> anyhow::Result<bool> {
+    let Some(conn) = open_never_making(path)? else {
+        return Ok(true);
+    };
+    conn.query_row("SELECT count(*) = 0 FROM sqlite_master", [], |r| r.get(0))
+        .with_context(|| format!("reading {}", path.display()))
+}
+
+/// The database at `path` opened read and write, never made: `None` only when the file is gone,
+/// since on Windows one being deleted is not yet NotFound, so its open stays an error.
+fn open_never_making(path: &Path) -> anyhow::Result<Option<Connection>> {
+    // Owner-only before SQLite opens it, as `open` makes it: a read-only file would open
+    // read-only, and leave its `-wal` and `-shm` read-only for every open after.
+    if !tighten_private_file(path)
+        .with_context(|| format!("making {} owner-only", path.display()))?
+    {
         return Ok(None);
     }
-    open(path, migrations, durability).map(Some)
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    match Connection::open_with_flags(path, flags) {
+        Ok(conn) => Ok(Some(conn)),
+        Err(e)
+            if e.sqlite_error_code() == Some(rusqlite::ErrorCode::CannotOpen)
+                && std::fs::symlink_metadata(path)
+                    .is_err_and(|e| e.kind() == ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e).with_context(|| format!("opening {}", path.display())),
+    }
 }
 
 /// Opens the database at `path` read and write as it is: it is never made, migrated or switched
@@ -193,6 +252,16 @@ pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     Ok(Some(Connection::open_with_flags(path, flags)?))
+}
+
+/// A daily copy opened to change in place, as it is: never made, migrated or switched to WAL,
+/// with deletes overwritten and a removed row's children removed with it. A copy another holds
+/// is waited for as long as rusqlite waits on any open, five seconds.
+pub fn open_copy(path: &Path) -> rusqlite::Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
+    Ok(conn)
 }
 
 /// A connection to no file, for a database to be attached to.

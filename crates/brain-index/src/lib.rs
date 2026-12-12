@@ -4,6 +4,7 @@
 //! (counts and gaps) and what was said in past sessions.
 
 pub mod activity;
+pub mod copies;
 pub mod db;
 pub mod embed;
 pub mod files;

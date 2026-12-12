@@ -7,14 +7,20 @@ use std::io;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use anyhow::{Context, bail};
-use brain_hours::{FILE, Hours, Put, Switch, Week};
+use brain_hours::{FILE, Hours, Put, Restoring, Switch, Week};
+use brain_index::copies::Restored;
+use brain_index::store::{HOURS_RESTORED, Store, Updating};
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
+use brain_platform::fs::Lock;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use rusqlite::ErrorCode;
 use serde_json::{Value, json};
 
 use crate::config::Config;
+use crate::daemon::writer_lock;
+use crate::out::terminal;
 use crate::{hours_bridge, sessions};
 
 const TITLE: &str = "brain";
@@ -38,9 +44,72 @@ fn sessions_on(dirs: &Dirs, now: Timestamp) -> bool {
     )
 }
 
+/// `Hours::open`, first bringing back a lost or unreadable record when no writer is running to.
+pub fn open(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Hours> {
+    restoring(dirs, now, || Hours::open(&dirs.data))
+}
+
+/// `open`, for a record that must already be there: `None`, and nothing made, when it is not.
+pub fn open_existing(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Hours>> {
+    restoring(dirs, now, || Hours::open_existing(&dirs.data))
+}
+
+fn restoring<T>(
+    dirs: &Dirs,
+    now: Timestamp,
+    open: impl Fn() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    match open() {
+        Err(e) if lost(&e) => {
+            let Some(_writer) = Lock::try_acquire(&writer_lock(dirs))? else {
+                return Err(e);
+            };
+            ready(dirs, now)?;
+            open()
+        }
+        opened => opened,
+    }
+}
+
+/// `brain_hours::ready`, for the holder of `writer.lock`: a record brought back is said here and
+/// left as a notice, since what changed after its copy is gone.
+pub fn ready(dirs: &Dirs, now: Timestamp) -> anyhow::Result<()> {
+    let said = match brain_hours::ready(&dirs.data, now)? {
+        None => return Ok(()),
+        Some(Restored::FromCopy(day)) => format!(
+            "brain lost its record of your hours and brought back its copy of {day}; what you \
+             changed since that copy is gone, but clients you removed stay removed and hours you \
+             turned off stay off"
+        ),
+        Some(Restored::Fresh) => "brain lost its record of your hours and had no copy it could \
+             read, so it started a fresh one; the clients and hours it kept before are not in it"
+            .to_string(),
+    };
+    eprintln!("{said}");
+    // The record of hours is back whatever the notes' record says; with none yet, there is
+    // nowhere to leave the notice.
+    match Store::open(&dirs.data).and_then(|store| store.notify(HOURS_RESTORED, &said)) {
+        Err(e) if !e.is::<Updating>() => eprintln!("{}", terminal(&format!("{e:#}"))),
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Whether `e` says the record of hours is missing or cannot be read.
+pub(crate) fn lost(e: &anyhow::Error) -> bool {
+    e.is::<Restoring>()
+        || e.chain().any(|c| {
+            c.downcast_ref::<rusqlite::Error>()
+                .and_then(rusqlite::Error::sqlite_error_code)
+                .is_some_and(|code| {
+                    matches!(code, ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
+                })
+        })
+}
+
 /// `brain hours on`: the window, here and now; only a yes turns hours on.
 pub fn on(dirs: &Dirs, now: Timestamp) -> anyhow::Result<String> {
-    let hours = Hours::open(&dirs.data)?;
+    let hours = open(dirs, now)?;
     if hours.is_on()? {
         return Ok("hours: on".into());
     }
@@ -66,8 +135,8 @@ pub fn on(dirs: &Dirs, now: Timestamp) -> anyhow::Result<String> {
     })
 }
 
-pub fn off(dirs: &Dirs) -> anyhow::Result<String> {
-    Hours::open(&dirs.data)?.set_switch(Switch::Off)?;
+pub fn off(dirs: &Dirs, now: Timestamp) -> anyhow::Result<String> {
+    open(dirs, now)?.set_switch(Switch::Off)?;
     Ok("hours: off; nothing more is counted".into())
 }
 
@@ -178,7 +247,7 @@ pub fn show(
     as_json: bool,
 ) -> anyhow::Result<String> {
     let tz = TimeZone::system();
-    let hours = Hours::open(&dirs.data)?;
+    let hours = open(dirs, now)?;
     let week = hours.week(week_at(day, now, &tz)?)?;
     if as_json {
         Ok(serde_json::to_string_pretty(&week_json(
@@ -193,7 +262,7 @@ pub fn show(
 /// each with the kind of app that was in front of the person.
 pub fn tool_week(dirs: &Dirs, now: Timestamp, day: Option<&str>) -> anyhow::Result<String> {
     let tz = TimeZone::system();
-    let hours = Hours::open(&dirs.data)?;
+    let hours = open(dirs, now)?;
     let week = hours.week(week_at(day, now, &tz)?)?;
     let mut shown = week_json(&hours, &week, &tz)?;
     let mut stretches = week.unassigned.clone();
@@ -233,7 +302,7 @@ pub fn tool_move(
         })?;
         Ok(t.as_millisecond())
     };
-    let hours = Hours::open(&dirs.data)?;
+    let hours = open(dirs, now)?;
     let client = (to != "out").then_some(to);
     let put = hours.move_range(
         time("start", start)?,
@@ -257,7 +326,7 @@ pub fn tool_move(
 /// The tool's reopen: a request the daemon puts to the person in a window.
 pub fn tool_reopen(dirs: &Dirs, now: Timestamp, day: Option<&str>) -> anyhow::Result<String> {
     let tz = TimeZone::system();
-    let hours = Hours::open(&dirs.data)?;
+    let hours = open(dirs, now)?;
     let at = week_at(day, now, &tz)?;
     if !dialog::can_ask() && hours.week(at)?.reviewed {
         bail!(
@@ -312,7 +381,7 @@ impl Turn {
         if !source && !dirs.data.join(FILE).is_file() {
             return Ok(());
         }
-        let hours = Hours::open(&dirs.data)?;
+        let hours = open(dirs, now)?;
         if let Some((asked, answer)) = self.asking.take() {
             match answer.try_recv() {
                 Err(TryRecvError::Empty) => self.asking = Some((asked, answer)),
