@@ -195,13 +195,18 @@ pub(crate) fn hear(
         let _ = w.unwatch(&rooms);
         for root in roots {
             let _ = w.unwatch(root);
-            watch_if_there(w, root);
+        }
+        // Each folder is watched before the one below it is looked for, so one made in between
+        // is found by the look or announced by an event, and never missed until the next re-read.
+        if !watch_if_there(w, &rooms) {
+            w.watch(&vault.root, RecursiveMode::NonRecursive)?;
+            watch_if_there(w, &rooms);
         }
         if let Some(gap) = test_ms("BRAIN_TEST_ARM_GAP_MS") {
             std::thread::sleep(gap);
         }
-        if !watch_if_there(w, &rooms) {
-            w.watch(&vault.root, RecursiveMode::NonRecursive)?;
+        for root in roots {
+            watch_if_there(w, root);
         }
         if let Some(at) = also_in {
             let _ = w.unwatch(at);
