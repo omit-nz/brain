@@ -502,9 +502,9 @@ fn a_killed_holder_frees_the_lock() {
     assert!(!Lock::is_held(&lock));
 }
 
-/// brain probes once per tool call or command, never in a loop. Four probers pausing 1 ms make
-/// about 2,500 probes a second, far above that; probing with no pause starves any writer past
-/// `try_acquire`'s deadline on a fast disk, which is no load brain can make.
+/// brain probes a lock when a tool call or command runs, never by polling it. Four probers pausing
+/// 1 ms make about 2,500 probes a second, far above that; probing with no pause can starve a writer
+/// past `try_acquire`'s deadline on a fast disk, which is no load brain makes.
 #[test]
 fn a_probe_never_takes_the_lock_from_a_writer() {
     let dir = tempfile::tempdir().unwrap();
