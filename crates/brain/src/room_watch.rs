@@ -197,6 +197,9 @@ pub(crate) fn hear(
             let _ = w.unwatch(root);
             watch_if_there(w, root);
         }
+        if let Some(gap) = test_ms("BRAIN_TEST_ARM_GAP_MS") {
+            std::thread::sleep(gap);
+        }
         if !watch_if_there(w, &rooms) {
             w.watch(&vault.root, RecursiveMode::NonRecursive)?;
         }
