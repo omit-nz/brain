@@ -8,7 +8,7 @@ use std::path::Path;
 
 use anyhow::{bail, ensure};
 
-use super::protected::{fold, protected};
+use super::protected::{above_protected, fold, protected};
 use super::quarantine::is_oid;
 use super::tree::{out, run};
 
@@ -124,13 +124,15 @@ pub fn verify(
 
 /// Whether a commit that leaves `name` with `mode` (a git file mode, 000000 for a deletion) is
 /// one a run may not make: a protected name, a change to `.gitmodules`, or a link or gitlink
-/// under a name git reads as its own, `.gitattributes` and `.github` among them.
+/// under a name git reads as its own, `.gitattributes` and `.github` among them, or standing where
+/// a folder holding a protected name stands, which would make the name resolve elsewhere.
 fn forbidden(name: &str, mode: &str, tracked_hooks: Option<&str>) -> bool {
     let folded = fold(name);
     let mut parts = folded.split('/');
     protected(name, tracked_hooks)
         || parts.clone().any(|p| p == ".gitmodules")
-        || (matches!(mode, "120000" | "160000") && parts.any(|p| p.starts_with(".git")))
+        || (matches!(mode, "120000" | "160000")
+            && (parts.any(|p| p.starts_with(".git")) || above_protected(name, tracked_hooks)))
 }
 
 #[cfg(test)]
@@ -382,6 +384,41 @@ mod tests {
             &tree_of(&f, &[("100644", ".gitattributes", &blob(&f, "* text\n"))]),
         );
         assert_eq!(judged(&f, None), Verdict::Passed);
+    }
+
+    #[test]
+    fn a_link_where_a_folder_holding_a_protected_name_stands_is_refused() {
+        for (mode, name, hooks) in [
+            ("120000", ".vscode", None),
+            ("160000", ".vscode", None),
+            ("120000", "a", Some("a/b")),
+            ("120000", "A", Some("a/b/c")),
+            ("120000", "a/b", Some("a/b/c")),
+        ] {
+            let f = Fixture::new();
+            let oid = if mode == "160000" {
+                "1".repeat(40)
+            } else {
+                blob(&f, "pwn")
+            };
+            let leaf = name.rsplit('/').next().unwrap();
+            let tree = if leaf == name {
+                tree_of(&f, &[(mode, name, &oid)])
+            } else {
+                let inner = tree_of(&f, &[(mode, leaf, &oid)]);
+                tree_of(&f, &[("40000", name.split('/').next().unwrap(), &inner)])
+            };
+            advance(&f, &tree);
+            let judged = judged(&f, hooks);
+            assert!(
+                matches!(judged, Verdict::Refused(_)),
+                "{mode} {name}: {judged:?}"
+            );
+            assert_eq!(protected_names(judged), [name.to_string()], "{mode} {name}");
+        }
+        let f = Fixture::new();
+        advance(&f, &tree_of(&f, &[("120000", "docs", &blob(&f, "x"))]));
+        assert_eq!(judged(&f, Some("a/b")), Verdict::Passed);
     }
 
     #[test]
