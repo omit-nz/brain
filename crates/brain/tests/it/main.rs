@@ -258,17 +258,16 @@ pub(crate) fn seed_models(home: &Path, shared: Option<&Path>) {
         shared.join("bge-small-en-v1.5"),
         home.join("data/models/bge-small-en-v1.5"),
     );
-    let Ok(files) = fs::read_dir(&from) else {
-        return;
-    };
-    fs::create_dir_all(&to).unwrap();
-    for file in files {
-        let (src, dst) = {
-            let name = file.unwrap().file_name();
-            (from.join(&name), to.join(&name))
-        };
-        if !dst.exists() && fs::hard_link(&src, &dst).is_err() {
-            fs::copy(&src, &dst).unwrap();
+    // Only the two files ll-core reads, and only those the shared folder has yet: on a cold cache
+    // another test may still be fetching, and a file that is not there is fetched here instead.
+    for name in ["model_quantized.onnx", "tokenizer.json"] {
+        let (src, dst) = (from.join(name), to.join(name));
+        if !src.is_file() || dst.exists() {
+            continue;
+        }
+        fs::create_dir_all(&to).unwrap();
+        if fs::hard_link(&src, &dst).is_err() {
+            let _ = fs::copy(&src, &dst);
         }
     }
 }
@@ -306,6 +305,24 @@ fn a_shared_models_folder_is_linked_into_a_home() {
         b"model"
     );
     assert_eq!(fs::read(seeded.join("tokenizer.json")).unwrap(), b"tokens");
+}
+
+#[test]
+fn a_cold_shared_models_folder_seeds_only_what_it_has() {
+    let shared = tempfile::tempdir().unwrap();
+    let model = shared.path().join("bge-small-en-v1.5");
+    fs::create_dir_all(&model).unwrap();
+    fs::write(model.join("tokenizer.json"), "tokens").unwrap();
+    fs::write(model.join("model_quantized.tmp.4242"), "half").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    seed_models(home.path(), Some(shared.path()));
+    let seeded = home.path().join("data/models/bge-small-en-v1.5");
+    let mut names: Vec<_> = fs::read_dir(&seeded)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["tokenizer.json"]);
 }
 
 #[test]
