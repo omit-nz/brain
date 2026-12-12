@@ -72,6 +72,7 @@ pub fn ready(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<Optio
     } else {
         drop(store::Store::open(data)?);
     }
+    store::ensure_due_indexes(&store::Store::open(data)?.conn);
     // U3.
     if !at(files::INDEX).is_file() {
         up.get_or_insert_with(Upgraded::default).vectors_kept = build_index(data, vault, now)?;
