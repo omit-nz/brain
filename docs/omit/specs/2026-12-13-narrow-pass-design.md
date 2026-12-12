@@ -83,6 +83,8 @@ The debouncer keeps one queue per path, so a tick can fall between two events of
 
 What no named file can show is what an unnamed file carries in its frontmatter. Two cases are left, each needing a copy made and handled in a later batch than the file it was copied from, within one tick: a backup carrying a note's own id while the note itself has none (the id line removed in the same moment), where a full pass would move the history to the backup and the narrow pass keeps it on the note; and two new files with one new id, where the one named first takes it though a full pass gives it to the first in walk order. Neither heals. Closing the second would send every new note with an id to the full pass, and brain's own captures and room posts write one.
 
+The routine full pass can see the first case and says so, in the log and in `brain status`: a note's id is carried by another file and not by the note's own (read from the index rows). The same state follows a person copying a note and then removing the id line from the original, so the line states what is there, with both paths, and changes nothing. It cannot see the second case: afterwards one note holds the id as its own and another file carries it too, which is what any ordinary copy looks like.
+
 ### Which events are narrow
 
 `matters` becomes a function from a batch of events to *nothing*, *these paths* or *all*. Per path, as the file is when the batch is handled:

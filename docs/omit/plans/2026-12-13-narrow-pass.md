@@ -148,6 +148,8 @@ No CI disk lacks file identity. A debug-build variable (`BRAIN_TEST_NO_FILE_ID`,
 - [ ] Implement. Each refusal test is shown red by removing its condition, noted in the task report.
 - [ ] Run `scripts/test.sh`. Commit `feat: a pass over named files only`.
 
+- [ ] Write the failing test `a_full_pass_says_an_id_moved_to_a_copy`: a note without an id line, a second file carrying the note's id, a full pass: the log and `brain status` name both paths, and no row changes. A plain copy that both files carry says nothing. Implement, commit `feat: say when a copy carries an id its note no longer does`.
+
 ### Task 4: Differential test
 
 **Files:**
