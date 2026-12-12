@@ -102,12 +102,13 @@ none
 
 **Files:**
 - Modify: `crates/brain-index/src/activity.rs`, `crates/brain-index/src/scrub.rs`, `crates/brain/src/usage.rs`, `crates/brain/src/cli.rs`, `crates/brain/src/mcp.rs`, `crates/brain/src/slips.rs`, `crates/brain/src/daemon.rs`, `crates/brain-hours/src/store.rs`, `crates/brain/src/hours_cmd.rs`, `crates/brain/src/clients_cmd.rs`, `crates/brain-reflex/src/store.rs`, `crates/brain-reflex/src/fire.rs`, `crates/brain-reflex/src/lib.rs`
-- Test: `crates/brain-index/tests/it/activity.rs`, `crates/brain-hours/src/store.rs` tests
+- Test: `crates/brain-index/tests/it/activity.rs`, `crates/brain-hours/src/store.rs` tests, `crates/brain-reflex/src/store.rs` tests
 
 **Interfaces:**
 - Produces: `Activity::open(data: &Path)` opens `brain.db` without creating it (`db::open_current`, `db::Durability::Normal`, busy timeout) and returns `store::Updating` with no `brain.made`; `Hours::open(data)` does the same at `Durability::Full`; `Verdicts` opens `cache.db`.
 
 - [ ] Tests: `a_reader_before_brain_made_creates_nothing` (each of the three), `a_placement_write_counts_the_directory_once` (the seven dropped triggers, an `INSERT OR IGNORE` that changes nothing, `contact_add`, and `clients import-old`, whose writes already run inside a transaction, so the count uses a savepoint), `removing_a_client_leaves_no_byte_in_brain_copies_or_the_archive`, `hours_off_stays_off_in_brain_copies`. See them fail.
+- [ ] Test `a_rebuilt_cache_keeps_the_verdicts` (a `cache.db` holding verdicts, sources and picks and no `index_ready`, then a writer start). See it fail, then give `writer_index`'s verdicts `ExtraFold` its carry (spec: `reflex_*` rows survive a `cache.db` rebuild).
 - [ ] Move the openers; move the `hours-copies/` scrubs of `client_remove` and switching off onto `brain-copies/` and the archive. Run `scripts/test.sh`. Commit.
 
 ### Task 3: Sessions read and write the new files, with the fence mirror (PR 3)
@@ -119,7 +120,7 @@ none
 **Interfaces:**
 - Produces: the switch, pause, skips, tombstones and buried files in `brain.db`; words in `cache.db`; `fence_mirror_complete` cleared before and set after every fence commit, declined people included, and reconciled at each start and pass (spec Rulings 1 and 4.3); `reset` as spec Ruling 7.2.
 
-- [ ] Tests: `a_delete_leaves_no_byte_in_cache_brain_or_copies` (set aside transcript files too), `a_crash_between_the_fence_commit_and_the_mirror_leaves_it_incomplete`, `a_decline_reaches_the_mirror`, `reset_keeps_what_was_deleted`, `hours_never_switches_sessions_on`. See them fail.
+- [ ] Tests: `a_delete_leaves_no_byte_in_cache_brain_or_copies` (set aside transcript files too), `a_crash_between_the_fence_commit_and_the_mirror_leaves_it_incomplete`, `a_decline_reaches_the_mirror`, `reset_keeps_what_was_deleted`, `hours_never_switches_sessions_on`, `a_rebuilt_cache_keeps_the_sessions_and_nothing_deleted` (no tombstoned or skipped session comes through; `upgrade::build_index` carries the rest, as it does vectors). See them fail.
 - [ ] Move the store, commit order as the spec's. Run `scripts/test.sh`. Commit.
 
 ### Task 4: Stage A, the truth fold, as functions nothing calls yet (PR 4)
