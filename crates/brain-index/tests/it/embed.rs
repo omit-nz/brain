@@ -397,27 +397,79 @@ fn a_failed_note_is_tried_again_after_any_edit() {
     assert_eq!(e.done, 1);
 }
 
-/// Search reads only the running model's vectors, so a note embedded by another model is pending
-/// again.
+/// A hash embedder under another model name.
+struct Renamed(HashEmbedder, ModelConfig);
+
+impl Renamed {
+    fn new(model: &str) -> Renamed {
+        let inner = HashEmbedder::new(8);
+        let mut config = inner.config().clone();
+        config.model_id = model.to_string();
+        Renamed(inner, config)
+    }
+}
+
+impl EmbeddingProvider for Renamed {
+    fn embed_batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+        self.0.embed_batch(texts)
+    }
+
+    fn config(&self) -> &ModelConfig {
+        &self.1
+    }
+}
+
+/// Search reads only the running model's vectors, so a new model finds every note pending again.
 #[test]
-fn a_vector_of_another_model_is_made_again() {
+fn a_new_model_embeds_every_note_again() {
     let f = Fixture::with_notes(3);
     let mut idx = f.indexed();
     idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
         .unwrap();
-    f.sql()
-        .execute("UPDATE vectors SET model = 'an older model'", [])
-        .unwrap();
-    let e = idx
-        .embed_batch(&HashEmbedder::new(8), 2, crate::today())
-        .unwrap();
+    let newer = Renamed::new("a newer model");
+    let e = idx.embed_batch(&newer, 2, crate::today()).unwrap();
     assert_eq!((e.done, e.pending), (2, 1));
-    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
-        .unwrap();
+    idx.embed_pending(&newer, 10, crate::today()).unwrap();
     assert_eq!(
-        f.count("SELECT count(*) FROM vectors WHERE model = 'hash'"),
+        f.count("SELECT count(*) FROM vectors WHERE model = 'a newer model'"),
         3
     );
+}
+
+/// A round under the same model looks only at what is pending: the sweep over every note for one
+/// with no vector runs when the model or the recipe changes, and at no other time.
+#[test]
+fn a_round_with_nothing_new_does_not_reset() {
+    let f = Fixture::with_notes(3);
+    let mut idx = f.indexed();
+    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
+    f.sql().execute("DELETE FROM vectors", []).unwrap();
+    let e = idx
+        .embed_batch(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
+    assert_eq!((e.done, e.pending), (0, 0));
+}
+
+/// The two statements every round runs read the pending notes by their index, never the table.
+#[test]
+fn the_pending_statements_use_the_index() {
+    let f = Fixture::with_notes(3);
+    let _idx = f.indexed();
+    for sql in [embed::PENDING_SQL, embed::PENDING_COUNT_SQL] {
+        let conn = f.sql();
+        let mut st = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let params = rusqlite::params_from_iter(std::iter::repeat_n(10, st.parameter_count()));
+        let plan: Vec<String> = st
+            .query_map(params, |r| r.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|line| line.contains("notes_pending")),
+            "{sql}: {plan:?}"
+        );
+    }
 }
 
 fn copy_vault(from: &Fixture, to: &Fixture) {
