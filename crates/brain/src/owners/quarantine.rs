@@ -82,6 +82,9 @@ fn seed(path: &OsStr, person_repo: &Path, base: &str, bare: &Path) -> anyhow::Re
     Ok(len)
 }
 
+/// The most a copy's packed-refs may hold, read: more is not a list of one person's branches.
+const PACKED_REFS_MAX: u64 = 8 << 20;
+
 /// One lower-case object name of `len` hex digits.
 fn is_oid(text: &str, len: usize) -> bool {
     text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -130,14 +133,17 @@ fn read_ref(copy: &Path, refname: &str, len: usize) -> anyhow::Result<Option<Str
     let Some(file) = plain_file(copy, &[".git", "packed-refs"])? else {
         return Ok(None);
     };
-    let mut lines = BufReader::new(fs::File::open(&file)?);
+    let mut lines = BufReader::new(fs::File::open(&file)?.take(PACKED_REFS_MAX + 1));
     let mut found = None;
+    let mut seen = 0u64;
     let mut line = Vec::new();
     loop {
         line.clear();
-        if lines.read_until(b'\n', &mut line)? == 0 {
+        let n = lines.read_until(b'\n', &mut line)?;
+        if n == 0 {
             break;
         }
+        seen += n as u64;
         let text = line.strip_suffix(b"\n").unwrap_or(&line);
         // Header and peeled lines have no name after a space, or another one.
         let Some(space) = text.iter().position(|b| *b == b' ') else {
@@ -156,6 +162,11 @@ fn read_ref(copy: &Path, refname: &str, len: usize) -> anyhow::Result<Option<Str
             );
         }
     }
+    ensure!(
+        seen <= PACKED_REFS_MAX,
+        "{} is larger than any list of branches",
+        file.display()
+    );
     Ok(found)
 }
 
@@ -213,16 +224,14 @@ fn bring(objects: &Path, into: &Path, len: usize) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Writes the file at `from` to `rel` below `root`. One that is already there is left if its
-/// bytes are the same, and an error if they are not: nothing in the bare repository is replaced.
+/// Writes the file at `from` to `rel` below `root`. A name is its content's hash, so one already
+/// there is left as it is, and nothing in the bare repository is replaced; `fsck` there judges what
+/// came. `listing` has checked `from` is a plain file, and a process the run left behind could
+/// still swap it before it is read, which only changes what `fsck` is given.
 fn place(from: &Path, root: &Path, rel: &Path) -> anyhow::Result<()> {
     let bytes = fs::read(from).with_context(|| from.display().to_string())?;
     match create_new(root, rel, &bytes, Privacy::Normal) {
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => ensure!(
-            fs::read(root.join(rel))? == bytes,
-            "{} differs from the one already there",
-            rel.display()
-        ),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
         done => done?,
     }
     Ok(())
@@ -698,6 +707,64 @@ mod tests {
     }
 
     #[test]
+    fn a_packed_refs_larger_than_any_branch_list_is_refused() {
+        let f = Fixture::new();
+        let filler = "#".repeat(1 << 20);
+        let text = (0..9).map(|_| format!("{filler}\n")).collect::<String>();
+        put(&f.copy, ".git/packed-refs", &text);
+        fs::remove_file(f.copy.join(".git/refs/heads/owner/app")).unwrap();
+        let err = f.bring(&f.bare("run.git")).unwrap_err().to_string();
+        assert!(err.contains("larger than any list"), "{err}");
+    }
+
+    #[test]
+    fn a_packed_refs_that_is_a_link_is_refused() {
+        let f = Fixture::new();
+        fs::remove_file(f.copy.join(".git/refs/heads/owner/app")).unwrap();
+        put(
+            f.dir.path(),
+            "elsewhere",
+            &format!("{} refs/heads/owner/app\n", f.tip),
+        );
+        if !link(
+            &f.dir.path().join("elsewhere"),
+            &f.copy.join(".git/packed-refs"),
+        ) {
+            return;
+        }
+        let err = f.bring(&f.bare("run.git")).unwrap_err().to_string();
+        assert!(err.contains("not a plain"), "{err}");
+    }
+
+    #[test]
+    fn a_dot_git_that_is_a_link_is_refused() {
+        let f = Fixture::new();
+        let moved = f.dir.path().join("git-moved");
+        fs::rename(f.copy.join(".git"), &moved).unwrap();
+        if !link(&moved, &f.copy.join(".git")) {
+            return;
+        }
+        let err = f.bring(&f.bare("run.git")).unwrap_err().to_string();
+        assert!(err.contains("not a plain"), "{err}");
+    }
+
+    #[test]
+    fn a_fifo_as_the_ref_is_refused_unread() {
+        let f = Fixture::new();
+        let at = f.copy.join(".git/refs/heads/owner/app");
+        fs::remove_file(&at).unwrap();
+        let made = Command::new("mkfifo")
+            .arg(&at)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            return;
+        }
+        let err = f.bring(&f.bare("run.git")).unwrap_err().to_string();
+        assert!(err.contains("not a plain"), "{err}");
+    }
+
+    #[test]
     fn a_ref_packed_twice_is_refused() {
         let f = Fixture::new();
         f.git(&f.copy, &["pack-refs", "--all", "--prune"]);
@@ -709,7 +776,7 @@ mod tests {
     }
 
     #[test]
-    fn a_base_object_is_never_overwritten() {
+    fn a_base_object_the_copy_names_otherwise_is_never_overwritten() {
         let f = Fixture::new();
         let theirs = f.loose(&f.base);
         let bytes = fs::read(&theirs).unwrap();
@@ -719,8 +786,7 @@ mod tests {
             "not the base commit",
         );
         let bare = f.bare("run.git");
-        let err = f.bring(&bare).unwrap_err().to_string();
-        assert!(err.contains("differs"), "{err}");
+        assert_eq!(f.bring(&bare).unwrap(), Some(f.tip.clone()));
         let there = bare.join("objects").join(&f.base[..2]).join(&f.base[2..]);
         assert_eq!(fs::read(there).unwrap(), bytes);
     }
