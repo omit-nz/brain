@@ -92,7 +92,7 @@ Today an attachment or a temporary file starts a full pass. Under this table it 
 
 ### The daemon
 
-- A narrow pass does not move `next`, `took_before`, `tidied` or `owed`. The routine full pass comes when it would have, however often notes are saved. Without this a person who keeps typing would never get one.
+- A narrow pass does not move `next`, `took_before`, `tidied` or `owed`, and an event it serves does not clear `routine`. It clears `heard`, so the next full pass can still tell that the watcher missed something. The routine full pass comes when it would have, however often notes are saved. Without this a person who keeps typing would never get one.
 - `share` requests, the watch reopening, a return from away, start-up, a failed pass, the timed pass after a miss (`RETRY`) and `brain reindex` are full passes, as today. A save elsewhere while a miss is pending still goes narrow: it neither confirms the miss nor waits for its hold.
 - A narrow pass does not go through `daemon::pass` and does not touch its `missed`. Passing through would clear a pending miss, and the next full pass would confirm it with no hold. A full pass it asks for goes through `pass` as always.
 - The narrow pass prints the same `pass N:` line and sets `changed` and `embedding` as an event-led pass does.
@@ -118,9 +118,19 @@ Same method and table as above: a release build, a scratch copy with its own hom
 | 156k | under 120 ms |
 | 312k | under 120 ms |
 
-The 50 ms hold and its 12 ms tick leave about 55 ms for the watcher, the pass and the commit. At 1k, where a full pass is small, a save took 86 ms median with 171, so this is plausible and not yet shown. If 31k passes and 312k does not, the pull request says so with the sample.
+The 50 ms hold and its 12 ms tick leave about 55 ms for the watcher, the pass and the commit. At 1k, where a full pass is small, a save took 86 ms median with 171. If 31k passes and 312k does not, the pull request says so with the sample.
 
-The plan's first step is a spike: on the 312k copy, a throwaway narrow path, timing an edit and a new note. If it is over 120 ms, the cost is found before the plan is written.
+### The spike
+
+A throwaway narrow path (the loading, the probes and `claim`, without guards 1 and 4 to 9) with #171, release build, a scratch copy, embeddings off, 20 saves of each kind, median / p95 in ms. Load was uneven (1 minute average 7 to 44 on 15 cores).
+
+| notes | new note | edit | new empty note |
+|---|---|---|---|
+| 31k | 70 / 82 | 79 / 89 | 69 / 240 |
+| 156k | 72 / 82 | 74 / 88 | 71 / 1,809 |
+| 312k | 68 / 85 | 73 / 85 | 72 / 5,918 |
+
+So the target is reachable. The long tail on empty notes is about as long as a routine full pass at that size, and timed passes ran during these runs, so those are taken to be saves that waited for one (not shown trial by trial). The first routine pass comes 60 s after start at any size. One earlier 156k run ended with a save not indexed within 180 s or the daemon gone; its log was lost, and the rerun passed. It is unexplained.
 
 ## The migration
 
