@@ -238,16 +238,21 @@ const GATE: &str = "BRAIN_TEST_OPEN_EXISTING_GATE";
 
 /// Runs `open` on a thread that stops at the openers' gate, after their look at the file and
 /// before SQLite opens it, does `meanwhile` while it waits, and lets it go on.
-fn at_the_gate<T: Send + 'static>(
+pub(crate) fn at_the_gate<T: Send + 'static>(
     open: impl FnOnce() -> T + Send + 'static,
     meanwhile: impl FnOnce(),
 ) -> T {
     let gates = tempfile::tempdir().unwrap();
     let gate = gates.path().join("open");
     std::fs::write(&gate, b"").unwrap();
-    // SAFETY: nextest runs each test in its own process, so no other thread reads the env.
-    unsafe { std::env::set_var(GATE, &gate) };
-    let opening = std::thread::spawn(open);
+    // Gated on the opening thread alone: other tests share this process under `cargo test`.
+    let opening = std::thread::spawn({
+        let gate = gate.clone();
+        move || {
+            let _gated = brain_platform::fs::gate_this_thread(GATE, &gate);
+            open()
+        }
+    });
     let waiting = gate.with_extension("waiting");
     while !waiting.exists() {
         assert!(!opening.is_finished(), "the open never reached its gate");
@@ -255,9 +260,7 @@ fn at_the_gate<T: Send + 'static>(
     }
     meanwhile();
     std::fs::remove_file(&waiting).unwrap();
-    let got = opening.join().unwrap();
-    unsafe { std::env::remove_var(GATE) };
-    got
+    opening.join().unwrap()
 }
 
 fn files_in(dir: &Path) -> Vec<String> {

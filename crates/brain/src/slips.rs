@@ -113,7 +113,7 @@ pub fn due(
                     let at = (r.to_string(), reading.reader.clone());
                     let seen = seen.entry(at).or_insert_with(|| {
                         room::seen_by(data, r, &reading.reader)
-                            .map_err(|e| eprintln!("slips: {e:#}"))
+                            .map_err(|e| eprintln!("unread asks: {e:#}"))
                             .ok()
                     });
                     match seen {
@@ -201,7 +201,7 @@ pub(crate) fn keep_asked(data: &Path, asked: impl Iterator<Item = ((String, Stri
     if let Err(e) =
         Activity::open(&data.join("activity.db")).and_then(|a| a.keep_shown(&asked, Timestamp::MIN))
     {
-        eprintln!("slips: what was shown is not kept: {e:#}");
+        eprintln!("unread asks: what was shown is not kept: {e:#}");
     }
 }
 
@@ -209,7 +209,7 @@ pub(crate) fn keep_asked(data: &Path, asked: impl Iterator<Item = ((String, Stri
 /// costs its own asks, never every slip.
 fn posts_in(vault: &Vault, room: &str, from: Timestamp) -> Option<Vec<room::Post>> {
     room::posts_since(vault, room, from)
-        .map_err(|e| eprintln!("slips: {e:#}"))
+        .map_err(|e| eprintln!("unread asks: {e:#}"))
         .ok()
 }
 
@@ -228,7 +228,7 @@ pub fn tick(
     let since = activity.slips_since(now)?;
     // Pruning only keeps the stamps few: one that cannot go costs the tick nothing.
     if let Err(e) = asks::prune(vault, data, now - WINDOW) {
-        eprintln!("slips: stamps not pruned: {e:#}");
+        eprintln!("unread asks: stamps not pruned: {e:#}");
     }
     // Every stamp read once a tick, however many asks look and slips post.
     let readers = asks::Readers::load(vault, data)?;
@@ -253,7 +253,7 @@ pub fn tick(
         )?;
     }
     // A slips room that is no room name posts nothing, and is never looked in; status says so.
-    if (config.rooms.slips.as_deref()).is_some_and(|r| room::check_room(r).is_err()) {
+    if (config.rooms.unread_asks.as_deref()).is_some_and(|r| room::check_room(r).is_err()) {
         return Ok(0);
     }
     // Only a slip still due: one held back by the cap or a failed post may have been shown since.
@@ -272,7 +272,7 @@ pub fn tick(
                 activity.mark_slip_posted(slip.id, now)?;
                 posted += usize::from(wrote);
             }
-            Err(e) => eprintln!("slip {} not posted: {e:#}", slip.id),
+            Err(e) => eprintln!("unread ask {} not posted: {e:#}", slip.id),
         }
     }
     Ok(posted)
@@ -299,7 +299,7 @@ fn post(
         }
     }
     // Where the asker hears it: the room it read last that is still there.
-    let to = match &config.rooms.slips {
+    let to = match &config.rooms.unread_asks {
         Some(r) => r.clone(),
         None => (readers.of(data, &slip.asker).into_iter())
             .map(|r| r.room)
@@ -308,7 +308,7 @@ fn post(
     };
     activity.mark_slip_posting(slip.id, Some(&to))?;
     let text = format!(
-        "Slip: {} asked {} in {} at {}, and {} has not been shown it. {}. Post: {}",
+        "Unread ask: {} asked {} in {} at {}, and {} has not seen it yet. {}. Post: {}",
         slip.asker,
         slip.owes,
         slip.room,
@@ -372,7 +372,7 @@ pub fn report(
     // A post with no id (written by hand) cannot be told apart from another: no ask, as in `due`.
     anyhow::ensure!(
         !found.3.id.is_empty(),
-        "{} has no id, so it is no ask brain can keep a slip for",
+        "{} has no id, so it is no ask brain can keep an unread ask for",
         r.post
     );
     // A session where its addressee reads sees brain's copy; the slip is the ask's.
@@ -461,7 +461,7 @@ pub fn cases(
             continue;
         };
         if let Some(Err(e)) = asked_in.iter().find(|p| p.rel == s.rel).map(|p| &p.read) {
-            eprintln!("slips: {}: {e}", s.rel);
+            eprintln!("unread asks: {}: {e}", s.rel);
             continue;
         }
         // Every post from the ask to the slip, in any room.
@@ -794,7 +794,7 @@ mod tests {
             "elsewhere",
             "brain",
             ts("2026-12-06T07:52:36Z"),
-            "Slip: ana asked cy in lane-ana, and cy has not been shown it.",
+            "Unread ask: ana asked cy in lane-ana, and cy has not seen it yet.",
             None,
             &[(room::SLIP_OF, "another-ask"), (room::OWES, "cy")],
         )

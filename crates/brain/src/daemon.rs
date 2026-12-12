@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -27,9 +27,10 @@ use brain_report::Event;
 use ll_core::embed::EmbeddingProvider;
 use notify::event::ModifyKind;
 use notify::{EventKind, EventKindMask, RecursiveMode};
-use notify_debouncer_full::{DebounceEventResult, NoCache};
+use notify_debouncer_full::{DebounceEventResult, Debouncer, NoCache};
 
 use crate::config::Config;
+use crate::held_watch::Held;
 use crate::import::wait_at_gate;
 use crate::import::{self, Archive, Followed, Written};
 use crate::memory_trim::Trimmer;
@@ -521,7 +522,11 @@ fn serve(
         }
         std::thread::sleep(RETRY);
     }
-    let (vault, mut idx, provider, rx, mut watcher) = match start(dirs, &root, &**clock) {
+    // `tx` stays here, so the channel never closes: a watch that is missing or dead is a loop with
+    // no events, and the passes by the clock carry on.
+    let (tx, rx) = mpsc::channel();
+    let mut watch: Held<Debouncer<notify::RecommendedWatcher, NoCache>> = Held::new();
+    let (vault, mut idx, provider) = match start(dirs, &root, &**clock) {
         // Moved while this started: the wait above finds it.
         Err(_) if !root.is_dir() => return Ok(None),
         started => started?,
@@ -530,7 +535,7 @@ fn serve(
     let mut passes = 0u64;
     let mut due = true;
     let mut embedding = false;
-    let mut rewatch = false;
+    let mut heard = false;
     let mut changed = false;
     let mut last_recheck: Option<Instant> = None;
     let mut rechecking: Option<JoinHandle<()>> = None;
@@ -599,8 +604,7 @@ fn serve(
             // Back from away: some systems report nothing of the return, and their watch went
             // with the folder.
             missing.clear();
-            let _ = watcher.unwatch(&vault.root);
-            rewatch = true;
+            watch.close();
             due = true;
             routine = false;
         }
@@ -611,9 +615,19 @@ fn serve(
         due |= request;
         routine &= !request;
         if due {
-            if rewatch && watcher.watch(&vault.root, RecursiveMode::Recursive).is_ok() {
-                rewatch = false;
-            }
+            // The watch first, then the pass: what was saved before is found by the pass, what
+            // comes after is heard by the watch.
+            // Not while the folder is away: there is nothing to watch, and nothing to say of it.
+            let mut opened = false;
+            let up = !away
+                && watch
+                    .ensure(|| {
+                        opened = true;
+                        open_watch(&vault.root, tx.clone())
+                    })
+                    .is_some();
+            let was_open = up && !opened;
+            let led_by_event = std::mem::take(&mut heard);
             let started = Instant::now();
             // A folder that is away is sought above and waited for: there is nothing to pass over.
             match (!away).then(|| idx.reindex(&vault, clock.now())) {
@@ -660,6 +674,20 @@ fn serve(
                     // And a pass comes when that falls due, however dear passes are.
                     let wait = wait.min(retries_every.saturating_sub(tidied.elapsed()));
                     next = Instant::now() + if routine { wait } else { RETRY };
+                    // A pass found notes no event reported: the watch is dead or was slow. A new
+                    // one costs nothing, and the pass after it, which is no routine one, finds
+                    // what was saved while it opened.
+                    if found && !led_by_event && was_open {
+                        eprintln!(
+                            "{}",
+                            terminal(
+                                "the watcher reported nothing of the notes just found; watching the notes folder again"
+                            )
+                        );
+                        watch.close();
+                        routine = false;
+                        next = Instant::now();
+                    }
                     changed |= r.added + r.changed + r.removed > 0;
                 }
                 Some(Err(e)) => {
@@ -676,8 +704,7 @@ fn serve(
                     routine = false;
                     // A vault folder that went away and came back is a new folder to the
                     // watcher on some systems; watching it again costs nothing when it is not.
-                    let _ = watcher.unwatch(&vault.root);
-                    rewatch = true;
+                    watch.close();
                     embedding = provider.is_some();
                 }
             }
@@ -842,10 +869,9 @@ fn serve(
                 .min(slipped.unwrap_or(Duration::MAX))
         };
         let mut events = Vec::new();
-        match rx.recv_timeout(wait) {
-            Ok(event) => events.push(event),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => anyhow::bail!("the vault watcher stopped"),
+        // `tx` is held above, so the channel only ever times out.
+        if let Ok(event) = rx.recv_timeout(wait) {
+            events.push(event);
         }
         events.extend(rx.try_iter());
         if deaf_watch() {
@@ -858,22 +884,16 @@ fn serve(
             }
             if matters(&vault.root, event) {
                 due = true;
+                heard = true;
                 routine = false;
             }
         }
     }
 }
 
-type Service = (
-    Vault,
-    Index,
-    Option<Arc<dyn EmbeddingProvider>>,
-    Receiver<DebounceEventResult>,
-    notify_debouncer_full::Debouncer<notify::RecommendedWatcher, NoCache>,
-);
+type Service = (Vault, Index, Option<Arc<dyn EmbeddingProvider>>);
 
-/// What the daemon serves the notes folder at `root` with: the vault, its index, the embedder and
-/// the watcher.
+/// What the daemon serves the notes folder at `root` with: the vault, its index and the embedder.
 fn start(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> anyhow::Result<Service> {
     let vault = Vault::open(root)?;
     wait_at_gate("BRAIN_TEST_START_GATE");
@@ -889,7 +909,17 @@ fn start(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> anyhow::Result<Service>
         })
         .ok()
         .map(Arc::<dyn EmbeddingProvider>::from);
-    let (tx, rx) = mpsc::channel();
+    Ok((vault, idx, provider))
+}
+
+/// A watch of the notes folder at `root`, feeding `tx`.
+fn open_watch(
+    root: &Path,
+    tx: mpsc::Sender<DebounceEventResult>,
+) -> notify::Result<Debouncer<notify::RecommendedWatcher, NoCache>> {
+    if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_NO_WATCHER").is_some() {
+        return Err(notify::Error::generic("a watcher that cannot be made"));
+    }
     // The default file-id cache walks the tree following links; the daemon needs no rename
     // pairing, so it keeps none, and the watcher itself follows no link, as the vault walk does not.
     let config = notify_debouncer_full::Config::default().with_notify_config(
@@ -900,8 +930,8 @@ fn start(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> anyhow::Result<Service>
     let mut watcher = notify_debouncer_full::new_debouncer_opt::<_, notify::RecommendedWatcher, _>(
         config, tx, NoCache,
     )?;
-    watcher.watch(&vault.root, RecursiveMode::Recursive)?;
-    Ok((vault, idx, provider, rx, watcher))
+    watcher.watch(root, RecursiveMode::Recursive)?;
+    Ok(watcher)
 }
 
 /// One pass of hours' bridge beside the daemon's loop, on its own read of the notes folder: over
@@ -958,10 +988,10 @@ fn raise_slips(dirs: &Dirs, root: &Path, store: &Path, clock: Arc<dyn Clock>) ->
         });
         match raised {
             Ok(0) => {}
-            Ok(n) => eprintln!("slips: {n} posted"),
+            Ok(n) => eprintln!("unread asks: {n} posted"),
             // A folder that is away is waited for, and said once, by the loop.
             Err(_) if !is_folder(&root) => {}
-            Err(e) => eprintln!("{}", terminal(&format!("slips failed: {e:#}"))),
+            Err(e) => eprintln!("{}", terminal(&format!("unread asks failed: {e:#}"))),
         }
     })
 }

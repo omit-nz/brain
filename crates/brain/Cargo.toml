@@ -45,6 +45,7 @@ toml.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+brain-platform = { path = "../brain-platform", features = ["count-syncs"] }
 assert_cmd.workspace = true
 flate2.workspace = true
 omit-agent-trace.workspace = true

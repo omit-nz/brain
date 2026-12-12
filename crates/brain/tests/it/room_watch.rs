@@ -34,6 +34,8 @@ struct Watch {
     child: Child,
     lines: Receiver<String>,
     err: BufReader<ChildStderr>,
+    /// What it said on stderr before it said it was watching.
+    said: String,
 }
 
 impl Watch {
@@ -49,9 +51,15 @@ impl Watch {
             .spawn()
             .unwrap();
         let mut err = BufReader::new(child.stderr.take().unwrap());
-        let mut first = String::new();
-        err.read_line(&mut first).unwrap();
-        assert!(first.starts_with("watching "), "{first:?}");
+        let mut said = String::new();
+        loop {
+            let mut line = String::new();
+            assert_ne!(err.read_line(&mut line).unwrap(), 0, "{said:?}");
+            if line.starts_with("watching ") {
+                break;
+            }
+            said += &line;
+        }
         let out = BufReader::new(child.stdout.take().unwrap());
         let (tx, lines) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -61,7 +69,12 @@ impl Watch {
                 }
             }
         });
-        Watch { child, lines, err }
+        Watch {
+            child,
+            lines,
+            err,
+            said,
+        }
     }
 
     fn next(&self, within: Duration) -> Option<String> {
@@ -121,6 +134,110 @@ fn a_deaf_watch_hears_nothing_until_its_reread() {
         got.push(rereads.next(BOUND).expect("the re-read never came"));
     }
     assert!(got[1].contains(">two</post>"), "{got:?}");
+}
+
+/// A watch that cannot start is said once, and the timed re-read carries on alone.
+#[test]
+fn a_watch_that_cannot_start_goes_on_reading_by_the_clock() {
+    let h = home();
+    post(&h, "writer", "before");
+    let mut w = Watch::start(
+        &h,
+        &["--as", "a"],
+        &[
+            ("BRAIN_TEST_WATCH_FAILS", "1"),
+            ("BRAIN_TEST_REREAD_MS", "300"),
+        ],
+    );
+    assert!(
+        w.next(BOUND)
+            .expect("the first read")
+            .contains(">before</post>")
+    );
+    post(&h, "writer", "after");
+    assert!(
+        w.next(BOUND)
+            .expect("the re-read")
+            .contains(">after</post>")
+    );
+    assert_eq!(w.exits_within(Duration::from_millis(500)), None, "it ended");
+    assert_eq!(w.said.matches("could not watch").count(), 1, "{}", w.said);
+}
+
+/// A watcher that cannot be made at all (Linux out of inotify instances) is said once, and the
+/// timed re-read carries on alone.
+#[test]
+fn a_watcher_that_cannot_be_made_goes_on_reading_by_the_clock() {
+    let h = home();
+    post(&h, "writer", "before");
+    let mut w = Watch::start(
+        &h,
+        &["--as", "a"],
+        &[
+            ("BRAIN_TEST_NO_WATCHER", "1"),
+            ("BRAIN_TEST_REREAD_MS", "300"),
+        ],
+    );
+    assert!(
+        w.next(BOUND)
+            .expect("the first read")
+            .contains(">before</post>")
+    );
+    post(&h, "writer", "after");
+    assert!(
+        w.next(BOUND)
+            .expect("the re-read")
+            .contains(">after</post>")
+    );
+    assert_eq!(w.exits_within(Duration::from_millis(500)), None, "it ended");
+    assert_eq!(
+        w.said.matches("could not open a watch").count(),
+        1,
+        "{}",
+        w.said
+    );
+}
+
+/// Events that never stop, from a room nobody follows, must not hold the clock off: a post a
+/// deaf watch can only find by its re-read is still found.
+#[test]
+fn a_flood_of_events_does_not_hold_the_re_read_off() {
+    let h = home();
+    let flood = h.vault.path().join("rooms/noise");
+    fs::create_dir_all(&flood).unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writers: Vec<_> = (0..4)
+        .map(|t| {
+            let stop = stop.clone();
+            let flood = flood.clone();
+            std::thread::spawn(move || {
+                let mut n = 0u64;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = fs::write(flood.join(format!(".scratch-{t}-{}", n % 8)), n.to_string());
+                    n += 1;
+                }
+            })
+        })
+        .collect();
+    let w = Watch::start(
+        &h,
+        &["--as", "a"],
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_REREAD_MS", "500"),
+            ("BRAIN_TEST_EVENT_MS", "20"),
+        ],
+    );
+    post(&h, "writer", "through the flood");
+    let got = w.next(BOUND);
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for w in writers {
+        w.join().unwrap();
+    }
+    assert!(
+        got.expect("the flood held the re-read off")
+            .contains(">through the flood</post>")
+    );
 }
 
 /// A post made once a watch says it is watching is never caught mid-write by the read it starts
@@ -275,7 +392,7 @@ fn a_copy_a_watch_printed_and_since_deleted_raises_no_slip() {
     let now = SystemClock.now();
     let ago = |hours: i64| (now - jiff::SignedDuration::from_hours(hours)).to_string();
     let at = |t: &str, args: &[&str]| h.run(&[&["--now", t], args].concat());
-    at(&ago(2), &["slips", "tick"]);
+    at(&ago(2), &["unread-asks", "tick"]);
     let ana = ["--room", "lane-ana", "--as", "ana"];
     at(&ago(1), &[&["room", "post", "up"][..], &ana].concat());
     at(&ago(1), &[&["room", "new"][..], &ana].concat());
@@ -301,8 +418,8 @@ fn a_copy_a_watch_printed_and_since_deleted_raises_no_slip() {
             fs::remove_file(path).unwrap();
         }
     }
-    let tick = at(&ago(-3), &["slips", "tick"]);
-    assert_eq!(tick.trim(), "0 slips posted");
+    let tick = at(&ago(-3), &["unread-asks", "tick"]);
+    assert_eq!(tick.trim(), "0 unread asks posted");
 }
 
 #[test]
@@ -680,8 +797,16 @@ fn reader_state(h: &Home) -> Vec<(String, Vec<u8>)> {
         .iter()
         .flat_map(|d| fs::read_dir(h.home.path().join("data").join(d)))
         .flatten()
-        .map(|e| {
-            let path = e.unwrap().path();
+        .map(|e| e.unwrap().path())
+        // A write in flight is a `.brain-` file until it is renamed: gone by the time it is read.
+        .filter(|path| {
+            !path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".brain-")
+        })
+        .map(|path| {
             let bytes = fs::read(&path).unwrap();
             (path.display().to_string(), bytes)
         })
@@ -694,6 +819,49 @@ fn asks_shown(h: &Home) -> usize {
     let db = h.home.path().join("data/activity.db");
     let activity = brain_index::activity::Activity::open(&db).unwrap();
     activity.shown().unwrap().len()
+}
+
+/// What readers keep, bar the time each live reader last stamped itself: a watch that is still
+/// running stamps `.read` with the clock on every read, so its bytes change when the second turns.
+fn without_stamps(mut files: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
+    for (path, bytes) in &mut files {
+        if path.ends_with(".read") {
+            bytes.clear();
+        }
+    }
+    files
+}
+
+fn kept_state(h: &Home) -> Vec<(String, Vec<u8>)> {
+    without_stamps(reader_state(h))
+}
+
+#[test]
+fn a_stamp_a_second_later_or_a_write_in_flight_is_not_a_change_in_what_a_reader_keeps() {
+    let h = home();
+    post(&h, "writer", "For reader: one");
+    let _ = once(&h, &["--as", "reader"]);
+    let before = reader_state(&h);
+    let stamp = before
+        .iter()
+        .find(|(p, _)| p.ends_with(".read"))
+        .expect("a read leaves its stamp")
+        .0
+        .clone();
+    let text = fs::read_to_string(&stamp).unwrap();
+    // The stamp is `YYYY-MM-DDTHH:MM:SSZ` then the room and the reader: move its seconds.
+    let seconds = if &text[17..19] == "58" { "57" } else { "58" };
+    fs::write(&stamp, format!("{}{seconds}{}", &text[..17], &text[19..])).unwrap();
+    assert_ne!(reader_state(&h), before);
+    assert_eq!(kept_state(&h), without_stamps(before));
+    // The stamp's atomic write leaves its temporary file beside it until the rename.
+    let kept = kept_state(&h);
+    fs::write(
+        std::path::Path::new(&stamp).with_file_name(".brain-inflight"),
+        "x",
+    )
+    .unwrap();
+    assert_eq!(kept_state(&h), kept);
 }
 
 #[test]
@@ -716,10 +884,10 @@ fn a_peek_takes_no_watch_from_another() {
     let h = home();
     post(&h, "writer", "one");
     let mut owner = Watch::start(&h, &["--as", "reader", "--named"], &[]);
-    let held = reader_state(&h);
+    let held = kept_state(&h);
     let got = once(&h, &["--as", "reader", "--peek"]);
     assert!(got[0].contains(">one</post>"), "{got:?}");
-    assert_eq!(reader_state(&h), held);
+    assert_eq!(kept_state(&h), held);
     post(&h, "writer", "reader, two");
     let line = owner.next(BOUND).expect("the watch gave way to a peek");
     assert!(line.contains(">reader, two</post>"), "{line}");

@@ -790,6 +790,74 @@ fn opening_only_an_existing_store_makes_none() {
     );
 }
 
+/// A store cut to nothing is not a store: SQLite would read it as a new database and migrate it.
+#[test]
+fn opening_an_existing_store_leaves_an_empty_file_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcripts.db");
+    std::fs::write(&path, b"").unwrap();
+    assert!(
+        Sessions::open_existing(&path, at(28), "1")
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+}
+
+/// A store removed between the look and the open stays removed: SQLite is told not to make it.
+#[test]
+fn opening_an_existing_store_never_remakes_one_removed_under_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcripts.db");
+    drop(Sessions::open(&path, at(28), "1").unwrap());
+    let opening = path.clone();
+    let opened = super::migrations::at_the_gate(
+        move || Sessions::open_existing(&opening, at(28), "1").map(|s| s.is_some()),
+        || brain_index::db::clear(&path).unwrap(),
+    );
+    assert!(!opened.unwrap(), "a removed store opened");
+    assert!(!path.exists(), "a removed store was made again");
+}
+
+/// A folder where the store should be is an error, not "no store" to read past.
+#[test]
+fn opening_an_existing_store_refuses_a_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcripts.db");
+    std::fs::create_dir(&path).unwrap();
+    assert!(Sessions::open_existing(&path, at(28), "1").is_err());
+}
+
+const FUTURE: &brain_index::db::Migrations = &brain_index::db::Migrations {
+    namespace: "sessions",
+    steps: &[
+        (
+            "0001_sessions",
+            include_str!("../../migrations/sessions/0001_sessions.sql"),
+        ),
+        (
+            "0002_typed",
+            include_str!("../../migrations/sessions/0002_typed.sql"),
+        ),
+        ("0099_future", "CREATE TABLE future(x);"),
+    ],
+};
+
+/// A store a newer brain moved on is refused, not read as none.
+#[test]
+fn opening_an_existing_store_from_a_newer_brain_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcripts.db");
+    drop(brain_index::db::open(&path, FUTURE, brain_index::db::Durability::Normal).unwrap());
+    let err = Sessions::open_existing(&path, at(28), "1")
+        .err()
+        .expect("a newer store opened");
+    assert!(
+        err.downcast_ref::<brain_index::sessions::Newer>().is_some(),
+        "{err:#}"
+    );
+}
+
 #[test]
 fn a_project_is_named_as_claude_code_names_it() {
     // Pairs read off real project folders, 10 Dec 2026.
