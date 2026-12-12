@@ -15,12 +15,13 @@ fn store() -> (tempfile::TempDir, Store) {
     let data = tempfile::tempdir().unwrap();
     drop(
         db::open(
-            &data.path().join(files::STORE),
+            &data.path().join(files::BRAIN),
             MIGRATIONS,
             Durability::Full,
         )
         .unwrap(),
     );
+    std::fs::write(data.path().join(files::BRAIN_MADE), "").unwrap();
     let store = Store::open(data.path()).unwrap();
     (data, store)
 }

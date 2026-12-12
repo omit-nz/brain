@@ -1127,7 +1127,7 @@ mod run {
         seed_owner(&h, "app", "builder", "builder");
         let d = daemon(&h, &stub(&h, 1, 0));
         // The running daemon keeps its own handle; every new open finds no store.
-        let db = data(&h).join(brain_index::files::STORE);
+        let db = data(&h).join(brain_index::files::BRAIN);
         let aside = db.with_extension("aside");
         fs::rename(&db, &aside).unwrap();
         left(&h, json!({"request": "remove", "room": "app", "at": now()}));

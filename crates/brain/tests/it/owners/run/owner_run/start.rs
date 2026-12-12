@@ -693,7 +693,7 @@ fn a_post_with_owners_on_and_the_store_behind_routes_as_today() {
     let r = Run::new();
     seed_owner(&r.h, "site", "bob", "bob");
     // As an update leaves it until the daemon migrates: one migration not yet applied.
-    let store = rusqlite::Connection::open(data(&r.h).join(brain_index::files::STORE)).unwrap();
+    let store = rusqlite::Connection::open(data(&r.h).join(brain_index::files::BRAIN)).unwrap();
     store
         .execute(
             "DELETE FROM schema_migrations WHERE rowid = \
@@ -712,7 +712,7 @@ fn a_post_with_owners_on_and_the_store_behind_routes_as_today() {
 #[test]
 fn a_post_while_the_store_stays_busy_fails() {
     let r = Run::new();
-    let db = rusqlite::Connection::open(data(&r.h).join(brain_index::files::STORE)).unwrap();
+    let db = rusqlite::Connection::open(data(&r.h).join(brain_index::files::BRAIN)).unwrap();
     db.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
         .unwrap();
     let out =
@@ -739,7 +739,7 @@ fn a_post_while_the_store_stays_busy_fails() {
 #[test]
 fn a_post_for_no_one_waits_on_no_busy_store() {
     let r = Run::new();
-    let db = rusqlite::Connection::open(data(&r.h).join(brain_index::files::STORE)).unwrap();
+    let db = rusqlite::Connection::open(data(&r.h).join(brain_index::files::BRAIN)).unwrap();
     db.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
         .unwrap();
     let said = r.post_as("app", "ana", "hello");
@@ -789,7 +789,7 @@ fn a_vault_moved_away_is_not_said_as_a_failed_check() {
 fn a_store_being_updated_is_not_said_as_a_failed_check() {
     let r = Run::ready();
     let d = r.daemon("200");
-    let db = data(&r.h).join(brain_index::files::STORE);
+    let db = data(&r.h).join(brain_index::files::BRAIN);
     let aside = db.with_extension("aside");
     fs::rename(&db, &aside).unwrap();
     std::thread::sleep(Duration::from_secs(2));

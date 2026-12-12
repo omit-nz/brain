@@ -1377,7 +1377,7 @@ fn brain_owners_lists_the_copies_left_and_opens_none() {
     );
     assert!(!said.contains("linked"), "{said}");
     // While the store is updating its owners are unknown: no copy is said to be removed.
-    rusqlite::Connection::open(data(&r.h).join(brain_index::files::STORE))
+    rusqlite::Connection::open(data(&r.h).join(brain_index::files::BRAIN))
         .unwrap()
         .execute(
             "DELETE FROM schema_migrations WHERE rowid = \

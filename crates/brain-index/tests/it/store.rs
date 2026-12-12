@@ -369,6 +369,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("store", "0001_store"),
             ("store", "0002_shown"),
             ("store", "0003_people"),
+            ("store", "0004_owners"),
         ])
     );
     assert_eq!(
@@ -394,6 +395,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             "meta",
             "misses",
             "notes",
+            "owners",
             "people",
             "person_facts",
             "person_names",
