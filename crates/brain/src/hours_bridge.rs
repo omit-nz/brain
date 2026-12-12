@@ -16,8 +16,8 @@ use jiff::tz::TimeZone;
 use rusqlite::{Connection, ErrorCode};
 
 use crate::config::Config;
-use crate::import::wait_at_gate;
 use crate::{hours_lines, sessions};
+use brain_platform::fs::wait_at_gate;
 
 /// When the last pass that counted ran, in milliseconds. Until one has, a pass reads from the
 /// oldest segment.

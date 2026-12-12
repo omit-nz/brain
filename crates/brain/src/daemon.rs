@@ -2,7 +2,7 @@
 //! watches the vault and brings the index up to date after any change that can matter, so a
 //! saved note is searchable seconds later. `brain index` and `brain import` defer to it.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -14,14 +14,15 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, ensure};
 use brain::update;
 use brain_index::activity::Activity;
+use brain_index::owners::Owner;
 use brain_index::store::{DOUBT, MOVED, Store, Updating};
 use brain_index::vaults::Doubted;
 use brain_index::{Index, Reindexed, Scores, embed};
 use brain_note::{Vault, mark};
 use brain_platform::clock::Clock;
-use brain_platform::dialog::{self, Answer, Ask};
+use brain_platform::dialog::{self, Answer};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{DirId, Lock, is_folder};
+use brain_platform::fs::{DirId, Lock, create_dir_private, is_folder};
 use brain_platform::process;
 use brain_report::Event;
 use ll_core::embed::EmbeddingProvider;
@@ -30,14 +31,16 @@ use notify::{EventKind, EventKindMask, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, NoCache};
 
 use crate::config::Config;
-use crate::import::wait_at_gate;
 use crate::import::{self, Archive, Followed, Written};
 use crate::memory_trim::Trimmer;
 use crate::out::terminal;
+use crate::owners::request::{self, Declaration, Request};
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
+use crate::{asks, owners, room};
 use crate::{gaps, hours_bridge, hours_cmd, plugin, slips, usage};
+use brain_platform::fs::wait_at_gate;
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -58,6 +61,8 @@ const REQUESTS_EVERY: Duration = Duration::from_secs(1);
 const BATCH_APART: Duration = Duration::from_secs(1);
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 const BRIDGE_EVERY: Duration = Duration::from_secs(3600);
+/// How often every owned room is checked, so a start missed while the daemon was down happens.
+const OWNERS_EVERY: Duration = Duration::from_secs(600);
 
 pub fn writer_lock(dirs: &Dirs) -> PathBuf {
     dirs.data.join(brain_index::files::WRITER_LOCK)
@@ -214,16 +219,11 @@ fn open_window(
         offs,
         window: (title, text, yes),
     } = opened;
-    let (tx, answer) = mpsc::channel();
-    std::thread::spawn(move || {
-        let (text, yes) = (&text, yes);
-        let _ = tx.send(dialog::ask(&Ask::Confirm { title, text, yes }));
-    });
     Ok(Some(Asking {
         vault,
         folder,
         offs,
-        answer,
+        answer: dialog::ask_beside(title, text, yes),
     }))
 }
 
@@ -287,6 +287,111 @@ fn answered(
     );
     eprintln!("{}", terminal(&said));
     Ok(None)
+}
+
+/// The window open about an owner declaration.
+struct Owning {
+    request: Declaration,
+    answer: Receiver<io::Result<Answer>>,
+}
+
+/// One look at the owner requests, which never waits: the open window's answer, or else, when
+/// `free` (no other window is open), the next request. What came of either is the line to say;
+/// a look with nothing to say is `None`.
+fn owner_turn(
+    dirs: &Dirs,
+    vault: &Vault,
+    now: jiff::Timestamp,
+    open: &mut Option<Owning>,
+    free: bool,
+) -> Option<String> {
+    let said = match open.take() {
+        Some(owning) => match owning.answer.try_recv() {
+            Err(TryRecvError::Empty) => {
+                *open = Some(owning);
+                return None;
+            }
+            got => {
+                let room = &owning.request.room;
+                let kept = match got {
+                    Ok(Ok(Answer::Yes)) => owner_yes(dirs, vault, &owning.request, now)
+                        .map(|()| format!("room {room:?} is owned as the window was answered")),
+                    Ok(Ok(_)) => Ok(format!("room {room:?} keeps its owner: the window said no")),
+                    Ok(Err(e)) => Err(anyhow::Error::from(e)
+                        .context(format!("the window about room {room:?} did not work"))),
+                    Err(e) => Err(anyhow::Error::from(e).context("the window's thread stopped")),
+                };
+                request::done(dirs).and(kept)
+            }
+        },
+        None if free => match request::take(dirs, now) {
+            Ok(None) => return None,
+            Ok(Some(Request::Remove { room, .. })) => Store::open(&dirs.data)
+                .and_then(|s| s.remove_owner(&room))
+                .and_then(|_| request::done(dirs))
+                .map(|()| format!("room {room:?} has no owner")),
+            Ok(Some(Request::Declare(d))) => {
+                let (title, text, yes) = request::window(&d);
+                let answer = dialog::ask_beside(title, text, yes);
+                *open = Some(Owning { request: d, answer });
+                return None;
+            }
+            Err(e) => Err(e),
+        },
+        None => return None,
+    };
+    Some(format!(
+        "owners: {}",
+        said.unwrap_or_else(|e| format!("{e:#}"))
+    ))
+}
+
+/// Makes the room of the owner the person said yes to and marks the posts already there seen by
+/// it, so its first run reads only what came after, then stores it, once what the window showed
+/// still holds. The owner is stored last, so a yes that was not kept stored nothing.
+fn owner_yes(
+    dirs: &Dirs,
+    vault: &Vault,
+    d: &Declaration,
+    now: jiff::Timestamp,
+) -> anyhow::Result<()> {
+    let checked = || -> anyhow::Result<()> {
+        ensure!(is_folder(&d.folder), "the folder is gone");
+        let program = d.start.first().context("the request names no program")?;
+        ensure!(
+            Path::new(program).is_file(),
+            "the program {program:?} is gone"
+        );
+        ensure!(
+            owners::repo_of(&d.folder)?.common == d.repo,
+            "the folder's repository changed since the window asked; declare the owner again"
+        );
+        let names = room::post_names(vault, &d.room)?;
+        // A post that lands from here on is the owner's to read.
+        wait_at_gate("BRAIN_TEST_OWNER_GATE");
+        let folder = vault.root.join(room::folder(&d.room));
+        if !is_folder(&folder) {
+            create_dir_private(&folder)?;
+        }
+        room::mark_seen(
+            vault,
+            &dirs.data,
+            &d.room,
+            &d.reader,
+            &names.iter().collect::<Vec<_>>(),
+        )?;
+        Store::open(&dirs.data)?.set_owner(&Owner {
+            room: d.room.clone(),
+            reader: d.reader.clone(),
+            name_key: asks::name(&d.reader),
+            folder: d.folder.clone(),
+            repo: d.repo.clone(),
+            start: d.start.clone(),
+            env: d.env.clone(),
+            declared: now,
+        })
+    };
+    checked().with_context(|| format!("room {:?}: the yes was not kept", d.room))
 }
 
 /// One batch of past sessions, and how long to wait for the next. Each failure is said once,
@@ -538,6 +643,9 @@ fn serve(
     let mut last_slips: Option<Instant> = None;
     let mut slipping: Option<JoinHandle<()>> = None;
     let slips_every = test_ms("BRAIN_TEST_SLIPS_EVERY_MS").unwrap_or(slips::EVERY);
+    // Started on the first turn that finds owners on, so turning them on needs no restart, and
+    // again on the turn after it died.
+    let mut owners_feed: Option<(mpsc::Sender<String>, JoinHandle<()>)> = None;
     // Kept from one recheck to the next, so each asks the cross-encoder only for what is new.
     let scores = Arc::new(Mutex::new(Scores::default()));
     let mut last_send: Option<Instant> = None;
@@ -546,6 +654,7 @@ fn serve(
     let mut follow_said = None;
     let mut trimmer = Trimmer::default();
     let mut trim_said = None;
+    let mut owner_said = None;
     let mut hours = hours_cmd::Turn::default();
     let mut hours_said = None;
     let mut ready_said = None;
@@ -561,6 +670,7 @@ fn serve(
     let mut next = Instant::now();
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
+    let mut owning = None;
     say_unanswered(dirs, clock.now());
     // The next pass is the routine one, and nothing has asked for it sooner.
     let mut routine = false;
@@ -607,7 +717,7 @@ fn serve(
         let polled = last_request.is_none_or(|t: Instant| t.elapsed() >= requests_every());
         // A window says how many notes a folder holds, so a waiting request gets a pass of its
         // own first: a note saved a moment ago is counted.
-        let request = polled && asking.is_none() && share::waiting(dirs);
+        let request = polled && asking.is_none() && owning.is_none() && share::waiting(dirs);
         due |= request;
         routine &= !request;
         if due {
@@ -744,7 +854,11 @@ fn serve(
             }
             follow_said = said;
             let said = trimmer
-                .turn(dirs, clock.now(), asking.is_some() || hours.is_asking())
+                .turn(
+                    dirs,
+                    clock.now(),
+                    asking.is_some() || owning.is_some() || hours.is_asking(),
+                )
                 .unwrap_or_else(|e| Some(format!("memory trim: {e:#}")));
             if said.is_some() && said != trim_said {
                 eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
@@ -771,7 +885,11 @@ fn serve(
             // taken from its window and not kept would be asked for again.
             if bridging.is_none() {
                 let said = hours
-                    .turn(dirs, clock.now(), asking.is_some() || trimmer.is_asking())
+                    .turn(
+                        dirs,
+                        clock.now(),
+                        asking.is_some() || owning.is_some() || trimmer.is_asking(),
+                    )
                     .err()
                     .inspect(|e| hours_unreadable = hours_cmd::lost(e))
                     .map(|e| format!("{e:#}"));
@@ -787,6 +905,14 @@ fn serve(
             if request || asking.is_some() {
                 share_turn(dirs, &vault, &idx, clock.now(), &mut asking);
             }
+            // One window at a time: an owner's waits for any share, hours or trim window.
+            let free = asking.is_none() && !hours.is_asking() && !trimmer.is_asking();
+            // A request that keeps failing is taken again every poll: its line is said once.
+            let said = owner_turn(dirs, &vault, clock.now(), &mut owning, free);
+            if said.is_some() && said != owner_said {
+                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
+            }
+            owner_said = said;
         }
         if Instant::now() >= next_sessions {
             next_sessions = Instant::now() + read_sessions(dirs, &**clock, &mut sessions_said);
@@ -819,6 +945,11 @@ fn serve(
             last_recheck = Some(Instant::now());
             let (provider, clock, scores) = (provider.clone(), clock.clone(), scores.clone());
             rechecking = Some(recheck(&dirs.data, &store, provider, clock, scores));
+        }
+        if owners_feed.as_ref().is_none_or(|(_, t)| t.is_finished())
+            && Config::load(dirs).is_ok_and(|c| c.owners.enabled)
+        {
+            owners_feed = Some(start_owners(dirs, &vault.root, clock.clone()));
         }
         if last_slips.is_none_or(|t: Instant| t.elapsed() >= slips_every)
             && slipping.as_ref().is_none_or(JoinHandle::is_finished)
@@ -859,6 +990,15 @@ fn serve(
             if matters(&vault.root, event) {
                 due = true;
                 routine = false;
+            }
+            if let (Some((feed, _)), Ok(happened)) = (&owners_feed, event) {
+                for room in happened
+                    .iter()
+                    .flat_map(|e| &e.paths)
+                    .filter_map(|p| room_of(&vault.root, p))
+                {
+                    let _ = feed.send(room);
+                }
             }
         }
     }
@@ -945,6 +1085,67 @@ fn recheck(
             Err(e) => eprintln!("{}", terminal(&format!("recheck failed: {e:#}"))),
         }
     })
+}
+
+/// The room anything at `path` is in: a check of a room with nothing new starts nothing.
+fn room_of(root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root.join(room::ROOMS)).ok()?;
+    Some(rel.components().next()?.as_os_str().to_str()?.to_string())
+}
+
+/// Starts owners beside the daemon's loop: one room at a time from `feed`, every owned room each
+/// `OWNERS_EVERY` and once at the start, so no save waits on a check.
+fn start_owners(
+    dirs: &Dirs,
+    root: &Path,
+    clock: Arc<dyn Clock>,
+) -> (mpsc::Sender<String>, JoinHandle<()>) {
+    let (feed, rooms) = mpsc::channel::<String>();
+    let (dirs, root) = (dirs.clone(), root.to_path_buf());
+    let every = test_ms("BRAIN_TEST_OWNERS_BACKSTOP_MS").unwrap_or(OWNERS_EVERY);
+    let thread = std::thread::spawn(move || {
+        let mut next = Instant::now();
+        let mut said = None;
+        loop {
+            let mut waiting = BTreeSet::new();
+            match rooms.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                Ok(room) => {
+                    waiting.insert(room);
+                    waiting.extend(rooms.try_iter());
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            let all = Instant::now() >= next;
+            if all {
+                next = Instant::now() + every;
+            }
+            let started = Vault::open(&root).and_then(|vault| {
+                let brain = std::env::current_exe()?;
+                if all {
+                    return owners::start_all_waiting(&dirs, &vault, clock.now(), &brain);
+                }
+                owners::start_waiting(
+                    &dirs,
+                    &vault,
+                    waiting.iter().map(String::as_str),
+                    clock.now(),
+                    &brain,
+                )
+            });
+            // A check that keeps failing is said once, until it fails another way; a store being
+            // updated is no failure.
+            let now_said = started
+                .err()
+                .filter(|e| !e.is::<Updating>())
+                .map(|e| format!("owners: {e:#}"));
+            if now_said.is_some() && now_said != said && is_folder(&root) {
+                eprintln!("{}", terminal(now_said.as_deref().unwrap_or_default()));
+            }
+            said = now_said;
+        }
+    });
+    (feed, thread)
 }
 
 /// Raises the asks nobody was shown beside the daemon's loop: a tick reads a week of rooms and

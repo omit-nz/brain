@@ -6,14 +6,14 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use anyhow::Context;
 use brain_index::sessions::project_under;
 use brain_note::memory_trim::{self as trim, BrainFiles, Facts, Group, Plan};
 use brain_note::{Skip, holds_secret};
 use brain_platform::clock::Clock;
-use brain_platform::dialog::{self, Answer, Ask};
+use brain_platform::dialog::{self, Answer};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{
     Lock, Privacy, create_dir_private, create_new, is_link, remove, replace_unchanged, write_atomic,
@@ -437,17 +437,9 @@ impl Trimmer {
         {
             state.asked_at = Some(now);
             state.save(dirs)?;
-            let (tx, answer) = mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(dialog::ask(&Ask::Confirm {
-                    title: TITLE,
-                    text: QUESTION,
-                    yes: YES,
-                }));
-            });
             self.asking = Some(Asking {
                 folder: followed,
-                answer,
+                answer: dialog::ask_beside(TITLE, QUESTION.into(), YES),
             });
         }
         Ok(None)

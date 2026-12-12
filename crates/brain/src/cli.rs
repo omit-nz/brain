@@ -201,7 +201,9 @@ enum Command {
         action: MemoryAction,
     },
     /// Your kept notes whose review has come, oldest first and the oldest 20 of them (`--all` for
-    /// every one, coming ones last), then recent ones with something left open. `--json` prints `{due, open, open_more, open_unread}`, every due note in it.
+    /// every one, coming ones last), then recent ones with something left open, then owner rooms
+    /// waiting on you. `--json` prints `{due, lost, open, open_more, open_unread, owners}`, every
+    /// due note in it.
     Due {
         /// Print every due note, not the oldest 20.
         #[arg(long)]
@@ -258,6 +260,16 @@ enum Command {
     /// can make a hook exit non-zero; it is listed so the parser knows every command.
     #[command(hide = true)]
     Hook { point: Option<String> },
+    /// Run a room's owner once, for the posts waiting for it: what the owners thread starts.
+    #[command(hide = true)]
+    OwnerRun { room: String },
+    /// Check a room's owner once, as the owners thread does, start its run if it may, and say
+    /// what the check found.
+    #[command(hide = true)]
+    OwnerStart { room: String },
+    /// List the rooms' owners with their last runs, and every copy their runs work in with its
+    /// size and whether it holds commits your repository lacks.
+    Owners,
     #[command(hide = true)]
     ReleaseVerify { archive: PathBuf },
     /// Print the folder an install lives in, for scripts/install.sh.
@@ -694,6 +706,15 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
+        Command::OwnerRun { room } => crate::owners::run::main(dirs, &room, &*clock),
+        Command::OwnerStart { room } => {
+            let vault = Vault::open(&Config::load(dirs)?.vault)?;
+            let exe = std::env::current_exe()?;
+            let found = crate::owners::start_if_waiting(dirs, &vault, &room, clock.now(), &exe)?;
+            println!("{found:?}");
+            Ok(())
+        }
+        Command::Owners => owners_cmd(dirs),
         Command::Listen => crate::push::listen(dirs, &*clock, &mut std::io::stdout().lock()),
         Command::Slips { json, action } => slips_cmd(dirs, &*clock, json, action),
         Command::Clients { action } => {
@@ -1402,7 +1423,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             let author = author.unwrap_or_else(|| config.me.clone());
             let p = room::post(
                 &vault,
-                &dirs.data,
+                dirs,
                 &name,
                 &author,
                 &config.me,
@@ -1549,6 +1570,7 @@ fn due(
     let due = index.due(&config.me, by)?;
     let open = open::notes(&index, &Vault::open(&config.vault)?, &config.me, today)?;
     let lost = index.lost_told(clock.now())?;
+    let owners = crate::owners::listed(&dirs.data)?;
     let shown = open.notes.iter().take(open::SHOWN);
     let more = open.notes.len().saturating_sub(open::SHOWN);
     if as_json {
@@ -1579,6 +1601,10 @@ fn due(
             "open": left,
             "open_more": more,
             "open_unread": open.unread,
+            "owners": owners
+                .iter()
+                .map(|(room, line)| json!({ "room": room, "line": line }))
+                .collect::<Vec<_>>(),
         });
         println!("{}", serde_json::to_string_pretty(&all)?);
         return Ok(());
@@ -1614,6 +1640,57 @@ fn due(
     }
     if let Some(line) = open.unread_line() {
         println!("{line}");
+    }
+    for (_, line) in &owners {
+        println!("{}", terminal(line));
+    }
+    Ok(())
+}
+
+fn owners_cmd(dirs: &Dirs) -> anyhow::Result<()> {
+    use crate::owners::{self, tree};
+    if !Config::load(dirs)?.owners.enabled {
+        println!("owners are off: `[owners] enabled = true` in config.toml turns them on");
+    }
+    let data = &dirs.data;
+    let record = data.join("activity.db");
+    let runs = if record.is_file() {
+        brain_index::activity::Activity::open(&record)?.last_runs()?
+    } else {
+        Vec::new()
+    };
+    // While the store updates its owners are unknown, and a copy is never said to be removed.
+    let stored = brain_index::store::Store::open_current(data, std::time::Duration::from_secs(2))?
+        .owners()?;
+    for o in &stored {
+        let last = runs
+            .iter()
+            .find(|r| r.room == o.room)
+            .map_or_else(|| "no run yet".to_string(), owners::last_run);
+        println!(
+            "{}",
+            terminal(&format!(
+                "{}  as {}  {}  {last}",
+                o.room,
+                o.reader,
+                o.folder.display()
+            ))
+        );
+    }
+    for (room, copy) in tree::copies(data)? {
+        let whose = if stored.iter().any(|o| o.room == room) {
+            "current"
+        } else {
+            "removed"
+        };
+        println!(
+            "{}",
+            terminal(&format!(
+                "copy {}  {}  {whose}",
+                copy.display(),
+                owners::in_units(owners::bytes(&copy))
+            ))
+        );
     }
     Ok(())
 }

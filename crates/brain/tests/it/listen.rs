@@ -207,6 +207,13 @@ fn own_posts_are_not_pushed() {
     hold(&h, "squads", "lane", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
     post_in(&h, "squads", "lane", "my own");
+    // The listener prints a read's posts before it marks them, and reads one batch at a time:
+    // once a later batch is printed, the batch that held the reader's own post is marked.
+    for after in ["one", "two"] {
+        post_in(&h, "squads", "chief", after);
+        let line = l.next(BOUND).expect("the later post reached the listener");
+        assert!(line.contains(&format!(">{after}</post>")), "{line}");
+    }
     assert_eq!(l.next(QUIET), None);
     let new = h.run(&["room", "new", "--as", "lane"]);
     assert!(!new.contains("my own"), "{new}");

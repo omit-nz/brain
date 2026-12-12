@@ -78,11 +78,18 @@ fn posts(h: &Home, room: &str) -> Vec<String> {
         .collect()
 }
 
+/// The slips in `room`, each checked to carry this machine's id.
 fn slips_in(h: &Home, room: &str) -> Vec<String> {
-    posts(h, room)
+    let slips: Vec<String> = posts(h, room)
         .into_iter()
         .filter(|p| p.contains("slip_of: "))
-        .collect()
+        .collect();
+    if !slips.is_empty() {
+        let machine = fs::read_to_string(h.home.path().join("data/machine-id")).unwrap();
+        let line = format!("\nmachine: {}\n", machine.trim());
+        assert!(slips.iter().all(|s| s.contains(&line)), "{slips:?}");
+    }
+    slips
 }
 
 /// The case: ana reads lane-ana, and bo asks ana twice in lane-bo, each copied to lane-ana.
@@ -864,6 +871,32 @@ fn a_named_room_read_marks_nothing_seen() {
         new.contains("the export is in") && new.contains("spring catalogue"),
         "{new}"
     );
+}
+
+#[test]
+fn a_hop_posts_ask_to_an_owner_raises_no_slip() {
+    let h = home();
+    slips_room(&h, "slips-inbox");
+    super::owners::turn_owners_on(&h);
+    tick(&h, START);
+    reads(&h, "lane-ana", "ana", ANA_READ);
+    super::owners::seed_owner(&h, "lane-ana", "ana", "ana");
+    let hop = h
+        .brain()
+        .env("BRAIN_OWNER_HOP", "1")
+        .args(["--now", FIRST, "room", "post", "--room", "lane-bo"])
+        .args([
+            "--as",
+            "bo [c4e2a9]",
+            "For ana, from a run: the export is in.",
+        ])
+        .output()
+        .unwrap();
+    assert!(hop.status.success(), "{hop:?}");
+    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    // The same ask from no run is raised.
+    ask(&h, SECOND, "For ana, from bo: next job.");
+    assert_eq!(tick(&h, "2026-12-06T07:24:37Z").trim(), "1 slip posted");
 }
 
 /// bo asks ana in lane-bo, ana reads only lane-ana, and `author` posts `text` in `room` after.

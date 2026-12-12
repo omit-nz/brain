@@ -228,6 +228,11 @@ fn told(path: &Path) -> Vec<Vec<Value>> {
             "SELECT id, person, scope, source, state, at, evidence_key FROM person_facts
              ORDER BY id",
         ),
+        (
+            "owners",
+            "SELECT room, reader, name_key, folder, repo, start, env, declared FROM owners
+             ORDER BY room",
+        ),
     ];
     let mut out = Vec::new();
     for (table, q) in queries {
@@ -364,6 +369,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("store", "0001_store"),
             ("store", "0002_shown"),
             ("store", "0003_people"),
+            ("store", "0004_owners"),
         ])
     );
     assert_eq!(
@@ -389,6 +395,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             "meta",
             "misses",
             "notes",
+            "owners",
             "people",
             "person_facts",
             "person_names",

@@ -6,13 +6,14 @@ use std::path::Path;
 
 use anyhow::Context;
 use brain_index::activity::{Activity, NewSlip, Slip};
+use brain_index::owners::Owner;
 use brain_note::Vault;
 use brain_platform::fs::Lock;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 
 use crate::config::Config;
-use crate::{asks, room};
+use crate::{asks, owners, room};
 
 /// How long an ask may go unshown before it is a slip.
 pub const SLIP_AFTER: SignedDuration = SignedDuration::from_hours(2);
@@ -51,10 +52,12 @@ pub struct Due {
 /// addressee was not shown, in its room or as brain's copy, `SLIP_AFTER` after it was posted;
 /// or one shown with no post from its addressee in any room `UNANSWERED_AFTER` after it. With
 /// them, what is now known shown: what `kept` gave and what this look adds.
+#[allow(clippy::too_many_arguments)]
 pub fn due(
     vault: &Vault,
     data: &Path,
     readers: &asks::Readers,
+    owners: &[Owner],
     me: &str,
     now: Timestamp,
     since: Timestamp,
@@ -86,6 +89,10 @@ pub fn due(
             continue;
         }
         for owes in asks::addressees(&m.body, me) {
+            // A run's ask to an owner starts that owner, or waits for its limits: never a slip.
+            if m.hop && owners.iter().any(|o| o.name_key == owes) {
+                continue;
+            }
             // A handoff to the author's own name: its successor reads as the author does, so
             // brain cannot say it was not shown. It is delivered, and never raised.
             if owes == asks::name(&m.author) {
@@ -233,7 +240,8 @@ pub fn tick(
     // Every stamp read once a tick, however many asks look and slips post.
     let readers = asks::Readers::load(vault, data)?;
     let kept = || activity.shown();
-    let (due, shown) = due(vault, data, &readers, &config.me, now, since, kept)?;
+    let owners = owners::stored(data, config.owners.enabled)?;
+    let (due, shown) = due(vault, data, &readers, &owners, &config.me, now, since, kept)?;
     activity.keep_shown(&shown, now - WINDOW)?;
     for d in &due {
         activity.record_slip(
@@ -306,6 +314,7 @@ fn post(
             .find(|r| vault.root.join(room::folder(r)).is_dir())
             .unwrap_or_else(|| slip.room.clone()),
     };
+    let machine = crate::machine::id(data)?;
     activity.mark_slip_posting(slip.id, Some(&to))?;
     let text = format!(
         "Slip: {} asked {} in {} at {}, and {} has not been shown it. {}. Post: {}",
@@ -319,6 +328,7 @@ fn post(
     );
     let written = room::write(
         vault,
+        &machine,
         &to,
         "brain",
         now,
@@ -511,6 +521,8 @@ pub fn cases(
 
 #[cfg(test)]
 mod tests {
+    use brain_platform::dirs::Dirs;
+
     use super::*;
     use brain_platform::fs::{Privacy, create_dir_private, rename_within, write_atomic};
 
@@ -526,6 +538,7 @@ mod tests {
             vault,
             data,
             &asks::Readers::load(vault, data)?,
+            &[],
             "",
             now,
             since,
@@ -545,7 +558,7 @@ mod tests {
     }
 
     fn reads(vault: &Vault, data: &Path, room: &str, reader: &str, at: &str) {
-        room::write(vault, room, reader, ts(at), "up", None, &[]).unwrap();
+        room::write(vault, "m", room, reader, ts(at), "up", None, &[]).unwrap();
         room::read_new(vault, data, room, reader, ts(at), room::keep_all, |p| {
             ((), p.posts.len())
         })
@@ -553,7 +566,11 @@ mod tests {
     }
 
     fn post(vault: &Vault, data: &Path, room: &str, author: &str, at: &str, text: &str) {
-        room::post(vault, data, room, author, "", ts(at), text, None).unwrap();
+        let dirs = Dirs {
+            data: data.into(),
+            ..Dirs::from_home(data)
+        };
+        room::post(vault, &dirs, room, author, "", ts(at), text, None).unwrap();
     }
 
     /// Two asks for ana posted where ana does not read, half an hour after ana last read.
@@ -722,6 +739,7 @@ mod tests {
         .unwrap();
         room::write(
             &vault,
+            "m",
             "elsewhere",
             "ana [1a2b3c]",
             ts("2026-12-06T05:52:36Z"),
@@ -791,6 +809,7 @@ mod tests {
         .unwrap();
         room::write(
             &vault,
+            "m",
             "elsewhere",
             "brain",
             ts("2026-12-06T07:52:36Z"),
@@ -903,6 +922,7 @@ mod tests {
             &vault,
             data.path(),
             &asks::Readers::load(&vault, data.path()).unwrap(),
+            &[],
             "",
             ts("2026-12-06T07:52:36Z"),
             ts("2026-12-06T04:52:36Z"),

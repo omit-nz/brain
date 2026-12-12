@@ -10,6 +10,7 @@ pub mod embed;
 pub mod files;
 pub mod identity;
 mod links;
+pub mod owners;
 pub mod people;
 pub mod profiles;
 mod recent;

@@ -52,6 +52,9 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
         let sources = due.shown.iter().map(|d| format!("note:{}", d.id)).collect();
         Ok((due, sources))
     })?;
+    let owners: Vec<String> = cx.read("owners", &Value::Null, |env| {
+        Ok((owners_waiting(&env.data)?, Vec::new()))
+    })?;
     let folders: Vec<String> = cx.read("indexes", &Value::Null, |env| {
         let folders = env
             .indexes
@@ -83,7 +86,7 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
     let notice: Option<String> = cx.read("notice", &Value::Null, |env| {
         Ok((unsaid_notice(&env.data)?, Vec::new()))
     })?;
-    Ok(compose(notice, &due, &indexes))
+    Ok(compose(notice, &due, &owners, &indexes))
 }
 
 /// What a tool with no session start hook is given with its first call: what a Claude Code
@@ -103,7 +106,19 @@ pub fn first_call(
             Some((folder.join("MEMORY.md").display().to_string(), text))
         })
         .collect();
-    Ok(compose(unsaid_notice(data)?, &due, &indexes))
+    let owners = owners_waiting(data)?;
+    Ok(compose(unsaid_notice(data)?, &due, &owners, &indexes))
+}
+
+/// The owner rooms `due` lists, each once.
+fn owners_waiting(data: &Path) -> anyhow::Result<Vec<String>> {
+    let mut rooms: Vec<String> = Vec::new();
+    for (room, _) in crate::owner_due::listed(data)? {
+        if !rooms.contains(&room) {
+            rooms.push(room);
+        }
+    }
+    Ok(rooms)
 }
 
 fn due_notes(data: &Path, vault: &Path, me: &str, by: Date) -> anyhow::Result<Due> {
@@ -149,11 +164,16 @@ fn unsaid_notice(data: &Path) -> anyhow::Result<Option<String>> {
 }
 
 /// The brief, or the notice alone when there is nothing of the person's to fence.
-fn compose(notice: Option<String>, due: &Due, indexes: &[(String, String)]) -> Option<String> {
-    if due.all == 0 && indexes.is_empty() {
+fn compose(
+    notice: Option<String>,
+    due: &Due,
+    owners: &[String],
+    indexes: &[(String, String)],
+) -> Option<String> {
+    if due.all == 0 && owners.is_empty() && indexes.is_empty() {
         return notice;
     }
-    Some(assemble(notice.as_deref(), due, indexes))
+    Some(assemble(notice.as_deref(), due, owners, indexes))
 }
 
 /// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session or it cannot
@@ -234,7 +254,12 @@ pub fn project_root(cwd: &Path) -> PathBuf {
 }
 
 /// `notice` is brain's own words, so it stands before the fence round the person's.
-fn assemble(notice: Option<&str>, due: &Due, indexes: &[(String, String)]) -> String {
+fn assemble(
+    notice: Option<&str>,
+    due: &Due,
+    owners: &[String],
+    indexes: &[(String, String)],
+) -> String {
     let mut out = notice.map(|n| format!("{n}\n\n")).unwrap_or_default();
     out.push_str(OPEN);
     if due.all > 0 {
@@ -249,6 +274,9 @@ fn assemble(notice: Option<&str>, due: &Due, indexes: &[(String, String)]) -> St
                 due.all - due.shown.len()
             ));
         }
+    }
+    if !owners.is_empty() {
+        out.push_str(&format!("Owners waiting on you: {}.\n", owners.join(", ")));
     }
     for (i, (path, text)) in indexes.iter().enumerate() {
         // Each index gets an even share of what is left, so a long one never crowds out the next.

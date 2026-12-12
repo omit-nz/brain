@@ -156,6 +156,7 @@ jobs:
       - run: python3 -I scripts/miss-e2e.test.py
       - run: python3 -I scripts/clearing-rollback-check.test.py
       - run: python3 -I scripts/perf-bench.test.py
+      - run: python3 -I scripts/owner-start.test.py
 
   gitleaks:
     runs-on: ubuntu-24.04

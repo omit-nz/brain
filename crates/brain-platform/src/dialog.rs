@@ -3,7 +3,10 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+
+use crate::process::spawn_alone;
 
 const OSASCRIPT: &str = "/usr/bin/osascript";
 
@@ -65,6 +68,24 @@ pub fn ask(ask: &Ask<'_>) -> io::Result<Answer> {
     run(Path::new(OSASCRIPT), &args, false)
 }
 
+/// Opens a confirm window on a thread of its own, for a loop that must not wait: the answer
+/// arrives on the receiver.
+pub fn ask_beside(
+    title: &'static str,
+    text: String,
+    yes: &'static str,
+) -> Receiver<io::Result<Answer>> {
+    let (tx, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(ask(&Ask::Confirm {
+            title,
+            text: &text,
+            yes,
+        }));
+    });
+    answer
+}
+
 /// What `osascript` is given for `ask`.
 pub fn osascript_args(ask: &Ask<'_>) -> Vec<String> {
     let Ask::Confirm { title, text, yes } = ask;
@@ -76,7 +97,13 @@ pub fn osascript_args(ask: &Ask<'_>) -> Vec<String> {
 /// Runs a program that answers by exit status: 0 is the yes button; 1 is a no when it is a stub
 /// or says a person cancelled; anything else, or a program that cannot start, is an error.
 pub fn run(program: &Path, args: &[String], stub: bool) -> io::Result<Answer> {
-    let out = Command::new(program).args(args).output()?;
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out = spawn_alone(&mut command)?.wait_with_output()?;
     let said = String::from_utf8_lossy(&out.stderr);
     match out.status.code() {
         Some(0) => Ok(Answer::Yes),

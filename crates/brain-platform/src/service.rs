@@ -39,7 +39,8 @@ fn xml(s: &str) -> String {
 }
 
 /// The agent's property list: runs `exe daemon` at login and again after a crash, never after a
-/// clean exit, with its output in `log`.
+/// clean exit, with its output in `log`. launchd leaves the processes the daemon started in groups
+/// of their own running when it stops the daemon, so an update leaves an owner run to finish.
 pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
     let s = |p: &Path| xml(&p.to_string_lossy());
     let env = brain_home.map_or(String::new(), |h| {
@@ -69,6 +70,8 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
   </dict>
   <key>ProcessType</key>
   <string>Background</string>
+  <key>AbandonProcessGroup</key>
+  <true/>
   <key>StandardErrorPath</key>
   <string>{log}</string>
   <key>StandardOutPath</key>

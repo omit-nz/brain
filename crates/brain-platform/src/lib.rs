@@ -7,6 +7,7 @@ pub mod dialog;
 pub mod dirs;
 pub mod editor;
 pub mod fs;
+pub mod group;
 pub mod process;
 pub mod screen;
 pub mod service;

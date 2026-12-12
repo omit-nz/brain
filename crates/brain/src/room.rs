@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_note::{COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Vault, rel_key, text_of};
+use brain_platform::dirs::Dirs;
 use brain_platform::fs::{
     Lock, Privacy, create_dir_private, create_new, is_folder, is_link, write_atomic,
 };
@@ -17,7 +18,9 @@ use sha2::{Digest, Sha256};
 
 use crate::asks;
 use crate::capture::slug;
+use crate::config::Config;
 use crate::slips;
+use crate::{machine, owners};
 
 pub const DEFAULT_ROOM: &str = "squads";
 pub(crate) const ROOMS: &str = "rooms";
@@ -27,6 +30,11 @@ const TITLE_CHARS: usize = 80;
 const MAX_TITLE_CHARS: usize = 200;
 /// Posts shown by one `new`.
 pub const PAGE: usize = 50;
+
+/// Front matter of a post made by an owner run: owners never start on it.
+pub const HOP: &str = "hop";
+/// Front matter naming the machine a post was written on (`machine::id`).
+pub const MACHINE: &str = "machine";
 
 /// The frontmatter keys of a slip brain posts: the ask's id, and who was not shown it.
 /// For a copy: the room its original was posted in.
@@ -97,7 +105,7 @@ fn first_line(text: &str) -> String {
 #[allow(clippy::too_many_arguments)]
 pub fn post(
     vault: &Vault,
-    data: &Path,
+    dirs: &Dirs,
     room: &str,
     author: &str,
     me: &str,
@@ -108,13 +116,25 @@ pub fn post(
     // A post that could never be written is refused as such, before anyone is looked up.
     check_room(room)?;
     check_name(author)?;
-    let mut homes: Vec<String> = Vec::new();
+    let data = &dirs.data;
     let names = asks::addressees(text, me);
+    // A config that does not load turns no owner on: the post routes as it always did. A post
+    // naming no one needs no owner, so it never waits on the store.
+    let on = !names.is_empty() && Config::load(dirs).is_ok_and(|c| c.owners.enabled);
+    let owners = owners::stored(data, on)?;
+    let mut homes: Vec<String> = Vec::new();
     // Read once a post, not once an addressee; a post with none reads nothing.
     let readers = (!names.is_empty())
         .then(|| asks::Readers::load(vault, data))
         .transpose()?;
     for name in &names {
+        // An owner reads its own room, and a run starts there: it is never too long unread.
+        if let Some(o) = owners.iter().find(|o| o.name_key == *name) {
+            if o.room != room && !homes.contains(&o.room) {
+                homes.push(o.room.clone());
+            }
+            continue;
+        }
         let readings = readers
             .as_ref()
             .map(|r| r.of(data, name))
@@ -141,19 +161,28 @@ pub fn post(
             homes.push(readings[0].room.clone());
         }
     }
-    let mut posted = write(vault, room, author, now, text, title, &[])?;
+    let machine = machine::id(data)?;
+    // A run's post carries its hop even where its agent's tool dropped the environment.
+    let hop: &[(&str, &str)] =
+        if std::env::var_os("BRAIN_OWNER_HOP").is_some() || owners::running_as(data, author)? {
+            &[(HOP, "1")]
+        } else {
+            &[]
+        };
+    let mut posted = write(vault, &machine, room, author, now, text, title, hop)?;
     let id = posted.id.to_string();
     for home in homes {
         // A room someone removed stays removed.
         let made = if vault.root.join(folder(&home)).is_dir() {
             write(
                 vault,
+                &machine,
                 &home,
                 author,
                 now,
                 text,
                 Some(&posted.title),
-                &[(COPY_OF, &id), (POSTED_IN, room)],
+                &[[(COPY_OF, id.as_str()), (POSTED_IN, room)].as_slice(), hop].concat(),
             )
             .map(|_| ())
             .map_err(|e| format!("{e:#}"))
@@ -171,8 +200,10 @@ pub fn post(
 /// Writes one post file, named `<UTC time as YYYYMMDDTHHMMSSZ>-<slug of the title>.md`, then
 /// `-1`, `-2` and on, taking the first name no file holds, so two writers in one second never
 /// overwrite each other. `extra` adds frontmatter after the post's own keys.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn write(
     vault: &Vault,
+    machine: &str,
     room: &str,
     author: &str,
     now: Timestamp,
@@ -203,6 +234,7 @@ pub(crate) fn write(
         ("title", title.clone()),
         // Until rooms have permissions, a post never reaches colleague search or a sync.
         ("visibility", "private".to_string()),
+        (MACHINE, machine.to_string()),
     ]
     .into_iter()
     .chain(extra.iter().map(|(k, v)| (*k, v.to_string())))
@@ -263,7 +295,7 @@ pub(crate) fn refuse_link(vault: &Vault, rel: &Path) -> anyhow::Result<()> {
 /// The post file names in `room`, in posting order: plain `.md` files not starting with `.`, so
 /// a writer's temporary file is never read half written, and holding no control character, so
 /// each is one line of a seen set. A missing room holds none.
-fn post_names(vault: &Vault, room: &str) -> anyhow::Result<Vec<String>> {
+pub(crate) fn post_names(vault: &Vault, room: &str) -> anyhow::Result<Vec<String>> {
     refuse_link(vault, Path::new(ROOMS))?;
     let dir = folder(room);
     refuse_link(vault, &dir)?;
@@ -297,7 +329,7 @@ fn post_names(vault: &Vault, room: &str) -> anyhow::Result<Vec<String>> {
 
 /// A post's place in its room: its name without `.md`, split from the number `post` added when
 /// its second was taken, so `<base>.md` comes first, then `<base>-2.md` before `<base>-10.md`.
-fn order(name: &str) -> (&str, u64) {
+pub(crate) fn order(name: &str) -> (&str, u64) {
     let stem = name.strip_suffix(".md").unwrap_or(name);
     match stem.rsplit_once('-') {
         Some((base, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => {
@@ -320,6 +352,10 @@ pub struct Message {
     pub posted_in: Option<String>,
     /// For a slip brain posted: the ask's id, and who was not shown it.
     pub slip_of: Option<(String, String)>,
+    /// Made by an owner run.
+    pub hop: bool,
+    /// The machine it was written on; none for a post from before machines were named.
+    pub machine: Option<String>,
 }
 
 pub struct Post {
@@ -371,6 +407,8 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
         copy_of: Some(get(COPY_OF)).filter(|c| !c.is_empty()),
         posted_in: Some(get(POSTED_IN)).filter(|r| !r.is_empty()),
         slip_of: Some((get(SLIP_OF), get(OWES))).filter(|(s, _)| !s.is_empty()),
+        hop: !get(HOP).is_empty(),
+        machine: Some(get(MACHINE)).filter(|m| !m.is_empty()),
     })
 }
 
@@ -432,7 +470,7 @@ pub fn read_new<T>(
     );
     let seen = seen_by(data, room, reader)?;
     let names = post_names(vault, room)?;
-    let page = page_of(vault, room, &names, |n| seen.contains(n), keep);
+    let page = page_of(vault, room, &names, |n| seen.contains(n), keep, PAGE);
     let (out, shown) = render(&page);
     let shown = &page.posts[..shown];
     let files: BTreeSet<&String> = shown.iter().map(|p| &p.file).collect();
@@ -456,17 +494,34 @@ pub(crate) fn peek_new(
     let seen = seen_by(data, room, reader)?;
     let names = post_names(vault, room)?;
     let skip = |n: &str| seen.contains(n) || passed(n);
-    Ok(page_of(vault, room, &names, skip, keep))
+    Ok(page_of(vault, room, &names, skip, keep, PAGE))
+}
+
+/// Every post in `room` unseen by `reader` that reads, oldest first, read without a trace: no
+/// lock, no stamp, nothing marked seen.
+pub(crate) fn unseen(
+    vault: &Vault,
+    data: &Path,
+    room: &str,
+    reader: &str,
+) -> anyhow::Result<Vec<Post>> {
+    check_room(room)?;
+    check_name(reader)?;
+    let seen = seen_by(data, room, reader)?;
+    let names = post_names(vault, room)?;
+    let read = |p: &Post| p.read.is_ok();
+    Ok(page_of(vault, room, &names, |n| seen.contains(n), read, usize::MAX).posts)
 }
 
 /// The posts among `names` that `skip` does not name and `keep` wants, oldest first, at most
-/// `PAGE`.
+/// `cap`.
 fn page_of(
     vault: &Vault,
     room: &str,
     names: &[String],
     skip: impl Fn(&str) -> bool,
     keep: impl Fn(&Post) -> bool,
+    cap: usize,
 ) -> Page {
     let mut posts: Vec<Post> = names
         .iter()
@@ -478,8 +533,8 @@ fn page_of(
         })
         .filter(|p| keep(p))
         .collect();
-    let more = posts.len().saturating_sub(PAGE);
-    posts.truncate(PAGE);
+    let more = posts.len().saturating_sub(cap);
+    posts.truncate(cap);
     Page { posts, more }
 }
 
@@ -677,6 +732,8 @@ pub fn list(vault: &Vault) -> anyhow::Result<Vec<RoomInfo>> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     fn vault() -> (tempfile::TempDir, Vault) {
@@ -699,7 +756,17 @@ mod tests {
     }
 
     fn say_in(vault: &Vault, room: &str, time: &str, body: &str) {
-        write(vault, room, "ana", time.parse().unwrap(), body, None, &[]).unwrap();
+        write(
+            vault,
+            "m",
+            room,
+            "ana",
+            time.parse().unwrap(),
+            body,
+            None,
+            &[],
+        )
+        .unwrap();
     }
 
     /// A file under the rooms folder, written as another program would.
@@ -741,6 +808,7 @@ mod tests {
         let of = [(COPY_OF, "an id"), (POSTED_IN, "kiln")];
         write(
             &vault,
+            "m",
             "deck",
             "ana",
             at,
@@ -764,6 +832,7 @@ mod tests {
         let of = [(SLIP_OF, "an id"), (OWES, "deck")];
         write(
             &vault,
+            "m",
             "kiln",
             "brain",
             at,
@@ -798,7 +867,17 @@ mod tests {
     const AT: &str = "2026-11-26T08:00:00Z";
 
     fn say(vault: &Vault, author: &str, text: &str) {
-        write(vault, "r", author, AT.parse().unwrap(), text, None, &[]).unwrap();
+        write(
+            vault,
+            "m",
+            "r",
+            author,
+            AT.parse().unwrap(),
+            text,
+            None,
+            &[],
+        )
+        .unwrap();
     }
 
     /// The authors of what one `new` shows `reader`, and how many more wait.
@@ -825,6 +904,85 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    /// Every file under `dir` with its bytes.
+    fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut out = BTreeMap::new();
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                out.extend(snapshot(&p));
+            } else {
+                out.insert(p.clone(), fs::read(&p).unwrap());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn unseen_lists_what_waits_and_marks_nothing() {
+        let (_d, v) = vault();
+        let data = tempfile::tempdir().unwrap();
+        say_in(&v, "r", "2026-11-26T08:00:00Z", "first");
+        put(
+            &v,
+            "r/20261126T090000Z-torn.md",
+            b"---\ntitle: never closed\nwords\n",
+        );
+        say_in(&v, "r", "2026-11-26T10:00:00Z", "third");
+        read_new(
+            &v,
+            data.path(),
+            "r",
+            "ana",
+            AT.parse().unwrap(),
+            keep_all,
+            |_| ((), 1),
+        )
+        .unwrap();
+        let before = snapshot(data.path());
+        let waiting = unseen(&v, data.path(), "r", "ana").unwrap();
+        let bodies: Vec<String> = waiting
+            .iter()
+            .map(|p| p.read.as_ref().unwrap().body.clone())
+            .collect();
+        assert_eq!(bodies, ["third\n"]);
+        assert_eq!(snapshot(data.path()), before);
+    }
+
+    #[test]
+    fn a_post_reads_back_its_hop_and_machine() {
+        let (_d, v) = vault();
+        let at = AT.parse().unwrap();
+        let hop = write(&v, "m1", "r", "ana", at, "from a run", None, &[(HOP, "1")]).unwrap();
+        let plain = write(&v, "m2", "r", "ana", at, "by hand", None, &[]).unwrap();
+        let read = |rel: &str| read_post(&v, "r", rel.rsplit('/').next().unwrap()).unwrap();
+        let (hop, plain) = (read(&hop.rel), read(&plain.rel));
+        assert!(hop.hop);
+        assert_eq!(hop.machine.as_deref(), Some("m1"));
+        assert!(!plain.hop);
+        assert_eq!(plain.machine.as_deref(), Some("m2"));
+        put(
+            &v,
+            "r/20261126T090000Z-old.md",
+            b"---\nauthor: x\n---\nolder\n",
+        );
+        let old = read("20261126T090000Z-old.md");
+        assert!(!old.hop);
+        assert_eq!(old.machine, None);
+    }
+
+    #[test]
+    fn unseen_reads_past_the_page_cap() {
+        let (_d, v) = vault();
+        let data = tempfile::tempdir().unwrap();
+        for i in 0..60 {
+            say(&v, "x", &format!("x {i}"));
+        }
+        assert_eq!(unseen(&v, data.path(), "r", "ana").unwrap().len(), 60);
+        let page = peek_new(&v, data.path(), "r", "ana", |_| false, keep_all).unwrap();
+        assert_eq!((page.posts.len(), page.more), (50, 10));
     }
 
     #[test]

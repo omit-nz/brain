@@ -18,7 +18,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::daemon;
-use crate::import::wait_at_gate;
+use brain_platform::fs::wait_at_gate;
 
 pub const REQUESTS: &str = "requests";
 pub const REQUEST: &str = "share.json";
@@ -166,25 +166,15 @@ pub fn take(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Request>> {
         remove_any(&taken)?;
         bail!("a share request was lost when brain stopped; ask again");
     }
-    match rename_within(&folder, Path::new(REQUEST), Path::new(TAKING)) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        moved => moved?,
+    if !set_aside(dirs, REQUEST, TAKING)? {
+        return Ok(None);
     }
     wait_at_gate("BRAIN_TEST_SHARE_GATE");
     let read = fs::read(&taken);
     let request = read.map_err(Into::into).and_then(|read| {
         let request: Request =
             serde_json::from_slice(&read).context("a share request could not be read")?;
-        ensure!(
-            request.at <= now,
-            "a share request from the future ({}) was dropped",
-            request.at
-        );
-        ensure!(
-            now.duration_since(request.at) <= STALE,
-            "a share request from {} was too old to ask about",
-            request.at
-        );
+        fresh(request.at, now, "a share request")?;
         Ok(request)
     });
     // Why it was dropped is what the person is told, even when clearing it away fails too.
@@ -211,7 +201,32 @@ pub fn taken(dirs: &Dirs) -> bool {
 
 /// Lets go of the request `take` kept, once what came of it is on record.
 pub fn done(dirs: &Dirs) -> anyhow::Result<()> {
-    Ok(remove(&dirs.data.join(REQUESTS).join(TAKING))?)
+    let_go(dirs, TAKING)
+}
+
+/// Moves the request file `name` aside to `taking` before it is read, so one left meanwhile is a
+/// new file. False when none waits.
+pub(crate) fn set_aside(dirs: &Dirs, name: &str, taking: &str) -> io::Result<bool> {
+    let folder = dirs.data.join(REQUESTS);
+    match rename_within(&folder, Path::new(name), Path::new(taking)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        moved => moved.map(|()| true),
+    }
+}
+
+/// Lets go of the request kept aside at `taking`.
+pub(crate) fn let_go(dirs: &Dirs, taking: &str) -> anyhow::Result<()> {
+    Ok(remove(&dirs.data.join(REQUESTS).join(taking))?)
+}
+
+/// Refuses `what`, asked at `at`, when it is from the future or too old to ask about.
+pub(crate) fn fresh(at: Timestamp, now: Timestamp, what: &str) -> anyhow::Result<()> {
+    ensure!(at <= now, "{what} from the future ({at}) was dropped");
+    ensure!(
+        now.duration_since(at) <= STALE,
+        "{what} from {at} was too old to ask about"
+    );
+    Ok(())
 }
 
 /// The title, text and button of the window asking to share `count` notes in `folder`.

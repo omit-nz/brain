@@ -227,16 +227,65 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
     h
 }
 
+fn listed(m: &mut Mcp) -> Vec<Value> {
+    m.request("tools/list", json!({}))["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// The names of `tools`, sorted.
+fn names(tools: &[Value]) -> Vec<&str> {
+    let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn with_owners_off_room_own_is_not_listed() {
+    let h = indexed(&[]);
+    let tools = listed(&mut Mcp::start(&h));
+    let names = names(&tools);
+    assert!(names.contains(&"room_join"), "{names:?}");
+    assert!(!names.contains(&"room_own"), "{names:?}");
+}
+
+#[test]
+fn the_server_lists_room_own_when_owners_are_on() {
+    let h = indexed(&[]);
+    crate::owners::turn_owners_on(&h);
+    let tools = listed(&mut Mcp::start(&h));
+    assert_eq!(tools.len(), 22);
+    let own = tools.iter().find(|t| t["name"] == "room_own").unwrap();
+    let description = own["description"].as_str().unwrap();
+    assert!(
+        description.contains("Call only when the person asks for an owner"),
+        "{description}"
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn room_own_outside_macos_says_so() {
+    let h = indexed(&[]);
+    crate::owners::turn_owners_on(&h);
+    let repo = tempfile::tempdir().unwrap();
+    let (said, err) = Mcp::start(&h).text(
+        "room_own",
+        json!({"room": "app", "as": "builder", "folder": repo.path(), "start": ["x"]}),
+    );
+    assert!(err, "{said}");
+    assert!(said.contains("macOS"), "{said}");
+    assert!(!h.home.path().join("data/requests").exists());
+}
+
 #[test]
 fn the_server_lists_the_twenty_one_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
-    let r = m.request("tools/list", json!({}));
-    let tools = r["result"]["tools"].as_array().unwrap();
-    let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    names.sort();
+    let tools = &listed(&mut m);
     assert_eq!(
-        names,
+        names(tools),
         vec![
             "capture",
             "clients",
@@ -1616,6 +1665,22 @@ fn room_post_names_the_room_it_copied_to() {
         text.contains("\nCopied to lane-ana, the room its addressee reads."),
         "{text}"
     );
+}
+
+#[test]
+fn a_post_through_the_mcp_tool_in_an_owner_run_carries_a_hop() {
+    let h = indexed(&[]);
+    let mut m = Mcp::spawn(&h, &[("BRAIN_OWNER_HOP", "1")], &["--as", "ana"]);
+    let (text, err) = m.text("room_post", json!({"text": "done", "room": "kiln"}));
+    assert!(!err, "{text}");
+    let dir = h.vault.path().join("rooms/kiln");
+    let posts: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(posts.len(), 1);
+    let post = fs::read_to_string(&posts[0]).unwrap();
+    assert!(post.contains("\nhop: \"1\"\n"), "{post}");
 }
 
 #[test]
@@ -3106,6 +3171,45 @@ fn a_first_call_before_setup_carries_no_brief() {
     assert!(!first.contains("<brain-notes>"), "{first}");
 }
 
+/// An owner run's agent reads the room it was started for: a brief before that is noise, and a
+/// notice it took would never reach the person.
+#[test]
+fn an_owner_runs_first_call_gets_no_brief() {
+    let h = crate::record::old_home();
+    h.run(&["index"]);
+    let data = h.home.path().join("data");
+    brain_index::store::Store::open(&data)
+        .unwrap()
+        .set_owner(&brain_index::owners::Owner {
+            room: "app".into(),
+            reader: "builder".into(),
+            name_key: "builder".into(),
+            folder: "/work/app".into(),
+            repo: "/work/app/.git".into(),
+            start: vec!["/bin/echo".into()],
+            env: Default::default(),
+            declared: "2026-12-11T08:00:00Z".parse().unwrap(),
+        })
+        .unwrap();
+    let mut hop = Mcp::through(&h, "other", &[("BRAIN_OWNER_HOP", "1")], &[]);
+    let (said, _) = hop.text("room_list", json!({}));
+    assert!(!said.contains("counted as shared"), "{said}");
+    drop(hop);
+    let held = brain_platform::fs::Lock::acquire(&data.join("owners/app.run.lock")).unwrap();
+    let mut named = Mcp::through(&h, "other", &[], &[]);
+    let (said, _) = named.text("room_new", json!({"room": "app", "as": "builder"}));
+    assert!(!said.contains("counted as shared"), "{said}");
+    let (said, _) = named.text("room_list", json!({}));
+    assert!(!said.contains("counted as shared"), "{said}");
+    drop((named, held));
+    let mut plain = Mcp::through(&h, "other", &[], &[]);
+    let (said, _) = plain.text("room_list", json!({}));
+    assert!(
+        said.starts_with("1 of your notes counted as shared only"),
+        "{said}"
+    );
+}
+
 /// A brain that answers `tools/list` with one tool this release does not have and every call
 /// with "stand-in ok", writing what it was started with and asked into its own folder. Flags
 /// make it crash at start, refuse to start, exit at the lists and calls numbered in `FAIL_AT`,
@@ -3211,7 +3315,7 @@ fn alive(dir: &Path) -> bool {
 }
 
 #[cfg(unix)]
-fn listed(m: &mut Mcp) -> Vec<String> {
+fn listed_names(m: &mut Mcp) -> Vec<String> {
     let r = m.request("tools/list", json!({}));
     r["result"]["tools"]
         .as_array()
@@ -3230,7 +3334,7 @@ fn mcp_delegates_unknown_tools_to_upgraded_binary_without_duplicate_brief() {
     assert!(!err, "{text}");
     let v2 = h.home.path().join("v2");
     install_stand_in(&bin, &v2, &[]);
-    assert!(listed(&mut m).contains(&"room_own".to_string()));
+    assert!(listed_names(&mut m).contains(&"room_own".to_string()));
     let (text, err) = m.text("room_own", json!({"id": 999}));
     assert_eq!((text.as_str(), err), ("stand-in ok", false));
     assert_eq!(read(&v2, "child.args"), "mcp --door other --no-brief");
@@ -3275,7 +3379,7 @@ fn upgraded_child_eof_retries_list_tools_once_never_replays_call_tool_and_trips_
     let (mut m, bin) = installed_server(&h, &[], &[]);
     let d1 = h.home.path().join("d1");
     install_stand_in(&bin, &d1, &[("FAIL_AT", "1")]);
-    assert!(listed(&mut m).contains(&"room_own".to_string()));
+    assert!(listed_names(&mut m).contains(&"room_own".to_string()));
     assert_eq!(read(&d1, "calls.count"), "2");
 
     let d2 = h.home.path().join("d2");
@@ -3371,7 +3475,7 @@ fn the_brief_goes_with_the_first_call_a_server_carries_out() {
     let (mut m, bin) = installed_server(&h, &[], &[]);
     let listed_only = h.home.path().join("listed");
     install_stand_in(&bin, &listed_only, &[]);
-    assert!(listed(&mut m).contains(&"room_own".to_string()));
+    assert!(listed_names(&mut m).contains(&"room_own".to_string()));
     let answers = h.home.path().join("answers");
     install_stand_in(&bin, &answers, &[]);
     assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
@@ -3387,7 +3491,7 @@ fn a_list_the_new_brain_cannot_give_is_this_releases() {
     let dir = h.home.path().join("crashed");
     install_stand_in(&bin, &dir, &[("CRASH_ON_START", "1")]);
     for spawns in ["1", "2", "2"] {
-        let tools = listed(&mut m);
+        let tools = listed_names(&mut m);
         assert!(tools.contains(&"due".to_string()), "{tools:?}");
         assert!(!tools.contains(&"room_own".to_string()), "{tools:?}");
         assert_eq!(read(&dir, "spawns.count"), spawns);
@@ -3451,7 +3555,7 @@ fn an_answer_between_failures_keeps_the_newer_brain() {
     let (mut m, bin) = installed_server(&h, &[], &[]);
     let dir = h.home.path().join("flaky");
     install_stand_in(&bin, &dir, &[("FAIL_AT", "1 3")]);
-    assert!(listed(&mut m).contains(&"room_own".to_string()));
+    assert!(listed_names(&mut m).contains(&"room_own".to_string()));
     let (text, err) = m.text("room_own", json!({}));
     assert!(err && text.contains("completed is unknown"), "{text}");
     assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");

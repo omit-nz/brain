@@ -378,6 +378,45 @@ pub fn remove_any(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Creates or truncates the file at `path`, owner-only (`0600` on Unix) even when it was not.
+pub fn create_private(path: &Path) -> io::Result<fs::File> {
+    let file = fs::File::create(path)?;
+    if let Some(perms) = permissions(Privacy::Private) {
+        file.set_permissions(perms)?;
+    }
+    Ok(file)
+}
+
+/// Replaces `to` with a copy of `from`, each file keeping its mode; a missing `from` leaves `to`
+/// absent. A link to a file arrives as a plain file with its target's bytes and mode, so a
+/// person's linked hooks still run in the copy; any other link is left out, so the copy holds none.
+pub fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+    remove_any(to)?;
+    match fs::metadata(from) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(meta) if meta.is_dir() => copy_folder(from, to),
+        Ok(_) => Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("{} is not a folder", from.display()),
+        )),
+    }
+}
+
+fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        if entry.file_type()?.is_dir() {
+            copy_folder(&src, &dst)?;
+        } else if fs::metadata(&src).is_ok_and(|m| m.is_file()) {
+            fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
 /// Moves `rel` under `archive_dir`, keeping its relative path and adding `-1`, `-2` on a clash.
 /// Returns the new path relative to `root`.
 pub fn archive(root: &Path, rel: &Path, archive_dir: &Path) -> io::Result<PathBuf> {
@@ -447,7 +486,8 @@ impl Lock {
         }
     }
 
-    /// Whether a writer holds the lock, by a shared probe that never blocks one.
+    /// Whether a writer holds the lock, by a shared probe that never waits: a writer's try in the
+    /// probe's instant finds it held, and its caller's next check starts it.
     pub fn is_held(path: &Path) -> bool {
         match fs::File::open(path) {
             Ok(file) => matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)),

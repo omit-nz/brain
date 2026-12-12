@@ -41,6 +41,15 @@ pub const LEGACY_ACTIVITY_MIGRATIONS: &db::Migrations = &db::Migrations {
     ],
 };
 
+/// Owner runs, kept in `activity.db` beside the legacy steps, which stay as 0.9.0 shipped them.
+pub const OWNER_RUNS_MIGRATIONS: &db::Migrations = &db::Migrations {
+    namespace: "owner_runs",
+    steps: &[(
+        "0001_owner_runs",
+        include_str!("../migrations/owner_runs/0001_owner_runs.sql"),
+    )],
+};
+
 /// The activity namespace of `files::BRAIN`.
 pub const BRAIN_ACTIVITY_MIGRATIONS: &db::Migrations = &db::Migrations {
     namespace: "activity",
@@ -51,7 +60,7 @@ pub const BRAIN_ACTIVITY_MIGRATIONS: &db::Migrations = &db::Migrations {
 };
 
 pub struct Activity {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 /// A question no note answered.
@@ -137,8 +146,13 @@ pub struct Send {
 
 impl Activity {
     pub fn open(path: &Path) -> anyhow::Result<Activity> {
+        drop(db::open(
+            path,
+            LEGACY_ACTIVITY_MIGRATIONS,
+            db::Durability::Normal,
+        )?);
         Ok(Activity {
-            conn: db::open(path, LEGACY_ACTIVITY_MIGRATIONS, db::Durability::Normal)?,
+            conn: db::open(path, OWNER_RUNS_MIGRATIONS, db::Durability::Normal)?,
         })
     }
 

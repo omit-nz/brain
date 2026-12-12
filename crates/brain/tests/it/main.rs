@@ -24,6 +24,7 @@ mod meetings;
 mod memory_trim;
 mod misses;
 mod offer;
+mod owners;
 mod people_cli;
 mod post_write;
 mod record;
@@ -70,7 +71,9 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("BRAIN_HOME", user.join("brain-home"))
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
         // No test opens an app of whoever runs it.
-        .env("BRAIN_OPEN", user.join("no-open"));
+        .env("BRAIN_OPEN", user.join("no-open"))
+        // A suite run from inside an owner run must not mark every post it makes.
+        .env_remove("BRAIN_OWNER_HOP");
     c
 }
 

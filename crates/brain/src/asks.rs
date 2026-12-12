@@ -261,6 +261,8 @@ pub fn reads(readings: &[Reading], room: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use brain_platform::dirs::Dirs;
+
     use super::*;
     use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
 
@@ -426,7 +428,10 @@ mod tests {
         STAMP_READS.with(|n| n.set(0));
         room::post(
             &vault,
-            data.path(),
+            &Dirs {
+                data: data.path().into(),
+                ..Dirs::from_home(data.path())
+            },
             "inbox",
             "cy",
             "",
@@ -445,6 +450,7 @@ mod tests {
         for room in ["lane-ana", "lane-bo"] {
             crate::room::write(
                 &vault,
+                "m",
                 room,
                 "x",
                 ts("2026-11-06T04:00:00Z"),
@@ -521,6 +527,7 @@ mod tests {
         let vault = Vault::open(dir.path()).unwrap();
         crate::room::write(
             &vault,
+            "m",
             "lane-bo",
             "x",
             ts("2026-12-06T03:52:36Z"),
@@ -551,6 +558,7 @@ mod tests {
         for room in ["a-room", "b-room"] {
             crate::room::write(
                 &vault,
+                "m",
                 room,
                 "x",
                 ts("2026-12-06T03:52:36Z"),

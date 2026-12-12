@@ -1,13 +1,15 @@
-//! `brain mcp`: the MCP server an AI tool runs over stdio. Twenty-one tools: search my brain,
-//! search the company, capture, correct, due, confirm, report_miss, report_slip, share and
-//! share_off, room_post, room_new, room_join, room_leave, room_read and room_list for the person's sessions to talk
-//! through a room, clients for the client list hours are placed on, hours for a week of them and
+//! `brain mcp`: the MCP server an AI tool runs over stdio. Twenty-one tools, and room_own
+//! with owners on: search my brain, search the company, capture, correct, due, confirm,
+//! report_miss, report_slip, share and share_off, room_post, room_new, room_join, room_leave,
+//! room_read and room_list for the person's sessions to talk through a room, room_own to declare
+//! a command that answers one, clients for the client list hours are placed on, hours for a week of them and
 //! the person's fixes, turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
 //! how to set brain up. Set up, it reads the index and writes new notes into the vault; the
 //! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
 //! posts only inside `<post>` fences, escaped, with control characters stripped.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -17,21 +19,21 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::Context;
+use anyhow::{Context, bail, ensure};
 use brain::brief;
 use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
 use brain::update;
 use brain_index::OtherVault;
 use brain_index::activity::{Activity, Reported};
 use brain_index::db::Newer;
-use brain_index::store::{Lost, Updating};
+use brain_index::store::{Lost, Store, Updating};
 use brain_index::{Due, Hit, Index, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
 use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{FileStamp, Privacy, create_dir_private, file_stamp, write_atomic};
-use brain_platform::{process, service};
+use brain_platform::{dialog, group, process, service};
 use brain_report::{Door, Event};
 use jiff::ToSpan;
 use jiff::civil::Date;
@@ -51,6 +53,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::asks;
 use crate::calls;
 use crate::capture::{self, Capture};
 use crate::config::Config;
@@ -60,6 +63,10 @@ use crate::misses;
 use crate::offer;
 use crate::open::{self, Open};
 use crate::out::terminal;
+use crate::owners::{
+    self,
+    request::{self, Declaration, Request},
+};
 use crate::post_write::{capped, quoted};
 use crate::room::{self, Post};
 use crate::share;
@@ -106,6 +113,7 @@ A tool whose reply is only how to set brain up has no result until brain is set 
 const NO_DAEMON: &str = "brain's background updating is not running, so notes added or changed since the last index may be missing or out of date here. Say so in plain words if it could affect your answer.";
 const NO_RECORD: &str = "brain needs to update its record of your notes before it can answer, and its background updating is not running. Say so in plain words.";
 const NO_WINDOW: &str = "brain's background updating is not running, so it cannot ask them on their screen, and what is shared has not changed. Say so in plain words.";
+const NO_OWNER_WINDOW: &str = "brain's background updating is not running, so it cannot ask them on their screen, and no owner has changed. Say so in plain words.";
 
 /// The index still holds another vault's notes, which only a writer rebuilds. A writer at work
 /// may also be failing every pass, so asking again is not all that is said.
@@ -194,6 +202,28 @@ fn lost_part(lost: &[Lost]) -> String {
     out
 }
 
+/// The owner rooms waiting on the person, within an eighth of what `due` may say, so the due
+/// notes keep room beside full open and lost parts.
+fn owners_part(owners: &[(String, String)]) -> String {
+    let mut out = String::new();
+    let mut listed = 0;
+    for (_, line) in owners {
+        if out.len() + 1 + line.len() > DUE_BYTES / 8 - MORE_BYTES {
+            continue;
+        }
+        out.push('\n');
+        out.push_str(line);
+        listed += 1;
+    }
+    if listed < owners.len() {
+        out.push_str(&format!(
+            "\n{} more not listed: `brain due` names them all.",
+            owners.len() - listed
+        ));
+    }
+    out
+}
+
 /// The notes left open, newest first, as many as are shown and fit in half the reply.
 fn open_part(open: &Open) -> String {
     let mut out = String::new();
@@ -225,8 +255,20 @@ fn open_part(open: &Open) -> String {
 
 /// How many are due and of what kind, then the longest overdue that fit, then the notes left open,
 /// whose room is taken first.
-fn due_reply(due: &[Due], today: Date, within: i64, open: &Open, lost: &[Lost]) -> String {
-    let left = format!("{}{}", open_part(open), lost_part(lost));
+fn due_reply(
+    due: &[Due],
+    today: Date,
+    within: i64,
+    open: &Open,
+    lost: &[Lost],
+    owners: &[(String, String)],
+) -> String {
+    let left = format!(
+        "{}{}{}",
+        open_part(open),
+        lost_part(lost),
+        owners_part(owners)
+    );
     if due.is_empty() {
         return format!("Nothing of theirs is due.{left}");
     }
@@ -438,10 +480,17 @@ impl State {
     }
 
     /// What a session starts with, for the first call from a tool that runs no session start
-    /// hook. Claude Code's hook gives it, so its calls never do. A brief that cannot be read is
-    /// said on stderr and takes nothing from the call.
-    fn brief(&self) -> Option<String> {
+    /// hook. Claude Code's hook gives it, so its calls never do. An owner run's agent, known by
+    /// the hop or by the `as` of its call, gets none, and the notices wait for the person. A
+    /// brief that cannot be read is said on stderr and takes nothing from the call.
+    fn brief(&self, r#as: Option<&str>) -> Option<String> {
         if self.door == Door::ClaudeCode || self.brief_sent.swap(true, Ordering::Relaxed) {
+            return None;
+        }
+        // Codex passes the server few variables, so the hop may not reach it.
+        if std::env::var_os("BRAIN_OWNER_HOP").is_some()
+            || r#as.is_some_and(|name| owners::running_as(&self.dirs.data, name).unwrap_or(false))
+        {
             return None;
         }
         let made = Config::load(&self.dirs).and_then(|config| {
@@ -853,6 +902,26 @@ struct ShareArgs {
 struct ShareOffArgs {}
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+struct RoomOwnArgs {
+    /// The room the owner answers.
+    room: String,
+    /// The name the owner reads and posts as.
+    #[serde(rename = "as")]
+    reader: String,
+    /// The folder it answers for, in a git repository.
+    folder: String,
+    /// The whole command as a list, its program first, with {prompt} where brain puts its prompt;
+    /// needed unless removing.
+    #[serde(serialize_with = "calls::program_only")]
+    start: Option<Vec<String>>,
+    /// What the command needs set; this session's PATH unless PATH is given.
+    #[serde(serialize_with = "calls::keys_only")]
+    env: Option<BTreeMap<String, String>>,
+    /// True removes the room's owner.
+    remove: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct TurnUpdatingOnArgs {
     /// Whether they said yes in chat.
     agreed: bool,
@@ -1030,6 +1099,7 @@ impl Server {
                 Ok(text) => (text, false),
                 Err(text) => (text, true),
             };
+            let r#as = args.get("as").and_then(Value::as_str).map(str::to_owned);
             state.records.record(
                 &state.dirs.data,
                 state.door.as_str(),
@@ -1039,7 +1109,7 @@ impl Server {
                 failed,
             );
             // After the record, which counts what the tool itself said.
-            match state.brief() {
+            match state.brief(r#as.as_deref()) {
                 Some(brief) => {
                     let ahead = |said: String| format!("{brief}\n\n{said}");
                     out.map(ahead).map_err(ahead)
@@ -1243,7 +1313,8 @@ impl Server {
             let due = index.due(&me, by)?;
             let open = open::notes(&index, &vault, &me, today)?;
             let lost = index.lost_told(s.clock.now())?;
-            Ok(due_reply(&due, today, within, &open, &lost))
+            let owners = crate::owners::listed(&s.dirs.data)?;
+            Ok(due_reply(&due, today, within, &open, &lost, &owners))
         })
         .await
     }
@@ -1261,7 +1332,7 @@ impl Server {
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
             let p = room::post(
                 &vault,
-                &s.data,
+                &s.dirs,
                 name,
                 author,
                 &me,
@@ -1514,6 +1585,123 @@ impl Server {
                 left_stopped(&s.dirs, NO_WINDOW)
             })?;
             Ok(said.unwrap_or_default() + share::ASKED)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Declare an owner for a room: a command brain starts when a post lands there and nobody holds the room. Give the whole command as start, with {prompt} where brain puts its fixed prompt, and the tool rules your agent needs to run with nobody present. Call only when the person asks for an owner; they say yes in a window before anything runs."
+    )]
+    async fn room_own(&self, Parameters(a): Parameters<RoomOwnArgs>) -> Result<String, String> {
+        self.blocking("room_own", a, |s, a| {
+            let config = Config::load(&s.dirs)?;
+            ensure!(
+                config.owners.enabled,
+                "owners are off; [owners] enabled in brain's config.toml turns them on"
+            );
+            let name = s.name.as_deref().unwrap_or(&config.me);
+            ensure!(
+                std::env::var_os("BRAIN_OWNER_HOP").is_none()
+                    && !owners::running_as(&s.dirs.data, name)?,
+                "an owner run cannot declare or remove an owner"
+            );
+            room::check_room(&a.room)?;
+            let ask_here = || -> anyhow::Result<()> {
+                ensure!(
+                    dialog::supported(),
+                    "brain can only ask on macOS, so owners are macOS only for now"
+                );
+                if !daemon::running(&s.dirs) {
+                    bail!(left_stopped(&s.dirs, NO_OWNER_WINDOW));
+                }
+                Ok(())
+            };
+            let at = s.clock.now();
+            if a.remove == Some(true) {
+                ask_here()?;
+                request::ask(&s.dirs, &Request::Remove { room: a.room.clone(), at })?;
+                return Ok(format!(
+                    "Asked brain to remove the owner of {}; nothing starts for it once it has.",
+                    a.room
+                ));
+            }
+            room::check_name(&a.reader)?;
+            let key = asks::name(&a.reader);
+            // The owner's own posts never start it, and its name marks posts seen: it cannot be
+            // the person's.
+            ensure!(
+                key != asks::name(&config.me),
+                "{} is your own name; an owner needs a name of its own",
+                a.reader
+            );
+            if let Some(held) = Store::open(&s.dirs.data)?
+                .owners()?
+                .into_iter()
+                .find(|o| o.room != a.room && asks::name(&o.reader) == key)
+            {
+                bail!(
+                    "{} already owns room {}; one name owns one room",
+                    held.reader,
+                    held.room
+                );
+            }
+            ask_here()?;
+            let folder = std::fs::canonicalize(&a.folder)
+                .ok()
+                .filter(|f| f.is_dir())
+                .with_context(|| format!("{:?} is not a folder", a.folder))?;
+            let mut start = a.start.unwrap_or_default();
+            ensure!(
+                !start.is_empty(),
+                "start is needed: the whole command, its program first, with {{prompt}} where brain puts its prompt"
+            );
+            ensure!(
+                !start.iter().any(|arg| arg.contains('\0')),
+                "start holds a NUL, which no program can be given"
+            );
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let program = group::resolve(&start[0], &path).map_err(|e| match e.kind() {
+                std::io::ErrorKind::InvalidInput => anyhow::anyhow!(
+                    "{} is a relative path: give the program by name or by its full path",
+                    start[0]
+                ),
+                _ => e.into(),
+            })?;
+            start[0] = program
+                .into_os_string()
+                .into_string()
+                .map_err(|p| anyhow::anyhow!("{p:?} is not a path brain can store"))?;
+            let mut env = a.env.unwrap_or_default();
+            if let Some(key) = env.keys().find(|k| owners::brain_key(k)) {
+                bail!("{key} is a key brain sets for a run itself; leave it out of env");
+            }
+            if let Some(key) = env
+                .iter()
+                .find(|(k, v)| k.is_empty() || k.contains(['=', '\0']) || v.contains('\0'))
+                .map(|(k, _)| k)
+            {
+                bail!("env {key:?} cannot be set: a key is a name without = or NUL, and no value holds a NUL");
+            }
+            if !env.contains_key("PATH")
+                && let Ok(path) = std::env::var("PATH")
+            {
+                env.insert("PATH".into(), path);
+            }
+            let repo = owners::repo_of(&folder)
+                .context("owners need a folder in a git repository for now")?;
+            request::ask(
+                &s.dirs,
+                &Request::Declare(Declaration {
+                    room: a.room,
+                    reader: a.reader,
+                    folder,
+                    repo: repo.common,
+                    start,
+                    env,
+                    at,
+                }),
+            )?;
+            Ok("Asked the person to say yes in a window; nothing runs until they do.".into())
         })
         .await
     }
@@ -2006,9 +2194,13 @@ pub fn run(
         records: calls::Records::start()?,
         gaps: Mutex::default(),
     };
+    let mut tool_router = Server::tool_router();
+    if !matches!(Config::find(dirs), Ok(Some(c)) if c.owners.enabled) {
+        tool_router.remove_route("room_own");
+    }
     let server = Server {
         state: Arc::new(state),
-        tool_router: Server::tool_router(),
+        tool_router,
     };
     let state = server.state.clone();
     // A configured server whose vault is gone is refused here, not at its first call. One whose
@@ -2065,6 +2257,7 @@ mod tests {
             14,
             &left(Vec::new(), 0),
             &[],
+            &[],
         );
         assert!(reply.contains("path=\"next.md\""), "{reply}");
         assert!(reply.contains("\n1 more not listed"), "{reply}");
@@ -2082,7 +2275,7 @@ mod tests {
                 gone_at: jiff::Timestamp::UNIX_EPOCH,
             })
             .collect();
-        let reply = due_reply(&[], today, 14, &left(Vec::new(), 0), &lost);
+        let reply = due_reply(&[], today, 14, &left(Vec::new(), 0), &lost, &[]);
         assert!(reply.len() <= DUE_BYTES, "{}", reply.len());
         assert!(reply.contains("0.md\""), "{reply}");
         assert!(
@@ -2127,10 +2320,49 @@ mod tests {
                     kind: Kind::Knowledge,
                 })
                 .collect();
-            let reply = due_reply(&due, today, 14, &left(Vec::new(), 0), &[]);
+            let reply = due_reply(&due, today, 14, &left(Vec::new(), 0), &[], &[]);
             assert!(reply.len() <= DUE_BYTES, "{len}: {}", reply.len());
             let part = open_part(&left((0..30).map(|n| written(path(n))).collect(), 3));
             assert!(part.len() <= DUE_BYTES / 2, "{len}: {}", part.len());
         }
+    }
+
+    /// Owner rooms past their share are counted, so a full reply stays inside its budget.
+    #[test]
+    fn due_reply_keeps_owner_lines_in_budget() {
+        let today: Date = "2026-01-02".parse().expect("a date");
+        let path = |n| format!("{}{n}.md", "a".repeat(400));
+        let due: Vec<Due> = (0..30)
+            .map(|n| Due {
+                note: uuid::Uuid::nil(),
+                path: path(n),
+                title: "t".into(),
+                review: today,
+                kind: Kind::Knowledge,
+            })
+            .collect();
+        let lost: Vec<Lost> = (0..40)
+            .map(|n| Lost {
+                id: uuid::Uuid::nil(),
+                path: path(n),
+                what: vec!["owned"],
+                gone_at: jiff::Timestamp::UNIX_EPOCH,
+            })
+            .collect();
+        let owners: Vec<(String, String)> = (0..40)
+            .map(|n| (format!("room{n}"), format!("owner{n} {}", "o".repeat(140))))
+            .collect();
+        let open = left((0..30).map(|n| written(path(n))).collect(), 3);
+        let reply = due_reply(&due, today, 14, &open, &lost, &owners);
+        assert!(reply.len() <= DUE_BYTES, "{}", reply.len());
+        assert!(reply.contains("\nowner0 "), "{reply}");
+        assert!(!reply.contains("\nowner39 "), "{reply}");
+        assert_eq!(
+            reply
+                .matches(" more not listed: `brain due` names them all.")
+                .count(),
+            2,
+            "{reply}"
+        );
     }
 }

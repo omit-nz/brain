@@ -4,7 +4,7 @@
 //! does; an agent has no door to a yes.
 
 use std::io;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use anyhow::{Context, bail};
 use brain_hours::{Hours, Put, Restoring, Switch, Week};
@@ -422,15 +422,7 @@ impl Turn {
         } else {
             return Ok(());
         };
-        let (tx, answer) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(dialog::ask(&Ask::Confirm {
-                title: TITLE,
-                text: &text,
-                yes,
-            }));
-        });
-        self.asking = Some((asked, answer));
+        self.asking = Some((asked, dialog::ask_beside(TITLE, text, yes)));
         Ok(())
     }
 }
@@ -460,6 +452,7 @@ mod tests {
                 guards: Default::default(),
                 rooms: Default::default(),
                 hours: Default::default(),
+                owners: Default::default(),
             })
         })
         .unwrap();
