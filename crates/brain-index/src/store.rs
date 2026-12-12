@@ -77,6 +77,41 @@ pub const MIGRATIONS: &db::Migrations = &db::Migrations {
     ],
 };
 
+/// Whether the two partial indexes `ensure_due_indexes` builds are in `schema`: `main` on the
+/// store's own connection, `store` on an index connection that has it attached.
+pub(crate) fn due_indexes_present(conn: &Connection, schema: &str) -> rusqlite::Result<bool> {
+    debug_assert!(matches!(schema, "main" | "store"));
+    let count: i64 = conn.query_row(
+        &format!(
+            "SELECT count(*) FROM {schema}.sqlite_master \
+             WHERE type = 'index' AND name IN ('notes_review', 'notes_said')"
+        ),
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(count == 2)
+}
+
+/// Builds the partial indexes `due` and `written_since` search by, on the store's `notes`. They
+/// are not a migration: a release that has the store at its schema version keeps reading it, and a
+/// migration would lock it out. The names `notes_review` and `notes_said` are reserved outside
+/// the migrations. Best effort, from the one writer's start: a store that is busy, read-only or
+/// full is left without them, `brain status` says so, and the next start tries again.
+pub(crate) fn ensure_due_indexes(conn: &Connection) {
+    if due_indexes_present(conn, "main") == Ok(true) {
+        return;
+    }
+    let _ = conn.busy_timeout(Duration::from_millis(100));
+    let _ = Transaction::new_unchecked(conn, TransactionBehavior::Immediate).and_then(|tx| {
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS notes_review ON notes(review) WHERE review IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS notes_said ON notes(said) WHERE said IS NOT NULL;",
+        )?;
+        tx.commit()
+    });
+    let _ = conn.busy_timeout(Duration::from_millis(db::BUSY_MS));
+}
+
 /// The store does not exist yet: brain is still making it.
 #[derive(Debug)]
 pub struct Updating;
@@ -561,4 +596,67 @@ pub fn file_from_columns(
         file: u128::from_be_bytes(file?.try_into().ok()?),
         birth_ns: birth_ns?.into(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{MIGRATIONS, due_indexes_present, ensure_due_indexes};
+    use crate::db::{self, Durability};
+    use crate::files;
+
+    #[test]
+    fn a_read_only_store_is_left_without_the_due_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(files::BRAIN);
+        drop(db::open(&path, MIGRATIONS, Durability::Full).unwrap());
+        let ro = db::open_read_only(&path).unwrap().unwrap();
+        ensure_due_indexes(&ro);
+        assert_eq!(due_indexes_present(&ro, "main"), Ok(false));
+    }
+
+    #[test]
+    fn a_store_another_connection_is_writing_is_left_without_the_due_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(files::BRAIN);
+        let conn = db::open(&path, MIGRATIONS, Durability::Full).unwrap();
+        let writer = db::open(&path, MIGRATIONS, Durability::Full).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let started = std::time::Instant::now();
+        ensure_due_indexes(&conn);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(due_indexes_present(&conn, "main"), Ok(false));
+        writer.execute_batch("ROLLBACK").unwrap();
+        ensure_due_indexes(&conn);
+        assert_eq!(due_indexes_present(&conn, "main"), Ok(true));
+    }
+
+    #[test]
+    fn a_full_store_is_left_without_the_due_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db::open(&dir.path().join(files::BRAIN), MIGRATIONS, Durability::Full).unwrap();
+        conn.execute_batch(
+            "INSERT INTO vaults VALUES ('v', '/v', NULL, 'saved', NULL, 0);
+             INSERT INTO sources(id, vault, kind, name, path) VALUES (1, 'v', 'home', 'home', '');
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 199)
+             INSERT INTO notes(id, source, path, size, mtime_ns, file_hash, words_hash, here,
+                               first_seen, review, said)
+             SELECT 'n' || i, 1, 'p' || i, 1, 1, x'00', x'00', 1, '2026-01-01',
+                    '2026-12-' || (10 + i % 15), '2026-11-' || (10 + i % 15)
+             FROM n;
+             VACUUM;",
+        )
+        .unwrap();
+        let pages: i64 = conn
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .unwrap();
+        conn.pragma_update(None, "max_page_count", pages).unwrap();
+        ensure_due_indexes(&conn);
+        assert_eq!(due_indexes_present(&conn, "main"), Ok(false));
+        conn.pragma_update(None, "max_page_count", pages + 100)
+            .unwrap();
+        ensure_due_indexes(&conn);
+        assert_eq!(due_indexes_present(&conn, "main"), Ok(true));
+    }
 }

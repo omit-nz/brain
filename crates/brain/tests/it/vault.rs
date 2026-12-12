@@ -58,6 +58,7 @@ fn after_init_over_a_new_vault_nothing_old_is_shown() {
     }
     let status = h.json(&["status", "--json"]);
     assert_eq!(status["notes"], json!(null), "{status}");
+    assert_eq!(status["search_indexes_built"], true, "{status}");
     assert!(
         status["index"].as_str().unwrap().contains("still holds"),
         "{status}"

@@ -1879,6 +1879,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             let v = json!({
                 "daemon": daemon,
                 "index": why,
+                "search_indexes_built": s.search_indexes_built,
                 "notices": notices,
                 "setup_unreadable": aside,
                 "hours_unreadable": aside_hours,
@@ -1914,6 +1915,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             "withheld": s.withheld,
             "lost": lost_rows(&lost),
             "index_behind": s.behind_rules,
+            "search_indexes_built": s.search_indexes_built,
             "behind_source": behind,
             "memories_archived": archived,
             "sessions": match &past {
@@ -1977,6 +1979,11 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             "the index was built by another version of brain; run `brain index`, or `brain start` \
              to restart the daemon"
                 .into(),
+        );
+    }
+    if !s.search_indexes_built {
+        lines.push(
+            "search indexes not built; they build at the next `brain index` or daemon pass".into(),
         );
     }
     for l in lost.iter().take(10) {

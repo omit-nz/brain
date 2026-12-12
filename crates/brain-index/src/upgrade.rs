@@ -126,6 +126,7 @@ pub fn ready_with(
             made(data)?;
         }
     }
+    store::ensure_due_indexes(&store::Store::open(data)?.conn);
     // U3. The index is a cache: one SQLite cannot read is cleared, never carried from, and one no
     // pass finished is built again.
     if copies::unreadable(&at(files::CACHE)) {
