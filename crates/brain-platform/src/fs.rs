@@ -99,7 +99,7 @@ pub fn replace_unchanged(
     bytes: &[u8],
     privacy: Privacy,
 ) -> io::Result<()> {
-    write_checked(root, rel, bytes, privacy, |path| {
+    write_checked(root, rel, bytes, privacy, true, |path| {
         let now = match fs::read(path) {
             Ok(b) => Some(b),
             Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -115,17 +115,45 @@ pub fn replace_unchanged(
     })
 }
 
+#[cfg(any(test, feature = "count-syncs"))]
+thread_local! {
+    static SYNCS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How many writes on this thread flushed their bytes to disk. A test of another crate reads it
+/// before and after a call to see whether that call wrote durably.
+#[cfg(any(test, feature = "count-syncs"))]
+#[doc(hidden)]
+pub fn syncs_on_this_thread() -> u32 {
+    SYNCS.with(std::cell::Cell::get)
+}
+
 pub fn write_atomic(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> io::Result<()> {
-    write_checked(root, rel, bytes, privacy, |_| Ok(()))
+    write_checked(root, rel, bytes, privacy, true, |_| Ok(()))
+}
+
+/// `write_atomic` without the flush to disk: the rename still lands whole or not at all, the file
+/// is as private and links are refused the same, but a crash may leave the file empty. For soft
+/// liveness stamps such as a reader's `.read`, where `asks::Readers::load` skips an empty stamp
+/// and the next read writes it again; saved reads, notes and ledgers keep using `write_atomic`.
+pub fn write_atomic_unsynced(
+    root: &Path,
+    rel: &Path,
+    bytes: &[u8],
+    privacy: Privacy,
+) -> io::Result<()> {
+    write_checked(root, rel, bytes, privacy, false, |_| Ok(()))
 }
 
 /// Writes `bytes` to a temporary file, flushes it, and renames it to `rel`. `check` is asked
-/// before any folder is made and again before each try at the rename.
+/// before any folder is made and again before each try at the rename. `sync` flushes the bytes
+/// to disk before the rename.
 fn write_checked(
     root: &Path,
     rel: &Path,
     bytes: &[u8],
     privacy: Privacy,
+    sync: bool,
     check: impl Fn(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let path = checked(root, rel)?;
@@ -141,7 +169,11 @@ fn write_checked(
     if let Some(p) = existing {
         tmp.as_file().set_permissions(p)?;
     }
-    tmp.as_file().sync_all()?;
+    if sync {
+        #[cfg(any(test, feature = "count-syncs"))]
+        SYNCS.with(|s| s.set(s.get() + 1));
+        tmp.as_file().sync_all()?;
+    }
     let (file, from) = tmp.keep().map_err(|e| e.error)?;
     drop(file);
     rename_when_free(&from, &path, || check(&path)).inspect_err(|_| {
@@ -799,10 +831,11 @@ mod tests {
     #[test]
     fn a_rename_denied_for_a_moment_is_tried_again() {
         let root = tempfile::tempdir().unwrap();
-        let writes: [fn(&Path, &Path) -> io::Result<()>; 3] = [
+        let writes: [fn(&Path, &Path) -> io::Result<()>; 4] = [
             |root, rel| create_new(root, rel, b"new", Privacy::Normal),
             ensure_private_file,
             |root, rel| write_atomic(root, rel, b"new", Privacy::Normal),
+            |root, rel| write_atomic_unsynced(root, rel, b"new", Privacy::Normal),
         ];
         for (n, write) in writes.into_iter().enumerate() {
             let rel = PathBuf::from(format!("{n}.md"));
@@ -816,10 +849,11 @@ mod tests {
     #[test]
     fn a_rename_denied_for_good_fails_and_leaves_nothing() {
         let root = tempfile::tempdir().unwrap();
-        let writes: [fn(&Path, &Path) -> io::Result<()>; 3] = [
+        let writes: [fn(&Path, &Path) -> io::Result<()>; 4] = [
             |root, rel| create_new(root, rel, b"new", Privacy::Normal),
             ensure_private_file,
             |root, rel| write_atomic(root, rel, b"new", Privacy::Normal),
+            |root, rel| write_atomic_unsynced(root, rel, b"new", Privacy::Normal),
         ];
         std::thread::scope(|s| {
             for (n, write) in writes.into_iter().enumerate() {
@@ -833,5 +867,47 @@ mod tests {
         });
         let left: Vec<_> = fs::read_dir(root.path()).unwrap().collect();
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn write_atomic_unsynced_replaces_atomically_and_refuses_links() {
+        let root = tempfile::tempdir().unwrap();
+        let rel = Path::new("sub/stamp.read");
+        SYNCS.with(|s| s.set(0));
+        write_atomic_unsynced(root.path(), rel, b"first\n", Privacy::Private).unwrap();
+        assert_eq!(
+            SYNCS.with(Cell::get),
+            0,
+            "unsynced write must not call sync_all"
+        );
+        assert_eq!(fs::read(root.path().join(rel)).unwrap(), b"first\n");
+        write_atomic_unsynced(root.path(), rel, b"second\n", Privacy::Private).unwrap();
+        assert_eq!(SYNCS.with(Cell::get), 0);
+        assert_eq!(fs::read(root.path().join(rel)).unwrap(), b"second\n");
+        // Leaves no temporary file behind.
+        let entries: Vec<_> = fs::read_dir(root.path().join("sub")).unwrap().collect();
+        assert_eq!(entries.len(), 1);
+        // Durable write_atomic still calls sync_all once.
+        write_atomic(
+            root.path(),
+            Path::new("sub/durable.txt"),
+            b"ok\n",
+            Privacy::Private,
+        )
+        .unwrap();
+        assert_eq!(SYNCS.with(Cell::get), 1);
+        #[cfg(unix)]
+        {
+            let away = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(away.path(), root.path().join("linked")).unwrap();
+            let err = write_atomic_unsynced(
+                root.path(),
+                Path::new("linked/stamp.read"),
+                b"bad\n",
+                Privacy::Private,
+            )
+            .unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        }
     }
 }
