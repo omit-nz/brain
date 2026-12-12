@@ -502,6 +502,9 @@ fn a_killed_holder_frees_the_lock() {
     assert!(!Lock::is_held(&lock));
 }
 
+/// brain probes once per tool call or command, never in a loop. Four probers pausing 1 ms make
+/// about 2,500 probes a second, far above that; probing with no pause starves any writer past
+/// `try_acquire`'s deadline on a fast disk, which is no load brain can make.
 #[test]
 fn a_probe_never_takes_the_lock_from_a_writer() {
     let dir = tempfile::tempdir().unwrap();
@@ -513,11 +516,12 @@ fn a_probe_never_takes_the_lock_from_a_writer() {
             std::thread::spawn(move || {
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                     Lock::is_held(&lock);
+                    std::thread::sleep(std::time::Duration::from_millis(1));
                 }
             })
         })
         .collect();
-    let refused = (0..500)
+    let refused = (0..5000)
         .filter(|_| Lock::try_acquire(&lock).unwrap().is_none())
         .count();
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
