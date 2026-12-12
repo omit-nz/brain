@@ -1788,6 +1788,9 @@ fn shared_line(root: &Path, folder: Option<&str>) -> String {
     }
 }
 
+const NOT_BUILT: &str =
+    "search indexes not built; they build at the next `brain index` or when the daemon starts";
+
 fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()> {
     let aside = offer::set_aside(&dirs.data);
     let aside_lines: Vec<String> = aside
@@ -1895,6 +1898,9 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 config.vault.display(),
                 if daemon { "running" } else { "not running" }
             )];
+            if !s.search_indexes_built {
+                lines.push(NOT_BUILT.into());
+            }
             lines.extend(notices.iter().map(|n| n.to_string()));
             lines.extend(aside_store_lines);
             lines.extend(aside_lines);
@@ -1982,9 +1988,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         );
     }
     if !s.search_indexes_built {
-        lines.push(
-            "search indexes not built; they build at the next `brain index` or daemon pass".into(),
-        );
+        lines.push(NOT_BUILT.into());
     }
     for l in lost.iter().take(10) {
         lines.push(brain::out::lost(&l.path, l));

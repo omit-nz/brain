@@ -3229,6 +3229,7 @@ fn due_and_written_since_answer_the_same_before_and_after_the_indexes_are_built(
     f.put("g.md", &owned("2026-11-03", "2026-12-05"));
     f.put("h.md", &owned("2026-11-04", "2026-12-06"));
     f.put("i.md", &owned("2026-11-04", "2026-12-07"));
+    f.put("l.md", "---\nowner: robin\ndate: 2026-12-10\n---\nbody\n");
     f.put("0-inbox/j.md", &owned("2026-11-01", "2026-12-08"));
     f.put("private/k.md", &owned("2026-11-01", "2026-12-08"));
     f.put("old.md", &owned("2026-11-06", "2026-12-09"));
@@ -3275,6 +3276,7 @@ fn due_and_written_since_answer_the_same_before_and_after_the_indexes_are_built(
             due(today),
             due(jiff::civil::date(2026, 11, 3)),
             written(jiff::civil::date(2026, 12, 1)),
+            written(jiff::civil::date(2026, 12, 10)),
             written(jiff::civil::date(2026, 12, 11)),
             written(jiff::civil::date(2026, 12, 13)),
             written(jiff::civil::date(-5, 1, 1)),
@@ -3289,7 +3291,8 @@ fn due_and_written_since_answer_the_same_before_and_after_the_indexes_are_built(
     assert!(after.stats().unwrap().search_indexes_built);
     assert_eq!(answers(&after), before);
 
-    let (due_all, due_early, since_dec_1, since_dec_11, since_future, since_bc) = before;
+    let (due_all, due_early, since_dec_1, since_dec_10, since_dec_11, since_future, since_bc) =
+        before;
     let paths = |rows: &[(String, String)]| rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>();
     // c.md's review is told away and f.md is dana's; the ties go by path.
     assert_eq!(
@@ -3309,6 +3312,11 @@ fn due_and_written_since_answer_the_same_before_and_after_the_indexes_are_built(
         "overtaken"
     );
     assert!(!paths(&since_dec_1).contains(&"j.md".to_string()), "inbox");
+    assert_eq!(
+        paths(&since_dec_10),
+        ["g.md", "i.md", "l.md"],
+        "the day itself"
+    );
     assert_eq!(paths(&since_dec_11), Vec::<String>::new());
     assert_eq!(since_future, vec![]);
     assert!(

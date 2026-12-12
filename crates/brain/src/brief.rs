@@ -367,7 +367,7 @@ mod tests {
         for d in [&data, &vault, &other] {
             create_dir_private(d).unwrap();
         }
-        // Not yet made: the open says it is updating, and asking for the notice asks again.
+        // Not yet made: the open says it is updating, and asking for the notice does not open it again.
         assert_eq!(
             opens(|| assert!(
                 first_call(&data, &vault, "robin", today, &[])

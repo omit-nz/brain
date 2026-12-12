@@ -627,6 +627,10 @@ mod tests {
         ensure_due_indexes(&conn);
         assert!(started.elapsed() < Duration::from_secs(2));
         assert_eq!(due_indexes_present(&conn, "main"), Ok(false));
+        let wait: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(wait, db::BUSY_MS as i64);
         writer.execute_batch("ROLLBACK").unwrap();
         ensure_due_indexes(&conn);
         assert_eq!(due_indexes_present(&conn, "main"), Ok(true));

@@ -423,7 +423,7 @@ fn status_names_ten_lost_notes_and_counts_the_rest() {
 }
 
 const NOT_BUILT: &str =
-    "search indexes not built; they build at the next `brain index` or daemon pass";
+    "search indexes not built; they build at the next `brain index` or when the daemon starts";
 
 #[test]
 fn status_says_when_the_search_indexes_are_not_built_and_the_next_pass_builds_them() {

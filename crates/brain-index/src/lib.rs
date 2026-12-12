@@ -256,7 +256,7 @@ impl Index {
             skipped,
             withheld,
             behind_rules: rules.is_some_and(|rules| rules != brain_note::RULES.to_string()),
-            search_indexes_built: store::due_indexes_present(&self.conn, "store")?,
+            search_indexes_built: store::due_indexes_present(&self.conn, "store").unwrap_or(false),
         })
     }
 

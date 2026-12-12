@@ -1511,7 +1511,7 @@ fn names_a_due_index(sql: &str) -> bool {
 }
 
 #[test]
-fn due_index_names_are_reserved_outside_migration_files() {
+fn no_migration_names_an_index_the_store_builds_at_a_writers_start() {
     fn walk(dir: &Path, seen: &mut usize) {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
