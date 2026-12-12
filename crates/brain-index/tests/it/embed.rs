@@ -436,6 +436,35 @@ fn a_new_model_embeds_every_note_again() {
     );
 }
 
+/// The sweep and the model it swept for are written together: a model named without the sweep
+/// having committed, or the other way round, would leave a note marked done with no vector.
+#[test]
+fn a_model_that_cannot_be_written_sweeps_nothing() {
+    let f = Fixture::with_notes(3);
+    let mut idx = f.indexed();
+    idx.embed_pending(&HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
+    let swept = || -> String {
+        f.sql()
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'embedded_for'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let before = swept();
+    f.sql()
+        .execute_batch(
+            "CREATE TRIGGER no_model BEFORE INSERT ON meta WHEN NEW.key = 'model'
+             BEGIN SELECT RAISE(ABORT, 'no model'); END",
+        )
+        .unwrap();
+    let newer = Renamed::new("a newer model");
+    assert!(idx.embed_batch(&newer, 10, crate::today()).is_err());
+    assert_eq!(swept(), before);
+}
+
 /// A round under the same model looks only at what is pending: the sweep over every note for one
 /// with no vector runs when the model or the recipe changes, and at no other time.
 #[test]

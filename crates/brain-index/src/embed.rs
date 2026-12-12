@@ -321,13 +321,14 @@ impl Index {
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 [&made],
             )?;
+            // `index_row` flags by `model`, so it moves with `embedded_for` or not at all.
+            tx.execute(
+                "INSERT INTO meta(key, value) VALUES ('model', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [&model],
+            )?;
             tx.commit()?;
         }
-        self.conn.execute(
-            "INSERT INTO meta(key, value) VALUES ('model', ?1)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [&model],
-        )?;
         let today = today.to_string();
         for _ in 0..rounds {
             let pending: Vec<(i64, String, Vec<u8>, String)> = {
