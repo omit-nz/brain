@@ -60,7 +60,7 @@ fn run(path: &OsStr, dir: &Path, args: &[&dyn AsRef<OsStr>]) -> anyhow::Result<O
 }
 
 /// What `git` at `dir` printed, or an error holding what it said when it failed.
-fn out(path: &OsStr, dir: &Path, args: &[&dyn AsRef<OsStr>]) -> anyhow::Result<String> {
+pub(super) fn out(path: &OsStr, dir: &Path, args: &[&dyn AsRef<OsStr>]) -> anyhow::Result<String> {
     let done = run(path, dir, args)?;
     ensure!(
         done.status.success(),

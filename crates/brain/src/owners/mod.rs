@@ -2,6 +2,7 @@
 //! yes to it in a window: declared and queued for that yes, then run by `brain owner-run`.
 
 pub mod protected;
+pub mod quarantine;
 pub mod request;
 pub mod run;
 pub mod tree;
