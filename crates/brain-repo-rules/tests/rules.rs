@@ -892,9 +892,9 @@ fn the_readme_says_what_stage_brain_is_at() {
     );
 }
 
-/// A release's notes are written from its pull requests, and it is published only once a step
-/// that cannot be passed over has seen its body hold them.
-fn published_with_notes(workflow: &str) -> Result<(), String> {
+/// A release's notes are written from its pull requests, a step that cannot be passed over sees
+/// its body hold them, and no job publishes it: that waits for the signed package to be checked.
+fn drafted_with_notes(workflow: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
     let steps = |job: &str| {
         docs[0]["jobs"][job]["steps"]
@@ -913,10 +913,9 @@ fn published_with_notes(workflow: &str) -> Result<(), String> {
     {
         return Err("the notes are not written from the pull requests".into());
     }
-    if !drafted
-        .iter()
-        .any(|l| l.starts_with("gh release create ") && l.contains("$notes\""))
-    {
+    if !drafted.iter().any(|l| {
+        l.starts_with("gh release create ") && l.contains(" --draft ") && l.contains("$notes\"")
+    }) {
         return Err("the draft is not given the notes".into());
     }
     let verify = steps("verify")?;
@@ -925,12 +924,72 @@ fn published_with_notes(workflow: &str) -> Result<(), String> {
             && s["if"].is_badvalue()
             && s["continue-on-error"].is_badvalue()
     });
-    let publish = verify
-        .iter()
-        .position(|s| lines(s).iter().any(|l| l.contains("--draft=false")));
-    match (check, publish) {
-        (Some(c), Some(p)) if c < p && verify[p]["if"].is_badvalue() => Ok(()),
-        _ => Err("the release is published without checking its body".into()),
+    if check.is_none() {
+        return Err("the draft's body is not checked".into());
+    }
+    let jobs = docs[0]["jobs"].as_hash().ok_or("no jobs")?;
+    let publishes = jobs
+        .values()
+        .filter_map(|job| job["steps"].as_vec())
+        .flatten()
+        .flat_map(&lines)
+        .any(|l| l.contains("--draft=false"));
+    if publishes {
+        return Err("the workflow publishes the release".into());
+    }
+    Ok(())
+}
+
+/// The draft waits for a job that starts the build on the last release's data folder, in a step
+/// that cannot be passed over.
+fn starts_on_the_last_releases_data(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let needs = &docs[0]["jobs"]["draft"]["needs"];
+    if !needs
+        .as_vec()
+        .is_some_and(|n| n.iter().any(|j| j.as_str() == Some("upgrade")))
+    {
+        return Err("the draft does not wait for the upgrade check".into());
+    }
+    let job = &docs[0]["jobs"]["upgrade"];
+    let checks = job["if"].is_badvalue()
+        && job["steps"].as_vec().into_iter().flatten().any(|s| {
+            s["run"].as_str().is_some_and(|run| {
+                run.lines().any(|l| {
+                    l.trim() == "bash scripts/upgrade-check.sh a/brain-*/brain b/brain-*/brain"
+                })
+            }) && s["if"].is_badvalue()
+                && s["continue-on-error"].is_badvalue()
+        });
+    if checks {
+        Ok(())
+    } else {
+        Err("no step starts the build on the last release's data folder".into())
+    }
+}
+
+#[test]
+fn a_release_starts_on_the_last_releases_data() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert_eq!(starts_on_the_last_releases_data(&workflow), Ok(()));
+}
+
+#[test]
+fn a_release_that_skips_the_upgrade_check_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    let check = "bash scripts/upgrade-check.sh a/brain-*/brain b/brain-*/brain";
+    let ignored = format!("{check} || true");
+    for (from, to) in [
+        ("needs: [attest, upgrade]", "needs: attest"),
+        (check, ignored.as_str()),
+        ("  upgrade:\n", "  upgrade:\n    if: false\n"),
+    ] {
+        assert!(workflow.contains(from), "nothing to plant on: {from}");
+        let planted = workflow.replace(from, to);
+        assert!(
+            starts_on_the_last_releases_data(&planted).is_err(),
+            "{to} passed"
+        );
     }
 }
 
@@ -1032,9 +1091,9 @@ fn a_release_that_skips_the_shipped_step_check_is_found() {
 }
 
 #[test]
-fn a_release_is_published_with_notes() {
+fn a_release_is_drafted_with_notes() {
     let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
-    assert_eq!(published_with_notes(&workflow), Ok(()));
+    assert_eq!(drafted_with_notes(&workflow), Ok(()));
 }
 
 #[test]
@@ -1046,14 +1105,22 @@ fn a_release_published_without_notes_is_found() {
     for (from, to) in [
         ("notes=$(scripts/release-notes.sh write ", "notes=$(echo "),
         ("$notes\" dist/*", "\" dist/*"),
+        (" --draft --verify-tag", " --verify-tag"),
         (check, "run: 'true'"),
         (check, ignored.as_str()),
         (check, passed_over.as_str()),
     ] {
         assert!(workflow.contains(from), "nothing to plant on: {from}");
         let planted = workflow.replace(from, to);
-        assert!(published_with_notes(&planted).is_err(), "{to} passed");
+        assert!(drafted_with_notes(&planted).is_err(), "{to} passed");
     }
+    let publishing = format!(
+        "{workflow}      - run: gh release edit \"$GITHUB_REF_NAME\" --draft=false --prerelease\n"
+    );
+    assert!(
+        drafted_with_notes(&publishing).is_err(),
+        "a publish step passed"
+    );
 }
 
 /// The limits in `page` that no test pins: a bullet naming none in its closing brackets, and a
