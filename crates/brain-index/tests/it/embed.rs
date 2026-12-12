@@ -192,6 +192,29 @@ fn the_index_never_byte_cuts_embed_input() {
     assert_eq!(batches[0], vec![format!("Wïde\na b\n{body}")]);
 }
 
+/// The tokenizer reads all it is given before it cuts to the model's window, so a few notes of
+/// megabytes took gigabytes. It is given far more than the window holds, and no more.
+#[test]
+fn a_very_large_note_is_read_only_far_past_the_window() {
+    let f = Fixture::with_notes(0);
+    // The four bytes put the limit inside a character.
+    let body = format!("aaaa{}", "ü€😀 ".repeat(20_000));
+    f.put("huge.md", &body);
+    let mut idx = f.indexed();
+    let p = Picky::new("never", false);
+    let e = idx.embed_pending(&p, 10, crate::today()).unwrap();
+    assert_eq!((e.done, e.pending), (1, 0));
+    let batches = p.batches.lock().unwrap();
+    let given = &batches[0][0];
+    // The cut falls on a character, at most three bytes short of the limit.
+    assert!(
+        (64 * 1024 - 3..=64 * 1024).contains(&given.len()),
+        "{}",
+        given.len()
+    );
+    assert!(body.starts_with(given.split_once("\n\n").unwrap().1));
+}
+
 #[test]
 fn load_without_a_runtime_names_the_missing_file() {
     let missing = tempfile::tempdir()

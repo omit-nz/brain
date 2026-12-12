@@ -15,6 +15,7 @@ use ll_core::scoring::fts_escape_or;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub use crate::db::Newer;
+use crate::search::passage;
 use crate::search::{every_word, is_topic};
 use crate::{RERANK_FLOOR, db};
 
@@ -440,7 +441,7 @@ impl Sessions {
                 .enumerate()
                 .map(|(i, h)| {
                     let title = h.title.as_deref().unwrap_or_default();
-                    (i.to_string(), format!("{title}\n{}", h.text))
+                    (i.to_string(), passage(title, &h.text))
                 })
                 .collect();
             let order = rerank(query, &docs, docs.len());
