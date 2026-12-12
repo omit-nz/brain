@@ -1,12 +1,19 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use brain_index::db::{self, Durability};
+use brain_index::files;
+use brain_index::people::{Name, Scope, Source, note_decline};
 use brain_index::sessions::{
-    Exchange, Hit, Parsed, Sessions, Switch, Taken, Which, project_name, project_under,
+    BRAIN_SESSIONS_MIGRATIONS, CACHE_SESSIONS_MIGRATIONS, Exchange, Hit,
+    LEGACY_SESSIONS_MIGRATIONS, Parsed, Sessions, Switch, Taken, Which, project_name,
+    project_under,
 };
+use brain_index::store;
 use jiff::Timestamp;
 use jiff::civil::{Date, date};
 use jiff::tz::TimeZone;
+use rusqlite::Connection;
 
 /// Noon here on a day of November 2026.
 fn at(day: i8) -> Timestamp {
@@ -34,6 +41,41 @@ fn ex(uuid: &str, session: &str, on: i8, text: &str) -> Exchange {
     }
 }
 
+/// A data folder as a writer's start leaves it: both files, every sessions step, and the marker.
+fn ready() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let brain = dir.path().join(files::BRAIN);
+    for migrations in [store::MIGRATIONS, BRAIN_SESSIONS_MIGRATIONS] {
+        drop(db::open(&brain, migrations, Durability::Full).unwrap());
+    }
+    drop(
+        db::open(
+            &dir.path().join(files::CACHE),
+            CACHE_SESSIONS_MIGRATIONS,
+            Durability::Normal,
+        )
+        .unwrap(),
+    );
+    fs::write(dir.path().join(files::BRAIN_MADE), "").unwrap();
+    dir
+}
+
+fn sql(data: &Path, file: &str) -> Connection {
+    Connection::open(data.join(file)).unwrap()
+}
+
+fn count(data: &Path, file: &str, sql_of: &str) -> i64 {
+    sql(data, file).query_row(sql_of, [], |r| r.get(0)).unwrap()
+}
+
+fn mirror_complete(data: &Path) -> bool {
+    count(
+        data,
+        files::CACHE,
+        "SELECT count(*) FROM fence_meta WHERE key = 'fence_mirror_complete' AND value = '1'",
+    ) == 1
+}
+
 struct Store {
     dir: tempfile::TempDir,
     s: Sessions,
@@ -42,14 +84,14 @@ struct Store {
 impl Store {
     /// A store switched on, today the 28th.
     fn new() -> Store {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = Sessions::open(&dir.path().join("transcripts.db"), at(28), "1").unwrap();
+        let dir = ready();
+        let mut s = Sessions::open(dir.path(), at(28), "1").unwrap();
         s.set_switch(Switch::On).unwrap();
         Store { dir, s }
     }
 
     fn path(&self) -> PathBuf {
-        self.dir.path().join("transcripts.db")
+        self.dir.path().to_path_buf()
     }
 
     fn take(&mut self, file: &str, exchanges: Vec<Exchange>) -> Taken {
@@ -79,13 +121,20 @@ impl Store {
         self.find(query).into_iter().map(|h| h.text).collect()
     }
 
-    /// Whether the store's file or its log holds `needle` anywhere in its bytes.
+    /// Whether any file in the data folder, however deep, holds `needle` in its bytes.
     fn holds(&self, needle: &str) -> bool {
-        ["transcripts.db", "transcripts.db-wal"]
-            .iter()
-            .filter_map(|name| fs::read(self.dir.path().join(name)).ok())
-            .any(|bytes| bytes.windows(needle.len()).any(|w| w == needle.as_bytes()))
+        held_under(self.dir.path(), needle)
     }
+}
+
+fn held_under(dir: &Path, needle: &str) -> bool {
+    fs::read_dir(dir).unwrap().flatten().any(|e| {
+        if e.path().is_dir() {
+            return held_under(&e.path(), needle);
+        }
+        let bytes = fs::read(e.path()).unwrap_or_default();
+        bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+    })
 }
 
 #[test]
@@ -323,8 +372,8 @@ fn a_paused_store_marks_no_file_read() {
 
 #[test]
 fn off_or_paused_refuses_every_row() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = Sessions::open(&dir.path().join("transcripts.db"), at(28), "1").unwrap();
+    let dir = ready();
+    let mut s = Sessions::open(dir.path(), at(28), "1").unwrap();
     let read = Parsed {
         exchanges: vec![ex("u1", "s1", 20, "glaze")],
         titles: vec![("s1".into(), "Glazes".into(), 1)],
@@ -351,9 +400,11 @@ fn off_or_paused_refuses_every_row() {
 fn a_deleted_exchange_leaves_no_bytes_in_the_store_or_its_log() {
     let mut t = Store::new();
     // Held open, so closing the writer never folds the log away by itself.
-    let other = rusqlite::Connection::open(t.path()).unwrap();
+    let other = sql(t.dir.path(), files::CACHE);
     other
-        .query_row("SELECT count(*) FROM exchanges", [], |r| r.get::<_, i64>(0))
+        .query_row("SELECT count(*) FROM session_exchanges", [], |r| {
+            r.get::<_, i64>(0)
+        })
         .unwrap();
     t.take(
         "a.jsonl",
@@ -654,9 +705,9 @@ fn reading_the_same_words_again_rewrites_no_index() {
     ];
     t.take("a.jsonl", said.clone());
     let index = |t: &Store| -> Vec<(i64, Vec<u8>)> {
-        let conn = rusqlite::Connection::open(t.path()).unwrap();
+        let conn = sql(t.dir.path(), files::CACHE);
         let mut st = conn
-            .prepare("SELECT id, block FROM exchanges_fts_data ORDER BY id")
+            .prepare("SELECT id, block FROM session_exchanges_fts_data ORDER BY id")
             .unwrap();
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         rows.map(Result::unwrap).collect()
@@ -745,7 +796,7 @@ const FIRST: &brain_index::db::Migrations = &brain_index::db::Migrations {
 fn typed_migration_reads_every_file_again() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("transcripts.db");
-    let old = brain_index::db::open(&path, FIRST, brain_index::db::Durability::Normal).unwrap();
+    let old = db::open(&path, FIRST, Durability::Normal).unwrap();
     old.execute_batch(
         "INSERT INTO reads(file, size, mtime_ns, withheld) VALUES ('a.jsonl', 1, 1, 0);
          INSERT INTO exchanges(uuid, session, at, until, agent, text)
@@ -753,91 +804,79 @@ fn typed_migration_reads_every_file_again() {
     )
     .unwrap();
     drop(old);
-    let s = Sessions::open(&path, at(28), "1").unwrap();
-    assert_eq!(s.read_state(Path::new("a.jsonl")).unwrap(), None);
+    let new = db::open(&path, LEGACY_SESSIONS_MIGRATIONS, Durability::Normal).unwrap();
+    let rows = |table: &str| -> i64 {
+        new.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(rows("reads"), 0);
     // What was stored before is kept, typed by nobody until its file is read again.
-    assert_eq!(s.counts().unwrap().exchanges, 1);
-    assert!(s.typed_before(1, 1).unwrap().is_none());
+    assert_eq!(rows("exchanges WHERE typed = 0"), 1);
 }
 
 /// The last released brain knows one migration: it refuses the store.
 #[test]
 fn old_daemon_refuses_typed_store() {
-    let store = Store::new();
-    let err = brain_index::db::open(&store.path(), FIRST, brain_index::db::Durability::Normal)
-        .unwrap_err();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcripts.db");
+    drop(db::open(&path, LEGACY_SESSIONS_MIGRATIONS, Durability::Normal).unwrap());
+    let err = db::open(&path, FIRST, Durability::Normal).unwrap_err();
     assert!(
         err.downcast_ref::<brain_index::sessions::Newer>().is_some(),
         "{err:#}"
     );
 }
 
+/// A store a person has never switched on is none, and looking makes nothing.
 #[test]
-fn opening_only_an_existing_store_makes_none() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("transcripts.db");
+fn looking_for_a_store_nobody_switched_on_makes_nothing() {
+    let none = tempfile::tempdir().unwrap();
     assert!(
-        Sessions::open_existing(&path, at(28), "1")
+        Sessions::open_existing(none.path(), at(28), "1")
             .unwrap()
             .is_none()
     );
-    assert!(!path.exists());
-    drop(Sessions::open(&path, at(28), "1").unwrap());
+    assert_eq!(fs::read_dir(none.path()).unwrap().count(), 0);
+
+    let dir = ready();
     assert!(
-        Sessions::open_existing(&path, at(28), "1")
+        Sessions::open_existing(dir.path(), at(28), "1")
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        count(
+            dir.path(),
+            files::BRAIN,
+            "SELECT count(*) FROM session_meta WHERE key = 'switch'"
+        ),
+        0
+    );
+    Sessions::open(dir.path(), at(28), "1")
+        .unwrap()
+        .set_switch(Switch::Off)
+        .unwrap();
+    assert!(
+        Sessions::open_existing(dir.path(), at(28), "1")
             .unwrap()
             .is_some()
     );
 }
 
-/// A store cut to nothing is not a store: SQLite would read it as a new database and migrate it.
 #[test]
-fn opening_an_existing_store_leaves_an_empty_file_empty() {
+fn opening_a_store_a_writer_has_not_made_makes_none() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("transcripts.db");
-    std::fs::write(&path, b"").unwrap();
-    assert!(
-        Sessions::open_existing(&path, at(28), "1")
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+    let err = Sessions::open(dir.path(), at(28), "1").err().unwrap();
+    assert!(err.downcast_ref::<store::Updating>().is_some(), "{err:#}");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
-/// A store removed between the look and the open stays removed: SQLite is told not to make it.
-#[test]
-fn opening_an_existing_store_never_remakes_one_removed_under_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("transcripts.db");
-    drop(Sessions::open(&path, at(28), "1").unwrap());
-    let opening = path.clone();
-    let opened = super::migrations::at_the_gate(
-        move || Sessions::open_existing(&opening, at(28), "1").map(|s| s.is_some()),
-        || brain_index::db::clear(&path).unwrap(),
-    );
-    assert!(!opened.unwrap(), "a removed store opened");
-    assert!(!path.exists(), "a removed store was made again");
-}
-
-/// A folder where the store should be is an error, not "no store" to read past.
-#[test]
-fn opening_an_existing_store_refuses_a_folder() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("transcripts.db");
-    std::fs::create_dir(&path).unwrap();
-    assert!(Sessions::open_existing(&path, at(28), "1").is_err());
-}
-
-const FUTURE: &brain_index::db::Migrations = &brain_index::db::Migrations {
+const FUTURE: &db::Migrations = &db::Migrations {
     namespace: "sessions",
     steps: &[
         (
-            "0001_sessions",
-            include_str!("../../migrations/sessions/0001_sessions.sql"),
-        ),
-        (
-            "0002_typed",
-            include_str!("../../migrations/sessions/0002_typed.sql"),
+            "0001_sessions_truth",
+            include_str!("../../migrations/brain_sessions/0001_sessions_truth.sql"),
         ),
         ("0099_future", "CREATE TABLE future(x);"),
     ],
@@ -846,16 +885,359 @@ const FUTURE: &brain_index::db::Migrations = &brain_index::db::Migrations {
 /// A store a newer brain moved on is refused, not read as none.
 #[test]
 fn opening_an_existing_store_from_a_newer_brain_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("transcripts.db");
-    drop(brain_index::db::open(&path, FUTURE, brain_index::db::Durability::Normal).unwrap());
-    let err = Sessions::open_existing(&path, at(28), "1")
+    let dir = ready();
+    drop(db::open(&dir.path().join(files::BRAIN), FUTURE, Durability::Full).unwrap());
+    let err = Sessions::open_existing(dir.path(), at(28), "1")
         .err()
         .expect("a newer store opened");
     assert!(
         err.downcast_ref::<brain_index::sessions::Newer>().is_some(),
         "{err:#}"
     );
+}
+
+/// Every way of taking words out leaves none in `cache.db`, `brain.db`, their copies, or a
+/// store set aside before.
+#[test]
+fn a_delete_leaves_no_byte_in_cache_brain_or_copies() {
+    let mut t = Store::new();
+    t.titled(
+        "a.jsonl",
+        vec![ex("u1", "s1", 20, "the qzvx7word is kept here")],
+        vec![("s1".into(), "about vhk9title".into(), 1)],
+    );
+    t.take("b.jsonl", vec![ex("u2", "s2", 20, "an unrelated line")]);
+    let aside = t.path().join("transcripts-set-aside-2026-11-20.db");
+    t.s.set_aside(&aside).unwrap();
+    t.s.set_switch(Switch::On).unwrap();
+    t.take(
+        "a.jsonl",
+        vec![ex("u1", "s1", 20, "the qzvx7word is kept here")],
+    );
+    t.take("b.jsonl", vec![ex("u2", "s2", 20, "an unrelated line")]);
+    fs::create_dir(t.path().join(files::BRAIN_COPIES)).unwrap();
+    fs::copy(
+        t.path().join(files::BRAIN),
+        t.path().join(files::BRAIN_COPIES).join("1.2026-11-20.db"),
+    )
+    .unwrap();
+    assert!(t.holds("qzvx7word") && t.holds("vhk9title"));
+    let gone =
+        t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+            .unwrap();
+    assert!(!gone.log_kept);
+    assert!(!t.holds("qzvx7word"), "the words are still on disk");
+    assert!(!t.holds("vhk9title"), "the title is still on disk");
+    assert!(mirror_complete(t.dir.path()));
+    assert_eq!(t.texts("unrelated").len(), 1);
+}
+
+/// The process a cut delete runs in; it does nothing unless a test starts it.
+#[test]
+fn the_cut_delete_child() {
+    if let Ok(data) = std::env::var("BRAIN_TEST_FENCE_CRASH") {
+        let mut s = Sessions::open(Path::new(&data), at(28), "1").unwrap();
+        s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+            .unwrap();
+    }
+}
+
+/// Deletes `s1` from the store at `data` in a process that dies once `brain.db` has the fence.
+fn cut_delete(data: &Path) {
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["sessions::the_cut_delete_child", "--exact"])
+        .env("BRAIN_TEST_FENCE_CRASH", data)
+        .env("BRAIN_TEST_ABORT_AT", "fence-committed")
+        .status()
+        .unwrap();
+    assert!(!status.success(), "the child did not stop at the gate");
+}
+
+/// A fence that reached `brain.db` with no mirror written leaves the mirror marked incomplete,
+/// and the next open puts it right before anything is searched.
+#[test]
+fn a_cut_delete_is_finished_at_the_next_open() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    assert!(mirror_complete(t.dir.path()));
+    cut_delete(t.dir.path());
+    let data = t.path();
+    assert!(!mirror_complete(&data));
+    let again = Sessions::open(&data, at(28), "1").unwrap();
+    assert!(again.search("glaze", 10, false, None).unwrap().is_empty());
+    assert!(mirror_complete(&data));
+    assert_eq!(
+        count(
+            &data,
+            files::CACHE,
+            "SELECT count(*) FROM fence_session_tombstones WHERE kind = 'session'"
+        ),
+        1
+    );
+}
+
+const ASIDE: &str = "transcripts-set-aside-2026-11-20.db";
+
+/// `u1` of `s1` both set aside and held again, then deleted by a run cut short.
+fn cut_delete_over_a_set_aside_store() -> Store {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let aside = t.path().join(ASIDE);
+    t.s.set_aside(&aside).unwrap();
+    t.s.set_switch(Switch::On).unwrap();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    cut_delete(t.dir.path());
+    t
+}
+
+fn decline(data: &Path) -> anyhow::Result<()> {
+    let held = store::Store::open(data)?;
+    let name = Name::new("Sam Potter").unwrap();
+    note_decline(&held, &[name], Scope::Record, Source::Told, "", at(28))
+}
+
+/// A no heard after a cut delete does not mark as done the scrub that delete still owes.
+#[test]
+fn a_decline_after_a_cut_delete_leaves_the_scrub_owed() {
+    let t = cut_delete_over_a_set_aside_store();
+    decline(t.dir.path()).unwrap();
+    assert!(!mirror_complete(t.dir.path()));
+    Sessions::open(t.dir.path(), at(28), "1").unwrap();
+    assert_eq!(
+        count(&t.path(), ASIDE, "SELECT count(*) FROM session_exchanges"),
+        0
+    );
+}
+
+fn facts(data: &Path) -> i64 {
+    count(data, files::BRAIN, "SELECT count(*) FROM person_facts")
+}
+
+#[test]
+fn a_no_is_kept_while_the_cache_is_locked() {
+    let t = Store::new();
+    let data = t.path();
+    let held = sql(&data, files::CACHE);
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    decline(&data).unwrap();
+    assert_eq!(facts(&data), 1);
+    held.execute_batch("ROLLBACK").unwrap();
+    Sessions::open(&data, at(28), "1")
+        .unwrap()
+        .reconcile()
+        .unwrap();
+    assert_eq!(
+        count(
+            &data,
+            files::CACHE,
+            "SELECT count(*) FROM fence_declined_people"
+        ),
+        1
+    );
+}
+
+#[test]
+fn a_no_is_kept_over_a_cache_that_cannot_be_read() {
+    let t = Store::new();
+    let data = t.path();
+    drop(t.s);
+    for end in ["-wal", "-shm"] {
+        let _ = fs::remove_file(data.join(format!("{}{end}", files::CACHE)));
+    }
+    fs::write(
+        data.join(files::CACHE),
+        "not a database, but long enough to be read as one",
+    )
+    .unwrap();
+    decline(&data).unwrap();
+    assert_eq!(facts(&data), 1);
+}
+
+/// Whether `run`, started while `brain.db`'s write lock is held elsewhere, leaves the mirror's
+/// mark as it finds it until the lock is let go.
+fn waits_for_the_truth(data: &Path, run: impl FnOnce(&mut Sessions) + Send) {
+    let mut s = Sessions::open(data, at(28), "1").unwrap();
+    let before = mirror_complete(data);
+    let held = sql(data, files::BRAIN);
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(move || run(&mut s));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert_eq!(mirror_complete(data), before);
+        held.execute_batch("ROLLBACK").unwrap();
+        running.join().unwrap();
+    });
+}
+
+/// Unmarking before the lock is had leaves a gap in which a reconcile marks the old truth.
+#[test]
+fn a_fence_change_waits_before_it_unmarks() {
+    let t = Store::new();
+    waits_for_the_truth(t.dir.path(), |s| s.set_paused(true).unwrap());
+}
+
+#[test]
+fn a_reconcile_waits_for_a_fence_change() {
+    let t = Store::new();
+    let data = t.path();
+    // Opened before the mark goes, so the open does not mark it again.
+    let mut s = Sessions::open(&data, at(28), "1").unwrap();
+    let held = sql(&data, files::BRAIN);
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    sql(&data, files::CACHE)
+        .execute(
+            "DELETE FROM fence_meta WHERE key = 'fence_mirror_complete'",
+            [],
+        )
+        .unwrap();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(move || s.reconcile().unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!mirror_complete(&data));
+        held.execute_batch("ROLLBACK").unwrap();
+        running.join().unwrap();
+    });
+}
+
+/// A kept file the scrub fails on stops nothing else: the live words and their log go, and the
+/// mirror stays marked until the file can be done.
+#[test]
+fn a_kept_file_that_cannot_be_scrubbed_does_not_stop_a_delete() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "the qzvx7word shelf")]);
+    let archive = t.path().join(files::LEGACY_ARCHIVE);
+    fs::create_dir(&archive).unwrap();
+    let odd = archive.join("odd.db");
+    Connection::open(&odd)
+        .unwrap()
+        .execute_batch("CREATE TABLE exchanges(x); CREATE TABLE records(x)")
+        .unwrap();
+    // Another reader keeps the log from being dropped on close.
+    let _open = Sessions::open(t.dir.path(), at(28), "1").unwrap();
+    let gone =
+        t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+            .unwrap();
+    assert_eq!(gone.exchanges, 1);
+    assert!(!t.holds("qzvx7word"), "the words are still on disk");
+    assert!(!mirror_complete(t.dir.path()));
+    t.s.skip(Path::new("/work/shed")).unwrap();
+    fs::remove_file(&odd).unwrap();
+    t.s.reconcile().unwrap();
+    assert!(mirror_complete(t.dir.path()));
+}
+
+/// A copy of a session held only in a store set aside goes with the session it copied, and is
+/// not read again.
+#[test]
+fn a_delete_takes_a_fork_copy_set_aside_before() {
+    let mut t = Store::new();
+    t.take("fork.jsonl", vec![ex("u1", "s2", 20, "glaze shelf")]);
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let aside = t.path().join(ASIDE);
+    t.s.set_aside(&aside).unwrap();
+    t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+        .unwrap();
+    assert_eq!(
+        count(&t.path(), ASIDE, "SELECT count(*) FROM session_exchanges"),
+        0
+    );
+    t.s.set_switch(Switch::On).unwrap();
+    assert_eq!(
+        t.take("fork.jsonl", vec![ex("u1", "s2", 20, "glaze shelf")]),
+        Taken::Read {
+            stored: 0,
+            refused: 1
+        }
+    );
+}
+
+#[test]
+fn the_cut_set_aside_child() {
+    if let Ok(data) = std::env::var("BRAIN_TEST_ASIDE_CRASH") {
+        let data = Path::new(&data);
+        let mut s = Sessions::open(data, at(28), "1").unwrap();
+        s.set_aside(&data.join(ASIDE)).unwrap();
+    }
+}
+
+/// The copy is committed before the words are taken, so a cut leaves them in at least one of
+/// the two, and setting aside again finishes.
+#[test]
+fn a_set_aside_cut_after_the_copy_finishes_when_run_again() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["sessions::the_cut_set_aside_child", "--exact"])
+        .env("BRAIN_TEST_ASIDE_CRASH", t.path())
+        .env("BRAIN_TEST_ABORT_AT", "set-aside-copied")
+        .status()
+        .unwrap();
+    assert!(!status.success(), "the child did not stop at the gate");
+    let held = "SELECT count(*) FROM session_exchanges";
+    assert_eq!(count(&t.path(), files::CACHE, held), 1);
+    assert_eq!(count(&t.path(), ASIDE, held), 1);
+    let aside = t.path().join(ASIDE);
+    t.s.set_aside(&aside).unwrap();
+    assert_eq!(count(&t.path(), files::CACHE, held), 0);
+    assert_eq!(count(&t.path(), ASIDE, held), 1);
+}
+
+#[test]
+fn a_decline_reaches_the_mirror() {
+    let t = Store::new();
+    let data = t.path();
+    fs::write(data.join(files::BRAIN_MADE), "").unwrap();
+    let held = store::Store::open(&data).unwrap();
+    note_decline(
+        &held,
+        &[Name::new("Sam Potter").unwrap()],
+        Scope::Record,
+        Source::Told,
+        "",
+        at(28),
+    )
+    .unwrap();
+    for table in [
+        "fence_declined_people",
+        "fence_declined_person_names",
+        "fence_declined_person_facts",
+    ] {
+        assert_eq!(
+            count(
+                &data,
+                files::CACHE,
+                &format!("SELECT count(*) FROM {table}")
+            ),
+            1,
+            "{table}"
+        );
+    }
+    assert!(mirror_complete(&data));
+}
+
+#[test]
+fn reset_keeps_what_was_deleted() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]);
+    t.take("b.jsonl", vec![ex("u2", "s2", 20, "glaze kiln")]);
+    t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+        .unwrap();
+    t.s.skip(Path::new("/work/shed")).unwrap();
+    let aside = t.path().join("transcripts-set-aside-2026-11-28.db");
+    t.s.set_aside(&aside).unwrap();
+    assert_eq!(t.s.settings().unwrap().switch, Some(Switch::Off));
+    assert_eq!(t.s.counts().unwrap().exchanges, 0);
+    assert_eq!(t.s.skipped().unwrap(), [PathBuf::from("/work/shed")]);
+    assert_eq!(t.s.deleted_sessions().unwrap(), ["s1".to_string()].into());
+    assert_eq!(
+        count(
+            &t.path(),
+            "transcripts-set-aside-2026-11-28.db",
+            "SELECT count(*) FROM session_exchanges WHERE uuid = 'u2'"
+        ),
+        1
+    );
+    assert!(mirror_complete(&t.path()));
 }
 
 #[test]

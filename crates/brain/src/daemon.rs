@@ -830,7 +830,7 @@ fn serve(
             // taken from its window and not kept would be asked for again.
             if bridging.is_none() {
                 let said = hours
-                    .turn(dirs, clock.now(), asking.is_some() || trimmer.is_asking())
+                    .turn(dirs, asking.is_some() || trimmer.is_asking())
                     .err()
                     .map(|e| format!("{e:#}"));
                 if said.is_some() && said != hours_said {

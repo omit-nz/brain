@@ -7,7 +7,7 @@ mod source;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{BufReader, ErrorKind};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -15,13 +15,12 @@ use brain::brief::project_root;
 use brain::fence::{TITLE_CHARS, escape};
 pub use brain_index::sessions::{DAYS, Switch as Recorded, project_name, project_under};
 use brain_index::sessions::{
-    Deleted, Newer, Removed, Sessions, Settings, Switch, Taken, Which, day_of, under,
+    Deleted, Removed, Sessions, Settings, Switch, Taken, Which, day_of, under,
 };
 use brain_note::Vault;
 use brain_note::memory_trim::is_memory;
-use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, archive_name, is_link, rename_within, write_atomic};
+use brain_platform::fs::{Privacy, archive_name, is_link, write_atomic};
 use clap::{Args, Subcommand};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -41,8 +40,6 @@ pub const BATCH_BYTES: u64 = 8 * 1024 * 1024;
 /// in is known to other sessions, and a long one is not read whole on every pass. A half answer
 /// held is replaced when its exchange is read again.
 const AGAIN: SignedDuration = SignedDuration::from_secs(5 * 60);
-
-const STORE: &str = "transcripts.db";
 
 const BEST_EFFORT: &str = "A turn that looks like it holds a key is left out, but that check is \
                            best effort: it misses some keys, any written in plain prose among them.";
@@ -123,35 +120,20 @@ pub fn projects() -> anyhow::Result<PathBuf> {
 }
 
 pub fn open(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Sessions> {
-    let path = dirs.data.join(STORE);
-    Sessions::open(&path, now, env!("CARGO_PKG_VERSION"))
-        .with_context(|| format!("opening {}", path.display()))
+    Sessions::open(&dirs.data, now, env!("CARGO_PKG_VERSION")).context("opening past sessions")
 }
 
-/// The folders left out, of sessions and auto-memory alike. A store never made leaves nothing
-/// out, and is not made here.
+/// The folders left out, of sessions and auto-memory alike: none before a writer has made the
+/// record.
 pub fn left_out(dirs: &Dirs) -> anyhow::Result<Vec<PathBuf>> {
-    let path = dirs.data.join(STORE);
-    let store = Sessions::open_existing(&path, SystemClock.now(), env!("CARGO_PKG_VERSION"))
-        .with_context(|| format!("opening {}", path.display()))?;
-    match store {
-        Some(store) => store.skipped(),
-        None if path
-            .symlink_metadata()
-            .is_err_and(|e| e.kind() == ErrorKind::NotFound) =>
-        {
-            Ok(Vec::new())
-        }
-        None => bail!("{} is not a file brain can read", path.display()),
-    }
+    brain_index::sessions::skipped_in(&dirs.data).context("reading the folders left out")
 }
 
-/// The store, for where the person last typed: `None` while reading is off or paused, and when
-/// the store was never made, which this never makes.
+/// The store, for where the person last typed: `None` while reading is off or paused, and until
+/// the person has answered whether to read at all.
 pub fn typing(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Sessions>> {
-    let path = dirs.data.join(STORE);
-    let store = Sessions::open_existing(&path, now, env!("CARGO_PKG_VERSION"))
-        .with_context(|| format!("opening {}", path.display()))?;
+    let store = Sessions::open_existing(&dirs.data, now, env!("CARGO_PKG_VERSION"))
+        .context("opening past sessions")?;
     Ok(match store {
         Some(store) if reading(&store.settings()?) == "on" => Some(store),
         _ => None,
@@ -236,6 +218,8 @@ pub fn pass(
 ) -> anyhow::Result<Passed> {
     let mut store = open(dirs, now)?;
     store.prune(now)?;
+    // Each pass writes the copy of the fences again, for a change that could not reach it.
+    store.reconcile()?;
     let settings = store.settings()?;
     let mut out = Passed::default();
     // Whether or not reading is on: the file may be gone by the time it is.
@@ -407,13 +391,9 @@ impl Held {
     }
 }
 
-/// The line for a store that cannot be read. One a newer brain wrote is left where it is.
+/// The line for a store that cannot be read.
 pub fn unreadable(e: &anyhow::Error) -> String {
-    let aside = match e.downcast_ref::<Newer>() {
-        Some(_) => "",
-        None => "; `brain transcripts reset` sets it aside",
-    };
-    format!("sessions: unreadable ({e:#}){aside}")
+    format!("sessions: unreadable ({e:#})")
 }
 
 pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow::Result<()> {
@@ -736,12 +716,9 @@ fn preview(dirs: &Dirs, size: &str, all: &Deleted) -> anyhow::Result<String> {
     ))
 }
 
-/// What the switch is recorded as, opening no store that is not there.
-pub fn recorded(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Settings>> {
-    if !dirs.data.join(STORE).exists() {
-        return Ok(None);
-    }
-    Ok(Some(open(dirs, now)?.settings()?))
+/// What the switch is recorded as, making nothing before a writer has.
+pub fn recorded(dirs: &Dirs) -> anyhow::Result<Option<Settings>> {
+    brain_index::sessions::recorded(&dirs.data)
 }
 
 /// The folders sessions are read from, named for a person.
@@ -961,48 +938,27 @@ fn search(store: &Sessions, query: &str) -> anyhow::Result<String> {
     Ok(lines.join("\n"))
 }
 
-/// Moves the store aside, whole, and starts an empty one with reading recorded off.
+/// Moves what was said aside, to a store of its own, and records reading off.
 fn reset(dirs: &Dirs, now: Timestamp) -> anyhow::Result<()> {
-    if let Err(e) = open(dirs, now)
-        && e.downcast_ref::<Newer>().is_some()
-    {
-        return Err(e);
-    }
+    let mut store = open(dirs, now)?;
     let day = now.to_zoned(TimeZone::system()).date();
     let name = format!("transcripts-set-aside-{day}.db");
-    let aside = archive_name(&dirs.data, Path::new(&name), Path::new(""), |_| false);
-    let mut moved = false;
-    for end in ["", "-wal", "-shm"] {
-        let from = format!("{STORE}{end}");
-        if !dirs.data.join(&from).exists() {
-            continue;
-        }
-        let to = format!("{}{end}", aside.display());
-        rename_within(&dirs.data, Path::new(&from), Path::new(&to))
-            .with_context(|| format!("setting aside {}", dirs.data.join(&from).display()))?;
-        moved = true;
-    }
-    let mut store = open(dirs, now)?;
-    store.set_switch(Switch::Off)?;
-    let old = dirs.data.join(&aside);
-    let kept = match moved {
-        true => {
-            let carried = match store.take_over(&old) {
-                Ok(()) => "What was deleted stays deleted, and left out folders stay left out.",
-                Err(_) => {
-                    "What was deleted or left out could not be read from it, so it can be read \
-                     again once reading is on."
-                }
-            };
-            format!("the old store is at {}. {carried} ", old.display())
-        }
-        false => String::new(),
-    };
+    let aside = dirs.data.join(archive_name(
+        &dirs.data,
+        Path::new(&name),
+        Path::new(""),
+        |_| false,
+    ));
+    store
+        .set_aside(&aside)
+        .with_context(|| format!("setting aside {}", aside.display()))?;
     println!(
         "{}",
         terminal(&format!(
-            "{kept}A new store is in place and reading sessions is off; `brain transcripts on` \
-             reads them again."
+            "the old store is at {}. What was deleted stays deleted, and left out folders stay \
+             left out. A new store is in place and reading sessions is off; `brain transcripts on` \
+             reads them again.",
+            aside.display()
         ))
     );
     Ok(())
@@ -1027,6 +983,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let dirs = Dirs::from_home(dir.path());
             let now = SystemClock.now();
+            crate::usage::make(&dirs.data);
             open(&dirs, now).unwrap().set_switch(Switch::On).unwrap();
             Home { dir, dirs, now }
         }

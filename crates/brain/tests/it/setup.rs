@@ -1043,31 +1043,17 @@ fn the_setup_command_asks_about_sessions() {
 }
 
 #[test]
-fn setup_over_a_store_it_cannot_read_says_so_and_finishes() {
-    let h = Home::new();
-    let data = h.home.path().join("data");
-    brain_platform::fs::create_dir_private(&data).unwrap();
-    fs::write(data.join("transcripts.db"), "not a database".repeat(300)).unwrap();
-    // Guided asks nothing of a store it cannot read.
-    let said = ran(&h, &["--guided"], "Ann Example\n\n\n\n");
-    assert!(
-        !said.contains("Read past Claude Code, Codex and Antigravity sessions"),
-        "{said}"
-    );
-    assert!(said.contains("brain transcripts reset"), "{said}");
-    assert!(set_up(&h));
-}
-
-#[test]
 fn setup_says_when_what_it_left_out_may_stay_in_the_log() {
     let h = Home::new();
     said_in(&h, "s1", &work("kiln"));
     ran(&h, &["--me", "Ann Example"], "");
     h.run(&["transcripts", "run"]);
-    let held = rusqlite::Connection::open(h.home.path().join("data/transcripts.db")).unwrap();
+    let held = rusqlite::Connection::open(h.home.path().join("data/cache.db")).unwrap();
     held.execute_batch("BEGIN").unwrap();
-    held.query_row("SELECT count(*) FROM exchanges", [], |r| r.get::<_, i64>(0))
-        .unwrap();
+    held.query_row("SELECT count(*) FROM session_exchanges", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .unwrap();
     let said = ran(&h, &["--leave-out", &work("kiln")], "");
     assert!(said.contains("may stay in its log"), "{said}");
 }

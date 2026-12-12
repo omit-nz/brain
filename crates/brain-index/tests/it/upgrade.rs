@@ -1462,3 +1462,184 @@ fn an_unfinished_index_is_rebuilt_keeping_its_vectors() {
     upgrade(&f);
     assert_eq!(f.fts("alpha"), ["a.md"]);
 }
+
+/// A rebuilt cache carries what was said, but nothing `brain.db` has fenced since it was said:
+/// the old file still holds it.
+#[test]
+fn a_rebuilt_cache_keeps_the_sessions_and_nothing_deleted() {
+    use brain_index::sessions::{Exchange, Parsed, Sessions, Switch};
+
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    upgrade(&f);
+    let at = crate::now();
+    let said = |uuid: &str, cwd: &str, word: &str| Exchange {
+        uuid: uuid.into(),
+        records: vec![uuid.into()],
+        session: format!("s-{uuid}"),
+        cwd: Some(cwd.into()),
+        branch: None,
+        at,
+        until: at,
+        agent: false,
+        typed: false,
+        text: format!("glaze {word}"),
+        title: Some(format!("title {word}")),
+    };
+    let mut store = Sessions::open(f.data.path(), at, "1").unwrap();
+    store.set_switch(Switch::On).unwrap();
+    let parsed = Parsed {
+        exchanges: vec![
+            said("record", "/work/kiln", "qzvxrecord"),
+            said("session", "/work/kiln", "qzvxsession"),
+            said("days", "/work/attic", "qzvxdays"),
+            said("skip", "/work/shed", "qzvxskip"),
+            said("kept", "/work/kiln", "celadon"),
+            said("late", "/work/kiln", "qzvxlate"),
+        ],
+        titles: vec![("s-kept".into(), "Glazes".into(), 2)],
+        withheld: 0,
+        agents: false,
+    };
+    store
+        .take_file(Path::new("a.jsonl"), (1, 1), &parsed)
+        .unwrap();
+    drop(store);
+    // A fence written while no writer ran: the next start takes what it keeps out.
+    let brain = rusqlite::Connection::open(data_file(&f, files::BRAIN)).unwrap();
+    brain
+        .execute(
+            "INSERT INTO session_tombstones(kind, value, made) VALUES ('record', 'late', 1)",
+            [],
+        )
+        .unwrap();
+    drop(brain);
+    upgrade(&f);
+    let count = |sql: &str| -> i64 {
+        rusqlite::Connection::open(data_file(&f, files::CACHE))
+            .unwrap()
+            .query_row(sql, [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(
+        count("SELECT count(*) FROM session_exchanges WHERE uuid = 'late'"),
+        0
+    );
+    assert_eq!(count("SELECT count(*) FROM session_exchanges"), 5);
+    let day = brain_index::sessions::day_of(at).to_string();
+    let brain = rusqlite::Connection::open(data_file(&f, files::BRAIN)).unwrap();
+    brain
+        .execute_batch(&format!(
+            "INSERT INTO session_tombstones(kind, value, last, folder, made) VALUES
+                 ('record', 'record', '', '', 1), ('session', 's-session', '', '', 1),
+                 ('days', '{day}', '{day}', '/work/attic', 1);
+             INSERT INTO session_skips(folder) VALUES ('/work/shed');"
+        ))
+        .unwrap();
+    drop(brain);
+    f.sql()
+        .execute("DELETE FROM meta WHERE key = 'index_ready'", [])
+        .unwrap();
+    upgrade(&f);
+
+    let cache = rusqlite::Connection::open(data_file(&f, files::CACHE)).unwrap();
+    let column = |sql: &str| -> Vec<String> {
+        let mut st = cache.prepare(sql).unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(column("SELECT uuid FROM session_exchanges"), ["kept"]);
+    assert_eq!(column("SELECT record FROM session_records"), ["kept"]);
+    assert_eq!(column("SELECT session FROM session_seen"), ["s-kept"]);
+    assert_eq!(column("SELECT title FROM session_titles"), ["Glazes"]);
+    assert_eq!(column("SELECT file FROM session_reads"), ["a.jsonl"]);
+    assert_eq!(
+        column("SELECT text FROM session_exchanges_fts WHERE session_exchanges_fts MATCH 'glaze'"),
+        ["glaze celadon"]
+    );
+    assert_eq!(
+        column("SELECT value FROM fence_meta WHERE key = 'fence_mirror_complete'"),
+        ["1"]
+    );
+    assert_eq!(
+        column("SELECT folder FROM fence_session_skips"),
+        ["/work/shed"]
+    );
+    drop(cache);
+    let bytes = fs::read(data_file(&f, files::CACHE)).unwrap();
+    for word in [
+        "qzvxrecord",
+        "qzvxsession",
+        "qzvxdays",
+        "qzvxskip",
+        "qzvxlate",
+    ] {
+        assert!(
+            !bytes.windows(word.len()).any(|w| w == word.as_bytes()),
+            "{word}"
+        );
+    }
+
+    // A cache made before sessions lived there starts all the same.
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", data_file(&f, files::CACHE).display()));
+    }
+    drop(
+        db::open(
+            &data_file(&f, files::CACHE),
+            db::INDEX_MIGRATIONS,
+            db::Durability::Normal,
+        )
+        .unwrap(),
+    );
+    upgrade(&f);
+    assert_eq!(f.fts("alpha"), ["a.md"]);
+}
+
+/// A rebuild does not mark as done the scrub a cut delete still owes a store set aside, and a
+/// kept file that cannot be scrubbed does not stop the start.
+#[test]
+fn a_rebuild_scrubs_what_is_set_aside_before_marking_the_mirror() {
+    use brain_index::sessions::{CACHE_SESSIONS_MIGRATIONS, Sessions};
+
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    upgrade(&f);
+    let aside = data_file(&f, "transcripts-set-aside-2026-11-20.db");
+    drop(db::open(&aside, CACHE_SESSIONS_MIGRATIONS, db::Durability::Full).unwrap());
+    rusqlite::Connection::open(&aside)
+        .unwrap()
+        .execute(
+            "INSERT INTO session_exchanges(uuid, session, at, until, agent, typed, text)
+             VALUES ('u1', 's1', 1, 1, 0, 0, 'glaze shelf')",
+            [],
+        )
+        .unwrap();
+    rusqlite::Connection::open(data_file(&f, files::BRAIN))
+        .unwrap()
+        .execute(
+            "INSERT INTO session_tombstones(kind, value, made) VALUES ('session', 's1', 1)",
+            [],
+        )
+        .unwrap();
+    let archive = data_file(&f, files::LEGACY_ARCHIVE);
+    fs::create_dir(&archive).unwrap();
+    let odd = archive.join("odd.db");
+    rusqlite::Connection::open(&odd)
+        .unwrap()
+        .execute_batch("CREATE TABLE exchanges(x); CREATE TABLE records(x)")
+        .unwrap();
+    f.sql()
+        .execute("DELETE FROM meta WHERE key = 'index_ready'", [])
+        .unwrap();
+    upgrade(&f);
+    fs::remove_file(&odd).unwrap();
+    Sessions::open(f.data.path(), crate::now(), "1").unwrap();
+    let held: i64 = rusqlite::Connection::open(&aside)
+        .unwrap()
+        .query_row("SELECT count(*) FROM session_exchanges", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held, 0);
+}

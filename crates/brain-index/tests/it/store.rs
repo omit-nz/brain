@@ -3223,3 +3223,27 @@ fn the_narrow_indexes_are_made() {
         .collect();
     assert_eq!(names, ["notes_file", "notes_here_path"]);
 }
+
+/// A pass reads the vault's row and then writes it: had as a reader first, that write is refused
+/// at once when another holds `brain.db`. And it takes no lock of `cache.db` while it waits, since
+/// past sessions hold `brain.db` first and then write `cache.db`.
+#[test]
+fn a_pass_waits_for_another_writer() {
+    let f = Fixture::new();
+    f.put("a.md", "the gate code\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let other = rusqlite::Connection::open(f.data.path().join(brain_index::files::BRAIN)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let cache = rusqlite::Connection::open(f.data.path().join(brain_index::files::CACHE)).unwrap();
+    cache
+        .busy_timeout(std::time::Duration::from_millis(200))
+        .unwrap();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        cache.execute_batch("BEGIN IMMEDIATE; COMMIT").unwrap();
+        other.execute_batch("COMMIT").unwrap();
+    });
+    f.pass(&mut idx);
+    writer.join().unwrap();
+}

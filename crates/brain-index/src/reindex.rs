@@ -599,6 +599,9 @@ impl Index {
     /// record of another vault is never walked here, so never marked gone.
     fn vault_row(&mut self, root: &Path) -> anyhow::Result<(String, i64)> {
         let tx = self.conn.transaction()?;
+        // Read and then written: `brain.db`'s write is had first, so another writer is waited
+        // for. Not `cache.db`'s too, which past sessions take after `brain.db`'s.
+        tx.execute("UPDATE store.vaults SET id = id WHERE 0", [])?;
         let mut remark = None;
         let vault = match vaults::look(&tx, "store", root)? {
             Recognised::Known(id) => id,

@@ -147,6 +147,8 @@ pub fn ready_with(
         up.get_or_insert_with(Upgraded::default).vectors_kept =
             build_index(data, vault, now, &cache[1..], extra_cache)?;
     }
+    // What was fenced while no writer ran, by a run cut short or during a rebuild.
+    sessions::Sessions::open(data, now, env!("CARGO_PKG_VERSION"))?.recheck()?;
     // The folder's mark, once the store has its name: a vault with none is marked from its row.
     mark_unmarked(data, vault)?;
     // U4. Best effort: on Windows a release before the store that still has it open keeps it.
@@ -439,7 +441,25 @@ fn build_index(
         for carry in folds.iter().filter_map(|f| f.carry_on_rebuild) {
             carry(&from, &idx.conn)?;
         }
+        if db::has_table(&from, "session_exchanges")? {
+            // A step added since the old file was written is run on it first.
+            drop(db::open(
+                &data.join(files::CACHE),
+                sessions::CACHE_SESSIONS_MIGRATIONS,
+                Durability::Normal,
+            )?);
+            sessions::carry(&idx.conn, &data.join(files::CACHE))?;
+        }
     }
+    // What `brain.db` fences goes before the new file has its name.
+    let truth = db::open_current(
+        &data.join(files::BRAIN),
+        sessions::BRAIN_SESSIONS_MIGRATIONS,
+        Durability::Full,
+        std::time::Duration::from_millis(db::BUSY_MS),
+    )?;
+    sessions::mirror(&mut idx.conn, &truth, true)?;
+    drop(truth);
     if let Some(model) = model {
         idx.take_vectors(data, &model)?;
     }

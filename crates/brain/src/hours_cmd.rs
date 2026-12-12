@@ -32,15 +32,15 @@ pub fn question(sessions_on: bool) -> String {
     }
 }
 
-fn sessions_on(dirs: &Dirs, now: Timestamp) -> bool {
+fn sessions_on(dirs: &Dirs) -> bool {
     matches!(
-        sessions::recorded(dirs, now),
+        sessions::recorded(dirs),
         Ok(Some(s)) if s.switch == Some(brain_index::sessions::Switch::On) && !s.paused
     )
 }
 
 /// `brain hours on`: the window, here and now; only a yes turns hours on.
-pub fn on(dirs: &Dirs, now: Timestamp) -> anyhow::Result<String> {
+pub fn on(dirs: &Dirs) -> anyhow::Result<String> {
     let hours = Hours::open(&dirs.data)?;
     if hours.is_on()? {
         return Ok("hours: on".into());
@@ -49,7 +49,7 @@ pub fn on(dirs: &Dirs, now: Timestamp) -> anyhow::Result<String> {
         dialog::can_ask(),
         "hours turn on only with the person's yes in a window, and this computer cannot open one"
     );
-    let text = question(sessions_on(dirs, now));
+    let text = question(sessions_on(dirs));
     let answer = dialog::ask(&Ask::Confirm {
         title: TITLE,
         text: &text,
@@ -300,12 +300,7 @@ impl Turn {
     /// Takes the open window's answer, or opens the next one: a reviewed week asked to be opened
     /// again first, then the switch when it was never answered and there is something to count
     /// from. Opens nothing while `another_window` is open.
-    pub fn turn(
-        &mut self,
-        dirs: &Dirs,
-        now: Timestamp,
-        another_window: bool,
-    ) -> anyhow::Result<()> {
+    pub fn turn(&mut self, dirs: &Dirs, another_window: bool) -> anyhow::Result<()> {
         let source = Config::load(dirs)?
             .hours
             .old_capture
@@ -343,7 +338,7 @@ impl Turn {
         let (asked, text, yes) = if let Some(week) = hours.reopen_waiting()? {
             (Asked::Reopen(week), reopen_question(week), "Open it")
         } else if source && hours.switch()? == Switch::Unasked {
-            (Asked::Switch, question(sessions_on(dirs, now)), YES)
+            (Asked::Switch, question(sessions_on(dirs)), YES)
         } else {
             return Ok(());
         };
@@ -392,9 +387,7 @@ mod tests {
     #[test]
     fn a_turn_before_brain_made_says_nothing_and_makes_nothing() {
         let (_dir, dirs) = home();
-        Turn::default()
-            .turn(&dirs, Timestamp::UNIX_EPOCH, false)
-            .unwrap();
+        Turn::default().turn(&dirs, false).unwrap();
         assert!(!dirs.data.join(files::BRAIN).exists());
     }
 }

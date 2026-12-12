@@ -175,6 +175,7 @@ pub(crate) fn gone(conn: &Connection, notes: &str) -> anyhow::Result<Vec<Gone>> 
 
 pub struct Store {
     pub(crate) conn: Connection,
+    pub(crate) data: PathBuf,
 }
 
 impl Store {
@@ -186,7 +187,10 @@ impl Store {
         }
         let conn = db::open_existing(&data.join(files::BRAIN), MIGRATIONS, Durability::Full)?
             .ok_or(Updating)?;
-        Ok(Store { conn })
+        Ok(Store {
+            conn,
+            data: data.to_path_buf(),
+        })
     }
 
     /// The store as it is, for a caller that must neither make nor migrate it and cannot wait
@@ -197,7 +201,10 @@ impl Store {
             return Err(Updating.into());
         }
         let conn = db::open_current(&data.join(files::BRAIN), MIGRATIONS, Durability::Full, busy)?;
-        Ok(Store { conn })
+        Ok(Store {
+            conn,
+            data: data.to_path_buf(),
+        })
     }
 
     /// SQLite's `synchronous` on this connection: 2 is a sync at every commit.
