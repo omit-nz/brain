@@ -34,6 +34,10 @@ pub fn git(path: &OsStr, dir: &Path) -> Command {
         "submodule.recurse=false",
         "-c",
         "core.untrackedCache=false",
+        // Plain ref files, which the quarantine reads, whatever the person's default is; a git
+        // that does not know the key ignores it.
+        "-c",
+        "init.defaultRefFormat=files",
     ]);
     for (key, _) in std::env::vars_os() {
         if key.to_str().is_some_and(brain_key) {
@@ -271,7 +275,6 @@ impl Ready {
                 &"--local",
                 &"--no-hardlinks",
                 &"--no-checkout",
-                &"--ref-format=files",
                 &"--origin",
                 &"origin",
                 top,
