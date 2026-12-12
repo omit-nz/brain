@@ -22,7 +22,7 @@ For power users and scripts. Nobody needs one to use brain day to day.
 - `brain import learning-loop`: copy another brain's notes in. A copy gets no review date until you say it is still true: then brain asks again in 90 days, or `[review] days` in `config.toml` (7 to 365).
 - `brain import clear-review-dates --imported-on <day>`: take out the review dates 0.2.5 and earlier stamped on what they imported. It only lists them until `--apply`. A date you confirmed stays.
 - `brain room post`, `brain room new`, `brain room read`, `brain room list`: leave and read messages between sessions, and `brain room watch` hears a room live.
-- `brain owners` (from the next release): the rooms' owners with their last runs, and every copy their runs work in, with its size and whether it holds commits your repository lacks. It says so when owners are off. `brain owner-run` is the run itself, which brain starts; you never type it. See [rooms](rooms.md#owners).
+- `brain owners` (from the next release): the rooms' owners with their last runs, and every copy a run left behind, with its size and whether its room's owner is still current. It says so when owners are off. `brain owner-run` is the run itself, which brain starts; you never type it. See [rooms](rooms.md#owners).
 - `brain clients`, `brain clients add`, `brain clients domain`, `brain clients contact`, `brain clients project`, `brain clients sign`, `brain clients list`: the clients hours are placed on, and how their work is told apart.
 - `brain clients remove`: take a client off the list.
 - `brain clients import-old`: add the clients in a client file an earlier app on this computer kept.

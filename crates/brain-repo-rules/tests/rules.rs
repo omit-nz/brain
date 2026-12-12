@@ -339,7 +339,7 @@ fn rust_files(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
 /// The files that name `CLAUDE.md`, exactly as written: brain reaches an AI tool through its MCP
 /// door and its own `claude mcp` command, never by writing the person's instructions file. Naming
 /// the file is the proxy for writing it; a path built from pieces would slip past, and review
-/// catches that. The owners' protected list names it so a run's change to it is undone, and is
+/// catches that. The owners' protected list names it so a run that changes it is blocked, and is
 /// never a writer of it, so that one file is let through by name.
 fn naming_claude_md(files: &[(PathBuf, String)]) -> Vec<String> {
     files

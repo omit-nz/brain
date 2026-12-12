@@ -135,7 +135,7 @@ pub fn window(d: &Declaration) -> (&'static str, String, &'static str) {
         "Let brain start this when a post lands in {room}? {} in {:?}, with {}. It reads the \
          room's posts and sends them to the model it runs, and it loads that folder's own agent \
          settings. It edits and commits only on branch owner/{room} in its own copy, never pushes \
-         or merges, and its changes to protected files are undone.",
+         or merges, and a run that changes a protected file brings none of its commits back.",
         start.join(" "),
         d.folder,
         env.join(", "),

@@ -697,7 +697,7 @@ mod run {
         assert!(
             text.ends_with(
                 "It edits and commits only on branch owner/app in its own copy, never pushes or \
-                 merges, and its changes to protected files are undone."
+                 merges, and a run that changes a protected file brings none of its commits back."
             ),
             "{text}"
         );
