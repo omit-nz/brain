@@ -433,21 +433,26 @@ fn an_empty_post_is_read_again_once_written() {
 }
 
 /// A room made between the watch looking for it and the folder above it being watched has no event
-/// to announce it. The gap is held open here: the rooms folder comes, and the room and its post
-/// are made inside the arming it sets off; the post's later words must still wake the watch.
+/// to announce it. The gap is held open here: the rooms folder, the room and its post are made
+/// while the first arming waits, so only the look after the vault is watched can find them; the
+/// post's later words must still wake the watch.
 #[test]
 fn a_room_made_while_its_folder_is_being_armed_is_heard() {
     let h = home();
     let rooms = h.vault.path().join("rooms");
     let _ = fs::remove_dir_all(&rooms);
+    let squad = rooms.join("squads");
+    let made = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        fs::create_dir_all(&squad).unwrap();
+        fs::write(squad.join("20260101T000001Z-late.md"), b"").unwrap();
+    });
     let w = Watch::start(
         &h,
         &["--as", "reader"],
         &[("BRAIN_TEST_ARM_GAP_MS", "3000")],
     );
-    fs::create_dir_all(&rooms).unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    put(&h, "20260101T000001Z-late.md", b"");
+    made.join().unwrap();
     // Past the arming, which reads the post empty and already settled, so nothing re-reads soon.
     std::thread::sleep(Duration::from_secs(5));
     put(&h, "20260101T000001Z-late.md", b"late words\n");
