@@ -912,11 +912,11 @@ fn open_descriptors(pid: u32) -> usize {
         .count()
 }
 
+/// The descriptors a listener of `count` followed rooms holds once each room's first read is done.
 #[cfg(unix)]
-#[test]
-fn a_listener_of_many_rooms_keeps_open_descriptors_bounded() {
+fn descriptors_of_a_listener_of(count: usize) -> usize {
     let h = home();
-    let rooms: Vec<String> = (0..40).map(|i| format!("room-{i:02}")).collect();
+    let rooms: Vec<String> = (0..count).map(|i| format!("room-{i:02}")).collect();
     let all: Vec<_> = rooms
         .iter()
         .map(|r| json!({"kind": "room", "room": r, "as": "lane", "named": false}))
@@ -928,11 +928,23 @@ fn a_listener_of_many_rooms_keeps_open_descriptors_bounded() {
     }
     let l = Listener::start(&h, Some("s1"), &[]);
     // Each room's first read is done, and its descriptors closed, once its line is.
-    for _ in 0..40 {
+    for _ in 0..count {
         assert!(l.next(BOUND).is_some());
     }
-    let fds = open_descriptors(l.child.id());
-    assert!(fds > 0 && fds < 30, "{fds} descriptors open");
+    open_descriptors(l.child.id())
+}
+
+/// What a listener holds does not grow with its rooms: a watch of each room's folder would add
+/// one descriptor each. The few it holds either way differ by platform and runner.
+#[cfg(unix)]
+#[test]
+fn a_listener_of_many_rooms_keeps_open_descriptors_bounded() {
+    let few = descriptors_of_a_listener_of(2);
+    let many = descriptors_of_a_listener_of(40);
+    assert!(
+        few > 0 && many <= few + 8,
+        "{few} for 2 rooms, {many} for 40"
+    );
 }
 
 #[cfg(unix)]
