@@ -25,7 +25,11 @@ fn home() -> Home {
 fn slips_room(h: &Home, room: &str) {
     let path = h.home.path().join("config/config.toml");
     let config = fs::read_to_string(&path).unwrap();
-    fs::write(&path, format!("{config}\n[rooms]\nslips = \"{room}\"\n")).unwrap();
+    fs::write(
+        &path,
+        format!("{config}\n[rooms]\nunread_asks = \"{room}\"\n"),
+    )
+    .unwrap();
 }
 
 fn at(h: &Home, now: &str, args: &[&str]) -> String {
@@ -61,7 +65,7 @@ fn ask(h: &Home, now: &str, text: &str) -> String {
 }
 
 fn tick(h: &Home, now: &str) -> String {
-    at(h, now, &["slips", "tick"])
+    at(h, now, &["unread-asks", "tick"])
 }
 
 /// The posts in `room`, as text, oldest first.
@@ -104,18 +108,24 @@ fn two_unshown_asks_raise_two_slips_after_two_hours() {
     let h = home();
     slips_room(&h, "slips-inbox");
     two_asks(&h);
-    assert_eq!(tick(&h, "2026-12-06T06:52:36Z").trim(), "0 slips posted");
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "2 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T06:52:36Z").trim(),
+        "0 unread asks posted"
+    );
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "2 unread asks posted"
+    );
     let slips = slips_in(&h, "slips-inbox");
     assert_eq!(slips.len(), 2, "{slips:?}");
     for s in &slips {
         assert!(s.contains("author: brain"), "{s}");
         assert!(s.contains("owes: ana"), "{s}");
         assert!(
-            s.contains("Slip: bo [c4e2a9] asked ana in lane-bo at 2026-12-06T05:1"),
+            s.contains("Unread ask: bo [c4e2a9] asked ana in lane-bo at 2026-12-06T05:1"),
             "{s}"
         );
-        assert!(s.contains("and ana has not been shown it."), "{s}");
+        assert!(s.contains("and ana has not seen it yet."), "{s}");
         assert!(s.contains("Post: rooms/lane-bo/"), "{s}");
     }
     assert!(slips[1].contains("the spring catalogue laid out for print. Post:"));
@@ -127,12 +137,18 @@ fn a_slip_is_posted_once_across_two_ticks_and_a_crash() {
     slips_room(&h, "slips-inbox");
     two_asks(&h);
     tick(&h, "2026-12-06T07:24:36Z");
-    assert_eq!(tick(&h, "2026-12-06T07:34:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:34:36Z").trim(),
+        "0 unread asks posted"
+    );
     assert_eq!(slips_in(&h, "slips-inbox").len(), 2);
     // A crash after posting and before marking leaves the rows unposted.
     let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
     assert_eq!(db.execute("UPDATE slips SET posted = NULL", []).unwrap(), 2);
-    assert_eq!(tick(&h, "2026-12-06T07:44:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:44:36Z").trim(),
+        "0 unread asks posted"
+    );
     assert_eq!(slips_in(&h, "slips-inbox").len(), 2);
     let unmarked: i64 = db
         .query_row("SELECT count(*) FROM slips WHERE posted IS NULL", [], |r| {
@@ -149,12 +165,18 @@ fn asks_before_the_first_tick_are_never_raised() {
     reads(&h, "lane-ana", "ana", ANA_READ);
     ask(&h, FIRST, "For ana, from bo: the export is in.");
     ask(&h, SECOND, "For ana: one more.");
-    assert_eq!(tick(&h, "2026-12-06T07:52:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:52:36Z").trim(),
+        "0 unread asks posted"
+    );
     // Ana moves on to another room, and bo asks again.
     reads(&h, "elsewhere", "ana", "2026-12-06T07:57:36Z");
     let later = ask(&h, "2026-12-06T08:02:36Z", "For ana: a later ask.");
     assert!(later.contains("copied to elsewhere"), "{later}");
-    assert_eq!(tick(&h, "2026-12-06T10:12:36Z").trim(), "1 slip posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T10:12:36Z").trim(),
+        "1 unread ask posted"
+    );
     let slips = slips_in(&h, "slips-inbox");
     assert_eq!(slips.len(), 1);
     assert!(slips[0].contains("For ana: a later ask."), "{}", slips[0]);
@@ -167,7 +189,10 @@ fn with_no_slips_room_a_slip_goes_to_the_askers_room() {
     reads(&h, "lane-ana", "ana", ANA_READ);
     reads(&h, "bo-home", "bo [c4e2a9]", "2026-12-06T05:02:36Z");
     ask(&h, FIRST, "For ana, from bo: the export is in.");
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "1 unread ask posted"
+    );
     assert_eq!(slips_in(&h, "bo-home").len(), 1);
     assert!(slips_in(&h, "lane-bo").is_empty());
 }
@@ -178,7 +203,10 @@ fn with_no_room_for_the_asker_a_slip_goes_to_the_asks_room() {
     tick(&h, START);
     reads(&h, "lane-ana", "ana", ANA_READ);
     ask(&h, FIRST, "For ana, from bo: the export is in.");
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "1 unread ask posted"
+    );
     assert_eq!(slips_in(&h, "lane-bo").len(), 1);
 }
 
@@ -195,8 +223,14 @@ fn at_most_ten_slips_a_tick() {
             &format!("For ana: ask {i}."),
         );
     }
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "10 slips posted");
-    assert_eq!(tick(&h, "2026-12-06T07:34:36Z").trim(), "2 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "10 unread asks posted"
+    );
+    assert_eq!(
+        tick(&h, "2026-12-06T07:34:36Z").trim(),
+        "2 unread asks posted"
+    );
     assert_eq!(slips_in(&h, "slips-inbox").len(), 12);
 }
 
@@ -208,17 +242,17 @@ fn a_slips_room_that_is_no_room_name_is_said_and_stops_nothing_else() {
         two_asks(&h);
         let status = h.run(&["status"]);
         assert!(
-            status.contains(&format!("[rooms] slips = \"{name}\" is no room name")),
+            status.contains(&format!("[rooms] unread_asks = \"{name}\" is no room name")),
             "{status}"
         );
         let out = h
             .brain()
-            .args(["--now", "2026-12-06T07:32:00Z", "slips", "tick"])
+            .args(["--now", "2026-12-06T07:32:00Z", "unread-asks", "tick"])
             .output()
             .unwrap();
         assert_eq!(
             String::from_utf8_lossy(&out.stdout).trim(),
-            "0 slips posted"
+            "0 unread asks posted"
         );
         // Said once by status, not once a slip a tick.
         let err = String::from_utf8_lossy(&out.stderr);
@@ -239,13 +273,19 @@ fn a_slip_held_back_by_the_cap_and_shown_since_is_not_posted() {
             &format!("For ana: ask {i}."),
         );
     }
-    assert_eq!(tick(&h, "2026-12-06T07:32:00Z").trim(), "10 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:32:00Z").trim(),
+        "10 unread asks posted"
+    );
     at(
         &h,
         "2026-12-06T07:35:00Z",
         &["room", "new", "--room", "lane-ana", "--as", "ana"],
     );
-    assert_eq!(tick(&h, "2026-12-06T07:42:00Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:42:00Z").trim(),
+        "0 unread asks posted"
+    );
 }
 
 #[test]
@@ -260,7 +300,7 @@ fn a_reported_slip_does_not_stop_the_daemons() {
         &h,
         "2026-12-06T05:52:36Z",
         &[
-            "slips",
+            "unread-asks",
             "report",
             "--room",
             "lane-bo",
@@ -272,9 +312,12 @@ fn a_reported_slip_does_not_stop_the_daemons() {
             "no word yet",
         ],
     );
-    assert_eq!(said.trim(), "slip 1");
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
-    let listed = h.run(&["slips"]);
+    assert_eq!(said.trim(), "unread ask 1");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "1 unread ask posted"
+    );
+    let listed = h.run(&["unread-asks"]);
     let lines: Vec<&str> = listed.lines().collect();
     assert_eq!(lines.len(), 2, "{listed}");
     assert!(
@@ -295,9 +338,12 @@ fn a_shadow_slip_is_listed_and_never_posted() {
         "2026-12-06T05:22:36Z",
         &["room", "new", "--room", "lane-ana", "--as", "ana"],
     );
-    assert_eq!(tick(&h, "2026-12-06T17:52:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T17:52:36Z").trim(),
+        "0 unread asks posted"
+    );
     assert!(slips_in(&h, "slips-inbox").is_empty());
-    let listed = h.run(&["slips"]);
+    let listed = h.run(&["unread-asks"]);
     assert_eq!(
         listed.matches("unanswered (shadow, not posted)").count(),
         2,
@@ -314,11 +360,11 @@ fn slip_cases_into_a_file_add_each_once() {
     let file = h.user.path().join("slips.jsonl");
     let into = file.to_str().unwrap();
     assert_eq!(
-        h.run(&["slips", "cases", "--into", into]).trim(),
+        h.run(&["unread-asks", "cases", "--into", into]).trim(),
         format!("added 2 cases to {into}")
     );
     assert_eq!(
-        h.run(&["slips", "cases", "--into", into]).trim(),
+        h.run(&["unread-asks", "cases", "--into", into]).trim(),
         format!("added 0 cases to {into}")
     );
     let text = fs::read_to_string(&file).unwrap();
@@ -353,12 +399,18 @@ fn a_slip_posted_before_a_crash_is_not_posted_again_after_its_asker_moves() {
     reads(&h, "lane-ana", "ana", ANA_READ);
     reads(&h, "bo-home", "bo [c4e2a9]", "2026-12-06T05:02:36Z");
     ask(&h, FIRST, "For ana, from bo: the export is in.");
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "1 unread ask posted"
+    );
     let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
     assert_eq!(db.execute("UPDATE slips SET posted = NULL", []).unwrap(), 1);
     // Bo now reads another room, which would be the slips room for a slip not yet posted.
     reads(&h, "bo-two", "bo [c4e2a9]", "2026-12-06T07:27:36Z");
-    assert_eq!(tick(&h, "2026-12-06T07:34:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:34:36Z").trim(),
+        "0 unread asks posted"
+    );
     assert_eq!(slips_in(&h, "bo-home").len(), 1);
     assert!(slips_in(&h, "bo-two").is_empty());
 }
@@ -370,10 +422,16 @@ fn a_slip_posted_in_the_ask_room_before_a_crash_is_not_posted_again() {
     reads(&h, "lane-ana", "ana", ANA_READ);
     // Bo reads no room, so the slip goes to the room it asked in.
     ask(&h, FIRST, "For ana, from bo: the export is in.");
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "1 unread ask posted"
+    );
     let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
     assert_eq!(db.execute("UPDATE slips SET posted = NULL", []).unwrap(), 1);
-    assert_eq!(tick(&h, "2026-12-06T07:34:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:34:36Z").trim(),
+        "0 unread asks posted"
+    );
     assert_eq!(slips_in(&h, "lane-bo").len(), 1);
 }
 
@@ -386,7 +444,10 @@ fn a_slip_never_makes_the_askers_removed_room_again() {
     ask(&h, FIRST, "For ana, from bo: the export is in.");
     let gone = h.vault.path().join("rooms/bo-home");
     fs::remove_dir_all(&gone).unwrap();
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "1 unread ask posted"
+    );
     assert!(!gone.exists(), "the slip made bo-home again");
     assert_eq!(slips_in(&h, "lane-bo").len(), 1);
 }
@@ -403,14 +464,14 @@ fn one_unreadable_room_stops_no_other_slip() {
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
     let out = h
         .brain()
-        .args(["--now", "2026-12-06T07:24:36Z", "slips", "tick"])
+        .args(["--now", "2026-12-06T07:24:36Z", "unread-asks", "tick"])
         .output()
         .unwrap();
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
     assert_eq!(
         said.trim(),
-        "2 slips posted",
+        "2 unread asks posted",
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
@@ -440,7 +501,10 @@ fn an_unreadable_room_of_the_askers_holds_up_no_slip() {
     reads(&h, "bo-old", "bo [c4e2a9]", ANA_READ);
     two_asks(&h);
     let _shut = shut(&h, "bo-old");
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "2 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "2 unread asks posted"
+    );
 }
 
 /// Slips that cannot be posted take none of the tick's posts from the ones that can.
@@ -469,7 +533,10 @@ fn slips_that_fail_to_post_use_up_no_cap() {
         ],
     );
     let _shut = shut(&h, "bo-home");
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "1 unread ask posted"
+    );
 }
 
 #[cfg(unix)]
@@ -480,7 +547,7 @@ fn cases_pass_over_a_room_they_cannot_read() {
     two_asks(&h);
     tick(&h, "2026-12-06T07:24:36Z");
     let _shut = shut(&h, "lane-shut");
-    assert_eq!(h.run(&["slips", "cases"]).lines().count(), 2);
+    assert_eq!(h.run(&["unread-asks", "cases"]).lines().count(), 2);
 }
 
 /// A titled ask is replayed from its first line, which the title does not hold.
@@ -505,7 +572,8 @@ fn a_case_holds_the_asks_first_line() {
         ],
     );
     tick(&h, "2026-12-06T07:24:36Z");
-    let case: serde_json::Value = serde_json::from_str(h.run(&["slips", "cases"]).trim()).unwrap();
+    let case: serde_json::Value =
+        serde_json::from_str(h.run(&["unread-asks", "cases"]).trim()).unwrap();
     assert_eq!(case["ask"]["first"], "For ana: the export is in.");
     assert_eq!(case["copies"][0]["first"], "For ana: the export is in.");
 }
@@ -528,7 +596,7 @@ fn a_report_owed_by_no_name_is_refused() {
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
-    assert!(!h.run(&["slips"]).contains("reported"));
+    assert!(!h.run(&["unread-asks"]).contains("reported"));
 }
 
 /// ana is shown both copies in lane-ana, where brain delivered them.
@@ -539,7 +607,10 @@ fn shown_both(h: &Home) {
         "2026-12-06T05:22:36Z",
         &["room", "new", "--room", "lane-ana", "--as", "ana"],
     );
-    assert_eq!(tick(h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(h, "2026-12-06T07:24:36Z").trim(),
+        "0 unread asks posted"
+    );
 }
 
 #[test]
@@ -547,7 +618,10 @@ fn an_ask_shown_in_a_room_since_removed_stays_shown() {
     let h = home();
     shown_both(&h);
     fs::remove_dir_all(h.vault.path().join("rooms/lane-ana")).unwrap();
-    assert_eq!(tick(&h, "2026-12-06T07:34:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:34:36Z").trim(),
+        "0 unread asks posted"
+    );
 }
 
 #[cfg(unix)]
@@ -556,7 +630,10 @@ fn an_ask_shown_in_a_room_now_unreadable_stays_shown() {
     let h = home();
     shown_both(&h);
     let _shut = shut(&h, "lane-ana");
-    assert_eq!(tick(&h, "2026-12-06T07:34:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:34:36Z").trim(),
+        "0 unread asks posted"
+    );
 }
 
 /// The room a slip went to before a crash cannot be looked in, so brain waits rather than post
@@ -569,15 +646,24 @@ fn a_slip_that_may_be_posted_already_waits_for_its_room() {
     reads(&h, "lane-ana", "ana", ANA_READ);
     reads(&h, "bo-home", "bo [c4e2a9]", "2026-12-06T05:02:36Z");
     ask(&h, FIRST, "For ana, from bo: the export is in.");
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "1 unread ask posted"
+    );
     let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
     assert_eq!(db.execute("UPDATE slips SET posted = NULL", []).unwrap(), 1);
     reads(&h, "bo-two", "bo [c4e2a9]", "2026-12-06T07:27:36Z");
     let held = shut(&h, "bo-home");
-    assert_eq!(tick(&h, "2026-12-06T07:34:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:34:36Z").trim(),
+        "0 unread asks posted"
+    );
     assert!(slips_in(&h, "bo-two").is_empty());
     drop(held);
-    assert_eq!(tick(&h, "2026-12-06T07:44:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:44:36Z").trim(),
+        "0 unread asks posted"
+    );
     assert_eq!(slips_in(&h, "bo-home").len(), 1);
 }
 
@@ -589,9 +675,9 @@ fn a_case_waits_for_its_asks_room() {
     two_asks(&h);
     tick(&h, "2026-12-06T07:24:36Z");
     let held = shut(&h, "lane-bo");
-    assert_eq!(h.run(&["slips", "cases"]), "");
+    assert_eq!(h.run(&["unread-asks", "cases"]), "");
     drop(held);
-    assert_eq!(h.run(&["slips", "cases"]).lines().count(), 2);
+    assert_eq!(h.run(&["unread-asks", "cases"]).lines().count(), 2);
 }
 
 /// Nothing was written where the write failed, so the slip goes where it belongs now.
@@ -601,12 +687,18 @@ fn a_slip_whose_write_failed_follows_a_corrected_config() {
     slips_room(&h, "inbox");
     two_asks(&h);
     fs::write(h.vault.path().join("rooms/inbox"), "not a room").unwrap();
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "0 unread asks posted"
+    );
     let path = h.home.path().join("config/config.toml");
     let config = fs::read_to_string(&path).unwrap();
-    let fixed = config.replace("slips = \"inbox\"", "slips = \"good\"");
+    let fixed = config.replace("unread_asks = \"inbox\"", "unread_asks = \"good\"");
     fs::write(&path, fixed).unwrap();
-    assert_eq!(tick(&h, "2026-12-06T07:34:36Z").trim(), "2 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:34:36Z").trim(),
+        "2 unread asks posted"
+    );
     assert_eq!(slips_in(&h, "good").len(), 2);
 }
 
@@ -622,7 +714,10 @@ fn no_slip_is_written_before_its_room_is_kept() {
          BEGIN SELECT RAISE(ABORT, 'no mark'); END",
     )
     .unwrap();
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "0 unread asks posted"
+    );
     assert!(slips_in(&h, "slips-inbox").is_empty());
 }
 
@@ -640,9 +735,9 @@ fn a_case_waits_for_its_asks_file() {
         }
     };
     mode(0o000);
-    assert_eq!(h.run(&["slips", "cases"]), "");
+    assert_eq!(h.run(&["unread-asks", "cases"]), "");
     mode(0o644);
-    assert_eq!(h.run(&["slips", "cases"]).lines().count(), 2);
+    assert_eq!(h.run(&["unread-asks", "cases"]).lines().count(), 2);
 }
 
 /// A read that kept no row, as one by an older brain: seen shown on a tick before the ask was
@@ -658,9 +753,15 @@ fn a_copy_deleted_after_it_was_shown_raises_no_slip() {
     );
     let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
     assert_eq!(db.execute("DELETE FROM shown", []).unwrap(), 2);
-    assert_eq!(tick(&h, "2026-12-06T05:30:00Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T05:30:00Z").trim(),
+        "0 unread asks posted"
+    );
     delete_copies(&h);
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "0 unread asks posted"
+    );
 }
 
 fn delete_copies(h: &Home) {
@@ -683,7 +784,10 @@ fn a_copy_deleted_before_any_tick_saw_it_read_raises_no_slip() {
         &["room", "new", "--room", "lane-ana", "--as", "ana"],
     );
     delete_copies(&h);
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "0 unread asks posted"
+    );
 }
 
 /// How many shown asks are kept.
@@ -717,7 +821,7 @@ fn an_ask_read_by_name_through_room_read_raises_no_slip() {
     let said = after_reading(|h| {
         h.run(&["room", "read", "--room", "lane-ana", "--as", "ana [c4e2a9]"]);
     });
-    assert_eq!(said, "0 slips posted");
+    assert_eq!(said, "0 unread asks posted");
 }
 
 #[test]
@@ -725,7 +829,7 @@ fn an_ask_read_with_no_name_still_counts_as_unshown() {
     let said = after_reading(|h| {
         h.run(&["room", "read", "--room", "lane-ana"]);
     });
-    assert_eq!(said, "2 slips posted");
+    assert_eq!(said, "2 unread asks posted");
 }
 
 #[test]
@@ -735,7 +839,7 @@ fn an_ask_read_through_the_room_read_tool_with_no_name_still_counts_as_unshown()
         let (text, err) = m.text("room_read", json!({"room": "lane-ana"}));
         assert!(!err, "{text}");
     });
-    assert_eq!(said, "2 slips posted");
+    assert_eq!(said, "2 unread asks posted");
 }
 
 /// The name this brain is set up under is not taken for the reader's. An ask for it is never a
@@ -778,7 +882,7 @@ fn an_ask_older_than_what_a_read_showed_still_counts_as_unshown() {
             "room", "read", "--room", "lane-ana", "--as", "ana", "--last", "1",
         ]);
     });
-    assert_eq!(said, "1 slip posted");
+    assert_eq!(said, "1 unread ask posted");
 }
 
 #[test]
@@ -788,7 +892,7 @@ fn an_ask_read_through_the_room_read_tool_as_a_name_raises_no_slip() {
         let (text, err) = m.text("room_read", json!({"room": "lane-ana", "as": "ana"}));
         assert!(!err, "{text}");
     });
-    assert_eq!(said, "0 slips posted");
+    assert_eq!(said, "0 unread asks posted");
 }
 
 #[test]
@@ -798,7 +902,7 @@ fn a_session_started_under_a_name_reads_as_it_through_room_read() {
         let (text, err) = m.text("room_read", json!({"room": "lane-ana"}));
         assert!(!err, "{text}");
     });
-    assert_eq!(said, "0 slips posted");
+    assert_eq!(said, "0 unread asks posted");
 }
 
 #[test]
@@ -818,7 +922,7 @@ fn an_ask_cut_from_a_room_read_reply_still_counts_as_unshown() {
         );
         assert!(!err && text.contains("older not shown"));
     });
-    assert_eq!(said, "2 slips posted");
+    assert_eq!(said, "2 unread asks posted");
 }
 
 /// An escape string a post leaves open must not eat the posts printed after it, which count as
@@ -848,7 +952,7 @@ fn the_name_a_room_read_call_gives_wins_over_the_servers() {
         let (text, err) = m.text("room_read", json!({"room": "lane-ana", "as": "ana"}));
         assert!(!err, "{text}");
     });
-    assert_eq!(said, "0 slips posted");
+    assert_eq!(said, "0 unread asks posted");
 }
 
 #[test]
@@ -885,7 +989,10 @@ fn an_ask_answered_to_the_asker_is_shown() {
     let h = home();
     slips_room(&h, "slips-inbox");
     asked_and_answered(&h, "lane-bo", "ana", ANSWER);
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "0 unread asks posted"
+    );
     assert!(slips_in(&h, "slips-inbox").is_empty());
 }
 
@@ -895,7 +1002,10 @@ fn an_answer_to_the_asker_in_any_room_shows_the_ask() {
     let h = home();
     slips_room(&h, "slips-inbox");
     asked_and_answered(&h, "zed-room", "ana", ANSWER);
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "0 unread asks posted"
+    );
 }
 
 #[test]
@@ -908,7 +1018,10 @@ fn an_ask_answered_by_a_session_of_the_addressee_to_a_session_of_the_asker_is_sh
         "ana [c4e2a9]",
         "For the Bo (lane) c4e2a9, from ana: done.",
     );
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "0 unread asks posted"
+    );
 }
 
 /// A post in the asker's room that names nobody is no answer: a room alone is never evidence.
@@ -917,7 +1030,10 @@ fn an_unaddressed_post_in_the_askers_room_shows_nothing() {
     let h = home();
     slips_room(&h, "slips-inbox");
     asked_and_answered(&h, "lane-bo", "ana", "done, it is out");
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "1 unread ask posted"
+    );
 }
 
 #[test]
@@ -925,7 +1041,10 @@ fn a_post_by_the_addressee_to_someone_else_shows_nothing() {
     let h = home();
     slips_room(&h, "slips-inbox");
     asked_and_answered(&h, "lane-bo", "ana", "For cy, from ana: done.");
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "1 unread ask posted"
+    );
 }
 
 #[test]
@@ -933,7 +1052,10 @@ fn an_answer_to_the_asker_by_someone_else_shows_nothing() {
     let h = home();
     slips_room(&h, "slips-inbox");
     asked_and_answered(&h, "lane-bo", "cy", "For bo, from cy: done.");
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "1 unread ask posted"
+    );
 }
 
 #[test]
@@ -948,7 +1070,10 @@ fn an_answer_to_the_asker_before_the_ask_shows_nothing() {
         &["room", "post", "--room", "lane-bo", "--as", "ana", ANSWER],
     );
     ask(&h, SECOND, "For ana, from bo: the export is in.");
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "1 unread ask posted"
+    );
 }
 
 #[test]
@@ -964,7 +1089,10 @@ fn an_answer_for_one_of_two_addressees_shows_nothing_to_the_other() {
         "2026-12-06T05:46:00Z",
         &["room", "post", "--room", "lane-bo", "--as", "ana", ANSWER],
     );
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "1 slip posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "1 unread ask posted"
+    );
     let slips = slips_in(&h, "slips-inbox");
     assert!(slips[0].contains("owes: cy"), "{slips:?}");
 }
@@ -979,7 +1107,10 @@ fn an_answer_to_the_person_shows_their_ask() {
     let me = config.lines().find(|l| l.starts_with("me = ")).unwrap();
     fs::write(&path, config.replacen(me, "me = \"bo\"", 1)).unwrap();
     asked_and_answered(&h, "zed-room", "ana", ANSWER);
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "0 unread asks posted"
+    );
 }
 
 #[test]
@@ -1044,9 +1175,12 @@ fn a_copy_is_no_post_against_unanswered() {
     assert!(said.contains("copied to lane-bo"), "{said}");
     let original = said.lines().next().unwrap().trim();
     fs::remove_file(h.vault.path().join(original)).unwrap();
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "0 unread asks posted"
+    );
     tick(&h, "2026-12-06T17:52:36Z");
-    let listed = h.run(&["slips"]);
+    let listed = h.run(&["unread-asks"]);
     assert_eq!(
         listed.matches("unanswered (shadow, not posted)").count(),
         1,
@@ -1061,13 +1195,73 @@ fn an_answered_ask_stays_shown_after_the_answer_goes() {
     let h = home();
     slips_room(&h, "slips-inbox");
     let answer = asked_and_answered(&h, "lane-bo", "ana", ANSWER);
-    assert_eq!(tick(&h, "2026-12-06T07:24:36Z").trim(), "0 slips posted");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:24:36Z").trim(),
+        "0 unread asks posted"
+    );
     fs::remove_file(h.vault.path().join(answer.trim())).unwrap();
-    assert_eq!(tick(&h, "2026-12-06T17:52:36Z").trim(), "0 slips posted");
-    let listed = h.run(&["slips"]);
+    assert_eq!(
+        tick(&h, "2026-12-06T17:52:36Z").trim(),
+        "0 unread asks posted"
+    );
+    let listed = h.run(&["unread-asks"]);
     assert_eq!(
         listed.matches("unanswered (shadow, not posted)").count(),
         1,
         "{listed}"
     );
+}
+
+/// The old spellings: the command `brain slips` and the config key `[rooms] slips`.
+#[test]
+fn the_old_command_and_config_key_still_work() {
+    let h = home();
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        format!("{config}\n[rooms]\nslips = \"slips-inbox\"\n"),
+    )
+    .unwrap();
+    two_asks(&h);
+    assert_eq!(
+        at(&h, "2026-12-06T07:24:36Z", &["slips", "tick"]).trim(),
+        "2 unread asks posted"
+    );
+    assert_eq!(slips_in(&h, "slips-inbox").len(), 2);
+    let new = h.run(&["unread-asks", "--json"]);
+    assert_eq!(h.run(&["slips", "--json"]), new);
+    assert_eq!(h.run(&["slips"]), h.run(&["unread-asks"]));
+}
+
+#[test]
+fn the_old_config_key_is_checked_like_the_new_one() {
+    let h = home();
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{config}\n[rooms]\nslips = \"Bad Room\"\n")).unwrap();
+    let status = h.run(&["status"]);
+    assert!(
+        status.contains("[rooms] unread_asks = \"Bad Room\" is no room name"),
+        "{status}"
+    );
+}
+
+#[test]
+fn a_config_with_both_room_keys_still_loads_and_the_new_one_wins() {
+    let h = home();
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        format!("{config}\n[rooms]\nslips = \"old-inbox\"\nunread_asks = \"new-inbox\"\n"),
+    )
+    .unwrap();
+    two_asks(&h);
+    assert_eq!(
+        at(&h, "2026-12-06T07:24:36Z", &["unread-asks", "tick"]).trim(),
+        "2 unread asks posted"
+    );
+    assert_eq!(slips_in(&h, "new-inbox").len(), 2);
+    assert_eq!(slips_in(&h, "old-inbox").len(), 0);
 }

@@ -1285,7 +1285,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Tell brain an ask slipped: a post for someone that was never seen or never answered. Recorded as a slip; no need to ask."
+        description = "Tell brain an ask went unread: a post for someone that was never seen or never answered. Recorded as an unread ask; no need to ask."
     )]
     async fn report_slip(
         &self,
@@ -1301,7 +1301,7 @@ impl Server {
             };
             let activity = Activity::open(&s.activity)?;
             let n = slips::report(&vault, &activity, s.clock.now(), s.door.as_str(), &r)?;
-            Ok(format!("Recorded as slip {n}."))
+            Ok(format!("Recorded as unread ask {n}."))
         })
         .await
     }
