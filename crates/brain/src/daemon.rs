@@ -45,6 +45,9 @@ use crate::{gaps, hours_bridge, hours_cmd, plugin, slips, usage};
 const BACKSTOP: Duration = Duration::from_secs(600);
 const BACKSTOP_FLOOR: Duration = Duration::from_secs(60);
 const IDLE_PER_PASS: u32 = 50;
+/// Routine passes in a row that found notes with no event between them: the watch is taken to be
+/// dead, since one pass can get to a save before a live watch reports it.
+const SILENT_PASSES: u32 = 3;
 /// When a pass failed, or missed a note it will call gone on the next, the next pass comes this
 /// soon.
 const RETRY: Duration = Duration::from_secs(6);
@@ -314,6 +317,23 @@ fn read_sessions(dirs: &Dirs, clock: &dyn Clock, said: &mut HashSet<String>) -> 
     }
 }
 
+/// Counts a pass in `silent` and says whether the watch is dead and should be opened again: a
+/// routine pass is one no event led to, so one that found notes is a save the watch never
+/// reported; a pass an event led to shows the watch lives; a routine pass that found nothing says
+/// nothing either way.
+fn watch_silent(silent: &mut u32, routine: bool, found: bool) -> bool {
+    match (routine, found) {
+        (false, _) => *silent = 0,
+        (true, true) => *silent += 1,
+        (true, false) => {}
+    }
+    if *silent < SILENT_PASSES {
+        return false;
+    }
+    *silent = 0;
+    true
+}
+
 /// How long after a pass the routine one comes: `IDLE_PER_PASS` times what a pass costs, taken as
 /// the cheaper of the last two, so one slow reread of many notes does not stretch the wait.
 fn backstop(took: Duration, before: Duration) -> Duration {
@@ -527,6 +547,7 @@ fn serve(
     let mut due = true;
     let mut embedding = false;
     let mut rewatch = false;
+    let mut silent = 0u32;
     let mut changed = false;
     let mut last_recheck: Option<Instant> = None;
     let mut rechecking: Option<JoinHandle<()>> = None;
@@ -606,6 +627,20 @@ fn serve(
                         report(Store::open(&dirs.data).and_then(|s| s.withdraw(DOUBT)));
                     }
                     let found = r.added + r.changed + r.moved + r.removed > 0;
+                    if watch_silent(&mut silent, routine, found) {
+                        eprintln!(
+                            "{}",
+                            terminal(
+                                "the watcher reported nothing of the last passes' notes; watching the notes folder again"
+                            )
+                        );
+                        // A watch the system dropped, as when its event service restarts, is new
+                        // only once it is opened again.
+                        let _ = watcher.unwatch(&vault.root);
+                        rewatch = watcher
+                            .watch(&vault.root, RecursiveMode::Recursive)
+                            .is_err();
+                    }
                     // A routine pass with nothing new is a look and no more, so what failed is
                     // tried again no sooner than every `BACKSTOP`.
                     let newly_owed = r.gone.iter().any(|id| !owed.contains(id));
@@ -1296,6 +1331,35 @@ mod tests {
         let store = Store::open(&dirs.data).unwrap();
         assert_eq!(store.vault_paths(&id).unwrap()[0], new.to_string_lossy());
         assert_eq!(store.meta("notice.moved").unwrap(), None);
+    }
+
+    #[test]
+    fn three_routine_passes_that_found_notes_open_the_watch_again() {
+        let mut silent = 0;
+        assert!(!watch_silent(&mut silent, true, true));
+        assert!(!watch_silent(&mut silent, true, true));
+        assert!(watch_silent(&mut silent, true, true));
+        assert!(
+            !watch_silent(&mut silent, true, true),
+            "the count starts again"
+        );
+    }
+
+    #[test]
+    fn a_live_watch_that_lost_the_race_is_left_alone() {
+        let mut silent = 0;
+        // The pass got to the save first, twice, then an event led to a pass: the watch lives.
+        assert!(!watch_silent(&mut silent, true, true));
+        assert!(!watch_silent(&mut silent, true, true));
+        assert!(!watch_silent(&mut silent, false, true));
+        assert!(!watch_silent(&mut silent, true, true));
+        assert!(!watch_silent(&mut silent, true, true));
+        // A routine look that finds nothing is no evidence either way.
+        assert!(!watch_silent(&mut silent, true, false));
+        assert!(
+            watch_silent(&mut silent, true, true),
+            "three silent saves in a row"
+        );
     }
 
     #[test]
