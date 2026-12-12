@@ -934,6 +934,49 @@ fn published_with_notes(workflow: &str) -> Result<(), String> {
     }
 }
 
+// ll-core reads the 33 MB bge-small model from LL_MODELS_DIR at run time and curls it when it is
+// missing, so a test job that does not restore that folder fetches it again on every run.
+fn caches_the_models_folder(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let job = &docs[0]["jobs"]["test"];
+    let dir = job["env"]["LL_MODELS_DIR"]
+        .as_str()
+        .ok_or("the test job does not set LL_MODELS_DIR")?;
+    let cached = job["steps"]
+        .as_vec()
+        .into_iter()
+        .flatten()
+        .filter(|s| {
+            s["uses"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("actions/cache@"))
+        })
+        .filter_map(|s| s["with"]["path"].as_str())
+        .any(|path| dir.contains(path));
+    if cached {
+        Ok(())
+    } else {
+        Err(format!("no cache step restores {dir}"))
+    }
+}
+
+#[test]
+fn the_test_job_restores_the_models_folder() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(caches_the_models_folder(&workflow), Ok(()));
+}
+
+#[test]
+fn a_test_job_that_refetches_the_model_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    let dir = "LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models";
+    assert!(workflow.contains(dir), "nothing to plant on");
+    let unset = workflow.replace(dir, "LL_UNRELATED: 1");
+    assert!(caches_the_models_folder(&unset).is_err());
+    let elsewhere = workflow.replace(dir, "LL_MODELS_DIR: ${{ github.workspace }}/.elsewhere");
+    assert!(caches_the_models_folder(&elsewhere).is_err());
+}
+
 const SHIPPED_CHECK: &str = "cargo test --locked -p brain-repo-rules --test source -- --ignored --exact every_shipped_step_is_released";
 
 /// The build of every target runs the ignored check that each migration step it ships is pinned,

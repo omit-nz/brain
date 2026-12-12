@@ -64,6 +64,9 @@ impl Mcp {
         env: &[(&str, &str)],
         extra: &[&str],
     ) -> Mcp {
+        if env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH") {
+            crate::seed_models_from_env(h.home.path());
+        }
         let mut child = crate::confined(exe, h.user.path())
             .args(["mcp", "--door", door])
             .args(extra)
@@ -1977,12 +1980,7 @@ fn an_older_note_names_the_newer_to_the_ai_and_the_terminal() {
     assert!(text.contains("older_than=\"r&amp;d.md\""), "{text}");
     let ort = std::env::var("ORT_DYLIB_PATH").unwrap();
     let search = |args: &[&str]| {
-        let out = h
-            .brain()
-            .env("ORT_DYLIB_PATH", &ort)
-            .args(args)
-            .output()
-            .unwrap();
+        let out = h.brain_with_runtime(&ort).args(args).output().unwrap();
         assert!(
             out.status.success(),
             "{}",

@@ -43,8 +43,7 @@ fn search_with_the_runtime_lists_only_what_answers() {
     h.run(&["index"]);
     let search = || {
         let out = h
-            .brain()
-            .env("ORT_DYLIB_PATH", &ort)
+            .brain_with_runtime(&ort)
             .args(["search", "--json", "what is the capital of France"])
             .output()
             .unwrap();
@@ -87,8 +86,7 @@ fn a_one_word_search_with_the_runtime_lists_the_note_holding_it() {
     );
     h.run(&["index"]);
     let out = h
-        .brain()
-        .env("ORT_DYLIB_PATH", &ort)
+        .brain_with_runtime(&ort)
         .args(["search", "--json", "meeting"])
         .output()
         .unwrap();
@@ -133,7 +131,7 @@ fn a_gap_names_the_closest_notes() {
     );
     h.run(&["index"]);
     let run = |args: &[&str]| {
-        let out = h.brain().env("ORT_DYLIB_PATH", &ort).args(args).output();
+        let out = h.brain_with_runtime(&ort).args(args).output();
         String::from_utf8(out.unwrap().stdout).unwrap()
     };
     let words = "orchard pruning frost spray diary harvest";
@@ -263,12 +261,7 @@ fn with_the_runtime_a_gap_is_filled_only_by_an_answer() {
     let h = Home::new();
     h.init();
     let run = |args: &[&str]| {
-        let out = h
-            .brain()
-            .env("ORT_DYLIB_PATH", &ort)
-            .args(args)
-            .output()
-            .unwrap();
+        let out = h.brain_with_runtime(&ort).args(args).output().unwrap();
         assert!(
             out.status.success(),
             "{}",
