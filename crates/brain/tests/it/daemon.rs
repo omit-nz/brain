@@ -496,30 +496,68 @@ fn a_save_the_watch_never_reports_is_indexed_by_the_routine_pass() {
 }
 
 /// A watch the system dropped (its event service restarted) reports nothing, and only the routine
-/// pass finds saves: after three in a row the daemon opens the watch again.
+/// pass finds saves: the first it finds opens the watch again, once, and a pass follows at once
+/// that is no routine one, so it starts no second round.
 #[test]
-fn a_watch_that_reports_three_saves_in_a_row_to_no_one_is_opened_again() {
+fn a_watch_that_reports_one_save_to_no_one_is_opened_again_once() {
     let h = Home::new();
     h.init();
     let d = Daemon::start_with(
         &h,
         &[
             ("BRAIN_TEST_DEAF_WATCH", "1"),
-            ("BRAIN_TEST_BACKSTOP_MS", "300"),
+            ("BRAIN_TEST_BACKSTOP_MS", "2000"),
         ],
     );
     d.wait_for_passes(1);
-    for n in 1..=3 {
-        h.put(
-            &format!("n{n}.md"),
-            &note_with_id(n as usize, "a note about pelicans"),
-        );
-        wait_for_notes(&h, &d, n);
-    }
+    h.put("n.md", &note_with_id(1, "a note about pelicans"));
+    wait_for_notes(&h, &d, 1);
     until(
         "the watch to be opened again",
         || d.stderr().contains("watching the notes folder again"),
         || d.stderr(),
+    );
+    // The pass that follows the new watch is not a routine one, so it prints though it finds
+    // nothing: the first pass, the one that found the save, and that one.
+    until(
+        "the pass after the new watch",
+        || d.passes() >= 3,
+        || d.stderr(),
+    );
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(
+        d.stderr()
+            .matches("watching the notes folder again")
+            .count(),
+        1,
+        "{}",
+        d.stderr()
+    );
+}
+
+/// A watcher that cannot be made at all ends nothing: it is said once, and the passes by the clock
+/// go on, each trying for a watch again.
+#[test]
+fn a_watch_that_cannot_be_opened_leaves_the_daemon_passing_by_the_clock() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_NO_WATCHER", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "300"),
+        ],
+    );
+    d.wait_for_passes(1);
+    h.put("n.md", &note_with_id(1, "a note about pelicans"));
+    wait_for_notes(&h, &d, 1);
+    h.put("m.md", &note_with_id(2, "a note about herons"));
+    wait_for_notes(&h, &d, 2);
+    assert_eq!(
+        d.stderr().matches("could not open a watch").count(),
+        1,
+        "{}",
+        d.stderr()
     );
 }
 
