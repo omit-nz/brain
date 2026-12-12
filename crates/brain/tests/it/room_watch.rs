@@ -443,7 +443,8 @@ fn a_room_made_while_its_folder_is_being_armed_is_heard() {
     let _ = fs::remove_dir_all(&rooms);
     let squad = rooms.join("squads");
     let made = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(500));
+        // Past the process start and the first look, and well inside the gap.
+        std::thread::sleep(Duration::from_millis(1500));
         fs::create_dir_all(&squad).unwrap();
         fs::write(squad.join("20260101T000001Z-late.md"), b"").unwrap();
     });
