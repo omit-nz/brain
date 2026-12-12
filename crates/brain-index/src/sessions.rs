@@ -192,6 +192,10 @@ impl Sessions {
     /// it first drops what now looks like holding one.
     pub fn open(path: &Path, now: Timestamp, version: &str) -> anyhow::Result<Sessions> {
         let conn = db::open(path, LEGACY_SESSIONS_MIGRATIONS, db::Durability::Normal)?;
+        Sessions::scrubbed(conn, now, version)
+    }
+
+    fn scrubbed(conn: Connection, now: Timestamp, version: &str) -> anyhow::Result<Sessions> {
         let mut sessions = Sessions { conn, now };
         if meta(&sessions.conn, "brain")?.as_deref() != Some(version) {
             sessions.scrub(version)?;
@@ -206,10 +210,9 @@ impl Sessions {
         now: Timestamp,
         version: &str,
     ) -> anyhow::Result<Option<Sessions>> {
-        if !path.is_file() {
-            return Ok(None);
-        }
-        Sessions::open(path, now, version).map(Some)
+        db::open_existing(path, LEGACY_SESSIONS_MIGRATIONS, db::Durability::Normal)?
+            .map(|conn| Sessions::scrubbed(conn, now, version))
+            .transpose()
     }
 
     /// Where the person last typed in the `within_ms` up to `at_ms`, both ends included.
