@@ -93,7 +93,8 @@ fn embed_batch_embeds_one_batch_and_counts_the_rest() {
 fn a_run_is_bounded_by_its_padded_size() {
     let f = Fixture::with_notes(30);
     for i in 0..10 {
-        f.put(&format!("long{i}.md"), &"word ".repeat(1000));
+        // Every byte a token, as punctuation is: an estimate that counts fewer is too low.
+        f.put(&format!("long{i}.md"), &"!".repeat(600));
     }
     let mut idx = f.indexed();
     let mut p = Picky::new("never", false);
@@ -108,6 +109,12 @@ fn a_run_is_bounded_by_its_padded_size() {
     assert!(
         batches.iter().any(|run| run.len() > 4),
         "short notes share a run"
+    );
+    assert!(
+        batches
+            .iter()
+            .any(|run| run.len() == 4 && run.iter().all(|t| t.len() > 600)),
+        "a note past the model's window counts as the window, so four share a run"
     );
 }
 
