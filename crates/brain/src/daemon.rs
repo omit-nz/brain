@@ -338,7 +338,17 @@ fn deaf_watch() -> bool {
 /// The index, for the holder of `writer.lock`: the store and the index are made, or upgraded from
 /// an older release's, before it opens.
 pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow::Result<Index> {
-    if let Some(u) = brain_index::upgrade::ready(&dirs.data, vault, now)? {
+    let namespace = |migrations| brain_index::upgrade::ExtraFold {
+        migrations,
+        carry_on_rebuild: None,
+    };
+    if let Some(u) = brain_index::upgrade::ready_with(
+        &dirs.data,
+        vault,
+        now,
+        &[namespace(brain_hours::BRAIN_HOURS_MIGRATIONS)],
+        &[namespace(brain_reflex::CACHE_VERDICTS_MIGRATIONS)],
+    )? {
         eprintln!(
             "brain upgraded its record of your notes: {} notes, {} ids kept, {} vectors kept",
             u.records, u.ids_kept, u.vectors_kept

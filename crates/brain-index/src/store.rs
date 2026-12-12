@@ -74,6 +74,10 @@ pub const MIGRATIONS: &db::Migrations = &db::Migrations {
             "0003_people",
             include_str!("../migrations/store/0003_people.sql"),
         ),
+        (
+            "0004_narrow_indexes",
+            include_str!("../migrations/store/0004_narrow_indexes.sql"),
+        ),
     ],
 };
 
@@ -117,18 +121,23 @@ impl Gone {
     }
 }
 
-/// The gone records of `notes` (the store's table as `conn` names it) whose paths are kept.
-pub(crate) fn gone(conn: &Connection, notes: &str) -> anyhow::Result<Vec<Gone>> {
-    let mut st = conn.prepare(&format!(
+/// `NOT INDEXED`: the path index would walk every record to return the few gone ones.
+pub(crate) fn gone_sql(notes: &str) -> String {
+    format!(
         "SELECT n.id, n.path, n.gone_at, n.purge_owed_at IS NULL, n.confirmed IS NOT NULL,
                 n.review IS NOT NULL, n.owner IS NOT NULL,
                 EXISTS (SELECT 1 FROM supersessions s
                         WHERE s.from_note = n.id AND s.state = 'accepted'
                           AND s.kind IN ('corrects', 'supersedes'))
-         FROM {notes} n
+         FROM {notes} n NOT INDEXED
          WHERE n.here = 0 AND n.path_hashed = 0 AND n.gone_at IS NOT NULL
          ORDER BY n.path"
-    ))?;
+    )
+}
+
+/// The gone records of `notes` (the store's table as `conn` names it) whose paths are kept.
+pub(crate) fn gone(conn: &Connection, notes: &str) -> anyhow::Result<Vec<Gone>> {
+    let mut st = conn.prepare(&gone_sql(notes))?;
     let rows = st.query_map([], |r| {
         let told: [bool; 4] = [r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?];
         let words = [
