@@ -622,8 +622,7 @@ fn a_save_during_a_routine_pass_is_no_deaf_watch() {
     let waiting = gate.with_extension("waiting");
     until("the held routine pass", || waiting.exists(), || d.stderr());
     h.put("a.md", &note_with_id(1, "a note about pelicans"));
-    // The watcher holds a save 50 ms before it is queued behind the pass.
-    std::thread::sleep(Duration::from_secs(2));
+    // Released at once: the watcher still holds the save when the pass judges it.
     fs::remove_file(&waiting).unwrap();
     wait_for_notes(&h, &d, 1);
     // The line would come straight after the pass that indexed the note.
@@ -632,6 +631,30 @@ fn a_save_during_a_routine_pass_is_no_deaf_watch() {
         !d.stderr().contains("watching the notes folder again"),
         "{}",
         d.stderr()
+    );
+}
+
+/// An error of the watcher's own, waiting when a routine pass finds a save, is no word that the
+/// watch hears.
+#[test]
+fn a_watch_error_does_not_stand_for_a_heard_save() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_WATCH_ERROR", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "2000"),
+        ],
+    );
+    d.wait_for_passes(1);
+    h.put("n.md", &note_with_id(1, "a note about pelicans"));
+    wait_for_notes(&h, &d, 1);
+    until(
+        "the watch to be opened again",
+        || d.stderr().contains("watching the notes folder again"),
+        || d.stderr(),
     );
 }
 

@@ -714,9 +714,17 @@ fn serve(
                     // what was saved while it opened.
                     if found && !led_by_event && was_open {
                         // A save made while the pass ran is found by it before its event is read,
-                        // so what is queued says whether the watcher is deaf.
+                        // so what is queued says whether the watcher is deaf. The watcher holds
+                        // a save for `DEBOUNCE` first, and an error of its own says nothing.
+                        if cfg!(debug_assertions)
+                            && std::env::var_os("BRAIN_TEST_WATCH_ERROR").is_some()
+                        {
+                            let error = notify::Error::generic("a watcher error");
+                            let _ = tx.send(Err(vec![error]));
+                        }
+                        std::thread::sleep(2 * DEBOUNCE);
                         take_queued(&rx, &mut events);
-                        if !events.iter().any(|e| matters(&vault.root, e)) {
+                        if !events.iter().any(|e| e.is_ok() && matters(&vault.root, e)) {
                             eprintln!(
                                 "{}",
                                 terminal(
@@ -927,11 +935,11 @@ fn serve(
     }
 }
 
-/// Every event waiting, onto `events`. A test can make the watch deaf, and then there is none.
+/// Every event waiting, onto `events`. A test can make the watch deaf, and then only errors come.
 fn take_queued(rx: &Receiver<DebounceEventResult>, events: &mut Vec<DebounceEventResult>) {
     events.extend(rx.try_iter());
     if deaf_watch() {
-        events.clear();
+        events.retain(Result::is_err);
     }
 }
 
