@@ -488,6 +488,116 @@ fn a_save_the_watch_never_reports_is_indexed_by_the_routine_pass() {
     assert!(d.passes() <= 3, "{}", d.stderr());
 }
 
+/// A watch the system dropped (its event service restarted) reports nothing, and only the routine
+/// pass finds saves: the first it finds opens the watch again, once, and a pass follows at once
+/// that is no routine one, so it starts no second round.
+#[test]
+fn a_watch_that_reports_one_save_to_no_one_is_opened_again_once() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "2000"),
+        ],
+    );
+    d.wait_for_passes(1);
+    h.put("n.md", &note_with_id(1, "a note about pelicans"));
+    wait_for_notes(&h, &d, 1);
+    until(
+        "the watch to be opened again",
+        || d.stderr().contains("watching the notes folder again"),
+        || d.stderr(),
+    );
+    // The pass that follows the new watch is not a routine one, so it prints though it finds
+    // nothing: the first pass, the one that found the save, and that one.
+    until(
+        "the pass after the new watch",
+        || d.passes() >= 3,
+        || d.stderr(),
+    );
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(
+        d.stderr()
+            .matches("watching the notes folder again")
+            .count(),
+        1,
+        "{}",
+        d.stderr()
+    );
+}
+
+/// The pass that first indexes the notes finds them with no event, and no watch had been open
+/// before it: that is no dead watch.
+#[test]
+fn the_first_pass_does_not_open_the_watch_again() {
+    let h = Home::new();
+    h.init();
+    h.put("n.md", &note_with_id(1, "a note about pelicans"));
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "300"),
+        ],
+    );
+    d.wait_for_passes(1);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(
+        !d.stderr().contains("watching the notes folder again"),
+        "{}",
+        d.stderr()
+    );
+}
+
+/// A watcher that cannot be made at all ends nothing: it is said once, and the passes by the clock
+/// go on, each trying for a watch again.
+#[test]
+fn a_watch_that_cannot_be_opened_leaves_the_daemon_passing_by_the_clock() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_NO_WATCHER", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "300"),
+        ],
+    );
+    d.wait_for_passes(1);
+    h.put("n.md", &note_with_id(1, "a note about pelicans"));
+    wait_for_notes(&h, &d, 1);
+    h.put("m.md", &note_with_id(2, "a note about herons"));
+    wait_for_notes(&h, &d, 2);
+    assert_eq!(
+        d.stderr().matches("could not open a watch").count(),
+        1,
+        "{}",
+        d.stderr()
+    );
+}
+
+/// A watch that lives is left alone, however often a pass gets to a save first.
+#[test]
+fn a_live_watch_is_not_opened_again() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::watching(&h);
+    d.wait_for_passes(1);
+    for n in 1..=4 {
+        h.put(
+            &format!("n{n}.md"),
+            &note_with_id(n as usize, "a note about pelicans"),
+        );
+        wait_for_notes(&h, &d, n);
+    }
+    assert!(
+        !d.stderr().contains("watching the notes folder again"),
+        "{}",
+        d.stderr()
+    );
+}
+
 /// Routine passes come sooner than the old one did; what each pass tries again does not.
 #[test]
 fn a_routine_pass_that_finds_nothing_repeats_no_failure() {

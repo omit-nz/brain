@@ -1008,7 +1008,7 @@ def bench_rooms_surface(
 
             # Single-room watch baseline.
             single_wake_ms: list[float] = []
-            for t in range(min(trials, 4)):
+            for t in range(min(trials, 8)):
                 tok = f"wake-single-{nrooms}-{t}"
                 wproc = subprocess.Popen(
                     [brain_bin, "room", "watch", "--room", "room-000", "--as", "single-watcher", "--once"],
@@ -1364,6 +1364,9 @@ def extract_key_metrics(report: dict[str, Any]) -> dict[str, float]:
         wake = r.get("listen_tail_wakeup", {})
         if wake.get("p95_ms") is not None:
             flat[f"{tag}.listen_wakeup_p95_ms"] = float(wake["p95_ms"])
+        single = r.get("single_room_watch_wakeup", {})
+        if single.get("p95_ms") is not None:
+            flat[f"{tag}.single_room_watch_wakeup_p95_ms"] = float(single["p95_ms"])
     return flat
 
 

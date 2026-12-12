@@ -34,6 +34,8 @@ struct Watch {
     child: Child,
     lines: Receiver<String>,
     err: BufReader<ChildStderr>,
+    /// What it said on stderr before it said it was watching.
+    said: String,
 }
 
 impl Watch {
@@ -49,9 +51,15 @@ impl Watch {
             .spawn()
             .unwrap();
         let mut err = BufReader::new(child.stderr.take().unwrap());
-        let mut first = String::new();
-        err.read_line(&mut first).unwrap();
-        assert!(first.starts_with("watching "), "{first:?}");
+        let mut said = String::new();
+        loop {
+            let mut line = String::new();
+            assert_ne!(err.read_line(&mut line).unwrap(), 0, "{said:?}");
+            if line.starts_with("watching ") {
+                break;
+            }
+            said += &line;
+        }
         let out = BufReader::new(child.stdout.take().unwrap());
         let (tx, lines) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -61,7 +69,12 @@ impl Watch {
                 }
             }
         });
-        Watch { child, lines, err }
+        Watch {
+            child,
+            lines,
+            err,
+            said,
+        }
     }
 
     fn next(&self, within: Duration) -> Option<String> {
@@ -121,6 +134,110 @@ fn a_deaf_watch_hears_nothing_until_its_reread() {
         got.push(rereads.next(BOUND).expect("the re-read never came"));
     }
     assert!(got[1].contains(">two</post>"), "{got:?}");
+}
+
+/// A watch that cannot start is said once, and the timed re-read carries on alone.
+#[test]
+fn a_watch_that_cannot_start_goes_on_reading_by_the_clock() {
+    let h = home();
+    post(&h, "writer", "before");
+    let mut w = Watch::start(
+        &h,
+        &["--as", "a"],
+        &[
+            ("BRAIN_TEST_WATCH_FAILS", "1"),
+            ("BRAIN_TEST_REREAD_MS", "300"),
+        ],
+    );
+    assert!(
+        w.next(BOUND)
+            .expect("the first read")
+            .contains(">before</post>")
+    );
+    post(&h, "writer", "after");
+    assert!(
+        w.next(BOUND)
+            .expect("the re-read")
+            .contains(">after</post>")
+    );
+    assert_eq!(w.exits_within(Duration::from_millis(500)), None, "it ended");
+    assert_eq!(w.said.matches("could not watch").count(), 1, "{}", w.said);
+}
+
+/// A watcher that cannot be made at all (Linux out of inotify instances) is said once, and the
+/// timed re-read carries on alone.
+#[test]
+fn a_watcher_that_cannot_be_made_goes_on_reading_by_the_clock() {
+    let h = home();
+    post(&h, "writer", "before");
+    let mut w = Watch::start(
+        &h,
+        &["--as", "a"],
+        &[
+            ("BRAIN_TEST_NO_WATCHER", "1"),
+            ("BRAIN_TEST_REREAD_MS", "300"),
+        ],
+    );
+    assert!(
+        w.next(BOUND)
+            .expect("the first read")
+            .contains(">before</post>")
+    );
+    post(&h, "writer", "after");
+    assert!(
+        w.next(BOUND)
+            .expect("the re-read")
+            .contains(">after</post>")
+    );
+    assert_eq!(w.exits_within(Duration::from_millis(500)), None, "it ended");
+    assert_eq!(
+        w.said.matches("could not open a watch").count(),
+        1,
+        "{}",
+        w.said
+    );
+}
+
+/// Events that never stop, from a room nobody follows, must not hold the clock off: a post a
+/// deaf watch can only find by its re-read is still found.
+#[test]
+fn a_flood_of_events_does_not_hold_the_re_read_off() {
+    let h = home();
+    let flood = h.vault.path().join("rooms/noise");
+    fs::create_dir_all(&flood).unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writers: Vec<_> = (0..4)
+        .map(|t| {
+            let stop = stop.clone();
+            let flood = flood.clone();
+            std::thread::spawn(move || {
+                let mut n = 0u64;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = fs::write(flood.join(format!(".scratch-{t}-{}", n % 8)), n.to_string());
+                    n += 1;
+                }
+            })
+        })
+        .collect();
+    let w = Watch::start(
+        &h,
+        &["--as", "a"],
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_REREAD_MS", "500"),
+            ("BRAIN_TEST_EVENT_MS", "20"),
+        ],
+    );
+    post(&h, "writer", "through the flood");
+    let got = w.next(BOUND);
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for w in writers {
+        w.join().unwrap();
+    }
+    assert!(
+        got.expect("the flood held the re-read off")
+            .contains(">through the flood</post>")
+    );
 }
 
 /// A post made once a watch says it is watching is never caught mid-write by the read it starts

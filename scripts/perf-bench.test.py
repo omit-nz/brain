@@ -414,6 +414,74 @@ class PerfBenchTests(unittest.TestCase):
         self.assertEqual(flat["1k.lock_contention_search_p99_ms"], 24.5)
         self.assertEqual(flat["1k.daemon_max_rss_mb"], 20.5)
 
+    def test_rooms_regression_gate_budgets_and_single_room_watch(self) -> None:
+        def make_rooms_report(
+            startup_200: float,
+            fds_200: int,
+            wake_200: float,
+            single_200: float,
+        ) -> dict:
+            return {
+                "meta": {"profile": "full", "noisy": False},
+                "scales": {},
+                "daemon": {},
+                "rooms": {
+                    "scales": {
+                        "50": {
+                            "listen_startup_ready_ms": 80.0,
+                            "listen_fds": 18,
+                            "listen_tail_wakeup": {"p50_ms": 4.0, "p95_ms": 8.0},
+                            "single_room_watch_wakeup": {"p50_ms": 0.5, "p95_ms": 1.2},
+                        },
+                        "200": {
+                            "listen_startup_ready_ms": startup_200,
+                            "listen_fds": fds_200,
+                            "listen_tail_wakeup": {"p50_ms": wake_200 * 0.7, "p95_ms": wake_200},
+                            "single_room_watch_wakeup": {"p50_ms": single_200 * 0.6, "p95_ms": single_200},
+                        },
+                    }
+                },
+            }
+
+        base = make_rooms_report(startup_200=120.0, fds_200=20, wake_200=10.0, single_200=0.8)
+        flat = PB.extract_key_metrics(base)
+        self.assertEqual(flat["rooms_50.single_room_watch_wakeup_p95_ms"], 1.2)
+        self.assertEqual(flat["rooms_200.single_room_watch_wakeup_p95_ms"], 0.8)
+
+        # All metrics within budget and non-regressed pass cleanly.
+        ok_diff = PB.compare_reports(base, make_rooms_report(110.0, 19, 9.0, 0.9))
+        self.assertEqual(ok_diff["regressed_count"], 0)
+        self.assertEqual(ok_diff["over_budget_count"], 0)
+
+        # Single-room watch regression (0.8 ms -> 8.0 ms) is caught as REGRESSED.
+        single_reg = PB.compare_reports(base, make_rooms_report(110.0, 19, 9.0, 8.0))
+        statuses = {r["metric"]: r["status"] for r in single_reg["rows"]}
+        self.assertEqual(statuses["rooms_200.single_room_watch_wakeup_p95_ms"], "REGRESSED")
+        self.assertEqual(single_reg["regressed_count"], 1)
+
+        # Budget violations (>300 ms startup, >30 FDs, >25 ms wakeup) are caught even without relative jump.
+        slow_base = make_rooms_report(startup_200=340.0, fds_200=35, wake_200=28.0, single_200=0.8)
+        slow_cand = make_rooms_report(startup_200=345.0, fds_200=35, wake_200=28.5, single_200=0.8)
+        over = PB.compare_reports(slow_base, slow_cand)
+        over_statuses = {r["metric"]: r["status"] for r in over["rows"]}
+        self.assertEqual(over_statuses["rooms_200.listen_startup_ready_ms"], "OVER_BUDGET")
+        self.assertEqual(over_statuses["rooms_200.listen_fds"], "OVER_BUDGET")
+        self.assertEqual(over_statuses["rooms_200.listen_wakeup_p95_ms"], "OVER_BUDGET")
+        self.assertEqual(over["over_budget_count"], 3)
+
+    def test_single_room_watch_samples_every_full_profile_trial_up_to_eight(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            brain = pathlib.Path(td) / "release" / "brain-standin"
+            brain.parent.mkdir(parents=True)
+            brain.write_text(STANDIN_BRAIN, encoding="utf-8")
+            brain.chmod(brain.stat().st_mode | stat.S_IXUSR)
+            # The full profile runs 6 trials: all 6 are sampled, none dropped at the old cap of 4.
+            full = PB.bench_rooms_surface(str(brain), room_counts=(2,), trials=6, seed=1)
+            self.assertEqual(full["scales"]["2"]["single_room_watch_wakeup"]["n"], 6)
+            # Past 8 trials the single-room watch stops sampling.
+            capped = PB.bench_rooms_surface(str(brain), room_counts=(2,), trials=10, seed=1)
+            self.assertEqual(capped["scales"]["2"]["single_room_watch_wakeup"]["n"], 8)
+
     def test_failure_paths_rooms_and_daemon_early_exit(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
