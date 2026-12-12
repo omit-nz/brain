@@ -463,6 +463,7 @@ fn a_model_that_cannot_be_written_sweeps_nothing() {
     let newer = Renamed::new("a newer model");
     assert!(idx.embed_batch(&newer, 10, crate::today()).is_err());
     assert_eq!(swept(), before);
+    assert_eq!(f.count("SELECT count(*) FROM notes WHERE embedded = 1"), 3);
 }
 
 /// A round under the same model looks only at what is pending: the sweep over every note for one

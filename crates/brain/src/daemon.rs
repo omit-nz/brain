@@ -722,7 +722,7 @@ fn serve(
                             let error = notify::Error::generic("a watcher error");
                             let _ = tx.send(Err(vec![error]));
                         }
-                        std::thread::sleep(2 * DEBOUNCE);
+                        std::thread::sleep(4 * DEBOUNCE);
                         take_queued(&rx, &mut events);
                         if !events.iter().any(|e| e.is_ok() && matters(&vault.root, e)) {
                             eprintln!(
