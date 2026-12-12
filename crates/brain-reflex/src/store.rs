@@ -8,11 +8,21 @@ use brain_index::db;
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, params};
 
-const MIGRATIONS: &db::Migrations = &db::Migrations {
+/// The verdict steps of brain 0.9.0's own file, frozen as that release shipped them.
+pub const LEGACY_VERDICTS_MIGRATIONS: &db::Migrations = &db::Migrations {
     namespace: "verdicts",
     steps: &[(
         "0001_verdicts",
         include_str!("../migrations/0001_verdicts.sql"),
+    )],
+};
+
+/// The verdicts namespace of `files::CACHE`.
+pub const CACHE_VERDICTS_MIGRATIONS: &db::Migrations = &db::Migrations {
+    namespace: "verdicts",
+    steps: &[(
+        "0001_verdicts_cache",
+        include_str!("../migrations/cache_verdicts/0001_verdicts_cache.sql"),
     )],
 };
 
@@ -60,7 +70,7 @@ pub struct Verdicts {
 
 impl Verdicts {
     pub fn open(path: &Path) -> anyhow::Result<Verdicts> {
-        let conn = db::open(path, MIGRATIONS, db::Durability::Normal)?;
+        let conn = db::open(path, LEGACY_VERDICTS_MIGRATIONS, db::Durability::Normal)?;
         conn.busy_timeout(BUSY)?;
         Ok(Verdicts { conn })
     }
@@ -191,5 +201,83 @@ impl Verdicts {
                  (SELECT verdict_id FROM picks WHERE label IS NOT NULL)",
             [(now - RETENTION).as_second()],
         )?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use brain_index::db::Durability;
+    use brain_index::files;
+
+    use super::*;
+
+    /// Every table, index and trigger of `conn`, by name.
+    fn names(conn: &Connection) -> Vec<String> {
+        let mut st = conn
+            .prepare("SELECT name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY name")
+            .unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    #[test]
+    fn fresh_cache_db_applies_verdicts_beside_the_other_namespaces_without_meta_collision() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join(files::CACHE);
+        for migrations in [
+            db::INDEX_MIGRATIONS,
+            brain_index::sessions::CACHE_SESSIONS_MIGRATIONS,
+        ] {
+            drop(db::open(&path, migrations, Durability::Normal).unwrap());
+        }
+        let before = names(&db::open(&path, db::INDEX_MIGRATIONS, Durability::Normal).unwrap());
+        let conn = db::open(&path, CACHE_VERDICTS_MIGRATIONS, Durability::Normal).unwrap();
+
+        let added: Vec<String> = names(&conn)
+            .into_iter()
+            .filter(|n| !before.contains(n))
+            .collect();
+        assert_eq!(
+            added,
+            [
+                "reflex_meta",
+                "reflex_picks",
+                "reflex_verdict_sources",
+                "reflex_verdict_sources_source",
+                "reflex_verdicts",
+                "reflex_verdicts_session",
+            ]
+        );
+        let steps: String = conn
+            .query_row(
+                "SELECT group_concat(id) FROM schema_migrations WHERE namespace = 'verdicts'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(steps, "0001_verdicts_cache");
+
+        // A verdict that goes takes its sources and picks with it.
+        conn.execute_batch(
+            "INSERT INTO reflex_verdicts(id, reflex, version, backend, point, at, input_text,
+                 fired, confidence, reason, acted, latency_ms)
+             VALUES (1, 'r', 1, 'rule', 'p', 0, 'words', 1, 1.0, '', 0, 0);
+             INSERT INTO reflex_verdict_sources(verdict_id, source) VALUES (1, 's');
+             INSERT INTO reflex_picks(verdict_id, rank, key, score, text, passed)
+             VALUES (1, 0, 'k', 1.0, 'words', 1);
+             DELETE FROM reflex_verdicts;",
+        )
+        .unwrap();
+        let left: i64 = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM reflex_verdict_sources)
+                      + (SELECT count(*) FROM reflex_picks)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
     }
 }

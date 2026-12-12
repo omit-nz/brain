@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use brain_index::db::{self, Durability, Migrations};
 use brain_index::store::{self, MIGRATIONS, Store, Updating};
-use brain_index::{Index, files};
+use brain_index::{Index, activity, files, sessions};
 use brain_note::Vault;
 use brain_platform::fs::FileId;
 use rusqlite::Connection;
@@ -303,6 +303,167 @@ fn the_store_refuses_to_open_when_missing() {
     let err = Store::open(data.path()).err().expect("no store, no answer");
     assert!(err.downcast_ref::<Updating>().is_some(), "{err:#}");
     assert!(!data.path().join("store.db").exists());
+}
+
+/// The tables, then the triggers, of the database at `path`, by name, leaving out the tables an
+/// FTS5 index keeps its pages in.
+fn schema(path: &Path) -> (Vec<String>, Vec<String>) {
+    let conn = Connection::open(path).unwrap();
+    let names = |kind: &str| {
+        let mut st = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = ?1 AND name NOT GLOB 'sqlite_*' \
+                 AND name NOT GLOB '*_fts_*' ORDER BY name",
+            )
+            .unwrap();
+        st.query_map([kind], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<String>>()
+    };
+    (names("table"), names("trigger"))
+}
+
+#[test]
+fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
+    let data = tempfile::tempdir().unwrap();
+    let brain = data.path().join(files::BRAIN);
+    for migrations in [
+        MIGRATIONS,
+        sessions::BRAIN_SESSIONS_MIGRATIONS,
+        activity::BRAIN_ACTIVITY_MIGRATIONS,
+    ] {
+        drop(db::open(&brain, migrations, Durability::Full).unwrap());
+    }
+    let cache = data.path().join(files::CACHE);
+    for migrations in [db::INDEX_MIGRATIONS, sessions::CACHE_SESSIONS_MIGRATIONS] {
+        drop(db::open(&cache, migrations, Durability::Normal).unwrap());
+    }
+
+    let applied = |path: &Path| -> Vec<(String, String)> {
+        let conn = Connection::open(path).unwrap();
+        let mut st = conn
+            .prepare("SELECT namespace, id FROM schema_migrations ORDER BY namespace, id")
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let pairs = |all: &[(&str, &str)]| -> Vec<(String, String)> {
+        all.iter()
+            .map(|(n, id)| (n.to_string(), id.to_string()))
+            .collect()
+    };
+    assert_eq!(
+        applied(&brain),
+        pairs(&[
+            ("activity", "0001_activity_truth"),
+            ("sessions", "0001_sessions_truth"),
+            ("store", "0001_store"),
+            ("store", "0002_shown"),
+            ("store", "0003_people"),
+        ])
+    );
+    assert_eq!(
+        applied(&cache),
+        pairs(&[
+            ("index", "0001_index"),
+            ("index", "0002_drop_unscoped_view"),
+            ("sessions_cache", "0001_sessions_cache"),
+        ])
+    );
+
+    let (tables, triggers) = schema(&brain);
+    assert_eq!(
+        tables,
+        [
+            "activity_counts",
+            "activity_meta",
+            "activity_sends",
+            "confirmed_words",
+            "gaps",
+            "history",
+            "ids",
+            "meta",
+            "misses",
+            "notes",
+            "people",
+            "person_facts",
+            "person_names",
+            "room_shown",
+            "schema_migrations",
+            "session_buried",
+            "session_meta",
+            "session_skips",
+            "session_tombstones",
+            "slips",
+            "sources",
+            "supersessions",
+            "vaults",
+        ]
+    );
+    assert_eq!(triggers, Vec::<String>::new());
+
+    let (tables, triggers) = schema(&cache);
+    assert_eq!(
+        tables,
+        [
+            "fence_declined_people",
+            "fence_declined_person_facts",
+            "fence_declined_person_names",
+            "fence_meta",
+            "fence_session_buried",
+            "fence_session_skips",
+            "fence_session_tombstones",
+            "links",
+            "meta",
+            "notes",
+            "notes_content",
+            "notes_fts",
+            "schema_migrations",
+            "session_exchanges",
+            "session_exchanges_fts",
+            "session_reads",
+            "session_records",
+            "session_seen",
+            "session_titles",
+            "skipped",
+            "vectors",
+        ]
+    );
+    assert_eq!(
+        triggers,
+        [
+            "notes_content_ad",
+            "notes_content_ai",
+            "notes_content_au",
+            "session_exchanges_added",
+            "session_exchanges_removed",
+            "session_exchanges_rewritten",
+        ]
+    );
+
+    // The words of past sessions are found as before: stemmed, with accents folded, and a deleted
+    // word leaves the index's own pages. An exchange stored without the flag was not typed.
+    let conn = Connection::open(&cache).unwrap();
+    conn.execute(
+        "INSERT INTO session_exchanges(uuid, session, at, until, agent, text) \
+         VALUES ('u', 's', 0, 0, 0, 'Café owners running late')",
+        [],
+    )
+    .unwrap();
+    let found: (i64, i64, i64) = conn
+        .query_row(
+            "SELECT (SELECT count(*) FROM session_exchanges_fts
+                     WHERE session_exchanges_fts MATCH 'cafe run'),
+                    (SELECT typed FROM session_exchanges),
+                    (SELECT v FROM session_exchanges_fts_config WHERE k = 'secure-delete')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(found, (1, 0, 1));
 }
 
 // The pass: one test per row of its decision list.
