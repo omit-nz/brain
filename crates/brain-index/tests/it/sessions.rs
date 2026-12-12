@@ -810,26 +810,52 @@ fn opening_an_existing_store_never_remakes_one_removed_under_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("transcripts.db");
     drop(Sessions::open(&path, at(28), "1").unwrap());
-    let gates = tempfile::tempdir().unwrap();
-    let gate = gates.path().join("open");
-    std::fs::write(&gate, b"").unwrap();
-    // SAFETY: nextest runs each test in its own process, so no other thread reads the env.
-    unsafe { std::env::set_var("BRAIN_TEST_OPEN_EXISTING_GATE", &gate) };
-    let opening = {
-        let path = path.clone();
-        std::thread::spawn(move || Sessions::open_existing(&path, at(28), "1").map(|s| s.is_some()))
-    };
-    let waiting = gate.with_extension("waiting");
-    while !waiting.exists() {
-        assert!(!opening.is_finished(), "the open never reached its gate");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    brain_index::db::clear(&path).unwrap();
-    std::fs::remove_file(&waiting).unwrap();
-    let opened = opening.join().unwrap();
-    unsafe { std::env::remove_var("BRAIN_TEST_OPEN_EXISTING_GATE") };
+    let opening = path.clone();
+    let opened = super::migrations::at_the_gate(
+        move || Sessions::open_existing(&opening, at(28), "1").map(|s| s.is_some()),
+        || brain_index::db::clear(&path).unwrap(),
+    );
     assert!(!opened.unwrap(), "a removed store opened");
     assert!(!path.exists(), "a removed store was made again");
+}
+
+/// A folder where the store should be is an error, not "no store" to read past.
+#[test]
+fn opening_an_existing_store_refuses_a_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcripts.db");
+    std::fs::create_dir(&path).unwrap();
+    assert!(Sessions::open_existing(&path, at(28), "1").is_err());
+}
+
+const FUTURE: &brain_index::db::Migrations = &brain_index::db::Migrations {
+    namespace: "sessions",
+    steps: &[
+        (
+            "0001_sessions",
+            include_str!("../../migrations/sessions/0001_sessions.sql"),
+        ),
+        (
+            "0002_typed",
+            include_str!("../../migrations/sessions/0002_typed.sql"),
+        ),
+        ("0099_future", "CREATE TABLE future(x);"),
+    ],
+};
+
+/// A store a newer brain moved on is refused, not read as none.
+#[test]
+fn opening_an_existing_store_from_a_newer_brain_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcripts.db");
+    drop(brain_index::db::open(&path, FUTURE, brain_index::db::Durability::Normal).unwrap());
+    let err = Sessions::open_existing(&path, at(28), "1")
+        .err()
+        .expect("a newer store opened");
+    assert!(
+        err.downcast_ref::<brain_index::sessions::Newer>().is_some(),
+        "{err:#}"
+    );
 }
 
 #[test]

@@ -238,7 +238,7 @@ const GATE: &str = "BRAIN_TEST_OPEN_EXISTING_GATE";
 
 /// Runs `open` on a thread that stops at the openers' gate, after their look at the file and
 /// before SQLite opens it, does `meanwhile` while it waits, and lets it go on.
-fn at_the_gate<T: Send + 'static>(
+pub(crate) fn at_the_gate<T: Send + 'static>(
     open: impl FnOnce() -> T + Send + 'static,
     meanwhile: impl FnOnce(),
 ) -> T {
