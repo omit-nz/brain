@@ -86,7 +86,7 @@ fn seed(path: &OsStr, person_repo: &Path, base: &str, bare: &Path) -> anyhow::Re
 const PACKED_REFS_MAX: u64 = 8 << 20;
 
 /// One lower-case object name of `len` hex digits.
-fn is_oid(text: &str, len: usize) -> bool {
+pub(super) fn is_oid(text: &str, len: usize) -> bool {
     text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -238,7 +238,7 @@ fn place(from: &Path, root: &Path, rel: &Path) -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use PathBuf;
     use std::fs;
     use std::process::Command;
@@ -249,15 +249,15 @@ mod tests {
 
     /// A person's repository with one commit, a run's copy of it with `owner/app` one commit on,
     /// and a scratch home for git; nothing here touches the real one.
-    struct Fixture {
+    pub(in crate::owners) struct Fixture {
         dir: tempfile::TempDir,
         person: PathBuf,
-        copy: PathBuf,
-        base: String,
+        pub copy: PathBuf,
+        pub base: String,
         tip: String,
     }
 
-    fn git_in(dir: &Path, home: &Path, args: &[&str]) -> String {
+    pub fn git_in(dir: &Path, home: &Path, args: &[&str]) -> String {
         let out = Command::new("git")
             .arg("-C")
             .arg(dir)
@@ -288,7 +288,7 @@ mod tests {
             .to_string()
     }
 
-    fn put(root: &Path, rel: &str, text: &str) {
+    pub fn put(root: &Path, rel: &str, text: &str) {
         write_atomic(root, Path::new(rel), text.as_bytes(), Privacy::Normal).unwrap();
     }
 
@@ -304,7 +304,7 @@ mod tests {
     }
 
     impl Fixture {
-        fn new() -> Fixture {
+        pub fn new() -> Fixture {
             Fixture::with(&[])
         }
 
@@ -349,19 +349,19 @@ mod tests {
             }
         }
 
-        fn home(&self) -> PathBuf {
+        pub fn home(&self) -> PathBuf {
             self.dir.path().join("home")
         }
 
-        fn git(&self, dir: &Path, args: &[&str]) -> String {
+        pub fn git(&self, dir: &Path, args: &[&str]) -> String {
             git_in(dir, &self.home(), args)
         }
 
-        fn bare(&self, name: &str) -> PathBuf {
+        pub fn bare(&self, name: &str) -> PathBuf {
             self.dir.path().join("quarantine/app").join(name)
         }
 
-        fn bring(&self, bare: &Path) -> anyhow::Result<Option<String>> {
+        pub fn bring(&self, bare: &Path) -> anyhow::Result<Option<String>> {
             let path = std::env::var_os("PATH").unwrap();
             bring_objects(&path, &self.person, &self.base, &self.copy, "app", bare)
         }

@@ -6,6 +6,7 @@ pub mod quarantine;
 pub mod request;
 pub mod run;
 pub mod tree;
+pub mod verify;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

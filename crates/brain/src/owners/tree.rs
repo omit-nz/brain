@@ -6,7 +6,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use anyhow::{Context, ensure};
@@ -19,7 +19,7 @@ use brain_platform::fs::{
 use brain_platform::process::spawn_alone;
 use sha2::{Digest, Sha256};
 
-use super::protected::{ANY_DEPTH, TOP};
+use super::protected::{ANY_DEPTH, fold, hooks_folder, protected};
 use super::{brain_key, repo_of};
 
 /// A git command at `dir`, a repository's top, that runs no setting, hook or filter a run left,
@@ -51,7 +51,7 @@ pub fn git(path: &OsStr, dir: &Path) -> Command {
     c
 }
 
-fn run(path: &OsStr, dir: &Path, args: &[&dyn AsRef<OsStr>]) -> anyhow::Result<Output> {
+pub(super) fn run(path: &OsStr, dir: &Path, args: &[&dyn AsRef<OsStr>]) -> anyhow::Result<Output> {
     let mut c = git(path, dir);
     c.args(args.iter().map(|a| a.as_ref()));
     spawn_alone(&mut c)
@@ -343,14 +343,7 @@ pub fn ready(data: &Path, o: &Owner, activity: &Activity, log: &mut File) -> any
     let local = |key: &str| answer(&path, &repo.top, &[&"config", &"--local", &"--get", &key]);
     let mut hooks = None;
     if let Some(set) = local("core.hooksPath")? {
-        let inside = repo
-            .top
-            .join(&set)
-            .strip_prefix(&repo.top)
-            .ok()
-            .filter(|rel| rel.components().all(|c| matches!(c, Component::Normal(_))))
-            .map(|rel| rel.to_string_lossy().into_owned());
-        match inside {
+        match hooks_folder(&repo.top, &set) {
             Some(rel) => {
                 let tracked = !top(&[&"ls-files", &"--", &rel])?.is_empty();
                 if !tracked {
@@ -559,25 +552,6 @@ pub fn restore(r: &Ready) -> anyhow::Result<Vec<String>> {
     Ok(changed)
 }
 
-/// `name` folded as APFS compares names, so another case, a long s or a Kelvin sign matches.
-fn fold(name: &str) -> String {
-    name.to_uppercase().to_lowercase()
-}
-
-/// Whether the path `name`, relative to the copy's top, is one a run may not change.
-fn protected(name: &str, tracked_hooks: Option<&str>) -> bool {
-    let name = fold(name);
-    let parts: Vec<&str> = name.trim_end_matches('/').split('/').collect();
-    ANY_DEPTH
-        .iter()
-        .any(|p| parts.contains(&fold(p.trim_end_matches('/')).as_str()))
-        || TOP
-            .iter()
-            .copied()
-            .chain(tracked_hooks)
-            .any(|p| name.starts_with(&format!("{}/", fold(p.trim_end_matches('/')))))
-}
-
 /// What the run changed that it may not: hidden index entries, a branch gone, protected paths
 /// committed since the last clean commit, left in the tree or ignored, and protected files in the
 /// folders above the copy. Reads only.
@@ -715,35 +689,4 @@ pub fn bring_back(r: &Ready, tip: &str) -> anyhow::Result<bool> {
         ],
     )?;
     Ok(fetched.is_some())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn protected_matches_any_depth_the_top_and_a_tracked_hooks_folder() {
-        let upper = format!("{}settings.json", ANY_DEPTH[0].to_uppercase());
-        let nested = format!("new/{}", ANY_DEPTH[1]);
-        for name in [
-            "CONTEXT.md",
-            "a/b/AGENTS.md",
-            &upper,
-            &nested,
-            "AGENT\u{17f}.md",
-            ".github/workflows/ci.yml",
-            ".githooks/pre-commit",
-        ] {
-            assert!(protected(name, Some(".githooks")), "{name}");
-        }
-        for name in [
-            "node_modules/",
-            "notes.md",
-            "a/.github/workflows/ci.yml",
-            ".githooks-old/x",
-            "MYCONTEXT.md",
-        ] {
-            assert!(!protected(name, Some(".githooks")), "{name}");
-        }
-    }
 }
