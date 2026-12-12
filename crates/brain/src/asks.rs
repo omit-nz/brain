@@ -19,16 +19,22 @@ pub fn name(raw: &str) -> String {
     if let Some(at) = n.find(['(', '[']) {
         n.truncate(at);
     }
-    let mut n = n.trim_matches(|c: char| c.is_whitespace() || ".,;:-".contains(c));
-    if let Some((before, id)) = n.rsplit_once(' ')
+    // A bare session id at its end goes, and the marks before it: a last word of six or more hex
+    // digits, one a digit.
+    let mut n = trimmed(&n);
+    if let Some((before, id)) = n.rsplit_once(char::is_whitespace)
         && id.len() >= 6
         && id.bytes().all(|b| b.is_ascii_hexdigit())
         && id.bytes().any(|b| b.is_ascii_digit())
     {
-        n = before.trim_end();
+        n = trimmed(before);
     }
     let n = n.strip_prefix("the ").unwrap_or(n);
     n.strip_suffix(" lane").unwrap_or(n).trim().to_string()
+}
+
+fn trimmed(n: &str) -> &str {
+    n.trim_matches(|c: char| c.is_whitespace() || ".,;:-".contains(c))
 }
 
 /// A body's first non-empty line, where its address is.
@@ -38,8 +44,8 @@ pub fn first_line(body: &str) -> Option<&str> {
 
 /// The names a post's body is addressed to, normalised, each once, in order: its first
 /// non-empty line opens "For ", and the address runs to the first `:`, `. ` or " from " (the
-/// sender) and is split on `,`, `&` and " and ". What a bracket holds is an aside, and names nobody.
-/// The person's own name, `me`, is never one.
+/// sender) and is split on `,`, `&` and " and ". What a bracket holds is an aside, and names
+/// nobody. The person's own name, `me`, is never one.
 pub fn addressees(body: &str, me: &str) -> Vec<String> {
     let Some(rest) = first_line(body).and_then(|l| {
         l.get(..4)
@@ -269,6 +275,13 @@ mod tests {
             ),
             ["ana"]
         );
+    }
+
+    #[test]
+    fn a_bare_id_goes_after_any_space_and_takes_the_marks_before_it() {
+        for raw in ["bo - c4e2a9", "bo. c4e2a9", "bo\u{a0}c4e2a9", "Bo\tc4e2a9"] {
+            assert_eq!(name(raw), "bo", "{raw:?}");
+        }
     }
 
     #[test]

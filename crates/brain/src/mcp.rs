@@ -8,12 +8,16 @@
 //! daemon alone writes the index. Note text reaches the AI only inside `<note>` fences and room
 //! posts only inside `<post>` fences, escaped, with control characters stripped.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, bail, ensure};
 use brain::brief;
@@ -21,13 +25,14 @@ use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
 use brain::update;
 use brain_index::OtherVault;
 use brain_index::activity::{Activity, Reported};
+use brain_index::db::Newer;
 use brain_index::store::{Lost, Store, Updating};
 use brain_index::{Due, Hit, Index, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
 use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
+use brain_platform::fs::{FileStamp, Privacy, create_dir_private, file_stamp, write_atomic};
 use brain_platform::{dialog, group, process, service};
 use brain_report::{Door, Event};
 use jiff::ToSpan;
@@ -35,9 +40,15 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use ll_core::embed::EmbeddingProvider;
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
-use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
+use rmcp::model::{
+    CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
+    ErrorData, Implementation, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
+    ResultType, ServerCapabilities, ServerConfig,
+};
+use rmcp::service::RequestContext;
+use rmcp::{RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -421,9 +432,9 @@ type Read = (SystemTime, u64, Arc<Ledger>);
 
 struct State {
     ledger: Mutex<Option<Read>>,
-    /// Opened the first time a call finds a config.
-    index: OnceLock<Mutex<Index>>,
     provider: OnceLock<Option<Box<dyn EmbeddingProvider>>>,
+    /// Whether the embedder has been sent off to load, which the first set up call does.
+    provider_started: AtomicBool,
     /// The config as it is now is read for each call: an AI app stays open across a `brain init`.
     dirs: Dirs,
     /// Who posts and reads rooms when a call names no one, over the config's name.
@@ -431,8 +442,19 @@ struct State {
     data: PathBuf,
     activity: PathBuf,
     door: Door,
+    /// The `--door` this server was started with, word for word, for a newer brain to start with.
+    door_name: String,
     /// Whether a call has been given the brief, which one call of a server is.
     brief_sent: AtomicBool,
+    /// The installed brain and its stamp when this server started, when this server is it: a
+    /// changed stamp is an update.
+    installed_exe: Option<(PathBuf, FileStamp)>,
+    /// How often in a row the newer brain with this stamp has failed. Apart from `upgraded`, and
+    /// held only to count, so no call waits on another's exchange to read it.
+    upgrade_failures: Mutex<Option<(FileStamp, u8)>>,
+    /// The newer brain calls go to, started by the first call after an update. Locked only on the
+    /// blocking pool, since an exchange with it waits.
+    upgraded: Mutex<Option<(FileStamp, UpgradedChild)>>,
     clock: Box<dyn Clock>,
     records: calls::Records,
     gaps: Mutex<Vec<usage::Logged>>,
@@ -527,7 +549,7 @@ impl State {
             Ok(hits) => hits,
             Err(e) => {
                 eprintln!("{}", terminal(&format!("brain: past sessions: {e:#}")));
-                return vec![SESSIONS_UNAVAILABLE.into()];
+                return vec![newer_message(&e).unwrap_or_else(|| SESSIONS_UNAVAILABLE.into())];
             }
         };
         // Words alone would put any shared word in the reply.
@@ -547,18 +569,75 @@ impl State {
         out
     }
 
-    /// The index to answer from: refused while it holds another vault's notes.
-    fn index_of(&self, vault: &Vault) -> anyhow::Result<MutexGuard<'_, Index>> {
-        let index = self.index()?;
-        index.check(&vault.root)?;
-        Ok(index)
+    /// The stamp of an installed brain newer than this server, while calls should go to it: not
+    /// while the install is being replaced, and not once it has failed `MAX_CHILD_FAILURES` times
+    /// in a row, until another update.
+    fn upgrade_target(&self) -> Option<(PathBuf, FileStamp)> {
+        let (exe, started) = self.installed_exe.as_ref()?;
+        let now = file_stamp(exe).ok().filter(|now| now != started)?;
+        match *self.failures() {
+            Some((stamp, n)) if stamp == now && n >= MAX_CHILD_FAILURES => None,
+            _ => Some((exe.clone(), now)),
+        }
     }
 
-    /// The index, even after a tool panicked holding it: SQLite keeps no half-done state in the
-    /// connection, so one bad call must not end every later one.
-    fn index(&self) -> anyhow::Result<MutexGuard<'_, Index>> {
-        let index = self.index.get().context("brain is not set up yet")?;
-        Ok(index.lock().unwrap_or_else(PoisonError::into_inner))
+    fn failures(&self) -> MutexGuard<'_, Option<(FileStamp, u8)>> {
+        self.upgrade_failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn failed(&self, stamp: FileStamp, e: &anyhow::Error) {
+        eprintln!(
+            "{}",
+            terminal(&format!("brain: the updated brain's server failed: {e:#}"))
+        );
+        let mut failures = self.failures();
+        let n = match *failures {
+            Some((at, n)) if at == stamp => n.saturating_add(1),
+            _ => 1,
+        };
+        *failures = Some((stamp, n));
+    }
+
+    /// Sends `method` to the newer brain an update installed, starting it unless it is the one
+    /// running, with the client's `hello`; `None` while calls are this server's to answer. Waits
+    /// on the child, so it runs on the blocking pool, and reads the install under the lock, so a
+    /// call queued behind another sees what that one left.
+    fn send_on(&self, hello: Value, method: &str, params: Value) -> Option<Sent> {
+        let mut held = self.upgraded.lock().unwrap_or_else(PoisonError::into_inner);
+        let (exe, stamp) = self.upgrade_target()?;
+        let mut child = match held.take() {
+            Some((at, child)) if at == stamp => child,
+            replaced => {
+                drop(replaced);
+                let briefed = self.brief_sent.load(Ordering::Relaxed);
+                match UpgradedChild::start(&exe, self, briefed, hello) {
+                    Ok(child) => child,
+                    Err(e) => {
+                        self.failed(stamp, &e);
+                        return Some(Sent::NotStarted);
+                    }
+                }
+            }
+        };
+        Some(match child.request(method, params) {
+            Ok(answer) => {
+                // A session has one brief, given with the first call a server carries out. An
+                // in-process call still running when the child answers may give it again: twice
+                // is better than never.
+                if method == "tools/call" && answer.is_ok() {
+                    self.brief_sent.store(true, Ordering::Relaxed);
+                }
+                *self.failures() = None;
+                *held = Some((stamp, child));
+                Sent::Answered(answer)
+            }
+            Err(e) => {
+                self.failed(stamp, &e);
+                Sent::Lost
+            }
+        })
     }
 
     /// The embedder, loaded once.
@@ -575,91 +654,6 @@ impl State {
                 })
                 .ok()
         })
-    }
-
-    fn search(
-        &self,
-        args: &SearchArgs,
-        scope: Scope,
-        include_rooms: bool,
-    ) -> anyhow::Result<String> {
-        let query = args.query.as_str();
-        anyhow::ensure!(
-            query.chars().count() <= MAX_QUERY,
-            "the query is longer than 2,000 characters"
-        );
-        let provider = self.provider();
-        let q = Query {
-            text: query,
-            limit: args.limit.unwrap_or(5).clamp(1, 20) as usize,
-            kinds: None,
-            scope,
-            rerank: embed::runtime().is_ok(),
-            include_rooms,
-            today: self.clock.today(),
-        };
-        let started = std::time::Instant::now();
-        let (vault, _) = self.current()?;
-        let found = {
-            let index = self.index_of(&vault)?;
-            if matches!(scope, Scope::SharedOnly) && index.shared_folder()?.is_none() {
-                return Ok(NOTHING_SHARED.into());
-            }
-            index.search(&q, provider.as_deref())?
-        };
-        let ms = started.elapsed().as_millis();
-        let gap = usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
-        // A save lands in the inbox, which a shared-only search may never read.
-        if let (Scope::Mine, Some(gap)) = (scope, gap) {
-            gap.hold(&mut self.gaps());
-        }
-        let mut out = Vec::new();
-        if !daemon::running(&self.dirs) {
-            out.push(left_stopped(&self.dirs, NO_DAEMON));
-        }
-        let shown: Vec<&Hit> = found.hits.iter().chain(&found.near).collect();
-        if is_gap(&found) {
-            out.push(GAP.to_string());
-            if !shown.is_empty() {
-                out.push("Closest notes, which may not answer it:".into());
-            }
-        } else {
-            out.push(match scope {
-                Scope::Mine => "Notes from your brain:".into(),
-                Scope::SharedOnly => "Notes that are not private:".into(),
-            });
-        }
-        // Notes that are not private never have a session's words beside them.
-        let past = match scope {
-            Scope::Mine if q.rerank => self.past(query),
-            _ => Vec::new(),
-        };
-        let ledger = self.ledger();
-        // Only a ledger there is asks which vault this is.
-        let of = ledger
-            .as_ref()
-            .and_then(|_| VaultId::of(&self.dirs, &vault).ok());
-        let mut bytes: usize = out.iter().chain(&past).map(|line| line.len() + 1).sum();
-        let mut left_out = 0;
-        for (i, hit) in shown.iter().enumerate() {
-            let newer = ledger
-                .as_ref()
-                .and_then(|l| l.moved_on(&vault, of.as_ref()?, &hit.path));
-            // What is left, shared among the hits still to come: a short note leaves more for them.
-            let share = REPLY_BYTES.saturating_sub(bytes + MORE_BYTES) / (shown.len() - i);
-            match fence(hit, newer.is_some(), share.saturating_sub(1)) {
-                Some(note) => {
-                    bytes += note.len() + 1;
-                    out.push(note);
-                }
-                None => left_out += 1,
-            }
-        }
-        if left_out > 0 {
-            out.push(format!("{left_out} more not shown; ask for fewer."));
-        }
-        out.extend(past);
-        Ok(out.join("\n"))
     }
 }
 
@@ -933,6 +927,119 @@ struct TurnUpdatingOnArgs {
     agreed: bool,
 }
 
+/// One tool call: the state, and the index opened for it, let go when the call ends so a server
+/// holds no database open between calls and a rebuilt index is the one its next call reads. The
+/// brief, given after the call, opens its own.
+struct Call<'a> {
+    state: &'a State,
+    index: Cell<Option<Index>>,
+}
+
+impl std::ops::Deref for Call<'_> {
+    type Target = State;
+
+    fn deref(&self) -> &State {
+        self.state
+    }
+}
+
+impl Call<'_> {
+    /// The index to answer from: refused while it holds another vault's notes.
+    fn index_of(&self, vault: &Vault) -> anyhow::Result<Index> {
+        let index = match self.index.take() {
+            Some(index) => index,
+            None => Index::open(&self.data)?,
+        };
+        index.check(&vault.root)?;
+        Ok(index)
+    }
+
+    fn search(
+        &self,
+        args: &SearchArgs,
+        scope: Scope,
+        include_rooms: bool,
+    ) -> anyhow::Result<String> {
+        let query = args.query.as_str();
+        anyhow::ensure!(
+            query.chars().count() <= MAX_QUERY,
+            "the query is longer than 2,000 characters"
+        );
+        let provider = self.provider();
+        let q = Query {
+            text: query,
+            limit: args.limit.unwrap_or(5).clamp(1, 20) as usize,
+            kinds: None,
+            scope,
+            rerank: embed::runtime().is_ok(),
+            include_rooms,
+            today: self.clock.today(),
+        };
+        let started = std::time::Instant::now();
+        let (vault, _) = self.current()?;
+        let found = {
+            let index = self.index_of(&vault)?;
+            if matches!(scope, Scope::SharedOnly) && index.shared_folder()?.is_none() {
+                return Ok(NOTHING_SHARED.into());
+            }
+            index.search(&q, provider.as_deref())?
+        };
+        let ms = started.elapsed().as_millis();
+        let gap = usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
+        // A save lands in the inbox, which a shared-only search may never read.
+        if let (Scope::Mine, Some(gap)) = (scope, gap) {
+            gap.hold(&mut self.gaps());
+        }
+        let mut out = Vec::new();
+        if !daemon::running(&self.dirs) {
+            out.push(left_stopped(&self.dirs, NO_DAEMON));
+        }
+        let shown: Vec<&Hit> = found.hits.iter().chain(&found.near).collect();
+        if is_gap(&found) {
+            out.push(GAP.to_string());
+            if !shown.is_empty() {
+                out.push("Closest notes, which may not answer it:".into());
+            }
+        } else {
+            out.push(match scope {
+                Scope::Mine => "Notes from your brain:".into(),
+                Scope::SharedOnly => "Notes that are not private:".into(),
+            });
+        }
+        // Notes that are not private never have a session's words beside them.
+        let past = match scope {
+            Scope::Mine if q.rerank => self.past(query),
+            _ => Vec::new(),
+        };
+        let ledger = self.ledger();
+        // Only a ledger there is asks which vault this is.
+        let of = ledger
+            .as_ref()
+            .and_then(|_| VaultId::of(&self.dirs, &vault).ok());
+        let mut bytes: usize = out.iter().chain(&past).map(|line| line.len() + 1).sum();
+        let mut left_out = 0;
+        for (i, hit) in shown.iter().enumerate() {
+            let newer = ledger
+                .as_ref()
+                .and_then(|l| l.moved_on(&vault, of.as_ref()?, &hit.path));
+            // What is left, shared among the hits still to come: a short note leaves more for them.
+            let share = REPLY_BYTES.saturating_sub(bytes + MORE_BYTES) / (shown.len() - i);
+            match fence(hit, newer.is_some(), share.saturating_sub(1)) {
+                Some(note) => {
+                    bytes += note.len() + 1;
+                    out.push(note);
+                }
+                None => left_out += 1,
+            }
+        }
+        if left_out > 0 {
+            out.push(format!("{left_out} more not shown; ask for fewer."));
+        }
+        out.extend(past);
+        Ok(out.join("\n"))
+    }
+}
+
 #[derive(Clone)]
 struct Server {
     state: Arc<State>,
@@ -946,44 +1053,46 @@ impl Server {
         &self,
         tool: &'static str,
         asked: A,
-        f: impl FnOnce(&State, A) -> anyhow::Result<String> + Send + 'static,
+        f: impl FnOnce(&Call<'_>, A) -> anyhow::Result<String> + Send + 'static,
     ) -> Result<String, String> {
         let state = self.state.clone();
         tokio::task::spawn_blocking(move || {
             let args = json!(&asked);
-            let set_up = open(&state);
+            let opened = open(&state);
+            let set_up = !matches!(opened, Ok(None));
             // An error can repeat what was asked, however long that was.
             let failed_as = |e: anyhow::Error| {
                 let said = match e.downcast_ref::<OtherVault>() {
                     Some(other) => rebuilding(&state.dirs, other),
-                    None => format!("{e:#}"),
+                    None => newer_message(&e).unwrap_or_else(|| format!("{e:#}")),
                 };
                 cut(&said, ERROR_BYTES)
             };
-            let out = match &set_up {
+            let call = |index| Call {
+                state: &state,
+                index: Cell::new(index),
+            };
+            let out = match opened {
                 // Turning updating on is how a record that needs updating gets made, and a
                 // report needs only the activity store.
                 Err(e)
-                    if matches!(tool, "turn_updating_on" | "report_miss")
-                        && e.downcast_ref::<Updating>().is_some() =>
+                    if matches!(tool, "turn_updating_on" | "report_miss") && e.is::<Updating>() =>
                 {
-                    f(&state, asked).map_err(failed_as)
+                    f(&call(None), asked).map_err(failed_as)
                 }
                 // Not a failure: every tool answers once a writer has made brain's record.
-                Err(e) if e.downcast_ref::<Updating>().is_some() => {
-                    Ok(crate::out::updating(&state.dirs, || {
-                        left_stopped(&state.dirs, NO_RECORD)
-                    }))
-                }
-                Err(e) => Err(cut(&format!("{e:#}"), ERROR_BYTES)),
-                Ok(false) if tool != "setup" => {
+                Err(e) if e.is::<Updating>() => Ok(crate::out::updating(&state.dirs, || {
+                    left_stopped(&state.dirs, NO_RECORD)
+                })),
+                Err(e) => Err(failed_as(e)),
+                Ok(None) if tool != "setup" => {
                     let due = offer::due(&state.dirs.data, state.clock.now());
                     Ok(if due { offer::OFFER } else { offer::NOT_SET_UP }.to_string())
                 }
-                Ok(_) => f(&state, asked).map_err(failed_as),
+                Ok(index) => f(&call(index), asked).map_err(failed_as),
             };
             // Before setup nothing is written, a record of the call included.
-            if matches!(set_up, Ok(false)) {
+            if !set_up {
                 return out;
             }
             let (reply, failed) = match &out {
@@ -1096,7 +1205,7 @@ impl Server {
             let (correction, told) = kept_to_dash_rule(&config, a.correction);
             let (w, wrong) = capture::correct(
                 &vault,
-                &*s.index_of(&vault)?,
+                &s.index_of(&vault)?,
                 &me,
                 s.clock.today(),
                 config.review_days(),
@@ -1129,7 +1238,7 @@ impl Server {
             let (note, review) = capture::confirm(
                 &s.dirs,
                 &vault,
-                &*s.index_of(&vault)?,
+                &s.index_of(&vault)?,
                 &config.me,
                 s.clock.today(),
                 config.review_days(),
@@ -1452,7 +1561,7 @@ impl Server {
                 &s.dirs,
                 &config,
                 &vault,
-                &*s.index_of(&vault)?,
+                &s.index_of(&vault)?,
                 s.clock.now(),
                 s.clock.today(),
                 a.step,
@@ -1780,6 +1889,31 @@ impl Server {
     }
 }
 
+impl Server {
+    /// Sends a request on to the newer brain an update installed, when there is one; `None`
+    /// while calls are this server's to answer.
+    async fn send_on(
+        &self,
+        method: &'static str,
+        params: Value,
+        context: &RequestContext<RoleServer>,
+    ) -> Option<Sent> {
+        self.state.installed_exe.as_ref()?;
+        let hello = json!(context.peer.peer_info().as_deref());
+        let state = self.state.clone();
+        let sent = tokio::task::spawn_blocking(move || state.send_on(hello, method, params));
+        sent.await.unwrap_or(Some(Sent::Lost))
+    }
+}
+
+/// What the newer brain gave back, as this server's own error when it is not what was asked.
+fn answered<T: serde::de::DeserializeOwned>(
+    answer: Result<Value, ErrorData>,
+) -> Result<T, ErrorData> {
+    serde_json::from_value(answer?)
+        .map_err(|e| ErrorData::internal_error(format!("the updated brain's reply: {e}"), None))
+}
+
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
@@ -1787,42 +1921,260 @@ impl ServerHandler for Server {
             .with_server_info(Implementation::new("brain", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS.to_string())
     }
+
+    /// The newer brain's tools after an update, asked again when it goes mid-list, which changes
+    /// nothing, as many times as it may fail. This release's own otherwise.
+    async fn list_tools(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        let params = json!(request.unwrap_or_default());
+        for _ in 0..MAX_CHILD_FAILURES {
+            match self.send_on("tools/list", params.clone(), &context).await {
+                Some(Sent::Answered(answer)) => return answered(answer),
+                Some(Sent::Lost) => continue,
+                Some(Sent::NotStarted) | None => break,
+            }
+        }
+        let hints = context
+            .protocol_version()
+            .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28);
+        Ok(ListToolsResult {
+            result_type: Some(ResultType::COMPLETE),
+            tools: self.tool_router.list_all(),
+            meta: None,
+            next_cursor: None,
+            ttl_ms: hints.then_some(0),
+            cache_scope: hints.then_some(CacheScope::Public),
+        })
+    }
+
+    /// A call goes to the newer brain after an update, and never twice: one that went with the
+    /// call may have done it. Answered here when there is none or it would not start.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        match self.send_on("tools/call", json!(&request), &context).await {
+            Some(Sent::Answered(answer)) => answered::<CallToolResult>(answer).map(Into::into),
+            Some(Sent::Lost) => Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                "the updated brain MCP process closed or timed out before replying; whether {} completed is unknown, so check current state before repeating a write call",
+                request.name
+            ))])
+            .into()),
+            Some(Sent::NotStarted) | None => {
+                let call = ToolCallContext::new(self, request, context);
+                self.tool_router.call(call).await
+            }
+        }
+    }
 }
 
-/// Opens what a set up server answers from, once. `false` while there is no config, which is
-/// looked for again at every call: a session outlives the `brain setup` it asks for.
-fn open(state: &Arc<State>) -> anyhow::Result<bool> {
-    if state.index.get().is_some() {
-        return Ok(true);
+/// How long the newer brain may take over one exchange before it is taken as gone.
+const CHILD_IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// Failures in a row of one installed brain before calls are answered here again.
+const MAX_CHILD_FAILURES: u8 = 2;
+
+/// What became of a request sent on to the newer brain.
+enum Sent {
+    /// It would not start, so the request never reached it.
+    NotStarted,
+    /// It went while it had the request, which may have been carried out.
+    Lost,
+    Answered(Result<Value, ErrorData>),
+}
+
+/// The server of a brain an update installed after this one started. Its tools, and the
+/// schemas it has moved the files on to, are the ones the files now need.
+struct UpgradedChild {
+    child: Child,
+    to_stdin: Option<mpsc::Sender<Value>>,
+    lines: mpsc::Receiver<std::io::Result<String>>,
+    next: u64,
+}
+
+impl UpgradedChild {
+    fn start(
+        exe: &Path,
+        state: &State,
+        briefed: bool,
+        hello: Value,
+    ) -> anyhow::Result<UpgradedChild> {
+        let mut args = vec!["mcp".to_string(), "--door".into(), state.door_name.clone()];
+        if let Some(name) = &state.name {
+            args.push(format!("--as={name}"));
+        }
+        if briefed {
+            args.push("--no-brief".into());
+        }
+        let mut child = Command::new(exe)
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .with_context(|| format!("starting {}", exe.display()))?;
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let (to_stdin, frames) = mpsc::channel::<Value>();
+        // A writer and a reader of their own, so a wait for a reply ends even when the child has
+        // stopped reading or writing.
+        std::thread::spawn(move || {
+            for frame in frames {
+                if writeln!(stdin, "{frame}")
+                    .and_then(|()| stdin.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let (lines_to, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                if lines_to.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut started = UpgradedChild {
+            child,
+            to_stdin: Some(to_stdin),
+            lines,
+            next: 1,
+        };
+        if let Err(refused) = started.request("initialize", hello)? {
+            anyhow::bail!("it refused to start: {}", refused.message);
+        }
+        started.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
+        Ok(started)
     }
+
+    fn send(&mut self, frame: Value) -> anyhow::Result<()> {
+        self.to_stdin
+            .as_ref()
+            .and_then(|to_stdin| to_stdin.send(frame).ok())
+            .context("its input is closed")
+    }
+
+    /// Sends `method` and waits for its reply, within `CHILD_IO_TIMEOUT`. A request of the
+    /// child's own is answered as one this server does not take, and a notification is passed
+    /// over; a line that is not JSON is the end of it.
+    fn request(&mut self, method: &str, params: Value) -> anyhow::Result<Result<Value, ErrorData>> {
+        let id = self.next;
+        self.next += 1;
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
+        let timeout =
+            daemon::test_ms("BRAIN_TEST_MCP_CHILD_TIMEOUT_MS").unwrap_or(CHILD_IO_TIMEOUT);
+        let until = Instant::now() + timeout;
+        loop {
+            let line = match self
+                .lines
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+            {
+                Ok(line) => line?,
+                Err(RecvTimeoutError::Timeout) => {
+                    anyhow::bail!("no reply to {method} within {timeout:?}")
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    anyhow::bail!("it closed before replying to {method}")
+                }
+            };
+            let frame: Value =
+                serde_json::from_str(&line).context("it wrote a line that is not JSON-RPC")?;
+            let their_id = frame.get("id").filter(|id| !id.is_null());
+            match (frame.get("method"), their_id) {
+                (Some(_), Some(their_id)) => {
+                    let refused = ErrorData::new(
+                        ErrorCode::METHOD_NOT_FOUND,
+                        "brain takes no requests from the server it hands calls to",
+                        None,
+                    );
+                    self.send(json!({"jsonrpc": "2.0", "id": their_id, "error": refused}))?;
+                }
+                (None, Some(their_id)) if their_id.as_u64() == Some(id) => {
+                    return Ok(match frame.get("error") {
+                        Some(error) => Err(serde_json::from_value(error.clone())?),
+                        None => Ok(frame.get("result").cloned().unwrap_or_default()),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Drop for UpgradedChild {
+    /// Its input closed, it finishes writing its records and goes; one still there after a moment
+    /// is killed, so none outlives this server.
+    fn drop(&mut self) {
+        drop(self.to_stdin.take());
+        let grace =
+            daemon::test_ms("BRAIN_TEST_MCP_CHILD_GRACE_MS").unwrap_or(Duration::from_millis(250));
+        let until = Instant::now() + grace;
+        while Instant::now() < until {
+            if !matches!(self.child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Opens what a set up server answers from, for one call. `None` while there is no config, which
+/// is looked for again at every call: a session outlives the `brain setup` it asks for.
+fn open(state: &Arc<State>) -> anyhow::Result<Option<Index>> {
     let Some(config) = Config::find(&state.dirs)? else {
-        return Ok(false);
+        return Ok(None);
     };
     Vault::open(&config.vault)?;
     let index = Index::open(&state.dirs.data)?;
-    if state.index.set(Mutex::new(index)).is_ok() {
+    if !state.provider_started.swap(true, Ordering::Relaxed) {
         // Loaded as soon as there is something to search. A server configured at start takes
         // the runtime library of its own release; one started before setup takes whatever the
         // install holds by then, and searches by words if an update has left it a mismatch.
         let warm = state.clone();
         std::thread::spawn(move || warm.provider().is_some());
     }
-    Ok(true)
+    Ok(Some(index))
+}
+
+/// A database a newer brain migrated, said as the update it is: the files moved on while this
+/// server kept running the binary it started with, and a reload starts the new one.
+fn newer_message(e: &anyhow::Error) -> Option<String> {
+    let newer = e.downcast_ref::<Newer>()?;
+    Some(format!(
+        "brain was updated on disk (this MCP server is v{}, and this database {}). Reload MCP servers or start a new session.",
+        env!("CARGO_PKG_VERSION"),
+        newer.reason()
+    ))
 }
 
 pub fn run(
     dirs: &Dirs,
     clock: Box<dyn Clock>,
     door: Door,
+    door_name: String,
     name: Option<String>,
+    no_brief: bool,
 ) -> anyhow::Result<()> {
     if let Some(n) = &name {
         room::check_name(n)?;
     }
+    let install = update::install_dir(&dirs.bin);
+    let exe = install.join(update::exe_name());
+    let installed_exe = match file_stamp(&exe) {
+        Ok(stamp) if update::runs_from(&install) => Some((exe, stamp)),
+        _ => None,
+    };
     let state = State {
         ledger: Mutex::new(None),
-        index: OnceLock::new(),
         provider: OnceLock::new(),
+        provider_started: AtomicBool::new(false),
         dirs: Dirs {
             config: dirs.config.clone(),
             data: dirs.data.clone(),
@@ -1833,7 +2185,11 @@ pub fn run(
         data: dirs.data.clone(),
         activity: dirs.data.join("activity.db"),
         door,
-        brief_sent: AtomicBool::new(false),
+        door_name,
+        brief_sent: AtomicBool::new(no_brief),
+        installed_exe,
+        upgrade_failures: Mutex::new(None),
+        upgraded: Mutex::new(None),
         clock,
         records: calls::Records::start()?,
         gaps: Mutex::default(),
@@ -1848,9 +2204,11 @@ pub fn run(
     };
     let state = server.state.clone();
     // A configured server whose vault is gone is refused here, not at its first call. One whose
-    // record a writer has still to make opens it at a later call.
+    // record a writer has still to make, or a newer brain has moved on, opens it at a later call,
+    // which says so.
     if let Err(e) = open(&state)
-        && e.downcast_ref::<Updating>().is_none()
+        && !e.is::<Updating>()
+        && !e.is::<Newer>()
     {
         return Err(e);
     }

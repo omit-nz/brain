@@ -129,6 +129,23 @@ pub fn due(
                     }
                 }
             }
+            // The addressee's own words after the ask, addressed `to` the asker or to anyone. A
+            // slip is brain's own writing, no reply from a session named `brain`, and a copy
+            // repeats a post, not new words. The person counts as an addressee here: an answer to
+            // them is still an answer.
+            let asker = asks::name(&m.author);
+            let replied = |to: Option<&str>| {
+                posts.iter().any(|p| {
+                    p.0 > *at
+                        && p.4.slip_of.is_none()
+                        && p.4.copy_of.is_none()
+                        && asks::name(&p.4.author) == owes
+                        && to.is_none_or(|t| asks::addressees(&p.4.body, "").iter().any(|n| n == t))
+                })
+            };
+            // An answer to the asker read the ask, whatever its seen set holds, wherever it was
+            // posted: the address says whom it answers, as it says whom an ask is for.
+            seen_shown = seen_shown || replied(Some(&asker));
             if seen_shown {
                 known.insert(key, *at);
             }
@@ -138,15 +155,9 @@ pub fn due(
             // A seen set that cannot be read counts as shown, for this tick only: a slip is
             // raised on what brain knows, never on a read that failed.
             let shown = seen_shown || unread;
-            let answered = || {
-                // A slip is brain's own writing, no reply from a session named `brain`.
-                posts
-                    .iter()
-                    .any(|p| p.0 > *at && p.4.slip_of.is_none() && asks::name(&p.4.author) == owes)
-            };
             let kind = if !shown {
                 UNSHOWN
-            } else if seen_shown && now.duration_since(*at) >= UNANSWERED_AFTER && !answered() {
+            } else if seen_shown && now.duration_since(*at) >= UNANSWERED_AFTER && !replied(None) {
                 UNANSWERED
             } else {
                 continue;
