@@ -123,10 +123,12 @@ fn once(
         }
         Ok((how, exit))
     });
-    let cleaned = made.map_or(Ok(()), |r| {
-        tree::finish(&r, keep, &activity, id, log.as_mut())
-    });
-    let ran = ran.and_then(|done| cleaned.map(|()| done));
+    // A copy that cannot be recorded as left fails no run that ended: the log says so.
+    if let Some(Err(e)) = made.map(|r| tree::finish(&r, keep, &activity, id, log.as_mut()))
+        && let Some(log) = log.as_mut()
+    {
+        let _ = writeln!(log, "the copy could not be recorded as left: {e:#}");
+    }
     // A failure goes in the log when there is one, and to the caller when there is not.
     let (how, exit, unsaid) = match ran {
         Ok((how, exit)) => (how, exit, None),

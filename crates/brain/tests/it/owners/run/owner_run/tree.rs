@@ -1699,3 +1699,152 @@ fn a_run_is_failed_when_git_cannot_say_whether_the_persons_branch_is_merged() {
     );
     assert!(!r.ran());
 }
+
+/// Every file under `dir` with its bytes and mode, in name order.
+fn files_of(dir: &Path) -> Vec<(PathBuf, Vec<u8>, u32)> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(files_of(&path));
+        } else {
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            out.push((path.clone(), fs::read(&path).unwrap(), mode));
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn a_protected_name_a_run_leaves_above_its_copy_is_gone_before_the_next_run() {
+    let r = Run::owned();
+    // Below the copy are the room's folder, `trees` and `owners`: what an agent started in the
+    // copy loads as instructions from its parents.
+    assert_eq!(
+        r.go(
+            "echo evil > ../CLAUDE.md && mkdir ../.CLAUDE && echo x > ../.CLAUDE/settings.json && \
+              mkdir ../../.claude && echo x > ../../.claude/x && echo evil > ../../../agents.MD && \
+              echo ok > ../notes.txt"
+        ),
+        "done",
+        "{}",
+        r.log_text()
+    );
+    let seen = r.out().join("seen");
+    assert_eq!(
+        r.go(&format!("ls -A .. ../.. ../../.. > '{}'", seen.display())),
+        "done",
+        "{}",
+        r.log_text()
+    );
+    let seen = fs::read_to_string(&seen).unwrap();
+    for gone in ["CLAUDE.md", ".CLAUDE", ".claude", "agents.MD"] {
+        assert!(!seen.lines().any(|l| l == gone), "{gone} survived:\n{seen}");
+    }
+    assert!(seen.lines().any(|l| l == "notes.txt"), "{seen}");
+}
+
+#[test]
+fn a_run_cannot_write_through_a_hardlinked_object_into_the_persons_repository() {
+    let r = Run::owned();
+    let objects = r.top.join(".git/objects");
+    let before = files_of(&objects);
+    assert!(!before.is_empty());
+    let how = r.go("chmod -R u+w .git/objects && \
+         for f in $(find .git/objects -type f); do echo poisoned >> \"$f\"; done");
+    assert_eq!(how, "done", "{}", r.log_text());
+    assert_eq!(files_of(&objects), before);
+}
+
+#[test]
+fn a_bare_repository_a_killed_run_left_is_cleared_at_the_next_run() {
+    let r = Run::owned();
+    let left = data(&r.h).join("owners/quarantine/app/99.git");
+    fs::create_dir_all(&left).unwrap();
+    fs::write(left.join("x"), "left").unwrap();
+    assert_eq!(r.go("true"), "done", "{}", r.log_text());
+    assert!(!left.exists(), "{left:?} was left");
+}
+
+#[test]
+fn a_cleanup_that_cannot_be_recorded_leaves_a_done_run_done() {
+    let r = Run::owned();
+    let _unstuck = Unstuck(data(&r.h).join("owners/trees"));
+    assert_eq!(r.go("true"), "done");
+    // The copy cannot be deleted, and the row cannot say so.
+    r.activity()
+        .execute_batch(
+            "CREATE TRIGGER no_kept BEFORE UPDATE OF kept ON runs \
+             BEGIN SELECT RAISE(ABORT, 'no kept here'); END;",
+        )
+        .unwrap();
+    let how = r.go("mkdir stuck && echo x > stuck/f && chmod 555 stuck");
+    assert_eq!(how, "done", "{}", r.log_text());
+    let log = r.log_text();
+    assert!(log.contains("the copy could not be deleted"), "{log}");
+    assert!(log.contains("no kept here"), "{log}");
+    assert!(r.copy().join("stuck/f").exists());
+}
+
+#[test]
+fn a_timed_out_run_that_committed_brings_nothing_back() {
+    let r = Run::owned();
+    let marker = r.out().join("committed");
+    let how = r.go_with(
+        &format!(
+            "echo x > x && git add x && git commit -qm x && touch '{}' && sleep 60",
+            marker.display()
+        ),
+        &[("BRAIN_TEST_OWNER_LIMIT_MS", "5000")],
+    );
+    assert!(
+        marker.exists(),
+        "the run never committed:\n{}",
+        r.log_text()
+    );
+    assert_eq!(how, "timed_out");
+    assert_eq!(r.owner_branch(&r.top), None);
+}
+
+#[test]
+fn a_stopped_run_that_committed_brings_nothing_back() {
+    let r = Run::owned();
+    let o = r.out();
+    let o = o.display();
+    r.script(&format!(
+        "echo x > x && git add x && git commit -qm x && touch '{o}/committed' && sleep 60"
+    ));
+    r.post("go");
+    let mut run = r.spawned();
+    let marker = r.out().join("committed");
+    until("the commit", || marker.exists(), String::new);
+    signal(run.id() as i32, "-TERM");
+    ended(&mut run, Duration::from_secs(12));
+    assert_eq!(r.how(), "failed");
+    assert_eq!(r.owner_branch(&r.top), None);
+}
+
+#[test]
+fn an_owners_folder_swapped_for_a_link_leaves_what_it_names_alone() {
+    let r = Run::owned();
+    let elsewhere = r.out().join("elsewhere");
+    let swap = format!(
+        "c=$(pwd -P); id=$(basename \"$c\"); owners=$(dirname \"$(dirname \"$(dirname \"$c\")\")\"); \
+         mkdir -p '{e}/trees/app/'$id; echo mine > '{e}'/trees/app/$id/mine; \
+         cd /; mv \"$owners\" \"$owners.moved\"; ln -s '{e}' \"$owners\"",
+        e = elsewhere.display()
+    );
+    r.go(&swap);
+    let mine: Vec<PathBuf> = fs::read_dir(elsewhere.join("trees/app"))
+        .unwrap()
+        .map(|e| e.unwrap().path().join("mine"))
+        .collect();
+    assert_eq!(mine.len(), 1, "{mine:?}");
+    assert!(mine[0].exists(), "{mine:?} was deleted through the link");
+    let owners = data(&r.h).join("owners");
+    assert!(
+        !fs::symlink_metadata(&owners).is_ok_and(|m| m.is_symlink()),
+        "the link was left"
+    );
+}

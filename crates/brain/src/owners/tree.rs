@@ -16,7 +16,7 @@ use brain_index::owners::Owner;
 use brain_platform::fs::{copy_tree, create_dir_private, is_folder, remove_any};
 use brain_platform::process::spawn_alone;
 
-use super::protected::hooks_folder;
+use super::protected::{hooks_folder, protected};
 use super::quarantine::bring_objects;
 use super::verify::{Verdict, verify};
 use super::{brain_key, repo_of};
@@ -153,6 +153,8 @@ pub struct Ready {
     path: OsString,
     base: String,
     bare: PathBuf,
+    /// `<data>/owners`, the folder every place a run can reach from its copy lies in.
+    owners: PathBuf,
     /// The repository's own `core.hooksPath`, as the person set it.
     hooks_path: Option<String>,
 }
@@ -193,6 +195,7 @@ impl Ready {
                 .join("quarantine")
                 .join(&o.room)
                 .join(format!("{run}.git")),
+            owners: data.join("owners"),
             top: repo.top,
             common: repo.common,
             room: o.room.clone(),
@@ -204,12 +207,23 @@ impl Ready {
 
     /// Makes the copy: a local clone with no remote, on `owner/<room>` at the base, with the
     /// person's hooks, hooks path, name and email in it, so their checks run and their commits
-    /// carry their name. Its folder is checked committed, and no link leads to it.
+    /// carry their name. Its folder is checked committed, and no link leads to it. A run is not
+    /// sandboxed: what an earlier one wrote into the folders above the copy is cleared first.
     pub fn make(&self) -> anyhow::Result<()> {
-        // A run may leave its copy, or its room's folder, a link: the link goes, never what it names.
-        clear(&self.copy)?;
-        clear(&self.bare)?;
-        create_dir_private(self.copy.parent().context("the copy has no folder")?)?;
+        // A run may leave its copy, or a folder above it, a link: the link goes, never what it
+        // names. A killed run's bare repository goes with its room's whole folder.
+        clear(&self.copy, &self.owners)?;
+        clear(
+            self.bare
+                .parent()
+                .context("the bare repository has no folder")?,
+            &self.owners,
+        )?;
+        let room = self.copy.parent().context("the copy has no folder")?;
+        create_dir_private(room)?;
+        for above in room.ancestors().take(3) {
+            sweep(above)?;
+        }
         let (path, copy, top) = (&self.path, &self.copy, &self.top);
         // --origin, so a person's clone.defaultRemoteName cannot rename it.
         out(
@@ -219,6 +233,7 @@ impl Ready {
                 &"clone",
                 &"-q",
                 &"--local",
+                &"--no-hardlinks",
                 &"--no-checkout",
                 &"--origin",
                 &"origin",
@@ -296,12 +311,24 @@ fn holds_link_to(top: &Path, below: &Path) -> bool {
         .any(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink()))
 }
 
-/// Removes `path`, or the highest link among it, its room's folder and the folder above that, the
-/// folders a run can reach from its own: the link goes, never what it names.
-fn clear(path: &Path) -> io::Result<()> {
+/// Removes from `dir` every entry named as an agent's instructions, settings or tools, in any
+/// case, and so loaded from a folder above a run's copy. Only names are read.
+fn sweep(dir: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if protected(&entry.file_name().to_string_lossy(), None) {
+            remove_any(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes `path`, or the highest link among it and the folders above it down to `owners`, the
+/// places a run can reach from its own: the link goes, never what it names.
+fn clear(path: &Path, owners: &Path) -> io::Result<()> {
     let link = path
         .ancestors()
-        .take(3)
+        .take_while(|p| p.starts_with(owners))
         .filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink()))
         .last();
     remove_any(link.unwrap_or(path))
@@ -361,9 +388,9 @@ pub fn finish(
     run: i64,
     log: Option<&mut File>,
 ) -> anyhow::Result<()> {
-    let _ = clear(&r.bare);
+    let _ = clear(&r.bare, &r.owners);
     if !keep {
-        match clear(&r.copy) {
+        match clear(&r.copy, &r.owners) {
             Ok(()) => return Ok(()),
             Err(e) => {
                 if let Some(log) = log {
