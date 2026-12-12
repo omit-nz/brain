@@ -39,7 +39,7 @@ esac"
 
 # shellcheck disable=SC2016
 brain released 'case $1 in
-index) touch "$BRAIN_HOME/made" ;;
+index) touch "$BRAIN_HOME/made"; echo "1 embedded, 0 failed, 0 pending" ;;
 search) echo "  \"id\": \"a1\"," ;;
 esac'
 candidate good "echo '$ok'" true "$kept"
@@ -48,8 +48,12 @@ candidate unembedded "echo 'embeddings skipped'" true "$kept"
 candidate no_status "echo '$ok'" 'exit 1' "$kept"
 candidate anew "echo '$ok'" true '  "id": "b2",'
 candidate forgets "echo '$ok'" true 'no notes'
+candidate reembeds "echo '2 embedded, 0 failed, 0 pending'" true "$kept"
+brain crashes "\"$work/good\" \"\$@\" || exit 1; [ \"\$1\" != search ] || exit 139"
 
 expect 0 "a candidate that opens the folder passes" good
+expect 0 "a candidate that embeds every note again passes" reembeds
+expect 1 "a candidate whose search prints and then crashes fails" crashes
 expect 1 "a candidate that refuses the folder fails" refuses
 expect 1 "a candidate that cannot embed fails" unembedded
 expect 1 "a candidate whose status fails fails" no_status
