@@ -1,4 +1,5 @@
 use brain_serve::{Refused, build};
+use sha2::Digest;
 
 use crate::{at, models, release, today};
 
@@ -147,7 +148,20 @@ fn ask_order_and_notes_match_the_index_search() {
 /// answer in the passage's last words still moves the score, so nothing is cut at the window.
 #[test]
 fn the_cross_encoder_reads_a_full_passage_beside_a_full_question() {
-    let count = brain_index::embed::tokens().unwrap();
+    // The tokenizer ll-core pins for bge-small (sha256 d241a60d...), kept here so the test needs no
+    // download. Its 22 dash and symbol characters are written as \u escapes, which parse to the same
+    // tokenizer, so the dash scan passes; the digest below is of this file.
+    let tokenizer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/bge-small-tokenizer.json");
+    let digest = sha2::Sha256::digest(std::fs::read(&tokenizer).unwrap());
+    assert_eq!(
+        digest
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
+        "3e4b6ead0564697ef18d51be4722a42492a6d2270b890d53b08e4e8b77c57579"
+    );
+    let count = brain_index::embed::token_counter(&tokenizer).unwrap();
     let mut question = String::from("what is the capital of France");
     while count(&question) < brain_serve::QUESTION_TOKENS {
         question.push_str(" and");
