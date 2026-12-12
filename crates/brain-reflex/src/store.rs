@@ -30,7 +30,9 @@ pub const CACHE_VERDICTS_MIGRATIONS: &db::Migrations = &db::Migrations {
 /// Copies every verdict of the `cache.db` being replaced, `from`, into its rebuild, `to`, so a
 /// rebuild loses none and a purged number is never given out again.
 pub fn carry(from: &Connection, to: &Connection) -> anyhow::Result<()> {
-    if !db::has_table(from, "reflex_verdicts")? {
+    // Every table as it was at one moment, so no pick is read without its verdict.
+    let from = from.unchecked_transaction()?;
+    if !db::has_table(&from, "reflex_verdicts")? {
         return Ok(());
     }
     let tx = to.unchecked_transaction()?;

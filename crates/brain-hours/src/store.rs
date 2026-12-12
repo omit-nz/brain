@@ -46,6 +46,9 @@ pub enum Switch {
 
 const SWITCH: &str = "hours";
 
+/// Counts a change to whatever places hours, so hours already placed are read again.
+const COUNT: &str = "UPDATE settings SET value = value + 1 WHERE key = 'directory_version'";
+
 impl Hours {
     pub fn open(data: &Path) -> anyhow::Result<Hours> {
         Hours::open_in(data, TimeZone::system())
@@ -74,10 +77,7 @@ impl Hours {
     fn placing(&self, sql: &str, params: impl Params) -> anyhow::Result<()> {
         self.transaction(|| {
             if self.conn.execute(sql, params)? > 0 {
-                self.conn.execute(
-                    "UPDATE settings SET value = value + 1 WHERE key = 'directory_version'",
-                    [],
-                )?;
+                self.conn.execute(COUNT, [])?;
             }
             Ok(())
         })
@@ -155,7 +155,14 @@ impl Hours {
         if known {
             self.remove_listed(id)?;
         }
-        let scrubbed = self.in_every_copy("clients", "DELETE FROM clients WHERE id = ?1", id)?;
+        // A copy the client is taken out of is counted too, so one brought back is read again.
+        let scrubbed = self.in_every_copy("clients", |copy| {
+            let removed = copy.execute("DELETE FROM clients WHERE id = ?1", [id])?;
+            if removed > 0 {
+                copy.execute(COUNT, [])?;
+            }
+            Ok(removed)
+        })?;
         if !known && scrubbed == 0 {
             bail!("no client {id}");
         }
@@ -185,14 +192,22 @@ impl Hours {
         })
     }
 
-    /// Runs `sql` with `arg` in every copy and archived record holding `table`, once the change
-    /// has committed, so one brought back never undoes it. The rows changed, in all of them.
-    fn in_every_copy(&self, table: &str, sql: &str, arg: &str) -> anyhow::Result<usize> {
+    /// Runs `work` in every copy and archived record holding `table`, once the change has
+    /// committed, so one brought back never undoes it. What `work` does to one is kept together.
+    /// The rows it says it changed, in all of them.
+    fn in_every_copy(
+        &self,
+        table: &str,
+        work: impl Fn(&Connection) -> rusqlite::Result<usize>,
+    ) -> anyhow::Result<usize> {
         let outcome = scrub::in_every_target(&self.data, |conn| {
             if !db::has_table(conn, table)? {
                 return Ok(0);
             }
-            conn.execute(sql, [arg])
+            let change = conn.unchecked_transaction()?;
+            let changed = work(&change)?;
+            change.commit()?;
+            Ok(changed)
         })?;
         Ok(outcome.changed)
     }
@@ -281,16 +296,26 @@ impl Hours {
     }
 
     /// Runs `work` as one change: everything it writes is kept, or on a failure none of it. One
-    /// inside another is part of it.
+    /// inside another is part of it. The write is taken at the start: one taken after a read
+    /// fails at once, with no wait, when another writer got in between.
     pub fn transaction<T>(&self, work: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
-        self.conn.execute_batch("SAVEPOINT hours")?;
+        let (begin, keep, undo) = if self.conn.is_autocommit() {
+            ("BEGIN IMMEDIATE", "COMMIT", "ROLLBACK")
+        } else {
+            (
+                "SAVEPOINT hours",
+                "RELEASE hours",
+                "ROLLBACK TO hours; RELEASE hours",
+            )
+        };
+        self.conn.execute_batch(begin)?;
         let done = work().and_then(|out| {
-            self.conn.execute_batch("RELEASE hours")?;
+            self.conn.execute_batch(keep)?;
             Ok(out)
         });
         if done.is_err() {
             // The failure that brought us here is the one to say.
-            let _ = self.conn.execute_batch("ROLLBACK TO hours; RELEASE hours");
+            let _ = self.conn.execute_batch(undo);
         }
         done
     }
@@ -340,12 +365,13 @@ impl Hours {
             },
         )?;
         if switch == Switch::Off {
-            self.in_every_copy(
-                "settings",
-                "INSERT INTO settings(key, value) VALUES (?1, 'off')
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                SWITCH,
-            )?;
+            self.in_every_copy("settings", |copy| {
+                copy.execute(
+                    "INSERT INTO settings(key, value) VALUES (?1, 'off')
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    [SWITCH],
+                )
+            })?;
         }
         Ok(())
     }

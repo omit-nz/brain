@@ -1004,8 +1004,9 @@ impl Server {
                 index: Cell::new(index),
             };
             let out = match opened {
-                // Turning updating on is how a record that needs updating gets made, and a
-                // report needs only the activity store.
+                // Turning updating on is how a record that needs updating gets made. A report
+                // is kept while only the index is missing; while brain's record is behind,
+                // it answers that brain is updating.
                 Err(e)
                     if matches!(tool, "turn_updating_on" | "report_miss") && e.is::<Updating>() =>
                 {
