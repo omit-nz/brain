@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -843,9 +843,9 @@ fn serve(
                 .min(slipped.unwrap_or(Duration::MAX))
         };
         let mut events = Vec::new();
-        match rx.recv_timeout(wait) {
-            Ok(event) => events.push(event),
-            Err(_) => {}
+        // `tx` is held above, so the channel only ever times out.
+        if let Ok(event) = rx.recv_timeout(wait) {
+            events.push(event);
         }
         events.extend(rx.try_iter());
         if deaf_watch() {
