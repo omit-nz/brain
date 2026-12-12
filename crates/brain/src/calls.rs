@@ -557,6 +557,10 @@ mod tests {
         let whole = a_store_file_in(other.path());
         let records = Records::start().unwrap();
         call_at(&records, dir.path(), now());
+        // Windows refuses to replace a file SQLite holds open.
+        if std::env::consts::FAMILY == "windows" {
+            return;
+        }
         write_atomic(dir.path(), Path::new(TRACES), &whole, Privacy::Private).unwrap();
         call_at(&records, dir.path(), now());
         // Where a file system gives no ids, this replacement cannot be told from the original.
@@ -592,6 +596,10 @@ mod tests {
         let other = dir.path().join("other.db");
         write_atomic(dir.path(), Path::new("other.db"), b"x", Privacy::Private).unwrap();
         assert!(!held.is_the_file_at(&other, None));
+        // Windows refuses to replace or remove a file SQLite holds open.
+        if std::env::consts::FAMILY == "windows" {
+            return;
+        }
         write_atomic(dir.path(), Path::new(TRACES), b"", Privacy::Private).unwrap();
         assert!(!held.is_the_file_at(&path, None));
         remove(&path).unwrap();
