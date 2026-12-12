@@ -29,9 +29,9 @@ Codebase care:
 
 1. No revert of the notes record move (#150). Other fixes can be released from the last tag.
 2. The narrow save pass's two indexes and its `records()` `ORDER BY rowid` go into Task 1 (Task 1 of the narrow pass plan, pull request #172, which drops it). `brain.db.building` runs every store migration before rows are copied, so nobody migrates twice.
-3. **Stubs are written in place, not renamed over (changes spec Ruling 6.3).** For each legacy truth file: take `BEGIN IMMEDIATE` on it (busy: fold nothing, try next start), copy it with `db::vacuum_into` into `legacy-pre-brain-db/`, verify the copy, fold from the copy, and only after `brain.db` is sealed and verified drop every table of the original and create `meta(schema_version = '999')` with triggers that refuse insert, update and delete, all in that one transaction. No sidecar is moved, no name is ever absent, an open old connection finds its tables gone and its writes refused, and Windows needs no rename over an open file.
-4. **One rule decides what folds (changes spec Ruling 6.1 and 6.2).** A legacy truth name is *real* when it is a database whose `meta.schema_version` is not 999. While any is real, `brain.db` is built again from, for each name, the real file or else its archive copy; a `brain.db` already there is set aside, never deleted. `brain.made` is written after the last stub, so no door writes `brain.db` while a fold is unfinished. This covers a cut run, a `brain.db` with no `brain.made`, a 0.6.0 folder (whose `index.db` becomes `brain.db` first and whose `activity.db` and `transcripts.db` then fold), and an old release run again after going back.
-5. Cache files (`index-2.db`, `verdicts.db`, and the words of `transcripts.db`) are read in Stage B from the archive copies; `index-2.db` is stubbed as the truth files are.
+3. **Stubs are written in place, not renamed over (changes spec Ruling 6.3).** For each legacy file, truth and cache alike: take `BEGIN IMMEDIATE` on it (busy: change nothing, try the next start), copy it with `db::vacuum_into` from a second connection into `legacy-pre-brain-db/` (a name already there with other content is kept, the new copy takes a `.post-<timestamp>` name), verify the copy, and only after `brain.db` holds it and is verified, in one transaction with `secure_delete = ON` and `foreign_keys = OFF`, drop every table of the original and create `meta(schema_version = '999')` with triggers that refuse insert, update and delete; then `wal_checkpoint(TRUNCATE)` (busy: the next start). A legacy name with no file gets a stub too, so a running old release cannot create one. No name is ever absent, an open old connection finds its tables gone and its writes refused, and Windows needs no rename over an open file.
+4. **One rule decides what folds (changes spec Ruling 6.1, 6.2 and the `.building` step).** A legacy name is *real* when it is a database whose `meta.schema_version` is not 999. The fold runs only while `brain.made` is absent, as **one transaction on `brain.db`** (a copy of `brain.db` is kept first): for each truth name that is real, or whose stub has an archive copy, it replaces that namespace's tables from the source and verifies them inside the transaction; a namespace with no source is left as it is (the store a 0.6.0 `index.db` or a main build made is never rebuilt from nothing). `brain.made` is written after the last stub, and on a 0.6.0 folder `build_store` no longer writes it first. Once `brain.made` exists nothing is folded again: a legacy file that turns real (an old release was run after going back) is copied into the archive, stubbed and named in a notice. To fold what the old release wrote, a person moves the new files aside first, and the written way back says so.
+5. Cache files (`index-2.db`, `verdicts.db`, and the words of `transcripts.db`) are copied and stubbed as above, read in Stage B from the copies, and the `index-2.db` copy is removed once `cache.db` is verified (spec Ruling 1). Stage B carries an existing `cache.db`'s own rows.
 6. No free space check. A fold that cannot write fails, removes its own partial files and leaves the old files as they were. The daemon updates itself before it folds, so a fixed release can still arrive at an install whose fold fails.
 
 ## Way back, at every crash step
@@ -41,18 +41,18 @@ Codebase care:
 | Cut after | On disk | The new release's next start | Going back |
 |---|---|---|---|
 | nothing, or archive copies | old files untouched | copies made again | old files as they were |
-| `brain.db` part built or sealed, no stub | old files untouched, maybe `brain.db` | built again (decision 4) | the same |
-| some stubs, no `brain.made` | each name is its original or a stub with a verified copy | built from originals and copies, rest stubbed | for each stub, copy the archive file over it and delete its `-wal` and `-shm` |
+| the fold transaction, no stub | old files untouched; `brain.db` whole or as before | folded again (decision 4) | the same |
+| some stubs, no `brain.made` | each name is its original or a stub with a verified copy | folded from originals and copies, rest stubbed | for each stub, copy the archive file over it and delete its `-wal` and `-shm` |
 | `brain.made`, in or before Stage B | stubs, copies | Stage B | the same as above |
 | done | stubs, copies | normal | the same |
 
 At every step each legacy name holds its original, or a stub whose full copy is in `legacy-pre-brain-db/`. Nothing recorded before the upgrade is lost (a delete asked for later is applied to the copies too, by the spec's ruling 1). Note files are never written. What going back does lose: everything the new release recorded after the upgrade, including withdrawals (a deleted session, a left out folder, sharing off, sessions off, hours off, a declined person): the old files hold them as they were before. It all stays in `brain.db`, which the old release cannot read.
 
-**Going back is not only reinstalling.** 0.8.0 and 0.9.0 update themselves on the daemon's first turn, so an installed old release is brought forward again at once. The written steps run the old binary from outside `brain-current`, which never updates; the normal way out of a bad release stays releasing forward, as `docs/release.md` says.
+**Going back is not only reinstalling.** First quit every AI session and stop the new release's background service, hooks and MCP entries, so nothing writes while files are copied back. 0.8.0 and 0.9.0 update themselves on the daemon's first turn, so an installed old release is brought forward again at once. The written steps run the old binary from outside `brain-current`, which never updates; the normal way out of a bad release stays releasing forward, as `docs/release.md` says.
 
 ## Review Focus
 
-- A 0.9.0 MCP server or daemon still running through the update writes after the fold: it gets a refusal, never a silent row (Task 5).
+- A 0.9.0 MCP server or daemon still running through the update writes, or creates a missing `hours.db` by listing clients, after the fold: it gets a refusal, never a silent row or a new file (Task 5).
 - The disk fills during the fold: partial files go, old files are unchanged, the daemon still updates itself (Task 4, Task 7).
 - A legacy file corrupt with no copy is set aside with a notice and the rest folds (Task 4).
 - A lost `hours.db` or `store.db` with copies is restored before it is folded (Task 7).
@@ -93,7 +93,7 @@ none
 - Produces: `writer_index` calls `upgrade::ready_with` with `brain_hours::BRAIN_HOURS_MIGRATIONS` as an extra brain fold and `brain_reflex::CACHE_VERDICTS_MIGRATIONS` as an extra cache fold.
 
 - [ ] Write `a_writer_start_has_every_namespace` (`store`, `sessions`, `activity`, `hours` in `brain.db`; `index`, `sessions_cache`, `verdicts` in `cache.db`). Run, see it fail.
-- [ ] Add the migration (the two indexes of the narrow pass plan's Task 1, only one of them partial), `ORDER BY rowid` on `records()` with `records_come_in_rowid_order` (red once the path index exists and the order clause is removed), the fixture and the extras. Run `scripts/test.sh`. Commit.
+- [ ] Add the migration (`CREATE INDEX notes_here_path ON notes(source, here, path COLLATE NOCASE); CREATE INDEX notes_file ON notes(source, file_id) WHERE file_id IS NOT NULL;`), `ORDER BY rowid` on `records()` with `records_come_in_rowid_order` (red once the path index exists and the order clause is removed), the fixture and the extras. Run `scripts/test.sh`. Commit.
 
 ### Task 2: Activity, verdicts and hours read and write the new files (PR 2)
 
@@ -104,7 +104,7 @@ none
 **Interfaces:**
 - Produces: `Activity::open(data: &Path)` opens `brain.db` without creating it (`db::open_current`, `db::Durability::Normal`, busy timeout) and returns `store::Updating` with no `brain.made`; `Hours::open(data)` does the same at `Durability::Full`; `Verdicts` opens `cache.db`.
 
-- [ ] Tests: `a_reader_before_brain_made_creates_nothing` (each of the three), `a_placement_write_counts_the_directory_once` (the seven dropped triggers, an `INSERT OR IGNORE` that changes nothing, `contact_add`, and `clients import-old`, whose writes already run inside a transaction, so the count uses a savepoint), `removing_a_client_leaves_no_byte_in_brain_copies`, `hours_off_stays_off_in_brain_copies`. See them fail.
+- [ ] Tests: `a_reader_before_brain_made_creates_nothing` (each of the three), `a_placement_write_counts_the_directory_once` (the seven dropped triggers, an `INSERT OR IGNORE` that changes nothing, `contact_add`, and `clients import-old`, whose writes already run inside a transaction, so the count uses a savepoint), `removing_a_client_leaves_no_byte_in_brain_copies_or_the_archive`, `hours_off_stays_off_in_brain_copies`. See them fail.
 - [ ] Move the openers; move the `hours-copies/` scrubs of `client_remove` and switching off onto `brain-copies/`. Run `scripts/test.sh`. Commit.
 
 ### Task 3: Sessions read and write the new files, with the fence mirror (PR 3)
@@ -126,10 +126,10 @@ none
 - Modify: `crates/brain-index/src/lib.rs`, `crates/brain-index/src/db.rs`, `crates/brain-index/src/store.rs`, `crates/brain-index/src/upgrade.rs`, `crates/brain-index/src/scrub.rs`, `crates/brain-index/tests/it/main.rs`
 
 **Interfaces:**
-- Produces: `ExtraFold` gains `legacy: Option<Legacy<'a>>`; `Legacy { file, steps: &'a db::Migrations<'a>, copies, made, tables: &'a [(&str, &str)] }` (old and new table names, the pairs in `TAKEN`); a frozen `LEGACY_STORE_MIGRATIONS` (0001 to 0003). `fold::truth(data: &Path, now: Timestamp, brain: &[&db::Migrations], legacy: &[Legacy<'_>]) -> anyhow::Result<Option<fold::Held>>`, where `Held` keeps each source's write lock for Task 5 and `None` means no name is real.
+- Produces: `ExtraFold` gains `legacy: Option<Legacy<'a>>`; `Legacy { file, steps: &'a db::Migrations<'a>, copies, made, tables: &'a [(&str, &str)] }` (old and new table names, the pairs in `TAKEN`), and every existing `ExtraFold` literal gains the field; `LEGACY_STORE_MIGRATIONS` is the first three steps of `store::MIGRATIONS`, not a second `include_str!`. `fold::truth(data: &Path, now: Timestamp, brain: &[&db::Migrations], legacy: &[Legacy<'_>]) -> anyhow::Result<Option<fold::Held>>`, where `Held` keeps each source's write lock for Task 5 and `None` means no name is real.
 
-- [ ] Tests, red first: `a_fold_carries_every_row_of_every_table` (every legacy step list, rows in each table, uncheckpointed WAL rows), `a_row_that_differs_stops_the_fold`, `a_busy_legacy_file_folds_nothing`, `a_cut_fold_is_built_again` (child process, `abort_at` at `brain-built` and `brain-sealed-before-made`), `a_full_disk_leaves_only_the_old_files`, `a_corrupt_optional_file_is_set_aside`, `a_06_folder_keeps_its_activity`.
-- [ ] Implement decision 3's copy and decision 4's rule: snapshots are `legacy-pre-brain-db/<name>`, migrated by the frozen list in a temporary `*.upgrading` copy that the scrub covers and the fold removes before it ends; counts and a SHA-256 over rows in primary key order, each value type tagged. Run `scripts/test.sh`. Commit.
+- [ ] Tests, red first: `a_fold_carries_every_row_of_every_table` (every legacy step list, rows in each table, uncheckpointed WAL rows), `a_row_that_differs_stops_the_fold`, `a_busy_legacy_file_folds_nothing`, `a_cut_fold_is_done_again` (child process, `abort_at` at `fold-before-commit` and `fold-committed`), `a_full_disk_leaves_only_the_old_files`, `a_corrupt_optional_file_is_set_aside`, `a_06_folder_keeps_its_store_and_activity`, `a_later_copy_never_overwrites_an_earlier_one`.
+- [ ] Implement decision 3's copy and decision 4's rule: a copy is migrated by its frozen list in a temporary `*.upgrading` file (the scrub covers it, and it and any `.upgrading.v*` are removed before the fold ends), attached and inserted inside the one transaction; counts and a SHA-256 over rows in primary key order, each value type tagged. Run `scripts/test.sh`. Commit.
 
 ### Task 5: The stubs and Stage B (PR 5)
 
@@ -140,17 +140,17 @@ none
 **Interfaces:**
 - Produces: `fold::stub(held: fold::Held) -> anyhow::Result<()>` (decision 3; copy folders and markers moved first) and `fold::cache(data: &Path, vault: &Vault, now: Timestamp, extra: &[ExtraFold<'_>]) -> anyhow::Result<()>` (spec Ruling 6 Stage B: current tombstones and skips applied to the sessions copy first, vectors carried, verified, complete fence mirror, `index_ready`, sealed, `legacy_folded`, `copy_today`). Nothing calls them before Task 7.
 
-- [ ] Tests: `a_fold_cut_anywhere_leaves_each_file_original_or_stub_with_its_copy` (an `abort_at` before and after each file's commit), `an_old_connection_held_open_cannot_write_after_the_stub`, `an_old_release_refuses_every_stub` (`open`, `open_current`, `attach`), `a_delete_reaches_the_copies_byte_for_byte`, `a_session_deleted_before_stage_b_is_not_folded`, `vectors_are_kept_not_made_again`. See them fail.
+- [ ] Tests: `a_fold_cut_anywhere_leaves_each_file_original_or_stub_with_its_copy` (an `abort_at` before and after each file's commit), `an_old_connection_held_open_cannot_write_after_the_stub`, `an_absent_name_gets_a_stub`, `a_stub_and_its_wal_hold_no_byte_of_the_old_text`, `a_file_real_again_after_brain_made_is_copied_stubbed_and_named`, `an_old_release_refuses_every_stub` (`open`, `open_current`, `attach`), `a_delete_reaches_the_copies_byte_for_byte`, `a_session_deleted_before_stage_b_is_not_folded`, `vectors_are_kept_not_made_again`. See them fail.
 - [ ] Implement. Run `scripts/test.sh`. Commit.
 
 ### Task 6: Restore keeps the fences and fails closed (PR 6)
 
 **Files:**
-- Modify: `crates/brain-index/src/store.rs`, `crates/brain-index/src/copies.rs`, `crates/brain-index/src/upgrade.rs`, `crates/brain-index/src/people/consent.rs`, `crates/brain/src/cli.rs`
+- Modify: `crates/brain-index/src/store.rs`, `crates/brain-index/src/copies.rs`, `crates/brain-index/src/upgrade.rs`, `crates/brain-index/src/people/consent.rs`, `crates/brain/src/cli.rs`, `crates/brain/src/sessions/mod.rs`
 - Test: `crates/brain-index/tests/it/store.rs`
 
 **Interfaces:**
-- Produces: `store::restore_with` unions fences from the set aside `brain.db.unreadable-<sec>` and a complete mirror (spec Ruling 6.4); with neither, pauses sessions and refuses new person facts until the `fence_loss` notice is acknowledged, by the same door that turns sessions on again.
+- Produces: `store::restore_with` unions fences from the set aside `brain.db.unreadable-<sec>` and a complete mirror (spec Ruling 6.4); with neither, pauses sessions and refuses new person facts until the `fence_loss` notice is acknowledged, by the same door that turns sessions on again. Restore reads `brain-copies/` only; the archive is for going back.
 
 - [ ] Tests: set aside only, mirror only, both, neither, `acknowledging_fence_loss_allows_facts_again`, `people_parents_come_before_their_facts`. See them fail.
 - [ ] Implement. Run `scripts/test.sh`. Commit.
@@ -164,8 +164,8 @@ none
 **Interfaces:**
 - Consumes: `fold::truth`, `fold::stub`, `fold::cache`.
 
-- [ ] Wire `ready_with` (0.6.0 `index.db` first, then restore of a lost legacy file, then `truth`, `stub`, `brain.made`, `cache`); the refusal goes and the daemon updates itself before folding. Tests: `a_folder_of_each_release_upgrades` (0.6.0 by the existing `old_brain` helper), `a_lost_legacy_file_is_restored_then_folded`, `a_fold_that_fails_still_updates`.
-- [ ] `status` shows the archive's size and names what could not be folded; a proof that `rm cache.db` rebuilds it without changing `brain.db`.
+- [ ] Wire `ready_with` (0.6.0 `index.db` first, then restore of a lost legacy file, then `truth`, `stub`, `brain.made`, `cache`); the refusal goes and the daemon updates itself before folding. Tests: `a_folder_of_each_release_upgrades` (0.6.0 by the existing `old_brain` helper), `an_old_release_listing_clients_after_the_upgrade_changes_nothing`, `a_lost_legacy_file_is_restored_then_folded`, `a_fold_that_fails_still_updates`.
+- [ ] `status` shows the archive's size and names what could not be folded or was written by an old release after the upgrade; a proof that `rm cache.db` rebuilds it without changing `brain.db`.
 - [ ] `upgrade-check.sh` runs on every pull request against 0.8.0 and 0.9.0, comparing search, rooms, hours and session counts, and does the mixed version run: a released daemon and MCP server held open through the upgrade, writing before and after.
 - [ ] The database ceiling rule (spec Ruling 8), the parity flag, the docs and earlier spec amendments of Ruling 9, and `docs/going-back.md` as the way back above says. Rehearse it on a copy. Run `scripts/test.sh`. Commit.
 
