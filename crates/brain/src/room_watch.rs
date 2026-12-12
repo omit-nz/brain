@@ -7,16 +7,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use anyhow::bail;
 use brain_note::Vault;
 use brain_platform::clock::Clock;
 use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
 use notify::{EventKindMask, RecursiveMode, Watcher};
 
 use crate::daemon::test_ms;
+use crate::held_watch::Held;
 use crate::mcp::fence_post;
 use crate::room::{self, Post};
 use crate::slips;
@@ -27,6 +27,8 @@ const REREAD: Duration = Duration::from_secs(60);
 /// How long a post that does not read is left for the rest of its write before it is named as
 /// unreadable: a sync tool or a notes app may write a file in more than one go.
 const SETTLE: Duration = Duration::from_secs(2);
+/// The most events one wake takes from the queue before it reads.
+const DRAIN_MAX: usize = 1024;
 /// The fewest seconds between two arms that an error event asked for.
 const REARM_GAP: Duration = Duration::from_secs(1);
 
@@ -412,13 +414,10 @@ pub(crate) fn hear(
     clock: &dyn Clock,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
+    // `tx` stays here, so the channel never closes: a watcher that is missing or dead is a loop
+    // with no events, and the clock carries it.
     let (tx, rx) = mpsc::channel();
-    let mut watcher = notify::RecommendedWatcher::new(
-        tx,
-        notify::Config::default()
-            .with_event_kinds(EventKindMask::CORE)
-            .with_follow_symlinks(false),
-    )?;
+    let mut watcher: Held<notify::RecommendedWatcher> = Held::new();
     let rooms = vault.root.join(room::ROOMS);
     let also_in = also.and_then(Path::parent);
     // A room is never made here, since a person who removed it meant it: the rooms folder is
@@ -428,12 +427,17 @@ pub(crate) fn hear(
 
     // A watch that cannot start is said once, and the timed re-read carries on alone.
     let told = Cell::new(false);
-    let arm = |w: &mut notify::RecommendedWatcher| {
+    let arm = |held: &mut Held<notify::RecommendedWatcher>| {
+        let Some(w) = held.ensure(|| new_watcher(tx.clone())) else {
+            return;
+        };
         let _ = w.unwatch(&vault.root);
         let _ = w.unwatch(&rooms);
         let rooms_watched = brain_platform::fs::is_folder(&rooms)
             && watch_if_there(w, &rooms, RecursiveMode::Recursive, &told);
-        if !rooms_watched {
+        if rooms_watched {
+            told.set(false);
+        } else {
             watch_if_there(w, &vault.root, RecursiveMode::NonRecursive, &told);
         }
         if let Some(at) = also_in {
@@ -443,6 +447,8 @@ pub(crate) fn hear(
     };
     let deaf = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_DEAF_WATCH").is_some();
     let reread = test_ms("BRAIN_TEST_REREAD_MS").unwrap_or(REREAD);
+    // A test makes each event cost this long, as a busy host does.
+    let event_cost = test_ms("BRAIN_TEST_EVENT_MS").unwrap_or_default();
     let denied = |e: &anyhow::Error| {
         e.chain().any(|c| {
             c.downcast_ref::<io::Error>()
@@ -719,12 +725,40 @@ pub(crate) fn hear(
             settle_at.or(Some(Instant::now() + reread.min(SETTLE)))
         };
         loop {
+            // What is due by the clock comes first, so events that never stop hold nothing off.
+            let now = Instant::now();
+            if now >= next_reread {
+                next_reread = now + reread;
+                reload = also.is_some();
+                rearm = true;
+                // A new watch each minute replaces one that died without a word.
+                watcher.close();
+                // This pass reads the unsettled rooms too.
+                if settle_at.is_some_and(|s| now >= s) {
+                    settle_at = None;
+                }
+                pending = Pending::All;
+                break;
+            }
+            let mut due = take_due_dirs(&mut dir_due, now);
+            if settle_at.is_some_and(|s| now >= s) {
+                settle_at = None;
+                due.extend(std::mem::take(&mut unsettled_rooms));
+            }
+            if !due.is_empty() {
+                pending = Pending::Rooms(due);
+                break;
+            }
             let until = next_reread
                 .min(settle_at.unwrap_or(next_reread))
                 .min(next_dir_due(&dir_due).unwrap_or(next_reread));
-            match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
-                Ok(_) if deaf => continue,
+            match rx.recv_timeout(until.saturating_duration_since(now)) {
+                Ok(_) if deaf => {
+                    std::thread::sleep(event_cost);
+                    continue;
+                }
                 Ok(Ok(event)) => {
+                    std::thread::sleep(event_cost);
                     let dispatch = classify_event(&event, &rooms, also, &by_room);
                     if dispatch == Dispatch::Ignore {
                         continue;
@@ -739,19 +773,13 @@ pub(crate) fn hear(
                     };
                     wake.absorb(dispatch, also.is_some(), reread.min(SETTLE));
                     // What else is already queued is read by the same pass.
-                    loop {
-                        match rx.try_recv() {
-                            Ok(Ok(event)) => {
-                                let dispatch = classify_event(&event, &rooms, also, &by_room);
-                                wake.absorb(dispatch, also.is_some(), reread.min(SETTLE));
-                            }
-                            Ok(Err(_)) => {
-                                wake.absorb(Dispatch::Failed, also.is_some(), reread.min(SETTLE))
-                            }
-                            Err(TryRecvError::Empty) => break,
-                            Err(TryRecvError::Disconnected) => bail!("the room's watch stopped"),
-                        }
-                    }
+                    drain(&rx, DRAIN_MAX, |event| {
+                        let dispatch = match event {
+                            Ok(event) => classify_event(&event, &rooms, also, &by_room),
+                            Err(_) => Dispatch::Failed,
+                        };
+                        wake.absorb(dispatch, also.is_some(), reread.min(SETTLE));
+                    });
                     break;
                 }
                 // Windows reports a watched folder going as an error: watch what is there again,
@@ -772,37 +800,44 @@ pub(crate) fn hear(
                     );
                     break;
                 }
-                Err(RecvTimeoutError::Timeout) => {
-                    let now = Instant::now();
-                    if now >= next_reread {
-                        next_reread = now + reread;
-                        reload = also.is_some();
-                        rearm = true;
-                        // This pass reads the unsettled rooms too.
-                        if settle_at.is_some_and(|s| now >= s) {
-                            settle_at = None;
-                        }
-                        pending = Pending::All;
-                        break;
-                    }
-                    let mut due = take_due_dirs(&mut dir_due, now);
-                    if settle_at.is_some_and(|s| now >= s) {
-                        settle_at = None;
-                        due.extend(std::mem::take(&mut unsettled_rooms));
-                    }
-                    if due.is_empty() {
-                        continue;
-                    }
-                    pending = Pending::Rooms(due);
-                    break;
-                }
-                Err(RecvTimeoutError::Disconnected) => bail!("the room's watch stopped"),
+                // `tx` is held above, so the channel only ever times out.
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {}
             }
         }
         if brain_platform::process::reader_gone(io::stdout()) {
             return Ok(());
         }
     }
+}
+
+/// Hands `each` the events already queued, at most `limit`, so a flood that never ends cannot hold
+/// the pass off: the rest is taken by the next wait.
+fn drain(
+    rx: &Receiver<notify::Result<notify::Event>>,
+    limit: usize,
+    mut each: impl FnMut(notify::Result<notify::Event>),
+) {
+    for _ in 0..limit {
+        match rx.try_recv() {
+            Ok(event) => each(event),
+            Err(_) => return,
+        }
+    }
+}
+
+/// A new watcher feeding `tx`.
+fn new_watcher(
+    tx: mpsc::Sender<notify::Result<notify::Event>>,
+) -> notify::Result<notify::RecommendedWatcher> {
+    if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_NO_WATCHER").is_some() {
+        return Err(notify::Error::generic("a watcher that cannot be made"));
+    }
+    notify::RecommendedWatcher::new(
+        tx,
+        notify::Config::default()
+            .with_event_kinds(EventKindMask::CORE)
+            .with_follow_symlinks(false),
+    )
 }
 
 /// Refuses a room reached through a link, or whose rooms folder is one.
@@ -940,6 +975,20 @@ mod tests {
             ev.paths.push(p.to_path_buf());
         }
         ev
+    }
+
+    #[test]
+    fn a_drain_takes_no_more_than_its_limit_and_leaves_the_rest_queued() {
+        let (tx, rx) = mpsc::channel();
+        for _ in 0..7 {
+            tx.send(Ok(notify::Event::new(notify::EventKind::Any)))
+                .unwrap();
+        }
+        let mut taken = 0;
+        drain(&rx, 5, |_| taken += 1);
+        assert_eq!(taken, 5);
+        drain(&rx, 5, |_| taken += 1);
+        assert_eq!(taken, 7);
     }
 
     #[test]

@@ -10,6 +10,7 @@ mod connect;
 mod daemon;
 mod extension;
 mod gaps;
+mod held_watch;
 mod hook;
 mod hours_bridge;
 mod hours_cmd;
