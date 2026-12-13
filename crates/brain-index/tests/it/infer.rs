@@ -477,3 +477,93 @@ fn dropping_the_host_takes_the_channel_down() {
     let (_again, _) = self::host(dir.path(), &scorer, calm());
     assert!(client_that_never_loads(dir.path()).can_rerank());
 }
+
+/// Panics on its first call, scores after.
+struct PanicsOnce(Scorer, AtomicUsize);
+
+impl Reranker for PanicsOnce {
+    fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+        if self.1.fetch_add(1, Ordering::SeqCst) == 0 {
+            panic!("a model fell over");
+        }
+        self.0.score(query, passages)
+    }
+
+    fn fingerprint(&self) -> &str {
+        RERANK_MODEL_FINGERPRINT
+    }
+}
+
+#[test]
+fn a_scorer_that_panics_fails_that_request_and_the_host_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let reranker = Arc::new(PanicsOnce(
+        Scorer {
+            fingerprint: RERANK_MODEL_FINGERPRINT,
+            calls: Mutex::default(),
+        },
+        AtomicUsize::new(0),
+    ));
+    let _host = InferHost::start(dir.path(), embedder(), reranker, 1, calm()).unwrap();
+    let request = || rerank_request(RERANK_MODEL_FINGERPRINT, "q".into(), texts(2));
+    assert!(matches!(
+        ask(dir.path(), &request()),
+        Response::Err(InferErr::Failed(_))
+    ));
+    assert!(matches!(ask(dir.path(), &request()), Response::Reranked(_)));
+}
+
+#[test]
+fn stopping_the_host_answers_the_requests_still_queued() {
+    let dir = tempfile::tempdir().unwrap();
+    let scorer = Scorer::new(RERANK_MODEL_FINGERPRINT);
+    let limits = Limits {
+        queue_cap: 16,
+        pause: Duration::from_millis(300),
+    };
+    let (host, _) = host(dir.path(), &scorer, limits);
+    let path = dir.path().to_path_buf();
+    let callers: Vec<_> = (0..3)
+        .map(|_| {
+            let path = path.clone();
+            thread::spawn(move || {
+                ask(
+                    &path,
+                    &rerank_request(RERANK_MODEL_FINGERPRINT, "q".into(), texts(10)),
+                )
+            })
+        })
+        .collect();
+    until("two requests to queue", || host.status().queue_depth == 2);
+
+    let started = Instant::now();
+    drop(host);
+    for caller in callers {
+        // The one being scored finishes; the queued ones are told the host stopped.
+        let response = caller.join().unwrap();
+        assert!(
+            matches!(
+                response,
+                Response::Reranked(_) | Response::Err(InferErr::Failed(_))
+            ),
+            "{response:?}"
+        );
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_request_too_big_for_the_channel_is_refused_not_run_locally() {
+    let dir = tempfile::tempdir().unwrap();
+    let scorer = Scorer::new(RERANK_MODEL_FINGERPRINT);
+    let (_host, _) = host(dir.path(), &scorer, calm());
+    let client = client_that_never_loads(dir.path());
+    // Under every item cap, and over 5 MiB once written out as JSON escapes.
+    let heavy = vec!["\u{1}".repeat(MAX_TEXT_BYTES); MAX_BATCH];
+    assert!(client.score("q", &heavy).is_err());
+    assert_eq!(client.local_loads(), 0);
+}

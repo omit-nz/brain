@@ -34,7 +34,8 @@ pub const MAX_TEXT_BYTES: usize = embed::READ_BYTES;
 
 /// Rerank requests waiting for the scorer, past which the next is refused at once.
 pub const DEFAULT_QUEUE_CAP: usize = 16;
-/// How long a rerank request waits its turn before it is refused.
+/// How long a rerank request waits its turn before it is refused. Checked when the scorer takes
+/// it, so a request is refused late, not early.
 pub const QUEUE_DEADLINE: Duration = Duration::from_secs(5);
 /// A request this short is scored ahead of longer ones that queued before it.
 const SHORT_JOB: usize = 5;
@@ -240,8 +241,12 @@ impl InferHost {
 
 impl Drop for InferHost {
     fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::SeqCst);
-        self.shared.queued.notify_all();
+        {
+            // Under the queue's lock, so the scorer is either not yet asleep or is woken.
+            let _queue = self.shared.queue.lock().unwrap();
+            self.shared.stop.store(true, Ordering::SeqCst);
+            self.shared.queued.notify_all();
+        }
         // The acceptor is waiting for a client: be one, so it sees the stop.
         let _ = ipc::connect(&self.data_dir, IO_TIMEOUT, IO_TIMEOUT);
         for thread in self.threads.drain(..) {
@@ -420,6 +425,9 @@ fn score_queue(shared: &Shared) {
             let mut queue = shared.queue.lock().unwrap();
             loop {
                 if shared.stop.load(Ordering::SeqCst) {
+                    // Dropping the waiting jobs drops their replies, which their callers read
+                    // as a host that stopped.
+                    queue.clear();
                     return;
                 }
                 let next = queue
@@ -440,9 +448,13 @@ fn score_queue(shared: &Shared) {
         } else {
             thread::sleep(shared.limits.pause);
             shared.rerank_calls.fetch_add(1, Ordering::SeqCst);
-            match shared.reranker.score(&job.query, &job.passages) {
-                Ok(scores) => Response::Reranked(scores),
-                Err(e) => Response::Err(InferErr::Failed(format!("{e:#}"))),
+            let scored = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                shared.reranker.score(&job.query, &job.passages)
+            }));
+            match scored {
+                Ok(Ok(scores)) => Response::Reranked(scores),
+                Ok(Err(e)) => Response::Err(InferErr::Failed(format!("{e:#}"))),
+                Err(_) => Response::Err(InferErr::Failed("the reranker panicked".into())),
             }
         };
         // Nothing hears it only when the caller has already given up.
@@ -536,23 +548,33 @@ impl InferClient {
     /// Whether a rerank can be had: from a host of this build, which costs this process no
     /// runtime, else from a runtime this process can load.
     pub fn can_rerank(&self) -> bool {
-        if let Ok(Outcome::Answer(Response::Status(host))) = self.ask(&Request::Status {
+        match self.ask(&Request::Status {
             proto: PROTO_VERSION,
-        }) && host.proto == PROTO_VERSION
-            && host.rerank_model == RERANK_MODEL_FINGERPRINT
-        {
-            return true;
+        }) {
+            Ok(Outcome::Answer(Response::Status(host))) => {
+                (host.proto == PROTO_VERSION && host.rerank_model == RERANK_MODEL_FINGERPRINT)
+                    || embed::runtime().is_ok()
+            }
+            // A host that is there and too busy to answer is a host that can rerank.
+            Err(e) if e.downcast_ref::<InferBusy>().is_some() => true,
+            _ => embed::runtime().is_ok(),
         }
-        embed::runtime().is_ok()
     }
 
     fn ask(&self, request: &Request) -> anyhow::Result<Outcome> {
         if self.local_only.load(Ordering::SeqCst) {
             return Ok(Outcome::Local);
         }
+        let bytes = serde_json::to_vec(request)?;
+        if bytes.len() > ipc::MAX_FRAME_BYTES {
+            bail!(
+                "a request of {} bytes is past what the model host takes",
+                bytes.len()
+            );
+        }
         let mut retried = false;
         loop {
-            let failed = match self.exchange(request) {
+            let failed = match self.exchange(&bytes) {
                 Ok(Response::Err(InferErr::Busy { queue_depth })) => {
                     self.busy_hits.fetch_add(1, Ordering::SeqCst);
                     return Err(InferBusy { queue_depth }.into());
@@ -584,11 +606,10 @@ impl InferClient {
         }
     }
 
-    fn exchange(&self, request: &Request) -> Result<Response, Unreached> {
+    fn exchange(&self, bytes: &[u8]) -> Result<Response, Unreached> {
         let mut stream = ipc::connect(&self.data_dir, CONNECT_TIMEOUT, IO_TIMEOUT)
             .map_err(Unreached::Connect)?;
-        let bytes = serde_json::to_vec(request).map_err(|e| Unreached::Io(e.into()))?;
-        ipc::write_frame(&mut stream, &bytes).map_err(Unreached::Io)?;
+        ipc::write_frame(&mut stream, bytes).map_err(Unreached::Io)?;
         let frame = ipc::read_frame(&mut stream).map_err(Unreached::Io)?;
         serde_json::from_slice(&frame).map_err(|e| Unreached::Io(e.into()))
     }
