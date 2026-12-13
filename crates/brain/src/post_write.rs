@@ -267,17 +267,33 @@ fn is_fence_line(line: &str) -> bool {
     line.trim_end() == "---"
 }
 
-/// The lines of `text` that `replacement` is in, where it now stands: an edit of a few words
-/// changed the line they are in. Where it cannot be found, its own lines.
-fn whole_lines<'a>(text: &'a str, replacement: &'a str) -> impl Iterator<Item = &'a str> {
-    let found = text.rfind(replacement).filter(|_| !replacement.is_empty());
-    let span = found.map(|at| {
-        let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
-        let end = at + replacement.len();
-        let end = text[end..].find('\n').map_or(text.len(), |n| end + n);
-        &text[start..end]
-    });
-    span.unwrap_or(replacement).lines()
+/// The lines of `text` that `replacement` is in, one list for each place it stands: an edit of a
+/// few words changed the line they are in, and which place the edit made is not known. Where it
+/// cannot be found, its own lines. Line breaks round it belong to no line it changed.
+fn occurrences<'a>(text: &'a str, replacement: &'a str) -> Vec<Vec<&'a str>> {
+    let own = |t: &'a str| {
+        t.lines()
+            .map(|l| l.trim_end_matches('\r'))
+            .collect::<Vec<_>>()
+    };
+    let core = replacement.trim_matches(['\n', '\r']);
+    if core.is_empty() {
+        return vec![own(replacement)];
+    }
+    let found: Vec<_> = text
+        .match_indices(core)
+        .map(|(at, found)| {
+            let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
+            let end = at + found.len();
+            let end = text[end..].find('\n').map_or(text.len(), |n| end + n);
+            own(&text[start..end])
+        })
+        .collect();
+    if found.is_empty() {
+        vec![own(replacement)]
+    } else {
+        found
+    }
 }
 
 /// What one replaced and replacement text did to a note whose text is now `text`.
@@ -288,27 +304,40 @@ fn edit_of(
     target: &str,
     replacement: &str,
     rules: &guard::Rules,
-) -> Edit {
+) -> Vec<Edit> {
     let fences = |t: &str| t.lines().filter(|l| is_fence_line(l)).count();
     let keys = rules.require.iter().filter(|k| {
         let own = |t: &str| t.lines().any(|l| l.starts_with(&format!("{k}:")));
         own(target) && !own(replacement)
     });
-    Edit {
+    let mut places = occurrences(text, replacement).into_iter();
+    let digests = |lines: Vec<&str>| lines.into_iter().map(|l| digest(salt, l)).collect();
+    let first = Edit {
         at: at.to_string(),
         full: false,
         append: false,
-        added: whole_lines(text, replacement)
-            .map(|l| digest(salt, l))
-            .collect(),
+        added: digests(places.next().unwrap_or_default()),
         removed_dashes: target.lines().map(guard::unmasked_dashes).sum(),
         removed_fence: fences(target) > fences(replacement),
-        // A body rule is a fence too: the note opens with one only when what is left starts with
-        // a key.
+        // A body rule is a fence too: the note opened with one only when what is left starts with
+        // a key and closes with a fence.
         opening_fence: target.lines().next().is_some_and(is_fence_line)
-            && text.lines().next().is_some_and(is_key_line),
+            && text.lines().next().is_some_and(is_key_line)
+            && text.lines().skip(1).any(is_fence_line),
         removed_keys: keys.cloned().collect(),
-    }
+    };
+    // What was taken out is told once; each other place the words stand adds only its lines.
+    let rest = places.map(|lines| Edit {
+        added: digests(lines),
+        removed_dashes: 0,
+        removed_fence: false,
+        opening_fence: false,
+        removed_keys: Vec::new(),
+        at: first.at.clone(),
+        ..first
+    });
+    let rest: Vec<Edit> = rest.collect();
+    std::iter::once(first).chain(rest).collect()
 }
 
 /// The hunks `edits` make in `text`, found by their lines, wherever those have moved to since.
@@ -424,17 +453,18 @@ pub fn stage_antigravity(dirs: &Dirs, payload: &str) -> anyhow::Result<()> {
         };
         let whole = Edit {
             full: true,
-            ..edit("", "")
+            ..edit("", "").remove(0)
         };
         let content = text_arg(&args, &["Content", "CodeContent"]).unwrap_or_default();
         let made: Vec<Edit> = match replacements(name, &args) {
-            Some(pairs) => pairs.iter().map(|(t, r)| edit(t, r)).collect(),
+            Some(pairs) => pairs.iter().flat_map(|(t, r)| edit(t, r)).collect(),
             // An append that left the note as long as what it appended made the note.
             None if name == "write_file" && truthy(arg(&args, "Append")) && text != content => {
-                vec![Edit {
-                    append: true,
-                    ..edit("", &content)
-                }]
+                let places = edit("", &content);
+                places
+                    .into_iter()
+                    .map(|e| Edit { append: true, ..e })
+                    .collect()
             }
             None if name == "write_file" || name == "write_to_file" => vec![whole],
             None => return Ok(()),
@@ -468,8 +498,7 @@ pub fn staged_now(dirs: &Dirs, session: &str) -> Vec<Kept> {
     let files = push::post_write_files(&dirs.data, session);
     files
         .into_iter()
-        .map(|(_, file)| (std::fs::read(&file).ok(), file))
-        .map(|(bytes, file)| (file, bytes))
+        .map(|(_, file)| (file.clone(), std::fs::read(&file).ok()))
         .collect()
 }
 

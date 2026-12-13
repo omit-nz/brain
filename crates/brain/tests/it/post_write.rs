@@ -892,6 +892,45 @@ mod antigravity {
         }
     }
 
+    #[test]
+    fn a_line_edit_with_its_line_breaks_does_not_blame_the_lines_beside_it() {
+        let h = agy("dashes = true");
+        let now = format!("{NOTE}alpha\nbeta\nold {EM} legacy\n");
+        edit_file(&h, "n.md", &now, "alpha\nbetx\n", "alpha\nbeta\n");
+        assert_eq!(next(&h), "");
+    }
+
+    #[test]
+    fn a_dash_is_found_wherever_the_words_stand_and_a_legacy_copy_is_the_price() {
+        let h = agy("dashes = true");
+        let now = format!("{NOTE}foo {EM} bar\nmore\nsee foo bar\n");
+        edit_file(&h, "n.md", &now, "foo baz", &format!("foo {EM} bar"));
+        assert!(next(&h).contains("line 5"));
+    }
+
+    #[test]
+    fn a_note_with_windows_line_ends_is_read_the_same() {
+        let h = agy("dashes = true");
+        let now = format!("---\r\ntitle: T\r\n---\r\nfoo {EM} bar\r\n");
+        let path = h.vault.path().join("n.md");
+        h.put("n.md", &now);
+        let edits = json!([{"Target": "foo baz", "Replacement": format!("foo {EM} bar")}]);
+        tool(
+            &h,
+            "edit_file",
+            json!({"Path": path, "Edits": edits}),
+            json!({}),
+        );
+        assert!(next(&h).contains("line 4"));
+    }
+
+    #[test]
+    fn a_body_rule_taken_out_of_a_note_that_opens_with_a_key_blames_nothing() {
+        let h = agy("require = [\"date\"]");
+        edit_file(&h, "n.md", "Status: draft\n\nmore\n", "---\n\nmore", "more");
+        assert_eq!(next(&h), "");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_note_that_differs_only_in_case_is_not_blamed() {
