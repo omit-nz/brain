@@ -214,7 +214,7 @@ impl Sessions {
             sessions.scrub(version)?;
         }
         // Nothing is read over a fence a run cut short never got beside the words.
-        if !marked(&sessions.conn)? {
+        if !marked(&sessions.conn)? || mirror_owed(data) {
             sessions.reconcile()?;
         }
         Ok(sessions)
@@ -343,7 +343,7 @@ impl Sessions {
     pub fn reconcile(&mut self) -> anyhow::Result<Removed> {
         // Held throughout, so what is mirrored is what stands when it is marked.
         let truth = write(&mut self.truth)?;
-        let owed = !marked(&self.conn)?;
+        let owed = !marked(&self.conn)? || mirror_owed(&self.data);
         let exchanges = mirror(&mut self.conn, &truth, owed)?;
         mirror_written(&self.data);
         let mut log_kept = false;
@@ -907,7 +907,8 @@ pub(crate) fn fenced<T>(
 
 /// Left before `brain.db`'s fences change and taken away once the copy beside the words is
 /// written. That copy's mark is in `cache.db`, which may be locked or not open just then, and
-/// would go on saying the copy is whole. A change is never refused for want of this note.
+/// would go on saying the copy is whole. A change is never refused for want of this note. It
+/// survives a cut process, not a cut power: the folder is not flushed.
 pub(crate) fn owe_mirror(data: &Path) {
     let owed = Path::new(files::MIRROR_OWED);
     if let Err(e) = write_atomic(data, owed, b"", Privacy::Private) {

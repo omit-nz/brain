@@ -3443,6 +3443,21 @@ fn a_writer_start_that_copies_what_was_missed_makes_the_copy_whole_again() {
     assert!(!paused(&f.store()));
 }
 
+#[test]
+fn a_pass_copies_what_a_held_search_database_missed() {
+    let f = told_since_the_copy();
+    declines_with_the_copy_held(&f);
+    assert!(f.data.path().join(files::MIRROR_OWED).exists());
+
+    sessions_of(&f);
+
+    assert!(!f.data.path().join(files::MIRROR_OWED).exists());
+    lose_store(&f);
+    start(&f);
+    assert_eq!(asked(&f, &lee()), Verdict::Declined);
+    assert!(!paused(&f.store()));
+}
+
 /// Left first, so a cut anywhere after the change finds it.
 #[test]
 fn the_note_that_a_copy_is_owed_is_left_before_the_change() {

@@ -1557,10 +1557,8 @@ fn lost() -> Fixture {
 }
 
 #[test]
-fn a_fold_that_cannot_reach_the_copy_leaves_the_note_that_it_is_owed() {
+fn a_fold_with_a_cache_leaves_the_note_that_the_copy_is_owed() {
     let f = lost();
-    let held = open(&f.data.path().join(files::CACHE));
-    held.execute_batch("BEGIN EXCLUSIVE").unwrap();
 
     drop(run(&f));
 
