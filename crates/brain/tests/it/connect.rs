@@ -1007,3 +1007,260 @@ fn connect_codex_says_nothing_of_the_remove() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), CODEX_CAN);
     assert!(!stderr(&out).contains("No MCP server"), "{}", stderr(&out));
 }
+
+/// An installed `brain` that answers Antigravity's session start probe as this release does.
+fn install_antigravity_ready(h: &Home) -> PathBuf {
+    let exe = h.home.path().join("data/bin/brain-current/brain");
+    script(&exe, "echo '{}'");
+    exe
+}
+
+/// An `agy` that logs its arguments to `calls` and lists `listed` as its plugins.
+fn agy(dir: &Path, listed: &str) -> PathBuf {
+    let calls = dir.join("calls");
+    let agy = dir.join("agy");
+    script(
+        &agy,
+        &format!(
+            "echo \"$@\" >> '{}'\nif [ \"$2\" = list ]; then echo '{listed}'; fi",
+            calls.display()
+        ),
+    );
+    agy
+}
+
+fn calls(dir: &Path) -> Vec<String> {
+    fs::read_to_string(dir.join("calls"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+fn staged(h: &Home) -> PathBuf {
+    h.home.path().join("data/agy-plugin/brain")
+}
+
+fn connect_agy(h: &Home, agy: &Path, more: &[&str]) -> std::process::Output {
+    h.brain()
+        .env("BRAIN_AGY", agy)
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("APPDATA")
+        .args(["connect", "antigravity"])
+        .args(more)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn connect_antigravity_never_runs_an_agy_it_was_not_pointed_at() {
+    let h = Home::new();
+    install_antigravity_ready(&h);
+    let decoy = tempfile::tempdir().unwrap();
+    agy(decoy.path(), "[]");
+    let out = h
+        .brain()
+        .env("PATH", decoy.path())
+        .args(["connect", "antigravity"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("agy"));
+    assert!(calls(decoy.path()).is_empty());
+}
+
+#[test]
+fn connect_antigravity_refuses_an_installed_brain_that_prints_nothing_for_its_hooks() {
+    let h = Home::new();
+    install(&h);
+    let dir = tempfile::tempdir().unwrap();
+    let agy = agy(dir.path(), "[]");
+    let out = connect_agy(&h, &agy, &[]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no Antigravity hooks yet"));
+    assert!(calls(dir.path()).is_empty());
+}
+
+#[test]
+fn connect_antigravity_registers_the_server_and_installs_the_plugin() {
+    let h = Home::new();
+    let exe = install_antigravity_ready(&h);
+    let dir = tempfile::tempdir().unwrap();
+    let agy = agy(dir.path(), "[]");
+    let out = connect_agy(&h, &agy, &[]);
+    assert!(out.status.success(), "{out:?}");
+    let home = format!("BRAIN_HOME={}", h.home.path().display());
+    assert_eq!(
+        calls(dir.path()),
+        [
+            "mcp remove brain".to_string(),
+            format!(
+                "mcp add -e {home} brain -- {} mcp --door antigravity",
+                exe.display()
+            ),
+            format!("plugin install {}", staged(&h).display()),
+        ]
+    );
+    let manifest = json(staged(&h).join("plugin.json"));
+    assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
+    let hooks = json(staged(&h).join("hooks.json"));
+    let command = hooks["brain"]["PreInvocation"][0]["command"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        command,
+        format!("'{}' hook --door antigravity prompt", exe.display())
+    );
+    assert!(hooks["brain"].get("PreToolUse").is_none());
+    let skill = fs::read_to_string(staged(&h).join("skills/brain/SKILL.md")).unwrap();
+    assert!(skill.contains("Conversation ID") && skill.contains("session"));
+    // The alias, and a name for the rooms.
+    let out = h
+        .brain()
+        .env("BRAIN_AGY", &agy)
+        .args(["connect", "agy", "--as", "gemini"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let last = calls(dir.path()).into_iter().rev().nth(1).unwrap();
+    assert!(
+        last.ends_with("mcp --door antigravity --as=gemini"),
+        "{last}"
+    );
+}
+
+#[test]
+fn connect_antigravity_finds_agy_in_its_installers_folder() {
+    let h = Home::new();
+    install_antigravity_ready(&h);
+    let local = h.user.path().join(".local/bin");
+    agy(&local, "[]");
+    let out = h
+        .brain()
+        .env_remove("BRAIN_AGY")
+        .env("PATH", "/usr/bin:/bin")
+        .args(["connect", "antigravity"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(calls(&local).len(), 3);
+}
+
+#[test]
+fn status_says_when_antigravity_hooks_are_staged_but_not_installed() {
+    let h = Home::new();
+    h.init();
+    install_antigravity_ready(&h);
+    let dir = tempfile::tempdir().unwrap();
+    let agy = agy(dir.path(), "[]");
+    assert!(connect_agy(&h, &agy, &[]).status.success());
+    let said = "Antigravity hooks are not connected, so notes written by Antigravity are not \
+                checked; run `brain connect antigravity`";
+    // The stub installed nothing.
+    assert!(h.run(&["status"]).lines().any(|l| l == said));
+    // An Antigravity only machine has no Claude Code hooks to be told about.
+    assert!(
+        !h.run(&["status"])
+            .contains("Claude Code hooks are not connected")
+    );
+    let plugin = h.user.path().join(".gemini/config/plugins/brain");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(plugin.join("hooks.json"), "{}").unwrap();
+    assert!(!h.run(&["status"]).contains("hooks are not connected"));
+}
+
+/// The plugin as `agy plugin install` leaves it, from what brain staged.
+fn installed_copy(h: &Home) -> PathBuf {
+    let plugin = h.user.path().join(".gemini/config/plugins/brain");
+    for rel in ["plugin.json", "hooks.json", "skills/brain/SKILL.md"] {
+        fs::create_dir_all(plugin.join(rel).parent().unwrap()).unwrap();
+        fs::copy(staged(h).join(rel), plugin.join(rel)).unwrap();
+    }
+    plugin
+}
+
+fn refresh(h: &Home, agy: &Path, timeout_ms: &str) -> std::process::Output {
+    h.brain()
+        .env("BRAIN_AGY", agy)
+        .env("BRAIN_TEST_AGY_TIMEOUT_MS", timeout_ms)
+        .arg("plugin-refresh")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_refresh_runs_agy_only_for_a_plugin_that_differs_and_is_listed() {
+    let h = Home::new();
+    install_antigravity_ready(&h);
+    let dir = tempfile::tempdir().unwrap();
+    let first = agy(dir.path(), "[]");
+    assert!(connect_agy(&h, &first, &[]).status.success());
+    let before = calls(dir.path()).len();
+    // A copy that matches what is staged costs no process.
+    let copy = installed_copy(&h);
+    assert!(refresh(&h, &first, "5000").status.success());
+    assert_eq!(calls(dir.path()).len(), before);
+    // One that differs is looked up by name, not by what else it mentions.
+    fs::write(copy.join("hooks.json"), "{}").unwrap();
+    let other = agy(
+        dir.path(),
+        r#"[{"name":"other","skills":["brain"],"hooks":["brain"]}]"#,
+    );
+    assert!(refresh(&h, &other, "5000").status.success());
+    assert_eq!(calls(dir.path())[before..], ["plugin list --json"]);
+    let listed = agy(dir.path(), r#"[{"name":"brain","version":"0.8.0"}]"#);
+    assert!(refresh(&h, &listed, "5000").status.success());
+    assert_eq!(
+        calls(dir.path())[before + 1..],
+        [
+            "plugin list --json".to_string(),
+            format!("plugin install {}", staged(&h).display()),
+        ]
+    );
+}
+
+#[test]
+fn a_refresh_does_not_wait_on_an_agy_that_hangs() {
+    let h = Home::new();
+    install_antigravity_ready(&h);
+    let dir = tempfile::tempdir().unwrap();
+    let first = agy(dir.path(), "[]");
+    assert!(connect_agy(&h, &first, &[]).status.success());
+    installed_copy(&h);
+    fs::write(
+        h.user
+            .path()
+            .join(".gemini/config/plugins/brain/hooks.json"),
+        "{}",
+    )
+    .unwrap();
+    let hung = dir.path().join("hung");
+    script(&hung, "exec sleep 30");
+    let started = std::time::Instant::now();
+    assert!(refresh(&h, &hung, "200").status.success());
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+#[test]
+fn connect_antigravity_remove_takes_brain_out_and_other_tools_refuse_it() {
+    let h = Home::new();
+    install_antigravity_ready(&h);
+    let dir = tempfile::tempdir().unwrap();
+    let agy = agy(dir.path(), "[]");
+    assert!(connect_agy(&h, &agy, &[]).status.success());
+    let before = calls(dir.path()).len();
+    assert!(connect_agy(&h, &agy, &["--remove"]).status.success());
+    assert_eq!(
+        calls(dir.path())[before..],
+        ["mcp remove brain", "plugin uninstall brain"]
+    );
+    assert!(!h.home.path().join("data/agy-plugin").exists());
+    let out = h
+        .brain()
+        .args(["connect", "codex", "--remove"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("supported only for antigravity"));
+}

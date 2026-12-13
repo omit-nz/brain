@@ -198,6 +198,9 @@ enum Command {
         /// named before are replaced, and kept when none is named.
         #[arg(long = "index")]
         indexes: Vec<PathBuf>,
+        /// Take brain out of the tool again (Antigravity only).
+        #[arg(long)]
+        remove: bool,
     },
     /// Keep brain's copies of Claude Code's auto-memory in step with their sources.
     Memory {
@@ -567,12 +570,17 @@ enum ConnectTool {
     Codex,
     /// Gemini CLI, through `gemini mcp add`.
     Gemini,
+    /// Antigravity, through `agy mcp add` and `agy plugin install`.
+    #[value(alias = "agy")]
+    Antigravity,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
 enum DoorArg {
     ClaudeCode,
     ClaudeDesktop,
+    /// Antigravity, whose calls are counted as another tool's until the day endpoint names it.
+    Antigravity,
     Other,
 }
 
@@ -581,7 +589,7 @@ impl From<DoorArg> for Door {
         match d {
             DoorArg::ClaudeCode => Door::ClaudeCode,
             DoorArg::ClaudeDesktop => Door::ClaudeDesktop,
-            DoorArg::Other => Door::Other,
+            DoorArg::Antigravity | DoorArg::Other => Door::Other,
         }
     }
 }
@@ -745,20 +753,26 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             mcp::run(dirs, clock, door.into(), door_name, name, no_brief)
         }
         Command::Connect {
-            tool: ConnectTool::ClaudeCode,
+            tool,
             name,
             indexes,
-        } => connect::claude_code(dirs, name.as_deref(), &indexes),
-        Command::Connect {
-            tool: ConnectTool::Codex,
-            name,
-            indexes,
-        } => connect::codex(dirs, name.as_deref(), &indexes),
-        Command::Connect {
-            tool: ConnectTool::Gemini,
-            name,
-            indexes,
-        } => connect::gemini(dirs, name.as_deref(), &indexes),
+            remove,
+        } => {
+            if remove {
+                anyhow::ensure!(
+                    matches!(tool, ConnectTool::Antigravity),
+                    "--remove is supported only for antigravity"
+                );
+                return connect::disconnect_antigravity(dirs);
+            }
+            let (name, indexes) = (name.as_deref(), &indexes[..]);
+            match tool {
+                ConnectTool::ClaudeCode => connect::claude_code(dirs, name, indexes),
+                ConnectTool::Codex => connect::codex(dirs, name, indexes),
+                ConnectTool::Gemini => connect::gemini(dirs, name, indexes),
+                ConnectTool::Antigravity => connect::antigravity(dirs, name, indexes),
+            }
+        }
         Command::Show { target } => show(dirs, &target),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
         Command::Status { json } => status(dirs, clock.now(), json),
@@ -1707,12 +1721,12 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
         println!("brain {version} is the newest release.");
     } else {
         println!("brain {installed} installed over {version}.");
-        if plugin::written(dirs)
+        if plugin::any_written(dirs)
             && let Err(e) = refresh_with(&current.join(update::exe_name()))
         {
             eprintln!(
                 "{}",
-                terminal(&format!("the Claude Code plugin was not updated: {e:#}"))
+                terminal(&format!("an editor plugin was not updated: {e:#}"))
             );
         }
         // The new release is in place either way, so a daemon left as it was is only said.
@@ -1995,10 +2009,17 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     }
     lines.extend(config.out_of_bounds());
     // Only what `connect` wrote can be seen, not whether Claude Code still runs it.
-    if !plugin::written(dirs) {
+    if !plugin::any_written(dirs) {
         lines.push(
             "Claude Code hooks are not connected, so notes written by Claude Code are not \
              checked; run `brain connect claude-code`"
+                .into(),
+        );
+    }
+    if plugin::written_antigravity(dirs) && !plugin::installed_antigravity() {
+        lines.push(
+            "Antigravity hooks are not connected, so notes written by Antigravity are not \
+             checked; run `brain connect antigravity`"
                 .into(),
         );
     }

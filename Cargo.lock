@@ -261,6 +261,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+ "unicode-normalization",
  "uuid",
  "zipsign-api",
 ]

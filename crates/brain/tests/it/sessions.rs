@@ -793,6 +793,22 @@ fn delete_s1(h: &Home) -> String {
     h.run(&["transcripts", "delete", "--session", "s1", "--apply"])
 }
 
+#[test]
+fn deleting_a_session_removes_its_push_live_follows_and_staged_post_write_files() {
+    let h = ready();
+    let push = h.home.path().join("data/push");
+    fs::create_dir_all(&push).unwrap();
+    let staged = "conv-del.post-write.0123456789abcdef0123456789abcdef";
+    for name in ["conv-del.live", "conv-del.json", staged, "conv-keep.live"] {
+        fs::write(push.join(name), "").unwrap();
+    }
+    h.run(&["transcripts", "delete", "--session", "conv-del", "--apply"]);
+    for gone in ["conv-del.live", "conv-del.json", staged] {
+        assert!(!push.join(gone).exists(), "{gone}");
+    }
+    assert!(push.join("conv-keep.live").exists());
+}
+
 /// Claude Code copies a resumed or forked session's records into a new file under a new session
 /// id. A delete holds against that copy, whatever had been read of the session by then.
 #[test]

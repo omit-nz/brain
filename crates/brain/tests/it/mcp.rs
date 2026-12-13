@@ -3113,6 +3113,31 @@ fn a_door_with_no_session_start_gets_the_brief_with_its_first_call() {
     }
 }
 
+/// Antigravity's session start hook gives the brief once its plugin is installed and on.
+#[test]
+fn antigravity_is_given_the_brief_by_a_tool_call_unless_its_plugin_is_installed_and_on() {
+    let claude = Claude::new();
+    let global = claude.memory("-global", "- [prices](prices.md): the day rate\n");
+    let h = brain_showing(&[&global]);
+    h.put("due.md", &note(1, "review: 2020-01-01"));
+    h.run(&["index"]);
+    let config = h.user.path().join(".gemini/config");
+    let first = |h: &Home| {
+        let mut m = Mcp::through(h, "antigravity", &[], &[]);
+        m.text("room_list", json!({})).0
+    };
+    assert!(first(&h).starts_with(BRIEF_OPEN));
+    fs::create_dir_all(config.join("plugins/brain")).unwrap();
+    fs::write(config.join("plugins/brain/hooks.json"), "{}").unwrap();
+    assert_eq!(first(&h), "No rooms yet; room_post makes one.");
+    fs::write(
+        config.join("config.json"),
+        r#"{"plugins":{"brain":{"enabled":false}}}"#,
+    )
+    .unwrap();
+    assert!(first(&h).starts_with(BRIEF_OPEN));
+}
+
 #[test]
 fn claude_code_is_never_given_the_brief_by_a_tool_call() {
     let claude = Claude::new();
@@ -3305,6 +3330,23 @@ fn mcp_delegates_unknown_tools_to_upgraded_binary_without_duplicate_brief() {
     assert_eq!(read(&v2, "child.args"), "mcp --door other --no-brief");
     m.request("tools/list", json!({"cursor": "page-2"}));
     assert!(read(&v2, "list.line").contains(r#""cursor":"page-2""#));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_upgraded_antigravity_server_is_started_with_the_antigravity_door() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let bin = h.home.path().join("data/bin");
+    let current = bin.join("brain-current");
+    fs::create_dir_all(&current).unwrap();
+    let exe = current.join(brain::update::exe_name());
+    fs::copy(crate::built(), &exe).unwrap();
+    let mut m = Mcp::from_exe(&exe, &h, "antigravity", &[], &[]);
+    assert!(!m.text("due", json!({})).1);
+    let v2 = h.home.path().join("v2");
+    install_stand_in(&bin, &v2, &[]);
+    assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
+    assert_eq!(read(&v2, "child.args"), "mcp --door antigravity --no-brief");
 }
 
 #[cfg(unix)]

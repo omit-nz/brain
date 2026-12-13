@@ -1379,6 +1379,37 @@ fn the_daemon_prunes_traces_and_verdicts() {
 }
 
 #[test]
+fn daemon_sweeps_stale_antigravity_push_files_on_startup() {
+    let h = Home::new();
+    h.init();
+    let push = h.home.path().join("data/push");
+    fs::create_dir_all(&push).unwrap();
+    let file = |name: &str, days: u64| {
+        let path = push.join(name);
+        fs::write(&path, "").unwrap();
+        let at =
+            std::time::SystemTime::from(SystemClock.now()) - Duration::from_secs(days * 86_400);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    };
+    let staged = "stale-conv.post-write.0123456789abcdef0123456789abcdef";
+    file("stale-conv.live", 8);
+    file(staged, 8);
+    file("fresh-conv.live", 0);
+    let d = Daemon::start(&h);
+    until(
+        "swept the stale conversation",
+        || !push.join("stale-conv.live").exists() && !push.join(staged).exists(),
+        || d.stderr(),
+    );
+    assert!(push.join("fresh-conv.live").exists());
+}
+
+#[test]
 fn a_daemon_start_rewrites_the_installed_plugin() {
     let h = Home::new();
     h.init();

@@ -70,7 +70,11 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("BRAIN_HOME", user.join("brain-home"))
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
         // No test opens an app of whoever runs it.
-        .env("BRAIN_OPEN", user.join("no-open"));
+        .env("BRAIN_OPEN", user.join("no-open"))
+        // Nor the `agy` of whoever runs them.
+        .env("BRAIN_AGY", user.join("no-agy"))
+        // Nor the session of a Claude Code that is running the tests.
+        .env_remove("CLAUDE_CODE_SESSION_ID");
     c
 }
 

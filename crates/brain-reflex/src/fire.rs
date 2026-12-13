@@ -174,6 +174,20 @@ pub fn fire(
     registry: &[Reflex],
     env: &Env,
 ) -> anyhow::Result<Option<String>> {
+    Ok(context(
+        point,
+        &fire_said(point, payload, standing, registry, env)?,
+    ))
+}
+
+/// What `fire` says, before a door puts it in its own words.
+pub fn fire_said(
+    point: Point,
+    payload: Value,
+    standing: &[Standing],
+    registry: &[Reflex],
+    env: &Env,
+) -> anyhow::Result<Vec<String>> {
     create_dir_private(&env.data)?;
     let name = format!("hook {}", point.as_str());
     let mut run = record(env.data.join(TRACES), name, env.trace_wait);
@@ -196,7 +210,7 @@ pub fn fire(
         Err(e) if said.is_empty() => return Err(anyhow!("writing a verdict: {e:#}")),
         Err(e) => eprintln!("brain: writing a verdict failed: {e:#}"),
     }
-    Ok(context(point, &said))
+    Ok(said)
 }
 
 /// The hook's JSON giving `said` to the session, or `None` when there is nothing to say.

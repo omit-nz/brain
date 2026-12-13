@@ -61,6 +61,7 @@ use crate::misses;
 use crate::offer;
 use crate::open::{self, Open};
 use crate::out::terminal;
+use crate::plugin;
 use crate::post_write::{capped, quoted};
 use crate::room::{self, Post};
 use crate::share;
@@ -438,11 +439,19 @@ impl State {
         usage::let_go(&mut self.gaps(), &judged, &kept);
     }
 
+    /// Whether this server answers Antigravity, whose calls are counted as another tool's.
+    fn antigravity(&self) -> bool {
+        self.door_name == "antigravity"
+    }
+
     /// What a session starts with, for the first call from a tool that runs no session start
     /// hook. Claude Code's hook gives it, so its calls never do. A brief that cannot be read is
     /// said on stderr and takes nothing from the call.
     fn brief(&self) -> Option<String> {
-        if self.door == Door::ClaudeCode || self.brief_sent.swap(true, Ordering::Relaxed) {
+        // Antigravity's session start hook gives it too, once its plugin is installed.
+        let hooked = self.door == Door::ClaudeCode
+            || (self.antigravity() && plugin::installed_antigravity());
+        if hooked || self.brief_sent.swap(true, Ordering::Relaxed) {
             return None;
         }
         let made = Config::load(&self.dirs).and_then(|config| {
@@ -780,6 +789,9 @@ struct RoomLeaveArgs {
     /// Who was following, when this session reads under a name of its own.
     #[serde(rename = "as")]
     reader: Option<String>,
+    /// Antigravity only: this conversation's Conversation ID.
+    #[serde(serialize_with = "calls::counted_if_given")]
+    session: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -791,6 +803,10 @@ struct RoomJoinArgs {
     reader: Option<String>,
     /// Only posts that name this session's name: false unless given.
     named: Option<bool>,
+    /// Antigravity only: this conversation's Conversation ID, so its hooks deliver the room's
+    /// posts.
+    #[serde(serialize_with = "calls::counted_if_given")]
+    session: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -1366,7 +1382,15 @@ impl Server {
             // With a listener for this session the join is all it takes: the follow and the
             // holder are written before the read, so a post landing meanwhile is in the reply or
             // pushed, never neither.
-            let listening = crate::push::session().filter(|id| crate::push::alive(&s.data, id));
+            let now: std::time::SystemTime = s.clock.now().into();
+            let hooked = s.antigravity()
+                && plugin::installed_antigravity()
+                && a.session
+                    .as_deref()
+                    .is_some_and(|id| crate::push::is_live(&s.data, id, now));
+            let listening = crate::push::session()
+                .filter(|id| crate::push::alive(&s.data, id))
+                .or_else(|| a.session.clone().filter(|_| hooked));
             let follow = crate::push::Follow::Room {
                 room: name.to_string(),
                 reader: reader.to_string(),
@@ -1400,7 +1424,8 @@ impl Server {
                     .and_then(|t| t.strip_prefix("session:"))
                     .filter(|other| {
                         other != id
-                            && crate::push::alive(&s.data, other)
+                            && (crate::push::alive(&s.data, other)
+                                || crate::push::is_live(&s.data, other, now))
                             && crate::push::read(&s.data, other)
                                 .iter()
                                 .any(|f| f.same_room(&follow))
@@ -1408,21 +1433,25 @@ impl Server {
                 let lost = other.map_or(String::new(), |_| {
                     format!("\nAnother session following {name} as {reader} no longer hears it.")
                 });
+                if hooked {
+                    return Ok(format!(
+                        "{new}\n\nJoined {name} as {reader} for conversation {id}. New posts arrive automatically during active turns and before turn end via Brain's Antigravity hooks; only when going idle to wait for a future post, run one background task: {} --peek --once{lost}",
+                        watch_command(name, reader, named)?
+                    ));
+                }
                 return Ok(format!(
                     "{new}\n\nJoined {name} as {reader}. Each new post now wakes this session on its own; run no watcher.{lost}"
                 ));
             }
-            let exe = undeleted(std::env::current_exe()?);
-            let home = std::env::var_os("BRAIN_HOME")
-                .map(|h| format!("BRAIN_HOME={} ", quote(&h.to_string_lossy())))
-                .unwrap_or_default();
-            let command = format!(
-                "{home}{} room watch --room={} --as={}{}",
-                quote(&exe.to_string_lossy()),
-                quote(name),
-                quote(reader),
-                if named { " --named" } else { "" }
-            );
+            let command = watch_command(name, reader, named)?;
+            if s.antigravity() {
+                let how = if !plugin::installed_antigravity() {
+                    "Connect Antigravity hooks with `brain connect antigravity` (and keep the brain plugin enabled) to receive posts automatically during turns, or run in the background when going idle"
+                } else {
+                    "Pass session (your Conversation ID) to room_join to receive posts automatically during turns via hooks, or run in the background when going idle"
+                };
+                return Ok(format!("{new}\n\n{how}: {command} --once"));
+            }
             Ok(format!(
                 "{new}\n\nHear it live: run this with your Monitor tool, and run it again when the Monitor's time runs out, but not when it says a newer watch took over:\n{command}\nWith no Monitor tool, run it in the background with --once added and run it again after each post; with neither, call room_new at the start of each turn."
             ))
@@ -1441,7 +1470,15 @@ impl Server {
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
             room::check_room(name)?;
             room::check_name(reader)?;
-            let left = match crate::push::session() {
+            // An Antigravity conversation may leave after its plugin is off, so what it follows
+            // never strands; a name that is not an id, or one with nothing followed, writes
+            // nothing.
+            let id = crate::push::session().or_else(|| {
+                a.session
+                    .clone()
+                    .filter(|id| s.antigravity() && crate::push::valid_session_id(id))
+            });
+            let left = match id {
                 Some(id) => crate::push::remove(&s.data, &id, name, reader)?,
                 None => false,
             };
@@ -1984,6 +2021,21 @@ fn newer_message(e: &anyhow::Error) -> Option<String> {
         "brain was updated on disk (this MCP server is v{}, and this database {}). Reload MCP servers or start a new session.",
         env!("CARGO_PKG_VERSION"),
         newer.reason()
+    ))
+}
+
+/// The command that hears a room in the background, as this server would run it.
+fn watch_command(name: &str, reader: &str, named: bool) -> anyhow::Result<String> {
+    let exe = undeleted(std::env::current_exe()?);
+    let home = std::env::var_os("BRAIN_HOME")
+        .map(|h| format!("BRAIN_HOME={} ", quote(&h.to_string_lossy())))
+        .unwrap_or_default();
+    Ok(format!(
+        "{home}{} room watch --room={} --as={}{}",
+        quote(&exe.to_string_lossy()),
+        quote(name),
+        quote(reader),
+        if named { " --named" } else { "" }
     ))
 }
 
