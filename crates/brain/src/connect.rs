@@ -65,7 +65,7 @@ pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Re
         "codex mcp add failed ({status}); brain is not connected to Codex now, so run brain connect codex again"
     );
     codex_hooks(&exe).context(
-        "Codex can search your brain, but the hooks are not connected; run brain connect codex again",
+        "Codex can search your brain, but the hooks are not connected; put right what is said above, then run brain connect codex again",
     )?;
     println!("Codex can now search your brain; start a new session.");
     Ok(())
@@ -92,23 +92,25 @@ fn codex_hooks(exe: &Path) -> anyhow::Result<()> {
             .join(".codex"),
     };
     let file = home.join("hooks.json");
-    let alone = |why: &str| {
+    let alone = |what: &Path, why: &str| {
         eprintln!(
             "{} {why}, so brain left it alone and Codex runs none of brain's hooks.",
-            file.display()
+            what.display()
         );
         Ok(())
     };
-    if is_link(&home) || is_link(&file) {
-        return alone("is a link");
+    for link in [&home, &file] {
+        if is_link(link) {
+            return alone(link, "is a link");
+        }
     }
     let kept = match std::fs::read_to_string(&file) {
         Ok(text) => Some(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => return alone("cannot be read as text"),
+        Err(_) => return alone(&file, "cannot be read as text"),
     };
     let Some(merged) = merge_codex_hooks(kept.as_deref(), &start, &prompt) else {
-        return alone("is not a hooks file brain can read");
+        return alone(&file, "is not a hooks file brain can read");
     };
     if !is_folder(&home) {
         create_dir_private(&home)?;
@@ -180,7 +182,14 @@ fn is_brains(found: &str, ours: &str) -> bool {
         let (program, point) = c.rsplit_once(" hook ")?;
         let program = program.trim();
         let bare = match program.chars().next()? {
-            q @ ('\'' | '"') => program.strip_prefix(q)?.strip_suffix(q)?,
+            q @ ('\'' | '"') => {
+                let inner = program.strip_prefix(q)?.strip_suffix(q)?;
+                // A second quoted word is another program run first.
+                if inner.contains(q) {
+                    return None;
+                }
+                inner
+            }
             _ if program.contains(char::is_whitespace) => return None,
             _ => program,
         };

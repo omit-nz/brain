@@ -824,6 +824,9 @@ fn connect_codex_keeps_a_command_that_only_mentions_brain_and_replaces_one_that_
         "'/x/brain' hook prompt --extra",
         "'/x/mybrain' hook prompt",
         "'/x/brain-v2' hook prompt",
+        "'/usr/bin/env' '/x/brain' hook prompt",
+        "\"/usr/bin/nice\" \"/x/brain\" hook prompt",
+        "'/opt/x/run' 'FOO=1' '/x/brain' hook prompt",
     ];
     let theirs: Vec<Value> = mine
         .iter()
@@ -840,20 +843,28 @@ fn connect_codex_keeps_a_command_that_only_mentions_brain_and_replaces_one_that_
             .iter()
             .map(|c| json!({"hooks": [{"type": "command", "command": c}]})),
     );
-    let before = json!({"hooks": {"UserPromptSubmit": list, "Stop": [{"hooks": []}]}});
+    list.insert(1, json!({"hooks": []}));
+    let before = json!({"hooks": {"UserPromptSubmit": list, "SessionStart": [{"hooks": []}]}});
     fs::write(codex.path().join("hooks.json"), before.to_string()).unwrap();
     let (out, file) = connect_codex_hooks(&h, codex.path());
     assert!(out.status.success(), "{}", stderr(&out));
     let file = file.unwrap();
     let after = entries(&file, "UserPromptSubmit");
+    // The person's own empty entry stays where it was.
+    assert_eq!(after[1], json!({"hooks": []}), "{file}");
     let commands: Vec<&str> = after
         .iter()
+        .filter(|e| e["hooks"].as_array().is_some_and(|h| !h.is_empty()))
         .map(|e| e["hooks"][0]["command"].as_str().unwrap())
         .collect();
     let mut want: Vec<String> = mine.iter().map(|c| c.to_string()).collect();
     want.push(hook_command(&exe, "prompt"));
     assert_eq!(commands, want, "{file}");
-    assert_eq!(entries(&file, "Stop"), vec![json!({"hooks": []})]);
+    assert_eq!(
+        entries(&file, "SessionStart")[0],
+        json!({"hooks": []}),
+        "{file}"
+    );
 }
 
 #[test]
