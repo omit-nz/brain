@@ -69,7 +69,7 @@ fn a_hook_records_a_run_that_replays() {
     let env = brain_reflex::Env {
         data: h.home.path().join("data"),
         vault: h.vault.path().into(),
-        me: "robin".into(),
+        me: "riley".into(),
         clock: std::sync::Arc::new(brain_platform::clock::SystemClock),
         indexes: Vec::new(),
         trace_wait: brain_reflex::TRACE_WAIT,

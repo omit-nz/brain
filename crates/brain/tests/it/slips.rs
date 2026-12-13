@@ -1,6 +1,6 @@
 //! Slips: asks posted for someone who was never shown them, raised by `brain slips tick` and the
-//! daemon. The fixture is the case that started it: two asks for ana posted two minutes apart
-//! into lane-bo, a room ana does not read, half an hour after ana last read.
+//! daemon. The fixture: two asks for ana posted two minutes apart into lane-bo, a room ana does
+//! not read, half an hour after ana last read.
 
 use std::fs;
 

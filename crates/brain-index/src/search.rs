@@ -90,16 +90,16 @@ const GROUP_NOTES: usize = 5;
 const GROUP_SHARE: f64 = 0.02;
 
 /// The cross-encoder score below which a hit does not answer a question (a search of more than
-/// `TOPIC_WORDS` words; see there for shorter ones). Fitted on Robin's
-/// fifteen questions in Part 2's Live check (2026-11-26): vector similarity could not tell an
-/// answer from a near topic (the groups overlapped), while a cut at 0 here kept 3 of 4 answerable
-/// questions and dropped 8 of 9 the vault cannot answer.
+/// `TOPIC_WORDS` words; see there for shorter ones). Fitted on
+/// fifteen questions over one real vault: vector similarity could not tell an answer from a near
+/// topic (the groups overlapped), while a cut at 0 here kept 3 of 4 answerable questions and
+/// dropped 8 of 9 the vault cannot answer.
 pub const RERANK_FLOOR: f64 = 0.0;
 
 /// With no hit, the lowest score still named as close, and how many. Sessions search by lists of
 /// keywords, which the cross-encoder scores low though the note is on the subject: on 26 such
-/// searches of Robin's that found nothing (2026-12-04) the best note scored -6.4 or more, and on 11
-/// about subjects the vault does not hold, -9.3 or less. It says what is on the subject, never what
+/// searches that found nothing the best note scored -6.4 or more, and on 11 about subjects the
+/// vault does not hold, -9.3 or less. It says what is on the subject, never what
 /// answers: a note near an absent fact scores as high as an answer.
 const NEAR_FLOOR: f64 = -7.0;
 const NEAR: usize = 3;

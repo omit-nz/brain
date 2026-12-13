@@ -219,7 +219,7 @@ fn confirmations_owners_and_reviews_come_from_the_lines() {
         &f,
         &[(
             "a.md",
-            "---\nowner: robin\nconfirmed: 2026-11-01\nreview: 2027-02-01\nstatus: open\n---\n# Pricing\nwe charge by the week\n",
+            "---\nowner: riley\nconfirmed: 2026-11-01\nreview: 2027-02-01\nstatus: open\n---\n# Pricing\nwe fire by the week\n",
         )],
     );
     upgrade(&f).unwrap();
@@ -252,8 +252,8 @@ fn confirmations_owners_and_reviews_come_from_the_lines() {
     assert_eq!(
         row,
         [
-            s("robin"),
-            s("robin"),
+            s("riley"),
+            s("riley"),
             s("2026-11-01"),
             s("2026-11-01"),
             s("2027-02-01"),
@@ -276,7 +276,7 @@ fn confirmations_owners_and_reviews_come_from_the_lines() {
         })
         .unwrap();
     assert_eq!(words.0, "Pricing");
-    assert!(words.1.contains("we charge by the week"), "{}", words.1);
+    assert!(words.1.contains("we fire by the week"), "{}", words.1);
 }
 
 #[test]

@@ -19,7 +19,7 @@ Serves never in the way (2: a hook never blocks a write and searches nothing), n
 
 ## Not goals
 
-- No search inside a hook, and no socket from a hook to the daemon. A full search takes 1 to 8 s on a loaded Mac (installed 0.6.0, 11,301 notes, load average 150 to 217; idle timings not measured) and a hook has 250 ms (`crates/brain/src/hook.rs:24`).
+- No search inside a hook, and no socket from a hook to the daemon. A full search takes 1 to 8 s on a loaded Mac (a large vault; idle timings not measured) and a hook has 250 ms (`crates/brain/src/hook.rs:24`).
 - No second ranking. Which notes answer is decided only by `search_my_brain`.
 - No guessing who or what a person's notes are about.
 - No blocking, no moving or copying a file, no save without a yes, no model call.
@@ -42,20 +42,7 @@ Deleted: the empty `brain_reflex::REGISTRY` constant (`crates/brain-reflex/src/l
 
 ## Measured
 
-Counts from this Mac, 3 December. Throwaway scripts; no note or prompt text was kept.
-
-| What | Result |
-|---|---|
-| Prompts replayed (typed or briefed, from 30 days of traces) | 480, from 120 sessions |
-| Names taken from the vault's folder names and tags | would speak on 24 to 25% of prompts; the commonest matches are tool and topic words |
-| Names taken from uncommon title words | 21 to 28%; the same kind of noise |
-| A hand list of 18 client, person and project names | 22 prompts (4.6%), one name per firing at the median, two at most. How many were useful was not labelled |
-| Names the vault declares today | 1 note with `aliases`, none with `about` |
-| Markdown files sessions wrote outside the vault, in places Ruling 3 leaves read, temporary folders included | 1,032 (566 temporary). Ruling 2 flags 3: a call notes file and two records of a person's decisions, one of which is also working instructions to a build |
-| Report files on disk in a folder of agent reports | 950; flags 2, both records of decisions |
-| Two agent briefs and a call recap given as examples | both briefs quiet; the recap flagged by its name and by its tags |
-
-The write count excludes the retired vault and treats removed repositories and worktrees as repositories. How many records the rule misses is unknown: only flagged files were read.
+Measured on one real vault, counts only. Names taken from folder names, tags or uncommon title words would speak on about a quarter of prompts, mostly tool and topic words. A short hand list of names speaks on few. The vault declares almost no names today. Ruling 2 flags a handful of the files sessions wrote outside the vault; invented examples of agent briefs stay quiet and an invented call recap is flagged. How many records the rule misses is unknown: only flagged files were read.
 
 ## Part 1: where knowledge goes
 
@@ -134,12 +121,12 @@ Ruled 4 December: Ruling 9 ships on its own as 0.7.0, cut from a branch off `v0.
 
 Ruling 9 first, on its own (Ruling 10); Part 1 stays held. Then Part 2.
 
-## Open for Robin
+## Open questions
 
 Each recommendation is what the rulings above build until you say otherwise.
 
 Open question: how do existing notes get names? Recommended: the `about` tool, with a session offering names for the client and people notes it finds, one yes per batch. Alternatives: you add `about:` lines by hand, or Part 2 ships with `capture` and frontmatter only, and the tool and `store.db` table are not built.
 
-Open question: does `known-name` speak from its first release? Recommended: yes, once at least four in five labelled replay hits are about the name. It is a plain match on declared names, its worst case is a stray line once a session per name, and nothing writes verdict labels today, so a shadow week would not label itself. This changes the rule that every reflex ships in shadow. Socrates argued for shadow first.
+Open question: does `known-name` speak from its first release? Recommended: yes, once at least four in five labelled replay hits are about the name. It is a plain match on declared names, its worst case is a stray line once a session per name, and nothing writes verdict labels today, so a shadow week would not label itself. This changes the rule that every reflex ships in shadow. A counter-argument favoured shadow first.
 
 Open question: is the knowledge line wide enough? Recommended: ship Ruling 2 as it is, with few false alarms and a known blind spot for a plain note about a person that neither its name nor a tag declares. The wider choice also flags any file that mentions a declared name, which working briefs do.

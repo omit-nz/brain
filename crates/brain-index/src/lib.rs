@@ -552,7 +552,7 @@ mod tests {
             .conn
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
             .unwrap();
-        st.query_map(rusqlite::params!["robin", "2026-12-12"], |r| {
+        st.query_map(rusqlite::params!["riley", "2026-12-12"], |r| {
             r.get::<_, String>(3)
         })
         .unwrap()
@@ -567,7 +567,7 @@ mod tests {
         let (vault, data) = (dir.path().join("vault"), dir.path().join("data"));
         create_dir_private(&vault).unwrap();
         create_dir_private(&data).unwrap();
-        let text = b"---\nowner: robin\nreview: 2026-01-01\ndate: 2026-01-01\n---\nbody\n";
+        let text = b"---\nowner: riley\nreview: 2026-01-01\ndate: 2026-01-01\n---\nbody\n";
         write_atomic(&vault, "a.md".as_ref(), text, Privacy::Private).unwrap();
         let v = Vault::open(&vault).unwrap();
         upgrade::ready(&data, &v, SystemClock.now()).unwrap();

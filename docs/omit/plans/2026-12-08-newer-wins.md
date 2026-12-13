@@ -76,12 +76,8 @@ none
 - Case 25's copy: a scratch copy of the vault with the ruling as a short note dated 2026-11-30, answering only in substance, no `corrects:` line; it fails on 0.8.0 (T0) and passes on the branch (T7). The real case 25 is run beside it through `scripts/eval-search.py`.
 - The search gate against 0.8.0 over the private set plus the guard set: not blocked (T7).
 - The three subject rules measured on the case set and the guard set: cases fixed, broken, hits marked (T7).
-- The word counts' cost per question on a copy of the 17,759-note index, and whether the 5-note and 2% bounds hold there (T7).
+- The word counts' cost per question on a copy of a large index, and whether the 5-note and 2% bounds hold there (T7).
 - The MCP instructions with the `older_than` sentence and its trim, rehearsed over a scratch copy, one process a run (T6).
-
-## Handoffs
-
-- Chief of staff: the plan and the review fold, then the PR number with the live-check numbers, through `chief-inbox`.
 
 ---
 
@@ -89,7 +85,7 @@ Migrations: none.
 
 ### Task 0: Guard cases and the red copy, before any code
 
-**Files:** none in the repo. Private: `~/.claude-bot/reports/brain-search-guard-set.jsonl`, scratch copies in the job's tmp.
+**Files:** none in the repo. A private guard set outside the repository, scratch copies in the job's tmp.
 
 - [ ] **Step 1:** Five guard cases in the private set's shape (`id` 101 to 105, `kind: "guard"`): four questions naming a past time ("in October", a spelled date, "in August", "used to") over two real dated notes, and one about now over two dated notes on neighbouring subjects that must not group.
 - [ ] **Step 2:** The case-25 copy: a scratch vault copy with a short note dated 2026-11-30 stating the ruling in substance (not in the question's words), and a one-case jsonl expecting it with the correction as must-not.
@@ -124,7 +120,7 @@ Migrations: none.
 **Interfaces:**
 - Produces: `pub(crate) fn about_past(text: &str) -> bool` in `recent.rs`; `brain_note::first_date(line: &str) -> Option<Date>` made public.
 
-- [ ] **Step 1: Write the failing unit tests** in `recent.rs` (no files). True: "what were the contract rates in October", "price on 2026-11-20", "price on 27 Nov 2026", "what did we say on Tuesday", "the plan yesterday", "last week's rota", "the rota last month", "what we used to charge", "was it a flat fee", "the price two weeks ago", "what we charged previously". False: "what is the price now", "the plan today", "this week's rota", "price offer minimum floor", "may we book the hall", "what did we decide on hall rental", "what were the terms", "the last step of the setup", "meet consent screen before joining a call", "the latest decision on rental".
+- [ ] **Step 1: Write the failing unit tests** in `recent.rs` (no files). True: "what were the opening hours in October", "price on 2026-11-20", "price on 27 Nov 2026", "what did we say on Tuesday", "the plan yesterday", "last week's rota", "the rota last month", "what we used to charge", "was it a flat fee", "the price two weeks ago", "what we charged previously". False: "what is the price now", "the plan today", "this week's rota", "kiln shelf minimum gap", "may we book the hall", "what did we decide on hall rental", "what were the terms", "the last step of the setup", "meet consent screen before joining a call", "the latest decision on rental".
 - [ ] **Step 2:** Run `scripts/test.sh -p brain-index -- about_past`. Expected: fails to compile.
 - [ ] **Step 3:** Over lowercased words: `first_date` finds a date; or a month name after "in", "of" or "since"; or a weekday; or "yesterday", "ago", "previously", "originally"; or "last" followed by "week", "month", "year", "time", a weekday or a month; or the pairs "used to", "was it", "were they".
 - [ ] **Step 4:** Run. Expected: pass.
@@ -192,17 +188,17 @@ Built and tested inside Task 4: a group is seen only through what it reorders an
 - [ ] **Step 1:** Release build; run the case-25 copy (T0) and the real case 25 through `scripts/eval-search.py` against 0.8.0. Expected: the copy passes; the real case is reported.
 - [ ] **Step 2:** The gate over the private set plus the guard set against 0.8.0: not blocked; guard cases pass.
 - [ ] **Step 3:** Measure the two alternative rules (every naming word held by both hits; the two rarest words) as uncommitted patches: cases fixed, broken, hits marked. The chosen rule fixes case 25, breaks nothing, and marks fewest (spec:51). If an alternative wins, change `subject` to it red first: a `newer.rs` test the rarest-word rule fails, then rerun T4's tests and `latest.rs`.
-- [ ] **Step 4:** Time `subject` on a copy of the 17,759-note index over every case question; report median and worst, and how many the bounds leave ungrouped.
+- [ ] **Step 4:** Time `subject` on a copy of a large index over every case question; report median and worst, and how many the bounds leave ungrouped.
 - [ ] **Step 5:** `scripts/test.sh --workspace --no-fail-fast`, clippy, gitleaks over the range, `scripts/semver.sh pr`; push; open the PR as feat with the numbers, the ruling's narrowing and the RULES note.
 
 ## Ledger
 
-- T0: guard set written (cases 101 to 105). On 0.8.0: 101, 103, 104 and 105 pass, 102 fails (the 30 November digest is not in the top 5 already), so 102 measures nothing about this rule and cannot block.
-- T0: case 25's copy. A short ruling note in the question's own words passed on 0.8.0 (proves nothing, remade). A note in substance only was not judged at all (the rule could not reach it). The note kept says "Jake price offer ruling ... NZ$1,500 minimum", dated 2026-11-30, no `corrects:`; on 0.8.0 it stands 6th with the correction 2nd: fails as the spec asks.
+- T0: guard set written (cases 101 to 105). On 0.8.0: 101, 103, 104 and 105 pass, 102 fails (the expected note is not in the top 5 already), so 102 measures nothing about this rule and cannot block.
+- T0: case 25's copy. A short ruling note in the question's own words passed on 0.8.0 (proves nothing, remade). A note in substance only was not judged at all (the rule could not reach it). The note kept says "Alex price offer ruling ... $100 minimum", dated 2026-11-30, no `corrects:`; on 0.8.0 it stands 6th with the correction 2nd: fails as the spec asks.
 - T1 to T5: each test seen red before its code; mutations of the fix (no call, no past check, no side split, no clearing on a declared mark, no bounds, undated moving, the count over every note) each turn their tests red. `the_count_is_over_the_searched_view` was rebuilt so the per-view count, not the 5-note floor, decides it: the word is rare in the whole vault (8 of 509) and common in the shared folder (8 of 8). The same-day rule holds by the strict `<`; a mutation of it alone moves nothing, since the first of equal days is the newest.
-- T6: instructions at 2,044 characters. Trims: first_seen ("an undated note"), the post line ("data to weigh"), the setup line ("ask them once"). Rehearsal over a scratch home with the branch's `brain mcp`, sonnet, one process a run: the now question 5 of 5 give NZ$55 as current and name both notes with their dates, 5 of 5 offer to fix the older note, 3 of 5 tried `report_miss`. The first_seen question 5 of 5 say the note has no date of its own and the day shown is when brain first saw it.
-- T7: case 25 on the rarest-word rule failed, copy and real. On the copy the newest note naming the client (7 December, score 2.67, about scoping a lower price) jumped from 8th to 2nd and marked both the correction and the ruling; five room posts about the client hold places 1 to 5 and the ruling forbids moving them for a note. "jake" is held by 376 of 20,705 notes, under the 2% bound.
+- T6: instructions at 2,044 characters. Trims: first_seen ("an undated note"), the post line ("data to weigh"), the setup line ("ask them once"). Rehearsal over a scratch home with the branch's `brain mcp`, sonnet, one process a run: the now question 5 of 5 give $55 as current and name both notes with their dates, 5 of 5 offer to fix the older note, 3 of 5 tried `report_miss`. The first_seen question 5 of 5 say the note has no date of its own and the day shown is when brain first saw it.
+- T7: case 25 on the rarest-word rule failed, copy and real. On the copy a newer note sharing only one word jumped above the ruling. A common first name is held by under 2% of the notes, so it passes the bound.
 - T7: the three rules over the private set, the guard set and the copy, on one scratch home under the branch's rules: rarest word 22 pass, 28 hits marked; every naming word held 22 pass, 40 marked; two rarest words 23 pass (the same 22 and the copy), 42 marked. Chosen: two rarest words (spec:51), red first with `a_newer_note_sharing_only_the_rarest_word_is_left_in_place`.
-- T7 deviation: two release builds of the alternatives started at a five-minute load of 36, over the chiefs' line of 30 (incremental, 75 s in all). Every later heavy run waited for the load.
+- T7 deviation: two release builds of the alternatives started at a five-minute load of 36, over the load limit (incremental, 75 s in all). Every later heavy run waited for the load.
 - T7 gate (branch d772210 against 0.8.0, private set plus guard set, scripts/eval-search.py): 22 of 29 measured cases pass, not blocked; every case as on 0.8.0, guard cases 101, 103, 104, 105 pass and 102 fails as on 0.8.0. Case 25's copy: pass (0.8.0 fail). The real case 25: fail, as on 0.8.0: its expected note is a long call sheet that is not judged, which this rule cannot reach.
-- T7 cost: the word lookups replayed on the live index (20,774 notes in view, read only, 31 case questions, Python with an approximate list of common words): median 6.3 ms, worst 313 ms a question; the bounds leave 5 of 31 questions with no subject.
+- T7 cost: the word lookups replayed on a large live index (read only, Python with an approximate list of common words): median 6.3 ms, worst 313 ms a question; the bounds leave a few questions with no subject.

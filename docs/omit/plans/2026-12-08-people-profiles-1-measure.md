@@ -4,7 +4,7 @@
 
 ## Result
 
-Neither of brain's bundled models joins every typed line and transcript pair within 2 false joins of the 40 different pairs: not bge-small at any bound, and not the search reranker (below). The plan stops here for the chief (Handoffs); the ruling is under Outcome.
+Neither of brain's bundled models joins every typed line and transcript pair within 2 false joins of the 40 different pairs: not bge-small at any bound, and not the search reranker (below). The plan stops here for the maintainer (Handoffs); the ruling is under Outcome.
 
 | bound | text-text same joined | text-voice same joined | other-language same joined | different kept apart (of 40) |
 |---|---|---|---|---|
@@ -47,7 +47,7 @@ It is also the wrong shape for the pass: a score is one model call per pair, 8.5
 
 270 lines (the fixture's writers and quiet writers) in batches of 32: 2.46 seconds per thousand lines on the builder's Mac.
 
-## What this leaves for the chief
+## What this leaves for the maintainer
 
 The rule as specified (nearest line within one cosine bound) cannot meet Part 3's acceptance with this model. Choices, none taken here:
 
@@ -57,7 +57,7 @@ The rule as specified (nearest line within one cosine bound) cannot meet Part 3'
 
 ## Outcome
 
-The chief ruled on 9 December 2026: joins by meaning are held, typed lines and transcripts alike. On both bundled models a line and its opposite news score above a paraphrase in other words, and a line joined to its opposite is a wrong answer: a wrong join is worse than a missed one. None of the three choices above is taken.
+Ruled on 9 December 2026: joins by meaning are held, typed lines and transcripts alike. On both bundled models a line and its opposite news score above a paraphrase in other words, and a line joined to its opposite is a wrong answer: a wrong join is worse than a missed one. None of the three choices above is taken.
 
 A confirm step does not save it. brain has no seam that judges same meaning, so the reranker was tried as a second check behind bge-small: of the 52 candidate pairs bge-small puts at or above 0.644, 13 are different. The reranker, at a floor that keeps all 12 transcript pairs, lets 6 of the 13 through and loses 7 of the 39 same pairs.
 

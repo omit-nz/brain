@@ -9,7 +9,7 @@ private let auckland = TimeZone(identifier: "Pacific/Auckland")!
 private let started = Date(timeIntervalSince1970: 1_796_173_200)
 
 private func session(_ notes: URL, with: [String] = ["Ana"]) -> Session {
-    var session = Session(started: started, consentAt: started - 19, me: "robin", with: with, notes: notes.path)
+    var session = Session(started: started, consentAt: started - 19, me: "riley", with: with, notes: notes.path)
     session.ended = started + 32 * 60
     session.youOffset = 0
     session.themOffset = 0
@@ -76,14 +76,14 @@ private func folders() throws -> (Folders, URL) {
 @Test func theNoteReadsAsTheSpecShowsIt() throws {
     let text = note(
         session(URL(fileURLWithPath: "/n")),
-        lines: [Line(speaker: "robin", start: 0, text: "hello"), Line(speaker: "Ana", start: 67, text: "hi")], timeZone: auckland)
+        lines: [Line(speaker: "riley", start: 0, text: "hello"), Line(speaker: "Ana", start: 67, text: "hi")], timeZone: auckland)
     #expect(text == """
         ---
         kind: history
         visibility: private
         started: 2026-12-02T14:00:00+13:00
         minutes: 32
-        consent: "confirmed by robin at 2026-12-02T13:59:41+13:00, before recording started"
+        consent: "confirmed by riley at 2026-12-02T13:59:41+13:00, before recording started"
         asked: "Mind if I record this? It's for my notes, and my AI assistant helps me write them up."
         with: ["Ana"]
         speakers: 2
@@ -91,7 +91,7 @@ private func folders() throws -> (Folders, URL) {
 
         # Meeting, 2 December 2026 14:00
 
-        **robin** (0:00): hello
+        **riley** (0:00): hello
 
         **Ana** (1:07): hi
 
@@ -112,9 +112,9 @@ private func folders() throws -> (Folders, URL) {
 func aSideNeverHeardIsNamed(_ unheard: [Side], _ field: String, _ warning: String) {
     var call = session(URL(fileURLWithPath: "/n"))
     call.unheard = unheard
-    let text = note(call, lines: [Line(speaker: "robin", start: 0, text: "hello")], timeZone: auckland)
+    let text = note(call, lines: [Line(speaker: "riley", start: 0, text: "hello")], timeZone: auckland)
     #expect(text.contains("\nspeakers: 1\n\(field)\n---\n"))
-    #expect(text.contains("\n\n\(warning)\n\n**robin**"))
+    #expect(text.contains("\n\n\(warning)\n\n**riley**"))
 }
 
 @Test func hostileNamesAreEscapedOnOneLine() {
@@ -143,7 +143,7 @@ func aSideNeverHeardIsNamed(_ unheard: [Side], _ field: String, _ warning: Strin
     #expect(transcriber.asked.sorted() == ["them.caf en_US", "you.caf en_NZ"])
     #expect(diariser.asked == ["them.caf"])
     let text = try String(contentsOf: written, encoding: .utf8)
-    #expect(text.contains("**robin** (0:00): hello\n\n**Ana** (0:02): hi\n"))
+    #expect(text.contains("**riley** (0:00): hello\n\n**Ana** (0:02): hi\n"))
     // Both tracks are quiet, and both were transcribed: neither side went unheard.
     #expect(!text.contains("unheard") && !text.contains("Nothing was heard"))
 }

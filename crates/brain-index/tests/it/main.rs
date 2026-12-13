@@ -432,7 +432,7 @@ fn the_index_rebuilds_from_the_vault_and_the_store() {
     let f = Fixture::new();
     f.put(
         "a.md",
-        "---\ntitle: A\nowner: robin\nreview: 2027-02-22\n---\nalpha [[b]]\n",
+        "---\ntitle: A\nowner: riley\nreview: 2027-02-22\n---\nalpha [[b]]\n",
     );
     f.put("b.md", "beta\n");
     f.put("0-inbox/c.md", "gamma\n");
@@ -593,21 +593,21 @@ fn due_lists_my_kept_notes_by_review_date() {
     let note = |owner: &str, review: &str| {
         format!("---\ntitle: t {owner} {review}\nowner: {owner}\nreview: {review}\n---\nbody\n")
     };
-    f.put("later.md", &note("robin", "2026-12-01"));
+    f.put("later.md", &note("riley", "2026-12-01"));
     f.put(
         "sooner.md",
-        &note("robin", "2026-11-20").replacen("---\n", &format!("---\nid: {ID_A}\n"), 1),
+        &note("riley", "2026-11-20").replacen("---\n", &format!("---\nid: {ID_A}\n"), 1),
     );
     f.put("hers.md", &note("dana", "2026-11-01"));
-    f.put("0-inbox/new.md", &note("robin", "2026-11-01"));
-    f.put("not-yet.md", &note("robin", "2027-01-01"));
+    f.put("0-inbox/new.md", &note("riley", "2026-11-01"));
+    f.put("not-yet.md", &note("riley", "2027-01-01"));
     let mut idx = f.index();
     f.pass(&mut idx);
-    let due = idx.due("robin", jiff::civil::date(2026, 12, 1)).unwrap();
+    let due = idx.due("riley", jiff::civil::date(2026, 12, 1)).unwrap();
     let paths: Vec<&str> = due.iter().map(|d| d.path.as_str()).collect();
     assert_eq!(paths, vec!["sooner.md", "later.md"]);
     assert_eq!(due[0].review, jiff::civil::date(2026, 11, 20));
-    assert_eq!(due[0].title, "t robin 2026-11-20");
+    assert_eq!(due[0].title, "t riley 2026-11-20");
 }
 
 #[test]

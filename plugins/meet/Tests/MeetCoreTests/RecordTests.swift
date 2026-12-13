@@ -36,7 +36,7 @@ func noAnswerRecordsNothing(_ answers: [String]) async throws {
     _ = await run(folders, FakeTerminal(["Y", "\(name), Ana ,"]), capture, FakeFinisher())
     let session = try #require(capture.atStart)
     #expect(session.with == [name, "Ana"])
-    #expect(session.me == "robin")
+    #expect(session.me == "riley")
     #expect(session.notes == folders.env.notes.path)
 }
 
