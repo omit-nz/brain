@@ -9,6 +9,7 @@ pub mod db;
 pub mod embed;
 pub mod files;
 pub mod identity;
+pub mod infer;
 mod links;
 pub mod people;
 pub mod profiles;

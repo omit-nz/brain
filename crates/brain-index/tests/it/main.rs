@@ -3,6 +3,7 @@ mod due_perf_timing;
 mod edges;
 mod embed;
 mod identity;
+mod infer;
 mod latest;
 mod migrations;
 mod newer;
