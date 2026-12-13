@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use anyhow::Context;
+use brain_note::Vault;
 use brain_platform::clock::Clock;
 use brain_platform::clock::SystemClock;
 use brain_platform::dirs::Dirs;
@@ -24,6 +25,7 @@ use crate::offer;
 use crate::out::terminal;
 use crate::post_write;
 use crate::push;
+use crate::room_watch;
 
 /// What a hook may add to a prompt.
 pub const BUDGET: Duration = Duration::from_millis(250);
@@ -71,6 +73,12 @@ fn parse(args: Vec<OsString>) -> (Format, Option<String>) {
     (format, point.filter(|_| known))
 }
 
+/// What a hook has to do once its words are out, and so not before: marks that posts are seen.
+type After = Box<dyn FnOnce() + Send>;
+
+/// A hook's words, and what it does once they are said.
+type Said = (Option<String>, Option<After>);
+
 pub fn main(args: Vec<OsString>) -> ExitCode {
     let (format, word) = parse(args);
     match (format, word.as_deref()) {
@@ -78,12 +86,15 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
             let point = Point::parse(w).expect("a point");
             within(w, format, move || antigravity(point))
         }
+        (Format::Antigravity, Some("stop")) => within("stop", format, antigravity_stop),
         // Nothing here records anything yet, and a hook that did not speak is no failure.
-        (Format::Antigravity, _) => within("unknown", format, || Ok(None)),
+        (Format::Antigravity, _) => within("unknown", format, || Ok((None, None))),
         // Not a point of the reflex engine: it records nothing.
-        (Format::ClaudeCode, Some("post-write")) => within("post-write", format, post_write),
+        (Format::ClaudeCode, Some("post-write")) => {
+            within("post-write", format, || Ok((post_write()?, None)))
+        }
         (Format::ClaudeCode, word) => match word.and_then(Point::parse) {
-            Some(point) => within(point.as_str(), format, move || run(point)),
+            Some(point) => within(point.as_str(), format, move || Ok((run(point)?, None))),
             None => ExitCode::SUCCESS,
         },
     }
@@ -93,30 +104,39 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
 fn within(
     name: &str,
     format: Format,
-    run: impl FnOnce() -> anyhow::Result<Option<String>> + Send + 'static,
+    run: impl FnOnce() -> anyhow::Result<Said> + Send + 'static,
 ) -> ExitCode {
     // One line, never the panic's own message: it could quote the prompt.
     std::panic::set_hook(Box::new(|_| eprintln!("brain: the hook panicked")));
     let (done, waiting) = mpsc::channel();
     std::thread::spawn(move || done.send(run()));
-    let said = match waiting.recv_timeout(widened().unwrap_or(BUDGET)) {
+    let (said, after) = match waiting.recv_timeout(widened().unwrap_or(BUDGET)) {
         Ok(Ok(said)) => said,
         Ok(Err(e)) => {
             eprintln!("{}", terminal(&format!("brain: hook {name}: {e:#}")));
-            None
+            (None, None)
         }
-        Err(RecvTimeoutError::Disconnected) => None,
+        Err(RecvTimeoutError::Disconnected) => (None, None),
         Err(RecvTimeoutError::Timeout) => {
             eprintln!(
                 "brain: hook {name} ran over its {} ms and said nothing",
                 BUDGET.as_millis()
             );
-            None
+            (None, None)
         }
     };
-    // The tool may have stopped reading; that is not an error of the session's.
-    if let Some(out) = said.or_else(|| format.nothing()) {
-        let _ = writeln!(std::io::stdout(), "{out}");
+    // The tool may have stopped reading; that is not an error of the session's, but what was to
+    // be marked said was not, so it is left for the next hook to say.
+    let out = said.or_else(|| format.nothing());
+    let mut stdout = std::io::stdout();
+    let written = match out {
+        Some(out) => writeln!(stdout, "{out}")
+            .and_then(|()| stdout.flush())
+            .is_ok(),
+        None => true,
+    };
+    if let Some(after) = after.filter(|_| written) {
+        after();
     }
     ExitCode::SUCCESS
 }
@@ -140,40 +160,91 @@ fn run(point: Point) -> anyhow::Result<Option<String>> {
         return offer::before_setup(&dirs.data, &SystemClock, point);
     };
     let standing = standing(&config);
-    fire(point, payload, &standing, REGISTRY, &env(dirs, config))
+    fire(point, payload, &standing, REGISTRY, &env(&dirs, &config))
 }
 
-/// An Antigravity session start or step: the same reflexes, in the JSON Antigravity parses, and
-/// a mark that the session is running. Before setup it makes the offer and writes nothing.
-fn antigravity(point: Point) -> anyhow::Result<Option<String>> {
+/// An Antigravity session start or step: the same reflexes, in the JSON Antigravity parses, a
+/// mark that the session is running, and the new posts of the rooms it follows. Before setup it
+/// makes the offer and writes nothing.
+fn antigravity(point: Point) -> anyhow::Result<Said> {
     let dirs = Dirs::resolve()?;
     let payload: Value = serde_json::from_str(&payload()?).context("the payload is not JSON")?;
     let Some(config) = Config::find(&dirs)? else {
         let offer = offer::before_setup_text(&dirs.data, &SystemClock, point)?;
-        return Ok(offer.map(inject));
+        return Ok((offer.map(inject), None));
     };
     let id = payload["conversationId"].as_str().unwrap_or_default();
-    if push::valid_session_id(id) {
+    let known = push::valid_session_id(id);
+    if known {
         push::touch_live(&dirs.data, id, SystemClock.now().into())?;
     }
+    let mut said = Vec::new();
     // A step after the first is not a prompt: Antigravity runs one for every tool call.
-    if point == Point::Prompt && payload["invocationNum"].as_u64().unwrap_or(0) != 0 {
-        return Ok(None);
+    if point != Point::Prompt || payload["invocationNum"].as_u64().unwrap_or(0) == 0 {
+        let hook = json!({
+            "session_id": id,
+            "transcript_path": payload["transcriptPath"],
+            "cwd": payload["cwd"],
+            "prompt": payload["lastUserInput"],
+        });
+        let standing = standing(&config);
+        said = fire_said(point, hook, &standing, REGISTRY, &env(&dirs, &config))?;
     }
-    let hook = json!({
-        "session_id": id,
-        "transcript_path": payload["transcriptPath"],
-        "cwd": payload["cwd"],
-        "prompt": payload["lastUserInput"],
-    });
-    let said = fire_said(
-        point,
-        hook,
-        &standing(&config),
-        REGISTRY,
-        &env(dirs, config),
-    )?;
-    Ok((!said.is_empty()).then(|| inject(&said.join("\n\n"))))
+    let mut after = None;
+    if known && point == Point::Prompt {
+        let (rooms, marks) = rooms_for(&dirs, &config, id)?;
+        said.extend(rooms);
+        after = marks;
+    }
+    Ok((
+        (!said.is_empty()).then(|| inject(&said.join("\n\n"))),
+        after,
+    ))
+}
+
+/// An Antigravity turn about to end: a post that came meanwhile in a room the conversation follows
+/// gives it another turn, once, since a turn that was itself a continuation, or ended for any
+/// other cause, is left to end.
+fn antigravity_stop() -> anyhow::Result<Said> {
+    let dirs = Dirs::resolve()?;
+    let payload: Value = serde_json::from_str(&payload()?).context("the payload is not JSON")?;
+    let Some(config) = Config::find(&dirs)? else {
+        return Ok((None, None));
+    };
+    let id = payload["conversationId"].as_str().unwrap_or_default();
+    let ends = payload["terminationReason"] == "NO_TOOL_CALL"
+        && !payload["continuationActive"].as_bool().unwrap_or(false);
+    if !push::valid_session_id(id) || !ends {
+        return Ok((None, None));
+    }
+    let (rooms, after) = rooms_for(&dirs, &config, id)?;
+    let said = (!rooms.is_empty())
+        .then(|| json!({"decision": "continue", "reason": rooms.join("\n")}).to_string());
+    Ok((said, after))
+}
+
+/// The lines of what `id` follows that are new, and what marks them seen once they are said.
+fn rooms_for(
+    dirs: &Dirs,
+    config: &Config,
+    id: &str,
+) -> anyhow::Result<(Vec<String>, Option<After>)> {
+    let follows = push::read(&dirs.data, id);
+    if follows.is_empty() {
+        return Ok((Vec::new(), None));
+    }
+    let vault = Vault::open(&config.vault)?;
+    let (lines, heard) = room_watch::poll_follows(
+        &vault,
+        &dirs.data,
+        &SystemClock,
+        &follows,
+        &push::mark(id),
+        room_watch::HOOK_ROOM_BYTES,
+    );
+    let data = dirs.data.clone();
+    let after: After = Box::new(move || room_watch::commit_marks(&vault, &data, heard));
+    Ok((lines, Some(after)))
 }
 
 /// Antigravity's way to give a session words: a message among its steps.
@@ -190,12 +261,12 @@ fn standing(config: &Config) -> Vec<Standing> {
     standing
 }
 
-fn env(dirs: Dirs, config: Config) -> Env {
+fn env(dirs: &Dirs, config: &Config) -> Env {
     Env {
-        data: dirs.data,
-        vault: config.vault,
-        me: config.me,
-        indexes: config.session.indexes,
+        data: dirs.data.clone(),
+        vault: config.vault.clone(),
+        me: config.me.clone(),
+        indexes: config.session.indexes.clone(),
         clock: Arc::new(SystemClock),
         trace_wait: widened().unwrap_or(TRACE_WAIT),
     }

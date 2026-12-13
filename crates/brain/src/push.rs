@@ -64,6 +64,10 @@ pub(crate) fn session() -> Option<String> {
         .filter(|s| valid_session_id(s))
 }
 
+/// How long a session's `.live` file says it is running: twice the hour `touch_live` waits to
+/// write it again.
+pub(crate) const LIVE_FOR: Duration = Duration::from_secs(2 * 60 * 60);
+
 fn live_file(session: &str) -> PathBuf {
     Path::new(FOLDER).join(format!("{session}.live"))
 }
@@ -80,6 +84,14 @@ pub(crate) fn touch_live(data: &Path, session: &str, now: SystemTime) -> anyhow:
         write_atomic(data, &live_file(session), b"", Privacy::Private)?;
     }
     Ok(())
+}
+
+/// Whether a hook has touched `session`'s `.live` file within `LIVE_FOR`.
+pub(crate) fn is_live(data: &Path, session: &str, now: SystemTime) -> bool {
+    valid_session_id(session)
+        && fs::metadata(data.join(live_file(session)))
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| now.duration_since(at).unwrap_or_default() < LIVE_FOR)
 }
 
 pub(crate) fn follows_file(session: &str) -> PathBuf {
@@ -165,6 +177,11 @@ pub(crate) fn add(data: &Path, session: &str, f: Follow) -> anyhow::Result<()> {
 
 /// Stops following `room` under `reader`, and says whether it was followed.
 pub(crate) fn remove(data: &Path, session: &str, room: &str, reader: &str) -> anyhow::Result<bool> {
+    // A session that follows nothing has no file to change, and a name that is no session's must
+    // not make one.
+    if !data.join(follows_file(session)).is_file() {
+        return Ok(false);
+    }
     let mut was = false;
     change(data, session, |all| {
         let before = all.len();
@@ -209,6 +226,23 @@ pub(crate) fn sweep(data: &Path, now: SystemTime) {
             for name in names {
                 let _ = brain_platform::fs::remove(&data.join(FOLDER).join(name));
             }
+        }
+    }
+}
+
+/// Removes every file of `session`: it runs, what it follows, its locks and what it staged. An id
+/// that no file name could carry removes nothing, since an empty one would match a write's own
+/// temporary files and a dotted one another session's.
+pub(crate) fn remove_session_files(data: &Path, session: &str) {
+    if !valid_session_id(session) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(data.join(FOLDER)) else {
+        return;
+    };
+    for e in entries.flatten() {
+        if e.file_name().to_string_lossy().split('.').next() == Some(session) {
+            let _ = brain_platform::fs::remove(&e.path());
         }
     }
 }
@@ -316,6 +350,34 @@ mod tests {
         for bad in ["", "../x", "a.b"] {
             assert!(touch_live(data, bad, now).is_err());
         }
+    }
+
+    #[test]
+    fn remove_session_files_rejects_empty_or_invalid_ids_and_removes_only_exact_session_prefix() {
+        let data = tempfile::tempdir().unwrap();
+        let (data, now) = (data.path(), SystemClock.now().into());
+        // A write's own temporary file, and two sessions whose ids share a start.
+        write_atomic(data, Path::new("push/.tmp-atomic"), b"", Privacy::Private).unwrap();
+        touch_live(data, "s1", now).unwrap();
+        touch_live(data, "s10", now).unwrap();
+        for bad in ["", "../s1", "s1.live"] {
+            remove_session_files(data, bad);
+        }
+        let left = |n: &str| data.join(FOLDER).join(n).exists();
+        assert!(left(".tmp-atomic") && left("s1.live") && left("s10.live"));
+        remove_session_files(data, "s1");
+        assert!(!left("s1.live") && left(".tmp-atomic") && left("s10.live"));
+    }
+
+    #[test]
+    fn is_live_holds_for_two_hours_and_for_a_valid_id_only() {
+        let data = tempfile::tempdir().unwrap();
+        let (data, now): (_, SystemTime) = (data.path(), SystemClock.now().into());
+        touch_live(data, "s1", now).unwrap();
+        assert!(is_live(data, "s1", now + HOUR * 3 / 2));
+        assert!(!is_live(data, "s1", now + HOUR * 3));
+        assert!(!is_live(data, "s2", now));
+        assert!(!is_live(data, "", now) && !is_live(data, "../s1", now));
     }
 
     #[test]

@@ -759,6 +759,7 @@ fn serve(
             // At start and hourly; a pass comes at least every BACKSTOP, so the hour holds.
             if last_send.is_none_or(|t: Instant| t.elapsed() >= send_every) {
                 last_send = Some(Instant::now());
+                crate::push::sweep(&dirs.data, clock.now().into());
                 if let Err(e) = brain_reflex::prune(&dirs.data, clock.now()) {
                     eprintln!("{}", terminal(&format!("pruning traces failed: {e:#}")));
                 }

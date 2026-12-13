@@ -652,6 +652,10 @@ fn delete(
         .collect();
     brain_reflex::purge(&dirs.data, &named.into_iter().collect::<Vec<_>>())
         .context("deleted, but the calls that named it could not be purged from the traces")?;
+    // What a hook kept for a session that is gone: that it runs, what it follows, what it staged.
+    for id in all.sessions.iter().chain(&args.session) {
+        crate::push::remove_session_files(&dirs.data, id);
+    }
     // The list a preview left names what is now gone.
     if dirs.data.join(PREVIEW).exists() {
         write_atomic(&dirs.data, Path::new(PREVIEW), b"", Privacy::Private)?;
