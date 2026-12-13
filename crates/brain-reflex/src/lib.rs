@@ -20,10 +20,8 @@ use jiff::Timestamp;
 use omit_agent_trace::Store;
 use serde::{Deserialize, Serialize};
 
-/// The trace store in brain's data folder, and the verdict store an older release kept there,
-/// which the upgrade folds into `cache.db`.
+/// The trace store in brain's data folder.
 pub const TRACES: &str = "traces.db";
-pub const VERDICTS: &str = "verdicts.db";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Point {
@@ -173,6 +171,7 @@ pub fn purge(data: &Path, sources: &[String]) -> anyhow::Result<()> {
             each.collect::<Vec<_>>().into_iter().collect()
         }));
     }
+    note(store::purge_kept(data, sources));
     let traces = data.join(TRACES);
     if traces.exists() {
         match Store::open(&traces) {

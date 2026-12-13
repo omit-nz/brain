@@ -3701,6 +3701,96 @@ fn a_file_made_while_its_stub_is_placed_is_left_to_the_next_start() {
     assert!(f.data.path().join("hours-copies").exists());
 }
 
+/// The look that finds no file is what says a log beside the name is stale; one made after it
+/// is another's, and keeps its log.
+#[test]
+fn a_log_made_while_a_stub_is_placed_is_not_removed() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    let held = run(&f);
+    let gate = f.data.path().join("gate");
+    fs::write(&gate, b"").unwrap();
+    let _gate = brain_platform::fs::gate_this_thread("BRAIN_TEST_STUB_GATE", &gate);
+    let (waiting, to) = (
+        gate.with_extension("waiting"),
+        f.data.path().join("hours.db"),
+    );
+    let release = std::thread::spawn(move || {
+        for _ in 0..1000 {
+            if waiting.exists() {
+                let theirs = Connection::open(&to).unwrap();
+                theirs
+                    .execute_batch(
+                        "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+                         CREATE TABLE t(x); INSERT INTO t VALUES ('theirs')",
+                    )
+                    .unwrap();
+                fs::remove_file(&waiting).unwrap();
+                return theirs;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the stub was placed with no gate");
+    });
+
+    let done = fold::retire(f.data.path(), held, now()).unwrap();
+
+    let _theirs = release.join().unwrap();
+    assert!(!done);
+    assert_eq!(
+        column(&open(&f.data.path().join("hours.db")), "SELECT x FROM t"),
+        ["theirs"]
+    );
+}
+
+/// A cut or a refusal between the two leaves the file where the next start finds and says it.
+#[test]
+fn an_unreadable_cache_is_said_before_it_is_moved() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    let held = run(&f);
+    fs::write(
+        f.data.path().join("verdicts.db"),
+        "not a database ".repeat(400),
+    )
+    .unwrap();
+    brain_db(&f)
+        .execute_batch(
+            "CREATE TRIGGER no BEFORE INSERT ON meta WHEN NEW.key LIKE 'notice.%'
+             BEGIN SELECT RAISE(ABORT, 'no'); END",
+        )
+        .unwrap();
+
+    fold::retire(f.data.path(), held, now()).unwrap_err();
+
+    assert!(copies::set_aside(f.data.path(), "verdicts.db").is_empty());
+    brain_db(&f).execute_batch("DROP TRIGGER no").unwrap();
+    upgrade_all(&f);
+    assert_eq!(notice(&f, store::LEGACY_UNREADABLE).len(), 1);
+}
+
+/// A file half built holds the words and can be large, so a failed Stage B takes it away.
+#[test]
+fn a_stage_b_that_fails_leaves_nothing_half_built() {
+    let f = Fixture::new();
+    old_store_here(&f);
+    old_words_and_verdicts(&f);
+    made(&f);
+    fs::write(
+        newest_copy(&f, "verdicts.db").unwrap(),
+        "not a database ".repeat(400),
+    )
+    .unwrap();
+
+    stage_b(f.data.path(), &f.vault()).unwrap_err();
+
+    assert!(
+        !names(f.data.path()).iter().any(|n| n.contains(".building")),
+        "{:?}",
+        names(f.data.path())
+    );
+}
+
 /// A folder with no record of its own to fold still has its caches copied and stubbed.
 #[test]
 fn a_folder_with_only_caches_is_stubbed() {

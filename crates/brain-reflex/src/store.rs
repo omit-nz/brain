@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
 
-use brain_index::{db, files};
+use brain_index::{db, files, scrub};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::types::Value;
 use rusqlite::{Connection, params, params_from_iter};
@@ -251,6 +251,26 @@ impl Verdicts {
             [(now - RETENTION).as_second()],
         )?)
     }
+}
+
+/// Takes what holds one of `sources`' text out of every `verdicts.db` the upgrade kept a copy
+/// of, which Stage B and the way back read.
+pub(crate) fn purge_kept(data: &Path, sources: &[String]) -> anyhow::Result<()> {
+    scrub::in_every_target(data, |conn| {
+        if !db::has_table(conn, "verdict_sources")? {
+            return Ok(0);
+        }
+        let mut gone = 0;
+        for source in sources {
+            gone += conn.execute(
+                "DELETE FROM verdicts WHERE id IN
+                     (SELECT verdict_id FROM verdict_sources WHERE source = ?1)",
+                [source],
+            )?;
+        }
+        Ok(gone)
+    })?;
+    Ok(())
 }
 
 #[cfg(test)]

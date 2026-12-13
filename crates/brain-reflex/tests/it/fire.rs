@@ -539,6 +539,41 @@ fn a_purge_takes_the_verdicts_and_traces_that_hold_a_source() {
     );
 }
 
+/// The upgrade keeps an old `verdicts.db` in the archive, which Stage B and the way back read.
+#[test]
+fn a_purge_reaches_the_verdicts_the_upgrade_archived() {
+    let data = tempfile::tempdir().unwrap();
+    let archive = data.path().join(files::LEGACY_ARCHIVE);
+    std::fs::create_dir(&archive).unwrap();
+    let copy = archive.join(format!("{}.1", files::VERDICTS));
+    let conn = brain_index::db::open(
+        &copy,
+        brain_reflex::LEGACY_VERDICTS_MIGRATIONS,
+        brain_index::db::Durability::Full,
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO verdicts(id, reflex, version, backend, point, at, input_text, fired,
+                              confidence, reason, acted, latency_ms)
+         VALUES (1, 'r', 1, 'rule', 'prompt', 1, 'zanzibarwords', 1, 0.5, 'why', 1, 2),
+                (2, 'r', 1, 'rule', 'prompt', 2, 'other words', 1, 0.5, 'why', 1, 2);
+         INSERT INTO verdict_sources VALUES (1, 'note:n1'), (2, 'note:n2');
+         INSERT INTO picks VALUES (1, 0, 'k', 0.9, 'zanzibarwords picked', 1, NULL);",
+    )
+    .unwrap();
+    drop(conn);
+
+    brain_reflex::purge(data.path(), &["note:n1".to_string()]).unwrap();
+
+    let bytes = std::fs::read(&copy).unwrap();
+    assert!(!bytes.windows(13).any(|w| w == b"zanzibarwords"));
+    let left: i64 = rusqlite::Connection::open(&copy)
+        .unwrap()
+        .query_row("SELECT id FROM verdicts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 2);
+}
+
 /// A reader in the way delays clearing the log, which the trace crate reports as an error.
 #[test]
 fn a_busy_trace_store_still_purges_every_source() {

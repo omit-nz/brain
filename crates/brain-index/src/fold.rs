@@ -519,13 +519,14 @@ fn set_aside(data: &Path, file: &str, now: Timestamp) -> anyhow::Result<()> {
     if file == files::INDEX_2 {
         return db::clear(&data.join(file));
     }
-    copies::move_aside_existing(data, file, now)?;
+    // Said before it is moved: a cut between the two finds the file again, and says it once.
     // Without a `brain.db` there is nowhere a door would read it.
     if let Ok(brain) = db::open_copy(&data.join(files::BRAIN))
         && db::has_table(&brain, "meta")?
     {
         say_unreadable(&brain, file)?;
     }
+    copies::move_aside_existing(data, file, now)?;
     eprintln!("brain: {file} cannot be read; it is kept beside the other files");
     Ok(())
 }
@@ -533,17 +534,18 @@ fn set_aside(data: &Path, file: &str, now: Timestamp) -> anyhow::Result<()> {
 /// Puts a stub at `file`, which is not there: built beside it, and put in place only if nothing
 /// is there by then, so what an earlier release makes meanwhile is left to the next start.
 fn place_stub(data: &Path, file: &str) -> anyhow::Result<bool> {
+    // A log left beside a name with no file would be read into the new one as its own. Removed
+    // straight after the look that found no file: later, it may be an earlier release's.
+    db::remove_logs(&data.join(file))?;
     let built = data.join(files::building(file));
     let stub = db::open_memory()?;
     stub.execute_batch(STUB)?;
     db::vacuum_into(&stub, &built)?;
     let bytes = fs::read(&built)?;
     db::clear(&built)?;
-    // A log left beside a name with no file would be read into the new one as its own.
-    db::remove_logs(&data.join(file))?;
-    abort_at(&format!("stub:{file}"));
     // A test makes the file here, as an earlier release may.
     wait_at_gate("BRAIN_TEST_STUB_GATE");
+    abort_at(&format!("stub:{file}"));
     let placed = match create_new(data, Path::new(file), &bytes, Privacy::Private) {
         Ok(()) => true,
         Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
@@ -606,6 +608,8 @@ pub fn cache(
             add_copies(data, idx, extra)
         });
         clear_temporary(data)?;
+        // It holds the words, so a build that failed leaves none of it.
+        db::clear(&data.join(files::building(files::CACHE)))?;
         built?;
     }
     abort_at("cache-sealed");
