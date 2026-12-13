@@ -929,6 +929,30 @@ mod antigravity {
     }
 
     #[test]
+    fn a_long_replacement_of_repeated_lines_in_a_long_note_stages_and_is_said_fast() {
+        let h = agy("dashes = true");
+        let lines = format!("{}- {EM} y\n", format!("- {EM} x\n").repeat(19_999));
+        let now = format!("{NOTE}{}", format!("- {EM} x\n").repeat(100_000));
+        let start = std::time::Instant::now();
+        edit_file(&h, "n.md", &now, "t", &lines);
+        next(&h);
+        assert!(start.elapsed() < std::time::Duration::from_secs(6));
+    }
+
+    #[test]
+    fn a_step_with_nothing_staged_writes_nothing() {
+        let h = agy("dashes = true");
+        assert_eq!(next(&h), "");
+        let writes: Vec<_> = fs::read_dir(h.home.path().join("data/push"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("write.lock"))
+            .collect();
+        assert!(writes.is_empty(), "{writes:?}");
+    }
+
+    #[test]
     fn four_identical_legacy_lines_are_one_place_and_do_not_hide_the_real_edit() {
         let h = agy("dashes = true");
         let twins = format!("e {EM} x\n").repeat(4);

@@ -321,6 +321,38 @@ fn occurrences<'a>(text: &'a str, replacement: &'a str) -> Vec<Vec<&'a str>> {
     }
 }
 
+/// Where `needle` stands in `hay`, every start, in one pass whatever the lines.
+fn matches(hay: &[String], needle: &[String]) -> Vec<usize> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let mut fail = vec![0; needle.len()];
+    let mut k = 0;
+    for i in 1..needle.len() {
+        while k > 0 && needle[i] != needle[k] {
+            k = fail[k - 1];
+        }
+        if needle[i] == needle[k] {
+            k += 1;
+        }
+        fail[i] = k;
+    }
+    let (mut found, mut k) = (Vec::new(), 0);
+    for (i, line) in hay.iter().enumerate() {
+        while k > 0 && *line != needle[k] {
+            k = fail[k - 1];
+        }
+        if *line == needle[k] {
+            k += 1;
+        }
+        if k == needle.len() {
+            found.push(i + 1 - k);
+            k = fail[k - 1];
+        }
+    }
+    found
+}
+
 /// What one replaced and replacement text did to a note whose text is now `text`.
 fn edit_of(
     salt: &str,
@@ -368,29 +400,30 @@ fn edit_of(
 /// The hunks `edits` make in `text`, found by their lines, wherever those have moved to since.
 fn hunks(text: &str, salt: &str, edits: &[&Edit]) -> Vec<Hunk> {
     let lines: Vec<&str> = text.lines().collect();
-    let digests: Vec<String> = lines.iter().map(|l| digest(salt, l)).collect();
+    let digests: Vec<String> = if edits.iter().any(|e| !e.added.is_empty()) {
+        lines.iter().map(|l| digest(salt, l)).collect()
+    } else {
+        Vec::new()
+    };
     let mut out = Vec::new();
     for e in edits {
         let n = e.added.len();
-        let starts: Vec<usize> = match (n, e.append) {
-            (0, _) => Vec::new(),
-            (_, true) => digests
-                .windows(n)
-                .rposition(|w| w == e.added)
+        let found = matches(&digests, &e.added);
+        let starts: Vec<usize> = if e.append {
+            found.last().copied().into_iter().collect()
+        } else {
+            // Matches that overlap an earlier one are the same place.
+            let mut next = 0;
+            found
                 .into_iter()
-                .collect(),
-            _ => {
-                let (mut found, mut at) = (Vec::new(), 0);
-                while at + n <= digests.len() {
-                    if digests[at..at + n] == e.added[..] {
-                        found.push(at);
-                        at += n;
-                    } else {
-                        at += 1;
+                .filter(|&at| {
+                    let keep = at >= next;
+                    if keep {
+                        next = at + n;
                     }
-                }
-                found
-            }
+                    keep
+                })
+                .collect()
         };
         for at in starts {
             let mut changed = Vec::new();
@@ -529,6 +562,9 @@ pub fn staged_now(dirs: &Dirs, session: &str) -> Vec<Kept> {
 
 /// Removes what was read and said, unless a write has added to it since.
 pub fn drop_staged(dirs: &Dirs, session: &str, files: Vec<Kept>) {
+    if files.is_empty() {
+        return;
+    }
     let _ = push::with_write_lock(&dirs.data, session, || {
         for (file, read) in files {
             if read.is_none() || std::fs::read(&file).ok() == read {
@@ -625,6 +661,15 @@ mod tests {
         assert_eq!(occurrences(&lines(5), "w"), vec![vec!["a4 w"]]);
         let text = "x w\na w\na w\na w\na w\n";
         assert_eq!(occurrences(text, "w"), vec![vec!["x w"], vec!["a w"]]);
+    }
+
+    #[test]
+    fn matches_finds_every_start_overlaps_included() {
+        let v = |s: &str| s.chars().map(String::from).collect::<Vec<_>>();
+        assert_eq!(matches(&v("aaaa"), &v("aa")), vec![0, 1, 2]);
+        assert_eq!(matches(&v("abcabcab"), &v("abcab")), vec![0, 3]);
+        assert_eq!(matches(&v("ab"), &v("abc")), Vec::<usize>::new());
+        assert_eq!(matches(&v("ab"), &[]), Vec::<usize>::new());
     }
 
     #[test]

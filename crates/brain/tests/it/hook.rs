@@ -398,6 +398,41 @@ fn room_leave_follows_a_conversation_whose_plugin_went_off_and_makes_no_file_for
     assert_eq!(said, "Left squads.");
 }
 
+#[cfg(unix)]
+#[test]
+fn the_idle_watch_a_join_names_leaves_the_hooks_hearing_the_room() {
+    let h = Home::new();
+    h.init();
+    plugin_on(&h);
+    let mut m = Mcp::through(&h, "antigravity", &[], &[]);
+    start(&h, "conv-a");
+    let joined = m
+        .text(
+            "room_join",
+            json!({"room": "squads", "as": "agent-a", "session": "conv-a"}),
+        )
+        .0;
+    let command = joined
+        .split("run one background task: ")
+        .nth(1)
+        .and_then(|rest| rest.lines().next())
+        .unwrap()
+        .to_string();
+    post_as(&h, "squads", "agent-b", "woke the idle watch");
+    let woke = std::process::Command::new("sh")
+        .args(["-c", &command])
+        .env("BRAIN_HOME", h.home.path())
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&woke.stdout).contains("woke the idle watch"));
+    post_as(&h, "squads", "agent-b", "after the wake");
+    let step_said = said(&h, &["--door", "antigravity", "prompt"], &step("conv-a", 3));
+    let text = step_said["injectSteps"][0]["systemMessage"]["systemMessage"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(text.contains("after the wake"), "{step_said}");
+}
+
 #[test]
 fn a_step_and_a_stop_deliver_a_followed_rooms_posts_and_mark_them_after_they_are_out() {
     let h = Home::new();

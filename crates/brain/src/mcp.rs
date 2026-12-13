@@ -1413,7 +1413,7 @@ impl Server {
                 });
                 if hooked {
                     return Ok(format!(
-                        "{new}\n\nJoined {name} as {reader} for conversation {id}. New posts arrive automatically during active turns and before turn end via Brain's Antigravity hooks; only when going idle to wait for a future post, run one background task: {} --once{lost}",
+                        "{new}\n\nJoined {name} as {reader} for conversation {id}. New posts arrive automatically during active turns and before turn end via Brain's Antigravity hooks; only when going idle to wait for a future post, run one background task: {} --peek --once{lost}",
                         watch_command(name, reader, named)?
                     ));
                 }
