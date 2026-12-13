@@ -595,3 +595,19 @@ fn a_refused_socket_beside_a_held_lock_is_busy_and_beside_a_free_one_is_local() 
     assert!(err.downcast_ref::<InferBusy>().is_some(), "{err:?}");
     assert_eq!((client.busy_hits(), client.local_loads()), (1, 0));
 }
+
+#[test]
+fn a_passage_past_what_a_model_reads_is_cut_as_a_local_model_cuts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let scorer = Scorer::new(RERANK_MODEL_FINGERPRINT);
+    let (_host, embedder) = host(dir.path(), &scorer, calm());
+    let client = client_that_never_loads(dir.path());
+    // A title and a body that ran to the cap: past it by the newline between them.
+    let passage = format!("Title\n{}", "x".repeat(MAX_TEXT_BYTES));
+    assert_eq!(
+        client.score("q", std::slice::from_ref(&passage)).unwrap(),
+        vec![Some(MAX_TEXT_BYTES as f64)]
+    );
+    assert_eq!(client.embed_batch(&[passage]).unwrap().len(), 1);
+    assert_eq!(embedder.batches.load(Ordering::SeqCst), 1);
+}
