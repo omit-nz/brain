@@ -124,6 +124,6 @@ Both halves were tried on a Business workspace against a scratch brain. Reading 
 - `--door other`, no new door names.
 - Three pull requests, in this order: Part 1; Parts 2 and 3; the page once the proof has run.
 
-## Open questions
+## ChatGPT plans
 
 OpenAI's help page allows custom servers on Business and Enterprise/Edu only.

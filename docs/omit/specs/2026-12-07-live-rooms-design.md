@@ -189,7 +189,7 @@ What it does not do yet:
   - A received post is fenced as data.
   - A room holding no-ai content is refused for sharing with anyone outside the owner's team.
 - **The seam for agreed items.** Entries are already signed by their author's device key. An agreed item later carries a second signature, from the other side's device key, over the same bytes.
-- **Counts.** Counts only, each listed in `docs/usage.md` before it ships: room shared, invite accepted, 30-day shared room started.
+- **Counts.** Counts only, each listed in `docs/usage.md` before it ships: room shared with a colleague, invite accepted, 30-day shared room started, became a business plan.
 
 ### Settled, 7 Dec
 

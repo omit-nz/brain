@@ -219,6 +219,6 @@ Each line overrides the task text above where they differ.
 - I14: a stamp failure never fails a read (done, `a_stamp_that_cannot_be_written_never_stops_a_read`).
 - I15: T7 adds `report_slip` to the MCP flood test and the tools/list test.
 - M10: the public fixture is hand-written with made-up names; real posts stay out of the repository.
-- M11: a session id is a trailing word of 6 or more hex digits holding a digit (done, `glaze` cases).
+- M11: a session id is a trailing word of 6 or more hex digits holding a digit (done, `facade` cases).
 - M16: T4 tests go in `crates/brain-index/tests/it/activity.rs`; src test fixtures write through `brain_platform::fs`.
 - M2, M7: the migration is added to `MIGRATIONS`; the slip thread gets owned `PathBuf`s as `recheck` does.

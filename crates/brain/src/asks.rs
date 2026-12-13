@@ -289,8 +289,8 @@ mod tests {
             ("For the ana. two things", "ana"),
             ("For the ana.", "ana"),
             ("For kiln review 0a1b2c3d: x", "kiln review"),
-            ("For the glaze team: x", "glaze team"),
-            ("For brain glaze: x", "brain glaze"),
+            ("For the facade team: x", "facade team"),
+            ("For brain facade: x", "brain facade"),
             ("For the ana (from the review, x): y", "ana"),
             ("For the kiln lane. x", "kiln"),
         ] {
