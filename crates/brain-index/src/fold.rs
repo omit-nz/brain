@@ -26,8 +26,9 @@ use sha2::{Digest, Sha256};
 use crate::db::{self, Durability};
 use crate::reindex::abort_at;
 use crate::sessions::{FACTS, FENCES, Fence};
+use crate::store::{self, Door};
 use crate::upgrade::{self, ExtraFold};
-use crate::{Index, activity, copies, files, sessions, store};
+use crate::{Index, activity, copies, files, sessions};
 
 /// A file a release before `brain.db` kept, and what `brain.db` takes of it.
 #[derive(Clone, Copy)]
@@ -242,7 +243,7 @@ fn fold(
         Ok(db::has_table(&tx, fence.table)?.then(|| fence.table.to_string()))
     });
     all?;
-    // A file's `meta` and a restore each write the gap over the one there.
+    // A file's `meta` writes its gap over the one there.
     let was = store::gap(&tx)?;
     for (i, ((l, _), (number, holds))) in sources.iter().zip(&holdings).enumerate() {
         let read = format!("read:{}", l.file);
@@ -273,7 +274,6 @@ fn fold(
         kept.extend(read);
         all_read &= all;
     }
-    let merged = store::gap(&tx)?;
     put(&tx, kept)?;
     mark_folded(&tx, "main")?;
     for l in &unreadable {
@@ -299,8 +299,8 @@ fn fold(
         // the set aside `brain.db` recorded.
         store::stop_sharing(&tx)?;
     }
-    for gap in [was, merged].iter().flatten() {
-        store::widen_gap(&tx, gap)?;
+    if let Some(was) = was {
+        store::widen_gap(&tx, &was)?;
     }
     // As every change to a fence does, so a mirror without what was added never counts as whole.
     // A cache that is missing or cannot be written is left to the writer start that rechecks it.
@@ -1250,20 +1250,47 @@ pub(crate) fn fail_closed(
     store::mark_restored(conn, copy_day, today)?;
     if !union_lost(data, conn)? {
         pause(conn)?;
+        say_lost(conn)?;
     }
     Ok(())
 }
 
+/// Leaves the notice that not all of what was fenced came back, to be said at each door whatever
+/// was said of an earlier loss. It stands until the person answers it.
+fn say_lost(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM meta WHERE key IN (?1, ?2)",
+        [Door::Status, Door::Session].map(|door| store::said_key(store::FENCE_LOSS, door)),
+    )?;
+    conn.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)",
+        [
+            &store::notice_key(store::FENCE_LOSS),
+            "brain lost its record and could not bring back all of what you had deleted or left \
+             out of past sessions, or who had said no to being recorded. Past sessions are \
+             paused, and `brain transcripts resume` may read again what you deleted or left out. \
+             brain lets nobody be recorded until you say that is all right: tell your AI, and on \
+             your yes it calls confirm with fence_loss.",
+        ],
+    )?;
+    Ok(())
+}
+
 /// Adds the fences a lost `brain.db` left behind, every table that reads. Whether one of the
-/// places was whole: the set aside files, when the fence tables of every one not yet taken read,
-/// or a mirror marked complete in a sound `cache.db`, all of whose tables read.
+/// places was whole: the set aside files that may be the one just lost, when there is one and the
+/// fence tables of each read, or a mirror marked complete in a sound `cache.db`, all of whose
+/// tables read. A set aside file `brain.made` names had another `brain.db` put in its place, so
+/// what that one was told is not in it.
 fn union_lost(data: &Path, into: &Connection) -> anyhow::Result<bool> {
-    let aside = not_taken(data, into)?;
-    let mut whole = !aside.is_empty();
-    for name in aside {
+    let replaced = fs::read_to_string(data.join(files::BRAIN_MADE)).unwrap_or_default();
+    // Whether each that may be the one just lost read whole.
+    let mut lost = Vec::new();
+    for name in not_taken(data, into)? {
         let (read, all) = salvage(&data.join(&name), |f| Some(f.table.to_string()))?;
         put(into, read)?;
-        whole &= all;
+        if !replaced.lines().any(|line| line == name) {
+            lost.push(all);
+        }
         if all {
             into.execute(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, '1')",
@@ -1271,6 +1298,7 @@ fn union_lost(data: &Path, into: &Connection) -> anyhow::Result<bool> {
             )?;
         }
     }
+    let mut whole = !lost.is_empty() && !lost.contains(&false);
     let cache = data.join(files::CACHE);
     let (read, all) = salvage(&cache, |f| f.mirror.map(str::to_string))?;
     put(into, read)?;

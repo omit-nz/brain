@@ -947,7 +947,7 @@ pub(crate) struct Fence {
 pub(crate) const FACTS: &str = "person_facts";
 
 /// Parents before their children.
-pub(crate) const FENCES: [Fence; 8] = [
+pub(crate) const FENCES: [Fence; 9] = [
     Fence {
         table: "session_meta",
         columns: "key, value",
@@ -1019,6 +1019,16 @@ pub(crate) const FENCES: [Fence; 8] = [
         mirror: None,
         mirrored: None,
         clash: "REPLACE",
+        of_a_person: false,
+    },
+    // A lost record nobody has answered for keeps everyone from being recorded.
+    Fence {
+        table: "meta",
+        columns: "key, value",
+        rows: "key = 'notice.fence_loss'",
+        mirror: Some("fence_meta"),
+        mirrored: None,
+        clash: "IGNORE",
         of_a_person: false,
     },
 ];

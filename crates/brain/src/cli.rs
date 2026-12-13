@@ -1819,6 +1819,10 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     // Marked once it is printed; if that cannot be written it is only said again.
     let said = || {
         for (kind, text) in &unsaid {
+            // Nobody is recorded until this one is answered, so status says it each time.
+            if *kind == store::FENCE_LOSS {
+                continue;
+            }
             if let Err(e) = idx.said(kind, store::Door::Status, text) {
                 eprintln!("{}", terminal(&format!("{e:#}")));
             }

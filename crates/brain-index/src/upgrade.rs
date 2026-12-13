@@ -117,16 +117,14 @@ pub fn ready_with(
     // U2. A store from an earlier release is migrated here, the one place a writer starts, so no
     // reader or writer finds it behind.
     if !at(files::BRAIN).is_file() {
-        let (records, ids_kept) = build_store(data, vault, old, now, &brain)?;
+        let (records, ids_kept) = build_store(data, vault, old, had, now, &brain)?;
         let u = up.get_or_insert_with(Upgraded::default);
         (u.records, u.ids_kept) = (records, ids_kept);
     } else {
         for migrations in &brain {
             drop(db::open(&at(files::BRAIN), migrations, Durability::Full)?);
         }
-        if !at(files::BRAIN_MADE).exists() {
-            made(data)?;
-        }
+        made(data)?;
     }
     // U3. The index is a cache: one SQLite cannot read is cleared, never carried from, and one no
     // pass finished is built again.
@@ -209,11 +207,17 @@ fn mark_unmarked(data: &Path, vault: &Vault) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Writes that the doors may write. `brain.made` names the `brain.db`s set aside by now: this
+/// one was put in the place of each, so none of them holds what it is told.
 fn made(data: &Path) -> anyhow::Result<()> {
+    let replaced = store::set_aside(data).join("\n");
+    if fs::read_to_string(data.join(files::BRAIN_MADE)).is_ok_and(|held| held == replaced) {
+        return Ok(());
+    }
     Ok(write_atomic(
         data,
         Path::new(files::BRAIN_MADE),
-        b"",
+        replaced.as_bytes(),
         Privacy::Private,
     )?)
 }
@@ -228,12 +232,14 @@ struct Read {
 }
 
 /// U2: a record for every note the walk reads, built under a temporary name and renamed into
-/// place whole; from an older release's index when `old`. Returns the records made and how many kept
-/// their file's id.
+/// place whole; from an older release's index when `old`. In place of one that was `lost` it takes
+/// what that one fenced, as a restore does. Returns the records made and how many kept their
+/// file's id.
 fn build_store(
     data: &Path,
     vault: &Vault,
     old: bool,
+    lost: bool,
     now: Timestamp,
     migrations: &[&db::Migrations],
 ) -> anyhow::Result<(usize, usize)> {
@@ -307,6 +313,11 @@ fn build_store(
     conn.execute("DETACH DATABASE store", [])?;
     drop(conn);
     let conn = db::open(&built, store::MIGRATIONS, Durability::Full)?;
+    if lost {
+        let tx = conn.unchecked_transaction()?;
+        fold::fail_closed(data, &tx, today, today)?;
+        tx.commit()?;
+    }
     db::seal(conn, &built, &data.join(files::BRAIN))?;
     abort_at("store-renamed");
     made(data)?;

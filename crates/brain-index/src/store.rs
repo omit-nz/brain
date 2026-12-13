@@ -40,14 +40,18 @@ pub const LEGACY_UNREADABLE: &str = "legacy_unreadable";
 /// The notice that an earlier release ran again after the upgrade, and what it wrote was kept
 /// out of brain's record.
 pub const LEGACY_WRITTEN: &str = "legacy_written";
+/// The notice that a lost record of the notes came back without all that keeps things from being
+/// read or recorded. Nobody is recorded while it is there, until the person answers it.
+pub const FENCE_LOSS: &str = "fence_loss";
 /// Every notice there is, in the order a door says them.
-pub const NOTICES: [&str; 6] = [
+pub const NOTICES: [&str; 7] = [
     SILENT_SHARED,
     MOVED,
     DOUBT,
     HOURS_RESTORED,
     LEGACY_UNREADABLE,
     LEGACY_WRITTEN,
+    FENCE_LOSS,
 ];
 
 /// A place a notice is said, once at each.
@@ -550,9 +554,11 @@ pub fn set_aside(data: &Path) -> Vec<String> {
 /// Puts the highest numbered copy that reads whole in place of a lost store, migrated to this release's
 /// schema beside the store and never in its copies folder, and with no shared folder (spec:
 /// "never restored from a copy"). The index is kept: a pass drops every row whose record the copy
-/// lacks.
+/// lacks. What keeps things from being read or recorded is put back as `fold::fail_closed` does,
+/// before the file has its name, so no door and no writer's start sees it without.
 pub fn restore(data: &Path, today: Date) -> anyhow::Result<Restored> {
-    restore_with(data, today, &[MIGRATIONS])
+    let sessions = crate::sessions::BRAIN_SESSIONS_MIGRATIONS;
+    restore_with(data, today, &[MIGRATIONS, sessions])
 }
 
 /// `restore`, migrating the copy to each of `migrations` in turn: every namespace of the file.
@@ -562,24 +568,26 @@ pub(crate) fn restore_with(
     migrations: &[&db::Migrations],
 ) -> anyhow::Result<Restored> {
     copies::restore(data, &COPIED, migrations, |conn, copy_day| {
-        Ok(mark_restored(conn, copy_day, today)?)
+        let tx = conn.unchecked_transaction()?;
+        crate::fold::fail_closed(data, &tx, copy_day, today)?;
+        Ok(tx.commit()?)
     })
 }
 
 /// What a record brought back from `copy_day` says before anything reads it: nothing is shared,
-/// and the days up to `today` are ones it never saw.
+/// and the days up to `today` are ones it never saw, as are any it already said.
 pub(crate) fn mark_restored(
     conn: &Connection,
     copy_day: Date,
     today: Date,
 ) -> rusqlite::Result<()> {
     stop_sharing(conn)?;
+    let unseen = format!("{copy_day} {today}");
     conn.execute(
-        "INSERT INTO meta(key, value) VALUES (?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![RESTORED_GAP, format!("{copy_day} {today}")],
+        "INSERT OR IGNORE INTO meta(key, value) VALUES (?1, ?2)",
+        params![RESTORED_GAP, unseen],
     )?;
-    Ok(())
+    widen_gap(conn, &unseen)
 }
 
 /// The days `brain.db` says it never saw, as `mark_restored` wrote them.

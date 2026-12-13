@@ -24,7 +24,8 @@ use brain::update;
 use brain_index::OtherVault;
 use brain_index::activity::{Activity, Reported};
 use brain_index::db::Newer;
-use brain_index::store::{Lost, Updating};
+use brain_index::people::acknowledge_loss;
+use brain_index::store::{FENCE_LOSS, Lost, Store, Updating};
 use brain_index::{Due, Hit, Index, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
 use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
@@ -696,7 +697,7 @@ struct CorrectArgs {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct ConfirmArgs {
-    /// The note's id or its path in the vault.
+    /// The note's id or its path in the vault, or `fence_loss` for that notice.
     #[serde(serialize_with = "calls::counted")]
     target: String,
 }
@@ -1168,10 +1169,22 @@ impl Server {
     }
 
     #[tool(
-        description = "Record that the person says a note is still true. Only when they say so."
+        description = "Record that the person says a note is still true, or their yes to a fence_loss notice of brain's. Only when they say so."
     )]
     async fn confirm(&self, Parameters(a): Parameters<ConfirmArgs>) -> Result<String, String> {
         self.blocking("confirm", a, |s, a| {
+            if a.target == FENCE_LOSS {
+                let store = Store::open(&s.data)?;
+                anyhow::ensure!(
+                    acknowledge_loss(&store)?,
+                    "no fence_loss notice is waiting for a yes"
+                );
+                return Ok(
+                    "Noted: brain may record people again, apart from those it knows said no. \
+                     Past sessions stay as they are."
+                        .into(),
+                );
+            }
             let config = Config::load(&s.dirs)?;
             let vault = Vault::open(&config.vault)?;
             let (note, review) = capture::confirm(

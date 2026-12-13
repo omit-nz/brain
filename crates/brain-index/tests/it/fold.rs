@@ -19,7 +19,7 @@ const LEGACY_HOURS: &db::Migrations = &db::Migrations {
         include_str!("../../../brain-hours/migrations/0001_hours.sql"),
     )],
 };
-const BRAIN_HOURS: &db::Migrations = &db::Migrations {
+pub(crate) const BRAIN_HOURS: &db::Migrations = &db::Migrations {
     namespace: "hours",
     steps: &[(
         "0001_hours_truth",
@@ -1042,7 +1042,7 @@ fn shared(c: &Connection) -> Option<String> {
 
 /// Overwrites the first page of `table` in the database at `path`, so SQLite reads the rest of
 /// the file and not it.
-fn break_table(path: &Path, table: &str) {
+pub(crate) fn break_table(path: &Path, table: &str) {
     let c = open(path);
     let (page, size): (usize, usize) = c
         .query_row(
@@ -1158,6 +1158,11 @@ fn a_lost_brain_db_is_folded_from_the_newest_copies_as_a_restore() {
         );
         let whole = matches!(case, "mirror" | "set aside");
         assert_eq!(paused.is_empty(), whole, "{case}: {paused:?}");
+        let told = column(
+            &brain,
+            "SELECT key FROM meta WHERE key = 'notice.fence_loss'",
+        );
+        assert_eq!(told.is_empty(), whole, "{case}: {told:?}");
         let there = matches!(
             case,
             "mirror" | "unmarked mirror" | "broken mirror" | "set aside"

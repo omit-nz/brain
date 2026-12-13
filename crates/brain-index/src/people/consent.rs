@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use super::Name;
-use crate::store::Store;
+use crate::store::{FENCE_LOSS, Store, notice_key};
 
 /// A word this release does not know, so nothing is written or asked under it.
 #[derive(Debug, PartialEq, Eq)]
@@ -104,7 +104,8 @@ pub fn may_record(store: &Store, names: &[Name], scope: Scope) -> Verdict {
 }
 
 fn any_declined(conn: &Connection, names: &[Name], scope: Scope) -> rusqlite::Result<bool> {
-    let mut declined = false;
+    // Anyone may have said a no that was lost.
+    let mut declined = lost(conn)?;
     // Every name is read even after a no, so an unreadable record is never half an answer.
     for name in names {
         for person in people_named(conn, name)? {
@@ -141,6 +142,26 @@ fn stands_declined(conn: &Connection, person: &str, scope: Scope) -> rusqlite::R
         latest.insert(source, declined);
     }
     Ok(!lifted && latest.into_values().any(|declined| declined))
+}
+
+/// The person's yes to the `fence_loss` notice: people may be recorded again, apart from those
+/// known to have said no. `false` when no loss waited for it. Past sessions stay as they are.
+pub fn acknowledge_loss(store: &Store) -> anyhow::Result<bool> {
+    crate::sessions::fenced(&store.data, &store.conn, |_| {
+        let waiting = lost(&store.conn)?;
+        store.withdraw(FENCE_LOSS)?;
+        Ok(waiting)
+    })
+}
+
+/// Whether a lost record came back without all of who had said no, and the person has not yet
+/// answered that.
+fn lost(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM meta WHERE key = ?1)",
+        [notice_key(FENCE_LOSS)],
+        |r| r.get(0),
+    )
 }
 
 /// Writes that someone going by `names` said no, on every person of each name, making one when
