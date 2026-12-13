@@ -2362,3 +2362,132 @@ fn an_open_tunnel_command_is_caught() {
         assert!(commands.iter().any(|c| !closed(c)), "{bad}");
     }
 }
+
+/// Words the captured Antigravity hook payloads may hold: made-up kiln text, nothing a person
+/// wrote.
+const KILN_WORDS: &[&str] = &[
+    "update",
+    "the",
+    "cone",
+    "celadon",
+    "glaze",
+    "firing",
+    "schedule",
+    "title",
+    "reduction",
+    "hold",
+    "minutes",
+    "cool",
+    "to",
+    "created",
+    "file",
+    "applied",
+    "edit",
+    "replacement",
+    "in",
+    "work",
+    "kiln",
+    "md",
+    "lines",
+    "100c",
+];
+
+fn only_kiln_words(text: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty() && !w.chars().all(|c| c.is_ascii_digit()))
+        .all(|w| KILN_WORDS.contains(&w.to_lowercase().as_str()))
+}
+
+fn strings<'a>(v: &'a serde_json::Value, out: &mut Vec<&'a str>) {
+    match v {
+        serde_json::Value::String(s) => out.push(s),
+        serde_json::Value::Array(a) => a.iter().for_each(|v| strings(v, out)),
+        serde_json::Value::Object(o) => o.values().for_each(|v| strings(v, out)),
+        _ => {}
+    }
+}
+
+/// What a captured payload holds that is not made up.
+fn not_made_up(line: &str) -> Vec<String> {
+    let p: serde_json::Value = serde_json::from_str(line).expect("a JSON line");
+    let id = "00000000-0000-4000-8000-000000000001";
+    let mut bad = Vec::new();
+    for key in ["conversationId", "rootConversationId"] {
+        if p[key] != id {
+            bad.push(format!("{key} is not the made-up id"));
+        }
+    }
+    if p["modelName"] != "test-model" {
+        bad.push("modelName".into());
+    }
+    let mut paths = Vec::new();
+    for key in [
+        "artifactDirectoryPath",
+        "transcriptPath",
+        "cwd",
+        "workspacePaths",
+    ] {
+        strings(&p[key], &mut paths);
+    }
+    strings(&p["toolCall"]["args"]["Path"], &mut paths);
+    bad.extend(
+        paths
+            .iter()
+            .filter(|s| !s.starts_with("/work/kiln"))
+            .map(|s| format!("a path outside /work/kiln: {s}")),
+    );
+    if let Some(call) = p["toolCall"]["id"].as_str()
+        && !(call.len() == 9
+            && call.starts_with("call_")
+            && call[5..].bytes().all(|b| b.is_ascii_digit()))
+    {
+        bad.push(format!("toolCall id {call}"));
+    }
+    let mut words = Vec::new();
+    for v in [
+        &p["lastUserInput"],
+        &p["result"],
+        &p["toolCall"]["args"]["Content"],
+        &p["toolCall"]["args"]["Target"],
+        &p["toolCall"]["args"]["Replacement"],
+        &p["toolCall"]["args"]["Edits"],
+    ] {
+        strings(v, &mut words);
+    }
+    bad.extend(
+        words
+            .iter()
+            .filter(|s| !only_kiln_words(s))
+            .map(|s| format!("words that are not kiln text: {s}")),
+    );
+    for s in line.split('"') {
+        if s.contains("/Users/")
+            || s.contains("/home/")
+            || s.contains("C:\\Users")
+            || s.contains('@')
+        {
+            bad.push(format!("a real-looking path or address: {s}"));
+        }
+    }
+    bad
+}
+
+#[test]
+fn antigravity_hook_fixture_holds_only_invented_kiln_text() {
+    let text =
+        fs::read_to_string(root().join("crates/brain/tests/fixtures/antigravity-hooks.jsonl"))
+            .unwrap();
+    assert_eq!(text.lines().count(), 7);
+    for line in text.lines() {
+        assert_eq!(not_made_up(line), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_captured_payload_with_real_looking_text_is_caught() {
+    let line = r#"{"conversationId":"x","modelName":"test-model","cwd":"/Users/pat/work","lastUserInput":"price the Acme job"}"#;
+    let bad = not_made_up(line).join("\n");
+    for needle in ["conversationId", "/Users/pat/work", "Acme"] {
+        assert!(bad.contains(needle), "{needle} in {bad}");
+    }
+}

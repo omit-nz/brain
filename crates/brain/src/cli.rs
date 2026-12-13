@@ -573,6 +573,8 @@ enum ConnectTool {
 enum DoorArg {
     ClaudeCode,
     ClaudeDesktop,
+    /// Antigravity, whose calls are counted as another tool's until the day endpoint names it.
+    Antigravity,
     Other,
 }
 
@@ -581,7 +583,7 @@ impl From<DoorArg> for Door {
         match d {
             DoorArg::ClaudeCode => Door::ClaudeCode,
             DoorArg::ClaudeDesktop => Door::ClaudeDesktop,
-            DoorArg::Other => Door::Other,
+            DoorArg::Antigravity | DoorArg::Other => Door::Other,
         }
     }
 }

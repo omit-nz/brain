@@ -3,6 +3,8 @@
 
 use std::fs;
 use std::process::{Output, Stdio};
+
+use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 use brain_reflex::{Point, REGISTRY, TRACES, decide};
@@ -135,4 +137,93 @@ fn a_hook_error_line_holds_no_payload_text() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.starts_with("brain: hook prompt:"), "{said}");
     assert!(!said.contains("zeppelin-sentinel"), "{said}");
+}
+
+/// What Antigravity's CLI sent to each hook of one turn, scrubbed to made-up kiln text.
+fn captured(n: usize) -> String {
+    include_str!("../fixtures/antigravity-hooks.jsonl")
+        .lines()
+        .nth(n)
+        .unwrap()
+        .to_string()
+}
+
+const CONVERSATION: &str = "00000000-0000-4000-8000-000000000001";
+
+fn said(h: &Home, args: &[&str], payload: &str) -> Value {
+    let out = hook(h, args, payload);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("not JSON: {out:?}"))
+}
+
+#[test]
+fn antigravity_hook_points_emit_strict_protojson_handle_omitted_proto3_zeros_and_emit_empty_object_on_unknown_flag()
+ {
+    let h = Home::new();
+    let push = h.home.path().join("data/push");
+    // Before setup the offer is made, and nothing of a session is written.
+    let offer = said(
+        &h,
+        &["--door", "antigravity", "session-start"],
+        &captured(0),
+    );
+    let keys: Vec<_> = offer.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["injectSteps"], "{offer}");
+    let text = offer["injectSteps"][0]["systemMessage"]["systemMessage"]
+        .as_str()
+        .unwrap();
+    assert!(text.contains("setup has not run"), "{text}");
+    assert_eq!(
+        said(&h, &["--door=antigravity", "prompt"], &captured(1)),
+        json!({})
+    );
+    assert!(!push.exists());
+
+    h.init();
+    // Configured, a start marks the session running in a private folder.
+    said(
+        &h,
+        &["--door", "antigravity", "session-start"],
+        &captured(0),
+    );
+    let live = push.join(format!("{CONVERSATION}.live"));
+    assert!(live.is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&push).unwrap().permissions().mode() & 0o077, 0);
+    }
+    // A second step within the hour leaves the mark as it was.
+    let before = fs::metadata(&live).unwrap().modified().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    for line in [1, 3] {
+        said(&h, &["--door", "antigravity", "prompt"], &captured(line));
+    }
+    let omitted = captured(1).replace(r#""invocationNum":0,"#, "");
+    assert!(!omitted.contains("invocationNum"));
+    said(&h, &["--door", "antigravity", "prompt"], &omitted);
+    assert_eq!(fs::metadata(&live).unwrap().modified().unwrap(), before);
+
+    // Unknown flags, points and the Stop point say `{}` and trace nothing.
+    let traced = traces(&h).runs().unwrap().len();
+    for args in [
+        &["--bogus", "--door", "antigravity", "prompt"][..],
+        &["--door=antigravity", "unknown-point"],
+        &["--door", "antigravity", "stop"],
+        &["--door", "antigravity"],
+        &["--door"],
+    ] {
+        let line = if args.contains(&"stop") { 6 } else { 1 };
+        let out = hook(&h, args, &captured(line));
+        assert_eq!(out.status.code(), Some(0));
+        let said = String::from_utf8_lossy(&out.stdout);
+        // `--door` alone is no door, so it is Claude Code's silence.
+        let want = if args.iter().any(|a| a.contains("antigravity")) {
+            "{}"
+        } else {
+            ""
+        };
+        assert_eq!(said.trim(), want, "{args:?}");
+    }
+    assert_eq!(traces(&h).runs().unwrap().len(), traced);
 }

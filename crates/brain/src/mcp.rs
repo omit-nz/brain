@@ -60,6 +60,7 @@ use crate::misses;
 use crate::offer;
 use crate::open::{self, Open};
 use crate::out::terminal;
+use crate::plugin;
 use crate::post_write::{capped, quoted};
 use crate::room::{self, Post};
 use crate::share;
@@ -441,7 +442,10 @@ impl State {
     /// hook. Claude Code's hook gives it, so its calls never do. A brief that cannot be read is
     /// said on stderr and takes nothing from the call.
     fn brief(&self) -> Option<String> {
-        if self.door == Door::ClaudeCode || self.brief_sent.swap(true, Ordering::Relaxed) {
+        // Antigravity's session start hook gives it too, once its plugin is installed.
+        let hooked = self.door == Door::ClaudeCode
+            || (self.door_name == "antigravity" && plugin::installed_antigravity());
+        if hooked || self.brief_sent.swap(true, Ordering::Relaxed) {
             return None;
         }
         let made = Config::load(&self.dirs).and_then(|config| {

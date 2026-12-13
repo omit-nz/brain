@@ -97,6 +97,21 @@ pub fn written(dirs: &Dirs) -> bool {
     dirs.data.join(FOLDER).is_dir()
 }
 
+/// Whether Antigravity has brain's hooks installed and not switched off, for the home this
+/// process runs in.
+pub fn installed_antigravity() -> bool {
+    std::env::home_dir().is_some_and(|home| installed_antigravity_in(&home))
+}
+
+pub fn installed_antigravity_in(home: &Path) -> bool {
+    let config = home.join(".gemini/config");
+    let off = std::fs::read(config.join("config.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .is_some_and(|c| c["plugins"]["brain"]["enabled"] == false);
+    config.join("plugins/brain/hooks.json").is_file() && !off
+}
+
 /// Brings a plugin written before up to this release. Writes nothing where none was written.
 pub fn refresh(dirs: &Dirs) -> anyhow::Result<()> {
     if written(dirs) {
