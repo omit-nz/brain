@@ -53,6 +53,17 @@ private func track(_ url: URL, frames: AVAudioFrameCount) throws {
     file.close()
 }
 
+/// A track of a steady tone, `frames` long.
+private func tone(_ url: URL, frames: AVAudioFrameCount) throws {
+    let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false]
+    let file = try AVAudioFile(forWriting: url, settings: settings)
+    let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames)!
+    buffer.frameLength = frames
+    for frame in 0..<Int(frames) { buffer.floatChannelData![0][frame] = 0.5 }
+    try file.write(from: buffer)
+    file.close()
+}
+
 private func folders() throws -> (Folders, URL) {
     let folders = try Folders()
     let session = folders.env.work.appendingPathComponent("s")
@@ -91,6 +102,19 @@ private func folders() throws -> (Folders, URL) {
     let text = note(session(URL(fileURLWithPath: "/n"), with: []), lines: [], timeZone: auckland)
     #expect(text.contains("with: []\nspeakers: 0\n"))
     #expect(text.hasSuffix("Nothing was heard.\n"))
+}
+
+@Test(arguments: [
+    ([Side.them], "unheard: [them]", "Nothing was heard from them, so this note holds only your side."),
+    ([Side.you], "unheard: [you]", "Nothing was heard from you, so this note holds only their side."),
+    ([Side.you, .them], "unheard: [you, them]", "Nothing was heard from either side."),
+])
+func aSideNeverHeardIsNamed(_ unheard: [Side], _ field: String, _ warning: String) {
+    var call = session(URL(fileURLWithPath: "/n"))
+    call.unheard = unheard
+    let text = note(call, lines: [Line(speaker: "robin", start: 0, text: "hello")], timeZone: auckland)
+    #expect(text.contains("\nspeakers: 1\n\(field)\n---\n"))
+    #expect(text.contains("\n\n\(warning)\n\n**robin**"))
 }
 
 @Test func hostileNamesAreEscapedOnOneLine() {
@@ -162,4 +186,19 @@ private func folders() throws -> (Folders, URL) {
     #expect(await retry(env: folders.env, terminal: terminal, finisher: finisher) == 1)
     #expect(terminal.everything.contains("is gone"))
     #expect(folders.sessions == ["s"])
+}
+
+@Test func aCallThatDiedNamesTheSideItNeverHeard() async throws {
+    let (folders, folder) = try folders()
+    try tone(folder.appendingPathComponent("you.caf"), frames: 1600)
+    let written = try await Engines(transcriber: FakeTranscriber(), diariser: FakeDiariser(), timeZone: auckland).finish(folder, session(folders.env.notes))
+    #expect(try String(contentsOf: written, encoding: .utf8).contains("\nunheard: [them]\n"))
+}
+
+@Test func aSessionThatSaysWhatItHeardIsNotReadAgain() async throws {
+    let (folders, folder) = try folders()
+    var call = session(folders.env.notes)
+    call.unheard = []
+    let written = try await Engines(transcriber: FakeTranscriber(), diariser: FakeDiariser(), timeZone: auckland).finish(folder, call)
+    #expect(!(try String(contentsOf: written, encoding: .utf8)).contains("unheard"))
 }

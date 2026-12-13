@@ -310,6 +310,15 @@ private func switchToAirPods(after events: [CaptureEvent]) async throws -> (earl
     #expect(capture.atStop?.youOffset == 0.25)
 }
 
+@Test func theSideNeverHeardIsOnTheSession() async throws {
+    let folders = try Folders()
+    let capture = FakeCapture()
+    capture.events = [.level(.you, 0.5), .level(.them, 0)]
+    let finisher = FakeFinisher()
+    _ = await run(folders, FakeTerminal(["y", ""]), capture, finisher)
+    #expect(finisher.finished.map(\.unheard) == [[.them]])
+}
+
 @Test func theWordsAskedAreExactly() async throws {
     let folders = try Folders()
     let terminal = FakeTerminal(["y", ""])
