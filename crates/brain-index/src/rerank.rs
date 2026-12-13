@@ -338,6 +338,14 @@ mod tests {
     }
 
     #[test]
+    fn a_query_is_cut_inside_no_letter() {
+        let pool = Pool::new([|query: &str, _: &str| Some(query.len() as f64)]).unwrap();
+        let long = format!("a{}", "é".repeat(40_000));
+        let scores = pool.score(&long, &passages(&["a"])).unwrap();
+        assert_eq!(scores, [Some(65_535.0)]);
+    }
+
+    #[test]
     fn a_call_does_not_wait_for_a_thread_busy_with_another() {
         let (release, held) = gate();
         let (started, starts) = gate();
@@ -398,6 +406,18 @@ mod tests {
             }
         });
         assert_eq!(loads.into_inner(), 1);
+    }
+
+    #[test]
+    fn a_failed_load_is_tried_again() {
+        let (held, loading) = (OnceLock::new(), Mutex::new(()));
+        assert!(
+            once(&held, &loading, || Err::<u8, _>(anyhow::anyhow!(
+                "no model"
+            )))
+            .is_err()
+        );
+        assert_eq!(*once(&held, &loading, || Ok(7u8)).unwrap(), 7);
     }
 
     #[test]
