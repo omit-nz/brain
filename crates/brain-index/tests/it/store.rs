@@ -17,7 +17,7 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 
 use crate::Fixture;
-use crate::fold::{BRAIN_HOURS, break_table};
+use crate::fold::{BRAIN_HOURS, break_table, column, paused};
 
 const ONE: &str = "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
                    CREATE TABLE t(x TEXT NOT NULL);
@@ -3319,16 +3319,8 @@ const TOLD: [&str; 4] = [
     "switch off",
 ];
 
-fn lines(c: &Connection, sql: &str) -> Vec<String> {
-    let mut st = c.prepare(sql).unwrap();
-    st.query_map([], |r| r.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect()
-}
-
 fn kept(f: &Fixture) -> Vec<String> {
-    lines(
+    column(
         &f.store(),
         "SELECT 'switch ' || value FROM session_meta WHERE key = 'switch'
          UNION ALL SELECT 'skip ' || folder FROM session_skips
@@ -3337,14 +3329,6 @@ fn kept(f: &Fixture) -> Vec<String> {
              JOIN people p ON p.id = f.person WHERE f.state = 'declined'
          ORDER BY 1",
     )
-}
-
-fn paused(f: &Fixture) -> bool {
-    !lines(
-        &f.store(),
-        "SELECT value FROM session_meta WHERE key = 'paused'",
-    )
-    .is_empty()
 }
 
 /// A page of the notes' history damaged: the store is unreadable, and every fence in it reads.
@@ -3368,7 +3352,7 @@ fn a_restore_takes_the_fences_of_the_brain_db_set_aside() {
 
     assert_eq!(store::set_aside(f.data.path()).len(), 1);
     assert_eq!(kept(&f), TOLD);
-    assert!(!paused(&f));
+    assert!(!paused(&f.store()));
     assert_eq!(asked(&f, &sam()), Verdict::Allow);
 }
 
@@ -3382,11 +3366,35 @@ fn a_restore_takes_the_fences_of_the_copy_beside_the_words() {
     start(&f);
 
     assert_eq!(kept(&f), TOLD);
-    assert!(!paused(&f));
+    assert!(!paused(&f.store()));
     assert_eq!(asked(&f, &sam()), Verdict::Allow);
     assert_eq!(
-        lines(&f.sql(), "SELECT folder FROM fence_session_skips"),
+        column(&f.sql(), "SELECT folder FROM fence_session_skips"),
         ["/work/shed"]
+    );
+}
+
+/// Turned off last, so no later change to a fence carries it to the copy beside the words.
+#[test]
+fn a_restore_from_the_copy_beside_the_words_keeps_agents_off() {
+    let f = Fixture::new();
+    start(&f);
+    let mut s = sessions_of(&f);
+    s.set_switch(Switch::On).unwrap();
+    s.set_agents(true).unwrap();
+    assert!(copy_on(&f, 0));
+    s.set_agents(false).unwrap();
+    drop(s);
+    lose_store(&f);
+
+    start(&f);
+
+    assert_eq!(
+        column(
+            &f.store(),
+            "SELECT value FROM session_meta WHERE key = 'agents'"
+        ),
+        ["0"]
     );
 }
 
@@ -3407,13 +3415,13 @@ fn a_restore_takes_the_fences_of_both() {
     start(&f);
 
     assert_eq!(
-        lines(
+        column(
             &f.store(),
             "SELECT folder FROM session_skips ORDER BY folder"
         ),
         ["/aside only", "/mirror only", "/work/shed"]
     );
-    assert!(!paused(&f));
+    assert!(!paused(&f.store()));
 }
 
 #[test]
@@ -3425,7 +3433,7 @@ fn a_restore_with_neither_source_pauses_past_sessions() {
     start(&f);
 
     assert_eq!(kept(&f), ["switch on"], "the copy holds no more");
-    assert!(paused(&f));
+    assert!(paused(&f.store()));
 }
 
 #[test]
@@ -3494,7 +3502,7 @@ const BOTH_DOORS: [(&str, &str); 2] = [("status", "fence_loss"), ("session", "fe
 fn a_folder_that_lost_nothing_asks_nothing() {
     let f = Fixture::new();
     start(&f);
-    assert!(!paused(&f));
+    assert!(!paused(&f.store()));
     assert_eq!(asked(&f, &sam()), Verdict::Allow);
     assert_eq!(unsaid(&f), []);
 }
@@ -3515,7 +3523,7 @@ fn acknowledging_fence_loss_allows_facts_again() {
 
     assert_eq!(asked(&f, &sam()), Verdict::Allow);
     assert_eq!(asked(&f, &ana()), Verdict::Declined);
-    assert!(paused(&f), "past sessions stay as they were");
+    assert!(paused(&f.store()), "past sessions stay as they were");
     assert_eq!(unsaid(&f), []);
     assert!(!acknowledge_loss(&open_store(&f)).unwrap(), "nothing waits");
     // The copy beside the words no longer asks either.
@@ -3539,7 +3547,7 @@ fn a_record_made_anew_after_a_loss_takes_the_fences_or_fails_closed() {
         start(&f);
 
         assert_eq!(kept(&f), if mirrored { &TOLD[..] } else { &[] });
-        assert_eq!(paused(&f), !mirrored);
+        assert_eq!(paused(&f.store()), !mirrored);
         let (verdict, notices) = match mirrored {
             true => (Verdict::Allow, &[][..]),
             false => (Verdict::Declined, &BOTH_DOORS[..]),
@@ -3564,13 +3572,13 @@ fn a_set_aside_brain_db_already_replaced_does_not_answer_for_a_later_loss() {
     damage_store(&f);
     lose_mirror(&f);
     start(&f);
-    assert!(!paused(&f), "it was the one lost");
+    assert!(!paused(&f.store()), "it was the one lost");
     lose_store(&f);
     lose_mirror(&f);
 
     start(&f);
 
-    assert!(paused(&f));
+    assert!(paused(&f.store()));
     assert_eq!(asked(&f, &sam()), Verdict::Declined);
     assert_eq!(kept(&f), TOLD, "what it does hold is still taken");
 }
@@ -3590,7 +3598,7 @@ fn a_damaged_brain_db_already_replaced_asks_nothing_more() {
 
     start(&f);
 
-    assert!(!paused(&f));
+    assert!(!paused(&f.store()));
     assert_eq!(asked(&f, &sam()), Verdict::Allow);
 }
 

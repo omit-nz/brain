@@ -311,7 +311,8 @@ impl Sessions {
     }
 
     pub fn set_agents(&mut self, agents: bool) -> anyhow::Result<()> {
-        set_meta(&self.truth, "agents", flag(agents))
+        self.fence(|tx| set_meta(tx, "agents", flag(agents)))?;
+        Ok(())
     }
 
     /// Every change to what keeps a session from being read. `brain.db`'s write lock is had
@@ -935,8 +936,8 @@ pub(crate) struct Fence {
     pub rows: &'static str,
     /// Its copy beside the words in `cache.db`, when it has one.
     pub mirror: Option<&'static str>,
-    /// Which rows that copy holds, when not `rows`: the switch and the pause go over however
-    /// they stand.
+    /// Which rows that copy holds, when not `rows`: the switch, the pause and the agents go
+    /// over however they stand.
     pub mirrored: Option<&'static str>,
     /// What a row already there with its key gives way to.
     pub clash: &'static str,
@@ -954,7 +955,7 @@ pub(crate) const FENCES: [Fence; 9] = [
         rows: "(key = 'switch' AND value = 'off') OR (key = 'paused' AND value = '1') \
                OR (key = 'agents' AND value = '0')",
         mirror: Some("fence_meta"),
-        mirrored: Some("key IN ('switch', 'paused')"),
+        mirrored: Some("key IN ('switch', 'paused', 'agents')"),
         clash: "REPLACE",
         of_a_person: false,
     },

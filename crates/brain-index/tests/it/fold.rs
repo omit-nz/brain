@@ -278,7 +278,7 @@ fn dump(c: &Connection, sql: &str) -> Vec<String> {
     out
 }
 
-fn column(c: &Connection, sql: &str) -> Vec<String> {
+pub(crate) fn column(c: &Connection, sql: &str) -> Vec<String> {
     let mut st = c.prepare(sql).unwrap();
     st.query_map([], |r| r.get(0))
         .unwrap()
@@ -1033,7 +1033,7 @@ fn switch(c: &Connection) -> Vec<String> {
     column(c, "SELECT value FROM session_meta WHERE key = 'switch'")
 }
 
-fn paused(c: &Connection) -> bool {
+pub(crate) fn paused(c: &Connection) -> bool {
     !column(c, "SELECT value FROM session_meta WHERE key = 'paused'").is_empty()
 }
 
@@ -2105,7 +2105,10 @@ fn the_mirror_holds_what_brain_db_fences() {
     let brain = brain_db(&f);
     let of = |table: &str, rows: &str| dump(&brain, &format!("SELECT * FROM {table}{rows}"));
     let expected = [
-        of("session_meta", " WHERE key IN ('switch', 'paused')"),
+        of(
+            "session_meta",
+            " WHERE key IN ('switch', 'paused', 'agents')",
+        ),
         of("session_tombstones", ""),
         of("session_skips", ""),
         of("session_buried", ""),
