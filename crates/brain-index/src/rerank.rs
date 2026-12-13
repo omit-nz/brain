@@ -98,7 +98,7 @@ impl Pool {
     fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
         let (scored, results) = mpsc::channel();
         let call = Arc::new(Call {
-            query: query.to_string(),
+            query: read_part(query).to_string(),
             passages: passages.to_vec(),
             next: AtomicUsize::new(0),
             scored,
@@ -328,6 +328,13 @@ mod tests {
         let long = format!("a{}", "é".repeat(40_000));
         let scores = pool.score("q", &[long, "title".into()]).unwrap();
         assert_eq!(scores, [Some(65_535.0), Some(5.0)]);
+    }
+
+    #[test]
+    fn a_query_is_cut_as_a_passage_is() {
+        let pool = Pool::new([|query: &str, _: &str| Some(query.len() as f64)]).unwrap();
+        let scores = pool.score(&"q".repeat(70_000), &passages(&["a"])).unwrap();
+        assert_eq!(scores, [Some(65_536.0)]);
     }
 
     #[test]
