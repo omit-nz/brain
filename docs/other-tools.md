@@ -14,6 +14,14 @@ It runs Codex's own `codex mcp remove brain` and `codex mcp add`, so it replaces
 
 Tried with Codex CLI 0.175.0 signed in to ChatGPT: asked a question without naming brain, it searched and answered from the note, in a run that would have rejected an approval prompt.
 
+## Antigravity
+
+```bash
+brain connect antigravity
+```
+
+From the next release. It runs `agy mcp add` and `agy plugin install`, which adds hooks for recall, rooms and the check after a write; [docs/install.md](install.md) says what each does. `brain connect antigravity --remove` takes both out. Start a new conversation afterwards.
+
 ## ChatGPT
 
 You need a ChatGPT plan that allows a custom MCP server. OpenAI's help page names Business, Enterprise and Edu, and in a Business workspace only an owner or admin can add one. This was tried on Business, in the web app, and on no other plan.
