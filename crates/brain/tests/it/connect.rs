@@ -7,6 +7,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use serde_json::{Value, json};
+
 use super::Home;
 use super::mcp::Mcp;
 
@@ -54,6 +56,8 @@ fn connect_to(
     h.brain()
         .env("PATH", path)
         .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env_remove("CODEX_HOME")
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["connect", tool])
@@ -695,6 +699,166 @@ fn stderr(out: &std::process::Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
+fn hook_command(exe: &Path, point: &str) -> String {
+    if std::env::consts::FAMILY == "windows" {
+        format!("\"{}\" hook {point}", exe.display())
+    } else {
+        format!("'{}' hook {point} || true", exe.display())
+    }
+}
+
+/// `connect codex` with `codex_home` as `CODEX_HOME`, and what it left in `hooks.json` there.
+fn connect_codex_hooks(h: &Home, codex_home: &Path) -> (std::process::Output, Option<String>) {
+    let stub = stub("codex");
+    let home = tempfile::tempdir().unwrap();
+    let out = h
+        .brain()
+        .env("PATH", stub.path())
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("CODEX_HOME", codex_home)
+        .args(["connect", "codex"])
+        .output()
+        .unwrap();
+    (out, fs::read_to_string(codex_home.join("hooks.json")).ok())
+}
+
+fn entries(file: &str, event: &str) -> Vec<Value> {
+    let root: Value = serde_json::from_str(file).unwrap();
+    root["hooks"][event].as_array().cloned().unwrap_or_default()
+}
+
+#[test]
+fn connect_codex_writes_both_hooks_once_however_often_it_runs() {
+    let h = Home::new();
+    let exe = install(&h);
+    let codex = tempfile::tempdir().unwrap();
+    for _ in 0..2 {
+        let (out, file) = connect_codex_hooks(&h, codex.path());
+        assert!(out.status.success(), "{}", stderr(&out));
+        let file = file.unwrap();
+        let start = entries(&file, "SessionStart");
+        assert_eq!(start.len(), 1, "{file}");
+        assert_eq!(start[0]["matcher"], "startup|resume");
+        assert_eq!(
+            start[0]["hooks"][0],
+            json!({"type": "command", "command": hook_command(&exe, "session-start"), "timeout": 5})
+        );
+        let prompt = entries(&file, "UserPromptSubmit");
+        assert_eq!(prompt.len(), 1, "{file}");
+        assert_eq!(
+            prompt[0]["hooks"][0]["command"],
+            hook_command(&exe, "prompt")
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("Open /hooks in Codex once"));
+    }
+}
+
+#[test]
+fn connect_codex_keeps_the_persons_hooks_and_replaces_an_older_brain() {
+    let h = Home::new();
+    let exe = install(&h);
+    let codex = tempfile::tempdir().unwrap();
+    let theirs = json!({"type": "command", "command": "echo mine", "timeout": 9});
+    let old =
+        json!({"type": "command", "command": "'/old/place/brain' hook session-start || true"});
+    let before = json!({"hooks": {
+        "SessionStart": [
+            {"matcher": "startup|resume", "hooks": [theirs, old]},
+            {"hooks": [{"type": "command", "command": "'/other/brain.exe' hook session-start"}]}
+        ],
+        "Stop": [{"hooks": [theirs]}],
+        "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "'/old/brain' hook prompt"}]}]
+    }, "other": [1, 2]});
+    fs::write(codex.path().join("hooks.json"), before.to_string()).unwrap();
+    let (out, file) = connect_codex_hooks(&h, codex.path());
+    assert!(out.status.success(), "{}", stderr(&out));
+    let file = file.unwrap();
+    let start = entries(&file, "SessionStart");
+    assert_eq!(start.len(), 2, "{file}");
+    assert_eq!(start[0]["hooks"], json!([theirs]));
+    assert_eq!(
+        start[1]["hooks"][0]["command"],
+        hook_command(&exe, "session-start")
+    );
+    assert_eq!(entries(&file, "Stop"), vec![json!({"hooks": [theirs]})]);
+    let prompt = entries(&file, "UserPromptSubmit");
+    assert_eq!(prompt.len(), 1, "{file}");
+    assert_eq!(
+        prompt[0]["hooks"][0]["command"],
+        hook_command(&exe, "prompt")
+    );
+    let root: Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(root["other"], json!([1, 2]));
+}
+
+#[test]
+fn connect_codex_leaves_a_hooks_file_it_cannot_read_and_still_registers_the_server() {
+    let h = Home::new();
+    install(&h);
+    for bad in [
+        "not json",
+        "[1]",
+        "{\"hooks\": []}",
+        "{\"hooks\": {\"SessionStart\": 3}}",
+    ] {
+        let codex = tempfile::tempdir().unwrap();
+        fs::write(codex.path().join("hooks.json"), bad).unwrap();
+        let (out, file) = connect_codex_hooks(&h, codex.path());
+        assert!(out.status.success(), "{bad}: {}", stderr(&out));
+        assert_eq!(file.as_deref(), Some(bad));
+        assert!(stderr(&out).contains("left it alone"), "{}", stderr(&out));
+        assert!(String::from_utf8_lossy(&out.stdout).contains(CODEX_CAN));
+    }
+}
+
+#[test]
+fn connect_codex_uses_dot_codex_in_the_home_when_codex_home_is_unset() {
+    let h = Home::new();
+    let exe = install(&h);
+    let stub = stub("codex");
+    let home = tempfile::tempdir().unwrap();
+    let out = connect_to(&h, stub.path(), home.path(), "codex", &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let file = fs::read_to_string(home.path().join(".codex/hooks.json")).unwrap();
+    assert_eq!(
+        entries(&file, "UserPromptSubmit")[0]["hooks"][0]["command"],
+        hook_command(&exe, "prompt")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn connect_codex_leaves_a_linked_hooks_file_alone() {
+    let h = Home::new();
+    install(&h);
+    let codex = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let target = elsewhere.path().join("real.json");
+    fs::write(&target, "{}").unwrap();
+    std::os::unix::fs::symlink(&target, codex.path().join("hooks.json")).unwrap();
+    let (out, _) = connect_codex_hooks(&h, codex.path());
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "{}");
+    assert!(stderr(&out).contains("is a link"));
+}
+
+#[test]
+fn connect_codex_stops_before_hooks_when_the_installed_brain_has_none() {
+    let h = Home::new();
+    let exe = h.home.path().join("data/bin/brain-current/brain");
+    script(&exe, "exit 2");
+    let codex = tempfile::tempdir().unwrap();
+    let (out, file) = connect_codex_hooks(&h, codex.path());
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("brain update first"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(file.is_none());
+}
+
 #[test]
 fn connect_registers_the_installed_brain_for_codex() {
     let h = Home::new();
@@ -714,7 +878,7 @@ fn connect_registers_the_installed_brain_for_codex() {
             ),
         ]
     );
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), CODEX_CAN);
+    assert!(String::from_utf8_lossy(&out.stdout).contains(CODEX_CAN));
 }
 
 #[test]
@@ -979,14 +1143,16 @@ fn connect_gemini_says_what_went_wrong() {
 }
 
 #[test]
-fn connect_codex_writes_no_file() {
+fn connect_codex_writes_only_the_hooks_file() {
     let h = Home::new();
     install(&h);
     let tool = stub("codex");
     let home = tempfile::tempdir().unwrap();
     let out = connect_to(&h, tool.path(), home.path(), "codex", &[]);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    let made: Vec<_> = fs::read_dir(home.path()).unwrap().flatten().collect();
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert_eq!(made[0].file_name(), ".codex");
     assert!(!plugin(&h).exists());
 }
 
@@ -1004,6 +1170,6 @@ fn connect_codex_says_nothing_of_the_remove() {
     let path = format!("{}:/usr/bin:/bin", stub.path().display());
     let out = connect_codex(&h, Path::new(&path), &[]);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), CODEX_CAN);
+    assert!(String::from_utf8_lossy(&out.stdout).contains(CODEX_CAN));
     assert!(!stderr(&out).contains("No MCP server"), "{}", stderr(&out));
 }
