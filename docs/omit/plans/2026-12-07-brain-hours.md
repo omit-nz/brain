@@ -284,7 +284,7 @@ The person works through agent sessions; their decisions reach the rooms as line
 
 **Interfaces:**
 - Consumes: `db::open_read_only(path) -> anyhow::Result<Option<Connection>>` (main, `crates/brain-index/src/db.rs:178`, `SQLITE_OPEN_READ_ONLY`); no new opener. A read-only open of the old capture's live WAL file while it writes worked with `sqlite3 "file:...?mode=ro"` on 7 December; `bridge_reads_a_live_wal_file` pins it.
-- Produces: `brain clients import-old <crm file>`: reads the old capture's client list (companies, domains, contacts, no-ai marks), and adds each company with its domains, contacts and no-ai mark, keeping the company ids; a run again adds only what is missing and never loosens a mark. A list with no no-ai marks at all imports nothing and says the list cannot be checked.
+- Produces: `brain clients import-old <crm file>`: reads the old capture's client list (companies, domains, contacts, no-ai marks), and adds each company with its domains, contacts and no-ai mark, keeping the company ids; a run again adds only what is missing and never loosens a mark. A file without the no-ai field imports nothing and says the list cannot be checked.
 
 - [ ] **Step 1:** Failing tests: `import_old_clients_round_trip`, `import_old_never_loosens`, `import_old_without_no_ai_list_imports_nothing`.
 - [ ] **Step 2:** Implement; green; commit `feat: brain clients import-old, the client list from the old capture`.

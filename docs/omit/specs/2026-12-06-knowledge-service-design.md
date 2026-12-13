@@ -10,8 +10,8 @@ Each has a recommended answer, and the design below assumes it. None blocks buil
 2. **What is kept of a question.** Recommended: nothing but a count per day. The cost: the specialist gets no list of what readers asked that the knowledge could not answer.
 3. **What counts as approval.** Recommended: the specialist's yes in a window on their own computer is their written approval. The window gives counts and names up to ten notes; the full list of what changes is given to them just before it opens. If the terms need every changed word shown at the yes, this part is redesigned.
 4. **Leaving.** The specialist already holds their notes. Recommended: at the end the server is deleted, there are no server backups to age out, and the terms say within how many days.
-5. **Switching it off.** Recommended: the operator may stop the service, as its terms say. What omit could change on its own server, and what would show, is in Ruling 2.
-6. **The specialist's computer.** A specialist's computer may run any system, so publishing is not macOS only: where no window opens, they approve in their own terminal (Ruling 3).
+5. **Switching it off.** Recommended: the operator may stop the service on a safety complaint or a legal demand, and the terms say so. What omit could change on its own server, and what would show, is in Ruling 2.
+6. **The specialist's computer.** Notes are taken to be in English (both search models are). A specialist's computer may run any system, so publishing is not macOS only: where no window opens, they approve in their own terminal (Ruling 3).
 7. **Release.** The specialist cannot publish until a brain release carries `publish`. Recommended: a minor version after the ones already promised, asked for when it is built and checked.
 
 ## Vision

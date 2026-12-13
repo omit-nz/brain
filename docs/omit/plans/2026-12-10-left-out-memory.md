@@ -94,10 +94,10 @@ Claude Code's project folder naming, read off disk on 10 Dec 2026 (project folde
 | question | answer | where read |
 |---|---|---|
 | How is a project folder named? | the working folder's path with every character that is not an ASCII letter or digit turned into one `-`, nothing collapsed | every name matched |
-| a dot inside a name | `/private/tmp/kiln-probe.Ab1Cd2` gives `-private-tmp-kiln-probe-Ab1Cd2` | on disk |
-| an underscore | `/private/tmp/glaze-tests/round-4/_mark/0a1b2c3d` gives `-private-tmp-glaze-tests-round-4--mark-0a1b2c3d` | on disk |
-| a space | `/Users/a/Downloads/Kiln Logs Jan 5 2024/r2` gives `-Users-a-Downloads-Kiln-Logs-Jan-5-2024-r2` | on disk |
-| a leading dot | `/Users/a/.config/glaze` gives `-Users-a--config-glaze` | on disk |
+| a dot inside a name | `/private/tmp/kiln-probe.Ab1Cd2` gives `-private-tmp-kiln-probe-Ab1Cd2` | made-up example of the form read on disk |
+| an underscore | `/private/tmp/glaze-tests/round-4/_mark/0a1b2c3d` gives `-private-tmp-glaze-tests-round-4--mark-0a1b2c3d` | made-up example of the form read on disk |
+| a space | `/Users/a/Downloads/Kiln Logs Jan 5 2024/r2` gives `-Users-a-Downloads-Kiln-Logs-Jan-5-2024-r2` | made-up example of the form read on disk |
+| a leading dot | `/Users/a/.config/glaze` gives `-Users-a--config-glaze` | made-up example of the form read on disk |
 | Where is a memory kept? | under the project of the working folder's root (the nearest `.git` above it; a worktree's main repository): no memory folder belonged to a worktree | on disk; `crates/brain/src/brief.rs:185-202` |
 
 ---
@@ -118,7 +118,7 @@ Claude Code's project folder naming, read off disk on 10 Dec 2026 (project folde
 ```rust
 #[test]
 fn a_project_is_named_as_claude_code_names_it() {
-    // Pairs read off real project folders, 10 Dec 2026.
+    // Folder names as Claude Code writes them.
     for (folder, name) in [
         ("/private/tmp/kiln-probe.Ab1Cd2", "-private-tmp-kiln-probe-Ab1Cd2"),
         ("/private/tmp/glaze-tests/round-4/_mark/0a1b2c3d", "-private-tmp-glaze-tests-round-4--mark-0a1b2c3d"),

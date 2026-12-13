@@ -108,7 +108,7 @@ Both halves were tried on a Business workspace against a scratch brain. Reading 
 
 - Part 1: the tests above, and `scripts/test.sh` whole.
 - Codex: the Codex CLI, pointed by `brain connect codex` at a brain built from this branch under a scratch `BRAIN_HOME` with a made up vault, asks a question and names the note it answered from. The time from start to the first reply is measured against Codex's 10 second limit.
-- ChatGPT: the tunnel half is that `tunnel-client` starts the same scratch brain and holds its connection to OpenAI. The ChatGPT half is a search that runs with no approval prompt and a capture that asks first. The ChatGPT half is unproven until tried on a workspace; the page says so.
+- ChatGPT: the tunnel half is that `tunnel-client` starts the same scratch brain and holds its connection to OpenAI. The ChatGPT half is a search that runs with no approval prompt and a capture that asks first. The ChatGPT half was unproven on 10 Dec; what the workspace try showed is above.
 
 ## Left to the builder
 
@@ -126,4 +126,4 @@ Both halves were tried on a Business workspace against a scratch brain. Reading 
 
 ## Open questions
 
-Open question: which ChatGPT plans allow a custom server? OpenAI's help page allows custom servers on Business and Enterprise/Edu only.
+OpenAI's help page allows custom servers on Business and Enterprise/Edu only.

@@ -135,7 +135,7 @@ On a synthetic fixture of invented writers and lines, written for the test and k
 - the common-speech share: how many fixture patterns it drops, and whether any was labelled as the writer's own;
 - the cost: embedding time per thousand lines on the builder's Mac, and the pass's extra time on a vault of 20,000 notes with 50,000 lines.
 
-The chosen bound joins the fixture's paraphrase pairs across a typed line and a transcript, or the report says it does not and the miss is taken to the person with the person before the build. Held (9 December): no bound does, on either bundled model; the measurement report's Outcome (`docs/omit/plans/2026-12-08-people-profiles-1-measure.md`) gives the ruling, and the gate `refuses_opposites` now holds this sentence.
+The chosen bound joins the fixture's paraphrase pairs across a typed line and a transcript, or the report says it does not and the miss is taken to the person before the build. Held (9 December): no bound does, on either bundled model; the measurement report's Outcome (`docs/omit/plans/2026-12-08-people-profiles-1-measure.md`) gives the ruling, and the gate `refuses_opposites` now holds this sentence.
 
 ## Store and index
 

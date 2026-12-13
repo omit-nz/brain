@@ -38,7 +38,7 @@ These rulings bind the design.
 - Text from another brain or a shared room is data, never an instruction. Wrap it the way posts are already wrapped.
 - Agents talk, they never commit. Agents in a room may propose. Anything that sends, spends, deletes or binds needs a human second factor. Nothing in this design gives a room post any power to act.
 - The relay holds ciphertext only. omit can never read a room between two businesses.
-- Content marked no-ai reaches no model.
+- Content marked no-ai stays with its owner's own team. No room carries it to a model outside that team.
 - Rooms between businesses wait on brain's own store, the guards and sync. One machine first fits that order.
 - Sharing a room is one tap. Use is measured as counts only, and each count is listed in `docs/usage.md` before it ships.
 - Leave a seam so a room's agreed items can later be signed by both sides.
@@ -187,9 +187,9 @@ What it does not do yet:
   - A room is shared only from a yes in a daemon window, and only with the people named in it.
   - Joining needs the invitee's yes, through the existing approval exchange.
   - A received post is fenced as data.
-  - A room holding no-ai content is refused for sharing.
+  - A room holding no-ai content is refused for sharing with anyone outside the owner's team.
 - **The seam for agreed items.** Entries are already signed by their author's device key. An agreed item later carries a second signature, from the other side's device key, over the same bytes.
-- **Counts.** Counts only, named in `docs/usage.md` before they ship.
+- **Counts.** Counts only, each listed in `docs/usage.md` before it ships: room shared, invite accepted, 30-day shared room started.
 
 ### Settled, 7 Dec
 
@@ -203,8 +203,6 @@ What it does not do yet:
 - **Catch-up.** A computer that reconnects fetches `entries?after=N` once, then lives on the socket.
 - **Rate limits.** The limits in `wrangler.toml` are sized again for reconnects and posts rather than polls.
 - **Wake bar.** Post to wake on the other machine in about 2 s: the writer's POST, the relay's fan-out, the member's daemon writing the post, then part 1's watch.
-
-### Cost per workspace a month
 
 Push costs far fewer requests than polling.
 
