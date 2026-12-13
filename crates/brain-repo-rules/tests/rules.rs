@@ -359,6 +359,7 @@ fn nothing_writes_claude_md() {
     }
     assert!(!files.is_empty());
     files.extend(plugin_files());
+    files.extend(agy_plugin_files());
     assert_eq!(naming_claude_md(&files), Vec::<String>::new());
 }
 
@@ -376,6 +377,92 @@ fn plugin_files() -> Vec<(PathBuf, String)> {
         .collect();
     assert!(!files.is_empty());
     files
+}
+
+/// Every file of the Antigravity plugin's templates, with its text.
+fn agy_plugin_files() -> Vec<(PathBuf, String)> {
+    let files: Vec<_> = fs::read_dir(root().join("plugin-agy"))
+        .expect("plugin-agy/")
+        .map(|e| e.unwrap().path())
+        .map(|p| {
+            let text = fs::read_to_string(&p).expect("plugin-agy/ holds text files only");
+            (p, text)
+        })
+        .collect();
+    assert!(!files.is_empty());
+    files
+}
+
+/// Why the Antigravity plugin is more than a door to `brain hook --door antigravity`, if it is.
+fn thick_agy_door(files: &[(PathBuf, String)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (path, text) in files {
+        let name = path.file_name().unwrap().to_string_lossy();
+        if [".js", ".mjs", ".ts", ".py", ".sh"]
+            .iter()
+            .any(|x| name.ends_with(x))
+        {
+            out.push(format!("{name}: a script"));
+        }
+        if name == "SKILL.md" && !(text.contains("Conversation ID") && text.contains("session")) {
+            out.push(
+                "SKILL.md: does not tell the agent to pass its Conversation ID as session".into(),
+            );
+        }
+        if name != "hooks.json" {
+            continue;
+        }
+        let hooks: serde_json::Value = serde_json::from_str(text).expect("hooks.json is JSON");
+        let events = hooks["brain"].as_object().expect("brain");
+        // A PreToolUse hook that answers allow would skip the person's own say-so.
+        if events.len() != 4 || events.contains_key("PreToolUse") {
+            out.push("the four events, and no PreToolUse".to_string());
+        }
+        for (event, point, matcher) in [
+            ("SessionStart", "session-start", None),
+            ("PreInvocation", "prompt", None),
+            ("Stop", "stop", None),
+            (
+                "PostToolUse",
+                "post-write",
+                Some(
+                    "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
+                ),
+            ),
+        ] {
+            let command = format!("'{{{{brain}}}}' hook --door antigravity {point}");
+            let timeout = |v: &serde_json::Value| v["timeout"].as_u64().is_some_and(|t| t <= 10);
+            let found = &events.get(event).and_then(|e| e.get(0));
+            let hook = match (matcher, found) {
+                (Some(m), Some(g)) if g["matcher"] == m => g["hooks"].get(0),
+                (None, g) => *g,
+                _ => None,
+            };
+            let ok = hook.is_some_and(|h| {
+                h["type"] == "command" && h["command"] == command.as_str() && timeout(h)
+            });
+            if !ok || events[event].as_array().is_none_or(|a| a.len() != 1) {
+                out.push(format!("{event} is not the one call `{command}`"));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn the_antigravity_plugin_is_a_thin_door() {
+    let files = agy_plugin_files();
+    assert!(files.iter().any(|(p, _)| p.ends_with("hooks.json")));
+    assert_eq!(thick_agy_door(&files), Vec::<String>::new());
+    let thick = [
+        (PathBuf::from("plugin-agy/inject.mjs"), String::new()),
+        (
+            PathBuf::from("plugin-agy/hooks.json"),
+            r#"{"brain":{"PreToolUse":[]}}"#.to_string(),
+        ),
+        (PathBuf::from("plugin-agy/SKILL.md"), "brain".to_string()),
+    ];
+    assert_eq!(thick_agy_door(&thick).len(), 7);
 }
 
 /// Why the plugin is more than a door to `brain hook`, if it is.
@@ -673,6 +760,18 @@ fn only_main_rs_names_cargo_bin() {
     assert_eq!(names(&stray), ["crates/brain/tests/it/x.rs"]);
 }
 
+/// No test runs the tools of whoever runs it: the helper that starts brain points each at a
+/// name that is not there.
+#[test]
+fn confined_isolates_external_binaries() {
+    let main = fs::read_to_string(root().join("crates/brain/tests/it/main.rs")).unwrap();
+    let confined = main.split("fn confined").nth(1).expect("fn confined");
+    let body = confined.split("\n}\n").next().unwrap();
+    for var in ["BRAIN_LAUNCHCTL", "BRAIN_OPEN", "BRAIN_AGY"] {
+        assert!(body.contains(&format!("\"{var}\"")), "{var}");
+    }
+}
+
 /// The pages under `root` beyond the crates' sources: every Markdown file under `docs` at any
 /// depth (specs and plans are read on review), and every file under a crate's test fixtures.
 fn deep_pages(root: &Path) -> Vec<(PathBuf, String)> {
@@ -736,6 +835,7 @@ fn nothing_a_person_reads_holds_a_dash_or_an_emoji() {
         }
     }
     files.extend(plugin_files());
+    files.extend(agy_plugin_files());
     files.extend(meet_sources());
     let mut pages: Vec<PathBuf> = [
         "plugins/meet/Info.plist",
@@ -783,6 +883,7 @@ fn no_command_file_pre_allows_a_tool() {
     let files = plugin_files();
     assert!(files.iter().any(|(path, _)| path.ends_with("setup.md")));
     assert_eq!(allowing(&files), Vec::<String>::new());
+    assert_eq!(allowing(&agy_plugin_files()), Vec::<String>::new());
     let strays = [
         (
             PathBuf::from("a.md"),

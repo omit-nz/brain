@@ -496,7 +496,7 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
     if let Err(e) = plugin::refresh(dirs) {
         eprintln!(
             "{}",
-            terminal(&format!("the Claude Code plugin was not updated: {e:#}"))
+            terminal(&format!("an editor plugin was not updated: {e:#}"))
         );
     }
     // A `brain init` over another folder ends one service and starts the next on that vault.

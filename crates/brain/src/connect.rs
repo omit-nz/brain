@@ -86,6 +86,96 @@ pub fn gemini(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::R
     Ok(())
 }
 
+/// `brain connect antigravity`: the MCP server through `agy mcp add`, and a plugin of hooks and
+/// a skill through `agy plugin install`.
+pub fn antigravity(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Result<()> {
+    let exe = prepare(dirs, name, indexes)?;
+    let home = std::env::home_dir();
+    let agy = find_agy(home.as_deref())
+        .context("running agy; is Antigravity's agy installed and on your PATH?")?;
+    plugin::quotable(&exe)?;
+    // An installed brain from before this door prints nothing, which Antigravity cannot parse.
+    let probe = Command::new(&exe)
+        .args(["hook", "--door", "antigravity", "session-start"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .with_context(|| format!("running {}", exe.display()))?;
+    anyhow::ensure!(
+        probe.status.success() && probe.stdout.trim_ascii() == b"{}",
+        "the installed brain at {} has no Antigravity hooks yet; run brain update first",
+        exe.display()
+    );
+    let folder = plugin::write_antigravity(dirs, &exe)?;
+    let status = register(&agy, &[], |add| {
+        for place in places() {
+            add.args(["-e", &place]);
+        }
+        add.args(["brain", "--"]).arg(&exe);
+        serve(add, "antigravity", name);
+    })
+    .context("running agy")?;
+    anyhow::ensure!(
+        status.success(),
+        "agy mcp add failed ({status}); brain is not connected to Antigravity now, so run brain connect antigravity again"
+    );
+    let status = Command::new(&agy)
+        .args(["plugin", "install"])
+        .arg(folder)
+        .status()
+        .context("running agy")?;
+    anyhow::ensure!(
+        status.success(),
+        "agy plugin install failed ({status}); Antigravity can search your brain, but the hooks are not connected; run brain connect antigravity again"
+    );
+    println!("Antigravity can now search your brain; start a new session.");
+    Ok(())
+}
+
+/// `brain connect antigravity --remove`: the server and the plugin out of Antigravity, and the
+/// staged copy out of brain's folder.
+pub fn disconnect_antigravity(dirs: &Dirs) -> anyhow::Result<()> {
+    if let Some(agy) = find_agy(std::env::home_dir().as_deref()) {
+        for args in [["mcp", "remove"], ["plugin", "uninstall"]] {
+            let _ = Command::new(&agy)
+                .args(args)
+                .arg("brain")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+    brain_platform::fs::remove_any(&dirs.data.join(plugin::AGY_FOLDER))?;
+    println!("Antigravity no longer runs brain.");
+    Ok(())
+}
+
+/// Antigravity's `agy`: the one `BRAIN_AGY` names (so no test runs the real one), else the first
+/// on the PATH, else where its installer puts it.
+pub(crate) fn find_agy(home: Option<&Path>) -> Option<PathBuf> {
+    if let Some(named) = std::env::var_os("BRAIN_AGY") {
+        return Some(PathBuf::from(named)).filter(|p| p.is_file());
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let local = home.map(|h| h.join(".local/bin"));
+    std::env::split_paths(&path)
+        .chain(local)
+        .flat_map(|dir| [dir.join("agy"), dir.join("agy.exe")])
+        .find(|p| p.is_file())
+}
+
+/// Whether Antigravity is on this computer: its `agy`, or a folder one of its apps keeps.
+pub(crate) fn antigravity_detected(home: &Path) -> bool {
+    find_agy(Some(home)).is_some()
+        || [
+            ".gemini/antigravity-cli",
+            ".gemini/antigravity",
+            ".gemini/antigravity-ide",
+        ]
+        .iter()
+        .any(|d| home.join(d).is_dir())
+}
+
 /// What every connect does before it runs the tool: the name is checked, the install is found
 /// and the folders named are kept.
 fn prepare(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Result<PathBuf> {
@@ -102,7 +192,7 @@ fn prepare(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Resu
 /// The variables that say where the brain is, as `NAME=value`: Codex and Gemini CLI start a
 /// server with only a few of the caller's, so these go into the entry.
 fn places() -> Vec<String> {
-    ["BRAIN_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"]
+    ["BRAIN_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "APPDATA"]
         .iter()
         .filter_map(|name| Some(format!("{name}={}", std::env::var(name).ok()?)))
         .collect()
@@ -112,12 +202,12 @@ fn places() -> Vec<String> {
 /// remove's result is ignored: a first connect has nothing to remove. `entry` writes what
 /// follows the scope of the add, the server's name first or after the tool's own flags.
 fn register(
-    program: &str,
+    program: impl AsRef<std::ffi::OsStr>,
     scope: &[&str],
     entry: impl FnOnce(&mut Command),
 ) -> std::io::Result<ExitStatus> {
     let mcp = |verb| {
-        let mut command = Command::new(program);
+        let mut command = Command::new(program.as_ref());
         command.args(["mcp", verb]).args(scope);
         command
     };
