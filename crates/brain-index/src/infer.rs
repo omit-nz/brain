@@ -367,6 +367,11 @@ impl Shared {
         let (reply, answer) = mpsc::sync_channel(1);
         let _waiting = {
             let mut queue = self.queue.lock().unwrap();
+            // Checked under the lock the scorer clears the queue under, so a job is never left
+            // waiting on a scorer that has gone.
+            if self.stop.load(Ordering::SeqCst) {
+                return Err(InferErr::Failed("the model host stopped".into()));
+            }
             if queue.len() >= self.limits.queue_cap {
                 self.busy_rejections.fetch_add(1, Ordering::SeqCst);
                 return Err(InferErr::Busy {
@@ -675,7 +680,11 @@ impl EmbeddingProvider for InferClient {
         let request = Request::Embed {
             proto: PROTO_VERSION,
             model: EMBED_MODEL_FINGERPRINT.to_string(),
-            texts: texts.to_vec(),
+            // All of a text a model reads, as a local model would: a caller's text may run past it.
+            texts: texts
+                .iter()
+                .map(|t| embed::read_part(t).to_string())
+                .collect(),
         };
         match self.ask(&request)? {
             Outcome::Answer(Response::Embedded(vectors)) => Ok(vectors),
@@ -698,7 +707,10 @@ impl Reranker for InferClient {
             proto: PROTO_VERSION,
             model: RERANK_MODEL_FINGERPRINT.to_string(),
             query: query.to_string(),
-            passages: passages.to_vec(),
+            passages: passages
+                .iter()
+                .map(|p| embed::read_part(p).to_string())
+                .collect(),
         };
         match self.ask(&request)? {
             Outcome::Answer(Response::Reranked(scores)) => Ok(scores),
@@ -709,5 +721,49 @@ impl Reranker for InferClient {
 
     fn fingerprint(&self) -> &str {
         RERANK_MODEL_FINGERPRINT
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Idle;
+
+    impl Reranker for Idle {
+        fn score(&self, _: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+            Ok(vec![None; passages.len()])
+        }
+
+        fn fingerprint(&self) -> &str {
+            RERANK_MODEL_FINGERPRINT
+        }
+    }
+
+    /// A request that comes in after the scorer has gone is refused, not queued for no one.
+    #[test]
+    fn a_rerank_after_stop_is_refused_at_once() {
+        let shared = Shared {
+            embedder: Arc::new(crate::HashEmbedder::new(4)),
+            reranker: Arc::new(Idle),
+            rerank_workers: 1,
+            limits: Limits {
+                queue_cap: 16,
+                pause: Duration::ZERO,
+            },
+            stop: AtomicBool::new(true),
+            embed_waiting: Arc::default(),
+            rerank_waiting: Arc::default(),
+            embed_calls: AtomicUsize::new(0),
+            rerank_calls: AtomicUsize::new(0),
+            busy_rejections: AtomicUsize::new(0),
+            queue: Mutex::default(),
+            queued: Condvar::new(),
+        };
+        let started = Instant::now();
+        let refused = shared.rerank("q".into(), vec!["a".into()]);
+        assert!(matches!(refused, Err(InferErr::Failed(_))));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(shared.queue.lock().unwrap().is_empty());
     }
 }

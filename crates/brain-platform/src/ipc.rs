@@ -98,7 +98,7 @@ mod sys {
     use rustix::net::{AddressFamily, SocketAddrUnix, SocketType};
 
     use super::{ConnectError, endpoint_digest};
-    use crate::fs as platform_fs;
+    use crate::fs as files;
 
     /// A socket path longer than this does not fit `sun_path` (104 bytes on macOS) with room to spare.
     const MAX_SOCKET_PATH: usize = 96;
@@ -123,7 +123,7 @@ mod sys {
     /// nobody else can enter.
     fn private_dir(dir: &Path, create: bool) -> io::Result<()> {
         if create {
-            platform_fs::create_dir_private(dir)?;
+            files::create_dir_private(dir)?;
         }
         let meta = fs::symlink_metadata(dir)?;
         if !meta.is_dir()
@@ -152,7 +152,7 @@ mod sys {
             if let Some(dir) = &made_dir {
                 private_dir(dir, true)?;
             }
-            platform_fs::remove(&socket)?;
+            files::remove(&socket)?;
             let listener = UnixListener::bind(&socket)?;
             rustix::fs::chmod(&socket, rustix::fs::Mode::from_raw_mode(0o600))?;
             Ok(Server {
@@ -170,9 +170,9 @@ mod sys {
 
     impl Drop for Server {
         fn drop(&mut self) {
-            let _ = platform_fs::remove(&self.socket);
+            let _ = files::remove(&self.socket);
             if let Some(dir) = &self.made_dir {
-                let _ = platform_fs::remove_any(dir);
+                let _ = files::remove_any(dir);
             }
         }
     }
@@ -302,11 +302,12 @@ mod sys {
     };
 
     use super::ConnectError;
-    use crate::fs::{self as platform_fs, Privacy};
+    use crate::fs::{self as files, Privacy};
 
     /// Where the server publishes its pipe's name. The pipe's name is random and the file is the
     /// user's alone, so no other user can know the name to take it first.
     const PIPE_FILE: &str = "infer.pipe";
+    const PIPE_PREFIX: &str = r"\\.\pipe\omit-brain-infer-";
 
     fn wide(name: &str) -> Vec<u16> {
         std::ffi::OsStr::new(name)
@@ -356,7 +357,7 @@ mod sys {
             if ok == 0 {
                 return Err(io::Error::last_os_error());
             }
-            let pipe = format!(r"\\.\pipe\omit-brain-infer-{}", nonce());
+            let pipe = format!("{PIPE_PREFIX}{}", nonce());
             let mut server = Server {
                 name: wide(&pipe),
                 published: data_dir.join(PIPE_FILE),
@@ -367,7 +368,7 @@ mod sys {
             let first = server.instance()?;
             server.first = false;
             *server.waiting.lock().unwrap() = Some(first);
-            platform_fs::write_atomic(
+            files::write_atomic(
                 data_dir,
                 Path::new(PIPE_FILE),
                 pipe.as_bytes(),
@@ -429,7 +430,7 @@ mod sys {
 
     impl Drop for Server {
         fn drop(&mut self) {
-            let _ = platform_fs::remove(&self.published);
+            let _ = files::remove(&self.published);
             // SAFETY: the descriptor `ConvertStringSecurityDescriptorToSecurityDescriptorW` made.
             unsafe { LocalFree(self.descriptor) };
         }
@@ -468,7 +469,13 @@ mod sys {
         io_timeout: Duration,
     ) -> Result<Stream, ConnectError> {
         let name = match std::fs::read_to_string(data_dir.join(PIPE_FILE)) {
-            Ok(name) => wide(name.trim()),
+            Ok(name) if name.trim().starts_with(PIPE_PREFIX) => wide(name.trim()),
+            Ok(_) => {
+                return Err(ConnectError::Io(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "infer.pipe does not name a brain pipe",
+                )));
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(ConnectError::NotFound),
             Err(e) => return Err(ConnectError::Io(e)),
         };
@@ -499,6 +506,9 @@ mod sys {
                 ERROR_FILE_NOT_FOUND => return Err(ConnectError::NotFound),
                 ERROR_PIPE_BUSY => {
                     let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Err(ConnectError::Timeout);
+                    }
                     // SAFETY: `name` is NUL-terminated.
                     let free =
                         unsafe { WaitNamedPipeW(name.as_ptr(), left.as_millis().max(1) as u32) };
