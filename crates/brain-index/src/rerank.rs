@@ -188,10 +188,12 @@ fn tokenizer() -> anyhow::Result<Tokenizer> {
 }
 
 /// A session that scores on the thread that runs it: not on the process's pool, which would hold
-/// every session to that pool's threads, and with no threads of its own to spin.
+/// every session to that pool's threads, and with no threads of its own to spin. No memory
+/// pattern: pairs differ in length, and a session planning for them held some 25 MB more.
 fn session(weights: &PrepackedWeights) -> ort::Result<Session> {
     Session::builder()?
         .with_execution_providers([ep::CPU::default().build()])?
+        .with_memory_pattern(false)?
         .with_independent_thread_pool()?
         .with_intra_threads(1)?
         .with_inter_threads(1)?
