@@ -1965,15 +1965,17 @@ fn a_cut_coming_forward_keeps_the_wider_gap() {
     let gap = || {
         column(
             &brain_db(&f),
-            "SELECT substr(value, 1, 10) FROM meta WHERE key = 'restored.gap'",
+            "SELECT value FROM meta WHERE key = 'restored.gap'",
         )
     };
 
     drop(run(&f));
-    assert_eq!(gap(), ["2020-01-01"]);
+    let today = now().to_zoned(jiff::tz::TimeZone::system()).date();
+    let wide = [format!("2020-01-01 {today}")];
+    assert_eq!(gap(), wide);
     // As a run cut before `brain.made` is: every file is still real.
     drop(run(&f));
-    assert_eq!(gap(), ["2020-01-01"]);
+    assert_eq!(gap(), wide);
 }
 
 /// One set aside `brain.db` that reads whole does not speak for another that does not: what was
