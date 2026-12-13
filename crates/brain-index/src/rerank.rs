@@ -134,7 +134,7 @@ impl LocalReranker {
         // Refuses a library ort would wait on for ever, and gives the process its shared pool
         // before this first model can, so the embedder has it whichever of the two loads first.
         embed::runtime()?;
-        let tokenizer = Arc::new(tokenizer()?);
+        let tokenizer = Arc::new(tokenizer(TOKENIZER)?);
         // Held once between the sessions, which would else each keep their own.
         let weights = PrepackedWeights::new();
         let scorers = (0..workers)
@@ -167,14 +167,26 @@ impl Reranker for LocalReranker {
 pub fn local() -> anyhow::Result<&'static LocalReranker> {
     static LOCAL: OnceLock<LocalReranker> = OnceLock::new();
     static LOADING: Mutex<()> = Mutex::new(());
-    let _one = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(local) = LOCAL.get() {
-        return Ok(local);
+    once(&LOCAL, &LOADING, || {
+        let asked = std::env::var("BRAIN_RERANK_WORKERS").ok();
+        let cores = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+        LocalReranker::load(workers(asked.as_deref(), cores))
+    })
+}
+
+/// What `held` holds, loaded by the first caller while the others wait for it. A failed load
+/// leaves it empty.
+fn once<'a, T>(
+    held: &'a OnceLock<T>,
+    loading: &Mutex<()>,
+    load: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<&'a T> {
+    let _one = loading.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(value) = held.get() {
+        return Ok(value);
     }
-    let asked = std::env::var("BRAIN_RERANK_WORKERS").ok();
-    let cores = thread::available_parallelism().map_or(1, NonZeroUsize::get);
-    let loaded = LocalReranker::load(workers(asked.as_deref(), cores))?;
-    Ok(LOCAL.get_or_init(|| loaded))
+    let value = load()?;
+    Ok(held.get_or_init(|| value))
 }
 
 /// `DEFAULT_WORKERS`, or the number `BRAIN_RERANK_WORKERS` asks for so it can be measured: one a
@@ -186,8 +198,8 @@ fn workers(asked: Option<&str>, cores: usize) -> usize {
         .clamp(1, cores.min(16))
 }
 
-fn tokenizer() -> anyhow::Result<Tokenizer> {
-    let mut tokenizer = Tokenizer::from_bytes(TOKENIZER)
+fn tokenizer(bytes: &[u8]) -> anyhow::Result<Tokenizer> {
+    let mut tokenizer = Tokenizer::from_bytes(bytes)
         .map_err(|e| anyhow!("reading the reranker's tokenizer: {e}"))?;
     tokenizer
         .with_truncation(Some(TruncationParams {
@@ -247,6 +259,7 @@ fn score_pair(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Barrier;
     use std::sync::mpsc::{Receiver, channel};
     use std::time::Duration;
 
@@ -354,6 +367,48 @@ mod tests {
     }
 
     #[test]
+    fn passages_no_thread_scored_are_an_error() {
+        let pool = pool(0, |_| Some(1.0));
+        assert!(pool.score("q", &passages(&["a"])).is_err());
+    }
+
+    #[test]
+    fn first_calls_at_once_load_once() {
+        let (held, loading) = (OnceLock::new(), Mutex::new(()));
+        let loads = AtomicUsize::new(0);
+        let start = Barrier::new(2);
+        thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    start.wait();
+                    once(&held, &loading, || {
+                        // Long enough for the other caller to get here if nothing stops it.
+                        thread::sleep(Duration::from_millis(200));
+                        Ok(loads.fetch_add(1, Ordering::Relaxed))
+                    })
+                    .unwrap();
+                });
+            }
+        });
+        assert_eq!(loads.into_inner(), 1);
+    }
+
+    #[test]
+    fn a_tokenizer_file_that_pads_does_not_pad_a_pair() {
+        let mut file: serde_json::Value = serde_json::from_slice(TOKENIZER).unwrap();
+        file["padding"] = serde_json::json!({
+            "strategy": { "Fixed": 64 },
+            "direction": "Right",
+            "pad_to_multiple_of": null,
+            "pad_id": 0,
+            "pad_type_id": 0,
+            "pad_token": "[PAD]"
+        });
+        let tokenizer = tokenizer(&serde_json::to_vec(&file).unwrap()).unwrap();
+        assert!(tokenizer.encode(("q", "a"), true).unwrap().len() < 64);
+    }
+
+    #[test]
     fn the_threads_are_the_default_or_those_asked_for_and_never_past_the_cores() {
         assert_eq!(workers(None, 64), DEFAULT_WORKERS);
         assert_eq!(workers(None, 2), 2);
@@ -388,7 +443,7 @@ mod tests {
     fn a_session_scores_on_the_thread_that_runs_it() {
         embed::runtime().expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
         let mut session = session(&PrepackedWeights::new()).unwrap();
-        let tokenizer = tokenizer().unwrap();
+        let tokenizer = tokenizer(TOKENIZER).unwrap();
         let long = "Prune the orchard in July, while the trees are dormant. ".repeat(60);
         let mut score = || {
             score_pair(
