@@ -877,13 +877,17 @@ pub(crate) fn fenced<T>(
     // A token in the mark's place reads as incomplete, and any later change to a fence takes it
     // away, so the mark is never put back over one.
     let token = Uuid::now_v7().to_string();
-    let mine = cache.as_ref().is_some_and(|c| {
-        c.execute(
-            "UPDATE fence_meta SET value = ?2 WHERE key = ?1 AND value = '1'",
-            [MARK, &token],
-        )
-        .is_ok_and(|changed| changed > 0)
-    });
+    // A copy already owed has work waiting that this change did not do, so it neither takes the
+    // mark nor clears the note.
+    let owed = mirror_owed(data);
+    let mine = !owed
+        && cache.as_ref().is_some_and(|c| {
+            c.execute(
+                "UPDATE fence_meta SET value = ?2 WHERE key = ?1 AND value = '1'",
+                [MARK, &token],
+            )
+            .is_ok_and(|changed| changed > 0)
+        });
     owe_mirror(data);
     let out = change(&tx)?;
     tx.commit()?;
@@ -899,7 +903,9 @@ pub(crate) fn fenced<T>(
                         [MARK, &token],
                     )?;
                 }
-                mirror_written(data);
+                if !owed {
+                    mirror_written(data);
+                }
                 Ok(())
             });
         if let Err(e) = copied {
