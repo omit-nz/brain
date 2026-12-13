@@ -239,7 +239,7 @@ fn unquote(path: &str) -> String {
 fn replacements(name: &str, args: &Value) -> Option<Vec<(String, String)>> {
     let pair = |v: &Value| {
         let target = text_arg(v, &["Target", "TargetContent"]).unwrap_or_default();
-        let replacement = text_arg(v, &["Replacement", "ReplacementContent"])?;
+        let replacement = text_arg(v, &["Replacement", "ReplacementContent"]).unwrap_or_default();
         Some((target, replacement))
     };
     let many = |key: &str| -> Option<Vec<(String, String)>> {
@@ -297,13 +297,17 @@ fn occurrences<'a>(text: &'a str, replacement: &'a str) -> Vec<Vec<&'a str>> {
     let mut found: Vec<Vec<&str>> = Vec::new();
     let mut taken = 0;
     for (at, words) in text.match_indices(core) {
-        // Another match on a line already taken is the same place.
-        if at < taken {
+        // A match that ends on a line already taken is the same place.
+        if at + words.len() <= taken {
             continue;
         }
         let (start, end) = span(at, words.len());
         taken = end;
-        found.push(own(&text[start..end]));
+        let place = own(&text[start..end]);
+        if found.contains(&place) {
+            continue;
+        }
+        found.push(place);
         if found.len() > PLACES {
             let last = text.rfind(core).unwrap_or(at);
             let (start, end) = span(last, core.len());
@@ -560,8 +564,12 @@ pub fn drain_staged(
     let mut gone = Vec::new();
     for (hash, file) in files {
         let bytes = std::fs::read(&file).ok();
-        gone.push((file, bytes.clone()));
-        let Some(staged) = bytes.and_then(|b| serde_json::from_slice::<Staged>(&b).ok()) else {
+        let mut unsaid = false;
+        let staged = bytes
+            .as_deref()
+            .and_then(|b| serde_json::from_slice::<Staged>(b).ok());
+        let Some(staged) = staged else {
+            gone.push((file, bytes));
             continue;
         };
         let candidates = notes.get(&hash).map(Vec::as_slice).unwrap_or_default();
@@ -580,10 +588,16 @@ pub fn drain_staged(
                 continue;
             }
             let note = message(rel, &found, today, "edit_file or replace_file_content");
-            size += note.len();
-            if size <= LISTED_BYTES || said.is_empty() {
+            if size + note.len() <= LISTED_BYTES || said.is_empty() {
+                size += note.len();
                 said.push(note);
+            } else {
+                unsaid = true;
             }
+        }
+        // A file whose words did not fit stays for the next step.
+        if !unsaid {
+            gone.push((file, bytes));
         }
     }
     Ok(((!said.is_empty()).then(|| said.join("\n\n")), gone))
@@ -592,6 +606,20 @@ pub fn drain_staged(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_match_that_starts_on_a_taken_line_but_ends_past_it_is_its_own_place() {
+        let places = occurrences("p\nq p\nq", "p\nq");
+        assert_eq!(places, vec![vec!["p", "q p"], vec!["q p", "q"]]);
+    }
+
+    #[test]
+    fn four_places_are_all_found_a_fifth_takes_the_last_and_a_repeated_line_is_one() {
+        let lines = |n: usize| (0..n).map(|i| format!("a{i} w\n")).collect::<String>();
+        assert_eq!(occurrences(&lines(4), "w").len(), 4);
+        assert_eq!(occurrences(&lines(5), "w"), vec![vec!["a4 w"]]);
+        assert_eq!(occurrences(&"a w\n".repeat(9), "w").len(), 1);
+    }
 
     #[test]
     fn rel_hash_folds_case_and_unicode_normalization_forms() {

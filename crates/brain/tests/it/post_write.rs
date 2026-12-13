@@ -929,6 +929,55 @@ mod antigravity {
     }
 
     #[test]
+    fn four_identical_legacy_lines_are_one_place_and_do_not_hide_the_real_edit() {
+        let h = agy("dashes = true");
+        let twins = format!("e {EM} x\n").repeat(4);
+        let now = format!("{NOTE}pre e {EM} x post\n{twins}");
+        edit_file(&h, "n.md", &now, "pre e x post", &format!("e {EM} x"));
+        let said = next(&h);
+        assert!(said.contains("line 5"), "{said}");
+    }
+
+    #[test]
+    fn notes_that_do_not_fit_one_step_are_said_at_the_next_not_lost() {
+        let h = agy("dashes = true");
+        let line = format!("{EM} {}\n", "w".repeat(150));
+        let body = line.repeat(12);
+        for i in 0..12 {
+            edit_file(
+                &h,
+                &format!("n{i}.md"),
+                &format!("{NOTE}{body}"),
+                "t",
+                &body,
+            );
+        }
+        let mut all = String::new();
+        for _ in 0..12 {
+            all += &next(&h);
+        }
+        for i in 0..12 {
+            assert!(all.contains(&format!("n{i}.md")), "n{i}.md lost: {all}");
+        }
+    }
+
+    #[test]
+    fn a_chunk_with_no_replacement_does_not_drop_its_sibling() {
+        let h = agy("dashes = true");
+        let path = h.vault.path().join("n.md");
+        h.put("n.md", &format!("{NOTE}a {EM} b\n"));
+        let edits =
+            json!([{"Target": "gone"}, {"Target": "x", "Replacement": format!("a {EM} b")}]);
+        tool(
+            &h,
+            "edit_file",
+            json!({"Path": path, "Edits": edits}),
+            json!({}),
+        );
+        assert!(next(&h).contains("line 5"));
+    }
+
+    #[test]
     fn a_reword_that_keeps_its_dash_is_quiet_even_with_a_twin_before_it() {
         let h = agy("dashes = true");
         let now = format!("{NOTE}foo {EM} baz legacy\nmore\nfoo {EM} baz\n");
