@@ -558,19 +558,33 @@ fn fold_child() {
 }
 
 fn child(program: &mut Command, f: &Fixture) -> std::process::Output {
+    child_of(program, "fold_child", f)
+}
+
+fn child_of(program: &mut Command, test: &str, f: &Fixture) -> std::process::Output {
     program
-        .args(["fold::fold_child", "--exact", "--ignored", "--nocapture"])
+        .args([
+            &format!("fold::{test}"),
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
         .env("BRAIN_TEST_DATA", f.data.path())
+        .env("BRAIN_TEST_VAULT", f.vault.path())
         .output()
         .unwrap()
 }
 
 /// Runs the fold in a child that `point` stops.
 fn cut(f: &Fixture, point: &str) {
-    let out = child(
-        Command::new(std::env::current_exe().unwrap()).env("BRAIN_TEST_ABORT_AT", point),
-        f,
-    );
+    cut_at(f, "fold_child", point);
+}
+
+/// Runs `test`, a child of this file, and stops it at `point`.
+fn cut_at(f: &Fixture, test: &str, point: &str) {
+    let mut program = Command::new(std::env::current_exe().unwrap());
+    program.env("BRAIN_TEST_ABORT_AT", point);
+    let out = child_of(&mut program, test, f);
     assert!(
         !out.status.success(),
         "the child was meant to abort at {point}"
@@ -2114,5 +2128,1916 @@ fn a_stub_read_before_the_upgrade_finished_is_a_lost_brain_db() {
     assert_eq!(
         column(&brain, "SELECT key FROM meta WHERE key = 'restored.gap'"),
         ["restored.gap"]
+    );
+}
+
+// The stubs: what a release before `brain.db` finds under its names once they are folded.
+
+/// Every name such a release kept a database under.
+const NAMES: [&str; 6] = [
+    "store.db",
+    "hours.db",
+    "transcripts.db",
+    "activity.db",
+    "verdicts.db",
+    "index-2.db",
+];
+
+// brain-index cannot depend on brain-reflex, so its steps are read from where it keeps them.
+const LEGACY_VERDICTS: &db::Migrations = &db::Migrations {
+    namespace: "verdicts",
+    steps: &[(
+        "0001_verdicts",
+        include_str!("../../../brain-reflex/migrations/0001_verdicts.sql"),
+    )],
+};
+const CACHE_VERDICTS: &db::Migrations = &db::Migrations {
+    namespace: "verdicts",
+    steps: &[(
+        "0001_verdicts_cache",
+        include_str!("../../../brain-reflex/migrations/cache_verdicts/0001_verdicts_cache.sql"),
+    )],
+};
+const VERDICTS: Legacy<'static> = Legacy {
+    file: "verdicts.db",
+    steps: LEGACY_VERDICTS,
+    copies: None,
+    made: None,
+    tables: &[
+        ("reflex_meta", "meta"),
+        ("reflex_verdicts", "verdicts"),
+        ("reflex_verdict_sources", "verdict_sources"),
+        ("reflex_picks", "picks"),
+    ],
+};
+
+/// What `brain_reflex::carry` does: every verdict of a cache being replaced, into its rebuild.
+fn carry_verdicts(from: &Connection, to: &Connection) -> anyhow::Result<()> {
+    if !db::has_table(from, "reflex_verdicts")? {
+        return Ok(());
+    }
+    for table in ["reflex_verdicts", "reflex_verdict_sources", "reflex_picks"] {
+        let mut read = from.prepare(&format!("SELECT * FROM {table}"))?;
+        let n = read.column_count();
+        let slots = vec!["?"; n].join(", ");
+        let mut rows = read.query([])?;
+        while let Some(row) = rows.next()? {
+            let values: Vec<rusqlite::types::Value> =
+                (0..n).map(|i| row.get(i)).collect::<Result<_, _>>()?;
+            to.execute(
+                &format!("INSERT INTO {table} VALUES ({slots})"),
+                rusqlite::params_from_iter(values),
+            )?;
+        }
+    }
+    // And the numbers it has given out, of rows it no longer holds too.
+    let counted = "SELECT seq FROM sqlite_sequence WHERE name = 'reflex_verdicts'";
+    if let Ok(seq) = from.query_row(counted, [], |r| r.get::<_, i64>(0)) {
+        to.execute(
+            "UPDATE sqlite_sequence SET seq = ?1 WHERE name = 'reflex_verdicts'",
+            [seq],
+        )?;
+    }
+    Ok(())
+}
+
+fn stage_b(data: &Path, vault: &brain_note::Vault) -> anyhow::Result<()> {
+    let carry: &upgrade::Carry = &carry_verdicts;
+    fold::cache(
+        data,
+        vault,
+        now(),
+        &[upgrade::ExtraFold {
+            migrations: CACHE_VERDICTS,
+            carry_on_rebuild: Some(carry),
+            legacy: Some(VERDICTS),
+        }],
+    )
+}
+
+fn retired(data: &Path) -> anyhow::Result<bool> {
+    let held = run_at(data)?;
+    fold::retire(data, held, now())
+}
+
+/// Stage A and the stubs, as a writer's start runs them, with every name done.
+fn upgrade_all(f: &Fixture) {
+    assert!(retired(f.data.path()).unwrap(), "a name is left");
+}
+
+/// A `verdicts.db` as brain 0.9.0 left it, with a labelled verdict, a pick and a source, and the
+/// top number given out since purged.
+fn old_verdicts(f: &Fixture) -> Connection {
+    let c = Connection::open(f.data.path().join("verdicts.db")).unwrap();
+    c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0")
+        .unwrap();
+    c.execute_batch(LEGACY_VERDICTS.steps[0].1).unwrap();
+    c.execute_batch(
+        "INSERT INTO meta VALUES ('schema_version', '1');
+         INSERT INTO meta VALUES ('kept', 'verdict meta');
+         INSERT INTO verdicts(id, reflex, version, backend, point, at, input_text, fired,
+                              confidence, reason, acted, latency_ms, label)
+         VALUES (1, 'nudge', 1, 'rule', 'prompt', 1, 'the old hook text', 1, 0.5, 'why', 1, 2,
+                 'right'),
+                (2, 'nudge', 1, 'rule', 'prompt', 2, 'purged later', 0, 0.5, 'why', 0, 2, NULL);
+         DELETE FROM verdicts WHERE id = 2;
+         INSERT INTO verdict_sources VALUES (1, 'note:n1');
+         INSERT INTO picks VALUES (1, 0, 'k', 0.9, 'old pick text', 1, 'wrong');",
+    )
+    .unwrap();
+    c
+}
+
+/// An `index-2.db`: a `cache.db` under its old name, holding `rows`.
+fn old_index(f: &Fixture, rows: &str) {
+    let path = f.data.path().join("index-2.db");
+    let c = db::open(&path, db::INDEX_MIGRATIONS, db::Durability::Normal).unwrap();
+    c.execute_batch(rows).unwrap();
+}
+
+/// What was said, as `transcripts.db` kept it: one exchange of `session` in `cwd`.
+fn said(c: &Connection, uuid: &str, session: &str, cwd: &str, text: &str) {
+    let at = now().as_millisecond();
+    c.execute(
+        "INSERT INTO exchanges(uuid, session, cwd, at, until, agent, text, title)
+         VALUES (?1, ?2, ?3, ?4, ?4, 0, ?5, ?5)",
+        rusqlite::params![uuid, session, cwd, at, text],
+    )
+    .unwrap();
+    let id = c.last_insert_rowid();
+    c.execute(
+        "INSERT INTO records VALUES (?1, ?2, 1)",
+        rusqlite::params![id, uuid],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO seen VALUES (?1, ?2)",
+        rusqlite::params![id, session],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT OR REPLACE INTO titles VALUES (?1, ?2, 2)",
+        [session, &format!("title of {session}")],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT OR REPLACE INTO reads VALUES (?1, 1, 2, 0)",
+        [format!("{session}.jsonl")],
+    )
+    .unwrap();
+}
+
+/// Each name's database as an old release left it, with rows in every table it has.
+fn everything_old(f: &Fixture) {
+    all_old(f);
+    let transcripts = open(&f.data.path().join("transcripts.db"));
+    said(&transcripts, "u1", "s1", "/work/a", "the quokka said once");
+    drop(transcripts);
+    drop(old_verdicts(f));
+    old_index(
+        f,
+        "INSERT INTO notes(note, path, hash, size, mtime_ns, title, tags, kind, place, disclosure,
+                           text_hash)
+         VALUES ('n1', 'a.md', x'00', 1, 1, 't', '', 'knowledge', 'kept', 'shared', x'00');
+         INSERT INTO notes_content VALUES (1, 't', '', 'an indexed narwhal');
+         INSERT INTO links VALUES (1, 'b');
+         INSERT INTO vectors VALUES ('m', 1, x'00', x'00', '2026-01-01');
+         INSERT INTO skipped VALUES ('c.md', 'why');",
+    );
+}
+
+/// The schema of the database at `path`, and every row but what SQLite keeps for itself.
+fn everything(path: &Path) -> Vec<String> {
+    let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let mut out = dump(
+        &c,
+        "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite%'",
+    );
+    for table in column(
+        &c,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%'
+         ORDER BY name",
+    ) {
+        out.push(table.clone());
+        out.extend(dump(&c, &format!("SELECT * FROM \"{table}\"")));
+    }
+    out
+}
+
+fn is_stub(path: &Path) -> bool {
+    let Ok(c) = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    else {
+        return false;
+    };
+    column(
+        &c,
+        "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite%' AND type != 'trigger'",
+    ) == ["meta"]
+        && column(&c, "SELECT key || '=' || value FROM meta") == ["schema_version=999"]
+}
+
+fn newest_copy(f: &Fixture, file: &str) -> Option<PathBuf> {
+    names(&archive(f))
+        .iter()
+        .filter_map(|n| n.strip_prefix(&format!("{file}."))?.parse::<u64>().ok())
+        .max()
+        .map(|n| archive(f).join(format!("{file}.{n}")))
+}
+
+/// Every file under `dir`, logs too, that holds `needle`.
+fn holding(dir: &Path, needle: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(holding(&path, needle));
+        } else if fs::read(&path)
+            .unwrap()
+            .windows(needle.len())
+            .any(|w| w == needle.as_bytes())
+        {
+            out.push(path);
+        }
+    }
+    out
+}
+
+fn notice(f: &Fixture, kind: &str) -> Vec<String> {
+    column(
+        &brain_db(f),
+        &format!("SELECT value FROM meta WHERE key = 'notice.{kind}'"),
+    )
+}
+
+/// The way back, as written: over each stub its newest copy, and every other stub gone.
+fn go_back(f: &Fixture) {
+    for name in NAMES {
+        let path = f.data.path().join(name);
+        if !is_stub(&path) {
+            continue;
+        }
+        remove_db(&path);
+        if let Some(copy) = newest_copy(f, name) {
+            fs::copy(copy, &path).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_stub_of_a_file_with_foreign_keys_and_full_text_is_written() {
+    let f = Fixture::new();
+    everything_old(&f);
+    open(&f.data.path().join("verdicts.db"))
+        .execute_batch("CREATE VIEW shown AS SELECT input_text FROM verdicts")
+        .unwrap();
+    for name in NAMES {
+        assert!(!is_stub(&f.data.path().join(name)), "{name}");
+    }
+    let was: Vec<Vec<String>> = NAMES
+        .iter()
+        .map(|n| everything(&f.data.path().join(n)))
+        .collect();
+
+    upgrade_all(&f);
+
+    for (name, was) in NAMES.iter().zip(was) {
+        assert!(is_stub(&f.data.path().join(name)), "{name}");
+        let copy = newest_copy(&f, name).unwrap_or_else(|| panic!("{name} has no copy"));
+        assert_eq!(everything(&copy), was, "{name}");
+    }
+}
+
+#[test]
+fn an_old_release_refuses_every_stub() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    upgrade_all(&f);
+    let releases: [(&str, &db::Migrations); 6] = [
+        ("store.db", store::LEGACY_STORE_MIGRATIONS),
+        ("hours.db", LEGACY_HOURS),
+        ("transcripts.db", sessions::LEGACY_SESSIONS_MIGRATIONS),
+        ("activity.db", activity::LEGACY_ACTIVITY_MIGRATIONS),
+        ("verdicts.db", LEGACY_VERDICTS),
+        ("index-2.db", db::INDEX_MIGRATIONS),
+    ];
+    let newer = |err: anyhow::Error, what: &str| {
+        assert!(err.downcast_ref::<db::Newer>().is_some(), "{what}: {err:#}");
+    };
+    for (name, steps) in releases {
+        let path = f.data.path().join(name);
+        assert!(is_stub(&path), "{name}");
+        newer(
+            db::open(&path, steps, db::Durability::Full).expect_err(name),
+            &format!("{name} open"),
+        );
+        newer(
+            db::open_current(&path, steps, db::Durability::Full, Duration::ZERO).expect_err(name),
+            &format!("{name} open_current"),
+        );
+        let conn = db::open_memory().unwrap();
+        newer(
+            db::attach(&conn, &path, "old", steps).expect_err(name),
+            &format!("{name} attach"),
+        );
+        assert!(is_stub(&path), "{name}: changed by a refused open");
+    }
+}
+
+#[test]
+fn an_old_connection_held_open_cannot_write_after_the_stub() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    let was = old(&f, "hours.db", 1);
+    let mut prepared = was
+        .prepare("INSERT INTO clients VALUES ('c9', 'Late Client', 1)")
+        .unwrap();
+
+    upgrade_all(&f);
+
+    prepared.execute([]).unwrap_err();
+    was.execute("INSERT INTO clients VALUES ('c8', 'Later', 1)", [])
+        .unwrap_err();
+    for sql in [
+        "INSERT INTO meta VALUES ('k', 'v')",
+        "UPDATE meta SET value = '1'",
+        "DELETE FROM meta",
+        "INSERT OR REPLACE INTO meta VALUES ('schema_version', '1')",
+    ] {
+        let err = was.execute(sql, []).unwrap_err().to_string();
+        assert!(err.contains("update brain"), "{sql}: {err}");
+    }
+    assert!(is_stub(&f.data.path().join("hours.db")));
+}
+
+#[test]
+fn an_absent_name_gets_a_stub() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    // What a log left beside a name with no file would be read into the new one as.
+    let other = Fixture::new();
+    let kept = old(&other, "activity.db", 5);
+    fs::copy(
+        other.data.path().join("activity.db-wal"),
+        f.data.path().join("activity.db-wal"),
+    )
+    .unwrap();
+    drop(kept);
+
+    upgrade_all(&f);
+
+    for name in NAMES {
+        assert!(is_stub(&f.data.path().join(name)), "{name}");
+        assert_eq!(
+            newest_copy(&f, name).is_some(),
+            name == "store.db",
+            "{name}"
+        );
+    }
+    assert!(
+        !names(f.data.path()).iter().any(|n| n.contains(".building")),
+        "{:?}",
+        names(f.data.path())
+    );
+}
+
+#[test]
+fn a_fresh_install_gets_no_stub() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    upgrade::ready(f.data.path(), &f.vault(), now()).unwrap();
+    let was = names(f.data.path());
+
+    upgrade_all(&f);
+
+    assert_eq!(names(f.data.path()), was);
+}
+
+/// Stage A does not copy it, having no count of steps in it, so its stub must.
+#[test]
+fn a_file_with_no_schema_version_is_copied_before_it_is_stubbed() {
+    for sql in [
+        "CREATE TABLE other(x); INSERT INTO other VALUES ('only here')",
+        "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         INSERT INTO meta VALUES ('note', 'only here')",
+    ] {
+        let f = Fixture::new();
+        drop(old(&f, "store.db", 3));
+        let path = f.data.path().join("activity.db");
+        open(&path).execute_batch(sql).unwrap();
+        fs::write(f.data.path().join("hours.db"), b"").unwrap();
+        let was = everything(&path);
+
+        upgrade_all(&f);
+
+        assert!(is_stub(&path), "{sql}");
+        assert_eq!(everything(&newest_copy(&f, "activity.db").unwrap()), was);
+        // A file with no table holds nothing to keep.
+        assert!(is_stub(&f.data.path().join("hours.db")), "{sql}");
+        assert_eq!(newest_copy(&f, "hours.db"), None, "{sql}");
+    }
+}
+
+fn len(path: PathBuf) -> u64 {
+    fs::metadata(path).map_or(0, |m| m.len())
+}
+
+/// A stub and its log as small as a stub is.
+fn small(f: &Fixture, name: &str) -> bool {
+    len(f.data.path().join(name)) <= 64 * 1024
+        && len(f.data.path().join(format!("{name}-wal"))) == 0
+}
+
+/// A few megabytes of rows in `activity.db`.
+fn big_activity(f: &Fixture) {
+    let c = old(f, "activity.db", 5);
+    c.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+         INSERT INTO gaps SELECT i, 't', 'mcp', hex(zeroblob(500)) || i, 'area', NULL FROM n;",
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_stub_is_under_64_kib() {
+    let f = Fixture::new();
+    big_activity(&f);
+    drop(open(&f.data.path().join("activity.db")));
+    let held_open = open(&f.data.path().join("activity.db"));
+    assert!(
+        len(f.data.path().join("activity.db")) + len(f.data.path().join("activity.db-wal"))
+            > 2_000_000
+    );
+
+    upgrade_all(&f);
+
+    for name in NAMES {
+        assert!(small(&f, name), "{name}");
+    }
+    drop(held_open);
+}
+
+#[test]
+fn a_stub_and_its_wal_hold_no_byte_of_the_old_text() {
+    let f = Fixture::new();
+    everything_old(&f);
+    // Open throughout, as an old release would be, so the logs stay where they are.
+    let held_open: Vec<Connection> = NAMES
+        .iter()
+        .map(|n| {
+            let c = open(&f.data.path().join(n));
+            column(&c, "SELECT name FROM sqlite_master");
+            c
+        })
+        .collect();
+    let needles = [
+        "quokka",
+        "narwhal",
+        "the old hook text",
+        "Client One",
+        "Person One",
+    ];
+    for needle in needles {
+        assert!(!holding(f.data.path(), needle).is_empty(), "{needle}");
+    }
+
+    upgrade_all(&f);
+
+    for name in NAMES {
+        for end in ["", "-wal"] {
+            let bytes = fs::read(f.data.path().join(format!("{name}{end}"))).unwrap_or_default();
+            for needle in needles {
+                assert!(
+                    !bytes.windows(needle.len()).any(|w| w == needle.as_bytes()),
+                    "{name}{end} holds {needle}"
+                );
+            }
+        }
+    }
+    drop(held_open);
+}
+
+#[test]
+fn a_busy_checkpoint_is_repeated_at_the_next_start() {
+    let f = Fixture::new();
+    big_activity(&f);
+    let reader = open(&f.data.path().join("activity.db"));
+    let held = run(&f);
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM gaps")
+        .unwrap();
+    column(&reader, "SELECT query FROM gaps WHERE id = 1");
+
+    assert!(fold::retire(f.data.path(), held, now()).unwrap());
+
+    assert!(is_stub(&f.data.path().join("activity.db")));
+    assert!(!small(&f, "activity.db"), "the reader did not hold the log");
+    reader.execute_batch("ROLLBACK").unwrap();
+
+    upgrade_all(&f);
+
+    assert!(small(&f, "activity.db"));
+    let bytes = fs::read(f.data.path().join("activity.db")).unwrap();
+    assert!(!bytes.windows(3).any(|w| w == b"why"));
+}
+
+#[test]
+fn a_vacuum_that_fails_leaves_the_fold_done_and_is_repeated() {
+    let f = Fixture::new();
+    big_activity(&f);
+    cut_at(&f, "retire_child", "stubbed:activity.db");
+    let path = f.data.path().join("activity.db");
+    assert!(is_stub(&path) && !small(&f, "activity.db"));
+    let held = run(&f);
+    let writer = open(&path);
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    assert!(fold::retire(f.data.path(), held, now()).unwrap());
+
+    assert!(!small(&f, "activity.db"), "nothing kept the vacuum off");
+    drop(writer);
+    upgrade_all(&f);
+    assert!(small(&f, "activity.db"));
+}
+
+fn beside(f: &Fixture) {
+    for (dir, marker) in [
+        ("store-copies", "store.made"),
+        ("hours-copies", "hours.made"),
+    ] {
+        fs::create_dir_all(f.data.path().join(dir)).unwrap();
+        fs::write(f.data.path().join(marker), b"").unwrap();
+    }
+}
+
+/// A daily copy of hours holding one client.
+fn hours_copy(f: &Fixture, client: &str) {
+    let dir = f.data.path().join("hours-copies");
+    fs::create_dir_all(&dir).unwrap();
+    let c = Connection::open(dir.join("1.2026-01-01.db")).unwrap();
+    c.execute_batch(LEGACY_HOURS.steps[0].1).unwrap();
+    c.execute("INSERT INTO clients VALUES ('c1', ?1, 1)", [client])
+        .unwrap();
+}
+
+#[test]
+fn a_second_trip_forward_keeps_both_copy_folders() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    beside(&f);
+    hours_copy(&f, "First Client");
+
+    upgrade_all(&f);
+
+    let gone = ["store-copies", "store.made", "hours-copies", "hours.made"];
+    assert!(gone.iter().all(|n| !f.data.path().join(n).exists()));
+    assert!(gone.iter().all(|n| archive(&f).join(n).exists()));
+    write_made(&f);
+    go_back(&f);
+    beside(&f);
+    hours_copy(&f, "Second Client");
+
+    upgrade_all(&f);
+
+    assert!(gone.iter().all(|n| !f.data.path().join(n).exists()));
+    assert_eq!(
+        holding(&archive(&f).join("hours-copies"), "First Client").len(),
+        1
+    );
+    assert_eq!(
+        holding(&archive(&f).join("hours-copies.2"), "Second Client").len(),
+        1
+    );
+    assert!(archive(&f).join("store-copies.2").exists());
+    assert!(archive(&f).join("hours.made.2").exists() && archive(&f).join("store.made.2").exists());
+    // A later delete reaches both, and takes no marker for a store it cannot read.
+    let done = scrub::in_every_target(f.data.path(), |c| {
+        if db::has_table(c, "clients")? {
+            c.execute("DELETE FROM clients", [])
+        } else {
+            Ok(0)
+        }
+    })
+    .unwrap();
+    assert_eq!(done.skipped_unreadable, 0, "{:?}", done.warnings);
+    for name in ["First Client", "Second Client"] {
+        assert_eq!(holding(&archive(&f), name), Vec::<PathBuf>::new());
+    }
+}
+
+/// `brain.made` waits for `retire` to say every name is done, so it never says so with a daily
+/// copy of hours outside the archive, where no delete reaches it.
+#[test]
+fn a_stub_that_fails_leaves_the_copy_folders_where_they_were() {
+    let beside_names = ["store-copies", "store.made", "hours-copies", "hours.made"];
+    // A cache file another process is writing, after the truth files are stubbed.
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    drop(old_verdicts(&f));
+    beside(&f);
+    let writer = open(&f.data.path().join("verdicts.db"));
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let err = format!("{:#}", retired(f.data.path()).unwrap_err());
+
+    assert!(err.contains("verdicts.db"), "{err}");
+    assert!(beside_names.iter().all(|n| f.data.path().join(n).exists()));
+    assert!(beside_names.iter().all(|n| !archive(&f).join(n).exists()));
+    assert_eq!(newest_copy(&f, "verdicts.db"), None);
+    drop(writer);
+    upgrade_all(&f);
+    assert!(beside_names.iter().all(|n| archive(&f).join(n).exists()));
+
+    // A cache file whose commit a reader keeps off: its copy goes.
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    drop(old_verdicts(&f));
+    let reader = open(&f.data.path().join("verdicts.db"));
+    reader
+        .execute_batch("PRAGMA journal_mode = DELETE")
+        .unwrap();
+    let held = run(&f);
+    reader
+        .execute_batch("BEGIN; SELECT * FROM verdicts")
+        .unwrap();
+    column(&reader, "SELECT input_text FROM verdicts");
+
+    fold::retire(f.data.path(), held, now()).unwrap_err();
+
+    assert_eq!(newest_copy(&f, "verdicts.db"), None);
+    drop(reader);
+
+    // The same of one that is no release's record.
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    let reader = open(&f.data.path().join("verdicts.db"));
+    reader
+        .execute_batch("CREATE TABLE other(x); INSERT INTO other VALUES ('only here')")
+        .unwrap();
+    let held = run(&f);
+    reader.execute_batch("BEGIN").unwrap();
+    column(&reader, "SELECT x FROM other");
+
+    fold::retire(f.data.path(), held, now()).unwrap_err();
+
+    assert_eq!(newest_copy(&f, "verdicts.db"), None);
+    drop(reader);
+
+    // A held file whose commit a reader keeps off: the copies of it and of those not yet stubbed
+    // go, and the stubbed keep theirs.
+    let f = Fixture::new();
+    all_old(&f);
+    beside(&f);
+    let path = f.data.path().join("transcripts.db");
+    let reader = open(&path);
+    reader
+        .execute_batch("PRAGMA journal_mode = DELETE")
+        .unwrap();
+    let held = run(&f);
+    reader.execute_batch("BEGIN; SELECT * FROM skips").unwrap();
+    column(&reader, "SELECT folder FROM skips");
+
+    fold::retire(f.data.path(), held, now()).unwrap_err();
+
+    assert!(beside_names.iter().all(|n| f.data.path().join(n).exists()));
+    assert_eq!(
+        names(&archive(&f)),
+        ["hours.db.1", "store.db.1"],
+        "copies of files not stubbed stay"
+    );
+    assert!(is_stub(&f.data.path().join("store.db")));
+    assert!(!is_stub(&path) && !is_stub(&f.data.path().join("activity.db")));
+    drop(reader);
+    upgrade_all(&f);
+    assert_eq!(column(&brain_db(&f), "SELECT query FROM gaps"), ["why"]);
+}
+
+#[test]
+fn a_file_made_after_truth_holds_brain_made_and_is_folded_next_start() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    drop(old(&f, "activity.db", 5));
+    let held = run(&f);
+    // Open, so its rows stay in the log.
+    let made_since = old(&f, "hours.db", 1);
+    beside(&f);
+    let was = fs::read(f.data.path().join("hours.db")).unwrap();
+
+    assert!(!fold::retire(f.data.path(), held, now()).unwrap());
+
+    assert_eq!(fs::read(f.data.path().join("hours.db")).unwrap(), was);
+    drop(made_since);
+    assert!(!is_stub(&f.data.path().join("hours.db")));
+    assert_eq!(newest_copy(&f, "hours.db"), None);
+    assert!(f.data.path().join("hours-copies").exists());
+    assert!(is_stub(&f.data.path().join("store.db")));
+
+    upgrade_all(&f);
+
+    assert_eq!(
+        column(&brain_db(&f), "SELECT name FROM clients"),
+        ["Client One"]
+    );
+    assert!(!f.data.path().join("hours-copies").exists());
+}
+
+#[test]
+fn a_planted_tmp_or_upgrading_file_is_removed() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    upgrade_all(&f);
+    fs::create_dir_all(archive(&f).join("hours-copies")).unwrap();
+    let left = [
+        f.data.path().join("transcripts.db.upgrading"),
+        f.data.path().join("verdicts.db.upgrading-wal"),
+        f.data.path().join("brain.db.v1.tmp.999"),
+        archive(&f).join("verdicts.db.1.tmp.999"),
+        archive(&f)
+            .join("hours-copies")
+            .join("1.2026-01-01.db.tmp.999"),
+    ];
+    for path in &left {
+        fs::write(path, b"words of a session").unwrap();
+    }
+
+    assert!(fold::retire(f.data.path(), Held::default(), now()).unwrap());
+
+    for path in &left {
+        assert!(!path.exists(), "{}", path.display());
+    }
+}
+
+#[test]
+fn an_unreadable_file_is_never_stubbed_over() {
+    let garbage = "not a database ".repeat(400);
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    fs::write(f.data.path().join("verdicts.db"), &garbage).unwrap();
+    fs::write(f.data.path().join("index-2.db"), &garbage).unwrap();
+
+    upgrade_all(&f);
+
+    // Verdicts cannot be made again, so they are kept; the index can.
+    let aside = copies::set_aside(f.data.path(), "verdicts.db");
+    assert_eq!(aside.len(), 1);
+    assert_eq!(
+        fs::read(f.data.path().join(&aside[0])).unwrap(),
+        garbage.as_bytes()
+    );
+    assert_eq!(copies::set_aside(f.data.path(), "index-2.db"), [""; 0]);
+    assert!(is_stub(&f.data.path().join("verdicts.db")));
+    assert!(is_stub(&f.data.path().join("index-2.db")));
+    assert!(notice(&f, "legacy_unreadable")[0].contains("verdicts.db"));
+    assert!(
+        scrub::walk_sqlite_targets(f.data.path())
+            .iter()
+            .any(|(path, deletable)| path.ends_with(&aside[0]) && !deletable)
+    );
+
+    // A record that cannot be read is left for the next start's fold to set aside.
+    fs::remove_file(f.data.path().join("hours.db")).unwrap();
+    fs::write(f.data.path().join("hours.db"), &garbage).unwrap();
+    assert!(!fold::retire(f.data.path(), Held::default(), now()).unwrap());
+    assert_eq!(
+        fs::read(f.data.path().join("hours.db")).unwrap(),
+        garbage.as_bytes()
+    );
+}
+
+#[test]
+fn a_file_real_again_after_brain_made_is_copied_stubbed_and_named() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    drop(old(&f, "hours.db", 1));
+    upgrade_all(&f);
+    write_made(&f);
+    assert_eq!(notice(&f, "legacy_written"), [""; 0]);
+    go_back(&f);
+    open(&f.data.path().join("hours.db"))
+        .execute("INSERT INTO clients VALUES ('c2', 'Client Since', 1)", [])
+        .unwrap();
+
+    upgrade_all(&f);
+
+    assert!(is_stub(&f.data.path().join("hours.db")));
+    let said = notice(&f, "legacy_written");
+    assert!(
+        said[0].contains("hours.db") && said[0].contains("hours.db.2"),
+        "{said:?}"
+    );
+    assert!(!said[0].contains("store.db"), "not written since: {said:?}");
+    crate::make(f.data.path());
+    let unsaid = Index::open(f.data.path())
+        .unwrap()
+        .notices(store::Door::Status)
+        .unwrap();
+    assert_eq!(
+        unsaid.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
+        [store::LEGACY_WRITTEN]
+    );
+    assert_eq!(
+        column(&brain_db(&f), "SELECT name FROM clients"),
+        ["Client One"]
+    );
+    assert!(!holding(&archive(&f), "Client Since").is_empty());
+}
+
+/// A run cut after the rows are in `brain.db` meets the same files again, and no earlier
+/// release wrote them.
+#[test]
+fn a_cut_between_the_fold_and_the_stubs_names_nothing() {
+    for since in [false, true] {
+        let f = Fixture::new();
+        in_brain(&f.data.path().join(files::BRAIN), "SELECT 1");
+        write_made(&f);
+        drop(old(&f, "hours.db", 1));
+        drop(old(&f, "transcripts.db", 2));
+        cut(&f, "fold-committed");
+        if since {
+            said(
+                &open(&f.data.path().join("transcripts.db")),
+                "u2",
+                "s2",
+                "/work/b",
+                "said after the cut",
+            );
+        }
+
+        upgrade_all(&f);
+
+        let said = notice(&f, "legacy_written");
+        assert_eq!(said.len(), usize::from(since), "{since}: {said:?}");
+        if since {
+            assert!(said[0].contains("transcripts.db"), "{said:?}");
+            assert!(!said[0].contains("hours.db"), "{said:?}");
+        }
+    }
+}
+
+#[test]
+fn a_second_trip_back_gets_what_the_old_release_wrote() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    drop(old(&f, "activity.db", 5));
+    upgrade_all(&f);
+    assert!(is_stub(&f.data.path().join("activity.db")));
+    write_made(&f);
+    go_back(&f);
+    open(&f.data.path().join("activity.db"))
+        .execute("UPDATE gaps SET query = 'asked going back'", [])
+        .unwrap();
+    upgrade_all(&f);
+
+    go_back(&f);
+
+    assert_eq!(
+        column(
+            &open(&f.data.path().join("activity.db")),
+            "SELECT query FROM gaps"
+        ),
+        ["asked going back"]
+    );
+}
+
+#[test]
+fn an_old_release_run_after_the_upgrade_leaves_sharing_off() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    upgrade_all(&f);
+    write_made(&f);
+    brain_db(&f)
+        .execute("UPDATE vaults SET shared_folder = 'work'", [])
+        .unwrap();
+    assert!(is_stub(&f.data.path().join("store.db")));
+    go_back(&f);
+
+    upgrade_all(&f);
+
+    assert_eq!(shared(&brain_db(&f)), None);
+    assert!(is_stub(&f.data.path().join("store.db")));
+}
+
+/// A verdict is labelled by its number, and a purged number is not given out again.
+#[test]
+fn the_old_numbers_are_kept_where_the_cache_has_none() {
+    let f = Fixture::new();
+    old_store_here(&f);
+    old_words_and_verdicts(&f);
+    made(&f);
+
+    stage_b(f.data.path(), &f.vault()).unwrap();
+
+    let c = cache_db(&f);
+    assert_eq!(
+        column(&c, "SELECT input_text FROM reflex_verdicts WHERE id = 1"),
+        ["the old hook text"]
+    );
+    let seq: i64 = c
+        .query_row(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'reflex_verdicts'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(seq, 2);
+    // The second was said in a folder the file left out.
+    assert_eq!(
+        column(
+            &c,
+            "SELECT uuid FROM session_exchanges WHERE id IN (1, 2, 3) ORDER BY id"
+        ),
+        ["u1", "u3"]
+    );
+}
+
+/// Run only as a child of the crash tests.
+#[test]
+#[ignore]
+fn retire_child() {
+    let data = std::env::var_os("BRAIN_TEST_DATA").unwrap();
+    retired(Path::new(&data)).unwrap();
+}
+
+#[test]
+fn a_fold_cut_anywhere_leaves_each_file_original_or_stub_with_its_copy() {
+    // One name has no file, so its stub is built aside.
+    let setup = |f: &Fixture| {
+        everything_old(f);
+        remove_db(&f.data.path().join("activity.db"));
+    };
+    let points = NAMES
+        .iter()
+        .flat_map(|n| [format!("stub:{n}"), format!("stubbed:{n}")])
+        .chain(["stubs-done".to_string()]);
+    for point in points {
+        let f = Fixture::new();
+        setup(&f);
+        beside(&f);
+        let was: Vec<Option<Vec<String>>> = NAMES
+            .iter()
+            .map(|n| {
+                let path = f.data.path().join(n);
+                path.exists().then(|| everything(&path))
+            })
+            .collect();
+
+        cut_at(&f, "retire_child", &point);
+
+        for (name, was) in NAMES.iter().zip(&was) {
+            let path = f.data.path().join(name);
+            match was {
+                None => assert!(!path.exists() || is_stub(&path), "{point}: {name}"),
+                Some(was) if is_stub(&path) => {
+                    let copy = newest_copy(&f, name).unwrap_or_else(|| panic!("{point}: {name}"));
+                    assert_eq!(&everything(&copy), was, "{point}: {name}");
+                }
+                Some(was) => assert_eq!(&everything(&path), was, "{point}: {name}"),
+            }
+        }
+        if point != "stubs-done" {
+            assert!(f.data.path().join("hours-copies").exists(), "{point}");
+        }
+
+        upgrade_all(&f);
+
+        for name in NAMES {
+            assert!(is_stub(&f.data.path().join(name)), "{point}: {name}");
+        }
+        assert_eq!(folded(&f), ALL_FOLDED, "{point}");
+        assert_eq!(
+            column(&brain_db(&f), "SELECT name FROM clients"),
+            ["Client One"],
+            "{point}"
+        );
+        assert_eq!(notice(&f, "legacy_written"), [""; 0], "{point}");
+        assert!(!f.data.path().join("hours-copies").exists(), "{point}");
+        assert!(!f.data.path().join(files::BRAIN_MADE).exists(), "{point}");
+    }
+}
+
+// Stage B: `cache.db` from the copies.
+
+fn cache_db(f: &Fixture) -> Connection {
+    open(&f.data.path().join(files::CACHE))
+}
+
+fn legacy_folded(f: &Fixture) -> bool {
+    !column(
+        &brain_db(f),
+        "SELECT value FROM meta WHERE key = 'legacy_folded'",
+    )
+    .is_empty()
+}
+
+/// A 0.9.0 folder for the fixture's vault: its store's row names that folder.
+fn old_store_here(f: &Fixture) {
+    let c = old(f, "store.db", 3);
+    c.execute(
+        "UPDATE vaults SET path = ?1",
+        [f.vault().root.to_str().unwrap()],
+    )
+    .unwrap();
+    // A pass reads ids as the UUIDs they are, so the short ones of `ROWS` go.
+    c.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DELETE FROM person_facts; DELETE FROM person_names; DELETE FROM people;
+         DELETE FROM supersessions; DELETE FROM confirmed_words; DELETE FROM history;
+         DELETE FROM ids; DELETE FROM notes;
+         UPDATE vaults SET id = '0190a000-0000-7000-8000-000000000001';
+         UPDATE sources SET vault = '0190a000-0000-7000-8000-000000000001';",
+    )
+    .unwrap();
+}
+
+/// Stage A, the stubs, and `brain.made`, after which Stage B runs.
+fn made(f: &Fixture) {
+    upgrade_all(f);
+    write_made(f);
+}
+
+#[test]
+fn vectors_are_kept_not_made_again() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    f.put("b.md", "beta\n");
+    let other = Fixture {
+        vault: tempfile::tempdir().unwrap(),
+        data: tempfile::tempdir().unwrap(),
+    };
+    other.put("a.md", "alpha\n");
+    other.put("b.md", "beta\n");
+    let mut idx = other.index();
+    other.pass(&mut idx);
+    let embedded = idx
+        .embed_pending(&brain_index::HashEmbedder::new(8), 10, crate::today())
+        .unwrap();
+    drop(idx);
+    let model: String = open(&other.db())
+        .query_row("SELECT value FROM meta WHERE key = 'model'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let was = dump(&open(&other.db()), "SELECT * FROM vectors");
+    assert_eq!(was.len(), 2, "{embedded:?}");
+    fs::copy(other.db(), f.data.path().join("index-2.db")).unwrap();
+    old_store_here(&f);
+    made(&f);
+
+    stage_b(f.data.path(), &f.vault()).unwrap();
+
+    let cache = cache_db(&f);
+    assert_eq!(dump(&cache, "SELECT * FROM vectors"), was);
+    assert_eq!(
+        column(&cache, "SELECT path FROM notes ORDER BY path"),
+        ["a.md", "b.md"]
+    );
+    let pending: i64 = cache
+        .query_row("SELECT count(*) FROM notes WHERE embedded != 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(pending, 0);
+    assert_eq!(
+        column(&cache, "SELECT value FROM meta WHERE key = 'model'"),
+        [model]
+    );
+    assert!(legacy_folded(&f));
+    let daily = names(&f.data.path().join(files::BRAIN_COPIES));
+    assert_eq!(daily.len(), 1, "{daily:?}");
+    assert!(
+        !column(
+            &open(&f.data.path().join(files::BRAIN_COPIES).join(&daily[0])),
+            "SELECT value FROM meta WHERE key = 'legacy_folded'"
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn the_index_2_copy_goes_once_cache_db_is_sealed() {
+    let f = Fixture::new();
+    old_store_here(&f);
+    old_index(&f, "SELECT 1");
+    fs::create_dir(archive(&f)).unwrap();
+    fs::copy(
+        f.data.path().join("index-2.db"),
+        archive(&f).join("index-2.db.1"),
+    )
+    .unwrap();
+    made(&f);
+    let copies = |f: &Fixture| {
+        names(&archive(f))
+            .into_iter()
+            .filter(|n| n.starts_with("index-2.db"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(copies(&f), ["index-2.db.1", "index-2.db.2"]);
+    cut_at(&f, "stage_b_child", "index-built");
+    assert_eq!(copies(&f), ["index-2.db.1", "index-2.db.2"]);
+    assert!(!legacy_folded(&f));
+
+    stage_b(f.data.path(), &f.vault()).unwrap();
+
+    assert_eq!(copies(&f), [""; 0]);
+    assert!(newest_copy(&f, "store.db").is_some());
+}
+
+#[test]
+fn an_index_2_rebuilt_after_stage_b_is_removed() {
+    let f = Fixture::new();
+    old_store_here(&f);
+    made(&f);
+    stage_b(f.data.path(), &f.vault()).unwrap();
+    remove_db(&f.data.path().join("index-2.db"));
+    old_index(
+        &f,
+        "INSERT INTO skipped VALUES ('c.md', 'the text of a narwhal')",
+    );
+
+    upgrade_all(&f);
+
+    assert!(is_stub(&f.data.path().join("index-2.db")));
+    assert_eq!(newest_copy(&f, "index-2.db"), None);
+    assert_eq!(holding(f.data.path(), "narwhal"), Vec::<PathBuf>::new());
+}
+
+/// The words and verdicts the old files held, under the numbers a cache of its own gives.
+fn old_words_and_verdicts(f: &Fixture) {
+    let c = old(f, "transcripts.db", 2);
+    said(&c, "u1", "s1", "/work/a", "the quokka said once");
+    said(&c, "u2", "s2", "/work/shed", "a left out wombat");
+    said(&c, "u3", "s3", "/work/b", "the deleted numbat");
+    drop(c);
+    drop(old_verdicts(f));
+}
+
+fn matching(c: &Connection, word: &str) -> usize {
+    column(
+        c,
+        &format!(
+            "SELECT text FROM session_exchanges_fts WHERE session_exchanges_fts MATCH '{word}'"
+        ),
+    )
+    .len()
+}
+
+#[test]
+fn a_session_deleted_before_stage_b_is_not_folded() {
+    let f = Fixture::new();
+    old_store_here(&f);
+    old_words_and_verdicts(&f);
+    made(&f);
+    // As a delete leaves brain.db when there is no cache.db to take the words from.
+    brain_db(&f)
+        .execute(
+            "INSERT INTO session_tombstones(kind, value, made) VALUES ('session', 's3', 1)",
+            [],
+        )
+        .unwrap();
+    cut_at(&f, "stage_b_child", "legacy-added");
+    let building = f.data.path().join(files::building(files::CACHE));
+    for (word, there) in [("quokka", true), ("wombat", false), ("numbat", false)] {
+        let bytes = fs::read(&building).unwrap();
+        let log = fs::read(format!("{}-wal", building.display())).unwrap_or_default();
+        let held = |b: &[u8]| b.windows(word.len()).any(|w| w == word.as_bytes());
+        assert_eq!(held(&bytes) || held(&log), there, "{word}");
+    }
+
+    stage_b(f.data.path(), &f.vault()).unwrap();
+
+    let cache = cache_db(&f);
+    assert_eq!(column(&cache, "SELECT uuid FROM session_exchanges"), ["u1"]);
+    for (word, found) in [("quokka", 1), ("wombat", 0), ("numbat", 0)] {
+        assert_eq!(matching(&cache, word), found, "{word}");
+    }
+    assert_eq!(column(&cache, "SELECT record FROM session_records"), ["u1"]);
+    assert_eq!(column(&cache, "SELECT session FROM session_seen"), ["s1"]);
+    assert_eq!(
+        column(&cache, "SELECT title FROM session_titles"),
+        ["title of s1"]
+    );
+    assert_eq!(
+        column(&cache, "SELECT file FROM session_reads ORDER BY file"),
+        ["s1.jsonl", "s2.jsonl", "s3.jsonl"]
+    );
+    assert_eq!(
+        column(
+            &cache,
+            "SELECT value FROM fence_meta WHERE key = 'fence_mirror_complete'"
+        ),
+        ["1"]
+    );
+}
+
+#[test]
+fn stage_b_keeps_what_hooks_wrote_to_cache_db_before_it() {
+    let f = Fixture::new();
+    old_store_here(&f);
+    old_words_and_verdicts(&f);
+    // The new hook's reflex, backend and session, which no key makes one of.
+    open(&f.data.path().join("verdicts.db"))
+        .execute_batch("UPDATE verdicts SET session = 's1'")
+        .unwrap();
+    made(&f);
+    let cache = f.data.path().join(files::CACHE);
+    for steps in [
+        db::INDEX_MIGRATIONS,
+        sessions::CACHE_SESSIONS_MIGRATIONS,
+        CACHE_VERDICTS,
+    ] {
+        drop(db::open(&cache, steps, db::Durability::Normal).unwrap());
+    }
+    open(&cache)
+        .execute_batch(
+            "INSERT INTO reflex_verdicts(reflex, version, backend, point, at, session,
+                                         input_text, fired, confidence, reason, acted, latency_ms)
+             VALUES ('nudge', 1, 'rule', 'prompt', 9, 's1', 'a new hook', 1, 0.5, 'why', 1, 2);
+             -- Seven given out, and six since purged.
+             UPDATE sqlite_sequence SET seq = 7 WHERE name = 'reflex_verdicts';
+             INSERT INTO reflex_picks VALUES (1, 0, 'k', 0.9, 'new pick text', 1, NULL);
+             INSERT INTO reflex_verdict_sources VALUES (1, 'note:n2');
+             INSERT INTO session_exchanges(uuid, session, at, until, agent, text)
+             VALUES ('h1', 's9', 9, 9, 0, 'a new dingo'),
+                    ('u1', 's1', 9, 9, 0, 'the newer words of u1');
+             INSERT INTO session_exchanges(uuid, session, at, until, agent, text)
+             VALUES ('h2', 'deleted', 9, 9, 0, 'a fenced echidna');
+             INSERT INTO session_records SELECT id, uuid, 1 FROM session_exchanges;",
+        )
+        .unwrap();
+    brain_db(&f)
+        .execute(
+            "INSERT INTO session_tombstones(kind, value, made) VALUES ('session', 'deleted', 1)",
+            [],
+        )
+        .unwrap();
+
+    stage_b(f.data.path(), &f.vault()).unwrap();
+
+    let c = cache_db(&f);
+    assert_eq!(
+        column(
+            &c,
+            "SELECT v.input_text || '/' || p.text || '/' || s.source || '/' ||
+                    ifnull(v.label, '-') || '/' || ifnull(p.label, '-')
+             FROM reflex_verdicts v
+             JOIN reflex_picks p ON p.verdict_id = v.id
+             JOIN reflex_verdict_sources s ON s.verdict_id = v.id
+             ORDER BY v.id"
+        ),
+        [
+            "a new hook/new pick text/note:n2/-/-",
+            "the old hook text/old pick text/note:n1/right/wrong"
+        ]
+    );
+    // The old row moves above every number this file has given out, and the number the old file
+    // purged moves with it.
+    assert_eq!(
+        column(&c, "SELECT '' || id FROM reflex_verdicts ORDER BY id"),
+        ["1", "8"]
+    );
+    let seq: i64 = c
+        .query_row(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'reflex_verdicts'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(seq, 9);
+    assert_eq!(
+        column(&c, "SELECT value FROM reflex_meta WHERE key = 'kept'"),
+        ["verdict meta"]
+    );
+    assert_eq!(
+        column(
+            &c,
+            "SELECT uuid || ': ' || text FROM session_exchanges ORDER BY uuid"
+        ),
+        [
+            "h1: a new dingo",
+            "u1: the newer words of u1",
+            "u3: the deleted numbat"
+        ]
+    );
+    assert_eq!(
+        column(
+            &c,
+            "SELECT e.uuid || '=' || r.record FROM session_records r
+             JOIN session_exchanges e ON e.id = r.exchange ORDER BY 1"
+        ),
+        ["h1=h1", "u1=u1", "u3=u3"]
+    );
+    assert_eq!(matching(&c, "numbat"), 1);
+    assert_eq!(matching(&c, "dingo"), 1);
+    assert_eq!(matching(&c, "echidna"), 0);
+    let orphans: i64 = c
+        .query_row(
+            "SELECT count(*) FROM session_records
+             WHERE exchange NOT IN (SELECT id FROM session_exchanges)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphans, 0);
+}
+
+/// Run only as a child of the crash tests.
+#[test]
+#[ignore]
+fn stage_b_child() {
+    let data = std::env::var_os("BRAIN_TEST_DATA").unwrap();
+    let vault = std::env::var_os("BRAIN_TEST_VAULT").unwrap();
+    let vault = brain_note::Vault::open(Path::new(&vault)).unwrap();
+    stage_b(Path::new(&data), &vault).unwrap();
+}
+
+/// What Stage B made of the words and verdicts, numbers and all.
+fn carried(f: &Fixture) -> Vec<String> {
+    let c = cache_db(f);
+    [
+        "SELECT * FROM reflex_verdicts",
+        "SELECT * FROM reflex_picks",
+        "SELECT * FROM reflex_verdict_sources",
+        "SELECT * FROM session_exchanges",
+        "SELECT * FROM session_records",
+        "SELECT * FROM session_titles",
+    ]
+    .iter()
+    .flat_map(|sql| dump(&c, sql))
+    .collect()
+}
+
+#[test]
+fn a_cut_stage_b_is_done_again() {
+    let whole = {
+        let f = Fixture::new();
+        old_store_here(&f);
+        old_words_and_verdicts(&f);
+        made(&f);
+        stage_b(f.data.path(), &f.vault()).unwrap();
+        carried(&f).len()
+    };
+    for point in [
+        "legacy-added",
+        "index-built",
+        "cache-sealed",
+        "legacy-folded",
+    ] {
+        let f = Fixture::new();
+        old_store_here(&f);
+        old_words_and_verdicts(&f);
+        made(&f);
+        cut_at(&f, "stage_b_child", point);
+        assert_eq!(legacy_folded(&f), point == "legacy-folded", "{point}");
+        assert_eq!(
+            f.data.path().join(files::CACHE).exists(),
+            matches!(point, "cache-sealed" | "legacy-folded"),
+            "{point}"
+        );
+
+        stage_b(f.data.path(), &f.vault()).unwrap();
+
+        assert_eq!(carried(&f).len(), whole, "{point}");
+        assert!(legacy_folded(&f), "{point}");
+        assert!(
+            !names(f.data.path())
+                .iter()
+                .any(|n| n.contains(".upgrading") || n.contains(".building")),
+            "{point}: {:?}",
+            names(f.data.path())
+        );
+    }
+}
+
+/// The words and verdicts a `cache.db` has already taken are not taken from the copies again,
+/// which would bring back what was removed since.
+#[test]
+fn a_cache_that_took_the_copies_takes_them_once() {
+    let f = Fixture::new();
+    old_store_here(&f);
+    old_words_and_verdicts(&f);
+    made(&f);
+    stage_b(f.data.path(), &f.vault()).unwrap();
+    cache_db(&f)
+        .execute_batch(
+            "DELETE FROM reflex_verdicts; DELETE FROM session_exchanges;
+             DELETE FROM session_titles;",
+        )
+        .unwrap();
+    let lost = || {
+        brain_db(&f)
+            .execute("DELETE FROM meta WHERE key = 'legacy_folded'", [])
+            .unwrap()
+    };
+    lost();
+
+    stage_b(f.data.path(), &f.vault()).unwrap();
+
+    assert_eq!(carried(&f).len(), 0, "{:?}", carried(&f));
+    assert!(legacy_folded(&f));
+
+    // Nor after a later start has made the index again.
+    cache_db(&f)
+        .execute("DELETE FROM meta WHERE key = 'index_ready'", [])
+        .unwrap();
+    let carry: &upgrade::Carry = &carry_verdicts;
+    upgrade::ready_with(
+        f.data.path(),
+        &f.vault(),
+        now(),
+        &[upgrade::ExtraFold {
+            migrations: BRAIN_HOURS,
+            carry_on_rebuild: None,
+            legacy: None,
+        }],
+        &[upgrade::ExtraFold {
+            migrations: CACHE_VERDICTS,
+            carry_on_rebuild: Some(carry),
+            legacy: None,
+        }],
+    )
+    .unwrap();
+    lost();
+    stage_b(f.data.path(), &f.vault()).unwrap();
+    assert_eq!(carried(&f).len(), 0, "{:?}", carried(&f));
+
+    // Once it says it is done, a cache.db that is gone is not made from the copies.
+    remove_db(&f.data.path().join(files::CACHE));
+    stage_b(f.data.path(), &f.vault()).unwrap();
+    assert!(!f.data.path().join(files::CACHE).exists());
+}
+
+/// A copy of a file no release wrote its count of steps in is kept, and read by nothing.
+#[test]
+fn stage_b_reads_no_copy_that_is_no_record() {
+    let f = Fixture::new();
+    old_store_here(&f);
+    open(&f.data.path().join("transcripts.db"))
+        .execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        .unwrap();
+    made(&f);
+    assert!(newest_copy(&f, "transcripts.db").is_some());
+
+    stage_b(f.data.path(), &f.vault()).unwrap();
+
+    assert!(legacy_folded(&f));
+}
+
+#[test]
+fn a_delete_reaches_the_copies_byte_for_byte() {
+    let f = Fixture::new();
+    old_store_here(&f);
+    old_words_and_verdicts(&f);
+    hours_copy(&f, "Removed Client");
+    made(&f);
+    stage_b(f.data.path(), &f.vault()).unwrap();
+    assert!(!holding(&archive(&f), "numbat").is_empty());
+    assert!(!holding(&archive(&f), "Removed Client").is_empty());
+
+    let mut s = sessions::Sessions::open(f.data.path(), now(), "1").unwrap();
+    s.delete(
+        &sessions::Which::Session("s3".into()),
+        &Default::default(),
+        now(),
+    )
+    .unwrap();
+    scrub::in_every_target(f.data.path(), |c| {
+        if db::has_table(c, "clients")? {
+            c.execute("DELETE FROM clients WHERE name = 'Removed Client'", [])
+        } else {
+            Ok(0)
+        }
+    })
+    .unwrap();
+
+    assert_eq!(holding(f.data.path(), "numbat"), Vec::<PathBuf>::new());
+    assert_eq!(
+        holding(f.data.path(), "Removed Client"),
+        Vec::<PathBuf>::new()
+    );
+    assert!(!holding(&archive(&f), "quokka").is_empty());
+}
+
+/// What `retire` keeps of a file no release wrote its count of steps in is no record to bring a
+/// lost `brain.db` back from.
+#[test]
+fn a_lost_brain_db_reads_no_copy_that_is_no_record() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    open(&f.data.path().join("activity.db"))
+        .execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        .unwrap();
+    made(&f);
+    assert!(newest_copy(&f, "activity.db").is_some());
+    remove_db(&f.data.path().join(files::BRAIN));
+
+    upgrade_all(&f);
+
+    assert_eq!(column(&brain_db(&f), "SELECT id FROM vaults"), ["v1"]);
+}
+
+/// Windows refuses to move a folder another process is in; a link, which is never renamed, is
+/// refused here the same way.
+#[cfg(unix)]
+#[test]
+fn a_move_that_fails_is_tried_again() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    beside(&f);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let hours = f.data.path().join("hours-copies");
+    fs::remove_dir(&hours).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), &hours).unwrap();
+
+    let err = format!("{:#}", retired(f.data.path()).unwrap_err());
+
+    assert!(err.contains("moving hours-copies"), "{err}");
+    fs::remove_file(&hours).unwrap();
+    fs::create_dir(&hours).unwrap();
+    upgrade_all(&f);
+    assert!(!hours.exists());
+}
+
+/// An earlier release may make a missing file between the look and the stub.
+#[test]
+fn a_file_made_while_its_stub_is_placed_is_left_to_the_next_start() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    beside(&f);
+    let other = Fixture::new();
+    drop(old(&other, "hours.db", 1));
+    let held = run(&f);
+    let gate = other.data.path().join("gate");
+    fs::write(&gate, b"").unwrap();
+    let _gate = brain_platform::fs::gate_this_thread("BRAIN_TEST_STUB_GATE", &gate);
+    let (waiting, made, to) = (
+        gate.with_extension("waiting"),
+        other.data.path().join("hours.db"),
+        f.data.path().join("hours.db"),
+    );
+    let release = std::thread::spawn(move || {
+        for _ in 0..1000 {
+            if waiting.exists() {
+                fs::copy(&made, &to).unwrap();
+                fs::remove_file(&waiting).unwrap();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the stub was placed with no gate");
+    });
+
+    let done = fold::retire(f.data.path(), held, now()).unwrap();
+
+    release.join().unwrap();
+    assert!(!done);
+    assert_eq!(
+        column(
+            &open(&f.data.path().join("hours.db")),
+            "SELECT name FROM clients"
+        ),
+        ["Client One"]
+    );
+    assert!(f.data.path().join("hours-copies").exists());
+}
+
+/// A folder with no record of its own to fold still has its caches copied and stubbed.
+#[test]
+fn a_folder_with_only_caches_is_stubbed() {
+    let f = Fixture::new();
+    drop(old_verdicts(&f));
+
+    upgrade_all(&f);
+
+    assert!(newest_copy(&f, "verdicts.db").is_some());
+    for name in NAMES {
+        assert!(is_stub(&f.data.path().join(name)), "{name}");
+    }
+
+    // With no `brain.db` there is nowhere to say that verdicts cannot be read, and a `brain.db`
+    // cut while first made says nothing of the caches.
+    for brain in [None, Some("")] {
+        let f = Fixture::new();
+        fs::write(
+            f.data.path().join("verdicts.db"),
+            "not a database ".repeat(400),
+        )
+        .unwrap();
+        if let Some(bytes) = brain {
+            fs::write(f.data.path().join(files::BRAIN), bytes).unwrap();
+        }
+
+        upgrade_all(&f);
+
+        assert_eq!(copies::set_aside(f.data.path(), "verdicts.db").len(), 1);
+    }
+}
+
+/// Windows deletes a file in its own time, and another process may delete one in any.
+#[test]
+fn a_file_gone_before_its_lock_is_left_to_the_next_start() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    drop(old_verdicts(&f));
+    let held = run(&f);
+    let gate = f.vault.path().join("gate");
+    fs::write(&gate, b"").unwrap();
+    let _gate = brain_platform::fs::gate_this_thread("BRAIN_TEST_OPEN_EXISTING_GATE", &gate);
+    let (waiting, verdicts) = (
+        gate.with_extension("waiting"),
+        f.data.path().join("verdicts.db"),
+    );
+    let release = std::thread::spawn(move || {
+        for _ in 0..1000 {
+            if waiting.exists() {
+                remove_db(&verdicts);
+                fs::remove_file(&waiting).unwrap();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no file was locked with the gate there");
+    });
+
+    let done = fold::retire(f.data.path(), held, now()).unwrap();
+
+    release.join().unwrap();
+    assert!(!done);
+    upgrade_all(&f);
+    assert!(is_stub(&f.data.path().join("verdicts.db")));
+}
+
+#[test]
+fn every_file_set_aside_is_named_once() {
+    let f = Fixture::new();
+    let garbage = "not a database ".repeat(400);
+    drop(old(&f, "store.db", 3));
+    fs::write(f.data.path().join("activity.db"), &garbage).unwrap();
+    fs::write(f.data.path().join("verdicts.db"), &garbage).unwrap();
+    // Said, then cut before the file is moved, so the next run says it again.
+    cut(&f, "fold-committed");
+
+    upgrade_all(&f);
+
+    let said = notice(&f, "legacy_unreadable").remove(0);
+    for file in ["activity.db", "verdicts.db"] {
+        let sentence = format!("could not read {file},");
+        assert_eq!(said.matches(&sentence).count(), 1, "{said}");
+    }
+}
+
+/// A copy that does not read whole is not kept, and nothing is stubbed over its file.
+#[test]
+fn a_copy_that_does_not_read_whole_is_not_stubbed_over() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    let path = f.data.path().join("verdicts.db");
+    // Two rows under one key, which a quick check passes and an integrity check does not.
+    open(&path)
+        .execute_batch(
+            "CREATE TABLE meta(key TEXT, value TEXT);
+             CREATE INDEX meta_key ON meta(key);
+             INSERT INTO meta VALUES ('schema_version', '1'), ('schema_version', '1');
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_master SET sql = 'CREATE UNIQUE INDEX meta_key ON meta(key)'
+             WHERE name = 'meta_key';",
+        )
+        .unwrap();
+
+    let err = format!("{:#}", retired(f.data.path()).unwrap_err());
+
+    assert!(err.contains("does not read whole"), "{err}");
+    assert!(!is_stub(&path));
+    assert_eq!(newest_copy(&f, "verdicts.db"), None);
+}
+
+/// Stage B takes what reads, whatever else is in a copy's place or in the cache it replaces.
+#[test]
+fn stage_b_passes_over_what_holds_nothing_for_it() {
+    for case in [
+        "an index copy that is no database",
+        "an index copy with no vectors",
+        "a cache that is no database",
+        "a cache of verdicts alone",
+    ] {
+        let f = Fixture::new();
+        old_store_here(&f);
+        made(&f);
+        let copy = archive(&f).join("index-2.db.9");
+        let cache = f.data.path().join(files::CACHE);
+        match case {
+            "an index copy that is no database" => {
+                fs::write(&copy, "not a database ".repeat(400)).unwrap();
+            }
+            "an index copy with no vectors" => {
+                open(&copy).execute_batch("CREATE TABLE other(x)").unwrap();
+            }
+            "a cache that is no database" => {
+                fs::write(&cache, "not a database ".repeat(400)).unwrap();
+            }
+            _ => drop(db::open(&cache, CACHE_VERDICTS, db::Durability::Normal).unwrap()),
+        }
+
+        stage_b(f.data.path(), &f.vault()).unwrap_or_else(|e| panic!("{case}: {e:#}"));
+
+        assert!(legacy_folded(&f), "{case}");
+    }
+}
+
+/// A build with no verdicts of its own, as a bundle's is, still takes the words.
+#[test]
+fn stage_b_takes_the_words_with_no_other_namespace() {
+    let f = Fixture::new();
+    old_store_here(&f);
+    old_words_and_verdicts(&f);
+    made(&f);
+
+    fold::cache(f.data.path(), &f.vault(), now(), &[]).unwrap();
+
+    assert_eq!(matching(&cache_db(&f), "quokka"), 1);
+}
+
+/// Numbers given out and all since removed are not given out again.
+#[test]
+fn the_numbers_of_verdicts_all_purged_are_not_given_out_again() {
+    let f = Fixture::new();
+    old_store_here(&f);
+    old_verdicts(&f)
+        .execute_batch("PRAGMA foreign_keys = ON; DELETE FROM verdicts")
+        .unwrap();
+    made(&f);
+
+    stage_b(f.data.path(), &f.vault()).unwrap();
+
+    assert_eq!(
+        column(
+            &cache_db(&f),
+            "SELECT name || ' ' || seq FROM sqlite_sequence WHERE name = 'reflex_verdicts'"
+        ),
+        ["reflex_verdicts 2"]
+    );
+}
+
+/// Only the index is made again from the notes: what an earlier release writes to another file
+/// after Stage B is copied like the first time.
+#[test]
+fn verdicts_written_after_stage_b_are_copied_before_their_stub() {
+    let f = Fixture::new();
+    old_store_here(&f);
+    drop(old_verdicts(&f));
+    made(&f);
+    stage_b(f.data.path(), &f.vault()).unwrap();
+    go_back(&f);
+    open(&f.data.path().join("verdicts.db"))
+        .execute("UPDATE verdicts SET input_text = 'written since'", [])
+        .unwrap();
+
+    upgrade_all(&f);
+
+    assert!(is_stub(&f.data.path().join("verdicts.db")));
+    let copy = newest_copy(&f, "verdicts.db").unwrap();
+    assert_eq!(
+        column(&open(&copy), "SELECT input_text FROM verdicts"),
+        ["written since"]
+    );
+}
+
+/// What is left of an old folder, however little, is taken: its names get stubs.
+#[test]
+fn a_folder_with_only_a_marker_or_an_archive_is_stubbed() {
+    for left in ["store.made", files::LEGACY_ARCHIVE] {
+        let f = Fixture::new();
+        if left == "store.made" {
+            fs::write(f.data.path().join(left), b"").unwrap();
+        } else {
+            fs::create_dir(f.data.path().join(left)).unwrap();
+        }
+
+        upgrade_all(&f);
+
+        for name in NAMES {
+            assert!(is_stub(&f.data.path().join(name)), "{left}: {name}");
+        }
+    }
+}
+
+#[test]
+fn a_start_leaves_a_small_stub_unwritten() {
+    let f = Fixture::new();
+    drop(old(&f, "store.db", 3));
+    upgrade_all(&f);
+    let long_ago = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    for name in NAMES {
+        fs::File::options()
+            .write(true)
+            .open(f.data.path().join(name))
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+    }
+
+    upgrade_all(&f);
+
+    for name in NAMES {
+        let written = fs::metadata(f.data.path().join(name))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(written, long_ago, "{name}");
+    }
+}
+
+/// A namespace with two numbered tables, each with rows that refer to it.
+const PAIRED_TABLES: &str = "
+    CREATE TABLE lists(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE list_items(list INTEGER NOT NULL REFERENCES lists(id), text TEXT NOT NULL,
+                            PRIMARY KEY (list, text));
+    CREATE TABLE tags(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE tag_uses(tag INTEGER NOT NULL REFERENCES tags(id), text TEXT NOT NULL,
+                          PRIMARY KEY (tag, text));";
+
+/// Its legacy file counts its steps in `meta`, as every release's did.
+const PAIRED_OLD: &db::Migrations = &db::Migrations {
+    namespace: "paired_old",
+    steps: &[(
+        "0001_meta",
+        "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         INSERT INTO meta VALUES ('schema_version', '1');",
+    )],
+};
+
+#[test]
+fn a_number_moves_only_the_rows_that_refer_to_it() {
+    let cache_steps = &db::Migrations {
+        namespace: "paired",
+        steps: &[("0001_paired", PAIRED_TABLES)],
+    };
+    let f = Fixture::new();
+    old_store_here(&f);
+    made(&f);
+    let copy = archive(&f).join("paired.db.1");
+    drop(db::open(&copy, PAIRED_OLD, db::Durability::Normal).unwrap());
+    let c = open(&copy);
+    c.execute_batch(PAIRED_TABLES).unwrap();
+    c.execute_batch(
+        "INSERT INTO lists VALUES (1, 'a'), (2, 'b'), (3, 'c');
+         INSERT INTO list_items VALUES (1, 'of a'), (2, 'of b'), (3, 'of c');
+         INSERT INTO tags VALUES (1, 'x');
+         INSERT INTO tag_uses VALUES (1, 'of x');",
+    )
+    .unwrap();
+    drop(c);
+    let cache = f.data.path().join(files::CACHE);
+    drop(db::open(&cache, cache_steps, db::Durability::Normal).unwrap());
+    open(&cache)
+        .execute_batch(
+            "INSERT INTO lists VALUES (1, 'new'); INSERT INTO list_items VALUES (1, 'of new');",
+        )
+        .unwrap();
+    let carry: &upgrade::Carry = &|from, to| {
+        to.execute_batch("INSERT INTO lists VALUES (1, 'new')")?;
+        for text in column(from, "SELECT text FROM list_items") {
+            to.execute("INSERT INTO list_items VALUES (1, ?1)", [text])?;
+        }
+        Ok(())
+    };
+    let tables = [
+        ("lists", "lists"),
+        ("list_items", "list_items"),
+        ("tags", "tags"),
+        ("tag_uses", "tag_uses"),
+    ];
+
+    fold::cache(
+        f.data.path(),
+        &f.vault(),
+        now(),
+        &[upgrade::ExtraFold {
+            migrations: cache_steps,
+            carry_on_rebuild: Some(carry),
+            legacy: Some(Legacy {
+                file: "paired.db",
+                steps: PAIRED_OLD,
+                copies: None,
+                made: None,
+                tables: &tables,
+            }),
+        }],
+    )
+    .unwrap();
+
+    let c = cache_db(&f);
+    assert_eq!(
+        column(
+            &c,
+            "SELECT l.name || '/' || i.text FROM lists l JOIN list_items i ON i.list = l.id
+             ORDER BY l.id"
+        ),
+        ["new/of new", "a/of a", "b/of b", "c/of c"]
+    );
+    assert_eq!(
+        column(
+            &c,
+            "SELECT t.id || t.name || '/' || u.text FROM tags t JOIN tag_uses u ON u.tag = t.id"
+        ),
+        ["1x/of x"]
     );
 }

@@ -147,7 +147,7 @@ pub fn ready_with(
         }
     } else {
         up.get_or_insert_with(Upgraded::default).vectors_kept =
-            build_index(data, vault, now, &cache[1..], extra_cache)?;
+            build_index(data, vault, now, &cache[1..], extra_cache, |_| Ok(()))?;
     }
     // What was fenced while no writer ran, by a run cut short or during a rebuild.
     sessions::Sessions::open(data, now, env!("CARGO_PKG_VERSION"))?.recheck()?;
@@ -385,14 +385,16 @@ fn read(vault: &Vault) -> Vec<Read> {
 }
 
 /// U3: a new index beside the namespaces `extra` of its file, its vectors copied from a 0.6.0
-/// index by the text they were made from, filled by a pass, given what `folds` carry and the
-/// vectors of any index it replaces, and renamed into place. Returns the 0.6.0 vectors kept.
-fn build_index(
+/// index by the text they were made from, filled by a pass, given what `folds` carry, what `add`
+/// brings and the vectors of any index it replaces, and renamed into place. Returns the 0.6.0
+/// vectors kept.
+pub(crate) fn build_index(
     data: &Path,
     vault: &Vault,
     now: Timestamp,
     extra: &[&db::Migrations],
     folds: &[ExtraFold<'_>],
+    add: impl FnOnce(&mut Index) -> anyhow::Result<()>,
 ) -> anyhow::Result<usize> {
     let mut idx = Index::building_with(data, extra)?;
     let today = now.to_zoned(TimeZone::system()).date().to_string();
@@ -460,7 +462,12 @@ fn build_index(
             )?);
             sessions::carry(&idx.conn, &data.join(files::CACHE))?;
         }
+        // A rebuild holds what the old file took from an earlier release's copies.
+        if fold::has_taken(&from)? {
+            fold::mark_taken(&idx.conn)?;
+        }
     }
+    add(&mut idx)?;
     // What `brain.db` fences goes before the new file has its name.
     let truth = db::open_current(
         &data.join(files::BRAIN),

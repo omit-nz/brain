@@ -158,6 +158,23 @@ pub(crate) fn hold(path: &Path) -> anyhow::Result<Option<Connection>> {
     Ok(Some(conn))
 }
 
+/// A stub larger than this still holds the pages of what it dropped.
+const STUB_BYTES: u64 = 64 * 1024;
+
+/// Gives the disk back what the stub at `path` no longer holds, its log with it. Best effort:
+/// whatever keeps it from that now is met again by the next call.
+pub(crate) fn shrink(path: &Path) {
+    let size = |path: &Path| std::fs::metadata(path).map_or(0, |m| m.len());
+    let mut log = path.as_os_str().to_owned();
+    log.push("-wal");
+    if size(path) <= STUB_BYTES && size(Path::new(&log)) == 0 {
+        return;
+    }
+    if let Ok(Some(conn)) = open_never_making(path) {
+        let _ = conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE)");
+    }
+}
+
 /// Opens the database at `path` read and write as it is: it is never made, migrated or switched
 /// to WAL. A missing or empty one, or one behind `migrations`, is `Updating`, one from a newer
 /// brain is `Newer`, and a lock held past `busy` is an error.
@@ -364,7 +381,7 @@ pub fn clear(path: &Path) -> anyhow::Result<()> {
 }
 
 /// Removes the `-wal` and `-shm` beside `path`.
-fn remove_logs(path: &Path) -> anyhow::Result<()> {
+pub(crate) fn remove_logs(path: &Path) -> anyhow::Result<()> {
     for end in ["-wal", "-shm"] {
         let mut name = path.as_os_str().to_owned();
         name.push(end);

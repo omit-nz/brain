@@ -746,13 +746,22 @@ fn scrub_kept(data: &Path, truth: &Connection) -> anyhow::Result<()> {
         let mut removed = 0;
         for prefix in PREFIXES {
             if db::has_table(conn, &format!("{prefix}exchanges"))? {
-                let ids = refusals.kept_out(conn, truth, prefix)?;
-                removed += remove(conn, prefix, &ids)?;
+                removed += refusals.take_out(conn, truth, prefix)?;
             }
         }
         Ok(removed)
     })?;
     Ok(())
+}
+
+/// Takes what `truth` fences out of the word tables of `conn` whose names start `prefix`, and
+/// says how many exchanges went.
+pub(crate) fn take_out(
+    conn: &Connection,
+    truth: &Connection,
+    prefix: &str,
+) -> anyhow::Result<usize> {
+    Ok(Refusals::load(truth, Timestamp::MIN)?.take_out(conn, truth, prefix)?)
 }
 
 /// Adds to `records` those of every exchange a kept store saw under `session`.
@@ -1055,8 +1064,7 @@ pub(crate) fn mirror(
     }
     let mut removed = 0;
     if take_out {
-        let ids = Refusals::load(truth, Timestamp::MIN)?.kept_out(&tx, truth, "session_")?;
-        removed = remove(&tx, "session_", &ids)?;
+        removed = self::take_out(&tx, truth, "session_")?;
     }
     tx.commit()?;
     Ok(removed)
@@ -1206,6 +1214,17 @@ impl Refusals {
             skips: skips(truth)?,
             days: ranges,
         })
+    }
+
+    /// Removes what these keep out from the word tables of `conn` whose names start `prefix`.
+    fn take_out(
+        &self,
+        conn: &Connection,
+        truth: &Connection,
+        prefix: &str,
+    ) -> rusqlite::Result<usize> {
+        let ids = self.kept_out(conn, truth, prefix)?;
+        remove(conn, prefix, &ids)
     }
 
     /// Whether nothing is fenced.

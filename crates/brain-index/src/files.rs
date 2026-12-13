@@ -28,6 +28,10 @@ pub const HOURS_MADE: &str = "hours.made";
 pub const TRANSCRIPTS: &str = "transcripts.db";
 /// The activity record of a release before `BRAIN`.
 pub const ACTIVITY: &str = "activity.db";
+/// The hook verdicts of a release before `BRAIN`.
+pub const VERDICTS: &str = "verdicts.db";
+/// The index of a release before `BRAIN`, after `OLD_INDEX`.
+pub const INDEX_2: &str = "index-2.db";
 /// The names under which a release before `BRAIN` kept what cannot be made again.
 pub const TRUTH: [&str; 4] = [STORE, HOURS, TRANSCRIPTS, ACTIVITY];
 /// Held by the one process that writes the store and the index.

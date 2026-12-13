@@ -48,7 +48,7 @@ pub fn walk_sqlite_targets(data: &Path) -> Vec<(PathBuf, bool)> {
         }
     }
     for (path, name) in files_in(data) {
-        let set_aside = [files::BRAIN]
+        let set_aside = [files::BRAIN, files::VERDICTS]
             .iter()
             .chain(&files::TRUTH)
             .any(|file| name.starts_with(&format!("{file}.unreadable-")));
@@ -96,7 +96,8 @@ fn files_in(dir: &Path) -> Vec<(PathBuf, String)> {
             let log = ["-wal", "-shm", "-journal"]
                 .iter()
                 .any(|end| name.ends_with(end));
-            let marker = name.ends_with(".made") || name.contains(".made.post-");
+            // An archived marker may be numbered.
+            let marker = name.ends_with(".made") || name.contains(".made.");
             !(log || marker || name.contains(".tmp."))
         })
         .collect()

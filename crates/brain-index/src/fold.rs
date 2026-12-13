@@ -1,14 +1,21 @@
-//! Stage A of the upgrade: the records of a release before `brain.db`, folded into it. Each file
-//! is locked and copied into the archive, its newest copy is brought up to that release's last
-//! step and moved in one transaction, and every row is checked to have arrived. What either side
-//! holds against reading or recording is never replaced, and a `brain.db` that holds nothing is
-//! built beside its name, so it never exists without its rows.
+//! The upgrade from the files a release before `brain.db` kept. `truth` folds their records into
+//! it: each file is locked and copied into the archive, its newest copy is brought up to that
+//! release's last step and moved in one transaction, and every row is checked to have arrived.
+//! What either side holds against reading or recording is never replaced, and a `brain.db` that
+//! holds nothing is built beside its name, so it never exists without its rows. `retire` then
+//! leaves under each old name a stub every release refuses, and `cache` makes `cache.db` with
+//! what the copies of the old caches hold.
 
 use std::fs;
+use std::io::ErrorKind;
+use std::iter::once;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
-use brain_platform::fs::{create_dir_private, remove};
+use brain_note::Vault;
+use brain_platform::fs::{
+    Privacy, create_dir_private, create_new, is_folder, remove, rename_within, wait_at_gate,
+};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -19,7 +26,8 @@ use sha2::{Digest, Sha256};
 use crate::db::{self, Durability};
 use crate::reindex::abort_at;
 use crate::sessions::{FACTS, FENCES, Fence};
-use crate::{activity, copies, files, sessions, store};
+use crate::upgrade::{self, ExtraFold};
+use crate::{Index, activity, copies, files, sessions, store};
 
 /// A file a release before `brain.db` kept, and what `brain.db` takes of it.
 #[derive(Clone, Copy)]
@@ -87,6 +95,18 @@ pub const ACTIVITY: Legacy<'static> = Legacy {
     ],
 };
 
+/// What past sessions' file said, which `cache.db` takes.
+const SAID: Legacy<'static> = Legacy {
+    tables: &[
+        ("session_exchanges", "exchanges"),
+        ("session_records", "records"),
+        ("session_seen", "seen"),
+        ("session_titles", "titles"),
+        ("session_reads", "reads"),
+    ],
+    ..TRANSCRIPTS
+};
+
 /// What a fold read; empty when there was nothing to fold.
 #[derive(Debug, Default)]
 pub struct Held {
@@ -123,7 +143,7 @@ pub fn truth(
             let _ = db::clear(path);
         }
     }
-    let swept = sweep(data, legacy);
+    let swept = clear_temporary(data);
     let held = held?;
     swept?;
     Ok(held)
@@ -164,7 +184,7 @@ fn fold(
         match found(&conn).with_context(|| format!("reading {}", path.display()))? {
             Found::Records => sources.push((l, Some(conn))),
             Found::Stub
-                if !folded.iter().any(|f| f == l.file) && newest(&archive, l.file)?.is_some() =>
+                if !folded.iter().any(|f| f == l.file) && has_records(&archive, l.file)? =>
             {
                 sources.push((l, None));
             }
@@ -177,26 +197,18 @@ fn fold(
 
     create_dir_private(&archive)?;
     for (l, _) in sources.iter().filter(|(_, lock)| lock.is_some()) {
-        let number = newest(&archive, l.file)?.map_or(1, |(n, _)| n + 1);
-        let to = archive.join(format!("{}.{number}", l.file));
-        let from = db::open_read_only(&data.join(l.file))?
-            .with_context(|| format!("{} is gone", l.file))?;
-        db::vacuum_into(&from, &to).with_context(|| format!("copying {}", l.file))?;
-        written.push(to);
+        written.push(keep(data, l.file)?);
     }
 
     // The newest copy of each is what is folded, brought up to its release's last step beside it.
     let mut upgrading = Vec::new();
+    // The number of each and a hash of what it holds.
+    let mut holdings = Vec::new();
     for (l, _) in &sources {
-        let (_, copy) = newest(&archive, l.file)?.context("a file read has a copy")?;
-        let whole = copies::whole(&copy)
-            .with_context(|| format!("the copy {} does not read whole", copy.display()))?;
-        let to = data.join(format!("{}.upgrading", l.file));
-        // A log a cut run left would be read as the new file's own.
-        db::clear(&to)?;
-        db::vacuum_into(&whole, &to)?;
-        drop(db::open(&to, l.steps, Durability::Normal)?);
-        upgrading.push(to);
+        let (number, copy) = newest(&archive, l.file)?.context("a file read has a copy")?;
+        let whole = read_whole_copy(&copy)?;
+        holdings.push((number, contents(&whole)?));
+        upgrading.push(bring_up(data, l, &whole)?);
     }
 
     // One that holds nothing is built beside its name and put in place with its rows, so no door
@@ -232,32 +244,42 @@ fn fold(
     all?;
     // A file's `meta` and a restore each write the gap over the one there.
     let was = store::gap(&tx)?;
-    for (i, (l, _)) in sources.iter().enumerate() {
+    for (i, ((l, _), (number, holds))) in sources.iter().zip(&holdings).enumerate() {
+        let read = format!("read:{}", l.file);
         if upgraded && folded.iter().any(|f| f == l.file) {
-            // An earlier release ran again: its rows stay in the archive.
-            let (read, all) = fences(&tx, |fence| {
+            // Its rows stay in the archive.
+            let (read_fences, all) = fences(&tx, |fence| {
                 Ok(old_name(l, fence).map(|old| format!("{}.{old}", schema(i))))
             });
             all?;
-            kept.extend(read);
+            kept.extend(read_fences);
+            // Unless it holds what was folded, as a run cut before its stub leaves it, an
+            // earlier release ran again.
+            if meta(&tx, &read)?.as_ref() != Some(holds) {
+                say_written(&tx, l.file, *number)?;
+            }
         } else {
-            replace(&tx, &schema(i), l)?;
+            take(&tx, &schema(i), l, false)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)",
+                [&read, holds],
+            )?;
         }
     }
-    let mut read_whole = true;
+    let mut all_read = true;
     for l in &unreadable {
         // All there is of it: what still reads is taken before it is set aside.
         let (read, all) = salvage(&data.join(l.file), |fence| old_name(l, fence))?;
         kept.extend(read);
-        read_whole &= all;
+        all_read &= all;
     }
     let merged = store::gap(&tx)?;
     put(&tx, kept)?;
     mark_folded(&tx, "main")?;
-    if !unreadable.is_empty() {
-        say_unreadable(&tx, &unreadable)?;
+    for l in &unreadable {
+        say_unreadable(&tx, l.file)?;
     }
-    if !read_whole {
+    if !all_read {
         pause(&tx)?;
     }
     let today = now.to_zoned(TimeZone::system()).date();
@@ -305,6 +327,581 @@ fn fold(
             })
             .collect(),
     })
+}
+
+/// Every name a release before `brain.db` kept a database under.
+const NAMES: [&str; 6] = [
+    files::STORE,
+    files::HOURS,
+    files::TRANSCRIPTS,
+    files::ACTIVITY,
+    files::VERDICTS,
+    files::INDEX_2,
+];
+
+/// The daily copies and markers those releases kept beside them.
+const BESIDE: [&str; 4] = [
+    files::COPIES,
+    files::MADE,
+    files::HOURS_COPIES,
+    files::HOURS_MADE,
+];
+
+/// What is left under a legacy name: no table but a count of steps no release reaches, which none
+/// may change.
+const STUB: &str = "
+    CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    INSERT INTO meta VALUES ('schema_version', '999');
+    CREATE TRIGGER meta_inserted BEFORE INSERT ON meta
+    BEGIN SELECT RAISE(ABORT, 'brain has upgraded this record; update brain'); END;
+    CREATE TRIGGER meta_updated BEFORE UPDATE ON meta
+    BEGIN SELECT RAISE(ABORT, 'brain has upgraded this record; update brain'); END;
+    CREATE TRIGGER meta_deleted BEFORE DELETE ON meta
+    BEGIN SELECT RAISE(ABORT, 'brain has upgraded this record; update brain'); END;";
+
+/// Run at every writer start, after `truth`, with what it read. In a folder that had any file of a
+/// release before `brain.db`, leaves under each of their names a stub every release refuses, once
+/// the file's rows are in `brain.db` or in a copy that reads whole, and then moves their daily
+/// copies and markers into the archive. `false` when a name is left for the next start, until
+/// which `brain.made` waits: a record made since `truth` ran, or a file that cannot be taken now.
+pub fn retire(data: &Path, held: Held, now: Timestamp) -> anyhow::Result<bool> {
+    clear_temporary(data)?;
+    let had = once(files::LEGACY_ARCHIVE)
+        .chain(NAMES)
+        .chain(BESIDE)
+        .any(|name| fs::symlink_metadata(data.join(name)).is_ok());
+    if !had {
+        return Ok(true);
+    }
+    create_dir_private(&data.join(files::LEGACY_ARCHIVE))?;
+    // The locked ones first, so no other process writes to one after its copy.
+    stub_held(data, held)?;
+    let folded = legacy_folded(data)?;
+    let mut all = true;
+    for file in NAMES {
+        all &= stub_name(data, file, folded, now)?;
+    }
+    for path in NAMES.map(|file| data.join(file)) {
+        if is_stub(&path) {
+            db::shrink(&path);
+        }
+    }
+    abort_at("stubs-done");
+    if all {
+        move_beside(data)?;
+    }
+    Ok(all)
+}
+
+/// Stubs each file `truth` holds the lock of. One that fails leaves its file and those after it
+/// as they were, whose copies then only take up room, so they go.
+fn stub_held(data: &Path, held: Held) -> anyhow::Result<()> {
+    let mut locks = held
+        .read
+        .into_iter()
+        .filter_map(|r| Some((r.file, r.lock?)));
+    while let Some((file, lock)) = locks.next() {
+        if let Err(e) = write_stub(&lock, &file) {
+            drop(lock);
+            // Collected first, so every lock is let go before a file is looked at.
+            let after: Vec<String> = locks.map(|(file, _)| file).collect();
+            for file in once(file).chain(after) {
+                drop_copy(data, &file)?;
+            }
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// Replaces what `lock`'s file holds with a stub, in the transaction `lock` is in, and commits.
+/// Views go first, then virtual tables, which take their own tables with them.
+fn write_stub(lock: &Connection, file: &str) -> anyhow::Result<()> {
+    let replace = || -> rusqlite::Result<()> {
+        for (kind, of) in [
+            ("VIEW", "type = 'view'"),
+            ("TABLE", "type = 'table' AND sql LIKE 'CREATE VIRTUAL%'"),
+            ("TABLE", "type = 'table'"),
+        ] {
+            let names = lock
+                .prepare(&format!(
+                    "SELECT name FROM sqlite_master WHERE {of} AND name NOT LIKE 'sqlite~_%' ESCAPE '~'"
+                ))?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<Vec<String>, _>>()?;
+            for name in names {
+                lock.execute_batch(&format!("DROP {kind} \"{name}\""))?;
+            }
+        }
+        lock.execute_batch(STUB)
+    };
+    replace().with_context(|| format!("replacing {file}"))?;
+    abort_at(&format!("stub:{file}"));
+    lock.execute_batch("COMMIT")
+        .with_context(|| format!("replacing {file}"))?;
+    abort_at(&format!("stubbed:{file}"));
+    Ok(())
+}
+
+/// Removes the newest copy of `file` when the file still holds what was copied.
+fn drop_copy(data: &Path, file: &str) -> anyhow::Result<()> {
+    let Some(conn) = db::open_read_only(&data.join(file))? else {
+        return Ok(());
+    };
+    if matches!(found(&conn), Ok(Found::Records | Found::Nothing))
+        && let Some((_, copy)) = newest(&data.join(files::LEGACY_ARCHIVE), file)?
+    {
+        db::clear(&copy)?;
+    }
+    Ok(())
+}
+
+fn is_stub(path: &Path) -> bool {
+    matches!(
+        db::open_read_only(path),
+        Ok(Some(conn)) if matches!(found(&conn), Ok(Found::Stub))
+    )
+}
+
+/// Leaves a stub under `file`, copying first what there is to keep; `false` when that waits for
+/// the next start. `folded` is whether `cache.db` has had what the old caches give.
+fn stub_name(data: &Path, file: &str, folded: bool, now: Timestamp) -> anyhow::Result<bool> {
+    let path = data.join(file);
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return place_stub(data, file),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        Ok(_) => {}
+    }
+    if is_stub(&path) {
+        return Ok(true);
+    }
+    let truth = files::TRUTH.contains(&file);
+    if copies::unreadable(&path) {
+        // A record is set aside, or restored first, by the next start's fold.
+        if truth {
+            return Ok(false);
+        }
+        set_aside(data, file, now)?;
+        return place_stub(data, file);
+    }
+    let Some(lock) = db::hold(&path)? else {
+        return Ok(false);
+    };
+    // A record made since `truth` ran: the next start folds it, or takes its fences.
+    if truth && matches!(found(&lock)?, Found::Records) {
+        return Ok(false);
+    }
+    // The index is made again from the notes and holds their text, so one rebuilt since
+    // `cache.db` took its vectors is not copied.
+    let rebuilt = folded && file == files::INDEX_2;
+    let tables: bool = lock.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view'))",
+        [],
+        |r| r.get(0),
+    )?;
+    let copied = !rebuilt && tables;
+    if copied {
+        keep(data, file)?;
+    }
+    if let Err(e) = write_stub(&lock, file) {
+        drop(lock);
+        if copied {
+            drop_copy(data, file)?;
+        }
+        return Err(e);
+    }
+    Ok(true)
+}
+
+/// Takes a cache SQLite cannot read out of the way of its stub. The index is made again from
+/// the notes; verdicts cannot be, so they are set aside and said.
+fn set_aside(data: &Path, file: &str, now: Timestamp) -> anyhow::Result<()> {
+    if file == files::INDEX_2 {
+        return db::clear(&data.join(file));
+    }
+    copies::move_aside_existing(data, file, now)?;
+    // Without a `brain.db` there is nowhere a door would read it.
+    if let Ok(brain) = db::open_copy(&data.join(files::BRAIN))
+        && db::has_table(&brain, "meta")?
+    {
+        say_unreadable(&brain, file)?;
+    }
+    eprintln!("brain: {file} cannot be read; it is kept beside the other files");
+    Ok(())
+}
+
+/// Puts a stub at `file`, which is not there: built beside it, and put in place only if nothing
+/// is there by then, so what an earlier release makes meanwhile is left to the next start.
+fn place_stub(data: &Path, file: &str) -> anyhow::Result<bool> {
+    let built = data.join(files::building(file));
+    let stub = db::open_memory()?;
+    stub.execute_batch(STUB)?;
+    db::vacuum_into(&stub, &built)?;
+    let bytes = fs::read(&built)?;
+    db::clear(&built)?;
+    // A log left beside a name with no file would be read into the new one as its own.
+    db::remove_logs(&data.join(file))?;
+    abort_at(&format!("stub:{file}"));
+    // A test makes the file here, as an earlier release may.
+    wait_at_gate("BRAIN_TEST_STUB_GATE");
+    let placed = match create_new(data, Path::new(file), &bytes, Privacy::Private) {
+        Ok(()) => true,
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
+        Err(e) => return Err(e).with_context(|| format!("replacing {file}")),
+    };
+    abort_at(&format!("stubbed:{file}"));
+    Ok(placed)
+}
+
+/// Moves the daily copies and markers into the archive, under a numbered name where it holds
+/// one already.
+fn move_beside(data: &Path) -> anyhow::Result<()> {
+    let archive = data.join(files::LEGACY_ARCHIVE);
+    for name in BESIDE {
+        if fs::symlink_metadata(data.join(name)).is_err() {
+            continue;
+        }
+        let to = match fs::symlink_metadata(archive.join(name)) {
+            Ok(_) => {
+                let number = newest(&archive, name)?.map_or(1, |(n, _)| n);
+                format!("{name}.{}", number + 1)
+            }
+            Err(_) => name.to_string(),
+        };
+        rename_within(
+            data,
+            Path::new(name),
+            &Path::new(files::LEGACY_ARCHIVE).join(to),
+        )
+        .with_context(|| format!("moving {name} into {}", files::LEGACY_ARCHIVE))?;
+    }
+    Ok(())
+}
+
+/// Stage B: `cache.db` made from the vault, from the `cache.db` it replaces and from the copies of
+/// what releases before `brain.db` kept beside their records, after which `brain.db` is told it is
+/// done. Run once `brain.made` is there, by the holder of `writer.lock`; a cut run is done again.
+pub fn cache(
+    data: &Path,
+    vault: &Vault,
+    now: Timestamp,
+    extra: &[ExtraFold<'_>],
+) -> anyhow::Result<()> {
+    if legacy_folded(data)? {
+        return Ok(());
+    }
+    let cache_db = data.join(files::CACHE);
+    if copies::unreadable(&cache_db) {
+        db::clear(&cache_db)?;
+    }
+    let taken = match db::open_read_only(&cache_db)? {
+        Some(conn) => has_taken(&conn)?,
+        None => false,
+    };
+    if !taken {
+        let migrations: Vec<&db::Migrations> = once(sessions::CACHE_SESSIONS_MIGRATIONS)
+            .chain(extra.iter().map(|e| e.migrations))
+            .collect();
+        let built = upgrade::build_index(data, vault, now, &migrations, extra, |idx| {
+            add_copies(data, idx, extra)
+        });
+        clear_temporary(data)?;
+        built?;
+    }
+    abort_at("cache-sealed");
+    // What is fenced leaves the words and every kept copy, and the copy of the fences is whole.
+    sessions::Sessions::open(data, now, env!("CARGO_PKG_VERSION"))?.recheck()?;
+    // Its vectors are in `cache.db`, and it holds the text of notes.
+    for (_, copy) in numbered(&data.join(files::LEGACY_ARCHIVE), files::INDEX_2)? {
+        db::clear(&copy)?;
+    }
+    let brain = db::open(
+        &data.join(files::BRAIN),
+        store::MIGRATIONS,
+        Durability::Full,
+    )?;
+    brain.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES ('legacy_folded', '1')",
+        [],
+    )?;
+    abort_at("legacy-folded");
+    store::copy_today(data, now.to_zoned(TimeZone::system()).date())?;
+    Ok(())
+}
+
+/// Whether `brain.db` says `cache.db` has had what the old caches give.
+fn legacy_folded(data: &Path) -> anyhow::Result<bool> {
+    let Some(brain) = db::open_read_only(&data.join(files::BRAIN))? else {
+        return Ok(false);
+    };
+    Ok(db::has_table(&brain, "meta")? && meta(&brain, "legacy_folded")?.is_some())
+}
+
+/// The key of `cache.db`'s `meta` that says it holds what the copies of the old files gave.
+const TAKEN_COPIES: &str = "legacy_taken";
+
+pub(crate) fn has_taken(cache: &Connection) -> rusqlite::Result<bool> {
+    Ok(db::has_table(cache, "meta")? && meta(cache, TAKEN_COPIES)?.is_some())
+}
+
+pub(crate) fn mark_taken(cache: &Connection) -> rusqlite::Result<()> {
+    cache.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, '1')",
+        [TAKEN_COPIES],
+    )?;
+    Ok(())
+}
+
+/// Adds to the index being built the words, the verdicts and the vectors the newest copies hold.
+fn add_copies(data: &Path, idx: &mut Index, extra: &[ExtraFold<'_>]) -> anyhow::Result<()> {
+    let archive = data.join(files::LEGACY_ARCHIVE);
+    let truth = db::open_current(
+        &data.join(files::BRAIN),
+        sessions::BRAIN_SESSIONS_MIGRATIONS,
+        Durability::Full,
+        std::time::Duration::from_millis(db::BUSY_MS),
+    )?;
+    let kept = once(SAID).chain(extra.iter().filter_map(|e| e.legacy));
+    for (i, l) in kept.enumerate() {
+        let Some((_, copy)) = newest(&archive, l.file)? else {
+            continue;
+        };
+        let whole = read_whole_copy(&copy)?;
+        // One with no count of steps is no release's record, and only kept.
+        if !matches!(found(&whole)?, Found::Records) {
+            continue;
+        }
+        let path = bring_up(data, &l, &whole)?;
+        if l.file == files::TRANSCRIPTS {
+            // Before a word of it is in the file being built, which a cut run leaves.
+            sessions::take_out(&db::open_copy(&path)?, &truth, "")?;
+        }
+        db::attach(&idx.conn, &path, &schema(i), l.steps)?;
+        add(&idx.conn, &schema(i), &l)?;
+    }
+    mark_taken(&idx.conn)?;
+    abort_at("legacy-added");
+    // Vectors are made again from the notes, so a copy that cannot be read is passed over.
+    if let Some((_, copy)) = newest(&archive, files::INDEX_2)?
+        && let Some(whole) = copies::whole(&copy)
+        && db::has_table(&whole, "vectors")?
+        && let Some(model) = meta(&whole, "model")?
+    {
+        idx.take_vectors_from(&copy, &model)?;
+    }
+    Ok(())
+}
+
+/// Adds the rows `legacy` takes from its copy, attached as `schema`, to a cache that may hold rows
+/// of its own. What the cache holds under a key is newer and stays, and the numbers the release
+/// gave its rows move above those the cache has given out.
+fn add(conn: &Connection, schema: &str, legacy: &Legacy<'_>) -> anyhow::Result<()> {
+    // Rows are renumbered and left out in the copy, table by table.
+    conn.pragma_update(None, "foreign_keys", "OFF")?;
+    let tx = conn.unchecked_transaction()?;
+    for &(new, old) in legacy.tables {
+        let parents = parents(&tx, schema, old)?;
+        for key in unique_keys(&tx, new)? {
+            // A key holding a parent's number says nothing until that number has moved.
+            if key
+                .iter()
+                .any(|c| parents.iter().any(|(column, _)| column == c))
+            {
+                continue;
+            }
+            let key = key.join(", ");
+            tx.execute(
+                &format!(
+                    "DELETE FROM {schema}.\"{old}\" WHERE ({key}) IN (SELECT {key} FROM main.\"{new}\")"
+                ),
+                [],
+            )?;
+        }
+        // What hung on a row left out goes with it.
+        for (column, parent) in &parents {
+            tx.execute(
+                &format!(
+                    "DELETE FROM {schema}.\"{old}\"
+                     WHERE \"{column}\" NOT IN (SELECT rowid FROM {schema}.\"{parent}\")"
+                ),
+                [],
+            )?;
+        }
+    }
+    let mut moved = Vec::new();
+    for &(new, old) in legacy.tables {
+        let Some(number) = numbered_by(&tx, new)? else {
+            continue;
+        };
+        let by = given(&tx, new, &number)?;
+        shift(&tx, schema, old, &number, by)?;
+        for &(_, child) in legacy.tables {
+            for (column, parent) in parents(&tx, schema, child)? {
+                if parent == old {
+                    shift(&tx, schema, child, &column, by)?;
+                }
+            }
+        }
+        moved.push((new, old, by));
+    }
+    take(&tx, schema, legacy, true)?;
+    // A number given out and since removed is not given out again.
+    let counted: bool = tx.query_row(
+        &format!("SELECT count(*) > 0 FROM {schema}.sqlite_master WHERE name = 'sqlite_sequence'"),
+        [],
+        |r| r.get(0),
+    )?;
+    for (new, old, by) in moved.into_iter().filter(|_| counted) {
+        let theirs = format!("SELECT seq + {by} FROM {schema}.sqlite_sequence WHERE name = ?2");
+        tx.execute(
+            "INSERT INTO main.sqlite_sequence(name, seq) SELECT ?1, 0
+             WHERE NOT EXISTS (SELECT 1 FROM main.sqlite_sequence WHERE name = ?1)",
+            [new],
+        )?;
+        tx.execute(
+            &format!(
+                "UPDATE main.sqlite_sequence SET seq = max(seq, ifnull(({theirs}), 0))
+                 WHERE name = ?1"
+            ),
+            [new, old],
+        )?;
+    }
+    tx.commit()?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    Ok(())
+}
+
+/// The columns of `table` in `schema` that refer to another table, with that table.
+fn parents(
+    conn: &Connection,
+    schema: &str,
+    table: &str,
+) -> rusqlite::Result<Vec<(String, String)>> {
+    conn.prepare("SELECT \"from\", \"table\" FROM pragma_foreign_key_list(?1, ?2)")?
+        .query_map([table, schema], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect()
+}
+
+/// The columns of each key of the main `table` no two of its rows share.
+fn unique_keys(conn: &Connection, table: &str) -> rusqlite::Result<Vec<Vec<String>>> {
+    let indexes: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_index_list(?1, 'main') WHERE \"unique\"")?
+        .query_map([table], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut columns = conn.prepare("SELECT name FROM pragma_index_info(?1, 'main')")?;
+    indexes
+        .iter()
+        .map(|index| columns.query_map([index], |r| r.get(0))?.collect())
+        .collect()
+}
+
+/// The column that numbers the rows of the main `table`, when one alone is its key.
+fn numbered_by(conn: &Connection, table: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT name FROM pragma_table_info(?1, 'main') WHERE pk = 1 AND type = 'INTEGER'
+         AND (SELECT count(*) FROM pragma_table_info(?1, 'main') WHERE pk > 0) = 1",
+        [table],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// The highest number the main `table` has given a row, one since removed too where it keeps count.
+fn given(conn: &Connection, table: &str, number: &str) -> rusqlite::Result<i64> {
+    let held: i64 = conn.query_row(
+        &format!("SELECT ifnull(max({number}), 0) FROM main.\"{table}\""),
+        [],
+        |r| r.get(0),
+    )?;
+    if !db::has_table(conn, "sqlite_sequence")? {
+        return Ok(held);
+    }
+    let counted: Option<i64> = conn
+        .query_row(
+            "SELECT seq FROM main.sqlite_sequence WHERE name = ?1",
+            [table],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(held.max(counted.unwrap_or(0)))
+}
+
+/// Moves every number in `column` up by `by`, through numbers none holds, so none meets another.
+fn shift(
+    conn: &Connection,
+    schema: &str,
+    table: &str,
+    column: &str,
+    by: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        &format!("UPDATE {schema}.\"{table}\" SET \"{column}\" = -(\"{column}\" + ?1)"),
+        [by],
+    )?;
+    conn.execute(
+        &format!("UPDATE {schema}.\"{table}\" SET \"{column}\" = -\"{column}\""),
+        [],
+    )?;
+    Ok(())
+}
+
+/// The value `meta` holds under `key`.
+fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+        .optional()
+}
+
+/// Copies `file` into the archive under the next number there.
+fn keep(data: &Path, file: &str) -> anyhow::Result<PathBuf> {
+    let archive = data.join(files::LEGACY_ARCHIVE);
+    let number = newest(&archive, file)?.map_or(1, |(n, _)| n + 1);
+    let to = archive.join(format!("{file}.{number}"));
+    let from = db::open_read_only(&data.join(file))?.with_context(|| format!("{file} is gone"))?;
+    db::vacuum_into(&from, &to).with_context(|| format!("copying {file}"))?;
+    if let Err(e) = read_whole_copy(&to) {
+        db::clear(&to)?;
+        return Err(e);
+    }
+    Ok(to)
+}
+
+fn read_whole_copy(copy: &Path) -> anyhow::Result<Connection> {
+    copies::whole(copy).with_context(|| format!("the copy {} does not read whole", copy.display()))
+}
+
+/// The copy `whole` brought up to the last step of `legacy`'s release, beside its file.
+fn bring_up(data: &Path, legacy: &Legacy<'_>, whole: &Connection) -> anyhow::Result<PathBuf> {
+    let to = data.join(format!("{}.upgrading", legacy.file));
+    // A log a cut run left would be read as the new file's own.
+    db::clear(&to)?;
+    db::vacuum_into(whole, &to)?;
+    drop(db::open(&to, legacy.steps, Durability::Normal)?);
+    Ok(to)
+}
+
+/// A hash of every row the database `conn` holds, to tell whether a file holds what it did.
+fn contents(conn: &Connection) -> rusqlite::Result<String> {
+    let tables: Vec<String> = conn
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND sql NOT LIKE 'CREATE VIRTUAL%'
+             AND name NOT LIKE 'sqlite~_%' ESCAPE '~' ORDER BY name",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut hash = Sha256::new();
+    for table in tables {
+        let columns = conn
+            .prepare(&format!("SELECT * FROM \"{table}\""))?
+            .column_count();
+        let order: Vec<String> = (1..=columns).map(|n| n.to_string()).collect();
+        let (rows, of_rows) = digest(
+            conn,
+            &format!("SELECT * FROM \"{table}\" ORDER BY {}", order.join(", ")),
+        )?;
+        hash.update(format!("{table} {rows} "));
+        hash.update(of_rows);
+    }
+    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// The name the `i`th file read is attached under.
@@ -402,6 +999,17 @@ fn newest(archive: &Path, file: &str) -> anyhow::Result<Option<(u64, PathBuf)>> 
     Ok(numbered(archive, file)?.into_iter().max())
 }
 
+/// Whether the newest copy of `file` is one to read records from: there is one, and it is not a
+/// database no release wrote its count of steps in. One that cannot be looked at is, and stops
+/// the fold.
+fn has_records(archive: &Path, file: &str) -> anyhow::Result<bool> {
+    let Some((_, copy)) = newest(archive, file)? else {
+        return Ok(false);
+    };
+    let copy = db::open_read_only(&copy)?;
+    Ok(!copy.is_some_and(|c| matches!(found(&c), Ok(Found::Nothing))))
+}
+
 /// The day of the oldest copy in the archive: from then on the files and `brain.db` may have
 /// parted.
 fn copied_on(archive: &Path, legacy: &[Legacy<'_>]) -> anyhow::Result<Option<Date>> {
@@ -415,30 +1023,33 @@ fn copied_on(archive: &Path, legacy: &[Legacy<'_>]) -> anyhow::Result<Option<Dat
     Ok(oldest.map(|at| at.to_zoned(TimeZone::system()).date()))
 }
 
-/// Removes the temporary copies of this run and of a cut one, which hold what the files hold.
-fn sweep(data: &Path, legacy: &[Legacy<'_>]) -> anyhow::Result<()> {
-    let archive = data.join(files::LEGACY_ARCHIVE);
-    for l in legacy {
-        let upgrading = format!("{}.upgrading", l.file);
-        for name in names(data)? {
-            if name.starts_with(&upgrading) {
-                remove(&data.join(name))?;
+/// Removes what a cut run left half made in the data folder and the archive: a copy holds what
+/// its file does.
+fn clear_temporary(data: &Path) -> anyhow::Result<()> {
+    let mut found: Vec<PathBuf> = names(data)?.iter().map(|n| data.join(n)).collect();
+    let mut folders = vec![data.join(files::LEGACY_ARCHIVE)];
+    while let Some(folder) = folders.pop() {
+        for path in names(&folder)?.iter().map(|n| folder.join(n)) {
+            if is_folder(&path) {
+                folders.push(path);
+            } else {
+                found.push(path);
             }
         }
-        let copy = format!("{}.", l.file);
-        for name in names(&archive)? {
-            if name.starts_with(&copy) && name.contains(".tmp.") {
-                remove(&archive.join(name))?;
-            }
+    }
+    for path in found {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        if name.is_some_and(|n| n.contains(".upgrading") || n.contains(".tmp.")) {
+            remove(&path)?;
         }
     }
     Ok(())
 }
 
-/// Replaces the tables `legacy` gives `brain.db` with those of its copy, attached as `schema`,
-/// and checks that every row arrived. `meta` is shared with `brain.db`'s own keys, so it is
-/// merged by key.
-fn replace(conn: &Connection, schema: &str, legacy: &Legacy<'_>) -> anyhow::Result<()> {
+/// Moves the tables `legacy` takes from its copy, attached as `schema`, and checks that every row
+/// arrived. Each replaces the table there unless the rows there are kept `beside` them, as `meta`,
+/// shared with `brain.db`'s own keys, always is.
+fn take(conn: &Connection, schema: &str, legacy: &Legacy<'_>, beside: bool) -> anyhow::Result<()> {
     for &(new, old) in legacy.tables {
         // The key's columns first, so ordering by them all is the key's order.
         let columns: Vec<String> = conn
@@ -456,8 +1067,13 @@ fn replace(conn: &Connection, schema: &str, legacy: &Legacy<'_>) -> anyhow::Resu
         };
         let from = format!("SELECT {columns} FROM {schema}.\"{old}\"{rows}");
         let mut to = format!("SELECT {columns} FROM main.\"{new}\"");
-        if new == "meta" {
-            to += &format!(" WHERE key IN (SELECT key FROM ({from}))");
+        if beside || new == "meta" {
+            let key: Vec<String> = conn
+                .prepare("SELECT name FROM pragma_table_info(?1, 'main') WHERE pk > 0 ORDER BY pk")?
+                .query_map([new], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            let key = key.join(", ");
+            to += &format!(" WHERE ({key}) IN (SELECT {key} FROM ({from}))");
         } else {
             conn.execute(&format!("DELETE FROM main.\"{new}\""), [])?;
         }
@@ -660,21 +1276,64 @@ fn union_lost(data: &Path, into: &Connection) -> anyhow::Result<bool> {
     Ok(whole)
 }
 
-/// Leaves the notice that `unreadable` were set aside and the rest folded.
-fn say_unreadable(conn: &Connection, unreadable: &[&Legacy<'_>]) -> rusqlite::Result<()> {
-    let text = unreadable
-        .iter()
-        .map(|Legacy { file, .. }| {
-            format!(
-                "brain could not read {file}, which an earlier release wrote. It kept it in its \
-                 data folder as a file whose name starts {file}.unreadable- and upgraded the rest."
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
+/// Leaves the notice that `file` was set aside and the rest upgraded.
+fn say_unreadable(conn: &Connection, file: &str) -> rusqlite::Result<()> {
+    say(
+        conn,
+        store::LEGACY_UNREADABLE,
+        &format!(
+            "brain could not read {file}, which an earlier release wrote. It kept it in its data \
+             folder as a file whose name starts {file}.unreadable- and upgraded the rest."
+        ),
+    )
+}
+
+/// Leaves the notice that `file` was written since the upgrade, and kept as copy `number`.
+fn say_written(conn: &Connection, file: &str, number: u64) -> rusqlite::Result<()> {
+    say(
+        conn,
+        store::LEGACY_WRITTEN,
+        &format!(
+            "An earlier release of brain ran again after the upgrade and wrote {file}. What it \
+             wrote is not in brain's record: brain kept it in its data folder as \
+             {}/{file}.{number}, and took only what keeps things from being read or recorded. \
+             Sharing is off.",
+            files::LEGACY_ARCHIVE
+        ),
+    )
+}
+
+/// Adds `text` to the notice `kind`, so one not yet said is not lost.
+fn say(conn: &Connection, kind: &str, text: &str) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)",
-        [store::notice_key(store::LEGACY_UNREADABLE), text],
+        "INSERT INTO meta(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = value || ' ' || excluded.value
+         WHERE instr(value, excluded.value) = 0",
+        [&store::notice_key(kind), text],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A commit that reports a failure may still have landed, and then the copy is all there is.
+    #[test]
+    fn the_copy_of_a_file_that_is_a_stub_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let archive = data.join(files::LEGACY_ARCHIVE);
+        create_dir_private(&archive).unwrap();
+        let memory = db::open_memory().unwrap();
+        memory.execute_batch(STUB).unwrap();
+        let copy = archive.join(format!("{}.1", files::STORE));
+        for to in [&data.join(files::STORE), &copy] {
+            db::vacuum_into(&memory, to).unwrap();
+        }
+
+        drop_copy(data, files::STORE).unwrap();
+
+        assert!(copy.exists());
+    }
 }
