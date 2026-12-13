@@ -182,7 +182,7 @@ struct Staged {
     edits: Vec<Edit>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 struct Edit {
     /// Which spelling of the path it was, for two notes whose names differ only in case.
     at: String,
@@ -267,6 +267,9 @@ fn is_fence_line(line: &str) -> bool {
     line.trim_end() == "---"
 }
 
+/// The most places a replacement is looked for in a note.
+const PLACES: usize = 4;
+
 /// The lines of `text` that `replacement` is in, one list for each place it stands: an edit of a
 /// few words changed the line they are in, and which place the edit made is not known. Where it
 /// cannot be found, its own lines. Line breaks round it belong to no line it changed.
@@ -280,15 +283,20 @@ fn occurrences<'a>(text: &'a str, replacement: &'a str) -> Vec<Vec<&'a str>> {
     if core.is_empty() {
         return vec![own(replacement)];
     }
-    let found: Vec<_> = text
-        .match_indices(core)
-        .map(|(at, found)| {
-            let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
-            let end = at + found.len();
-            let end = text[end..].find('\n').map_or(text.len(), |n| end + n);
-            own(&text[start..end])
-        })
-        .collect();
+    let mut found: Vec<Vec<&str>> = Vec::new();
+    for (at, words) in text.match_indices(core) {
+        let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
+        let end = at + words.len();
+        let end = text[end..].find('\n').map_or(text.len(), |n| end + n);
+        let lines = own(&text[start..end]);
+        if !found.contains(&lines) {
+            found.push(lines);
+        }
+        // Words that stand all over the note say nothing of where the edit was.
+        if found.len() > PLACES {
+            return vec![own(replacement)];
+        }
+    }
     if found.is_empty() {
         vec![own(replacement)]
     } else {
@@ -326,17 +334,17 @@ fn edit_of(
             && text.lines().skip(1).any(is_fence_line),
         removed_keys: keys.cloned().collect(),
     };
-    // What was taken out is told once; each other place the words stand adds only its lines.
-    let rest = places.map(|lines| Edit {
-        added: digests(lines),
-        removed_dashes: 0,
-        removed_fence: false,
-        opening_fence: false,
-        removed_keys: Vec::new(),
-        at: first.at.clone(),
-        ..first
-    });
-    let rest: Vec<Edit> = rest.collect();
+    // What a dash was swapped for is told at every place, so a twin cannot take the credit; a fence
+    // or a key taken out is told once.
+    let rest: Vec<Edit> = places
+        .map(|lines| Edit {
+            added: digests(lines),
+            removed_fence: false,
+            opening_fence: false,
+            removed_keys: Vec::new(),
+            ..first.clone()
+        })
+        .collect();
     std::iter::once(first).chain(rest).collect()
 }
 

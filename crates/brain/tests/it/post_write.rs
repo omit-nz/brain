@@ -903,9 +903,40 @@ mod antigravity {
     #[test]
     fn a_dash_is_found_wherever_the_words_stand_and_a_legacy_copy_is_the_price() {
         let h = agy("dashes = true");
-        let now = format!("{NOTE}foo {EM} bar\nmore\nsee foo bar\n");
+        let now = format!("{NOTE}foo {EM} bar\nmore\nsee foo {EM} bar legacy\n");
         edit_file(&h, "n.md", &now, "foo baz", &format!("foo {EM} bar"));
-        assert!(next(&h).contains("line 5"));
+        let said = next(&h);
+        assert!(said.contains("line 5"), "{said}");
+    }
+
+    #[test]
+    fn a_reword_that_keeps_its_dash_is_quiet_even_with_a_twin_before_it() {
+        let h = agy("dashes = true");
+        let now = format!("{NOTE}foo {EM} baz legacy\nmore\nfoo {EM} baz\n");
+        edit_file(
+            &h,
+            "n.md",
+            &now,
+            &format!("foo {EM} bar"),
+            &format!("foo {EM} baz"),
+        );
+        assert_eq!(next(&h), "");
+    }
+
+    #[test]
+    fn words_that_stand_all_over_a_note_stage_little() {
+        let h = agy("require = [\"date\"]");
+        let body: String = (0..3000).map(|i| format!("see the one {i}\n")).collect();
+        let now = format!("---\ntitle: T\n---\n{body}");
+        edit_file(&h, "n.md", &now, "date: 2026-12-11\n", "e");
+        let mut staged = 0;
+        for e in fs::read_dir(h.home.path().join("data/push"))
+            .into_iter()
+            .flatten()
+        {
+            staged += e.unwrap().metadata().unwrap().len();
+        }
+        assert!(staged > 0 && staged < 100_000, "{staged}");
     }
 
     #[test]
