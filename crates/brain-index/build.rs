@@ -55,13 +55,17 @@ fn download(url: &str, to: &Path, sha256: &str) {
     let part = to.with_extension(format!("brain-{}", std::process::id()));
     // HuggingFace answers 429 under many CI builds at once, which curl waits out.
     let status = Command::new("curl")
-        .args(["-fsSL", "--retry", "8", "-o"])
+        .args(["-fsSL", "--retry", "8", "--retry-all-errors", "-o"])
         .arg(&part)
         .arg(url)
         .status()
         .expect("run curl");
+    let pinned = status.success() && is(&part, sha256);
+    if !pinned {
+        let _ = fs::remove_file(&part);
+    }
     assert!(status.success(), "curl could not fetch {url}: {status}");
-    assert!(is(&part, sha256), "{url} is not the pinned file");
+    assert!(pinned, "{url} is not the pinned file");
     fs::rename(&part, to).expect("move the download into place");
 }
 
