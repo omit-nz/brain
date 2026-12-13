@@ -74,7 +74,7 @@ none
 
 - [ ] **Step 1: Write the failing unit tests** in `asks.rs`:
   - `an_ask_names_its_addressee`: `addressees("For ana, from bo: next job, the spring catalogue laid out for print.")` is `["ana"]`.
-  - `addresses_drop_suffixes_and_punctuation`: `For bo [c4e2a9]: x` gives `["bo"]`; `For the ana. two things` gives `["ana"]`; `For deck review 0a1b2c3d: x` gives `["deck review"]`; `For the ana (from the review, x): y` gives `["ana"]`; `For the deck lane, x` gives `["deck"]`.
+  - `addresses_drop_suffixes_and_punctuation`: `For bo [c4e2a9]: x` gives `["bo"]`; `For the ana. two things` gives `["ana"]`; `For kiln review 0a1b2c3d: x` gives `["kiln review"]`; `For the ana (from the review, x): y` gives `["ana"]`; `For the kiln lane, x` gives `["kiln"]`.
   - `a_joint_address_names_each`: `For ana and the bo: x` gives both.
   - `only_the_first_line_opening_for_is_an_address`: `\n\nfor bo: x` gives `["bo"]`; `Hello, for bo` gives `[]`; `Format: x` gives `[]`.
   - `authors_normalise_the_same`: `name("bo [c4e2a9]") == name("The BO")`.
@@ -219,6 +219,6 @@ Each line overrides the task text above where they differ.
 - I14: a stamp failure never fails a read (done, `a_stamp_that_cannot_be_written_never_stops_a_read`).
 - I15: T7 adds `report_slip` to the MCP flood test and the tools/list test.
 - M10: the public fixture is hand-written with made-up names; real posts stay out of the repository.
-- M11: a session id is a trailing word of 6 or more hex digits holding a digit (done, `facade` cases).
+- M11: a session id is a trailing word of 6 or more hex digits holding a digit (done, `glaze` cases).
 - M16: T4 tests go in `crates/brain-index/tests/it/activity.rs`; src test fixtures write through `brain_platform::fs`.
 - M2, M7: the migration is added to `MIGRATIONS`; the slip thread gets owned `PathBuf`s as `recheck` does.
