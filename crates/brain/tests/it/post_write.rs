@@ -1042,4 +1042,19 @@ mod antigravity {
             "{said}"
         );
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn two_case_variants_that_do_not_fit_one_step_are_not_said_twice() {
+        let h = agy("dashes = true");
+        let dashes = format!("{EM} {}\n", "w".repeat(150)).repeat(30);
+        write_file(&h, "notes.md", &format!("{NOTE}{dashes}"), false);
+        write_file(&h, "Notes.md", &format!("{NOTE}{dashes}"), false);
+        let first = next(&h);
+        assert!(
+            first.contains("notes.md") && first.contains("Notes.md"),
+            "{first}"
+        );
+        assert_eq!(next(&h), "");
+    }
 }

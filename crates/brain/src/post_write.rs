@@ -273,8 +273,8 @@ const PLACES: usize = 4;
 /// The lines of `text` that `replacement` is in, one list for each place it stands: an edit of a
 /// few words changed the line they are in, and which place the edit made is not known. Where it
 /// cannot be found, its own lines. Line breaks round it belong to no line it changed. Words that
-/// stand in more than `PLACES` lines say nothing of where the edit was: the last place is taken,
-/// where an append lands, and an edit elsewhere may go unsaid.
+/// stand in more than `PLACES` distinct lines say nothing of where the edit was: the last place is
+/// taken, where an append lands, and an edit elsewhere may go unsaid.
 fn occurrences<'a>(text: &'a str, replacement: &'a str) -> Vec<Vec<&'a str>> {
     let own = |t: &'a str| {
         t.lines()
@@ -540,7 +540,8 @@ pub fn drop_staged(dirs: &Dirs, session: &str, files: Vec<Kept>) {
 }
 
 /// What `session` kept that is still wrong in its notes as they are now, said as one message
-/// when there is any, and every file it read: the caller removes those once the message is out.
+/// when there is any, and the files it read that were said or held nothing to say: the caller
+/// removes those once the message is out. A file that did not fit the message waits for the next.
 pub fn drain_staged(
     dirs: &Dirs,
     config: &Config,
@@ -564,7 +565,7 @@ pub fn drain_staged(
     let mut gone = Vec::new();
     for (hash, file) in files {
         let bytes = std::fs::read(&file).ok();
-        let mut unsaid = false;
+        let mut notes_here = Vec::new();
         let staged = bytes
             .as_deref()
             .and_then(|b| serde_json::from_slice::<Staged>(b).ok());
@@ -587,17 +588,21 @@ pub fn drain_staged(
             if found.is_empty() {
                 continue;
             }
-            let note = message(rel, &found, today, "edit_file or replace_file_content");
-            if size + note.len() <= LISTED_BYTES || said.is_empty() {
-                size += note.len();
-                said.push(note);
-            } else {
-                unsaid = true;
-            }
+            notes_here.push(message(
+                rel,
+                &found,
+                today,
+                "edit_file or replace_file_content",
+            ));
         }
-        // A file whose words did not fit stays for the next step.
-        if !unsaid {
+        // A file is said whole or not at all: one that did not fit stays for the next step.
+        let here: usize = notes_here.iter().map(String::len).sum();
+        if size + here <= LISTED_BYTES || said.is_empty() {
+            size += here;
+            said.extend(notes_here);
             gone.push((file, bytes));
+        } else {
+            drop(notes_here);
         }
     }
     Ok(((!said.is_empty()).then(|| said.join("\n\n")), gone))
@@ -618,7 +623,8 @@ mod tests {
         let lines = |n: usize| (0..n).map(|i| format!("a{i} w\n")).collect::<String>();
         assert_eq!(occurrences(&lines(4), "w").len(), 4);
         assert_eq!(occurrences(&lines(5), "w"), vec![vec!["a4 w"]]);
-        assert_eq!(occurrences(&"a w\n".repeat(9), "w").len(), 1);
+        let text = "x w\na w\na w\na w\na w\n";
+        assert_eq!(occurrences(text, "w"), vec![vec!["x w"], vec!["a w"]]);
     }
 
     #[test]
