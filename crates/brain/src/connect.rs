@@ -184,8 +184,8 @@ fn is_brains(found: &str, ours: &str) -> bool {
         let bare = match program.chars().next()? {
             q @ ('\'' | '"') => {
                 let inner = program.strip_prefix(q)?.strip_suffix(q)?;
-                // A second quoted word is another program run first.
-                if inner.contains(q) {
+                // A second quoted word is another program run first, and `$` or a backtick in double quotes is run by the shell.
+                if inner.contains(q) || (q == '"' && inner.contains(['$', '`'])) {
                     return None;
                 }
                 inner
@@ -193,7 +193,7 @@ fn is_brains(found: &str, ours: &str) -> bool {
             // A bare program is a path: anything the shell would act on is the person's own.
             _ if !program
                 .chars()
-                .all(|c| c.is_alphanumeric() || "/\\._-:+@".contains(c)) =>
+                .all(|c| c.is_alphanumeric() || "/\\._-:+@~".contains(c)) =>
             {
                 return None;
             }

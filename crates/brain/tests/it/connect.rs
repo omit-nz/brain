@@ -830,6 +830,9 @@ fn connect_codex_keeps_a_command_that_only_mentions_brain_and_replaces_one_that_
         "cleanup;/x/brain hook prompt",
         "a&&/x/brain hook prompt",
         "x|/x/brain hook prompt",
+        "\"$(x)/brain\" hook prompt",
+        "\"$HOME/bin/brain\" hook prompt",
+        "\"`x`/brain\" hook prompt",
         "$(x)/brain hook prompt",
     ];
     let theirs: Vec<Value> = mine
@@ -840,6 +843,10 @@ fn connect_codex_keeps_a_command_that_only_mentions_brain_and_replaces_one_that_
         "'/x/a b/brain' hook prompt || true",
         "\"C:\\Apps\\brain.exe\" hook prompt",
         "/usr/bin/brain hook prompt",
+        "~/bin/brain hook prompt",
+        "C:\\Apps\\brain.exe hook prompt",
+        "/home/\u{e9}mile/.local/bin/brain hook prompt",
+        "/opt/a+b@c/brain hook prompt",
     ];
     let mut list: Vec<Value> = theirs.iter().map(|t| json!({"hooks": [t]})).collect();
     list.extend(
@@ -970,6 +977,7 @@ fn connect_codex_stops_before_hooks_when_the_installed_brain_has_none() {
     assert!(!out.status.success());
     let said = stderr(&out);
     assert!(said.contains("hooks are not connected"), "{said}");
+    assert!(said.contains("cause that follows"), "{said}");
     assert!(said.contains("brain update first"), "{said}");
     assert!(file.is_none());
 }
