@@ -2,6 +2,7 @@ mod activity;
 mod edges;
 mod embed;
 mod identity;
+mod infer;
 mod latest;
 mod newer;
 mod people_consent;

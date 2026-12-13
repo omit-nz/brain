@@ -1,3 +1,5 @@
+mod ipc;
+
 use std::cell::RefCell;
 use std::fs;
 use std::io::ErrorKind;
