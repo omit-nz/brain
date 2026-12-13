@@ -673,6 +673,17 @@ mod tests {
     }
 
     #[test]
+    fn matches_is_one_pass_over_lines_that_almost_match() {
+        let hay = vec!["x".to_string(); 200_000];
+        let mut needle = vec!["x".to_string(); 99_999];
+        needle.push("y".to_string());
+        let start = std::time::Instant::now();
+        assert!(matches(&hay, &needle).is_empty());
+        // A scan that tries every start takes minutes.
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
     fn rel_hash_folds_case_and_unicode_normalization_forms() {
         let same = |a: &str, b: &str| rel_hash(Path::new(a)) == rel_hash(Path::new(b));
         assert!(same("Notes.md", "notes.md"));
