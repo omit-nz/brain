@@ -147,7 +147,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     // What is left out is left out of auto-memory too, so it is asked when that will be copied.
     let copies = memory.map_or(follows_unasked, |m| matches!(m, Switch::On));
     // A store that cannot be read is named in the report, and nothing is asked or written of it.
-    let past = past_choices(dirs, clock, &home, &sources, guided, copies, past);
+    let past = past_choices(dirs, &home, &sources, guided, copies, past);
     // Asked last, so answers written for the questions before it still reach them.
     let review_days = match args.review_days {
         None if guided => ask_days(before.as_ref())?,
@@ -269,14 +269,13 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
 /// rest. Unless they said no, an unanswered switch is on.
 fn past_choices(
     dirs: &Dirs,
-    clock: &dyn Clock,
     home: &Path,
     sources: &[sessions::TranscriptSource],
     guided: bool,
     memory: bool,
     given: Choices,
 ) -> anyhow::Result<Choices> {
-    let before = sessions::recorded(dirs, clock.now())?;
+    let before = sessions::recorded(dirs)?;
     let said_no = before
         .as_ref()
         .is_some_and(|s| s.switch == Some(sessions::Recorded::Off));

@@ -1138,7 +1138,7 @@ fn a_save_during_a_gap_recheck_is_indexed_without_waiting_for_it() {
     let h = Home::new();
     h.init();
     h.put("a.md", &note_with_id(1, "a note about pelicans"));
-    let activity = Activity::open(&h.home.path().join("data/activity.db")).unwrap();
+    let activity = Activity::open(&h.home.path().join("data")).unwrap();
     for n in 0..60 {
         let query = format!("zeppelin hangar {n}");
         activity
@@ -1243,7 +1243,7 @@ fn failed_rechecks_forget_what_they_no_longer_ask_for() {
     let h = Home::new();
     let d = reranking_rechecks(&h);
     let save = |rel, text| recheck_after_saving(&h, &d, rel, text);
-    let activity = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
+    let activity = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
     activity
         .execute_batch(
             "CREATE TRIGGER stuck BEFORE UPDATE ON gaps BEGIN SELECT RAISE(ABORT, 'stuck'); END",
@@ -1276,7 +1276,7 @@ fn a_gap_recheck_waits_for_the_pending_embeddings() {
     for n in 0..NOTES {
         h.put(&format!("n{n:04}.md"), &note_with_id(n, "to embed"));
     }
-    Activity::open(&h.home.path().join("data/activity.db"))
+    Activity::open(&h.home.path().join("data"))
         .unwrap()
         .log_gap(SystemClock.now(), Door::Cli, "zeppelin hangar", None)
         .unwrap();
@@ -1321,7 +1321,7 @@ fn a_gap_a_recheck_fills_is_counted_on_the_local_day() {
         .now()
         .to_zoned(jiff::tz::TimeZone::get(zone).unwrap())
         .date();
-    let activity = Activity::open(&h.home.path().join("data/activity.db")).unwrap();
+    let activity = Activity::open(&h.home.path().join("data")).unwrap();
     let filled: u64 = activity
         .day(local)
         .unwrap()
@@ -1342,8 +1342,7 @@ fn the_daemon_prunes_traces_and_verdicts() {
         .assert()
         .success();
     let data = h.home.path().join("data");
-    let verdicts = data.join(brain_reflex::VERDICTS);
-    brain_reflex::Verdicts::open(&verdicts).unwrap();
+    let verdicts = data.join(brain_index::files::CACHE);
     let old = |db: &std::path::Path, sql: &str| {
         rusqlite::Connection::open(db)
             .unwrap()
@@ -1356,7 +1355,7 @@ fn the_daemon_prunes_traces_and_verdicts() {
     );
     old(
         &verdicts,
-        "INSERT INTO verdicts(reflex, version, backend, point, at, input_text, fired, confidence, reason, acted, latency_ms)
+        "INSERT INTO reflex_verdicts(reflex, version, backend, point, at, input_text, fired, confidence, reason, acted, latency_ms)
          VALUES ('r', 1, 'rule', 'prompt', 0, '', 0, 0, '', 0, 0)",
     );
     let count = |db: &std::path::Path, sql: &str| -> i64 {
@@ -1373,7 +1372,7 @@ fn the_daemon_prunes_traces_and_verdicts() {
                 &data.join(brain_reflex::TRACES),
                 "SELECT count(*) FROM runs",
             ) == 0
-                && count(&verdicts, "SELECT count(*) FROM verdicts") == 0
+                && count(&verdicts, "SELECT count(*) FROM reflex_verdicts") == 0
         },
         || d.stderr(),
     );

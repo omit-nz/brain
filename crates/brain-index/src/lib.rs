@@ -8,6 +8,7 @@ pub mod copies;
 pub mod db;
 pub mod embed;
 pub mod files;
+pub mod fold;
 pub mod identity;
 mod links;
 pub mod people;

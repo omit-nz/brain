@@ -196,7 +196,7 @@ pub(crate) mod window {
         name_a_capture(&h);
         let slow = stub(&h, 1, 2);
         h.run(&["clients"]);
-        rusqlite::Connection::open(h.home.path().join("data/hours.db"))
+        rusqlite::Connection::open(h.home.path().join("data/brain.db"))
             .unwrap()
             .execute(
                 "INSERT INTO weeks(monday, locked_at_ms) VALUES ('2026-11-02', 1)",

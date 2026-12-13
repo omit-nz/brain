@@ -339,23 +339,18 @@ fn a_read_only_tool_changes_nothing_a_person_reads() {
             let mut files = snapshot(&root);
             files.retain(|(path, _)| {
                 let name = path.file_name().unwrap().to_string_lossy();
-                ![
-                    "activity.db",
-                    "traces.db",
-                    brain_index::files::CACHE,
-                    "transcripts.db",
-                ]
-                .iter()
-                .any(|store| name.starts_with(store))
+                !["brain.db", "traces.db", brain_index::files::CACHE]
+                    .iter()
+                    .any(|store| name.starts_with(store))
             });
             files
         })
     };
     // What a person reads out of activity.db: what was shown, and the misses reported.
     let read = || {
-        let db = h.home.path().join("data/activity.db");
+        let db = h.home.path().join("data/brain.db");
         let db = rusqlite::Connection::open(db).unwrap();
-        ["shown", "misses"].map(|table| {
+        ["room_shown", "misses"].map(|table| {
             db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
                 r.get::<_, i64>(0)
             })
@@ -1408,7 +1403,7 @@ fn newer_schema_outside_managed_install_reports_actionable_reload_message() {
 
     let h = one_session();
     let mut m = reranking(&h);
-    newer(&h.home.path().join("data/transcripts.db"), "sessions");
+    newer(&h.home.path().join("data/brain.db"), "sessions");
     let text = search(&mut m, "search_my_brain", ASKED);
     assert!(
         text.contains("brain was updated on disk (this MCP server is v"),
@@ -2670,8 +2665,11 @@ fn no_reranker_means_no_session_hits() {
 #[test]
 fn a_store_that_cannot_be_read_is_said_and_notes_still_answer() {
     let h = indexed(&[("kiln.md", "the kiln log is by the door\n")]);
-    let data = h.home.path().join("data");
-    fs::write(data.join("transcripts.db"), "not a database".repeat(300)).unwrap();
+    h.run(&["transcripts", "on"]);
+    rusqlite::Connection::open(h.home.path().join("data/cache.db"))
+        .unwrap()
+        .execute_batch("DROP TABLE session_exchanges_fts;")
+        .unwrap();
     h.share_all();
     let mut m = reranking(&h);
     let text = search(&mut m, "search_my_brain", "where is the kiln log");
@@ -3043,6 +3041,45 @@ fn a_miss_reported_while_the_record_is_rebuilt_is_kept() {
     );
     drop(m);
     assert_eq!(h.json(&["misses", "--json"]).as_array().unwrap().len(), 1);
+}
+
+/// A tool that goes on without the record answers that brain is updating, not that it failed.
+#[test]
+fn a_miss_reported_before_the_record_is_made_is_answered_not_failed() {
+    let h = indexed(&[("a.md", "orchard pruning plan\n")]);
+    fs::remove_file(
+        h.home
+            .path()
+            .join("data")
+            .join(brain_index::files::BRAIN_MADE),
+    )
+    .unwrap();
+    let mut m = Mcp::start(&h);
+    let args =
+        json!({"query": "q", "kind": "missing", "expected": "e", "truth": "t", "source": "a.md"});
+    let (said, failed) = m.text("report_miss", args);
+    assert!(!failed, "{said}");
+    // What any tool answers then, by whether a writer is at work.
+    let (read, failed) = m.text("search_my_brain", json!({"query": "orchard"}));
+    assert!(!failed, "{read}");
+    assert_eq!(said, read);
+}
+
+/// The same when the record opens and the tool then finds its own part of it behind.
+#[test]
+fn a_tool_whose_part_of_the_record_is_behind_is_answered_not_failed() {
+    let h = indexed(&[("a.md", "orchard pruning plan\n")]);
+    rusqlite::Connection::open(h.home.path().join("data/brain.db"))
+        .unwrap()
+        .execute(
+            "DELETE FROM schema_migrations WHERE namespace = 'hours'",
+            [],
+        )
+        .unwrap();
+    let mut m = Mcp::start(&h);
+    let (said, failed) = m.text("clients", json!({"action": "list"}));
+    assert!(!failed, "{said}");
+    assert!(said.contains("updat"), "{said}");
 }
 
 const BRIEF_OPEN: &str =

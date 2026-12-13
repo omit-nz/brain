@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::cx::{self, Cx, Env};
 use crate::store::{PickRow, Row, Verdicts};
-use crate::{Act, Input, Point, Reflex, Stage, Standing, TRACES, VERDICTS, Verdict};
+use crate::{Act, Input, Point, Reflex, Stage, Standing, TRACES, Verdict};
 
 /// How long a hook waits for the trace store before it runs untraced. Opening it is a write, so
 /// another writer would be waited on for five seconds.
@@ -110,8 +110,7 @@ fn one(reflex: &Reflex, cx: &mut Cx<'_>) -> anyhow::Result<Option<Decision>> {
             let name = reflex.name;
             let request = json!({ "reflex": name, "session": session });
             cx.read("passed-keys", &request, |env| {
-                let keys =
-                    Verdicts::open(&env.data.join(VERDICTS))?.passed_keys(name, RULE, session)?;
+                let keys = Verdicts::open(&env.data)?.passed_keys(name, RULE, session)?;
                 Ok((keys, Vec::new()))
             })?
         }
@@ -241,7 +240,7 @@ fn log(
     if decided.decisions.is_empty() {
         return Ok(());
     }
-    let mut verdicts = Verdicts::open(&env.data.join(VERDICTS))?;
+    let mut verdicts = Verdicts::open(&env.data)?;
     for d in &decided.decisions {
         verdicts.insert(&Row {
             reflex: d.reflex.clone(),

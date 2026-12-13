@@ -219,7 +219,7 @@ pub fn restore(
 }
 
 /// A copy opened to read, when SQLite finds it whole.
-fn whole(path: &Path) -> Option<Connection> {
+pub(crate) fn whole(path: &Path) -> Option<Connection> {
     let conn = db::open_read_only(path).ok()??;
     let check: String = conn
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))
