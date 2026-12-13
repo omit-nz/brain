@@ -906,7 +906,26 @@ mod antigravity {
         let now = format!("{NOTE}foo {EM} bar\nmore\nsee foo {EM} bar legacy\n");
         edit_file(&h, "n.md", &now, "foo baz", &format!("foo {EM} bar"));
         let said = next(&h);
-        assert!(said.contains("line 5"), "{said}");
+        assert!(said.contains("line 5") && said.contains("line 7"), "{said}");
+    }
+
+    #[test]
+    fn a_one_character_replacement_on_one_long_line_stages_fast() {
+        let h = agy("dashes = true");
+        let now = format!("{NOTE}{}\n", "a".repeat(300_000));
+        let start = std::time::Instant::now();
+        edit_file(&h, "n.md", &now, &format!("{EM}"), "a");
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn an_append_glued_to_the_last_line_is_found_past_the_places_cap() {
+        let h = agy("dashes = true");
+        let legacy: String = (0..5).map(|i| format!("a{i} e {EM} x{i}\n")).collect();
+        h.put("n.md", &format!("{NOTE}{legacy}end"));
+        write_file(&h, "n.md", &format!("e {EM} x\n"), true);
+        let said = next(&h);
+        assert!(said.contains("line 10"), "{said}");
     }
 
     #[test]

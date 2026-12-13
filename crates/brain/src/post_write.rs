@@ -272,7 +272,9 @@ const PLACES: usize = 4;
 
 /// The lines of `text` that `replacement` is in, one list for each place it stands: an edit of a
 /// few words changed the line they are in, and which place the edit made is not known. Where it
-/// cannot be found, its own lines. Line breaks round it belong to no line it changed.
+/// cannot be found, its own lines. Line breaks round it belong to no line it changed. Words that
+/// stand in more than `PLACES` lines say nothing of where the edit was: the last place is taken,
+/// where an append lands, and an edit elsewhere may go unsaid.
 fn occurrences<'a>(text: &'a str, replacement: &'a str) -> Vec<Vec<&'a str>> {
     let own = |t: &'a str| {
         t.lines()
@@ -283,18 +285,29 @@ fn occurrences<'a>(text: &'a str, replacement: &'a str) -> Vec<Vec<&'a str>> {
     if core.is_empty() {
         return vec![own(replacement)];
     }
-    let mut found: Vec<Vec<&str>> = Vec::new();
-    for (at, words) in text.match_indices(core) {
+    // The lines round the match at `at`, as the bytes they run over.
+    let span = |at: usize, len: usize| {
         let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
-        let end = at + words.len();
-        let end = text[end..].find('\n').map_or(text.len(), |n| end + n);
-        let lines = own(&text[start..end]);
-        if !found.contains(&lines) {
-            found.push(lines);
+        let end = at + len;
+        (
+            start,
+            text[end..].find('\n').map_or(text.len(), |n| end + n),
+        )
+    };
+    let mut found: Vec<Vec<&str>> = Vec::new();
+    let mut taken = 0;
+    for (at, words) in text.match_indices(core) {
+        // Another match on a line already taken is the same place.
+        if at < taken {
+            continue;
         }
-        // Words that stand all over the note say nothing of where the edit was.
+        let (start, end) = span(at, words.len());
+        taken = end;
+        found.push(own(&text[start..end]));
         if found.len() > PLACES {
-            return vec![own(replacement)];
+            let last = text.rfind(core).unwrap_or(at);
+            let (start, end) = span(last, core.len());
+            return vec![own(&text[start..end])];
         }
     }
     if found.is_empty() {
