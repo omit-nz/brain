@@ -1166,6 +1166,32 @@ fn a_kept_file_that_cannot_be_scrubbed_does_not_stop_a_delete() {
     assert!(mirror_complete(t.dir.path()));
 }
 
+/// A copy owed after a held search database is tried again while a kept file cannot be scrubbed.
+#[test]
+fn a_copy_owed_stays_owed_while_a_kept_file_cannot_be_scrubbed() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "the qzvx7word shelf")]);
+    t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+        .unwrap();
+    assert!(mirror_complete(t.dir.path()));
+    let archive = t.path().join(files::LEGACY_ARCHIVE);
+    fs::create_dir(&archive).unwrap();
+    let odd = archive.join("odd.db");
+    Connection::open(&odd)
+        .unwrap()
+        .execute_batch("CREATE TABLE exchanges(x); CREATE TABLE records(x)")
+        .unwrap();
+    let owed = t.path().join(files::MIRROR_OWED);
+    fs::write(&owed, "").unwrap();
+
+    t.s.reconcile().unwrap();
+    assert!(owed.exists(), "the kept file is still to be done");
+
+    fs::remove_file(&odd).unwrap();
+    t.s.reconcile().unwrap();
+    assert!(!owed.exists());
+}
+
 /// A copy of a session held only in a store set aside goes with the session it copied, and is
 /// not read again.
 #[test]

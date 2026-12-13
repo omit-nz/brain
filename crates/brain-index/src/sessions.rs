@@ -345,14 +345,19 @@ impl Sessions {
         let truth = write(&mut self.truth)?;
         let owed = !marked(&self.conn)? || mirror_owed(&self.data);
         let exchanges = mirror(&mut self.conn, &truth, owed)?;
-        mirror_written(&self.data);
         let mut log_kept = false;
         if owed {
             log_kept = !clear_log(&self.conn)?;
+            // A note stays until the kept files are done, so the next pass is owed again.
             match scrub_kept(&self.data, &truth) {
-                Ok(()) => mark(&self.conn)?,
+                Ok(()) => {
+                    mark(&self.conn)?;
+                    mirror_written(&self.data);
+                }
                 Err(e) => eprintln!("brain: {e:#}; it tries again at its next pass"),
             }
+        } else {
+            mirror_written(&self.data);
         }
         Ok(Removed {
             exchanges,
