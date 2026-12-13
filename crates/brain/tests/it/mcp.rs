@@ -1274,12 +1274,11 @@ fn mcp_reads_replaced_index_on_next_call_without_holding_idle_handle() {
     assert!(text.contains("kiln.md"), "{text}");
 }
 
-/// Opening the index, which every call now does, and a whole call stay well inside what a person
-/// would notice. A call's round trip on the Windows runner took 100 ms and more, where it was
-/// never measured before calls opened the index, so there only the open is bounded. Both means are
-/// printed for the read against the few milliseconds Principle 2 asks.
+/// Every tool call opens its own index, so an open must not grow with the vault. Time depends on
+/// the machine and is only printed; what is held to is that an open writes nothing and reads no
+/// note.
 #[test]
-fn per_call_index_open_stays_within_budget() {
+fn per_call_index_open_reads_no_note_and_writes_nothing() {
     let h = indexed(&[("kiln.md", "celadon glaze firing schedule\n")]);
     let mut m = Mcp::start(&h);
     m.text("due", json!({}));
@@ -1288,22 +1287,59 @@ fn per_call_index_open_stays_within_budget() {
         let (text, err) = m.text("due", json!({}));
         assert!(!err, "{text}");
     }
-    let round_trip = started.elapsed() / 25;
-    println!("due round trip mean: {} us", round_trip.as_micros());
-    if !cfg!(windows) {
-        assert!(
-            round_trip < std::time::Duration::from_millis(50),
-            "{round_trip:?}"
-        );
-    }
+    println!(
+        "due round trip mean: {} us",
+        started.elapsed().as_micros() / 25
+    );
+    drop(m);
     let data = h.home.path().join("data");
+
+    // Held by another, the write lock of each file fails any open that asks for it.
+    let locked = [brain_index::files::CACHE, brain_index::files::BRAIN].map(|file| {
+        let c = rusqlite::Connection::open(data.join(file)).unwrap();
+        c.execute_batch("BEGIN IMMEDIATE").unwrap();
+        c
+    });
     let started = std::time::Instant::now();
     for _ in 0..25 {
         brain_index::Index::open(&data).unwrap();
     }
-    let mean = started.elapsed() / 25;
-    println!("index open mean: {} us", mean.as_micros());
-    assert!(mean < std::time::Duration::from_millis(50), "{mean:?}");
+    println!("index open mean: {} us", started.elapsed().as_micros() / 25);
+    drop(locked);
+
+    for file in [brain_index::files::CACHE, brain_index::files::BRAIN] {
+        damage(&data.join(file));
+    }
+    brain_index::Index::open(&data).unwrap();
+}
+
+/// Overwrites the first page of every table and index but the two an open reads to know the
+/// file is current, so reading anything else fails.
+fn damage(db: &Path) {
+    let c = rusqlite::Connection::open(db).unwrap();
+    c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    let size: i64 = c.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap();
+    let roots: Vec<i64> = c
+        .prepare(
+            "SELECT rootpage FROM sqlite_master
+             WHERE rootpage > 0 AND tbl_name NOT IN ('meta', 'schema_migrations')",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    drop(c);
+    let mut bytes = std::fs::read(db).unwrap();
+    let size = size as usize;
+    for page in roots {
+        let end = page as usize * size;
+        bytes[end - size..end].fill(0xab);
+    }
+    std::fs::write(db, bytes).unwrap();
+    let c = rusqlite::Connection::open(db).unwrap();
+    let read = c.query_row("SELECT count(*) FROM notes", [], |r| r.get::<_, i64>(0));
+    assert!(read.is_err(), "notes still reads");
 }
 
 /// Calls sent together each open their own index, and saves and reads all go through.

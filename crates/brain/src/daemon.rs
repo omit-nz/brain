@@ -609,6 +609,7 @@ fn serve(
     // A doubt may be left by an earlier daemon, so the first pass that goes through takes it back.
     let mut doubted = true;
     loop {
+        let mut events = Vec::new();
         // A record of hours gone, emptied or found unreadable while brain runs is brought back at
         // the next turn: every hours door waits on it, since only this process may.
         if std::mem::take(&mut hours_unreadable) || brain_hours::lost(&dirs.data) {
@@ -660,6 +661,9 @@ fn serve(
             let was_open = up && !opened;
             let led_by_event = std::mem::take(&mut heard);
             let started = Instant::now();
+            if routine {
+                wait_at_gate("BRAIN_TEST_ROUTINE_GATE");
+            }
             // A folder that is away is sought above and waited for: there is nothing to pass over.
             match (!away).then(|| pass(&mut idx, &vault, &**clock, &mut missed)) {
                 None => next = Instant::now() + RETRY,
@@ -709,15 +713,28 @@ fn serve(
                     // one costs nothing, and the pass after it, which is no routine one, finds
                     // what was saved while it opened.
                     if found && !led_by_event && was_open {
-                        eprintln!(
-                            "{}",
-                            terminal(
-                                "the watcher reported nothing of the notes just found; watching the notes folder again"
-                            )
-                        );
-                        watch.close();
-                        routine = false;
-                        next = Instant::now();
+                        // A save made while the pass ran is found by it before its event is read,
+                        // so what is queued says whether the watcher is deaf. The watcher holds
+                        // a save for `DEBOUNCE` first, and an error of its own says nothing.
+                        if cfg!(debug_assertions)
+                            && std::env::var_os("BRAIN_TEST_WATCH_ERROR").is_some()
+                        {
+                            let error = notify::Error::generic("a watcher error");
+                            let _ = tx.send(Err(vec![error]));
+                        }
+                        std::thread::sleep(4 * DEBOUNCE);
+                        take_queued(&rx, &mut events);
+                        if !events.iter().any(|e| e.is_ok() && matters(&vault.root, e)) {
+                            eprintln!(
+                                "{}",
+                                terminal(
+                                    "the watcher reported nothing of the notes just found; watching the notes folder again"
+                                )
+                            );
+                            watch.close();
+                            routine = false;
+                            next = Instant::now();
+                        }
                     }
                     changed |= r.added + r.changed + r.removed > 0;
                 }
@@ -884,7 +901,7 @@ fn serve(
             last_slips = Some(Instant::now());
             slipping = Some(raise_slips(dirs, &vault.root, &store, clock.clone()));
         }
-        let wait = if embedding {
+        let wait = if embedding || !events.is_empty() {
             Duration::ZERO
         } else {
             // A tick still running is no reason to wake: the next starts only once it ends.
@@ -899,15 +916,11 @@ fn serve(
                 .min(next_sessions.saturating_duration_since(Instant::now()))
                 .min(slipped.unwrap_or(Duration::MAX))
         };
-        let mut events = Vec::new();
         // `tx` is held above, so the channel only ever times out.
         if let Ok(event) = rx.recv_timeout(wait) {
             events.push(event);
         }
-        events.extend(rx.try_iter());
-        if deaf_watch() {
-            events.clear();
-        }
+        take_queued(&rx, &mut events);
         due = Instant::now() >= next;
         for event in &events {
             if event.is_err() {
@@ -919,6 +932,14 @@ fn serve(
                 routine = false;
             }
         }
+    }
+}
+
+/// Every event waiting, onto `events`. A test can make the watch deaf, and then only errors come.
+fn take_queued(rx: &Receiver<DebounceEventResult>, events: &mut Vec<DebounceEventResult>) {
+    events.extend(rx.try_iter());
+    if deaf_watch() {
+        events.retain(Result::is_err);
     }
 }
 

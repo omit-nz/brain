@@ -371,6 +371,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
         pairs(&[
             ("index", "0001_index"),
             ("index", "0002_drop_unscoped_view"),
+            ("index", "0003_pending"),
             ("sessions_cache", "0001_sessions_cache"),
         ])
     );

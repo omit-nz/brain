@@ -45,6 +45,10 @@ pub const INDEX_MIGRATIONS: &Migrations = &Migrations {
             "0002_drop_unscoped_view",
             include_str!("../migrations/index2/0002_drop_unscoped_view.sql"),
         ),
+        (
+            "0003_pending",
+            include_str!("../migrations/index2/0003_pending.sql"),
+        ),
     ],
 };
 
