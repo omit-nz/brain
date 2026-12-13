@@ -66,7 +66,11 @@ fn download(url: &str, to: &Path, sha256: &str) {
     }
     assert!(status.success(), "curl could not fetch {url}: {status}");
     assert!(pinned, "{url} is not the pinned file");
-    fs::rename(&part, to).expect("move the download into place");
+    // Windows refuses to replace a file another build holds open: its copy serves as well.
+    if let Err(e) = fs::rename(&part, to) {
+        let _ = fs::remove_file(&part);
+        assert!(is(to, sha256), "move the download into place: {e}");
+    }
 }
 
 /// Whether the file at `path` holds the pinned bytes.
