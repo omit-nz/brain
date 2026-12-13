@@ -635,19 +635,20 @@ pub(crate) fn fail_closed(
 }
 
 /// Adds the fences a lost `brain.db` left behind, every table that reads. Whether one of the
-/// places was whole: a set aside file whose fence tables all read, or a mirror marked complete in
-/// a sound `cache.db`, all of whose tables read.
+/// places was whole: the set aside files, when the fence tables of every one not yet taken read,
+/// or a mirror marked complete in a sound `cache.db`, all of whose tables read.
 fn union_lost(data: &Path, into: &Connection) -> anyhow::Result<bool> {
-    let mut whole = false;
-    for name in not_taken(data, into)? {
+    let aside = not_taken(data, into)?;
+    let mut whole = !aside.is_empty();
+    for name in aside {
         let (read, all) = salvage(&data.join(&name), |f| Some(f.table.to_string()))?;
         put(into, read)?;
+        whole &= all;
         if all {
             into.execute(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, '1')",
                 [taken(&name)],
             )?;
-            whole = true;
         }
     }
     let cache = data.join(files::CACHE);

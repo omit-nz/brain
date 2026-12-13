@@ -1976,6 +1976,38 @@ fn a_cut_coming_forward_keeps_the_wider_gap() {
     assert_eq!(gap(), ["2020-01-01"]);
 }
 
+/// One set aside `brain.db` that reads whole does not speak for another that does not: what was
+/// deleted between them is in the second alone.
+#[test]
+fn one_whole_set_aside_brain_db_does_not_answer_for_a_damaged_one() {
+    let f = Fixture::new();
+    in_brain(
+        &f.data.path().join("brain.db.unreadable-1700000000"),
+        "INSERT INTO session_skips VALUES ('/older')",
+    );
+    in_brain(
+        &f.data.path().join("brain.db.unreadable-1700000001"),
+        "INSERT INTO session_skips VALUES ('/newer'); DROP TABLE session_tombstones",
+    );
+    drop(old(&f, "store.db", 3));
+    drop(old(&f, "transcripts.db", 2));
+
+    drop(run(&f));
+
+    let brain = brain_db(&f);
+    assert!(paused(&brain));
+    for folder in ["/older", "/newer"] {
+        assert!(
+            holds(&brain, ("session_skips", "folder", folder)),
+            "{folder}"
+        );
+    }
+    assert_eq!(
+        column(&brain, "SELECT key FROM meta WHERE key LIKE 'taken:%'"),
+        ["taken:brain.db.unreadable-1700000000"]
+    );
+}
+
 /// Agents' sessions turned off on an old release run again stay off.
 #[test]
 fn agents_turned_off_in_a_file_stays_off() {
