@@ -1,6 +1,8 @@
 #[cfg(not(target_os = "macos"))]
 use brain_platform::dialog::ask;
-use brain_platform::dialog::{Ask, can_ask, osascript_args, supported};
+use brain_platform::dialog::{
+    Ask, can_ask, osascript_args, osascript_command, osascript_file_args, supported,
+};
 
 #[test]
 fn the_script_does_not_depend_on_the_text() {
@@ -20,6 +22,52 @@ fn the_script_does_not_depend_on_the_text() {
     assert_eq!(
         b[b.len() - 3..],
         ["two\" & do shell script \"x", "second", "Go"]
+    );
+}
+
+/// What another account's `ps` shows of a window is the script and a path: no word of the window.
+#[test]
+fn no_word_of_a_window_is_an_argument_of_osascript() {
+    let (args, words) = osascript_command(&Ask::Confirm {
+        title: "Which folder",
+        text: "Share Dana Fox's notes",
+        yes: "Share them\u{1f}now",
+    })
+    .unwrap();
+    for word in ["Which folder", "Dana", "Share them"] {
+        assert!(!args.iter().any(|a| a.contains(word)), "{word}");
+    }
+    assert_eq!(args[2], words.path().to_string_lossy());
+    assert_eq!(
+        std::fs::read_to_string(words.path()).unwrap(),
+        "Which folder\u{1f}Share Dana Fox's notes\u{1f}Share them now"
+    );
+}
+
+/// The wrapped script hands the words back as they were written, a text of two lines included.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_words_read_from_the_file_arrive_as_they_were_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("words");
+    std::fs::write(
+        &file,
+        "title\u{1f}two\nlines \"quoted\" \u{e9}\u{1f}\u{1f}last",
+    )
+    .unwrap();
+    let script = "on run argv\n    return (count of argv as text) & \"|\" & (item 2 of argv) & \"|\" & (item 4 of argv)\nend run";
+    let out = std::process::Command::new("/usr/bin/osascript")
+        .args(osascript_file_args(script, &file))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim_end_matches('\n'),
+        "4|two\nlines \"quoted\" \u{e9}|last"
     );
 }
 
