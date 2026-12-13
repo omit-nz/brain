@@ -597,7 +597,7 @@ pub fn drain_staged(
         }
         // A file is said whole or not at all: one that did not fit stays for the next step.
         let here: usize = notes_here.iter().map(String::len).sum();
-        if size + here <= LISTED_BYTES || said.is_empty() {
+        if here == 0 || size + here <= LISTED_BYTES || said.is_empty() {
             size += here;
             said.extend(notes_here);
             gone.push((file, bytes));
