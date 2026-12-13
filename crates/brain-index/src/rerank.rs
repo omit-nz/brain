@@ -1,0 +1,400 @@
+//! The cross-encoder that judges what a search ranked: ms-marco MiniLM, compiled in, and run on
+//! threads that live as long as the process, each with a session of its own.
+
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, LazyLock};
+use std::thread;
+
+use anyhow::{anyhow, ensure};
+use ort::ep;
+use ort::session::Session;
+use ort::session::builder::PrepackedWeights;
+use ort::value::Tensor;
+use tokenizers::{Tokenizer, TruncationParams};
+
+use crate::embed::{self, read_part};
+
+const MODEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/reranker.onnx"));
+const TOKENIZER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/reranker_tokenizer.json"));
+
+/// The model that scores, and the pinned bytes it is.
+pub const RERANK_MODEL_FINGERPRINT: &str = "ms-marco-MiniLM-L-6-v2:int8:e9d8ebf8";
+
+/// How many pairs are scored at once, on a computer with as many cores.
+pub const DEFAULT_WORKERS: usize = 4;
+
+pub trait Reranker: Send + Sync {
+    /// Scores each of `passages` against `query`, in the order given. A passage is `None` only
+    /// when it failed on its own.
+    fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>>;
+
+    fn fingerprint(&self) -> &str;
+}
+
+/// The place and score of each passage that was scored, best first; equals keep their order.
+pub fn best_first(scores: impl IntoIterator<Item = Option<f64>>) -> Vec<(usize, f64)> {
+    let mut order: Vec<(usize, f64)> = scores
+        .into_iter()
+        .enumerate()
+        .filter_map(|(at, score)| Some((at, score?)))
+        .collect();
+    order.sort_by(|a, b| b.1.total_cmp(&a.1));
+    order
+}
+
+/// Threads that each score one pair at a time, taking the next pair not yet taken, so a long pair
+/// holds up no other. A call's pairs are all taken before the next call's.
+struct Pool {
+    threads: Vec<Sender<Arc<Call>>>,
+}
+
+struct Call {
+    query: String,
+    passages: Vec<String>,
+    next: AtomicUsize,
+    scored: Sender<(usize, Option<f64>)>,
+}
+
+impl Pool {
+    /// A thread for each of `scorers`.
+    fn new<S>(scorers: impl IntoIterator<Item = S>) -> std::io::Result<Pool>
+    where
+        S: FnMut(&str, &str) -> Option<f64> + Send + 'static,
+    {
+        let threads = scorers
+            .into_iter()
+            .map(|mut score| {
+                let (send, calls) = mpsc::channel::<Arc<Call>>();
+                thread::Builder::new()
+                    .name("rerank".into())
+                    .spawn(move || {
+                        for call in calls {
+                            loop {
+                                let at = call.next.fetch_add(1, Ordering::Relaxed);
+                                let Some(passage) = call.passages.get(at) else {
+                                    break;
+                                };
+                                let score = score(&call.query, read_part(passage));
+                                // Nothing hears it only when the caller has already given up.
+                                let _ = call.scored.send((at, score));
+                            }
+                        }
+                    })?;
+                Ok(send)
+            })
+            .collect::<std::io::Result<_>>()?;
+        Ok(Pool { threads })
+    }
+
+    fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+        let (scored, results) = mpsc::channel();
+        let call = Arc::new(Call {
+            query: query.to_string(),
+            passages: passages.to_vec(),
+            next: AtomicUsize::new(0),
+            scored,
+        });
+        for thread in &self.threads {
+            // A thread that has died takes no more, and the others take its share.
+            let _ = thread.send(Arc::clone(&call));
+        }
+        drop(call);
+        let mut scores = vec![None; passages.len()];
+        let mut left = passages.len();
+        // No further than the last pair: a thread busy with another call has nothing to add.
+        for (at, score) in results.iter().take(passages.len()) {
+            scores[at] = score;
+            left -= 1;
+        }
+        ensure!(
+            left == 0,
+            "a reranker thread stopped before its pair was scored"
+        );
+        Ok(scores)
+    }
+}
+
+/// The cross-encoder in this process.
+pub struct LocalReranker {
+    pool: Pool,
+}
+
+impl LocalReranker {
+    /// Loads `workers` sessions, each on a thread of its own. Needs ONNX Runtime.
+    pub fn load(workers: usize) -> anyhow::Result<LocalReranker> {
+        ll_core::dylib::ensure_dylib()?;
+        // Refuses a library ort would wait on for ever, and gives the process its shared pool
+        // before this first model can, so the embedder has it whichever of the two loads first.
+        embed::runtime()?;
+        let tokenizer = Arc::new(tokenizer()?);
+        // Held once between the sessions, which would else each keep their own.
+        let weights = PrepackedWeights::new();
+        let scorers = (0..workers)
+            .map(|_| {
+                let mut session = session(&weights)?;
+                let tokenizer = Arc::clone(&tokenizer);
+                Ok(move |query: &str, passage: &str| {
+                    score_pair(&mut session, &tokenizer, query, passage)
+                })
+            })
+            .collect::<ort::Result<Vec<_>>>()?;
+        Ok(LocalReranker {
+            pool: Pool::new(scorers)?,
+        })
+    }
+}
+
+impl Reranker for LocalReranker {
+    fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+        self.pool.score(query, passages)
+    }
+
+    fn fingerprint(&self) -> &str {
+        RERANK_MODEL_FINGERPRINT
+    }
+}
+
+/// This process's reranker, loaded when first asked for.
+pub fn local() -> anyhow::Result<&'static LocalReranker> {
+    static LOCAL: LazyLock<Result<LocalReranker, String>> = LazyLock::new(|| {
+        let asked = std::env::var("BRAIN_RERANK_WORKERS").ok();
+        let cores = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+        LocalReranker::load(workers(asked.as_deref(), cores)).map_err(|e| format!("{e:#}"))
+    });
+    LOCAL.as_ref().map_err(|e| anyhow!("{e}"))
+}
+
+/// `DEFAULT_WORKERS`, or the number `BRAIN_RERANK_WORKERS` asks for so it can be measured: one a
+/// core at most, and never more than 16.
+fn workers(asked: Option<&str>, cores: usize) -> usize {
+    asked
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(DEFAULT_WORKERS)
+        .clamp(1, cores.min(16))
+}
+
+fn tokenizer() -> anyhow::Result<Tokenizer> {
+    let mut tokenizer = Tokenizer::from_bytes(TOKENIZER)
+        .map_err(|e| anyhow!("reading the reranker's tokenizer: {e}"))?;
+    tokenizer
+        .with_truncation(Some(TruncationParams {
+            max_length: 512,
+            ..Default::default()
+        }))
+        .map_err(|e| anyhow!("{e}"))?;
+    Ok(tokenizer)
+}
+
+/// A session that scores on the thread that runs it: not on the process's pool, which would hold
+/// every session to that pool's threads, and with no threads of its own to spin.
+fn session(weights: &PrepackedWeights) -> ort::Result<Session> {
+    Session::builder()?
+        .with_execution_providers([ep::CPU::default().build()])?
+        .with_independent_thread_pool()?
+        .with_intra_threads(1)?
+        .with_inter_threads(1)?
+        .with_config_entry("session.intra_op.allow_spinning", "0")?
+        .with_prepacked_weights(weights)?
+        .commit_from_memory(MODEL)
+}
+
+/// What the model says of one pair, run on its own: padding a batch changes what the quantised
+/// model scores.
+fn score_pair(
+    session: &mut Session,
+    tokenizer: &Tokenizer,
+    query: &str,
+    passage: &str,
+) -> Option<f64> {
+    let encoding = tokenizer.encode((query, passage), true).ok()?;
+    let row = |ids: &[u32]| {
+        let ids: Vec<i64> = ids.iter().map(|&id| i64::from(id)).collect();
+        Tensor::from_array(([1, ids.len()], ids.into_boxed_slice())).ok()
+    };
+    let mut inputs = vec![
+        ("input_ids", row(encoding.get_ids())?),
+        ("attention_mask", row(encoding.get_attention_mask())?),
+    ];
+    if session
+        .inputs()
+        .iter()
+        .any(|i| i.name() == "token_type_ids")
+    {
+        inputs.push(("token_type_ids", row(encoding.get_type_ids())?));
+    }
+    let outputs = session.run(inputs).ok()?;
+    let (_, score) = outputs.iter().next()?;
+    let (_, data) = score.try_extract_tensor::<f32>().ok()?;
+    data.first().map(|&score| f64::from(score))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::Duration;
+
+    use cpu_time::{ProcessTime, ThreadTime};
+    use sha2::{Digest, Sha256};
+
+    use super::*;
+
+    const LONG: Duration = Duration::from_secs(10);
+
+    /// A pool of `threads` that each score a passage as `score` does.
+    fn pool(threads: usize, score: impl Fn(&str) -> Option<f64> + Send + Sync + 'static) -> Pool {
+        let score = Arc::new(score);
+        Pool::new((0..threads).map(|_| {
+            let score = Arc::clone(&score);
+            move |_: &str, passage: &str| score(passage)
+        }))
+        .unwrap()
+    }
+
+    fn passages(texts: &[&str]) -> Vec<String> {
+        texts.iter().map(|t| t.to_string()).collect()
+    }
+
+    /// The receiving end of a channel, for the threads of a pool to share.
+    fn gate() -> (Sender<()>, Mutex<Receiver<()>>) {
+        let (open, opened) = channel();
+        (open, Mutex::new(opened))
+    }
+
+    #[test]
+    fn pairs_that_finish_out_of_order_keep_their_places() {
+        let (done, others) = gate();
+        // The first passage is scored only once the three after it are, so they finish first.
+        let pool = pool(2, move |passage| {
+            if passage == "2" {
+                for _ in 0..3 {
+                    others.lock().unwrap().recv_timeout(LONG).ok()?;
+                }
+            } else {
+                done.send(()).unwrap();
+            }
+            passage.parse().ok()
+        });
+        let scores = pool.score("q", &passages(&["2", "9", "4", "7"])).unwrap();
+        assert_eq!(scores, [Some(2.0), Some(9.0), Some(4.0), Some(7.0)]);
+        assert_eq!(best_first(scores), [(1, 9.0), (3, 7.0), (2, 4.0), (0, 2.0)]);
+    }
+
+    #[test]
+    fn a_pair_that_fails_is_left_out_alone() {
+        let pool = pool(2, |passage| passage.parse().ok());
+        let scores = pool
+            .score("q", &passages(&["1", "not scored", "1", "3"]))
+            .unwrap();
+        assert_eq!(scores, [Some(1.0), None, Some(1.0), Some(3.0)]);
+        // Equals keep the order given.
+        assert_eq!(best_first(scores), [(3, 3.0), (0, 1.0), (2, 1.0)]);
+        assert_eq!(pool.score("q", &[]).unwrap(), []);
+    }
+
+    #[test]
+    fn a_passage_is_cut_to_what_a_model_is_given() {
+        let pool = pool(1, |passage| Some(passage.len() as f64));
+        // Two bytes a letter after one of one, so the cut at 64 KiB falls inside a letter.
+        let long = format!("a{}", "é".repeat(40_000));
+        let scores = pool.score("q", &[long, "title".into()]).unwrap();
+        assert_eq!(scores, [Some(65_535.0), Some(5.0)]);
+    }
+
+    #[test]
+    fn a_call_does_not_wait_for_a_thread_busy_with_another() {
+        let (release, held) = gate();
+        let (started, starts) = gate();
+        let pool = Arc::new(pool(2, move |passage| {
+            if passage == "held" {
+                started.send(()).unwrap();
+                held.lock().unwrap().recv_timeout(LONG).ok()?;
+            }
+            Some(1.0)
+        }));
+        let other = Arc::clone(&pool);
+        let slow = thread::spawn(move || other.score("q", &passages(&["held"])).unwrap());
+        starts.lock().unwrap().recv_timeout(LONG).unwrap();
+        let (answered, answer) = channel();
+        let quick = Arc::clone(&pool);
+        thread::spawn(move || answered.send(quick.score("q", &passages(&["free"])).unwrap()));
+        let got = answer.recv_timeout(Duration::from_secs(2));
+        release.send(()).unwrap();
+        assert_eq!(got.expect("the free thread answers"), [Some(1.0)]);
+        assert_eq!(slow.join().unwrap(), [Some(1.0)]);
+    }
+
+    #[test]
+    fn a_thread_that_dies_fails_its_call_and_no_other() {
+        let pool = pool(2, |passage| {
+            assert_ne!(passage, "boom", "a made-up failure of the model");
+            Some(1.0)
+        });
+        let err = pool.score("q", &passages(&["a", "boom", "b"])).unwrap_err();
+        assert!(err.to_string().contains("stopped"), "{err}");
+        assert_eq!(
+            pool.score("q", &passages(&["a", "b"])).unwrap(),
+            [Some(1.0); 2]
+        );
+    }
+
+    #[test]
+    fn the_threads_are_the_default_or_those_asked_for_and_never_past_the_cores() {
+        assert_eq!(workers(None, 64), DEFAULT_WORKERS);
+        assert_eq!(workers(None, 2), 2);
+        assert_eq!(workers(Some("8"), 64), 8);
+        assert_eq!(workers(Some("8"), 6), 6);
+        assert_eq!(workers(Some("99"), 64), 16);
+        assert_eq!(workers(Some("0"), 8), 1);
+        assert_eq!(workers(Some("many"), 8), DEFAULT_WORKERS);
+    }
+
+    #[test]
+    fn this_process_runs_the_threads_asked_for() {
+        // SAFETY: nextest runs each test in its own process, and no other thread reads the env yet.
+        unsafe { std::env::set_var("BRAIN_RERANK_WORKERS", "1") };
+        assert_eq!(local().unwrap().pool.threads.len(), 1);
+    }
+
+    #[test]
+    fn the_fingerprint_names_the_bytes_compiled_in() {
+        let digest: String = Sha256::digest(MODEL)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert!(RERANK_MODEL_FINGERPRINT.ends_with(&format!(":int8:{}", &digest[..8])));
+        assert_eq!(local().unwrap().fingerprint(), RERANK_MODEL_FINGERPRINT);
+    }
+
+    /// The process's pool of four is made before any model loads. A session that took it would
+    /// split its work among those four, so sessions past four would wait their turn: each one
+    /// scores on the thread that runs it, and the process spends no more than that thread does.
+    #[test]
+    fn a_session_scores_on_the_thread_that_runs_it() {
+        embed::runtime().expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+        let mut session = session(&PrepackedWeights::new()).unwrap();
+        let tokenizer = tokenizer().unwrap();
+        let long = "Prune the orchard in July, while the trees are dormant. ".repeat(60);
+        let mut score = || {
+            score_pair(
+                &mut session,
+                &tokenizer,
+                "when is the orchard pruned",
+                &long,
+            )
+            .unwrap()
+        };
+        score();
+        let (process, thread) = (ProcessTime::now(), ThreadTime::now());
+        for _ in 0..20 {
+            score();
+        }
+        let (spent, worked) = (process.elapsed(), thread.elapsed());
+        assert!(
+            spent < worked.mul_f64(1.3),
+            "20 pairs took {worked:?} of the scoring thread and cost {spent:?} of CPU"
+        );
+    }
+}

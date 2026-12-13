@@ -11,6 +11,7 @@ mod people_store;
 mod pool;
 mod profiles;
 mod profiles_measure;
+mod rerank;
 mod search;
 mod sessions;
 mod sharing;
