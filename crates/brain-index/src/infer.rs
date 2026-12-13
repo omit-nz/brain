@@ -602,6 +602,12 @@ impl InferClient {
                 thread::sleep(RESTART_WAIT);
                 continue;
             }
+            // A socket that refuses beside a held lock is a backlog spike, not a host that is
+            // gone: loading models here would be the copy this channel prevents.
+            if running && failed.is_refused() {
+                self.busy_hits.fetch_add(1, Ordering::SeqCst);
+                return Err(InferBusy { queue_depth: 0 }.into());
+            }
             return Ok(Outcome::Local);
         }
     }
@@ -644,6 +650,10 @@ enum Unreached {
 }
 
 impl Unreached {
+    fn is_refused(&self) -> bool {
+        matches!(self, Unreached::Connect(ConnectError::Refused))
+    }
+
     /// The host took the connection or is there, and did not answer in time.
     fn is_timeout(&self) -> bool {
         match self {
@@ -659,6 +669,9 @@ impl Unreached {
 
 impl EmbeddingProvider for InferClient {
     fn embed_batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
         let request = Request::Embed {
             proto: PROTO_VERSION,
             model: EMBED_MODEL_FINGERPRINT.to_string(),
@@ -678,6 +691,9 @@ impl EmbeddingProvider for InferClient {
 
 impl Reranker for InferClient {
     fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+        if passages.is_empty() {
+            return Ok(Vec::new());
+        }
         let request = Request::Rerank {
             proto: PROTO_VERSION,
             model: RERANK_MODEL_FINGERPRINT.to_string(),

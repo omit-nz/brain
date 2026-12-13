@@ -472,7 +472,7 @@ fn dropping_the_host_takes_the_channel_down() {
         Duration::from_millis(20),
         Duration::from_secs(1),
     );
-    assert!(matches!(err, Err(ipc::ConnectError::NotRunning)));
+    assert!(matches!(err, Err(ipc::ConnectError::NotFound)));
     // And a new one can take its place.
     let (_again, _) = self::host(dir.path(), &scorer, calm());
     assert!(client_that_never_loads(dir.path()).can_rerank());
@@ -566,4 +566,32 @@ fn a_request_too_big_for_the_channel_is_refused_not_run_locally() {
     let heavy = vec!["\u{1}".repeat(MAX_TEXT_BYTES); MAX_BATCH];
     assert!(client.score("q", &heavy).is_err());
     assert_eq!(client.local_loads(), 0);
+}
+
+#[test]
+fn empty_calls_skip_the_channel_and_load_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = client_that_never_loads(dir.path());
+    assert!(client.embed_batch(&[]).unwrap().is_empty());
+    assert!(client.score("q", &[]).unwrap().is_empty());
+    assert_eq!((client.remote_calls(), client.local_loads()), (0, 0));
+}
+
+/// A socket file left with nothing listening refuses connections, as a full backlog does.
+#[cfg(unix)]
+#[test]
+fn a_refused_socket_beside_a_held_lock_is_busy_and_beside_a_free_one_is_local() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(std::os::unix::net::UnixListener::bind(dir.path().join("infer.sock")).unwrap());
+    let own = Scorer::new(RERANK_MODEL_FINGERPRINT);
+
+    let local = client_with_own_models(dir.path(), &own);
+    assert_eq!(local.score("q", &texts(2)).unwrap().len(), 2);
+    assert_eq!(local.local_loads(), 1);
+
+    let _daemon = Lock::acquire(&dir.path().join(files::DAEMON_LOCK)).unwrap();
+    let client = client_that_never_loads(dir.path());
+    let err = client.score("q", &texts(2)).unwrap_err();
+    assert!(err.downcast_ref::<InferBusy>().is_some(), "{err:?}");
+    assert_eq!((client.busy_hits(), client.local_loads()), (1, 0));
 }
