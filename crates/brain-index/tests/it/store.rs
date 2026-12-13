@@ -3472,6 +3472,19 @@ fn a_no_leaves_a_copy_that_was_already_owed_owed() {
     assert!(!owed.exists(), "a pass does what was owed");
 }
 
+#[test]
+fn a_no_heard_with_the_copy_held_leaves_a_copy_that_was_already_owed_owed() {
+    let f = told_since_the_copy();
+    let owed = f.data.path().join(files::MIRROR_OWED);
+    fs::write(&owed, "").unwrap();
+
+    declines_with_the_copy_held(&f);
+
+    assert!(owed.exists());
+    sessions_of(&f);
+    assert!(!owed.exists(), "a pass does what was owed");
+}
+
 /// Left first, so a cut anywhere after the change finds it.
 #[test]
 fn the_note_that_a_copy_is_owed_is_left_before_the_change() {
