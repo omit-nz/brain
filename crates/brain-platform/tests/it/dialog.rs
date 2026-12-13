@@ -1,8 +1,6 @@
 #[cfg(not(target_os = "macos"))]
 use brain_platform::dialog::ask;
-use brain_platform::dialog::{
-    Ask, can_ask, osascript_args, osascript_command, osascript_file_args, supported,
-};
+use brain_platform::dialog::{Ask, can_ask, osascript_args, osascript_command, supported};
 
 #[test]
 fn the_script_does_not_depend_on_the_text() {
@@ -57,7 +55,7 @@ fn the_words_read_from_the_file_arrive_as_they_were_written() {
     .unwrap();
     let script = "on run argv\n    return (count of argv as text) & \"|\" & (item 2 of argv) & \"|\" & (item 4 of argv)\nend run";
     let out = std::process::Command::new("/usr/bin/osascript")
-        .args(osascript_file_args(script, &file))
+        .args(brain_platform::dialog::osascript_file_args(script, &file))
         .output()
         .unwrap();
     assert!(
