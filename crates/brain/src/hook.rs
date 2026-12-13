@@ -87,6 +87,10 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
             within(w, format, move || antigravity(point))
         }
         (Format::Antigravity, Some("stop")) => within("stop", format, antigravity_stop),
+        (Format::Antigravity, Some("post-write")) => within("post-write", format, || {
+            post_write::stage_antigravity(&Dirs::resolve()?, &payload()?)?;
+            Ok((None, None))
+        }),
         // Nothing here records anything yet, and a hook that did not speak is no failure.
         (Format::Antigravity, _) => within("unknown", format, || Ok((None, None))),
         // Not a point of the reflex engine: it records nothing.
@@ -192,9 +196,11 @@ fn antigravity(point: Point) -> anyhow::Result<Said> {
     }
     let mut after = None;
     if known && point == Point::Prompt {
+        let (written, files) = post_write::drain_staged(&dirs, &config, id)?;
+        said.extend(written);
         let (rooms, marks) = rooms_for(&dirs, &config, id)?;
         said.extend(rooms);
-        after = marks;
+        after = both(Some(unlink(files)), marks);
     }
     Ok((
         (!said.is_empty()).then(|| inject(&said.join("\n\n"))),
@@ -214,13 +220,39 @@ fn antigravity_stop() -> anyhow::Result<Said> {
     let id = payload["conversationId"].as_str().unwrap_or_default();
     let ends = payload["terminationReason"] == "NO_TOOL_CALL"
         && !payload["continuationActive"].as_bool().unwrap_or(false);
-    if !push::valid_session_id(id) || !ends {
+    if !push::valid_session_id(id) {
         return Ok((None, None));
+    }
+    // What a write put wrong and no step said is let go whatever ended the turn.
+    let files = push::post_write_files(&dirs.data, id);
+    let left = Some(unlink(files.into_iter().map(|(_, file)| file).collect()));
+    if !ends {
+        return Ok((None, left));
     }
     let (rooms, after) = rooms_for(&dirs, &config, id)?;
     let said = (!rooms.is_empty())
         .then(|| json!({"decision": "continue", "reason": rooms.join("\n")}).to_string());
-    Ok((said, after))
+    Ok((said, both(left, after)))
+}
+
+/// Removes `files` once the words are out.
+fn unlink(files: Vec<std::path::PathBuf>) -> After {
+    Box::new(move || {
+        for file in files {
+            let _ = brain_platform::fs::remove(&file);
+        }
+    })
+}
+
+/// Both, one after the other.
+fn both(first: Option<After>, then: Option<After>) -> Option<After> {
+    match (first, then) {
+        (Some(a), Some(b)) => Some(Box::new(move || {
+            a();
+            b();
+        })),
+        (a, b) => a.or(b),
+    }
 }
 
 /// The lines of what `id` follows that are new, and what marks them seen once they are said.

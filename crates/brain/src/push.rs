@@ -106,6 +106,36 @@ fn write_lock(session: &str) -> PathBuf {
     Path::new(FOLDER).join(format!("{session}.write.lock"))
 }
 
+/// Runs `f` holding the session's writer lock, so two hooks at once lose nothing.
+pub(crate) fn with_write_lock<T>(
+    data: &Path,
+    session: &str,
+    f: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    create_dir_private(&data.join(FOLDER))?;
+    let _held = Lock::acquire(&data.join(write_lock(session)))?;
+    f()
+}
+
+/// Where a session keeps what a write put wrong in the note whose path hashes to `rel_hash`.
+pub(crate) fn post_write_file(session: &str, rel_hash: &str) -> PathBuf {
+    Path::new(FOLDER).join(format!("{session}.post-write.{rel_hash}"))
+}
+
+/// What `session` kept of its writes: each note's path hash and the file it is in.
+pub(crate) fn post_write_files(data: &Path, session: &str) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = fs::read_dir(data.join(FOLDER)) else {
+        return Vec::new();
+    };
+    let prefix = format!("{session}.post-write.");
+    let kept = entries.flatten().filter_map(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let hash = name.strip_prefix(&prefix)?.to_string();
+        Some((hash, e.path()))
+    });
+    kept.filter(|_| valid_session_id(session)).collect()
+}
+
 /// The holder a session writes into a room's watch mark when it joins.
 pub(crate) fn mark(session: &str) -> String {
     format!("session:{session}")

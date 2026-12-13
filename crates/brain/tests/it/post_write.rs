@@ -509,3 +509,352 @@ fn post_write_leaves_the_data_folder_as_it_was() {
         );
     }
 }
+
+/// Antigravity's `PostToolUse`: it can say nothing then, so what a write put wrong waits for the
+/// next step, and is kept without the note's words or its path.
+mod antigravity {
+    use super::*;
+    use crate::hook::{plugin_on, step, stop};
+
+    const CONV: &str = "conv-a";
+    const NOTE: &str = "---\ntitle: T\ndate: 2026-12-11\n---\n";
+
+    fn agy(table: &str) -> Home {
+        let h = guarded(table);
+        plugin_on(&h);
+        h
+    }
+
+    fn hook(h: &Home, point: &str, payload: &str) -> Output {
+        h.brain()
+            .args(["hook", "--door", "antigravity", point])
+            .write_stdin(payload.to_string())
+            .output()
+            .unwrap()
+    }
+
+    fn tool(h: &Home, name: &str, args: Value, extra: Value) -> Output {
+        let mut payload = json!({
+            "conversationId": CONV,
+            "hookEventName": "PostToolUse",
+            "error": "",
+            "toolCall": {"name": name, "args": args},
+        });
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let out = hook(h, "post-write", &payload.to_string());
+        assert_eq!(out.stdout, b"{}\n", "{out:?}");
+        out
+    }
+
+    fn write_file(h: &Home, rel: &str, text: &str, append: bool) {
+        let path = h.vault.path().join(rel);
+        if append {
+            let was = fs::read_to_string(&path).unwrap_or_default();
+            fs::write(&path, format!("{was}{text}")).unwrap();
+        } else {
+            h.put(rel, text);
+        }
+        tool(
+            h,
+            "write_file",
+            json!({"Path": path, "Content": text, "Append": append}),
+            json!({}),
+        );
+    }
+
+    /// An `edit_file` whose result is already on disk.
+    fn edit_file(h: &Home, rel: &str, now: &str, target: &str, replacement: &str) {
+        h.put(rel, now);
+        let path = h.vault.path().join(rel);
+        let edits = json!([{"Target": target, "Replacement": replacement}]);
+        tool(
+            h,
+            "edit_file",
+            json!({"Path": path, "Edits": edits}),
+            json!({}),
+        );
+    }
+
+    fn staged(h: &Home) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(h.home.path().join("data/push"))
+            .map(|d| {
+                let names = d.flatten().map(|e| e.file_name());
+                names.map(|n| n.to_string_lossy().into_owned()).collect()
+            })
+            .unwrap_or_default();
+        names.retain(|n| n.contains(".post-write."));
+        names
+    }
+
+    /// What the next step says, which is `{}` when it says nothing.
+    fn next(h: &Home) -> String {
+        let out = hook(h, "prompt", &step(CONV, 1));
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["injectSteps"][0]["systemMessage"]["systemMessage"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    #[test]
+    fn a_write_with_a_dash_is_said_at_the_next_step_and_kept_without_its_words_or_path() {
+        let h = agy("dashes = true");
+        let rel = "clients/zeppelin-path-sentinel.md";
+        write_file(
+            &h,
+            rel,
+            &format!("{NOTE}zeppelin-body-sentinel {EM} b\n"),
+            false,
+        );
+        assert_eq!(staged(&h).len(), 1);
+        for (path, bytes) in &files(h.home.path()) {
+            let name = path.to_string_lossy();
+            assert!(!name.contains("zeppelin"), "{name}");
+            for word in [&b"zeppelin-path-sentinel"[..], b"zeppelin-body-sentinel"] {
+                assert!(!bytes.windows(word.len()).any(|w| w == word), "{name}");
+            }
+        }
+        let said = next(&h);
+        assert!(
+            said.contains("line 5") && said.contains("edit_file or replace_file_content"),
+            "{said}"
+        );
+        assert!(staged(&h).is_empty());
+        assert_eq!(next(&h), "");
+    }
+
+    #[test]
+    fn a_clean_write_a_failed_one_and_a_file_that_is_no_note_stage_nothing() {
+        let h = agy("dashes = true");
+        write_file(&h, "a.md", &format!("{NOTE}fine\n"), false);
+        let path = h.vault.path().join("b.md");
+        h.put("b.md", &format!("{NOTE}x {EM} y\n"));
+        let args = json!({"Path": path, "Content": "x", "Append": false});
+        tool(
+            &h,
+            "write_file",
+            args,
+            json!({"error": "permission denied"}),
+        );
+        write_file(&h, ".hidden/c.md", &format!("{NOTE}x {EM} y\n"), false);
+        let elsewhere = tempfile::tempdir().unwrap();
+        fs::write(elsewhere.path().join("d.md"), format!("x {EM} y")).unwrap();
+        let args = json!({"Path": elsewhere.path().join("d.md"), "Content": "x"});
+        tool(&h, "write_file", args, json!({}));
+        assert!(staged(&h).is_empty());
+    }
+
+    #[test]
+    fn a_clean_edit_after_a_dirty_one_keeps_it_and_the_line_is_found_where_it_moved() {
+        let h = agy("dashes = true");
+        let legacy = format!("{NOTE}old {EM} legacy\none\ntwo\nthree\n");
+        h.put("n.md", &legacy);
+        edit_file(
+            &h,
+            "n.md",
+            &format!("{legacy}new {EM} words\n"),
+            "three\n",
+            &format!("three\nnew {EM} words\n"),
+        );
+        // A clean edit that moves it down two lines.
+        edit_file(
+            &h,
+            "n.md",
+            &format!("top\nmore\n{legacy}new {EM} words\n"),
+            "x",
+            "top\nmore",
+        );
+        let said = next(&h);
+        assert!(
+            said.contains("line 11") && !said.contains("legacy"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_dirty_line_fixed_before_the_next_step_is_not_said() {
+        let h = agy("dashes = true");
+        write_file(&h, "n.md", &format!("{NOTE}a {EM} b\n"), false);
+        h.put("n.md", &format!("{NOTE}a, b\n"));
+        assert_eq!(next(&h), "");
+        assert!(staged(&h).is_empty());
+    }
+
+    #[test]
+    fn deleting_a_required_key_is_said_and_restoring_it_is_not() {
+        let h = agy("require = [\"date\"]");
+        let without = "---\ntitle: T\n---\nbody\n";
+        edit_file(&h, "n.md", without, "date: 2026-12-11\n", "");
+        let said = next(&h);
+        assert!(said.contains("`date` is missing"), "{said}");
+        edit_file(&h, "n.md", without, "date: 2026-12-11\n", "");
+        h.put("n.md", &format!("{NOTE}body\n"));
+        assert_eq!(next(&h), "");
+        assert!(staged(&h).is_empty());
+    }
+
+    #[test]
+    fn deleting_the_closing_fence_is_said() {
+        let h = agy("dashes = true");
+        edit_file(&h, "n.md", "---\ntitle: T\nbody\n", "---\nbody", "body");
+        let said = next(&h);
+        assert!(said.contains("never closes"), "{said}");
+    }
+
+    #[test]
+    fn an_append_is_judged_by_its_own_lines_and_a_new_note_by_all_of_it() {
+        let h = agy("dashes = true\nrequire = [\"date\"]");
+        h.put("n.md", &format!("{NOTE}old {EM} legacy\n"));
+        write_file(&h, "n.md", &format!("first {EM} append\n"), true);
+        write_file(&h, "n.md", "second append\n", true);
+        let said = next(&h);
+        assert!(
+            said.contains("line 6") && !said.contains("line 5"),
+            "{said}"
+        );
+        // An append that made the note answers for all of it.
+        let path = h.vault.path().join("fresh.md");
+        fs::write(&path, "no frontmatter\n").unwrap();
+        let args = json!({"Path": path, "Content": "no frontmatter\n", "Append": true});
+        tool(&h, "write_file", args, json!({"result": "Created file."}));
+        let said = next(&h);
+        assert!(said.contains("`date` is missing"), "{said}");
+    }
+
+    #[test]
+    fn a_tool_that_stringifies_its_arguments_is_read_all_the_same() {
+        let h = agy("dashes = true");
+        let path = h.vault.path().join("n.md");
+        fs::write(&path, format!("{NOTE}a {EM} b\n")).unwrap();
+        let args = json!({"Path": path, "Content": "x", "Append": "false"}).to_string();
+        tool(&h, "write_file", Value::String(args), json!({}));
+        assert!(next(&h).contains("line 5"));
+    }
+
+    #[test]
+    fn a_note_gone_before_the_next_step_is_forgotten() {
+        let h = agy("dashes = true");
+        write_file(&h, "n.md", &format!("{NOTE}a {EM} b\n"), false);
+        fs::remove_file(h.vault.path().join("n.md")).unwrap();
+        assert_eq!(next(&h), "");
+        assert!(staged(&h).is_empty());
+    }
+
+    #[test]
+    fn a_step_whose_reader_is_gone_keeps_what_it_staged_for_the_next() {
+        let h = agy("dashes = true");
+        write_file(&h, "n.md", &format!("{NOTE}a {EM} b\n"), false);
+        let mut child = h
+            .command()
+            .args(["hook", "--door", "antigravity", "prompt"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(child.stdout.take());
+        {
+            let _ = child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(step(CONV, 1).as_bytes());
+        }
+        assert!(child.wait().unwrap().success());
+        assert_eq!(staged(&h).len(), 1);
+        assert!(next(&h).contains("line 5"));
+        assert!(staged(&h).is_empty());
+    }
+
+    #[test]
+    fn the_end_of_a_turn_drops_what_was_not_said_whatever_ended_it() {
+        for reason in ["NO_TOOL_CALL", "USER_CANCELED"] {
+            let h = agy("dashes = true");
+            write_file(&h, "n.md", &format!("{NOTE}a {EM} b\n"), false);
+            let out = hook(
+                &h,
+                "stop",
+                &stop(CONV, json!({"terminationReason": reason})),
+            );
+            assert_eq!(out.stdout, b"{}\n", "{out:?}");
+            assert!(staged(&h).is_empty(), "{reason}");
+        }
+    }
+
+    #[test]
+    fn two_writes_at_once_to_one_note_both_keep_their_line() {
+        let h = agy("dashes = true");
+        let text = format!("{NOTE}a {EM} one\nb {EM} two\n");
+        h.put("n.md", &text);
+        let path = h.vault.path().join("n.md");
+        let call = |replacement: &str| {
+            let edits = json!([{"Target": "x", "Replacement": replacement}]);
+            let payload = json!({"conversationId": CONV, "hookEventName": "PostToolUse",
+                "error": "", "toolCall": {"name": "edit_file", "args": {"Path": path, "Edits": edits}}});
+            let mut c = h.command();
+            c.args(["hook", "--door", "antigravity", "post-write"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped());
+            let mut child = c.spawn().unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(payload.to_string().as_bytes())
+                .unwrap();
+            child
+        };
+        let (one, two) = (call(&format!("a {EM} one")), call(&format!("b {EM} two")));
+        for child in [one, two] {
+            assert!(child.wait_with_output().unwrap().status.success());
+        }
+        let said = next(&h);
+        assert!(said.contains("line 5") && said.contains("line 6"), "{said}");
+    }
+
+    #[test]
+    fn an_append_of_a_line_the_note_already_had_is_found_at_the_end() {
+        let h = agy("dashes = true");
+        let line = format!("same {EM} line\n");
+        h.put("n.md", &format!("{NOTE}{line}"));
+        write_file(&h, "n.md", &line, true);
+        let said = next(&h);
+        assert!(
+            said.contains("line 6") && !said.contains("line 5"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn replacing_a_dash_with_a_dash_adds_none() {
+        let h = agy("dashes = true");
+        let now = format!("{NOTE}a {EM} c\n");
+        edit_file(&h, "n.md", &now, &format!("a {EM} b"), &format!("a {EM} c"));
+        assert_eq!(next(&h), "");
+    }
+
+    #[test]
+    fn a_closing_fence_put_back_does_not_blame_what_the_note_already_lacked() {
+        let h = agy("require = [\"date\"]");
+        let legacy = "---\ntitle: T\n---\nbody\n";
+        edit_file(&h, "n.md", "---\ntitle: T\nbody\n", "---\nbody", "body");
+        h.put("n.md", legacy);
+        assert_eq!(next(&h), "");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_note_that_differs_only_in_case_is_not_blamed() {
+        let h = agy("dashes = true\nrequire = [\"date\"]");
+        h.put("notes.md", &format!("legacy {EM} here\n"));
+        write_file(&h, "Notes.md", &format!("{NOTE}a {EM} b\n"), false);
+        let said = next(&h);
+        assert!(
+            said.contains("Notes.md") && !said.contains("notes.md"),
+            "{said}"
+        );
+    }
+}

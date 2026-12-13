@@ -229,7 +229,7 @@ fn antigravity_hook_points_emit_strict_protojson_handle_omitted_proto3_zeros_and
     assert_eq!(traces(&h).runs().unwrap().len(), traced);
 }
 
-fn plugin_on(h: &Home) {
+pub(super) fn plugin_on(h: &Home) {
     let hooks = h
         .user
         .path()
@@ -250,12 +250,12 @@ fn push_files(h: &Home) -> Vec<String> {
     names
 }
 
-fn step(conversation: &str, number: u64) -> String {
+pub(super) fn step(conversation: &str, number: u64) -> String {
     json!({"conversationId": conversation, "hookEventName": "PreInvocation", "invocationNum": number})
         .to_string()
 }
 
-fn stop(conversation: &str, extra: Value) -> String {
+pub(super) fn stop(conversation: &str, extra: Value) -> String {
     let mut payload = json!({"conversationId": conversation, "hookEventName": "Stop",
         "terminationReason": "NO_TOOL_CALL", "continuationActive": false});
     payload
