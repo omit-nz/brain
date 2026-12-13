@@ -76,6 +76,25 @@ pub(crate) fn said_key(kind: &str, door: Door) -> String {
     format!("{}.said.{door}", notice_key(kind))
 }
 
+/// Forgets that either door said the notice `kind`, so each says it again.
+pub(crate) fn unsay(conn: &Connection, kind: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM meta WHERE key IN (?1, ?2)",
+        [Door::Status, Door::Session].map(|door| said_key(kind, door)),
+    )?;
+    Ok(())
+}
+
+/// Leaves the notice `kind` to be said once at each door, whatever was said of it before.
+pub(crate) fn raise_anew(conn: &Connection, kind: &str, text: &str) -> rusqlite::Result<()> {
+    unsay(conn, kind)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)",
+        [&notice_key(kind), text],
+    )?;
+    Ok(())
+}
+
 pub const MIGRATIONS: &db::Migrations = &db::Migrations {
     namespace: "store",
     steps: &[
@@ -285,11 +304,7 @@ impl Store {
     /// Leaves the notice `kind` to be said once at each door, whatever was said of it before.
     pub fn notify(&self, kind: &str, text: &str) -> anyhow::Result<()> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        tx.execute(
-            "DELETE FROM meta WHERE key IN (?1, ?2)",
-            [said_key(kind, Door::Status), said_key(kind, Door::Session)],
-        )?;
-        self.set_meta(&notice_key(kind), text)?;
+        raise_anew(&tx, kind, text)?;
         tx.commit()?;
         Ok(())
     }

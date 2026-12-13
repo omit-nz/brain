@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use brain_note::holds_secret;
-use brain_platform::fs::wait_at_gate;
+use brain_platform::fs::{self, Privacy, wait_at_gate, write_atomic};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -345,6 +345,7 @@ impl Sessions {
         let truth = write(&mut self.truth)?;
         let owed = !marked(&self.conn)?;
         let exchanges = mirror(&mut self.conn, &truth, owed)?;
+        mirror_written(&self.data);
         let mut log_kept = false;
         if owed {
             log_kept = !clear_log(&self.conn)?;
@@ -879,6 +880,7 @@ pub(crate) fn fenced<T>(
         )
         .is_ok_and(|changed| changed > 0)
     });
+    owe_mirror(data);
     let out = change(&tx)?;
     tx.commit()?;
     wait_at_gate("BRAIN_TEST_FENCED_COMMITTED_GATE");
@@ -893,6 +895,7 @@ pub(crate) fn fenced<T>(
                         [MARK, &token],
                     )?;
                 }
+                mirror_written(data);
                 Ok(())
             });
         if let Err(e) = copied {
@@ -900,6 +903,25 @@ pub(crate) fn fenced<T>(
         }
     }
     Ok(out)
+}
+
+/// Left before `brain.db`'s fences change and taken away once the copy beside the words is
+/// written. That copy's mark is in `cache.db`, which may be locked or not open just then, and
+/// would go on saying the copy is whole. A change is never refused for want of this note.
+pub(crate) fn owe_mirror(data: &Path) {
+    let owed = Path::new(files::MIRROR_OWED);
+    if let Err(e) = write_atomic(data, owed, b"", Privacy::Private) {
+        eprintln!("brain: could not note that the copy beside the words is owed: {e}");
+    }
+}
+
+/// A note that stays behind only makes a later loss ask more.
+fn mirror_written(data: &Path) {
+    let _ = fs::remove(&data.join(files::MIRROR_OWED));
+}
+
+pub(crate) fn mirror_owed(data: &Path) -> bool {
+    data.join(files::MIRROR_OWED).exists()
 }
 
 const MARK: &str = "fence_mirror_complete";

@@ -1556,6 +1556,17 @@ fn lost() -> Fixture {
     f
 }
 
+#[test]
+fn a_fold_that_cannot_reach_the_copy_leaves_the_note_that_it_is_owed() {
+    let f = lost();
+    let held = open(&f.data.path().join(files::CACHE));
+    held.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+    drop(run(&f));
+
+    assert!(f.data.path().join(files::MIRROR_OWED).exists());
+}
+
 /// The rows of each fence's copy beside the words, its mark aside.
 fn mirror_rows(f: &Fixture) -> Vec<Vec<String>> {
     let cache = open(&f.data.path().join(files::CACHE));
@@ -1972,6 +1983,32 @@ fn a_set_aside_brain_db_taken_whole_is_not_taken_again() {
         );
         assert_eq!(paused(&brain), !whole, "whole {whole}");
     }
+}
+
+/// One `brain.made` names was answered for when another `brain.db` was put in its place.
+#[test]
+fn a_damaged_brain_db_already_replaced_does_not_make_a_later_fold_a_lost_one() {
+    let f = Fixture::new();
+    let name = "brain.db.unreadable-1700000000";
+    in_brain(&f.data.path().join(name), "DROP TABLE session_buried");
+    drop(old(&f, "store.db", 3));
+    drop(run(&f));
+    fs::write(f.data.path().join(files::BRAIN_MADE), name).unwrap();
+    // The person answers, and an old release is then run again.
+    brain_db(&f)
+        .execute_batch(
+            "DELETE FROM session_meta WHERE key = 'paused';
+             DELETE FROM meta WHERE key LIKE 'notice.fence_loss%';",
+        )
+        .unwrap();
+    drop(old(&f, "activity.db", 5));
+
+    drop(run(&f));
+
+    let brain = brain_db(&f);
+    assert!(!paused(&brain));
+    let notice = "SELECT value FROM meta WHERE key = 'notice.fence_loss'";
+    assert_eq!(column(&brain, notice), Vec::<String>::new());
 }
 
 /// Until `brain.made` is there a cut fold takes the vaults from their file again, with whatever

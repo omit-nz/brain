@@ -3398,6 +3398,79 @@ fn a_restore_from_the_copy_beside_the_words_keeps_agents_off() {
     );
 }
 
+fn lee() -> [Name; 1] {
+    [Name::new("Lee Example").unwrap()]
+}
+
+fn declines(f: &Fixture) -> anyhow::Result<()> {
+    let (scope, source) = (Scope::Record, Source::Meet);
+    note_decline(&open_store(f), &lee(), scope, source, "room", crate::now())
+}
+
+/// A no heard while another program holds the search database, so neither its copy of the fences
+/// nor the mark that says the copy is whole can be written.
+fn declines_with_the_copy_held(f: &Fixture) {
+    let held = f.sql();
+    held.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    declines(f).unwrap();
+}
+
+#[test]
+fn a_copy_that_missed_a_no_is_not_trusted_to_hold_them_all() {
+    let f = told_since_the_copy();
+    declines_with_the_copy_held(&f);
+    lose_store(&f);
+
+    start(&f);
+
+    assert_eq!(asked(&f, &lee()), Verdict::Declined);
+    assert_eq!(unsaid(&f), BOTH_DOORS);
+    assert!(paused(&f.store()));
+    assert_eq!(kept(&f), TOLD, "what the copy does hold is still taken");
+}
+
+#[test]
+fn a_writer_start_that_copies_what_was_missed_makes_the_copy_whole_again() {
+    let f = told_since_the_copy();
+    declines_with_the_copy_held(&f);
+    start(&f);
+    lose_store(&f);
+
+    start(&f);
+
+    assert_eq!(asked(&f, &lee()), Verdict::Declined);
+    assert_eq!(asked(&f, &sam()), Verdict::Allow);
+    assert!(!paused(&f.store()));
+}
+
+/// Left first, so a cut anywhere after the change finds it.
+#[test]
+fn the_note_that_a_copy_is_owed_is_left_before_the_change() {
+    let f = told_since_the_copy();
+    let owed = f.data.path().join(files::MIRROR_OWED);
+    assert!(!owed.exists(), "every copy was written");
+    f.store()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON person_facts
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .unwrap();
+
+    declines(&f).unwrap_err();
+
+    assert!(owed.exists());
+}
+
+#[test]
+fn a_no_is_recorded_when_the_note_that_its_copy_is_owed_cannot_be_left() {
+    let f = told_since_the_copy();
+    fs::create_dir(f.data.path().join(files::MIRROR_OWED)).unwrap();
+
+    declines(&f).unwrap();
+
+    assert_eq!(asked(&f, &lee()), Verdict::Declined);
+}
+
 #[test]
 fn a_restore_takes_the_fences_of_both() {
     let f = told_since_the_copy();
@@ -3642,6 +3715,27 @@ fn a_second_loss_with_nothing_whole_is_said_again() {
     assert!(copy_on(&f, 1));
     lose_store(&f);
     lose_mirror(&f);
+
+    start(&f);
+
+    assert_eq!(unsaid(&f), BOTH_DOORS);
+}
+
+/// The restored file holds the notice as said, and nobody has answered it.
+#[test]
+fn a_loss_still_unanswered_is_said_again_after_a_restore_that_lost_nothing_more() {
+    let f = told_since_the_copy();
+    lose_store(&f);
+    lose_mirror(&f);
+    start(&f);
+    let idx = Index::open(f.data.path()).unwrap();
+    for door in [Door::Status, Door::Session] {
+        let text = idx.notice(store::FENCE_LOSS, door).unwrap().unwrap();
+        idx.said(store::FENCE_LOSS, door, &text).unwrap();
+    }
+    drop(idx);
+    assert!(copy_on(&f, 1));
+    lose_store(&f);
 
     start(&f);
 

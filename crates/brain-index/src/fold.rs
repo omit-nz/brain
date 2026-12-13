@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 use crate::db::{self, Durability};
 use crate::reindex::abort_at;
 use crate::sessions::{FACTS, FENCES, Fence};
-use crate::store::{self, Door};
+use crate::store;
 use crate::upgrade::{self, ExtraFold};
 use crate::{Index, activity, copies, files, sessions};
 
@@ -285,7 +285,9 @@ fn fold(
     let today = now.to_zoned(TimeZone::system()).date();
     let lost = (upgraded && new)
         || sources.iter().any(|(_, lock)| lock.is_none())
-        || !not_taken(data, &tx)?.is_empty();
+        || not_taken(data, &tx)?
+            .iter()
+            .any(|(_, may_be_lost)| *may_be_lost);
     if lost {
         fail_closed(
             data,
@@ -303,8 +305,13 @@ fn fold(
         store::widen_gap(&tx, &was)?;
     }
     // As every change to a fence does, so a mirror without what was added never counts as whole.
-    // A cache that is missing or cannot be written is left to the writer start that rechecks it.
-    if let Ok(cache) = db::open_copy(&data.join(files::CACHE)) {
+    // A cache that cannot be written is left to the writer start that rechecks it, and one that
+    // is there is owed its copy until then. With none there is no mark to go stale.
+    let cache = data.join(files::CACHE);
+    if cache.exists() {
+        sessions::owe_mirror(data);
+    }
+    if let Ok(cache) = db::open_copy(&cache) {
         let _ = sessions::unmark(&cache);
     }
     abort_at("fold-before-commit");
@@ -1223,8 +1230,11 @@ fn taken(name: &str) -> String {
     format!("taken:{name}")
 }
 
-/// The `brain.db`s set aside in `data` whose fences `brain` has not taken whole.
-fn not_taken(data: &Path, brain: &Connection) -> rusqlite::Result<Vec<String>> {
+/// The `brain.db`s set aside in `data` whose fences `brain` has not taken whole, each with
+/// whether it may be the one just lost: one `brain.made` names had another put in its place, so
+/// what that one was told is not in it.
+fn not_taken(data: &Path, brain: &Connection) -> rusqlite::Result<Vec<(String, bool)>> {
+    let replaced = fs::read_to_string(data.join(files::BRAIN_MADE)).unwrap_or_default();
     let mut names = Vec::new();
     for name in copies::set_aside(data, files::BRAIN) {
         let has: bool = brain.query_row(
@@ -1233,7 +1243,8 @@ fn not_taken(data: &Path, brain: &Connection) -> rusqlite::Result<Vec<String>> {
             |r| r.get(0),
         )?;
         if !has {
-            names.push(name);
+            let may_be_lost = !replaced.lines().any(|line| line == name);
+            names.push((name, may_be_lost));
         }
     }
     Ok(names)
@@ -1249,6 +1260,8 @@ pub(crate) fn fail_closed(
     today: Date,
 ) -> anyhow::Result<()> {
     store::mark_restored(conn, copy_day, today)?;
+    // A copy can hold an unanswered loss as already said.
+    store::unsay(conn, store::FENCE_LOSS)?;
     if !union_lost(data, conn)? {
         shut(conn)?;
     }
@@ -1258,37 +1271,28 @@ pub(crate) fn fail_closed(
 /// Leaves the notice that not all of what was fenced came back, to be said at each door whatever
 /// was said of an earlier loss. It stands until the person answers it.
 fn say_lost(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute(
-        "DELETE FROM meta WHERE key IN (?1, ?2)",
-        [Door::Status, Door::Session].map(|door| store::said_key(store::FENCE_LOSS, door)),
-    )?;
-    conn.execute(
-        "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)",
-        [
-            &store::notice_key(store::FENCE_LOSS),
-            "brain lost its record and could not bring back all of what you had deleted or left \
+    store::raise_anew(
+        conn,
+        store::FENCE_LOSS,
+        "brain lost its record and could not bring back all of what you had deleted or left \
              out of past sessions, or who had said no to being recorded. Past sessions are \
              paused, and `brain transcripts resume` may read again what you deleted or left out. \
              brain lets nobody be recorded until you say that is all right: tell your AI, and on \
              your yes it calls confirm with fence_loss.",
-        ],
-    )?;
-    Ok(())
+    )
 }
 
 /// Adds the fences a lost `brain.db` left behind, every table that reads. Whether one of the
 /// places was whole: the set aside files that may be the one just lost, when there is one and the
 /// fence tables of each read, or a mirror marked complete in a sound `cache.db`, all of whose
-/// tables read. A set aside file `brain.made` names had another `brain.db` put in its place, so
-/// what that one was told is not in it.
+/// tables read, with no note that a copy is owed.
 fn union_lost(data: &Path, into: &Connection) -> anyhow::Result<bool> {
-    let replaced = fs::read_to_string(data.join(files::BRAIN_MADE)).unwrap_or_default();
     // Whether each that may be the one just lost read whole.
     let mut lost = Vec::new();
-    for name in not_taken(data, into)? {
+    for (name, may_be_lost) in not_taken(data, into)? {
         let (read, all) = salvage(&data.join(&name), |f| Some(f.table.to_string()))?;
         put(into, read)?;
-        if !replaced.lines().any(|line| line == name) {
+        if may_be_lost {
             lost.push(all);
         }
         if all {
@@ -1302,7 +1306,10 @@ fn union_lost(data: &Path, into: &Connection) -> anyhow::Result<bool> {
     let cache = data.join(files::CACHE);
     let (read, all) = salvage(&cache, |f| f.mirror.map(str::to_string))?;
     put(into, read)?;
-    if all && let Some(sound) = copies::whole(&cache) {
+    if all
+        && !sessions::mirror_owed(data)
+        && let Some(sound) = copies::whole(&cache)
+    {
         whole |= sessions::marked(&sound)?;
     }
     Ok(whole)
