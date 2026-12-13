@@ -1,5 +1,7 @@
 # Checked Notes Implementation Plan
 
+**Status: not built.** Written before the storage stack; re-read its code references first.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use omit:executing-plans (the default) or omit:subagent-driven-development (only when your human partner chooses it) to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A pack of checked notes the person said yes to is shown to a Claude Code session when it does what the pack names, and `due` names the rules to check again.

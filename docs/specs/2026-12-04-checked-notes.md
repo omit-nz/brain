@@ -41,7 +41,6 @@ Numbers are `VISION.md`'s.
 - **5, local first:** read locally. brain sends nothing of its own and writes into no rule file. What a session is shown reaches the AI vendor the person already uses.
 - **6, consent:** no rule is shown before the yes.
 - **8, say only what it does:** product copy says "shows your checked rules", never that anything is compliant, vetted or safe.
-- **Paid:** the mechanism and a person's own rules are free basics.
 
 ## A pack
 
