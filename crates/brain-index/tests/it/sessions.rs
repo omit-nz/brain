@@ -1048,6 +1048,7 @@ fn a_no_does_not_wait_out_a_locked_cache() {
         let running = scope.spawn(|| decline(&data).unwrap());
         std::thread::sleep(std::time::Duration::from_secs(3));
         assert_eq!(facts(&data), 1);
+        assert!(running.is_finished());
         held.execute_batch("ROLLBACK").unwrap();
         running.join().unwrap();
     });
@@ -1127,6 +1128,7 @@ fn a_take_waits_for_the_truth_before_it_locks_the_words() {
     std::thread::scope(|scope| {
         let running = scope.spawn(|| t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]));
         std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!running.is_finished());
         let cache = sql(&data, files::CACHE);
         cache
             .busy_timeout(std::time::Duration::from_millis(200))
