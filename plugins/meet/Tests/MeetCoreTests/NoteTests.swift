@@ -144,6 +144,8 @@ func aSideNeverHeardIsNamed(_ unheard: [Side], _ field: String, _ warning: Strin
     #expect(diariser.asked == ["them.caf"])
     let text = try String(contentsOf: written, encoding: .utf8)
     #expect(text.contains("**robin** (0:00): hello\n\n**Ana** (0:02): hi\n"))
+    // Both tracks are quiet, and both were transcribed: neither side went unheard.
+    #expect(!text.contains("unheard") && !text.contains("Nothing was heard"))
 }
 
 @Test func anEmptyTrackReachesNeitherEngine() async throws {

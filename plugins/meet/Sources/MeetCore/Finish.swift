@@ -57,6 +57,8 @@ public struct Engines: Finisher {
                 !heard([peak(of: side == .you ? you : them)])
             }
         }
+        // A side the transcriber wrote down was heard, however quiet its track.
+        session.unheard = session.unheard?.filter { ($0 == .you ? yours : theirs).isEmpty }
         let said = lines(
             you: yours, youOffset: session.youOffset ?? 0, them: theirs, turns: turns,
             themOffset: session.themOffset ?? 0, me: session.me, with: session.with)
