@@ -119,7 +119,7 @@ fn a_shared_folder_imports_shared() {
         Some("shared")
     );
     assert_eq!(
-        line(&i.copy("3-permanent/separation-agreement.md"), "visibility"),
+        line(&i.copy("3-permanent/lease-agreement.md"), "visibility"),
         Some("shared")
     );
     assert_eq!(
@@ -139,7 +139,7 @@ fn a_blocklisted_note_stays_private_under_a_shared_folder() {
         config.to_str().unwrap(),
     ]);
     assert_eq!(
-        line(&i.copy("3-permanent/separation-agreement.md"), "visibility"),
+        line(&i.copy("3-permanent/lease-agreement.md"), "visibility"),
         Some("private")
     );
     assert_eq!(
@@ -230,7 +230,7 @@ fn an_import_writes_no_review_date() {
     );
     assert_eq!(
         line(&i.copy("3-permanent/kept-idea.md"), "owner"),
-        Some("robin")
+        Some("riley")
     );
     assert!(
         snapshot(i.h.vault.path())
@@ -583,7 +583,7 @@ fn an_unknown_blocklist_tier_aborts_the_import() {
     fs::create_dir_all(config.path().join("federation")).unwrap();
     fs::write(
         config.path().join("federation/config.json"),
-        r#"{"visibility": {"rules": [{"pattern": "**/*separation*", "tier": "Private"}]}}"#,
+        r#"{"visibility": {"rules": [{"pattern": "**/*lease*", "tier": "Private"}]}}"#,
     )
     .unwrap();
     let before = snapshot(i.h.vault.path());
@@ -697,7 +697,7 @@ fn a_misplaced_or_duplicate_visibility_is_kept_not_overridden() {
 #[test]
 fn an_import_that_fails_part_way_resumes_on_the_next_run() {
     let i = Import::new();
-    let blocker = i.h.vault.path().join("3-permanent/separation-agreement.md");
+    let blocker = i.h.vault.path().join("3-permanent/lease-agreement.md");
     fs::create_dir_all(&blocker).unwrap();
     i.import_fails(&[]);
     assert!(
@@ -1150,7 +1150,7 @@ fn a_moved_vaults_copies_still_say_their_source_moved_on() {
     i.h.run(&[
         "init",
         "--me",
-        "robin",
+        "riley",
         "--vault",
         renamed.to_str().unwrap(),
     ]);

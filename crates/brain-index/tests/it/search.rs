@@ -609,14 +609,14 @@ fn due_reads_the_record_not_the_line() {
     let f = Fixture::new();
     f.put(
         "a.md",
-        "---\nowner: robin\nreview: 2026-01-01\n---\na note to review\n",
+        "---\nowner: riley\nreview: 2026-01-01\n---\na note to review\n",
     );
     let mut idx = f.index();
     f.pass(&mut idx);
     f.store()
         .execute("UPDATE notes SET review = '2027-01-01'", [])
         .unwrap();
-    let due = idx.due("robin", jiff::civil::date(2026, 6, 1)).unwrap();
+    let due = idx.due("riley", jiff::civil::date(2026, 6, 1)).unwrap();
     assert!(due.is_empty(), "{due:?}");
 }
 
@@ -626,11 +626,11 @@ fn every_reader_reads_the_record_not_the_line() {
     let f = Fixture::new();
     f.put(
         "a.md",
-        "---\nowner: robin\ndate: 2026-11-01\n---\nquince alpha\n",
+        "---\nowner: riley\ndate: 2026-11-01\n---\nquince alpha\n",
     );
     f.put(
         "b.md",
-        "---\nowner: robin\ndate: 2026-11-01\nsupersedes: a\n---\nquince beta\n",
+        "---\nowner: riley\ndate: 2026-11-01\nsupersedes: a\n---\nquince beta\n",
     );
     let mut idx = f.index();
     f.pass(&mut idx);
@@ -652,11 +652,11 @@ fn every_reader_reads_the_record_not_the_line() {
     let newest = idx.newest(today, 10).unwrap();
     let a = newest.iter().find(|n| n.path == "a.md").unwrap();
     assert_eq!(a.said, Some(a_said), "shown");
-    let open: Vec<_> = idx.unconfirmed("robin", today, 10).unwrap();
+    let open: Vec<_> = idx.unconfirmed("riley", today, 10).unwrap();
     let open: Vec<&str> = open.iter().map(|n| n.path.as_str()).collect();
     assert_eq!(open, ["a.md"], "unconfirmed, and not overtaken");
     let written = idx
-        .written_since("robin", jiff::civil::date(2026, 1, 1), today)
+        .written_since("riley", jiff::civil::date(2026, 1, 1), today)
         .unwrap();
     let written: Vec<_> = written.iter().map(|w| (w.path.as_str(), w.said)).collect();
     assert_eq!(written, [("a.md", a_said)], "written since");
@@ -860,7 +860,7 @@ fn a_rooms_other_posts_rank_below_the_notes() {
     let f = Fixture::new();
     for day in 1..=3 {
         f.put(
-            &format!("rooms/chief/2026120{day}T000000Z-kiln.md"),
+            &format!("rooms/manager/2026120{day}T000000Z-kiln.md"),
             "kiln firing kiln firing kiln firing schedule\n",
         );
     }
@@ -884,10 +884,10 @@ fn a_rooms_other_posts_rank_below_the_notes() {
         paths(&idx.search(&with_rooms, None).unwrap().hits),
         [
             "rooms/lane/20261204T000000Z-kiln.md",
-            "rooms/chief/20261201T000000Z-kiln.md",
+            "rooms/manager/20261201T000000Z-kiln.md",
             "kiln.md",
-            "rooms/chief/20261202T000000Z-kiln.md",
-            "rooms/chief/20261203T000000Z-kiln.md",
+            "rooms/manager/20261202T000000Z-kiln.md",
+            "rooms/manager/20261203T000000Z-kiln.md",
         ]
     );
 }

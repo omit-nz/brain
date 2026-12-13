@@ -145,7 +145,7 @@ struct Folders {
         for folder in [notes, work] {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }
-        env = Env(notes: notes, work: work, me: "robin")
+        env = Env(notes: notes, work: work, me: "riley")
     }
 
     var sessions: [String] {
@@ -157,7 +157,7 @@ struct Folders {
     func left(_ name: String, started: Date, notes: URL? = nil, with: [String] = []) throws -> URL {
         let folder = env.work.appendingPathComponent(name)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let session = Session(started: started, consentAt: started, me: "robin", with: with, notes: (notes ?? env.notes).path)
+        let session = Session(started: started, consentAt: started, me: "riley", with: with, notes: (notes ?? env.notes).path)
         try session.save(folder)
         try Data("synthetic".utf8).write(to: folder.appendingPathComponent("you.caf"))
         return folder

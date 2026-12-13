@@ -10,14 +10,14 @@
 
 **Spec:** `docs/omit/specs/2026-12-08-people-profiles-design.md`
 
-**Answered:** the chief, 9 December 2026 09:45, after the measurement report (`docs/omit/plans/2026-12-08-people-profiles-1-measure.md`): brain has no seam that judges same meaning (its reflexes are rule functions; the search reranker, as a confirm step on the 52 pairs bge-small puts at or above 0.644, lets 6 of the 13 different ones through), so ship cluster, the text floor and the repository rule; hold transcript joining and typed-line joining, since a line joined to its opposite is a wrong answer and a wrong join is worse than a missed one; keep the false joins as regression tests, so joins come back only when a check refuses them. No walk; method native.
+**Answered:** 9 December 2026, after the measurement report (`docs/omit/plans/2026-12-08-people-profiles-1-measure.md`): brain has no seam that judges same meaning (its reflexes are rule functions; the search reranker, as a confirm step on the 52 pairs bge-small puts at or above 0.644, lets 6 of the 13 different ones through), so ship cluster, the text floor and the repository rule; hold transcript joining and typed-line joining, since a line joined to its opposite is a wrong answer and a wrong join is worse than a missed one; keep the false joins as regression tests, so joins come back only when a check refuses them. Method native.
 
 **Base:** `feat/people-profiles` at `8a27c4e`, on `main` at `6e2f813`. Built and green there: `cluster`, `long_enough`, `profiles_reach_no_network_or_other_model`, the fixture and both measurements.
 
 ## Global Constraints
 
-- No profile pattern joins two lines by meaning until a join check passes the gate (the chief's ruling of 9 December, Answered). Guard: test: `profiles_hold_no_join` (Task 1) fails on a float literal, a constant other than the two floors and text or a call of `cluster` in `profiles.rs` or a child module under `src/profiles/`, or any other source file reaching the module past `pub mod profiles;`; test: `the_gate_fails_what_the_bar_fails` (Task 2) fails a gate that lets a join-all, a join-none or a join-all-but-opposites check through.
-- "The chosen bound joins the fixture's paraphrase pairs across a typed line and a transcript, or the report says it does not and the chief takes the miss to the person before the build." (spec:138) Guard: test: `the_gate_fails_what_the_bar_fails` (a join-none check fails on the 12 `text-voice` pairs).
+- No profile pattern joins two lines by meaning until a join check passes the gate (ruled 9 December, Answered). Guard: test: `profiles_hold_no_join` (Task 1) fails on a float literal, a constant other than the two floors and text or a call of `cluster` in `profiles.rs` or a child module under `src/profiles/`, or any other source file reaching the module past `pub mod profiles;`; test: `the_gate_fails_what_the_bar_fails` (Task 2) fails a gate that lets a join-all, a join-none or a join-all-but-opposites check through.
+- "The chosen bound joins the fixture's paraphrase pairs across a typed line and a transcript, or the report says it does not and the miss is taken to the person before the build." (spec:138) Guard: test: `the_gate_fails_what_the_bar_fails` (a join-none check fails on the 12 `text-voice` pairs).
 - No real names, numbers or chat text in any test, fixture, commit or PR. Guard: the repository's gitleaks rule; the fixture is hand-written with invented lines (no repository rule reads fixtures for names, stated here).
 - No em or en dashes and no emojis in docs, fixtures or code comments. Guard: test: `nothing_a_person_reads_holds_a_dash_or_an_emoji` (it scans docs and fixtures, not `tests/it`; Task 2 and Task 3 run `rg '[\x{2013}\x{2014}]'` over their own files).
 
@@ -43,7 +43,7 @@ none
 
 ## Not Built
 
-- Any production join bound or same-meaning check: held by the chief's ruling of 9 December until a check passes `refuses_opposites`.
+- Any production join bound or same-meaning check: held by the 9 December ruling until a check passes `refuses_opposites`.
 - `cluster` joining a line only when the check accepts it against every line of the cluster (an end to chaining): a choice for the plan that brings a check; the triples hold the gate meanwhile.
 - `COMMON_SHARE`: measured in the slice 1 plan's Task 5, after a join exists. `cluster`'s `share` argument and `cluster` itself have no production caller, by the ruling.
 - Everything in the slice 1 plan that reads WhatsApp (Tasks 2, 3, the pass in 4, 7): waits for pull request 77.
@@ -51,10 +51,6 @@ none
 ## Live check
 
 none
-
-## Handoffs
-
-- chief of staff: the PR number once CI is green, or the self-queue refusal.
 
 ## Library contract
 
@@ -98,7 +94,7 @@ Review widened Step 1's rule to the one the Global Constraints state: any float 
 **Files:**
 - Modify: `docs/omit/specs/2026-12-08-people-profiles-design.md`, `docs/omit/plans/2026-12-08-people-profiles-1.md`, `docs/omit/plans/2026-12-08-people-profiles-1-measure.md`
 
-- [ ] **Step 1:** Spec. Status (spec:3) and Build order (spec:176-178): joins by meaning are held by the chief's ruling of 9 December; slice 1a ships `cluster`, the text floor and the rules; a join comes back only with a check that passes `refuses_opposites`, and `profiles_hold_no_join` is lifted in that change. Mark as held: Done means 2 to 4 and the pattern halves of 5 and 7 (spec:31-36), Ruling 3 steps 2 and 4 (spec:88, 90), Part 3's acceptance (spec:138, which now points at the report's outcome) and Tests that prove it (spec:146).
+- [ ] **Step 1:** Spec. Status (spec:3) and Build order (spec:176-178): joins by meaning are held by the 9 December ruling; slice 1a ships `cluster`, the text floor and the rules; a join comes back only with a check that passes `refuses_opposites`, and `profiles_hold_no_join` is lifted in that change. Mark as held: Done means 2 to 4 and the pattern halves of 5 and 7 (spec:31-36), Ruling 3 steps 2 and 4 (spec:88, 90), Part 3's acceptance (spec:138, which now points at the report's outcome) and Tests that prove it (spec:146).
 - [ ] **Step 2:** Slice 1 plan. Answered line cites 1a. Rewrite every line that sets or uses a bound or share without the gate: Task 1's Produces (:90), Task 4's Consumes and Produces (:140, :141, :143), Task 4 Step 3 (:145), Task 5 (:152, :156), the Live check (:63), the Handoffs (:68) and Task 7's uses of patterns. Task 4's first step becomes the gate on the check it brings, and lifting `profiles_hold_no_join`.
 - [ ] **Step 3:** Measurement report: an Outcome section with the ruling, the gate and its test names, and the confirm-step figure (52 candidates at 0.644, 13 different, 6 through the reranker; 7 of 39 same lost).
 - [ ] **Step 4:** Run `scripts/test.sh -p brain-repo-rules` (PASS: dash, spec Vision and docs rules) and `rg '[\x{2013}\x{2014}]' docs/omit/specs/2026-12-08-people-profiles-design.md docs/omit/plans/2026-12-08-people-profiles-1*.md` (no match).

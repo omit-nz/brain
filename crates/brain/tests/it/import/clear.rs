@@ -28,8 +28,8 @@ impl Import {
     fn stamp(&self, rel: &str, review: &str) {
         let before = self.copy(rel);
         let after = before.replacen(
-            "owner: robin\n",
-            &format!("owner: robin\nreview: {review}\n"),
+            "owner: riley\n",
+            &format!("owner: riley\nreview: {review}\n"),
             1,
         );
         assert_ne!(before, after, "{rel} has no owner line");
@@ -105,7 +105,7 @@ fn stamped() -> Import {
     i.stamp("3-permanent/noid.md", BY_KEY);
     i.h.put(
         "hand.md",
-        "---\nid: 0195f2e0-0000-7000-8000-000000000002\nowner: robin\nreview: 2027-06-01\n---\nmine\n",
+        "---\nid: 0195f2e0-0000-7000-8000-000000000002\nowner: riley\nreview: 2027-06-01\n---\nmine\n",
     );
     // A capture's own date is 90 days on, which can fall where an import's would.
     i.h.put(

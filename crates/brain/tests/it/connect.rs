@@ -429,7 +429,7 @@ fn connect_as_registers_the_name() {
         .brain()
         .env("PATH", stub.path())
         .env("HOME", home.path())
-        .args(["connect", "claude-code", "--as", "chief of staff"])
+        .args(["connect", "claude-code", "--as", "office manager"])
         .output()
         .unwrap();
     assert!(
@@ -455,7 +455,7 @@ fn connect_as_registers_the_name() {
             "mcp",
             "--door",
             "claude-code",
-            "--as=chief of staff",
+            "--as=office manager",
         ]
     );
 }
@@ -490,7 +490,7 @@ fn a_hand_over_keeps_the_name() {
             "claude-desktop",
             "--hand-over",
             "--as",
-            "chief",
+            "manager",
         ])
         .output()
         .unwrap();
@@ -503,7 +503,7 @@ fn a_hand_over_keeps_the_name() {
         fs::read_to_string(h.home.path().join("argv"))
             .unwrap()
             .trim(),
-        "mcp --door claude-desktop --as=chief"
+        "mcp --door claude-desktop --as=manager"
     );
 }
 
@@ -517,7 +517,7 @@ fn connect_as_a_name_starting_with_a_dash_registers_one_word() {
         .brain()
         .env("PATH", stub.path())
         .env("HOME", home.path())
-        .args(["connect", "claude-code", "--as=-chief"])
+        .args(["connect", "claude-code", "--as=-manager"])
         .output()
         .unwrap();
     assert!(
@@ -527,7 +527,7 @@ fn connect_as_a_name_starting_with_a_dash_registers_one_word() {
     );
     let calls = fs::read_to_string(stub.path().join("calls")).unwrap();
     let before_the_plugin = calls.lines().take_while(|l| *l != "plugin").last();
-    assert_eq!(before_the_plugin, Some("--as=-chief"));
+    assert_eq!(before_the_plugin, Some("--as=-manager"));
 }
 
 /// An installed brain from before `hook` exits 2 on it, which Claude Code reads as "block".
@@ -777,8 +777,8 @@ fn connect_codex_as_registers_the_name() {
     let h = Home::new();
     install(&h);
     for (more, word) in [
-        (&["--as", "chief of staff"][..], "--as=chief of staff"),
-        (&["--as=-chief"][..], "--as=-chief"),
+        (&["--as", "office manager"][..], "--as=office manager"),
+        (&["--as=-manager"][..], "--as=-manager"),
     ] {
         let stub = failing_on("codex", "none");
         let out = connect_codex(&h, stub.path(), more);
@@ -910,7 +910,7 @@ fn connect_gemini_writes_every_folder_variable_and_the_name() {
         .env("PATH", stub.path())
         .env("XDG_DATA_HOME", "/data home")
         .env("XDG_CONFIG_HOME", "/config")
-        .args(["connect", "gemini", "--as=-chief of staff"])
+        .args(["connect", "gemini", "--as=-office manager"])
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", stderr(&out));
@@ -934,7 +934,7 @@ fn connect_gemini_writes_every_folder_variable_and_the_name() {
             "mcp",
             "--door",
             "other",
-            "--as=-chief of staff",
+            "--as=-office manager",
         ]
     );
 }

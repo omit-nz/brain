@@ -37,4 +37,4 @@ A headless Claude Code rehearsal over a scratch brain home and a scratch vault w
 
 ## Not in this plan
 
-The ranking fix (second pull request, this lane). A retried call can record a report twice; two cases with one question measure the same thing and no deduplication is built. `confirmed` stays the field's name: the public code carries no person's name.
+The ranking fix (a second pull request). A retried call can record a report twice; two cases with one question measure the same thing and no deduplication is built. `confirmed` stays the field's name: the public code carries no person's name.

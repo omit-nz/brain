@@ -272,7 +272,7 @@ fn the_daemon_catches_up_after_a_burst_an_atomic_save_and_a_folder_rename() {
     fresh.run(&[
         "init",
         "--me",
-        "robin",
+        "riley",
         "--vault",
         h.vault.path().to_str().unwrap(),
     ]);
@@ -601,6 +601,61 @@ fn a_save_the_watch_never_reports_is_indexed_by_the_routine_pass() {
     // A routine pass that finds nothing says nothing.
     d.quiet_after("before the watcher reported");
     assert!(d.passes() <= 3, "{}", d.stderr());
+}
+
+/// A save made while a routine pass runs is found by that pass before its event is read, which
+/// says nothing of the watcher.
+#[test]
+fn a_save_during_a_routine_pass_is_no_deaf_watch() {
+    let h = Home::new();
+    h.init();
+    let gate = h.user.path().join("routine-gate");
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_ROUTINE_GATE", gate.to_str().unwrap()),
+            ("BRAIN_TEST_BACKSTOP_MS", "500"),
+        ],
+    );
+    d.wait_for_passes(1);
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    until("the held routine pass", || waiting.exists(), || d.stderr());
+    h.put("a.md", &note_with_id(1, "a note about pelicans"));
+    // Released at once: the watcher still holds the save when the pass judges it.
+    fs::remove_file(&waiting).unwrap();
+    wait_for_notes(&h, &d, 1);
+    // The line would come straight after the pass that indexed the note.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(
+        !d.stderr().contains("watching the notes folder again"),
+        "{}",
+        d.stderr()
+    );
+}
+
+/// An error of the watcher's own, waiting when a routine pass finds a save, is no word that the
+/// watch hears.
+#[test]
+fn a_watch_error_does_not_stand_for_a_heard_save() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_WATCH_ERROR", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "2000"),
+        ],
+    );
+    d.wait_for_passes(1);
+    h.put("n.md", &note_with_id(1, "a note about pelicans"));
+    wait_for_notes(&h, &d, 1);
+    until(
+        "the watch to be opened again",
+        || d.stderr().contains("watching the notes folder again"),
+        || d.stderr(),
+    );
 }
 
 /// A watch the system dropped (its event service restarted) reports nothing, and only the routine
@@ -1083,7 +1138,7 @@ fn a_save_during_a_gap_recheck_is_indexed_without_waiting_for_it() {
     let h = Home::new();
     h.init();
     h.put("a.md", &note_with_id(1, "a note about pelicans"));
-    let activity = Activity::open(&h.home.path().join("data/activity.db")).unwrap();
+    let activity = Activity::open(&h.home.path().join("data")).unwrap();
     for n in 0..60 {
         let query = format!("zeppelin hangar {n}");
         activity
@@ -1188,7 +1243,7 @@ fn failed_rechecks_forget_what_they_no_longer_ask_for() {
     let h = Home::new();
     let d = reranking_rechecks(&h);
     let save = |rel, text| recheck_after_saving(&h, &d, rel, text);
-    let activity = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
+    let activity = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
     activity
         .execute_batch(
             "CREATE TRIGGER stuck BEFORE UPDATE ON gaps BEGIN SELECT RAISE(ABORT, 'stuck'); END",
@@ -1221,7 +1276,7 @@ fn a_gap_recheck_waits_for_the_pending_embeddings() {
     for n in 0..NOTES {
         h.put(&format!("n{n:04}.md"), &note_with_id(n, "to embed"));
     }
-    Activity::open(&h.home.path().join("data/activity.db"))
+    Activity::open(&h.home.path().join("data"))
         .unwrap()
         .log_gap(SystemClock.now(), Door::Cli, "zeppelin hangar", None)
         .unwrap();
@@ -1266,7 +1321,7 @@ fn a_gap_a_recheck_fills_is_counted_on_the_local_day() {
         .now()
         .to_zoned(jiff::tz::TimeZone::get(zone).unwrap())
         .date();
-    let activity = Activity::open(&h.home.path().join("data/activity.db")).unwrap();
+    let activity = Activity::open(&h.home.path().join("data")).unwrap();
     let filled: u64 = activity
         .day(local)
         .unwrap()
@@ -1287,8 +1342,7 @@ fn the_daemon_prunes_traces_and_verdicts() {
         .assert()
         .success();
     let data = h.home.path().join("data");
-    let verdicts = data.join(brain_reflex::VERDICTS);
-    brain_reflex::Verdicts::open(&verdicts).unwrap();
+    let verdicts = data.join(brain_index::files::CACHE);
     let old = |db: &std::path::Path, sql: &str| {
         rusqlite::Connection::open(db)
             .unwrap()
@@ -1301,7 +1355,7 @@ fn the_daemon_prunes_traces_and_verdicts() {
     );
     old(
         &verdicts,
-        "INSERT INTO verdicts(reflex, version, backend, point, at, input_text, fired, confidence, reason, acted, latency_ms)
+        "INSERT INTO reflex_verdicts(reflex, version, backend, point, at, input_text, fired, confidence, reason, acted, latency_ms)
          VALUES ('r', 1, 'rule', 'prompt', 0, '', 0, 0, '', 0, 0)",
     );
     let count = |db: &std::path::Path, sql: &str| -> i64 {
@@ -1318,7 +1372,7 @@ fn the_daemon_prunes_traces_and_verdicts() {
                 &data.join(brain_reflex::TRACES),
                 "SELECT count(*) FROM runs",
             ) == 0
-                && count(&verdicts, "SELECT count(*) FROM verdicts") == 0
+                && count(&verdicts, "SELECT count(*) FROM reflex_verdicts") == 0
         },
         || d.stderr(),
     );
@@ -1362,7 +1416,7 @@ fn a_removed_note_leaves_the_traces_while_the_daemon_runs() {
     h.init();
     h.put(
         "due.md",
-        "---\nid: 0195f2e0-0000-7000-8000-000000000001\nowner: robin\nreview: 2020-01-01\n---\nbody\n",
+        "---\nid: 0195f2e0-0000-7000-8000-000000000001\nowner: riley\nreview: 2020-01-01\n---\nbody\n",
     );
     let d = Daemon::start(&h);
     wait_for_notes(&h, &d, 1);
@@ -1416,7 +1470,7 @@ fn a_purge_is_done_once_and_later_traces_stay() {
         let h = Home::new();
         h.init();
         let due =
-            "---\nid: 0195f2e0-0000-7000-8000-000000000001\nowner: robin\nreview: 2020-01-01\n";
+            "---\nid: 0195f2e0-0000-7000-8000-000000000001\nowner: riley\nreview: 2020-01-01\n";
         let shared = format!("{due}---\nbody\n");
         h.put("due.md", &shared);
         let d = Daemon::start(&h);
@@ -1497,7 +1551,7 @@ fn a_running_daemon_follows_a_new_vault() {
     h.run(&[
         "init",
         "--me",
-        "robin",
+        "riley",
         "--vault",
         next.path().to_str().unwrap(),
     ]);

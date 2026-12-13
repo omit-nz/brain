@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::Home;
 
 pub(crate) fn note(n: usize, extra: &str) -> String {
-    format!("---\nid: 0195f2e0-0000-7000-8000-{n:012x}\nowner: robin\n{extra}\n---\nbody {n}\n")
+    format!("---\nid: 0195f2e0-0000-7000-8000-{n:012x}\nowner: riley\n{extra}\n---\nbody {n}\n")
 }
 
 /// A folder holding projects, as Claude Code keeps them, and a session's transcript in one.
@@ -391,7 +391,7 @@ fn a_second_init_keeps_the_session_indexes() {
     h.run(&[
         "init",
         "--me",
-        "robin",
+        "riley",
         "--vault",
         h.vault.path().to_str().unwrap(),
     ]);

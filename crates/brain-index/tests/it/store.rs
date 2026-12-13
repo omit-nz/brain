@@ -1,17 +1,23 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use brain_index::db::{self, Durability, Migrations};
-use brain_index::store::{self, MIGRATIONS, Store, Updating};
-use brain_index::{Index, activity, files, sessions};
+use brain_index::people::{
+    Name, Scope, Source, Verdict, acknowledge_loss, may_record, note_decline,
+};
+use brain_index::sessions::{Sessions, Switch, Which};
+use brain_index::store::{self, Door, MIGRATIONS, Store, Updating};
+use brain_index::{Index, activity, files, sessions, upgrade};
 use brain_note::Vault;
 use brain_platform::fs::FileId;
 use rusqlite::Connection;
 use rusqlite::types::Value;
 
 use crate::Fixture;
+use crate::fold::{BRAIN_HOURS, break_table, column, paused};
 
 const ONE: &str = "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
                    CREATE TABLE t(x TEXT NOT NULL);
@@ -364,6 +370,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("store", "0001_store"),
             ("store", "0002_shown"),
             ("store", "0003_people"),
+            ("store", "0004_narrow_indexes"),
         ])
     );
     assert_eq!(
@@ -371,6 +378,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
         pairs(&[
             ("index", "0001_index"),
             ("index", "0002_drop_unscoped_view"),
+            ("index", "0003_pending"),
             ("sessions_cache", "0001_sessions_cache"),
         ])
     );
@@ -1955,8 +1963,7 @@ fn restore_takes_the_highest_numbered_copy_that_reads() {
 }
 
 #[test]
-fn a_no_written_after_the_latest_copy_is_gone_with_a_restored_store() {
-    use brain_index::people::{Name, Scope, Source, Verdict, may_record, note_decline};
+fn a_no_lost_with_the_store_records_nobody_until_the_loss_is_answered() {
     let f = Fixture::new();
     f.put("a.md", "alpha words\n");
     let mut idx = f.index();
@@ -1977,7 +1984,13 @@ fn a_no_written_after_the_latest_copy_is_gone_with_a_restored_store() {
     drop(idx);
     lose_store(&f);
     brain_index::upgrade::ready(f.data.path(), &f.vault(), crate::now()).unwrap();
-    assert_eq!(may_record(&open(), &ana, Scope::Record), Verdict::Allow);
+    assert_eq!(may_record(&open(), &ana, Scope::Record), Verdict::Declined);
+    assert!(acknowledge_loss(&open()).unwrap());
+    assert_eq!(
+        may_record(&open(), &ana, Scope::Record),
+        Verdict::Allow,
+        "the no itself is gone"
+    );
 }
 
 #[test]
@@ -2113,7 +2126,7 @@ fn lost_told_holds_for_seven_days() {
         "a.md",
         "---\nconfirmed: 2026-11-01\nreview: 2027-01-01\n---\nthe gate code\n",
     );
-    f.put("b.md", "---\nowner: robin\n---\nthe spare key\n");
+    f.put("b.md", "---\nowner: riley\n---\nthe spare key\n");
     f.put("c.md", "the kettle is fixed\n");
     f.put("d.md", "the kettle is broken\n");
     f.put("e.md", "the kettle is new\n");
@@ -2253,7 +2266,7 @@ fn broken_frontmatter_tells_the_record_no_owner() {
     let f = Fixture::new();
     let today = jiff::civil::date(2026, 11, 28);
     let open = |f: &Fixture| -> Vec<String> {
-        let notes = f.index().unconfirmed("robin", today, 10).unwrap();
+        let notes = f.index().unconfirmed("riley", today, 10).unwrap();
         notes.into_iter().map(|n| n.path).collect()
     };
     f.put("a.md", "---\ntitle: half typed\nthe gate code\n");
@@ -2262,7 +2275,7 @@ fn broken_frontmatter_tells_the_record_no_owner() {
     f.put("a.md", "---\ntitle: typed\n---\nthe gate code\n");
     pass(&f);
     assert_eq!(open(&f), ["a.md"], "the person's once mended");
-    f.put("b.md", "---\nowner: [robin, dana]\n---\nthe spare key\n");
+    f.put("b.md", "---\nowner: [riley, dana]\n---\nthe spare key\n");
     pass(&f);
     gone(&f, "a.md");
     gone(&f, "b.md");
@@ -2501,6 +2514,34 @@ fn a_hashed_path_is_in_no_file_of_the_data_folder() {
         assert!(held.is_empty(), "{secret} is still in {held:?}");
     }
     drop(idx);
+}
+
+/// Hashing takes the write before it reads, so it waits its turn behind another writer and never
+/// fails on a record that writer changed.
+#[test]
+fn hashing_gone_paths_waits_for_another_writer() {
+    let f = Fixture::new();
+    f.put("a.md", "the gate code\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let id: uuid::Uuid = f.record_of("a.md").unwrap().parse().unwrap();
+    fs::remove_file(f.vault.path().join("a.md")).unwrap();
+    f.pass(&mut idx);
+    f.pass(&mut idx);
+    drop(idx);
+    let store = Store::open(f.data.path()).unwrap();
+    store.mark_purged(&[id]).unwrap();
+    let other = rusqlite::Connection::open(f.data.path().join(brain_index::files::BRAIN)).unwrap();
+    other
+        .execute_batch("BEGIN IMMEDIATE; INSERT INTO meta(key, value) VALUES ('held', '1');")
+        .unwrap();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        other.execute_batch("COMMIT").unwrap();
+    });
+    let later = crate::now() + jiff::SignedDuration::from_hours(24 * 8);
+    assert_eq!(store.hash_gone_paths(&[id], later).unwrap(), 1);
+    writer.join().unwrap();
 }
 
 /// The files of the data folder, copies aside, that hold `secret`.
@@ -3178,6 +3219,585 @@ fn a_pass_that_forgets_no_words_leaves_the_copies_alone() {
     assert!(bad.exists());
 }
 
+#[test]
+fn the_narrow_indexes_are_made() {
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().join(files::BRAIN);
+    drop(db::open(&path, MIGRATIONS, Durability::Full).unwrap());
+    let conn = Connection::open(&path).unwrap();
+    let names: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('notes_here_path', 'notes_file') ORDER BY name")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(names, ["notes_file", "notes_here_path"]);
+}
+
+/// A pass reads the vault's row and then writes it: had as a reader first, that write is refused
+/// at once when another holds `brain.db`. And it takes no lock of `cache.db` while it waits, since
+/// past sessions hold `brain.db` first and then write `cache.db`.
+#[test]
+fn a_pass_waits_for_another_writer() {
+    let f = Fixture::new();
+    f.put("a.md", "the gate code\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let other = rusqlite::Connection::open(f.data.path().join(brain_index::files::BRAIN)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let cache = rusqlite::Connection::open(f.data.path().join(brain_index::files::CACHE)).unwrap();
+    cache
+        .busy_timeout(std::time::Duration::from_millis(200))
+        .unwrap();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        cache.execute_batch("BEGIN IMMEDIATE; COMMIT").unwrap();
+        other.execute_batch("COMMIT").unwrap();
+    });
+    f.pass(&mut idx);
+    writer.join().unwrap();
+}
+
+// A lost `brain.db` brought back: what keeps things from being read or recorded comes back from
+// the one set aside and from the copy beside the words.
+
+fn ana() -> [Name; 1] {
+    [Name::new("Ana Example").unwrap()]
+}
+
+/// Someone who never said no.
+fn sam() -> [Name; 1] {
+    [Name::new("Sam Example").unwrap()]
+}
+
+fn asked(f: &Fixture, names: &[Name]) -> Verdict {
+    may_record(&open_store(f), names, Scope::Record)
+}
+
+fn sessions_of(f: &Fixture) -> Sessions {
+    Sessions::open(f.data.path(), crate::now(), "probe").unwrap()
+}
+
+fn open_store(f: &Fixture) -> Store {
+    Store::open(f.data.path()).unwrap()
+}
+
+/// A writer's start as the daemon makes it, hours and all: a `brain.db` without that namespace
+/// would read as missing a table of fences.
+fn start(f: &Fixture) {
+    let hours = upgrade::ExtraFold {
+        migrations: BRAIN_HOURS,
+        carry_on_rebuild: None,
+        legacy: None,
+    };
+    upgrade::ready_with(f.data.path(), &f.vault(), crate::now(), &[hours], &[]).unwrap();
+}
+
+/// A data folder with a daily copy made while past sessions were read, and since then brain told
+/// to stop, to leave a folder out and to forget a session, and someone saying no.
+fn told_since_the_copy() -> Fixture {
+    let f = Fixture::new();
+    f.put("a.md", "alpha words\n");
+    start(&f);
+    let mut s = sessions_of(&f);
+    s.set_switch(Switch::On).unwrap();
+    assert!(copy_on(&f, 0));
+    s.set_switch(Switch::Off).unwrap();
+    s.skip(Path::new("/work/shed")).unwrap();
+    let gone = Which::Session("s-gone".into());
+    s.delete(&gone, &BTreeSet::new(), crate::now()).unwrap();
+    let (scope, source) = (Scope::Record, Source::Meet);
+    note_decline(&open_store(&f), &ana(), scope, source, "room", crate::now()).unwrap();
+    f
+}
+
+const TOLD: [&str; 4] = [
+    "declined Ana Example",
+    "deleted s-gone",
+    "skip /work/shed",
+    "switch off",
+];
+
+fn kept(f: &Fixture) -> Vec<String> {
+    column(
+        &f.store(),
+        "SELECT 'switch ' || value FROM session_meta WHERE key = 'switch'
+         UNION ALL SELECT 'skip ' || folder FROM session_skips
+         UNION ALL SELECT 'deleted ' || value FROM session_tombstones WHERE kind = 'session'
+         UNION ALL SELECT 'declined ' || p.display_name FROM person_facts f
+             JOIN people p ON p.id = f.person WHERE f.state = 'declined'
+         ORDER BY 1",
+    )
+}
+
+/// A page of the notes' history damaged: the store is unreadable, and every fence in it reads.
+fn damage_store(f: &Fixture) {
+    break_table(&f.store_db(), "history");
+}
+
+fn lose_mirror(f: &Fixture) {
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", f.db().display()));
+    }
+}
+
+#[test]
+fn a_restore_takes_the_fences_of_the_brain_db_set_aside() {
+    let f = told_since_the_copy();
+    damage_store(&f);
+    lose_mirror(&f);
+
+    start(&f);
+
+    assert_eq!(store::set_aside(f.data.path()).len(), 1);
+    assert_eq!(kept(&f), TOLD);
+    assert!(!paused(&f.store()));
+    assert_eq!(asked(&f, &sam()), Verdict::Allow);
+}
+
+/// The writer start that restores also writes the copy beside the words from `brain.db`, so it
+/// is read first or it is gone.
+#[test]
+fn a_restore_takes_the_fences_of_the_copy_beside_the_words() {
+    let f = told_since_the_copy();
+    lose_store(&f);
+
+    start(&f);
+
+    assert_eq!(kept(&f), TOLD);
+    assert!(!paused(&f.store()));
+    assert_eq!(asked(&f, &sam()), Verdict::Allow);
+    assert_eq!(
+        column(&f.sql(), "SELECT folder FROM fence_session_skips"),
+        ["/work/shed"]
+    );
+}
+
+/// Turned off last, so no later change to a fence carries it to the copy beside the words.
+#[test]
+fn a_restore_from_the_copy_beside_the_words_keeps_agents_off() {
+    let f = Fixture::new();
+    start(&f);
+    let mut s = sessions_of(&f);
+    s.set_switch(Switch::On).unwrap();
+    s.set_agents(true).unwrap();
+    assert!(copy_on(&f, 0));
+    s.set_agents(false).unwrap();
+    drop(s);
+    lose_store(&f);
+
+    start(&f);
+
+    assert_eq!(
+        column(
+            &f.store(),
+            "SELECT value FROM session_meta WHERE key = 'agents'"
+        ),
+        ["0"]
+    );
+}
+
+fn lee() -> [Name; 1] {
+    [Name::new("Lee Example").unwrap()]
+}
+
+fn declines(f: &Fixture) -> anyhow::Result<()> {
+    let (scope, source) = (Scope::Record, Source::Meet);
+    note_decline(&open_store(f), &lee(), scope, source, "room", crate::now())
+}
+
+/// A no heard while another program holds the search database, so neither its copy of the fences
+/// nor the mark that says the copy is whole can be written.
+fn declines_with_the_copy_held(f: &Fixture) {
+    let held = f.sql();
+    held.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    declines(f).unwrap();
+}
+
+#[test]
+fn a_copy_that_missed_a_no_is_not_trusted_to_hold_them_all() {
+    let f = told_since_the_copy();
+    declines_with_the_copy_held(&f);
+    lose_store(&f);
+
+    start(&f);
+
+    assert_eq!(asked(&f, &lee()), Verdict::Declined);
+    assert_eq!(unsaid(&f), BOTH_DOORS);
+    assert!(paused(&f.store()));
+    assert_eq!(kept(&f), TOLD, "what the copy does hold is still taken");
+}
+
+#[test]
+fn a_writer_start_that_copies_what_was_missed_makes_the_copy_whole_again() {
+    let f = told_since_the_copy();
+    declines_with_the_copy_held(&f);
+    start(&f);
+    lose_store(&f);
+
+    start(&f);
+
+    assert_eq!(asked(&f, &lee()), Verdict::Declined);
+    assert_eq!(asked(&f, &sam()), Verdict::Allow);
+    assert!(!paused(&f.store()));
+}
+
+#[test]
+fn a_pass_copies_what_a_held_search_database_missed() {
+    let f = told_since_the_copy();
+    declines_with_the_copy_held(&f);
+    assert!(f.data.path().join(files::MIRROR_OWED).exists());
+
+    sessions_of(&f);
+
+    assert!(!f.data.path().join(files::MIRROR_OWED).exists());
+    lose_store(&f);
+    start(&f);
+    assert_eq!(asked(&f, &lee()), Verdict::Declined);
+    assert!(!paused(&f.store()));
+}
+
+/// A copy already owed has kept files still to scrub, which a later no does not do.
+#[test]
+fn a_no_leaves_a_copy_that_was_already_owed_owed() {
+    let f = told_since_the_copy();
+    let owed = f.data.path().join(files::MIRROR_OWED);
+    fs::write(&owed, "").unwrap();
+
+    declines(&f).unwrap();
+
+    assert!(owed.exists());
+    sessions_of(&f);
+    assert!(!owed.exists(), "a pass does what was owed");
+}
+
+#[test]
+fn a_no_heard_with_the_copy_held_leaves_a_copy_that_was_already_owed_owed() {
+    let f = told_since_the_copy();
+    let owed = f.data.path().join(files::MIRROR_OWED);
+    fs::write(&owed, "").unwrap();
+
+    declines_with_the_copy_held(&f);
+
+    assert!(owed.exists());
+    sessions_of(&f);
+    assert!(!owed.exists(), "a pass does what was owed");
+}
+
+/// Left first, so a cut anywhere after the change finds it.
+#[test]
+fn the_note_that_a_copy_is_owed_is_left_before_the_change() {
+    let f = told_since_the_copy();
+    let owed = f.data.path().join(files::MIRROR_OWED);
+    assert!(!owed.exists(), "every copy was written");
+    f.store()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON person_facts
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .unwrap();
+
+    declines(&f).unwrap_err();
+
+    assert!(owed.exists());
+}
+
+#[test]
+fn a_no_is_recorded_when_the_note_that_its_copy_is_owed_cannot_be_left() {
+    let f = told_since_the_copy();
+    fs::create_dir(f.data.path().join(files::MIRROR_OWED)).unwrap();
+
+    declines(&f).unwrap();
+
+    assert_eq!(asked(&f, &lee()), Verdict::Declined);
+}
+
+#[test]
+fn a_restore_takes_the_fences_of_both() {
+    let f = told_since_the_copy();
+    f.store()
+        .execute("INSERT INTO session_skips VALUES ('/aside only')", [])
+        .unwrap();
+    f.sql()
+        .execute(
+            "INSERT INTO fence_session_skips VALUES ('/mirror only')",
+            [],
+        )
+        .unwrap();
+    damage_store(&f);
+
+    start(&f);
+
+    assert_eq!(
+        column(
+            &f.store(),
+            "SELECT folder FROM session_skips ORDER BY folder"
+        ),
+        ["/aside only", "/mirror only", "/work/shed"]
+    );
+    assert!(!paused(&f.store()));
+}
+
+#[test]
+fn a_restore_with_neither_source_pauses_past_sessions() {
+    let f = told_since_the_copy();
+    lose_store(&f);
+    lose_mirror(&f);
+
+    start(&f);
+
+    assert_eq!(kept(&f), ["switch on"], "the copy holds no more");
+    assert!(paused(&f.store()));
+}
+
+#[test]
+fn people_parents_come_before_their_facts() {
+    for source in ["set aside", "mirror"] {
+        let f = told_since_the_copy();
+        match source {
+            "mirror" => lose_store(&f),
+            _ => {
+                damage_store(&f);
+                lose_mirror(&f);
+            }
+        }
+
+        start(&f);
+
+        let store = f.store();
+        for table in ["people", "person_names", "person_facts"] {
+            let n: i64 = one(&store, &format!("SELECT count(*) FROM {table}"), []);
+            assert_eq!(n, 1, "{source}: {table}");
+        }
+        assert_eq!(asked(&f, &ana()), Verdict::Declined, "{source}");
+    }
+}
+
+/// A copy carries the days an earlier restore never saw, and this one's are added to them.
+#[test]
+fn a_restore_keeps_the_days_already_unseen() {
+    for (held, unseen) in [
+        ("2020-01-01 2099-01-01", "2020-01-01 2099-01-01"),
+        ("2026-11-05 2026-11-06", "2026-11-01 2026-11-09"),
+    ] {
+        let f = Fixture::new();
+        f.put("a.md", "alpha\n");
+        pass(&f);
+        f.store()
+            .execute("INSERT INTO meta VALUES ('restored.gap', ?1)", [held])
+            .unwrap();
+        assert!(copy_on(&f, 0));
+        lose_store(&f);
+
+        store::restore(f.data.path(), day(8)).unwrap();
+
+        let gap: String = one(
+            &f.store(),
+            "SELECT value FROM meta WHERE key = 'restored.gap'",
+            [],
+        );
+        assert_eq!(gap, unseen, "{held}");
+    }
+}
+
+/// The kinds of notice each door has still to say.
+fn unsaid(f: &Fixture) -> Vec<(&'static str, &'static str)> {
+    let idx = Index::open(f.data.path()).unwrap();
+    let mut unsaid = Vec::new();
+    for (name, door) in [("status", Door::Status), ("session", Door::Session)] {
+        unsaid.extend(idx.notices(door).unwrap().iter().map(|(k, _)| (name, *k)));
+    }
+    unsaid
+}
+
+const BOTH_DOORS: [(&str, &str); 2] = [("status", "fence_loss"), ("session", "fence_loss")];
+
+#[test]
+fn a_folder_that_lost_nothing_asks_nothing() {
+    let f = Fixture::new();
+    start(&f);
+    assert!(!paused(&f.store()));
+    assert_eq!(asked(&f, &sam()), Verdict::Allow);
+    assert_eq!(unsaid(&f), []);
+}
+
+#[test]
+fn acknowledging_fence_loss_allows_facts_again() {
+    let f = told_since_the_copy();
+    lose_store(&f);
+    lose_mirror(&f);
+    start(&f);
+    assert_eq!(asked(&f, &sam()), Verdict::Declined);
+    assert_eq!(unsaid(&f), BOTH_DOORS);
+    // A no heard meanwhile is kept.
+    let (scope, source) = (Scope::Record, Source::Meet);
+    note_decline(&open_store(&f), &ana(), scope, source, "room", crate::now()).unwrap();
+
+    assert!(acknowledge_loss(&open_store(&f)).unwrap());
+
+    assert_eq!(asked(&f, &sam()), Verdict::Allow);
+    assert_eq!(asked(&f, &ana()), Verdict::Declined);
+    assert!(paused(&f.store()), "past sessions stay as they were");
+    assert_eq!(unsaid(&f), []);
+    assert!(!acknowledge_loss(&open_store(&f)).unwrap(), "nothing waits");
+    // The copy beside the words no longer asks either.
+    lose_store(&f);
+    start(&f);
+    assert_eq!(asked(&f, &sam()), Verdict::Allow);
+}
+
+/// With no copy to put back, the record made anew takes the same fences, and says the same when
+/// it cannot have them all.
+#[test]
+fn a_record_made_anew_after_a_loss_takes_the_fences_or_fails_closed() {
+    for mirrored in [true, false] {
+        let f = told_since_the_copy();
+        fs::remove_dir_all(f.data.path().join(files::BRAIN_COPIES)).unwrap();
+        lose_store(&f);
+        if !mirrored {
+            lose_mirror(&f);
+        }
+
+        start(&f);
+
+        assert_eq!(kept(&f), if mirrored { &TOLD[..] } else { &[] });
+        assert_eq!(paused(&f.store()), !mirrored);
+        let (verdict, notices) = match mirrored {
+            true => (Verdict::Allow, &[][..]),
+            false => (Verdict::Declined, &BOTH_DOORS[..]),
+        };
+        assert_eq!(asked(&f, &sam()), verdict, "mirrored {mirrored}");
+        assert_eq!(unsaid(&f), notices, "mirrored {mirrored}");
+        let today = crate::now().to_zoned(jiff::tz::TimeZone::system()).date();
+        let gap: String = one(
+            &f.store(),
+            "SELECT value FROM meta WHERE key = 'restored.gap'",
+            [],
+        );
+        assert_eq!(gap, format!("{today} {today}"), "mirrored {mirrored}");
+    }
+}
+
+/// What the `brain.db` in its place was told is in no file set aside before it, though the copy
+/// put back again was made before that file was read.
+#[test]
+fn a_set_aside_brain_db_already_replaced_does_not_answer_for_a_later_loss() {
+    let f = told_since_the_copy();
+    damage_store(&f);
+    lose_mirror(&f);
+    start(&f);
+    assert!(!paused(&f.store()), "it was the one lost");
+    lose_store(&f);
+    lose_mirror(&f);
+
+    start(&f);
+
+    assert!(paused(&f.store()));
+    assert_eq!(asked(&f, &sam()), Verdict::Declined);
+    assert_eq!(kept(&f), TOLD, "what it does hold is still taken");
+}
+
+/// One that was damaged was answered for when it was lost, and does not count against a later one
+/// that reads whole.
+#[test]
+fn a_damaged_brain_db_already_replaced_asks_nothing_more() {
+    let f = told_since_the_copy();
+    break_table(&f.store_db(), "session_buried");
+    lose_mirror(&f);
+    start(&f);
+    assert!(acknowledge_loss(&open_store(&f)).unwrap());
+    sessions_of(&f).set_paused(false).unwrap();
+    damage_store(&f);
+    lose_mirror(&f);
+
+    start(&f);
+
+    assert!(!paused(&f.store()));
+    assert_eq!(asked(&f, &sam()), Verdict::Allow);
+}
+
+/// A loss nobody has answered is itself kept, and said again after the next one.
+#[test]
+fn a_loss_still_unanswered_stands_after_a_second_restore() {
+    for source in ["set aside", "mirror"] {
+        let f = told_since_the_copy();
+        lose_store(&f);
+        lose_mirror(&f);
+        start(&f);
+        match source {
+            "mirror" => lose_store(&f),
+            _ => {
+                damage_store(&f);
+                lose_mirror(&f);
+            }
+        }
+
+        start(&f);
+
+        assert_eq!(asked(&f, &sam()), Verdict::Declined, "{source}");
+    }
+}
+
+/// A later loss is news, whatever was said of an earlier one.
+#[test]
+fn a_second_loss_with_nothing_whole_is_said_again() {
+    let f = told_since_the_copy();
+    lose_store(&f);
+    lose_mirror(&f);
+    start(&f);
+    let idx = Index::open(f.data.path()).unwrap();
+    for door in [Door::Status, Door::Session] {
+        let text = idx.notice(store::FENCE_LOSS, door).unwrap().unwrap();
+        idx.said(store::FENCE_LOSS, door, &text).unwrap();
+    }
+    drop(idx);
+    assert_eq!(unsaid(&f), []);
+    // The next copy holds the notice as said at both doors.
+    assert!(copy_on(&f, 1));
+    lose_store(&f);
+    lose_mirror(&f);
+
+    start(&f);
+
+    assert_eq!(unsaid(&f), BOTH_DOORS);
+}
+
+/// The restored file holds the notice as said, and nobody has answered it.
+#[test]
+fn a_loss_still_unanswered_is_said_again_after_a_restore_that_lost_nothing_more() {
+    let f = told_since_the_copy();
+    lose_store(&f);
+    lose_mirror(&f);
+    start(&f);
+    let idx = Index::open(f.data.path()).unwrap();
+    for door in [Door::Status, Door::Session] {
+        let text = idx.notice(store::FENCE_LOSS, door).unwrap().unwrap();
+        idx.said(store::FENCE_LOSS, door, &text).unwrap();
+    }
+    drop(idx);
+    assert!(copy_on(&f, 1));
+    lose_store(&f);
+
+    start(&f);
+
+    assert_eq!(unsaid(&f), BOTH_DOORS);
+}
+
+/// Doors look for the marker while a writer starts, so it is not written over for nothing.
+#[test]
+fn a_start_with_nothing_new_leaves_the_marker_alone() {
+    let f = Fixture::new();
+    start(&f);
+    let made = f.data.path().join(files::BRAIN_MADE);
+    age(&made);
+    let aged = fs::metadata(&made).unwrap().modified().unwrap();
+
+    start(&f);
+
+    assert_eq!(fs::metadata(&made).unwrap().modified().unwrap(), aged);
+}
+
 // The partial indexes `due` and `written_since` search by: built by a writer's start, never by an
 // open, and never a change to what they answer.
 
@@ -3200,7 +3820,7 @@ fn opening_the_store_or_the_index_builds_no_due_index_and_waits_for_no_writer() 
     let f = Fixture::new();
     f.put(
         "a.md",
-        "---\nowner: robin\nreview: 2026-12-01\n---\nalpha\n",
+        "---\nowner: riley\nreview: 2026-12-01\n---\nalpha\n",
     );
     let mut idx = f.index();
     f.pass(&mut idx);
@@ -3220,24 +3840,24 @@ fn opening_the_store_or_the_index_builds_no_due_index_and_waits_for_no_writer() 
 fn due_and_written_since_answer_the_same_before_and_after_the_indexes_are_built() {
     let f = Fixture::new();
     let owned = |review: &str, date: &str| {
-        format!("---\nowner: robin\nreview: {review}\ndate: {date}\n---\nbody\n")
+        format!("---\nowner: riley\nreview: {review}\ndate: {date}\n---\nbody\n")
     };
     f.put("a.md", &owned("2026-12-01", "2026-12-01"));
     f.put("b.md", &owned("2026-12-01", "2026-12-02"));
     f.put("c.md", &owned("2026-11-01", "2026-11-05"));
     f.put("d.md", &owned("2027-01-01", "2026-10-01"));
-    f.put("e.md", "---\nowner: robin\ndate: 2026-12-03\n---\nbody\n");
+    f.put("e.md", "---\nowner: riley\ndate: 2026-12-03\n---\nbody\n");
     f.put("f.md", &owned("2026-11-02", "2026-12-04"));
     f.put("g.md", &owned("2026-11-03", "2026-12-05"));
     f.put("h.md", &owned("2026-11-04", "2026-12-06"));
     f.put("i.md", &owned("2026-11-04", "2026-12-07"));
-    f.put("l.md", "---\nowner: robin\ndate: 2026-12-10\n---\nbody\n");
+    f.put("l.md", "---\nowner: riley\ndate: 2026-12-10\n---\nbody\n");
     f.put("0-inbox/j.md", &owned("2026-11-01", "2026-12-08"));
     f.put("private/k.md", &owned("2026-11-01", "2026-12-08"));
     f.put("old.md", &owned("2026-11-06", "2026-12-09"));
     f.put(
         "new.md",
-        "---\nowner: robin\nsupersedes: old.md\n---\nlater\n",
+        "---\nowner: riley\nsupersedes: old.md\n---\nlater\n",
     );
     let mut idx = f.index();
     f.pass(&mut idx);
@@ -3261,14 +3881,14 @@ fn due_and_written_since_answer_the_same_before_and_after_the_indexes_are_built(
     let today = jiff::civil::date(2026, 12, 12);
     let answers = |idx: &Index| {
         let due = |by| {
-            idx.due("robin", by)
+            idx.due("riley", by)
                 .unwrap()
                 .into_iter()
                 .map(|d| (d.path, d.review.to_string()))
                 .collect::<Vec<_>>()
         };
         let written = |since| {
-            idx.written_since("robin", since, today)
+            idx.written_since("riley", since, today)
                 .unwrap()
                 .into_iter()
                 .map(|w| (w.path, w.said.to_string()))
@@ -3332,7 +3952,7 @@ fn the_due_indexes_leave_the_stores_schema_for_a_release_that_has_it_as_it_was()
     let f = Fixture::new();
     f.put(
         "a.md",
-        "---\nowner: robin\nreview: 2026-12-01\n---\nalpha\n",
+        "---\nowner: riley\nreview: 2026-12-01\n---\nalpha\n",
     );
     let mut idx = f.index();
     f.pass(&mut idx);
@@ -3347,9 +3967,10 @@ fn the_due_indexes_leave_the_stores_schema_for_a_release_that_has_it_as_it_was()
             .map(Result::unwrap)
             .collect()
     };
+    let before = steps(&f);
     brain_index::upgrade::ready(f.data.path(), &f.vault(), crate::now()).unwrap();
     assert_eq!(index_names(&f), ["notes_review", "notes_said"]);
-    assert_eq!(steps(&f), ["0001_store", "0002_shown", "0003_people"]);
+    assert_eq!(steps(&f), before, "the indexes add no step of their own");
     // The release that built the store reads and writes it as before.
     drop(
         db::open_current(

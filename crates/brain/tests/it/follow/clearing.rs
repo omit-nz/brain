@@ -29,8 +29,8 @@ fn stamp(h: &Home, name: &str) {
         .checked_add(jiff::ToSpan::days(days as i64 + 1))
         .unwrap();
     let stamped = text.replacen(
-        "owner: robin\n",
-        &format!("owner: robin\nreview: {review}\n"),
+        "owner: riley\n",
+        &format!("owner: riley\nreview: {review}\n"),
         1,
     );
     assert_ne!(text, stamped);

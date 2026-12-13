@@ -288,11 +288,11 @@ mod tests {
             ("For bo [c4e2a9]: x", "bo"),
             ("For the ana. two things", "ana"),
             ("For the ana.", "ana"),
-            ("For deck review 71b12df9: x", "deck review"),
+            ("For kiln review 0a1b2c3d: x", "kiln review"),
             ("For the facade team: x", "facade team"),
             ("For brain facade: x", "brain facade"),
             ("For the ana (from the review, x): y", "ana"),
-            ("For the deck lane. x", "deck"),
+            ("For the kiln lane. x", "kiln"),
         ] {
             assert_eq!(addressees(body, ""), [want], "{body}");
         }
@@ -303,7 +303,7 @@ mod tests {
         assert_eq!(addressees("For ana and the bo: x", ""), ["ana", "bo"]);
         assert_eq!(addressees("For bo and bo: x", ""), ["bo"]);
         assert_eq!(
-            addressees("For ana and Robin: x", "robin [c4e2a9]"),
+            addressees("For ana and Riley: x", "riley [c4e2a9]"),
             ["ana"]
         );
     }
@@ -325,8 +325,8 @@ mod tests {
         }
         // Words after a comma are candidates too: one nobody reads is no address.
         assert_eq!(
-            addressees("For the deck lane, ship it", ""),
-            ["deck", "ship it"]
+            addressees("For the kiln lane, ship it", ""),
+            ["kiln", "ship it"]
         );
     }
 

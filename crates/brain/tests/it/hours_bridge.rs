@@ -74,7 +74,7 @@ pub(crate) fn stamp(seconds: i64) -> String {
     jiff::Timestamp::from_second(seconds).unwrap().to_string()
 }
 
-/// A span as `hours.db` keeps it: key, start, end, client, rule, kind of app, when written.
+/// A span as `brain.db` keeps it: key, start, end, client, rule, kind of app, when written.
 type Span = (
     String,
     i64,
@@ -122,7 +122,7 @@ impl Bridge {
     }
 
     pub(crate) fn hours(&self) -> Connection {
-        Connection::open(self.h.home.path().join("data/hours.db")).unwrap()
+        Connection::open(self.h.home.path().join("data/brain.db")).unwrap()
     }
 
     /// The person's answer to hours' own question, as the window would keep it.
@@ -732,9 +732,9 @@ fn a_capture_no_longer_named_is_said_while_hours_are_on() {
     assert!(!shown.contains(gap), "{shown}");
 }
 
-/// A pass where nothing is named to count from makes no hours store.
+/// With nothing named to count from, and hours never switched, a pass says so.
 #[test]
-fn a_pass_with_no_capture_named_makes_no_store() {
+fn a_pass_with_no_capture_named_says_so() {
     let h = Home::new();
     h.init();
     let said = h.run(&["hours", "bridge"]);
@@ -742,7 +742,6 @@ fn a_pass_with_no_capture_named_makes_no_store() {
         said.trim(),
         "hours: no capture's file is named to count from"
     );
-    assert!(!h.home.path().join("data/hours.db").exists());
 }
 
 /// Another file named as the capture's is read from its oldest segment, whenever the last pass
@@ -844,7 +843,7 @@ fn bridge_places_a_terminal_by_a_room_line() {
     let local = jiff::Timestamp::from_second(T + 60)
         .unwrap()
         .to_zoned(jiff::tz::TimeZone::system());
-    let quote = format!("robin {}: yes, ship it.", local.strftime("%H:%M"));
+    let quote = format!("riley {}: yes, ship it.", local.strftime("%H:%M"));
     let room = |at: i64, text: &str| {
         let now = stamp(at);
         let args = [
@@ -855,7 +854,7 @@ fn bridge_places_a_terminal_by_a_room_line() {
             "--room",
             "lane-kiln",
             "--as",
-            "chief",
+            "manager",
             text,
         ];
         b.h.run(&args);
@@ -964,7 +963,7 @@ mod links {
         let b = Bridge::with(&[seg("one", "test.chat", "Acme", T, 60)]);
         let now = stamp(T);
         b.h.run(&[
-            "--now", &now, "room", "post", "--room", "real", "--as", "chief", "words",
+            "--now", &now, "room", "post", "--room", "real", "--as", "manager", "words",
         ]);
         let rooms = b.h.vault.path().join("rooms");
         symlink(rooms.join("real"), rooms.join("linked")).unwrap();
@@ -1096,7 +1095,7 @@ fn on_site(uid: &'static str, title: &'static str, start: i64) -> Seg {
     }
 }
 
-/// The Monday of the week `seconds` is in, as `hours.db` keeps a week.
+/// The Monday of the week `seconds` is in, as `brain.db` keeps a week.
 fn week_of(seconds: i64) -> String {
     let tz = jiff::tz::TimeZone::system();
     let at = jiff::Timestamp::from_second(seconds).unwrap();
@@ -1149,7 +1148,7 @@ fn adding_a_client_reclaims_its_room_lines() {
     let local = jiff::Timestamp::from_second(T + 60)
         .unwrap()
         .to_zoned(jiff::tz::TimeZone::system());
-    let quote = format!("robin {}: yes, ship it.", local.strftime("%H:%M"));
+    let quote = format!("riley {}: yes, ship it.", local.strftime("%H:%M"));
     for (at, text) in [(T - 3_600, "client: c3"), (T + 200, quote.as_str())] {
         let now = stamp(at);
         b.h.run(&[
@@ -1160,7 +1159,7 @@ fn adding_a_client_reclaims_its_room_lines() {
             "--room",
             "lane-kiln",
             "--as",
-            "chief",
+            "manager",
             text,
         ]);
     }
@@ -1277,18 +1276,4 @@ fn bridge_places_an_app_by_its_sign_but_never_a_terminal() {
     for uid in ["term", "mux", "term-upper", "mux-mixed", "none"] {
         assert_eq!(placed(uid), None, "{uid}");
     }
-}
-
-/// `brain hours bridge` with no daemon running brings a lost record back, as `brain hours` does.
-#[test]
-fn a_bridge_with_no_daemon_brings_back_a_lost_record() {
-    let b = Bridge::new();
-    let data = b.h.home.path().join("data");
-    assert!(brain_hours::copy_today(&data, jiff::civil::date(2026, 11, 2)).unwrap());
-    for end in ["", "-wal", "-shm"] {
-        let _ = fs::remove_file(data.join(format!("hours.db{end}")));
-    }
-    let said = b.pass(NOW);
-    assert!(!said.contains("notes"), "{said}");
-    assert!(data.join("hours.db").is_file());
 }

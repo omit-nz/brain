@@ -14,7 +14,7 @@ fn switched() -> (Home, tempfile::TempDir) {
     h.init();
     h.put(
         "old.md",
-        "---\nid: 0195f2e0-0000-7000-8000-0000000000a1\nowner: robin\nreview: 2020-01-01\n---\nthe heron price\n",
+        "---\nid: 0195f2e0-0000-7000-8000-0000000000a1\nowner: riley\nreview: 2020-01-01\n---\nthe heron price\n",
     );
     h.run(&["index"]);
     let next = tempfile::tempdir().unwrap();
@@ -23,7 +23,7 @@ fn switched() -> (Home, tempfile::TempDir) {
 }
 
 fn init_at(h: &Home, vault: &Path) {
-    h.run(&["init", "--me", "robin", "--vault", vault.to_str().unwrap()]);
+    h.run(&["init", "--me", "riley", "--vault", vault.to_str().unwrap()]);
 }
 
 fn refusal(h: &Home, args: &[&str]) -> String {
@@ -161,4 +161,112 @@ fn a_long_lived_mcp_follows_the_new_vault() {
     h.run(&["index"]);
     let (text, error) = mcp.text("search_my_brain", json!({"query": "thought"}));
     assert!(!error && text.contains("new thought"), "{text}");
+}
+
+#[test]
+fn a_writer_start_has_every_namespace() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "the heron price\n");
+    h.run(&["index"]);
+    let namespaces = |file: &str| -> Vec<String> {
+        let conn = rusqlite::Connection::open(h.home.path().join("data").join(file)).unwrap();
+        let mut st = conn
+            .prepare("SELECT DISTINCT namespace FROM schema_migrations ORDER BY 1")
+            .unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(
+        namespaces(brain_index::files::BRAIN),
+        ["activity", "hours", "sessions", "store"]
+    );
+    assert_eq!(
+        namespaces(brain_index::files::CACHE),
+        ["index", "sessions_cache", "verdicts"]
+    );
+}
+
+/// Every column of every verdict table of `conn`.
+fn verdict_tables(conn: &rusqlite::Connection) -> Vec<Vec<Vec<rusqlite::types::Value>>> {
+    [
+        "reflex_meta",
+        "reflex_verdicts",
+        "reflex_verdict_sources",
+        "reflex_picks",
+    ]
+    .iter()
+    .map(|table| {
+        let mut st = conn
+            .prepare(&format!("SELECT * FROM {table} ORDER BY 1, 2"))
+            .unwrap();
+        let columns = st.column_count();
+        st.query_map([], |r| (0..columns).map(|i| r.get(i)).collect())
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    })
+    .collect()
+}
+
+/// A verdict with every column filled, but for its number.
+const VERDICT: &str = "INSERT INTO reflex_verdicts(reflex, version, backend, point, at, session,
+    run, input_text, fired, confidence, reason, acted, latency_ms, label)
+    VALUES ('r', 2, 'rule', 'prompt', 5, 's', 'run', 'words', 1, 0.5, 'why', 1, 3, 'right')";
+
+#[test]
+fn a_rebuilt_cache_keeps_the_verdicts() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "the heron price\n");
+    h.run(&["index"]);
+    let cache = h.home.path().join("data").join(brain_index::files::CACHE);
+    let conn = rusqlite::Connection::open(&cache).unwrap();
+    conn.execute_batch(&format!(
+        "INSERT INTO reflex_meta(key, value) VALUES ('k', 'v');
+         {VERDICT};
+         INSERT INTO reflex_verdict_sources(verdict_id, source) VALUES (1, 'note:a');
+         INSERT INTO reflex_picks(verdict_id, rank, key, score, text, passed, label)
+         VALUES (1, 0, 'a', 0.5, 'alpha', 1, 'wrong');
+         {VERDICT};
+         DELETE FROM reflex_verdicts WHERE id = 2;"
+    ))
+    .unwrap();
+    let before = verdict_tables(&conn);
+    assert!(before.iter().all(|table| table.len() == 1), "{before:?}");
+    conn.execute("DELETE FROM meta WHERE key = 'index_ready'", [])
+        .unwrap();
+    drop(conn);
+    h.run(&["index"]);
+    let conn = rusqlite::Connection::open(&cache).unwrap();
+    assert_eq!(verdict_tables(&conn), before);
+    // The purged number was the highest, and is not given out again.
+    conn.execute_batch(VERDICT).unwrap();
+    assert_eq!(conn.last_insert_rowid(), 3);
+}
+
+/// A `cache.db` from before verdicts were kept in it holds no table of theirs, and is rebuilt.
+#[test]
+fn a_cache_with_no_verdict_tables_is_rebuilt() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "the heron price\n");
+    h.run(&["index"]);
+    let cache = h.home.path().join("data").join(brain_index::files::CACHE);
+    rusqlite::Connection::open(&cache)
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE reflex_picks;
+             DROP TABLE reflex_verdict_sources;
+             DROP TABLE reflex_verdicts;
+             DROP TABLE reflex_meta;
+             DELETE FROM schema_migrations WHERE namespace = 'verdicts';
+             DELETE FROM meta WHERE key = 'index_ready';",
+        )
+        .unwrap();
+    h.run(&["index"]);
+    let tables = verdict_tables(&rusqlite::Connection::open(&cache).unwrap());
+    assert!(tables.iter().all(Vec::is_empty), "{tables:?}");
 }

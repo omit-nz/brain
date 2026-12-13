@@ -50,7 +50,7 @@ The daemon checks for a newer release after its first pass at start, and then on
 
 Every signing secret lives in the `release` environment of `omit-nz/brain`, never among the repository's secrets. The environment admits only `v*` tags, which only a repository admin can create, so a branch's workflow cannot read a key; `signing_secrets_are_read_only_in_the_release_environment` holds each job that reads one to that environment. It has no required reviewers, so a tag releases without a second person.
 
-The Apple secrets there are `MACOS_APP_CERT_P12` and `MACOS_APP_CERT_PASSWORD` (the Developer ID Application identity, as a base64 `.p12`), `MACOS_INSTALLER_CERT_P12` and `MACOS_INSTALLER_CERT_PASSWORD` (the Developer ID Installer identity), `MCPB_CERT` and `MCPB_KEY` (the Application identity as PEM), and the notary API key as `NOTARY_KEY_P8`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`. omit sets them from its own 1Password vault. The team id is not a secret: it is `crates/brain/src/keys/team_id`.
+The Apple secrets there are `MACOS_APP_CERT_P12` and `MACOS_APP_CERT_PASSWORD` (the Developer ID Application identity, as a base64 `.p12`), `MACOS_INSTALLER_CERT_P12` and `MACOS_INSTALLER_CERT_PASSWORD` (the Developer ID Installer identity), `MCPB_CERT` and `MCPB_KEY` (the Application identity as PEM), and the notary API key as `NOTARY_KEY_P8`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`. The team id is not a secret: it is `crates/brain/src/keys/team_id`.
 
 A release that fails any job is not published. Delete the draft, if one was made, and the tag, fix, and tag again.
 
