@@ -2,9 +2,10 @@
 //! threads that live as long as the process, each with a session of its own.
 
 use std::num::NonZeroUsize;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 
 use anyhow::{anyhow, ensure};
@@ -76,7 +77,13 @@ impl Pool {
                                 let Some(passage) = call.passages.get(at) else {
                                     break;
                                 };
-                                let score = score(&call.query, read_part(passage));
+                                // A panic costs its own pair, not the thread and every pair
+                                // after it.
+                                let score = panic::catch_unwind(AssertUnwindSafe(|| {
+                                    score(&call.query, read_part(passage))
+                                }))
+                                .ok()
+                                .flatten();
                                 // Nothing hears it only when the caller has already given up.
                                 let _ = call.scored.send((at, score));
                             }
@@ -97,7 +104,6 @@ impl Pool {
             scored,
         });
         for thread in &self.threads {
-            // A thread that has died takes no more, and the others take its share.
             let _ = thread.send(Arc::clone(&call));
         }
         drop(call);
@@ -156,14 +162,19 @@ impl Reranker for LocalReranker {
     }
 }
 
-/// This process's reranker, loaded when first asked for.
+/// This process's reranker, loaded when first asked for. A load that fails is tried again on the
+/// next call, since a long-lived server can run short of memory or threads for a moment.
 pub fn local() -> anyhow::Result<&'static LocalReranker> {
-    static LOCAL: LazyLock<Result<LocalReranker, String>> = LazyLock::new(|| {
-        let asked = std::env::var("BRAIN_RERANK_WORKERS").ok();
-        let cores = thread::available_parallelism().map_or(1, NonZeroUsize::get);
-        LocalReranker::load(workers(asked.as_deref(), cores)).map_err(|e| format!("{e:#}"))
-    });
-    LOCAL.as_ref().map_err(|e| anyhow!("{e}"))
+    static LOCAL: OnceLock<LocalReranker> = OnceLock::new();
+    static LOADING: Mutex<()> = Mutex::new(());
+    let _one = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(local) = LOCAL.get() {
+        return Ok(local);
+    }
+    let asked = std::env::var("BRAIN_RERANK_WORKERS").ok();
+    let cores = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    let loaded = LocalReranker::load(workers(asked.as_deref(), cores))?;
+    Ok(LOCAL.get_or_init(|| loaded))
 }
 
 /// `DEFAULT_WORKERS`, or the number `BRAIN_RERANK_WORKERS` asks for so it can be measured: one a
@@ -184,6 +195,8 @@ fn tokenizer() -> anyhow::Result<Tokenizer> {
             ..Default::default()
         }))
         .map_err(|e| anyhow!("{e}"))?;
+    // One pair a run: a tokenizer file that pads would change what the model scores.
+    tokenizer.with_padding(None);
     Ok(tokenizer)
 }
 
@@ -234,7 +247,6 @@ fn score_pair(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
     use std::sync::mpsc::{Receiver, channel};
     use std::time::Duration;
 
@@ -329,17 +341,16 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_that_dies_fails_its_call_and_no_other() {
+    fn a_pair_that_panics_is_left_out_and_its_thread_lives_on() {
         let pool = pool(2, |passage| {
             assert_ne!(passage, "boom", "a made-up failure of the model");
             Some(1.0)
         });
-        let err = pool.score("q", &passages(&["a", "boom", "b"])).unwrap_err();
-        assert!(err.to_string().contains("stopped"), "{err}");
-        assert_eq!(
-            pool.score("q", &passages(&["a", "b"])).unwrap(),
-            [Some(1.0); 2]
-        );
+        // More panics than there are threads.
+        for _ in 0..3 {
+            let scores = pool.score("q", &passages(&["a", "boom", "b"])).unwrap();
+            assert_eq!(scores, [Some(1.0), None, Some(1.0)]);
+        }
     }
 
     #[test]
