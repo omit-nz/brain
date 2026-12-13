@@ -1036,6 +1036,23 @@ fn a_no_is_kept_while_the_cache_is_locked() {
     );
 }
 
+/// The recorder gives up after a second, so a no is in `brain.db` long before the copy beside
+/// the words stops being waited for.
+#[test]
+fn a_no_does_not_wait_out_a_locked_cache() {
+    let t = Store::new();
+    let data = t.path();
+    let held = sql(&data, files::CACHE);
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| decline(&data).unwrap());
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert_eq!(facts(&data), 1);
+        held.execute_batch("ROLLBACK").unwrap();
+        running.join().unwrap();
+    });
+}
+
 #[test]
 fn a_no_is_kept_over_a_cache_that_cannot_be_read() {
     let t = Store::new();
@@ -1094,6 +1111,27 @@ fn a_reconcile_waits_for_a_fence_change() {
         let running = scope.spawn(move || s.reconcile().unwrap());
         std::thread::sleep(std::time::Duration::from_millis(500));
         assert!(!mirror_complete(&data));
+        held.execute_batch("ROLLBACK").unwrap();
+        running.join().unwrap();
+    });
+}
+
+/// Waiting on `brain.db` with `cache.db` held would deadlock against a fence change, which
+/// holds them the other way about.
+#[test]
+fn a_take_waits_for_the_truth_before_it_locks_the_words() {
+    let mut t = Store::new();
+    let data = t.path();
+    let held = sql(&data, files::BRAIN);
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| t.take("a.jsonl", vec![ex("u1", "s1", 20, "glaze shelf")]));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let cache = sql(&data, files::CACHE);
+        cache
+            .busy_timeout(std::time::Duration::from_millis(200))
+            .unwrap();
+        cache.execute_batch("BEGIN IMMEDIATE; COMMIT").unwrap();
         held.execute_batch("ROLLBACK").unwrap();
         running.join().unwrap();
     });
