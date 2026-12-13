@@ -3940,10 +3940,10 @@ fn the_due_indexes_leave_the_stores_schema_for_a_release_that_has_it_as_it_was()
             .map(Result::unwrap)
             .collect()
     };
+    let before = steps(&f);
     brain_index::upgrade::ready(f.data.path(), &f.vault(), crate::now()).unwrap();
     assert_eq!(index_names(&f), ["notes_review", "notes_said"]);
-    let own: Vec<String> = MIGRATIONS.steps.iter().map(|s| s.0.to_string()).collect();
-    assert_eq!(steps(&f), own, "the indexes add no step of their own");
+    assert_eq!(steps(&f), before, "the indexes add no step of their own");
     // The release that built the store reads and writes it as before.
     drop(
         db::open_current(
