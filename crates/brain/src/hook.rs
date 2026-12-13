@@ -200,7 +200,7 @@ fn antigravity(point: Point) -> anyhow::Result<Said> {
         said.extend(written);
         let (rooms, marks) = rooms_for(&dirs, &config, id)?;
         said.extend(rooms);
-        after = both(Some(unlink(files)), marks);
+        after = both(Some(unlink(&dirs, id, files)), marks);
     }
     Ok((
         (!said.is_empty()).then(|| inject(&said.join("\n\n"))),
@@ -224,8 +224,7 @@ fn antigravity_stop() -> anyhow::Result<Said> {
         return Ok((None, None));
     }
     // What a write put wrong and no step said is let go whatever ended the turn.
-    let files = push::post_write_files(&dirs.data, id);
-    let left = Some(unlink(files.into_iter().map(|(_, file)| file).collect()));
+    let left = Some(unlink(&dirs, id, post_write::staged_now(&dirs, id)));
     if !ends {
         return Ok((None, left));
     }
@@ -236,12 +235,9 @@ fn antigravity_stop() -> anyhow::Result<Said> {
 }
 
 /// Removes `files` once the words are out.
-fn unlink(files: Vec<std::path::PathBuf>) -> After {
-    Box::new(move || {
-        for file in files {
-            let _ = brain_platform::fs::remove(&file);
-        }
-    })
+fn unlink(dirs: &Dirs, id: &str, files: Vec<post_write::Kept>) -> After {
+    let (dirs, id) = (dirs.clone(), id.to_string());
+    Box::new(move || post_write::drop_staged(&dirs, &id, files))
 }
 
 /// Both, one after the other.

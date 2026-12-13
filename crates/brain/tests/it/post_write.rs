@@ -845,6 +845,53 @@ mod antigravity {
         assert_eq!(next(&h), "");
     }
 
+    #[test]
+    fn an_edit_of_a_few_words_is_judged_by_the_line_they_are_in() {
+        let h = agy("dashes = true");
+        let now = format!("{NOTE}I said foo {EM} bar today and more.\n");
+        h.put("n.md", &now);
+        let path = h.vault.path().join("n.md");
+        let args = json!({"Path": path, "TargetContent": "foo bar",
+            "ReplacementContent": format!("foo {EM} bar")});
+        tool(&h, "replace_file_content", args, json!({}));
+        let said = next(&h);
+        assert!(said.contains("line 5"), "{said}");
+    }
+
+    #[test]
+    fn taking_out_a_rule_in_a_note_with_no_frontmatter_blames_nothing() {
+        let h = agy("require = [\"date\"]");
+        edit_file(&h, "n.md", "Title\n\nmore\n", "---\n\nmore", "more");
+        assert_eq!(next(&h), "");
+    }
+
+    #[test]
+    fn the_other_editing_tools_are_read_by_the_names_they_are_assumed_to_have() {
+        let h = agy("dashes = true");
+        let path = h.vault.path().join("n.md");
+        let dirty = format!("{NOTE}x {EM} y\n");
+        for (name, args) in [
+            (
+                "write_to_file",
+                json!({"TargetFile": path, "CodeContent": dirty}),
+            ),
+            (
+                "multi_replace_file_content",
+                json!({"TargetFile": path, "ReplacementChunks": [
+                    {"TargetContent": "a", "ReplacementContent": format!("x {EM} y")}]}),
+            ),
+            (
+                "replace_file_content",
+                json!({"TargetFile": path, "TargetContent": "a",
+                    "ReplacementContent": format!("x {EM} y")}),
+            ),
+        ] {
+            h.put("n.md", &dirty);
+            tool(&h, name, args, json!({}));
+            assert!(next(&h).contains("line 5"), "{name}");
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_note_that_differs_only_in_case_is_not_blamed() {

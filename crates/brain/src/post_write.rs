@@ -257,8 +257,27 @@ fn truthy(v: Option<Value>) -> bool {
     matches!(v, Some(Value::Bool(true))) || v.as_ref().and_then(Value::as_str) == Some("true")
 }
 
+fn is_key_line(line: &str) -> bool {
+    line.split_once(':').is_some_and(|(key, _)| {
+        !key.is_empty() && key.chars().all(|c| c.is_alphanumeric() || "_-".contains(c))
+    })
+}
+
 fn is_fence_line(line: &str) -> bool {
     line.trim_end() == "---"
+}
+
+/// The lines of `text` that `replacement` is in, where it now stands: an edit of a few words
+/// changed the line they are in. Where it cannot be found, its own lines.
+fn whole_lines<'a>(text: &'a str, replacement: &'a str) -> impl Iterator<Item = &'a str> {
+    let found = text.rfind(replacement).filter(|_| !replacement.is_empty());
+    let span = found.map(|at| {
+        let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
+        let end = at + replacement.len();
+        let end = text[end..].find('\n').map_or(text.len(), |n| end + n);
+        &text[start..end]
+    });
+    span.unwrap_or(replacement).lines()
 }
 
 /// What one replaced and replacement text did to a note whose text is now `text`.
@@ -279,11 +298,15 @@ fn edit_of(
         at: at.to_string(),
         full: false,
         append: false,
-        added: replacement.lines().map(|l| digest(salt, l)).collect(),
+        added: whole_lines(text, replacement)
+            .map(|l| digest(salt, l))
+            .collect(),
         removed_dashes: target.lines().map(guard::unmasked_dashes).sum(),
         removed_fence: fences(target) > fences(replacement),
+        // A body rule is a fence too: the note opens with one only when what is left starts with
+        // a key.
         opening_fence: target.lines().next().is_some_and(is_fence_line)
-            && !text.lines().next().is_some_and(is_fence_line),
+            && text.lines().next().is_some_and(is_key_line),
         removed_keys: keys.cloned().collect(),
     }
 }
@@ -437,13 +460,38 @@ fn random_salt() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// A staged file and what it held when it was read: one a later write added to is not removed.
+pub type Kept = (PathBuf, Option<Vec<u8>>);
+
+/// What `session` has staged now, to be dropped.
+pub fn staged_now(dirs: &Dirs, session: &str) -> Vec<Kept> {
+    let files = push::post_write_files(&dirs.data, session);
+    files
+        .into_iter()
+        .map(|(_, file)| (std::fs::read(&file).ok(), file))
+        .map(|(bytes, file)| (file, bytes))
+        .collect()
+}
+
+/// Removes what was read and said, unless a write has added to it since.
+pub fn drop_staged(dirs: &Dirs, session: &str, files: Vec<Kept>) {
+    let _ = push::with_write_lock(&dirs.data, session, || {
+        for (file, read) in files {
+            if read.is_none() || std::fs::read(&file).ok() == read {
+                let _ = brain_platform::fs::remove(&file);
+            }
+        }
+        Ok(())
+    });
+}
+
 /// What `session` kept that is still wrong in its notes as they are now, said as one message
 /// when there is any, and every file it read: the caller removes those once the message is out.
 pub fn drain_staged(
     dirs: &Dirs,
     config: &Config,
     session: &str,
-) -> anyhow::Result<(Option<String>, Vec<PathBuf>)> {
+) -> anyhow::Result<(Option<String>, Vec<Kept>)> {
     let files = push::post_write_files(&dirs.data, session);
     if files.is_empty() {
         return Ok((None, Vec::new()));
@@ -461,11 +509,9 @@ pub fn drain_staged(
     let (mut said, mut size) = (Vec::new(), 0);
     let mut gone = Vec::new();
     for (hash, file) in files {
-        gone.push(file.clone());
-        let Some(staged) = std::fs::read(&file)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Staged>(&b).ok())
-        else {
+        let bytes = std::fs::read(&file).ok();
+        gone.push((file, bytes.clone()));
+        let Some(staged) = bytes.and_then(|b| serde_json::from_slice::<Staged>(&b).ok()) else {
             continue;
         };
         let candidates = notes.get(&hash).map(Vec::as_slice).unwrap_or_default();
@@ -506,5 +552,22 @@ mod tests {
         assert!(!same("a.md", "b.md"));
         let salt = "salt";
         assert_ne!(digest(salt, "Notes.md"), digest(salt, "notes.md"));
+    }
+
+    #[test]
+    fn a_staged_file_a_write_added_to_since_it_was_read_is_not_removed() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(home.path());
+        let file = push::post_write_file("s1", "0123456789abcdef0123456789abcdef");
+        let path = dirs.data.join(&file);
+        brain_platform::fs::create_dir_private(&dirs.data.join(push::FOLDER)).unwrap();
+        write_atomic(&dirs.data, &file, b"one", Privacy::Private).unwrap();
+        let read = staged_now(&dirs, "s1");
+        assert_eq!(read.len(), 1);
+        write_atomic(&dirs.data, &file, b"one two", Privacy::Private).unwrap();
+        drop_staged(&dirs, "s1", read);
+        assert!(path.exists());
+        drop_staged(&dirs, "s1", staged_now(&dirs, "s1"));
+        assert!(!path.exists());
     }
 }
