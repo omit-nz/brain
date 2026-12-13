@@ -56,7 +56,7 @@ fn no_server_is_not_running_and_quickly() {
     let dir = tempfile::tempdir().unwrap();
     let started = Instant::now();
     let err = connect(dir.path(), CONNECT, IO).err().unwrap();
-    assert!(matches!(err, ConnectError::NotRunning), "{err:?}");
+    assert!(matches!(err, ConnectError::NotFound), "{err:?}");
     assert!(started.elapsed() < CONNECT, "{:?}", started.elapsed());
 }
 
@@ -65,7 +65,7 @@ fn a_dropped_server_is_not_running() {
     let dir = tempfile::tempdir().unwrap();
     drop(Server::bind(dir.path()).unwrap());
     let err = connect(dir.path(), CONNECT, IO).err().unwrap();
-    assert!(matches!(err, ConnectError::NotRunning), "{err:?}");
+    assert!(matches!(err, ConnectError::NotFound), "{err:?}");
 }
 
 #[test]

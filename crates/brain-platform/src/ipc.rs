@@ -2,6 +2,7 @@
 //! folder on Unix, a pipe only the current user can open on Windows. Messages are length-framed.
 
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::path::Path;
 
 /// The largest message either side sends or accepts.
@@ -44,8 +45,10 @@ fn too_big(len: usize) -> io::Error {
 
 #[derive(Debug)]
 pub enum ConnectError {
-    /// Nothing listens: the server is down.
-    NotRunning,
+    /// There is no socket or pipe to connect to: no server, or one that predates this channel.
+    NotFound,
+    /// The socket is there and refused: a server that is gone, or one whose backlog is full.
+    Refused,
     /// Something listens and did not take the connection in time.
     Timeout,
     Io(io::Error),
@@ -54,7 +57,8 @@ pub enum ConnectError {
 impl std::fmt::Display for ConnectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ConnectError::NotRunning => f.write_str("nothing is listening"),
+            ConnectError::NotFound => f.write_str("nothing is listening"),
+            ConnectError::Refused => f.write_str("the connection was refused"),
             ConnectError::Timeout => f.write_str("the connection was not taken in time"),
             ConnectError::Io(e) => e.fmt(f),
         }
@@ -63,20 +67,18 @@ impl std::fmt::Display for ConnectError {
 
 impl std::error::Error for ConnectError {}
 
-/// Two 64-bit FNV-1a hashes of the data folder's path, so one folder always names one endpoint.
-fn endpoint_digest(data_dir: &Path) -> (u64, u64) {
+/// A 64-bit FNV-1a hash of the data folder's path, so one folder always names one endpoint.
+#[cfg(unix)]
+fn endpoint_digest(data_dir: &Path) -> u64 {
     let path = data_dir
         .canonicalize()
         .unwrap_or_else(|_| data_dir.to_path_buf());
-    let fnv = |seed: u64| {
-        path.as_os_str()
-            .as_encoded_bytes()
-            .iter()
-            .fold(seed, |h, &b| {
-                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-            })
-    };
-    (fnv(0xcbf2_9ce4_8422_2325), fnv(0x8422_2325_cbf2_9ce4))
+    path.as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        })
 }
 
 pub use sys::{Server, Stream, connect};
@@ -109,7 +111,7 @@ mod sys {
         if direct.as_os_str().len() <= MAX_SOCKET_PATH {
             return (direct, None);
         }
-        let (digest, _) = endpoint_digest(data_dir);
+        let digest = endpoint_digest(data_dir);
         let dir = PathBuf::from(format!(
             "/tmp/brain-{}-{digest:016x}",
             rustix::process::geteuid().as_raw()
@@ -213,7 +215,7 @@ mod sys {
             match private_dir(dir, false) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    return Err(ConnectError::NotRunning);
+                    return Err(ConnectError::NotFound);
                 }
                 Err(e) => return Err(ConnectError::Io(e)),
             }
@@ -264,7 +266,8 @@ mod sys {
 
     fn classify(e: Errno) -> ConnectError {
         match e {
-            Errno::NOENT | Errno::CONNREFUSED | Errno::NOTDIR => ConnectError::NotRunning,
+            Errno::NOENT | Errno::NOTDIR => ConnectError::NotFound,
+            Errno::CONNREFUSED => ConnectError::Refused,
             e => ConnectError::Io(e.into()),
         }
     }
@@ -298,15 +301,26 @@ mod sys {
         PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
     };
 
-    use super::{ConnectError, endpoint_digest};
+    use super::ConnectError;
+    use crate::fs::{self as platform_fs, Privacy};
 
-    fn pipe_name(data_dir: &Path) -> Vec<u16> {
-        let (a, b) = endpoint_digest(data_dir);
-        let name = format!(r"\\.\pipe\omit-brain-infer-{a:016x}{:08x}", b as u32);
-        std::ffi::OsStr::new(&name)
+    /// Where the server publishes its pipe's name. The pipe's name is random and the file is the
+    /// user's alone, so no other user can know the name to take it first.
+    const PIPE_FILE: &str = "infer.pipe";
+
+    fn wide(name: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(name)
             .encode_wide()
             .chain([0])
             .collect()
+    }
+
+    /// 128 random bits, from the keys the standard library seeds its hash maps with.
+    fn nonce() -> String {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        let word = || RandomState::new().build_hasher().finish();
+        format!("{:016x}{:016x}", word(), word())
     }
 
     /// The owner of the pipe, which is the user who made it, may read and write it, and no one else.
@@ -314,6 +328,7 @@ mod sys {
 
     pub struct Server {
         name: Vec<u16>,
+        published: std::path::PathBuf,
         descriptor: *mut core::ffi::c_void,
         first: bool,
         waiting: Mutex<Option<OwnedHandle>>,
@@ -324,8 +339,8 @@ mod sys {
     unsafe impl Sync for Server {}
 
     impl Server {
-        /// Listens for `data_dir`. The first pipe instance is made so that no other process can
-        /// have taken the name.
+        /// Listens for `data_dir` on a pipe of a random name, and publishes the name in the data
+        /// folder. The first pipe instance is made so that no other process can have taken it.
         pub fn bind(data_dir: &Path) -> io::Result<Server> {
             let mut descriptor = null_mut();
             let sddl: Vec<u16> = OWNER_ONLY.encode_utf16().chain([0]).collect();
@@ -341,8 +356,10 @@ mod sys {
             if ok == 0 {
                 return Err(io::Error::last_os_error());
             }
+            let pipe = format!(r"\\.\pipe\omit-brain-infer-{}", nonce());
             let mut server = Server {
-                name: pipe_name(data_dir),
+                name: wide(&pipe),
+                published: data_dir.join(PIPE_FILE),
                 descriptor,
                 first: true,
                 waiting: Mutex::new(None),
@@ -350,6 +367,12 @@ mod sys {
             let first = server.instance()?;
             server.first = false;
             *server.waiting.lock().unwrap() = Some(first);
+            platform_fs::write_atomic(
+                data_dir,
+                Path::new(PIPE_FILE),
+                pipe.as_bytes(),
+                Privacy::Private,
+            )?;
             Ok(server)
         }
 
@@ -406,6 +429,7 @@ mod sys {
 
     impl Drop for Server {
         fn drop(&mut self) {
+            let _ = platform_fs::remove(&self.published);
             // SAFETY: the descriptor `ConvertStringSecurityDescriptorToSecurityDescriptorW` made.
             unsafe { LocalFree(self.descriptor) };
         }
@@ -414,7 +438,8 @@ mod sys {
     pub struct Stream(File);
 
     impl Stream {
-        /// A pipe read or write has no deadline here: the server answers or closes.
+        /// A pipe read or write has no deadline here: the server answers or closes, and one that
+        /// hangs hangs its client too.
         pub fn set_io_timeout(&self, _timeout: Duration) -> io::Result<()> {
             Ok(())
         }
@@ -442,7 +467,11 @@ mod sys {
         connect_timeout: Duration,
         io_timeout: Duration,
     ) -> Result<Stream, ConnectError> {
-        let name = pipe_name(data_dir);
+        let name = match std::fs::read_to_string(data_dir.join(PIPE_FILE)) {
+            Ok(name) => wide(name.trim()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(ConnectError::NotFound),
+            Err(e) => return Err(ConnectError::Io(e)),
+        };
         let deadline = Instant::now() + connect_timeout;
         loop {
             // SAFETY: `name` is NUL-terminated. The client may only identify itself to the server.
@@ -467,7 +496,7 @@ mod sys {
                 return Ok(stream);
             }
             match unsafe { GetLastError() } {
-                ERROR_FILE_NOT_FOUND => return Err(ConnectError::NotRunning),
+                ERROR_FILE_NOT_FOUND => return Err(ConnectError::NotFound),
                 ERROR_PIPE_BUSY => {
                     let left = deadline.saturating_duration_since(Instant::now());
                     // SAFETY: `name` is NUL-terminated.
