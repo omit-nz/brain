@@ -280,7 +280,7 @@ fn fold(
         say_unreadable(&tx, l.file)?;
     }
     if !all_read {
-        pause(&tx)?;
+        shut(&tx)?;
     }
     let today = now.to_zoned(TimeZone::system()).date();
     let lost = (upgraded && new)
@@ -1207,12 +1207,14 @@ fn put(into: &Connection, fences: Fenced) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn pause(conn: &Connection) -> rusqlite::Result<()> {
+/// What is done when not all that keeps things from being read or recorded may be here: past
+/// sessions are paused, and nobody is recorded until the person answers the notice left.
+fn shut(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO session_meta(key, value) VALUES (?1, ?2)",
         params!["paused", "1"],
     )?;
-    Ok(())
+    say_lost(conn)
 }
 
 /// The key of `brain.db`'s `meta` that says the set aside `brain.db` named `name` gave every
@@ -1239,8 +1241,7 @@ fn not_taken(data: &Path, brain: &Connection) -> rusqlite::Result<Vec<String>> {
 
 /// What a `brain.db` brought back from `copy_day` does before anything reads it: nothing is
 /// shared, the days it never saw are written down, and the fences a set aside `brain.db` and the
-/// copy beside the words still hold go back in. With neither of them whole, past sessions are
-/// paused.
+/// copy beside the words still hold go back in. With neither of them whole, it is `shut`.
 pub(crate) fn fail_closed(
     data: &Path,
     conn: &Connection,
@@ -1249,8 +1250,7 @@ pub(crate) fn fail_closed(
 ) -> anyhow::Result<()> {
     store::mark_restored(conn, copy_day, today)?;
     if !union_lost(data, conn)? {
-        pause(conn)?;
-        say_lost(conn)?;
+        shut(conn)?;
     }
     Ok(())
 }

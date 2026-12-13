@@ -6,6 +6,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use brain_index::fold::{self, Held, Legacy};
+use brain_index::people::{Name, Scope, Verdict, acknowledge_loss, may_record};
+use brain_index::store::Store;
 use brain_index::{Index, activity, copies, db, files, scrub, sessions, store, upgrade};
 use rusqlite::Connection;
 
@@ -1826,6 +1828,33 @@ fn a_corrupt_file_with_no_copy_gives_its_fences_before_it_is_set_aside() {
             "{broken}"
         );
         assert!(paused(&brain), "{broken}");
+    }
+}
+
+/// Who said no is in `store.db`: with that unreadable and no copy, nobody is recorded until the
+/// person answers, as after a lost `brain.db`.
+#[test]
+fn a_store_whose_fences_cannot_be_read_records_nobody_until_answered() {
+    for broken in ["person_facts", "all of it"] {
+        let f = Fixture::new();
+        drop(old(&f, "store.db", 3));
+        drop(old(&f, "transcripts.db", 2));
+        let path = f.data.path().join("store.db");
+        match broken {
+            "all of it" => fs::write(&path, "not a database ".repeat(400)).unwrap(),
+            table => break_table(&path, table),
+        }
+
+        drop(run(&f));
+
+        write_made(&f);
+        let store = || Store::open(f.data.path()).unwrap();
+        let sam = [Name::new("Sam Example").unwrap()];
+        let asked = || may_record(&store(), &sam, Scope::Record);
+        assert_eq!(asked(), Verdict::Declined, "{broken}");
+        assert!(paused(&brain_db(&f)), "{broken}");
+        assert!(acknowledge_loss(&store()).unwrap(), "{broken}");
+        assert_eq!(asked(), Verdict::Allow, "{broken}");
     }
 }
 

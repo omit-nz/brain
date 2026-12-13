@@ -40,8 +40,9 @@ pub const LEGACY_UNREADABLE: &str = "legacy_unreadable";
 /// The notice that an earlier release ran again after the upgrade, and what it wrote was kept
 /// out of brain's record.
 pub const LEGACY_WRITTEN: &str = "legacy_written";
-/// The notice that a lost record of the notes came back without all that keeps things from being
-/// read or recorded. Nobody is recorded while it is there, until the person answers it.
+/// The notice that not all that keeps things from being read or recorded could be had from a
+/// record brain lost or could not read. Nobody is recorded while it is there, until the person
+/// answers it.
 pub const FENCE_LOSS: &str = "fence_loss";
 /// Every notice there is, in the order a door says them.
 pub const NOTICES: [&str; 7] = [
