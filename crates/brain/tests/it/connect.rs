@@ -1044,6 +1044,9 @@ fn staged(h: &Home) -> PathBuf {
 fn connect_agy(h: &Home, agy: &Path, more: &[&str]) -> std::process::Output {
     h.brain()
         .env("BRAIN_AGY", agy)
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("APPDATA")
         .args(["connect", "antigravity"])
         .args(more)
         .output()

@@ -1370,6 +1370,7 @@ fn installed_for_agy(h: &Home) {
     fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+#[cfg(unix)]
 const AGY_HINT: &str =
     "To connect Antigravity, run `brain connect antigravity`, then start a new session.";
 
