@@ -6,7 +6,7 @@ Status: spec, not built. 7 December 2026. Written against `origin/main` at `42a9
 
 Every session on a person's machine finds out, sooner or later, that brain's answer was not enough: a fact it needed was never shown, or shown so low it was not read, or shown as current when it had been replaced. Today that knowledge dies with the session. The search test set that guards releases (`scripts/eval-search.py`, `docs/release.md` step 2) grows only when someone writes a case by hand.
 
-The first real case: two sessions proposed a consent step for an app that already had one. Asked about it, brain returned the fact only at ranks 6 (a note on the consent design) and 10 (a room post saying it worked), under five room posts about the same app, and no note said the consent screen had shipped.
+The first real case: two sessions proposed a feature that already existed. Asked about it, brain returned the fact only at ranks 6 and 10, under other posts, and no note said the feature had shipped.
 
 ## Vision
 

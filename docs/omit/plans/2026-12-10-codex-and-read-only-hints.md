@@ -59,14 +59,10 @@ none
 
 ## Live check
 
-- [the Saturday proof, before the final review: the lane that holds this plan] With the Codex CLI installed, `codex mcp add --help` and `codex mcp remove --help` take the words Task 1 sends (`mcp remove brain`; `mcp add brain -- <command and its words>`). If they differ, Task 1's words follow the installed CLI and its tests move with them. The CLI is not on the executor's machine before then, so Task 1 is written against OpenAI's page (Library contract).
-- [the Saturday proof: the same lane] `brain connect codex` against a brain built from the branch under a scratch `BRAIN_HOME`: Codex lists brain, a question is answered from a named note, and the time from Codex starting brain to its first reply is under Codex's 10 second limit.
-- [the Saturday proof: the same lane] The tunnel half of the spec's proof: OpenAI's `tunnel-client` starts the same scratch brain and holds its connection, as far as the maintainer's own OpenAI login allows; if the login cannot make a tunnel, that is written down as found.
-- [after merge: the maintainer, at the first client's setup] In ChatGPT a search runs with no approval prompt and a capture asks first.
-
-## Handoffs
-
-- chief of staff (chief-inbox): the pull request number and its head-pinned label line.
+- [before the final review] With the Codex CLI installed, `codex mcp add --help` and `codex mcp remove --help` take the words Task 1 sends (`mcp remove brain`; `mcp add brain -- <command and its words>`). If they differ, Task 1's words follow the installed CLI and its tests move with them. The CLI is not on the executor's machine before then, so Task 1 is written against OpenAI's page (Library contract).
+- [before the final review] `brain connect codex` against a brain built from the branch under a scratch `BRAIN_HOME`: Codex lists brain, a question is answered from a named note, and the time from Codex starting brain to its first reply is under Codex's 10 second limit.
+- [before the final review] The tunnel half of the spec's proof: OpenAI's `tunnel-client` starts the same scratch brain and holds its connection, as far as the login allows; if the login cannot make a tunnel, that is written down as found.
+- [after merge: the maintainer] In ChatGPT a search runs with no approval prompt and a capture asks first.
 
 ## Library contract
 
@@ -104,7 +100,7 @@ rmcp 3.11.0, from its source:
 
 - [ ] **Step 1: Write the failing tests** in `crates/brain/tests/it/connect.rs`, each the twin of the Claude Code test named, with a stub `codex` made the way `stub_claude` and `claude_failing_on` make theirs. The two stub helpers and the `connect` helper (lines 36, 315 and 46) take the program's or the tool's name, and the existing call sites pass `claude` and `claude-code`:
   - `connect_registers_the_installed_brain_for_codex` (twin of line 55): the `calls` lines are exactly `mcp remove brain` and `mcp add brain -- <exe> mcp --door other`, in that order and no others; stdout is exactly the success line.
-  - `connect_codex_as_registers_the_name` (twin of 408 and 496): with `--as "chief of staff"` the add's last word is `--as=chief of staff`; with `--as=-chief` it is `--as=-chief`.
+  - `connect_codex_as_registers_the_name` (twin of 408 and 496): with `--as "office manager"` the add's last word is `--as=office manager`; with `--as=-manager` it is `--as=-manager`.
   - `connect_codex_fails_when_codex_add_fails` (twin of 328): not success, stdout lacks "can now search", stderr holds "brain is not connected to Codex".
   - `connect_codex_carries_on_when_nothing_was_connected_before` (twin of 341): the stub's remove exits 1 and connect succeeds.
   - `connect_names_codex_when_it_is_missing` (twin of 355): an empty `PATH` folder; stderr holds "is Codex installed".
@@ -140,5 +136,5 @@ rmcp 3.11.0, from its source:
 **Files:**
 - Modify: `crates/brain/src/connect.rs` and `crates/brain/tests/it/connect.rs`, only if the installed Codex CLI's words differ from Task 1's.
 
-- [ ] **Step 1: Run** the first three Live check items once the Codex CLI and `tunnel-client` are installed for the proof, which the maintainer allowed on 10 Dec. If neither is installed by the final review, stop and say so in chief-inbox; do not install anything else and do not skip the items. Record each as `Live check: <item>: <what was seen>`, with the Codex version and the measured time.
+- [ ] **Step 1: Run** the first three Live check items once the Codex CLI and `tunnel-client` are installed for the proof. If neither is installed by the final review, stop and say so in the PR; do not install anything else and do not skip the items. Record each as `Live check: <item>: <what was seen>`, with the Codex version and the measured time.
 - [ ] **Step 2:** If the CLI's words differ, change Task 1's words and tests to match, run `scripts/test.sh -p brain connect`, and commit `fix: brain connect codex sends the words the Codex CLI takes`.

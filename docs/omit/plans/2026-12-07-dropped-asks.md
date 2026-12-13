@@ -32,7 +32,7 @@ Codebase care:
 
 ## Review Focus
 
-1. An address with a session suffix or punctuation (`For bo [f0807d]:`, `For the carol.`) resolves to the reader. Pinned T1 `addresses_drop_suffixes_and_punctuation`.
+1. An address with a session suffix or punctuation (`For bo [c4e2a9]:`, `For the carol.`) resolves to the reader. Pinned T1 `addresses_drop_suffixes_and_punctuation`.
 2. A reader still on 0.8.0 (a `.lock`, no `.read`) is never refused. Pinned T3 `an_unknown_reader_is_copied_not_refused`.
 3. A daemon restarted mid-tick never posts a slip twice. Pinned T6 `a_slip_is_posted_once_across_two_ticks_and_a_crash`.
 4. The first tick after the update raises nothing from before it. Pinned T6 `asks_before_the_first_tick_are_never_raised`.
@@ -73,11 +73,11 @@ none
 - Produces: `pub fn name(raw: &str) -> String`; `pub fn addressees(body: &str) -> Vec<String>` (normalised, deduplicated, in order).
 
 - [ ] **Step 1: Write the failing unit tests** in `asks.rs`:
-  - `an_ask_names_its_addressee`: `addressees("For ana, from bo: next job, viral formats adapted to our niche.")` is `["ana"]`.
-  - `addresses_drop_suffixes_and_punctuation`: `For bo [f0807d]: x` gives `["bo"]`; `For the ana. two things` gives `["ana"]`; `For deck review 71b12df9: x` gives `["deck review"]`; `For the ana (from the review, x): y` gives `["ana"]`; `For the deck lane, x` gives `["deck"]`.
+  - `an_ask_names_its_addressee`: `addressees("For ana, from bo: next job, the spring catalogue laid out for print.")` is `["ana"]`.
+  - `addresses_drop_suffixes_and_punctuation`: `For bo [c4e2a9]: x` gives `["bo"]`; `For the ana. two things` gives `["ana"]`; `For deck review 0a1b2c3d: x` gives `["deck review"]`; `For the ana (from the review, x): y` gives `["ana"]`; `For the deck lane, x` gives `["deck"]`.
   - `a_joint_address_names_each`: `For ana and the bo: x` gives both.
   - `only_the_first_line_opening_for_is_an_address`: `\n\nfor bo: x` gives `["bo"]`; `Hello, for bo` gives `[]`; `Format: x` gives `[]`.
-  - `authors_normalise_the_same`: `name("bo [f0807d]") == name("The BO")`.
+  - `authors_normalise_the_same`: `name("bo [c4e2a9]") == name("The BO")`.
 - [ ] **Step 2:** `cargo nextest run -p brain asks::` fails (module missing).
 - [ ] **Step 3:** Implement per spec section 1.
 - [ ] **Step 4:** Tests pass.
@@ -99,7 +99,7 @@ none
 - `room watch` passes its clock's now on each read (`Clock` it already holds, or `Timestamp::now()` if it holds none; it must be the same clock `--now` sets in tests).
 
 - [ ] **Step 1: Failing tests** in `tests/it/room.rs`:
-  - `a_read_stamps_the_reader`: `brain room new --room r --as "bo [f0807d]" --now 2026-12-06T04:51:53Z` then `asks::readers` (through a hidden `brain room readers <name> --json` used by tests and the replay, or through a unit test in `room.rs`; pick the unit test if the module is reachable) for `bo` gives room r, last 04:51:53.
+  - `a_read_stamps_the_reader`: `brain room new --room r --as "bo [c4e2a9]" --now 2026-12-06T04:51:53Z` then `asks::readers` (through a hidden `brain room readers <name> --json` used by tests and the replay, or through a unit test in `room.rs`; pick the unit test if the module is reachable) for `bo` gives room r, last 04:51:53.
   - `an_open_watch_keeps_its_reader_live`: start `brain room watch` with `BRAIN_TEST_REREAD_MS=200`, wait for "watching", wait 1 s, the `.read` time is later than the watch's start.
 - [ ] **Step 2:** Run, fail. **Step 3:** Implement. **Step 4:** Pass, plus the existing room and room_watch suites. **Step 5:** Commit `feat: stamp each room read with its reader and time`.
 
@@ -114,11 +114,11 @@ none
 - Produces: `room::post(vault, data: &Path, room, author, now, text, title) -> anyhow::Result<Posted>`; `Posted` gains `copies: Vec<String>` (rooms copied to) and `failed: Vec<(String, String)>` (room, why). Copy frontmatter adds `copy_of` and `posted_in`. Refusal is an `anyhow` error whose text is the spec's: "<name> has read nothing since <time> (it reads <rooms>); nobody would see this."
 
 - [ ] **Step 1: Failing tests** (`tests/it/room.rs`, all on `--now`):
-  - `an_ask_is_copied_to_the_room_its_addressee_reads`: reader `ana` read `lane-ana` at 04:51:53; `brain room post --room lane-bo --as "bo [f0807d]" --now 2026-12-06T05:22:23Z "For ana, from bo: next job, viral formats adapted to our niche."` prints the copy; `room new --room lane-ana --as "ana"` shows it with `copy_of` the original's id.
-  - `a_reader_last_read_three_hours_ago_is_gone`: same, last read 02:22:23; exit nonzero, stderr names `lane-ana`, no file written in either room.
+  - `an_ask_is_copied_to_the_room_its_addressee_reads`: reader `ana` read `room-ana` at 09:30:00; `brain room post --room room-bo --as "bo [c4e2a9]" --now 2026-12-06T10:00:00Z "For ana, from bo: next job, the spring catalogue laid out for print."` prints the copy; `room new --room room-ana --as "ana"` shows it with `copy_of` the original's id.
+  - `a_reader_last_read_three_hours_ago_is_gone`: same, last read 07:00:00; exit nonzero, stderr names `room-ana`, no file written in either room.
   - `a_reader_of_the_room_gets_no_copy`: `carol` reads `inbox`; `For the carol. x` posted there: no copy, no refusal.
-  - `a_name_nobody_reads_is_no_address`: `For every lane, x` posts as today.
-  - `an_unknown_reader_is_copied_not_refused`: only a `.lock` for `bo` in `lane-bo` (made by hand in the test), post `For bo: x` to `inbox`: copied to `lane-bo`.
+  - `a_name_nobody_reads_is_no_address`: `For every team, x` posts as today.
+  - `an_unknown_reader_is_copied_not_refused`: only a `.lock` for `bo` in `room-bo` (made by hand in the test), post `For bo: x` to `inbox`: copied to `room-bo`.
   - `no_copy_into_a_removed_room`: reader's home folder removed after its read: original posted, reply says the copy failed, folder not made again.
   - `a_silent_reader_with_an_open_watch_is_not_refused`: reader's last post 5 h before, watch running (real clock; post without `--now`): copied.
   - `removing_the_original_leaves_the_copy` (derived-copy standard).
@@ -164,7 +164,7 @@ none
 - `room::post` needs frontmatter beyond its fixed keys for `slip_of` and `copy_of`: add `extra: &[(&str, &str)]` to the internal writer shared by post, copy and slip, keeping `post`'s public signature from T3.
 
 - [ ] **Step 1: Failing tests** (the new slips suite, the fixture written by the test):
-  - `two_unshown_asks_raise_two_slips_after_two_hours`: copies delivered (T3), `brain slips tick --now 2026-12-06T07:32:00Z` posts two slips to the configured room, each naming ana and lane-bo.
+  - `two_unshown_asks_raise_two_slips_after_two_hours`: copies delivered (T3), `brain slips tick --now 2026-12-06T12:10:00Z` posts two slips to the configured room, each naming ana and room-bo.
   - `a_slip_is_posted_once_across_two_ticks_and_a_crash`: tick twice: still two; then a row reset to `posted` null by SQL and a third tick: still two posts.
   - `asks_before_the_first_tick_are_never_raised`: first tick at 08:00 on the case with asks from 07:00: none raised; a later ask is.
   - `with_no_slips_room_a_slip_goes_to_the_askers_room`.

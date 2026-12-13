@@ -4,10 +4,10 @@ Status: spec, not built. 7 December 2026. Written against `origin/main` at `d90f
 
 ## Why
 
-Sessions on one machine hand each other work through rooms. A post that opens "For <name>" is an ask for the session reading as <name>. Two things went wrong in real use:
+Sessions on one machine hand each other work through rooms. A post that opens "For <name>" is an ask for the session reading as <name>. Two things can go wrong:
 
-1. **Wrong room.** An ask was posted into a room its addressee does not read. brain took it without a word, and the addressee never saw it.
-2. **Never reached, never raised.** The ask sat for a day. The asking session's successors carried "waiting on it" forward, and nothing surfaced that it had never reached anyone.
+1. **Wrong room.** An ask is posted into a room its addressee does not read. brain takes it without a word, and the addressee never sees it.
+2. **Never reached, never raised.** The ask sits. The asking session's successors carry "waiting on it" forward, and nothing surfaces that it never reached anyone.
 
 A rule a session has to remember is not reliable, so both are fixed inside brain.
 
@@ -24,11 +24,11 @@ Noticing when an ask slips should be near automatic: a feedback path brain runs 
 
 ## Measured on real rooms (before)
 
-On one person's rooms, about 200 rooms and 8,200 posts, a quarter of them opening "For":
+On a large set of rooms, where many posts open "For":
 
-- Resolving "For X" by room name (`lane-<x>`) is wrong both ways: it would copy over a thousand posts out of a shared inbox that their addressee reads, and refuse dozens of "For every lane" broadcasts. So addresses resolve by who reads where.
-- Over 7 days, about 1,800 addressed posts to a known reader. Closing an ask on a reply in the ask's room or the addressee's would raise tens of slips a day, since busy readers answer elsewhere; closing on any post by the addressee still raises about 200 a week. Closing an ask once **brain has shown it to its addressee** leaves about 80 a week: 65 posted where the addressee does not read, which delivery fixes, and 13 never shown to a reader that had stopped. Chosen.
-- Measured again on 12 Dec (17,296 posts, 381 slips posted, all unshown), counting a post only if it came after the ask and before the slip: an ask is also shown once **its addressee posts, in any room, a post addressed to the asker** ("For <asker>", read as addresses are). That clears 207 of the 381. Answers by room instead do worse: a post by the addressee in the asker's `lane-<name>` room clears 144 and spells room names from author names; one in a room the asker reads and the addressee does not clears 187, 30 of them in a shared inbox, mostly unrelated posts. The weakness, measured: of 10 cleared at random, 6 answer the ask and 4 are the addressee writing to the asker about something else. A post addressed back shows the two were in touch after the ask, not that this ask was read.
+- Resolving "For X" by room name (`team-<x>`) is wrong both ways: it would copy many posts out of a shared inbox that their addressee reads, and refuse "For everyone" broadcasts. So addresses resolve by who reads where.
+- Over a week of addressed posts to a known reader: closing an ask on a reply in the ask's room or the addressee's would raise tens of slips a day, since busy readers answer elsewhere; closing on any post by the addressee still raises many. Closing an ask once **brain has shown it to its addressee** leaves far fewer, most of them posted where the addressee does not read, which delivery fixes, and the rest never shown to a reader that had stopped. Chosen.
+- Measured again on 12 Dec, counting a post only if it came after the ask and before the slip: an ask is also shown once **its addressee posts, in any room, a post addressed to the asker** ("For <asker>", read as addresses are). That clears a little over half of the unshown slips. Answers by room instead do worse: a post by the addressee in the asker's `team-<name>` room clears fewer and spells room names from author names; one in a room the asker reads and the addressee does not clears some through a shared inbox, mostly unrelated posts. The weakness, measured on a small random sample of cleared asks: a good share are the addressee writing to the asker about something else. A post addressed back shows the two were in touch after the ask, not that this ask was read.
 
 ## Done means
 
@@ -37,14 +37,14 @@ On one person's rooms, about 200 rooms and 8,200 posts, a quarter of them openin
 Read from the body's first non-empty line, never from a tag:
 
 - It opens `For ` (any case). The address runs to the first `:`, `. ` or ` from ` (the sender), or the line's end. What a bracket holds, closed or left open, names nobody.
-- It is split on `,`, `&` and ` and `, so every name in a list is addressed: "For ana, bo and carol:" is for all three (chief of staff, 8 Dec). A part that is no reader's name is not an address, as below. With no `:` the words after a comma are candidates too, accepted since a refusal names who it is about (chief of staff, 8 Dec). Each part is normalised by `asks::name`: lowercased; a trailing `[...]`, a trailing hex run of 6 or more, and a trailing `(...)` (closed or left open) dropped; a leading `the ` and a trailing ` lane` dropped; trailing punctuation trimmed. `asks::name` also normalises authors, so `ana [f0807d]` is `ana`.
-- A name is an **addressee** when a reader by that name exists (below). A name nobody reads (`every lane`, a typo, a lane room with no reader) is not an address and the post is taken as today. A lane room alone is never evidence. The person's own name (`config.me`, which the terminal and unnamed sessions read under) is never an addressee: the person is not a session that can be gone, and asks for them travel through `due` (chief of staff, 8 Dec).
+- It is split on `,`, `&` and ` and `, so every name in a list is addressed: "For ana, bo and carol:" is for all three (ruled 8 Dec). A part that is no reader's name is not an address, as below. With no `:` the words after a comma are candidates too, accepted since a refusal names who it is about (ruled 8 Dec). Each part is normalised by `asks::name`: lowercased; a trailing `[...]`, a trailing hex run of 6 or more, and a trailing `(...)` (closed or left open) dropped; a leading `the ` and a trailing ` lane` dropped; trailing punctuation trimmed. `asks::name` also normalises authors, so `ana [f0807d]` is `ana`.
+- A name is an **addressee** when a reader by that name exists (below). A name nobody reads (`everyone`, a typo, a room with no reader) is not an address and the post is taken as today. A room name alone is never evidence. The person's own name (`config.me`, which the terminal and unnamed sessions read under) is never an addressee: the person is not a session that can be gone, and asks for them travel through `due` (ruled 8 Dec).
 
 ### 2. Readers
 
 Reader files are keyed by `sha256(room \0 reader)` on the exact reader string (room.rs:274), so names cannot be listed. The candidates for a name are the name itself and every raw author string in the rooms whose `asks::name` equals it (session suffixes such as `[f0807d]` are common). A candidate reads a room when its `room-readers/<key>.lock` exists: every `read_new` makes it (room.rs:312), from 0.8.0 on. A name with any `.read` stamp reads only the rooms it has stamps in; locks stand in only for a name that kept none.
 
-**Last read.** `read_new` gains `now: Timestamp` and writes `room-readers/<key>.read` holding `now` as RFC 3339 on every call, so a replay on a fixed clock writes the clock's time. `room watch` reads through `read_new` on every wake and every 60 s safety re-read (room_watch.rs:247), so an open watch stays live however long its lane is parked: the one presence signal. A reader's last read is the newest `.read` across its rooms.
+**Last read.** `read_new` gains `now: Timestamp` and writes `room-readers/<key>.read` holding `now` as RFC 3339 on every call, so a replay on a fixed clock writes the clock's time. `room watch` reads through `read_new` on every wake and every 60 s safety re-read (room_watch.rs:247), so an open watch stays live however long its session is parked: the one presence signal. A reader's last read is the newest `.read` across its rooms.
 
 - A reader with no `.read` anywhere (on 0.8.0 until its process restarts) is **unknown**: never refused, the slip is its safety net.
 - On Windows a dead watch is learned only at its next write (live-rooms spec), so it can keep a reader live. Said in the docs.
@@ -53,9 +53,9 @@ Reader files are keyed by `sha256(room \0 reader)` on the exact reader string (r
 
 All addressees are resolved before anything is written. Per addressee:
 
-- **Reads this room**: its stamp there is within `LIVE` of its last read anywhere (a reader that kept no stamp: it holds a lock there). Nothing more. A room it read once and left is not one it reads, so an ask there is copied or refused like any other (chief of staff, 7 Dec).
+- **Reads this room**: its stamp there is within `LIVE` of its last read anywhere (a reader that kept no stamp: it holds a lock there). Nothing more. A room it read once and left is not one it reads, so an ask there is copied or refused like any other (ruled 7 Dec).
 - **Gone**: its last read is older than `LIVE` (2 hours). The whole post is refused, nothing is written, and the error names the rooms the addressee reads and when it last read: "<name> has read nothing since <time> (it reads <rooms>); nobody would see this."
-- **Reads elsewhere, live or unknown**: after the original is written, a copy goes into its **home**, the room it read most recently (by `.read`, else its `.lock`'s modified time). Same author, title and body; frontmatter `copy_of: <id>` and `posted_in: <room>`. A home whose folder is gone gets no copy (a removed room stays removed). That includes a home never posted in, since a watch makes no folder and brain cannot tell never made from removed: the ask becomes a slip at 2 hours (chief of staff, 7 Dec; a lane's first post in its room makes the folder).
+- **Reads elsewhere, live or unknown**: after the original is written, a copy goes into its **home**, the room it read most recently (by `.read`, else its `.lock`'s modified time). Same author, title and body; frontmatter `copy_of: <id>` and `posted_in: <room>`. A home whose folder is gone gets no copy (a removed room stays removed). That includes a home never posted in, since a watch makes no folder and brain cannot tell never made from removed: the ask becomes a slip at 2 hours (ruled 7 Dec; a session's first post in its room makes the folder).
 
 Order: refuse, else write the original, then the copies. A copy that fails leaves the original posted and the reply says which copy failed, never an error, so a retry never posts twice. The reply names each room copied to.
 
@@ -65,8 +65,8 @@ Search skips copies: the index leaves out room posts with `copy_of`, so a copy n
 
 A thread of the daemon's, started every 10 minutes (as `recheck` is, daemon.rs:744), never two at once. It reads posts by the time in their file names, the last 7 days only.
 
-- **Ask**: a post, not a copy, with at least one addressee. Its copies are found by `copy_of`. A name that is the author's own owes no slip: a handoff to your successor is delivered as any ask is, and never raised, since the successor reads under the same name (chief of staff, 8 Dec).
-- **Shown**: the addressee's seen set, under any candidate name, holds the ask in its room or a copy in the copy's room. Recorded in the copy's own frontmatter, so a later change of home never reopens an ask. A read that shows a session an ask addressed to its name, `room_read` and `brain room read` included when they name their reader (never guessed; chief of staff, 8 Dec), keeps that in `activity.db`'s `shown`, and so does a tick that finds it in a seen set; once there it is never worked out again, so a copy deleted, moved or locked later raises nothing. Every tick looks at every ask in the window, due or not. A seen set that cannot be read counts as shown for that tick only. A read whose row cannot be written, or one by an older brain, is left to the tick's look, so a copy changed before that tick can still raise a slip (chief of staff, 8 Dec). An ask is shown too once its addressee posts after it, in any room, a post addressed to the asker (the person counting as an addressee here), never a copy or a slip; kept in `shown` the same way, so the answer deleted later raises nothing (chief of staff and gemini, 12 Dec; the measured weakness is above).
+- **Ask**: a post, not a copy, with at least one addressee. Its copies are found by `copy_of`. A name that is the author's own owes no slip: a handoff to your successor is delivered as any ask is, and never raised, since the successor reads under the same name (ruled 8 Dec).
+- **Shown**: the addressee's seen set, under any candidate name, holds the ask in its room or a copy in the copy's room. Recorded in the copy's own frontmatter, so a later change of home never reopens an ask. A read that shows a session an ask addressed to its name, `room_read` and `brain room read` included when they name their reader (never guessed; ruled 8 Dec), keeps that in `activity.db`'s `shown`, and so does a tick that finds it in a seen set; once there it is never worked out again, so a copy deleted, moved or locked later raises nothing. Every tick looks at every ask in the window, due or not. A seen set that cannot be read counts as shown for that tick only. A read whose row cannot be written, or one by an older brain, is left to the tick's look, so a copy changed before that tick can still raise a slip (ruled 8 Dec). An ask is shown too once its addressee posts after it, in any room, a post addressed to the asker (the person counting as an addressee here), never a copy or a slip; kept in `shown` the same way, so the answer deleted later raises nothing (ruled 12 Dec; the measured weakness is above).
 - **Slip**: an ask not shown to an addressee `SLIP_AFTER` (2 hours) after it was posted.
 - **Shadow slip**: an ask shown but with no post from the addressee in any room, never a copy or a slip, 12 hours after it. Recorded, never posted, so the next step starts from live numbers.
 - **No backfill**: the first tick stores `slips_since` (now) in `activity.db`'s `meta`; asks posted before it are never raised. At most 10 slips are posted a tick; the rest wait for the next.
@@ -103,7 +103,7 @@ README names `brain slips` and `report_slip` as planned for the next release; mc
 - with the last read set 3 hours before instead, both are refused, and the error names the room it reads;
 - two `unshown` slips reach the slips room within 2 hours and one tick of each ask, and a second tick posts nothing new;
 - a reader silent 5 hours with an open watch is not refused;
-- "For <reader>" in a room that reader reads is neither copied nor refused; "For every lane" is taken as today.
+- "For <reader>" in a room that reader reads is neither copied nor refused; "For everyone" is taken as today.
 
 Over a real week of rooms, run read-only against a copy, the script prints copied, refused and slip counts. Bar before release: unshown slips under 20 for the week, each one an ask that was never shown; refused posts listed by title.
 

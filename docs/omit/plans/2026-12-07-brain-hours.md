@@ -14,14 +14,14 @@ Builds on `origin/menu-bar-1a-store:docs/plans/2026-12-02-brain-menu-bar.md` on 
 
 ## Order of work
 
-Chief of staff, 7 December 09:58 (on Robin's word via the cfo): hours is the top brain priority, and the bridge goes first, rules only, no model, back to the oldest old-capture segment (26 October), as soon as Robin says yes to it. So the tasks run in this order, on one branch `worktree-brain-hours-bridge` from `origin/main`:
+Hours is built bridge first, rules only, no model, back to the oldest old-capture segment. So the tasks run in this order, on one branch `worktree-brain-hours-bridge` from `origin/main`:
 
 1. H2.T1, H2.T2, H2.T3, H2.T3b (the classifier takes `brain_hours::Segment`; wiring it into the Capturer moves to H1.T1).
-2. H4.T0 and H4.T1 (the opener, the client list import, the bridge with its backfill). Tests use tempdir copies only; the first run on the real file waits for Robin's yes.
-3. H3.T2 (`brain hours` and the `hours` tool), so the cfo can read counts.
+2. H4.T0 and H4.T1 (the opener, the client list import, the bridge with its backfill). Tests use tempdir copies only; the first run on the real file waits for the maintainer's yes.
+3. H3.T2 (`brain hours` and the `hours` tool), so counts can be read.
 4. Then H1 (the port, on its own branch rebased onto the bridge's merge), H2.T4, H3.T1, H3.T3.
 
-**Amended 7 December 10:12, folded 10:40:** spec section 4's new rule order (room decision lines, lane rooms by their `client:` line, then repository, branch, web, title). H2.T1 adds `branch` to `project_signs.kind`; H2.T3's `typed` flag excludes a session's first turn, and its classifier takes a `Signals` value instead of `Sessions`; H2.T3b reads room posts through brain's own `room` module for decision lines. Order of work 1 becomes H2.T1, H2.T2, H2.T3, H2.T3b. What the plan leaves out of the spec's new order is in `## Not Built`.
+**Amended 7 December 10:12, folded 10:40:** spec section 4's new rule order (room decision lines, work rooms by their `client:` line, then repository, branch, web, title). H2.T1 adds `branch` to `project_signs.kind`; H2.T3's `typed` flag excludes a session's first turn, and its classifier takes a `Signals` value instead of `Sessions`; H2.T3b reads room posts through brain's own `room` module for decision lines. Order of work 1 becomes H2.T1, H2.T2, H2.T3, H2.T3b. What the plan leaves out of the spec's new order is in `## Not Built`.
 
 ## Global Constraints
 
@@ -67,14 +67,14 @@ none. Tests and clippy run locally on the MacBook; CI runs macOS, Linux and Wind
 
 ## Not Built
 
-- Slice 5 (capture on a Mac and the switch): menu bar plan slices 1b, 3 and 4 with the amendments of H1; it needs Robin at the Mac for permissions and his go for the switch. Its own plan revision when the chief starts it.
-- Slice 6 (the model stage): ships off and waits for one reviewed week under 80 percent (chief, 7 December). Its own plan then. The filter of spec section 5 is built with it, since nothing goes to a model before.
+- Slice 5 (capture on a Mac and the switch): menu bar plan slices 1b, 3 and 4 with the amendments of H1; it needs the maintainer at the Mac for permissions and their go for the switch. Its own plan revision when it starts.
+- Slice 6 (the model stage): ships off and waits for one reviewed week under 80 percent (ruled 7 December). Its own plan then. The filter of spec section 5 is built with it, since nothing goes to a model before.
 - The `hours` agent tool's reopen of a locked week by a window: built (H3.T2); a person-only door for screen `on`/`again` stays as the menu bar plan left it.
-- Lane briefs and PR names as signals (spec 4, amended order (2) and (4)): briefs are files of one person's own agent setup outside the vault, and nothing on the Mac records which PR was in front of the person at a minute. The room's `client:` line, posted by lane-swap from the brief at lane start, carries what a brief names (chief of staff, 7 December 10:36: stands only on that condition).
-- A lane's room deciding without a decision line (spec 4 (2)): a typed session does not know which room it posts to, so a room's client decides only through a decision line posted in that room (chief, 10:36: stands).
-- The line rule over browser and other segments (spec 4 (1) places it over every segment): limited to terminal and editor pieces, since a line says what the person decided, not what a browser window in front of them was for (chief, 10:36: stands).
+- Task briefs and PR names as signals (spec 4, amended order (2) and (4)): briefs are files of one person's own agent setup outside the vault, and nothing on the Mac records which PR was in front of the person at a minute. The room's `client:` line, posted from the brief when a session starts, carries what a brief names.
+- A work room deciding without a decision line (spec 4 (2)): a typed session does not know which room it posts to, so a room's client decides only through a decision line posted in that room.
+- The line rule over browser and other segments (spec 4 (1) places it over every segment): limited to terminal and editor pieces, since a line says what the person decided, not what a browser window in front of them was for.
 - A keyed hash of repositories and hosts for recompute (spec 7): the bridge re-reads the old segments on a directory change instead (H2.T4); brain's own capture does the same in slice 5.
-- Rex catalogue entries as `terminal`: belongs to the macOS probe in slice 5 (catalogue entries are data the fake probe does not exercise).
+- Multiplexer catalogue entries as `terminal`: belongs to the macOS probe in slice 5 (catalogue entries are data the fake probe does not exercise).
 
 ## Live check
 
@@ -82,13 +82,12 @@ none. Tests and clippy run locally on the MacBook; CI runs macOS, Linux and Wind
 - The line rule on real room shapes: H2.T3b step 0, masked counts only. The person's name comes from `config.me`, already set on the Mac.
 - The weekly window, the hours switch window and the loosening window each draw and answer on the Mac: H2.T1 and H3.T1, a debug build, a screenshot each.
 - An agent rehearsal: a headless Claude session over a scratch hours store, asked to fix last week's hours, uses the `hours` tool's `week` and `move` and never asks for titles; three runs (H3.T2).
-- [after merge: the chief] The bridge's counts on Robin's Mac (H4), only after his go.
+- [after merge: maintainer] The bridge's counts on the maintainer's Mac (H4), only after their go.
 
 ## Handoffs
 
-- The chief: one line when the plan is reviewed, at each PR ready, and at every stop.
-- The chief: H4 starts only on Robin's go for the bridge (spec question 1).
-- lane-human-touch: the import JSON shape (`brain hours import`) once H3.T3 is merged, so core's later push can send `touch_log` spans.
+- H4 starts only on the maintainer's go for the bridge (spec question 1).
+- a later caller: the import JSON shape (`brain hours import`) once H3.T3 is merged.
 
 ## Library contract
 
@@ -130,7 +129,7 @@ Menu bar plan tasks S1a.T6 and S1a.T7, with: no `clients`, `client_*` or `hours`
 
 # H2: hours store, directory and rules (spec slice 2)
 
-Folded 7 December 10:55: cold review 2 (`.omit/reviews/cold-plan-reviewer-2.md`, local), 3 blockers, 17 important, 19 minor, all taken; the two scope findings (I13, M19) are lines in `## Not Built` and go to the chief.
+Folded 7 December 10:55: cold review 2 (`.omit/reviews/cold-plan-reviewer-2.md`, local), 3 blockers, 17 important, 19 minor, all taken; the two scope findings (I13, M19) are lines in `## Not Built` and are left to the maintainer.
 
 Shared contract for every H2 task, so no caller picks its own:
 
@@ -146,7 +145,7 @@ Shared contract for every H2 task, so no caller picks its own:
 - Modify: `crates/brain-repo-rules/tests/source.rs` (`LAYERS`, `no_model_endpoint_in_sources`), `crates/brain-repo-rules/tests/rules.rs` (the dash scan's reach), `docs/omit/plans/2026-12-06-knowledge-service-1-release.md` (its 6 em dashes, which the widened scan catches), `crates/brain/src/cli.rs`, `crates/brain/src/main.rs`, `crates/brain/src/mcp.rs`, `crates/brain/src/daemon.rs`, `crates/brain/src/config.rs` (`hours.old_capture`), `crates/brain/tests/it/mcp.rs` (the tool count test), `ARCHITECTURE.md`, `README.md` (`## Commands`), `CODING_STANDARDS.md` (registry line), `Cargo.lock` (the new member)
 
 **Interfaces:**
-- Produces: `Hours::open(data_dir: &Path) -> anyhow::Result<Hours>` on `<data>/hours.db` through `db::open(.., Durability::Full)` (`crates/brain-index/src/db.rs:38`); tables `clients(id TEXT PK, name, active, no_ai)`, `client_domains`, `client_contacts`, `projects(id, client_id, name, active)`, `project_signs(project_id, kind CHECK IN ('repo','url','word','branch'), value)` (a `branch` sign's value is a branch name prefix). A room's client is not a sign: it is read from the room (H2.T3b), so no hand-kept list exists (chief of staff, 7 December 10:36), `loosen_requests(id, client_id, kind CHECK IN ('unmark','remove'), at_ms, answer NULL)`, `settings(key, value)`.
+- Produces: `Hours::open(data_dir: &Path) -> anyhow::Result<Hours>` on `<data>/hours.db` through `db::open(.., Durability::Full)` (`crates/brain-index/src/db.rs:38`); tables `clients(id TEXT PK, name, active, no_ai)`, `client_domains`, `client_contacts`, `projects(id, client_id, name, active)`, `project_signs(project_id, kind CHECK IN ('repo','url','word','branch'), value)` (a `branch` sign's value is a branch name prefix). A room's client is not a sign: it is read from the room (H2.T3b), so no hand-kept list exists, `loosen_requests(id, client_id, kind CHECK IN ('unmark','remove'), at_ms, answer NULL)`, `settings(key, value)`.
 - `Hours::client_add` (an existing id is updated, and its no-ai mark becomes old OR new, never loosened), `domain_add`, `contact_add`, `client_mark(id, no_ai: bool)`, `client_remove(id)`, `project_add`, `sign_add`, `directory() -> Directory`. `client_mark(.., false)` and `client_remove` of a no-ai client do not act: they write a `loosen_requests` row and return `Loosen::Asked`. The daemon's hours turn asks "Let an AI model read screens about <name> when it sorts your hours?" through `dialog::ask`; only `Answer::Yes` applies it. Where `dialog::can_ask()` is false (`crates/brain-platform/src/dialog.rs:47`) the request is refused with that reason, never left waiting; no `cfg!` in `brain`.
 - One window at a time (cold review 1 M6, folded here): the hours turn opens a window only while no share, trim or other hours window is open, through the `asking.is_some()` slot the trimmer already takes (`daemon.rs:706`).
 - CLI `brain clients [add|domain|contact|mark|unmark|remove|project|sign|list]`; MCP tool `clients` with the same actions.
@@ -189,7 +188,7 @@ Shared contract for every H2 task, so no caller picks its own:
 
 **Interfaces:**
 - Produces: `pub struct Segment { uid: String, bundle_id: String, title: String, url: String, started_at_ms: i64, ended_at_ms: i64, private: bool, app_type: AppType }` in `brain_hours`, the one shape both the Capturer (H1.T1) and the bridge (H4.T1) hand over; `AppType` is `brain_hours`' own small enum (`Terminal`, `Editor`, `Browser`, `Other`), mapped by the caller: for the bridge from the old store's `screen_apps.type`, and for both callers the person's terminal multiplexer bundle ids are `Terminal`.
-- The typed flag. An exchange is `typed = 1` only when all hold: its opening turn's origin is `human` (string or `kind`; an allow list, so `sdk`, `peer`, `scheduled`, `system`, `task_notification` and any new origin are not typed; a record with no origin, from older versions, falls back to the `PEER` check, `parse.rs:31`); it is not an agent exchange (`parse.rs:209`); and it is not the session's launch prompt: `turnPosition.promptIndex == 0` where the record carries it, else the first exchange of its session (decided in `take_file` against the store, since a fork file copies records under a new session id). Cold review 2 counted 506 `sdk` user records in 600 files, 185 past the first turn; none may be typed.
+- The typed flag. An exchange is `typed = 1` only when all hold: its opening turn's origin is `human` (string or `kind`; an allow list, so `sdk`, `peer`, `scheduled`, `system`, `task_notification` and any new origin are not typed; a record with no origin, from older versions, falls back to the `PEER` check, `parse.rs:31`); it is not an agent exchange (`parse.rs:209`); and it is not the session's launch prompt: `turnPosition.promptIndex == 0` where the record carries it, else the first exchange of its session (decided in `take_file` against the store, since a fork file copies records under a new session id). Cold review 2 found that session files hold many `sdk` user records past the first turn; none may be typed.
 - Migration `0002_typed`: `ALTER TABLE exchanges ADD COLUMN typed INTEGER NOT NULL DEFAULT 0; DELETE FROM reads;`, so every session file still on disk is read again and old exchanges gain the flag; the re-read runs at the existing `BATCH_BYTES` per turn, and the step 1 spike states how long that is on the measured total. Registry line: "the last released daemon and `brain mcp` refuse `transcripts.db` as `Newer`, read no sessions and search none until updated", shown by a test opening a v2 store with the v1 list.
 - Produces: `Sessions::typed_before(at_ms: i64, within_ms: i64) -> anyhow::Result<Option<Typed { cwd: Option<String>, branch: Option<String> }>>`: the newest `typed = 1` exchange with `at` in `[at_ms - within_ms, at_ms]`. The hours caller opens the session store with `db::open_existing` (`db.rs:68`), so it never creates a store the person never switched on, and passes `None` when sessions are off or paused.
 - Produces: `repo::resolve(cwd: &Path) -> Option<Repo { top: PathBuf, remote: Option<String> }>`, no subprocess: a `.git` folder is the repository; a `.git` file's `gitdir:` with a `commondir` (a worktree) resolves to the main repository; a `gitdir:` without `commondir` (a submodule) is its own repository; a dangling `gitdir:` or no `.git` up to the root is `None`. `remote` is `config`'s `remote "origin"` url in one normal form: lowercased host and path, no scheme, user, port or `.git` (`git@host:org/repo.git` and `https://host/org/repo` are equal). A `repo` sign matches on that form or on a path prefix of `top`.
@@ -215,11 +214,11 @@ The person works through agent sessions; their decisions reach the rooms as line
 - Produces: `room::posted_between(vault: &Vault, from: Timestamp, to: Timestamp) -> anyhow::Result<Posted { posts: Vec<Message>, unreadable: usize }>`: every room's posts whose file-name time is in `[from, to)`, through `post_names` and `read_post`. A linked `rooms/` folder fails the call; a linked room or an unreadable post is skipped and counted.
 - Produces: `brain_hours::lines(posts: &[(Timestamp, &str, &str)], name: &str, tz: &TimeZone) -> Vec<Line>` (post time, room, body; the frontmatter title is not read, it repeats the body's first line), pure, `Line { at_ms, room, text }`. Grammar, checked against the step 0 spike's counted shapes: a stamp is `<name> HH:MM` or `<name>'s HH:MM`, the name case-insensitive, followed by `:`, `,`, a parenthesis, a space or the end. The line's text is the sentence holding the stamp (from the previous `.`, `;` or paragraph start to the next), so a trailing citation "(... Ana 09:14)" carries the words before it. Its minute is that local time on the post's local day, or the day before when it is more than 5 minutes later than the post (clock skew); a local time that does not exist is taken by `jiff`'s compatible disambiguation. One post stamping one minute twice gives one line, its texts joined.
 - Produces: `hours_lines::Lines`, built once per pass from `posted_between(from - SIGNAL_WINDOW_MS, to + 2 h)` (quotes are posted after the minute they cite), and `Lines::at(at_ms) -> Vec<Line>`: every line at the newest stamped minute in `[at_ms - SIGNAL_WINDOW_MS, at_ms]`. `unreadable` is returned with the pass's outcome and said once in the daemon's log line (H4.T1).
-- A room's client: the newest post in that room at or before the line's minute whose whole body is one line `client: <client id or name>` (lowercase `client:`, one space), posted by lane-swap at lane start (format sent to the chief 10:37). The id is matched against `clients.id`, else the folded name; `client: none` clears; an unknown value decides nothing. `hours_lines::Lines` keeps each room's client lines from `room::client_lines(vault) -> anyhow::Result<Vec<(String /*room*/, Timestamp, String /*value*/)>>`, which reads every post of every room once per pass (posts are small; the step 0 spike counts the read time on the person's vault), and hands them to `classify` beside the lines as `Signals.room_clients`.
+- A room's client: the newest post in that room at or before the line's minute whose whole body is one line `client: <client id or name>` (lowercase `client:`, one space), posted by the launcher when a session starts. The id is matched against `clients.id`, else the folded name; `client: none` clears; an unknown value decides nothing. `hours_lines::Lines` keeps each room's client lines from `room::client_lines(vault) -> anyhow::Result<Vec<(String /*room*/, Timestamp, String /*value*/)>>`, which reads every post of every room once per pass (posts are small; the step 0 spike counts the read time on the person's vault), and hands them to `classify` beside the lines as `Signals.room_clients`.
 - The line rule in `classify`: each line at that minute gives a client by its folded text naming exactly one client (name, or a `word` sign of one client's project), else by its room's client line; the rule decides only when every line that gives a client gives the same one (a quote relayed into several rooms); otherwise the next rule runs. Line text is held only for the pass: never written to `hours.db`, never in a span, a log or `brain hours` output.
 
 - [ ] **Step 0 (spike):** Count stamp shapes over the person's room posts (names and digits masked, nothing kept), and build the parse fixture synthetically from them.
-- [ ] **Step 1:** Failing tests: `line_parse_shapes` (plain, colon, comma, possessive, "(via the cfo):", trailing citation, two stamps in one paragraph, a time with no name, another name, lowercase name), `line_minute_is_local_on_the_post_day` (a post at 00:10 quoting 23:58 is the day before; one quoting 00:12 is the same day), `newest_minute_in_window_decides`, `line_older_than_window_decides_nothing`, `line_naming_two_clients_falls_to_room_client`, `room_client_line_decides`, `newest_client_line_before_the_minute_wins`, `client_none_clears`, `unknown_client_id_leaves_it_unplaced`, `client_line_by_name_folded`, `relayed_line_in_two_rooms_decides_only_if_they_agree`, `line_rule_skips_browser_segments`, `late_line_reclassifies_on_next_pass` and `typed_exchange_read_late_reclassifies` (at the `brain` caller, two passes), `line_text_never_reaches_hours_db` (a canary in a line, the `hours.db` bytes after a pass), `posted_between_skips_an_unreadable_post`, `posted_between_skips_a_linked_room`, `posted_between_refuses_a_linked_rooms_folder`.
+- [ ] **Step 1:** Failing tests: `line_parse_shapes` (plain, colon, comma, possessive, "(via bo):", trailing citation, two stamps in one paragraph, a time with no name, another name, lowercase name), `line_minute_is_local_on_the_post_day` (a post at 00:10 quoting 23:58 is the day before; one quoting 00:12 is the same day), `newest_minute_in_window_decides`, `line_older_than_window_decides_nothing`, `line_naming_two_clients_falls_to_room_client`, `room_client_line_decides`, `newest_client_line_before_the_minute_wins`, `client_none_clears`, `unknown_client_id_leaves_it_unplaced`, `client_line_by_name_folded`, `relayed_line_in_two_rooms_decides_only_if_they_agree`, `line_rule_skips_browser_segments`, `late_line_reclassifies_on_next_pass` and `typed_exchange_read_late_reclassifies` (at the `brain` caller, two passes), `line_text_never_reaches_hours_db` (a canary in a line, the `hours.db` bytes after a pass), `posted_between_skips_an_unreadable_post`, `posted_between_skips_a_linked_room`, `posted_between_refuses_a_linked_rooms_folder`.
 - [ ] **Step 2:** Implement; green; clippy; commit `feat: hours take the client from the person's decision lines in rooms`.
 
 ### Task H2.T4: recompute on directory change
@@ -271,11 +270,11 @@ The person works through agent sessions; their decisions reach the rooms as line
 - Produces: `brain hours import` reads JSON `[{id, client_id, start, end, source}]` from standard input; key `import:<source>:<id>`; an unknown client id is refused per row and counted, never guessed.
 
 - [ ] **Step 1:** Failing tests: `import_is_idempotent`, `import_wins_overlap_across_clients` (end to end), `import_unknown_client_refused`.
-- [ ] **Step 2:** Implement; green; commit; push; CI green; opus adversarial review of the H1 to H3 branch, verify, fix, PR ready; tell the chief. Hand the import shape to lane-human-touch.
+- [ ] **Step 2:** Implement; green; commit; push; CI green; opus adversarial review of the H1 to H3 branch, verify, fix, PR ready.
 
 ---
 
-# H4: the bridge (spec slice 3), first in order, real run only on Robin's yes
+# H4: the bridge (spec slice 3), first in order, real run only on the maintainer's yes
 
 ### Task H4.T0: a read-only opener, and the client list from the old capture
 
@@ -285,7 +284,7 @@ The person works through agent sessions; their decisions reach the rooms as line
 
 **Interfaces:**
 - Consumes: `db::open_read_only(path) -> anyhow::Result<Option<Connection>>` (main, `crates/brain-index/src/db.rs:178`, `SQLITE_OPEN_READ_ONLY`); no new opener. A read-only open of the old capture's live WAL file while it writes worked with `sqlite3 "file:...?mode=ro"` on 7 December; `bridge_reads_a_live_wal_file` pins it.
-- Produces: `brain clients import-old <crm file>`: reads the old CRM cache's `entries` row keyed `match-index:5` (JSON with `companies`, `domains`, `contacts`, `noAi` or `nda`), and adds each company with its domains, contacts and no-ai mark, keeping the company ids; a run again adds only what is missing and never loosens a mark. A missing `noAi` and `nda` imports nothing and says the list cannot be checked.
+- Produces: `brain clients import-old <crm file>`: reads the old capture's client list (companies, domains, contacts, no-ai marks), and adds each company with its domains, contacts and no-ai mark, keeping the company ids; a run again adds only what is missing and never loosens a mark. A list with no no-ai marks at all imports nothing and says the list cannot be checked.
 
 - [ ] **Step 1:** Failing tests: `import_old_clients_round_trip`, `import_old_never_loosens`, `import_old_without_no_ai_list_imports_nothing`.
 - [ ] **Step 2:** Implement; green; commit `feat: brain clients import-old, the client list from the old capture`.
@@ -300,4 +299,4 @@ The person works through agent sessions; their decisions reach the rooms as line
 - Produces: `bridge_pass(old: &Path, vault: &Vault, me: &str, sessions: Option<&Sessions>, hours: &mut Hours, now: Timestamp) -> BridgeOutcome { segments: u32, unreadable_posts: usize, gap: Option<GapReason> }` in the `brain` crate, run hourly from the daemon while hours is on and brain's own capture has not started; it builds one `Lines` for the pass and the `signals` closure H2.T3's `record` takes; it reads from `settings.bridge_since` minus 24 hours (H2.T2's re-run window) and the first pass starts from the oldest segment, so history back to the first capture is classified; times are converted to milliseconds here; reads `screen_segments` columns `uid, bundle_id, title, url, started_at, ended_at, private` only; key `seg:old:<uid>:<block>`; a missing, locked, zero-byte or unknown-schema file gives `gap` and writes nothing; `brain hours` shows a gap for that hour, never zero.
 
 - [ ] **Step 1:** Failing tests against tempdir copies only: `bridge_reads_no_text_table` (a `screen_text` table with a canary exists; the query plan and output never touch it), `bridge_is_idempotent`, `bridge_gap_on_bad_file` (one case each), `bridge_never_opens_a_real_path`, `bridge_stops_at_switch`, `bridge_backfills_from_the_oldest`, `bridge_reads_a_live_wal_file` (a writer connection in the test commits rows that stay in its WAL), `bridge_skips_locked_weeks`, `bridge_needs_hours_on`.
-- [ ] **Step 2:** Implement; green; cold review of the reader (sonnet `omit:adversarial-reviewer`); PR; the live counts run waits on the chief.
+- [ ] **Step 2:** Implement; green; cold review of the reader (sonnet `omit:adversarial-reviewer`); PR; the live counts run waits on the maintainer.

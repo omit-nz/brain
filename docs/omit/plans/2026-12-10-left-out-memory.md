@@ -23,7 +23,7 @@
   - the daemon tries a failed pass again: existing, the memory pass runs every minute whatever the last one returned (`daemon.rs:344-365`, the failure logged at `daemon.rs:708`); this plan adds no retry and no guard of its own.
 - brain deletes no note: copies are archived through `archive_due`, never removed.
   Guard: test: `skipping_a_folder_archives_the_memory_it_gave` asserts the file is in the archive. Task 3.
-- `brain transcripts status` keeps its `left out: <folder>` line byte for byte (spec, Part 1, "Which project"); omit's upkeep check and `crates/brain/tests/it/setup.rs:898` read it.
+- `brain transcripts status` keeps its `left out: <folder>` line byte for byte (spec, Part 1, "Which project"); another tool and `crates/brain/tests/it/setup.rs:898` read it.
   Guard: the existing assertion at `setup.rs:898`, and test: `skip_says_the_memory_goes_too` asserts the status line too. Task 4.
 - No dash (U+2013, U+2014) or emoji in sources or docs. Guard: the existing `brain-repo-rules` test over `src` and `docs`.
 
@@ -55,7 +55,7 @@ A 0.8.0 daemon left running after the new binary is on disk still copies a left 
 | `_archive/working-memory/<project>/` | stays until the person removes it | spec, Part 1, "Copies already made"; `skip` says where |
 | index rows and full text | deleted by the reindex the same pass runs (`reindex.rs:465`) | asserted by the search in Task 3's first test |
 | import ledger, archive records | no words; the entry goes with the archive | existing |
-| follow trace (`traces.db`) | the copy's text stays up to 30 days from its run, then the hourly prune takes it | existing retention, `docs/traces.md:13`; said in `docs/memory.md` (Task 4). [gate: scope] whether a left out folder's traces must go at once is the maintainer's call, asked at the Friday checkpoint |
+| follow trace (`traces.db`) | the copy's text stays up to 30 days from its run, then the hourly prune takes it | existing retention, `docs/traces.md:13`; said in `docs/memory.md` (Task 4). [gate: scope] whether a left out folder's traces must go at once is the maintainer's call |
 | vectors | stay; not text, and never removed for any note today | said in `docs/memory.md` |
 | what a session was shown when a search answered from the copy | stays: a hook's trace of it up to 30 days (`docs/traces.md:10`), and that session's own saved words in `transcripts.db` while its folder is read | brain follows no quote of a note into the sessions that read it, for any note; said in `docs/memory.md` (Task 4) |
 | `activity.db` | counts, a gap's question words and a reported miss in the session's own words (`docs/usage.md:23-25`); brain writes no note's text there itself | existing |
@@ -87,22 +87,18 @@ none
 - [after merge: the maintainer] With the release installed and the daemon restarted: `brain memory run` after `brain transcripts skip` of a scratch folder that has a project with one memory names that project as left out, and `brain search` for the memory's marker word finds nothing.
 - [after merge: the maintainer] The old daemon: with a 0.8.0 daemon still running, the same skip is undone within a minute (the copy returns); after `brain update` or a restart it stays archived. Recorded in `ARCHITECTURE.md` with its date.
 
-## Handoffs
-
-- chief of staff (chief-inbox): the pull request number and its head-pinned label line, and the trace question from the landings table.
-
 ## Library contract
 
-Claude Code's project folder naming, read off disk on 10 Dec 2026 (1,092 project folders with sessions, each matched against the working folders its sessions record):
+Claude Code's project folder naming, read off disk on 10 Dec 2026 (project folders on disk, each matched against the working folders its sessions record):
 
 | question | answer | where read |
 |---|---|---|
-| How is a project folder named? | the working folder's path with every character that is not an ASCII letter or digit turned into one `-`, nothing collapsed | all 1,092 names matched |
-| a dot inside a name | `/private/tmp/ll-probe.T4KmMm` gives `-private-tmp-ll-probe-T4KmMm` | on disk |
-| an underscore | `/private/tmp/ios-app-evals/iteration-4/_grade/f4d30cc6` gives `-private-tmp-ios-app-evals-iteration-4--grade-f4d30cc6` | on disk |
-| a space | `/Users/a/Downloads/Claude Data Dec 30 2025/r2` gives `-Users-a-Downloads-Claude-Data-Dec-30-2025-r2` (the user's name shortened here) | on disk |
-| a leading dot | `/Users/a/.config/rex` gives `-Users-a--config-rex` | on disk |
-| Where is a memory kept? | under the project of the working folder's root (the nearest `.git` above it; a worktree's main repository): of 242 project folders with a `memory` folder, none was a worktree's | on disk; `crates/brain/src/brief.rs:185-202` |
+| How is a project folder named? | the working folder's path with every character that is not an ASCII letter or digit turned into one `-`, nothing collapsed | every name matched |
+| a dot inside a name | `/private/tmp/kiln-probe.Ab1Cd2` gives `-private-tmp-kiln-probe-Ab1Cd2` | on disk |
+| an underscore | `/private/tmp/glaze-tests/round-4/_mark/0a1b2c3d` gives `-private-tmp-glaze-tests-round-4--mark-0a1b2c3d` | on disk |
+| a space | `/Users/a/Downloads/Kiln Logs Jan 5 2024/r2` gives `-Users-a-Downloads-Kiln-Logs-Jan-5-2024-r2` | on disk |
+| a leading dot | `/Users/a/.config/glaze` gives `-Users-a--config-glaze` | on disk |
+| Where is a memory kept? | under the project of the working folder's root (the nearest `.git` above it; a worktree's main repository): no memory folder belonged to a worktree | on disk; `crates/brain/src/brief.rs:185-202` |
 
 ---
 
@@ -124,10 +120,10 @@ Claude Code's project folder naming, read off disk on 10 Dec 2026 (1,092 project
 fn a_project_is_named_as_claude_code_names_it() {
     // Pairs read off real project folders, 10 Dec 2026.
     for (folder, name) in [
-        ("/private/tmp/ll-probe.T4KmMm", "-private-tmp-ll-probe-T4KmMm"),
-        ("/private/tmp/ios-app-evals/iteration-4/_grade/f4d30cc6", "-private-tmp-ios-app-evals-iteration-4--grade-f4d30cc6"),
-        ("/Users/a/Downloads/Claude Data Dec 30 2025/r2", "-Users-a-Downloads-Claude-Data-Dec-30-2025-r2"),
-        ("/Users/a/.config/rex", "-Users-a--config-rex"),
+        ("/private/tmp/kiln-probe.Ab1Cd2", "-private-tmp-kiln-probe-Ab1Cd2"),
+        ("/private/tmp/glaze-tests/round-4/_mark/0a1b2c3d", "-private-tmp-glaze-tests-round-4--mark-0a1b2c3d"),
+        ("/Users/a/Downloads/Kiln Logs Jan 5 2024/r2", "-Users-a-Downloads-Kiln-Logs-Jan-5-2024-r2"),
+        ("/Users/a/.config/glaze", "-Users-a--config-glaze"),
         // A folder typed with a trailing separator names the same project.
         ("/work/kiln/", "-work-kiln"),
     ] {

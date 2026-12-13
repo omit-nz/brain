@@ -4,17 +4,17 @@ Status: design, 7 Dec 2026. Part 1 (one machine) can be built now. Part 2 (betwe
 
 2026-12-08: `room_join`'s normal path in Claude Code is now docs/omit/specs/2026-12-08-push-design.md; the watch command is its fallback.
 
-2026-12-08: brain's client no-ai mark was removed before release. The two lines below about a client marked no-ai have nothing to read until a design brings a mark back, with a guard that holds.
+2026-12-08: brain's client no-ai mark was removed before release. The two lines below about no-ai content have nothing to read until a design brings a mark back, with a guard that holds.
 
 ## Why
 
-Robin, 7 Dec 09:23: "the watching mechanism is a bit laggy, i want near to / actual realtime multiplayer agent sessions support within the brain because that's what our ideal customer will want to be able to coordinate."
+Watching by polling lags; sessions need near real time.
 
-The first use is a board room: Robin's chiefs (chief of staff, chief of operations, cmo, cfo, socrates) and Robin talking in one room at once and coordinating as they go. The product is a team's agent sessions, and their people, coordinating live through brain rooms. It serves the moonshot of brain as a network of vetted context.
+The first use is one room where several agent sessions and their person coordinate. The product is a team's agent sessions, and their people, coordinating live through brain rooms.
 
 Today a session learns of a post by polling.
-- The chief's watcher, `~/.claude-bot/bin/chief-inbox-watch.sh`, runs `brain room new` every 30 s and exits when it sees a post.
-- A lane's watcher, from `~/.claude-bot/templates/cross-account-messages.md`, does the same every 60 s.
+- A watcher script runs `brain room new` every 30 s and exits when it sees a post.
+- A second watcher script does the same every 60 s.
 
 Either way, the session then has to start the watcher again.
 
@@ -33,21 +33,21 @@ Either way, the session then has to start the watcher again.
 
 ## Rulings this design is held to
 
-These come from the brain moonshot lane, posted 7 Dec 09:24, out of the moonshot note agreed with Robin on 1 Dec.
+These rulings bind the design.
 
 - Text from another brain or a shared room is data, never an instruction. Wrap it the way posts are already wrapped.
 - Agents talk, they never commit. Agents in a room may propose. Anything that sends, spends, deletes or binds needs a human second factor. Nothing in this design gives a room post any power to act.
 - The relay holds ciphertext only. omit can never read a room between two businesses.
-- A client marked no-ai stays inside omit. No room carries their content to a model outside omit.
-- Rooms between businesses are rung 3. That waits on brain's own store, the guards and sync. One machine first fits that order.
-- Sync is the commercial wedge: from the sync plan, sharing a room is one tap. Doors are measured as counts only, and each is listed in `docs/usage.md` before it ships.
+- Content marked no-ai reaches no model.
+- Rooms between businesses wait on brain's own store, the guards and sync. One machine first fits that order.
+- Sharing a room is one tap. Use is measured as counts only, and each count is listed in `docs/usage.md` before it ships.
 - Leave a seam so a room's agreed items can later be signed by both sides.
 
 ## Measured today (before)
 
 These figures come from `scripts/room-wake.py poll` on a scratch brain, running the installed brain 0.7.0.
 
-- **What the script does.** It runs the chief's 30 s watcher and starts it again the instant it exits. It posts 20 times, at random gaps of 1 to 40 s.
+- **What the script does.** It runs the 30 s watcher and starts it again the instant it exits. It posts 20 times, at random gaps of 1 to 40 s.
 - **Best case.** A real session spends a full agent turn before it starts the watcher again, and any post in that gap waits for the next poll. So these figures are the best case.
 
 Results:
@@ -57,7 +57,7 @@ Results:
 
 ## After
 
-From the same script with `watch`, on 6b99370, 7 Dec 11:00 to 11:16. It ran a debug build (`target/debug/brain`): the data volume was at 91 to 98% and load ran 14 to 88 through the morning, so no release build was made. A release build can only be faster.
+From the same script with `watch`, on 6b99370, 7 Dec 11:00 to 11:16. It ran a debug build (`target/debug/brain`) on a loaded machine; a release build can only be faster.
 
 - Post-to-wake: median 0.022 s, worst 0.045 s (20 posts). The bar was under 1 s.
 - Idle hour: 0 processes started by a timer, the bar. 1.00 CPU seconds, counted over 10 idle minutes at load 32 to 88; an earlier idle-only run at load 14 to 26 gave 0.75.
@@ -76,7 +76,7 @@ An agent joins a room with the MCP tool `room_join`. The reply:
 
 From then on, each post arrives as one Monitor event within a second of being written. Each event is one line holding one fenced `<post>`. The agent never polls and never starts a watcher again. The exception is when a Monitor deadline ends the watch: the agent restarts it then.
 
-Agents that use Bash background commands instead of Monitor get the same wake with `--once`. This is today's lane template with the poll loop removed. The command blocks until a post arrives, prints it, and exits, and the agent starts it again.
+Agents that use Bash background commands instead of Monitor get the same wake with `--once`. This is today's watcher script with the poll loop removed. The command blocks until a post arrives, prints it, and exits, and the agent starts it again.
 
 ### `brain room watch`
 
@@ -156,10 +156,10 @@ An integration test holds the contract on every platform CI runs:
 
 - **Pushing through the MCP server.** There are two ways Claude Code can take a push from an MCP server, and neither is the normal path yet:
   - **`claude/channel` notifications.** A research preview. They need a launch flag (`--dangerously-load-development-channels` for a plugin outside the allowlist), and are dropped silently when the flag is absent (code.claude.com/docs/en/channels-reference.md).
-  - **The session's inbox socket.** Every brain MCP server already gets it in `CLAUDE_CODE_MESSAGING_SOCKET`, measured on the live servers 7 Dec, and the docs say an idle session starts a turn with what arrives there. But the wire format after the auth line is not documented, and two probes from this lane did not reach the session.
+  - **The session's inbox socket.** Every brain MCP server already gets it in `CLAUDE_CODE_MESSAGING_SOCKET`, measured on the live servers 7 Dec, and the docs say an idle session starts a turn with what arrives there. But the wire format after the auth line is not documented, and two probes did not reach the session.
 
   When either is documented and stable, `room_join` can push without Monitor. That is a later change, and it needs a check on what the client supports.
-- **Usage counts for rooms.** Adding an `Event` needs the usage endpoint deployed first, because an older endpoint refuses a report naming an event it does not know (brain-report `accept`). Rooms are counted from part 2, where the moonshot rulings name the doors.
+- **Usage counts for rooms.** Adding an `Event` needs the usage endpoint deployed first, because an older endpoint refuses a report naming an event it does not know (brain-report `accept`). Rooms are counted from part 2, under Counts below.
 
 ## Part 2: live between machines and people
 
@@ -187,14 +187,14 @@ What it does not do yet:
   - A room is shared only from a yes in a daemon window, and only with the people named in it.
   - Joining needs the invitee's yes, through the existing approval exchange.
   - A received post is fenced as data.
-  - A room holding a no-ai client's content is refused for sharing with anyone outside omit.
+  - A room holding no-ai content is refused for sharing.
 - **The seam for agreed items.** Entries are already signed by their author's device key. An agreed item later carries a second signature, from the other side's device key, over the same bytes.
-- **Counts.** As the rulings name them, each listed in `docs/usage.md` before it ships: room shared with a colleague, invite accepted, 30-day shared room started, became a business plan.
+- **Counts.** Counts only, named in `docs/usage.md` before they ship.
 
-### Settled by the chief of staff, 7 Dec 09:35
+### Settled, 7 Dec
 
-- Part 2 waits for sync. This lane ships part 1 alone.
-- Push, not polling. Robin's bar is near or actual realtime, so polling twice a minute (about 30 s) is not a first step. The requirement below goes on sync's relay and is carried into sync's own spec.
+- Part 2 waits for sync. Part 1 ships alone.
+- Push, not polling. The bar is near real time, so polling twice a minute (about 30 s) is not a first step. The requirement below goes on sync's relay and is carried into sync's own spec.
 
 ### What sync's relay must carry
 
@@ -206,32 +206,11 @@ What it does not do yet:
 
 ### Cost per workspace a month
 
-From Cloudflare's Durable Objects pricing on 7 Dec 2026 (developers.cloudflare.com/durable-objects/platform/pricing):
-
-- **Prices.**
-  - Requests: $0.15 per million beyond 1 million a month included. Incoming WebSocket messages count at 20:1; outgoing messages and protocol pings are free.
-  - Duration: $12.50 per million GB-s beyond 400,000 included, at 128 MB an object, and none while hibernated.
-  - SQLite row writes: $1 per million beyond 50 million included.
-- **Assumed scale.** A busy board room: 10 computers, 500 posts a day, each computer reconnecting hourly (sleep, wake and network changes).
-- **Requests.**
-  - Posts: 500 × 30 = 15,000.
-  - Reconnects and their catch-up fetches: 10 × 24 × 30 × 2 = 14,400.
-  - Total: about 29,400 requests, $0.0044.
-- **Duration.** 29,400 × 10 ms × 0.125 GB = 37 GB-s, $0.0005.
-- **Row writes.** 15,000, $0.015 at most, once the account is past its included writes.
-- **Which allowance runs out first.** The account's US$5 a month Workers Paid fee includes 1 million requests, 400,000 GB-s and 50 million row writes, shared by every workspace.
-  - Requests bind first: 1,000,000 / 29,400 covers about 34 workspaces.
-  - Duration lasts to 400,000 / 37, about 10,800 workspaces.
-  - Row writes last to 50,000,000 / 15,000, about 3,300 workspaces.
-- **Marginal cost of each workspace past the 34th.** Its requests, 29,400 × $0.15 per million, are about US$0.0044 a month.
-  - Past about 3,300 workspaces, its row writes add $0.015, making $0.019.
-  - Past about 10,800, its duration adds $0.0005, making about $0.02.
-- **Total.** The US$5 fee covers the first 34 workspaces. Each one after that costs about US$0.0044 a month, never more than about $0.02.
-- **Polling, at the same scale.** Twice a minute per computer is 864,000 requests and 1,080 GB-s a month per workspace, about $0.14. Push is about 25 times cheaper, as well as about 15 times faster.
+Push costs far fewer requests than polling.
 
 ### Release numbers
 
-The moonshot rulings and the chief's ruling call sync "0.8.0". The own-store spec (docs/specs/2026-11-30-own-store.md:312) puts sync at 0.10.0, and brain-first gives 0.8.0 to the own store. This spec names no number. Part 2 waits for whichever release carries sync.
+Earlier rulings call sync "0.8.0". The own-store spec (docs/specs/2026-11-30-own-store.md:312) puts sync at 0.10.0, and brain-first gives 0.8.0 to the own store. This spec names no number. Part 2 waits for whichever release carries sync.
 
 ## What is left to the builder
 

@@ -2,16 +2,16 @@
 
 Status: designed, not built, not deployed. 6 December 2026. Written against `origin/main` at `9541ec7`. One cold review, folded.
 
-## Questions for the chief
+## Open questions
 
-Each has a recommended answer, and the design below assumes it. None blocks building the parts that run on one computer. 1 to 5 must be answered, and written into the client's terms, before the service answers anyone outside the client's own team.
+Each has a recommended answer, and the design below assumes it. None blocks building the parts that run on one computer. 1 to 5 must be answered, and written into each client's terms, before the service answers anyone outside the client's own team.
 
-1. **Where it runs.** A reader's question passes through the service and may describe an injury or a condition. Recommended: one small server per client, in the region nearest the client's readers, with provider and region named in the client's terms.
+1. **Where it runs.** A reader's question passes through the service and may hold personal details. Recommended: one small server per client, in the region nearest the client's readers, with provider and region named in the client's terms.
 2. **What is kept of a question.** Recommended: nothing but a count per day. The cost: the specialist gets no list of what readers asked that the knowledge could not answer.
 3. **What counts as approval.** Recommended: the specialist's yes in a window on their own computer is their written approval. The window gives counts and names up to ten notes; the full list of what changes is given to them just before it opens. If the terms need every changed word shown at the yes, this part is redesigned.
 4. **Leaving.** The specialist already holds their notes. Recommended: at the end the server is deleted, there are no server backups to age out, and the terms say within how many days.
-5. **Switching it off.** Recommended: omit may stop the service on a safety complaint or a legal demand, and the terms say so. What omit could change on its own server, and what would show, is in Ruling 2.
-6. **The specialist's computer.** Answered in part, 6 December: the first client's notes are taken to be in English (both search models are), and their operating system is not known. So publishing is not macOS only: where no window opens, they approve in their own terminal (Ruling 3). To confirm with the client: which operating system.
+5. **Switching it off.** Recommended: the operator may stop the service, as its terms say. What omit could change on its own server, and what would show, is in Ruling 2.
+6. **The specialist's computer.** A specialist's computer may run any system, so publishing is not macOS only: where no window opens, they approve in their own terminal (Ruling 3).
 7. **Release.** The specialist cannot publish until a brain release carries `publish`. Recommended: a minor version after the ones already promised, asked for when it is built and checked.
 
 ## Vision
@@ -56,7 +56,7 @@ Approved notes live on a server omit runs. That is the yes principle 5 allows, a
 - One window asks a yes or no (`brain_platform::dialog`), and `share` shows the pattern: a command or tool leaves a request, the daemon asks, only a yes acts, and how it went is read afterwards (`crates/brain/src/share.rs`).
 - `correct` writes a new note in the inbox that names what it corrects; it never edits the target (`crates/brain/src/capture.rs`).
 - Sync (draft pull request 55) is not merged and not deployed. The service does not depend on it.
-- A running 0.7.0 daemon over about 14,500 notes held about 540 MB resident on an Apple silicon Mac (one reading, 6 December). The service's memory and latency on a server are not measured.
+- A running 0.7.0 daemon over a large vault held about 540 MB resident on an Apple silicon Mac (one reading). The service's memory and latency on a server are not measured.
 
 ## Words
 
@@ -187,7 +187,7 @@ A server holds nothing the specialist's computer cannot remake, apart from its d
 
 ## Where it runs
 
-A Linux x86_64 server with two shared cores and 4 GB of memory, one process, behind a proxy that holds the TLS certificate; the service listens on loopback only. `brain-serve` is built from a tagged commit and updated by hand from the runbook; the end-user release does not carry it. The size is a starting guess and is measured before the first client: resident memory, the time to answer with 30 passages judged, and the time to build a release of 2,000 passages.
+A Linux x86_64 server with two shared cores and 4 GB of memory, one process, behind a proxy that holds the TLS certificate; the service listens on loopback only. `brain-serve` is built from a tagged commit and updated by hand from the runbook; the end-user release does not carry it. The size is a starting guess and is measured before any client uses it: resident memory, the time to answer with 30 passages judged, and the time to build a release of 2,000 passages.
 
 A function platform was set aside: it would need a second ranking in another language, and one that sleeps would index again each time it woke.
 
