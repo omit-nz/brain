@@ -55,14 +55,22 @@ fn download(url: &str, to: &Path, sha256: &str) {
     let part = to.with_extension(format!("brain-{}", std::process::id()));
     // HuggingFace answers 429 under many CI builds at once, which curl waits out.
     let status = Command::new("curl")
-        .args(["-fsSL", "--retry", "8", "-o"])
+        .args(["-fsSL", "--retry", "8", "--retry-all-errors", "-o"])
         .arg(&part)
         .arg(url)
         .status()
         .expect("run curl");
+    let pinned = status.success() && is(&part, sha256);
+    if !pinned {
+        let _ = fs::remove_file(&part);
+    }
     assert!(status.success(), "curl could not fetch {url}: {status}");
-    assert!(is(&part, sha256), "{url} is not the pinned file");
-    fs::rename(&part, to).expect("move the download into place");
+    assert!(pinned, "{url} is not the pinned file");
+    // Windows refuses to replace a file another build holds open: its copy serves as well.
+    if let Err(e) = fs::rename(&part, to) {
+        let _ = fs::remove_file(&part);
+        assert!(is(to, sha256), "move the download into place: {e}");
+    }
 }
 
 /// Whether the file at `path` holds the pinned bytes.

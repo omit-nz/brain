@@ -2,9 +2,10 @@
 //! threads that live as long as the process, each with a session of its own.
 
 use std::num::NonZeroUsize;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 
 use anyhow::{anyhow, ensure};
@@ -76,7 +77,13 @@ impl Pool {
                                 let Some(passage) = call.passages.get(at) else {
                                     break;
                                 };
-                                let score = score(&call.query, read_part(passage));
+                                // A panic costs its own pair, not the thread and every pair
+                                // after it.
+                                let score = panic::catch_unwind(AssertUnwindSafe(|| {
+                                    score(&call.query, read_part(passage))
+                                }))
+                                .ok()
+                                .flatten();
                                 // Nothing hears it only when the caller has already given up.
                                 let _ = call.scored.send((at, score));
                             }
@@ -91,13 +98,12 @@ impl Pool {
     fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
         let (scored, results) = mpsc::channel();
         let call = Arc::new(Call {
-            query: query.to_string(),
+            query: read_part(query).to_string(),
             passages: passages.to_vec(),
             next: AtomicUsize::new(0),
             scored,
         });
         for thread in &self.threads {
-            // A thread that has died takes no more, and the others take its share.
             let _ = thread.send(Arc::clone(&call));
         }
         drop(call);
@@ -128,7 +134,7 @@ impl LocalReranker {
         // Refuses a library ort would wait on for ever, and gives the process its shared pool
         // before this first model can, so the embedder has it whichever of the two loads first.
         embed::runtime()?;
-        let tokenizer = Arc::new(tokenizer()?);
+        let tokenizer = Arc::new(tokenizer(TOKENIZER)?);
         // Held once between the sessions, which would else each keep their own.
         let weights = PrepackedWeights::new();
         let scorers = (0..workers)
@@ -156,14 +162,31 @@ impl Reranker for LocalReranker {
     }
 }
 
-/// This process's reranker, loaded when first asked for.
+/// This process's reranker, loaded when first asked for. A load that fails is tried again on the
+/// next call, since a long-lived server can run short of memory or threads for a moment.
 pub fn local() -> anyhow::Result<&'static LocalReranker> {
-    static LOCAL: LazyLock<Result<LocalReranker, String>> = LazyLock::new(|| {
+    static LOCAL: OnceLock<LocalReranker> = OnceLock::new();
+    static LOADING: Mutex<()> = Mutex::new(());
+    once(&LOCAL, &LOADING, || {
         let asked = std::env::var("BRAIN_RERANK_WORKERS").ok();
         let cores = thread::available_parallelism().map_or(1, NonZeroUsize::get);
-        LocalReranker::load(workers(asked.as_deref(), cores)).map_err(|e| format!("{e:#}"))
-    });
-    LOCAL.as_ref().map_err(|e| anyhow!("{e}"))
+        LocalReranker::load(workers(asked.as_deref(), cores))
+    })
+}
+
+/// What `held` holds, loaded by the first caller while the others wait for it. A failed load
+/// leaves it empty.
+fn once<'a, T>(
+    held: &'a OnceLock<T>,
+    loading: &Mutex<()>,
+    load: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<&'a T> {
+    let _one = loading.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(value) = held.get() {
+        return Ok(value);
+    }
+    let value = load()?;
+    Ok(held.get_or_init(|| value))
 }
 
 /// `DEFAULT_WORKERS`, or the number `BRAIN_RERANK_WORKERS` asks for so it can be measured: one a
@@ -175,8 +198,8 @@ fn workers(asked: Option<&str>, cores: usize) -> usize {
         .clamp(1, cores.min(16))
 }
 
-fn tokenizer() -> anyhow::Result<Tokenizer> {
-    let mut tokenizer = Tokenizer::from_bytes(TOKENIZER)
+fn tokenizer(bytes: &[u8]) -> anyhow::Result<Tokenizer> {
+    let mut tokenizer = Tokenizer::from_bytes(bytes)
         .map_err(|e| anyhow!("reading the reranker's tokenizer: {e}"))?;
     tokenizer
         .with_truncation(Some(TruncationParams {
@@ -184,6 +207,8 @@ fn tokenizer() -> anyhow::Result<Tokenizer> {
             ..Default::default()
         }))
         .map_err(|e| anyhow!("{e}"))?;
+    // One pair a run: a tokenizer file that pads would change what the model scores.
+    tokenizer.with_padding(None);
     Ok(tokenizer)
 }
 
@@ -234,7 +259,7 @@ fn score_pair(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::Barrier;
     use std::sync::mpsc::{Receiver, channel};
     use std::time::Duration;
 
@@ -306,6 +331,21 @@ mod tests {
     }
 
     #[test]
+    fn a_query_is_cut_as_a_passage_is() {
+        let pool = Pool::new([|query: &str, _: &str| Some(query.len() as f64)]).unwrap();
+        let scores = pool.score(&"q".repeat(70_000), &passages(&["a"])).unwrap();
+        assert_eq!(scores, [Some(65_536.0)]);
+    }
+
+    #[test]
+    fn a_query_is_cut_inside_no_letter() {
+        let pool = Pool::new([|query: &str, _: &str| Some(query.len() as f64)]).unwrap();
+        let long = format!("a{}", "é".repeat(40_000));
+        let scores = pool.score(&long, &passages(&["a"])).unwrap();
+        assert_eq!(scores, [Some(65_535.0)]);
+    }
+
+    #[test]
     fn a_call_does_not_wait_for_a_thread_busy_with_another() {
         let (release, held) = gate();
         let (started, starts) = gate();
@@ -329,17 +369,70 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_that_dies_fails_its_call_and_no_other() {
+    fn a_pair_that_panics_is_left_out_and_its_thread_lives_on() {
         let pool = pool(2, |passage| {
             assert_ne!(passage, "boom", "a made-up failure of the model");
             Some(1.0)
         });
-        let err = pool.score("q", &passages(&["a", "boom", "b"])).unwrap_err();
-        assert!(err.to_string().contains("stopped"), "{err}");
-        assert_eq!(
-            pool.score("q", &passages(&["a", "b"])).unwrap(),
-            [Some(1.0); 2]
+        // More panics than there are threads.
+        for _ in 0..3 {
+            let scores = pool.score("q", &passages(&["a", "boom", "b"])).unwrap();
+            assert_eq!(scores, [Some(1.0), None, Some(1.0)]);
+        }
+    }
+
+    #[test]
+    fn passages_no_thread_scored_are_an_error() {
+        let pool = pool(0, |_| Some(1.0));
+        assert!(pool.score("q", &passages(&["a"])).is_err());
+    }
+
+    #[test]
+    fn first_calls_at_once_load_once() {
+        let (held, loading) = (OnceLock::new(), Mutex::new(()));
+        let loads = AtomicUsize::new(0);
+        let start = Barrier::new(2);
+        thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    start.wait();
+                    once(&held, &loading, || {
+                        // Long enough for the other caller to get here if nothing stops it.
+                        thread::sleep(Duration::from_millis(200));
+                        Ok(loads.fetch_add(1, Ordering::Relaxed))
+                    })
+                    .unwrap();
+                });
+            }
+        });
+        assert_eq!(loads.into_inner(), 1);
+    }
+
+    #[test]
+    fn a_failed_load_is_tried_again() {
+        let (held, loading) = (OnceLock::new(), Mutex::new(()));
+        assert!(
+            once(&held, &loading, || Err::<u8, _>(anyhow::anyhow!(
+                "no model"
+            )))
+            .is_err()
         );
+        assert_eq!(*once(&held, &loading, || Ok(7u8)).unwrap(), 7);
+    }
+
+    #[test]
+    fn a_tokenizer_file_that_pads_does_not_pad_a_pair() {
+        let mut file: serde_json::Value = serde_json::from_slice(TOKENIZER).unwrap();
+        file["padding"] = serde_json::json!({
+            "strategy": { "Fixed": 64 },
+            "direction": "Right",
+            "pad_to_multiple_of": null,
+            "pad_id": 0,
+            "pad_type_id": 0,
+            "pad_token": "[PAD]"
+        });
+        let tokenizer = tokenizer(&serde_json::to_vec(&file).unwrap()).unwrap();
+        assert!(tokenizer.encode(("q", "a"), true).unwrap().len() < 64);
     }
 
     #[test]
@@ -377,7 +470,7 @@ mod tests {
     fn a_session_scores_on_the_thread_that_runs_it() {
         embed::runtime().expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
         let mut session = session(&PrepackedWeights::new()).unwrap();
-        let tokenizer = tokenizer().unwrap();
+        let tokenizer = tokenizer(TOKENIZER).unwrap();
         let long = "Prune the orchard in July, while the trees are dormant. ".repeat(60);
         let mut score = || {
             score_pair(

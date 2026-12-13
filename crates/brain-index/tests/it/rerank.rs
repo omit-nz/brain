@@ -76,6 +76,7 @@ fn brain_scores_each_pair_as_ll_core_does() {
 /// for, and a file that is not that copy is refused, never loaded.
 #[test]
 fn the_runtime_is_found_as_ll_core_finds_it() {
+    let named = std::env::var_os("ORT_DYLIB_PATH").expect("set ORT_DYLIB_PATH; CI does");
     let dir = tempfile::tempdir().unwrap();
     // Its name on macOS, Linux and Windows.
     for name in [
@@ -92,4 +93,8 @@ fn the_runtime_is_found_as_ll_core_finds_it() {
     }
     let err = format!("{:#}", rerank::local().err().unwrap());
     assert!(err.contains("SHA-256"), "{err}");
+    // A failed load is not kept: with the runtime back, the next call loads.
+    // SAFETY: as above, no other thread of this test reads the env now.
+    unsafe { std::env::set_var("ORT_DYLIB_PATH", named) };
+    rerank::local().expect("the next call loads");
 }
