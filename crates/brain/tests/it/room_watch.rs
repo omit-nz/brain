@@ -930,10 +930,10 @@ fn a_peek_takes_no_watch_from_another() {
 fn a_running_peek_gives_each_post_once() {
     let h = home();
     post(&h, "writer", "one");
-    post(&h, "writer", "[Heartbeat] alive");
+    post(&h, "writer", "[Keepalive] alive");
     let w = Watch::start(
         &h,
-        &["--as", "reader", "--peek", "--ignore", "[heartbeat]"],
+        &["--as", "reader", "--peek", "--ignore", "[keepalive]"],
         &[("BRAIN_TEST_REREAD_MS", "200")],
     );
     assert!(w.next(BOUND).unwrap().contains(">one</post>"));
@@ -995,7 +995,7 @@ fn a_watch_refused_for_one_room_takes_no_other() {
 #[test]
 fn an_ignored_post_is_not_given_and_counts_as_seen() {
     let h = home();
-    post(&h, "writer", "For reader: [Heartbeat] alive");
+    post(&h, "writer", "For reader: [Keepalive] alive");
     h.run(&[
         "--now",
         T,
@@ -1003,12 +1003,12 @@ fn an_ignored_post_is_not_given_and_counts_as_seen() {
         "post",
         "ping",
         "--title",
-        "[HEARTBEAT] ping",
+        "[KEEPALIVE] ping",
         "--as",
         "writer",
     ]);
     post(&h, "writer", "real work");
-    let got = once(&h, &["--as", "reader", "--ignore", "[heartbeat]"]);
+    let got = once(&h, &["--as", "reader", "--ignore", "[keepalive]"]);
     assert_eq!(got.len(), 1, "{got:?}");
     assert!(got[0].contains(">real work</post>"), "{got:?}");
     assert_eq!(asks_shown(&h), 0, "an ask never given was not shown");

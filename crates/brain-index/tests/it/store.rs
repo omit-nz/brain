@@ -2113,7 +2113,7 @@ fn lost_told_holds_for_seven_days() {
         "a.md",
         "---\nconfirmed: 2026-11-01\nreview: 2027-01-01\n---\nthe gate code\n",
     );
-    f.put("b.md", "---\nowner: robin\n---\nthe spare key\n");
+    f.put("b.md", "---\nowner: riley\n---\nthe spare key\n");
     f.put("c.md", "the kettle is fixed\n");
     f.put("d.md", "the kettle is broken\n");
     f.put("e.md", "the kettle is new\n");
@@ -2253,7 +2253,7 @@ fn broken_frontmatter_tells_the_record_no_owner() {
     let f = Fixture::new();
     let today = jiff::civil::date(2026, 11, 28);
     let open = |f: &Fixture| -> Vec<String> {
-        let notes = f.index().unconfirmed("robin", today, 10).unwrap();
+        let notes = f.index().unconfirmed("riley", today, 10).unwrap();
         notes.into_iter().map(|n| n.path).collect()
     };
     f.put("a.md", "---\ntitle: half typed\nthe gate code\n");
@@ -2262,7 +2262,7 @@ fn broken_frontmatter_tells_the_record_no_owner() {
     f.put("a.md", "---\ntitle: typed\n---\nthe gate code\n");
     pass(&f);
     assert_eq!(open(&f), ["a.md"], "the person's once mended");
-    f.put("b.md", "---\nowner: [robin, dana]\n---\nthe spare key\n");
+    f.put("b.md", "---\nowner: [riley, dana]\n---\nthe spare key\n");
     pass(&f);
     gone(&f, "a.md");
     gone(&f, "b.md");
@@ -3200,7 +3200,7 @@ fn opening_the_store_or_the_index_builds_no_due_index_and_waits_for_no_writer() 
     let f = Fixture::new();
     f.put(
         "a.md",
-        "---\nowner: robin\nreview: 2026-12-01\n---\nalpha\n",
+        "---\nowner: riley\nreview: 2026-12-01\n---\nalpha\n",
     );
     let mut idx = f.index();
     f.pass(&mut idx);
@@ -3220,24 +3220,24 @@ fn opening_the_store_or_the_index_builds_no_due_index_and_waits_for_no_writer() 
 fn due_and_written_since_answer_the_same_before_and_after_the_indexes_are_built() {
     let f = Fixture::new();
     let owned = |review: &str, date: &str| {
-        format!("---\nowner: robin\nreview: {review}\ndate: {date}\n---\nbody\n")
+        format!("---\nowner: riley\nreview: {review}\ndate: {date}\n---\nbody\n")
     };
     f.put("a.md", &owned("2026-12-01", "2026-12-01"));
     f.put("b.md", &owned("2026-12-01", "2026-12-02"));
     f.put("c.md", &owned("2026-11-01", "2026-11-05"));
     f.put("d.md", &owned("2027-01-01", "2026-10-01"));
-    f.put("e.md", "---\nowner: robin\ndate: 2026-12-03\n---\nbody\n");
+    f.put("e.md", "---\nowner: riley\ndate: 2026-12-03\n---\nbody\n");
     f.put("f.md", &owned("2026-11-02", "2026-12-04"));
     f.put("g.md", &owned("2026-11-03", "2026-12-05"));
     f.put("h.md", &owned("2026-11-04", "2026-12-06"));
     f.put("i.md", &owned("2026-11-04", "2026-12-07"));
-    f.put("l.md", "---\nowner: robin\ndate: 2026-12-10\n---\nbody\n");
+    f.put("l.md", "---\nowner: riley\ndate: 2026-12-10\n---\nbody\n");
     f.put("0-inbox/j.md", &owned("2026-11-01", "2026-12-08"));
     f.put("private/k.md", &owned("2026-11-01", "2026-12-08"));
     f.put("old.md", &owned("2026-11-06", "2026-12-09"));
     f.put(
         "new.md",
-        "---\nowner: robin\nsupersedes: old.md\n---\nlater\n",
+        "---\nowner: riley\nsupersedes: old.md\n---\nlater\n",
     );
     let mut idx = f.index();
     f.pass(&mut idx);
@@ -3261,14 +3261,14 @@ fn due_and_written_since_answer_the_same_before_and_after_the_indexes_are_built(
     let today = jiff::civil::date(2026, 12, 12);
     let answers = |idx: &Index| {
         let due = |by| {
-            idx.due("robin", by)
+            idx.due("riley", by)
                 .unwrap()
                 .into_iter()
                 .map(|d| (d.path, d.review.to_string()))
                 .collect::<Vec<_>>()
         };
         let written = |since| {
-            idx.written_since("robin", since, today)
+            idx.written_since("riley", since, today)
                 .unwrap()
                 .into_iter()
                 .map(|w| (w.path, w.said.to_string()))
@@ -3332,7 +3332,7 @@ fn the_due_indexes_leave_the_stores_schema_for_a_release_that_has_it_as_it_was()
     let f = Fixture::new();
     f.put(
         "a.md",
-        "---\nowner: robin\nreview: 2026-12-01\n---\nalpha\n",
+        "---\nowner: riley\nreview: 2026-12-01\n---\nalpha\n",
     );
     let mut idx = f.index();
     f.pass(&mut idx);

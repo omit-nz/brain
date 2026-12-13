@@ -844,7 +844,7 @@ fn bridge_places_a_terminal_by_a_room_line() {
     let local = jiff::Timestamp::from_second(T + 60)
         .unwrap()
         .to_zoned(jiff::tz::TimeZone::system());
-    let quote = format!("robin {}: yes, ship it.", local.strftime("%H:%M"));
+    let quote = format!("riley {}: yes, ship it.", local.strftime("%H:%M"));
     let room = |at: i64, text: &str| {
         let now = stamp(at);
         let args = [
@@ -855,7 +855,7 @@ fn bridge_places_a_terminal_by_a_room_line() {
             "--room",
             "lane-kiln",
             "--as",
-            "chief",
+            "manager",
             text,
         ];
         b.h.run(&args);
@@ -964,7 +964,7 @@ mod links {
         let b = Bridge::with(&[seg("one", "test.chat", "Acme", T, 60)]);
         let now = stamp(T);
         b.h.run(&[
-            "--now", &now, "room", "post", "--room", "real", "--as", "chief", "words",
+            "--now", &now, "room", "post", "--room", "real", "--as", "manager", "words",
         ]);
         let rooms = b.h.vault.path().join("rooms");
         symlink(rooms.join("real"), rooms.join("linked")).unwrap();
@@ -1149,7 +1149,7 @@ fn adding_a_client_reclaims_its_room_lines() {
     let local = jiff::Timestamp::from_second(T + 60)
         .unwrap()
         .to_zoned(jiff::tz::TimeZone::system());
-    let quote = format!("robin {}: yes, ship it.", local.strftime("%H:%M"));
+    let quote = format!("riley {}: yes, ship it.", local.strftime("%H:%M"));
     for (at, text) in [(T - 3_600, "client: c3"), (T + 200, quote.as_str())] {
         let now = stamp(at);
         b.h.run(&[
@@ -1160,7 +1160,7 @@ fn adding_a_client_reclaims_its_room_lines() {
             "--room",
             "lane-kiln",
             "--as",
-            "chief",
+            "manager",
             text,
         ]);
     }

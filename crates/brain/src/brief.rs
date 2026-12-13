@@ -370,7 +370,7 @@ mod tests {
         // Not yet made: the open says it is updating, and asking for the notice does not open it again.
         assert_eq!(
             opens(|| assert!(
-                first_call(&data, &vault, "robin", today, &[])
+                first_call(&data, &vault, "riley", today, &[])
                     .unwrap()
                     .is_none()
             )),
@@ -385,13 +385,13 @@ mod tests {
             .unwrap();
         assert_eq!(
             opens(|| {
-                let said = first_call(&data, &other, "robin", today, &[]).unwrap();
+                let said = first_call(&data, &other, "riley", today, &[]).unwrap();
                 assert_eq!(said.as_deref(), Some("doubt notice"));
             }),
             1
         );
         assert!(
-            first_call(&data, &other, "robin", today, &[])
+            first_call(&data, &other, "riley", today, &[])
                 .unwrap()
                 .is_none()
         );

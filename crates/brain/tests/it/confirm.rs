@@ -9,7 +9,7 @@ use super::mcp::Mcp;
 use super::{Home, changed_at, set_changed};
 
 const NOTE: &str = "3-permanent/a.md";
-const TEXT: &str = "---\nowner: robin\n---\negret nests\n";
+const TEXT: &str = "---\nowner: riley\n---\negret nests\n";
 const TODAY: &str = "2026-11-29T00:00:00Z";
 /// A hundred days on.
 const LATER: &str = "2027-03-09T00:00:00Z";
@@ -103,7 +103,7 @@ fn confirm_takes_a_bare_note() {
     let h = home(&[(NOTE, "egret nests\n")]);
     confirmed(&h, TODAY, NOTE);
     let after = read(&h, NOTE);
-    assert!(after.contains("owner: robin\n"), "{after}");
+    assert!(after.contains("owner: riley\n"), "{after}");
     assert!(after.ends_with("---\negret nests\n"), "{after}");
 }
 
@@ -113,7 +113,7 @@ fn confirm_refuses_what_is_not_the_persons_to_confirm() {
         ("3-permanent/theirs.md", "---\nowner: sam\n---\negret\n"),
         ("0-inbox/captured.md", TEXT),
         ("private/kept-apart.md", TEXT),
-        ("3-permanent/unclosed.md", "---\nowner: robin\negret\n"),
+        ("3-permanent/unclosed.md", "---\nowner: riley\negret\n"),
     ];
     let h = home(&notes);
     for (rel, _) in notes {
@@ -288,9 +288,9 @@ fn a_quoted_owner_is_the_same_person() {
     let notes = [
         (
             "3-permanent/double.md",
-            "---\nowner: \"robin\"\n---\negret\n",
+            "---\nowner: \"riley\"\n---\negret\n",
         ),
-        ("3-permanent/single.md", "---\nowner: 'robin'\n---\negret\n"),
+        ("3-permanent/single.md", "---\nowner: 'riley'\n---\negret\n"),
     ];
     let h = home(&notes);
     for (rel, _) in notes {
@@ -310,7 +310,7 @@ fn an_owner_of_nothing_is_nobody() {
     let h = home(&notes);
     for (rel, _) in notes {
         confirmed(&h, TODAY, rel);
-        assert!(read(&h, rel).contains("owner: robin\n"), "{rel}");
+        assert!(read(&h, rel).contains("owner: riley\n"), "{rel}");
     }
 }
 

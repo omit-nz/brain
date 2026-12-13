@@ -14,12 +14,12 @@ use super::mcp::{Mcp, indexed};
 
 const ID: &str = "0195f2e0-0000-7000-8000-000000000001";
 
-/// One note of robin's, due, whose body and title appear in no question asked of it.
+/// One note of riley's, due, whose body and title appear in no question asked of it.
 fn one_note() -> Home {
     indexed(&[(
         "plan.md",
         &format!(
-            "---\nid: {ID}\ntitle: Perihelion plan\nowner: robin\nreview: 2020-01-01\n---\nzanzibar \
+            "---\nid: {ID}\ntitle: Perihelion plan\nowner: riley\nreview: 2020-01-01\n---\nzanzibar \
              quokka waters the orchard\n"
         ),
     )])
@@ -440,11 +440,11 @@ fn a_failed_call_and_two_notes_print_as_such() {
     let h = indexed(&[
         (
             "a.md",
-            "---\nid: 0195f2e0-0000-7000-8000-00000000000a\nowner: robin\nreview: 2020-01-01\n---\nx\n",
+            "---\nid: 0195f2e0-0000-7000-8000-00000000000a\nowner: riley\nreview: 2020-01-01\n---\nx\n",
         ),
         (
             "b.md",
-            "---\nid: 0195f2e0-0000-7000-8000-00000000000b\nowner: robin\nreview: 2020-01-01\n---\ny\n",
+            "---\nid: 0195f2e0-0000-7000-8000-00000000000b\nowner: riley\nreview: 2020-01-01\n---\ny\n",
         ),
     ]);
     let mut m = Mcp::start(&h);
@@ -550,7 +550,7 @@ fn a_note_listed_as_left_open_takes_its_calls_with_it() {
     let today = SystemClock.today();
     let h = indexed(&[(
         "open.md",
-        &format!("---\nid: {ID}\nowner: robin\ndate: {today}\n---\n## Open\n"),
+        &format!("---\nid: {ID}\nowner: riley\ndate: {today}\n---\n## Open\n"),
     )]);
     let mut m = Mcp::start(&h);
     m.text("due", json!({}));
@@ -568,7 +568,7 @@ fn a_note_named_twice_in_one_reply_is_one_note() {
     let today = SystemClock.today();
     let h = indexed(&[(
         "open.md",
-        &format!("---\nid: {ID}\nowner: robin\ndate: {today}\nreview: {today}\n---\n## Open\n"),
+        &format!("---\nid: {ID}\nowner: riley\ndate: {today}\nreview: {today}\n---\n## Open\n"),
     )]);
     let mut m = Mcp::start(&h);
     let (said, _) = m.text("due", json!({}));

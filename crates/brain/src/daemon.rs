@@ -1236,7 +1236,7 @@ mod tests {
         let old = root.join("old");
         put(&old, "a.md");
         let dirs = Dirs::from_home(&root.join("home"));
-        Config::update(&dirs, |_| Ok(Config::new(old.clone(), "robin".into()))).unwrap();
+        Config::update(&dirs, |_| Ok(Config::new(old.clone(), "riley".into()))).unwrap();
         let vault = Vault::open(&old).unwrap();
         let now = SystemClock.now();
         writer_index(&dirs, &vault, now)

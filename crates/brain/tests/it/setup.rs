@@ -617,7 +617,7 @@ fn every_no_to_auto_memory_is_recorded() {
         h.run(&[
             "init",
             "--me",
-            "robin",
+            "riley",
             "--vault",
             vault_of(&h).to_str().unwrap(),
         ]);
@@ -1129,7 +1129,7 @@ fn tree(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
 /// `brain init` over `vault`, run from `cwd`; `None` leaves `--vault` off.
 fn init(h: &Home, cwd: &Path, vault: Option<&Path>) -> Output {
     let mut c = h.command();
-    c.current_dir(cwd).args(["init", "--me", "robin"]);
+    c.current_dir(cwd).args(["init", "--me", "riley"]);
     if let Some(vault) = vault {
         c.arg("--vault").arg(vault);
     }

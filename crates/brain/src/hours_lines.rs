@@ -146,7 +146,7 @@ mod tests {
         }
 
         fn post(&self, room: &str, time: &str, text: &str) {
-            room::write(&self.vault, room, "chief", at(time), text, None, &[]).unwrap();
+            room::write(&self.vault, room, "manager", at(time), text, None, &[]).unwrap();
         }
 
         /// One pass over the terminal segment: what it wrote, and the client its span was
@@ -216,7 +216,7 @@ mod tests {
         h.post(
             "squads",
             "09:20",
-            "From the chief, Ana 09:13: the Acme invoice goes out.",
+            "From the manager, Ana 09:13: the Acme invoice goes out.",
         );
         assert_eq!(h.pass(), (PLACED, Some("a".into())));
     }

@@ -860,21 +860,21 @@ fn opening_an_existing_store_from_a_newer_brain_is_refused() {
 
 #[test]
 fn a_project_is_named_as_claude_code_names_it() {
-    // Pairs read off real project folders, 10 Dec 2026.
+    // Folder names as Claude Code writes them.
     for (folder, name) in [
         (
-            "/private/tmp/ll-probe.T4KmMm",
-            "-private-tmp-ll-probe-T4KmMm",
+            "/private/tmp/kiln-probe.Ab1Cd2",
+            "-private-tmp-kiln-probe-Ab1Cd2",
         ),
         (
-            "/private/tmp/ios-app-evals/iteration-4/_grade/f4d30cc6",
-            "-private-tmp-ios-app-evals-iteration-4--grade-f4d30cc6",
+            "/private/tmp/glaze-tests/round-4/_mark/0a1b2c3d",
+            "-private-tmp-glaze-tests-round-4--mark-0a1b2c3d",
         ),
         (
-            "/Users/a/Downloads/Claude Data Dec 30 2025/r2",
-            "-Users-a-Downloads-Claude-Data-Dec-30-2025-r2",
+            "/Users/a/Downloads/Kiln Logs Jan 5 2024/r2",
+            "-Users-a-Downloads-Kiln-Logs-Jan-5-2024-r2",
         ),
-        ("/Users/a/.config/rex", "-Users-a--config-rex"),
+        ("/Users/a/.config/glaze", "-Users-a--config-glaze"),
         // A folder typed with a trailing separator names the same project.
         ("/work/kiln/", "-work-kiln"),
         // The root keeps its separator: Claude Code names its project `-`.

@@ -358,7 +358,7 @@ fn import_old_keeps_the_persons_own_list() {
     let mut index = old_index("noAi");
     index["noAi"] = json!([
         {"companyId": "mine", "name": "Mine", "domains": ["mine.example.test"],
-         "contactNames": ["Robin Example"], "contactEmails": []},
+         "contactNames": ["Riley Example"], "contactEmails": []},
         {"companyId": "c8", "name": "Elsewhere", "domains": ["elsewhere.example.test"],
          "contactNames": [], "contactEmails": []},
     ]);

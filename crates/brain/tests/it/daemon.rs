@@ -272,7 +272,7 @@ fn the_daemon_catches_up_after_a_burst_an_atomic_save_and_a_folder_rename() {
     fresh.run(&[
         "init",
         "--me",
-        "robin",
+        "riley",
         "--vault",
         h.vault.path().to_str().unwrap(),
     ]);
@@ -1362,7 +1362,7 @@ fn a_removed_note_leaves_the_traces_while_the_daemon_runs() {
     h.init();
     h.put(
         "due.md",
-        "---\nid: 0195f2e0-0000-7000-8000-000000000001\nowner: robin\nreview: 2020-01-01\n---\nbody\n",
+        "---\nid: 0195f2e0-0000-7000-8000-000000000001\nowner: riley\nreview: 2020-01-01\n---\nbody\n",
     );
     let d = Daemon::start(&h);
     wait_for_notes(&h, &d, 1);
@@ -1416,7 +1416,7 @@ fn a_purge_is_done_once_and_later_traces_stay() {
         let h = Home::new();
         h.init();
         let due =
-            "---\nid: 0195f2e0-0000-7000-8000-000000000001\nowner: robin\nreview: 2020-01-01\n";
+            "---\nid: 0195f2e0-0000-7000-8000-000000000001\nowner: riley\nreview: 2020-01-01\n";
         let shared = format!("{due}---\nbody\n");
         h.put("due.md", &shared);
         let d = Daemon::start(&h);
@@ -1497,7 +1497,7 @@ fn a_running_daemon_follows_a_new_vault() {
     h.run(&[
         "init",
         "--me",
-        "robin",
+        "riley",
         "--vault",
         next.path().to_str().unwrap(),
     ]);
