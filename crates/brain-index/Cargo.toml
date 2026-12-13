@@ -24,6 +24,9 @@ unicode-normalization = "0.1"
 tokenizers.workspace = true
 uuid.workspace = true
 
+[build-dependencies]
+sha2.workspace = true
+
 [dev-dependencies]
 cpu-time = "1"
 ll-core.workspace = true

@@ -746,6 +746,37 @@ fn model_doors(sources: &[Source]) -> Vec<String> {
     out
 }
 
+/// brain scores pairs with its own reranker, so no source reaches ll-core's, by its path or in a
+/// `use` group: that one runs a pair at a time on one session, and calling it would compile the
+/// model in a second time.
+fn ll_reranks(sources: &[Source]) -> Vec<String> {
+    let in_a_group = |text: &str| {
+        text.split("ll_core::{")
+            .skip(1)
+            .any(|rest| rest.split(';').next().is_some_and(|g| g.contains("rerank")))
+    };
+    sources
+        .iter()
+        .filter(|s| s.text.contains("ll_core::rerank") || in_a_group(&s.text))
+        .map(|s| s.path.clone())
+        .collect()
+}
+
+#[test]
+fn no_source_reaches_ll_cores_reranker() {
+    assert_eq!(ll_reranks(&repo_sources()), Vec::<String>::new());
+    let planted = |text| [src("brain-index", "crates/brain-index/src/a.rs", text)];
+    for reaching in [
+        "use ll_core::rerank::rerank;",
+        "let r = ll_core::rerank::rerank(q, &docs, 1);",
+        "use ll_core::{\n    embed::EmbeddingProvider,\n    rerank::rerank,\n};",
+    ] {
+        assert_eq!(ll_reranks(&planted(reaching)).len(), 1, "{reaching}");
+    }
+    let fine = "use ll_core::{embed::EmbeddingProvider, scoring};\nuse crate::rerank;";
+    assert_eq!(ll_reranks(&planted(fine)), Vec::<String>::new());
+}
+
 /// Crates that speak HTTP as a client.
 const HTTP_CLIENTS: [&str; 8] = [
     "reqwest",

@@ -70,6 +70,9 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
     Ok(ort)
 }
 
+/// The model that embeds, and the bytes ll-core pins for it.
+pub const EMBED_MODEL_FINGERPRINT: &str = "bge-small-en-v1.5:int8:6c9c6101";
+
 /// The bge-small provider over the ONNX Runtime brain ships. A debug build given
 /// `BRAIN_TEST_EMBEDDER` gets the hash embedder instead, so a test can drive the commands that
 /// embed without a model download, and one that always fails when it says `fails`; release builds

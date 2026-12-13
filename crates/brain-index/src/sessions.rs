@@ -10,11 +10,11 @@ use brain_note::holds_secret;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
-use ll_core::rerank::rerank;
 use ll_core::scoring::fts_escape_or;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub use crate::db::Newer;
+use crate::rerank::{self, Reranker, best_first};
 use crate::search::passage;
 use crate::search::{every_word, is_topic};
 use crate::{RERANK_FLOOR, db};
@@ -404,15 +404,11 @@ impl Sessions {
             hits.push(hit);
         }
         if judge && !hits.is_empty() {
-            let docs: Vec<(String, String)> = hits
+            let docs: Vec<String> = hits
                 .iter()
-                .enumerate()
-                .map(|(i, h)| {
-                    let title = h.title.as_deref().unwrap_or_default();
-                    (i.to_string(), passage(title, &h.text))
-                })
+                .map(|h| passage(h.title.as_deref().unwrap_or_default(), &h.text))
                 .collect();
-            let order = rerank(query, &docs, docs.len());
+            let order = best_first(rerank::local()?.score(query, &docs)?);
             let holding = match every_word(query).filter(|_| is_topic(query)) {
                 Some(every) => self
                     .conn
@@ -426,10 +422,10 @@ impl Sessions {
                 let mut found: Vec<Option<Hit>> = hits.into_iter().map(Some).collect();
                 hits = order
                     .iter()
-                    .filter(|r| r.score >= RERANK_FLOOR || holding.contains(&ids[r.index]))
-                    .filter_map(|r| {
-                        found[r.index].take().map(|mut h| {
-                            h.score = Some(r.score as f32);
+                    .filter(|&&(at, score)| score >= RERANK_FLOOR || holding.contains(&ids[at]))
+                    .filter_map(|&(at, score)| {
+                        found[at].take().map(|mut h| {
+                            h.score = Some(score as f32);
                             h
                         })
                     })
