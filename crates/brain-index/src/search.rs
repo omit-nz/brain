@@ -9,7 +9,6 @@ use anyhow::Context;
 use brain_note::{Disclosure, Kind, Place, is_post};
 use jiff::civil::Date;
 use ll_core::embed::EmbeddingProvider;
-use ll_core::rerank::rerank;
 use ll_core::scoring::{
     FtsConfig, FusionWeights, add_weighted_rrf, dot_product, fts_escape_or, try_fts_bm25_query,
 };
@@ -20,6 +19,7 @@ use crate::embed::{RECIPE, read_part};
 use crate::links::Links;
 use crate::recent::{self, Named};
 use crate::reindex::sha256;
+use crate::rerank::{self, Reranker, best_first};
 use crate::sharing;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,19 +155,19 @@ fn stands(score: f64, holds_topic: bool) -> bool {
 /// on the query and, when it asks for the latest, on the topic cut out of it. Needs ONNX Runtime;
 /// a model that scores nothing answers nothing.
 pub fn answers(query: &str, title: &str, body: &str) -> anyhow::Result<bool> {
-    let doc = [(String::new(), passage(title, body))];
+    let doc = [passage(title, body)];
     // Decided on what the person typed, as a search decides it.
     let short = is_topic(query);
     let topic = recent::latest(query).flatten();
     for text in std::iter::once(query).chain(topic.as_deref()) {
-        let Some(judged) = rerank(text, &doc, 1).into_iter().next() else {
+        let Some(score) = rerank::local()?.score(text, &doc)?[0] else {
             continue;
         };
         let holds = match every_word(text).filter(|_| short) {
             Some(every) => holds_alone(&every, title, body)?,
             None => false,
         };
-        if stands(judged.score, holds) {
+        if stands(score, holds) {
             return Ok(true);
         }
     }
@@ -226,28 +226,29 @@ impl Scores {
 
     /// The place and score of each of `docs` against `text`, best first. Only a pair not held goes
     /// to the model; one it fails on is left out and not held.
-    fn ranked(&mut self, text: &str, docs: &[(String, String)]) -> Vec<(usize, f64)> {
+    fn ranked(
+        &mut self,
+        model: &dyn Reranker,
+        text: &str,
+        docs: &[String],
+    ) -> anyhow::Result<Vec<(usize, f64)>> {
         let asked = sha256(text);
-        let keys: Vec<Pair> = docs.iter().map(|(_, doc)| (asked, sha256(doc))).collect();
+        let keys: Vec<Pair> = docs.iter().map(|doc| (asked, sha256(doc))).collect();
         let new: Vec<usize> = (0..docs.len())
             .filter(|&i| !self.held.contains_key(&keys[i]))
             .collect();
-        let unscored: Vec<(String, String)> = new.iter().map(|&i| docs[i].clone()).collect();
-        for r in rerank(text, &unscored, unscored.len()) {
-            self.held.insert(keys[new[r.index]], (r.score, false));
+        let unscored: Vec<String> = new.iter().map(|&i| docs[i].clone()).collect();
+        let scores = model.score(text, &unscored)?;
+        for (i, score) in new.into_iter().zip(scores) {
+            let Some(score) = score else { continue };
+            self.held.insert(keys[i], (score, false));
             self.scored += 1;
         }
-        let mut order: Vec<(usize, f64)> = keys
-            .iter()
-            .enumerate()
-            .filter_map(|(i, key)| {
-                let (score, asked) = self.held.get_mut(key)?;
-                *asked = true;
-                Some((i, *score))
-            })
-            .collect();
-        order.sort_by(|a, b| b.1.total_cmp(&a.1));
-        order
+        Ok(best_first(keys.iter().map(|key| {
+            let (score, asked) = self.held.get_mut(key)?;
+            *asked = true;
+            Some(*score)
+        })))
     }
 }
 
@@ -481,18 +482,15 @@ impl Index {
                     pool.extend(self.hit(items, path.clone(), 0.0, q)?);
                 }
             }
-            let docs: Vec<(String, String)> = pool
-                .iter()
-                .map(|h| (h.path.clone(), passage(&h.title, &h.body)))
-                .collect();
-            let order = scores.ranked(text, &docs);
+            let docs: Vec<String> = pool.iter().map(|h| passage(&h.title, &h.body)).collect();
+            let order = scores.ranked(rerank::local()?, text, &docs)?;
             let holding = if short {
                 self.holding_all(text, config)?
             } else {
                 HashSet::new()
             };
-            // A cross-encoder that scored nothing (its model would not load) leaves the fused
-            // order, judged by words as an unreranked search is.
+            // A cross-encoder that scored nothing leaves the fused order, judged by words as an
+            // unreranked search is.
             if pool.is_empty() || !order.is_empty() {
                 judged = pool.iter().map(|h| h.path.clone()).collect();
                 let mut head: Vec<Option<Hit>> = pool.into_iter().map(Some).collect();
@@ -774,6 +772,31 @@ mod tests {
     }
 
     use super::*;
+
+    /// Scores a passage by the number it holds, and fails on one that holds none.
+    struct Numbered;
+
+    impl Reranker for Numbered {
+        fn score(&self, _: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+            Ok(passages.iter().map(|p| p.parse().ok()).collect())
+        }
+
+        fn fingerprint(&self) -> &str {
+            "numbered"
+        }
+    }
+
+    #[test]
+    fn a_pair_the_model_fails_on_is_left_out_and_asked_again() {
+        let docs = ["1", "no score", "2"].map(String::from);
+        let mut scores = Scores::default();
+        for _ in 0..2 {
+            let order = scores.ranked(&Numbered, "q", &docs).unwrap();
+            assert_eq!(order, [(2, 2.0), (0, 1.0)]);
+        }
+        assert_eq!(scores.pairs_scored(), 2);
+        assert_eq!(scores.held.len(), 2);
+    }
 
     #[test]
     fn notes_the_rankings_score_the_same_go_by_path() {

@@ -1,0 +1,200 @@
+use std::io::{Cursor, Write};
+use std::path::Path;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use brain_platform::ipc::{
+    ConnectError, MAX_FRAME_BYTES, Server, connect, read_frame, write_frame,
+};
+
+const CONNECT: Duration = Duration::from_millis(20);
+const IO: Duration = Duration::from_secs(5);
+
+/// Answers each client with what it sent, until the server drops.
+fn echo(dir: &Path) -> Arc<Server> {
+    let server = Arc::new(Server::bind(dir).unwrap());
+    let accepting = Arc::clone(&server);
+    thread::spawn(move || {
+        while let Ok(mut stream) = accepting.accept() {
+            thread::spawn(move || {
+                while let Ok(frame) = read_frame(&mut stream) {
+                    if write_frame(&mut stream, &frame).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    server
+}
+
+#[test]
+fn clients_at_once_each_get_their_own_message_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let _server = echo(dir.path());
+    let clients: Vec<_> = (0..8)
+        .map(|n| {
+            let dir = dir.path().to_path_buf();
+            thread::spawn(move || {
+                let mut stream = connect(&dir, Duration::from_secs(2), IO).unwrap();
+                for round in 0..20 {
+                    let message = format!("client {n} round {round}").repeat(round + 1);
+                    write_frame(&mut stream, message.as_bytes()).unwrap();
+                    assert_eq!(read_frame(&mut stream).unwrap(), message.as_bytes());
+                }
+            })
+        })
+        .collect();
+    for client in clients {
+        client.join().unwrap();
+    }
+}
+
+#[test]
+fn no_server_is_not_running_and_quickly() {
+    let dir = tempfile::tempdir().unwrap();
+    let started = Instant::now();
+    let err = connect(dir.path(), CONNECT, IO).err().unwrap();
+    assert!(matches!(err, ConnectError::NotFound), "{err:?}");
+    assert!(started.elapsed() < CONNECT, "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_dropped_server_is_not_running() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(Server::bind(dir.path()).unwrap());
+    let err = connect(dir.path(), CONNECT, IO).err().unwrap();
+    assert!(matches!(err, ConnectError::NotFound), "{err:?}");
+}
+
+#[test]
+fn a_frame_past_the_cap_is_refused_both_ways_before_it_is_allocated() {
+    let too_big = vec![0u8; MAX_FRAME_BYTES + 1];
+    let mut sink = Vec::new();
+    assert!(write_frame(&mut sink, &too_big).is_err());
+    assert!(sink.is_empty());
+
+    // A length of almost 4 GiB with nothing behind it.
+    let claim = u32::MAX.to_le_bytes();
+    let err = read_frame(&mut Cursor::new(claim)).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+    // The most that is allowed round-trips.
+    let mut wire = Vec::new();
+    write_frame(&mut wire, &too_big[..MAX_FRAME_BYTES]).unwrap();
+    assert_eq!(
+        read_frame(&mut Cursor::new(wire)).unwrap().len(),
+        MAX_FRAME_BYTES
+    );
+}
+
+#[test]
+fn a_frame_cut_short_is_an_error_not_a_short_message() {
+    let mut wire = Vec::new();
+    write_frame(&mut wire, b"whole message").unwrap();
+    wire.truncate(wire.len() - 1);
+    let err = read_frame(&mut Cursor::new(wire)).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+}
+
+#[test]
+fn a_server_refuses_an_oversized_frame_from_a_client_and_stays_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let _server = echo(dir.path());
+    let mut stream = connect(dir.path(), Duration::from_secs(2), IO).unwrap();
+    stream.write_all(&u32::MAX.to_le_bytes()).unwrap();
+    // The echo thread read the bad length and hung up.
+    assert!(read_frame(&mut stream).is_err());
+    let mut again = connect(dir.path(), Duration::from_secs(2), IO).unwrap();
+    write_frame(&mut again, b"still here").unwrap();
+    assert_eq!(read_frame(&mut again).unwrap(), b"still here");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_socket_is_for_its_owner_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let _server = Server::bind(dir.path()).unwrap();
+    let mode = std::fs::metadata(dir.path().join("infer.sock"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[cfg(unix)]
+fn sockets_in_tmp() -> Vec<std::path::PathBuf> {
+    std::fs::read_dir("/tmp")
+        .unwrap()
+        .flatten()
+        .map(|e| e.path().join("infer.sock"))
+        .filter(|p| p.exists())
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_data_folder_too_deep_for_a_socket_path_still_serves() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let deep = root.path().join("a".repeat(60)).join("b".repeat(60));
+    std::fs::create_dir_all(&deep).unwrap();
+    assert!(deep.join("infer.sock").as_os_str().len() > 104);
+
+    let before = sockets_in_tmp();
+    let server = Server::bind(&deep).unwrap();
+    let (done, hold) = std::sync::mpsc::channel::<()>();
+    let serving = thread::spawn(move || {
+        let mut stream = server.accept().unwrap();
+        let frame = read_frame(&mut stream).unwrap();
+        write_frame(&mut stream, &frame).unwrap();
+        let _ = hold.recv();
+    });
+    assert!(!deep.join("infer.sock").exists());
+    let mut stream = connect(&deep, Duration::from_secs(2), IO).unwrap();
+    write_frame(&mut stream, b"far down").unwrap();
+    assert_eq!(read_frame(&mut stream).unwrap(), b"far down");
+
+    let private: Vec<_> = sockets_in_tmp()
+        .into_iter()
+        .filter(|p| !before.contains(p))
+        .collect();
+    assert_eq!(private.len(), 1, "{private:?}");
+    let folder = private[0].parent().unwrap();
+    assert_eq!(
+        std::fs::metadata(folder).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    // The thread owned the server, so its end is the server dropping.
+    drop(done);
+    serving.join().unwrap();
+    assert!(!folder.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_server_replaces_a_socket_a_dead_one_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = Server::bind(dir.path()).unwrap();
+    // A crash leaves the file; forget the server so its drop does not clean up.
+    std::mem::forget(first);
+    let _second = echo(dir.path());
+    let mut stream = connect(dir.path(), Duration::from_secs(2), IO).unwrap();
+    write_frame(&mut stream, b"hello").unwrap();
+    assert_eq!(read_frame(&mut stream).unwrap(), b"hello");
+}
+
+#[cfg(windows)]
+#[test]
+fn the_pipe_is_up_before_the_first_client_and_serves_clients_in_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let _server = echo(dir.path());
+    for round in 0..5 {
+        let mut stream = connect(dir.path(), Duration::from_secs(2), IO).unwrap();
+        let message = format!("round {round}");
+        write_frame(&mut stream, message.as_bytes()).unwrap();
+        assert_eq!(read_frame(&mut stream).unwrap(), message.as_bytes());
+    }
+}
