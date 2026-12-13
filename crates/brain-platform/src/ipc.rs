@@ -235,7 +235,9 @@ mod sys {
         let deadline = Instant::now() + timeout;
         match rustix::net::connect(&fd, &addr) {
             Ok(()) => {}
-            Err(Errno::INPROGRESS | Errno::AGAIN) => {
+            // A full backlog: something listens and is not taking connections.
+            Err(Errno::AGAIN) => return Err(ConnectError::Timeout),
+            Err(Errno::INPROGRESS) => {
                 loop {
                     let left = deadline.saturating_duration_since(Instant::now());
                     let mut fds = [PollFd::new(&fd, PollFlags::OUT)];
