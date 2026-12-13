@@ -65,7 +65,7 @@ pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Re
         "codex mcp add failed ({status}); brain is not connected to Codex now, so run brain connect codex again"
     );
     codex_hooks(&exe).context(
-        "Codex can search your brain, but the hooks are not connected; put right what is said above, then run brain connect codex again",
+        "Codex can search your brain, but the hooks are not connected; once the cause that follows is put right, run brain connect codex again",
     )?;
     println!("Codex can now search your brain; start a new session.");
     Ok(())
@@ -190,7 +190,13 @@ fn is_brains(found: &str, ours: &str) -> bool {
                 }
                 inner
             }
-            _ if program.contains(char::is_whitespace) => return None,
+            // A bare program is a path: anything the shell would act on is the person's own.
+            _ if !program
+                .chars()
+                .all(|c| c.is_alphanumeric() || "/\\._-:+@".contains(c)) =>
+            {
+                return None;
+            }
             _ => program,
         };
         let name = bare.rsplit(['/', '\\']).next()?;

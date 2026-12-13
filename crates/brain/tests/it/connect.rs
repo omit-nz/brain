@@ -827,6 +827,10 @@ fn connect_codex_keeps_a_command_that_only_mentions_brain_and_replaces_one_that_
         "'/usr/bin/env' '/x/brain' hook prompt",
         "\"/usr/bin/nice\" \"/x/brain\" hook prompt",
         "'/opt/x/run' 'FOO=1' '/x/brain' hook prompt",
+        "cleanup;/x/brain hook prompt",
+        "a&&/x/brain hook prompt",
+        "x|/x/brain hook prompt",
+        "$(x)/brain hook prompt",
     ];
     let theirs: Vec<Value> = mine
         .iter()
@@ -921,6 +925,7 @@ fn connect_codex_leaves_a_codex_home_that_is_a_link_alone() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(String::from_utf8_lossy(&out.stdout).contains(CODEX_CAN));
     assert_eq!(fs::read_dir(real.path()).unwrap().count(), 0);
+    assert!(stderr(&out).contains(&format!("{} is a link", link.display())));
 }
 
 #[test]
@@ -951,7 +956,8 @@ fn connect_codex_leaves_a_linked_hooks_file_alone() {
     let (out, _) = connect_codex_hooks(&h, codex.path());
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(fs::read_to_string(&target).unwrap(), "{}");
-    assert!(stderr(&out).contains("is a link"));
+    let link = codex.path().join("hooks.json");
+    assert!(stderr(&out).contains(&format!("{} is a link", link.display())));
 }
 
 #[test]
@@ -962,11 +968,9 @@ fn connect_codex_stops_before_hooks_when_the_installed_brain_has_none() {
     let codex = tempfile::tempdir().unwrap();
     let (out, file) = connect_codex_hooks(&h, codex.path());
     assert!(!out.status.success());
-    assert!(
-        stderr(&out).contains("brain update first"),
-        "{}",
-        stderr(&out)
-    );
+    let said = stderr(&out);
+    assert!(said.contains("hooks are not connected"), "{said}");
+    assert!(said.contains("brain update first"), "{said}");
     assert!(file.is_none());
 }
 
