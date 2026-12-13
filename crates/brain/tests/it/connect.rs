@@ -813,6 +813,106 @@ fn connect_codex_leaves_a_hooks_file_it_cannot_read_and_still_registers_the_serv
 }
 
 #[test]
+fn connect_codex_keeps_a_command_that_only_mentions_brain_and_replaces_one_that_is_brains() {
+    let h = Home::new();
+    let exe = install(&h);
+    let codex = tempfile::tempdir().unwrap();
+    let mine = [
+        "BRAIN_HOME=/work/kiln '/opt/kiln/brain' hook prompt",
+        "nice /opt/kiln/brain hook prompt",
+        "echo /x/brain hook prompt",
+        "'/x/brain' hook prompt --extra",
+        "'/x/mybrain' hook prompt",
+        "'/x/brain-v2' hook prompt",
+    ];
+    let theirs: Vec<Value> = mine
+        .iter()
+        .map(|c| json!({"type": "command", "command": c, "timeout": 9}))
+        .collect();
+    let brains = [
+        "'/x/a b/brain' hook prompt || true",
+        "\"C:\\Apps\\brain.exe\" hook prompt",
+        "/usr/bin/brain hook prompt",
+    ];
+    let mut list: Vec<Value> = theirs.iter().map(|t| json!({"hooks": [t]})).collect();
+    list.extend(
+        brains
+            .iter()
+            .map(|c| json!({"hooks": [{"type": "command", "command": c}]})),
+    );
+    let before = json!({"hooks": {"UserPromptSubmit": list, "Stop": [{"hooks": []}]}});
+    fs::write(codex.path().join("hooks.json"), before.to_string()).unwrap();
+    let (out, file) = connect_codex_hooks(&h, codex.path());
+    assert!(out.status.success(), "{}", stderr(&out));
+    let file = file.unwrap();
+    let after = entries(&file, "UserPromptSubmit");
+    let commands: Vec<&str> = after
+        .iter()
+        .map(|e| e["hooks"][0]["command"].as_str().unwrap())
+        .collect();
+    let mut want: Vec<String> = mine.iter().map(|c| c.to_string()).collect();
+    want.push(hook_command(&exe, "prompt"));
+    assert_eq!(commands, want, "{file}");
+    assert_eq!(entries(&file, "Stop"), vec![json!({"hooks": []})]);
+}
+
+#[test]
+fn connect_codex_reads_a_hooks_file_that_opens_with_a_byte_order_mark() {
+    let h = Home::new();
+    let exe = install(&h);
+    let codex = tempfile::tempdir().unwrap();
+    fs::write(
+        codex.path().join("hooks.json"),
+        "\u{feff}{\"hooks\": {\"Stop\": [{\"hooks\": []}]}}",
+    )
+    .unwrap();
+    let (out, file) = connect_codex_hooks(&h, codex.path());
+    assert!(out.status.success(), "{}", stderr(&out));
+    let file = file.unwrap();
+    assert_eq!(
+        entries(&file, "UserPromptSubmit")[0]["hooks"][0]["command"],
+        hook_command(&exe, "prompt")
+    );
+}
+
+/// What cannot be read or written as Codex's hooks leaves the server connected and exits 0.
+#[test]
+fn connect_codex_leaves_hooks_alone_it_cannot_open_and_says_the_server_is_connected() {
+    let h = Home::new();
+    install(&h);
+    let codex = tempfile::tempdir().unwrap();
+    fs::write(codex.path().join("hooks.json"), [0xff, 0xfe, 0x00]).unwrap();
+    let (out, _) = connect_codex_hooks(&h, codex.path());
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains(CODEX_CAN));
+    assert_eq!(
+        fs::read(codex.path().join("hooks.json")).unwrap(),
+        [0xff, 0xfe, 0x00]
+    );
+
+    let codex = tempfile::tempdir().unwrap();
+    fs::create_dir(codex.path().join("hooks.json")).unwrap();
+    let (out, _) = connect_codex_hooks(&h, codex.path());
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains(CODEX_CAN));
+}
+
+#[cfg(unix)]
+#[test]
+fn connect_codex_leaves_a_codex_home_that_is_a_link_alone() {
+    let h = Home::new();
+    install(&h);
+    let real = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let link = parent.path().join("codex");
+    std::os::unix::fs::symlink(real.path(), &link).unwrap();
+    let (out, _) = connect_codex_hooks(&h, &link);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains(CODEX_CAN));
+    assert_eq!(fs::read_dir(real.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn connect_codex_uses_dot_codex_in_the_home_when_codex_home_is_unset() {
     let h = Home::new();
     let exe = install(&h);

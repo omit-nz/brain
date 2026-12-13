@@ -8,7 +8,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use anyhow::Context;
 use brain::update;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, create_dir_private, is_folder, write_atomic};
+use brain_platform::fs::{Privacy, create_dir_private, is_folder, is_link, write_atomic};
 use brain_platform::service;
 
 use crate::config::Config;
@@ -64,7 +64,9 @@ pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Re
         status.success(),
         "codex mcp add failed ({status}); brain is not connected to Codex now, so run brain connect codex again"
     );
-    codex_hooks(&exe)?;
+    codex_hooks(&exe).context(
+        "Codex can search your brain, but the hooks are not connected; run brain connect codex again",
+    )?;
     println!("Codex can now search your brain; start a new session.");
     Ok(())
 }
@@ -90,21 +92,23 @@ fn codex_hooks(exe: &Path) -> anyhow::Result<()> {
             .join(".codex"),
     };
     let file = home.join("hooks.json");
-    let kept = match std::fs::symlink_metadata(&file) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            eprintln!("{} is a link, so brain left it alone.", file.display());
-            return Ok(());
-        }
-        Ok(_) => Some(std::fs::read_to_string(&file)?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
-    };
-    let Some(merged) = merge_codex_hooks(kept.as_deref(), &start, &prompt) else {
+    let alone = |why: &str| {
         eprintln!(
-            "{} is not a hooks file brain can read, so brain left it alone and Codex runs none of brain's hooks.",
+            "{} {why}, so brain left it alone and Codex runs none of brain's hooks.",
             file.display()
         );
-        return Ok(());
+        Ok(())
+    };
+    if is_link(&home) || is_link(&file) {
+        return alone("is a link");
+    }
+    let kept = match std::fs::read_to_string(&file) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return alone("cannot be read as text"),
+    };
+    let Some(merged) = merge_codex_hooks(kept.as_deref(), &start, &prompt) else {
+        return alone("is not a hooks file brain can read");
     };
     if !is_folder(&home) {
         create_dir_private(&home)?;
@@ -124,7 +128,10 @@ fn codex_hooks(exe: &Path) -> anyhow::Result<()> {
 /// `prompt`, and every other hook as it was; `None` when it is not a hooks file brain can add to.
 fn merge_codex_hooks(existing: Option<&str>, start: &str, prompt: &str) -> Option<String> {
     use serde_json::{Value, json};
-    let mut root: Value = match existing.filter(|t| !t.trim().is_empty()) {
+    let mut root: Value = match existing
+        .map(|t| t.trim_start_matches('\u{feff}'))
+        .filter(|t| !t.trim().is_empty())
+    {
         Some(text) => serde_json::from_str(text).ok()?,
         None => json!({}),
     };
@@ -140,20 +147,19 @@ fn merge_codex_hooks(existing: Option<&str>, start: &str, prompt: &str) -> Optio
     for (event, command, matcher) in events {
         let list = hooks.entry(event).or_insert_with(|| json!([]));
         let list = list.as_array_mut()?;
-        // A hook of the person's that shares an entry with brain's stays in it.
-        for entry in list.iter_mut() {
-            if let Some(inner) = entry.get_mut("hooks").and_then(Value::as_array_mut) {
-                inner.retain(|h| {
-                    !h.get("command")
-                        .and_then(Value::as_str)
-                        .is_some_and(|c| is_brains(c, command))
-                });
-            }
-        }
-        list.retain(|e| {
-            e.get("hooks")
-                .and_then(Value::as_array)
-                .is_none_or(|h| !h.is_empty())
+        // A hook of the person's that shares an entry with brain's stays in it; an entry brain
+        // emptied goes, one that was empty already stays.
+        list.retain_mut(|entry| {
+            let Some(inner) = entry.get_mut("hooks").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            let before = inner.len();
+            inner.retain(|h| {
+                !h.get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| is_brains(c, command))
+            });
+            inner.len() == before || !inner.is_empty()
         });
         let mut ours = json!({"hooks": [{"type": "command", "command": command, "timeout": 5}]});
         if let Some(matcher) = matcher {
@@ -164,21 +170,24 @@ fn merge_codex_hooks(existing: Option<&str>, start: &str, prompt: &str) -> Optio
     serde_json::to_string_pretty(&root).ok().map(|t| t + "\n")
 }
 
-/// Whether `found` runs brain for the same point as `ours`: the same words after the program, and a
-/// program named `brain`, wherever it was installed.
+/// Whether `found` is brain run for the same point as `ours`: one program, quoted or bare, named
+/// `brain` wherever it was installed, then `hook` and the point and nothing else. A command that
+/// sets a variable, runs brain through another program or adds an argument is the person's own.
 fn is_brains(found: &str, ours: &str) -> bool {
-    let point = |c: &str| -> Option<(String, String)> {
-        let c = c
-            .trim()
-            .strip_suffix("|| true")
-            .unwrap_or(c.trim())
-            .trim_end();
+    let parts = |c: &'_ str| -> Option<(String, String)> {
+        let c = c.trim();
+        let c = c.strip_suffix("|| true").unwrap_or(c).trim_end();
         let (program, point) = c.rsplit_once(" hook ")?;
-        let program = program.trim().trim_matches(['\'', '"']);
-        let name = program.rsplit(['/', '\\']).next()?;
+        let program = program.trim();
+        let bare = match program.chars().next()? {
+            q @ ('\'' | '"') => program.strip_prefix(q)?.strip_suffix(q)?,
+            _ if program.contains(char::is_whitespace) => return None,
+            _ => program,
+        };
+        let name = bare.rsplit(['/', '\\']).next()?;
         matches!(name, "brain" | "brain.exe").then(|| (name.to_string(), point.to_string()))
     };
-    matches!((point(found), point(ours)), (Some((_, a)), Some((_, b))) if a == b)
+    matches!((parts(found), parts(ours)), (Some((_, a)), Some((_, b))) if a == b)
 }
 
 /// `brain connect gemini`: as for Codex, in `gemini mcp add`'s own shape. Its scope is the
