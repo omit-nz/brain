@@ -356,8 +356,6 @@ impl Sessions {
                 }
                 Err(e) => eprintln!("brain: {e:#}; it tries again at its next pass"),
             }
-        } else {
-            mirror_written(&self.data);
         }
         Ok(Removed {
             exchanges,
