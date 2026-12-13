@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 pub use crate::db::Newer;
 use crate::reindex::abort_at;
+use crate::search::passage;
 use crate::search::{every_word, is_topic};
 use crate::{RERANK_FLOOR, db, files, scrub};
 
@@ -544,7 +545,7 @@ impl Sessions {
                 .enumerate()
                 .map(|(i, h)| {
                     let title = h.title.as_deref().unwrap_or_default();
-                    (i.to_string(), format!("{title}\n{}", h.text))
+                    (i.to_string(), passage(title, &h.text))
                 })
                 .collect();
             let order = rerank(query, &docs, docs.len());

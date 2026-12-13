@@ -346,7 +346,7 @@ fn following_into_a_new_vault_copies_every_memory() {
     h.run(&[
         "init",
         "--me",
-        "robin",
+        "riley",
         "--vault",
         next.path().to_str().unwrap(),
     ]);

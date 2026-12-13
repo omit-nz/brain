@@ -14,7 +14,7 @@ fn switched() -> (Home, tempfile::TempDir) {
     h.init();
     h.put(
         "old.md",
-        "---\nid: 0195f2e0-0000-7000-8000-0000000000a1\nowner: robin\nreview: 2020-01-01\n---\nthe heron price\n",
+        "---\nid: 0195f2e0-0000-7000-8000-0000000000a1\nowner: riley\nreview: 2020-01-01\n---\nthe heron price\n",
     );
     h.run(&["index"]);
     let next = tempfile::tempdir().unwrap();
@@ -23,7 +23,7 @@ fn switched() -> (Home, tempfile::TempDir) {
 }
 
 fn init_at(h: &Home, vault: &Path) {
-    h.run(&["init", "--me", "robin", "--vault", vault.to_str().unwrap()]);
+    h.run(&["init", "--me", "riley", "--vault", vault.to_str().unwrap()]);
 }
 
 fn refusal(h: &Home, args: &[&str]) -> String {
@@ -58,11 +58,21 @@ fn after_init_over_a_new_vault_nothing_old_is_shown() {
     }
     let status = h.json(&["status", "--json"]);
     assert_eq!(status["notes"], json!(null), "{status}");
+    assert_eq!(status["search_indexes_built"], true, "{status}");
     assert!(
         status["index"].as_str().unwrap().contains("still holds"),
         "{status}"
     );
     assert!(h.run(&["status"]).contains("still holds"));
+    assert!(!h.run(&["status"]).contains("search indexes not built"));
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute_batch("DROP INDEX notes_review; DROP INDEX notes_said;")
+        .unwrap();
+    let said = h.run(&["status"]);
+    assert!(said.contains("still holds"), "{said}");
+    assert!(said.contains("search indexes not built"), "{said}");
+    assert_eq!(h.json(&["status", "--json"])["search_indexes_built"], false);
 }
 
 #[test]

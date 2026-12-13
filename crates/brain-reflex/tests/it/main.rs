@@ -36,7 +36,7 @@ impl Home {
         Env {
             data: self.dir.path().join("data"),
             vault: self.dir.path().join("vault"),
-            me: "robin".into(),
+            me: "riley".into(),
             clock: Arc::new(FixedClock("2026-11-27T10:00:00Z".parse().unwrap())),
             indexes: Vec::new(),
             // A slow runner takes longer than a hook would wait to create a store.

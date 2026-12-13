@@ -755,24 +755,12 @@ mod tests {
     #[test]
     fn all_posts_leaves_out_a_copy() {
         let (_dir, vault) = vault();
-        say_in(&vault, "kiln", EIGHT, "For deck: yes, ship it.");
+        say_in(&vault, "kiln", EIGHT, "For bo: yes, ship it.");
         let at = EIGHT.parse().unwrap();
         let of = [(COPY_OF, "an id"), (POSTED_IN, "kiln")];
-        write(
-            &vault,
-            "deck",
-            "ana",
-            at,
-            "For deck: yes, ship it.",
-            None,
-            &of,
-        )
-        .unwrap();
+        write(&vault, "bo", "ana", at, "For bo: yes, ship it.", None, &of).unwrap();
         let all = all_posts(&vault).unwrap();
-        assert_eq!(
-            bodies(&all),
-            [said("kiln", EIGHT, "For deck: yes, ship it.")]
-        );
+        assert_eq!(bodies(&all), [said("kiln", EIGHT, "For bo: yes, ship it.")]);
         assert_eq!(all.unreadable, 0);
     }
 
@@ -780,13 +768,13 @@ mod tests {
     fn all_posts_leaves_out_a_slip() {
         let (_dir, vault) = vault();
         let at = EIGHT.parse().unwrap();
-        let of = [(SLIP_OF, "an id"), (OWES, "deck")];
+        let of = [(SLIP_OF, "an id"), (OWES, "bo")];
         write(
             &vault,
             "kiln",
             "brain",
             at,
-            "Slip: ana asked deck.",
+            "Slip: ana asked bo.",
             None,
             &of,
         )
@@ -849,7 +837,7 @@ mod tests {
     #[test]
     fn names_matches_whole_words_only() {
         assert!(names("ask Ana now", "ana"));
-        assert!(names("chief of staff: go", "Chief of Staff"));
+        assert!(names("office manager: go", "Office Manager"));
         assert!(names("Ana", "ana"));
         assert!(!names("banana", "ana"));
         assert!(!names("anagram", "ana"));

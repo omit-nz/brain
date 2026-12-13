@@ -104,6 +104,17 @@ fn share_threads() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// How much of a note's text a model is given. A tokenizer reads all it gets before it cuts to the
+/// model's window, at a cost in memory far above the text's size. This is over a hundred bytes a
+/// token of a 512 token window, so what is cut off is past it, unless the text runs to more bytes a
+/// token than that: long rules, emoji or unbroken strings.
+const READ_BYTES: usize = 64 * 1024;
+
+/// The part of `text` a model is given.
+pub(crate) fn read_part(text: &str) -> &str {
+    &text[..text.floor_char_boundary(READ_BYTES)]
+}
+
 /// A text every working embedder takes, used to tell a failing embedder from failing notes.
 const KNOWN_GOOD: &str = "brain";
 
@@ -175,8 +186,28 @@ pub(crate) fn input(title: &str, tags: &str, body: &str) -> String {
     format!("{title}\n{tags}\n{body}")
 }
 
+/// The most tokens one run of the model holds, counting every text as long as the longest, which
+/// it is padded to. A run's memory grows with this, however many texts make it up.
+const RUN_TOKENS: usize = 2048;
+
 fn embed(provider: &dyn EmbeddingProvider, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
-    let vecs = provider.embed_documents(texts)?;
+    let mut vecs = Vec::with_capacity(texts.len());
+    let mut rest = texts;
+    while !rest.is_empty() {
+        // A token takes at least a byte, so the bytes and the two marks bound the tokens.
+        let mut longest = 0;
+        let fit = rest
+            .iter()
+            .zip(1..)
+            .take_while(|(text, n)| {
+                longest = longest.max((text.len() + 2).min(provider.config().max_tokens));
+                n * longest <= RUN_TOKENS
+            })
+            .count();
+        let (run, after) = rest.split_at(fit.max(1));
+        vecs.extend(provider.embed_documents(run)?);
+        rest = after;
+    }
     if vecs.len() != texts.len() {
         bail!("{} vectors for {} texts", vecs.len(), texts.len());
     }
@@ -350,7 +381,10 @@ impl Index {
             if pending.is_empty() {
                 break;
             }
-            let texts: Vec<String> = pending.iter().map(|(_, _, _, t)| t.clone()).collect();
+            let texts: Vec<String> = pending
+                .iter()
+                .map(|(_, _, _, t)| read_part(t).to_string())
+                .collect();
             let results: Vec<Result<Vec<f32>, String>> = match embed(provider, &texts) {
                 Ok(vecs) => vecs.into_iter().map(Ok).collect(),
                 Err(batch_err) => {

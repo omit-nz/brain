@@ -31,7 +31,7 @@ fn usage_sending_is_on_by_default() {
     h.run(&[
         "init",
         "--me",
-        "robin",
+        "riley",
         "--vault",
         h.vault.path().to_str().unwrap(),
     ]);
@@ -62,7 +62,7 @@ fn a_second_init_keeps_usage_off() {
     h.run(&[
         "init",
         "--me",
-        "robin",
+        "riley",
         "--vault",
         h.vault.path().to_str().unwrap(),
     ]);
@@ -418,7 +418,7 @@ fn a_usage_report_holds_only_counts() {
     h.put(
         &format!("{SENTINEL}/{SENTINEL}.md"),
         &format!(
-            "---\ntitle: {SENTINEL}\nowner: robin\nreview: 2020-01-01\n---\n{SENTINEL} body\n"
+            "---\ntitle: {SENTINEL}\nowner: riley\nreview: 2020-01-01\n---\n{SENTINEL} body\n"
         ),
     );
     h.run(&["index"]);
@@ -977,14 +977,14 @@ fn no_due_count_from_another_vault_is_sent() {
     let h = counted(&[day]);
     h.put(
         "due.md",
-        "---\nowner: robin\nreview: 2020-01-01\n---\nbody\n",
+        "---\nowner: riley\nreview: 2020-01-01\n---\nbody\n",
     );
     h.run(&["index"]);
     let next = tempfile::tempdir().unwrap();
     h.run(&[
         "init",
         "--me",
-        "robin",
+        "riley",
         "--vault",
         next.path().to_str().unwrap(),
     ]);

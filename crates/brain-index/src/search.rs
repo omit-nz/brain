@@ -16,7 +16,7 @@ use ll_core::scoring::{
 use rusqlite::{OptionalExtension, params};
 
 use crate::Index;
-use crate::embed::RECIPE;
+use crate::embed::{RECIPE, read_part};
 use crate::links::Links;
 use crate::recent::{self, Named};
 use crate::reindex::sha256;
@@ -90,16 +90,16 @@ const GROUP_NOTES: usize = 5;
 const GROUP_SHARE: f64 = 0.02;
 
 /// The cross-encoder score below which a hit does not answer a question (a search of more than
-/// `TOPIC_WORDS` words; see there for shorter ones). Fitted on Robin's
-/// fifteen questions in Part 2's Live check (2026-11-26): vector similarity could not tell an
-/// answer from a near topic (the groups overlapped), while a cut at 0 here kept 3 of 4 answerable
-/// questions and dropped 8 of 9 the vault cannot answer.
+/// `TOPIC_WORDS` words; see there for shorter ones). Fitted on
+/// fifteen questions over one real vault: vector similarity could not tell an answer from a near
+/// topic (the groups overlapped), while a cut at 0 here kept 3 of 4 answerable questions and
+/// dropped 8 of 9 the vault cannot answer.
 pub const RERANK_FLOOR: f64 = 0.0;
 
 /// With no hit, the lowest score still named as close, and how many. Sessions search by lists of
 /// keywords, which the cross-encoder scores low though the note is on the subject: on 26 such
-/// searches of Robin's that found nothing (2026-12-04) the best note scored -6.4 or more, and on 11
-/// about subjects the vault does not hold, -9.3 or less. It says what is on the subject, never what
+/// searches that found nothing the best note scored -6.4 or more, and on 11 about subjects the
+/// vault does not hold, -9.3 or less. It says what is on the subject, never what
 /// answers: a note near an absent fact scores as high as an answer.
 const NEAR_FLOOR: f64 = -7.0;
 const NEAR: usize = 3;
@@ -142,8 +142,8 @@ pub fn is_gap(found: &Found) -> bool {
 }
 
 /// What the cross-encoder is given of a note.
-fn passage(title: &str, body: &str) -> String {
-    format!("{title}\n{body}")
+pub(crate) fn passage(title: &str, body: &str) -> String {
+    format!("{title}\n{}", read_part(body))
 }
 
 /// Whether a judged note is a hit: it scored at the floor, or a topic's every word is in it.
@@ -765,6 +765,14 @@ impl Index {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_reranker_is_given_no_more_of_a_note_than_the_embedder() {
+        let body = format!("aaaa{}", "ü€𝒳 ".repeat(20_000));
+        let given = super::passage("t", &body);
+        assert!(given.len() <= 2 + 64 * 1024, "{}", given.len());
+        assert!(body.starts_with(&given[2..]) && given.len() > 64 * 1024 - 2);
+    }
+
     use super::*;
 
     #[test]

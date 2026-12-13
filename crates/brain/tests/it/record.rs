@@ -335,7 +335,7 @@ fn every_writer_upgrades_an_old_home() {
             vec![
                 "init".into(),
                 "--me".into(),
-                "robin".into(),
+                "riley".into(),
                 "--vault".into(),
                 vault,
             ]
@@ -570,7 +570,7 @@ fn status_as_json_says_the_upgrade_notice_once() {
 fn init_over_old(h: &Home) -> PathBuf {
     let root = h.vault.path().canonicalize().unwrap();
     let old = root.join("old");
-    h.run(&["init", "--me", "robin", "--vault", old.to_str().unwrap()]);
+    h.run(&["init", "--me", "riley", "--vault", old.to_str().unwrap()]);
     h.usage("send = false");
     for word in ["alpha", "beta", "gamma", "delta", "epsilon"] {
         fs::write(old.join(format!("{word}.md")), format!("{word} words\n")).unwrap();
@@ -581,7 +581,7 @@ fn init_over_old(h: &Home) -> PathBuf {
 
 fn init_in(h: &Home, root: &Path, stdin: &str) -> std::process::Output {
     h.brain()
-        .args(["init", "--me", "robin", "--vault", root.to_str().unwrap()])
+        .args(["init", "--me", "riley", "--vault", root.to_str().unwrap()])
         .write_stdin(stdin)
         .output()
         .unwrap()
@@ -704,7 +704,7 @@ fn a_rebind_keeps_traces_and_the_ledger_records() {
 fn mostly_copied(h: &Home) -> (PathBuf, PathBuf) {
     let root = h.vault.path().canonicalize().unwrap();
     let old = root.join("old");
-    h.run(&["init", "--me", "robin", "--vault", old.to_str().unwrap()]);
+    h.run(&["init", "--me", "riley", "--vault", old.to_str().unwrap()]);
     h.usage("send = false");
     for (n, word) in ["alpha", "beta", "gamma", "delta", "epsilon"]
         .iter()
@@ -784,14 +784,14 @@ fn a_folder_moved_onto_another_vaults_path_shares_nothing() {
     let h = Home::new();
     let root = h.vault.path().canonicalize().unwrap();
     let (notes, real) = (root.join("notes"), root.join("real"));
-    h.run(&["init", "--me", "robin", "--vault", notes.to_str().unwrap()]);
+    h.run(&["init", "--me", "riley", "--vault", notes.to_str().unwrap()]);
     h.usage("send = false");
     h.run(&["index"]);
     let c = Connection::open(h.store_db()).unwrap();
     c.execute("UPDATE vaults SET shared_folder = 'work'", [])
         .unwrap();
     drop(c);
-    h.run(&["init", "--me", "robin", "--vault", real.to_str().unwrap()]);
+    h.run(&["init", "--me", "riley", "--vault", real.to_str().unwrap()]);
     fs::create_dir(real.join("work")).unwrap();
     fs::write(real.join("work/salary.md"), "egret salary\n").unwrap();
     h.run(&["index"]);
@@ -838,11 +838,11 @@ fn a_pass_over_a_folder_moved_onto_another_vaults_path_writes_its_own_mark() {
     let h = Home::new();
     let root = h.vault.path().canonicalize().unwrap();
     let (notes, real) = (root.join("notes"), root.join("real"));
-    h.run(&["init", "--me", "robin", "--vault", real.to_str().unwrap()]);
+    h.run(&["init", "--me", "riley", "--vault", real.to_str().unwrap()]);
     h.usage("send = false");
     h.run(&["index"]);
     let moved = vault_rows(&h)[0][..36].to_string();
-    h.run(&["init", "--me", "robin", "--vault", notes.to_str().unwrap()]);
+    h.run(&["init", "--me", "riley", "--vault", notes.to_str().unwrap()]);
     h.run(&["index"]);
     fs::remove_dir_all(&notes).unwrap();
     fs::remove_file(real.join(".brain")).unwrap();

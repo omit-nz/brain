@@ -62,7 +62,7 @@ def scratch_env(root):
 def watcher_command(brain, mode):
     if mode == "watch":
         return [brain, "room", "watch", "--room", ROOM, "--as", READER]
-    # chief-inbox-watch.sh as sessions run it, against the scratch room.
+    # The polling loop a session would run, against the scratch room.
     # Each turn of the loop adds a byte to $1, so the processes it starts are counted.
     script = (
         "while :; do "

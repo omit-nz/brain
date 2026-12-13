@@ -38,7 +38,7 @@ fn reached(h: &Home) -> Option<u64> {
 }
 
 const NOTE: &str = "3-permanent/a.md";
-const TEXT: &str = "---\nowner: robin\ndate: 2026-03-01\n---\negret nests in the reeds\n";
+const TEXT: &str = "---\nowner: riley\ndate: 2026-03-01\n---\negret nests in the reeds\n";
 
 #[test]
 fn every_step_can_be_asked_for_by_number() {
@@ -186,7 +186,7 @@ fn step_three_shows_the_newest_unconfirmed_note() {
 #[test]
 fn step_three_shows_the_indexed_words() {
     let h = home(&[(NOTE, TEXT)]);
-    h.put(NOTE, "---\nowner: robin\n---\nwritten since\n");
+    h.put(NOTE, "---\nowner: riley\n---\nwritten since\n");
     let said = step(&mut server(&h), Some(3));
     assert!(said.contains("egret nests"), "{said}");
     assert!(!said.contains("written since"), "{said}");
@@ -308,11 +308,11 @@ fn step_three_never_offers_what_confirm_refuses() {
     let theirs = |owner: &str| format!("---\n{owner}\ndate: 2026-05-01\n---\nheron\n");
     let notes = [
         ("3-permanent/block.md", theirs("owner:\n  - sam")),
-        ("3-permanent/flow.md", theirs("owner: [robin]")),
-        ("3-permanent/case.md", theirs("Owner: robin")),
+        ("3-permanent/flow.md", theirs("owner: [riley]")),
+        ("3-permanent/case.md", theirs("Owner: riley")),
         ("3-permanent/under.md", theirs("meta:\n  owner: sam")),
         ("3-permanent/gap.md", theirs("owner:\n\n  - sam")),
-        ("3-permanent/twice.md", theirs("owner: robin\nowner: sam")),
+        ("3-permanent/twice.md", theirs("owner: riley\nowner: sam")),
         (
             "3-permanent/open.md",
             "---\nowner: sam\ndate: 2026-05-01\nheron\n".to_string(),

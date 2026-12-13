@@ -34,7 +34,7 @@ fn an_installed_extension_gets_its_arguments_folders_and_name() {
     assert_eq!(out.status.code(), Some(7), "{out:?}");
     let said = String::from_utf8(out.stdout).unwrap();
     assert!(said.contains("args: a --b\n"), "{said}");
-    assert!(said.contains("me: robin\n"), "{said}");
+    assert!(said.contains("me: riley\n"), "{said}");
     for (line, folder) in [("notes", "notes"), ("work", "work")] {
         let path = h.home.path().join("data/plugins/echo").join(folder);
         let given = said

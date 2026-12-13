@@ -28,15 +28,18 @@ struct Picky {
     always: bool,
     batches: Mutex<Vec<Vec<String>>>,
     inner: HashEmbedder,
+    config: ModelConfig,
 }
 
 impl Picky {
     fn new(poison: &'static str, always: bool) -> Picky {
+        let inner = HashEmbedder::new(8);
         Picky {
             poison,
             always,
             batches: Mutex::new(Vec::new()),
-            inner: HashEmbedder::new(8),
+            config: inner.config().clone(),
+            inner,
         }
     }
 }
@@ -54,7 +57,7 @@ impl EmbeddingProvider for Picky {
     }
 
     fn config(&self) -> &ModelConfig {
-        self.inner.config()
+        &self.config
     }
 }
 
@@ -82,6 +85,37 @@ fn embed_batch_embeds_one_batch_and_counts_the_rest() {
     assert_eq!((e.done, e.failed, e.pending), (10, 0, 15));
     let sizes: Vec<usize> = p.batches.lock().unwrap().iter().map(Vec::len).collect();
     assert_eq!(sizes, vec![10]);
+}
+
+/// A model pads every text of a run to the longest, so one long note among short ones made a run
+/// of 32 take 2 GB. A run is bounded by its texts times the longest, whatever `batch` is.
+#[test]
+fn a_run_is_bounded_by_its_padded_size() {
+    let f = Fixture::with_notes(30);
+    for i in 0..10 {
+        // Every byte a token, as punctuation is: an estimate that counts fewer is too low.
+        f.put(&format!("long{i}.md"), &"!".repeat(600));
+    }
+    let mut idx = f.indexed();
+    let mut p = Picky::new("never", false);
+    p.config.max_tokens = 512;
+    let e = idx.embed_pending(&p, 32, crate::today()).unwrap();
+    assert_eq!((e.done, e.failed, e.pending), (40, 0, 0));
+    let batches = p.batches.lock().unwrap();
+    for run in batches.iter() {
+        let longest = run.iter().map(|t| (t.len() + 2).min(512)).max().unwrap();
+        assert!(run.len() * longest <= 2048, "{} x {longest}", run.len());
+    }
+    assert!(
+        batches.iter().any(|run| run.len() > 4),
+        "short notes share a run"
+    );
+    assert!(
+        batches
+            .iter()
+            .any(|run| run.len() == 4 && run.iter().all(|t| t.len() > 600)),
+        "a note past the model's window counts as the window, so four share a run"
+    );
 }
 
 #[test]
@@ -190,6 +224,29 @@ fn the_index_never_byte_cuts_embed_input() {
     idx.embed_pending(&p, 10, crate::today()).unwrap();
     let batches = p.batches.lock().unwrap();
     assert_eq!(batches[0], vec![format!("Wïde\na b\n{body}")]);
+}
+
+/// The tokenizer reads all it is given before it cuts to the model's window, so a few notes of
+/// megabytes took gigabytes. It is given far more than the window holds, and no more.
+#[test]
+fn a_very_large_note_is_read_only_far_past_the_window() {
+    let f = Fixture::with_notes(0);
+    // The four bytes put the limit inside a character.
+    let body = format!("aaaa{}", "ü€😀 ".repeat(20_000));
+    f.put("huge.md", &body);
+    let mut idx = f.indexed();
+    let p = Picky::new("never", false);
+    let e = idx.embed_pending(&p, 10, crate::today()).unwrap();
+    assert_eq!((e.done, e.pending), (1, 0));
+    let batches = p.batches.lock().unwrap();
+    let given = &batches[0][0];
+    // The cut falls on a character, at most three bytes short of the limit.
+    assert!(
+        (64 * 1024 - 3..=64 * 1024).contains(&given.len()),
+        "{}",
+        given.len()
+    );
+    assert!(body.starts_with(given.split_once("\n\n").unwrap().1));
 }
 
 #[test]

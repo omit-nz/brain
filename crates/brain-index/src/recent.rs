@@ -266,7 +266,7 @@ mod tests {
     #[test]
     fn a_question_naming_a_past_time_is_about_the_past() {
         for q in [
-            "what were the contract rates in October",
+            "what were the opening hours in October",
             "price on 2026-11-20",
             "price on 27 Nov 2026",
             "what did we say on Tuesday",
@@ -288,7 +288,7 @@ mod tests {
             "what is the price now",
             "the plan today",
             "this week's rota",
-            "price offer minimum floor",
+            "kiln shelf minimum gap",
             "may we book the hall",
             "what did we decide on hall rental",
             "what were the terms",

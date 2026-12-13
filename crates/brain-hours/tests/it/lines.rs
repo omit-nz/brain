@@ -43,12 +43,12 @@ fn line_parse_shapes() {
     let plain = "Ana 09:14 wants the Acme invoice out today";
     assert_eq!(of(plain), one("07 09:14", plain));
     assert_eq!(
-        of("From the chief, Ana 09:14: ship Bolt first. Then the rest."),
-        one("07 09:14", "From the chief, Ana 09:14: ship Bolt first.")
+        of("From the manager, Ana 09:14: ship Bolt first. Then the rest."),
+        one("07 09:14", "From the manager, Ana 09:14: ship Bolt first.")
     );
     assert_eq!(
-        of("Ana 09:14, at the desk: go\nNot this line."),
-        one("07 09:14", "Ana 09:14, at the desk: go")
+        of("Ana 09:14, at the office: go\nNot this line."),
+        one("07 09:14", "Ana 09:14, at the office: go")
     );
     assert_eq!(
         of("Before; Ana's 09:14 ask is explicit; the rest waits"),
@@ -58,11 +58,11 @@ fn line_parse_shapes() {
         of("Ana’s 09:14 ask stands"),
         one("07 09:14", "Ana’s 09:14 ask stands")
     );
-    let via = "Ana 09:14 (via the desk): every review hangs on v1.2 of acme.example.test";
+    let via = "Ana 09:14 (via the office): every review hangs on v1.2 of acme.example.test";
     assert_eq!(of(via), one("07 09:14", via));
     assert_eq!(
-        of("Old news. Acme goes first (chief, on Ana 09:14). Later things."),
-        one("07 09:14", "Acme goes first (chief, on Ana 09:14).")
+        of("Old news. Acme goes first (manager, on Ana 09:14). Later things."),
+        one("07 09:14", "Acme goes first (manager, on Ana 09:14).")
     );
     assert_eq!(
         of("Ana 09:14: Acme first. Ana 09:20: then Bolt."),

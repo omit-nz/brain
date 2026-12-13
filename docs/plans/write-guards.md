@@ -1,6 +1,6 @@
 # Write Guards Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use omit:executing-plans (native, chosen by the lane brief) to implement this plan task-by-task, with a subagent review after Tasks 1 and 2 (the risk tasks) and one opus whole-branch review at the end. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use omit:executing-plans (native, chosen for this build) to implement this plan task-by-task, with a subagent review after Tasks 1 and 2 (the risk tasks) and one opus whole-branch review at the end. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** brain checks the notes an AI writes, never blocks a save, and offers the fix.
 
@@ -47,18 +47,12 @@ none
 ## Not Built
 
 - Near-duplicate check, blocking, broken wikilink and file name warnings, duplicate tags, `status` values: spec "Not ported".
-- A setup question to switch the opt-in rules on (spec "Not ported"): the chief sets the owner's `[guards]` table at release.
+- A setup question to switch the opt-in rules on (spec "Not ported"): the owner's `[guards]` table is set in config at release.
 - Recheck of advice that was ignored (spec "Not ported").
 
 ## Live check
 
 - In a real `claude` session with the built plugin, a Write of a note holding a dash and no `source` into a test vault reaches the AI as added context, and the AI applies the fix (Task 4).
-
-## Handoffs
-
-- chief of staff: this ships as 0.5.0, a minor bump over v0.4.0 (their ruling, 30 Nov 2026); add the owner's `[guards]` table to the installed config.
-- chief of staff: ledger for the next setup slice: setup offers note guards as one plain yes/no, so nobody edits config to get them (their ruling at approval, 30 Nov 2026).
-- brain build 18: told which files this branch touches; merge their A4 into this branch before the PR.
 
 ## Library contract
 
@@ -260,4 +254,4 @@ Apply the fixes with Edit, then tell the person in one line what you changed.
 - [ ] **Step 1:** Merge `origin/main` again if it moved; run `cargo nextest run` and clippy.
 - [ ] **Step 2: Live check.** `cargo build -p brain`; with `BRAIN_HOME` and a temp vault under a fresh `/private/tmp` folder, `brain init`, set `[setup] ran`, `[usage] send = false` and `[guards]`, write the plugin's hook block pointing at the built binary into a `--settings` file with `BRAIN_HOME` on the command, and run `claude -p --permission-mode acceptEdits --setting-sources ""` asking it to Write a note holding a dash and no `source`, then to Edit one body line of an old note that already holds a dash. Expected: advice reaches the AI for the first and the file ends fixed; nothing for the second. Ledger what was seen.
 - [ ] **Step 3:** Opus whole-branch review (`adversarial-reviewer`); fix findings with tests.
-- [ ] **Step 4:** Push `feat/write-guards`, open a draft PR titled `feat: write guards that offer the fix and never block`, and send the chief the PR.
+- [ ] **Step 4:** Push `feat/write-guards`, open a draft PR titled `feat: write guards that offer the fix and never block`.

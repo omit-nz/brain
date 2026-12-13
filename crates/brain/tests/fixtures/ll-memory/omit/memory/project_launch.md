@@ -5,4 +5,4 @@ metadata:
   node_type: memory
   type: project
 ---
-The launch waits on the signing key.
+The launch waits on the new kiln.
