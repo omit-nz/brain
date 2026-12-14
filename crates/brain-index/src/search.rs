@@ -849,33 +849,19 @@ mod tests {
     #[test]
     fn what_marks_are_read_from_is_looked_up_not_scanned() {
         let data = tempfile::tempdir().unwrap();
-        let (store, index) = (crate::files::BRAIN, crate::files::CACHE);
         crate::db::open(
-            &data.path().join(store),
+            &data.path().join(crate::files::BRAIN),
             crate::store::MIGRATIONS,
             crate::db::Durability::Full,
         )
         .unwrap();
-        crate::db::open(
-            &data.path().join(index),
+        let index = crate::db::open(
+            &data.path().join(crate::files::CACHE),
             crate::db::INDEX_MIGRATIONS,
             crate::db::Durability::Normal,
         )
-        .unwrap()
-        .execute(
-            "INSERT INTO meta(key, value) VALUES ('index_ready', '1')",
-            [],
-        )
         .unwrap();
-        let made = Path::new(crate::files::BRAIN_MADE);
-        brain_platform::fs::write_atomic(
-            data.path(),
-            made,
-            b"",
-            brain_platform::fs::Privacy::Private,
-        )
-        .unwrap();
-        let idx = Index::open(data.path()).unwrap();
+        let idx = Index::with_store(index, data.path()).unwrap();
         for (filter, params, uses) in [
             (DECLARES, vec![], "notes_declares"),
             (NAMED, vec!["[]", "[]"], "notes_stem"),
