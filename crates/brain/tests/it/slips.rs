@@ -143,7 +143,7 @@ fn a_slip_is_posted_once_across_two_ticks_and_a_crash() {
     );
     assert_eq!(slips_in(&h, "slips-inbox").len(), 2);
     // A crash after posting and before marking leaves the rows unposted.
-    let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
+    let db = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
     assert_eq!(db.execute("UPDATE slips SET posted = NULL", []).unwrap(), 2);
     assert_eq!(
         tick(&h, "2026-12-06T07:44:36Z").trim(),
@@ -403,7 +403,7 @@ fn a_slip_posted_before_a_crash_is_not_posted_again_after_its_asker_moves() {
         tick(&h, "2026-12-06T07:24:36Z").trim(),
         "1 unread ask posted"
     );
-    let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
+    let db = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
     assert_eq!(db.execute("UPDATE slips SET posted = NULL", []).unwrap(), 1);
     // Bo now reads another room, which would be the slips room for a slip not yet posted.
     reads(&h, "bo-two", "bo [c4e2a9]", "2026-12-06T07:27:36Z");
@@ -426,7 +426,7 @@ fn a_slip_posted_in_the_ask_room_before_a_crash_is_not_posted_again() {
         tick(&h, "2026-12-06T07:24:36Z").trim(),
         "1 unread ask posted"
     );
-    let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
+    let db = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
     assert_eq!(db.execute("UPDATE slips SET posted = NULL", []).unwrap(), 1);
     assert_eq!(
         tick(&h, "2026-12-06T07:34:36Z").trim(),
@@ -650,7 +650,7 @@ fn a_slip_that_may_be_posted_already_waits_for_its_room() {
         tick(&h, "2026-12-06T07:24:36Z").trim(),
         "1 unread ask posted"
     );
-    let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
+    let db = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
     assert_eq!(db.execute("UPDATE slips SET posted = NULL", []).unwrap(), 1);
     reads(&h, "bo-two", "bo [c4e2a9]", "2026-12-06T07:27:36Z");
     let held = shut(&h, "bo-home");
@@ -708,7 +708,7 @@ fn no_slip_is_written_before_its_room_is_kept() {
     let h = home();
     slips_room(&h, "slips-inbox");
     two_asks(&h);
-    let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
+    let db = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
     db.execute_batch(
         "CREATE TRIGGER no_mark BEFORE UPDATE OF posting ON slips
          BEGIN SELECT RAISE(ABORT, 'no mark'); END",
@@ -751,8 +751,8 @@ fn a_copy_deleted_after_it_was_shown_raises_no_slip() {
         "2026-12-06T05:22:36Z",
         &["room", "new", "--room", "lane-ana", "--as", "ana"],
     );
-    let db = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
-    assert_eq!(db.execute("DELETE FROM shown", []).unwrap(), 2);
+    let db = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
+    assert_eq!(db.execute("DELETE FROM room_shown", []).unwrap(), 2);
     assert_eq!(
         tick(&h, "2026-12-06T05:30:00Z").trim(),
         "0 unread asks posted"
@@ -792,9 +792,9 @@ fn a_copy_deleted_before_any_tick_saw_it_read_raises_no_slip() {
 
 /// How many shown asks are kept.
 fn held(h: &Home) -> i64 {
-    rusqlite::Connection::open(h.home.path().join("data/activity.db"))
+    rusqlite::Connection::open(h.home.path().join("data/brain.db"))
         .unwrap()
-        .query_row("SELECT count(*) FROM shown", [], |r| r.get(0))
+        .query_row("SELECT count(*) FROM room_shown", [], |r| r.get(0))
         .unwrap()
 }
 

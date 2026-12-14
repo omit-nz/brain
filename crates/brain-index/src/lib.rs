@@ -5,15 +5,19 @@
 
 pub mod activity;
 pub mod copies;
+pub mod coreml;
 pub mod db;
 pub mod embed;
 pub mod files;
+pub mod fold;
 pub mod identity;
+pub mod infer;
 mod links;
 pub mod people;
 pub mod profiles;
 mod recent;
 mod reindex;
+pub mod rerank;
 pub mod scrub;
 mod search;
 pub mod sessions;

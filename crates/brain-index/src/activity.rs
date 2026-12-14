@@ -1,10 +1,11 @@
-//! The activity store, `activity.db` beside the index: counts of what brain did, per day, kind
-//! and door, and the gaps (questions no note answered). It is not a cache of the vault, so it
-//! is kept when the index is rebuilt. Counts hold names and numbers only; a gap's question stays
+//! The activity namespace of `brain.db`: counts of what brain did, per day, kind and door, and
+//! the gaps (questions no note answered). It is not a cache of the vault, so it is kept when the
+//! index is rebuilt. Counts hold names and numbers only; a gap's question stays
 //! in `gaps`, which no report reads.
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::Duration;
 
 use brain_report::{Door, Event};
 use jiff::Timestamp;
@@ -12,7 +13,7 @@ use jiff::civil::Date;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use crate::db;
+use crate::{db, files};
 
 /// The activity steps of brain 0.9.0's own file, frozen as that release shipped them.
 pub const LEGACY_ACTIVITY_MIGRATIONS: &db::Migrations = &db::Migrations {
@@ -136,9 +137,17 @@ pub struct Send {
 }
 
 impl Activity {
-    pub fn open(path: &Path) -> anyhow::Result<Activity> {
+    /// The activity of the data folder `data`, never made here: until a writer has made the
+    /// store, `store::Updating`.
+    pub fn open(data: &Path) -> anyhow::Result<Activity> {
         Ok(Activity {
-            conn: db::open(path, LEGACY_ACTIVITY_MIGRATIONS, db::Durability::Normal)?,
+            conn: db::open_made(
+                data,
+                files::BRAIN,
+                BRAIN_ACTIVITY_MIGRATIONS,
+                db::Durability::Normal,
+                Duration::from_millis(db::BUSY_MS),
+            )?,
         })
     }
 
@@ -152,7 +161,7 @@ impl Activity {
         signature: &str,
     ) -> anyhow::Result<()> {
         self.conn.execute(
-            "INSERT INTO sends(day, at, body, signature, outcome) VALUES (?1, ?2, ?3, ?4, 'pending')
+            "INSERT INTO activity_sends(day, at, body, signature, outcome) VALUES (?1, ?2, ?3, ?4, 'pending')
              ON CONFLICT(day) DO NOTHING",
             params![day.to_string(), at.to_string(), body, signature],
         )?;
@@ -161,7 +170,7 @@ impl Activity {
 
     pub fn outcome(&self, day: Date, outcome: &str) -> anyhow::Result<()> {
         self.conn.execute(
-            "UPDATE sends SET outcome = ?2 WHERE day = ?1",
+            "UPDATE activity_sends SET outcome = ?2 WHERE day = ?1",
             params![day.to_string(), outcome],
         )?;
         Ok(())
@@ -179,7 +188,7 @@ impl Activity {
 
     fn sends_where(&self, filter: &str, day: Option<Date>) -> anyhow::Result<Vec<Send>> {
         let mut st = self.conn.prepare(&format!(
-            "SELECT day, at, body, signature, outcome FROM sends {filter} ORDER BY day"
+            "SELECT day, at, body, signature, outcome FROM activity_sends {filter} ORDER BY day"
         ))?;
         let args: Vec<String> = day.iter().map(Date::to_string).collect();
         let rows = st.query_map(rusqlite::params_from_iter(args), |r| {
@@ -210,12 +219,12 @@ impl Activity {
     pub fn count(&self, day: Date, event: Event, door: Option<Door>) -> anyhow::Result<()> {
         let day = day.to_string();
         self.conn.execute(
-            "INSERT INTO counts(day, kind, door, n) VALUES (?1, ?2, ?3, 1)
+            "INSERT INTO activity_counts(day, kind, door, n) VALUES (?1, ?2, ?3, 1)
              ON CONFLICT(day, kind, door) DO UPDATE SET n = n + 1",
             params![day, event.as_str(), door.map_or("", Door::as_str)],
         )?;
         self.conn.execute(
-            "INSERT OR IGNORE INTO meta(key, value) VALUES ('usage_first_day', ?1)",
+            "INSERT OR IGNORE INTO activity_meta(key, value) VALUES ('usage_first_day', ?1)",
             [&day],
         )?;
         Ok(())
@@ -223,9 +232,9 @@ impl Activity {
 
     /// Every count of `day`. A row whose kind or door this build does not know is left out.
     pub fn day(&self, day: Date) -> anyhow::Result<Vec<(Event, Option<Door>, u64)>> {
-        let mut st = self
-            .conn
-            .prepare("SELECT kind, door, n FROM counts WHERE day = ?1 ORDER BY kind, door")?;
+        let mut st = self.conn.prepare(
+            "SELECT kind, door, n FROM activity_counts WHERE day = ?1 ORDER BY kind, door",
+        )?;
         let rows = st.query_map([day.to_string()], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -254,7 +263,7 @@ impl Activity {
     /// is ever sent: counts made while off stay on this machine.
     pub fn off(&self, day: Date) -> anyhow::Result<()> {
         self.conn.execute(
-            "INSERT INTO meta(key, value) VALUES ('usage_off_through', ?1)
+            "INSERT INTO activity_meta(key, value) VALUES ('usage_off_through', ?1)
              ON CONFLICT(key) DO UPDATE SET value = max(value, excluded.value)",
             [day.to_string()],
         )?;
@@ -275,7 +284,11 @@ impl Activity {
     fn meta_day(&self, key: &str) -> anyhow::Result<Option<Date>> {
         let day: Option<String> = self
             .conn
-            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .query_row(
+                "SELECT value FROM activity_meta WHERE key = ?1",
+                [key],
+                |r| r.get(0),
+            )
             .optional()?;
         Ok(day.map(|d| d.parse()).transpose()?)
     }
@@ -322,11 +335,11 @@ impl Activity {
         if gone > 0 {
             let of = params![day.to_string(), Event::GapLogged.as_str(), door.as_str()];
             self.conn.execute(
-                "UPDATE counts SET n = n - 1 WHERE day = ?1 AND kind = ?2 AND door = ?3",
+                "UPDATE activity_counts SET n = n - 1 WHERE day = ?1 AND kind = ?2 AND door = ?3",
                 of,
             )?;
             self.conn.execute(
-                "DELETE FROM counts WHERE day = ?1 AND kind = ?2 AND door = ?3 AND n <= 0",
+                "DELETE FROM activity_counts WHERE day = ?1 AND kind = ?2 AND door = ?3 AND n <= 0",
                 of,
             )?;
         }
@@ -452,7 +465,9 @@ impl Activity {
 
     /// Each ask and name it owes kept as shown, with when it was asked.
     pub fn shown(&self) -> anyhow::Result<HashMap<(String, String), Timestamp>> {
-        let mut st = self.conn.prepare("SELECT ask, owes, asked_at FROM shown")?;
+        let mut st = self
+            .conn
+            .prepare("SELECT ask, owes, asked_at FROM room_shown")?;
         let rows = st.query_map([], |r| {
             let at = r.get::<_, String>(2)?.parse().map_err(|e| {
                 rusqlite::Error::FromSqlConversionFailure(2, Type::Text, Box::new(e))
@@ -471,11 +486,14 @@ impl Activity {
         let tx = self.conn.unchecked_transaction()?;
         for ((ask, owes), asked_at) in shown {
             tx.execute(
-                "INSERT OR IGNORE INTO shown(ask, owes, asked_at) VALUES (?1, ?2, ?3)",
+                "INSERT OR IGNORE INTO room_shown(ask, owes, asked_at) VALUES (?1, ?2, ?3)",
                 params![ask, owes, asked_at.to_string()],
             )?;
         }
-        tx.execute("DELETE FROM shown WHERE asked_at < ?1", [from.to_string()])?;
+        tx.execute(
+            "DELETE FROM room_shown WHERE asked_at < ?1",
+            [from.to_string()],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -502,11 +520,11 @@ impl Activity {
     /// raised, so an update never floods its first tick with old asks.
     pub fn slips_since(&self, now: Timestamp) -> anyhow::Result<Timestamp> {
         self.conn.execute(
-            "INSERT OR IGNORE INTO meta(key, value) VALUES ('slips_since', ?1)",
+            "INSERT OR IGNORE INTO activity_meta(key, value) VALUES ('slips_since', ?1)",
             [now.to_string()],
         )?;
         let at: String = self.conn.query_row(
-            "SELECT value FROM meta WHERE key = 'slips_since'",
+            "SELECT value FROM activity_meta WHERE key = 'slips_since'",
             [],
             |r| r.get(0),
         )?;
@@ -556,14 +574,14 @@ impl Activity {
     /// one with the same number in another store.
     pub fn store_id(&self) -> anyhow::Result<String> {
         self.conn.execute(
-            "INSERT OR IGNORE INTO meta(key, value) VALUES ('store', ?1)",
+            "INSERT OR IGNORE INTO activity_meta(key, value) VALUES ('store', ?1)",
             [uuid::Uuid::now_v7().to_string()],
         )?;
-        Ok(self
-            .conn
-            .query_row("SELECT value FROM meta WHERE key = 'store'", [], |r| {
-                r.get(0)
-            })?)
+        Ok(self.conn.query_row(
+            "SELECT value FROM activity_meta WHERE key = 'store'",
+            [],
+            |r| r.get(0),
+        )?)
     }
 
     /// How many gaps were filled at or after `since`.

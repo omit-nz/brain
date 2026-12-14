@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use brain_index::files;
 use serde_json::json;
 
 use super::mcp::Mcp;
@@ -341,4 +342,55 @@ fn a_room_post_is_refused_however_its_folder_is_written() {
     let (said, failed) = confirm(&h, TODAY, rel);
     assert!(failed && said.contains("post"), "{said}");
     assert_eq!(read(&h, rel), held);
+}
+
+/// A home whose record of the notes was lost with nothing left that says what it fenced.
+fn lost() -> Home {
+    let h = home(&[(NOTE, TEXT)]);
+    let cache = h.index_db();
+    for name in [files::BRAIN, files::CACHE] {
+        for end in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(cache.with_file_name(format!("{name}{end}")));
+        }
+    }
+    h.run(&["index"]);
+    h
+}
+
+/// What the call recorder is told about someone who never said no.
+fn may_record(h: &Home) -> String {
+    let out = h
+        .brain()
+        .args(["people", "may-record"])
+        .write_stdin(r#"{"scope":"record","who":[{"names":["Sam Example"]}]}"#)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+}
+
+const ASKED: &str = "calls confirm with fence_loss";
+
+#[test]
+fn status_says_a_fence_loss_until_it_is_answered() {
+    let h = lost();
+    for run in ["first", "second"] {
+        let said = h.run(&["status"]);
+        assert!(said.contains(ASKED), "{run}: {said}");
+    }
+}
+
+#[test]
+fn confirm_fence_loss_is_the_persons_yes_to_recording_again() {
+    let h = lost();
+    assert_eq!(may_record(&h), r#"{"verdict":"deny","pids":[]}"#);
+
+    let said = confirmed(&h, TODAY, "fence_loss");
+
+    assert!(said.contains("brain may record people again"), "{said}");
+    assert_eq!(may_record(&h), r#"{"verdict":"allow"}"#);
+    let status = h.run(&["status"]);
+    assert!(!status.contains(ASKED), "{status}");
+    let (said, failed) = confirm(&h, TODAY, "fence_loss");
+    assert!(failed, "{said}");
+    assert!(said.contains("no fence_loss notice is waiting"), "{said}");
 }

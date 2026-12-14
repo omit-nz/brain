@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Context;
@@ -24,7 +24,10 @@ use brain::update;
 use brain_index::OtherVault;
 use brain_index::activity::{Activity, Reported};
 use brain_index::db::Newer;
-use brain_index::store::{Lost, Updating};
+use brain_index::infer::{InferBusy, InferClient};
+use brain_index::people::acknowledge_loss;
+use brain_index::rerank::Reranker;
+use brain_index::store::{FENCE_LOSS, Lost, Store, Updating};
 use brain_index::{Due, Hit, Index, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
 use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
@@ -36,7 +39,6 @@ use brain_report::{Door, Event};
 use jiff::ToSpan;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use ll_core::embed::EmbeddingProvider;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -60,6 +62,7 @@ use crate::misses;
 use crate::offer;
 use crate::open::{self, Open};
 use crate::out::terminal;
+use crate::plugin;
 use crate::post_write::{capped, quoted};
 use crate::room::{self, Post};
 use crate::share;
@@ -163,6 +166,8 @@ const SESSIONS: &str =
     "From past sessions (what was said then, not what is settled; a note outranks it):";
 const SESSIONS_UNAVAILABLE: &str =
     "Past sessions are unavailable: brain cannot read its store; `brain status` says why.";
+const SESSIONS_BUSY: &str =
+    "Past sessions are busy answering other requests right now; ask again in a moment.";
 const SESSION_HITS: usize = 3;
 /// What session text takes of a reply at most, from the room the notes would have.
 const SESSION_BYTES: usize = 8_000;
@@ -390,9 +395,11 @@ type Read = (SystemTime, u64, Arc<Ledger>);
 
 struct State {
     ledger: Mutex<Option<Read>>,
-    provider: OnceLock<Option<Box<dyn EmbeddingProvider>>>,
-    /// Whether the embedder has been sent off to load, which the first set up call does.
-    provider_started: AtomicBool,
+    /// The models, asked of the daemon that holds them and loaded here only when none runs.
+    infer: InferClient,
+    /// The last reason search fell back to words only that was said on stderr: each reason is said
+    /// once.
+    fell_back_for: Mutex<Option<String>>,
     /// The config as it is now is read for each call: an AI app stays open across a `brain init`.
     dirs: Dirs,
     /// Who posts and reads rooms when a call names no one, over the config's name.
@@ -433,15 +440,34 @@ impl State {
             std::thread::sleep(pause);
         }
         let now = self.clock.now();
-        usage::withdraw(&self.activity, now, self.door, &mut kept, &written.indexed);
+        let reranker = self
+            .infer
+            .can_rerank()
+            .then_some(&self.infer as &dyn Reranker);
+        usage::withdraw(
+            &self.activity,
+            now,
+            self.door,
+            &mut kept,
+            &written.indexed,
+            reranker,
+        );
         usage::let_go(&mut self.gaps(), &judged, &kept);
+    }
+
+    /// Whether this server answers Antigravity, whose calls are counted as another tool's.
+    fn antigravity(&self) -> bool {
+        self.door_name == "antigravity"
     }
 
     /// What a session starts with, for the first call from a tool that runs no session start
     /// hook. Claude Code's hook gives it, so its calls never do. A brief that cannot be read is
     /// said on stderr and takes nothing from the call.
     fn brief(&self) -> Option<String> {
-        if self.door == Door::ClaudeCode || self.brief_sent.swap(true, Ordering::Relaxed) {
+        // Antigravity's session start hook gives it too, once its plugin is installed.
+        let hooked = self.door == Door::ClaudeCode
+            || (self.antigravity() && plugin::installed_antigravity());
+        if hooked || self.brief_sent.swap(true, Ordering::Relaxed) {
             return None;
         }
         let made = Config::load(&self.dirs).and_then(|config| {
@@ -492,16 +518,13 @@ impl State {
             store.search(
                 query,
                 SESSION_HITS,
-                true,
+                Some(&self.infer),
                 crate::sessions::asking().as_deref(),
             )
         });
         let hits = match found {
             Ok(hits) => hits,
-            Err(e) => {
-                eprintln!("{}", terminal(&format!("brain: past sessions: {e:#}")));
-                return vec![newer_message(&e).unwrap_or_else(|| SESSIONS_UNAVAILABLE.into())];
-            }
+            Err(e) => return past_failed(&e),
         };
         // Words alone would put any shared word in the reply.
         let hits: Vec<_> = hits.into_iter().filter(|h| h.score.is_some()).collect();
@@ -590,23 +613,22 @@ impl State {
             }
         })
     }
+}
 
-    /// The embedder, loaded once.
-    fn provider(&self) -> &Option<Box<dyn EmbeddingProvider>> {
-        self.provider.get_or_init(|| {
-            embed::load()
-                .inspect_err(|e| {
-                    eprintln!(
-                        "{}",
-                        terminal(&format!(
-                            "brain could not load its embedder, so search matches words only: {e:#}"
-                        ))
-                    );
-                })
-                .ok()
-        })
+/// What a test reads to know a server asked the daemon for its models and loaded none.
+fn audit(infer: &InferClient) {
+    if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_INFER_AUDIT").is_some() {
+        eprintln!(
+            "infer_audit ort_loaded={} local_loads={} remote_calls={} busy_hits={}",
+            embed::runtime_loaded(),
+            infer.local_loads(),
+            infer.remote_calls(),
+            infer.busy_hits()
+        );
     }
 }
+
+const BUSY: &str = "brain search is busy with other requests right now; try again in a moment.";
 
 /// The caller's words as they are to be saved, and what to add to the reply about their dashes:
 /// nothing unless the no-dash rule is on and the words held one.
@@ -696,7 +718,7 @@ struct CorrectArgs {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct ConfirmArgs {
-    /// The note's id or its path in the vault.
+    /// The note's id or its path in the vault, or `fence_loss` for that notice.
     #[serde(serialize_with = "calls::counted")]
     target: String,
 }
@@ -779,6 +801,9 @@ struct RoomLeaveArgs {
     /// Who was following, when this session reads under a name of its own.
     #[serde(rename = "as")]
     reader: Option<String>,
+    /// Antigravity only: this conversation's Conversation ID.
+    #[serde(serialize_with = "calls::counted_if_given")]
+    session: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -790,6 +815,10 @@ struct RoomJoinArgs {
     reader: Option<String>,
     /// Only posts that name this session's name: false unless given.
     named: Option<bool>,
+    /// Antigravity only: this conversation's Conversation ID, so its hooks deliver the room's
+    /// posts.
+    #[serde(serialize_with = "calls::counted_if_given")]
+    session: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -874,6 +903,16 @@ impl std::ops::Deref for Call<'_> {
     }
 }
 
+/// What a reply says in place of past sessions that could not be searched. The notes still
+/// answer; the person is told the sessions were left out, and a busy host is theirs to ask again.
+fn past_failed(e: &anyhow::Error) -> Vec<String> {
+    if e.downcast_ref::<InferBusy>().is_some() {
+        return vec![SESSIONS_BUSY.into()];
+    }
+    eprintln!("{}", terminal(&format!("brain: past sessions: {e:#}")));
+    vec![newer_message(e).unwrap_or_else(|| SESSIONS_UNAVAILABLE.into())]
+}
+
 impl Call<'_> {
     /// The index to answer from: refused while it holds another vault's notes.
     fn index_of(&self, vault: &Vault) -> anyhow::Result<Index> {
@@ -883,6 +922,41 @@ impl Call<'_> {
         };
         index.check(&vault.root)?;
         Ok(index)
+    }
+
+    /// The notes that answer `q`, by words alone when no embedder can be had. A host too busy to
+    /// answer is the person's to retry, not a reason to load models here.
+    fn find(&self, index: &Index, q: &Query<'_>) -> anyhow::Result<brain_index::Found> {
+        let reranker = q.rerank.then_some(&self.infer as &dyn Reranker);
+        match index.search(q, Some(&self.infer), reranker) {
+            Err(e) if e.downcast_ref::<InferBusy>().is_some() => Err(anyhow::anyhow!(BUSY)),
+            Err(e) => {
+                let why = format!("{e:#}");
+                let mut said = self
+                    .state
+                    .fell_back_for
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if said.as_deref() != Some(&why) {
+                    eprintln!(
+                        "{}",
+                        terminal(&format!(
+                            "brain could not use its models, so search matches words only: {why}"
+                        ))
+                    );
+                    *said = Some(why);
+                }
+                index.search(
+                    &Query {
+                        rerank: false,
+                        ..*q
+                    },
+                    None,
+                    None,
+                )
+            }
+            found => found,
+        }
     }
 
     fn search(
@@ -896,13 +970,13 @@ impl Call<'_> {
             query.chars().count() <= MAX_QUERY,
             "the query is longer than 2,000 characters"
         );
-        let provider = self.provider();
+        let rerank = self.infer.can_rerank();
         let q = Query {
             text: query,
             limit: args.limit.unwrap_or(5).clamp(1, 20) as usize,
             kinds: None,
             scope,
-            rerank: embed::runtime().is_ok(),
+            rerank,
             include_rooms,
             today: self.clock.today(),
         };
@@ -913,7 +987,7 @@ impl Call<'_> {
             if matches!(scope, Scope::SharedOnly) && index.shared_folder()?.is_none() {
                 return Ok(NOTHING_SHARED.into());
             }
-            index.search(&q, provider.as_deref())?
+            self.find(&index, &q)?
         };
         let ms = started.elapsed().as_millis();
         let gap = usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
@@ -999,28 +1073,37 @@ impl Server {
                 };
                 cut(&said, ERROR_BYTES)
             };
+            let updating = || {
+                Ok(crate::out::updating(&state.dirs, || {
+                    left_stopped(&state.dirs, NO_RECORD)
+                }))
+            };
+            // A tool that went on without the record, and then needed it, is answered too.
+            let answered = |out: anyhow::Result<String>| match out {
+                Err(e) if e.chain().any(|c| c.is::<Updating>()) => updating(),
+                out => out.map_err(failed_as),
+            };
             let call = |index| Call {
                 state: &state,
                 index: Cell::new(index),
             };
             let out = match opened {
-                // Turning updating on is how a record that needs updating gets made, and a
-                // report needs only the activity store.
+                // Turning updating on is how a record that needs updating gets made. A report
+                // is kept while only the index is missing; while brain's record is behind,
+                // it answers that brain is updating.
                 Err(e)
                     if matches!(tool, "turn_updating_on" | "report_miss") && e.is::<Updating>() =>
                 {
-                    f(&call(None), asked).map_err(failed_as)
+                    answered(f(&call(None), asked))
                 }
                 // Not a failure: every tool answers once a writer has made brain's record.
-                Err(e) if e.is::<Updating>() => Ok(crate::out::updating(&state.dirs, || {
-                    left_stopped(&state.dirs, NO_RECORD)
-                })),
+                Err(e) if e.is::<Updating>() => updating(),
                 Err(e) => Err(failed_as(e)),
                 Ok(None) if tool != "setup" => {
                     let due = offer::due(&state.dirs.data, state.clock.now());
                     Ok(if due { offer::OFFER } else { offer::NOT_SET_UP }.to_string())
                 }
-                Ok(index) => f(&call(index), asked).map_err(failed_as),
+                Ok(index) => answered(f(&call(index), asked)),
             };
             // Before setup nothing is written, a record of the call included.
             if !set_up {
@@ -1159,10 +1242,22 @@ impl Server {
     }
 
     #[tool(
-        description = "Record that the person says a note is still true. Only when they say so."
+        description = "Record that the person says a note is still true, or their yes to a fence_loss notice of brain's. Only when they say so."
     )]
     async fn confirm(&self, Parameters(a): Parameters<ConfirmArgs>) -> Result<String, String> {
         self.blocking("confirm", a, |s, a| {
+            if a.target == FENCE_LOSS {
+                let store = Store::open(&s.data)?;
+                anyhow::ensure!(
+                    acknowledge_loss(&store)?,
+                    "no fence_loss notice is waiting for a yes"
+                );
+                return Ok(
+                    "Noted: brain may record people again, apart from those it knows said no. \
+                     Past sessions stay as they are."
+                        .into(),
+                );
+            }
             let config = Config::load(&s.dirs)?;
             let vault = Vault::open(&config.vault)?;
             let (note, review) = capture::confirm(
@@ -1344,7 +1439,15 @@ impl Server {
             // With a listener for this session the join is all it takes: the follow and the
             // holder are written before the read, so a post landing meanwhile is in the reply or
             // pushed, never neither.
-            let listening = crate::push::session().filter(|id| crate::push::alive(&s.data, id));
+            let now: std::time::SystemTime = s.clock.now().into();
+            let hooked = s.antigravity()
+                && plugin::installed_antigravity()
+                && a.session
+                    .as_deref()
+                    .is_some_and(|id| crate::push::is_live(&s.data, id, now));
+            let listening = crate::push::session()
+                .filter(|id| crate::push::alive(&s.data, id))
+                .or_else(|| a.session.clone().filter(|_| hooked));
             let follow = crate::push::Follow::Room {
                 room: name.to_string(),
                 reader: reader.to_string(),
@@ -1378,7 +1481,8 @@ impl Server {
                     .and_then(|t| t.strip_prefix("session:"))
                     .filter(|other| {
                         other != id
-                            && crate::push::alive(&s.data, other)
+                            && (crate::push::alive(&s.data, other)
+                                || crate::push::is_live(&s.data, other, now))
                             && crate::push::read(&s.data, other)
                                 .iter()
                                 .any(|f| f.same_room(&follow))
@@ -1386,21 +1490,25 @@ impl Server {
                 let lost = other.map_or(String::new(), |_| {
                     format!("\nAnother session following {name} as {reader} no longer hears it.")
                 });
+                if hooked {
+                    return Ok(format!(
+                        "{new}\n\nJoined {name} as {reader} for conversation {id}. New posts arrive automatically during active turns and before turn end via Brain's Antigravity hooks; only when going idle to wait for a future post, run one background task: {} --peek --once{lost}",
+                        watch_command(name, reader, named)?
+                    ));
+                }
                 return Ok(format!(
                     "{new}\n\nJoined {name} as {reader}. Each new post now wakes this session on its own; run no watcher.{lost}"
                 ));
             }
-            let exe = undeleted(std::env::current_exe()?);
-            let home = std::env::var_os("BRAIN_HOME")
-                .map(|h| format!("BRAIN_HOME={} ", quote(&h.to_string_lossy())))
-                .unwrap_or_default();
-            let command = format!(
-                "{home}{} room watch --room={} --as={}{}",
-                quote(&exe.to_string_lossy()),
-                quote(name),
-                quote(reader),
-                if named { " --named" } else { "" }
-            );
+            let command = watch_command(name, reader, named)?;
+            if s.antigravity() {
+                let how = if !plugin::installed_antigravity() {
+                    "Connect Antigravity hooks with `brain connect antigravity` (and keep the brain plugin enabled) to receive posts automatically during turns, or run in the background when going idle"
+                } else {
+                    "Pass session (your Conversation ID) to room_join to receive posts automatically during turns via hooks, or run in the background when going idle"
+                };
+                return Ok(format!("{new}\n\n{how}: {command} --once"));
+            }
             Ok(format!(
                 "{new}\n\nHear it live: run this with your Monitor tool, and run it again when the Monitor's time runs out, but not when it says a newer watch took over:\n{command}\nWith no Monitor tool, run it in the background with --once added and run it again after each post; with neither, call room_new at the start of each turn."
             ))
@@ -1419,7 +1527,15 @@ impl Server {
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
             room::check_room(name)?;
             room::check_name(reader)?;
-            let left = match crate::push::session() {
+            // An Antigravity conversation may leave after its plugin is off, so what it follows
+            // never strands; a name that is not an id, or one with nothing followed, writes
+            // nothing.
+            let id = crate::push::session().or_else(|| {
+                a.session
+                    .clone()
+                    .filter(|id| s.antigravity() && crate::push::valid_session_id(id))
+            });
+            let left = match id {
                 Some(id) => crate::push::remove(&s.data, &id, name, reader)?,
                 None => false,
             };
@@ -1491,7 +1607,6 @@ impl Server {
                 &config,
                 &vault,
                 &s.index_of(&vault)?,
-                s.clock.now(),
                 s.clock.today(),
                 a.step,
             )?;
@@ -1618,7 +1733,7 @@ impl Server {
                     "{other} is not an action: add, domain, contact, remove, project, sign or list"
                 ),
             };
-            let hours = crate::hours_cmd::open(&s.dirs, s.clock.now())?;
+            let hours = brain_hours::Hours::open(&s.dirs.data)?;
             crate::clients_cmd::apply(&hours, action)
         })
         .await
@@ -1945,13 +2060,6 @@ fn open(state: &Arc<State>) -> anyhow::Result<Option<Index>> {
     };
     Vault::open(&config.vault)?;
     let index = Index::open(&state.dirs.data)?;
-    if !state.provider_started.swap(true, Ordering::Relaxed) {
-        // Loaded as soon as there is something to search. A server configured at start takes
-        // the runtime library of its own release; one started before setup takes whatever the
-        // install holds by then, and searches by words if an update has left it a mismatch.
-        let warm = state.clone();
-        std::thread::spawn(move || warm.provider().is_some());
-    }
     Ok(Some(index))
 }
 
@@ -1963,6 +2071,21 @@ fn newer_message(e: &anyhow::Error) -> Option<String> {
         "brain was updated on disk (this MCP server is v{}, and this database {}). Reload MCP servers or start a new session.",
         env!("CARGO_PKG_VERSION"),
         newer.reason()
+    ))
+}
+
+/// The command that hears a room in the background, as this server would run it.
+fn watch_command(name: &str, reader: &str, named: bool) -> anyhow::Result<String> {
+    let exe = undeleted(std::env::current_exe()?);
+    let home = std::env::var_os("BRAIN_HOME")
+        .map(|h| format!("BRAIN_HOME={} ", quote(&h.to_string_lossy())))
+        .unwrap_or_default();
+    Ok(format!(
+        "{home}{} room watch --room={} --as={}{}",
+        quote(&exe.to_string_lossy()),
+        quote(name),
+        quote(reader),
+        if named { " --named" } else { "" }
     ))
 }
 
@@ -1985,8 +2108,8 @@ pub fn run(
     };
     let state = State {
         ledger: Mutex::new(None),
-        provider: OnceLock::new(),
-        provider_started: AtomicBool::new(false),
+        infer: InferClient::new(&dirs.data),
+        fell_back_for: Mutex::new(None),
         dirs: Dirs {
             config: dirs.config.clone(),
             data: dirs.data.clone(),
@@ -1995,7 +2118,7 @@ pub fn run(
         },
         name,
         data: dirs.data.clone(),
-        activity: dirs.data.join("activity.db"),
+        activity: dirs.data.clone(),
         door,
         door_name,
         brief_sent: AtomicBool::new(no_brief),
@@ -2030,6 +2153,7 @@ pub fn run(
         })?;
     // The client may quit as soon as it has its reply; its record is still brain's to write.
     state.records.flush();
+    audit(&state.infer);
     Ok(())
 }
 
@@ -2132,5 +2256,16 @@ mod tests {
             let part = open_part(&left((0..30).map(|n| written(path(n))).collect(), 3));
             assert!(part.len() <= DUE_BYTES / 2, "{len}: {}", part.len());
         }
+    }
+}
+
+#[cfg(test)]
+mod past_tests {
+    use super::*;
+
+    #[test]
+    fn a_busy_host_is_said_in_place_of_past_sessions() {
+        let busy: anyhow::Error = InferBusy { queue_depth: 4 }.into();
+        assert_eq!(past_failed(&busy), [SESSIONS_BUSY]);
     }
 }

@@ -494,9 +494,21 @@ fn a_plugin_the_new_release_cannot_write_does_not_fail_the_update() {
     let out = update_from(&s, releases.path(), &hex);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
-    assert!(
-        err.contains("the Claude Code plugin was not updated"),
-        "{err}"
+    assert!(err.contains("an editor plugin was not updated"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_antigravity_only_install_refreshes_on_update() {
+    let s = Setup::new(true);
+    scratch_agent(&s);
+    fs::create_dir_all(s.h.home.path().join("data/agy-plugin")).unwrap();
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_script(&s, releases.path(), 0);
+    assert!(update_from(&s, releases.path(), &hex).status.success());
+    assert_eq!(
+        s.stub.calls().first().map(String::as_str),
+        Some("plugin-refresh")
     );
 }
 

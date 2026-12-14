@@ -203,6 +203,7 @@ fn a_release_that_cannot_be_cut_is_refused_and_not_saved() {
     // Counting characters, a word of 5000 is too long for any passage.
     let models = brain_serve::Models {
         embedder: Box::new(brain_index::HashEmbedder::new(8)),
+        reranker: Box::new(brain_index::rerank::WordOverlap),
         tokens: Box::new(|text| text.len()),
     };
     let service = Service::open(settings(dir.path()), models, at(1500)).unwrap();
@@ -449,6 +450,7 @@ fn a_panic_in_a_build_or_a_question_wedges_nothing() {
             brain_index::HashEmbedder::new(64),
             panics.clone(),
         )),
+        reranker: Box::new(brain_index::rerank::WordOverlap),
         tokens: Box::new(|text| 2 * text.split_whitespace().count()),
     };
     let service = Service::open(settings(dir.path()), models, at(1500)).unwrap();

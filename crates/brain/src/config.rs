@@ -48,6 +48,30 @@ pub struct Config {
     pub rooms: RoomsConfig,
     #[serde(default, skip_serializing_if = "HoursConfig::is_default")]
     pub hours: HoursConfig,
+    #[serde(default, skip_serializing_if = "RerankConfig::is_default")]
+    pub rerank: RerankConfig,
+}
+
+/// Where the cross-encoder runs: `auto` moves it onto the Mac's GPU when it can, `cpu` keeps it on
+/// the processor.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RerankConfig {
+    pub backend: String,
+}
+
+impl Default for RerankConfig {
+    fn default() -> Self {
+        RerankConfig {
+            backend: "auto".into(),
+        }
+    }
+}
+
+impl RerankConfig {
+    fn is_default(&self) -> bool {
+        *self == RerankConfig::default()
+    }
 }
 
 /// Where brain posts in rooms of its own accord.
@@ -291,6 +315,7 @@ impl Config {
             guards: GuardsConfig::default(),
             rooms: RoomsConfig::default(),
             hours: HoursConfig::default(),
+            rerank: RerankConfig::default(),
         }
     }
 
@@ -397,5 +422,26 @@ fn existing(before: Option<Config>) -> anyhow::Result<Config> {
                  `brain init --me <your name>`"
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod rerank_tests {
+    use super::*;
+
+    #[test]
+    fn the_reranker_backend_is_auto_until_the_config_says_cpu() {
+        let base = "vault = \"/v\"\nme = \"t\"\n";
+        let config: Config = toml::from_str(base).unwrap();
+        assert_eq!(config.rerank.backend, "auto");
+        assert!(!toml::to_string(&config).unwrap().contains("rerank"));
+        let config: Config =
+            toml::from_str(&format!("{base}[rerank]\nbackend = \"cpu\"\n")).unwrap();
+        assert_eq!(config.rerank.backend, "cpu");
+        assert!(
+            toml::to_string(&config)
+                .unwrap()
+                .contains("backend = \"cpu\"")
+        );
     }
 }

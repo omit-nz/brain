@@ -4,6 +4,7 @@
 //! works again.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, bail};
 use jiff::civil::Date;
@@ -14,6 +15,14 @@ use rusqlite::OptionalExtension;
 use rusqlite::params;
 
 use crate::{Index, db, files};
+
+static RUNTIME_LOADED: AtomicBool = AtomicBool::new(false);
+
+/// Whether this process has loaded ONNX Runtime, so a test or guard can say a caller that should
+/// have asked another process did not.
+pub fn runtime_loaded() -> bool {
+    RUNTIME_LOADED.load(Ordering::Relaxed)
+}
 
 /// The ONNX Runtime library `ORT_DYLIB_PATH` names, once it is known to load. The ort crate waits
 /// forever on a file it cannot load, or on a runtime older than it takes, so a truncated, foreign
@@ -68,8 +77,15 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
         );
     }
     share_threads()?;
+    RUNTIME_LOADED.store(true, Ordering::Relaxed);
     Ok(ort)
 }
+
+/// The model that embeds, and the bytes ll-core pins for it.
+/// As wide as the real model, which a client of the daemon expects of what it is sent.
+const TEST_DIM: usize = 384;
+
+pub const EMBED_MODEL_FINGERPRINT: &str = "bge-small-en-v1.5:int8:6c9c6101";
 
 /// The bge-small provider over the ONNX Runtime brain ships. A debug build given
 /// `BRAIN_TEST_EMBEDDER` gets the hash embedder instead, so a test can drive the commands that
@@ -79,13 +95,21 @@ pub fn load() -> anyhow::Result<Box<dyn EmbeddingProvider>> {
     if cfg!(debug_assertions)
         && let Some(asked) = std::env::var_os("BRAIN_TEST_EMBEDDER")
     {
-        // Wide enough that unrelated texts land far apart, as a real model's do.
-        let dim = if asked == "fails" { 0 } else { 256 };
+        let dim = if asked == "fails" { 0 } else { TEST_DIM };
         return Ok(Box::new(HashEmbedder::new(dim)));
     }
     runtime()?;
     let (model, tokenizer) = ensure_model()?;
     Ok(Box::new(BgeSmallProvider::from_files(&model, &tokenizer)?))
+}
+
+/// The model config whose vectors this process reads and writes: the hash embedder's under a
+/// debug build given `BRAIN_TEST_EMBEDDER`, else bge-small's.
+pub fn model_config() -> ModelConfig {
+    if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some() {
+        return HashEmbedder::new(TEST_DIM).config().clone();
+    }
+    ll_core::models::bge_small::config()
 }
 
 /// The ONNX Runtime threads all of a process's models share, so a process that searches beside
@@ -108,7 +132,7 @@ fn share_threads() -> anyhow::Result<()> {
 /// model's window, at a cost in memory far above the text's size. This is over a hundred bytes a
 /// token of a 512 token window, so what is cut off is past it, unless the text runs to more bytes a
 /// token than that: long rules, emoji or unbroken strings.
-const READ_BYTES: usize = 64 * 1024;
+pub(crate) const READ_BYTES: usize = 64 * 1024;
 
 /// The part of `text` a model is given.
 pub(crate) fn read_part(text: &str) -> &str {

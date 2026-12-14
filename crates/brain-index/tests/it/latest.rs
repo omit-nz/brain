@@ -35,7 +35,7 @@ fn query(text: &str) -> Query<'_> {
 fn search(f: &Fixture, q: &Query<'_>) -> Found {
     let mut idx = f.index();
     f.pass(&mut idx);
-    idx.search(q, None).unwrap()
+    idx.search(q, None, judge(q)).unwrap()
 }
 
 /// `search` with the whole vault chosen as the shared folder.
@@ -43,7 +43,7 @@ fn company_search(f: &Fixture, q: &Query<'_>) -> Found {
     let mut idx = f.index();
     f.pass(&mut idx);
     f.share_all();
-    idx.search(q, None).unwrap()
+    idx.search(q, None, judge(q)).unwrap()
 }
 
 fn ask(f: &Fixture, text: &str) -> Found {
@@ -716,4 +716,12 @@ fn a_note_saying_posted_keeps_its_date() {
         hit(&words(&f, "hall rental bond"), "notes/bond.md").said,
         Some(date(2026, 11, 2))
     );
+}
+
+/// The reranker a query asks for: the process's own, as a test with no daemon has.
+fn judge(q: &Query<'_>) -> Option<&'static dyn brain_index::rerank::Reranker> {
+    q.rerank.then(|| {
+        brain_index::rerank::local().expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does")
+            as &dyn brain_index::rerank::Reranker
+    })
 }

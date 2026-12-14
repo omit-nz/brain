@@ -746,6 +746,171 @@ fn model_doors(sources: &[Source]) -> Vec<String> {
     out
 }
 
+/// brain scores pairs with its own reranker, so no source reaches ll-core's, by its path or in a
+/// `use` group: that one runs a pair at a time on one session, and calling it would compile the
+/// model in a second time.
+fn ll_reranks(sources: &[Source]) -> Vec<String> {
+    let in_a_group = |text: &str| {
+        text.split("ll_core::{")
+            .skip(1)
+            .any(|rest| rest.split(';').next().is_some_and(|g| g.contains("rerank")))
+    };
+    sources
+        .iter()
+        .filter(|s| s.text.contains("ll_core::rerank") || in_a_group(&s.text))
+        .map(|s| s.path.clone())
+        .collect()
+}
+
+#[test]
+fn no_source_reaches_ll_cores_reranker() {
+    assert_eq!(ll_reranks(&repo_sources()), Vec::<String>::new());
+    let planted = |text| [src("brain-index", "crates/brain-index/src/a.rs", text)];
+    for reaching in [
+        "use ll_core::rerank::rerank;",
+        "let r = ll_core::rerank::rerank(q, &docs, 1);",
+        "use ll_core::{\n    embed::EmbeddingProvider,\n    rerank::rerank,\n};",
+    ] {
+        assert_eq!(ll_reranks(&planted(reaching)).len(), 1, "{reaching}");
+    }
+    let fine = "use ll_core::{embed::EmbeddingProvider, scoring};\nuse crate::rerank;";
+    assert_eq!(ll_reranks(&planted(fine)), Vec::<String>::new());
+}
+
+const EMBED_RS: &str = "crates/brain-index/src/embed.rs";
+const RERANK_RS: &str = "crates/brain-index/src/rerank.rs";
+const DAEMON_RS: &str = "crates/brain/src/daemon.rs";
+const CLI_RS: &str = "crates/brain/src/cli.rs";
+
+/// Whether `text` names `token` as a whole path, not as the tail of another name (`report::` is
+/// not `ort::`).
+fn names(text: &str, token: &str) -> bool {
+    text.match_indices(token).any(|(at, _)| {
+        !text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+    })
+}
+
+/// A model is loaded by one of two homes. The runtime (`ort`, `libloading`) is named only in
+/// `embed.rs` and `rerank.rs`, and the embedder's type only in `embed.rs`. In `brain` the models
+/// are built only by the daemon, which serves them, and by `brain index`, which runs with no
+/// daemon; every other caller asks the daemon through `InferClient`, which loads nothing while a
+/// daemon answers. A caller that builds its own would be the copy of the model this is here to
+/// stop.
+fn model_homes(sources: &[Source]) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in sources {
+        if ![EMBED_RS, RERANK_RS].contains(&s.path.as_str())
+            && ["ort::", "libloading::"].iter().any(|t| names(&s.text, t))
+        {
+            out.push(format!("{}: names the ONNX runtime", s.path));
+        }
+        if s.path != EMBED_RS && names(&s.text, "BgeSmallProvider") {
+            out.push(format!("{}: names BgeSmallProvider", s.path));
+        }
+        if s.path.starts_with("crates/brain/src/")
+            && ![DAEMON_RS, CLI_RS].contains(&s.path.as_str())
+        {
+            for call in [
+                "embed::load(",
+                "embed::runtime(",
+                "rerank::local(",
+                "LocalReranker::load(",
+            ] {
+                if names(&s.text, call) {
+                    out.push(format!("{}: loads a model with {call}", s.path));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn models_load_in_their_two_homes() {
+    assert_eq!(model_homes(&repo_sources()), Vec::<String>::new());
+    let planted = |krate: &str, path: &str, text: &str| [src(krate, path, text)];
+    for (krate, path, text) in [
+        (
+            "brain",
+            "crates/brain/src/mcp.rs",
+            "let r = ort::session::Session::builder();",
+        ),
+        (
+            "brain-serve",
+            "crates/brain-serve/src/a.rs",
+            "use libloading::Library;",
+        ),
+        (
+            "brain-index",
+            "crates/brain-index/src/search.rs",
+            "let p = BgeSmallProvider::from_files(a, b);",
+        ),
+        ("brain", "crates/brain/src/mcp.rs", "let p = embed::load();"),
+        (
+            "brain",
+            "crates/brain/src/usage.rs",
+            "if embed::runtime().is_err() {}",
+        ),
+        (
+            "brain",
+            "crates/brain/src/gaps.rs",
+            "let r = rerank::local()?;",
+        ),
+        (
+            "brain",
+            "crates/brain/src/hook.rs",
+            "let r = LocalReranker::load(4);",
+        ),
+        (
+            "brain",
+            "crates/brain/src/new_command.rs",
+            "let p = brain_index::embed::load();",
+        ),
+    ] {
+        assert_eq!(
+            model_homes(&planted(krate, path, text)).len(),
+            1,
+            "{path}: {text}"
+        );
+    }
+    for (krate, path, text) in [
+        (
+            "brain",
+            "crates/brain/src/daemon.rs",
+            "let p = embed::load(); LocalReranker::load(8);",
+        ),
+        (
+            "brain",
+            "crates/brain/src/cli.rs",
+            "let p = embed::load(); rerank::local();",
+        ),
+        (
+            "brain-index",
+            "crates/brain-index/src/rerank.rs",
+            "use ort::session::Session;",
+        ),
+        (
+            "brain-index",
+            "crates/brain-index/src/embed.rs",
+            "BgeSmallProvider::new(); libloading::Library::new(p);",
+        ),
+        (
+            "brain",
+            "crates/brain/src/usage.rs",
+            "use brain_report::Event; report::send(); embed::runtime_loaded();",
+        ),
+    ] {
+        assert_eq!(
+            model_homes(&planted(krate, path, text)),
+            Vec::<String>::new(),
+            "{path}: {text}"
+        );
+    }
+}
+
 /// Crates that speak HTTP as a client.
 const HTTP_CLIENTS: [&str; 8] = [
     "reqwest",

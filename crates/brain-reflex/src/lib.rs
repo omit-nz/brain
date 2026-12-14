@@ -7,19 +7,21 @@ mod fire;
 mod store;
 
 pub use cx::{Cx, Env};
-pub use fire::{Decided, Decision, TRACE_WAIT, context, decide, fire};
+pub use fire::{Decided, Decision, TRACE_WAIT, context, decide, fire, fire_said};
 pub use omit_agent_trace as trace;
-pub use store::{CACHE_VERDICTS_MIGRATIONS, PickRow, Row, Verdicts};
+pub use store::{
+    CACHE_VERDICTS_MIGRATIONS, LEGACY_VERDICTS_MIGRATIONS, PickRow, Row, Verdicts, carry,
+};
 
 use std::path::Path;
 
+use brain_index::files;
 use jiff::Timestamp;
 use omit_agent_trace::Store;
 use serde::{Deserialize, Serialize};
 
-/// The trace store and the verdict store, in brain's data folder.
+/// The trace store in brain's data folder.
 pub const TRACES: &str = "traces.db";
-pub const VERDICTS: &str = "verdicts.db";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Point {
@@ -143,9 +145,8 @@ pub fn prune(data: &Path, now: Timestamp) -> anyhow::Result<()> {
         // Opening the trace store prunes it.
         Store::open(&traces)?;
     }
-    let verdicts = data.join(VERDICTS);
-    if verdicts.exists() {
-        Verdicts::open(&verdicts)?.prune(now)?;
+    if data.join(files::BRAIN_MADE).exists() {
+        Verdicts::open(data)?.prune(now)?;
     }
     Ok(())
 }
@@ -162,15 +163,15 @@ pub fn purge(data: &Path, sources: &[String]) -> anyhow::Result<()> {
             failed.get_or_insert(e);
         }
     };
-    let verdicts = data.join(VERDICTS);
-    if verdicts.exists() {
-        note(Verdicts::open(&verdicts).and_then(|verdicts| {
+    if data.join(files::BRAIN_MADE).exists() {
+        note(Verdicts::open(data).and_then(|verdicts| {
             verdicts.wait_longer()?;
             let each = sources.iter().map(|s| verdicts.purge(s).map(drop));
             // Collected first, so one failure does not stop the others being tried.
             each.collect::<Vec<_>>().into_iter().collect()
         }));
     }
+    note(store::purge_kept(data, sources));
     let traces = data.join(TRACES);
     if traces.exists() {
         match Store::open(&traces) {

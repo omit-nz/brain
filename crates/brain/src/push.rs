@@ -50,11 +50,48 @@ impl Follow {
     }
 }
 
+const LIVE_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// Whether `s` names a session a file can carry.
+pub(crate) fn valid_session_id(s: &str) -> bool {
+    (1..=100).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
 /// The session Claude Code started this process for, when it names one a file can carry.
 pub(crate) fn session() -> Option<String> {
-    std::env::var("CLAUDE_CODE_SESSION_ID").ok().filter(|s| {
-        (1..=100).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-    })
+    std::env::var("CLAUDE_CODE_SESSION_ID")
+        .ok()
+        .filter(|s| valid_session_id(s))
+}
+
+/// How long a session's `.live` file says it is running: twice the hour `touch_live` waits to
+/// write it again.
+pub(crate) const LIVE_FOR: Duration = Duration::from_secs(2 * 60 * 60);
+
+fn live_file(session: &str) -> PathBuf {
+    Path::new(FOLDER).join(format!("{session}.live"))
+}
+
+/// Says a session is running, for a tool that has no listener to hold a lock. A hook calls it at
+/// every step, so it writes only once an hour: a stat is all a step pays.
+pub(crate) fn touch_live(data: &Path, session: &str, now: SystemTime) -> anyhow::Result<()> {
+    anyhow::ensure!(valid_session_id(session), "not a session id");
+    let fresh = fs::metadata(data.join(live_file(session)))
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age < LIVE_EVERY));
+    if !fresh {
+        create_dir_private(&data.join(FOLDER))?;
+        write_atomic(data, &live_file(session), b"", Privacy::Private)?;
+    }
+    Ok(())
+}
+
+/// Whether a hook has touched `session`'s `.live` file within `LIVE_FOR`.
+pub(crate) fn is_live(data: &Path, session: &str, now: SystemTime) -> bool {
+    valid_session_id(session)
+        && fs::metadata(data.join(live_file(session)))
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| now.duration_since(at).unwrap_or_default() < LIVE_FOR)
 }
 
 pub(crate) fn follows_file(session: &str) -> PathBuf {
@@ -67,6 +104,36 @@ fn lock_file(session: &str) -> PathBuf {
 
 fn write_lock(session: &str) -> PathBuf {
     Path::new(FOLDER).join(format!("{session}.write.lock"))
+}
+
+/// Runs `f` holding the session's writer lock, so two hooks at once lose nothing.
+pub(crate) fn with_write_lock<T>(
+    data: &Path,
+    session: &str,
+    f: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    create_dir_private(&data.join(FOLDER))?;
+    let _held = Lock::acquire(&data.join(write_lock(session)))?;
+    f()
+}
+
+/// Where a session keeps what a write put wrong in the note whose path hashes to `rel_hash`.
+pub(crate) fn post_write_file(session: &str, rel_hash: &str) -> PathBuf {
+    Path::new(FOLDER).join(format!("{session}.post-write.{rel_hash}"))
+}
+
+/// What `session` kept of its writes: each note's path hash and the file it is in.
+pub(crate) fn post_write_files(data: &Path, session: &str) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = fs::read_dir(data.join(FOLDER)) else {
+        return Vec::new();
+    };
+    let prefix = format!("{session}.post-write.");
+    let kept = entries.flatten().filter_map(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let hash = name.strip_prefix(&prefix)?.to_string();
+        Some((hash, e.path()))
+    });
+    kept.filter(|_| valid_session_id(session)).collect()
 }
 
 /// The holder a session writes into a room's watch mark when it joins.
@@ -140,6 +207,11 @@ pub(crate) fn add(data: &Path, session: &str, f: Follow) -> anyhow::Result<()> {
 
 /// Stops following `room` under `reader`, and says whether it was followed.
 pub(crate) fn remove(data: &Path, session: &str, room: &str, reader: &str) -> anyhow::Result<bool> {
+    // A session that follows nothing has no file to change, and a name that is no session's must
+    // not make one.
+    if !data.join(follows_file(session)).is_file() {
+        return Ok(false);
+    }
     let mut was = false;
     change(data, session, |all| {
         let before = all.len();
@@ -159,8 +231,10 @@ pub(crate) fn sweep(data: &Path, now: SystemTime) {
     let Ok(entries) = fs::read_dir(data.join(FOLDER)) else {
         return;
     };
-    // Each session's newest file: a session id holds no dot, so it is the name up to the first.
-    let mut newest: std::collections::BTreeMap<String, SystemTime> = Default::default();
+    // Each session's files and newest one: a session id holds no dot, so it is the name up to
+    // the first.
+    let mut newest: std::collections::BTreeMap<String, (SystemTime, Vec<String>)> =
+        Default::default();
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let session = name.split('.').next().unwrap_or_default();
@@ -170,19 +244,35 @@ pub(crate) fn sweep(data: &Path, now: SystemTime) {
         let Ok(at) = e.metadata().and_then(|m| m.modified()) else {
             continue;
         };
-        let n = newest.entry(session.to_string()).or_insert(at);
-        *n = (*n).max(at);
+        let (newest, names) = newest
+            .entry(session.to_string())
+            .or_insert((at, Vec::new()));
+        *newest = (*newest).max(at);
+        names.push(name);
     }
-    for (session, at) in newest {
+    for (session, (at, names)) in newest {
         let old = now.duration_since(at).is_ok_and(|age| age >= LEFT_FOR);
         if old && !alive(data, &session) {
-            for rel in [
-                follows_file(&session),
-                lock_file(&session),
-                write_lock(&session),
-            ] {
-                let _ = brain_platform::fs::remove(&data.join(rel));
+            for name in names {
+                let _ = brain_platform::fs::remove(&data.join(FOLDER).join(name));
             }
+        }
+    }
+}
+
+/// Removes every file of `session`: it runs, what it follows, its locks and what it staged. An id
+/// that no file name could carry removes nothing, since an empty one would match a write's own
+/// temporary files and a dotted one another session's.
+pub(crate) fn remove_session_files(data: &Path, session: &str) {
+    if !valid_session_id(session) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(data.join(FOLDER)) else {
+        return;
+    };
+    for e in entries.flatten() {
+        if e.file_name().to_string_lossy().split('.').next() == Some(session) {
+            let _ = brain_platform::fs::remove(&e.path());
         }
     }
 }
@@ -258,4 +348,78 @@ fn idle(why: &str) -> anyhow::Result<()> {
         std::thread::sleep(every);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brain_platform::clock::SystemClock;
+
+    const HOUR: Duration = Duration::from_secs(3_600);
+
+    fn modified(data: &Path, id: &str) -> SystemTime {
+        fs::metadata(data.join(live_file(id)))
+            .unwrap()
+            .modified()
+            .unwrap()
+    }
+
+    #[test]
+    fn touch_live_writes_once_an_hour_in_a_private_folder() {
+        let data = tempfile::tempdir().unwrap();
+        let (data, now) = (data.path(), SystemClock.now().into());
+        touch_live(data, "s1", now).unwrap();
+        let first = modified(data, "s1");
+        // Within the hour nothing is written again.
+        touch_live(data, "s1", now + HOUR / 2).unwrap();
+        assert_eq!(modified(data, "s1"), first);
+        // Past the hour it is written again.
+        std::thread::sleep(Duration::from_millis(20));
+        touch_live(data, "s1", now + HOUR * 2).unwrap();
+        assert!(modified(data, "s1") > first);
+        for bad in ["", "../x", "a.b"] {
+            assert!(touch_live(data, bad, now).is_err());
+        }
+    }
+
+    #[test]
+    fn remove_session_files_rejects_empty_or_invalid_ids_and_removes_only_exact_session_prefix() {
+        let data = tempfile::tempdir().unwrap();
+        let (data, now) = (data.path(), SystemClock.now().into());
+        // A write's own temporary file, and two sessions whose ids share a start.
+        write_atomic(data, Path::new("push/.tmp-atomic"), b"", Privacy::Private).unwrap();
+        touch_live(data, "s1", now).unwrap();
+        touch_live(data, "s10", now).unwrap();
+        for bad in ["", "../s1", "s1.live"] {
+            remove_session_files(data, bad);
+        }
+        let left = |n: &str| data.join(FOLDER).join(n).exists();
+        assert!(left(".tmp-atomic") && left("s1.live") && left("s10.live"));
+        remove_session_files(data, "s1");
+        assert!(!left("s1.live") && left(".tmp-atomic") && left("s10.live"));
+    }
+
+    #[test]
+    fn is_live_holds_for_two_hours_and_for_a_valid_id_only() {
+        let data = tempfile::tempdir().unwrap();
+        let (data, now): (_, SystemTime) = (data.path(), SystemClock.now().into());
+        touch_live(data, "s1", now).unwrap();
+        assert!(is_live(data, "s1", now + HOUR * 3 / 2));
+        assert!(!is_live(data, "s1", now + HOUR * 3));
+        assert!(!is_live(data, "s2", now));
+        assert!(!is_live(data, "", now) && !is_live(data, "../s1", now));
+    }
+
+    #[test]
+    fn sweep_removes_every_file_of_a_session_idle_for_a_week() {
+        let data = tempfile::tempdir().unwrap();
+        let (data, now) = (data.path(), SystemClock.now().into());
+        touch_live(data, "s1", now).unwrap();
+        let staged = "push/s1.post-write.0123456789abcdef";
+        write_atomic(data, Path::new(staged), b"x", Privacy::Private).unwrap();
+        sweep(data, now + HOUR);
+        assert!(data.join(staged).exists());
+        sweep(data, now + LEFT_FOR + HOUR);
+        assert!(!data.join(staged).exists() && !data.join(live_file("s1")).exists());
+    }
 }

@@ -858,6 +858,114 @@ pub(crate) fn refuse_links(vault: &Vault, name: &str) -> anyhow::Result<()> {
     room::refuse_link(vault, &room::folder(name))
 }
 
+/// The most bytes of room posts a hook hands a session at once.
+pub(crate) const HOOK_ROOM_BYTES: usize = 8_000;
+
+/// What a hook has said, and so marks seen once its words are out: a hook that ran out of time or
+/// whose reader left says nothing, and the posts are said again by the next.
+pub(crate) struct Heard {
+    room: String,
+    reader: String,
+    files: Vec<String>,
+    asked: Vec<((String, String), jiff::Timestamp)>,
+}
+
+/// The new posts of the rooms `follows` names that `holder` still holds, as the lines a watch
+/// would print, and the marks to make once they are out. Never more than `max_bytes` of lines
+/// (the first is said however long): a post left out stays unseen for the next hook. A reader's
+/// own posts are marked with no line. Each hook is a new process, so the reader's stamp is
+/// written only when the last one is `STAMP_EVERY` old, which keeps a step that follows rooms
+/// from writing to disk at every step.
+pub(crate) fn poll_follows(
+    vault: &Vault,
+    data: &Path,
+    clock: &dyn Clock,
+    follows: &[crate::push::Follow],
+    holder: &str,
+    max_bytes: usize,
+) -> (Vec<String>, Vec<Heard>) {
+    let (mut said, mut heard, mut bytes) = (Vec::new(), Vec::new(), 0);
+    for crate::push::Follow::Room {
+        room: name,
+        reader,
+        named,
+    } in follows
+    {
+        let ours = fs::read(data.join(room::reader_file(name, reader, "watch"))).ok();
+        if ours.as_deref() != Some(holder.as_bytes()) {
+            continue;
+        }
+        let stamp = fs::metadata(data.join(room::reader_file(name, reader, "read")))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|at| {
+                std::time::SystemTime::from(clock.now())
+                    .duration_since(at)
+                    .ok()
+            })
+            .is_none_or(|age| age >= STAMP_EVERY);
+        let wanted = |p: &Post| settled(vault, p) && keep(p, reader, *named);
+        let mut now = Heard {
+            room: name.clone(),
+            reader: reader.clone(),
+            files: Vec::new(),
+            asked: Vec::new(),
+        };
+        // Each post's file and line, and the ask it puts to the reader, and how many posts wait
+        // past the page.
+        let page = |page: &room::Page| {
+            let posts: Vec<_> = page
+                .posts
+                .iter()
+                .map(|p| {
+                    let line = (!own(p, reader)).then(|| fence_post(p).replace('\n', "&#10;"));
+                    (p.file.clone(), line, slips::asked_of(p, reader))
+                })
+                .collect();
+            (posts, page.more)
+        };
+        let mut read =
+            room::read_new_stamped(vault, data, name, reader, clock.now(), stamp, wanted, |p| {
+                (page(p), 0)
+            });
+        loop {
+            let Ok((posts, more)) = read else { break };
+            let mut full = false;
+            for (file, line, ask) in posts {
+                if let Some(line) = line {
+                    if bytes > 0 && bytes + line.len() > max_bytes {
+                        full = true;
+                        break;
+                    }
+                    bytes += line.len();
+                    said.push(line);
+                }
+                now.files.push(file);
+                now.asked.extend(ask);
+            }
+            if full || more == 0 {
+                break;
+            }
+            // More than a page of posts: the rest are peeked at, apart from those taken so far.
+            let taken: std::collections::HashSet<_> = now.files.iter().cloned().collect();
+            read = room::peek_new(vault, data, name, reader, |f| taken.contains(f), wanted)
+                .map(|p| page(&p));
+        }
+        heard.push(now);
+    }
+    (said, heard)
+}
+
+/// Marks what `poll_follows` gave as seen, now that its lines are out.
+pub(crate) fn commit_marks(vault: &Vault, data: &Path, heard: Vec<Heard>) {
+    for h in heard {
+        slips::keep_asked(data, h.asked.into_iter());
+        let files: Vec<_> = h.files.iter().collect();
+        // A mark that cannot be written only has its posts said again.
+        let _ = room::mark_seen(vault, data, &h.room, &h.reader, &files);
+    }
+}
+
 /// Watches `at` if it can, and says whether it does: a folder removed, or going, as it is
 /// watched is simply not there, whatever the platform calls the failure.
 fn watch_if_there(
@@ -936,9 +1044,9 @@ mod tests {
             let at = jiff::Timestamp::from_second(1_800_000_000 + s).unwrap();
             room::write(&vault, "r", "w", at, t, None, &[]).unwrap();
         }
+        crate::usage::make(data.path());
         watch_one_line(&vault, data.path(), "ana");
-        let store = data.path().join("activity.db");
-        let activity = brain_index::activity::Activity::open(&store).unwrap();
+        let activity = brain_index::activity::Activity::open(data.path()).unwrap();
         assert_eq!(activity.shown().unwrap().len(), 1);
     }
 

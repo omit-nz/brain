@@ -50,7 +50,7 @@ fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     match args.next() {
         Some(a) if a == "hook" => {
-            return hook::main(args.next().and_then(|a| a.into_string().ok()));
+            return hook::main(args.collect());
         }
         Some(a) if a == "people" => return people::main(args.collect()),
         _ => {}
