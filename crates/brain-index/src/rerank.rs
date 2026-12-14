@@ -76,13 +76,9 @@ impl Swappable {
 
     /// Scores go to `next` from the next call on.
     pub fn swap(&self, next: Arc<dyn Reranker>) {
-        self.put(next, true);
-    }
-
-    fn put(&self, next: Arc<dyn Reranker>, swapped_in: bool) {
         let old = {
             let mut slot = self.slot.write().unwrap_or_else(PoisonError::into_inner);
-            std::mem::replace(&mut *slot, (next, swapped_in))
+            std::mem::replace(&mut *slot, (next, true))
         };
         drop(old);
     }
@@ -111,15 +107,28 @@ impl Swappable {
             failed.backend()
         );
         match (self.rebuild)() {
-            Ok(first) => {
-                self.put(Arc::clone(&first), false);
-                Ok(first)
-            }
+            Ok(first) => Ok(self.put_if(failed, first)),
             Err(e) => {
-                self.put(Arc::clone(failed), false);
+                self.put_if(failed, Arc::clone(failed));
                 Err(e)
             }
         }
+    }
+
+    /// Puts `next`, which may not fail, where `failed` is; where a swap came meanwhile, that one
+    /// stays and is returned.
+    fn put_if(&self, failed: &Arc<dyn Reranker>, next: Arc<dyn Reranker>) -> Arc<dyn Reranker> {
+        let (old, now) = {
+            let mut slot = self.slot.write().unwrap_or_else(PoisonError::into_inner);
+            if Arc::ptr_eq(&slot.0, failed) {
+                let old = std::mem::replace(&mut *slot, (Arc::clone(&next), false)).0;
+                (old, next)
+            } else {
+                (next, Arc::clone(&slot.0))
+            }
+        };
+        drop(old);
+        now
     }
 }
 
@@ -767,6 +776,27 @@ mod tests {
             assert!(slot.score("q", &passages(&["a"])).is_err());
         }
         assert_eq!(tried.load(Ordering::SeqCst), 1);
+    }
+
+    /// A swap that lands while the first is being made again stays.
+    #[test]
+    fn a_swap_during_a_rebuild_stays() {
+        let cell: Arc<OnceLock<Arc<Swappable>>> = Arc::default();
+        let at = Arc::clone(&cell);
+        let first: Arc<dyn Reranker> = Arc::new(Marked(1.0, Arc::default(), None));
+        let slot = Arc::new(Swappable::new(
+            first,
+            Box::new(move || {
+                at.get()
+                    .unwrap()
+                    .swap(Arc::new(Marked(3.0, Arc::default(), None)));
+                Ok(Arc::new(Marked(1.0, Arc::default(), None)))
+            }),
+        ));
+        cell.set(Arc::clone(&slot)).ok();
+        slot.swap(Arc::new(Broken(true)));
+        slot.score("q", &passages(&["a"])).unwrap();
+        assert_eq!(slot.backend(), "marked-3");
     }
 
     /// A call that began on the failed reranker leaves a newer one swapped in meanwhile alone.

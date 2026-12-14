@@ -1177,7 +1177,7 @@ fn recheck(
     std::thread::spawn(move || {
         // Taken out and put back, as only one recheck runs at a time: the lock is never held
         // across one, so a recheck that panics loses the memory and no more.
-        let mut told = std::mem::take(&mut *scores.lock().unwrap());
+        let mut told = scores.lock().unwrap().take();
         let before = told.pairs_scored();
         let filled = Index::open(&data).and_then(|idx| {
             let activity = Activity::open(&data)?;
@@ -1197,7 +1197,7 @@ fn recheck(
             )
         });
         let scored = told.pairs_scored() - before;
-        *scores.lock().unwrap() = told;
+        scores.lock().unwrap().restore(told);
         match filled {
             Ok(n) => eprintln!("recheck: {n} gaps filled, {scored} pairs scored"),
             Err(e) => eprintln!("{}", terminal(&format!("recheck failed: {e:#}"))),

@@ -218,9 +218,29 @@ pub struct Scores {
     /// Each pair's score, and whether it was asked for since `keep_asked`.
     held: HashMap<Pair, (f64, bool)>,
     scored: usize,
+    /// Set by `forget` on what a recheck left in place of the memory it took out, so what it puts
+    /// back is dropped.
+    forgotten: bool,
 }
 
 impl Scores {
+    /// Takes the memory out for a recheck, leaving an empty one to say if it is forgotten meanwhile.
+    pub fn take(&mut self) -> Scores {
+        Scores {
+            forgotten: false,
+            ..std::mem::take(self)
+        }
+    }
+
+    /// Puts back what `take` took, unless `forget` came between.
+    pub fn restore(&mut self, taken: Scores) {
+        *self = if self.forgotten {
+            Scores::default()
+        } else {
+            taken
+        };
+    }
+
     /// How many pairs the model has scored into this memory since it was made.
     pub fn pairs_scored(&self) -> usize {
         self.scored
@@ -228,7 +248,10 @@ impl Scores {
 
     /// Forgets every pair: what is held was scored by a reranker that is no longer the one scoring.
     pub fn forget(&mut self) {
-        *self = Scores::default();
+        *self = Scores {
+            forgotten: true,
+            ..Scores::default()
+        };
     }
 
     /// Forgets each pair not asked for since the last call, so none is held for ever.
@@ -815,6 +838,21 @@ mod tests {
         scores.ranked(&Numbered, "q", &docs).unwrap();
         assert_eq!(scores.pairs_scored(), 2);
         assert_eq!(scores.held.len(), 2);
+    }
+
+    #[test]
+    fn pairs_taken_for_a_recheck_are_dropped_when_forgotten_meanwhile() {
+        let docs = ["1", "2"].map(String::from);
+        let mut memory = Scores::default();
+        let mut taken = memory.take();
+        taken.ranked(&Numbered, "q", &docs).unwrap();
+        memory.forget();
+        memory.restore(taken);
+        assert_eq!(memory.held.len(), 0);
+        let mut taken = memory.take();
+        taken.ranked(&Numbered, "q", &docs).unwrap();
+        memory.restore(taken);
+        assert_eq!(memory.held.len(), 2);
     }
 
     #[test]
