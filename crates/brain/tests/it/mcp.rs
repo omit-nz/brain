@@ -1128,7 +1128,7 @@ fn a_missing_embedder_is_said_once_on_stderr() {
     m.text("search_my_brain", json!({"query": "mailbox"}));
     let err = fs::read_to_string(h.home.path().join("mcp.err")).unwrap();
     assert_eq!(
-        err.matches("could not load its embedder, so search matches words only")
+        err.matches("could not use its models, so search matches words only")
             .count(),
         1,
         "{err}"

@@ -68,3 +68,42 @@ pub fn recheck(
     }
     Ok(filled)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brain_platform::clock::FixedClock;
+    use brain_report::Door;
+    use std::cell::Cell;
+
+    /// A recheck makes no search while a person's is waiting, and goes on when it is not.
+    #[test]
+    fn a_recheck_waits_while_a_person_is_searching() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::usage::make(dir.path());
+        let activity = Activity::open(dir.path()).unwrap();
+        let at = "2026-12-05T03:00:00Z".parse().unwrap();
+        activity
+            .log_gap(at, Door::Cli, "what colour is the kiln door", None)
+            .unwrap();
+        let index = Index::building(dir.path()).unwrap();
+        let waiting = Cell::new(5u32);
+        let interactive = || {
+            let left = waiting.get();
+            waiting.set(left.saturating_sub(1));
+            left > 0
+        };
+        recheck(
+            &index,
+            &activity,
+            None,
+            None,
+            &FixedClock(at),
+            &mut Scores::default(),
+            &interactive,
+        )
+        .unwrap();
+        // Asked six times: five of them held it back, and the sixth let it search.
+        assert_eq!(waiting.get(), 0);
+    }
+}

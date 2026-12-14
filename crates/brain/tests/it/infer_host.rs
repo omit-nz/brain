@@ -176,6 +176,27 @@ fn daemon_down_falls_back_locally() {
     assert_eq!(audit.remote_calls, 0, "{audit:?}");
 }
 
+/// A daemon that holds no models, beside the socket a killed one left, serves no one: sessions
+/// load their own and are never told the host is busy.
+#[test]
+fn a_daemon_with_no_models_is_not_busy_for_ever() {
+    let h = indexed(&[("a.md", "the gate code is behind the mailbox\n")]);
+    let mut first = Daemon::start_with(&h, &HOST);
+    serving(&h);
+    first.kill();
+    // No runtime and no test embedder: nothing to serve.
+    let bare = Daemon::start_with(&h, &[]);
+    bare.wait_for_passes(1);
+    let mut m = Mcp::start_logging(&h, &[(AUDIT, "1"), HOST[0]], "mcp0.err");
+    let (text, failed) = ask(&mut m, "search_my_brain", "mailbox");
+    assert!(!failed, "{text}");
+    assert!(!text.contains(BUSY), "{text}");
+    assert!(text.contains("path=\"a.md\""), "{text}");
+    let audit = audit(&h, m, "mcp0.err");
+    assert!(audit.local_loads >= 1, "{audit:?}");
+    assert_eq!(audit.busy_hits, 0, "{audit:?}");
+}
+
 #[test]
 fn shared_only_scope_never_leaks_private_notes() {
     let h = indexed(&[
