@@ -38,6 +38,9 @@ impl Links {
     /// Each note's personalised PageRank from the notes at `seeds`, a seed with fewer links to
     /// it weighing more.
     fn scores(&self, seeds: &[usize]) -> Vec<f64> {
+        let mut seeds = seeds.to_vec();
+        seeds.sort();
+        seeds.dedup();
         let mut from: Vec<(usize, f64)> = seeds
             .iter()
             .filter(|&&i| !self.to[i].is_empty())
@@ -78,6 +81,17 @@ mod tests {
     use super::*;
     use ll_core::graph::{GraphEdges, personalized_pagerank};
     use std::collections::HashMap;
+
+    #[test]
+    fn a_seed_named_twice_weighs_as_one() {
+        let mut links = Links::new(8);
+        for (a, b) in [(0, 1), (1, 2), (2, 3), (5, 3), (5, 6), (6, 7), (0, 5)] {
+            links.join(a, b);
+        }
+        assert_eq!(links.walk(&[0, 0, 5]), links.walk(&[0, 5]));
+        let ranked = |seeds: &[usize]| links.scores(seeds);
+        assert_eq!(ranked(&[0, 0, 5]), ranked(&[0, 5]));
+    }
 
     #[test]
     fn notes_that_score_the_same_keep_their_places() {

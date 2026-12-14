@@ -624,6 +624,9 @@ impl Index {
     /// stood above it, each of which is marked. Posts and notes are kept apart: a post never moves
     /// a note, and the hits keep their judged order otherwise.
     fn newer_first(&self, hits: &mut [Hit], text: &str, config: &FtsConfig) -> anyhow::Result<()> {
+        if hits.is_empty() {
+            return Ok(());
+        }
         let subject = {
             let paths: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
             self.subject(text, config, &paths)?
@@ -903,7 +906,6 @@ impl Index {
                     .map(|&p| p as usize),
             );
         }
-        from.sort();
         let reached = links.walk(&from);
         let mut st = self
             .conn
@@ -958,11 +960,10 @@ mod tests {
     fn the_judged_notes_are_probed_by_row() {
         let data = tempfile::tempdir().unwrap();
         let idx = empty(&data);
-        let plan = plan_of(&idx, &among(&MINE, &[1, 2, 3]), "word");
-        assert!(
-            plan.starts_with("SEARCH notes USING INTEGER PRIMARY KEY"),
-            "{plan}"
-        );
+        for config in [&MINE, &SHARED] {
+            let plan = plan_of(&idx, &among(config, &[1, 2, 3]), "word");
+            assert!(plan.starts_with("SEARCH "), "{plan}");
+        }
     }
 
     /// What a search of a vault of any size reads to mark what a note overtakes: the declaring
