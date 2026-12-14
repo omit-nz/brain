@@ -468,12 +468,12 @@ mod sys {
         }
     }
 
-    /// Connects to the server of `data_dir`, waiting at most `connect_timeout` for a free pipe.
     /// A pipe goes with its server, so no dead one is left behind.
     pub fn clear(_: &Path) -> io::Result<()> {
         Ok(())
     }
 
+    /// Connects to the server of `data_dir`, waiting at most `connect_timeout` for a free pipe.
     pub fn connect(
         data_dir: &Path,
         connect_timeout: Duration,

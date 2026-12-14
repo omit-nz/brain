@@ -757,6 +757,25 @@ impl Reranker for InferClient {
 mod tests {
     use super::*;
 
+    /// A daemon up with no host to ask is found out once, and its next calls do not wait to find
+    /// it out again for a while.
+    #[test]
+    fn a_daemon_with_no_host_is_not_waited_on_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let _daemon = Lock::acquire(&dir.path().join(files::DAEMON_LOCK)).unwrap();
+        let client = InferClient::new(dir.path());
+        let status = || Request::Status {
+            proto: PROTO_VERSION,
+        };
+        assert!(client.gone_until.lock().unwrap().is_none());
+        assert!(matches!(client.ask(&status()).unwrap(), Outcome::Local));
+        assert!(client.gone_until.lock().unwrap().is_some());
+        // Past the window the wait is made again, and the window with it.
+        *client.gone_until.lock().unwrap() = Some(Instant::now());
+        assert!(matches!(client.ask(&status()).unwrap(), Outcome::Local));
+        assert!(client.gone_until.lock().unwrap().unwrap() > Instant::now());
+    }
+
     struct Idle;
 
     impl Reranker for Idle {
