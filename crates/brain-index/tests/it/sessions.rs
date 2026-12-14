@@ -72,7 +72,7 @@ impl Store {
     }
 
     fn find(&self, query: &str) -> Vec<Hit> {
-        self.s.search(query, 10, false, None).unwrap()
+        self.s.search(query, 10, None, None).unwrap()
     }
 
     fn texts(&self, query: &str) -> Vec<String> {
@@ -119,7 +119,7 @@ fn a_search_leaves_out_the_session_asking() {
             ex("u2", "s2", 21, "where is the glaze\n\nin the kiln shed"),
         ],
     );
-    let hits = t.s.search("glaze", 10, false, Some("s1")).unwrap();
+    let hits = t.s.search("glaze", 10, None, Some("s1")).unwrap();
     let sessions: Vec<&str> = hits.iter().map(|h| h.session.as_str()).collect();
     assert_eq!(sessions, ["s2"]);
 }
@@ -164,7 +164,7 @@ fn an_unrelated_exchange_falls_below_the_floor() {
         t.s.search(
             "what temperature is the glaze fired at in the kiln",
             10,
-            true,
+            Some(brain_index::rerank::local().unwrap()),
             None,
         )
         .unwrap();
@@ -196,7 +196,9 @@ fn a_short_search_keeps_the_exchanges_holding_its_words() {
         ],
     );
     let found = |words: &str| -> Vec<String> {
-        let hits = t.s.search(words, 10, true, None).unwrap();
+        let hits =
+            t.s.search(words, 10, Some(brain_index::rerank::local().unwrap()), None)
+                .unwrap();
         assert!(hits.iter().all(|h| h.score.is_some()), "{words}");
         hits.into_iter().map(|h| h.session).collect()
     };
@@ -344,7 +346,7 @@ fn off_or_paused_refuses_every_row() {
     s.set_paused(true).unwrap();
     let taken = s.take_file(Path::new("a.jsonl"), (1, 1), &read).unwrap();
     assert_eq!(taken, Taken::Off);
-    assert!(s.search("glaze", 10, false, None).unwrap().is_empty());
+    assert!(s.search("glaze", 10, None, None).unwrap().is_empty());
 }
 
 #[test]
@@ -557,9 +559,9 @@ fn a_new_version_drops_what_now_holds_a_secret() {
         vec![("s3".into(), format!("about {secret}"), 2)],
     );
     let again = Sessions::open(&t.path(), at(28), "1").unwrap();
-    assert_eq!(again.search("glaze", 10, false, None).unwrap().len(), 3);
+    assert_eq!(again.search("glaze", 10, None, None).unwrap().len(), 3);
     let newer = Sessions::open(&t.path(), at(28), "2").unwrap();
-    let mut left = newer.search("glaze", 10, false, None).unwrap();
+    let mut left = newer.search("glaze", 10, None, None).unwrap();
     left.sort_by(|a, b| a.session.cmp(&b.session));
     let kept: Vec<_> = left
         .iter()

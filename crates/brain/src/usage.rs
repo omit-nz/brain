@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use anyhow::Context;
 use brain_index::activity::{self, Activity};
-use brain_index::{Found, Index, embed, is_gap};
+use brain_index::infer::InferBusy;
+use brain_index::rerank::Reranker;
+use brain_index::{Found, Index, is_gap};
 use brain_note::Place;
 use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
@@ -155,22 +157,27 @@ pub fn withdraw(
     door: Door,
     logged: &mut Vec<Logged>,
     (title, body): &(String, String),
+    reranker: Option<&dyn Reranker>,
 ) {
     logged.retain(|gap| now.duration_since(gap.at) <= BEFORE_A_SAVE);
-    if embed::runtime().is_err() {
+    let Some(reranker) = reranker else {
         return;
-    }
-    logged.retain(|gap| match brain_index::answers(&gap.query, title, body) {
-        Ok(true) => {
-            record(store, |a| a.withdraw_gap(gap.id, gap.day, door));
-            false
-        }
-        Ok(false) => true,
-        Err(e) => {
-            eprintln!("{}", terminal(&format!("brain: a gap was kept: {e:#}")));
-            true
-        }
-    });
+    };
+    logged.retain(
+        |gap| match brain_index::answers(&gap.query, title, body, reranker) {
+            Ok(true) => {
+                record(store, |a| a.withdraw_gap(gap.id, gap.day, door));
+                false
+            }
+            Ok(false) => true,
+            // The hourly recheck takes it back once the host has room.
+            Err(e) if e.downcast_ref::<InferBusy>().is_some() => true,
+            Err(e) => {
+                eprintln!("{}", terminal(&format!("brain: a gap was kept: {e:#}")));
+                true
+            }
+        },
+    );
 }
 
 /// `brain usage`: whether sending is on, then today's counts.
@@ -491,8 +498,91 @@ mod withdrawal {
             Door::Cli,
             &mut logged,
             &note,
+            None,
         );
         let kept: Vec<_> = logged.iter().map(|g| g.at.to_string()).collect();
         assert_eq!(kept, ["2026-12-05T02:00:00Z"]);
+    }
+
+    struct Busy;
+
+    impl Reranker for Busy {
+        fn score(&self, _: &str, _: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+            Err(InferBusy { queue_depth: 16 }.into())
+        }
+
+        fn fingerprint(&self) -> &str {
+            "busy"
+        }
+    }
+
+    fn gap(query: &str) -> Logged {
+        Logged {
+            id: 1,
+            day: "2026-12-05".parse().unwrap(),
+            at: "2026-12-05T02:30:00Z".parse().unwrap(),
+            query: query.into(),
+        }
+    }
+
+    fn saved() -> (String, String) {
+        ("Kiln".into(), "The kiln shed door is green.".into())
+    }
+
+    /// The note just saved answers the gap by the reranker it is given, which is the daemon's
+    /// when one runs: this process loads none.
+    #[test]
+    fn a_save_that_answers_a_gap_takes_it_back_through_the_given_reranker() {
+        let dir = tempfile::tempdir().unwrap();
+        let now: Timestamp = "2026-12-05T03:00:00Z".parse().unwrap();
+        let mut logged = vec![
+            gap("what colour is the kiln shed door"),
+            gap("zeppelin dock"),
+        ];
+        let scorer = brain_index::rerank::WordOverlap;
+        withdraw(
+            &dir.path().join("activity.db"),
+            now,
+            Door::Cli,
+            &mut logged,
+            &saved(),
+            Some(&scorer),
+        );
+        let kept: Vec<_> = logged.iter().map(|g| g.query.as_str()).collect();
+        assert_eq!(kept, ["zeppelin dock"]);
+    }
+
+    /// A host with no room is not asked again until the hourly recheck: the gap is kept, and the
+    /// person is told nothing.
+    #[test]
+    fn a_busy_host_keeps_the_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let now: Timestamp = "2026-12-05T03:00:00Z".parse().unwrap();
+        let mut logged = vec![gap("what colour is the kiln shed door")];
+        withdraw(
+            &dir.path().join("activity.db"),
+            now,
+            Door::Cli,
+            &mut logged,
+            &saved(),
+            Some(&Busy),
+        );
+        assert_eq!(logged.len(), 1);
+    }
+
+    #[test]
+    fn no_reranker_keeps_every_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let now: Timestamp = "2026-12-05T03:00:00Z".parse().unwrap();
+        let mut logged = vec![gap("what colour is the kiln shed door")];
+        withdraw(
+            &dir.path().join("activity.db"),
+            now,
+            Door::Cli,
+            &mut logged,
+            &saved(),
+            None,
+        );
+        assert_eq!(logged.len(), 1);
     }
 }

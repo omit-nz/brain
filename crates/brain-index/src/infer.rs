@@ -648,6 +648,20 @@ impl InferClient {
     }
 }
 
+/// The host of this data folder's status, or `None` when none answers at once.
+pub fn status(data_dir: &Path) -> Option<HostStatus> {
+    let request = serde_json::to_vec(&Request::Status {
+        proto: PROTO_VERSION,
+    })
+    .ok()?;
+    let mut stream = ipc::connect(data_dir, CONNECT_TIMEOUT, CONNECT_TIMEOUT).ok()?;
+    ipc::write_frame(&mut stream, &request).ok()?;
+    match serde_json::from_slice(&ipc::read_frame(&mut stream).ok()?).ok()? {
+        Response::Status(status) => Some(status),
+        _ => None,
+    }
+}
+
 /// Why a request got no answer.
 enum Unreached {
     Connect(ConnectError),

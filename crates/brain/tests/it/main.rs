@@ -17,6 +17,7 @@ mod hook;
 mod hours;
 mod hours_bridge;
 mod import;
+mod infer_host;
 mod listen;
 mod mcp;
 #[cfg(unix)]

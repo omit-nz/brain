@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_index::activity::{Activity, Reported};
+use brain_index::infer::{self, InferBusy, InferClient};
+use brain_index::rerank::{self, Reranker};
 use brain_index::store::{self, Updating};
 use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, embed, is_gap};
 use brain_note::{Kind, Vault};
@@ -968,7 +970,17 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
     if r.added + r.changed + r.removed > 0 {
         // This process ends here, so it has no earlier scores to start from.
         let scores = &mut Scores::default();
-        let filled = gaps::recheck(&idx, &activity(dirs)?, provider.as_deref(), clock, scores)?;
+        // No daemon runs, which is why this holds the writer lock: the models load here.
+        let reranker = rerank::local().ok().map(|r| r as &dyn Reranker);
+        let filled = gaps::recheck(
+            &idx,
+            &activity(dirs)?,
+            provider.as_deref(),
+            reranker,
+            clock,
+            scores,
+            &|| false,
+        )?;
         if filled > 0 {
             println!("{}", plural(filled, "gap") + " filled");
         }
@@ -1210,7 +1222,8 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
         println!("{said}");
         return Ok(());
     }
-    let provider = embed::load().ok();
+    let infer = InferClient::new(&dirs.data);
+    let rerank = infer.can_rerank();
     let q = Query {
         text,
         limit: s.limit,
@@ -1220,11 +1233,21 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
         } else {
             Scope::Mine
         },
-        rerank: embed::runtime().is_ok(),
+        rerank,
         today: clock.today(),
     };
     let started = std::time::Instant::now();
-    let found = idx.search(&q, provider.as_deref())?;
+    let reranker = rerank.then_some(&infer as &dyn Reranker);
+    let found = match idx.search(&q, Some(&infer), reranker) {
+        Err(e) if e.downcast_ref::<InferBusy>().is_some() => {
+            anyhow::bail!(
+                "brain search is busy with other requests right now; try again in a moment."
+            )
+        }
+        // No embedder to be had: the words and links still answer.
+        Err(_) => idx.search(&Query { rerank: false, ..q }, None, None)?,
+        found => found?,
+    };
     let ms = started.elapsed().as_millis();
     usage::searched(&usage::store(dirs), clock, Door::Cli, text, &found, ms);
     let gap = is_gap(&found);
@@ -1801,6 +1824,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let version = env!("CARGO_PKG_VERSION");
     let runtime = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
     let daemon = daemon::running(dirs);
+    let models = infer::status(&dirs.data);
     // `None` for a count its records cannot say.
     let (mut behind, mut archived, mut unread) = (Some(0), Some(0), Vec::new());
     if let Ok(vault) = Vault::open(&config.vault) {
@@ -1856,6 +1880,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     if as_json {
         let v = json!({
             "daemon": daemon,
+            "shared_models": models,
             "runtime": runtime,
             "notes": s.notes,
             "embedded": s.embedded,
@@ -1894,6 +1919,13 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             None => "ONNX Runtime: none, so search uses words and links only".into(),
         },
         format!("daemon: {}", if daemon { "running" } else { "not running" }),
+        match &models {
+            Some(m) => format!(
+                "Shared models: ready ({} workers, {} searches, {} busy)",
+                m.rerank_workers, m.rerank_calls, m.busy_rejections
+            ),
+            None => "Shared models: off".into(),
+        },
     ];
     lines.push(shared_line(&config.vault, folder.as_deref()));
     lines.extend(notices.iter().map(|n| n.to_string()));

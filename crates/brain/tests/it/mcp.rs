@@ -47,6 +47,16 @@ impl Mcp {
     }
 
     pub(crate) fn spawn(h: &Home, env: &[(&str, &str)], extra: &[&str]) -> Mcp {
+        Mcp::launch(h, env, extra, "mcp.err")
+    }
+
+    /// `start_with`, the server's stderr going to `err` in the brain home so that servers started
+    /// together each keep their own.
+    pub(crate) fn start_logging(h: &Home, env: &[(&str, &str)], err: &str) -> Mcp {
+        Mcp::launch(h, env, &[], err)
+    }
+
+    fn launch(h: &Home, env: &[(&str, &str)], extra: &[&str], err: &str) -> Mcp {
         let mut child = crate::confined(&crate::built(), h.user.path())
             .args(["mcp", "--door", "claude-code"])
             .args(extra)
@@ -56,7 +66,7 @@ impl Mcp {
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(fs::File::create(h.home.path().join("mcp.err")).unwrap())
+            .stderr(fs::File::create(h.home.path().join(err)).unwrap())
             .spawn()
             .unwrap();
         let stdin = child.stdin.take().unwrap();
@@ -91,6 +101,11 @@ impl Mcp {
         self.hang_up();
         self.exited();
         hung_up.elapsed()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn pid(&self) -> u32 {
+        self.child.id()
     }
 
     pub(crate) fn exited(&mut self) {

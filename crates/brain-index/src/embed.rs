@@ -91,8 +91,8 @@ pub fn load() -> anyhow::Result<Box<dyn EmbeddingProvider>> {
     if cfg!(debug_assertions)
         && let Some(asked) = std::env::var_os("BRAIN_TEST_EMBEDDER")
     {
-        // Wide enough that unrelated texts land far apart, as a real model's do.
-        let dim = if asked == "fails" { 0 } else { 256 };
+        // As wide as the real model's, which a client of the daemon's expects of what it is sent.
+        let dim = if asked == "fails" { 0 } else { 384 };
         return Ok(Box::new(HashEmbedder::new(dim)));
     }
     runtime()?;

@@ -5,7 +5,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
-use anyhow::Context;
 use brain_note::holds_secret;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -14,7 +13,7 @@ use ll_core::scoring::fts_escape_or;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub use crate::db::Newer;
-use crate::rerank::{self, Reranker, best_first};
+use crate::rerank::{Reranker, best_first};
 use crate::search::passage;
 use crate::search::{every_word, is_topic};
 use crate::{RERANK_FLOOR, db};
@@ -349,19 +348,16 @@ impl Sessions {
     }
 
     /// The exchanges that answer `query`, best first: those sharing a word, judged by the
-    /// cross-encoder when `judge` asks. As in a search of notes, a query that names a topic also
+    /// cross-encoder when a `reranker` is given. As in a search of notes, a query that names a topic also
     /// keeps the judged exchanges holding every word of it that names something. The session
     /// named `asking` is left out: what it is asking now is no answer to it.
     pub fn search(
         &self,
         query: &str,
         limit: usize,
-        judge: bool,
+        reranker: Option<&dyn Reranker>,
         asking: Option<&str>,
     ) -> anyhow::Result<Vec<Hit>> {
-        if judge {
-            crate::embed::runtime().context("reranking needs ONNX Runtime")?;
-        }
         // SQLite reads a NUL as the end of a string, so it parts words as a space does.
         let query = &query.replace('\0', " ");
         let words = fts_escape_or(query);
@@ -403,12 +399,12 @@ impl Sessions {
             hit.at = Timestamp::from_millisecond(at)?;
             hits.push(hit);
         }
-        if judge && !hits.is_empty() {
+        if let Some(reranker) = reranker.filter(|_| !hits.is_empty()) {
             let docs: Vec<String> = hits
                 .iter()
                 .map(|h| passage(h.title.as_deref().unwrap_or_default(), &h.text))
                 .collect();
-            let order = best_first(rerank::local()?.score(query, &docs)?);
+            let order = best_first(reranker.score(query, &docs)?);
             let holding = match every_word(query).filter(|_| is_topic(query)) {
                 Some(every) => self
                     .conn

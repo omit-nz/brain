@@ -17,7 +17,13 @@ fn a_model_loaded_after_the_reranker_leaves_idle_threads_asleep() {
         "set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does"
     );
     // The first model this process loads.
-    brain_index::answers("where is the tea", "Tea", "The tea is in the tin.").unwrap();
+    brain_index::answers(
+        "where is the tea",
+        "Tea",
+        "The tea is in the tin.",
+        brain_index::rerank::local().unwrap(),
+    )
+    .unwrap();
     let docs: Vec<(String, String)> = (0..30)
         .map(|i| (i.to_string(), format!("tea note {i}")))
         .collect();

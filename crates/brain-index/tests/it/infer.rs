@@ -611,3 +611,19 @@ fn a_passage_past_what_a_model_reads_is_cut_as_a_local_model_cuts_it() {
     assert_eq!(client.embed_batch(&[passage]).unwrap().len(), 1);
     assert_eq!(embedder.batches.load(Ordering::SeqCst), 1);
 }
+
+/// `status` reads what a running host says of itself, within a moment, and is `None` where no
+/// host runs.
+#[test]
+fn status_reads_a_running_host_and_nothing_without_one() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(brain_index::infer::status(dir.path()).is_none());
+    let scorer = Scorer::new(RERANK_MODEL_FINGERPRINT);
+    let (host, _) = host(dir.path(), &scorer, calm());
+    let said = brain_index::infer::status(dir.path()).expect("a host is running");
+    assert_eq!(said.rerank_workers, 2);
+    assert_eq!(said.rerank_model, RERANK_MODEL_FINGERPRINT);
+    assert_eq!(said.rerank_calls, 0);
+    drop(host);
+    assert!(brain_index::infer::status(dir.path()).is_none());
+}

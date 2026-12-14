@@ -69,7 +69,10 @@ fn bm25_finds_a_title_word() {
     f.put("b.md", "unrelated text about the office\n");
     let mut idx = f.index();
     f.pass(&mut idx);
-    let hits = idx.search(&query("harvest"), None).unwrap().hits;
+    let hits = idx
+        .search(&query("harvest"), None, judge(&query("harvest")))
+        .unwrap()
+        .hits;
     assert_eq!(paths(&hits), vec!["a.md"]);
     assert_eq!(hits[0].title, "Quarterly harvest");
     let written: Option<String> = f
@@ -94,7 +97,10 @@ fn a_row_the_lookup_cannot_read_is_an_error() {
         .unwrap()
         .execute("UPDATE notes SET title = X'FF' WHERE path = 'a.md'", [])
         .unwrap();
-    assert!(idx.search(&query("harvest"), None).is_err());
+    assert!(
+        idx.search(&query("harvest"), None, judge(&query("harvest")))
+            .is_err()
+    );
 }
 
 #[test]
@@ -106,8 +112,17 @@ fn a_vector_match_ranks_without_a_shared_word() {
     f.pass(&mut idx);
     let p = Concepts::new();
     idx.embed_pending(&p, 10, crate::today()).unwrap();
-    assert_eq!(idx.search(&query("car"), None).unwrap().hits.len(), 0);
-    let hits = idx.search(&query("car"), Some(&p)).unwrap().hits;
+    assert_eq!(
+        idx.search(&query("car"), None, judge(&query("car")))
+            .unwrap()
+            .hits
+            .len(),
+        0
+    );
+    let hits = idx
+        .search(&query("car"), Some(&p), judge(&query("car")))
+        .unwrap()
+        .hits;
     assert_eq!(paths(&hits)[0], "auto.md");
 }
 
@@ -119,7 +134,10 @@ fn a_linked_note_rises_by_the_graph() {
     f.put("other.md", "another note entirely\n");
     let mut idx = f.index();
     f.pass(&mut idx);
-    let hits = idx.search(&query("zephyr"), None).unwrap().hits;
+    let hits = idx
+        .search(&query("zephyr"), None, judge(&query("zephyr")))
+        .unwrap()
+        .hits;
     assert_eq!(paths(&hits), vec!["hub.md", "spoke.md"]);
 }
 
@@ -141,10 +159,10 @@ fn rerank_reorders_when_asked() {
     let mut idx = f.index();
     f.pass(&mut idx);
     let mut q = query("what is the capital of France");
-    let plain = idx.search(&q, None).unwrap().hits;
+    let plain = idx.search(&q, None, judge(&q)).unwrap().hits;
     assert_eq!(paths(&plain)[0], "stuffed.md");
     q.rerank = true;
-    let reranked = idx.search(&q, None).unwrap().hits;
+    let reranked = idx.search(&q, None, judge(&q)).unwrap().hits;
     assert_eq!(paths(&reranked)[0], "answer.md");
 }
 
@@ -164,9 +182,12 @@ fn a_reranked_search_keeps_only_what_answers() {
     let mut idx = f.index();
     f.pass(&mut idx);
     let mut q = query("what is the capital of France");
-    assert_eq!(paths(&idx.search(&q, None).unwrap().hits).len(), 2);
+    assert_eq!(
+        paths(&idx.search(&q, None, judge(&q)).unwrap().hits).len(),
+        2
+    );
     q.rerank = true;
-    let found = idx.search(&q, None).unwrap();
+    let found = idx.search(&q, None, judge(&q)).unwrap();
     assert_eq!(paths(&found.hits), vec!["answer.md"]);
     assert!(!is_gap(&found));
 }
@@ -194,13 +215,15 @@ fn a_remembered_search_scores_each_pair_once() {
     let mut ask = |text: &str| {
         let mut q = query(text);
         q.rerank = true;
-        let found = idx.search_remembering(&q, None, &mut scores).unwrap();
+        let found = idx
+            .search_remembering(&q, None, judge(&q), &mut scores)
+            .unwrap();
         let ranked = |hits: &[Hit]| {
             hits.iter()
                 .map(|h| (h.path.clone(), h.score))
                 .collect::<Vec<_>>()
         };
-        let plain = idx.search(&q, None).unwrap();
+        let plain = idx.search(&q, None, judge(&q)).unwrap();
         assert_eq!(ranked(&found.hits), ranked(&plain.hits), "{text}");
         assert_eq!(ranked(&found.near), ranked(&plain.near), "{text}");
         scores.pairs_scored()
@@ -224,7 +247,7 @@ fn a_reranked_search_with_no_answer_is_a_gap() {
     f.pass(&mut idx);
     let mut q = query("what is the capital of France");
     q.rerank = true;
-    let found = idx.search(&q, None).unwrap();
+    let found = idx.search(&q, None, judge(&q)).unwrap();
     assert!(found.words);
     assert_eq!(paths(&found.hits), Vec::<&str>::new());
     assert!(is_gap(&found));
@@ -253,7 +276,7 @@ fn topics() -> (Fixture, Index) {
 fn judged(idx: &Index, text: &str) -> Found {
     let mut q = query(text);
     q.rerank = true;
-    idx.search(&q, None).unwrap()
+    idx.search(&q, None, judge(&q)).unwrap()
 }
 
 /// A few bare words are no question for the cross-encoder, which scores most notes about them
@@ -331,7 +354,7 @@ fn a_short_shared_only_search_never_keeps_a_private_note() {
     let mut q = query("meeting");
     q.rerank = true;
     q.scope = Scope::SharedOnly;
-    mine = paths(&idx.search(&q, None).unwrap().hits).join(" ");
+    mine = paths(&idx.search(&q, None, judge(&q)).unwrap().hits).join(" ");
     assert_eq!(mine, "open.md");
 }
 
@@ -369,20 +392,6 @@ fn a_nul_in_a_query_separates_words() {
 }
 
 #[test]
-fn rerank_without_a_runtime_is_refused() {
-    let f = Fixture::new();
-    f.put("a.md", "words\n");
-    let mut idx = f.index();
-    f.pass(&mut idx);
-    // SAFETY: nextest runs each test in its own process, so no other thread reads the env.
-    unsafe { std::env::remove_var("ORT_DYLIB_PATH") };
-    let mut q = query("words");
-    q.rerank = true;
-    let err = format!("{:#}", idx.search(&q, None).err().unwrap());
-    assert!(err.contains("ORT_DYLIB_PATH"), "{err}");
-}
-
-#[test]
 fn shared_only_never_shows_private_or_inbox_notes() {
     let f = Fixture::new();
     for i in 0..5 {
@@ -416,7 +425,7 @@ fn shared_only_never_shows_private_or_inbox_notes() {
     let mut q = query("meridian");
     q.limit = 3;
     q.scope = Scope::SharedOnly;
-    let hits = idx.search(&q, Some(&p)).unwrap().hits;
+    let hits = idx.search(&q, Some(&p), judge(&q)).unwrap().hits;
     assert_eq!(hits.len(), 3);
     for h in &hits {
         assert!(
@@ -428,7 +437,7 @@ fn shared_only_never_shows_private_or_inbox_notes() {
     }
     q.scope = Scope::Mine;
     q.limit = 20;
-    assert_eq!(idx.search(&q, Some(&p)).unwrap().hits.len(), 13);
+    assert_eq!(idx.search(&q, Some(&p), judge(&q)).unwrap().hits.len(), 13);
 }
 
 #[test]
@@ -441,7 +450,7 @@ fn kinds_filter_works() {
     f.pass(&mut idx);
     let mut q = query("lantern");
     q.kinds = Some(&[Kind::Rule, Kind::History]);
-    let mut got = paths(&idx.search(&q, None).unwrap().hits)
+    let mut got = paths(&idx.search(&q, None, judge(&q)).unwrap().hits)
         .into_iter()
         .map(str::to_string)
         .collect::<Vec<_>>();
@@ -466,7 +475,10 @@ fn fts_syntax_in_a_query_is_searched_as_words() {
         "",
         "   ",
     ] {
-        assert!(idx.search(&query(text), None).is_ok(), "{text:?}");
+        assert!(
+            idx.search(&query(text), None, judge(&query(text))).is_ok(),
+            "{text:?}"
+        );
     }
 }
 
@@ -476,7 +488,10 @@ fn search_without_a_model_still_answers() {
     f.put("a.md", "orchard pruning schedule\n");
     let mut idx = f.index();
     f.pass(&mut idx);
-    let hits = idx.search(&query("pruning"), None).unwrap().hits;
+    let hits = idx
+        .search(&query("pruning"), None, judge(&query("pruning")))
+        .unwrap()
+        .hits;
     assert_eq!(paths(&hits), vec!["a.md"]);
     assert!(hits[0].snippet.contains("orchard pruning"));
 }
@@ -487,8 +502,14 @@ fn found_reports_whether_words_matched() {
     f.put("a.md", "orchard pruning schedule\n");
     let mut idx = f.index();
     f.pass(&mut idx);
-    assert!(idx.search(&query("orchard"), None).unwrap().words);
-    let none = idx.search(&query("zeppelin"), None).unwrap();
+    assert!(
+        idx.search(&query("orchard"), None, judge(&query("orchard")))
+            .unwrap()
+            .words
+    );
+    let none = idx
+        .search(&query("zeppelin"), None, judge(&query("zeppelin")))
+        .unwrap();
     assert!(!none.words);
     assert!(!none.reranked);
 }
@@ -499,7 +520,10 @@ fn a_hit_carries_its_body_and_place() {
     f.put("0-inbox/x.md", "harvest notes from the north block\n");
     let mut idx = f.index();
     f.pass(&mut idx);
-    let hits = idx.search(&query("harvest"), None).unwrap().hits;
+    let hits = idx
+        .search(&query("harvest"), None, judge(&query("harvest")))
+        .unwrap()
+        .hits;
     assert_eq!(hits[0].place, Place::Inbox);
     assert!(hits[0].body.contains("north block"));
 }
@@ -599,7 +623,7 @@ fn a_shared_search_names_no_private_note_as_close() {
     let mut q = query(BARELY);
     q.rerank = true;
     q.scope = Scope::SharedOnly;
-    let found = idx.search(&q, None).unwrap();
+    let found = idx.search(&q, None, judge(&q)).unwrap();
     assert_eq!(paths(&found.near), vec!["pruning.md"]);
 }
 
@@ -659,7 +683,10 @@ fn every_reader_reads_the_record_not_the_line() {
         .unwrap();
     let written: Vec<_> = written.iter().map(|w| (w.path.as_str(), w.said)).collect();
     assert_eq!(written, [("a.md", a_said)], "written since");
-    let hits = idx.search(&query("alpha"), None).unwrap().hits;
+    let hits = idx
+        .search(&query("alpha"), None, judge(&query("alpha")))
+        .unwrap()
+        .hits;
     assert_eq!(hits[0].said, Some(a_said), "a hit");
 }
 
@@ -688,7 +715,7 @@ fn notes_tied_by_links_go_by_path_in_either_scope() {
         q.limit = 50;
         q.scope = scope;
         assert_eq!(
-            paths(&idx.search(&q, None).unwrap().hits),
+            paths(&idx.search(&q, None, judge(&q)).unwrap().hits),
             want,
             "{scope:?}"
         );
@@ -717,7 +744,7 @@ fn notes_tied_by_vector_go_by_path_in_either_scope() {
         q.limit = 300;
         q.scope = scope;
         assert_eq!(
-            paths(&idx.search(&q, Some(&p)).unwrap().hits),
+            paths(&idx.search(&q, Some(&p), judge(&q)).unwrap().hits),
             want,
             "{scope:?}"
         );
@@ -743,7 +770,7 @@ fn notes_tied_by_words_go_by_path_in_either_scope() {
         q.limit = 300;
         q.scope = scope;
         assert_eq!(
-            paths(&idx.search(&q, None).unwrap().hits),
+            paths(&idx.search(&q, None, judge(&q)).unwrap().hits),
             want,
             "{scope:?}"
         );
@@ -759,7 +786,10 @@ fn two_copies_tied_by_words_go_by_path() {
     f.pass(&mut idx);
     f.put("a.md", "the automobile needs a service\n");
     f.pass(&mut idx);
-    let hits = idx.search(&query("automobile"), None).unwrap().hits;
+    let hits = idx
+        .search(&query("automobile"), None, judge(&query("automobile")))
+        .unwrap()
+        .hits;
     assert_eq!(paths(&hits), ["a.md", "b.md"]);
 }
 
@@ -781,7 +811,7 @@ fn a_tie_across_the_cut_under_better_notes_goes_by_path() {
     f.pass(&mut idx);
     let mut q = query("automobile");
     q.limit = 300;
-    let hits = idx.search(&q, None).unwrap().hits;
+    let hits = idx.search(&q, None, judge(&q)).unwrap().hits;
     assert_eq!(hits.len(), 200);
     assert_eq!(paths(&hits)[199], "s0.md");
 }
@@ -806,7 +836,7 @@ fn a_shared_search_rereads_a_tie_in_its_own_scope() {
     q.limit = 300;
     q.scope = Scope::SharedOnly;
     let want: Vec<String> = (10..210).map(|i| format!("s{i:03}.md")).collect();
-    assert_eq!(paths(&idx.search(&q, None).unwrap().hits), want);
+    assert_eq!(paths(&idx.search(&q, None, judge(&q)).unwrap().hits), want);
 }
 
 /// A tie across the cut reads every match, and the word lane still votes for 200 of them only.
@@ -826,7 +856,7 @@ fn a_note_past_the_word_cut_gets_no_word_vote() {
     idx.embed_pending(&p, 300, crate::today()).unwrap();
     let mut q = query("automobile");
     q.limit = 300;
-    let hits = idx.search(&q, Some(&p)).unwrap().hits;
+    let hits = idx.search(&q, Some(&p), judge(&q)).unwrap().hits;
     // First by vector alone: one share of the vector weight, and nothing from words.
     let last = hits.iter().find(|h| h.path == "s259.md").unwrap();
     assert!((last.score - 1.0 / 6.0).abs() < 1e-9, "{}", last.score);
@@ -846,7 +876,11 @@ fn a_walk_follows_one_note_of_a_name_and_no_link_to_itself() {
     f.put("two/dup.md", "linked\n");
     let mut idx = f.index();
     f.pass(&mut idx);
-    let found = |word| idx.search(&query(word), None).unwrap().hits;
+    let found = |word| {
+        idx.search(&query(word), None, judge(&query(word)))
+            .unwrap()
+            .hits
+    };
     // x and y weigh the same, so what they link ties and goes by path.
     assert_eq!(paths(&found("gamma"))[2..], ["a.md", "b.md"]);
     assert_eq!(paths(&found("delta")), ["z.md", "two/dup.md"]);
@@ -873,10 +907,8 @@ fn a_rooms_other_posts_rank_below_the_notes() {
     );
     let mut idx = f.index();
     f.pass(&mut idx);
-    let hits = idx
-        .search(&query("kiln firing schedule"), None)
-        .unwrap()
-        .hits;
+    let asked = query("kiln firing schedule");
+    let hits = idx.search(&asked, None, judge(&asked)).unwrap().hits;
     assert_eq!(
         paths(&hits),
         [
@@ -887,4 +919,26 @@ fn a_rooms_other_posts_rank_below_the_notes() {
             "rooms/chief/20261203T000000Z-kiln.md",
         ]
     );
+}
+
+/// A search asked to judge its hits with no reranker to judge them is refused, not answered by
+/// words as though it had been judged.
+#[test]
+fn a_reranked_search_with_no_reranker_is_refused() {
+    let f = Fixture::new();
+    f.put("a.md", "Paris is the capital of France.\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let mut q = query("capital of France");
+    q.rerank = true;
+    let err = format!("{:#}", idx.search(&q, None, None).err().unwrap());
+    assert!(err.contains("needs a reranker"), "{err}");
+}
+
+/// The reranker a query asks for: the process's own, as a test with no daemon has.
+fn judge(q: &Query<'_>) -> Option<&'static dyn brain_index::rerank::Reranker> {
+    q.rerank.then(|| {
+        brain_index::rerank::local().expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does")
+            as &dyn brain_index::rerank::Reranker
+    })
 }

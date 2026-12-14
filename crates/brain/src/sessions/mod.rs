@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use brain::brief::project_root;
 use brain::fence::{TITLE_CHARS, escape};
+use brain_index::infer::InferClient;
+use brain_index::rerank::Reranker;
 pub use brain_index::sessions::{DAYS, Switch as Recorded, project_name, project_under};
 use brain_index::sessions::{
     Deleted, Newer, Removed, Sessions, Settings, Switch, Taken, Which, day_of, under,
@@ -538,7 +540,7 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
             drop(store);
             return run(dirs, now);
         }
-        TranscriptsAction::Search { text } => search(&store, &text.join(" "))?,
+        TranscriptsAction::Search { text } => search(dirs, &store, &text.join(" "))?,
         TranscriptsAction::Delete(args) => delete(dirs, &mut store, now, args)?,
         TranscriptsAction::Reset => unreachable!("taken above, before the store is opened"),
     };
@@ -981,8 +983,9 @@ pub fn asking() -> Option<String> {
     std::env::var("CLAUDE_CODE_SESSION_ID").ok()
 }
 
-fn search(store: &Sessions, query: &str) -> anyhow::Result<String> {
-    let judge = brain_index::embed::runtime().is_ok();
+fn search(dirs: &Dirs, store: &Sessions, query: &str) -> anyhow::Result<String> {
+    let infer = InferClient::new(&dirs.data);
+    let judge = infer.can_rerank().then_some(&infer as &dyn Reranker);
     let hits = store.search(query, 10, judge, asking().as_deref())?;
     if hits.is_empty() {
         return Ok("nothing said in a past session answers that.".into());
@@ -1097,7 +1100,7 @@ mod tests {
 
         fn found(&self, word: &str) -> bool {
             let store = open(&self.dirs, self.now).unwrap();
-            !store.search(word, 5, false, None).unwrap().is_empty()
+            !store.search(word, 5, None, None).unwrap().is_empty()
         }
     }
 
