@@ -701,7 +701,7 @@ fn stderr(out: &std::process::Output) -> String {
 
 fn hook_command(exe: &Path, point: &str) -> String {
     if std::env::consts::FAMILY == "windows" {
-        format!("& \"{}\" hook {point}", exe.display())
+        format!("& '{}' hook {point}", exe.display())
     } else {
         format!("'{}' hook {point} || true", exe.display())
     }

@@ -127,10 +127,11 @@ fn codex_hooks(exe: &Path) -> anyhow::Result<()> {
 }
 
 /// The command Codex runs for one point. On Windows Codex runs it in PowerShell, where a quoted
-/// path alone is a string and runs nothing, so the call operator goes first.
+/// path alone is a string and runs nothing, so the call operator goes first, and single quotes
+/// keep PowerShell from expanding a `$` or backtick in the path.
 fn hook_command(path: &str, point: &str, windows: bool) -> String {
     if windows {
-        format!("& \"{path}\" hook {point}")
+        format!("& '{path}' hook {point}")
     } else {
         format!("'{path}' hook {point} || true")
     }
@@ -432,13 +433,13 @@ fn claude(command: &mut Command) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{hook_command, is_brains};
+    use super::{hook_command, is_brains, merge_codex_hooks};
 
     #[test]
     fn windows_codex_runs_the_quoted_path_with_the_call_operator() {
         assert_eq!(
             hook_command(r"C:\Program Files\brain\brain.exe", "prompt", true),
-            r#"& "C:\Program Files\brain\brain.exe" hook prompt"#
+            r"& 'C:\Program Files\brain\brain.exe' hook prompt"
         );
         assert_eq!(
             hook_command("/opt/brain", "prompt", false),
@@ -465,5 +466,29 @@ mod tests {
         ] {
             assert!(!is_brains(theirs, &ours), "{theirs}");
         }
+    }
+
+    #[test]
+    fn the_older_windows_form_is_replaced_by_the_new_one_and_the_persons_hook_stays() {
+        let old = r#"{"hooks": {"UserPromptSubmit": [
+            {"hooks": [{"type": "command", "command": "\"C:\\old place\\brain.exe\" hook prompt"}]},
+            {"hooks": [{"type": "command", "command": "& \"C:\\tools\\other.exe\" hook prompt"}]}]}}"#;
+        let start = hook_command(r"C:\b\brain.exe", "session-start", true);
+        let prompt = hook_command(r"C:\b\brain.exe", "prompt", true);
+        let merged = merge_codex_hooks(Some(old), &start, &prompt).unwrap();
+        assert!(!merged.contains("old place"), "{merged}");
+        assert!(merged.contains("other.exe"), "{merged}");
+        assert_eq!(merged.matches("hook prompt").count(), 2, "{merged}");
+    }
+
+    #[test]
+    fn the_file_is_written_with_its_keys_in_alphabetical_order() {
+        let merged = merge_codex_hooks(Some(r#"{"zeta": 1, "alpha": 2}"#), "s", "p").unwrap();
+        let (alpha, hooks, zeta) = (
+            merged.find("alpha").unwrap(),
+            merged.find("hooks").unwrap(),
+            merged.find("zeta").unwrap(),
+        );
+        assert!(alpha < hooks && hooks < zeta, "{merged}");
     }
 }
