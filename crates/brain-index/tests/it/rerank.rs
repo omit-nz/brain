@@ -98,3 +98,16 @@ fn the_runtime_is_found_as_ll_core_finds_it() {
     unsafe { std::env::set_var("ORT_DYLIB_PATH", named) };
     rerank::local().expect("the next call loads");
 }
+
+/// The daemon's pool is the machine less two cores, between two and eight, unless a measurement
+/// asks for another size.
+#[test]
+fn the_host_pool_is_sized_to_the_machine_and_can_be_asked_for() {
+    // SAFETY: nextest runs each test in its own process, and no other thread reads the env yet.
+    unsafe { std::env::remove_var("BRAIN_RERANK_WORKERS") };
+    assert!((2..=8).contains(&brain_index::rerank::host_workers()));
+    unsafe { std::env::set_var("BRAIN_RERANK_WORKERS", "1") };
+    assert_eq!(brain_index::rerank::host_workers(), 1);
+    unsafe { std::env::set_var("BRAIN_RERANK_WORKERS", "999") };
+    assert!(brain_index::rerank::host_workers() <= 16);
+}

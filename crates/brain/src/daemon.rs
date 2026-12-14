@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -14,6 +15,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, ensure};
 use brain::update;
 use brain_index::activity::Activity;
+use brain_index::infer::{InferHost, Limits};
+use brain_index::rerank::{self, LocalReranker, Reranker, WordOverlap};
 use brain_index::store::{DOUBT, MOVED, Store, Updating};
 use brain_index::vaults::Doubted;
 use brain_index::{Index, Reindexed, Scores, embed};
@@ -561,10 +564,29 @@ fn serve(
     // no events, and the passes by the clock carry on.
     let (tx, rx) = mpsc::channel();
     let mut watch: Held<Debouncer<notify::RecommendedWatcher, NoCache>> = Held::new();
-    let (vault, mut idx, provider) = match start(dirs, &root, &**clock) {
+    let (vault, mut idx, provider, reranker) = match start(dirs, &root, &**clock) {
         // Moved while this started: the wait above finds it.
         Err(_) if !root.is_dir() => return Ok(None),
         started => started?,
+    };
+    // Every session on this computer asks these two models, so none loads its own. Served until
+    // this returns, which is before the daemon lock is let go.
+    let host = match (&provider, &reranker) {
+        (Some(embedder), Some((scorer, workers))) => InferHost::start(
+            &dirs.data,
+            Arc::clone(embedder),
+            Arc::clone(scorer),
+            *workers,
+            Limits::default(),
+        )
+        .inspect_err(|e| {
+            eprintln!(
+                "{}",
+                terminal(&format!("sessions load their own models: {e:#}"))
+            )
+        })
+        .ok(),
+        _ => None,
     };
     let mut passes = 0u64;
     let mut due = true;
@@ -853,6 +875,13 @@ fn serve(
         }
         // One batch a turn, so a save made during a long first embed waits for one batch only.
         if embedding && let Some(p) = &provider {
+            // A person's search is waiting on the embedder: it goes first.
+            if host
+                .as_ref()
+                .is_some_and(|h| h.interactive_embed_waiting().load(Ordering::Relaxed) > 0)
+            {
+                std::thread::sleep(YIELD);
+            }
             embedding = match idx.embed_batch(&**p, EMBED_BATCH, clock.today()) {
                 Ok(e) => {
                     if let Some(why) = &e.stopped {
@@ -878,7 +907,11 @@ fn serve(
             changed = false;
             last_recheck = Some(Instant::now());
             let (provider, clock, scores) = (provider.clone(), clock.clone(), scores.clone());
-            rechecking = Some(recheck(&dirs.data, provider, clock, scores));
+            let scorer = reranker.as_ref().map(|(scorer, _)| Arc::clone(scorer));
+            let waiting = host.as_ref().map(InferHost::interactive_rerank_waiting);
+            rechecking = Some(recheck(
+                &dirs.data, provider, scorer, waiting, clock, scores,
+            ));
         }
         if last_slips.is_none_or(|t: Instant| t.elapsed() >= slips_every)
             && slipping.as_ref().is_none_or(JoinHandle::is_finished)
@@ -928,9 +961,38 @@ fn take_queued(rx: &Receiver<DebounceEventResult>, events: &mut Vec<DebounceEven
     }
 }
 
-type Service = (Vault, Index, Option<Arc<dyn EmbeddingProvider>>);
+/// The reranker and how many workers it was loaded with.
+type Scorer = (Arc<dyn Reranker>, usize);
 
-/// What the daemon serves the notes folder at `root` with: the vault, its index and the embedder.
+type Service = (
+    Vault,
+    Index,
+    Option<Arc<dyn EmbeddingProvider>>,
+    Option<Scorer>,
+);
+
+/// How long background work waits for a person's request to the models.
+const YIELD: Duration = Duration::from_millis(10);
+
+/// The reranker the daemon holds. A debug build told to use the test embedder scores by shared
+/// words instead, so a test needs no model.
+fn load_reranker() -> Option<Scorer> {
+    if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some() {
+        return Some((Arc::new(WordOverlap), 1));
+    }
+    let workers = rerank::host_workers();
+    LocalReranker::load(workers)
+        .map_err(|e| {
+            eprintln!(
+                "{}",
+                terminal(&format!("reranking off, search is not judged: {e:#}"))
+            )
+        })
+        .ok()
+        .map(|scorer| (Arc::new(scorer) as Arc<dyn Reranker>, workers))
+}
+
+/// What the daemon serves the notes folder at `root` with: the vault, its index and the models.
 fn start(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> anyhow::Result<Service> {
     let vault = Vault::open(root)?;
     wait_at_gate("BRAIN_TEST_START_GATE");
@@ -946,7 +1008,7 @@ fn start(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> anyhow::Result<Service>
         })
         .ok()
         .map(Arc::<dyn EmbeddingProvider>::from);
-    Ok((vault, idx, provider))
+    Ok((vault, idx, provider, load_reranker()))
 }
 
 /// A watch of the notes folder at `root`, feeding `tx`.
@@ -993,6 +1055,8 @@ fn bridge(dirs: &Dirs, root: &Path, clock: Arc<dyn Clock>) -> JoinHandle<Option<
 fn recheck(
     data: &Path,
     provider: Option<Arc<dyn EmbeddingProvider>>,
+    reranker: Option<Arc<dyn Reranker>>,
+    waiting: Option<Arc<AtomicUsize>>,
     clock: Arc<dyn Clock>,
     scores: Arc<Mutex<Scores>>,
 ) -> JoinHandle<()> {
@@ -1004,7 +1068,20 @@ fn recheck(
         let before = told.pairs_scored();
         let filled = Index::open(&data).and_then(|idx| {
             let activity = Activity::open(&data)?;
-            gaps::recheck(&idx, &activity, provider.as_deref(), &*clock, &mut told)
+            let interactive = || {
+                waiting
+                    .as_ref()
+                    .is_some_and(|w| w.load(Ordering::Relaxed) > 0)
+            };
+            gaps::recheck(
+                &idx,
+                &activity,
+                provider.as_deref(),
+                reranker.as_deref(),
+                &*clock,
+                &mut told,
+                &interactive,
+            )
         });
         let scored = told.pairs_scored() - before;
         *scores.lock().unwrap() = told;

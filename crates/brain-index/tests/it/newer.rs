@@ -43,7 +43,7 @@ fn query(text: &str) -> Query<'_> {
 fn search(f: &Fixture, q: &Query<'_>) -> Found {
     let mut idx = f.index();
     f.pass(&mut idx);
-    idx.search(q, None).unwrap()
+    idx.search(q, None, judge(q)).unwrap()
 }
 
 fn ask(f: &Fixture, text: &str) -> Found {
@@ -308,7 +308,7 @@ fn the_count_is_over_the_searched_view() {
     let mut idx = f.index();
     f.pass(&mut idx);
     let (old, new) = (format!("shared/{OLD}"), format!("shared/{NEW}"));
-    let mine = idx.search(&query(NOW), None).unwrap();
+    let mine = idx.search(&query(NOW), None, judge(&query(NOW))).unwrap();
     assert_eq!(hit(&mine, &old).older_than.as_deref(), Some(new.as_str()));
     f.share(Some("shared"));
     let shared = idx
@@ -318,6 +318,10 @@ fn the_count_is_over_the_searched_view() {
                 ..query(NOW)
             },
             None,
+            judge(&Query {
+                scope: Scope::SharedOnly,
+                ..query(NOW)
+            }),
         )
         .unwrap();
     assert!(
@@ -344,4 +348,12 @@ fn a_newer_note_sharing_only_the_rarest_word_is_left_in_place() {
     at(&found, "price-list.md");
     assert_eq!(hit(&found, OLD).older_than.as_deref(), Some(NEW));
     assert_eq!(hit(&found, "price-list.md").older_than, None);
+}
+
+/// The reranker a query asks for: the process's own, as a test with no daemon has.
+fn judge(q: &Query<'_>) -> Option<&'static dyn brain_index::rerank::Reranker> {
+    q.rerank.then(|| {
+        brain_index::rerank::local().expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does")
+            as &dyn brain_index::rerank::Reranker
+    })
 }

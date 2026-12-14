@@ -5,7 +5,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use anyhow::Context;
 use brain_note::{Disclosure, Kind, Place, is_post};
 use jiff::civil::Date;
 use ll_core::embed::EmbeddingProvider;
@@ -19,7 +18,9 @@ use crate::embed::{RECIPE, read_part};
 use crate::links::Links;
 use crate::recent::{self, Named};
 use crate::reindex::sha256;
-use crate::rerank::{self, Reranker, best_first};
+use anyhow::Context;
+
+use crate::rerank::{Reranker, best_first};
 use crate::sharing;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +36,7 @@ pub struct Query<'a> {
     pub limit: usize,
     pub kinds: Option<&'a [Kind]>,
     pub scope: Scope,
+    /// Whether the hits are judged by the cross-encoder, which `search` is then given.
     pub rerank: bool,
     /// Whether room posts are searched. They are read in their rooms, and there are far more of
     /// them than notes.
@@ -154,13 +156,18 @@ fn stands(score: f64, holds_topic: bool) -> bool {
 /// Whether a reranked search for `query` would take a note of `title` and `body` as a hit: judged
 /// on the query and, when it asks for the latest, on the topic cut out of it. Needs ONNX Runtime;
 /// a model that scores nothing answers nothing.
-pub fn answers(query: &str, title: &str, body: &str) -> anyhow::Result<bool> {
+pub fn answers(
+    query: &str,
+    title: &str,
+    body: &str,
+    reranker: &dyn Reranker,
+) -> anyhow::Result<bool> {
     let doc = [passage(title, body)];
     // Decided on what the person typed, as a search decides it.
     let short = is_topic(query);
     let topic = recent::latest(query).flatten();
     for text in std::iter::once(query).chain(topic.as_deref()) {
-        let Some(score) = rerank::local()?.score(text, &doc)?[0] else {
+        let Some(score) = reranker.score(text, &doc)?[0] else {
             continue;
         };
         let holds = match every_word(text).filter(|_| short) {
@@ -320,13 +327,21 @@ fn stem(path: &str) -> String {
         .unwrap_or_default()
 }
 
+/// What a search asks its words of: an embedder for the vectors and a reranker for the judging.
+#[derive(Clone, Copy)]
+struct Models<'a> {
+    provider: Option<&'a dyn EmbeddingProvider>,
+    reranker: Option<&'a dyn Reranker>,
+}
+
 impl Index {
     pub fn search(
         &self,
         q: &Query<'_>,
         provider: Option<&dyn EmbeddingProvider>,
+        reranker: Option<&dyn Reranker>,
     ) -> anyhow::Result<Found> {
-        self.search_remembering(q, provider, &mut Scores::default())
+        self.search_remembering(q, provider, reranker, &mut Scores::default())
     }
 
     /// `search`, asking the cross-encoder only for the pairs `scores` does not hold.
@@ -334,11 +349,9 @@ impl Index {
         &self,
         q: &Query<'_>,
         provider: Option<&dyn EmbeddingProvider>,
+        reranker: Option<&dyn Reranker>,
         scores: &mut Scores,
     ) -> anyhow::Result<Found> {
-        if q.rerank {
-            crate::embed::runtime().context("reranking needs ONNX Runtime")?;
-        }
         // SQLite reads a NUL as the end of a string, so it parts words as a space does.
         let words = q.text.split(|c: char| c.is_whitespace() || c == '\0');
         let text = words
@@ -353,9 +366,10 @@ impl Index {
                 reranked: false,
             });
         }
+        let models = Models { provider, reranker };
         // Decided on what the person typed, never on a topic cut out of it below.
         let short = is_topic(&text);
-        let (mut found, judged) = self.judged(&text, short, q, provider, &[], scores)?;
+        let (mut found, judged) = self.judged(&text, short, q, models, &[], scores)?;
         // Asking for the latest: the topic is also asked on its own, since a question's framing
         // can leave every note under the floor, and the answer is ordered by date.
         if found.reranked
@@ -364,7 +378,7 @@ impl Index {
             if let Some(topic) = topic {
                 // The whole question may have found a note the topic alone ranks too low to
                 // judge, as in a long note about many things, so those are judged on it too.
-                let (about, _) = self.judged(&topic, short, q, provider, &judged, scores)?;
+                let (about, _) = self.judged(&topic, short, q, models, &judged, scores)?;
                 if about.reranked {
                     for hit in about.hits {
                         if !found.hits.iter().any(|h| h.path == hit.path) {
@@ -400,7 +414,7 @@ impl Index {
         text: &str,
         short: bool,
         q: &Query<'_>,
-        provider: Option<&dyn EmbeddingProvider>,
+        Models { provider, reranker }: Models<'_>,
         also: &[String],
         scores: &mut Scores,
     ) -> anyhow::Result<(Found, Vec<String>)> {
@@ -476,6 +490,7 @@ impl Index {
 
         let mut judged = Vec::new();
         if q.rerank {
+            let reranker = reranker.context("reranking needs a reranker")?;
             let mut pool = hits[..hits.len().min(RERANK_TOP)].to_vec();
             for path in also {
                 if !pool.iter().any(|h| h.path == *path) {
@@ -483,7 +498,7 @@ impl Index {
                 }
             }
             let docs: Vec<String> = pool.iter().map(|h| passage(&h.title, &h.body)).collect();
-            let order = scores.ranked(rerank::local()?, text, &docs)?;
+            let order = scores.ranked(reranker, text, &docs)?;
             let holding = if short {
                 self.holding_all(text, config)?
             } else {

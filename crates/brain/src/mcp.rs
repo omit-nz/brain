@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Context;
@@ -24,7 +24,9 @@ use brain::update;
 use brain_index::OtherVault;
 use brain_index::activity::{Activity, Reported};
 use brain_index::db::Newer;
+use brain_index::infer::{InferBusy, InferClient};
 use brain_index::people::acknowledge_loss;
+use brain_index::rerank::Reranker;
 use brain_index::store::{FENCE_LOSS, Lost, Store, Updating};
 use brain_index::{Due, Hit, Index, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
 use brain_note::guard::fix_dashes;
@@ -37,7 +39,6 @@ use brain_report::{Door, Event};
 use jiff::ToSpan;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use ll_core::embed::EmbeddingProvider;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -392,9 +393,8 @@ type Read = (SystemTime, u64, Arc<Ledger>);
 
 struct State {
     ledger: Mutex<Option<Read>>,
-    provider: OnceLock<Option<Box<dyn EmbeddingProvider>>>,
-    /// Whether the embedder has been sent off to load, which the first set up call does.
-    provider_started: AtomicBool,
+    /// The models, asked of the daemon that holds them and loaded here only when none runs.
+    infer: InferClient,
     /// The config as it is now is read for each call: an AI app stays open across a `brain init`.
     dirs: Dirs,
     /// Who posts and reads rooms when a call names no one, over the config's name.
@@ -435,7 +435,18 @@ impl State {
             std::thread::sleep(pause);
         }
         let now = self.clock.now();
-        usage::withdraw(&self.activity, now, self.door, &mut kept, &written.indexed);
+        let reranker = self
+            .infer
+            .can_rerank()
+            .then_some(&self.infer as &dyn Reranker);
+        usage::withdraw(
+            &self.activity,
+            now,
+            self.door,
+            &mut kept,
+            &written.indexed,
+            reranker,
+        );
         usage::let_go(&mut self.gaps(), &judged, &kept);
     }
 
@@ -502,12 +513,14 @@ impl State {
             store.search(
                 query,
                 SESSION_HITS,
-                true,
+                Some(&self.infer),
                 crate::sessions::asking().as_deref(),
             )
         });
         let hits = match found {
             Ok(hits) => hits,
+            // The notes still answer; the person can ask again for the sessions.
+            Err(e) if e.downcast_ref::<InferBusy>().is_some() => return Vec::new(),
             Err(e) => {
                 eprintln!("{}", terminal(&format!("brain: past sessions: {e:#}")));
                 return vec![newer_message(&e).unwrap_or_else(|| SESSIONS_UNAVAILABLE.into())];
@@ -600,23 +613,22 @@ impl State {
             }
         })
     }
+}
 
-    /// The embedder, loaded once.
-    fn provider(&self) -> &Option<Box<dyn EmbeddingProvider>> {
-        self.provider.get_or_init(|| {
-            embed::load()
-                .inspect_err(|e| {
-                    eprintln!(
-                        "{}",
-                        terminal(&format!(
-                            "brain could not load its embedder, so search matches words only: {e:#}"
-                        ))
-                    );
-                })
-                .ok()
-        })
+/// What a test reads to know a server asked the daemon for its models and loaded none.
+fn audit(infer: &InferClient) {
+    if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_INFER_AUDIT").is_some() {
+        eprintln!(
+            "infer_audit ort_loaded={} local_loads={} remote_calls={} busy_hits={}",
+            embed::runtime_loaded(),
+            infer.local_loads(),
+            infer.remote_calls(),
+            infer.busy_hits()
+        );
     }
 }
+
+const BUSY: &str = "brain search is busy with other requests right now; try again in a moment.";
 
 /// The caller's words as they are to be saved, and what to add to the reply about their dashes:
 /// nothing unless the no-dash rule is on and the words held one.
@@ -902,6 +914,32 @@ impl Call<'_> {
         Ok(index)
     }
 
+    /// The notes that answer `q`, by words alone when no embedder can be had. A host too busy to
+    /// answer is the person's to retry, not a reason to load models here.
+    fn find(&self, index: &Index, q: &Query<'_>) -> anyhow::Result<brain_index::Found> {
+        let reranker = q.rerank.then_some(&self.infer as &dyn Reranker);
+        match index.search(q, Some(&self.infer), reranker) {
+            Err(e) if e.downcast_ref::<InferBusy>().is_some() => Err(anyhow::anyhow!(BUSY)),
+            Err(e) => {
+                eprintln!(
+                    "{}",
+                    terminal(&format!(
+                        "brain could not load its embedder, so search matches words only: {e:#}"
+                    ))
+                );
+                index.search(
+                    &Query {
+                        rerank: false,
+                        ..*q
+                    },
+                    None,
+                    None,
+                )
+            }
+            found => found,
+        }
+    }
+
     fn search(
         &self,
         args: &SearchArgs,
@@ -913,13 +951,13 @@ impl Call<'_> {
             query.chars().count() <= MAX_QUERY,
             "the query is longer than 2,000 characters"
         );
-        let provider = self.provider();
+        let rerank = self.infer.can_rerank();
         let q = Query {
             text: query,
             limit: args.limit.unwrap_or(5).clamp(1, 20) as usize,
             kinds: None,
             scope,
-            rerank: embed::runtime().is_ok(),
+            rerank,
             include_rooms,
             today: self.clock.today(),
         };
@@ -930,7 +968,7 @@ impl Call<'_> {
             if matches!(scope, Scope::SharedOnly) && index.shared_folder()?.is_none() {
                 return Ok(NOTHING_SHARED.into());
             }
-            index.search(&q, provider.as_deref())?
+            self.find(&index, &q)?
         };
         let ms = started.elapsed().as_millis();
         let gap = usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
@@ -2003,13 +2041,6 @@ fn open(state: &Arc<State>) -> anyhow::Result<Option<Index>> {
     };
     Vault::open(&config.vault)?;
     let index = Index::open(&state.dirs.data)?;
-    if !state.provider_started.swap(true, Ordering::Relaxed) {
-        // Loaded as soon as there is something to search. A server configured at start takes
-        // the runtime library of its own release; one started before setup takes whatever the
-        // install holds by then, and searches by words if an update has left it a mismatch.
-        let warm = state.clone();
-        std::thread::spawn(move || warm.provider().is_some());
-    }
     Ok(Some(index))
 }
 
@@ -2058,8 +2089,7 @@ pub fn run(
     };
     let state = State {
         ledger: Mutex::new(None),
-        provider: OnceLock::new(),
-        provider_started: AtomicBool::new(false),
+        infer: InferClient::new(&dirs.data),
         dirs: Dirs {
             config: dirs.config.clone(),
             data: dirs.data.clone(),
@@ -2103,6 +2133,7 @@ pub fn run(
         })?;
     // The client may quit as soon as it has its reply; its record is still brain's to write.
     state.records.flush();
+    audit(&state.infer);
     Ok(())
 }
 

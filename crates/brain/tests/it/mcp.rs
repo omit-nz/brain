@@ -56,6 +56,12 @@ impl Mcp {
         Mcp::from_exe(&crate::built(), h, door, env, extra)
     }
 
+    /// `start_with`, the server's stderr going to `err` in the brain home so that servers started
+    /// together each keep their own.
+    pub(crate) fn start_logging(h: &Home, env: &[(&str, &str)], err: &str) -> Mcp {
+        Mcp::launch(&crate::built(), h, "claude-code", env, &[], err)
+    }
+
     /// `through`, running the brain at `exe`.
     pub(crate) fn from_exe(
         exe: &Path,
@@ -63,6 +69,17 @@ impl Mcp {
         door: &str,
         env: &[(&str, &str)],
         extra: &[&str],
+    ) -> Mcp {
+        Mcp::launch(exe, h, door, env, extra, "mcp.err")
+    }
+
+    fn launch(
+        exe: &Path,
+        h: &Home,
+        door: &str,
+        env: &[(&str, &str)],
+        extra: &[&str],
+        err: &str,
     ) -> Mcp {
         crate::seed_models_for_runtime(h.home.path(), env);
         let mut child = crate::confined(exe, h.user.path())
@@ -74,7 +91,7 @@ impl Mcp {
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(fs::File::create(h.home.path().join("mcp.err")).unwrap())
+            .stderr(fs::File::create(h.home.path().join(err)).unwrap())
             .spawn()
             .unwrap();
         let stdin = child.stdin.take().unwrap();
@@ -111,8 +128,8 @@ impl Mcp {
         hung_up.elapsed()
     }
 
-    #[cfg(target_os = "linux")]
-    fn pid(&self) -> u32 {
+    #[cfg(unix)]
+    pub(crate) fn pid(&self) -> u32 {
         self.child.id()
     }
 
