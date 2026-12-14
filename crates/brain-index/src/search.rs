@@ -296,7 +296,8 @@ fn named_select(view: &str, filter: &str) -> String {
 
 const DECLARES: &str = "n.corrects IS NOT NULL OR n.supersedes IS NOT NULL";
 
-/// What a declaration's names look up: every note that answers to one, and no declaring note.
+/// What a declaration's names look up: every note that answers to one, and no declaring note. The
+/// id match is case-sensitive and exact because reindex stores ids as `Uuid::to_string`, lowercase.
 const NAMED: &str = "NOT (n.corrects IS NOT NULL OR n.supersedes IS NOT NULL)
                      AND (n.stem IN (SELECT value FROM json_each(?1))
                           OR n.frontmatter_id IN (SELECT value FROM json_each(?2)))";
