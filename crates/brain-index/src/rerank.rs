@@ -4,7 +4,7 @@
 use std::num::NonZeroUsize;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::thread;
@@ -57,9 +57,8 @@ pub type Rebuild = Box<dyn Fn() -> anyhow::Result<Arc<dyn Reranker>> + Send + Sy
 /// is the first reranker's for good: the host answers a client by it, and every backend of one
 /// model is the same model to a client.
 pub struct Swappable {
-    slot: RwLock<Arc<dyn Reranker>>,
-    /// Whether the slot holds what a swap put there, which may fail; the rebuilt first may not.
-    swapped_in: AtomicBool,
+    /// The reranker, and whether a swap put it there, which may fail; the rebuilt first may not.
+    slot: RwLock<(Arc<dyn Reranker>, bool)>,
     rebuild: Rebuild,
     rebuilding: Mutex<()>,
     fingerprint: String,
@@ -69,8 +68,7 @@ impl Swappable {
     pub fn new(first: Arc<dyn Reranker>, rebuild: Rebuild) -> Swappable {
         Swappable {
             fingerprint: first.fingerprint().to_string(),
-            slot: RwLock::new(first),
-            swapped_in: AtomicBool::new(false),
+            slot: RwLock::new((first, false)),
             rebuild,
             rebuilding: Mutex::new(()),
         }
@@ -78,25 +76,33 @@ impl Swappable {
 
     /// Scores go to `next` from the next call on.
     pub fn swap(&self, next: Arc<dyn Reranker>) {
+        self.put(next, true);
+    }
+
+    fn put(&self, next: Arc<dyn Reranker>, swapped_in: bool) {
         let old = {
             let mut slot = self.slot.write().unwrap_or_else(PoisonError::into_inner);
-            self.swapped_in.store(true, Ordering::SeqCst);
-            std::mem::replace(&mut *slot, next)
+            std::mem::replace(&mut *slot, (next, swapped_in))
         };
         drop(old);
     }
 
-    fn current(&self) -> Arc<dyn Reranker> {
-        Arc::clone(&self.slot.read().unwrap_or_else(PoisonError::into_inner))
+    /// The reranker and whether it may fail, read together so a call never pairs one with the
+    /// other's answer.
+    fn current(&self) -> (Arc<dyn Reranker>, bool) {
+        let slot = self.slot.read().unwrap_or_else(PoisonError::into_inner);
+        (Arc::clone(&slot.0), slot.1)
     }
 
     /// What scores in place of `failed`: the first, made again unless a call before this one did.
+    /// A first that cannot be made again leaves `failed` where it is, no longer expected to fall
+    /// back, so the next call fails on its own and no later one loads the model again.
     fn put_back(&self, failed: &Arc<dyn Reranker>) -> anyhow::Result<Arc<dyn Reranker>> {
         let _one = self
             .rebuilding
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let now = self.current();
+        let (now, _) = self.current();
         if !Arc::ptr_eq(&now, failed) {
             return Ok(now);
         }
@@ -104,21 +110,23 @@ impl Swappable {
             "reranking is back on the CPU: the {} reranker failed a search",
             failed.backend()
         );
-        let first = (self.rebuild)()?;
-        let old = {
-            let mut slot = self.slot.write().unwrap_or_else(PoisonError::into_inner);
-            self.swapped_in.store(false, Ordering::SeqCst);
-            std::mem::replace(&mut *slot, Arc::clone(&first))
-        };
-        drop(old);
-        Ok(first)
+        match (self.rebuild)() {
+            Ok(first) => {
+                self.put(Arc::clone(&first), false);
+                Ok(first)
+            }
+            Err(e) => {
+                self.put(Arc::clone(failed), false);
+                Err(e)
+            }
+        }
     }
 }
 
 impl Reranker for Swappable {
     fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
-        let current = self.current();
-        if !self.swapped_in.load(Ordering::SeqCst) {
+        let (current, swapped_in) = self.current();
+        if !swapped_in {
             return current.score(query, passages);
         }
         match current.score(query, passages) {
@@ -132,7 +140,7 @@ impl Reranker for Swappable {
     }
 
     fn backend(&self) -> String {
-        self.current().backend()
+        self.current().0.backend()
     }
 }
 
@@ -743,11 +751,22 @@ mod tests {
 
     /// A first that cannot be made again is an error to the call, not a silent zero.
     #[test]
-    fn a_first_that_cannot_be_made_again_fails_the_call() {
+    fn a_first_that_cannot_be_made_again_fails_the_call_and_is_tried_once() {
         let first: Arc<dyn Reranker> = Arc::new(Marked(1.0, Arc::default(), None));
-        let slot = Swappable::new(first, Box::new(|| anyhow::bail!("no memory")));
+        let tried = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&tried);
+        let slot = Swappable::new(
+            first,
+            Box::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                anyhow::bail!("no memory")
+            }),
+        );
         slot.swap(Arc::new(Broken(true)));
-        assert!(slot.score("q", &passages(&["a"])).is_err());
+        for _ in 0..3 {
+            assert!(slot.score("q", &passages(&["a"])).is_err());
+        }
+        assert_eq!(tried.load(Ordering::SeqCst), 1);
     }
 
     /// A call that began on the failed reranker leaves a newer one swapped in meanwhile alone.

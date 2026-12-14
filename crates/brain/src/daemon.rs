@@ -574,12 +574,17 @@ fn serve(
     // Every session on this computer asks these two models, so none loads its own. Served until
     // this returns, which is before the daemon lock is let go.
     // One slot for the host and the rechecks, so both score on whatever scores best now.
-    let reranker = reranker.map(|(scorer, workers)| {
-        let rebuild = Box::new(move || build_reranker(workers));
-        (Arc::new(Swappable::new(scorer, rebuild)), workers)
-    });
     // Kept from one recheck to the next, so each asks the cross-encoder only for what is new.
     let scores = Arc::new(Mutex::new(Scores::default()));
+    let reranker = reranker.map(|(scorer, workers)| {
+        let held = Arc::clone(&scores);
+        let rebuild = Box::new(move || {
+            let first = build_reranker(workers)?;
+            forget_held(&held);
+            Ok(first)
+        });
+        (Arc::new(Swappable::new(scorer, rebuild)), workers)
+    });
     let stop_core_ml = StopOnDrop::default();
     let host = match (&provider, &reranker) {
         (Some(embedder), Some((slot, workers))) => InferHost::start(
@@ -1036,16 +1041,21 @@ fn start_core_ml(
                 return;
             }
             match coreml::run(&slot, &root) {
-                // What is held was scored by the other model, and is not the new one's to repeat.
-                Ok(()) => {
-                    *scores.lock().unwrap_or_else(PoisonError::into_inner) = Scores::default()
-                }
+                Ok(()) => forget_held(&scores),
                 Err(e) => eprintln!(
                     "{}",
                     terminal(&format!("reranking stays on the CPU: {e:#}"))
                 ),
             }
         });
+}
+
+/// What is held was scored by the other model, and is not the new one's to repeat.
+fn forget_held(scores: &Mutex<Scores>) {
+    scores
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .forget();
 }
 
 /// The reranker and how many workers it was loaded with.

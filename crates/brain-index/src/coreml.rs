@@ -75,6 +75,7 @@ fn is(path: &Path, sha256: &str) -> bool {
         match file.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => hash.update(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => return false,
         }
     }

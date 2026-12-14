@@ -226,6 +226,11 @@ impl Scores {
         self.scored
     }
 
+    /// Forgets every pair: what is held was scored by a reranker that is no longer the one scoring.
+    pub fn forget(&mut self) {
+        *self = Scores::default();
+    }
+
     /// Forgets each pair not asked for since the last call, so none is held for ever.
     pub fn keep_asked(&mut self) {
         self.held.retain(|_, (_, asked)| std::mem::take(asked));
@@ -799,6 +804,17 @@ mod tests {
         fn fingerprint(&self) -> &str {
             "numbered"
         }
+    }
+
+    #[test]
+    fn forgotten_pairs_are_scored_again() {
+        let docs = ["1", "2"].map(String::from);
+        let mut scores = Scores::default();
+        scores.ranked(&Numbered, "q", &docs).unwrap();
+        scores.forget();
+        scores.ranked(&Numbered, "q", &docs).unwrap();
+        assert_eq!(scores.pairs_scored(), 2);
+        assert_eq!(scores.held.len(), 2);
     }
 
     #[test]
