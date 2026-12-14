@@ -313,7 +313,7 @@ mod sys {
     /// Where the server publishes its pipe's name. The pipe's name is random and the file is the
     /// user's alone, so no other user can know the name to take it first.
     const PIPE_FILE: &str = "infer.pipe";
-    const PIPE_PREFIX: &str = r"\\.\pipe\omit-brain-infer-";
+    const PIPE_PREFIX: &str = r"\\.\pipe\brain-infer-";
 
     fn wide(name: &str) -> Vec<u16> {
         std::ffi::OsStr::new(name)
