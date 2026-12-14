@@ -45,6 +45,20 @@ const IO_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a client waits for a daemon that holds its lock but does not answer, which is one
 /// that is starting or restarting, before trying once more.
 const RESTART_WAIT: Duration = Duration::from_millis(100);
+
+/// `RESTART_WAIT`, or in a debug build the milliseconds `BRAIN_TEST_INFER_RESTART_WAIT_MS` names,
+/// so a test of a host that starts during it is not a race with a slow runner.
+fn restart_wait() -> Duration {
+    cfg!(debug_assertions)
+        .then(|| {
+            std::env::var("BRAIN_TEST_INFER_RESTART_WAIT_MS")
+                .ok()?
+                .parse()
+                .ok()
+        })
+        .flatten()
+        .map_or(RESTART_WAIT, Duration::from_millis)
+}
 /// How long a daemon that answered no host is not waited on again.
 const GONE_FOR: Duration = Duration::from_secs(10);
 
@@ -612,7 +626,7 @@ impl InferClient {
                 .unwrap_or_else(PoisonError::into_inner);
             if running && !retried && gone.is_none_or(|until| Instant::now() >= until) {
                 retried = true;
-                thread::sleep(RESTART_WAIT);
+                thread::sleep(restart_wait());
                 continue;
             }
             // A socket that refuses beside a held lock is a backlog spike, not a host that is
