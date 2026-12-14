@@ -1629,6 +1629,60 @@ mod search_plan_tests {
 
         let holding_plan = explain(&conn, HOLDING_SQL, params!["\"glaze\"", "[1,2]"]);
         assert!(holding_plan.contains("json_each"), "{holding_plan}");
-        assert!(holding_plan.contains("=M1"), "{holding_plan}");
+        assert!(holding_plan.contains("0:=M1"), "{holding_plan}");
+    }
+
+    #[test]
+    fn cte_keeps_fallback_title_and_holding_returns_only_named_rowids() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db::open(
+            &dir.path().join(files::CACHE),
+            CACHE_SESSIONS_MIGRATIONS,
+            db::Durability::Normal,
+        )
+        .unwrap();
+        for (uuid, sess, at, text, title) in [
+            ("u1", "s1", 1000, "kiln shelf note", Some("first question")),
+            ("u2", "s1", 2000, "glaze recipe for kiln", Some("later")),
+            ("u3", "s2", 3000, "glaze glaze note", Some("from exchange")),
+            ("u4", "s3", 4000, "glaze asking session", Some("excluded")),
+        ] {
+            conn.execute(
+                "INSERT INTO session_exchanges(uuid, session, at, until, agent, text, title)
+                 VALUES (?1, ?2, ?3, ?3, 0, ?4, ?5)",
+                params![uuid, sess, at, text, title],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO session_titles(session, title, rank) VALUES ('s2', 'named title', 2)",
+            [],
+        )
+        .unwrap();
+        let mut st = conn.prepare(SEARCH_SQL).unwrap();
+        let rows: Vec<(String, Option<String>, i64)> = st
+            .query_map(params!["\"glaze\"", JUDGED as i64, Some("s3")], |r| {
+                Ok((r.get(0)?, r.get(2)?, r.get(6)?))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        // Explicit session_titles wins for s2; unnamed s1 takes its earliest exchange title.
+        let by_sess: std::collections::HashMap<_, _> = rows
+            .iter()
+            .map(|(s, t, id)| (s.as_str(), (t.as_deref(), *id)))
+            .collect();
+        assert_eq!(by_sess["s2"].0, Some("named title"));
+        assert_eq!(by_sess["s1"].0, Some("first question"));
+        let only_s1 = serde_json::to_string(&[by_sess["s1"].1]).unwrap();
+        let held: Vec<i64> = conn
+            .prepare(HOLDING_SQL)
+            .unwrap()
+            .query_map(params!["\"glaze\"", only_s1], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(held, [by_sess["s1"].1]);
     }
 }

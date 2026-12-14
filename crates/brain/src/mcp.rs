@@ -1059,7 +1059,10 @@ where
     std::thread::scope(|s| {
         let past = s.spawn(past);
         let found = find();
-        let past = past.join().unwrap_or_default();
+        let past = match past.join() {
+            Ok(lines) => lines,
+            Err(payload) => std::panic::resume_unwind(payload),
+        };
         Ok((found?, past))
     })
 }
@@ -2280,8 +2283,7 @@ mod tests {
 
 #[cfg(test)]
 mod past_tests {
-    use std::sync::mpsc;
-    use std::time::Duration;
+    use std::sync::Barrier;
 
     use super::*;
 
@@ -2293,23 +2295,15 @@ mod past_tests {
 
     #[test]
     fn notes_and_past_sessions_run_at_the_same_time() {
-        let (find_tx, find_rx) = mpsc::channel();
-        let (past_tx, past_rx) = mpsc::channel();
-        let wait = Duration::from_millis(500);
+        let meet = Barrier::new(2);
         let (found, past) = run_search(
             true,
             || {
-                find_tx.send(()).unwrap();
-                past_rx
-                    .recv_timeout(wait)
-                    .expect("past sessions should start before notes search ends");
+                meet.wait();
                 Ok("notes")
             },
-            move || {
-                past_tx.send(()).unwrap();
-                find_rx
-                    .recv_timeout(wait)
-                    .expect("notes search should run alongside past sessions");
+            || {
+                meet.wait();
                 vec!["session".into()]
             },
         )
@@ -2332,5 +2326,11 @@ mod past_tests {
         )
         .unwrap_err();
         assert_eq!(err.to_string(), "busy");
+    }
+
+    #[test]
+    #[should_panic(expected = "past sessions exploded")]
+    fn a_panic_in_past_sessions_is_not_swallowed() {
+        let _ = run_search(true, || Ok("notes"), || panic!("past sessions exploded"));
     }
 }
