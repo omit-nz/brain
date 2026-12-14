@@ -84,8 +84,10 @@ mod tests {
         activity
             .log_gap(at, Door::Cli, "what colour is the kiln door", None)
             .unwrap();
-        brain_index::store::Store::open(dir.path()).unwrap();
-        let index = Index::building(dir.path()).unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        let vault = brain_note::Vault::open(vault.path()).unwrap();
+        brain_index::upgrade::ready(dir.path(), &vault, at).unwrap();
+        let index = Index::open(dir.path()).unwrap();
         let waiting = Cell::new(5u32);
         let interactive = || {
             let left = waiting.get();
