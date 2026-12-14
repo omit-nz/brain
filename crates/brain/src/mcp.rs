@@ -395,6 +395,8 @@ struct State {
     ledger: Mutex<Option<Read>>,
     /// The models, asked of the daemon that holds them and loaded here only when none runs.
     infer: InferClient,
+    /// Whether the missing embedder has been said on stderr: once is enough.
+    embedder_said: AtomicBool,
     /// The config as it is now is read for each call: an AI app stays open across a `brain init`.
     dirs: Dirs,
     /// Who posts and reads rooms when a call names no one, over the config's name.
@@ -921,12 +923,14 @@ impl Call<'_> {
         match index.search(q, Some(&self.infer), reranker) {
             Err(e) if e.downcast_ref::<InferBusy>().is_some() => Err(anyhow::anyhow!(BUSY)),
             Err(e) => {
-                eprintln!(
-                    "{}",
-                    terminal(&format!(
-                        "brain could not load its embedder, so search matches words only: {e:#}"
-                    ))
-                );
+                if !self.state.embedder_said.swap(true, Ordering::SeqCst) {
+                    eprintln!(
+                        "{}",
+                        terminal(&format!(
+                            "brain could not load its embedder, so search matches words only: {e:#}"
+                        ))
+                    );
+                }
                 index.search(
                     &Query {
                         rerank: false,
@@ -2090,6 +2094,7 @@ pub fn run(
     let state = State {
         ledger: Mutex::new(None),
         infer: InferClient::new(&dirs.data),
+        embedder_said: AtomicBool::new(false),
         dirs: Dirs {
             config: dirs.config.clone(),
             data: dirs.data.clone(),
