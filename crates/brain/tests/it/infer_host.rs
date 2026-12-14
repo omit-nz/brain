@@ -281,6 +281,49 @@ fn capture_withdraw_and_past_sessions_stay_remote() {
 }
 
 #[test]
+fn two_concurrent_callers_with_past_sessions_never_hit_busy() {
+    let h = indexed(&[(
+        "glaze.md",
+        "the celadon glaze is kept on the top shelf of the kiln shed\n",
+    )]);
+    h.run(&["transcripts", "on"]);
+    session(
+        &h,
+        "-work",
+        "f0",
+        &turn(
+            "s1",
+            "s1",
+            "/work/kiln",
+            ago(3_600),
+            "where is the celadon glaze kept",
+            "The celadon glaze is kept on the top shelf of the kiln shed.",
+        ),
+    );
+    h.run(&["transcripts", "run"]);
+    let _daemon = Daemon::start_with(&h, &HOST);
+    serving(&h);
+    let runs: Vec<_> = (0..2)
+        .map(|i| {
+            let mut m = Mcp::start_logging(&h, &[(AUDIT, "1")], &format!("mcp{i}.err"));
+            std::thread::spawn(move || {
+                let res = ask(&mut m, "search_my_brain", "where is the celadon glaze kept");
+                (res, m)
+            })
+        })
+        .collect();
+    for run in runs {
+        let ((text, failed), _m) = run.join().unwrap();
+        assert!(!failed, "{text}");
+        assert!(text.contains("path=\"glaze.md\""), "{text}");
+        assert!(text.contains("<session id=\"s1\""), "{text}");
+    }
+    let host = infer::status(&data(&h)).unwrap();
+    assert_eq!(host.busy_rejections, 0, "{host:?}");
+    assert!(host.rerank_calls >= 4, "{host:?}");
+}
+
+#[test]
 fn status_names_the_shared_models() {
     let h = indexed(&[]);
     assert!(h.run(&["status"]).contains("Shared models: off"));

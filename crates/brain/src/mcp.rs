@@ -982,12 +982,18 @@ impl Call<'_> {
         };
         let started = std::time::Instant::now();
         let (vault, _) = self.current()?;
-        let found = {
+        // Notes that are not private never have a session's words beside them.
+        let (found, past) = {
             let index = self.index_of(&vault)?;
             if matches!(scope, Scope::SharedOnly) && index.shared_folder()?.is_none() {
                 return Ok(NOTHING_SHARED.into());
             }
-            self.find(&index, &q)?
+            let state = self.state;
+            run_search(
+                matches!(scope, Scope::Mine) && q.rerank,
+                || self.find(&index, &q),
+                || state.past(query),
+            )?
         };
         let ms = started.elapsed().as_millis();
         let gap = usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
@@ -1011,11 +1017,6 @@ impl Call<'_> {
                 Scope::SharedOnly => "Notes that are not private:".into(),
             });
         }
-        // Notes that are not private never have a session's words beside them.
-        let past = match scope {
-            Scope::Mine if q.rerank => self.past(query),
-            _ => Vec::new(),
-        };
         let ledger = self.ledger();
         // Only a ledger there is asks which vault this is.
         let of = ledger
@@ -1043,6 +1044,27 @@ impl Call<'_> {
         out.extend(past);
         Ok(out.join("\n"))
     }
+}
+
+/// Runs notes search and, when `with_past`, past-session search at the same time so a caller does
+/// not wait for both back to back.
+fn run_search<F, P, T>(with_past: bool, find: F, past: P) -> anyhow::Result<(T, Vec<String>)>
+where
+    F: FnOnce() -> anyhow::Result<T>,
+    P: FnOnce() -> Vec<String> + Send,
+{
+    if !with_past {
+        return Ok((find()?, Vec::new()));
+    }
+    std::thread::scope(|s| {
+        let past = s.spawn(past);
+        let found = find();
+        let past = match past.join() {
+            Ok(lines) => lines,
+            Err(payload) => std::panic::resume_unwind(payload),
+        };
+        Ok((found?, past))
+    })
 }
 
 #[derive(Clone)]
@@ -2261,11 +2283,59 @@ mod tests {
 
 #[cfg(test)]
 mod past_tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
     use super::*;
 
     #[test]
     fn a_busy_host_is_said_in_place_of_past_sessions() {
         let busy: anyhow::Error = InferBusy { queue_depth: 4 }.into();
         assert_eq!(past_failed(&busy), [SESSIONS_BUSY]);
+    }
+
+    #[test]
+    fn notes_and_past_sessions_run_at_the_same_time() {
+        let (find_tx, find_rx) = mpsc::channel();
+        let (past_tx, past_rx) = mpsc::channel();
+        let wait = Duration::from_secs(5);
+        let (found, past) = run_search(
+            true,
+            || {
+                find_tx.send(()).unwrap();
+                past_rx.recv_timeout(wait).expect("past must start");
+                Ok("notes")
+            },
+            move || {
+                past_tx.send(()).unwrap();
+                find_rx.recv_timeout(wait).expect("find must overlap");
+                vec!["session".into()]
+            },
+        )
+        .unwrap();
+        assert_eq!((found, past), ("notes", vec!["session".to_string()]));
+    }
+
+    #[test]
+    fn past_sessions_are_not_asked_when_off() {
+        let (found, past) = run_search(false, || Ok("notes"), || panic!("must not run")).unwrap();
+        assert_eq!((found, past), ("notes", Vec::<String>::new()));
+    }
+
+    #[test]
+    fn a_failed_notes_search_drops_past_sessions() {
+        let err = run_search(
+            true,
+            || Err::<(), _>(anyhow::anyhow!("busy")),
+            || vec!["session".into()],
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "busy");
+    }
+
+    #[test]
+    #[should_panic(expected = "past sessions exploded")]
+    fn a_panic_in_past_sessions_is_not_swallowed() {
+        let _ = run_search(true, || Ok("notes"), || panic!("past sessions exploded"));
     }
 }
