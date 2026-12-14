@@ -132,7 +132,7 @@ impl Daemon {
         );
     }
 
-    fn kill(&mut self) {
+    pub(crate) fn kill(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -1799,7 +1799,11 @@ fn a_renamed_folder_is_followed_with_no_rebuild() {
         "{said}"
     );
     assert_eq!(ids(&h), before);
-    assert_eq!(found(&h, "pelican").len(), 50);
+    // Once the daemon holds the models a search is judged by them, and a judged search keeps its
+    // best thirty.
+    let hits = found(&h, "pelican");
+    assert!(hits.len() >= 30, "{hits:?}");
+    assert!(hits.iter().all(|p| p.starts_with("note")), "{hits:?}");
 }
 
 #[cfg(target_os = "macos")]

@@ -56,6 +56,12 @@ impl Mcp {
         Mcp::from_exe(&crate::built(), h, door, env, extra)
     }
 
+    /// `start_with`, the server's stderr going to `err` in the brain home so that servers started
+    /// together each keep their own.
+    pub(crate) fn start_logging(h: &Home, env: &[(&str, &str)], err: &str) -> Mcp {
+        Mcp::launch(&crate::built(), h, "claude-code", env, &[], err)
+    }
+
     /// `through`, running the brain at `exe`.
     pub(crate) fn from_exe(
         exe: &Path,
@@ -63,6 +69,17 @@ impl Mcp {
         door: &str,
         env: &[(&str, &str)],
         extra: &[&str],
+    ) -> Mcp {
+        Mcp::launch(exe, h, door, env, extra, "mcp.err")
+    }
+
+    fn launch(
+        exe: &Path,
+        h: &Home,
+        door: &str,
+        env: &[(&str, &str)],
+        extra: &[&str],
+        err: &str,
     ) -> Mcp {
         crate::seed_models_for_runtime(h.home.path(), env);
         let mut child = crate::confined(exe, h.user.path())
@@ -74,7 +91,7 @@ impl Mcp {
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(fs::File::create(h.home.path().join("mcp.err")).unwrap())
+            .stderr(fs::File::create(h.home.path().join(err)).unwrap())
             .spawn()
             .unwrap();
         let stdin = child.stdin.take().unwrap();
@@ -111,8 +128,8 @@ impl Mcp {
         hung_up.elapsed()
     }
 
-    #[cfg(target_os = "linux")]
-    fn pid(&self) -> u32 {
+    #[cfg(unix)]
+    pub(crate) fn pid(&self) -> u32 {
         self.child.id()
     }
 
@@ -1111,7 +1128,7 @@ fn a_missing_embedder_is_said_once_on_stderr() {
     m.text("search_my_brain", json!({"query": "mailbox"}));
     let err = fs::read_to_string(h.home.path().join("mcp.err")).unwrap();
     assert_eq!(
-        err.matches("could not load its embedder, so search matches words only")
+        err.matches("could not use its models, so search matches words only")
             .count(),
         1,
         "{err}"
@@ -1609,27 +1626,6 @@ fn a_stopped_reply_makes_no_offer_a_yes_could_not_keep() {
     assert!(said.contains("Do not start it yourself"), "{said}");
     assert!(said.contains("install brain from brain.pkg"), "{said}");
     assert!(!said.contains("brain start"), "{said}");
-}
-
-/// The server loads its embedder when it starts, not at the first search, so the runtime library
-/// it loads is the one its own release shipped even if an update replaces the install later.
-#[test]
-fn the_embedder_is_loaded_when_the_server_starts() {
-    let h = indexed(&[("a.md", "mailbox\n")]);
-    let _m = Mcp::start(&h);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    let err = h.home.path().join("mcp.err");
-    loop {
-        let text = fs::read_to_string(&err).unwrap_or_default();
-        if text.contains("could not load its embedder") {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "no embedder load before any search: {text}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
 }
 
 #[test]

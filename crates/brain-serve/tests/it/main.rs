@@ -31,6 +31,7 @@ pub fn today() -> Date {
 pub fn models() -> Models {
     Models {
         embedder: Box::new(brain_index::HashEmbedder::new(64)),
+        reranker: Box::new(brain_index::rerank::WordOverlap),
         tokens: Box::new(|text| 2 * text.split_whitespace().count()),
     }
 }
@@ -92,6 +93,7 @@ impl Watching {
         let gate = (embedder.hold.clone(), embedder.entered.clone());
         let models = Models {
             embedder: Box::new(embedder),
+            reranker: Box::new(brain_index::rerank::WordOverlap),
             tokens: Box::new(|text| 2 * text.split_whitespace().count()),
         };
         (models, seen, broken, gate)

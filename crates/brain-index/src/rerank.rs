@@ -162,6 +162,58 @@ impl Reranker for LocalReranker {
     }
 }
 
+/// Workers for the reranker a daemon holds for every session on the computer: a pool the size of
+/// the machine less two cores, between 2 and `HOST_MAX_WORKERS`. `BRAIN_RERANK_WORKERS` asks for
+/// another number so it can be measured.
+pub fn host_workers() -> usize {
+    let cores = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    match std::env::var("BRAIN_RERANK_WORKERS")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+    {
+        Some(asked) => asked.clamp(1, cores.min(16)),
+        None => cores.saturating_sub(2).clamp(2, HOST_MAX_WORKERS),
+    }
+}
+
+/// The most workers a daemon's pool takes by default.
+const HOST_MAX_WORKERS: usize = 12;
+
+/// A deterministic scorer from the words a query and a passage share, for tests that need a
+/// reranker without a model: a passage that shares none scores below the floor. Only words of
+/// three letters or more count, so a stray "i" or "of" answers nothing.
+pub struct WordOverlap;
+
+fn words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 3)
+        .map(str::to_string)
+        .collect()
+}
+
+impl Reranker for WordOverlap {
+    fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+        let asked = words(query);
+        Ok(passages
+            .iter()
+            .map(|passage| {
+                let held = words(passage);
+                let shared = asked.iter().filter(|w| held.contains(w)).count();
+                Some(if shared == 0 {
+                    -1.0
+                } else {
+                    shared as f64 / asked.len() as f64
+                })
+            })
+            .collect())
+    }
+
+    fn fingerprint(&self) -> &str {
+        RERANK_MODEL_FINGERPRINT
+    }
+}
+
 /// This process's reranker, loaded when first asked for. A load that fails is tried again on the
 /// next call, since a long-lived server can run short of memory or threads for a moment.
 pub fn local() -> anyhow::Result<&'static LocalReranker> {
