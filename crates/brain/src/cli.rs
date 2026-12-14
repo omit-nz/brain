@@ -1985,8 +1985,15 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         format!("daemon: {}", if daemon { "running" } else { "not running" }),
         match &models {
             Some(m) => format!(
-                "Shared models: ready ({} workers, {} searches, {} busy)",
-                m.rerank_workers, m.rerank_calls, m.busy_rejections
+                "Shared models: ready ({} workers, reranking on {}, {} searches, {} busy)",
+                m.rerank_workers,
+                if m.rerank_backend.is_empty() {
+                    "cpu"
+                } else {
+                    &m.rerank_backend
+                },
+                m.rerank_calls,
+                m.busy_rejections
             ),
             None => "Shared models: off".into(),
         },

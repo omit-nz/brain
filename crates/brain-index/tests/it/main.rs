@@ -1,4 +1,5 @@
 mod activity;
+mod coreml;
 mod due_perf_timing;
 mod edges;
 mod embed;

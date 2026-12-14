@@ -129,6 +129,7 @@ fn sockets_in_tmp() -> Vec<std::path::PathBuf> {
     std::fs::read_dir("/tmp")
         .unwrap()
         .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("brain-"))
         .map(|e| e.path().join("infer.sock"))
         .filter(|p| p.exists())
         .collect()
@@ -144,6 +145,9 @@ fn a_data_folder_too_deep_for_a_socket_path_still_serves() {
     assert!(deep.join("infer.sock").as_os_str().len() > 104);
 
     let before = sockets_in_tmp();
+    // A socket some other test binds in /tmp meanwhile is not this one's private folder.
+    let neighbour = tempfile::tempdir_in("/tmp").unwrap();
+    let _neighbour = Server::bind(neighbour.path()).unwrap();
     let server = Server::bind(&deep).unwrap();
     let (done, hold) = std::sync::mpsc::channel::<()>();
     let serving = thread::spawn(move || {
