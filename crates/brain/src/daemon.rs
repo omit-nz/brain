@@ -1341,6 +1341,15 @@ fn matters(root: &Path, result: &DebounceEventResult) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_core_ml_thread_is_told_to_stop_when_the_loop_ends() {
+        let stop = StopOnDrop::default();
+        let flag = Arc::clone(&stop.0);
+        assert!(!flag.load(Ordering::SeqCst));
+        drop(stop);
+        assert!(flag.load(Ordering::SeqCst));
+    }
+
     /// Core ML's folder is named only where the computer has Core ML and nothing keeps the pool:
     /// not under a test build, not on `cpu` from the environment or the config.
     #[test]

@@ -77,6 +77,21 @@ impl Swappable {
         drop(old);
     }
 
+    /// The first reranker back in the slot, if `failed` is still what is in it: a newer swap is
+    /// not undone by a call that began before it.
+    fn put_back(&self, failed: &Arc<dyn Reranker>) {
+        let mut slot = self.slot.write().unwrap_or_else(PoisonError::into_inner);
+        if Arc::ptr_eq(&slot, failed) {
+            eprintln!(
+                "reranking is back on the CPU: the {} reranker failed a search",
+                failed.backend()
+            );
+            let old = std::mem::replace(&mut *slot, Arc::clone(&self.first));
+            drop(slot);
+            drop(old);
+        }
+    }
+
     fn current(&self) -> Arc<dyn Reranker> {
         Arc::clone(&self.slot.read().unwrap_or_else(PoisonError::into_inner))
     }
@@ -91,7 +106,7 @@ impl Reranker for Swappable {
         match current.score(query, passages) {
             Ok(scores) if passages.is_empty() || scores.iter().any(Option::is_some) => Ok(scores),
             _ => {
-                self.swap(Arc::clone(&self.first));
+                self.put_back(&current);
                 self.first.score(query, passages)
             }
         }
@@ -673,6 +688,27 @@ mod tests {
             assert_eq!(slot.score("q", &[]).unwrap(), []);
             assert_eq!(slot.backend(), "broken");
         }
+    }
+
+    /// A call that began on the failed reranker puts the first back only if that is still what the
+    /// slot holds: a newer one swapped in meanwhile stays.
+    #[test]
+    fn a_failed_call_does_not_undo_a_newer_swap() {
+        struct Fails;
+        impl Reranker for Fails {
+            fn score(&self, _: &str, _: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+                anyhow::bail!("the GPU is gone")
+            }
+            fn fingerprint(&self) -> &str {
+                "marked"
+            }
+        }
+        let slot = Swappable::new(Arc::new(Marked(1.0, Arc::default(), None)));
+        let failed: Arc<dyn Reranker> = Arc::new(Fails);
+        slot.swap(Arc::clone(&failed));
+        slot.swap(Arc::new(Marked(3.0, Arc::default(), None)));
+        slot.put_back(&failed);
+        assert_eq!(slot.backend(), "marked-3");
     }
 
     #[test]
