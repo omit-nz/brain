@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -573,25 +573,32 @@ fn serve(
     };
     // Every session on this computer asks these two models, so none loads its own. Served until
     // this returns, which is before the daemon lock is let go.
+    // One slot for the host and the rechecks, so both score on whatever scores best now.
+    let reranker = reranker.map(|(scorer, workers)| (Arc::new(Swappable::new(scorer)), workers));
+    let stop_core_ml = StopOnDrop::default();
     let host = match (&provider, &reranker) {
-        (Some(embedder), Some((scorer, workers))) => {
-            let slot = Arc::new(Swappable::new(Arc::clone(scorer)));
-            InferHost::start(
-                &dirs.data,
-                Arc::clone(embedder),
-                Arc::clone(&slot) as Arc<dyn Reranker>,
-                *workers,
-                Limits::default(),
+        (Some(embedder), Some((slot, workers))) => InferHost::start(
+            &dirs.data,
+            Arc::clone(embedder),
+            Arc::clone(slot) as Arc<dyn Reranker>,
+            *workers,
+            Limits::default(),
+        )
+        .inspect_err(|e| {
+            eprintln!(
+                "{}",
+                terminal(&format!("sessions load their own models: {e:#}"))
             )
-            .inspect_err(|e| {
-                eprintln!(
-                    "{}",
-                    terminal(&format!("sessions load their own models: {e:#}"))
-                )
-            })
-            .ok()
-            .inspect(|host| start_core_ml(dirs, slot, host.interactive_rerank_waiting()))
-        }
+        })
+        .ok()
+        .inspect(|host| {
+            start_core_ml(
+                dirs,
+                Arc::clone(slot),
+                host.interactive_rerank_waiting(),
+                Arc::clone(&stop_core_ml.0),
+            )
+        }),
         _ => {
             let _ = ipc::clear(&dirs.data);
             None
@@ -916,7 +923,9 @@ fn serve(
             changed = false;
             last_recheck = Some(Instant::now());
             let (provider, clock, scores) = (provider.clone(), clock.clone(), scores.clone());
-            let scorer = reranker.as_ref().map(|(scorer, _)| Arc::clone(scorer));
+            let scorer = reranker
+                .as_ref()
+                .map(|(slot, _)| Arc::clone(slot) as Arc<dyn Reranker>);
             let waiting = host.as_ref().map(InferHost::interactive_rerank_waiting);
             rechecking = Some(recheck(
                 &dirs.data, provider, scorer, waiting, clock, scores,
@@ -970,26 +979,56 @@ fn take_queued(rx: &Receiver<DebounceEventResult>, events: &mut Vec<DebounceEven
     }
 }
 
-/// Starts the thread that moves the reranker onto Core ML where the computer has it and nothing
-/// says otherwise. Searches are answered by the pool until it swaps in, and a failure is said once.
-/// A debug build with the test embedder never starts it, so no test downloads a model.
-fn start_core_ml(dirs: &Dirs, slot: Arc<Swappable>, searching: Arc<AtomicUsize>) {
+/// Raised when the daemon's loop ends, so the thread that loads Core ML starts nothing more.
+#[derive(Default)]
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Where Core ML's files go, or nothing when this computer has no Core ML GPU or a setting keeps
+/// the CPU pool. A debug build with the test embedder never has one, so no test downloads a model.
+fn core_ml_root(
+    dirs: &Dirs,
+    env: Option<&str>,
+    config: Option<&str>,
+    test_build: bool,
+    supported: bool,
+) -> Option<PathBuf> {
+    coreml::enabled(supported && !test_build, env, config).then(|| dirs.models.join("coreml"))
+}
+
+/// Starts the thread that moves the reranker onto Core ML where `core_ml_root` says. Searches are
+/// answered by the pool until it swaps in, and a failure is said once. A compile already running
+/// when the daemon ends is not interrupted.
+fn start_core_ml(
+    dirs: &Dirs,
+    slot: Arc<Swappable>,
+    searching: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+) {
     let config = Config::load(dirs).ok().map(|c| c.rerank.backend);
-    let test_build = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some();
-    if !coreml::enabled(
-        brain_platform::SUPPORTS_COREML && !test_build,
+    let Some(root) = core_ml_root(
+        dirs,
         std::env::var("BRAIN_RERANK_BACKEND").ok().as_deref(),
         config.as_deref(),
-    ) {
+        cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some(),
+        brain_platform::SUPPORTS_COREML,
+    ) else {
         return;
-    }
-    let root = dirs.models.join("coreml");
+    };
     let _ = std::thread::Builder::new()
         .name("rerank-coreml".into())
         .spawn(move || {
             // The first compile takes a gigabyte for ten seconds: not while a search is asked.
-            while searching.load(Ordering::SeqCst) > 0 {
+            while searching.load(Ordering::SeqCst) > 0 && !stop.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_secs(1));
+            }
+            if stop.load(Ordering::SeqCst) {
+                return;
             }
             if let Err(e) = coreml::run(&slot, &root) {
                 eprintln!(
@@ -1301,6 +1340,25 @@ fn matters(root: &Path, result: &DebounceEventResult) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Core ML's folder is named only where the computer has Core ML and nothing keeps the pool:
+    /// not under a test build, not on `cpu` from the environment or the config.
+    #[test]
+    fn core_ml_starts_only_where_it_is_supported_and_not_switched_off() {
+        let dirs = Dirs::from_home(Path::new("/brain"));
+        let root = |env, config, test_build, supported| {
+            core_ml_root(&dirs, env, config, test_build, supported)
+        };
+        assert_eq!(
+            root(None, Some("auto"), false, true),
+            Some(dirs.models.join("coreml"))
+        );
+        assert_eq!(root(None, None, true, true), None);
+        assert_eq!(root(None, None, false, false), None);
+        assert_eq!(root(Some("cpu"), None, false, true), None);
+        assert_eq!(root(None, Some("cpu"), false, true), None);
+        assert!(root(Some("auto"), Some("cpu"), false, true).is_some());
+    }
 
     #[test]
     fn a_miss_or_a_failed_pass_holds_the_next_one() {

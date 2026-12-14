@@ -21,7 +21,8 @@ const MODEL_SHA256: &str = "c623d0bcb99f4622beb413eaef00cfbe5db20df9f1dd982da4b4
 /// Whether to start the Core ML reranker: the computer supports it and nothing switches it off.
 /// `BRAIN_RERANK_BACKEND` outranks the config's `[rerank] backend`; `cpu` in either keeps the pool.
 pub fn enabled(supported: bool, env: Option<&str>, config: Option<&str>) -> bool {
-    supported && env.or(config) != Some("cpu")
+    let named = env.filter(|e| !e.trim().is_empty()).or(config);
+    supported && !named.is_some_and(|n| n.trim().eq_ignore_ascii_case("cpu"))
 }
 
 /// Where the compiled model is kept under `root`: a folder per file and shape, so a cache written
@@ -225,6 +226,9 @@ mod tests {
         assert!(!enabled(true, None, Some("cpu")));
         // The environment outranks the config in both directions.
         assert!(enabled(true, Some("auto"), Some("cpu")));
+        // An empty variable names nothing, and the word is not case sensitive.
+        assert!(!enabled(true, Some(""), Some("cpu")));
+        assert!(!enabled(true, Some(" CPU "), None));
         assert!(!enabled(true, Some("cpu"), Some("auto")));
     }
 
