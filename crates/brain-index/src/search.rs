@@ -862,28 +862,30 @@ mod tests {
         )
         .unwrap();
         let idx = Index::with_store(index, data.path()).unwrap();
-        for (filter, params, uses) in [
-            (DECLARES, vec![], "notes_declares"),
-            (NAMED, vec!["[]", "[]"], "notes_stem"),
-        ] {
+        let plan = |filter: &str, params: Vec<&str>| -> String {
             let sql = format!(
                 "EXPLAIN QUERY PLAN {}",
                 named_select(MINE.items_table, filter)
             );
             let mut st = idx.conn.prepare(&sql).unwrap();
-            let plan: Vec<String> = st
-                .query_map(rusqlite::params_from_iter(params), |r| r.get(3))
-                .unwrap()
-                .map(Result::unwrap)
-                .collect();
-            let plan = plan.join("\n");
-            assert!(plan.contains(uses), "{plan}");
-            assert!(
-                !plan.lines().any(|l| l.contains("SCAN")
-                    && !l.contains("USING")
-                    && !l.contains("json_each")),
-                "{plan}"
-            );
+            let rows = st
+                .query_map(rusqlite::params_from_iter(params), |r| {
+                    r.get::<_, String>(3)
+                })
+                .unwrap();
+            rows.map(Result::unwrap).collect::<Vec<_>>().join("\n")
+        };
+        let (declaring, named) = (plan(DECLARES, vec![]), plan(NAMED, vec!["[]", "[]"]));
+        assert!(declaring.contains("notes_declares"), "{declaring}");
+        for index in ["notes_stem", "notes_frontmatter_id"] {
+            assert!(named.contains(index), "{named}");
+        }
+        // Only the declaring notes' own index is walked; every other table is looked up in.
+        for plan in [&declaring, &named] {
+            let walked = |l: &&str| {
+                l.contains("SCAN") && !l.contains("json_each") && !l.contains("notes_declares")
+            };
+            assert!(plan.lines().find(walked).is_none(), "{plan}");
         }
     }
 

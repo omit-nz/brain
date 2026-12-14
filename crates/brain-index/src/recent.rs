@@ -160,13 +160,16 @@ pub(crate) fn named_by(notes: &[Named]) -> (Vec<String>, Vec<String>) {
     let mut stems = HashSet::new();
     let mut ids = HashSet::new();
     let mut take = |name: &str| {
-        let name = name.to_lowercase();
-        stems.insert(stem(&name));
-        stems.insert(name.clone());
-        if let Some(file) = Path::new(&name).file_name() {
-            stems.insert(file.to_string_lossy().into_owned());
+        // A stem is lowercased as a whole name too, since Greek has a final sigma: the name is
+        // lowercased before its stem or after it, as it is looked up either way.
+        let lower = name.to_lowercase();
+        stems.insert(stem(name));
+        stems.insert(stem(&lower));
+        stems.insert(lower.clone());
+        if let Some(file) = Path::new(name).file_name() {
+            stems.insert(file.to_string_lossy().to_lowercase());
         }
-        ids.insert(name);
+        ids.insert(lower);
     };
     for n in notes {
         n.corrects.iter().for_each(|c| take(c));

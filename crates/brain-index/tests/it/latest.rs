@@ -773,3 +773,41 @@ fn a_file_name_a_path_and_an_id_each_name_their_note() {
         );
     }
 }
+
+#[test]
+fn a_root_note_is_named_by_its_path_and_by_a_heading_link() {
+    let f = Fixture::new();
+    f.put("one.md", "quince\n");
+    f.put("two.md", "quince\n");
+    f.put(
+        "b.md",
+        "---\nsupersedes: [one.md, \"[[two#History]]\"]\n---\npear\n",
+    );
+    let found = words(&f, "quince");
+    for path in ["one.md", "two.md"] {
+        assert_eq!(
+            hit(&found, path).overtaken_by.as_deref(),
+            Some("b.md"),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_file_name_two_notes_answer_to_marks_neither() {
+    let f = Fixture::new();
+    f.put("x/plan.md", "quince\n");
+    f.put("y/plan.md", "quince\n");
+    f.put("b.md", "---\nsupersedes: plan.md\n---\npear\n");
+    let found = words(&f, "quince");
+    assert!(found.hits.iter().all(|h| h.overtaken_by.is_none()));
+}
+
+#[test]
+fn a_greek_name_ending_in_sigma_finds_its_note() {
+    let f = Fixture::new();
+    f.put("ΟΔΟΣ.md", "quince\n");
+    f.put("b.md", "---\nsupersedes: ΟΔΟΣ.md\n---\npear\n");
+    let found = words(&f, "quince");
+    assert_eq!(hit(&found, "ΟΔΟΣ.md").overtaken_by.as_deref(), Some("b.md"));
+}
