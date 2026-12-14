@@ -77,11 +77,11 @@ pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Re
 fn codex_hooks(exe: &Path) -> anyhow::Result<()> {
     let command = |point: &str| -> anyhow::Result<String> {
         let path = plugin::quotable(exe)?;
-        Ok(if std::env::consts::FAMILY == "windows" {
-            format!("\"{path}\" hook {point}")
-        } else {
-            format!("'{path}' hook {point} || true")
-        })
+        Ok(hook_command(
+            path,
+            point,
+            std::env::consts::FAMILY == "windows",
+        ))
     };
     let (start, prompt) = (command("session-start")?, command("prompt")?);
     knows_hooks(exe)?;
@@ -124,6 +124,16 @@ fn codex_hooks(exe: &Path) -> anyhow::Result<()> {
     .with_context(|| format!("writing {}", file.display()))?;
     println!("Open /hooks in Codex once and trust brain's two hooks; until then Codex skips them.");
     Ok(())
+}
+
+/// The command Codex runs for one point. On Windows Codex runs it in PowerShell, where a quoted
+/// path alone is a string and runs nothing, so the call operator goes first.
+fn hook_command(path: &str, point: &str, windows: bool) -> String {
+    if windows {
+        format!("& \"{path}\" hook {point}")
+    } else {
+        format!("'{path}' hook {point} || true")
+    }
 }
 
 /// `existing` with brain's entry for each of its two events replaced by one running `start` or
@@ -179,6 +189,7 @@ fn is_brains(found: &str, ours: &str) -> bool {
     let parts = |c: &'_ str| -> Option<(String, String)> {
         let c = c.trim();
         let c = c.strip_suffix("|| true").unwrap_or(c).trim_end();
+        let c = c.strip_prefix("& ").unwrap_or(c).trim_start();
         let (program, point) = c.rsplit_once(" hook ")?;
         let program = program.trim();
         let bare = match program.chars().next()? {
@@ -417,4 +428,42 @@ fn claude(command: &mut Command) -> anyhow::Result<()> {
     let status = command.status().context("running claude")?;
     anyhow::ensure!(status.success(), "claude plugin failed ({status})");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hook_command, is_brains};
+
+    #[test]
+    fn windows_codex_runs_the_quoted_path_with_the_call_operator() {
+        assert_eq!(
+            hook_command(r"C:\Program Files\brain\brain.exe", "prompt", true),
+            r#"& "C:\Program Files\brain\brain.exe" hook prompt"#
+        );
+        assert_eq!(
+            hook_command("/opt/brain", "prompt", false),
+            "'/opt/brain' hook prompt || true"
+        );
+    }
+
+    #[test]
+    fn a_command_with_the_call_operator_is_brains_only_when_it_runs_brain_for_the_same_point() {
+        let ours = hook_command(r"C:\b\brain.exe", "prompt", true);
+        for mine in [
+            r#"& "C:\old place\brain.exe" hook prompt"#,
+            r#""C:\old place\brain.exe" hook prompt"#,
+            r"& C:\old\brain.exe hook prompt",
+        ] {
+            assert!(is_brains(mine, &ours), "{mine}");
+        }
+        for theirs in [
+            r#"& "C:\tools\other.exe" hook prompt"#,
+            r#"& "C:\b\brain.exe" hook session-start"#,
+            r#"& "C:\b\brain.exe" hook prompt --verbose"#,
+            r#"& "C:\b\brain.exe" "x" hook prompt"#,
+            r"& $env:X\brain.exe hook prompt",
+        ] {
+            assert!(!is_brains(theirs, &ours), "{theirs}");
+        }
+    }
 }

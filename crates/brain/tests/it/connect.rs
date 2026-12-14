@@ -701,7 +701,7 @@ fn stderr(out: &std::process::Output) -> String {
 
 fn hook_command(exe: &Path, point: &str) -> String {
     if std::env::consts::FAMILY == "windows" {
-        format!("\"{}\" hook {point}", exe.display())
+        format!("& \"{}\" hook {point}", exe.display())
     } else {
         format!("'{}' hook {point} || true", exe.display())
     }
@@ -948,6 +948,54 @@ fn connect_codex_uses_dot_codex_in_the_home_when_codex_home_is_unset() {
         entries(&file, "UserPromptSubmit")[0]["hooks"][0]["command"],
         hook_command(&exe, "prompt")
     );
+}
+
+#[test]
+fn connect_codex_takes_an_empty_codex_home_as_unset() {
+    let h = Home::new();
+    let exe = install(&h);
+    let stub = stub("codex");
+    let home = tempfile::tempdir().unwrap();
+    let out = h
+        .brain()
+        .env("PATH", stub.path())
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("CODEX_HOME", "")
+        .args(["connect", "codex"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let file = fs::read_to_string(home.path().join(".codex/hooks.json")).unwrap();
+    assert_eq!(
+        entries(&file, "SessionStart")[0]["hooks"][0]["command"],
+        hook_command(&exe, "session-start")
+    );
+}
+
+#[test]
+fn connect_codex_fills_a_blank_hooks_file_and_adds_hooks_beside_a_key_of_the_persons() {
+    let h = Home::new();
+    let exe = install(&h);
+    let blank = tempfile::tempdir().unwrap();
+    fs::write(blank.path().join("hooks.json"), "  \n\n").unwrap();
+    let (out, file) = connect_codex_hooks(&h, blank.path());
+    assert!(out.status.success(), "{}", stderr(&out));
+    let file = file.unwrap();
+    assert_eq!(entries(&file, "SessionStart").len(), 1, "{file}");
+    assert_eq!(
+        entries(&file, "UserPromptSubmit")[0]["hooks"][0]["command"],
+        hook_command(&exe, "prompt")
+    );
+
+    let other = tempfile::tempdir().unwrap();
+    fs::write(other.path().join("hooks.json"), r#"{"other": 1}"#).unwrap();
+    let (out, file) = connect_codex_hooks(&h, other.path());
+    assert!(out.status.success(), "{}", stderr(&out));
+    let file = file.unwrap();
+    let root: Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(root["other"], 1, "{file}");
+    assert_eq!(entries(&file, "SessionStart").len(), 1, "{file}");
 }
 
 #[cfg(unix)]
