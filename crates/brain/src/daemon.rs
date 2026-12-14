@@ -25,6 +25,7 @@ use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{DirId, Lock, is_folder};
+use brain_platform::ipc;
 use brain_platform::process;
 use brain_report::Event;
 use ll_core::embed::EmbeddingProvider;
@@ -577,7 +578,10 @@ fn serve(
             )
         })
         .ok(),
-        _ => None,
+        _ => {
+            let _ = ipc::clear(&dirs.data);
+            None
+        }
     };
     let mut passes = 0u64;
     let mut due = true;

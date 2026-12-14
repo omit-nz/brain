@@ -9,7 +9,6 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::SystemTime;
 
@@ -152,6 +151,8 @@ const SESSIONS: &str =
     "From past sessions (what was said then, not what is settled; a note outranks it):";
 const SESSIONS_UNAVAILABLE: &str =
     "Past sessions are unavailable: brain cannot read its store; `brain status` says why.";
+const SESSIONS_BUSY: &str =
+    "Past sessions are busy answering other requests right now; ask again in a moment.";
 const SESSION_HITS: usize = 3;
 /// What session text takes of a reply at most, from the room the notes would have.
 const SESSION_BYTES: usize = 8_000;
@@ -383,8 +384,9 @@ struct State {
     index: OnceLock<Mutex<Index>>,
     /// The models, asked of the daemon that holds them and loaded here only when none runs.
     infer: InferClient,
-    /// Whether the missing embedder has been said on stderr: once is enough.
-    embedder_said: AtomicBool,
+    /// The last reason search fell back to words only that was said on stderr: each reason is said
+    /// once.
+    fell_back_for: Mutex<Option<String>>,
     /// The config as it is now is read for each call: an AI app stays open across a `brain init`.
     dirs: Dirs,
     /// Who posts and reads rooms when a call names no one, over the config's name.
@@ -466,12 +468,7 @@ impl State {
         });
         let hits = match found {
             Ok(hits) => hits,
-            // The notes still answer; the person can ask again for the sessions.
-            Err(e) if e.downcast_ref::<InferBusy>().is_some() => return Vec::new(),
-            Err(e) => {
-                eprintln!("{}", terminal(&format!("brain: past sessions: {e:#}")));
-                return vec![SESSIONS_UNAVAILABLE.into()];
-            }
+            Err(e) => return past_failed(&e),
         };
         // Words alone would put any shared word in the reply.
         let hits: Vec<_> = hits.into_iter().filter(|h| h.score.is_some()).collect();
@@ -511,13 +508,19 @@ impl State {
         match index.search(q, Some(&self.infer), reranker) {
             Err(e) if e.downcast_ref::<InferBusy>().is_some() => Err(anyhow::anyhow!(BUSY)),
             Err(e) => {
-                if !self.embedder_said.swap(true, Ordering::SeqCst) {
+                let why = format!("{e:#}");
+                let mut said = self
+                    .fell_back_for
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if said.as_deref() != Some(&why) {
                     eprintln!(
                         "{}",
                         terminal(&format!(
-                            "brain could not load its embedder, so search matches words only: {e:#}"
+                            "brain could not use its models, so search matches words only: {why}"
                         ))
                     );
+                    *said = Some(why);
                 }
                 index.search(
                     &Query {
@@ -609,6 +612,16 @@ impl State {
         out.extend(past);
         Ok(out.join("\n"))
     }
+}
+
+/// What a reply says in place of past sessions that could not be searched. The notes still
+/// answer; the person is told the sessions were left out, and a busy host is theirs to ask again.
+fn past_failed(e: &anyhow::Error) -> Vec<String> {
+    if e.downcast_ref::<InferBusy>().is_some() {
+        return vec![SESSIONS_BUSY.into()];
+    }
+    eprintln!("{}", terminal(&format!("brain: past sessions: {e:#}")));
+    vec![SESSIONS_UNAVAILABLE.into()]
 }
 
 /// What a test reads to know a server asked the daemon for its models and loaded none.
@@ -1625,7 +1638,7 @@ pub fn run(
         ledger: Mutex::new(None),
         index: OnceLock::new(),
         infer: InferClient::new(&dirs.data),
-        embedder_said: AtomicBool::new(false),
+        fell_back_for: Mutex::new(None),
         dirs: Dirs {
             config: dirs.config.clone(),
             data: dirs.data.clone(),
@@ -1765,5 +1778,16 @@ mod tests {
             let part = open_part(&left((0..30).map(|n| written(path(n))).collect(), 3));
             assert!(part.len() <= DUE_BYTES / 2, "{len}: {}", part.len());
         }
+    }
+}
+
+#[cfg(test)]
+mod past_tests {
+    use super::*;
+
+    #[test]
+    fn a_busy_host_is_said_in_place_of_past_sessions() {
+        let busy: anyhow::Error = InferBusy { queue_depth: 4 }.into();
+        assert_eq!(past_failed(&busy), [SESSIONS_BUSY]);
     }
 }

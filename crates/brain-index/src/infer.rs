@@ -8,7 +8,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -45,6 +45,8 @@ const IO_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a client waits for a daemon that holds its lock but does not answer, which is one
 /// that is starting or restarting, before trying once more.
 const RESTART_WAIT: Duration = Duration::from_millis(100);
+/// How long a daemon that answered no host is not waited on again.
+const GONE_FOR: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
@@ -501,6 +503,7 @@ pub struct InferClient {
     load_reranker: LoadReranker,
     /// A host that is not this build is not asked again by this process.
     local_only: AtomicBool,
+    gone_until: Mutex<Option<Instant>>,
     remote_calls: AtomicUsize,
     local_loads: AtomicUsize,
     busy_hits: AtomicUsize,
@@ -529,6 +532,7 @@ impl InferClient {
             load_embedder,
             load_reranker,
             local_only: AtomicBool::new(false),
+            gone_until: Mutex::new(None),
             remote_calls: AtomicUsize::new(0),
             local_loads: AtomicUsize::new(0),
             busy_hits: AtomicUsize::new(0),
@@ -602,7 +606,11 @@ impl InferClient {
                 self.busy_hits.fetch_add(1, Ordering::SeqCst);
                 return Err(InferBusy { queue_depth: 0 }.into());
             }
-            if running && !retried {
+            let gone = *self
+                .gone_until
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if running && !retried && gone.is_none_or(|until| Instant::now() >= until) {
                 retried = true;
                 thread::sleep(RESTART_WAIT);
                 continue;
@@ -612,6 +620,13 @@ impl InferClient {
             if running && failed.is_refused() {
                 self.busy_hits.fetch_add(1, Ordering::SeqCst);
                 return Err(InferBusy { queue_depth: 0 }.into());
+            }
+            if running {
+                // A daemon up with no host to ask: the next calls do not wait to find that out.
+                *self
+                    .gone_until
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now() + GONE_FOR);
             }
             return Ok(Outcome::Local);
         }

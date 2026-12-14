@@ -81,7 +81,7 @@ fn endpoint_digest(data_dir: &Path) -> u64 {
         })
 }
 
-pub use sys::{Server, Stream, connect};
+pub use sys::{Server, Stream, clear, connect};
 
 #[cfg(unix)]
 mod sys {
@@ -201,6 +201,12 @@ mod sys {
         fn flush(&mut self) -> io::Result<()> {
             self.0.flush()
         }
+    }
+
+    /// Takes away the socket a dead server left, for a daemon that serves nothing: a client that
+    /// finds one refusing beside a held lock would call the daemon busy for ever.
+    pub fn clear(data_dir: &Path) -> io::Result<()> {
+        files::remove(&locate(data_dir).0)
     }
 
     /// Connects to the server of `data_dir`, waiting at most `connect_timeout` for it to take the
@@ -463,6 +469,11 @@ mod sys {
     }
 
     /// Connects to the server of `data_dir`, waiting at most `connect_timeout` for a free pipe.
+    /// A pipe goes with its server, so no dead one is left behind.
+    pub fn clear(_: &Path) -> io::Result<()> {
+        Ok(())
+    }
+
     pub fn connect(
         data_dir: &Path,
         connect_timeout: Duration,

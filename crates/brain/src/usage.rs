@@ -163,21 +163,29 @@ pub fn withdraw(
     let Some(reranker) = reranker else {
         return;
     };
-    logged.retain(
-        |gap| match brain_index::answers(&gap.query, title, body, reranker) {
+    // A host with no room is asked once: the rest wait for the recheck with it.
+    let mut busy = false;
+    logged.retain(|gap| {
+        if busy {
+            return true;
+        }
+        match brain_index::answers(&gap.query, title, body, reranker) {
             Ok(true) => {
                 record(store, |a| a.withdraw_gap(gap.id, gap.day, door));
                 false
             }
             Ok(false) => true,
             // The hourly recheck takes it back once the host has room.
-            Err(e) if e.downcast_ref::<InferBusy>().is_some() => true,
+            Err(e) if e.downcast_ref::<InferBusy>().is_some() => {
+                busy = true;
+                true
+            }
             Err(e) => {
                 eprintln!("{}", terminal(&format!("brain: a gap was kept: {e:#}")));
                 true
             }
-        },
-    );
+        }
+    });
 }
 
 /// `brain usage`: whether sending is on, then today's counts.
@@ -504,10 +512,12 @@ mod withdrawal {
         assert_eq!(kept, ["2026-12-05T02:00:00Z"]);
     }
 
-    struct Busy;
+    #[derive(Default)]
+    struct Busy(std::sync::atomic::AtomicUsize);
 
     impl Reranker for Busy {
         fn score(&self, _: &str, _: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err(InferBusy { queue_depth: 16 }.into())
         }
 
@@ -565,9 +575,28 @@ mod withdrawal {
             Door::Cli,
             &mut logged,
             &saved(),
-            Some(&Busy),
+            Some(&Busy::default()),
         );
         assert_eq!(logged.len(), 1);
+    }
+
+    /// A busy host is asked once, not once for every gap held.
+    #[test]
+    fn a_busy_host_is_asked_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let now: Timestamp = "2026-12-05T03:00:00Z".parse().unwrap();
+        let mut logged = vec![gap("kiln shed door"), gap("glaze shelf"), gap("wood stack")];
+        let busy = Busy::default();
+        withdraw(
+            &dir.path().join("activity.db"),
+            now,
+            Door::Cli,
+            &mut logged,
+            &saved(),
+            Some(&busy),
+        );
+        assert_eq!(logged.len(), 3);
+        assert_eq!(busy.0.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

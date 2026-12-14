@@ -1245,7 +1245,15 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
             )
         }
         // No embedder to be had: the words and links still answer.
-        Err(_) => idx.search(&Query { rerank: false, ..q }, None, None)?,
+        Err(e) => {
+            eprintln!(
+                "{}",
+                terminal(&format!(
+                    "brain could not use its models, so search matches words only: {e:#}"
+                ))
+            );
+            idx.search(&Query { rerank: false, ..q }, None, None)?
+        }
         found => found?,
     };
     let ms = started.elapsed().as_millis();
