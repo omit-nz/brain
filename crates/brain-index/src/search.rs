@@ -806,35 +806,56 @@ impl Index {
     fn walked(&self, items: &str, seeds: &[String]) -> anyhow::Result<Vec<String>> {
         let mut st = self
             .conn
-            .prepare(&format!("SELECT id, stem, path FROM {items} ORDER BY path"))?;
+            .prepare(&format!("SELECT id, stem FROM {items} ORDER BY path"))?;
+        // Every stem sits in one string, and the notes' ids in path order beside it.
         let mut ids: Vec<i64> = Vec::new();
-        let mut stems: Vec<String> = Vec::new();
-        let mut from: Vec<usize> = Vec::new();
+        let mut stems = String::new();
+        let mut ends: Vec<usize> = Vec::new();
         let mut rows = st.query([])?;
         while let Some(row) = rows.next()? {
-            let path = row.get_ref(2)?.as_str()?;
-            if seeds.iter().any(|s| s == path) {
-                from.push(ids.len());
-            }
             ids.push(row.get(0)?);
-            stems.push(row.get(1)?);
+            stems.push_str(row.get_ref(1)?.as_str()?);
+            ends.push(stems.len());
         }
-        let by_stem: HashMap<&str, usize> = stems.iter().map(String::as_str).zip(0..).collect();
-        let at: HashMap<i64, usize> = ids.iter().copied().zip(0..).collect();
+        // A place by note id, and by stem: a later place replaces an earlier one, so the last by
+        // path answers to its stem.
+        let mut at = vec![u32::MAX; ids.iter().max().map_or(0, |&m| m as usize + 1)];
+        for (place, &id) in ids.iter().enumerate() {
+            at[id as usize] = place as u32;
+        }
+        let mut by_stem: HashMap<&str, usize> = HashMap::with_capacity(ids.len());
+        let mut start = 0;
+        for (place, &end) in ends.iter().enumerate() {
+            by_stem.insert(&stems[start..end], place);
+            start = end;
+        }
         let mut links = Links::new(ids.len());
         let mut st = self.conn.prepare("SELECT source_id, target FROM links")?;
         let mut rows = st.query([])?;
         while let Some(row) = rows.next()? {
-            let (Some(&source), Some(&target)) = (
-                at.get(&row.get::<_, i64>(0)?),
-                by_stem.get(row.get_ref(1)?.as_str()?),
-            ) else {
-                continue;
-            };
-            if target != source {
-                links.join(source, target);
+            let source = at
+                .get(row.get::<_, i64>(0)? as usize)
+                .filter(|&&p| p != u32::MAX);
+            let target = by_stem.get(row.get_ref(1)?.as_str()?);
+            if let (Some(&source), Some(&target)) = (source, target)
+                && target != source as usize
+            {
+                links.join(source as usize, target);
             }
         }
+        let mut note = self
+            .conn
+            .prepare_cached(&format!("SELECT id FROM {items} WHERE path = ?1"))?;
+        let mut from: Vec<usize> = Vec::new();
+        for seed in seeds {
+            let id: Option<i64> = note.query_row([seed], |r| r.get(0)).optional()?;
+            from.extend(
+                id.and_then(|id| at.get(id as usize))
+                    .filter(|&&p| p != u32::MAX)
+                    .map(|&p| p as usize),
+            );
+        }
+        from.sort();
         let reached = links.walk(&from);
         let mut st = self
             .conn
