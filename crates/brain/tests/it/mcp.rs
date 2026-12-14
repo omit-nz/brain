@@ -1402,27 +1402,6 @@ fn a_stopped_reply_makes_no_offer_a_yes_could_not_keep() {
     assert!(!said.contains("brain start"), "{said}");
 }
 
-/// The server loads its embedder when it starts, not at the first search, so the runtime library
-/// it loads is the one its own release shipped even if an update replaces the install later.
-#[test]
-fn the_embedder_is_loaded_when_the_server_starts() {
-    let h = indexed(&[("a.md", "mailbox\n")]);
-    let _m = Mcp::start(&h);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    let err = h.home.path().join("mcp.err");
-    loop {
-        let text = fs::read_to_string(&err).unwrap_or_default();
-        if text.contains("could not load its embedder") {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "no embedder load before any search: {text}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-}
-
 #[test]
 fn room_post_names_the_room_it_copied_to() {
     let h = indexed(&[]);

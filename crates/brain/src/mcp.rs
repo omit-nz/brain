@@ -9,6 +9,7 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::SystemTime;
 
@@ -382,6 +383,8 @@ struct State {
     index: OnceLock<Mutex<Index>>,
     /// The models, asked of the daemon that holds them and loaded here only when none runs.
     infer: InferClient,
+    /// Whether the missing embedder has been said on stderr: once is enough.
+    embedder_said: AtomicBool,
     /// The config as it is now is read for each call: an AI app stays open across a `brain init`.
     dirs: Dirs,
     /// Who posts and reads rooms when a call names no one, over the config's name.
@@ -508,12 +511,14 @@ impl State {
         match index.search(q, Some(&self.infer), reranker) {
             Err(e) if e.downcast_ref::<InferBusy>().is_some() => Err(anyhow::anyhow!(BUSY)),
             Err(e) => {
-                eprintln!(
-                    "{}",
-                    terminal(&format!(
-                        "brain could not load its embedder, so search matches words only: {e:#}"
-                    ))
-                );
+                if !self.embedder_said.swap(true, Ordering::SeqCst) {
+                    eprintln!(
+                        "{}",
+                        terminal(&format!(
+                            "brain could not load its embedder, so search matches words only: {e:#}"
+                        ))
+                    );
+                }
                 index.search(
                     &Query {
                         rerank: false,
@@ -1620,6 +1625,7 @@ pub fn run(
         ledger: Mutex::new(None),
         index: OnceLock::new(),
         infer: InferClient::new(&dirs.data),
+        embedder_said: AtomicBool::new(false),
         dirs: Dirs {
             config: dirs.config.clone(),
             data: dirs.data.clone(),

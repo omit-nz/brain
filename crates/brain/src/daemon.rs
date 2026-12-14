@@ -942,10 +942,13 @@ type Service = (
 /// How long background work waits for a person's request to the models.
 const YIELD: Duration = Duration::from_millis(10);
 
-/// The reranker the daemon holds. A debug build told to use the test embedder scores by shared
-/// words instead, so a test needs no model.
+/// The reranker the daemon holds. A debug build told to use the test embedder, with no ONNX
+/// Runtime to load the model in, scores by shared words instead, so a test needs no model.
 fn load_reranker() -> Option<Scorer> {
-    if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some() {
+    if cfg!(debug_assertions)
+        && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some()
+        && std::env::var_os("ORT_DYLIB_PATH").is_none()
+    {
         return Some((Arc::new(WordOverlap), 1));
     }
     let workers = rerank::host_workers();

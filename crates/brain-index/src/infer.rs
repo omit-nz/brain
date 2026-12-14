@@ -523,7 +523,7 @@ impl InferClient {
     ) -> InferClient {
         InferClient {
             data_dir: data_dir.to_path_buf(),
-            config: ll_core::models::bge_small::config(),
+            config: embed::model_config(),
             embedder: OnceLock::new(),
             reranker: OnceLock::new(),
             load_embedder,

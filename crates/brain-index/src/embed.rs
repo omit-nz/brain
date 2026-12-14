@@ -81,6 +81,9 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
 }
 
 /// The model that embeds, and the bytes ll-core pins for it.
+/// As wide as the real model, which a client of the daemon expects of what it is sent.
+const TEST_DIM: usize = 384;
+
 pub const EMBED_MODEL_FINGERPRINT: &str = "bge-small-en-v1.5:int8:6c9c6101";
 
 /// The bge-small provider over the ONNX Runtime brain ships. A debug build given
@@ -91,13 +94,21 @@ pub fn load() -> anyhow::Result<Box<dyn EmbeddingProvider>> {
     if cfg!(debug_assertions)
         && let Some(asked) = std::env::var_os("BRAIN_TEST_EMBEDDER")
     {
-        // As wide as the real model's, which a client of the daemon's expects of what it is sent.
-        let dim = if asked == "fails" { 0 } else { 384 };
+        let dim = if asked == "fails" { 0 } else { TEST_DIM };
         return Ok(Box::new(HashEmbedder::new(dim)));
     }
     runtime()?;
     let (model, tokenizer) = ensure_model()?;
     Ok(Box::new(BgeSmallProvider::from_files(&model, &tokenizer)?))
+}
+
+/// The model config whose vectors this process reads and writes: the hash embedder's under a
+/// debug build given `BRAIN_TEST_EMBEDDER`, else bge-small's.
+pub fn model_config() -> ModelConfig {
+    if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some() {
+        return HashEmbedder::new(TEST_DIM).config().clone();
+    }
+    ll_core::models::bge_small::config()
 }
 
 /// The ONNX Runtime threads all of a process's models share, so a process that searches beside
