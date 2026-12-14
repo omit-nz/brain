@@ -3,22 +3,29 @@
 
 use std::num::NonZeroUsize;
 use std::panic::{self, AssertUnwindSafe};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::thread;
 
-use anyhow::{anyhow, ensure};
+use anyhow::{Context, anyhow, ensure};
+use brain_platform::fs::create_dir_private;
 use ort::ep;
 use ort::session::Session;
 use ort::session::builder::PrepackedWeights;
 use ort::value::Tensor;
-use tokenizers::{Tokenizer, TruncationParams};
+use tokenizers::{PaddingParams, PaddingStrategy, Tokenizer, TruncationParams};
 
 use crate::embed::{self, read_part};
 
 const MODEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/reranker.onnx"));
 const TOKENIZER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/reranker_tokenizer.json"));
+
+/// Core ML compiles for one shape: a pair at a time, padded to the model's whole window.
+const COREML_SEQ: usize = 512;
+
+const COREML_BACKEND: &str = "coreml-gpu(b1)";
 
 /// The model that scores, and the pinned bytes it is.
 pub const RERANK_MODEL_FINGERPRINT: &str = "ms-marco-MiniLM-L-6-v2:int8:e9d8ebf8";
@@ -32,6 +39,56 @@ pub trait Reranker: Send + Sync {
     fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>>;
 
     fn fingerprint(&self) -> &str;
+
+    /// What scores: the CPU unless the reranker says otherwise.
+    fn backend(&self) -> String {
+        "cpu".into()
+    }
+}
+
+/// A reranker that is replaced while calls run. A call takes the reranker it finds and scores on
+/// it after the lock is let go, so a swap waits for no search, and the one it replaces is dropped
+/// when the last call on it is done. `fingerprint` is the first reranker's for good: the host
+/// answers a client by it, and every backend of one model is the same model to a client.
+pub struct Swappable {
+    slot: RwLock<Arc<dyn Reranker>>,
+    fingerprint: String,
+}
+
+impl Swappable {
+    pub fn new(first: Arc<dyn Reranker>) -> Swappable {
+        Swappable {
+            fingerprint: first.fingerprint().to_string(),
+            slot: RwLock::new(first),
+        }
+    }
+
+    /// Scores go to `next` from the next call on.
+    pub fn swap(&self, next: Arc<dyn Reranker>) {
+        let old = std::mem::replace(
+            &mut *self.slot.write().unwrap_or_else(PoisonError::into_inner),
+            next,
+        );
+        drop(old);
+    }
+
+    fn current(&self) -> Arc<dyn Reranker> {
+        Arc::clone(&self.slot.read().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+impl Reranker for Swappable {
+    fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+        self.current().score(query, passages)
+    }
+
+    fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    fn backend(&self) -> String {
+        self.current().backend()
+    }
 }
 
 /// The place and score of each passage that was scored, best first; equals keep their order.
@@ -159,6 +216,81 @@ impl Reranker for LocalReranker {
 
     fn fingerprint(&self) -> &str {
         RERANK_MODEL_FINGERPRINT
+    }
+}
+
+/// The reranker on Core ML.
+pub struct CoreMlReranker {
+    session: Mutex<Session>,
+    tokenizer: Tokenizer,
+}
+
+impl CoreMlReranker {
+    /// Compiles `model` for the GPU, or loads what an earlier compile left in `cache`.
+    pub fn load(model: &Path, cache: &Path) -> anyhow::Result<CoreMlReranker> {
+        embed::runtime()?;
+        create_dir_private(cache).with_context(|| format!("making {}", cache.display()))?;
+        let provider = ep::CoreML::default()
+            .with_model_format(ep::coreml::ModelFormat::MLProgram)
+            .with_compute_units(ep::coreml::ComputeUnits::CPUAndGPU)
+            .with_static_input_shapes(true)
+            .with_model_cache_dir(cache.to_string_lossy())
+            .build()
+            .error_on_failure();
+        let session = Session::builder()?
+            .with_execution_providers([provider])
+            .map_err(|e| anyhow!("{e}"))?
+            .with_dimension_override("batch_size", 1)
+            .map_err(|e| anyhow!("{e}"))?
+            .with_dimension_override("sequence_length", COREML_SEQ as i64)
+            .map_err(|e| anyhow!("{e}"))?
+            .commit_from_file(model)?;
+        let mut tokenizer = tokenizer(TOKENIZER)?;
+        tokenizer.with_padding(Some(PaddingParams {
+            strategy: PaddingStrategy::Fixed(COREML_SEQ),
+            ..Default::default()
+        }));
+        Ok(CoreMlReranker {
+            session: Mutex::new(session),
+            tokenizer,
+        })
+    }
+
+    fn score_pair(&self, query: &str, passage: &str) -> Option<f64> {
+        let encoding = self.tokenizer.encode((query, passage), true).ok()?;
+        let row = |ids: &[u32]| {
+            let ids: Vec<i64> = ids.iter().map(|&id| i64::from(id)).collect();
+            Tensor::from_array(([1, COREML_SEQ], ids.into_boxed_slice())).ok()
+        };
+        let inputs = vec![
+            ("input_ids", row(encoding.get_ids())?),
+            ("attention_mask", row(encoding.get_attention_mask())?),
+            ("token_type_ids", row(encoding.get_type_ids())?),
+        ];
+        let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        let outputs = session.run(inputs).ok()?;
+        let (_, score) = outputs.iter().next()?;
+        let (_, data) = score.try_extract_tensor::<f32>().ok()?;
+        data.first().map(|&score| f64::from(score))
+    }
+}
+
+impl Reranker for CoreMlReranker {
+    fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+        let query = read_part(query);
+        Ok(passages
+            .iter()
+            .map(|passage| self.score_pair(query, read_part(passage)))
+            .collect())
+    }
+
+    /// The model the CPU pool is, so a client that asked for one is served by the other.
+    fn fingerprint(&self) -> &str {
+        RERANK_MODEL_FINGERPRINT
+    }
+
+    fn backend(&self) -> String {
+        COREML_BACKEND.into()
     }
 }
 
@@ -431,6 +563,61 @@ mod tests {
             let scores = pool.score("q", &passages(&["a", "boom", "b"])).unwrap();
             assert_eq!(scores, [Some(1.0), None, Some(1.0)]);
         }
+    }
+
+    /// Scores every passage as `0`, `1`..., and counts its own drop.
+    struct Marked(
+        f64,
+        Arc<AtomicUsize>,
+        Option<(Sender<()>, Mutex<Receiver<()>>)>,
+    );
+
+    impl Reranker for Marked {
+        fn score(&self, _: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+            if let Some((started, held)) = &self.2 {
+                started.send(()).unwrap();
+                held.lock().unwrap().recv_timeout(LONG)?;
+            }
+            Ok(passages.iter().map(|_| Some(self.0)).collect())
+        }
+
+        fn fingerprint(&self) -> &str {
+            "marked"
+        }
+
+        fn backend(&self) -> String {
+            format!("marked-{}", self.0)
+        }
+    }
+
+    impl Drop for Marked {
+        fn drop(&mut self) {
+            self.1.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn a_swap_waits_for_no_call_and_the_old_reranker_goes_with_its_last_call() {
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let (release, held) = gate();
+        let (started, starts) = channel();
+        let slot = Arc::new(Swappable::new(Arc::new(Marked(
+            1.0,
+            Arc::clone(&dropped),
+            Some((started, held)),
+        ))));
+        let running = Arc::clone(&slot);
+        let call = thread::spawn(move || running.score("q", &passages(&["a"])).unwrap());
+        starts.recv_timeout(LONG).unwrap();
+        // The swap returns while the call is still on the old reranker.
+        slot.swap(Arc::new(Marked(2.0, Arc::clone(&dropped), None)));
+        assert_eq!(dropped.load(Ordering::SeqCst), 0, "dropped under a call");
+        assert_eq!(slot.score("q", &passages(&["a"])).unwrap(), [Some(2.0)]);
+        assert_eq!(slot.backend(), "marked-2");
+        release.send(()).unwrap();
+        assert_eq!(call.join().unwrap(), [Some(1.0)], "finished on the old one");
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "the old one is dropped");
+        assert_eq!(slot.fingerprint(), "marked");
     }
 
     #[test]

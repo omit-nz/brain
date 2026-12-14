@@ -15,8 +15,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, ensure};
 use brain::update;
 use brain_index::activity::Activity;
+use brain_index::coreml;
 use brain_index::infer::{InferHost, Limits};
-use brain_index::rerank::{self, LocalReranker, Reranker, WordOverlap};
+use brain_index::rerank::{self, LocalReranker, Reranker, Swappable, WordOverlap};
 use brain_index::store::{DOUBT, MOVED, Store, Updating};
 use brain_index::vaults::Doubted;
 use brain_index::{Index, Reindexed, Scores, embed};
@@ -573,20 +574,24 @@ fn serve(
     // Every session on this computer asks these two models, so none loads its own. Served until
     // this returns, which is before the daemon lock is let go.
     let host = match (&provider, &reranker) {
-        (Some(embedder), Some((scorer, workers))) => InferHost::start(
-            &dirs.data,
-            Arc::clone(embedder),
-            Arc::clone(scorer),
-            *workers,
-            Limits::default(),
-        )
-        .inspect_err(|e| {
-            eprintln!(
-                "{}",
-                terminal(&format!("sessions load their own models: {e:#}"))
+        (Some(embedder), Some((scorer, workers))) => {
+            let slot = Arc::new(Swappable::new(Arc::clone(scorer)));
+            InferHost::start(
+                &dirs.data,
+                Arc::clone(embedder),
+                Arc::clone(&slot) as Arc<dyn Reranker>,
+                *workers,
+                Limits::default(),
             )
-        })
-        .ok(),
+            .inspect_err(|e| {
+                eprintln!(
+                    "{}",
+                    terminal(&format!("sessions load their own models: {e:#}"))
+                )
+            })
+            .ok()
+            .inspect(|host| start_core_ml(dirs, slot, host.interactive_rerank_waiting()))
+        }
         _ => {
             let _ = ipc::clear(&dirs.data);
             None
@@ -963,6 +968,36 @@ fn take_queued(rx: &Receiver<DebounceEventResult>, events: &mut Vec<DebounceEven
     if deaf_watch() {
         events.retain(Result::is_err);
     }
+}
+
+/// Starts the thread that moves the reranker onto Core ML where the computer has it and nothing
+/// says otherwise. Searches are answered by the pool until it swaps in, and a failure is said once.
+/// A debug build with the test embedder never starts it, so no test downloads a model.
+fn start_core_ml(dirs: &Dirs, slot: Arc<Swappable>, searching: Arc<AtomicUsize>) {
+    let config = Config::load(dirs).ok().map(|c| c.rerank.backend);
+    let test_build = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some();
+    if !coreml::enabled(
+        brain_platform::SUPPORTS_COREML && !test_build,
+        std::env::var("BRAIN_RERANK_BACKEND").ok().as_deref(),
+        config.as_deref(),
+    ) {
+        return;
+    }
+    let root = dirs.models.join("coreml");
+    let _ = std::thread::Builder::new()
+        .name("rerank-coreml".into())
+        .spawn(move || {
+            // The first compile takes a gigabyte for ten seconds: not while a search is asked.
+            while searching.load(Ordering::SeqCst) > 0 {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            if let Err(e) = coreml::run(&slot, &root) {
+                eprintln!(
+                    "{}",
+                    terminal(&format!("reranking stays on the CPU: {e:#}"))
+                );
+            }
+        });
 }
 
 /// The reranker and how many workers it was loaded with.

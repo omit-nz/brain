@@ -11,7 +11,7 @@ use brain_index::infer::{
     InferBusy, InferClient, InferErr, InferHost, Limits, MAX_BATCH, MAX_QUERY_BYTES,
     MAX_TEXT_BYTES, PROTO_VERSION, Request, Response,
 };
-use brain_index::rerank::{RERANK_MODEL_FINGERPRINT, Reranker};
+use brain_index::rerank::{RERANK_MODEL_FINGERPRINT, Reranker, Swappable};
 use brain_index::{HashEmbedder, files};
 use brain_platform::fs::Lock;
 use brain_platform::ipc::{self, read_frame, write_frame};
@@ -624,8 +624,44 @@ fn status_reads_a_running_host_and_nothing_without_one() {
     let (host, _) = host(dir.path(), &scorer, calm());
     let said = brain_index::infer::status(dir.path()).expect("a host is running");
     assert_eq!(said.rerank_workers, 2);
+    assert_eq!(said.rerank_backend, "cpu");
     assert_eq!(said.rerank_model, RERANK_MODEL_FINGERPRINT);
     assert_eq!(said.rerank_calls, 0);
     drop(host);
     assert!(brain_index::infer::status(dir.path()).is_none());
+}
+
+/// Scores as `Scorer` does and says it runs on the GPU.
+struct OnGpu(Arc<Scorer>);
+
+impl Reranker for OnGpu {
+    fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+        self.0.score(query, passages)
+    }
+
+    fn fingerprint(&self) -> &str {
+        self.0.fingerprint()
+    }
+
+    fn backend(&self) -> String {
+        "coreml-gpu(b1)".into()
+    }
+}
+
+/// The daemon swaps a faster reranker in under a running host: the status says so, and a client
+/// that asked for the same model is served by it and never sent to load its own.
+#[test]
+fn a_reranker_swapped_in_under_a_host_is_the_one_that_scores_and_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let cpu = Scorer::new(RERANK_MODEL_FINGERPRINT);
+    let gpu = Scorer::new(RERANK_MODEL_FINGERPRINT);
+    let slot = Arc::new(Swappable::new(cpu.clone()));
+    let _host = InferHost::start(dir.path(), embedder(), slot.clone(), 2, calm()).unwrap();
+    let client = client_that_never_loads(dir.path());
+    client.score("q", &["a".into()]).unwrap();
+    slot.swap(Arc::new(OnGpu(gpu.clone())));
+    client.score("q", &["a".into(), "b".into()]).unwrap();
+    assert_eq!((cpu.calls(), gpu.calls()), (vec![1], vec![2]));
+    let said = brain_index::infer::status(dir.path()).unwrap();
+    assert_eq!(said.rerank_backend, "coreml-gpu(b1)");
 }

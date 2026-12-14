@@ -109,6 +109,10 @@ pub struct HostStatus {
     pub embed_model: String,
     pub rerank_model: String,
     pub rerank_workers: usize,
+    /// What scores now: `cpu`, or `coreml-gpu(b1)` once the daemon has swapped it in. A host from
+    /// before this field says nothing.
+    #[serde(default)]
+    pub rerank_backend: String,
     pub embed_calls: usize,
     pub rerank_calls: usize,
     pub busy_rejections: usize,
@@ -311,6 +315,7 @@ impl Shared {
             embed_model: EMBED_MODEL_FINGERPRINT.to_string(),
             rerank_model: self.reranker.fingerprint().to_string(),
             rerank_workers: self.rerank_workers,
+            rerank_backend: self.reranker.backend(),
             embed_calls: self.embed_calls.load(Ordering::SeqCst),
             rerank_calls: self.rerank_calls.load(Ordering::SeqCst),
             busy_rejections: self.busy_rejections.load(Ordering::SeqCst),

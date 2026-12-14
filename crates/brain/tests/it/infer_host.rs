@@ -288,7 +288,7 @@ fn status_names_the_shared_models() {
     serving(&h);
     let said = h.run(&["status"]);
     assert!(
-        said.contains("Shared models: ready (1 workers, 0 searches, 0 busy)"),
+        said.contains("Shared models: ready (1 workers, reranking on cpu, 0 searches, 0 busy)"),
         "{said}"
     );
 }
