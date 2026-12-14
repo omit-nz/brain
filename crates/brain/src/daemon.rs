@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -574,7 +574,12 @@ fn serve(
     // Every session on this computer asks these two models, so none loads its own. Served until
     // this returns, which is before the daemon lock is let go.
     // One slot for the host and the rechecks, so both score on whatever scores best now.
-    let reranker = reranker.map(|(scorer, workers)| (Arc::new(Swappable::new(scorer)), workers));
+    let reranker = reranker.map(|(scorer, workers)| {
+        let rebuild = Box::new(move || build_reranker(workers));
+        (Arc::new(Swappable::new(scorer, rebuild)), workers)
+    });
+    // Kept from one recheck to the next, so each asks the cross-encoder only for what is new.
+    let scores = Arc::new(Mutex::new(Scores::default()));
     let stop_core_ml = StopOnDrop::default();
     let host = match (&provider, &reranker) {
         (Some(embedder), Some((slot, workers))) => InferHost::start(
@@ -597,6 +602,7 @@ fn serve(
                 Arc::clone(slot),
                 host.interactive_rerank_waiting(),
                 Arc::clone(&stop_core_ml.0),
+                Arc::clone(&scores),
             )
         }),
         _ => {
@@ -617,8 +623,6 @@ fn serve(
     let mut last_slips: Option<Instant> = None;
     let mut slipping: Option<JoinHandle<()>> = None;
     let slips_every = test_ms("BRAIN_TEST_SLIPS_EVERY_MS").unwrap_or(slips::EVERY);
-    // Kept from one recheck to the next, so each asks the cross-encoder only for what is new.
-    let scores = Arc::new(Mutex::new(Scores::default()));
     let mut last_send: Option<Instant> = None;
     let mut last_update: Option<Instant> = None;
     let mut last_follow: Option<Instant> = None;
@@ -1009,6 +1013,7 @@ fn start_core_ml(
     slot: Arc<Swappable>,
     searching: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
+    scores: Arc<Mutex<Scores>>,
 ) {
     let config = Config::load(dirs).ok().map(|c| c.rerank.backend);
     let Some(root) = core_ml_root(
@@ -1030,11 +1035,15 @@ fn start_core_ml(
             if stop.load(Ordering::SeqCst) {
                 return;
             }
-            if let Err(e) = coreml::run(&slot, &root) {
-                eprintln!(
+            match coreml::run(&slot, &root) {
+                // What is held was scored by the other model, and is not the new one's to repeat.
+                Ok(()) => {
+                    *scores.lock().unwrap_or_else(PoisonError::into_inner) = Scores::default()
+                }
+                Err(e) => eprintln!(
                     "{}",
                     terminal(&format!("reranking stays on the CPU: {e:#}"))
-                );
+                ),
             }
         });
 }
@@ -1055,14 +1064,15 @@ const YIELD: Duration = Duration::from_millis(10);
 /// The reranker the daemon holds. A debug build told to use the test embedder, with no ONNX
 /// Runtime to load the model in, scores by shared words instead, so a test needs no model.
 fn load_reranker() -> Option<Scorer> {
-    if cfg!(debug_assertions)
+    let workers = if cfg!(debug_assertions)
         && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some()
         && std::env::var_os("ORT_DYLIB_PATH").is_none()
     {
-        return Some((Arc::new(WordOverlap), 1));
-    }
-    let workers = rerank::host_workers();
-    LocalReranker::load(workers)
+        1
+    } else {
+        rerank::host_workers()
+    };
+    build_reranker(workers)
         .map_err(|e| {
             eprintln!(
                 "{}",
@@ -1070,7 +1080,19 @@ fn load_reranker() -> Option<Scorer> {
             )
         })
         .ok()
-        .map(|scorer| (Arc::new(scorer) as Arc<dyn Reranker>, workers))
+        .map(|scorer| (scorer, workers))
+}
+
+/// The reranker on the CPU with `workers` threads, or the test one that scores by shared words
+/// where a debug build told to use the test embedder has no ONNX Runtime to load the model in.
+fn build_reranker(workers: usize) -> anyhow::Result<Arc<dyn Reranker>> {
+    if cfg!(debug_assertions)
+        && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some()
+        && std::env::var_os("ORT_DYLIB_PATH").is_none()
+    {
+        return Ok(Arc::new(WordOverlap));
+    }
+    Ok(Arc::new(LocalReranker::load(workers)?))
 }
 
 /// What the daemon serves the notes folder at `root` with: the vault, its index and the models.

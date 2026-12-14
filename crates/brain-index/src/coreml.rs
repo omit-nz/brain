@@ -3,6 +3,7 @@
 //! the background, and swaps it in when it answers; any failure leaves the pool where it is.
 
 use std::fs;
+use std::io::Read;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -66,13 +67,22 @@ fn fetch(url: &str, to: &Path, sha256: &str) -> anyhow::Result<()> {
 }
 
 fn is(path: &Path, sha256: &str) -> bool {
-    fs::read(path).is_ok_and(|bytes| {
-        Sha256::digest(bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-            == sha256
-    })
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let (mut hash, mut chunk) = (Sha256::new(), vec![0u8; 1 << 16]);
+    loop {
+        match file.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => hash.update(&chunk[..n]),
+            Err(_) => return false,
+        }
+    }
+    hash.finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()
+        == sha256
 }
 
 /// The Core ML reranker, from the file `BRAIN_COREML_MODEL_PATH` names or the pinned one fetched
@@ -102,13 +112,16 @@ fn upgrade(
     slot: &Swappable,
     load: impl FnOnce() -> anyhow::Result<Arc<dyn Reranker>>,
 ) -> anyhow::Result<()> {
-    let next =
-        panic::catch_unwind(AssertUnwindSafe(load)).map_err(|_| anyhow!("loading panicked"))??;
-    let warm = next.score("warm", &["warm".to_string()])?;
-    ensure!(
-        matches!(warm.as_slice(), [Some(_)]),
-        "the new reranker scored nothing"
-    );
+    let next = panic::catch_unwind(AssertUnwindSafe(|| {
+        let next = load()?;
+        let warm = next.score("warm", &["warm".to_string()])?;
+        ensure!(
+            matches!(warm.as_slice(), [Some(_)]),
+            "the new reranker scored nothing"
+        );
+        Ok(next)
+    }))
+    .map_err(|_| anyhow!("loading panicked"))??;
     slot.swap(next);
     Ok(())
 }
@@ -149,7 +162,10 @@ mod tests {
     }
 
     fn slot() -> Swappable {
-        Swappable::new(Arc::new(Fixed(Some(1.0), "cpu")))
+        Swappable::new(
+            Arc::new(Fixed(Some(1.0), "cpu")),
+            Box::new(|| Ok(Arc::new(Fixed(Some(1.0), "cpu")))),
+        )
     }
 
     fn asked(slot: &Swappable) -> Option<f64> {
@@ -175,6 +191,22 @@ mod tests {
         let slot = slot();
         let said = upgrade(&slot, || panic!("a made-up failure of Core ML"));
         assert!(said.is_err());
+        assert_eq!(asked(&slot), Some(1.0));
+    }
+
+    #[test]
+    fn a_warm_up_that_panics_leaves_the_pool() {
+        struct Panics;
+        impl Reranker for Panics {
+            fn score(&self, _: &str, _: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+                panic!("a made-up failure of the first run")
+            }
+            fn fingerprint(&self) -> &str {
+                "model"
+            }
+        }
+        let slot = slot();
+        assert!(upgrade(&slot, || Ok(Arc::new(Panics))).is_err());
         assert_eq!(asked(&slot), Some(1.0));
     }
 
@@ -251,7 +283,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let from = dir.path().join("from.onnx");
         write(&from, b"the model");
-        let url = format!("file://{}", from.display());
+        let path = from.display().to_string().replace('\\', "/");
+        let url = if path.starts_with('/') {
+            format!("file://{path}")
+        } else {
+            format!("file:///{path}")
+        };
         let sha = Sha256::digest(b"the model")
             .iter()
             .map(|b| format!("{b:02x}"))

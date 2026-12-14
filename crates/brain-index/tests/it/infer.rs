@@ -655,7 +655,10 @@ fn a_reranker_swapped_in_under_a_host_is_the_one_that_scores_and_shows() {
     let dir = tempfile::tempdir().unwrap();
     let cpu = Scorer::new(RERANK_MODEL_FINGERPRINT);
     let gpu = Scorer::new(RERANK_MODEL_FINGERPRINT);
-    let slot = Arc::new(Swappable::new(cpu.clone()));
+    let slot = Arc::new(Swappable::new(
+        cpu.clone(),
+        Box::new(|| anyhow::bail!("not asked to")),
+    ));
     let _host = InferHost::start(dir.path(), embedder(), slot.clone(), 2, calm()).unwrap();
     let client = client_that_never_loads(dir.path());
     client.score("q", &["a".into()]).unwrap();

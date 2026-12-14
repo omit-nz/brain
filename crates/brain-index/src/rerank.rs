@@ -4,7 +4,7 @@
 use std::num::NonZeroUsize;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::thread;
@@ -46,69 +46,84 @@ pub trait Reranker: Send + Sync {
     }
 }
 
+/// Builds the reranker a swapped-in one falls back to.
+pub type Rebuild = Box<dyn Fn() -> anyhow::Result<Arc<dyn Reranker>> + Send + Sync>;
+
 /// A reranker that is replaced while calls run. A call takes the reranker it finds and scores on
-/// it after the lock is let go, so a swap waits for no search, and a reranker swapped out is
-/// dropped when its last call is done. The first one is kept: a later one that fails a call, or
-/// scores no pair of it, is put back out of the slot at once and the call is answered by the
-/// first, so a search is never left unscored by a swap. `fingerprint` is the first reranker's for
-/// good: the host answers a client by it, and every backend of one model is the same model to a
-/// client.
+/// it after the lock is let go, so a swap waits on no search, and a reranker swapped out is
+/// dropped when its last call is done: nothing else holds the first. A swapped-in one that fails a
+/// call, or scores no pair of it, is taken out at once and `rebuild` makes the first again, once
+/// however many calls failed together, so a search is never left unscored by a swap. `fingerprint`
+/// is the first reranker's for good: the host answers a client by it, and every backend of one
+/// model is the same model to a client.
 pub struct Swappable {
     slot: RwLock<Arc<dyn Reranker>>,
-    first: Arc<dyn Reranker>,
+    /// Whether the slot holds what a swap put there, which may fail; the rebuilt first may not.
+    swapped_in: AtomicBool,
+    rebuild: Rebuild,
+    rebuilding: Mutex<()>,
     fingerprint: String,
 }
 
 impl Swappable {
-    pub fn new(first: Arc<dyn Reranker>) -> Swappable {
+    pub fn new(first: Arc<dyn Reranker>, rebuild: Rebuild) -> Swappable {
         Swappable {
             fingerprint: first.fingerprint().to_string(),
-            slot: RwLock::new(Arc::clone(&first)),
-            first,
+            slot: RwLock::new(first),
+            swapped_in: AtomicBool::new(false),
+            rebuild,
+            rebuilding: Mutex::new(()),
         }
     }
 
     /// Scores go to `next` from the next call on.
     pub fn swap(&self, next: Arc<dyn Reranker>) {
-        let old = std::mem::replace(
-            &mut *self.slot.write().unwrap_or_else(PoisonError::into_inner),
-            next,
-        );
+        let old = {
+            let mut slot = self.slot.write().unwrap_or_else(PoisonError::into_inner);
+            self.swapped_in.store(true, Ordering::SeqCst);
+            std::mem::replace(&mut *slot, next)
+        };
         drop(old);
-    }
-
-    /// The first reranker back in the slot, if `failed` is still what is in it: a newer swap is
-    /// not undone by a call that began before it.
-    fn put_back(&self, failed: &Arc<dyn Reranker>) {
-        let mut slot = self.slot.write().unwrap_or_else(PoisonError::into_inner);
-        if Arc::ptr_eq(&slot, failed) {
-            eprintln!(
-                "reranking is back on the CPU: the {} reranker failed a search",
-                failed.backend()
-            );
-            let old = std::mem::replace(&mut *slot, Arc::clone(&self.first));
-            drop(slot);
-            drop(old);
-        }
     }
 
     fn current(&self) -> Arc<dyn Reranker> {
         Arc::clone(&self.slot.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// What scores in place of `failed`: the first, made again unless a call before this one did.
+    fn put_back(&self, failed: &Arc<dyn Reranker>) -> anyhow::Result<Arc<dyn Reranker>> {
+        let _one = self
+            .rebuilding
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let now = self.current();
+        if !Arc::ptr_eq(&now, failed) {
+            return Ok(now);
+        }
+        eprintln!(
+            "reranking is back on the CPU: the {} reranker failed a search",
+            failed.backend()
+        );
+        let first = (self.rebuild)()?;
+        let old = {
+            let mut slot = self.slot.write().unwrap_or_else(PoisonError::into_inner);
+            self.swapped_in.store(false, Ordering::SeqCst);
+            std::mem::replace(&mut *slot, Arc::clone(&first))
+        };
+        drop(old);
+        Ok(first)
     }
 }
 
 impl Reranker for Swappable {
     fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
         let current = self.current();
-        if Arc::ptr_eq(&current, &self.first) {
+        if !self.swapped_in.load(Ordering::SeqCst) {
             return current.score(query, passages);
         }
         match current.score(query, passages) {
             Ok(scores) if passages.is_empty() || scores.iter().any(Option::is_some) => Ok(scores),
-            _ => {
-                self.put_back(&current);
-                self.first.score(query, passages)
-            }
+            _ => self.put_back(&current)?.score(query, passages),
         }
     }
 
@@ -626,89 +641,127 @@ mod tests {
         }
     }
 
+    /// A `Swappable` over `Marked(1.0)`, which it makes again when it must, and how often it did.
+    fn slot(dropped: &Arc<AtomicUsize>) -> (Arc<Swappable>, Arc<AtomicUsize>) {
+        let (made, again) = (Arc::new(AtomicUsize::new(0)), Arc::clone(dropped));
+        let counted = Arc::clone(&made);
+        let rebuild: Rebuild = Box::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            // Long enough for calls that failed together to get here together.
+            thread::sleep(Duration::from_millis(100));
+            Ok(Arc::new(Marked(1.0, Arc::clone(&again), None)))
+        });
+        let first = Arc::new(Marked(1.0, Arc::clone(dropped), None));
+        (Arc::new(Swappable::new(first, rebuild)), made)
+    }
+
     #[test]
-    fn a_swap_waits_for_no_call_and_the_old_reranker_goes_with_its_last_call() {
+    fn a_swap_waits_for_no_call_and_the_first_goes_with_its_last_call() {
         let dropped = Arc::new(AtomicUsize::new(0));
-        let slot = Arc::new(Swappable::new(Arc::new(Marked(
-            1.0,
-            Arc::clone(&dropped),
-            None,
-        ))));
+        let (slot, _) = slot(&dropped);
         let (release, held) = gate();
         let (started, starts) = channel();
+        // The first is not held beside what replaces it: it is the one that is dropped.
         slot.swap(Arc::new(Marked(
             2.0,
             Arc::clone(&dropped),
             Some((started, held)),
         )));
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "the first stays held");
         let running = Arc::clone(&slot);
         let call = thread::spawn(move || running.score("q", &passages(&["a"])).unwrap());
         starts.recv_timeout(LONG).unwrap();
         // The swap returns while the call is still on the one it replaces.
         slot.swap(Arc::new(Marked(3.0, Arc::clone(&dropped), None)));
-        assert_eq!(dropped.load(Ordering::SeqCst), 0, "dropped under a call");
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "dropped under a call");
         assert_eq!(slot.score("q", &passages(&["a"])).unwrap(), [Some(3.0)]);
         assert_eq!(slot.backend(), "marked-3");
         release.send(()).unwrap();
         assert_eq!(call.join().unwrap(), [Some(2.0)], "finished on the old one");
-        assert_eq!(dropped.load(Ordering::SeqCst), 1, "the old one is dropped");
+        assert_eq!(dropped.load(Ordering::SeqCst), 2, "the old one is dropped");
         assert_eq!(slot.fingerprint(), "marked");
     }
 
+    struct Broken(bool);
+
+    impl Reranker for Broken {
+        fn score(&self, _: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+            if self.0 {
+                anyhow::bail!("the GPU is gone");
+            }
+            Ok(passages.iter().map(|_| None).collect())
+        }
+
+        fn fingerprint(&self) -> &str {
+            "marked"
+        }
+
+        fn backend(&self) -> String {
+            "broken".into()
+        }
+    }
+
     /// A swapped-in reranker that fails a call, or scores no pair of it, is taken out and the first
-    /// answers: a search is not left unscored, and status stops naming the failed one.
+    /// is made again to answer: a search is not left unscored, and status stops naming the failed
+    /// one.
     #[test]
     fn a_swapped_in_reranker_that_scores_nothing_is_put_back_out() {
-        struct Broken(bool);
-        impl Reranker for Broken {
-            fn score(&self, _: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
-                if self.0 {
-                    anyhow::bail!("the GPU is gone");
-                }
-                Ok(passages.iter().map(|_| None).collect())
-            }
-            fn fingerprint(&self) -> &str {
-                "marked"
-            }
-            fn backend(&self) -> String {
-                "broken".into()
-            }
-        }
         for errs in [true, false] {
-            let slot = Swappable::new(Arc::new(Marked(1.0, Arc::default(), None)));
+            let (slot, made) = slot(&Arc::default());
             slot.swap(Arc::new(Broken(errs)));
             assert_eq!(slot.backend(), "broken");
+            let asked = passages(&["a", "b"]);
+            assert_eq!(slot.score("q", &asked).unwrap(), [Some(1.0), Some(1.0)]);
             assert_eq!(
-                slot.score("q", &passages(&["a", "b"])).unwrap(),
-                [Some(1.0), Some(1.0)]
+                (slot.backend().as_str(), made.load(Ordering::SeqCst)),
+                ("marked-1", 1)
             );
-            assert_eq!(slot.backend(), "marked-1");
-            // No passages is no failure to speak of.
+            // The first made again is not asked to fail, and no passages is no failure.
+            assert_eq!(slot.score("q", &asked).unwrap().len(), 2);
             slot.swap(Arc::new(Broken(false)));
             assert_eq!(slot.score("q", &[]).unwrap(), []);
             assert_eq!(slot.backend(), "broken");
         }
     }
 
-    /// A call that began on the failed reranker puts the first back only if that is still what the
-    /// slot holds: a newer one swapped in meanwhile stays.
+    /// Calls that fail together on the swapped-in one make the first once, not once each.
+    #[test]
+    fn calls_that_fail_together_make_the_first_again_once() {
+        let (slot, made) = slot(&Arc::default());
+        slot.swap(Arc::new(Broken(true)));
+        let start = Barrier::new(4);
+        thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    assert_eq!(slot.score("q", &passages(&["a"])).unwrap(), [Some(1.0)]);
+                });
+            }
+        });
+        assert_eq!(made.load(Ordering::SeqCst), 1);
+    }
+
+    /// A first that cannot be made again is an error to the call, not a silent zero.
+    #[test]
+    fn a_first_that_cannot_be_made_again_fails_the_call() {
+        let first: Arc<dyn Reranker> = Arc::new(Marked(1.0, Arc::default(), None));
+        let slot = Swappable::new(first, Box::new(|| anyhow::bail!("no memory")));
+        slot.swap(Arc::new(Broken(true)));
+        assert!(slot.score("q", &passages(&["a"])).is_err());
+    }
+
+    /// A call that began on the failed reranker leaves a newer one swapped in meanwhile alone.
     #[test]
     fn a_failed_call_does_not_undo_a_newer_swap() {
-        struct Fails;
-        impl Reranker for Fails {
-            fn score(&self, _: &str, _: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
-                anyhow::bail!("the GPU is gone")
-            }
-            fn fingerprint(&self) -> &str {
-                "marked"
-            }
-        }
-        let slot = Swappable::new(Arc::new(Marked(1.0, Arc::default(), None)));
-        let failed: Arc<dyn Reranker> = Arc::new(Fails);
+        let (slot, made) = slot(&Arc::default());
+        let failed: Arc<dyn Reranker> = Arc::new(Broken(true));
         slot.swap(Arc::clone(&failed));
         slot.swap(Arc::new(Marked(3.0, Arc::default(), None)));
-        slot.put_back(&failed);
-        assert_eq!(slot.backend(), "marked-3");
+        slot.put_back(&failed).unwrap();
+        assert_eq!(
+            (slot.backend().as_str(), made.load(Ordering::SeqCst)),
+            ("marked-3", 0)
+        );
     }
 
     #[test]
