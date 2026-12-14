@@ -1,22 +1,20 @@
 //! The notes' links as a search walks them: personalised PageRank from the notes it found first.
 
-use std::collections::HashSet;
-
 /// How likely the walk is to follow a link rather than start again from a seed.
 const DAMPING: f32 = 0.85;
 /// A note the walk barely reaches is not ranked by it.
 const REACHED: f64 = 1e-6;
 
-/// Which notes link which, in either direction, each note known by its place in `paths`.
+/// Which notes link which, in either direction, each note known by its place among the notes.
 pub(crate) struct Links {
-    paths: Vec<String>,
     to: Vec<Vec<u32>>,
 }
 
 impl Links {
-    pub(crate) fn new(paths: Vec<String>) -> Self {
-        let to = vec![Vec::new(); paths.len()];
-        Links { paths, to }
+    pub(crate) fn new(notes: usize) -> Self {
+        Links {
+            to: vec![Vec::new(); notes],
+        }
     }
 
     pub(crate) fn join(&mut self, a: usize, b: usize) {
@@ -24,29 +22,17 @@ impl Links {
         self.to[b].push(a as u32);
     }
 
-    /// The `TOP_K` notes the walk reaches from `seeds`, best first, the seeds left out. Notes
-    /// that score the same keep the order they were given in.
-    pub(crate) fn walk(&self, seeds: &[String]) -> Vec<&str> {
-        let from = self.places(seeds);
-        let mut scores = self.scores(&from);
-        for &i in &from {
+    /// The places of the `TOP_K` notes the walk reaches from `seeds`, best first, the seeds left
+    /// out. Notes that score the same keep the order of their places.
+    pub(crate) fn walk(&self, seeds: &[usize]) -> Vec<usize> {
+        let mut scores = self.scores(seeds);
+        for &i in seeds {
             scores[i] = 0.0;
         }
         let mut reached: Vec<usize> = (0..scores.len()).filter(|&i| scores[i] > REACHED).collect();
         reached.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
         reached.truncate(ll_core::TOP_K);
         reached
-            .into_iter()
-            .map(|i| self.paths[i].as_str())
-            .collect()
-    }
-
-    /// Where the `seeds` that name a note are in `paths`.
-    fn places(&self, seeds: &[String]) -> Vec<usize> {
-        let wanted: HashSet<&str> = seeds.iter().map(String::as_str).collect();
-        (0..self.paths.len())
-            .filter(|&i| wanted.contains(self.paths[i].as_str()))
-            .collect()
     }
 
     /// Each note's personalised PageRank from the notes at `seeds`, a seed with fewer links to
@@ -63,7 +49,7 @@ impl Links {
         }
 
         let d = f64::from(DAMPING);
-        let mut scores = vec![0.0; self.paths.len()];
+        let mut scores = vec![0.0; self.to.len()];
         let mut next = scores.clone();
         for &(i, w) in &from {
             scores[i] = w;
@@ -93,26 +79,21 @@ mod tests {
     use ll_core::graph::{GraphEdges, personalized_pagerank};
     use std::collections::HashMap;
 
-    fn names(n: usize) -> Vec<String> {
-        (0..n).map(|i| format!("n{i:03}.md")).collect()
-    }
-
     #[test]
-    fn notes_that_score_the_same_keep_their_given_order() {
+    fn notes_that_score_the_same_keep_their_places() {
         // One note linked to forty others, which all score the same.
-        let mut links = Links::new(names(41));
+        let mut links = Links::new(41);
         for i in (1..41).rev() {
             links.join(0, i);
         }
-        let reached = links.walk(&names(1));
-        assert_eq!(reached, names(31)[1..]);
+        assert_eq!(links.walk(&[0]), (1..31).collect::<Vec<_>>());
     }
 
     #[test]
     fn the_walk_scores_notes_as_ll_core_does() {
         let n = 600;
-        let paths = names(n);
-        let mut links = Links::new(paths.clone());
+        let name = |i: usize| format!("n{i:03}.md");
+        let mut links = Links::new(n);
         let mut graph = GraphEdges::new();
         let mut x = 7u64;
         let mut next = |m: usize| {
@@ -125,33 +106,25 @@ mod tests {
                 continue;
             }
             links.join(a, b);
-            graph
-                .entry(paths[a].clone())
-                .or_default()
-                .push(paths[b].clone());
-            graph
-                .entry(paths[b].clone())
-                .or_default()
-                .push(paths[a].clone());
+            graph.entry(name(a)).or_default().push(name(b));
+            graph.entry(name(b)).or_default().push(name(a));
         }
         for round in 0..20 {
-            // Some seeds have no links at all, and one names no note.
-            let mut seeds: Vec<String> = (0..8).map(|_| paths[next(n)].clone()).collect();
-            seeds.sort();
-            seeds.dedup();
+            // Some seeds have no links at all.
+            let mut at: Vec<usize> = (0..8).map(|_| next(n)).collect();
+            at.sort();
+            at.dedup();
+            let mut seeds: Vec<String> = at.iter().map(|&i| name(i)).collect();
             seeds.push("gone.md".into());
             let theirs: HashMap<String, f64> =
                 personalized_pagerank(&graph, &seeds, DAMPING, ll_core::PAGERANK_ITERS)
                     .into_iter()
                     .collect();
-            let ours = links.walk(&seeds);
+            let ours = links.walk(&at);
             assert_eq!(ours.len(), theirs.len(), "round {round}");
+            let all = links.scores(&at);
             // Compared by score, so that ties at the cut may name different notes.
-            let all = links.scores(&links.places(&seeds));
-            let mut mine: Vec<f64> = ours
-                .iter()
-                .map(|p| all[paths.iter().position(|q| q == p).unwrap()])
-                .collect();
+            let mut mine: Vec<f64> = ours.iter().map(|&i| all[i]).collect();
             let mut want: Vec<f64> = theirs.values().copied().collect();
             mine.sort_by(f64::total_cmp);
             want.sort_by(f64::total_cmp);
@@ -159,7 +132,7 @@ mod tests {
                 assert!((m - w).abs() < 1e-12, "round {round}: {m} against {w}");
             }
             for (path, score) in &theirs {
-                let at = paths.iter().position(|q| q == path).unwrap();
+                let at = (0..n).find(|&i| name(i) == *path).unwrap();
                 assert!((all[at] - score).abs() < 1e-12, "round {round}: {path}");
             }
         }

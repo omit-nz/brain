@@ -513,9 +513,8 @@ impl Index {
             .map(|(p, _)| p)
             .collect();
         if !seeds.is_empty() {
-            let links = self.links(items)?;
-            let ranked = links.walk(&seeds);
-            add_weighted_rrf(&mut fused, weights.ppr, ranked.into_iter());
+            let ranked = self.walked(items, &seeds)?;
+            add_weighted_rrf(&mut fused, weights.ppr, ranked.iter().map(String::as_str));
         }
 
         let mut hits = Vec::new();
@@ -799,36 +798,51 @@ impl Index {
         Ok(())
     }
 
-    /// Links between notes in `items`, both ways, with targets resolved by lowercased file stem
-    /// as wikilinks are. A note outside `items` is not in the graph, so it cannot be reached.
-    fn links(&self, items: &str) -> anyhow::Result<Links> {
+    /// The paths the walk over the links between notes in `items` reaches from `seeds`, best
+    /// first. Links go both ways, and a target is resolved by lowercased file stem as wikilinks
+    /// are, to the last by path of the notes that answer to it. A note outside `items` is not in
+    /// the graph, so it cannot be reached. The graph is read as places among the notes in path
+    /// order, so a path is read for no note but a seed and a note the walk reaches.
+    fn walked(&self, items: &str, seeds: &[String]) -> anyhow::Result<Vec<String>> {
         let mut st = self
             .conn
-            .prepare(&format!("SELECT path FROM {items} ORDER BY path"))?;
-        let paths: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-        let at: HashMap<&str, usize> = paths.iter().map(String::as_str).zip(0..).collect();
-        let by_stem: HashMap<String, usize> =
-            paths.iter().map(|p| recent::stem(p)).zip(0..).collect();
-        let mut st = self.conn.prepare(&format!(
-            "SELECT n.path, l.target FROM links l JOIN {items} n ON n.id = l.source_id"
-        ))?;
-        let mut joins = Vec::new();
-        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
-            let (source, target) = row?;
-            let (Some(&source), Some(&target)) = (at.get(source.as_str()), by_stem.get(&target))
-            else {
+            .prepare(&format!("SELECT id, stem, path FROM {items} ORDER BY path"))?;
+        let mut ids: Vec<i64> = Vec::new();
+        let mut stems: Vec<String> = Vec::new();
+        let mut from: Vec<usize> = Vec::new();
+        let mut rows = st.query([])?;
+        while let Some(row) = rows.next()? {
+            let path = row.get_ref(2)?.as_str()?;
+            if seeds.iter().any(|s| s == path) {
+                from.push(ids.len());
+            }
+            ids.push(row.get(0)?);
+            stems.push(row.get(1)?);
+        }
+        let by_stem: HashMap<&str, usize> = stems.iter().map(String::as_str).zip(0..).collect();
+        let at: HashMap<i64, usize> = ids.iter().copied().zip(0..).collect();
+        let mut links = Links::new(ids.len());
+        let mut st = self.conn.prepare("SELECT source_id, target FROM links")?;
+        let mut rows = st.query([])?;
+        while let Some(row) = rows.next()? {
+            let (Some(&source), Some(&target)) = (
+                at.get(&row.get::<_, i64>(0)?),
+                by_stem.get(row.get_ref(1)?.as_str()?),
+            ) else {
                 continue;
             };
             if target != source {
-                joins.push((source, target));
+                links.join(source, target);
             }
         }
-        drop(at);
-        let mut links = Links::new(paths);
-        for (source, target) in joins {
-            links.join(source, target);
-        }
-        Ok(links)
+        let reached = links.walk(&from);
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT path FROM notes WHERE id = ?1")?;
+        reached
+            .into_iter()
+            .map(|at| Ok(st.query_row([ids[at]], |r| r.get(0))?))
+            .collect()
     }
 }
 
