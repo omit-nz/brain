@@ -725,3 +725,51 @@ fn judge(q: &Query<'_>) -> Option<&'static dyn brain_index::rerank::Reranker> {
             as &dyn brain_index::rerank::Reranker
     })
 }
+
+#[test]
+fn a_name_in_another_case_or_script_finds_its_note() {
+    let f = Fixture::new();
+    f.put("Klienten/Über Plan.md", "quince\n");
+    f.put(
+        "b.md",
+        "---\nsupersedes: \"[[über plan|the plan]]\"\n---\npear\n",
+    );
+    let found = words(&f, "quince");
+    assert_eq!(
+        hit(&found, "Klienten/Über Plan.md").overtaken_by.as_deref(),
+        Some("b.md")
+    );
+}
+
+#[test]
+fn a_name_two_notes_answer_to_marks_neither() {
+    let f = Fixture::new();
+    f.put("x/plan.md", "quince\n");
+    f.put("y/Plan.md", "quince\n");
+    f.put("b.md", "---\nsupersedes: plan\n---\npear\n");
+    let found = words(&f, "quince");
+    assert!(found.hits.iter().all(|h| h.overtaken_by.is_none()));
+}
+
+#[test]
+fn a_file_name_a_path_and_an_id_each_name_their_note() {
+    let f = Fixture::new();
+    f.put("x/one.md", "quince\n");
+    f.put("x/two.md", "quince\n");
+    f.put(
+        "x/three.md",
+        "---\nid: 0195f2e0-0000-7000-8000-0000000000aa\n---\nquince\n",
+    );
+    f.put(
+        "b.md",
+        "---\nsupersedes: [one.md, x/two.md, 0195F2E0-0000-7000-8000-0000000000AA]\n---\npear\n",
+    );
+    let found = words(&f, "quince");
+    for path in ["x/one.md", "x/two.md", "x/three.md"] {
+        assert_eq!(
+            hit(&found, path).overtaken_by.as_deref(),
+            Some("b.md"),
+            "{path}"
+        );
+    }
+}

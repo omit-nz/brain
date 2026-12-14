@@ -284,6 +284,23 @@ impl Scores {
     }
 }
 
+/// The query that reads notes as `Named`, the ones `filter` keeps.
+fn named_select(view: &str, filter: &str) -> String {
+    format!(
+        "SELECT n.path, n.frontmatter_id, n.told_said, n.corrects, n.supersedes,
+                v.id IS NOT NULL, MIN(COALESCE(NULLIF(n.birth_ns, 0), n.mtime_ns), n.mtime_ns)
+         FROM known n LEFT JOIN {view} v ON v.id = n.id
+         WHERE {filter}"
+    )
+}
+
+const DECLARES: &str = "n.corrects IS NOT NULL OR n.supersedes IS NOT NULL";
+
+/// What a declaration's names look up: every note that answers to one, and no declaring note.
+const NAMED: &str = "NOT (n.corrects IS NOT NULL OR n.supersedes IS NOT NULL)
+                     AND (n.stem IN (SELECT value FROM json_each(?1))
+                          OR n.frontmatter_id IN (SELECT value FROM json_each(?2)))";
+
 const WEIGHTS: &str = "10.0, 5.0, 1.0";
 
 const fn over(items: &'static str) -> FtsConfig {
@@ -343,13 +360,6 @@ fn one_post_per_room(hits: &mut Vec<Hit>) {
     });
     *hits = first;
     hits.extend(rest);
-}
-
-fn stem(path: &str) -> String {
-    Path::new(path)
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_lowercase())
-        .unwrap_or_default()
 }
 
 /// What a search asks its words of: an embedder for the vectors and a reranker for the judging.
@@ -702,12 +712,19 @@ impl Index {
 
     /// Every note as far as a declaration can name it, `seen` when `view` holds it.
     pub(crate) fn named(&self, view: &str, today: jiff::civil::Date) -> anyhow::Result<Vec<Named>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT n.path, n.frontmatter_id, n.told_said, n.corrects, n.supersedes,
-                    v.id IS NOT NULL, MIN(COALESCE(NULLIF(n.birth_ns, 0), n.mtime_ns), n.mtime_ns)
-             FROM known n LEFT JOIN {view} v ON v.id = n.id"
-        ))?;
-        let notes = st.query_map([], |r| {
+        self.named_where(view, today, "1", [])
+    }
+
+    /// The notes `named` holds that `filter` keeps, as `named` reads them.
+    fn named_where(
+        &self,
+        view: &str,
+        today: jiff::civil::Date,
+        filter: &str,
+        params: impl rusqlite::Params,
+    ) -> anyhow::Result<Vec<Named>> {
+        let mut st = self.conn.prepare_cached(&named_select(view, filter))?;
+        let notes = st.query_map(params, |r| {
             Ok(Named {
                 path: r.get(0)?,
                 id: r.get(1)?,
@@ -721,21 +738,34 @@ impl Index {
         Ok(notes.collect::<Result<_, _>>()?)
     }
 
+    /// The notes that declare a correction or supersession, and every note one of them can name:
+    /// what `recent::overtakers` needs for the same marks as over every note, in the time it
+    /// takes to read the declarations and look their names up.
+    fn declarations(&self, view: &str, today: jiff::civil::Date) -> anyhow::Result<Vec<Named>> {
+        let mut notes = self.named_where(view, today, DECLARES, [])?;
+        let (stems, ids) = recent::named_by(&notes);
+        if stems.is_empty() && ids.is_empty() {
+            return Ok(notes);
+        }
+        let named = self.named_where(
+            view,
+            today,
+            NAMED,
+            [serde_json::to_string(&stems)?, serde_json::to_string(&ids)?],
+        )?;
+        notes.extend(named);
+        Ok(notes)
+    }
+
     /// Marks each hit within the limit that another note corrects or supersedes, and lists that
     /// note directly above it: from further down the search's own hits when it is one of them, or
     /// added when the hit it overtakes was itself judged.
     fn mark_overtaken(&self, hits: &mut Vec<Hit>, q: &Query<'_>) -> anyhow::Result<()> {
         let items = config(q).items_table;
-        let declares: bool = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM notes
-                           WHERE corrects IS NOT NULL OR supersedes IS NOT NULL)",
-            [],
-            |r| r.get(0),
-        )?;
-        if !declares {
+        let notes = self.declarations(items, q.today)?;
+        if notes.is_empty() {
             return Ok(());
         }
-        let notes = self.named(items, q.today)?;
         let marks = recent::overtakers(&notes);
         let mut raised = HashSet::new();
         let mut i = 0;
@@ -777,7 +807,8 @@ impl Index {
             .prepare(&format!("SELECT path FROM {items} ORDER BY path"))?;
         let paths: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
         let at: HashMap<&str, usize> = paths.iter().map(String::as_str).zip(0..).collect();
-        let by_stem: HashMap<String, usize> = paths.iter().map(|p| stem(p)).zip(0..).collect();
+        let by_stem: HashMap<String, usize> =
+            paths.iter().map(|p| recent::stem(p)).zip(0..).collect();
         let mut st = self.conn.prepare(&format!(
             "SELECT n.path, l.target FROM links l JOIN {items} n ON n.id = l.source_id"
         ))?;
@@ -812,6 +843,63 @@ mod tests {
     }
 
     use super::*;
+
+    /// What a search of a vault of any size reads to mark what a note overtakes: the declaring
+    /// notes through their index, and the notes a name can mean through the stem's or the id's.
+    #[test]
+    fn what_marks_are_read_from_is_looked_up_not_scanned() {
+        let data = tempfile::tempdir().unwrap();
+        let (store, index) = (crate::files::BRAIN, crate::files::CACHE);
+        crate::db::open(
+            &data.path().join(store),
+            crate::store::MIGRATIONS,
+            crate::db::Durability::Full,
+        )
+        .unwrap();
+        crate::db::open(
+            &data.path().join(index),
+            crate::db::INDEX_MIGRATIONS,
+            crate::db::Durability::Normal,
+        )
+        .unwrap()
+        .execute(
+            "INSERT INTO meta(key, value) VALUES ('index_ready', '1')",
+            [],
+        )
+        .unwrap();
+        let made = Path::new(crate::files::BRAIN_MADE);
+        brain_platform::fs::write_atomic(
+            data.path(),
+            made,
+            b"",
+            brain_platform::fs::Privacy::Private,
+        )
+        .unwrap();
+        let idx = Index::open(data.path()).unwrap();
+        for (filter, params, uses) in [
+            (DECLARES, vec![], "notes_declares"),
+            (NAMED, vec!["[]", "[]"], "notes_stem"),
+        ] {
+            let sql = format!(
+                "EXPLAIN QUERY PLAN {}",
+                named_select(MINE.items_table, filter)
+            );
+            let mut st = idx.conn.prepare(&sql).unwrap();
+            let plan: Vec<String> = st
+                .query_map(rusqlite::params_from_iter(params), |r| r.get(3))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            let plan = plan.join("\n");
+            assert!(plan.contains(uses), "{plan}");
+            assert!(
+                !plan.lines().any(|l| l.contains("SCAN")
+                    && !l.contains("USING")
+                    && !l.contains("json_each")),
+                "{plan}"
+            );
+        }
+    }
 
     /// Scores a passage by the number it holds, and fails on one that holds none.
     struct Numbered;
