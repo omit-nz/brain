@@ -323,6 +323,17 @@ fn config(q: &Query<'_>) -> &'static FtsConfig {
     }
 }
 
+/// The query for the paths among the notes at row `rows` that an FTS expression matches.
+fn among(config: &FtsConfig, rows: &[i64]) -> String {
+    let (fts, items) = (config.fts_table, config.items_table);
+    let rows: Vec<String> = rows.iter().map(i64::to_string).collect();
+    format!(
+        "SELECT n.path FROM {items} n CROSS JOIN {fts} ON {fts}.rowid = n.id
+         WHERE {fts} MATCH ?1 AND n.id IN ({})",
+        rows.join(",")
+    )
+}
+
 /// How many fused candidates the kinds filter and the limit choose from.
 const POOL: usize = 200;
 /// How many of the top the cross-encoder reorders.
@@ -533,10 +544,12 @@ impl Index {
             }
             let docs: Vec<String> = pool.iter().map(|h| passage(&h.title, &h.body)).collect();
             let order = scores.ranked(reranker, text, &docs)?;
-            let holding = if short {
-                self.holding_all(text, config)?
-            } else {
-                HashSet::new()
+            let holding = match every_word(text).filter(|_| short) {
+                Some(every) => {
+                    let paths: Vec<&str> = pool.iter().map(|h| h.path.as_str()).collect();
+                    self.matching_among(&every, config, &paths)?
+                }
+                None => HashSet::new(),
             };
             // A cross-encoder that scored nothing leaves the fused order, judged by words as an
             // unreranked search is.
@@ -562,46 +575,58 @@ impl Index {
         Ok((found, judged))
     }
 
-    /// The paths in the scope's view holding the two rarest words of `text` that name something,
-    /// or the one when it names one: none when even those are held by more than `GROUP_NOTES`
-    /// notes and `GROUP_SHARE` of the view, so common words never make a subject. One word alone
-    /// is not enough: a newer note sharing a client's name may be about another of their matters.
-    /// A word is a run of letters and digits, as the index splits it, so "Acme's" counts as "acme".
-    fn subject(&self, text: &str, config: &FtsConfig) -> anyhow::Result<HashSet<String>> {
-        let mut held: Vec<HashSet<String>> = Vec::new();
+    /// Of `paths`, those in the scope's view holding the two rarest words of `text` that name
+    /// something, or the one when it names one: none when even those are held by more than
+    /// `GROUP_NOTES` notes and `GROUP_SHARE` of the view, so common words never make a subject.
+    /// One word alone is not enough: a newer note sharing a client's name may be about another of
+    /// their matters. A word is a run of letters and digits, as the index splits it, so "Acme's"
+    /// counts as "acme".
+    fn subject(
+        &self,
+        text: &str,
+        config: &FtsConfig,
+        paths: &[&str],
+    ) -> anyhow::Result<HashSet<String>> {
+        let mut held: Vec<(usize, String)> = Vec::new();
         let runs = text
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| w.chars().count() > 1);
-        for word in runs {
-            let holding = self.holding_all(word, config)?;
-            if !holding.is_empty() {
-                held.push(holding);
+        for every in runs.filter_map(every_word) {
+            let count = self.matching(&every, config)?;
+            if count > 0 {
+                held.push((count, every));
             }
         }
-        held.sort_by_key(HashSet::len);
-        let rarest = match held.as_slice() {
-            [] => None,
-            [one] => Some(one.clone()),
-            [first, second, ..] => Some(first.intersection(second).cloned().collect()),
+        held.sort_by_key(|(count, _)| *count);
+        let (count, every) = match held.as_slice() {
+            [] => return Ok(HashSet::new()),
+            [(count, every)] => (*count, every.clone()),
+            [(_, first), (_, second), ..] => {
+                let both = format!("{first} {second}");
+                (self.matching(&both, config)?, both)
+            }
         };
-        let Some(subject) = rarest else {
-            return Ok(HashSet::new());
-        };
-        let view: i64 = self.conn.query_row(
-            &format!("SELECT count(*) FROM {}", config.items_table),
-            [],
-            |r| r.get(0),
-        )?;
-        let common =
-            subject.len() > GROUP_NOTES && subject.len() as f64 > GROUP_SHARE * view as f64;
-        Ok(if common { HashSet::new() } else { subject })
+        if count > GROUP_NOTES {
+            let view: i64 = self.conn.query_row(
+                &format!("SELECT count(*) FROM {}", config.items_table),
+                [],
+                |r| r.get(0),
+            )?;
+            if count as f64 > GROUP_SHARE * view as f64 {
+                return Ok(HashSet::new());
+            }
+        }
+        self.matching_among(&every, config, paths)
     }
 
     /// Within the hits on the question's subject, the newest is placed above the older ones that
     /// stood above it, each of which is marked. Posts and notes are kept apart: a post never moves
     /// a note, and the hits keep their judged order otherwise.
     fn newer_first(&self, hits: &mut [Hit], text: &str, config: &FtsConfig) -> anyhow::Result<()> {
-        let subject = self.subject(text, config)?;
+        let subject = {
+            let paths: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
+            self.subject(text, config, &paths)?
+        };
         for posts in [false, true] {
             let places: Vec<usize> = (0..hits.len())
                 .filter(|&i| {
@@ -635,18 +660,40 @@ impl Index {
         Ok(())
     }
 
-    /// The paths in the scope's view of the notes holding every word of `text` that names
-    /// something: none when it holds only words such as "what" and "the".
-    fn holding_all(&self, text: &str, config: &FtsConfig) -> anyhow::Result<HashSet<String>> {
-        let Some(every) = every_word(text) else {
-            return Ok(HashSet::new());
-        };
+    /// How many notes in the scope's view the FTS expression `every` matches.
+    fn matching(&self, every: &str, config: &FtsConfig) -> anyhow::Result<usize> {
         let (fts, items) = (config.fts_table, config.items_table);
-        let mut st = self.conn.prepare(&format!(
-            "SELECT n.path FROM {fts} JOIN {items} n ON n.id = {fts}.rowid WHERE {fts} MATCH ?1"
-        ))?;
-        let paths = st.query_map([every], |r| r.get(0))?;
-        Ok(paths.collect::<Result<_, _>>()?)
+        let count: i64 = self.conn.query_row(
+            &format!(
+                "SELECT count(*) FROM {fts} JOIN {items} n ON n.id = {fts}.rowid WHERE {fts} MATCH ?1"
+            ),
+            [every],
+            |r| r.get(0),
+        )?;
+        Ok(count as usize)
+    }
+
+    /// Of `paths`, those in the scope's view that the FTS expression `every` matches. The notes
+    /// are probed by row, so a word held by most of a vault is not read through.
+    fn matching_among(
+        &self,
+        every: &str,
+        config: &FtsConfig,
+        paths: &[&str],
+    ) -> anyhow::Result<HashSet<String>> {
+        let mut id = self
+            .conn
+            .prepare_cached("SELECT id FROM notes WHERE path = ?1")?;
+        let mut rows = Vec::new();
+        for path in paths {
+            rows.extend(id.query_row([path], |r| r.get::<_, i64>(0)).optional()?);
+        }
+        if rows.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let mut st = self.conn.prepare(&among(config, &rows))?;
+        let found = st.query_map([every], |r| r.get(0))?;
+        Ok(found.collect::<Result<_, _>>()?)
     }
 
     /// The note at `path` as a hit, when the scope's view holds it and the query takes its kind.
@@ -879,11 +926,7 @@ mod tests {
 
     use super::*;
 
-    /// What a search of a vault of any size reads to mark what a note overtakes: the declaring
-    /// notes through their index, and the notes a name can mean through the stem's or the id's.
-    #[test]
-    fn what_marks_are_read_from_is_looked_up_not_scanned() {
-        let data = tempfile::tempdir().unwrap();
+    fn empty(data: &tempfile::TempDir) -> Index {
         crate::db::open(
             &data.path().join(crate::files::BRAIN),
             crate::store::MIGRATIONS,
@@ -896,7 +939,37 @@ mod tests {
             crate::db::Durability::Normal,
         )
         .unwrap();
-        let idx = Index::with_store(index, data.path()).unwrap();
+        Index::with_store(index, data.path()).unwrap()
+    }
+
+    fn plan_of(idx: &Index, sql: &str, param: &str) -> String {
+        let mut st = idx
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        let rows = st.query_map([param], |r| r.get::<_, String>(3)).unwrap();
+        rows.map(Result::unwrap).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The judged notes that hold a word are looked up by row, the word's list read at those
+    /// rows only: a word most of a vault holds has a list as long as the vault.
+    #[test]
+    fn the_judged_notes_are_probed_by_row() {
+        let data = tempfile::tempdir().unwrap();
+        let idx = empty(&data);
+        let plan = plan_of(&idx, &among(&MINE, &[1, 2, 3]), "word");
+        assert!(
+            plan.starts_with("SEARCH notes USING INTEGER PRIMARY KEY"),
+            "{plan}"
+        );
+    }
+
+    /// What a search of a vault of any size reads to mark what a note overtakes: the declaring
+    /// notes through their index, and the notes a name can mean through the stem's or the id's.
+    #[test]
+    fn what_marks_are_read_from_is_looked_up_not_scanned() {
+        let data = tempfile::tempdir().unwrap();
+        let idx = empty(&data);
         let plan = |filter: &str, params: Vec<&str>| -> String {
             let sql = format!(
                 "EXPLAIN QUERY PLAN {}",
