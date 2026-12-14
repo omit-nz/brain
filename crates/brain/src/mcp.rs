@@ -2283,7 +2283,8 @@ mod tests {
 
 #[cfg(test)]
 mod past_tests {
-    use std::sync::Barrier;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     use super::*;
 
@@ -2295,15 +2296,19 @@ mod past_tests {
 
     #[test]
     fn notes_and_past_sessions_run_at_the_same_time() {
-        let meet = Barrier::new(2);
+        let (find_tx, find_rx) = mpsc::channel();
+        let (past_tx, past_rx) = mpsc::channel();
+        let wait = Duration::from_secs(5);
         let (found, past) = run_search(
             true,
             || {
-                meet.wait();
+                find_tx.send(()).unwrap();
+                past_rx.recv_timeout(wait).expect("past must start");
                 Ok("notes")
             },
-            || {
-                meet.wait();
+            move || {
+                past_tx.send(()).unwrap();
+                find_rx.recv_timeout(wait).expect("find must overlap");
                 vec!["session".into()]
             },
         )
