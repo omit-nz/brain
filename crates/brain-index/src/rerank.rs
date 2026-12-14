@@ -795,8 +795,11 @@ mod tests {
         ));
         cell.set(Arc::clone(&slot)).ok();
         slot.swap(Arc::new(Broken(true)));
-        slot.score("q", &passages(&["a"])).unwrap();
-        assert_eq!(slot.backend(), "marked-3");
+        let scores = slot.score("q", &passages(&["a"])).unwrap();
+        assert_eq!(
+            (slot.backend().as_str(), scores),
+            ("marked-3", vec![Some(3.0)])
+        );
     }
 
     /// A call that began on the failed reranker leaves a newer one swapped in meanwhile alone.

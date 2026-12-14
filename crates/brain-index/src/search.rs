@@ -226,10 +226,7 @@ pub struct Scores {
 impl Scores {
     /// Takes the memory out for a recheck, leaving an empty one to say if it is forgotten meanwhile.
     pub fn take(&mut self) -> Scores {
-        Scores {
-            forgotten: false,
-            ..std::mem::take(self)
-        }
+        std::mem::take(self)
     }
 
     /// Puts back what `take` took, unless `forget` came between.
@@ -849,6 +846,17 @@ mod tests {
         memory.forget();
         memory.restore(taken);
         assert_eq!(memory.held.len(), 0);
+        let mut taken = memory.take();
+        taken.ranked(&Numbered, "q", &docs).unwrap();
+        memory.restore(taken);
+        assert_eq!(memory.held.len(), 2);
+    }
+
+    #[test]
+    fn a_forget_before_the_take_does_not_drop_what_was_taken() {
+        let docs = ["1", "2"].map(String::from);
+        let mut memory = Scores::default();
+        memory.forget();
         let mut taken = memory.take();
         taken.ranked(&Numbered, "q", &docs).unwrap();
         memory.restore(taken);
