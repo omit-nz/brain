@@ -84,6 +84,7 @@ pub fn parse(bytes: &[u8]) -> anyhow::Result<Vec<Conversation>> {
                 started: turns.first().map(|t| t.time),
                 updated: turns.last().map(|t| t.time),
                 messages,
+                unknown: Vec::new(),
             }
         })
         .collect())

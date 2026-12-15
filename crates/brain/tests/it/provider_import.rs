@@ -59,6 +59,30 @@ fn an_export_becomes_notes_and_a_second_run_changes_nothing() {
 }
 
 #[test]
+fn what_brain_does_not_know_is_named_in_the_summary() {
+    let h = Home::new();
+    h.init();
+    let src = tempfile::tempdir().unwrap();
+    let conversations = serde_json::json!([{
+        "uuid": "u", "name": "n", "created_at": "2026-01-01T00:00:00Z",
+        "chat_messages": [
+            {"uuid": "a", "sender": "human", "text": "hi"},
+            {"uuid": "b", "sender": "assistant", "text": "yo",
+             "content": [{"type": "hologram"}]}
+        ]
+    }]);
+    let zip = zip_of(
+        src.path(),
+        &[("conversations.json", conversations.to_string())],
+    );
+    let out = h.run(&["import", "claude", zip.to_str().unwrap()]);
+    assert!(
+        out.contains("kinds brain does not know: block hologram (1)"),
+        "{out}"
+    );
+}
+
+#[test]
 fn pasted_memories_become_one_note() {
     let h = Home::new();
     h.init();

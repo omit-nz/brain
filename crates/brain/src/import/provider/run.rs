@@ -21,6 +21,8 @@ pub struct Made {
     pub notes: Vec<Rendered>,
     pub conversations: usize,
     pub unread: usize,
+    /// What the export held that brain does not know, with how many times.
+    pub unknown: BTreeMap<String, usize>,
 }
 
 /// Every note an export and a pasted memory file make, with how many conversations the export
@@ -34,6 +36,7 @@ pub fn notes(
     let mut out = Vec::new();
     let mut count = 0;
     let mut unread = 0;
+    let mut unknown: BTreeMap<String, usize> = BTreeMap::new();
     if let Some(file) = file {
         let mut by_id: BTreeMap<String, Conversation> = BTreeMap::new();
         let export = parse_export(provider, file)?;
@@ -54,6 +57,9 @@ pub fn notes(
         }
         unread = export.unread;
         count = by_id.len();
+        for k in by_id.values().flat_map(|c| &c.unknown) {
+            *unknown.entry(k.clone()).or_default() += 1;
+        }
         for c in by_id.values() {
             out.extend(conversation(provider, c, me)?);
         }
@@ -77,6 +83,7 @@ pub fn notes(
         notes: out,
         conversations: count,
         unread,
+        unknown,
     })
 }
 
@@ -93,6 +100,17 @@ pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
         lines.push(format!(
             "{} not read: their titles are not in a form brain knows",
             plural(made.unread, "Gemini record")
+        ));
+    }
+    if !made.unknown.is_empty() {
+        let kinds: Vec<String> = made
+            .unknown
+            .iter()
+            .map(|(k, n)| format!("{k} ({n})"))
+            .collect();
+        lines.push(format!(
+            "left out, kinds brain does not know: {}",
+            kinds.join(", ")
         ));
     }
     for (heading, list) in [
