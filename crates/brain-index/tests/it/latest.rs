@@ -822,6 +822,21 @@ fn a_final_sigma_name_finds_a_plain_sigma_note() {
     assert_eq!(hit(&found, "οδοσ.md").overtaken_by.as_deref(), Some("b.md"));
 }
 
+/// Two notes whose names differ only in the final sigma are one name to a declaration, so it
+/// marks neither.
+#[test]
+fn two_notes_differing_only_in_the_final_sigma_answer_to_neither() {
+    let f = Fixture::new();
+    // In two folders: a case-insensitive disk holds one file for the two.
+    f.put("one/οδος.md", "quince\n");
+    f.put("two/οδοσ.md", "quince\n");
+    f.put("b.md", "---\nsupersedes: οδος.md\n---\npear\n");
+    let found = words(&f, "quince");
+    for path in ["one/οδος.md", "two/οδοσ.md"] {
+        assert_eq!(hit(&found, path).overtaken_by, None, "{path}");
+    }
+}
+
 /// A name typed with a plain sigma at the end still finds the note whose file name ends in a
 /// final one, as the other way round does.
 #[test]

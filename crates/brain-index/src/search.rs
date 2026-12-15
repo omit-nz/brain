@@ -962,7 +962,10 @@ mod tests {
         let idx = empty(&data);
         for config in [&MINE, &SHARED] {
             let plan = plan_of(&idx, &among(config, &[1, 2, 3]), "word");
-            assert!(plan.starts_with("SEARCH "), "{plan}");
+            // The notes are looked up first, the word's list then read at their rows.
+            let at = |what: &str| plan.lines().position(|l| l.contains(what));
+            let (notes, words) = (at("INTEGER PRIMARY KEY"), at("notes_fts"));
+            assert!(notes.is_some() && notes < words, "{plan}");
         }
     }
 
