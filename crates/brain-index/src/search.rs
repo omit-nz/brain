@@ -189,6 +189,9 @@ fn holds_alone(every: &str, title: &str, body: &str) -> anyhow::Result<bool> {
     Held::new_note(title, body)?.matches(every)
 }
 
+#[cfg(test)]
+thread_local!(pub(crate) static BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
 /// One text held in a table of its own, asked again and again whether it holds some words as the
 /// index reads words.
 pub(crate) struct Held(rusqlite::Connection);
@@ -199,6 +202,8 @@ impl Held {
     }
 
     fn new_note(title: &str, body: &str) -> anyhow::Result<Held> {
+        #[cfg(test)]
+        BUILT.with(|n| n.set(n.get() + 1));
         let alone = crate::db::open_memory()?;
         alone.execute_batch(&format!(
             "CREATE VIRTUAL TABLE note USING fts5(title, body, tokenize = '{TOKENIZE}')"

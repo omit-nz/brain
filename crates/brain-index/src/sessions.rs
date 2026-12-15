@@ -1777,3 +1777,37 @@ mod search_plan_tests {
         assert_eq!(held, [by_sess["s1"].1]);
     }
 }
+
+#[cfg(test)]
+mod folder_search_tests {
+    use super::*;
+
+    /// A search builds one table to hold the question, whatever number of folders it weighs.
+    #[test]
+    fn a_search_holds_the_question_once_however_many_folders_it_weighs() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db::open(
+            &dir.path().join(files::CACHE),
+            CACHE_SESSIONS_MIGRATIONS,
+            db::Durability::Normal,
+        )
+        .unwrap();
+        for i in 0..50 {
+            conn.execute(
+                "INSERT INTO session_exchanges(uuid, session, cwd, at, until, agent, text)
+                 VALUES (?1, ?1, ?2, 1, 1, 0, 'x')",
+                params![format!("s{i}"), format!("/work/folder-{i}")],
+            )
+            .unwrap();
+        }
+        let sessions = Sessions {
+            truth: Connection::open_in_memory().unwrap(),
+            conn,
+            data: dir.path().to_path_buf(),
+            now: Timestamp::UNIX_EPOCH,
+        };
+        let before = crate::search::BUILT.with(|n| n.get());
+        sessions.worked_in("who works on folder 7", None).unwrap();
+        assert_eq!(crate::search::BUILT.with(|n| n.get()) - before, 1);
+    }
+}
