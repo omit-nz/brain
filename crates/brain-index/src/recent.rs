@@ -129,6 +129,62 @@ impl Named {
     }
 }
 
+/// The lowercased file stem of `path`: what a wikilink names a note by.
+pub(crate) fn stem(path: &str) -> String {
+    Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+/// What a line of `supersedes` may name, the line itself first and then the link inside it: `[[x]]`,
+/// or the `[x]` the flow list parser leaves of an unquoted one.
+fn written_names(written: &str) -> impl Iterator<Item = &str> {
+    let line = written.trim();
+    let link = line
+        .strip_prefix('[')
+        .and_then(|l| l.strip_suffix(']'))
+        .map(|link| {
+            let link = link
+                .strip_prefix('[')
+                .and_then(|l| l.strip_suffix(']'))
+                .unwrap_or(link);
+            link.split(['|', '#']).next().unwrap_or_default().trim()
+        });
+    std::iter::once(line).chain(link)
+}
+
+/// The stems and the ids of the notes the declarations in `notes` can name: a name answers to a
+/// path, an id, a file name or a file stem, and each of those has one of these.
+pub(crate) fn named_by(notes: &[Named]) -> (Vec<String>, Vec<String>) {
+    let mut stems = HashSet::new();
+    let mut ids = HashSet::new();
+    let mut take = |name: &str| {
+        // A stem is lowercased as a whole name too, since Greek has a final sigma: the name is
+        // lowercased before its stem or after it, as it is looked up either way.
+        let lower = name.to_lowercase();
+        stems.insert(stem(name));
+        stems.insert(stem(&lower));
+        stems.insert(lower.clone());
+        if let Some(file) = Path::new(name).file_name() {
+            stems.insert(file.to_string_lossy().to_lowercase());
+        }
+        ids.insert(lower);
+    };
+    for n in notes {
+        n.corrects.iter().for_each(|c| take(c));
+        for name in n
+            .supersedes
+            .iter()
+            .flat_map(|s| s.lines())
+            .flat_map(written_names)
+        {
+            take(name);
+        }
+    }
+    (stems.into_iter().collect(), ids.into_iter().collect())
+}
+
 /// The note a name answers to: one that two notes answer to names neither.
 fn only(found: &[usize]) -> Option<usize> {
     match found {
@@ -159,17 +215,7 @@ pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
         let key = name.to_lowercase();
         only(exact.get(&key).or_else(|| files.get(&key))?)
     };
-    let superseded = |written: &str| {
-        named(written.trim()).or_else(|| {
-            // `[[x]]`, or the `[x]` the flow list parser leaves of an unquoted one.
-            let link = written.trim().strip_prefix('[')?.strip_suffix(']')?;
-            let link = link
-                .strip_prefix('[')
-                .and_then(|l| l.strip_suffix(']'))
-                .unwrap_or(link);
-            named(link.split(['|', '#']).next()?.trim())
-        })
-    };
+    let superseded = |written: &str| written_names(written).find_map(named);
     let mut declared: HashSet<(usize, usize)> = HashSet::new();
     for (over, n) in notes.iter().enumerate() {
         // A correction is by construction the later note, whatever the two dates say.

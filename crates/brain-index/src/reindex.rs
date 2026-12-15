@@ -1066,8 +1066,8 @@ fn index_row(
     let id: i64 = tx.query_row(
         "INSERT INTO main.notes(note, frontmatter_id, path, hash, size, mtime_ns, title, tags,
                                 kind, place, disclosure, owner, review, said, corrects,
-                                supersedes, text_hash, embedded)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                                supersedes, text_hash, stem, embedded)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?20,
                  EXISTS (SELECT 1 FROM main.vectors
                          WHERE model = ?18 AND recipe = ?19 AND text_hash = ?17))
          ON CONFLICT(note) DO UPDATE SET
@@ -1077,7 +1077,7 @@ fn index_row(
              place = excluded.place, disclosure = excluded.disclosure, owner = excluded.owner,
              review = excluded.review, said = excluded.said, corrects = excluded.corrects,
              supersedes = excluded.supersedes, text_hash = excluded.text_hash,
-             embedded = excluded.embedded
+             stem = excluded.stem, embedded = excluded.embedded
          RETURNING id",
         params![
             note.to_string(),
@@ -1099,6 +1099,7 @@ fn index_row(
             &text[..],
             model,
             RECIPE,
+            crate::recent::stem(path),
         ],
         |r| r.get(0),
     )?;
