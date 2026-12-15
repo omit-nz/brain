@@ -1123,7 +1123,7 @@ def bench_rooms_surface(
 
 
 def generate_exchanges(db_path: Path, count: int, seed: int) -> None:
-    """Write made-up past exchanges into the transcripts store the binary made."""
+    """Write made-up past exchanges into the sessions cache the binary made."""
     rng = random.Random(seed + count)
     newest = int(time.time() * 1000)
 
@@ -1144,7 +1144,7 @@ def generate_exchanges(db_path: Path, count: int, seed: int) -> None:
     try:
         with conn:
             conn.executemany(
-                "INSERT INTO exchanges(uuid, session, at, until, agent, text, title, typed) "
+                "INSERT INTO session_exchanges(uuid, session, at, until, agent, text, title, typed) "
                 "VALUES (?, ?, ?, ?, 0, ?, ?, 1)",
                 rows(),
             )
@@ -1193,7 +1193,7 @@ def bench_large_scale(brain_bin: str, notes: int, seed: int, limit_s: int) -> di
         if rc != 0:
             raise RuntimeError(f"brain transcripts on failed: {err.decode(errors='replace')}")
         data = bhome / "data"
-        generate_exchanges(data / "transcripts.db", exchanges, seed)
+        generate_exchanges(data / "cache.db", exchanges, seed)
         rc, _, _, _, out, err = run_timed_cmd([brain_bin, "status", "--json"], env)
         if rc != 0:
             raise RuntimeError(f"brain status failed: {err.decode(errors='replace')}")

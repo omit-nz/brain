@@ -63,7 +63,7 @@ if cmd == "init":
 
 if cmd == "index":
     data.mkdir(parents=True, exist_ok=True)
-    db_path = data / "index-2.db"
+    db_path = data / "cache.db"
     conn = sqlite3.connect(db_path)
     conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(title, body)")
     conn.commit()
@@ -72,23 +72,24 @@ if cmd == "index":
     sys.exit(0)
 
 if cmd == "transcripts":
-    conn = sqlite3.connect(data / "transcripts.db")
+    conn = sqlite3.connect(data / "cache.db")
     if args[1] == "on":
         conn.executescript(
-            "CREATE TABLE exchanges(id INTEGER PRIMARY KEY, uuid TEXT UNIQUE, session TEXT,"
-            " at INTEGER, until INTEGER, agent INTEGER, text TEXT, title TEXT, typed INTEGER);"
+            "CREATE TABLE session_exchanges(id INTEGER PRIMARY KEY, uuid TEXT NOT NULL UNIQUE,"
+            " session TEXT NOT NULL, cwd TEXT, branch TEXT, at INTEGER NOT NULL, until INTEGER NOT NULL,"
+            " agent INTEGER NOT NULL, text TEXT NOT NULL, title TEXT, typed INTEGER NOT NULL DEFAULT 0);"
         )
         conn.commit()
     elif "ORT_DYLIB_PATH" in os.environ:
         sys.exit("a large run must not hand brain a runtime")
     else:
-        print(conn.execute("SELECT count(*) FROM exchanges").fetchone()[0])
+        print(conn.execute("SELECT count(*) FROM session_exchanges").fetchone()[0])
     conn.close()
     sys.exit(0)
 
 if cmd == "status" and "--json" in args:
-    conn = sqlite3.connect(data / "transcripts.db")
-    held = conn.execute("SELECT count(*) FROM exchanges").fetchone()[0]
+    conn = sqlite3.connect(data / "cache.db")
+    held = conn.execute("SELECT count(*) FROM session_exchanges").fetchone()[0]
     conn.close()
     print(json.dumps({"sessions": {"exchanges": held}}))
     sys.exit(0)
@@ -145,7 +146,7 @@ if cmd == "listen":
 
 if cmd == "daemon":
     vault = pathlib.Path(cfg.read_text(encoding="utf-8").split('"')[1])
-    db_path = data / "index-2.db"
+    db_path = data / "cache.db"
     print("pass 1: 0 added, 0 changed, 0 moved, 0 removed, 0 skipped", file=sys.stderr, flush=True)
     seen = set()
     while True:
