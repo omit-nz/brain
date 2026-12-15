@@ -197,7 +197,7 @@ fn is_brains(found: &str, ours: &str) -> bool {
     match (split(found), split(ours)) {
         (Some((program, a)), Some((_, b))) if a == b => {
             matches!(
-                program.rsplit(['/', '\\']).next(),
+                program.rsplit(['/', '\\', ' ']).next(),
                 Some("brain" | "brain.exe")
             )
         }

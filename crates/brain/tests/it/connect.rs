@@ -859,6 +859,8 @@ fn connect_codex_keeps_a_command_that_is_not_brains_and_replaces_one_that_is() {
         "/home/\u{e9}mile/.local/bin/brain hook --door codex prompt",
         "BRAIN_HOME=/work/x '/opt/x/brain' hook --door codex prompt",
         "nice /opt/x/brain hook --door codex prompt",
+        "nice brain hook --door codex prompt",
+        "BRAIN_HOME=/work/x brain hook --door codex prompt",
     ];
     let mut list: Vec<Value> = theirs.iter().map(|t| json!({"hooks": [t]})).collect();
     list.extend(
