@@ -50,6 +50,11 @@ pub(crate) struct Daemon {
     stderr: Arc<Mutex<String>>,
 }
 
+/// Where ll-core would stage a runtime it fetched. It makes the folder before it asks for anything.
+fn ort_dir(h: &Home) -> PathBuf {
+    h.home.path().join("fetched-runtime")
+}
+
 impl Daemon {
     fn start(h: &Home) -> Daemon {
         Daemon::start_with(h, &[])
@@ -62,18 +67,19 @@ impl Daemon {
 
     pub(crate) fn start_with(h: &Home, env: &[(&str, &str)]) -> Daemon {
         crate::seed_models_for_runtime(h.home.path(), env);
-        let mut child = crate::confined(&crate::built(), h.user.path())
+        let mut cmd = crate::confined(&crate::built(), h.user.path());
+        // With no runtime to load a model in, the test embedder and its word-overlap reranker
+        // stand in, so no daemon test fetches the runtime or the model.
+        if !env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH") {
+            cmd.env("BRAIN_TEST_EMBEDDER", "1");
+        }
+        let mut child = cmd
             .arg("daemon")
             // A watch can be dead from the start, so a test that is not about the watcher
             // does not wait on it alone.
             .env("BRAIN_TEST_BACKSTOP_MS", "2000")
+            .env("LL_ORT_DIR", ort_dir(h))
             .env_remove("ORT_DYLIB_PATH")
-            // With no runtime to load a model in, the test embedder and its word-overlap reranker
-            // stand in, so no daemon test fetches the runtime or the model.
-            .envs(
-                (!env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH"))
-                    .then_some(("BRAIN_TEST_EMBEDDER", "1")),
-            )
             .envs(env.iter().copied())
             .env("BRAIN_HOME", h.home.path())
             .env_remove("LL_MODELS_DIR")
@@ -224,8 +230,7 @@ fn the_daemon_indexes_a_new_note() {
 }
 
 /// A daemon test that fetched the ONNX Runtime waited on the network inside its own 20 s limit.
-/// ll-core stages what it fetches under `.learning-loop` in the home folder, which it makes before
-/// it asks for anything.
+/// ll-core makes its runtime folder before it asks for anything, so the folder tells.
 #[test]
 fn a_daemon_started_by_a_test_fetches_nothing() {
     let h = Home::new();
@@ -233,7 +238,7 @@ fn a_daemon_started_by_a_test_fetches_nothing() {
     let d = Daemon::start(&h);
     d.wait_for_passes(1);
     assert!(
-        !h.user.path().join(".learning-loop").exists(),
+        !ort_dir(&h).exists(),
         "the daemon went for the ONNX Runtime:\n{}",
         d.stderr()
     );
