@@ -1,0 +1,308 @@
+//! The note a conversation or a memory list becomes. Pure: the text and the path depend on the
+//! input alone, never on the clock, the time zone or the machine.
+
+use std::path::PathBuf;
+
+use brain_note::{Frontmatter, Kind, Split};
+use sha2::{Digest, Sha256};
+
+use super::{Conversation, Provider, Who};
+
+/// Under the note size brain reads (2 MiB), with room for the head.
+const PART_BYTES: usize = 1_500_000;
+
+/// The line in a note's frontmatter that holds the hash of its body as brain wrote it. A note
+/// whose body no longer hashes to it was edited by the person and is left alone.
+pub(super) const MADE: &str = "import_hash";
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Rendered {
+    pub rel: PathBuf,
+    pub text: String,
+}
+
+pub(super) fn sha(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A note's id that the same provider id always gives, so a second import never gives a copy a
+/// new one and no index has to write into it.
+fn id_of(seed: &str) -> String {
+    let digest = Sha256::digest(seed.as_bytes());
+    let bytes: [u8; 16] = digest[..16].try_into().expect("sha256 is 32 bytes");
+    uuid::Builder::from_random_bytes(bytes)
+        .into_uuid()
+        .to_string()
+}
+
+/// A UTC day, so the same export reads the same on any machine.
+fn day(secs: i64) -> Option<String> {
+    let at = jiff::Timestamp::from_second(secs).ok()?;
+    Some(at.to_zoned(jiff::tz::TimeZone::UTC).date().to_string())
+}
+
+fn one_line(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        "Untitled".into()
+    } else {
+        line
+    }
+}
+
+fn note(id: &str, fields: &[(&str, &str)], me: &str, body: &str) -> anyhow::Result<String> {
+    let mut fm = Frontmatter::new_with("id", id, "\n").map_err(|_| anyhow::anyhow!("id"))?;
+    for (k, v) in fields {
+        fm.set(k, v).map_err(|_| anyhow::anyhow!("{k}"))?;
+    }
+    fm.set("visibility", "private")
+        .and_then(|()| fm.set("owner", me))
+        .and_then(|()| fm.set(MADE, &sha(body.as_bytes())))
+        .map_err(|_| anyhow::anyhow!("frontmatter"))?;
+    Ok(Split {
+        bom: false,
+        fm: Ok(Some(fm)),
+        body,
+    }
+    .render())
+}
+
+/// Cuts `text` into pieces of at most `max` bytes, at a line end when there is one.
+fn pieces(text: &str, max: usize) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while rest.len() > max {
+        let mut cut = max;
+        while !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        if let Some(nl) = rest[..cut].rfind('\n') {
+            cut = nl + 1;
+        }
+        out.push(&rest[..cut]);
+        rest = &rest[cut..];
+    }
+    out.push(rest);
+    out
+}
+
+/// The notes one conversation becomes: one, or several when it is longer than a note may be.
+pub fn conversation(
+    provider: Provider,
+    c: &Conversation,
+    me: &str,
+) -> anyhow::Result<Vec<Rendered>> {
+    conversation_in_parts(provider, c, me, PART_BYTES)
+}
+
+fn conversation_in_parts(
+    provider: Provider,
+    c: &Conversation,
+    me: &str,
+    max: usize,
+) -> anyhow::Result<Vec<Rendered>> {
+    let title = one_line(&c.title);
+    let seed = format!("{}\0{}", provider.slug(), c.id);
+    let digest = sha(seed.as_bytes());
+    let started = c.started.and_then(day);
+    let name = format!(
+        "{}-{}",
+        started.as_deref().unwrap_or("undated"),
+        &digest[..8]
+    );
+    let mut turns = String::new();
+    for m in &c.messages {
+        let who = match m.who {
+            Who::You => "You",
+            Who::Assistant => provider.assistant(),
+        };
+        turns.push_str(&format!("**{who}**\n\n{}\n\n", m.text.trim()));
+    }
+    let parts = pieces(&turns, max);
+    let count = parts.len();
+    parts
+        .into_iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let n = i + 1;
+            let shown = if count == 1 {
+                title.clone()
+            } else {
+                format!("{title} (part {n} of {count})")
+            };
+            let mut fields = vec![
+                ("title", shown.as_str()),
+                ("kind", Kind::History.as_str()),
+                ("source", provider.slug()),
+            ];
+            let updated = c.updated.and_then(day);
+            if let Some(d) = started.as_deref() {
+                fields.push(("date", d));
+            }
+            if let Some(d) = updated.as_deref() {
+                fields.push(("modified", d));
+            }
+            let body = format!("# {shown}\n\n{part}");
+            let (file, id) = if n == 1 {
+                (name.clone(), id_of(&seed))
+            } else {
+                (format!("{name}-{n}"), id_of(&format!("{seed}\0{n}")))
+            };
+            Ok(Rendered {
+                rel: PathBuf::from("ai-history")
+                    .join(provider.slug())
+                    .join(format!("{file}.md")),
+                text: note(&id, &fields, me, &body)?,
+            })
+        })
+        .collect()
+}
+
+/// The note for the memories and custom instructions a person copied from `provider`'s settings,
+/// as they pasted them.
+pub fn memory(provider: Provider, pasted: &str, me: &str) -> anyhow::Result<Rendered> {
+    let title = format!("{} memory and instructions", provider.assistant());
+    let body = format!(
+        "# {title}\n\nWhat {} keeps about this person, copied from its settings page.\n\n{}\n",
+        provider.assistant(),
+        pasted.trim()
+    );
+    let id = id_of(&format!("{}\0memory", provider.slug()));
+    Ok(Rendered {
+        rel: PathBuf::from("ai-history")
+            .join(provider.slug())
+            .join(format!("{}-memory.md", provider.slug())),
+        text: note(
+            &id,
+            &[
+                ("title", &title),
+                ("kind", Kind::Knowledge.as_str()),
+                ("source", provider.slug()),
+            ],
+            me,
+            &body,
+        )?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::import::provider::Message;
+
+    fn convo() -> Conversation {
+        Conversation {
+            id: "abc-123".into(),
+            title: "Trip\nplan".into(),
+            started: Some(1_767_225_600), // 2026-01-01 00:00:00 UTC
+            updated: Some(1_767_312_000),
+            messages: vec![
+                Message {
+                    who: Who::You,
+                    text: "where to?".into(),
+                },
+                Message {
+                    who: Who::Assistant,
+                    text: "Lisbon.".into(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_conversation_reads_the_same_every_time() {
+        let a = conversation(Provider::ChatGpt, &convo(), "robin").unwrap();
+        let b = conversation(Provider::ChatGpt, &convo(), "robin").unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 1);
+        let text = &a[0].text;
+        assert!(text.contains("title: Trip plan\n"), "{text}");
+        assert!(text.contains("date: 2026-01-01\n"), "{text}");
+        assert!(text.contains("modified: 2026-01-02\n"), "{text}");
+        assert!(text.contains("visibility: private\n"), "{text}");
+        assert!(
+            text.contains("**You**\n\nwhere to?\n\n**ChatGPT**\n\nLisbon.\n"),
+            "{text}"
+        );
+        assert!(brain_note::rel_key(&a[0].rel).starts_with("ai-history/chatgpt/2026-01-01-"));
+    }
+
+    #[test]
+    fn a_renamed_conversation_keeps_its_file_and_id() {
+        let mut renamed = convo();
+        renamed.title = "Other".into();
+        let a = conversation(Provider::Claude, &convo(), "robin").unwrap();
+        let b = conversation(Provider::Claude, &renamed, "robin").unwrap();
+        assert_eq!(a[0].rel, b[0].rel);
+        let id = |r: &Rendered| r.text.lines().nth(1).unwrap().to_string();
+        assert_eq!(id(&a[0]), id(&b[0]));
+    }
+
+    #[test]
+    fn two_providers_never_share_a_file_or_an_id() {
+        let a = conversation(Provider::ChatGpt, &convo(), "robin").unwrap();
+        let b = conversation(Provider::Claude, &convo(), "robin").unwrap();
+        assert_ne!(a[0].rel, b[0].rel);
+        assert_ne!(a[0].text.lines().nth(1), b[0].text.lines().nth(1));
+    }
+
+    #[test]
+    fn a_long_conversation_becomes_parts_that_each_fit_a_note() {
+        let mut c = convo();
+        c.messages = (0..40)
+            .map(|i| Message {
+                who: Who::You,
+                text: format!("line {i} {}", "x".repeat(100)),
+            })
+            .collect();
+        let parts = conversation_in_parts(Provider::ChatGpt, &c, "robin", 1000).unwrap();
+        assert!(parts.len() > 2);
+        let rels: std::collections::HashSet<_> = parts.iter().map(|p| &p.rel).collect();
+        assert_eq!(rels.len(), parts.len());
+        assert!(
+            parts[1]
+                .text
+                .contains(&format!("(part 2 of {})", parts.len()))
+        );
+        let all: String = parts.iter().map(|p| p.text.as_str()).collect();
+        for i in 0..40 {
+            assert!(all.contains(&format!("line {i} ")), "lost line {i}");
+        }
+    }
+
+    #[test]
+    fn a_cut_never_splits_a_character() {
+        let text = "é".repeat(10);
+        for part in pieces(&text, 5) {
+            assert!(part.chars().all(|c| c == 'é'));
+        }
+    }
+
+    #[test]
+    fn the_memory_note_carries_the_pasted_words_as_they_are() {
+        let m = memory(
+            Provider::ChatGpt,
+            "  likes short reports\n- uses NZ spelling\n",
+            "robin",
+        )
+        .unwrap();
+        assert_eq!(m.rel, PathBuf::from("ai-history/chatgpt/chatgpt-memory.md"));
+        assert!(
+            m.text.contains("likes short reports\n- uses NZ spelling\n"),
+            "{}",
+            m.text
+        );
+        assert_eq!(
+            m,
+            memory(
+                Provider::ChatGpt,
+                "  likes short reports\n- uses NZ spelling\n",
+                "robin"
+            )
+            .unwrap()
+        );
+    }
+}
