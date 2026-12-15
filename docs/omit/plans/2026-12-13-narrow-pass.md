@@ -17,7 +17,7 @@
 - No statement of the narrow path scans a notes table. Guard: test: `the_narrow_path_scans_no_table` (Task 3).
 - A narrow pass moves no timer and does not clear a pending miss. Guard: test: `a_narrow_save_moves_no_timer_and_keeps_a_miss` (Task 6).
 - No file of the person's is changed. Guard: the existing daemon test `the_daemon_writes_no_id_into_a_note`, unchanged.
-- Store migrations only add. The two indexes and the pending index are already on main (v0.10.0). Guard: `brain-repo-rules` `store_migrations_only_add`.
+- Store migrations only add. The two indexes and the pending index are already on main, in no tagged release yet (v0.10.0 predates them). Guard: `brain-repo-rules` `store_migrations_only_add`.
 
 ### Codebase care
 
@@ -86,7 +86,7 @@ none
 Main has `migrations/store/0004_narrow_indexes.sql` (`notes_here_path`, `notes_file`), `ORDER BY rowid` in `records()` and the fixture. Run the two named tests below against main; add nothing that already exists.
 
 **Files:**
-- Create: `crates/brain-index/migrations/store/NNNN_narrow_indexes.sql` (NNNN is the next free number at execution)
+- Exists on main: `crates/brain-index/migrations/store/0004_narrow_indexes.sql`
 - Modify: `crates/brain-index/src/store.rs` (`MIGRATIONS`)
 - Modify: `crates/brain-index/src/reindex.rs` (`records`)
 - Test: `crates/brain-index/tests/it/upgrade.rs`, `crates/brain-index/tests/it/store.rs`, `crates/brain-index/tests/fixtures/store/`
@@ -199,13 +199,13 @@ Main resets only when `embedded_for` changes and uses `notes_pending` (`embed.rs
 
 **Files:**
 - Modify: `crates/brain-index/src/embed.rs`, `crates/brain-index/src/db.rs` (`INDEX_MIGRATIONS`)
-- Create: `crates/brain-index/migrations/index2/0003_pending.sql`: `CREATE INDEX notes_pending ON notes(id) WHERE embedded = 0;`
+- Exists on main: `crates/brain-index/migrations/index2/0003_pending.sql`: `CREATE INDEX notes_pending ON notes(id) WHERE embedded = 0;`
 - Test: `crates/brain-index/tests/it/embed.rs`, and the applied list in `tests/it/store.rs`
 
 The reset of `embedded` runs only when `meta` key `embedded_for` differs from this model and `embed::RECIPE` (vector rows are never deleted, and `index_row` sets `embedded` by looking for one). The pending choice and count use the partial index.
 
 - [ ] Write the failing tests: `a_round_with_nothing_new_does_not_reset` (set one row `embedded = 1` with no vector after a round: the next round leaves it), `a_new_model_embeds_every_note_again` (stays green on old), `the_pending_statements_use_the_index` (the statements are the hidden consts the code runs; `EXPLAIN QUERY PLAN` of each names `notes_pending`).
-- [ ] An older brain meets a newer index, as CODING_STANDARDS asks. The v0.10.0 release already opens `cache.db` and `brain.db` with both migrations, so record one run of v0.10.0 over a folder this change has passed, and record what it says.
+- [ ] An older brain meets a newer index, as CODING_STANDARDS asks. v0.10.0 opens `store.db` and `index-2.db` and has neither migration, so it is no evidence: record one run of a build of `origin/main` before this change over a folder with both migrations applied, and record what it says.
 - [ ] Implement, run `scripts/test.sh`, commit `perf: an embedding round reads only what is pending`.
 
 ### Task 8: Measure and say

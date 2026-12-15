@@ -16,7 +16,7 @@ At 156k the daemon was sampled during 20 saves: nearly all busy time is `Index::
 
 ## Vision
 
-Serves 2 (never in the way: a save is searchable at once, at any vault size) and 4 (a save no longer waits on a pass over every note, which is the jump from in the way to out of it).  Keeps 6 (nothing deleted without a person's yes: the narrow pass cannot delete or purge anything) and 7 (search answers what it did: the narrow pass must produce the same rows as a full pass or decline; it bends 7 only in the two split cases named under "Where it can differ", which a later full pass does not heal). Keeps 5: no file is changed. Nothing for the person to do.
+Serves 2 (never in the way: a save is searchable at once, at any vault size) and 4 (a save no longer waits on a pass over every note, which is the jump from in the way to out of it). Keeps 6 (nothing deleted without a person's yes: the narrow pass cannot delete or purge anything) and 7 (search answers what it did: the narrow pass must produce the same rows as a full pass or decline; it bends 7 only in the two split cases named under "Where it can differ", which a later full pass does not heal). Keeps 5: no file is changed. Nothing for the person to do.
 
 ## The design
 
@@ -152,7 +152,7 @@ So the target is reachable. The long tail on empty notes is about as long as a r
 
 ## The migration
 
-The two indexes and the embedding round's partial index are already on main and in the v0.10.0 tag, so this work adds no migration. Store migrations only add, and an older brain that opens a store with them refuses it afterwards.
+The two indexes and the embedding round's partial index are already on main, in no tagged release yet (v0.10.0 predates them), so this work adds no migration and ships with the release that first carries them. Store migrations only add, and an older brain that opens a store with them refuses it afterwards.
 
 ## Tests
 
@@ -201,5 +201,7 @@ Two adversarial reads before any code. What they found is above, except:
 3. The two indexes ship in a release after the storage consolidation's first.
 
 ## Open question
+
+Cut at build time: the macOS and Windows old-file proofs, the id-copy warning line and the 200-path cap are open to cut if a spike at the real size shows the plain path is fast enough (the first spike read 70 and 82 ms without them). A rename then takes the full pass on every system, as on Linux today.
 
 A change the watcher misses is found within 10 minutes and no longer at the next save. Acceptable, or should the full pass's ceiling come down?
