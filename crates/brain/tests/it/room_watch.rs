@@ -423,6 +423,51 @@ fn a_copy_a_watch_printed_and_since_deleted_raises_no_slip() {
 }
 
 #[test]
+fn a_watch_given_one_kind_gives_the_posts_with_no_kind_or_an_unknown_one_only_if_it_is_ask() {
+    let h = home();
+    post(&h, "writer", "no kind");
+    put(
+        &h,
+        "20261126T080001Z-odd.md",
+        b"---\nid: a\nroom: squads\nauthor: w\nposted: 2026-11-26T08:00:01Z\ntitle: Odd\nkind: urgent\n---\nodd kind\n",
+    );
+    h.run(&[
+        "--now", T, "room", "post", "marker", "--as", "writer", "--kind", "status",
+    ]);
+    let status = once(&h, &["--as", "status-reader", "--kind", "status"]);
+    assert_eq!(status.len(), 1, "{status:?}");
+    assert!(status[0].contains(">marker</post>"), "{status:?}");
+    let asks = once(&h, &["--as", "ask-reader", "--kind", "ask"]);
+    let text = asks.join("\n");
+    assert!(
+        text.contains(">no kind</post>") && text.contains(">odd kind</post>"),
+        "{asks:?}"
+    );
+}
+
+#[test]
+fn an_ask_passed_over_for_its_kind_is_not_shown_and_leaves_no_unread_ask_record() {
+    let h = home();
+    h.run(&[
+        "--now",
+        T,
+        "room",
+        "post",
+        "For reader: routine",
+        "--as",
+        "writer",
+        "--kind",
+        "status",
+    ]);
+    post(&h, "writer", "marker");
+    let got = once(&h, &["--as", "reader", "--kind", "ask"]);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].contains(">marker</post>"), "{got:?}");
+    assert_eq!(asks_shown(&h), 0, "an ask never given was not shown");
+    assert_eq!(new_titles(&h, "reader").trim(), "nothing new in squads");
+}
+
+#[test]
 fn an_empty_post_is_read_again_once_written() {
     let h = home();
     let w = Watch::start(&h, &["--as", "reader"], &[]);

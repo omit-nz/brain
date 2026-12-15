@@ -953,3 +953,31 @@ fn an_unknown_kind_is_refused_at_post_and_read_as_an_ask() {
     let shown = room(&h, T, &["read"]);
     assert!(shown.contains("  w  Odd"), "{shown}");
 }
+
+#[test]
+fn the_copy_of_an_ask_carries_its_kind() {
+    let h = home();
+    reads(&h, "lane-bo", "ana", "2026-12-03T04:44:29Z");
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    let out = room(
+        &h,
+        ASKED,
+        &[
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo [c4e2a9]",
+            ASK,
+            "--kind",
+            "red",
+        ],
+    );
+    assert!(out.contains("copied to lane-ana"), "{out}");
+    let copy = in_room(&h, "lane-ana")
+        .into_iter()
+        .map(|f| read(&h, &format!("rooms/lane-ana/{f}")))
+        .find(|t| t.contains("\ncopy_of: "))
+        .expect("no copy");
+    assert!(copy.contains("\nkind: red\n"), "{copy}");
+}
