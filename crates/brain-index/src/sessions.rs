@@ -199,6 +199,30 @@ pub struct Sessions {
     now: Timestamp,
 }
 
+/// Ranks the top `JUDGED` exchange ids first without carrying full text through the sort, then
+/// joins `session_exchanges` and looks up each session's fallback title only for those cut rows.
+const SEARCH_SQL: &str = "WITH top AS MATERIALIZED (
+     SELECT e.id, bm25(session_exchanges_fts) AS r, e.at
+     FROM session_exchanges_fts
+     JOIN session_exchanges e ON e.id = session_exchanges_fts.rowid
+     WHERE session_exchanges_fts MATCH ?1 AND e.session IS NOT ?3
+     ORDER BY r, e.at DESC LIMIT ?2
+ )
+ SELECT e.session, e.cwd,
+        ifnull(t.title, (SELECT f.title FROM session_exchanges f
+                         WHERE f.session = e.session AND f.title IS NOT NULL
+                         ORDER BY f.at LIMIT 1)),
+        e.at, e.agent, e.text, e.id
+ FROM top
+ JOIN session_exchanges e ON e.id = top.id
+ LEFT JOIN session_titles t ON t.session = e.session
+ ORDER BY top.r, top.at DESC";
+
+/// Checks only the judged exchanges for holding every topic word, using FTS5 rowid lookup.
+const HOLDING_SQL: &str = "SELECT rowid FROM session_exchanges_fts
+ WHERE session_exchanges_fts MATCH ?1
+   AND rowid IN (SELECT value FROM json_each(?2))";
+
 impl Sessions {
     /// The store in `data`, which only a writer's start makes: before that it is
     /// `crate::store::Updating`. Opened by another `version` of brain, whose rule may know more keys, it
@@ -499,19 +523,7 @@ impl Sessions {
         if words.is_empty() {
             return Ok(Vec::new());
         }
-        let mut st = self.conn.prepare(
-            // A session nobody named is titled by the first question still held.
-            "SELECT e.session, e.cwd,
-                    ifnull(t.title, (SELECT f.title FROM session_exchanges f
-                                     WHERE f.session = e.session AND f.title IS NOT NULL
-                                     ORDER BY f.at LIMIT 1)),
-                    e.at, e.agent, e.text, e.id
-             FROM session_exchanges_fts
-             JOIN session_exchanges e ON e.id = session_exchanges_fts.rowid
-             LEFT JOIN session_titles t ON t.session = e.session
-             WHERE session_exchanges_fts MATCH ?1 AND e.session IS NOT ?3
-             ORDER BY bm25(session_exchanges_fts), e.at DESC LIMIT ?2",
-        )?;
+        let mut st = self.conn.prepare(SEARCH_SQL)?;
         let rows = st.query_map(params![words, JUDGED as i64, asking], |r| {
             Ok((
                 Hit {
@@ -544,11 +556,8 @@ impl Sessions {
             let holding = match every_word(query).filter(|_| is_topic(query)) {
                 Some(every) => self
                     .conn
-                    .prepare(
-                        "SELECT rowid FROM session_exchanges_fts
-                         WHERE session_exchanges_fts MATCH ?1",
-                    )?
-                    .query_map([every], |r| r.get(0))?
+                    .prepare(HOLDING_SQL)?
+                    .query_map(params![every, serde_json::to_string(&ids)?], |r| r.get(0))?
                     .collect::<Result<HashSet<i64>, _>>()?,
                 None => HashSet::new(),
             };
@@ -1577,4 +1586,103 @@ fn remove(conn: &Connection, prefix: &str, ids: &[i64]) -> rusqlite::Result<usiz
 fn clear_log(conn: &Connection) -> anyhow::Result<bool> {
     let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
     Ok(busy == 0)
+}
+
+#[cfg(test)]
+mod search_plan_tests {
+    use super::*;
+
+    fn explain(conn: &Connection, sql: &str, args: impl rusqlite::Params) -> String {
+        let mut st = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        st.query_map(args, |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn search_defers_title_fallback_past_the_cut_and_scopes_holding_to_judged_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db::open(
+            &dir.path().join(files::CACHE),
+            CACHE_SESSIONS_MIGRATIONS,
+            db::Durability::Normal,
+        )
+        .unwrap();
+        let search_plan = explain(
+            &conn,
+            SEARCH_SQL,
+            params!["\"glaze\"", JUDGED as i64, None::<&str>],
+        );
+        let cut = search_plan
+            .find("MATERIALIZE top")
+            .or_else(|| search_plan.find("CO-ROUTINE top"))
+            .unwrap_or_else(|| panic!("expected top CTE before fallback title:\n{search_plan}"));
+        let scan_top = search_plan
+            .find("SCAN top")
+            .unwrap_or_else(|| panic!("expected outer SCAN top:\n{search_plan}"));
+        let fallback = search_plan
+            .find("CORRELATED SCALAR SUBQUERY")
+            .unwrap_or_else(|| panic!("expected title fallback subquery:\n{search_plan}"));
+        assert!(cut < scan_top && scan_top < fallback, "{search_plan}");
+
+        let holding_plan = explain(&conn, HOLDING_SQL, params!["\"glaze\"", "[1,2]"]);
+        assert!(holding_plan.contains("json_each"), "{holding_plan}");
+        assert!(holding_plan.contains("0:=M1"), "{holding_plan}");
+    }
+
+    #[test]
+    fn cte_keeps_fallback_title_and_holding_returns_only_named_rowids() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db::open(
+            &dir.path().join(files::CACHE),
+            CACHE_SESSIONS_MIGRATIONS,
+            db::Durability::Normal,
+        )
+        .unwrap();
+        for (uuid, sess, at, text, title) in [
+            ("u1", "s1", 1000, "kiln shelf note", Some("first question")),
+            ("u2", "s1", 2000, "glaze recipe for kiln", Some("later")),
+            ("u3", "s2", 3000, "glaze glaze note", Some("from exchange")),
+            ("u4", "s3", 4000, "glaze asking session", Some("excluded")),
+        ] {
+            conn.execute(
+                "INSERT INTO session_exchanges(uuid, session, at, until, agent, text, title)
+                 VALUES (?1, ?2, ?3, ?3, 0, ?4, ?5)",
+                params![uuid, sess, at, text, title],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO session_titles(session, title, rank) VALUES ('s2', 'named title', 2)",
+            [],
+        )
+        .unwrap();
+        let mut st = conn.prepare(SEARCH_SQL).unwrap();
+        let rows: Vec<(String, Option<String>, i64)> = st
+            .query_map(params!["\"glaze\"", JUDGED as i64, Some("s3")], |r| {
+                Ok((r.get(0)?, r.get(2)?, r.get(6)?))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        // Explicit session_titles wins for s2; unnamed s1 takes its earliest exchange title.
+        let by_sess: std::collections::HashMap<_, _> = rows
+            .iter()
+            .map(|(s, t, id)| (s.as_str(), (t.as_deref(), *id)))
+            .collect();
+        assert_eq!(by_sess["s2"].0, Some("named title"));
+        assert_eq!(by_sess["s1"].0, Some("first question"));
+        let only_s1 = serde_json::to_string(&[by_sess["s1"].1]).unwrap();
+        let held: Vec<i64> = conn
+            .prepare(HOLDING_SQL)
+            .unwrap()
+            .query_map(params!["\"glaze\"", only_s1], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(held, [by_sess["s1"].1]);
+    }
 }
