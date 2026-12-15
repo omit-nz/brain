@@ -4,25 +4,30 @@
 
 use brain_note::{Entry, Frontmatter, Place, Skip, Split, Vault, rel_key};
 
+use std::path::Path;
+
 use super::{Source, Written};
 
-pub fn sources(src: &Vault, skipped: &mut Vec<(String, Skip)>) -> Vec<Source> {
+pub fn sources(src: &Vault, into: &Path, skipped: &mut Vec<(String, Skip)>) -> Vec<Source> {
     let mut out = Vec::new();
     for entry in src.walk() {
         match entry {
-            Entry::Skipped { rel, why } => skipped.push((format!("vault/{}", rel_key(&rel)), why)),
+            Entry::Skipped { rel, why } => {
+                skipped.push((format!("vault/{}", rel_key(&into.join(rel))), why));
+            }
             Entry::Note { rel, .. } => match src.read(&rel) {
                 Ok(raw) => out.push(Source {
                     modified: std::fs::metadata(src.root.join(&rel))
                         .and_then(|m| m.modified())
                         .ok(),
-                    key: format!("vault/{}", rel_key(&rel)),
-                    dst_rel: rel,
+                    key: format!("vault/{}", rel_key(&into.join(&rel))),
+                    dst_rel: into.join(&rel),
+                    src_rel: rel,
                     raw,
                     memory: false,
                     from: Some(src.root.clone()),
                 }),
-                Err(why) => skipped.push((format!("vault/{}", rel_key(&rel)), why)),
+                Err(why) => skipped.push((format!("vault/{}", rel_key(&into.join(&rel))), why)),
             },
         }
     }
@@ -52,9 +57,9 @@ pub fn to_note(s: &Source, w: &Written<'_>, prior_id: Option<&str>) -> anyhow::R
             adds.push(("id", prior_id.map_or_else(fresh, str::to_string)));
         }
         if !has("visibility") {
-            adds.push(("visibility", w.visibility(&s.dst_rel).into()));
+            adds.push(("visibility", w.visibility(&s.src_rel).into()));
         }
-        if w.layout.place(&s.dst_rel) != Place::Inbox && !has("owner") {
+        if w.layout.place(&s.src_rel) != Place::Inbox && !has("owner") {
             adds.push(("owner", w.me.to_string()));
         }
     }
