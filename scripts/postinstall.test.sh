@@ -1,0 +1,81 @@
+#!/bin/sh
+# Tests for pkg/scripts/postinstall: it links brain and puts ~/.local/bin on the PATH in
+# ~/.zprofile, once, and never fails the install. Each case runs it with a home of its own.
+# These live here and not in pkg/scripts/, which build-pkg.sh packs whole into brain.pkg.
+#
+# Usage: sh scripts/postinstall.test.sh
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+script="$here/../pkg/scripts/postinstall"
+failed=0
+marker='# added by brain.pkg'
+
+check() {
+  if [ "$2" = "$3" ]; then
+    echo "ok: $1"
+  else
+    echo "FAIL: $1 (wanted '$3', got '$2')" >&2
+    failed=1
+  fi
+}
+
+# Runs the script in a fresh home; leaves its exit code in $code and its stderr in $home/err.
+run() {
+  code=0
+  HOME="$home" sh "$script" 2>"$home/err" || code=$?
+}
+
+count() { grep -c -F "$marker" "$1" || true; }
+
+home=$(mktemp -d)
+run
+check "fresh home: exits 0" "$code" 0
+check "fresh home: one PATH line" "$(count "$home/.zprofile")" 1
+check "fresh home: brain is linked" "$(test -L "$home/.local/bin/brain" && echo yes)" yes
+rm -rf "$home"
+
+home=$(mktemp -d)
+printf 'alias ll="ls -l"' >"$home/.zprofile"
+run
+check "no trailing newline: exits 0" "$code" 0
+check "no trailing newline: the alias keeps its own line" "$(sed -n 1p "$home/.zprofile")" 'alias ll="ls -l"'
+check "no trailing newline: the PATH line is its own line" "$(sed -n 2p "$home/.zprofile" | grep -c -F "$marker")" 1
+rm -rf "$home"
+
+home=$(mktemp -d)
+run
+run
+check "second run: still one PATH line" "$(count "$home/.zprofile")" 1
+check "second run: exits 0" "$code" 0
+rm -rf "$home"
+
+home=$(mktemp -d)
+printf 'alias lb="ls ~/.local/bin"\n' >"$home/.zprofile"
+run
+check "an alias that mentions .local/bin: the PATH line is added" "$(count "$home/.zprofile")" 1
+rm -rf "$home"
+
+home=$(mktemp -d)
+# shellcheck disable=SC2016
+printf 'export PATH="$HOME/.local/bin:$PATH"\n' >"$home/.zprofile"
+run
+check "a PATH line the person wrote: nothing is added" "$(count "$home/.zprofile")" 0
+rm -rf "$home"
+
+home=$(mktemp -d)
+printf 'export FOO=1\n' >"$home/.zprofile"
+chmod 444 "$home/.zprofile"
+if [ "$(id -u)" -eq 0 ]; then
+  echo "skip: unwritable ~/.zprofile (root writes it anyway)"
+else
+  run
+  check "unwritable profile: exits 0" "$code" 0
+  check "unwritable profile: brain is still linked" "$(test -L "$home/.local/bin/brain" && echo yes)" yes
+  check "unwritable profile: says what to do" "$(grep -c 'add ~/.local/bin to PATH manually' "$home/err")" 1
+  check "unwritable profile: left as it was" "$(cat "$home/.zprofile")" 'export FOO=1'
+fi
+chmod 644 "$home/.zprofile"
+rm -rf "$home"
+
+exit "$failed"

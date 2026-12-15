@@ -93,6 +93,7 @@ jobs:
             exit 1
           fi
           installer -pkg "$RUNNER_TEMP/brain.pkg" -target CurrentUserHomeDirectory
+          grep -q 'added by brain.pkg' "$HOME/.zprofile"
           "$HOME/.local/bin/brain" --version
           test "$("$HOME/.local/bin/brain" install-dir)" = "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"
       # The release's signing script, against stub Apple tools; it needs macOS's packaging tools.
@@ -164,6 +165,7 @@ jobs:
       - run: bash scripts/release-notes.test.sh
       - run: bash scripts/release-key.test.sh
       - run: bash scripts/install.test.sh
+      - run: sh scripts/postinstall.test.sh
       - run: bash scripts/fetch-ort.test.sh
       - run: bash scripts/ci-queue.test.sh
       - run: bash scripts/upgrade-check.test.sh
