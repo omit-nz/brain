@@ -751,6 +751,7 @@ def bench_daemon_surface(
     incr_trials: int,
     burst_notes: int,
     burst_wait_s: float = 3.5,
+    save_wait_s: float = 15.0,
 ) -> dict[str, Any]:
     tmp, vault, bhome, _, env = isolated_workspace(f"brain-perf-daemon-{num_notes}-")
     daemon_proc = None
@@ -818,7 +819,7 @@ def bench_daemon_surface(
                     encoding="utf-8",
                 )
                 found_ns = None
-                poll_end = time.perf_counter() + 15.0
+                poll_end = time.perf_counter() + save_wait_s
                 while time.perf_counter() < poll_end:
                     conn = None
                     try:
@@ -837,7 +838,12 @@ def bench_daemon_surface(
                             conn.close()
                     time.sleep(0.015)
                 if found_ns is None:
-                    raise TimeoutError(f"daemon did not index incremental note {sentinel} within 15s")
+                    # The workspace is removed on the way out, and the log with it.
+                    log_tail = daemon_log.read_text(errors="replace")[-4000:]
+                    raise TimeoutError(
+                        f"daemon did not index incremental note {sentinel} within {save_wait_s}s "
+                        f"(exit {daemon_proc.poll()}): {log_tail}"
+                    )
                 save_to_searchable.append((found_ns - t_write) / 1e6)
                 time.sleep(0.6)
 

@@ -36,6 +36,7 @@ Three steps. You need a Mac with Apple silicon.
 1. Download `brain.pkg` from the [releases page](https://github.com/omit-nz/brain/releases) and open it. macOS names the signer as Robin Lange (team 5BCNYRT23U), the Apple developer account omit releases under.
 2. Connect Claude. Today that is one line typed in a terminal.
    - Claude Code: `brain connect claude-code`, then start a new session.
+   - Antigravity: from the next release, `brain connect antigravity`, then start a new conversation.
    - Claude Desktop: `brain setup`, then open `brain-<version>.mcpb` from the same releases page.
 3. In Claude Code, Claude asks in that new session whether to set brain up, and what it may read. Say yes.
 

@@ -120,7 +120,7 @@ fn status_names_a_set_aside_prompt_state() {
     h.run(&[
         "init",
         "--me",
-        "robin",
+        "riley",
         "--vault",
         other.path().to_str().unwrap(),
     ]);
@@ -334,7 +334,7 @@ fn an_install_that_never_ran_setup_is_offered_it_beside_the_brief() {
     let h = Home::new();
     h.init_without_setup();
     h.usage("send = false");
-    h.put("due.md", "---\nowner: robin\nreview: 2020-01-01\n---\nx\n");
+    h.put("due.md", "---\nowner: riley\nreview: 2020-01-01\n---\nx\n");
     h.run(&["index"]);
     let said = started(&h);
     assert!(said.contains("<brain-notes>"), "{said}");

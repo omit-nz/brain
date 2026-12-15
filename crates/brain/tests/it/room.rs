@@ -70,7 +70,14 @@ fn a_post_lands_in_its_room_named_by_time_and_title() {
     let out = room(
         &h,
         T,
-        &["post", "Ship it", "--title", "Release go", "--as", "chief"],
+        &[
+            "post",
+            "Ship it",
+            "--title",
+            "Release go",
+            "--as",
+            "manager",
+        ],
     );
     assert_eq!(out.trim(), "rooms/squads/20261126T080000Z-release-go.md");
     assert!(
@@ -87,7 +94,14 @@ fn a_post_has_the_frontmatter_of_a_message() {
     let rel = room(
         &h,
         T,
-        &["post", "Ship it", "--title", "Release go", "--as", "chief"],
+        &[
+            "post",
+            "Ship it",
+            "--title",
+            "Release go",
+            "--as",
+            "manager",
+        ],
     );
     let text = read(&h, rel.trim());
     let (fm, body) = text
@@ -101,7 +115,7 @@ fn a_post_has_the_frontmatter_of_a_message() {
         &lines[1..],
         [
             "room: squads",
-            "author: chief",
+            "author: manager",
             "posted: 2026-11-26T08:00:00Z",
             "title: Release go",
             "visibility: private",
@@ -116,7 +130,7 @@ fn a_post_has_the_frontmatter_of_a_message() {
         "rooms/squads/20261126T080000Z-first-line-here.md"
     );
     let text = read(&h, rel.trim());
-    assert!(text.contains("\nauthor: robin\n"), "{text}");
+    assert!(text.contains("\nauthor: riley\n"), "{text}");
     assert!(text.contains("\ntitle: First line here\n"), "{text}");
     assert!(
         !text.contains("owner:") && !text.contains("review:"),
@@ -247,20 +261,27 @@ fn read_shows_the_last_posts_newest_last_and_marks_none_seen() {
         room(
             &h,
             &format!("2026-11-26T08:00:0{i}Z"),
-            &["post", &format!("{t} body"), "--title", t, "--as", "chief"],
+            &[
+                "post",
+                &format!("{t} body"),
+                "--title",
+                t,
+                "--as",
+                "manager",
+            ],
         );
     }
     let out = room(&h, T, &["read", "--last", "2"]);
     assert_eq!(titles(&out), ["B", "C"], "{out}");
     assert!(
-        out.contains("2026-11-26T08:00:01Z  chief  B\n    B body\n"),
+        out.contains("2026-11-26T08:00:01Z  manager  B\n    B body\n"),
         "{out}"
     );
     assert!(out.contains("1 older not shown"), "{out}");
     let all = room(&h, T, &["read"]);
     assert_eq!(titles(&all), ["A", "B", "C"], "{all}");
     // Reading is not being shown: `new` still has all three for a reader.
-    let new = room(&h, T, &["new", "--as", "chief"]);
+    let new = room(&h, T, &["new", "--as", "manager"]);
     assert_eq!(titles(&new), ["A", "B", "C"], "{new}");
     assert_eq!(
         room(&h, T, &["read", "--room", "ops"]).trim(),
@@ -273,25 +294,29 @@ fn read_shows_the_last_posts_newest_last_and_marks_none_seen() {
 #[test]
 fn new_shows_each_post_once_per_reader() {
     let h = home();
-    room(&h, T, &["post", "a body", "--title", "A", "--as", "chief"]);
+    room(
+        &h,
+        T,
+        &["post", "a body", "--title", "A", "--as", "manager"],
+    );
     room(
         &h,
         "2026-11-26T08:00:01Z",
         &["post", "b body", "--title", "B"],
     );
-    let out = room(&h, T, &["new", "--as", "chief"]);
+    let out = room(&h, T, &["new", "--as", "manager"]);
     assert_eq!(titles(&out), ["A", "B"], "{out}");
     assert!(
-        out.contains("2026-11-26T08:00:00Z  chief  A\n    a body\n"),
+        out.contains("2026-11-26T08:00:00Z  manager  A\n    a body\n"),
         "{out}"
     );
-    assert!(out.contains("2026-11-26T08:00:01Z  robin  B\n"), "{out}");
+    assert!(out.contains("2026-11-26T08:00:01Z  riley  B\n"), "{out}");
     assert_eq!(
-        room(&h, T, &["new", "--as", "chief"]).trim(),
+        room(&h, T, &["new", "--as", "manager"]).trim(),
         "nothing new in squads"
     );
     room(&h, "2026-11-26T08:00:02Z", &["post", "c", "--title", "C"]);
-    assert_eq!(titles(&room(&h, T, &["new", "--as", "chief"])), ["C"]);
+    assert_eq!(titles(&room(&h, T, &["new", "--as", "manager"])), ["C"]);
     assert_eq!(
         titles(&room(&h, T, &["new", "--as", "coo"])),
         ["A", "B", "C"]
@@ -300,7 +325,7 @@ fn new_shows_each_post_once_per_reader() {
     assert_eq!(titles(&room(&h, T, &["new"])), ["A", "B", "C"]);
     // Another room is read apart.
     assert_eq!(
-        room(&h, T, &["new", "--room", "ops", "--as", "chief"]).trim(),
+        room(&h, T, &["new", "--room", "ops", "--as", "manager"]).trim(),
         "nothing new in ops"
     );
 }
@@ -309,9 +334,9 @@ fn new_shows_each_post_once_per_reader() {
 fn a_post_written_late_in_a_seen_second_is_still_new() {
     let h = home();
     room(&h, T, &["post", "z", "--title", "zeta"]);
-    assert_eq!(titles(&room(&h, T, &["new", "--as", "chief"])), ["zeta"]);
+    assert_eq!(titles(&room(&h, T, &["new", "--as", "manager"])), ["zeta"]);
     room(&h, T, &["post", "a", "--title", "alpha"]);
-    assert_eq!(titles(&room(&h, T, &["new", "--as", "chief"])), ["alpha"]);
+    assert_eq!(titles(&room(&h, T, &["new", "--as", "manager"])), ["alpha"]);
 }
 
 /// A post file put straight into the room, as another writer would leave it.
@@ -586,8 +611,8 @@ fn two_readers_of_one_name_at_once_see_each_post_once() {
             );
         }
         let outs: Vec<String> = std::thread::scope(|s| {
-            let a = s.spawn(|| room(&h, T, &["new", "--as", "chief"]));
-            let b = s.spawn(|| room(&h, T, &["new", "--as", "chief"]));
+            let a = s.spawn(|| room(&h, T, &["new", "--as", "manager"]));
+            let b = s.spawn(|| room(&h, T, &["new", "--as", "manager"]));
             [a.join().unwrap(), b.join().unwrap()].into()
         });
         let mut all: Vec<String> = outs.iter().flat_map(|o| titles(o)).collect();
@@ -670,13 +695,13 @@ fn a_reader_last_read_1h59_ago_gets_a_copy() {
 #[test]
 fn an_ask_for_the_person_is_never_copied_or_refused() {
     let h = home();
-    // The terminal reads as the person's own name, robin, three hours before.
+    // The terminal reads as the person's own name, riley, three hours before.
     room(
         &h,
         "2026-12-06T02:14:59Z",
-        &["post", "--room", "lane-robin", "--as", "x", "up"],
+        &["post", "--room", "lane-riley", "--as", "x", "up"],
     );
-    room(&h, "2026-12-06T02:14:59Z", &["new", "--room", "lane-robin"]);
+    room(&h, "2026-12-06T02:14:59Z", &["new", "--room", "lane-riley"]);
     let out = room(
         &h,
         ASKED,
@@ -686,11 +711,11 @@ fn an_ask_for_the_person_is_never_copied_or_refused() {
             "lane-bo",
             "--as",
             "bo",
-            "For robin: the export is in.",
+            "For riley: the export is in.",
         ],
     );
     assert!(!out.contains("copied"), "{out}");
-    assert_eq!(in_room(&h, "lane-robin").len(), 1);
+    assert_eq!(in_room(&h, "lane-riley").len(), 1);
 }
 
 #[test]
@@ -884,4 +909,77 @@ fn a_post_is_said_on_the_local_day() {
         let found = h.json(&["search", "--json", "--rooms", "hall rental bond"]);
         assert_eq!(found["hits"][0]["said"], day, "{tz}");
     }
+}
+
+#[test]
+fn a_post_with_a_kind_keeps_it_in_its_frontmatter_and_read_shows_it() {
+    let h = home();
+    let rel = room(&h, T, &["post", "all quiet", "--kind", "status"]);
+    assert!(
+        read(&h, rel.trim()).contains("\npost_kind: status\n"),
+        "{}",
+        read(&h, rel.trim())
+    );
+    // `kind` is a note's own key; a post's lives under another so no note reads it.
+    assert!(!read(&h, rel.trim()).contains("\nkind:"));
+    let plain = room(&h, T, &["post", "no kind given"]);
+    assert!(
+        !read(&h, plain.trim()).contains("post_kind:"),
+        "{}",
+        read(&h, plain.trim())
+    );
+    let shown = room(&h, T, &["read"]);
+    assert!(shown.contains("  [status]  all quiet"), "{shown}");
+    assert!(
+        shown.contains("  no kind given") && !shown.contains("[status]  no kind given"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn an_unknown_kind_is_refused_at_post_and_read_as_an_ask() {
+    let h = home();
+    let out = h
+        .brain()
+        .args(["room", "post", "x", "--kind", "urgent"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let dir = h.vault.path().join("rooms/squads");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("20261126T080000Z-odd.md"),
+        "---\nid: a\nroom: squads\nauthor: w\nposted: 2026-11-26T08:00:00Z\ntitle: Odd\npost_kind: urgent\n---\nbody\n",
+    )
+    .unwrap();
+    let shown = room(&h, T, &["read"]);
+    assert!(shown.contains("  w  Odd"), "{shown}");
+}
+
+#[test]
+fn the_copy_of_an_ask_carries_its_kind() {
+    let h = home();
+    reads(&h, "lane-bo", "ana", "2026-12-03T04:44:29Z");
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    let out = room(
+        &h,
+        ASKED,
+        &[
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo [c4e2a9]",
+            ASK,
+            "--kind",
+            "red",
+        ],
+    );
+    assert!(out.contains("copied to lane-ana"), "{out}");
+    let copy = in_room(&h, "lane-ana")
+        .into_iter()
+        .map(|f| read(&h, &format!("rooms/lane-ana/{f}")))
+        .find(|t| t.contains("\ncopy_of: "))
+        .expect("no copy");
+    assert!(copy.contains("\npost_kind: red\n"), "{copy}");
 }

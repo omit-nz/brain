@@ -125,11 +125,11 @@ fn a_post_in_a_followed_room_reaches_the_listener() {
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
-    post_in(&h, "squads", "chief", "first line\nsecond line");
+    post_in(&h, "squads", "manager", "first line\nsecond line");
     let line = l.next(BOUND).expect("the post reached the listener");
     assert!(line.starts_with("<post "), "{line}");
     assert!(line.contains("first line&#10;second line"), "{line}");
-    post_in(&h, "board", "chief", "not followed");
+    post_in(&h, "board", "manager", "not followed");
     assert_eq!(l.next(QUIET), None);
 }
 
@@ -138,7 +138,7 @@ fn a_follow_written_before_the_listener_starts_is_heard() {
     let h = home();
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "s1");
-    post_in(&h, "squads", "chief", "waiting already");
+    post_in(&h, "squads", "manager", "waiting already");
     let l = Listener::start(&h, Some("s1"), &[]);
     assert!(l.next(BOUND).unwrap().contains("waiting already"));
 }
@@ -151,7 +151,7 @@ fn a_follow_added_while_listening_is_heard() {
     follow(&h, "s1", "squads", "lane");
     // The follow is read on its file's event; a post made once it has had time to land is heard.
     std::thread::sleep(Duration::from_millis(500));
-    post_in(&h, "squads", "chief", "after the join");
+    post_in(&h, "squads", "manager", "after the join");
     let line = l.next(BOUND).expect("the new follow was heard");
     assert!(line.contains("after the join"), "{line}");
 }
@@ -162,10 +162,10 @@ fn a_room_held_by_another_session_is_skipped() {
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "other");
     let l = Listener::start(&h, Some("s1"), &[]);
-    post_in(&h, "squads", "chief", "for the other");
+    post_in(&h, "squads", "manager", "for the other");
     assert_eq!(l.next(QUIET), None);
     hold(&h, "squads", "lane", "s1");
-    post_in(&h, "squads", "chief", "for me again");
+    post_in(&h, "squads", "manager", "for me again");
     let line = l.next(BOUND).expect("a join of its own took the room back");
     assert!(
         line.contains("for the other") || line.contains("for me again"),
@@ -190,7 +190,7 @@ fn a_room_watch_started_later_takes_the_room() {
     let mut first = String::new();
     err.read_line(&mut first).unwrap();
     assert!(first.starts_with("watching "), "{first:?}");
-    post_in(&h, "squads", "chief", "to the newest");
+    post_in(&h, "squads", "manager", "to the newest");
     let mut out = BufReader::new(watch.stdout.take().unwrap());
     let mut got = String::new();
     out.read_line(&mut got).unwrap();
@@ -207,6 +207,13 @@ fn own_posts_are_not_pushed() {
     hold(&h, "squads", "lane", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
     post_in(&h, "squads", "lane", "my own");
+    // The listener prints a read's posts before it marks them, and reads one batch at a time:
+    // once a later batch is printed, the batch that held the reader's own post is marked.
+    for after in ["one", "two"] {
+        post_in(&h, "squads", "manager", after);
+        let line = l.next(BOUND).expect("the later post reached the listener");
+        assert!(line.contains(&format!(">{after}</post>")), "{line}");
+    }
     assert_eq!(l.next(QUIET), None);
     let new = h.run(&["room", "new", "--as", "lane"]);
     assert!(!new.contains("my own"), "{new}");
@@ -222,7 +229,7 @@ fn an_unknown_follow_kind_is_skipped() {
     );
     hold(&h, "squads", "lane", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
-    post_in(&h, "squads", "chief", "still heard");
+    post_in(&h, "squads", "manager", "still heard");
     assert!(l.next(BOUND).unwrap().contains("still heard"));
 }
 
@@ -234,7 +241,7 @@ fn a_follows_file_that_does_not_parse_is_heard_once_fixed() {
     fs::write(dir.join("s1.json"), r#"[{"kind":"room""#).unwrap();
     hold(&h, "squads", "lane", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
-    post_in(&h, "squads", "chief", "too early");
+    post_in(&h, "squads", "manager", "too early");
     assert_eq!(l.next(QUIET), None);
     follow(&h, "s1", "squads", "lane");
     let line = l.next(BOUND).expect("the fixed file was read");
@@ -248,17 +255,17 @@ fn two_follows_under_two_names_each_keep_their_own_rules() {
         &h,
         "s1",
         json!([
-            {"kind": "room", "room": "chief-inbox", "as": "chief of staff", "named": false},
-            {"kind": "room", "room": "squads", "as": "cos", "named": false},
+            {"kind": "room", "room": "front-desk", "as": "office manager", "named": false},
+            {"kind": "room", "room": "squads", "as": "om", "named": false},
         ]),
     );
-    hold(&h, "chief-inbox", "chief of staff", "s1");
-    hold(&h, "squads", "cos", "s1");
+    hold(&h, "front-desk", "office manager", "s1");
+    hold(&h, "squads", "om", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
-    post_in(&h, "squads", "cos", "own in squads");
-    post_in(&h, "chief-inbox", "cos", "to the chief");
-    let line = l.next(BOUND).expect("the chief-inbox post");
-    assert!(line.contains("to the chief"), "{line}");
+    post_in(&h, "squads", "om", "own in squads");
+    post_in(&h, "front-desk", "om", "to the manager");
+    let line = l.next(BOUND).expect("the front-desk post");
+    assert!(line.contains("to the manager"), "{line}");
     assert_eq!(l.next(QUIET), None);
 }
 
@@ -268,14 +275,14 @@ fn a_followed_room_made_after_the_listener_starts_is_heard() {
     follow(&h, "s1", "fresh", "lane");
     hold(&h, "fresh", "lane", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
-    post_in(&h, "fresh", "chief", "first ever");
+    post_in(&h, "fresh", "manager", "first ever");
     assert!(l.next(BOUND).unwrap().contains("first ever"));
 }
 
 #[test]
 fn a_quiet_followed_room_still_counts_as_read() {
     let h = home();
-    post_in(&h, "squads", "chief", "make the room");
+    post_in(&h, "squads", "manager", "make the room");
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "s1");
     let l = Listener::start(&h, Some("s1"), &[("BRAIN_TEST_REREAD_MS", "1500")]);
@@ -322,7 +329,7 @@ fn no_session_id_prints_nothing() {
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "s1");
     let l = Listener::start(&h, None, &[]);
-    post_in(&h, "squads", "chief", "nobody listens");
+    post_in(&h, "squads", "manager", "nobody listens");
     assert_eq!(l.next(QUIET), None);
     let (mut child, out) = unread(&h, None);
     drop(out);
@@ -338,7 +345,7 @@ fn a_second_listener_for_one_session_prints_nothing() {
     hold(&h, "squads", "lane", "s1");
     let first = Listener::start(&h, Some("s1"), &[]);
     let second = Listener::start(&h, Some("s1"), &[]);
-    post_in(&h, "squads", "chief", "once only");
+    post_in(&h, "squads", "manager", "once only");
     assert!(first.next(BOUND).unwrap().contains("once only"));
     assert_eq!(second.next(QUIET), None);
 }
@@ -385,7 +392,7 @@ fn room_join_with_a_live_listener_pushes() {
     assert!(!err, "{text}");
     assert!(text.ends_with(JOINED), "{text}");
     assert!(!text.contains("room watch"), "{text}");
-    post_in(&h, "squads", "chief", "pushed");
+    post_in(&h, "squads", "manager", "pushed");
     assert!(l.next(BOUND).unwrap().contains("pushed"));
 }
 
@@ -406,7 +413,7 @@ fn a_second_session_joining_takes_the_room() {
     assert!(!one.contains(TOOK), "{one}");
     let (two, _) = server(&h, "s2").text("room_join", json!({"room": "squads"}));
     assert!(two.ends_with(&format!("{JOINED}\n{TOOK}")), "{two}");
-    post_in(&h, "squads", "chief", "to the successor");
+    post_in(&h, "squads", "manager", "to the successor");
     assert!(second.next(BOUND).unwrap().contains("to the successor"));
     assert_eq!(first.next(QUIET), None);
 }
@@ -458,7 +465,7 @@ fn room_leave_stops_the_push() {
     let (left, _) = m.text("room_leave", json!({"room": "squads"}));
     assert_eq!(left, "Left squads.");
     std::thread::sleep(Duration::from_millis(500));
-    post_in(&h, "squads", "chief", "after leaving");
+    post_in(&h, "squads", "manager", "after leaving");
     assert_eq!(l.next(QUIET), None);
     let (again, _) = m.text("room_leave", json!({"room": "squads"}));
     assert_eq!(again, "This session was not following squads.");
@@ -468,7 +475,7 @@ fn room_leave_stops_the_push() {
 fn a_post_during_the_join_is_never_lost() {
     let h = home();
     let l = Listener::start(&h, Some("s1"), &[]);
-    post_in(&h, "squads", "chief", "just before");
+    post_in(&h, "squads", "manager", "just before");
     let (text, _) = server(&h, "s1").text("room_join", json!({"room": "squads"}));
     let pushed = l.next(QUIET).unwrap_or_default();
     assert!(
@@ -515,8 +522,8 @@ fn a_room_gone_bad_leaves_the_others_heard() {
     );
     hold(&h, "alpha", "lane", "s1");
     hold(&h, "beta", "lane", "s1");
-    post_in(&h, "alpha", "chief", "a");
-    post_in(&h, "beta", "chief", "b");
+    post_in(&h, "alpha", "manager", "a");
+    post_in(&h, "beta", "manager", "b");
     let l = Listener::start(&h, Some("s1"), &[]);
     assert!(l.next(BOUND).is_some());
     assert!(l.next(BOUND).is_some());
@@ -525,7 +532,7 @@ fn a_room_gone_bad_leaves_the_others_heard() {
     fs::remove_dir_all(&beta).unwrap();
     fs::write(&beta, "not a room").unwrap();
     std::thread::sleep(Duration::from_millis(500));
-    post_in(&h, "alpha", "chief", "still heard");
+    post_in(&h, "alpha", "manager", "still heard");
     let line = l.next(BOUND).expect("the good room was still heard");
     assert!(line.contains("still heard"), "{line}");
 }
@@ -560,7 +567,7 @@ fn a_session_that_never_joined_is_swept_and_a_live_one_kept() {
 #[test]
 fn a_refused_watch_leaves_the_room_to_its_holder() {
     let h = home();
-    post_in(&h, "other", "chief", "makes the rooms folder");
+    post_in(&h, "other", "manager", "makes the rooms folder");
     let away = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink(away.path(), vault_rooms(&h).join("squads")).unwrap();
     hold(&h, "squads", "lane", "s1");
@@ -579,7 +586,7 @@ fn a_refused_watch_leaves_the_room_to_its_holder() {
 fn a_refused_join_follows_nothing() {
     let h = home();
     let _l = Listener::start(&h, Some("s1"), &[]);
-    post_in(&h, "other", "chief", "makes the rooms folder");
+    post_in(&h, "other", "manager", "makes the rooms folder");
     let away = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink(away.path(), vault_rooms(&h).join("squads")).unwrap();
     let (text, err) = server(&h, "s1").text("room_join", json!({"room": "squads"}));
@@ -622,7 +629,7 @@ fn another_sessions_follows_wake_nothing() {
     let h = home();
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "s1");
-    post_in(&h, "squads", "chief", "first");
+    post_in(&h, "squads", "manager", "first");
     let l = Listener::start(&h, Some("s1"), &[]);
     assert!(l.next(BOUND).is_some());
     let read = watch_mark(&h, "squads", "lane").with_extension("read");
@@ -669,7 +676,7 @@ fn a_closed_reader_after_a_post_ends_the_listener() {
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "s1");
     let (mut child, out) = unread(&h, Some("s1"));
-    post_in(&h, "squads", "chief", "one");
+    post_in(&h, "squads", "manager", "one");
     let mut line = String::new();
     BufReader::new(out).read_line(&mut line).unwrap();
     assert!(line.contains("one"), "{line}");
@@ -707,7 +714,7 @@ fn a_read_inside_the_stamp_window_writes_no_stamp() {
     let l = Listener::start(&h, Some("s1"), &[]);
     // Once the listener has heard a post made after it started, what it was started with has
     // been taken in.
-    post_in(&h, "alpha", "chief", "probe");
+    post_in(&h, "alpha", "manager", "probe");
     assert!(
         l.next(BOUND)
             .expect("the probe was heard")
@@ -715,7 +722,7 @@ fn a_read_inside_the_stamp_window_writes_no_stamp() {
     );
     let beta_before = modified(&read_stamp(&h, "beta", "lane"));
     std::thread::sleep(Duration::from_millis(1100));
-    post_in(&h, "alpha", "chief", "only alpha");
+    post_in(&h, "alpha", "manager", "only alpha");
     let line = l.next(BOUND).expect("alpha was heard");
     assert!(line.contains("only alpha"), "{line}");
     assert_eq!(
@@ -735,7 +742,7 @@ fn a_burst_in_one_room_throttles_read_stamp_writes() {
     let (before, text) = (modified(&read), fs::read_to_string(&read).unwrap());
     std::thread::sleep(Duration::from_millis(1100));
     for i in 0..5 {
-        post_in(&h, "squads", "chief", &format!("burst {i}"));
+        post_in(&h, "squads", "manager", &format!("burst {i}"));
     }
     for _ in 0..5 {
         assert!(l.next(BOUND).is_some());
@@ -759,7 +766,7 @@ fn two_readers_following_one_room_both_hear_a_post() {
     hold(&h, "squads", "alpha", "s1");
     hold(&h, "squads", "beta", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
-    post_in(&h, "squads", "chief", "for both readers");
+    post_in(&h, "squads", "manager", "for both readers");
     for _ in 0..2 {
         let line = l.next(BOUND).expect("each reader heard the post");
         assert!(line.contains("for both readers"), "{line}");
@@ -773,7 +780,7 @@ fn two_readers_following_one_room_both_hear_a_post() {
 #[test]
 fn a_new_room_created_after_startup_is_heard_alongside_existing_rooms() {
     let h = home();
-    post_in(&h, "alpha", "chief", "seed");
+    post_in(&h, "alpha", "manager", "seed");
     follows(
         &h,
         "s1",
@@ -786,7 +793,7 @@ fn a_new_room_created_after_startup_is_heard_alongside_existing_rooms() {
     hold(&h, "beta", "lane", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
     assert!(l.next(BOUND).unwrap().contains("seed"));
-    post_in(&h, "beta", "chief", "fresh sibling");
+    post_in(&h, "beta", "manager", "fresh sibling");
     let line = l.next(BOUND).expect("the new room was heard");
     assert!(line.contains("fresh sibling"), "{line}");
 }
@@ -795,7 +802,7 @@ fn a_new_room_created_after_startup_is_heard_alongside_existing_rooms() {
 #[test]
 fn a_linked_room_beside_a_normal_room_is_refused_without_breaking_the_normal_room() {
     let h = home();
-    post_in(&h, "alpha", "chief", "first");
+    post_in(&h, "alpha", "manager", "first");
     let away = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink(away.path(), vault_rooms(&h).join("evil")).unwrap();
     follows(
@@ -813,7 +820,7 @@ fn a_linked_room_beside_a_normal_room_is_refused_without_breaking_the_normal_roo
     assert!(l.said.contains("not hearing evil"), "{:?}", l.said);
     fs::write(away.path().join("20260101T000000Z-x.md"), "not heard").unwrap();
     assert_eq!(l.next(QUIET), None);
-    post_in(&h, "alpha", "chief", "alpha still works");
+    post_in(&h, "alpha", "manager", "alpha still works");
     let line = l.next(BOUND).expect("the normal room was still heard");
     assert!(line.contains("alpha still works"), "{line}");
 }
@@ -831,15 +838,15 @@ fn recreating_rooms_folder_with_multiple_follows_resumes_all_rooms() {
     );
     hold(&h, "alpha", "lane", "s1");
     hold(&h, "beta", "lane", "s1");
-    post_in(&h, "alpha", "chief", "alpha before");
-    post_in(&h, "beta", "chief", "beta before");
+    post_in(&h, "alpha", "manager", "alpha before");
+    post_in(&h, "beta", "manager", "beta before");
     let l = Listener::start(&h, Some("s1"), &[]);
     assert!(l.next(BOUND).is_some());
     assert!(l.next(BOUND).is_some());
     fs::remove_dir_all(vault_rooms(&h)).unwrap();
     std::thread::sleep(Duration::from_millis(500));
-    post_in(&h, "beta", "chief", "beta after");
-    post_in(&h, "alpha", "chief", "alpha after");
+    post_in(&h, "beta", "manager", "beta after");
+    post_in(&h, "alpha", "manager", "alpha after");
     let heard = [
         l.next(BOUND).expect("the first room was heard"),
         l.next(BOUND).expect("the second room was heard"),
@@ -875,7 +882,7 @@ fn unsettled_room_settles_while_another_room_is_busy() {
         // Beta posts every 400 ms for seven seconds, so it is never quiet.
         s.spawn(|| {
             for i in 0..17 {
-                post_in(&h, "beta", "chief", &format!("busy {i}"));
+                post_in(&h, "beta", "manager", &format!("busy {i}"));
                 std::thread::sleep(Duration::from_millis(400));
             }
         });
@@ -924,7 +931,7 @@ fn descriptors_of_a_listener_of(count: usize) -> usize {
     follows(&h, "s1", json!(all));
     for r in &rooms {
         hold(&h, r, "lane", "s1");
-        post_in(&h, r, "chief", "one");
+        post_in(&h, r, "manager", "one");
     }
     let l = Listener::start(&h, Some("s1"), &[]);
     // Each room's first read is done, and its descriptors closed, once its line is.
@@ -976,7 +983,7 @@ fn a_rooms_folder_made_after_startup_is_heard() {
         "the rooms folder is there already"
     );
     let l = Listener::start(&h, Some("s1"), &[]);
-    post_in(&h, "alpha", "chief", "first of the folder");
+    post_in(&h, "alpha", "manager", "first of the folder");
     let line = l.next(BOUND).expect("the post in the new folder was heard");
     assert!(line.contains("first of the folder"), "{line}");
 }

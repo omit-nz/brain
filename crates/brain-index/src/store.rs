@@ -35,8 +35,25 @@ pub const MOVED: &str = "moved";
 pub const DOUBT: &str = "doubt";
 /// The notice that brain lost its record of hours and brought it back from a copy or anew.
 pub const HOURS_RESTORED: &str = "hours_restored";
+/// The notice that the upgrade could not read a file of an earlier release and set it aside.
+pub const LEGACY_UNREADABLE: &str = "legacy_unreadable";
+/// The notice that an earlier release ran again after the upgrade, and what it wrote was kept
+/// out of brain's record.
+pub const LEGACY_WRITTEN: &str = "legacy_written";
+/// The notice that not all that keeps things from being read or recorded could be had from a
+/// record brain lost or could not read. Nobody is recorded while it is there, until the person
+/// answers it.
+pub const FENCE_LOSS: &str = "fence_loss";
 /// Every notice there is, in the order a door says them.
-pub const NOTICES: [&str; 4] = [SILENT_SHARED, MOVED, DOUBT, HOURS_RESTORED];
+pub const NOTICES: [&str; 7] = [
+    SILENT_SHARED,
+    MOVED,
+    DOUBT,
+    HOURS_RESTORED,
+    LEGACY_UNREADABLE,
+    LEGACY_WRITTEN,
+    FENCE_LOSS,
+];
 
 /// A place a notice is said, once at each.
 #[derive(Debug, Clone, Copy)]
@@ -59,6 +76,25 @@ pub(crate) fn said_key(kind: &str, door: Door) -> String {
     format!("{}.said.{door}", notice_key(kind))
 }
 
+/// Forgets that either door said the notice `kind`, so each says it again.
+pub(crate) fn unsay(conn: &Connection, kind: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM meta WHERE key IN (?1, ?2)",
+        [Door::Status, Door::Session].map(|door| said_key(kind, door)),
+    )?;
+    Ok(())
+}
+
+/// Leaves the notice `kind` to be said once at each door, whatever was said of it before.
+pub(crate) fn raise_anew(conn: &Connection, kind: &str, text: &str) -> rusqlite::Result<()> {
+    unsay(conn, kind)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)",
+        [&notice_key(kind), text],
+    )?;
+    Ok(())
+}
+
 pub const MIGRATIONS: &db::Migrations = &db::Migrations {
     namespace: "store",
     steps: &[
@@ -74,8 +110,54 @@ pub const MIGRATIONS: &db::Migrations = &db::Migrations {
             "0003_people",
             include_str!("../migrations/store/0003_people.sql"),
         ),
+        (
+            "0004_narrow_indexes",
+            include_str!("../migrations/store/0004_narrow_indexes.sql"),
+        ),
     ],
 };
+
+/// The steps of brain 0.9.0's own store: the first of `MIGRATIONS`, which a copy of one is
+/// brought up to before it is folded.
+pub const LEGACY_STORE_MIGRATIONS: &db::Migrations = &db::Migrations {
+    namespace: MIGRATIONS.namespace,
+    steps: MIGRATIONS.steps.split_at(3).0,
+};
+
+/// Whether the two partial indexes `ensure_due_indexes` builds are in `schema`: `main` on the
+/// store's own connection, `store` on an index connection that has it attached.
+pub(crate) fn due_indexes_present(conn: &Connection, schema: &str) -> rusqlite::Result<bool> {
+    debug_assert!(matches!(schema, "main" | "store"));
+    let count: i64 = conn.query_row(
+        &format!(
+            "SELECT count(*) FROM {schema}.sqlite_master \
+             WHERE type = 'index' AND name IN ('notes_review', 'notes_said')"
+        ),
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(count == 2)
+}
+
+/// Builds the partial indexes `due` and `written_since` search by, on the store's `notes`. They
+/// are not a migration: a release that has the store at its schema version keeps reading it, and a
+/// migration would lock it out. The names `notes_review` and `notes_said` are reserved outside
+/// the migrations. Best effort, from the one writer's start: a store that is busy, read-only or
+/// full is left without them, `brain status` says so, and the next start tries again.
+pub(crate) fn ensure_due_indexes(conn: &Connection) {
+    if due_indexes_present(conn, "main") == Ok(true) {
+        return;
+    }
+    let _ = conn.busy_timeout(Duration::from_millis(100));
+    let _ = Transaction::new_unchecked(conn, TransactionBehavior::Immediate).and_then(|tx| {
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS notes_review ON notes(review) WHERE review IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS notes_said ON notes(said) WHERE said IS NOT NULL;",
+        )?;
+        tx.commit()
+    });
+    let _ = conn.busy_timeout(Duration::from_millis(db::BUSY_MS));
+}
 
 /// The store does not exist yet: brain is still making it.
 #[derive(Debug)]
@@ -117,18 +199,23 @@ impl Gone {
     }
 }
 
-/// The gone records of `notes` (the store's table as `conn` names it) whose paths are kept.
-pub(crate) fn gone(conn: &Connection, notes: &str) -> anyhow::Result<Vec<Gone>> {
-    let mut st = conn.prepare(&format!(
+/// `NOT INDEXED`: the path index would walk every record to return the few gone ones.
+pub(crate) fn gone_sql(notes: &str) -> String {
+    format!(
         "SELECT n.id, n.path, n.gone_at, n.purge_owed_at IS NULL, n.confirmed IS NOT NULL,
                 n.review IS NOT NULL, n.owner IS NOT NULL,
                 EXISTS (SELECT 1 FROM supersessions s
                         WHERE s.from_note = n.id AND s.state = 'accepted'
                           AND s.kind IN ('corrects', 'supersedes'))
-         FROM {notes} n
+         FROM {notes} n NOT INDEXED
          WHERE n.here = 0 AND n.path_hashed = 0 AND n.gone_at IS NOT NULL
          ORDER BY n.path"
-    ))?;
+    )
+}
+
+/// The gone records of `notes` (the store's table as `conn` names it) whose paths are kept.
+pub(crate) fn gone(conn: &Connection, notes: &str) -> anyhow::Result<Vec<Gone>> {
+    let mut st = conn.prepare(&gone_sql(notes))?;
     let rows = st.query_map([], |r| {
         let told: [bool; 4] = [r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?];
         let words = [
@@ -166,6 +253,7 @@ pub(crate) fn gone(conn: &Connection, notes: &str) -> anyhow::Result<Vec<Gone>> 
 
 pub struct Store {
     pub(crate) conn: Connection,
+    pub(crate) data: PathBuf,
 }
 
 impl Store {
@@ -177,7 +265,10 @@ impl Store {
         }
         let conn = db::open_existing(&data.join(files::BRAIN), MIGRATIONS, Durability::Full)?
             .ok_or(Updating)?;
-        Ok(Store { conn })
+        Ok(Store {
+            conn,
+            data: data.to_path_buf(),
+        })
     }
 
     /// The store as it is, for a caller that must neither make nor migrate it and cannot wait
@@ -188,7 +279,10 @@ impl Store {
             return Err(Updating.into());
         }
         let conn = db::open_current(&data.join(files::BRAIN), MIGRATIONS, Durability::Full, busy)?;
-        Ok(Store { conn })
+        Ok(Store {
+            conn,
+            data: data.to_path_buf(),
+        })
     }
 
     /// SQLite's `synchronous` on this connection: 2 is a sync at every commit.
@@ -245,11 +339,7 @@ impl Store {
     /// Leaves the notice `kind` to be said once at each door, whatever was said of it before.
     pub fn notify(&self, kind: &str, text: &str) -> anyhow::Result<()> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        tx.execute(
-            "DELETE FROM meta WHERE key IN (?1, ?2)",
-            [said_key(kind, Door::Status), said_key(kind, Door::Session)],
-        )?;
-        self.set_meta(&notice_key(kind), text)?;
+        raise_anew(&tx, kind, text)?;
         tx.commit()?;
         Ok(())
     }
@@ -431,7 +521,8 @@ impl Store {
     /// Replaces the paths of each of `ids` that is gone, purged and no longer named, in its record
     /// and its history, by their hashes, so it can still return by its bytes. How many.
     pub fn hash_gone_paths(&self, ids: &[Uuid], now: Timestamp) -> anyhow::Result<usize> {
-        let tx = self.conn.unchecked_transaction()?;
+        // It reads before it writes, so it takes the write first and waits its turn.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let due: Vec<Lost> = gone(&tx, "notes")?
             .into_iter()
             .filter(|g| g.purged && !g.named(now) && ids.contains(&g.lost.id))
@@ -514,9 +605,11 @@ pub fn set_aside(data: &Path) -> Vec<String> {
 /// Puts the highest numbered copy that reads whole in place of a lost store, migrated to this release's
 /// schema beside the store and never in its copies folder, and with no shared folder (spec:
 /// "never restored from a copy"). The index is kept: a pass drops every row whose record the copy
-/// lacks.
+/// lacks. What keeps things from being read or recorded is put back as `fold::fail_closed` does,
+/// before the file has its name, so no door and no writer's start sees it without.
 pub fn restore(data: &Path, today: Date) -> anyhow::Result<Restored> {
-    restore_with(data, today, &[MIGRATIONS])
+    let sessions = crate::sessions::BRAIN_SESSIONS_MIGRATIONS;
+    restore_with(data, today, &[MIGRATIONS, sessions])
 }
 
 /// `restore`, migrating the copy to each of `migrations` in turn: every namespace of the file.
@@ -526,14 +619,53 @@ pub(crate) fn restore_with(
     migrations: &[&db::Migrations],
 ) -> anyhow::Result<Restored> {
     copies::restore(data, &COPIED, migrations, |conn, copy_day| {
-        conn.execute("UPDATE vaults SET shared_folder = NULL", [])?;
-        conn.execute(
-            "INSERT INTO meta(key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![RESTORED_GAP, format!("{copy_day} {today}")],
-        )?;
-        Ok(())
+        let tx = conn.unchecked_transaction()?;
+        crate::fold::fail_closed(data, &tx, copy_day, today)?;
+        Ok(tx.commit()?)
     })
+}
+
+/// What a record brought back from `copy_day` says before anything reads it: nothing is shared,
+/// and the days up to `today` are ones it never saw, as are any it already said.
+pub(crate) fn mark_restored(
+    conn: &Connection,
+    copy_day: Date,
+    today: Date,
+) -> rusqlite::Result<()> {
+    stop_sharing(conn)?;
+    let unseen = format!("{copy_day} {today}");
+    conn.execute(
+        "INSERT OR IGNORE INTO meta(key, value) VALUES (?1, ?2)",
+        params![RESTORED_GAP, unseen],
+    )?;
+    widen_gap(conn, &unseen)
+}
+
+/// The days `brain.db` says it never saw, as `mark_restored` wrote them.
+pub(crate) fn gap(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT value FROM meta WHERE key = ?1",
+        [RESTORED_GAP],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// Widens the gap there to also cover `other`.
+pub(crate) fn widen_gap(conn: &Connection, other: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE meta SET value = min(substr(value, 1, 10), substr(?2, 1, 10))
+             || ' ' || max(substr(value, 12), substr(?2, 12))
+         WHERE key = ?1",
+        params![RESTORED_GAP, other],
+    )?;
+    Ok(())
+}
+
+/// Shares nothing of any vault.
+pub(crate) fn stop_sharing(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute("UPDATE vaults SET shared_folder = NULL", [])?;
+    Ok(())
 }
 
 /// A file identity as the store's `volume`, `file_id` and `birth_ns` columns hold it: all three or
@@ -561,4 +693,71 @@ pub fn file_from_columns(
         file: u128::from_be_bytes(file?.try_into().ok()?),
         birth_ns: birth_ns?.into(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{MIGRATIONS, due_indexes_present, ensure_due_indexes};
+    use crate::db::{self, Durability};
+    use crate::files;
+
+    #[test]
+    fn a_read_only_store_is_left_without_the_due_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(files::BRAIN);
+        drop(db::open(&path, MIGRATIONS, Durability::Full).unwrap());
+        let ro = db::open_read_only(&path).unwrap().unwrap();
+        ensure_due_indexes(&ro);
+        assert_eq!(due_indexes_present(&ro, "main"), Ok(false));
+    }
+
+    #[test]
+    fn a_store_another_connection_is_writing_is_left_without_the_due_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(files::BRAIN);
+        let conn = db::open(&path, MIGRATIONS, Durability::Full).unwrap();
+        let writer = db::open(&path, MIGRATIONS, Durability::Full).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let started = std::time::Instant::now();
+        ensure_due_indexes(&conn);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(due_indexes_present(&conn, "main"), Ok(false));
+        let wait: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(wait, db::BUSY_MS as i64);
+        writer.execute_batch("ROLLBACK").unwrap();
+        ensure_due_indexes(&conn);
+        assert_eq!(due_indexes_present(&conn, "main"), Ok(true));
+    }
+
+    #[test]
+    fn a_full_store_is_left_without_the_due_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db::open(&dir.path().join(files::BRAIN), MIGRATIONS, Durability::Full).unwrap();
+        conn.execute_batch(
+            "INSERT INTO vaults VALUES ('v', '/v', NULL, 'saved', NULL, 0);
+             INSERT INTO sources(id, vault, kind, name, path) VALUES (1, 'v', 'home', 'home', '');
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 199)
+             INSERT INTO notes(id, source, path, size, mtime_ns, file_hash, words_hash, here,
+                               first_seen, review, said)
+             SELECT 'n' || i, 1, 'p' || i, 1, 1, x'00', x'00', 1, '2026-01-01',
+                    '2026-12-' || (10 + i % 15), '2026-11-' || (10 + i % 15)
+             FROM n;
+             VACUUM;",
+        )
+        .unwrap();
+        let pages: i64 = conn
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .unwrap();
+        conn.pragma_update(None, "max_page_count", pages).unwrap();
+        ensure_due_indexes(&conn);
+        assert_eq!(due_indexes_present(&conn, "main"), Ok(false));
+        conn.pragma_update(None, "max_page_count", pages + 100)
+            .unwrap();
+        ensure_due_indexes(&conn);
+        assert_eq!(due_indexes_present(&conn, "main"), Ok(true));
+    }
 }

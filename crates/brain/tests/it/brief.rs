@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::Home;
 
 pub(crate) fn note(n: usize, extra: &str) -> String {
-    format!("---\nid: 0195f2e0-0000-7000-8000-{n:012x}\nowner: robin\n{extra}\n---\nbody {n}\n")
+    format!("---\nid: 0195f2e0-0000-7000-8000-{n:012x}\nowner: riley\n{extra}\n---\nbody {n}\n")
 }
 
 /// A folder holding projects, as Claude Code keeps them, and a session's transcript in one.
@@ -391,7 +391,7 @@ fn a_second_init_keeps_the_session_indexes() {
     h.run(&[
         "init",
         "--me",
-        "robin",
+        "riley",
         "--vault",
         h.vault.path().to_str().unwrap(),
     ]);
@@ -521,4 +521,27 @@ fn a_locked_store_never_holds_the_session_for_the_notice() {
     assert!(said.contains("counted as shared"), "{said}");
     // The wait for a locked database is five seconds, which is all the hook is given.
     assert!(begun.elapsed().as_secs() < 4, "{:?}", begun.elapsed());
+}
+
+/// A moved notes folder shows nothing due, and the notice waiting for the session is still said,
+/// once, on the one open the brief makes.
+#[test]
+fn another_vault_still_says_the_upgrade_notice_once() {
+    let h = upgraded();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let path = h.home.path().join("config/config.toml");
+    let config: Vec<String> = fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|l| match l.starts_with("vault") {
+            true => format!("vault = {}", json!(elsewhere.path())),
+            false => l.to_string(),
+        })
+        .collect();
+    fs::write(&path, config.join("\n")).unwrap();
+    let claude = Claude::new();
+    let said = started(&h, &claude, Path::new("/nowhere")).unwrap();
+    assert!(said.contains("counted as shared"), "{said}");
+    assert!(!said.contains("<brain-notes>"), "{said}");
+    assert_eq!(started(&h, &claude, Path::new("/nowhere")), None);
 }

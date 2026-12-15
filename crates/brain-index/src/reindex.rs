@@ -70,6 +70,17 @@ struct Record {
     shown: Option<String>,
 }
 
+/// Every record of one source, in rowid order, which `claim` breaks ties by. `NOT INDEXED`: the
+/// path index would filter nothing here and sort every record through a temporary file.
+const RECORDS_SQL: &str = "SELECT id, path, path_hashed, file_hash, words_hash, volume, file_id,
+         birth_ns, here, missed, size, mtime_ns, line_owner, line_confirmed, line_review,
+         line_status, shown_under
+     FROM store.notes NOT INDEXED WHERE source = ?1 ORDER BY rowid";
+
+/// The records of one source owed a purge. `NOT INDEXED`, as `RECORDS_SQL`.
+const OWED_SQL: &str = "SELECT id FROM store.notes NOT INDEXED
+     WHERE source = ?1 AND purge_owed_at IS NOT NULL ORDER BY id";
+
 /// A file the walk found and the pass claims a record for.
 enum Found {
     /// Size and time as its record has them, its index row in place: not read.
@@ -588,6 +599,9 @@ impl Index {
     /// record of another vault is never walked here, so never marked gone.
     fn vault_row(&mut self, root: &Path) -> anyhow::Result<(String, i64)> {
         let tx = self.conn.transaction()?;
+        // Read and then written: `brain.db`'s write is had first, so another writer is waited
+        // for. Not `cache.db`'s too, which past sessions take after `brain.db`'s.
+        tx.execute("UPDATE store.vaults SET id = id WHERE 0", [])?;
         let mut remark = None;
         let vault = match vaults::look(&tx, "store", root)? {
             Recognised::Known(id) => id,
@@ -703,12 +717,7 @@ impl Index {
             let (note, id) = row?;
             ids.entry(note).or_default().extend(id.parse::<Uuid>().ok());
         }
-        let mut st = self.conn.prepare(
-            "SELECT id, path, path_hashed, file_hash, words_hash, volume, file_id, birth_ns, here,
-                    missed, size, mtime_ns, line_owner, line_confirmed, line_review, line_status,
-                    shown_under
-             FROM store.notes WHERE source = ?1",
-        )?;
+        let mut st = self.conn.prepare(RECORDS_SQL)?;
         let rows = st.query_map([source], |r| {
             let id: String = r.get(0)?;
             let hash: Vec<u8> = r.get(3)?;
@@ -749,9 +758,7 @@ impl Index {
 
     /// The records whose traces are owed a purge: gone, or no longer shared, and not purged yet.
     fn gone(&self, source: i64) -> anyhow::Result<Vec<Uuid>> {
-        let mut st = self.conn.prepare(
-            "SELECT id FROM store.notes WHERE source = ?1 AND purge_owed_at IS NOT NULL ORDER BY id",
-        )?;
+        let mut st = self.conn.prepare(OWED_SQL)?;
         st.query_map([source], |r| r.get::<_, String>(0))?
             .map(|id| Ok(id?.parse()?))
             .collect()
@@ -1059,8 +1066,8 @@ fn index_row(
     let id: i64 = tx.query_row(
         "INSERT INTO main.notes(note, frontmatter_id, path, hash, size, mtime_ns, title, tags,
                                 kind, place, disclosure, owner, review, said, corrects,
-                                supersedes, text_hash, embedded)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                                supersedes, text_hash, stem, embedded)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?20,
                  EXISTS (SELECT 1 FROM main.vectors
                          WHERE model = ?18 AND recipe = ?19 AND text_hash = ?17))
          ON CONFLICT(note) DO UPDATE SET
@@ -1070,7 +1077,7 @@ fn index_row(
              place = excluded.place, disclosure = excluded.disclosure, owner = excluded.owner,
              review = excluded.review, said = excluded.said, corrects = excluded.corrects,
              supersedes = excluded.supersedes, text_hash = excluded.text_hash,
-             embedded = excluded.embedded
+             stem = excluded.stem, embedded = excluded.embedded
          RETURNING id",
         params![
             note.to_string(),
@@ -1092,6 +1099,7 @@ fn index_row(
             &text[..],
             model,
             RECIPE,
+            crate::recent::stem(path),
         ],
         |r| r.get(0),
     )?;
@@ -1110,4 +1118,48 @@ fn index_row(
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_records_of_a_pass_are_read_without_a_sort() {
+        let conn = crate::db::open_memory().unwrap();
+        conn.execute_batch("ATTACH ':memory:' AS store").unwrap();
+        for (_, sql) in store::MIGRATIONS.steps {
+            let sql = sql.replace("CREATE TABLE ", "CREATE TABLE store.");
+            let sql = sql.replace("CREATE UNIQUE INDEX ", "CREATE UNIQUE INDEX store.");
+            let sql = sql.replace("CREATE INDEX ", "CREATE INDEX store.");
+            conn.execute_batch(&sql).unwrap();
+        }
+        let plan: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {RECORDS_SQL}"))
+            .unwrap()
+            .query_map([1], |r| r.get(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(plan, ["SCAN store.notes"]);
+        let gone = store::gone_sql("store.notes");
+        let walked: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {gone}"))
+            .unwrap()
+            .query_map([], |r| r.get(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|step: &String| step.contains("notes_here_path"))
+            .collect();
+        assert_eq!(walked, Vec::<String>::new());
+        let owed: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {OWED_SQL}"))
+            .unwrap()
+            .query_map([1], |r| r.get(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|step: &String| step.contains("notes_here_path"))
+            .collect();
+        assert_eq!(owed, Vec::<String>::new());
+    }
 }

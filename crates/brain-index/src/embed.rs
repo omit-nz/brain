@@ -4,15 +4,25 @@
 //! works again.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, bail};
 use jiff::civil::Date;
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 use ll_core::models::bge_small::{BgeSmallProvider, ensure_model};
 use ort::environment::GlobalThreadPoolOptions;
+use rusqlite::OptionalExtension;
 use rusqlite::params;
 
 use crate::{Index, db, files};
+
+static RUNTIME_LOADED: AtomicBool = AtomicBool::new(false);
+
+/// Whether this process has loaded ONNX Runtime, so a test or guard can say a caller that should
+/// have asked another process did not.
+pub fn runtime_loaded() -> bool {
+    RUNTIME_LOADED.load(Ordering::Relaxed)
+}
 
 /// The ONNX Runtime library `ORT_DYLIB_PATH` names, once it is known to load. The ort crate waits
 /// forever on a file it cannot load, or on a runtime older than it takes, so a truncated, foreign
@@ -67,8 +77,15 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
         );
     }
     share_threads()?;
+    RUNTIME_LOADED.store(true, Ordering::Relaxed);
     Ok(ort)
 }
+
+/// The model that embeds, and the bytes ll-core pins for it.
+/// As wide as the real model, which a client of the daemon expects of what it is sent.
+const TEST_DIM: usize = 384;
+
+pub const EMBED_MODEL_FINGERPRINT: &str = "bge-small-en-v1.5:int8:6c9c6101";
 
 /// The bge-small provider over the ONNX Runtime brain ships. A debug build given
 /// `BRAIN_TEST_EMBEDDER` gets the hash embedder instead, so a test can drive the commands that
@@ -78,13 +95,21 @@ pub fn load() -> anyhow::Result<Box<dyn EmbeddingProvider>> {
     if cfg!(debug_assertions)
         && let Some(asked) = std::env::var_os("BRAIN_TEST_EMBEDDER")
     {
-        // Wide enough that unrelated texts land far apart, as a real model's do.
-        let dim = if asked == "fails" { 0 } else { 256 };
+        let dim = if asked == "fails" { 0 } else { TEST_DIM };
         return Ok(Box::new(HashEmbedder::new(dim)));
     }
     runtime()?;
     let (model, tokenizer) = ensure_model()?;
     Ok(Box::new(BgeSmallProvider::from_files(&model, &tokenizer)?))
+}
+
+/// The model config whose vectors this process reads and writes: the hash embedder's under a
+/// debug build given `BRAIN_TEST_EMBEDDER`, else bge-small's.
+pub fn model_config() -> ModelConfig {
+    if cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some() {
+        return HashEmbedder::new(TEST_DIM).config().clone();
+    }
+    ll_core::models::bge_small::config()
 }
 
 /// The ONNX Runtime threads all of a process's models share, so a process that searches beside
@@ -101,6 +126,17 @@ fn share_threads() -> anyhow::Result<()> {
     // `false` is a later call, with the pool already given.
     ort::init().with_global_thread_pool(pool).commit();
     Ok(())
+}
+
+/// How much of a note's text a model is given. A tokenizer reads all it gets before it cuts to the
+/// model's window, at a cost in memory far above the text's size. This is over a hundred bytes a
+/// token of a 512 token window, so what is cut off is past it, unless the text runs to more bytes a
+/// token than that: long rules, emoji or unbroken strings.
+pub(crate) const READ_BYTES: usize = 64 * 1024;
+
+/// The part of `text` a model is given.
+pub(crate) fn read_part(text: &str) -> &str {
+    &text[..text.floor_char_boundary(READ_BYTES)]
 }
 
 /// A text every working embedder takes, used to tell a failing embedder from failing notes.
@@ -174,8 +210,28 @@ pub(crate) fn input(title: &str, tags: &str, body: &str) -> String {
     format!("{title}\n{tags}\n{body}")
 }
 
+/// The most tokens one run of the model holds, counting every text as long as the longest, which
+/// it is padded to. A run's memory grows with this, however many texts make it up.
+const RUN_TOKENS: usize = 2048;
+
 fn embed(provider: &dyn EmbeddingProvider, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
-    let vecs = provider.embed_documents(texts)?;
+    let mut vecs = Vec::with_capacity(texts.len());
+    let mut rest = texts;
+    while !rest.is_empty() {
+        // A token takes at least a byte, so the bytes and the two marks bound the tokens.
+        let mut longest = 0;
+        let fit = rest
+            .iter()
+            .zip(1..)
+            .take_while(|(text, n)| {
+                longest = longest.max((text.len() + 2).min(provider.config().max_tokens));
+                n * longest <= RUN_TOKENS
+            })
+            .count();
+        let (run, after) = rest.split_at(fit.max(1));
+        vecs.extend(provider.embed_documents(run)?);
+        rest = after;
+    }
     if vecs.len() != texts.len() {
         bail!("{} vectors for {} texts", vecs.len(), texts.len());
     }
@@ -200,6 +256,16 @@ pub fn token_counter(tokenizer: &Path) -> anyhow::Result<TokenCount> {
             .map_or(usize::MAX, |e| e.get_ids().len())
     }))
 }
+
+/// The notes a round embeds next, the newest first, and how many wait. Each reads the pending
+/// notes by `notes_pending`.
+#[doc(hidden)]
+pub const PENDING_SQL: &str = "SELECT n.id, n.path, n.text_hash, c.title, c.tags, c.body
+     FROM notes n JOIN notes_content c USING (id)
+     WHERE n.embedded = 0
+     ORDER BY n.mtime_ns < 0 DESC, n.mtime_ns DESC, n.id LIMIT ?1";
+#[doc(hidden)]
+pub const PENDING_COUNT_SQL: &str = "SELECT count(*) FROM notes WHERE embedded = 0";
 
 impl Index {
     /// After a pass, takes over the vectors of `model` that the index in the data folder `data`
@@ -283,28 +349,45 @@ impl Index {
     ) -> anyhow::Result<Embedded> {
         let model = provider.config().model_id.clone();
         let mut out = Embedded::default();
-        // Search reads only this model's vectors, so a note with none of its own is pending.
-        self.conn.execute(
-            "UPDATE notes SET embedded = 0
-             WHERE embedded = 1 AND NOT EXISTS (
-                 SELECT 1 FROM vectors v
-                 WHERE v.model = ?1 AND v.recipe = ?2 AND v.text_hash = notes.text_hash)",
-            params![model, RECIPE],
-        )?;
-        self.conn.execute(
-            "INSERT INTO meta(key, value) VALUES ('model', ?1)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [&model],
-        )?;
+        // Search reads only this model's vectors, so a note with none of its own is pending. No
+        // vector is ever deleted and `index_row` flags a note by looking for one, so only a new
+        // model or recipe can leave a note marked done without it: the sweep over every note runs
+        // then and at no other time.
+        let made = format!("{model}/{RECIPE}");
+        let last: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'embedded_for'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if last.as_ref() != Some(&made) {
+            let tx = self.conn.transaction()?;
+            tx.execute(
+                "UPDATE notes SET embedded = 0
+                 WHERE embedded = 1 AND NOT EXISTS (
+                     SELECT 1 FROM vectors v
+                     WHERE v.model = ?1 AND v.recipe = ?2 AND v.text_hash = notes.text_hash)",
+                params![model, RECIPE],
+            )?;
+            tx.execute(
+                "INSERT INTO meta(key, value) VALUES ('embedded_for', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [&made],
+            )?;
+            // `index_row` flags by `model`, so it moves with `embedded_for` or not at all.
+            tx.execute(
+                "INSERT INTO meta(key, value) VALUES ('model', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [&model],
+            )?;
+            tx.commit()?;
+        }
         let today = today.to_string();
         for _ in 0..rounds {
             let pending: Vec<(i64, String, Vec<u8>, String)> = {
-                let mut st = self.conn.prepare(
-                    "SELECT n.id, n.path, n.text_hash, c.title, c.tags, c.body
-                     FROM notes n JOIN notes_content c USING (id)
-                     WHERE n.embedded = 0
-                     ORDER BY n.mtime_ns < 0 DESC, n.mtime_ns DESC, n.id LIMIT ?1",
-                )?;
+                let mut st = self.conn.prepare(PENDING_SQL)?;
                 st.query_map([batch as i64], |r| {
                     Ok((
                         r.get(0)?,
@@ -322,7 +405,10 @@ impl Index {
             if pending.is_empty() {
                 break;
             }
-            let texts: Vec<String> = pending.iter().map(|(_, _, _, t)| t.clone()).collect();
+            let texts: Vec<String> = pending
+                .iter()
+                .map(|(_, _, _, t)| read_part(t).to_string())
+                .collect();
             let results: Vec<Result<Vec<f32>, String>> = match embed(provider, &texts) {
                 Ok(vecs) => vecs.into_iter().map(Ok).collect(),
                 Err(batch_err) => {
@@ -379,9 +465,7 @@ impl Index {
         }
         out.pending =
             self.conn
-                .query_row("SELECT count(*) FROM notes WHERE embedded = 0", [], |r| {
-                    r.get::<_, i64>(0)
-                })? as usize;
+                .query_row(PENDING_COUNT_SQL, [], |r| r.get::<_, i64>(0))? as usize;
         Ok(out)
     }
 }

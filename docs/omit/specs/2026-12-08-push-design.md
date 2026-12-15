@@ -4,14 +4,14 @@ Status: design, 8 Dec 2026. Slice 1 (rooms) is built from this spec. Slices 2 (d
 
 ## Why
 
-Robin, 8 Dec 16:04: "i do want to look into a proper push mechanism please cause that's the first key to making the brain a proactive layer".
+brain needs a push path to be proactive.
 
-Robin, 8 Dec 12:52, the base principle for omit and client work: "swap to event driven / webhooks ... as opposed to watching which burns tokens even when you're not needed".
+Principle: event driven, not polling. Watching burns tokens even when the session is not needed.
 
 Today a session hears a room in one of two ways, and both cost it turns while nothing happens:
 
-- **Lanes** run `brain room watch --room R --as NAME --once` as a background Bash command. It exits on a post, and the session must start it again after every wake. A session that forgets, or is mid-turn when it should re-arm, goes deaf.
-- **Chiefs** trialled `room_join` plus `brain room watch` under Claude Code's Monitor tool from 16:02. Monitor caps a watch at 30 minutes (code.claude.com/docs/en/tools-reference.md, Monitor tool), so the session wakes on each expiry to restart it. A successor and its predecessor under one name took the watch from each other on every restart ("a newer watch for chief of staff in chief-inbox took over"). On 8 Dec at 16:06 two live MCP servers named "chief of staff" were running at once (pids 8252 and 8578).
+- **Worker sessions** run `brain room watch --room R --as NAME --once` as a background Bash command. It exits on a post, and the session must start it again after every wake. A session that forgets, or is mid-turn when it should re-arm, goes deaf.
+- **Long-lived sessions** trialled `room_join` plus `brain room watch` under Claude Code's Monitor tool from 16:02. Monitor caps a watch at 30 minutes (code.claude.com/docs/en/tools-reference.md, Monitor tool), so the session wakes on each expiry to restart it. A successor and its predecessor under one name took the watch from each other on every restart ("a newer watch for ana in inbox took over"). On 8 Dec two live MCP servers under one name were running at once.
 
 ## Vision
 
@@ -87,7 +87,7 @@ brain's plugin gains `monitors/monitors.json`, written by `plugin::write` with t
 
 ### Successor, closed, mid-turn
 
-- **Successor under the same name.** The successor's prompt has it call `room_join`. Its join writes its own session id as holder, so its listener hears the room from then on. The predecessor's listener sees the holder change at its next wake and skips the room. The predecessor is never woken for it: the brief's rule is that the successor gets it and the old one does not, and waking a session only to say it lost a room is the waste Robin named on 8 Dec. Once both sessions run the release, nothing re-joins on a timer, so nothing takes the room back. Stealing came from re-arming after a cap or a fire. A lane started before the release still re-arms its one-shot watch after each fire, and takes the room back as it does today, until its successor replaces it.
+- **Successor under the same name.** The successor's prompt has it call `room_join`. Its join writes its own session id as holder, so its listener hears the room from then on. The predecessor's listener sees the holder change at its next wake and skips the room. The predecessor is never woken for it: the brief's rule is that the successor gets it and the old one does not, and waking a session only to say it lost a room is the waste this design removes. Once both sessions run the release, nothing re-joins on a timer, so nothing takes the room back. Stealing came from re-arming after a cap or a fire. A session started before the release still re-arms its one-shot watch after each fire, and takes the room back as it does today, until its successor replaces it.
 - **Two live sessions under one name, neither a successor.** The later join holds the room. The earlier session is told nothing, for the same reason: the later join's reply names the change, and the agent that joined later is the one acting. This is the rule `brain room watch` already has.
 - **Session closed.** Its listener's reader goes, so it exits and the room's holder is left naming a dead session. Posts stay unseen for NAME. The next session to join under NAME gets them in its join reply. Nothing is lost from the room.
 - **Mid-turn.** The listener writes the line when the post lands. Claude Code holds a monitor's lines and gives them to the model at the next boundary. The proof measures this.
@@ -95,9 +95,9 @@ brain's plugin gains `monitors/monitors.json`, written by `plugin::write` with t
 
 ### A session's state to Claude Code
 
-A running monitor makes an idle session read as `busy` in `claude agents`. Measured on the spike, 8 Dec 16:20: `status: busy, waitingFor: null` while idle. That is what a lane's background one-shot watch already does today: across the two account folders, 31 sessions read `busy`. omit's scripts that read the state (`chief-sweep.sh`, `rex-needs-tabs.sh`, `ended-lanes.sh`, `rex-group-tabs.sh`) select on `waiting`, `waitingFor` and a null status, never on `busy` against `idle`. So the listener changes nothing they route on. The proof checks that a session with the listener that waits on the person still reads `waiting`.
+A running monitor makes an idle session read as `busy` in `claude agents`. Measured on the spike, 8 Dec 16:20: `status: busy, waitingFor: null` while idle. A background one-shot watch reads the same way, and nothing that routes on session state treats busy differently from idle. So the listener changes nothing that is routed on. The proof checks that a session with the listener that waits on the person still reads `waiting`.
 
-My call: every session gets a listener, rooms or not. It costs no turn and no CPU while idle, and it reads as a lane does now. The documented alternative, `when: on-skill-invoke:<skill>`, would cost a skill call before the first join, and would leave a `--resume` deaf until it made that call.
+My call: every session gets a listener, rooms or not. It costs no turn and no CPU while idle, and it reads as a background watch does now. The documented alternative, `when: on-skill-invoke:<skill>`, would cost a skill call before the first join, and would leave a `--resume` deaf until it made that call.
 
 ### Who decides a push is worth it
 
@@ -120,9 +120,9 @@ For rooms, a rule: the session followed R under NAME, still holds it, and the po
 ## What it replaces, and the retirement
 
 1. **Ship.** Slice 1 goes in the next minor release. It is new behaviour, so it is a `feat` (semver is enforced). The daemon refreshes the plugin folder on start (`daemon::run`, `plugin::refresh`), so the monitor reaches every Claude Code that loaded brain's plugin. Each session gets it from its next start.
-2. **Lanes.** The lane template (`~/.claude-bot/templates/cross-account-messages.md`, outside this repo, the chief of staff's to edit) changes from "keep one one-shot `brain room watch --once` running" to "call `room_join` for your lane room once; run the command it gives only if it gives one". A lane started before the release keeps its one-shot watch until its successor.
-3. **Chiefs.** They drop the Monitor trial and call `room_join` for `chief-inbox` once.
-4. **lane-swap.** Needs no change: the successor's join takes the room, and stopping the old session ends its listener. The orphaned-watcher problem (a watch left running by an ended session, sharing the read mark) goes away for joined rooms, because the listener dies with its session.
+2. **Sessions.** Instructions that say "keep one one-shot `brain room watch --once` running" change to "call `room_join` once; run the command it gives only if it gives one". A session started before the release keeps its one-shot watch until its successor.
+3. **Long-lived sessions.** They drop the Monitor trial and call `room_join` for their inbox room once.
+4. **Session handover.** Needs no change: the successor's join takes the room, and stopping the old session ends its listener. The orphaned-watcher problem (a watch left running by an ended session, sharing the read mark) goes away for joined rooms, because the listener dies with its session.
 5. **Stays.** `brain room watch` stays for other tools, power users and tests, and as `room_join`'s fallback. The Monitor line in the fallback reply stays for clients that have Monitor but no plugin monitor.
 
 ## Proof
@@ -147,7 +147,7 @@ For rooms, a rule: the session followed R under NAME, still holds it, and the po
 **End to end** (`scripts/push-wake.py`), run on the Mac, reported in the PR:
 
 - A scratch brain (its own `BRAIN_HOME`, `HOME` for `init`, stub `BRAIN_LAUNCHCTL` and `BRAIN_OPEN`). It never opens the live data folder or the installed daemon.
-- One interactive Claude Code session (haiku), in a pty the script owns. Every Claude Code account folder on the Mac has the live `brain@brain` plugin and a `brain` MCP server, so the session is started with all three of:
+- One interactive Claude Code session (haiku), in a pty the script owns. A Claude Code account folder on the Mac may have the live `brain@brain` plugin and a `brain` MCP server, so the session is started with all three of:
   - `--strict-mcp-config --mcp-config <file>`, whose only server is the branch build's `brain mcp --door claude-code --as <name>` with the scratch `BRAIN_HOME`;
   - `--settings` turning `brain@brain` off in `enabledPlugins`;
   - `--plugin-dir` at the scratch brain's plugin folder, written by the branch build.

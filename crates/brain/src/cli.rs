@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_index::activity::{Activity, Reported};
+use brain_index::infer::{self, InferBusy, InferClient};
+use brain_index::rerank::{self, Reranker};
 use brain_index::store::{self, Updating};
 use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, embed, is_gap};
 use brain_note::{Kind, Vault};
@@ -198,6 +200,9 @@ enum Command {
         /// named before are replaced, and kept when none is named.
         #[arg(long = "index")]
         indexes: Vec<PathBuf>,
+        /// Take brain out of the tool again (Antigravity only).
+        #[arg(long)]
+        remove: bool,
     },
     /// Keep brain's copies of Claude Code's auto-memory in step with their sources.
     Memory {
@@ -326,6 +331,9 @@ struct LearningLoop {
     /// Share without learning-loop's rules.
     #[arg(long)]
     no_ll_config: bool,
+    /// A folder of the brain vault to copy these notes into, so two source vaults never share a path.
+    #[arg(long)]
+    into: Option<PathBuf>,
     /// Show what would change and write nothing.
     #[arg(long)]
     dry_run: bool,
@@ -360,6 +368,10 @@ enum RoomAction {
         /// Who is posting; the name brain was set up with unless given.
         #[arg(long = "as")]
         author: Option<String>,
+        /// What the post is for; a watch given `--kind` passes over the others. A post with no
+        /// kind counts as an ask.
+        #[arg(long, value_enum)]
+        kind: Option<room::Kind>,
     },
     /// The posts this reader has not been shown yet, oldest first.
     New {
@@ -403,6 +415,10 @@ enum RoomAction {
         /// Pass over posts whose title or text holds this, in any case; give it again for more.
         #[arg(long, value_name = "TEXT", value_parser = NonEmptyStringValueParser::new())]
         ignore: Vec<String>,
+        /// Pass over posts of any other kind, which count as seen; give it again for more. A post
+        /// with a missing or unknown kind is an ask. With none given, every post is heard.
+        #[arg(long, value_enum)]
+        kind: Vec<room::Kind>,
     },
 }
 
@@ -567,12 +583,17 @@ enum ConnectTool {
     Codex,
     /// Gemini CLI, through `gemini mcp add`.
     Gemini,
+    /// Antigravity, through `agy mcp add` and `agy plugin install`.
+    #[value(alias = "agy")]
+    Antigravity,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
 enum DoorArg {
     ClaudeCode,
     ClaudeDesktop,
+    /// Antigravity, whose calls are counted as another tool's until the day endpoint names it.
+    Antigravity,
     Other,
 }
 
@@ -581,7 +602,7 @@ impl From<DoorArg> for Door {
         match d {
             DoorArg::ClaudeCode => Door::ClaudeCode,
             DoorArg::ClaudeDesktop => Door::ClaudeDesktop,
-            DoorArg::Other => Door::Other,
+            DoorArg::Antigravity | DoorArg::Other => Door::Other,
         }
     }
 }
@@ -630,10 +651,6 @@ pub fn run(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             );
             Ok(())
         }
-        Err(e) if e.chain().any(|c| c.is::<brain_hours::Restoring>()) => {
-            println!("{}", brain_hours::Restoring);
-            Ok(())
-        }
         done => done,
     }
 }
@@ -673,12 +690,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let w = capture::write(&vault, &config.me, clock.today(), days, &c)?;
             println!("{}", terminal(&w.rel));
             let cli = Some(Door::Cli);
-            usage::count(
-                &usage::store(dirs),
-                clock.today(),
-                Event::CaptureWritten,
-                cli,
-            );
+            usage::count(&dirs.data, clock.today(), Event::CaptureWritten, cli);
             Ok(())
         }
         Command::Correct { target, text } => {
@@ -689,19 +701,14 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let days = config.review_days();
             let (w, _) = capture::correct(&vault, &idx, &config.me, today, days, &target, &text)?;
             println!("{}", terminal(&w.rel));
-            usage::count(
-                &usage::store(dirs),
-                today,
-                Event::Correction,
-                Some(Door::Cli),
-            );
+            usage::count(&dirs.data, today, Event::Correction, Some(Door::Cli));
             Ok(())
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
         Command::Listen => crate::push::listen(dirs, &*clock, &mut std::io::stdout().lock()),
         Command::UnreadAsks { json, action } => slips_cmd(dirs, &*clock, json, action),
         Command::Clients { action } => {
-            let hours = hours_cmd::open(dirs, clock.now())?;
+            let hours = brain_hours::Hours::open(&dirs.data)?;
             let action = clients_action(action.unwrap_or(ClientsAction::List));
             let said = clients_cmd::apply(&hours, action)?;
             println!("{}", terminal(&said));
@@ -710,8 +717,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Hours { action, week, json } => {
             let said = match action {
                 None => hours_cmd::show(dirs, clock.now(), week.flatten().as_deref(), json)?,
-                Some(HoursAction::On) => hours_cmd::on(dirs, clock.now())?,
-                Some(HoursAction::Off) => hours_cmd::off(dirs, clock.now())?,
+                Some(HoursAction::On) => hours_cmd::on(dirs)?,
+                Some(HoursAction::Off) => hours_cmd::off(dirs)?,
                 Some(HoursAction::Bridge) => {
                     let vault = Vault::open(&Config::load(dirs)?.vault)?;
                     hours_bridge::pass(dirs, &vault, clock.now())?.said()
@@ -759,20 +766,26 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             mcp::run(dirs, clock, door.into(), door_name, name, no_brief)
         }
         Command::Connect {
-            tool: ConnectTool::ClaudeCode,
+            tool,
             name,
             indexes,
-        } => connect::claude_code(dirs, name.as_deref(), &indexes),
-        Command::Connect {
-            tool: ConnectTool::Codex,
-            name,
-            indexes,
-        } => connect::codex(dirs, name.as_deref(), &indexes),
-        Command::Connect {
-            tool: ConnectTool::Gemini,
-            name,
-            indexes,
-        } => connect::gemini(dirs, name.as_deref(), &indexes),
+            remove,
+        } => {
+            if remove {
+                anyhow::ensure!(
+                    matches!(tool, ConnectTool::Antigravity),
+                    "--remove is supported only for antigravity"
+                );
+                return connect::disconnect_antigravity(dirs);
+            }
+            let (name, indexes) = (name.as_deref(), &indexes[..]);
+            match tool {
+                ConnectTool::ClaudeCode => connect::claude_code(dirs, name, indexes),
+                ConnectTool::Codex => connect::codex(dirs, name, indexes),
+                ConnectTool::Gemini => connect::gemini(dirs, name, indexes),
+                ConnectTool::Antigravity => connect::antigravity(dirs, name, indexes),
+            }
+        }
         Command::Show { target } => show(dirs, &target),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
         Command::Status { json } => status(dirs, clock.now(), json),
@@ -820,7 +833,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 }
             };
             result?;
-            usage::count(&usage::store(dirs), clock.today(), event, Some(Door::Cli));
+            usage::count(&dirs.data, clock.today(), event, Some(Door::Cli));
             Ok(())
         }
     }
@@ -1002,7 +1015,17 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
     if r.added + r.changed + r.removed > 0 {
         // This process ends here, so it has no earlier scores to start from.
         let scores = &mut Scores::default();
-        let filled = gaps::recheck(&idx, &activity(dirs)?, provider.as_deref(), clock, scores)?;
+        // No daemon runs, which is why this holds the writer lock: the models load here.
+        let reranker = rerank::local().ok().map(|r| r as &dyn Reranker);
+        let filled = gaps::recheck(
+            &idx,
+            &activity(dirs)?,
+            provider.as_deref(),
+            reranker,
+            clock,
+            scores,
+            &|| false,
+        )?;
         if filled > 0 {
             println!("{}", plural(filled, "gap") + " filled");
         }
@@ -1011,7 +1034,7 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
 }
 
 pub fn activity(dirs: &Dirs) -> anyhow::Result<Activity> {
-    Activity::open(&dirs.data.join("activity.db"))
+    Activity::open(&dirs.data)
 }
 
 fn misses_cmd(
@@ -1181,8 +1204,7 @@ fn slips_cmd(
             }
         }
         Some(SlipsAction::Tick) => {
-            let store = usage::store(dirs);
-            let n = slips::tick(&dirs.data, &store, &vault, &config, clock.now())?;
+            let n = slips::tick(&dirs.data, &vault, &config, clock.now())?;
             println!("{} posted", plural(n, "unread ask"));
         }
     }
@@ -1244,7 +1266,8 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
         println!("{said}");
         return Ok(());
     }
-    let provider = embed::load().ok();
+    let infer = InferClient::new(&dirs.data);
+    let rerank = infer.can_rerank();
     let q = Query {
         text,
         limit: s.limit,
@@ -1254,14 +1277,32 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
         } else {
             Scope::Mine
         },
-        rerank: embed::runtime().is_ok(),
+        rerank,
         include_rooms: s.rooms,
         today: clock.today(),
     };
     let started = std::time::Instant::now();
-    let found = idx.search(&q, provider.as_deref())?;
+    let reranker = rerank.then_some(&infer as &dyn Reranker);
+    let found = match idx.search(&q, Some(&infer), reranker) {
+        Err(e) if e.downcast_ref::<InferBusy>().is_some() => {
+            anyhow::bail!(
+                "brain search is busy with other requests right now; try again in a moment."
+            )
+        }
+        // No embedder to be had: the words and links still answer.
+        Err(e) => {
+            eprintln!(
+                "{}",
+                terminal(&format!(
+                    "brain could not use its models, so search matches words only: {e:#}"
+                ))
+            );
+            idx.search(&Query { rerank: false, ..q }, None, None)?
+        }
+        found => found?,
+    };
     let ms = started.elapsed().as_millis();
-    usage::searched(&usage::store(dirs), clock, Door::Cli, text, &found, ms);
+    usage::searched(&dirs.data, clock, Door::Cli, text, &found, ms);
     let gap = is_gap(&found);
     let answers = found.hits.len();
     let hits: Vec<_> = found.hits.into_iter().chain(found.near).collect();
@@ -1360,7 +1401,10 @@ fn post_lines(page: &room::Page) -> Vec<String> {
     for p in &page.posts {
         match &p.read {
             Ok(m) => {
-                lines.push(format!("{}  {}  {}", m.posted, m.author, m.title));
+                let kind = m
+                    .kind
+                    .map_or(String::new(), |k| format!("[{}]  ", k.name()));
+                lines.push(format!("{}  {}  {kind}{}", m.posted, m.author, m.title));
                 lines.extend(m.body.trim_end().lines().map(|l| format!("    {l}")));
             }
             Err(why) => lines.push(format!("{}  (cannot be read: {why})", p.file)),
@@ -1402,6 +1446,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             room: name,
             title,
             author,
+            kind,
         } => {
             let author = author.unwrap_or_else(|| config.me.clone());
             let p = room::post(
@@ -1413,6 +1458,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 clock.now(),
                 &text,
                 title.as_deref(),
+                kind,
             )?;
             println!("{}", terminal(&p.rel));
             for to in &p.copies {
@@ -1487,6 +1533,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             once,
             peek,
             ignore,
+            kind,
         } => {
             let watching = crate::room_watch::Watching {
                 rooms: &rooms,
@@ -1495,6 +1542,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 once,
                 peek,
                 ignore: &ignore,
+                kinds: &kind,
             };
             crate::room_watch::watch(
                 &vault,
@@ -1722,12 +1770,12 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
         println!("brain {version} is the newest release.");
     } else {
         println!("brain {installed} installed over {version}.");
-        if plugin::written(dirs)
+        if plugin::any_written(dirs)
             && let Err(e) = refresh_with(&current.join(update::exe_name()))
         {
             eprintln!(
                 "{}",
-                terminal(&format!("the Claude Code plugin was not updated: {e:#}"))
+                terminal(&format!("an editor plugin was not updated: {e:#}"))
             );
         }
         // The new release is in place either way, so a daemon left as it was is only said.
@@ -1792,6 +1840,9 @@ fn shared_line(root: &Path, folder: Option<&str>) -> String {
     }
 }
 
+const NOT_BUILT: &str =
+    "search indexes not built; they build at the next `brain index` or when the daemon starts";
+
 fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()> {
     let aside = offer::set_aside(&dirs.data);
     let aside_lines: Vec<String> = aside
@@ -1818,8 +1869,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let unsaid = idx.notices(store::Door::Status)?;
     let notices: Vec<&String> = unsaid.iter().map(|(_, text)| text).collect();
     let aside_stores = store::set_aside(&dirs.data);
-    let aside_hours = brain_hours::set_aside(&dirs.data);
-    let hours_lost = brain_hours::lost(&dirs.data);
+    let aside_hours = brain_index::copies::set_aside(&dirs.data, brain_index::files::HOURS);
     let aside_store_lines: Vec<String> = [("notes", &aside_stores), ("hours", &aside_hours)]
         .into_iter()
         .flat_map(|(what, names)| names.iter().map(move |name| (what, name)))
@@ -1831,17 +1881,14 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 dirs.data.display()
             )
         })
-        .chain(hours_lost.then(|| {
-            format!(
-                "brain lost its record of your hours and has not brought it back from \
-                 {}; `brain clients` says what stops it while brain is not running",
-                dirs.data.join(brain_index::files::HOURS_COPIES).display()
-            )
-        }))
         .collect();
     // Marked once it is printed; if that cannot be written it is only said again.
     let said = || {
         for (kind, text) in &unsaid {
+            // Nobody is recorded until this one is answered, so status says it each time.
+            if *kind == store::FENCE_LOSS {
+                continue;
+            }
             if let Err(e) = idx.said(kind, store::Door::Status, text) {
                 eprintln!("{}", terminal(&format!("{e:#}")));
             }
@@ -1852,6 +1899,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let version = env!("CARGO_PKG_VERSION");
     let runtime = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
     let daemon = daemon::running(dirs);
+    let models = infer::status(&dirs.data);
     // `None` for a count its records cannot say.
     let (mut behind, mut archived, mut unread) = (Some(0), Some(0), Vec::new());
     if let Ok(vault) = Vault::open(&config.vault) {
@@ -1883,10 +1931,10 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             let v = json!({
                 "daemon": daemon,
                 "index": why,
+                "search_indexes_built": s.search_indexes_built,
                 "notices": notices,
                 "setup_unreadable": aside,
                 "hours_unreadable": aside_hours,
-                "hours_lost": hours_lost,
                 "store_unreadable": aside_stores,
                 "vault": config.vault,
                 "version": version,
@@ -1898,6 +1946,9 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 config.vault.display(),
                 if daemon { "running" } else { "not running" }
             )];
+            if !s.search_indexes_built {
+                lines.push(NOT_BUILT.into());
+            }
             lines.extend(notices.iter().map(|n| n.to_string()));
             lines.extend(aside_store_lines);
             lines.extend(aside_lines);
@@ -1909,6 +1960,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     if as_json {
         let v = json!({
             "daemon": daemon,
+            "shared_models": models,
             "runtime": runtime,
             "notes": s.notes,
             "embedded": s.embedded,
@@ -1918,6 +1970,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             "withheld": s.withheld,
             "lost": lost_rows(&lost),
             "index_behind": s.behind_rules,
+            "search_indexes_built": s.search_indexes_built,
             "behind_source": behind,
             "memories_archived": archived,
             "sessions": match &past {
@@ -1929,7 +1982,6 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             "notices": notices,
             "setup_unreadable": aside,
             "hours_unreadable": aside_hours,
-            "hours_lost": hours_lost,
             "store_unreadable": aside_stores,
             "vault": config.vault,
             "version": version,
@@ -1949,6 +2001,20 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             None => "ONNX Runtime: none, so search uses words and links only".into(),
         },
         format!("daemon: {}", if daemon { "running" } else { "not running" }),
+        match &models {
+            Some(m) => format!(
+                "Shared models: ready ({} workers, reranking on {}, {} searches, {} busy)",
+                m.rerank_workers,
+                if m.rerank_backend.is_empty() {
+                    "cpu"
+                } else {
+                    &m.rerank_backend
+                },
+                m.rerank_calls,
+                m.busy_rejections
+            ),
+            None => "Shared models: off".into(),
+        },
     ];
     lines.push(shared_line(&config.vault, folder.as_deref()));
     lines.extend(notices.iter().map(|n| n.to_string()));
@@ -1983,6 +2049,9 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 .into(),
         );
     }
+    if !s.search_indexes_built {
+        lines.push(NOT_BUILT.into());
+    }
     for l in lost.iter().take(10) {
         lines.push(brain::out::lost(&l.path, l));
     }
@@ -2005,10 +2074,17 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     }
     lines.extend(config.out_of_bounds());
     // Only what `connect` wrote can be seen, not whether Claude Code still runs it.
-    if !plugin::written(dirs) {
+    if !plugin::any_written(dirs) {
         lines.push(
             "Claude Code hooks are not connected, so notes written by Claude Code are not \
              checked; run `brain connect claude-code`"
+                .into(),
+        );
+    }
+    if plugin::written_antigravity(dirs) && !plugin::installed_antigravity() {
+        lines.push(
+            "Antigravity hooks are not connected, so notes written by Antigravity are not \
+             checked; run `brain connect antigravity`"
                 .into(),
         );
     }
@@ -2039,12 +2115,17 @@ fn import_learning_loop(
     let src = Vault::open(&a.from)?;
     import::check_apart(&src, &dst)?;
     let share = import::share_folders(&src, &a.share)?;
+    let into = match &a.into {
+        Some(into) => import::into_folder(&dst.layout, into)?,
+        None => PathBuf::new(),
+    };
     let blocklist = a.ll_config.as_deref().map(Blocklist::load).transpose()?;
     let w = Written {
         me: &config.me,
         share: &share,
         blocklist: blocklist.as_ref(),
         layout: &dst.layout,
+        into: &into,
     };
     // Held from the ledger's read to its last save, so a memory pass never writes it too.
     let _held = if a.dry_run {
@@ -2063,7 +2144,15 @@ fn import_learning_loop(
     let of = VaultId::of(dirs, &dst)?;
     let (plan, written) = if a.dry_run {
         (
-            import::plan(&src, a.memory.as_deref(), &dst, &of, &ledger, &left_out)?,
+            import::plan(
+                &src,
+                a.memory.as_deref(),
+                &dst,
+                &of,
+                &ledger,
+                &left_out,
+                &into,
+            )?,
             Vec::new(),
         )
     } else {

@@ -2,13 +2,17 @@
 //! hooks that each make one `brain hook <point>` call. Claude Code reads the folder where it is,
 //! so an update only has to rewrite it.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
 
 use crate::connect;
+use crate::daemon::test_ms;
 
 const FOLDER: &str = "claude-plugin";
 
@@ -70,12 +74,18 @@ pub fn quotable(exe: &Path) -> anyhow::Result<&str> {
 
 /// Writes the plugin whose hooks call `exe`, and returns the marketplace folder.
 pub fn write(dirs: &Dirs, exe: &Path) -> anyhow::Result<PathBuf> {
+    stage(dirs, exe, FOLDER, &FILES)?;
+    Ok(dirs.data.join(FOLDER))
+}
+
+/// Writes each of `files` under `folder` in the data folder, with `exe` in its place.
+fn stage(dirs: &Dirs, exe: &Path, folder: &str, files: &[(&str, &str)]) -> anyhow::Result<()> {
     let path = quotable(exe)?;
     let quoted = serde_json::to_string(path)?;
     let inside_json = &quoted[1..quoted.len() - 1];
     // A plugin may be written before anything else of brain's is.
     create_dir_private(&dirs.data)?;
-    for (rel, template) in FILES {
+    for (rel, template) in files {
         // A `.json` file takes the path as a string inside it; any other as it is.
         let exe = if rel.ends_with(".json") {
             inside_json
@@ -85,11 +95,64 @@ pub fn write(dirs: &Dirs, exe: &Path) -> anyhow::Result<PathBuf> {
         let text = template
             .replace("{{brain}}", exe)
             .replace("{{version}}", env!("CARGO_PKG_VERSION"));
-        let rel = Path::new(FOLDER).join(rel);
+        let rel = Path::new(folder).join(rel);
         write_atomic(&dirs.data, &rel, text.as_bytes(), Privacy::Normal)
             .with_context(|| format!("writing {}", rel.display()))?;
     }
-    Ok(dirs.data.join(FOLDER))
+    Ok(())
+}
+
+/// Antigravity's plugin, staged here for `agy plugin install` to copy: its folder is the plugin.
+pub(crate) const AGY_FOLDER: &str = "agy-plugin";
+
+const AGY_FILES: [(&str, &str); 3] = [
+    (
+        "brain/plugin.json",
+        include_str!("../../../plugin-agy/plugin.json"),
+    ),
+    (
+        "brain/hooks.json",
+        include_str!("../../../plugin-agy/hooks.json"),
+    ),
+    (
+        "brain/skills/brain/SKILL.md",
+        include_str!("../../../plugin-agy/SKILL.md"),
+    ),
+];
+
+/// Writes the Antigravity plugin whose hooks call `exe`, and returns the folder to install.
+pub fn write_antigravity(dirs: &Dirs, exe: &Path) -> anyhow::Result<PathBuf> {
+    stage(dirs, exe, AGY_FOLDER, &AGY_FILES)?;
+    Ok(dirs.data.join(AGY_FOLDER).join("brain"))
+}
+
+/// Whether `brain connect antigravity` has staged the plugin.
+pub fn written_antigravity(dirs: &Dirs) -> bool {
+    dirs.data.join(AGY_FOLDER).is_dir()
+}
+
+/// Whether either plugin has been written.
+pub fn any_written(dirs: &Dirs) -> bool {
+    written(dirs) || written_antigravity(dirs)
+}
+
+/// Where `agy plugin install` puts brain's plugin.
+fn agy_installed(home: &Path) -> PathBuf {
+    home.join(".gemini/config/plugins/brain")
+}
+
+/// Whether Antigravity has brain's hooks installed and not switched off, for the home this
+/// process runs in.
+pub fn installed_antigravity() -> bool {
+    std::env::home_dir().is_some_and(|home| installed_antigravity_in(&home))
+}
+
+pub fn installed_antigravity_in(home: &Path) -> bool {
+    let off = std::fs::read(home.join(".gemini/config/config.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .is_some_and(|c| c["plugins"]["brain"]["enabled"] == false);
+    agy_installed(home).join("hooks.json").is_file() && !off
 }
 
 /// Whether `brain connect claude-code` has written the plugin.
@@ -102,7 +165,75 @@ pub fn refresh(dirs: &Dirs) -> anyhow::Result<()> {
     if written(dirs) {
         write(dirs, &connect::installed(dirs)?)?;
     }
+    if written_antigravity(dirs) {
+        let staged = write_antigravity(dirs, &connect::installed(dirs)?)?;
+        reinstall_antigravity(&staged);
+    }
     Ok(())
+}
+
+/// Has Antigravity take the staged plugin, when it holds a brain plugin that differs. A copy
+/// that already matches costs no process, since the daemon does this at every start; one that
+/// does not is given a few seconds, since nothing may wait on an editor.
+fn reinstall_antigravity(staged: &Path) {
+    let Some(home) = std::env::home_dir() else {
+        return;
+    };
+    let installed = agy_installed(&home);
+    let same = ["plugin.json", "hooks.json", "skills/brain/SKILL.md"]
+        .iter()
+        .all(|rel| {
+            matches!(
+                (std::fs::read(staged.join(rel)), std::fs::read(installed.join(rel))),
+                (Ok(a), Ok(b)) if a == b
+            )
+        });
+    let Some(agy) = connect::find_agy(Some(&home)).filter(|_| !same) else {
+        return;
+    };
+    let mut list = Command::new(&agy);
+    list.args(["plugin", "list", "--json"]);
+    let listed = bounded(list)
+        .filter(|(status, _)| status.success())
+        .is_some_and(|(_, out)| {
+            serde_json::from_slice::<Vec<serde_json::Value>>(&out)
+                .is_ok_and(|all| all.iter().any(|p| p["name"] == "brain"))
+        });
+    if listed {
+        let mut install = Command::new(&agy);
+        install.args(["plugin", "install"]).arg(staged);
+        bounded(install);
+    }
+}
+
+/// `command`'s exit and what it printed, or nothing when it did not finish in time and was
+/// killed.
+fn bounded(mut command: Command) -> Option<(ExitStatus, Vec<u8>)> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let read = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.read_to_end(&mut out);
+        out
+    });
+    let end =
+        Instant::now() + test_ms("BRAIN_TEST_AGY_TIMEOUT_MS").unwrap_or(Duration::from_secs(5));
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some((status, read.join().ok()?)),
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
 }
 
 #[cfg(test)]

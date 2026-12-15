@@ -15,6 +15,7 @@ use brain_platform::fs::{Lock, create_dir_private, is_link};
 
 use crate::cli::{self, Switch};
 use crate::config::{Config, REVIEW_RANGE, review_range};
+use crate::connect;
 use crate::daemon::writer_lock;
 use crate::import;
 use crate::offer;
@@ -63,6 +64,9 @@ pub struct SetupArgs {
             .range(i64::from(*REVIEW_RANGE.start())..=i64::from(*REVIEW_RANGE.end()))
     )]
     review_days: Option<u16>,
+    /// Connect Antigravity to brain, replacing its `brain` MCP entry.
+    #[arg(long, value_enum)]
+    connect_antigravity: Option<Switch>,
 }
 
 pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()> {
@@ -147,11 +151,31 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     // What is left out is left out of auto-memory too, so it is asked when that will be copied.
     let copies = memory.map_or(follows_unasked, |m| matches!(m, Switch::On));
     // A store that cannot be read is named in the report, and nothing is asked or written of it.
-    let past = past_choices(dirs, clock, &home, &sources, guided, copies, past);
+    let past = past_choices(dirs, &home, &sources, guided, copies, past);
     // Asked last, so answers written for the questions before it still reach them.
     let review_days = match args.review_days {
         None if guided => ask_days(before.as_ref())?,
         days => days,
+    };
+    // Whether Antigravity is here to be connected, and what they said about it. Connecting it
+    // replaces a `brain` entry made by hand, so nothing connects it unasked.
+    let agy = connect::antigravity_detected(&home) && !plugin::installed_antigravity_in(&home);
+    let connect_agy = match args.connect_antigravity {
+        Some(switch) => Some(matches!(switch, Switch::On)),
+        None if agy && guided => {
+            let held = agy_entry(&home);
+            let answer = if held {
+                ask_switch(
+                    "Connect Antigravity to brain (replaces your existing brain entry)?",
+                    false,
+                    Some(Switch::Off),
+                )?
+            } else {
+                ask_switch("Connect Antigravity to brain?", true, Some(Switch::On))?
+            };
+            Some(matches!(answer, Some(Switch::On)))
+        }
+        None => None,
     };
 
     create_dir_private(&dirs.data)?;
@@ -262,21 +286,47 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
             "To connect Claude Code, run `brain connect claude-code`, then start a new session."
         );
     }
+    if agy {
+        let hint =
+            "To connect Antigravity, run `brain connect antigravity`, then start a new session.";
+        match connect_agy {
+            Some(true) => {
+                // Setup is done by now, so a tool that is not there only costs this line.
+                if let Err(e) = connect::antigravity(dirs, None, &[]) {
+                    eprintln!(
+                        "{}",
+                        terminal(&format!("Antigravity was not connected: {e:#}"))
+                    );
+                    println!("{hint}");
+                }
+            }
+            Some(false) => {}
+            None => println!("{hint}"),
+        }
+    }
     Ok(())
+}
+
+/// Whether Antigravity's MCP config already holds a `brain` entry, made by hand or by an earlier
+/// connect.
+fn agy_entry(home: &Path) -> bool {
+    std::fs::read(home.join(".gemini/config/mcp_config.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .is_some_and(|c| c["mcpServers"]["brain"].is_object())
 }
 
 /// What past sessions come to: the flags given, and in guided setup an answer to each of the
 /// rest. Unless they said no, an unanswered switch is on.
 fn past_choices(
     dirs: &Dirs,
-    clock: &dyn Clock,
     home: &Path,
     sources: &[sessions::TranscriptSource],
     guided: bool,
     memory: bool,
     given: Choices,
 ) -> anyhow::Result<Choices> {
-    let before = sessions::recorded(dirs, clock.now())?;
+    let before = sessions::recorded(dirs)?;
     let said_no = before
         .as_ref()
         .is_some_and(|s| s.switch == Some(sessions::Recorded::Off));

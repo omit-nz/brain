@@ -2,6 +2,7 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
+use brain_index::rerank::Reranker;
 use brain_index::{Found, Index, Query, Scope, TokenCount, upgrade};
 use brain_note::Vault;
 use brain_platform::fs::{Privacy, create_dir_private, remove_any, write_atomic};
@@ -15,6 +16,7 @@ pub const LIMITS: RangeInclusive<usize> = 1..=10;
 
 pub struct Models {
     pub embedder: Box<dyn EmbeddingProvider + Send + Sync>,
+    pub reranker: Box<dyn Reranker>,
     pub tokens: TokenCount,
 }
 
@@ -191,7 +193,11 @@ impl Built {
             include_rooms: false,
             today,
         };
-        let found = judged(self.index.search(&query, Some(&*models.embedder))?)?;
+        let found = judged(self.index.search(
+            &query,
+            Some(&*models.embedder),
+            Some(&*models.reranker),
+        )?)?;
         let passages = found
             .hits
             .iter()
@@ -239,6 +245,7 @@ mod tests {
         let release = brain_release::check(signed, &key.verifying_key(), "svc").unwrap();
         let models = Models {
             embedder: Box::new(brain_index::HashEmbedder::new(64)),
+            reranker: Box::new(brain_index::rerank::WordOverlap),
             tokens: Box::new(|text| text.split_whitespace().count()),
         };
         let mut built = build(dir.path(), &release, &models, None, at(2000)).unwrap();

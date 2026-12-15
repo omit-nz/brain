@@ -10,7 +10,7 @@
 
 **Spec:** `docs/omit/specs/2026-12-08-people-profiles-design.md`
 
-**Answered:** the spec's Questions 1 to 3, as recommended, 8 December 2026 (Question 2 by the maintainer). Build order: Task 1, Task 4's `cluster` and its floors, and Task 6 do not need pull request 77 and are built first, `cluster` taking plain lines and vectors. So on `main` Task 4 also defines `Line` (Task 3 then uses it) and a pure `pub fn long_enough(text: &str) -> bool` holding the word and letter floors, with `twelve_letters_count_only_in_unspaced_scripts` and the floor half of `a_link_alone_is_not_evidence_text`, so the floor constants have a caller; the rest waits for 77, which gets a security round before it merges. No walk: brain autopilot. Then the chief, 9 December 2026, on Task 1's report: joins by meaning are held, typed lines and transcripts alike, since a line joined to its opposite is a wrong answer. Slice 1a (`docs/omit/plans/2026-12-09-people-profiles-1a.md`) ships `cluster`, the text floor and two repository rules, and sets no bound or share. A join comes back only with a check that passes `refuses_opposites`, in a change that lifts `profiles_hold_no_join` (Task 4, Step 1).
+**Answered:** the spec's Questions 1 to 3, as recommended, 8 December 2026 (Question 2 by the maintainer). Build order: Task 1, Task 4's `cluster` and its floors, and Task 6 do not need pull request 77 and are built first, `cluster` taking plain lines and vectors. So on `main` Task 4 also defines `Line` (Task 3 then uses it) and a pure `pub fn long_enough(text: &str) -> bool` holding the word and letter floors, with `twelve_letters_count_only_in_unspaced_scripts` and the floor half of `a_link_alone_is_not_evidence_text`, so the floor constants have a caller; the rest waits for 77, which gets a security round before it merges. Ruled 9 December 2026, on Task 1's report: joins by meaning are held, typed lines and transcripts alike, since a line joined to its opposite is a wrong answer. Slice 1a (`docs/omit/plans/2026-12-09-people-profiles-1a.md`) ships `cluster`, the text floor and two repository rules, and sets no bound or share. A join comes back only with a check that passes `refuses_opposites`, in a change that lifts `profiles_hold_no_join` (Task 4, Step 1).
 
 **Base:** `main` after pull request 77 (WhatsApp) merges. Until then the executor branches from `origin/feat/whatsapp-source`; every file, table and view named below from WhatsApp is on that branch. `scripts/plan-facts` run on `main` flags the WhatsApp paths (`crates/brain-index/src/whatsapp.rs`, `crates/brain-whatsapp/`) and the `ll_core` paths (a dependency's source) as missing; both exist on the base. A migration is named by purpose, `NNNN_<name>`, NNNN the next free number on the executing branch, taken at execution.
 
@@ -55,18 +55,18 @@ none
 ## Not Built
 
 - Newer wins inside a profile, the phone handle across sources, sources items, calls and search lines: slice 2 (spec, Done 8 to 10).
-- Wants said once: Question 1 for the chief, recommended no.
+- Wants said once: Question 1 for the maintainer, recommended no.
 - A `no-ai` tag on a day note: nothing reads it yet (spec:57).
 
 ## Live check
 
-- [after merge: Robin] On his own Mac, after WhatsApp has been linked a week: `person` on a contact known to repeat something shows that repeat as one pattern with its days. No build session runs this; the private half names the case. Held (9 December): it runs only after Task 4's join check passes `refuses_opposites`; until then there is no pattern to show.
+- [after merge: maintainer] With a linked source, `person` on a writer who repeats something shows that repeat as one pattern with its days. No build session runs this. Held (9 December): it runs only after Task 4's join check passes `refuses_opposites`; until then there is no pattern to show.
 
 ## Handoffs
 
-- the newer wins owner: slice 2 needs newer wins' ordering through a caller that takes text and a day (spec, Ruling 6). Sent 8 Dec 14:12 as a question; slice 1 needs nothing.
-- chief of staff: Task 1's report, taken 9 December: no bound joins the typed line and transcript pairs within the bar, and the chief held joins by meaning (Answered).
-- chief of staff: Task 5's report, once a join check passes the gate, if no share drops only the common lines, or a rebuild takes longer than one second.
+- Slice 2 needs newer wins' ordering through a caller that takes text and a day (spec, Ruling 6). Slice 1 needs nothing.
+- Task 1's report, taken 9 December: no bound joins the typed line and transcript pairs within the bar, and joins by meaning are held (Answered).
+- maintainer: Task 5's report, once a join check passes the gate, if no share drops only the common lines, or a rebuild takes longer than one second.
 
 ## Library contract
 
@@ -92,7 +92,7 @@ none
 - [ ] **Step 1:** Write `pairs.json` by hand: at least 40 same-meaning pairs and 40 different-meaning pairs, invented, each `{"a": "...", "b": "...", "same": true|false, "kinds": "text-text"|"text-voice"|"other-language"}`; at least 8 `text-voice` pairs (a typed line against a spoken transcript of the same meaning in other words) and 3 `other-language` pairs; plus, for Task 5, 12 invented writers of 20 lines each, every line with a day: 4 lines every writer says alike (greetings, thanks) on two or more days, labelled common; lines shared by 2, 4 and 6 writers, each labelled as the writers' own or as common; and a group of 30 quiet writers with one line each.
 - [ ] **Step 2:** Write the ignored test `measure_join_bound` that loads bge-small from the path `BRAIN_TEST_MODEL` names, and for bounds 0.70, 0.75, 0.80, 0.85 and 0.90 prints per kind the same pairs joined and different pairs kept apart, as counts, and the embedding time per thousand lines. Task 5 measures the share.
 - [ ] **Step 3:** Run: `ORT_DYLIB_PATH=<runtime> BRAIN_TEST_MODEL=<bundled model dir> cargo nextest run -p brain-index --run-ignored only measure_join_bound`. Expected: it prints the table; no assertion.
-- [ ] **Step 4:** Write the report: the tables, the chosen bound (joins every `text-voice` pair and at most 2 of the 40 different pairs) and the embedding time per thousand lines. If no bound does both, the report says so and the plan stops here for the chief (Handoffs). Done 8 December: none does; the report's Outcome gives the chief's ruling.
+- [ ] **Step 4:** Write the report: the tables, the chosen bound (joins every `text-voice` pair and at most 2 of the 40 different pairs) and the embedding time per thousand lines. If no bound does both, the report says so and the plan stops here for the maintainer (Handoffs). Done 8 December: none does; the report's Outcome gives the ruling.
 - [ ] **Step 5:** Commit: `test: measure the profile join bound on a synthetic fixture`.
 
 ### Task 2: Profile tables, and the account's own addresses
@@ -156,7 +156,7 @@ Waits for Task 4's join check, which passed `refuses_opposites`: a share is meas
 
 - [ ] **Step 1:** Write the ignored test `measure_common_share`: with the real model and Task 4's join check, call `cluster` on Task 1's writers at shares 0.25, 0.4, 0.5, 0.6 and 0.75, and print, per share, the patterns dropped and whether any is not one of the 4 shared lines. Write the ignored test `measure_pass_cost`: a scratch index of 20,000 generated notes and 50,000 generated lines over 200 writers, timing the full `profile_pass`, one rebuild, and one call with nothing changed.
 - [ ] **Step 2:** Run: `ORT_DYLIB_PATH=<runtime> BRAIN_TEST_MODEL=<dir> cargo nextest run -p brain-index --run-ignored only measure_common_share measure_pass_cost`. Expected: both print; no assertion.
-- [ ] **Step 3:** Set the share to the highest share that drops every line labelled common and no line labelled a writer's own; rerun Task 4's tests (`cargo nextest run -p brain-index profiles`); add the tables and timings to the report. If no share does, or a rebuild takes longer than one second, the report says so and the chief takes it before Task 6.
+- [ ] **Step 3:** Set the share to the highest share that drops every line labelled common and no line labelled a writer's own; rerun Task 4's tests (`cargo nextest run -p brain-index profiles`); add the tables and timings to the report. If no share does, or a rebuild takes longer than one second, the report says so and the maintainer takes it before Task 6.
 - [ ] **Step 4:** Commit: `test: measure the common-speech share and the profile pass's cost`.
 
 ### Task 6: The profile module's rule

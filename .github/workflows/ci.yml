@@ -49,6 +49,15 @@ jobs:
           esac
           lib=$(scripts/fetch-ort.sh "$target" "$RUNNER_TEMP/ort")
           echo "ORT_DYLIB_PATH=$lib" >>"$GITHUB_ENV"
+      # The tests make their homes in the temporary folder, and a flushed save costs far more on
+      # the runner's C: than on its D:.
+      - name: Temporary files on D
+        if: matrix.os == 'windows-2025'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force D:\t | Out-Null
+          "TMP=D:\t" >> $env:GITHUB_ENV
+          "TEMP=D:\t" >> $env:GITHUB_ENV
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo nextest run --workspace --locked

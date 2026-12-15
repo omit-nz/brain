@@ -35,7 +35,7 @@ fn query(text: &str) -> Query<'_> {
 fn search(f: &Fixture, q: &Query<'_>) -> Found {
     let mut idx = f.index();
     f.pass(&mut idx);
-    idx.search(q, None).unwrap()
+    idx.search(q, None, judge(q)).unwrap()
 }
 
 /// `search` with the whole vault chosen as the shared folder.
@@ -43,7 +43,7 @@ fn company_search(f: &Fixture, q: &Query<'_>) -> Found {
     let mut idx = f.index();
     f.pass(&mut idx);
     f.share_all();
-    idx.search(q, None).unwrap()
+    idx.search(q, None, judge(q)).unwrap()
 }
 
 fn ask(f: &Fixture, text: &str) -> Found {
@@ -716,4 +716,98 @@ fn a_note_saying_posted_keeps_its_date() {
         hit(&words(&f, "hall rental bond"), "notes/bond.md").said,
         Some(date(2026, 11, 2))
     );
+}
+
+/// The reranker a query asks for: the process's own, as a test with no daemon has.
+fn judge(q: &Query<'_>) -> Option<&'static dyn brain_index::rerank::Reranker> {
+    q.rerank.then(|| {
+        brain_index::rerank::local().expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does")
+            as &dyn brain_index::rerank::Reranker
+    })
+}
+
+#[test]
+fn a_name_in_another_case_or_script_finds_its_note() {
+    let f = Fixture::new();
+    f.put("Klienten/Über Plan.md", "quince\n");
+    f.put(
+        "b.md",
+        "---\nsupersedes: \"[[über plan|the plan]]\"\n---\npear\n",
+    );
+    let found = words(&f, "quince");
+    assert_eq!(
+        hit(&found, "Klienten/Über Plan.md").overtaken_by.as_deref(),
+        Some("b.md")
+    );
+}
+
+#[test]
+fn a_name_two_notes_answer_to_marks_neither() {
+    let f = Fixture::new();
+    f.put("x/plan.md", "quince\n");
+    f.put("y/Plan.md", "quince\n");
+    f.put("b.md", "---\nsupersedes: plan\n---\npear\n");
+    let found = words(&f, "quince");
+    assert!(found.hits.iter().all(|h| h.overtaken_by.is_none()));
+}
+
+#[test]
+fn a_file_name_a_path_and_an_id_each_name_their_note() {
+    let f = Fixture::new();
+    f.put("x/one.md", "quince\n");
+    f.put("x/two.md", "quince\n");
+    f.put(
+        "x/three.md",
+        "---\nid: 0195f2e0-0000-7000-8000-0000000000aa\n---\nquince\n",
+    );
+    f.put(
+        "b.md",
+        "---\nsupersedes: [one.md, x/two.md, 0195F2E0-0000-7000-8000-0000000000AA]\n---\npear\n",
+    );
+    let found = words(&f, "quince");
+    for path in ["x/one.md", "x/two.md", "x/three.md"] {
+        assert_eq!(
+            hit(&found, path).overtaken_by.as_deref(),
+            Some("b.md"),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_root_note_is_named_by_its_path_and_by_a_heading_link() {
+    let f = Fixture::new();
+    f.put("one.md", "quince\n");
+    f.put("two.md", "quince\n");
+    f.put(
+        "b.md",
+        "---\nsupersedes: [one.md, \"[[two#History]]\"]\n---\npear\n",
+    );
+    let found = words(&f, "quince");
+    for path in ["one.md", "two.md"] {
+        assert_eq!(
+            hit(&found, path).overtaken_by.as_deref(),
+            Some("b.md"),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_file_name_two_notes_answer_to_marks_neither() {
+    let f = Fixture::new();
+    f.put("x/plan.md", "quince\n");
+    f.put("y/plan.md", "quince\n");
+    f.put("b.md", "---\nsupersedes: plan.md\n---\npear\n");
+    let found = words(&f, "quince");
+    assert!(found.hits.iter().all(|h| h.overtaken_by.is_none()));
+}
+
+#[test]
+fn a_greek_name_ending_in_sigma_finds_its_note() {
+    let f = Fixture::new();
+    f.put("ΟΔΟΣ.md", "quince\n");
+    f.put("b.md", "---\nsupersedes: ΟΔΟΣ.md\n---\npear\n");
+    let found = words(&f, "quince");
+    assert_eq!(hit(&found, "ΟΔΟΣ.md").overtaken_by.as_deref(), Some("b.md"));
 }
