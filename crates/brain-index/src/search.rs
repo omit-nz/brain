@@ -212,16 +212,12 @@ impl Held {
         Ok(Held(alone))
     }
 
-    fn matches(&self, every: &str) -> anyhow::Result<bool> {
+    pub(crate) fn matches(&self, every: &str) -> anyhow::Result<bool> {
         Ok(self.0.query_row(
             "SELECT count(*) > 0 FROM note WHERE note MATCH ?1",
             [every],
             |r| r.get(0),
         )?)
-    }
-
-    pub(crate) fn holds(&self, every: &str) -> bool {
-        self.matches(every).unwrap_or(false)
     }
 }
 

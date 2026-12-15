@@ -3,7 +3,7 @@
 //! stays deleted: nothing of it is left in a file or its log, and a tombstone keeps it from
 //! being read again.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -218,16 +218,18 @@ const SEARCH_SQL: &str = "WITH top AS MATERIALIZED (
  LEFT JOIN session_titles t ON t.session = e.session
  ORDER BY top.r, top.at DESC";
 
-/// A folder's newest exchanges, for a question that names the work the folder is named for.
+/// A folder's sessions, each by its newest exchange, for a question that names the work the folder is named for.
 const FOLDER_SQL: &str = "SELECT e.session, e.cwd,
         ifnull(t.title, (SELECT f.title FROM session_exchanges f
                          WHERE f.session = e.session AND f.title IS NOT NULL
                          ORDER BY f.at LIMIT 1)),
-        e.at, e.agent, e.text, e.id
+        max(e.at), e.agent, e.text, e.id
  FROM session_exchanges e
  LEFT JOIN session_titles t ON t.session = e.session
  WHERE e.cwd = ?1 AND e.session IS NOT ?2
- ORDER BY e.at DESC";
+ GROUP BY e.session
+ ORDER BY max(e.at) DESC
+ LIMIT ?3";
 
 /// How many sessions working in a named folder join the judging, newest first.
 const JUDGED_BY_FOLDER: usize = 10;
@@ -241,15 +243,17 @@ const HOLDING_SQL: &str = "SELECT rowid FROM session_exchanges_fts
 /// words. A folder named in one word is a common word (`crates`, `kiln`, home, the temp folder),
 /// not the name of a piece of work, and a repository's main checkout (a `.git` folder where a
 /// worktree holds a `.git` file) names nothing: every session there would match.
-fn names_folder(asked: &crate::search::Held, cwd: &str) -> bool {
+fn names_folder(asked: &crate::search::Held, cwd: &str) -> anyhow::Result<bool> {
     let cwd = Path::new(cwd);
     let Some(name) = cwd.file_name() else {
-        return false;
+        return Ok(false);
     };
-    every_word(&name.to_string_lossy().replace(['-', '_'], " "))
+    Ok(every_word(&name.to_string_lossy().replace(['-', '_'], " "))
         .filter(|every| every.split_whitespace().count() > 1)
-        .is_some_and(|every| asked.holds(&every))
-        && !cwd.join(".git").is_dir()
+        .map(|every| asked.matches(&every))
+        .transpose()?
+        == Some(true)
+        && !cwd.join(".git").is_dir())
 }
 
 impl Sessions {
@@ -577,11 +581,11 @@ impl Sessions {
             hits.push(hit);
         }
         let judged_by_word = hits.len();
+        let mut worked_ids = HashSet::new();
         if reranker.is_some() {
-            // A session the words found is already among the candidates.
-            let known: HashSet<String> = hits.iter().map(|h| h.session.clone()).collect();
             for (hit, id) in self.worked_in(query, asking)? {
-                if !known.contains(&hit.session) {
+                worked_ids.insert(id);
+                if !ids.contains(&id) {
                     ids.push(id);
                     hits.push(hit);
                 }
@@ -613,12 +617,20 @@ impl Sessions {
                 let (said, worked): (Vec<_>, Vec<_>) = order
                     .iter()
                     .filter(|&&(at, score)| {
-                        score >= RERANK_FLOOR || holding.contains(&ids[at]) || at >= judged_by_word
+                        score >= RERANK_FLOOR
+                            || holding.contains(&ids[at])
+                            || worked_ids.contains(&ids[at])
                     })
                     .partition(|&&(at, score)| score >= RERANK_FLOOR || holding.contains(&ids[at]));
                 hits = said.iter().filter_map(&mut scored).collect();
-                // What only its folder keeps comes after what was judged to answer, newest first.
-                let mut kept: Vec<Hit> = worked.iter().filter_map(&mut scored).collect();
+                // What only its folder keeps comes after what was judged to answer, newest first,
+                // and a session already answering is not listed again.
+                let answering: HashSet<String> = hits.iter().map(|h| h.session.clone()).collect();
+                let mut kept: Vec<Hit> = worked
+                    .iter()
+                    .filter_map(&mut scored)
+                    .filter(|h| !answering.contains(&h.session))
+                    .collect();
                 kept.sort_by_key(|h| std::cmp::Reverse(h.at));
                 hits.extend(kept);
             } else {
@@ -633,17 +645,19 @@ impl Sessions {
     /// whose name `query` holds whole: asking who works on something asks about the sessions in
     /// the folder named for it, whatever was said in them.
     fn worked_in(&self, query: &str, asking: Option<&str>) -> anyhow::Result<Vec<(Hit, i64)>> {
-        let mut found = Vec::new();
         let mut st = self.conn.prepare(FOLDER_SQL)?;
         let cwds = self
             .conn
             .prepare("SELECT DISTINCT cwd FROM session_exchanges WHERE cwd IS NOT NULL")?
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
-        let mut seen = HashSet::new();
+        let mut newest: HashMap<String, (Hit, i64)> = HashMap::new();
         let asked = crate::search::Held::new(query)?;
-        for cwd in cwds.iter().filter(|c| names_folder(&asked, c)) {
-            let rows = st.query_map(params![cwd, asking], |r| {
+        for cwd in cwds {
+            if !names_folder(&asked, &cwd)? {
+                continue;
+            }
+            let rows = st.query_map(params![cwd, asking, JUDGED_BY_FOLDER as i64], |r| {
                 Ok((
                     Hit {
                         session: r.get(0)?,
@@ -660,13 +674,19 @@ impl Sessions {
             })?;
             for row in rows {
                 let (mut hit, at, id) = row?;
-                if seen.insert(hit.session.clone()) {
-                    hit.at = Timestamp::from_millisecond(at)?;
-                    found.push((hit, id));
+                hit.at = Timestamp::from_millisecond(at)?;
+                // A session in two named folders is kept by its newest exchange, the later id on a tie.
+                let key = (hit.at, id);
+                if newest
+                    .get(&hit.session)
+                    .is_none_or(|(old, old_id)| key > (old.at, *old_id))
+                {
+                    newest.insert(hit.session.clone(), (hit, id));
                 }
             }
         }
-        found.sort_by_key(|(hit, _)| std::cmp::Reverse(hit.at));
+        let mut found: Vec<(Hit, i64)> = newest.into_values().collect();
+        found.sort_by_key(|(hit, id)| std::cmp::Reverse((hit.at, *id)));
         found.truncate(JUDGED_BY_FOLDER);
         Ok(found)
     }

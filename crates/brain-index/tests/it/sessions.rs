@@ -1756,3 +1756,44 @@ fn a_folders_session_that_scores_above_the_floor_is_judged_not_merely_kept() {
     let sessions: Vec<&str> = hits.iter().map(|h| h.session.as_str()).collect();
     assert_eq!(sessions, ["s2", "s1"]);
 }
+
+/// A folder's session that also shares a common word with the question is found by the words, and
+/// under the floor: the folder still keeps it.
+#[test]
+fn a_folders_session_the_words_found_below_the_floor_is_still_kept_by_its_folder() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![said_in(
+            "u1",
+            "s1",
+            20,
+            "/work/deck-process",
+            "working on the margins right now\n\ndone",
+        )],
+    );
+    assert_eq!(judged_sessions(&t, WORKING), ["s1"]);
+}
+
+/// A session that worked in two named folders is listed once, by its newest exchange.
+#[test]
+fn a_session_in_two_named_folders_is_kept_by_its_newest_exchange() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in("u1", "s1", 20, "/work/deck-process", "older\n\ndone"),
+            said_in("u2", "s1", 22, "/old/deck_process", "newer\n\ndone"),
+            said_in("u3", "s2", 21, "/work/deck-process", "between\n\ndone"),
+        ],
+    );
+    let hits = t.s.search(WORKING, 10, Some(&Unconvinced), None).unwrap();
+    let kept: Vec<(&str, &str)> = hits
+        .iter()
+        .map(|h| (h.session.as_str(), h.text.as_str()))
+        .collect();
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[0].0, "s1");
+    assert!(kept[0].1.contains("newer"));
+    assert_eq!(kept[1].0, "s2");
+}
