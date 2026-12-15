@@ -1014,3 +1014,32 @@ fn an_ignored_post_is_not_given_and_counts_as_seen() {
     assert_eq!(asks_shown(&h), 0, "an ask never given was not shown");
     assert_eq!(new_titles(&h, "reader").trim(), "nothing new in squads");
 }
+
+#[test]
+fn a_watch_given_kinds_passes_over_the_rest_and_a_missing_or_unknown_kind_is_an_ask() {
+    let h = home();
+    for (kind, text) in [
+        ("status", "routine"),
+        ("red", "broken"),
+        ("robin", "for him"),
+    ] {
+        h.run(&[
+            "--now", T, "room", "post", text, "--as", "writer", "--kind", kind,
+        ]);
+    }
+    post(&h, "writer", "no kind");
+    put(
+        &h,
+        "20261126T080001Z-odd.md",
+        b"---\nid: a\nroom: squads\nauthor: w\nposted: 2026-11-26T08:00:01Z\ntitle: Odd\nkind: urgent\n---\nodd kind\n",
+    );
+    let got = once(&h, &["--as", "reader", "--kind", "ask", "--kind", "red"]);
+    let text = got.join("\n");
+    for given in ["broken", "no kind", "odd kind"] {
+        assert!(text.contains(&format!(">{given}</post>")), "{got:?}");
+    }
+    for passed in ["routine", "for him"] {
+        assert!(!text.contains(passed), "{got:?}");
+    }
+    assert_eq!(new_titles(&h, "reader").trim(), "nothing new in squads");
+}

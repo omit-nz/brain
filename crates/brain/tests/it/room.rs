@@ -910,3 +910,46 @@ fn a_post_is_said_on_the_local_day() {
         assert_eq!(found["hits"][0]["said"], day, "{tz}");
     }
 }
+
+#[test]
+fn a_post_with_a_kind_keeps_it_in_its_frontmatter_and_read_shows_it() {
+    let h = home();
+    let rel = room(&h, T, &["post", "all quiet", "--kind", "status"]);
+    assert!(
+        read(&h, rel.trim()).contains("\nkind: status\n"),
+        "{}",
+        read(&h, rel.trim())
+    );
+    let plain = room(&h, T, &["post", "no kind given"]);
+    assert!(
+        !read(&h, plain.trim()).contains("kind:"),
+        "{}",
+        read(&h, plain.trim())
+    );
+    let shown = room(&h, T, &["read"]);
+    assert!(shown.contains("  [status]  all quiet"), "{shown}");
+    assert!(
+        shown.contains("  no kind given") && !shown.contains("[status]  no kind given"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn an_unknown_kind_is_refused_at_post_and_read_as_an_ask() {
+    let h = home();
+    let out = h
+        .brain()
+        .args(["room", "post", "x", "--kind", "urgent"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let dir = h.vault.path().join("rooms/squads");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("20261126T080000Z-odd.md"),
+        "---\nid: a\nroom: squads\nauthor: w\nposted: 2026-11-26T08:00:00Z\ntitle: Odd\nkind: urgent\n---\nbody\n",
+    )
+    .unwrap();
+    let shown = room(&h, T, &["read"]);
+    assert!(shown.contains("  w  Odd"), "{shown}");
+}
