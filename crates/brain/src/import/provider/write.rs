@@ -163,6 +163,29 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), mine);
     }
 
+    fn edited(rewrite: impl Fn(&str) -> String) -> Outcome {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = render("hello");
+        write(dir.path(), &notes).unwrap();
+        let path = dir.path().join(&notes[0].rel);
+        let mine = rewrite(&std::fs::read_to_string(&path).unwrap());
+        write_atomic(dir.path(), &notes[0].rel, mine.as_bytes(), Privacy::Normal).unwrap();
+        let out = write(dir.path(), &render("hello again")).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), mine);
+        out
+    }
+
+    #[test]
+    fn a_note_saved_with_other_line_ends_a_bom_or_a_second_hash_line_is_kept() {
+        assert_eq!(edited(|t| t.replace('\n', "\r\n")).kept.len(), 1);
+        assert_eq!(edited(|t| format!("\u{feff}{t}")).kept.len(), 1);
+        let twice = |t: &str| {
+            let line = t.lines().find(|l| l.starts_with("import_hash: ")).unwrap();
+            t.replacen(line, &format!("{line}\n{line}"), 1)
+        };
+        assert_eq!(edited(twice).kept.len(), 1);
+    }
+
     #[test]
     fn a_hash_line_in_the_body_is_the_persons_edit() {
         let dir = tempfile::tempdir().unwrap();

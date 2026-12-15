@@ -133,7 +133,14 @@ fn message(m: &Value, unknown: &mut Vec<String>) -> Option<Message> {
                 .iter()
                 .filter_map(|p| match p {
                     Value::String(s) => Some(s.as_str()),
-                    other => other.get("text").and_then(Value::as_str),
+                    other => {
+                        let text = other.get("text").and_then(Value::as_str);
+                        if text.is_none() {
+                            let kind = other.get("content_type").and_then(Value::as_str);
+                            unknown.push(format!("part {}", kind.unwrap_or("without a type")));
+                        }
+                        text
+                    }
                 })
                 .filter(|s| !s.trim().is_empty())
                 .collect::<Vec<_>>()
@@ -242,6 +249,14 @@ mod tests {
         let mut said = parsed(&v)[0].unknown.clone();
         said.sort();
         assert_eq!(said, ["content hologram", "role critic"]);
+    }
+
+    #[test]
+    fn a_part_with_no_words_is_named() {
+        let mut v = export();
+        v[0]["mapping"]["n4"]["message"]["content"] = json!({"content_type": "multimodal_text",
+            "parts": [{"content_type": "image_asset_pointer"}, "see this"]});
+        assert_eq!(parsed(&v)[0].unknown, ["part image_asset_pointer"]);
     }
 
     #[test]

@@ -98,7 +98,7 @@ pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
     )];
     if made.unread > 0 {
         lines.push(format!(
-            "{} not read: their titles are not in a form brain knows",
+            "{} not read: no prompt brain could read",
             plural(made.unread, "Gemini record")
         ));
     }
@@ -106,7 +106,7 @@ pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
         let kinds: Vec<String> = made
             .unknown
             .iter()
-            .map(|(k, n)| format!("{k} ({n})"))
+            .map(|(k, n)| format!("{} ({n})", k.chars().take(40).collect::<String>()))
             .collect();
         lines.push(format!(
             "left out, kinds brain does not know: {}",

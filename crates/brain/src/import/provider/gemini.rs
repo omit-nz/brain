@@ -57,7 +57,9 @@ pub fn parse_counting(bytes: &[u8]) -> anyhow::Result<(Vec<Conversation>, usize)
     let conversations = by_conversation
         .into_iter()
         .map(|(id, mut turns)| {
-            // Stable, so records of one second keep the order the file gave them.
+            // The file lists the newest first: reversed, then a stable sort, so records of one
+            // millisecond come out oldest first.
+            turns.reverse();
             turns.sort_by_key(|t| t.time);
             let title: String = turns[0]
                 .prompt
@@ -272,6 +274,18 @@ mod tests {
         let c = &parse(export.to_string().as_bytes()).unwrap()[0];
         assert_eq!(c.messages[0].text, "first");
         assert_eq!(c.messages[2].text, "second");
+    }
+
+    #[test]
+    fn turns_with_one_time_come_out_in_the_reverse_of_the_files_order() {
+        let a = "https://gemini.google.com/app/abc";
+        let export = json!([
+            record("2026-01-01T00:00:00Z", "b", "<p>2</p>", a),
+            record("2026-01-01T00:00:00Z", "a", "<p>1</p>", a),
+        ]);
+        let c = &parse(export.to_string().as_bytes()).unwrap()[0];
+        assert_eq!(c.messages[0].text, "a");
+        assert_eq!(c.messages[2].text, "b");
     }
 
     #[test]
