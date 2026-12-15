@@ -477,7 +477,8 @@ pub(crate) fn hear(
         }
     };
     let deaf = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_DEAF_WATCH").is_some();
-    let reread = test_ms("BRAIN_TEST_REREAD_MS").unwrap_or(REREAD);
+    let named_reread = test_ms("BRAIN_TEST_REREAD_MS");
+    let reread = named_reread.unwrap_or(REREAD);
     // A test makes each event cost this long, as a busy host does.
     let event_cost = test_ms("BRAIN_TEST_EVENT_MS");
     let denied = |e: &anyhow::Error| {
@@ -536,11 +537,7 @@ pub(crate) fn hear(
     // post elsewhere never shortens it.
     let mut dir_due: BTreeMap<String, Instant> = BTreeMap::new();
     // A test that names the re-read gap gets that gap throughout.
-    let mut rereads = if test_ms("BRAIN_TEST_REREAD_MS").is_some() {
-        u32::MAX
-    } else {
-        0
-    };
+    let mut rereads = if named_reread.is_some() { u32::MAX } else { 0 };
     let mut next_reread = Instant::now() + reread_gap(rereads, reread);
     // When the watch was last armed, and whether an error event asked for it again.
     let mut armed = Instant::now();
@@ -1032,6 +1029,9 @@ fn watch_if_there(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use brain_platform::clock::SystemClock;
+
     #[test]
     fn a_watch_looks_again_at_once_then_less_often_up_to_the_re_read() {
         let r = Duration::from_secs(60);
@@ -1043,9 +1043,6 @@ mod tests {
             Duration::from_millis(500)
         );
     }
-
-    use super::*;
-    use brain_platform::clock::SystemClock;
 
     /// Takes one line, then fails, as a pipe whose reader left does.
     struct OneLine(bool);
