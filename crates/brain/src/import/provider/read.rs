@@ -7,7 +7,7 @@ use std::path::Path;
 use anyhow::{Context, bail};
 
 /// No single file in an export is read past this, whatever the zip says its size is.
-const MAX_FILE: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_FILE: u64 = 2 * 1024 * 1024 * 1024;
 
 pub struct Found {
     /// Where the file is in the export, with `/` between folders on any machine.
@@ -90,8 +90,14 @@ fn walk(
     out: &mut Vec<Found>,
 ) -> anyhow::Result<()> {
     for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
-        let path = entry?.path();
-        if path.is_dir() {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        // A link may lead back up the tree.
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
             walk(root, &path, wanted, out)?;
         } else {
             let rel = path.strip_prefix(root).unwrap_or(&path);

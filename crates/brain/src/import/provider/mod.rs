@@ -80,6 +80,8 @@ pub struct Conversation {
 pub struct Export {
     pub conversations: Vec<Conversation>,
     pub memory: Option<String>,
+    /// Records of Gemini's activity that hold no prompt brain could read.
+    pub unread: usize,
 }
 
 /// Everything in the export at `path`.
@@ -103,6 +105,7 @@ fn parse_export(provider: Provider, path: &std::path::Path) -> anyhow::Result<Ex
     let mut export = Export {
         conversations: Vec::new(),
         memory: None,
+        unread: 0,
     };
     for f in found {
         if gemini_html(provider, &f.name) {
@@ -114,9 +117,12 @@ fn parse_export(provider: Provider, path: &std::path::Path) -> anyhow::Result<Ex
                 Provider::Claude => claude::parse,
                 Provider::Gemini => gemini::parse,
             };
+            if provider == Provider::Gemini {
+                export.unread += gemini::unread(&f.bytes);
+            }
             parse(&f.bytes).map(|c| export.conversations.extend(c))
         } else {
-            claude::memory(&f.bytes).map(|m| export.memory = m)
+            claude::memory(&f.bytes).map(|m| export.memory = m.or(export.memory.take()))
         };
         parsed.with_context(|| f.name.clone())?;
     }

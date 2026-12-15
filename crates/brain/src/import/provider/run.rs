@@ -17,6 +17,12 @@ use crate::out::terminal;
 
 use super::{Conversation, Outcome, Provider, Rendered, conversation, memory, parse_export, write};
 
+pub struct Made {
+    pub notes: Vec<Rendered>,
+    pub conversations: usize,
+    pub unread: usize,
+}
+
 /// Every note an export and a pasted memory file make, with how many conversations the export
 /// held. A conversation in two files of one export is written once, as its later copy has it.
 pub fn notes(
@@ -24,9 +30,10 @@ pub fn notes(
     file: Option<&Path>,
     pasted: Option<&Path>,
     me: &str,
-) -> anyhow::Result<(Vec<Rendered>, usize)> {
+) -> anyhow::Result<Made> {
     let mut out = Vec::new();
     let mut count = 0;
+    let mut unread = 0;
     if let Some(file) = file {
         let mut by_id: BTreeMap<String, Conversation> = BTreeMap::new();
         let export = parse_export(provider, file)?;
@@ -45,6 +52,7 @@ pub fn notes(
                 }
             }
         }
+        unread = export.unread;
         count = by_id.len();
         for c in by_id.values() {
             out.extend(conversation(provider, c, me)?);
@@ -65,10 +73,15 @@ pub fn notes(
         }
         out.push(memory(provider, text, me)?);
     }
-    Ok((out, count))
+    Ok(Made {
+        notes: out,
+        conversations: count,
+        unread,
+    })
 }
 
-pub fn summary(provider: Provider, conversations: usize, o: &Outcome) -> String {
+pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
+    let conversations = made.conversations;
     let mut lines = vec![format!(
         "{provider}: {} read; {} new, {} updated, {} unchanged",
         plural(conversations, "conversation"),
@@ -76,6 +89,12 @@ pub fn summary(provider: Provider, conversations: usize, o: &Outcome) -> String 
         o.updated.len(),
         o.unchanged
     )];
+    if made.unread > 0 {
+        lines.push(format!(
+            "{} not read: their titles are not in a form brain knows",
+            plural(made.unread, "Gemini record")
+        ));
+    }
     for (heading, list) in [
         ("left as you changed them:", &o.kept),
         (
@@ -99,13 +118,10 @@ pub fn run(
 ) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
-    let (notes, conversations) = notes(provider, file, pasted, &config.me)?;
+    let made = notes(provider, file, pasted, &config.me)?;
     let lock = Lock::try_acquire(&writer_lock(dirs))?;
-    let outcome = write(&vault.root, &notes)?;
-    println!(
-        "{}\n",
-        terminal(&summary(provider, conversations, &outcome))
-    );
+    let outcome = write(&vault.root, &made.notes)?;
+    println!("{}\n", terminal(&summary(provider, &made, &outcome)));
     let now = SystemClock.now();
     match lock {
         Some(_) => {
@@ -116,4 +132,65 @@ pub fn run(
         None => println!("brain's daemon will index them"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use brain_platform::fs::{Privacy, write_atomic};
+
+    use super::*;
+
+    fn put(dir: &Path, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        write_atomic(dir, Path::new(name), bytes, Privacy::Normal).unwrap();
+        dir.join(name)
+    }
+
+    fn convo(id: &str, updated: i64, text: &str) -> String {
+        format!(
+            r#"[{{"conversation_id":"{id}","title":"t","create_time":1767225600,"update_time":{updated},
+            "current_node":"a","mapping":{{"a":{{"parent":null,"message":{{"author":{{"role":"user"}},
+            "recipient":"all","content":{{"content_type":"text","parts":["{text}"]}}}}}}}}}}]"#
+        )
+    }
+
+    #[test]
+    fn a_conversation_in_two_files_is_written_once_as_its_later_copy_has_it() {
+        let dir = tempfile::tempdir().unwrap();
+        // The later copy sits in the file that sorts first, so only the update time decides.
+        put(
+            dir.path(),
+            "conversations-000.json",
+            convo("c", 200, "newer").as_bytes(),
+        );
+        put(
+            dir.path(),
+            "conversations-001.json",
+            convo("c", 100, "older").as_bytes(),
+        );
+        let made = notes(Provider::ChatGpt, Some(dir.path()), None, "me").unwrap();
+        assert_eq!(made.conversations, 1);
+        assert_eq!(made.notes.len(), 1);
+        assert!(made.notes[0].text.contains("newer"));
+    }
+
+    #[test]
+    fn pasted_memory_wins_over_the_exports_and_a_bad_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        put(
+            dir.path(),
+            "memories.json",
+            br#"[{"conversations_memory":"from the export"}]"#,
+        );
+        put(dir.path(), "conversations.json", b"[]");
+        let pasted = put(dir.path(), "pasted.txt", b"from the person");
+        let made = notes(Provider::Claude, Some(dir.path()), Some(&pasted), "me").unwrap();
+        assert_eq!(made.notes.len(), 1);
+        assert!(made.notes[0].text.contains("from the person"));
+        assert!(!made.notes[0].text.contains("from the export"));
+
+        let bad = put(dir.path(), "bad.txt", b"\xff\xfe");
+        assert!(notes(Provider::ChatGpt, None, Some(&bad), "me").is_err());
+        let empty = put(dir.path(), "empty.txt", b"  \n");
+        assert!(notes(Provider::ChatGpt, None, Some(&empty), "me").is_err());
+    }
 }
