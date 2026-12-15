@@ -25,9 +25,10 @@ fn at(v: Option<&Value>) -> Option<i64> {
 }
 
 fn one(c: &Value) -> Option<Conversation> {
+    let mut unknown = Vec::new();
     let messages = branch(c.get("chat_messages")?.as_array()?)
         .into_iter()
-        .filter_map(message)
+        .filter_map(|m| message(m, &mut unknown))
         .collect();
     Some(Conversation {
         id: c.get("uuid")?.as_str()?.to_string(),
@@ -39,6 +40,7 @@ fn one(c: &Value) -> Option<Conversation> {
         started: at(c.get("created_at")),
         updated: at(c.get("updated_at")),
         messages,
+        unknown,
     })
 }
 
@@ -105,12 +107,34 @@ pub fn memory(bytes: &[u8]) -> anyhow::Result<Option<String>> {
     Ok((!out.is_empty()).then(|| out.join("\n\n")))
 }
 
-fn message(m: &Value) -> Option<Message> {
+/// Block types that carry no words of the talk.
+const NOT_TALK: [&str; 5] = [
+    "text",
+    "thinking",
+    "tool_use",
+    "tool_result",
+    "token_budget",
+];
+
+fn message(m: &Value, unknown: &mut Vec<String>) -> Option<Message> {
     let who = match m.get("sender")?.as_str()? {
         "human" => Who::You,
         "assistant" => Who::Assistant,
-        _ => return None,
+        other => {
+            unknown.push(format!("sender {other}"));
+            return None;
+        }
     };
+    for kind in m
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b.get("type").and_then(Value::as_str))
+        .filter(|k| !NOT_TALK.contains(k))
+    {
+        unknown.push(format!("block {kind}"));
+    }
     // Newer exports hold the words as typed blocks; older ones, in `text` alone.
     let blocks: Vec<&str> = m
         .get("content")
@@ -194,6 +218,15 @@ mod tests {
             "likes short reports\n\n## Project p1\n\none\n\n## Project p2\n\ntwo"
         );
         assert_eq!(memory(b"[]").unwrap(), None);
+    }
+
+    #[test]
+    fn a_block_brain_does_not_know_is_named() {
+        let export = json!([{"uuid": "u", "name": "n", "chat_messages": [
+            {"uuid": "a", "sender": "assistant", "text": "hi",
+             "content": [{"type": "text", "text": "hi"}, {"type": "thinking"}, {"type": "hologram"}]}]}]);
+        let c = &parse(export.to_string().as_bytes()).unwrap()[0];
+        assert_eq!(c.unknown, ["block hologram"]);
     }
 
     #[test]

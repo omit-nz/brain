@@ -84,6 +84,7 @@ mod tests {
             title: "Plans".into(),
             started: Some(1_767_225_600),
             updated: None,
+            unknown: Vec::new(),
             messages: vec![Message {
                 who: Who::You,
                 text: text.into(),

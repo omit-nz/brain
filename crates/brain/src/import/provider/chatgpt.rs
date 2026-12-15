@@ -56,11 +56,12 @@ fn one(c: &Value) -> Option<Conversation> {
             .and_then(Value::as_str)
             .map(str::to_string);
     }
+    let mut unknown = Vec::new();
     let messages = path
         .iter()
         .rev()
         .filter_map(|n| n.get("message"))
-        .filter_map(message)
+        .filter_map(|m| message(m, &mut unknown))
         .collect();
     Some(Conversation {
         id,
@@ -72,6 +73,7 @@ fn one(c: &Value) -> Option<Conversation> {
         started: secs(c.get("create_time")),
         updated: secs(c.get("update_time")),
         messages,
+        unknown,
     })
 }
 
@@ -93,11 +95,27 @@ fn newest_leaf(mapping: &serde_json::Map<String, Value>) -> Option<String> {
         .map(|(k, _)| k.clone())
 }
 
-fn message(m: &Value) -> Option<Message> {
+/// Content types that carry no words of the talk: what the model thought, what a tool returned.
+const NOT_TALK: [&str; 8] = [
+    "thoughts",
+    "reasoning_recap",
+    "execution_output",
+    "tether_browsing_display",
+    "tether_quote",
+    "system_error",
+    "sonic_webpage",
+    "user_editable_context",
+];
+
+fn message(m: &Value, unknown: &mut Vec<String>) -> Option<Message> {
     let who = match m.pointer("/author/role")?.as_str()? {
         "user" => Who::You,
         "assistant" => Who::Assistant,
-        _ => return None,
+        "system" | "tool" => return None,
+        other => {
+            unknown.push(format!("role {other}"));
+            return None;
+        }
     };
     // A call to a tool, or something the app hid, was never part of the talk.
     if m.get("recipient")
@@ -130,7 +148,12 @@ fn message(m: &Value) -> Option<Message> {
             let lang = if lang == "unknown" { "" } else { lang };
             format!("```{lang}\n{}\n```", code.trim_end())
         }
-        _ => return None,
+        other => {
+            if !NOT_TALK.contains(&other) {
+                unknown.push(format!("content {other}"));
+            }
+            return None;
+        }
     };
     (!text.trim().is_empty()).then_some(Message { who, text })
 }
@@ -205,6 +228,20 @@ mod tests {
         let c = &parsed(&v)[0];
         assert_eq!(c.messages.len(), 1);
         assert_eq!(c.messages[0].text, "```python\nprint(1)\n```");
+    }
+
+    #[test]
+    fn a_kind_brain_does_not_know_is_named_and_a_known_silent_one_is_not() {
+        let mut v = export();
+        let map = v[0]["mapping"].as_object_mut().unwrap();
+        map["n3"]["message"] = json!({"author": {"role": "assistant"}, "recipient": "all",
+            "content": {"content_type": "hologram", "parts": ["x"]}});
+        map["n4"]["message"] = json!({"author": {"role": "assistant"}, "recipient": "all",
+            "content": {"content_type": "thoughts", "thoughts": []}});
+        map["n2"]["message"]["author"]["role"] = json!("critic");
+        let mut said = parsed(&v)[0].unknown.clone();
+        said.sort();
+        assert_eq!(said, ["content hologram", "role critic"]);
     }
 
     #[test]

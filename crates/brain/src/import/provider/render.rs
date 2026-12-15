@@ -219,6 +219,7 @@ mod tests {
             title: "Trip\nplan".into(),
             started: Some(1_767_225_600), // 2026-01-01 00:00:00 UTC
             updated: Some(1_767_312_000),
+            unknown: Vec::new(),
             messages: vec![
                 Message {
                     who: Who::You,

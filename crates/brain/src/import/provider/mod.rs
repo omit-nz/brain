@@ -74,6 +74,9 @@ pub struct Conversation {
     pub started: Option<i64>,
     pub updated: Option<i64>,
     pub messages: Vec<Message>,
+    /// Kinds of message part or role the export held that brain does not know, one entry for each
+    /// part left out, so the summary can say what was not read.
+    pub unknown: Vec<String>,
 }
 
 /// What an export holds: its conversations, and the memory text it carries, when it does.
