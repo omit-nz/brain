@@ -51,7 +51,7 @@ pub(crate) struct Daemon {
 }
 
 /// Where ll-core would stage a runtime it fetched. It makes the folder before it asks for anything.
-fn ort_dir(h: &Home) -> PathBuf {
+pub(crate) fn ort_dir(h: &Home) -> PathBuf {
     h.home.path().join("fetched-runtime")
 }
 
@@ -984,6 +984,8 @@ fn updating_daemon(
         .env("BRAIN_HOME", h.home.path())
         .env("BRAIN_TEST_RELEASE_KEY", hex)
         .env("BRAIN_TEST_BACKSTOP_MS", "2000")
+        .env("BRAIN_TEST_EMBEDDER", "1")
+        .env("LL_ORT_DIR", ort_dir(h))
         .env_remove("ORT_DYLIB_PATH")
         .env_remove("LL_MODELS_DIR")
         .stderr(std::fs::File::create(h.home.path().join("daemon.err")).unwrap())
