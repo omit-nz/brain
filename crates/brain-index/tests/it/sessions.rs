@@ -1727,3 +1727,32 @@ fn a_cross_encoder_that_scored_nothing_leaves_the_word_order_with_no_folder_hits
     let sessions: Vec<&str> = hits.iter().map(|h| h.session.as_str()).collect();
     assert_eq!(sessions, ["s2"]);
 }
+
+/// A folder's session the cross-encoder puts above the floor is judged as any answer is, ahead of
+/// what the folder alone keeps.
+#[test]
+fn a_folders_session_that_scores_above_the_floor_is_judged_not_merely_kept() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in(
+                "u1",
+                "s1",
+                22,
+                "/work/deck-process",
+                "nudge the margins\n\ndone",
+            ),
+            said_in(
+                "u2",
+                "s2",
+                19,
+                "/work/deck-process",
+                "the quarterly ledger\n\nyes",
+            ),
+        ],
+    );
+    let hits = t.s.search(WORKING, 10, Some(&ByText), None).unwrap();
+    let sessions: Vec<&str> = hits.iter().map(|h| h.session.as_str()).collect();
+    assert_eq!(sessions, ["s2", "s1"]);
+}

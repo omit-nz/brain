@@ -23,7 +23,7 @@ pub use crate::db::Newer;
 use crate::reindex::abort_at;
 use crate::rerank::{Reranker, best_first};
 use crate::search::passage;
-use crate::search::{every_word, holds_alone, is_topic};
+use crate::search::{every_word, is_topic};
 use crate::{RERANK_FLOOR, db, files, scrub};
 
 /// The session steps of brain 0.9.0's own file, frozen as that release shipped them.
@@ -241,14 +241,14 @@ const HOLDING_SQL: &str = "SELECT rowid FROM session_exchanges_fts
 /// words. A folder named in one word is a common word (`crates`, `kiln`, home, the temp folder),
 /// not the name of a piece of work, and a repository's main checkout (a `.git` folder where a
 /// worktree holds a `.git` file) names nothing: every session there would match.
-fn names_folder(query: &str, cwd: &str) -> bool {
+fn names_folder(asked: &crate::search::Held, cwd: &str) -> bool {
     let cwd = Path::new(cwd);
     let Some(name) = cwd.file_name() else {
         return false;
     };
     every_word(&name.to_string_lossy().replace(['-', '_'], " "))
         .filter(|every| every.split_whitespace().count() > 1)
-        .is_some_and(|every| holds_alone(&every, "", query).unwrap_or(false))
+        .is_some_and(|every| asked.holds(&every))
         && !cwd.join(".git").is_dir()
 }
 
@@ -578,9 +578,13 @@ impl Sessions {
         }
         let judged_by_word = hits.len();
         if reranker.is_some() {
-            for hit in self.worked_in(query, asking)? {
-                ids.push(hit.1);
-                hits.push(hit.0);
+            // A session the words found is already among the candidates.
+            let known: HashSet<String> = hits.iter().map(|h| h.session.clone()).collect();
+            for (hit, id) in self.worked_in(query, asking)? {
+                if !known.contains(&hit.session) {
+                    ids.push(id);
+                    hits.push(hit);
+                }
             }
         }
         if let Some(reranker) = reranker.filter(|_| !hits.is_empty()) {
@@ -611,14 +615,10 @@ impl Sessions {
                     .filter(|&&(at, score)| {
                         score >= RERANK_FLOOR || holding.contains(&ids[at]) || at >= judged_by_word
                     })
-                    .partition(|&&(at, score)| {
-                        at < judged_by_word && (score >= RERANK_FLOOR || holding.contains(&ids[at]))
-                    });
+                    .partition(|&&(at, score)| score >= RERANK_FLOOR || holding.contains(&ids[at]));
                 hits = said.iter().filter_map(&mut scored).collect();
-                // What only its folder keeps comes after what was judged to answer, newest
-                // first, each session once.
+                // What only its folder keeps comes after what was judged to answer, newest first.
                 let mut kept: Vec<Hit> = worked.iter().filter_map(&mut scored).collect();
-                kept.retain(|h| !hits.iter().any(|said| said.session == h.session));
                 kept.sort_by_key(|h| std::cmp::Reverse(h.at));
                 hits.extend(kept);
             } else {
@@ -641,7 +641,8 @@ impl Sessions {
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         let mut seen = HashSet::new();
-        for cwd in cwds.iter().filter(|c| names_folder(query, c)) {
+        let asked = crate::search::Held::new(query)?;
+        for cwd in cwds.iter().filter(|c| names_folder(&asked, c)) {
             let rows = st.query_map(params![cwd, asking], |r| {
                 Ok((
                     Hit {
