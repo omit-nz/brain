@@ -795,14 +795,14 @@ def bench_daemon_surface(
             while time.perf_counter() < deadline:
                 if daemon_proc.poll() is not None:
                     log_tail = daemon_log.read_text(errors="replace") if daemon_log.exists() else ""
-                    raise RuntimeError(f"daemon exited early ({daemon_proc.returncode}): {log_tail}")
+                    raise RuntimeError(f"daemon exited early ({daemon_proc.returncode}): {log_tail[-4000:]}")
                 if daemon_log.exists() and "pass 1:" in daemon_log.read_text(errors="replace"):
                     daemon_ready = True
                     break
                 time.sleep(0.1)
             if not daemon_ready:
                 log_tail = daemon_log.read_text(errors="replace") if daemon_log.exists() else ""
-                raise TimeoutError(f"daemon did not complete pass 1 within {ready_s:.0f}s: {log_tail}")
+                raise TimeoutError(f"daemon did not complete pass 1 within {ready_s:.0f}s: {log_tail[-4000:]}")
 
             idle_result: dict[str, Any] = {}
             if idle_window_s > 0:
