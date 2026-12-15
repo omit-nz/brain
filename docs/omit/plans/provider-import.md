@@ -18,6 +18,7 @@ None of the three providers publishes a schema for its export. Read on 16 Dec 20
 
 - ChatGPT: no saved memories (OpenAI's transfer page lists memories among what an export does not carry). Custom instructions are said to be in the export, in an unnamed file, so they are not read: they come in pasted.
 - Claude: `memories.json` (global text and per-project text) is read when present; secondary sources only.
+- Claude attachments and files, and ChatGPT image and audio parts, are not read; ChatGPT parts without words are named in the summary.
 - Gemini: saved info is in no Takeout product; Gems are under the separate "Gemini" product and are not read. Activity in HTML is refused with what to choose in Takeout.
 - Memories the person copies from a settings page go in with `--memory <file>`: that is the one route that holds for all three.
 
