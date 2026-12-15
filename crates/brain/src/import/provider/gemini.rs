@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use anyhow::{Context, bail};
 use serde_json::Value;
 
+use super::render::sha;
 use super::{Conversation, Message, Who};
 
 pub fn is_activity(name: &str) -> bool {
@@ -43,7 +44,7 @@ pub fn parse(bytes: &[u8]) -> anyhow::Result<Vec<Conversation>> {
         let Some(turn) = turn(r) else { continue };
         let id = conversation_id(r).unwrap_or_else(|| {
             // Without a link a turn stands alone, named by what makes it that turn.
-            format!("turn-{}-{}", turn.time, turn.prompt.len())
+            format!("turn-{}-{}", turn.time, &sha(turn.prompt.as_bytes())[..16])
         });
         by_conversation.entry(id).or_default().push(turn);
     }
@@ -86,6 +87,18 @@ pub fn parse(bytes: &[u8]) -> anyhow::Result<Vec<Conversation>> {
             }
         })
         .collect())
+}
+
+/// How many Gemini records of the file hold no prompt brain can read: a title that does not
+/// begin `Prompted`, as a Takeout in another language writes it.
+pub fn unread(bytes: &[u8]) -> usize {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let Ok(Value::Array(all)) = serde_json::from_slice(bytes) else {
+        return 0;
+    };
+    all.iter()
+        .filter(|r| is_gemini(r) && r.get("safeHtmlItem").is_some() && turn(r).is_none())
+        .count()
 }
 
 fn is_gemini(r: &Value) -> bool {
@@ -267,6 +280,15 @@ mod tests {
         assert_eq!(c.id, "q1");
         assert_eq!(c.messages[0].text, "ask");
         assert_eq!(c.messages[1].text, "answer");
+    }
+
+    #[test]
+    fn records_in_another_language_are_counted_not_lost_silently() {
+        let mut r = record("2026-01-01T00:00:00Z", "x", "<p>Hi</p>", "");
+        r["title"] = json!("Pregunta: hola");
+        let file = json!([r, record("2026-01-01T00:00:00Z", "ok", "<p>a</p>", "")]).to_string();
+        assert_eq!(unread(file.as_bytes()), 1);
+        assert_eq!(parse(file.as_bytes()).unwrap().len(), 1);
     }
 
     #[test]

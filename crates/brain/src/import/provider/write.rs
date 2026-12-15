@@ -7,7 +7,7 @@ use anyhow::Context;
 use brain_note::{Split, holds_secret, rel_key, text_of};
 use brain_platform::fs::{Privacy, replace_unchanged};
 
-use super::render::{MADE, Rendered, sha};
+use super::render::{MADE, Rendered, sha, without_made};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
@@ -29,7 +29,7 @@ fn ours(existing: &str) -> bool {
         .ok()
         .and_then(Option::as_ref)
         .and_then(|fm| text_of(fm.get(MADE)));
-    made.is_some_and(|made| made == sha(split.body.as_bytes()))
+    made.is_some_and(|made| made == sha(without_made(existing).as_bytes()))
 }
 
 pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
@@ -136,6 +136,24 @@ mod tests {
         let out = write(dir.path(), &render("hello again")).unwrap();
         assert_eq!(out.kept.len(), 1);
         assert!(out.updated.is_empty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), mine);
+    }
+
+    #[test]
+    fn a_line_added_to_the_frontmatter_is_kept_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = render("hello");
+        write(dir.path(), &notes).unwrap();
+        let path = dir.path().join(&notes[0].rel);
+        let mine = std::fs::read_to_string(&path).unwrap().replacen(
+            "visibility: private\n",
+            "visibility: private\ntags: mine\n",
+            1,
+        );
+        assert!(mine.contains("tags: mine"));
+        write_atomic(dir.path(), &notes[0].rel, mine.as_bytes(), Privacy::Normal).unwrap();
+        let out = write(dir.path(), &notes).unwrap();
+        assert_eq!(out.kept.len(), 1);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), mine);
     }
 

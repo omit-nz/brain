@@ -21,6 +21,14 @@ pub struct Rendered {
     pub text: String,
 }
 
+/// `text` as brain wrote it before it added its hash line.
+pub(super) fn without_made(text: &str) -> String {
+    let prefix = format!("{MADE}: ");
+    text.split_inclusive('\n')
+        .filter(|l| !l.starts_with(&prefix))
+        .collect()
+}
+
 pub(super) fn sha(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -60,14 +68,22 @@ fn note(id: &str, fields: &[(&str, &str)], me: &str, body: &str) -> anyhow::Resu
     }
     fm.set("visibility", "private")
         .and_then(|()| fm.set("owner", me))
-        .and_then(|()| fm.set(MADE, &sha(body.as_bytes())))
         .map_err(|_| anyhow::anyhow!("frontmatter"))?;
-    Ok(Split {
+    let made = Split {
         bom: false,
         fm: Ok(Some(fm)),
         body,
     }
-    .render())
+    .render();
+    // The hash covers the whole note as written, so a line the person adds anywhere counts.
+    let mut split = Split::parse(&made);
+    let hash = sha(made.as_bytes());
+    let Ok(Some(fm)) = split.fm.as_mut() else {
+        unreachable!("just written")
+    };
+    fm.set(MADE, &hash)
+        .map_err(|_| anyhow::anyhow!("frontmatter"))?;
+    Ok(split.render())
 }
 
 /// Cuts `text` into pieces of at most `max` bytes, at a line end when there is one.
@@ -111,7 +127,7 @@ fn conversation_in_parts(
     let name = format!(
         "{}-{}",
         started.as_deref().unwrap_or("undated"),
-        &digest[..8]
+        &digest[..16]
     );
     let mut turns = String::new();
     for m in &c.messages {
@@ -145,7 +161,11 @@ fn conversation_in_parts(
             if let Some(d) = updated.as_deref() {
                 fields.push(("modified", d));
             }
-            let body = format!("# {shown}\n\n{part}");
+            let body = if n == 1 {
+                format!("# {shown}\n\n{part}")
+            } else {
+                format!("# {shown}\n\n(continued)\n\n{part}")
+            };
             let (file, id) = if n == 1 {
                 (name.clone(), id_of(&seed))
             } else {

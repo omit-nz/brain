@@ -47,7 +47,9 @@ fn one(c: &Value) -> Option<Conversation> {
         if !seen.insert(id.clone()) {
             break;
         }
-        let node = mapping.get(&id)?;
+        let Some(node) = mapping.get(&id) else {
+            break;
+        };
         path.push(node);
         at = node
             .get("parent")
@@ -209,6 +211,14 @@ mod tests {
     fn a_parent_loop_ends_the_walk() {
         let mut v = export();
         v[0]["mapping"]["root"]["parent"] = json!("n4");
+        assert_eq!(parsed(&v)[0].messages.len(), 3);
+    }
+
+    #[test]
+    fn a_parent_missing_from_the_mapping_ends_the_walk_with_what_was_found() {
+        let mut v = export();
+        v[0]["mapping"]["root"]["parent"] = json!("gone");
+        v[0]["mapping"].as_object_mut().unwrap().remove("n1");
         assert_eq!(parsed(&v)[0].messages.len(), 3);
     }
 
