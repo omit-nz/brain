@@ -78,4 +78,26 @@ fi
 chmod 644 "$home/.zprofile"
 rm -rf "$home"
 
+home=$(mktemp -d)
+printf 'export FOO=1\n' >"$home/.zprofile"
+chmod 200 "$home/.zprofile"
+if [ "$(id -u)" -eq 0 ]; then
+  echo "skip: unreadable ~/.zprofile (root reads it anyway)"
+else
+  run
+  run
+  check "unreadable profile: exits 0" "$code" 0
+  check "unreadable profile: says what to do" "$(grep -c 'add ~/.local/bin to PATH manually' "$home/err")" 1
+  chmod 600 "$home/.zprofile"
+  check "unreadable profile: left as it was" "$(cat "$home/.zprofile")" 'export FOO=1'
+fi
+chmod 600 "$home/.zprofile"
+rm -rf "$home"
+
+home=$(mktemp -d)
+printf '%s\n' "$marker" >"$home/.zprofile"
+run
+check "the marker alone: nothing is added" "$(wc -l <"$home/.zprofile" | tr -d ' ')" 1
+rm -rf "$home"
+
 exit "$failed"
