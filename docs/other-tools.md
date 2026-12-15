@@ -10,9 +10,17 @@ Use your brain from OpenAI's tools as well as from Claude. Your notes stay where
 brain connect codex
 ```
 
-It runs Codex's own `codex mcp remove brain` and `codex mcp add`, so it replaces a server named `brain` that you added yourself, and a `BRAIN_HOME`, `XDG_DATA_HOME` or `XDG_CONFIG_HOME` you have set goes into the entry. Start a new session afterwards.
+It runs Codex's own `codex mcp remove brain` and `codex mcp add`, so it replaces a server named `brain` that you added yourself, and a `BRAIN_HOME`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME` or (on Windows) `APPDATA` you have set goes into the entry. Start a new session afterwards.
 
 Tried with Codex CLI 0.175.0 signed in to ChatGPT: asked a question without naming brain, it searched and answered from the note, in a run that would have rejected an approval prompt.
+
+## Antigravity
+
+```bash
+brain connect antigravity
+```
+
+From the next release. It runs `agy mcp add` and `agy plugin install`, which adds hooks for recall, rooms and the check after a write; [docs/install.md](install.md) says what each does. `brain connect antigravity --remove` takes both out. Start a new conversation afterwards.
 
 ## ChatGPT
 

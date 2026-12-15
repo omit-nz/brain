@@ -1,12 +1,35 @@
-use brain_index::activity::{Activity, NewSlip, Reported};
+use brain_index::activity::{
+    Activity, BRAIN_ACTIVITY_MIGRATIONS, LEGACY_ACTIVITY_MIGRATIONS, NewSlip, Reported,
+};
+use brain_index::db::{self, Durability};
+use brain_index::files;
 use brain_report::{Door, Event};
 use jiff::Timestamp;
 use jiff::civil::date;
 
-fn store() -> (tempfile::TempDir, Activity) {
+/// A data folder a writer has made, activity namespace and all.
+fn made() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let a = Activity::open(&dir.path().join("activity.db")).unwrap();
+    crate::make(dir.path());
+    let brain = dir.path().join(files::BRAIN);
+    drop(db::open(&brain, BRAIN_ACTIVITY_MIGRATIONS, Durability::Full).unwrap());
+    dir
+}
+
+fn store() -> (tempfile::TempDir, Activity) {
+    let dir = made();
+    let a = Activity::open(dir.path()).unwrap();
     (dir, a)
+}
+
+#[test]
+fn a_reader_before_brain_made_creates_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let Err(e) = Activity::open(dir.path()) else {
+        panic!("opened a folder no writer made");
+    };
+    assert!(e.is::<brain_index::store::Updating>(), "{e:#}");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
 #[test]
@@ -44,14 +67,14 @@ fn the_activity_store_is_private() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(dir.path().join("activity.db"))
+        let mode = std::fs::metadata(dir.path().join(files::BRAIN))
             .unwrap()
             .permissions()
             .mode();
         assert_eq!(mode & 0o077, 0, "{mode:o}");
     }
     #[cfg(windows)]
-    assert!(dir.path().join("activity.db").is_file());
+    assert!(dir.path().join(files::BRAIN).is_file());
 }
 
 #[test]
@@ -90,8 +113,7 @@ fn a_day_seen_off_holds_back_itself_and_every_day_before() {
 
 #[test]
 fn a_withdrawn_gap_is_neither_open_nor_filled_and_keeps_its_id() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = Activity::open(&dir.path().join("activity.db")).unwrap();
+    let (_dir, a) = store();
     let at: jiff::Timestamp = "2026-12-05T01:00:00Z".parse().unwrap();
     let day: jiff::civil::Date = "2026-12-05".parse().unwrap();
     let door = brain_report::Door::Cli;
@@ -159,9 +181,9 @@ fn a_question_has_one_open_gap_whichever_door_asks() {
 fn a_gap_closed_while_it_is_asked_again_is_open_or_new() {
     let (dir, a) = store();
     let at: jiff::Timestamp = "2026-12-07T01:00:00Z".parse().unwrap();
-    let path = dir.path().join("activity.db");
+    let data = dir.path().to_path_buf();
     let closer = std::thread::spawn(move || {
-        let b = Activity::open(&path).unwrap();
+        let b = Activity::open(&data).unwrap();
         for _ in 0..300 {
             for gap in b.open_gaps(1).unwrap() {
                 b.fill_gap(gap.id, at).unwrap();
@@ -199,28 +221,28 @@ fn an_activity_store_with_a_question_open_twice_keeps_its_first_gap() {
         )
         .unwrap();
     }
-    let a = Activity::open(&path).unwrap();
-    let open: Vec<i64> = a.open_gaps(10).unwrap().iter().map(|g| g.id).collect();
-    assert_eq!(open, vec![2, 5]);
+    let new = db::open(&path, LEGACY_ACTIVITY_MIGRATIONS, Durability::Normal).unwrap();
+    let ids = |sql: &str| -> Vec<i64> {
+        new.prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let open = "SELECT id FROM gaps WHERE filled_at IS NULL ORDER BY at DESC, id DESC";
+    assert_eq!(ids(open), vec![2, 5]);
     // The one kept was last asked when its latest repeat was.
-    assert_eq!(
-        a.open_gaps(1).unwrap()[0].at.to_string(),
-        "2026-12-07T01:00:00Z"
-    );
-    // The gaps closed as repeats were never filled, and the one that was keeps its time.
-    let since: jiff::Timestamp = "2026-12-01T00:00:00Z".parse().unwrap();
-    assert_eq!(a.filled_since(since).unwrap(), 1);
-    // Their rows stay, so no later gap takes an id a recheck or a session still holds.
-    drop(a);
-    let closed: Vec<i64> = rusqlite::Connection::open(&path)
-        .unwrap()
-        .prepare("SELECT id FROM gaps WHERE filled_at = '' ORDER BY id")
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
+    let at: String = new
+        .query_row("SELECT at FROM gaps WHERE id = 2", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(closed, vec![3, 4]);
+    assert_eq!(at, "2026-12-07T01:00:00Z");
+    // The gaps closed as repeats were never filled, and the one that was keeps its time.
+    let filled = "SELECT id FROM gaps WHERE filled_at >= '2026-12-01T00:00:00Z'";
+    assert_eq!(ids(filled), vec![1]);
+    // Their rows stay, so no later gap takes an id a recheck or a session still holds.
+    let closed = "SELECT id FROM gaps WHERE filled_at = '' ORDER BY id";
+    assert_eq!(ids(closed), vec![3, 4]);
 }
 
 /// The migration runs under the store's write lock, which every search waits on: a step that
@@ -259,9 +281,8 @@ fn reported<'a>(query: &'a str, shown: Option<&'a str>) -> Reported<'a> {
 
 #[test]
 fn a_reported_miss_is_kept_and_listed_newest_first() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("activity.db");
-    let a = Activity::open(&path).unwrap();
+    let dir = made();
+    let a = Activity::open(dir.path()).unwrap();
     let first: jiff::Timestamp = "2026-12-07T01:00:00Z".parse().unwrap();
     let later: jiff::Timestamp = "2026-12-07T02:00:00Z".parse().unwrap();
     let one = a
@@ -271,7 +292,7 @@ fn a_reported_miss_is_kept_and_listed_newest_first() {
         .report_miss(later, Door::ClaudeCode, &reported("newer", Some("old.md")))
         .unwrap();
     drop(a);
-    let a = Activity::open(&path).unwrap();
+    let a = Activity::open(dir.path()).unwrap();
     let misses = a.misses().unwrap();
     assert_eq!(misses.len(), 2);
     let (newer, older) = (&misses[0], &misses[1]);
@@ -305,23 +326,30 @@ fn an_activity_store_from_before_misses_gains_the_table() {
         )
         .unwrap();
     }
-    let a = Activity::open(&path).unwrap();
-    assert_eq!(
-        a.day(day).unwrap(),
-        vec![(Event::Question, Some(Door::Cli), 3)]
-    );
-    let at: jiff::Timestamp = "2026-12-07T01:00:00Z".parse().unwrap();
-    a.report_miss(at, Door::Cli, &reported("kept", None))
+    let new = db::open(&path, LEGACY_ACTIVITY_MIGRATIONS, Durability::Normal).unwrap();
+    let n: i64 = new
+        .query_row(
+            "SELECT n FROM counts WHERE day = ?1 AND kind = 'question' AND door = 'cli'",
+            [day.to_string()],
+            |r| r.get(0),
+        )
         .unwrap();
-    assert_eq!(a.misses().unwrap()[0].query, "kept");
+    assert_eq!(n, 3);
+    new.execute_batch(
+        "INSERT INTO misses(at, door, kind, query, expected, truth, source)
+         VALUES ('2026-12-07T01:00:00Z', 'cli', 'missing', 'kept', 'e', 't', 's')",
+    )
+    .unwrap();
 }
 
 #[test]
 fn each_store_names_itself_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("activity.db");
-    let named = Activity::open(&path).unwrap().store_id().unwrap();
-    assert_eq!(Activity::open(&path).unwrap().store_id().unwrap(), named);
+    let dir = made();
+    let named = Activity::open(dir.path()).unwrap().store_id().unwrap();
+    assert_eq!(
+        Activity::open(dir.path()).unwrap().store_id().unwrap(),
+        named
+    );
     let (_other, b) = store();
     assert_ne!(b.store_id().unwrap(), named);
 }

@@ -13,6 +13,7 @@ use brain_platform::fs::{
     wait_at_gate,
 };
 use rusqlite::config::DbConfig;
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
 
 /// A database's migrations: steps known by name within `namespace`, in the order they run. Each
@@ -44,6 +45,14 @@ pub const INDEX_MIGRATIONS: &Migrations = &Migrations {
         (
             "0002_drop_unscoped_view",
             include_str!("../migrations/index2/0002_drop_unscoped_view.sql"),
+        ),
+        (
+            "0003_pending",
+            include_str!("../migrations/index2/0003_pending.sql"),
+        ),
+        (
+            "0004_stems",
+            include_str!("../migrations/index2/0004_stems.sql"),
         ),
     ],
 };
@@ -95,6 +104,12 @@ fn settle(
     conn.pragma_update(None, "foreign_keys", "ON")?;
     // Deleted rows are zeroed, not left in free pages; a database attached later takes this too.
     conn.pragma_update(None, "secure_delete", "ON")?;
+    conn.create_scalar_function(
+        "brain_stem",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| Ok(crate::recent::stem(&ctx.get::<String>(0)?)),
+    )?;
     let copy = (durability == Durability::Full).then_some(path);
     migrate(&mut conn, migrations, copy)
         .with_context(|| format!("migrating {}", path.display()))?;
@@ -123,27 +138,6 @@ pub fn open_existing(
     settle(conn, path, migrations, durability).map(Some)
 }
 
-/// Switches the database at `path`, made empty, to WAL, which writes SQLite's first page and no
-/// table. A first open that marks what it made marks between this and `open`: cut short before
-/// the mark, the database holds nothing and is made again; after it, the mark is there. It leaves
-/// synchronous alone, so a power cut can leave the mark beside a 0-length file, which a later open
-/// restores as fresh and loses nothing.
-pub fn start(path: &Path) -> anyhow::Result<()> {
-    let conn = open_never_making(path)?
-        .with_context(|| format!("{} was removed while it was being made", path.display()))?;
-    use_wal(&conn)
-}
-
-/// Whether the database at `path` holds no table: gone, or as a first open cut short leaves it,
-/// before SQLite wrote a byte or after switching it to WAL wrote its first page.
-pub fn holds_nothing(path: &Path) -> anyhow::Result<bool> {
-    let Some(conn) = open_never_making(path)? else {
-        return Ok(true);
-    };
-    conn.query_row("SELECT count(*) = 0 FROM sqlite_master", [], |r| r.get(0))
-        .with_context(|| format!("reading {}", path.display()))
-}
-
 /// The database at `path` opened read and write, never made: `None` only when the file is gone,
 /// since on Windows one being deleted is not yet NotFound, so its open stays an error.
 fn open_never_making(path: &Path) -> anyhow::Result<Option<Connection>> {
@@ -160,6 +154,35 @@ fn open_never_making(path: &Path) -> anyhow::Result<Option<Connection>> {
         Ok(conn) => Ok(Some(conn)),
         Err(e) if gone(&e, path) => Ok(None),
         Err(e) => Err(e).with_context(|| format!("opening {}", path.display())),
+    }
+}
+
+/// The database at `path` with its write lock held until the connection drops, set to overwrite
+/// what it deletes and to drop its tables with no foreign key in the way, neither of which SQLite
+/// changes once a transaction has begun. `None` when there is no file.
+pub(crate) fn hold(path: &Path) -> anyhow::Result<Option<Connection>> {
+    let Some(conn) = open_never_making(path)? else {
+        return Ok(None);
+    };
+    conn.execute_batch("PRAGMA secure_delete = ON; PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE")
+        .with_context(|| format!("locking {}", path.display()))?;
+    Ok(Some(conn))
+}
+
+/// A stub larger than this still holds the pages of what it dropped.
+const STUB_BYTES: u64 = 64 * 1024;
+
+/// Gives the disk back what the stub at `path` no longer holds, its log with it. Best effort:
+/// whatever keeps it from that now is met again by the next call.
+pub(crate) fn shrink(path: &Path) {
+    let size = |path: &Path| std::fs::metadata(path).map_or(0, |m| m.len());
+    let mut log = path.as_os_str().to_owned();
+    log.push("-wal");
+    if size(path) <= STUB_BYTES && size(Path::new(&log)) == 0 {
+        return;
+    }
+    if let Ok(Some(conn)) = open_never_making(path) {
+        let _ = conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE)");
     }
 }
 
@@ -188,6 +211,21 @@ pub fn open_current(
         return Err(crate::store::Updating.into());
     }
     Ok(conn)
+}
+
+/// `open_current`, for a file of the data folder `data` that a door may not use until a writer
+/// has made the store there.
+pub fn open_made(
+    data: &Path,
+    file: &str,
+    migrations: &Migrations,
+    durability: Durability,
+    busy: Duration,
+) -> anyhow::Result<Connection> {
+    if !data.join(crate::files::BRAIN_MADE).exists() {
+        return Err(crate::store::Updating.into());
+    }
+    open_current(&data.join(file), migrations, durability, busy)
 }
 
 /// Attaches the database at `path` to `conn` as `schema`, read and written with full sync. It is
@@ -354,7 +392,7 @@ pub fn clear(path: &Path) -> anyhow::Result<()> {
 }
 
 /// Removes the `-wal` and `-shm` beside `path`.
-fn remove_logs(path: &Path) -> anyhow::Result<()> {
+pub(crate) fn remove_logs(path: &Path) -> anyhow::Result<()> {
     for end in ["-wal", "-shm"] {
         let mut name = path.as_os_str().to_owned();
         name.push(end);
@@ -370,10 +408,14 @@ fn copy_of(path: &Path, version: usize) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Copies the database `conn` holds to `copy_of(path, version)`.
-fn keep_copy(conn: &Connection, path: &Path, version: usize) -> anyhow::Result<()> {
-    vacuum_into(conn, &copy_of(path, version))
-        .with_context(|| format!("copying {} before migrating it", path.display()))
+/// Copies the database `conn` holds to `copy_of(path, version)`, and says where that is.
+pub(crate) fn keep_copy(conn: &Connection, path: &Path, version: usize) -> anyhow::Result<PathBuf> {
+    // Read before the copy is written, so this run never takes it for an earlier run's.
+    LazyLock::force(&STARTED);
+    let to = copy_of(path, version);
+    vacuum_into(conn, &to)
+        .with_context(|| format!("copying {} before changing it", path.display()))?;
+    Ok(to)
 }
 
 /// Copies the database `conn` holds to `to`, through an owner-only file of this process's own:

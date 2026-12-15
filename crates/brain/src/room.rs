@@ -13,6 +13,7 @@ use brain_platform::fs::{
     Lock, Privacy, create_dir_private, create_new, is_folder, is_link, write_atomic,
     write_atomic_unsynced,
 };
+use clap::ValueEnum;
 use jiff::Timestamp;
 use sha2::{Digest, Sha256};
 
@@ -34,6 +35,37 @@ pub const PAGE: usize = 50;
 pub(crate) const POSTED_IN: &str = "posted_in";
 pub(crate) const SLIP_OF: &str = "slip_of";
 pub(crate) const OWES: &str = "owes";
+
+/// What a post is for, so a watch can pass over the routine ones. A post with none, or one this
+/// release does not know, is an ask: it is never passed over by a watch that gives asks.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Kind {
+    Status,
+    Ask,
+    Red,
+    Person,
+}
+
+impl Kind {
+    const KEY: &'static str = "post_kind";
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Status => "status",
+            Kind::Ask => "ask",
+            Kind::Red => "red",
+            Kind::Person => "person",
+        }
+    }
+
+    /// The kind a post's frontmatter names, if it is one this release knows.
+    fn named(value: &str) -> Option<Kind> {
+        Kind::value_variants()
+            .iter()
+            .copied()
+            .find(|k| k.name() == value)
+    }
+}
 
 /// A room name: `^[a-z0-9][a-z0-9-]{0,39}$`. Anything else is refused, never rewritten, so a
 /// name can never reach outside `rooms/`.
@@ -105,6 +137,7 @@ pub fn post(
     now: Timestamp,
     text: &str,
     title: Option<&str>,
+    kind: Option<Kind>,
 ) -> anyhow::Result<Posted> {
     // A post that could never be written is refused as such, before anyone is looked up.
     check_room(room)?;
@@ -142,7 +175,8 @@ pub fn post(
             homes.push(readings[0].room.clone());
         }
     }
-    let mut posted = write(vault, room, author, now, text, title, &[])?;
+    let own: Vec<(&str, &str)> = kind.map(|k| (Kind::KEY, k.name())).into_iter().collect();
+    let mut posted = write(vault, room, author, now, text, title, &own)?;
     let id = posted.id.to_string();
     for home in homes {
         // A room someone removed stays removed.
@@ -154,7 +188,7 @@ pub fn post(
                 now,
                 text,
                 Some(&posted.title),
-                &[(COPY_OF, &id), (POSTED_IN, room)],
+                &[own.as_slice(), &[(COPY_OF, &id), (POSTED_IN, room)]].concat(),
             )
             .map(|_| ())
             .map_err(|e| format!("{e:#}"))
@@ -321,6 +355,15 @@ pub struct Message {
     pub posted_in: Option<String>,
     /// For a slip brain posted: the ask's id, and who was not shown it.
     pub slip_of: Option<(String, String)>,
+    /// The kind the post was given, if it names one this release knows.
+    pub kind: Option<Kind>,
+}
+
+impl Message {
+    /// The kind a watch judges the post by: a missing or unknown one is an ask.
+    pub fn effective_kind(&self) -> Kind {
+        self.kind.unwrap_or(Kind::Ask)
+    }
 }
 
 pub struct Post {
@@ -372,6 +415,7 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
         copy_of: Some(get(COPY_OF)).filter(|c| !c.is_empty()),
         posted_in: Some(get(POSTED_IN)).filter(|r| !r.is_empty()),
         slip_of: Some((get(SLIP_OF), get(OWES))).filter(|(s, _)| !s.is_empty()),
+        kind: Kind::named(&get(Kind::KEY)),
     })
 }
 
@@ -755,24 +799,12 @@ mod tests {
     #[test]
     fn all_posts_leaves_out_a_copy() {
         let (_dir, vault) = vault();
-        say_in(&vault, "kiln", EIGHT, "For deck: yes, ship it.");
+        say_in(&vault, "kiln", EIGHT, "For bo: yes, ship it.");
         let at = EIGHT.parse().unwrap();
         let of = [(COPY_OF, "an id"), (POSTED_IN, "kiln")];
-        write(
-            &vault,
-            "deck",
-            "ana",
-            at,
-            "For deck: yes, ship it.",
-            None,
-            &of,
-        )
-        .unwrap();
+        write(&vault, "bo", "ana", at, "For bo: yes, ship it.", None, &of).unwrap();
         let all = all_posts(&vault).unwrap();
-        assert_eq!(
-            bodies(&all),
-            [said("kiln", EIGHT, "For deck: yes, ship it.")]
-        );
+        assert_eq!(bodies(&all), [said("kiln", EIGHT, "For bo: yes, ship it.")]);
         assert_eq!(all.unreadable, 0);
     }
 
@@ -780,13 +812,13 @@ mod tests {
     fn all_posts_leaves_out_a_slip() {
         let (_dir, vault) = vault();
         let at = EIGHT.parse().unwrap();
-        let of = [(SLIP_OF, "an id"), (OWES, "deck")];
+        let of = [(SLIP_OF, "an id"), (OWES, "bo")];
         write(
             &vault,
             "kiln",
             "brain",
             at,
-            "Slip: ana asked deck.",
+            "Slip: ana asked bo.",
             None,
             &of,
         )
@@ -849,7 +881,7 @@ mod tests {
     #[test]
     fn names_matches_whole_words_only() {
         assert!(names("ask Ana now", "ana"));
-        assert!(names("chief of staff: go", "Chief of Staff"));
+        assert!(names("office manager: go", "Office Manager"));
         assert!(names("Ana", "ana"));
         assert!(!names("banana", "ana"));
         assert!(!names("anagram", "ana"));

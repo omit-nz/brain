@@ -49,6 +49,7 @@ impl Record {
             from: Some(self.from.clone()),
             vault: Some(self.vault.clone()),
             vault_id: self.vault_id.clone(),
+            src_rel: None,
             missing: false,
         }
     }

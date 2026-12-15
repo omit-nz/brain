@@ -27,7 +27,7 @@ fn shared(idx: &Index, word: &str) -> Vec<String> {
 }
 
 fn found(idx: &Index, word: &str, scope: Scope) -> Vec<Hit> {
-    let mut hits = idx.search(&query(word, scope), None).unwrap().hits;
+    let mut hits = idx.search(&query(word, scope), None, None).unwrap().hits;
     hits.sort_by(|a, b| a.path.cmp(&b.path));
     hits
 }

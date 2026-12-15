@@ -7,6 +7,10 @@ pub mod dialog;
 pub mod dirs;
 pub mod editor;
 pub mod fs;
+pub mod ipc;
 pub mod process;
 pub mod screen;
 pub mod service;
+
+/// Whether this computer's GPU can run the cross-encoder on Core ML: a Mac with Apple silicon.
+pub const SUPPORTS_COREML: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));

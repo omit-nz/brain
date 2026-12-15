@@ -226,7 +226,11 @@ fn a_left_out_project_is_never_trimmed() {
 fn an_unreadable_skip_list_trims_nothing() {
     let claude = Claude::new(200);
     let h = claude.followed();
-    fs::write(h.home.path().join("data/transcripts.db"), "not a database").unwrap();
+    fs::write(
+        h.home.path().join("data/brain.db"),
+        "not a database".repeat(300),
+    )
+    .unwrap();
     let out = h.brain().args(["memory", "trim", "on"]).output().unwrap();
     assert!(!out.status.success(), "{out:?}");
     assert_eq!(claude.read("MEMORY.md").unwrap(), claude.index);

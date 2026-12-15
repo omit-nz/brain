@@ -37,9 +37,9 @@ pub struct ScrubOutcome {
 }
 
 /// Every file in `data` a scrub changes, and whether it may be deleted when SQLite cannot read
-/// it: the daily copies and migration copies are brain's own and are made again, while a store
-/// set aside or archived is kept. No link is followed, and logs, markers and half-made files are
-/// not targets.
+/// it: the daily copies, migration copies and a half built `brain.db` are brain's own and are made
+/// again, while a store set aside or archived is kept. No link is followed, and logs, markers and
+/// temporary files are not targets.
 pub fn walk_sqlite_targets(data: &Path) -> Vec<(PathBuf, bool)> {
     let mut found = Vec::new();
     for (path, name) in files_in(&data.join(files::BRAIN_COPIES)) {
@@ -48,10 +48,17 @@ pub fn walk_sqlite_targets(data: &Path) -> Vec<(PathBuf, bool)> {
         }
     }
     for (path, name) in files_in(data) {
-        let kept = name.starts_with(&format!("{}.unreadable-", files::BRAIN))
+        let set_aside = [files::BRAIN, files::VERDICTS]
+            .iter()
+            .chain(&files::TRUTH)
+            .any(|file| name.starts_with(&format!("{file}.unreadable-")));
+        let kept = set_aside
             || name.ends_with(".upgrading")
             || (name.starts_with("transcripts-set-aside-") && name.ends_with(".db"));
-        if name.starts_with(&format!("{}.v", files::BRAIN)) {
+        // Copies, and what a cut run left half built: both are made again.
+        let made_again = name.starts_with(&format!("{}.v", files::BRAIN))
+            || name.starts_with(&files::building(files::BRAIN));
+        if made_again {
             found.push((path, true));
         } else if kept {
             found.push((path, false));
@@ -89,7 +96,8 @@ fn files_in(dir: &Path) -> Vec<(PathBuf, String)> {
             let log = ["-wal", "-shm", "-journal"]
                 .iter()
                 .any(|end| name.ends_with(end));
-            let marker = name.ends_with(".made") || name.contains(".made.post-");
+            // An archived marker may be numbered.
+            let marker = name.ends_with(".made") || name.contains(".made.");
             !(log || marker || name.contains(".tmp."))
         })
         .collect()

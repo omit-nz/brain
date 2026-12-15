@@ -10,7 +10,7 @@
 
 **Spec:** `docs/specs/2026-11-30-own-store.md`
 
-**Repo:** `~/dev/brain`. This plan was written against plan 1's unmerged branch and checked on 4 December 2026 against main after plan 1 merged (PR #57), with #59 and #60 on it. Names this plan takes from plan 1, all present on main: `brain_index::store::{Store, Updating, MIGRATIONS, copy_today, restore}`, `brain_index::files::{STORE, INDEX}`, `Index::open`, `Index::building`, the temp view `known` made in `Index::with_store`, `db::attach`, `upgrade::{ready, build_store}`, the pass's `vault_row` (decision P2) and `shared_before` (the purge), `daemon::writer_index`, `brain_platform::fs::{file_id, FileId, write_atomic, Privacy}`, and the store columns `vaults(id, path, fs_identity, save_folder, shared_folder, made)`, `sources`, `notes`, `meta`. Main differs in two places that this plan now follows: a Windows file identity keeps no creation time (NTFS tunnelling), so T9's Windows folder identity keeps none either; and PR #57 left three items owed to plan 2 (Robin's rulings of 3 December), which are tasks 14 to 16 and run after T7 and before T8.
+**Repo:** this repository. This plan was written against plan 1's unmerged branch and checked on 4 December 2026 against main after plan 1 merged (PR #57), with #59 and #60 on it. Names this plan takes from plan 1, all present on main: `brain_index::store::{Store, Updating, MIGRATIONS, copy_today, restore}`, `brain_index::files::{STORE, INDEX}`, `Index::open`, `Index::building`, the temp view `known` made in `Index::with_store`, `db::attach`, `upgrade::{ready, build_store}`, the pass's `vault_row` (decision P2) and `shared_before` (the purge), `daemon::writer_index`, `brain_platform::fs::{file_id, FileId, write_atomic, Privacy}`, and the store columns `vaults(id, path, fs_identity, save_folder, shared_folder, made)`, `sources`, `notes`, `meta`. Main differs in two places that this plan now follows: a Windows file identity keeps no creation time (NTFS tunnelling), so T9's Windows folder identity keeps none either; and PR #57 left three items owed to plan 2 (the maintainer's rulings of 3 December), which are tasks 14 to 16 and run after T7 and before T8.
 
 ## Vision
 
@@ -22,18 +22,18 @@ Serves, from `VISION.md` (draft PR omit-nz/brain#53):
 - **2. Never in the way, always helpful.** The window opens on a thread of its own, a request that went stale never opens one, and a folder that cannot be found is waited for, not stopped on.
 - **8. Say only what a release does.** The window, the status notice and the MCP text say what is shared now, and nothing about a team seeing it.
 
-Bends ruled by Robin and recorded in the spec, which this plan holds to:
+Bends ruled by the maintainer and recorded in the spec, which this plan holds to:
 
 - **Only a folder you choose is shared** (call 1, yes on 30 November). It breaks today's "shared unless private" for every existing brain; the upgrade notice says so.
 - **No per-note private mark** (call 2). Where a note sits and what it says decide.
 - **brain writes one hidden file, `.brain`** (call 3).
-- **`share` counts as done only through its window** (done line 9, Robin 2 December). The commands, `brain share` and `brain share off`, stay.
+- **`share` counts as done only through its window** (done line 9, ruled 2 December). The commands, `brain share` and `brain share off`, stay.
 
 ## The four plans of 0.7.0
 
 0.7.0 is one release built by four plans, run in order; it is tagged only after plan 4. This is plan 2.
 
-1. The record (built by `own-store-a7`).
+1. The record (plan 1).
 2. **Privacy and the vault's identity (this plan):** the shared folder and its window, `share off`, the upgrade notice, `.brain`, rebinding a moved folder, keying the follow ledger on the vault id. Spec done lines 3 and 4, and `share` in line 9.
 3. Commands on the record: `confirm`, `close`, `update`, `link`, `capture` and the rest.
 4. Fast.
@@ -127,7 +127,7 @@ Bends ruled by Robin and recorded in the spec, which this plan holds to:
   - A vault row's path changes only through `Store::rebind`, and a second row is made only for a vault `recognise` says is new. Prevents: two rows for one vault and records orphaned under the old one. Binds: T9, T10, T11.
   - A folder is followed only to a place its `.brain` agrees with or has none. Prevents: following a folder into another vault. Binds: T9, T10.
   - A request or notice in brain's data folder is written owner-only and read once. Prevents: a second window for one ask and a notice said twice. Binds: T5, T6, T7.
-- Registry classes: `hostile-path` (from omit's `defects.json`: a path the person types, or a file another process wrote, is resolved and a link on the way refused; `share <folder>` resolves with `symlink_metadata` on every component, and the daemon resolves a request's folder again before it counts or grants it) binds T5, T6. `untrusted-run-text` (a folder the AI typed is never echoed raw in a refusal: it is escaped as `an_error_never_echoes_the_ais_input_raw` in `crates/brain/tests/it/mcp.rs` requires) binds T5, T6. R11 (a state file another process wrote has a stated behaviour when absent, malformed or stale) binds T6. "A config or state change is safe while the last released daemon still runs" binds T8, T10, T11: a running 0.6.0 daemon walks the vault and skips `.brain` as a dot file, reads `config.toml`'s `vault` and restarts its service on a changed one, and ignores `requests/`. The follow ledger is the one file it rereads that this plan changes, so T11 adds a field and never re-types `vault`, and its Live check runs the 0.6.0 binary over the rekeyed ledger.
+- Registry classes: `hostile-path` (a known defect class: a path the person types, or a file another process wrote, is resolved and a link on the way refused; `share <folder>` resolves with `symlink_metadata` on every component, and the daemon resolves a request's folder again before it counts or grants it) binds T5, T6. `untrusted-run-text` (a folder the AI typed is never echoed raw in a refusal: it is escaped as `an_error_never_echoes_the_ais_input_raw` in `crates/brain/tests/it/mcp.rs` requires) binds T5, T6. R11 (a state file another process wrote has a stated behaviour when absent, malformed or stale) binds T6. "A config or state change is safe while the last released daemon still runs" binds T8, T10, T11: a running 0.6.0 daemon walks the vault and skips `.brain` as a dot file, reads `config.toml`'s `vault` and restarts its service on a changed one, and ignores `requests/`. The follow ledger is the one file it rereads that this plan changes, so T11 adds a field and never re-types `vault`, and its Live check runs the 0.6.0 binary over the rekeyed ledger.
 - Docs that move with the code: `docs/visibility.md` (rewritten to the shared-folder model), `ARCHITECTURE.md` (Processes: the daemon's request poll and window, finding a moved folder by its identity; Layers: `Sharing`, `Mark`, `dialog`), `docs/release.md` (the 0.7.0 notes: nothing is shared until a folder is chosen, breaking), `crates/brain/src/mcp.rs` (`INSTRUCTIONS`, the `search_company` description), the import report's visibility line (`crates/brain/src/import/report.rs`).
 
 ## Review Focus
@@ -146,7 +146,7 @@ none
 
 - `share` on Linux and Windows: the spec says "macOS only at first, and Linux and Windows say so"; `brain_platform::dialog` returns `Unsupported` there and `share <folder>` says so.
 - The window's other forms (`Show`, `Input`, a choice of two): sync's grants need them; this plan builds `Ask::Confirm` only, the one caller it has, with the signature `ask(&Ask) -> io::Result<Answer>` that the sync plan names (the sync plan on PR 55).
-- Finding a folder that moved while no daemon ran, on Linux and Windows: it is found by `brain init` in the new place, through `.brain` (T9, which runs on every platform). Linux gives no path for a file-system identity without `open_by_handle_at`, which needs `CAP_DAC_READ_SEARCH`. Windows could (`OpenFileById`), but the spec Robin approved says macOS only (127) and there is no Windows machine to live-check it on, so code that cannot be checked does not ship in 0.7.0. On macOS (`fsgetpath`) the daemon resolves the stored identity itself, at daemon start and on every loop turn (T10).
+- Finding a folder that moved while no daemon ran, on Linux and Windows: it is found by `brain init` in the new place, through `.brain` (T9, which runs on every platform). Linux gives no path for a file-system identity without `open_by_handle_at`, which needs `CAP_DAC_READ_SEARCH`. Windows could (`OpenFileById`), but the approved spec says macOS only (127) and there is no Windows machine to live-check it on, so code that cannot be checked does not ship in 0.7.0. On macOS (`fsgetpath`) the daemon resolves the stored identity itself, at daemon start and on every loop turn (T10).
 - A per-note private mark: spec call 2.
 - Reading other folders in place, their `.brain` (none is written there), the source names: 0.8.0.
 - The sync revision (shared folder does not travel, joining by vault id): a handoff, below.
@@ -155,20 +155,19 @@ none
 ## Live check
 
 - After T6, on the maintainer's Mac, from the launchd daemon (`brain start`) over a synthetic brain-made vault: `brain share notes` opens one window in front of other apps, with the count and the folder in its text and the buttons Not now and Share; Not now (and closing it, and letting it sit 300 seconds) leaves `shared_folder` empty; Share sets it; `brain share off` clears it with no window. The same ask, made through an AI session's `share` tool, opens the same window. Recorded in the ledger with what was seen.
-- After T10, on the maintainer's Mac with the daemon running over a synthetic brain-made vault of 200 notes opened in Obsidian as a vault (a copy of a real Obsidian vault folder layout, made by a script, never Robin's own): rename the folder in Finder. Check the daemon log says it followed once, `config.toml` names the new path, `brain status` says the folder moved once, `.brain` is not shown in Obsidian's file list, no note was embedded again, and `brain search` finds a word of each of ten notes. Then move it into the Trash: the daemon does not follow it, and says so once.
+- After T10, on the maintainer's Mac with the daemon running over a synthetic brain-made vault of 200 notes opened in Obsidian as a vault (a copy of a real Obsidian vault folder layout, made by a script, never the maintainer's own): rename the folder in Finder. Check the daemon log says it followed once, `config.toml` names the new path, `brain status` says the folder moved once, `.brain` is not shown in Obsidian's file list, no note was embedded again, and `brain search` finds a word of each of ten notes. Then move it into the Trash: the daemon does not follow it, and says so once.
 - After T10: on the same Mac with the daemon stopped (`brain stop`), rename the folder in Finder, then `brain start`: the daemon finds it by its identity, `config.toml` names the new path, every id in `brain search --json` is unchanged and nothing is embedded. Then, with the daemon stopped, rename it again and run `brain init` in the new place: same result through `.brain`.
 - After T8: a second computer is out of reach, so keep a copy of the 0.6.0 `index.db` first (the upgrade removes it), then delete `store.db`, `store.made` and `store-copies/`, put the copy back beside the data folder, run the daemon over the vault, and check `.brain`'s id is the store's vault id.
 - After T11: with the released 0.6.0 binary run over a home this branch rekeyed (a followed memory folder, the vault folder renamed and followed): record that 0.6.0's next follow tick still sees its copies as its own and copies nothing again, or exactly what it does instead. The release notes quote it. Owner: the executor, at the maintainer's Mac.
 
-Inside an omit run no task runs these; the run's PR body lists them for Robin. Outside a run, T13 runs them.
+Inside an omit run no task runs these; the run's PR body lists them for the maintainer. Outside a run, T13 runs them.
 
 ## Handoffs
 
-- chief of staff: plan 2 is written and reviewed; it builds after plan 1 merges, and the 0.7.0 tag waits for plans 3 and 4. Plan 2 changes `ready`'s `build_store`, the pass's `vault_row`, `Index::with_store` and `daemon::writer_index`, all of which plan 1 owns: these edits start only when `own-store-a7`'s branch is merged, so the two never edit one function at once.
-- sync lane (PR 55, `feat/sync-core`): `brain_platform::dialog::{Ask, Answer, ask}` as built in T1 (only `Ask::Confirm { title, text, yes }` and `Answer::{Yes, No}`; sync adds `Show`, `Input` and the choice, keeping `ask`'s signature and the argv-never-spliced rule); `Mark { id, made }` in `brain-note` as the vault id sync keys on; the shared folder is per computer and does not travel; the sync plan's line 142 (`brain_platform::dialog`) names a `dialog::Confirm` without the button label, which T1 adds. Through the chief of staff.
+- Plan 2 is written and reviewed; it builds after plan 1 merges, and the 0.7.0 tag waits for plans 3 and 4. Plan 2 changes `ready`'s `build_store`, the pass's `vault_row`, `Index::with_store` and `daemon::writer_index`, all of which plan 1 owns: these edits start only when plan 1's branch is merged, so the two never edit one function at once.
+- sync work (PR 55, `feat/sync-core`): `brain_platform::dialog::{Ask, Answer, ask}` as built in T1 (only `Ask::Confirm { title, text, yes }` and `Answer::{Yes, No}`; sync adds `Show`, `Input` and the choice, keeping `ask`'s signature and the argv-never-spliced rule); `Mark { id, made }` in `brain-note` as the vault id sync keys on; the shared folder is per computer and does not travel; the sync plan's line 142 (`brain_platform::dialog`) names a `dialog::Confirm` without the button label, which T1 adds.
 - plan 3's executor: `keep_and_skip_change_no_disclosure` (T3) sets `kept` and `status` by SQL; `inbox keep`, `skip`, `close` and `confirm` re-run it through their commands.
-- `own-store-a7` (plan 1): T8 changes three of its tests: `an_upgraded_vault_keeps_every_id` (the file comparison allows `.brain`), `a_pass_writes_no_file` (a pass or `ready` writes `.brain` once and nothing else) and `a_second_computer_migrates` (its `.brain` is written as TOML, which the mark reads). T3 changes the fixtures that assumed shared by default. Told when T3 starts, through the chief of operations.
-- chief of operations: this plan's path and its review report paths, after the reviews are folded.
+- plan 1: T8 changes three of its tests: `an_upgraded_vault_keeps_every_id` (the file comparison allows `.brain`), `a_pass_writes_no_file` (a pass or `ready` writes `.brain` once and nothing else) and `a_second_computer_migrates` (its `.brain` is written as TOML, which the mark reads). T3 changes the fixtures that assumed shared by default.
 
 ## Library contract
 
@@ -655,7 +654,7 @@ git commit -m "docs: say a note is shared only inside the folder the person chos
 **Files:** none changed; ledger lines only.
 
 - [ ] **Step 1:** Build a release binary of this branch (`cargo build --release`) and a synthetic brain-made vault of 200 notes from a fixed seed by a script in the scratchpad, never a real vault; make one more copy laid out as an Obsidian vault (an `.obsidian/` folder with a `app.json`) for Obsidian to open.
-- [ ] **Step 2:** Run the five items under `## Live check` exactly as written, with Robin at the machine for the window items. Outside an omit run T13 runs them; inside one, the run's PR body lists them and T13 is skipped.
+- [ ] **Step 2:** Run the five items under `## Live check` exactly as written, with the maintainer at the machine for the window items. Outside an omit run T13 runs them; inside one, the run's PR body lists them and T13 is skipped.
 - [ ] **Step 3:** Ledger each as `Live check: <item>: <what was seen>`, with the counts.
 
 ### Task 14: Copies are numbered, and the newest seven are kept

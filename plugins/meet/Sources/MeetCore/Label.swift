@@ -40,8 +40,8 @@ public struct Line: Sendable {
 }
 
 /// Both tracks as one conversation. Your track is you. Each piece of the other track takes the
-/// voice it overlaps most (the rule of the omit iPhone app), and pieces are ordered by when they
-/// began once each track's start is added.
+/// voice it overlaps most, and pieces are ordered by when they began once each track's start is
+/// added.
 public func lines(
     you: [Heard], youOffset: TimeInterval, them: [Heard], turns: [Turn], themOffset: TimeInterval,
     me: String, with: [String]

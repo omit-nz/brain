@@ -423,6 +423,51 @@ fn a_copy_a_watch_printed_and_since_deleted_raises_no_slip() {
 }
 
 #[test]
+fn a_watch_given_one_kind_gives_the_posts_with_no_kind_or_an_unknown_one_only_if_it_is_ask() {
+    let h = home();
+    post(&h, "writer", "no kind");
+    put(
+        &h,
+        "20261126T080001Z-odd.md",
+        b"---\nid: a\nroom: squads\nauthor: w\nposted: 2026-11-26T08:00:01Z\ntitle: Odd\npost_kind: urgent\n---\nodd kind\n",
+    );
+    h.run(&[
+        "--now", T, "room", "post", "marker", "--as", "writer", "--kind", "status",
+    ]);
+    let status = once(&h, &["--as", "status-reader", "--kind", "status"]);
+    assert_eq!(status.len(), 1, "{status:?}");
+    assert!(status[0].contains(">marker</post>"), "{status:?}");
+    let asks = once(&h, &["--as", "ask-reader", "--kind", "ask"]);
+    let text = asks.join("\n");
+    assert!(
+        text.contains(">no kind</post>") && text.contains(">odd kind</post>"),
+        "{asks:?}"
+    );
+}
+
+#[test]
+fn an_ask_passed_over_for_its_kind_is_not_shown_and_leaves_no_unread_ask_record() {
+    let h = home();
+    h.run(&[
+        "--now",
+        T,
+        "room",
+        "post",
+        "For reader: routine",
+        "--as",
+        "writer",
+        "--kind",
+        "status",
+    ]);
+    post(&h, "writer", "marker");
+    let got = once(&h, &["--as", "reader", "--kind", "ask"]);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].contains(">marker</post>"), "{got:?}");
+    assert_eq!(asks_shown(&h), 0, "an ask never given was not shown");
+    assert_eq!(new_titles(&h, "reader").trim(), "nothing new in squads");
+}
+
+#[test]
 fn an_empty_post_is_read_again_once_written() {
     let h = home();
     let w = Watch::start(&h, &["--as", "reader"], &[]);
@@ -430,6 +475,38 @@ fn an_empty_post_is_read_again_once_written() {
     assert_eq!(w.next(Duration::from_secs(2)), None);
     put(&h, "20260101T000001Z-late.md", b"late words\n");
     assert!(w.next(BOUND).unwrap().contains("late words"));
+}
+
+/// A room made between the watch looking for it and the folder above it being watched has no event
+/// to announce it. The gap is held open here: the rooms folder, the room and its post are made
+/// while the first arming waits, so only the look after the vault is watched can find them; the
+/// post's later words must still wake the watch.
+#[test]
+fn a_room_made_while_its_folder_is_being_armed_is_heard() {
+    let h = home();
+    let rooms = h.vault.path().join("rooms");
+    let _ = fs::remove_dir_all(&rooms);
+    let squad = rooms.join("squads");
+    let made = std::thread::spawn(move || {
+        // Past the process start and the first look, and well inside the gap.
+        std::thread::sleep(Duration::from_millis(1500));
+        fs::create_dir_all(&squad).unwrap();
+        fs::write(squad.join("20260101T000001Z-late.md"), b"").unwrap();
+    });
+    let w = Watch::start(
+        &h,
+        &["--as", "reader"],
+        &[("BRAIN_TEST_ARM_GAP_MS", "3000")],
+    );
+    made.join().unwrap();
+    // Past the arming, which reads the post empty and already settled, so nothing re-reads soon.
+    std::thread::sleep(Duration::from_secs(5));
+    put(&h, "20260101T000001Z-late.md", b"late words\n");
+    assert!(
+        w.next(BOUND)
+            .expect("the room was never watched")
+            .contains("late words")
+    );
 }
 
 #[test]
@@ -816,8 +893,8 @@ fn reader_state(h: &Home) -> Vec<(String, Vec<u8>)> {
 }
 
 fn asks_shown(h: &Home) -> usize {
-    let db = h.home.path().join("data/activity.db");
-    let activity = brain_index::activity::Activity::open(&db).unwrap();
+    let data = h.home.path().join("data");
+    let activity = brain_index::activity::Activity::open(&data).unwrap();
     activity.shown().unwrap().len()
 }
 
@@ -898,10 +975,10 @@ fn a_peek_takes_no_watch_from_another() {
 fn a_running_peek_gives_each_post_once() {
     let h = home();
     post(&h, "writer", "one");
-    post(&h, "writer", "[Heartbeat] alive");
+    post(&h, "writer", "[Keepalive] alive");
     let w = Watch::start(
         &h,
-        &["--as", "reader", "--peek", "--ignore", "[heartbeat]"],
+        &["--as", "reader", "--peek", "--ignore", "[keepalive]"],
         &[("BRAIN_TEST_REREAD_MS", "200")],
     );
     assert!(w.next(BOUND).unwrap().contains(">one</post>"));
@@ -963,7 +1040,7 @@ fn a_watch_refused_for_one_room_takes_no_other() {
 #[test]
 fn an_ignored_post_is_not_given_and_counts_as_seen() {
     let h = home();
-    post(&h, "writer", "For reader: [Heartbeat] alive");
+    post(&h, "writer", "For reader: [Keepalive] alive");
     h.run(&[
         "--now",
         T,
@@ -971,14 +1048,43 @@ fn an_ignored_post_is_not_given_and_counts_as_seen() {
         "post",
         "ping",
         "--title",
-        "[HEARTBEAT] ping",
+        "[KEEPALIVE] ping",
         "--as",
         "writer",
     ]);
     post(&h, "writer", "real work");
-    let got = once(&h, &["--as", "reader", "--ignore", "[heartbeat]"]);
+    let got = once(&h, &["--as", "reader", "--ignore", "[keepalive]"]);
     assert_eq!(got.len(), 1, "{got:?}");
     assert!(got[0].contains(">real work</post>"), "{got:?}");
     assert_eq!(asks_shown(&h), 0, "an ask never given was not shown");
+    assert_eq!(new_titles(&h, "reader").trim(), "nothing new in squads");
+}
+
+#[test]
+fn a_watch_given_kinds_passes_over_the_rest_and_a_missing_or_unknown_kind_is_an_ask() {
+    let h = home();
+    for (kind, text) in [
+        ("status", "routine"),
+        ("red", "broken"),
+        ("person", "for them"),
+    ] {
+        h.run(&[
+            "--now", T, "room", "post", text, "--as", "writer", "--kind", kind,
+        ]);
+    }
+    post(&h, "writer", "no kind");
+    put(
+        &h,
+        "20261126T080001Z-odd.md",
+        b"---\nid: a\nroom: squads\nauthor: w\nposted: 2026-11-26T08:00:01Z\ntitle: Odd\npost_kind: urgent\n---\nodd kind\n",
+    );
+    let got = once(&h, &["--as", "reader", "--kind", "ask", "--kind", "red"]);
+    let text = got.join("\n");
+    for given in ["broken", "no kind", "odd kind"] {
+        assert!(text.contains(&format!(">{given}</post>")), "{got:?}");
+    }
+    for passed in ["routine", "for them"] {
+        assert!(!text.contains(passed), "{got:?}");
+    }
     assert_eq!(new_titles(&h, "reader").trim(), "nothing new in squads");
 }

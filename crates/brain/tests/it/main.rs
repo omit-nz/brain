@@ -17,6 +17,7 @@ mod hook;
 mod hours;
 mod hours_bridge;
 mod import;
+mod infer_host;
 mod listen;
 mod mcp;
 #[cfg(unix)]
@@ -70,7 +71,11 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("BRAIN_HOME", user.join("brain-home"))
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
         // No test opens an app of whoever runs it.
-        .env("BRAIN_OPEN", user.join("no-open"));
+        .env("BRAIN_OPEN", user.join("no-open"))
+        // Nor the `agy` of whoever runs them.
+        .env("BRAIN_AGY", user.join("no-agy"))
+        // Nor the session of a Claude Code that is running the tests.
+        .env_remove("CLAUDE_CODE_SESSION_ID");
     c
 }
 
@@ -186,7 +191,7 @@ impl Home {
 
     /// `brain init` over `vault`, sending nothing.
     fn init_at(&self, vault: &std::path::Path) {
-        self.run(&["init", "--me", "robin", "--vault", vault.to_str().unwrap()]);
+        self.run(&["init", "--me", "riley", "--vault", vault.to_str().unwrap()]);
         // No test reaches the real endpoint: only the usage tests turn sending on, at their own
         // listener.
         self.usage("send = false");
@@ -366,7 +371,7 @@ fn init_refuses_a_home_folder_or_a_code_repository() {
         (h.vault.path(), Some(fake_home.path())),
         (repo.path(), None),
     ] {
-        let mut args = vec!["init", "--me", "robin"];
+        let mut args = vec!["init", "--me", "riley"];
         if let Some(v) = vault {
             args.extend(["--vault", v.to_str().unwrap()]);
         }
@@ -401,7 +406,7 @@ fn a_named_vault_holding_git_is_accepted() {
         .args([
             "init",
             "--me",
-            "robin",
+            "riley",
             "--vault",
             h.vault.path().to_str().unwrap(),
         ])
@@ -431,7 +436,7 @@ fn init_never_touches_existing_notes() {
         h.put(rel, text);
     }
     let vault = h.vault.path().to_str().unwrap();
-    h.run(&["init", "--me", "robin", "--vault", vault]);
+    h.run(&["init", "--me", "riley", "--vault", vault]);
     for (rel, text) in notes {
         assert_eq!(fs::read_to_string(h.vault.path().join(rel)).unwrap(), text);
     }
@@ -453,7 +458,7 @@ fn a_second_init_keeps_every_setup_table() {
     )
     .unwrap();
     let vault = h.vault.path().to_str().unwrap();
-    h.run(&["init", "--me", "robin", "--vault", vault]);
+    h.run(&["init", "--me", "riley", "--vault", vault]);
     let config = config_of(&h);
     assert!(config.contains("ran = \"2026-01-01\""), "{config}");
     assert!(config.contains("indexes = [\"x\"]"), "{config}");
@@ -566,7 +571,7 @@ fn add_sets_owner_and_review() {
     ]);
     let name = &h.inbox()[0];
     let text = fs::read_to_string(h.vault.path().join("0-inbox").join(name)).unwrap();
-    assert!(text.contains("owner: robin\n"), "{text}");
+    assert!(text.contains("owner: riley\n"), "{text}");
     assert!(text.contains("date: 2026-11-25\n"), "{text}");
     assert!(text.contains("review: 2027-02-23\n"), "{text}");
     assert!(text.contains("kind: rule\n"), "{text}");

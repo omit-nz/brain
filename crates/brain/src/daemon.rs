@@ -6,14 +6,18 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
 use brain::update;
 use brain_index::activity::Activity;
+use brain_index::coreml;
+use brain_index::infer::{InferHost, Limits};
+use brain_index::rerank::{self, LocalReranker, Reranker, Swappable, WordOverlap};
 use brain_index::store::{DOUBT, MOVED, Store, Updating};
 use brain_index::vaults::Doubted;
 use brain_index::{Index, Reindexed, Scores, embed};
@@ -22,6 +26,7 @@ use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{DirId, Lock, is_folder};
+use brain_platform::ipc;
 use brain_platform::process;
 use brain_report::Event;
 use ll_core::embed::EmbeddingProvider;
@@ -338,15 +343,26 @@ fn deaf_watch() -> bool {
 /// The index, for the holder of `writer.lock`: the store and the index are made, or upgraded from
 /// an older release's, before it opens.
 pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow::Result<Index> {
-    if let Some(u) = brain_index::upgrade::ready(&dirs.data, vault, now)? {
+    let namespace = |migrations, carry_on_rebuild| brain_index::upgrade::ExtraFold {
+        migrations,
+        carry_on_rebuild,
+        legacy: None,
+    };
+    let verdicts: &brain_index::upgrade::Carry = &brain_reflex::carry;
+    if let Some(u) = brain_index::upgrade::ready_with(
+        &dirs.data,
+        vault,
+        now,
+        &[namespace(brain_hours::BRAIN_HOURS_MIGRATIONS, None)],
+        &[namespace(
+            brain_reflex::CACHE_VERDICTS_MIGRATIONS,
+            Some(verdicts),
+        )],
+    )? {
         eprintln!(
             "brain upgraded its record of your notes: {} notes, {} ids kept, {} vectors kept",
             u.records, u.ids_kept, u.vectors_kept
         );
-    }
-    // Hours are not the notes: a record of them that cannot come back keeps no note from serving.
-    if let Err(e) = hours_cmd::ready(dirs, now) {
-        eprintln!("{}", terminal(&format!("{e:#}")));
     }
     Index::open(&dirs.data)
 }
@@ -456,12 +472,7 @@ pub fn purge(dirs: &Dirs, ids: impl Iterator<Item = String>) -> bool {
 /// Installs a newer signed release over the install this daemon runs from, through the same
 /// checks `brain update` makes, and returns its version. A failure leaves this version running; a
 /// brain run from anywhere but its install (a dev build) never replaces anything.
-fn update_self(
-    dirs: &Dirs,
-    store: &Path,
-    clock: &dyn Clock,
-    from_dir: Option<&Path>,
-) -> Option<String> {
+fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Option<String> {
     let current = update::install_dir(&dirs.bin);
     if !update::runs_from(&current) {
         eprintln!("update: this brain was not run from its install, so it never updates itself");
@@ -483,7 +494,7 @@ fn update_self(
     installed
         .map_err(|e| {
             eprintln!("{}", terminal(&format!("update failed: {e:#}")));
-            usage::count(store, clock.today(), Event::ErrorUpdate, None);
+            usage::count(&dirs.data, clock.today(), Event::ErrorUpdate, None);
         })
         .ok()
         .flatten()
@@ -496,7 +507,7 @@ pub fn run(dirs: &Dirs, clock: Arc<dyn Clock>, from_dir: Option<&Path>) -> anyho
     if let Err(e) = plugin::refresh(dirs) {
         eprintln!(
             "{}",
-            terminal(&format!("the Claude Code plugin was not updated: {e:#}"))
+            terminal(&format!("an editor plugin was not updated: {e:#}"))
         );
     }
     // A `brain init` over another folder ends one service and starts the next on that vault.
@@ -555,12 +566,55 @@ fn serve(
     // no events, and the passes by the clock carry on.
     let (tx, rx) = mpsc::channel();
     let mut watch: Held<Debouncer<notify::RecommendedWatcher, NoCache>> = Held::new();
-    let (vault, mut idx, provider) = match start(dirs, &root, &**clock) {
+    let (vault, mut idx, provider, reranker) = match start(dirs, &root, &**clock) {
         // Moved while this started: the wait above finds it.
         Err(_) if !root.is_dir() => return Ok(None),
         started => started?,
     };
-    let store = usage::store(dirs);
+    // Every session on this computer asks these two models, so none loads its own. Served until
+    // this returns, which is before the daemon lock is let go.
+    // One slot for the host and the rechecks, so both score on whatever scores best now.
+    // Kept from one recheck to the next, so each asks the cross-encoder only for what is new.
+    let scores = Arc::new(Mutex::new(Scores::default()));
+    let reranker = reranker.map(|(scorer, workers)| {
+        let held = Arc::clone(&scores);
+        let rebuild = Box::new(move || {
+            let first = build_reranker(workers)?;
+            forget_held(&held);
+            Ok(first)
+        });
+        (Arc::new(Swappable::new(scorer, rebuild)), workers)
+    });
+    let stop_core_ml = StopOnDrop::default();
+    let host = match (&provider, &reranker) {
+        (Some(embedder), Some((slot, workers))) => InferHost::start(
+            &dirs.data,
+            Arc::clone(embedder),
+            Arc::clone(slot) as Arc<dyn Reranker>,
+            *workers,
+            Limits::default(),
+        )
+        .inspect_err(|e| {
+            eprintln!(
+                "{}",
+                terminal(&format!("sessions load their own models: {e:#}"))
+            )
+        })
+        .ok()
+        .inspect(|host| {
+            start_core_ml(
+                dirs,
+                Arc::clone(slot),
+                host.interactive_rerank_waiting(),
+                Arc::clone(&stop_core_ml.0),
+                Arc::clone(&scores),
+            )
+        }),
+        _ => {
+            let _ = ipc::clear(&dirs.data);
+            None
+        }
+    };
     let mut passes = 0u64;
     let mut due = true;
     // When the last pass missed a note or failed.
@@ -574,8 +628,6 @@ fn serve(
     let mut last_slips: Option<Instant> = None;
     let mut slipping: Option<JoinHandle<()>> = None;
     let slips_every = test_ms("BRAIN_TEST_SLIPS_EVERY_MS").unwrap_or(slips::EVERY);
-    // Kept from one recheck to the next, so each asks the cross-encoder only for what is new.
-    let scores = Arc::new(Mutex::new(Scores::default()));
     let mut last_send: Option<Instant> = None;
     let mut last_update: Option<Instant> = None;
     let mut last_follow: Option<Instant> = None;
@@ -584,8 +636,6 @@ fn serve(
     let mut trim_said = None;
     let mut hours = hours_cmd::Turn::default();
     let mut hours_said = None;
-    let mut ready_said = None;
-    let mut hours_unreadable = false;
     let send_every = test_ms("BRAIN_TEST_SEND_EVERY_MS").unwrap_or(SEND_EVERY);
     let bridge_every = test_ms("BRAIN_TEST_BRIDGE_EVERY_MS").unwrap_or(BRIDGE_EVERY);
     let mut last_bridge: Option<Instant> = None;
@@ -609,17 +659,7 @@ fn serve(
     // A doubt may be left by an earlier daemon, so the first pass that goes through takes it back.
     let mut doubted = true;
     loop {
-        // A record of hours gone, emptied or found unreadable while brain runs is brought back at
-        // the next turn: every hours door waits on it, since only this process may.
-        if std::mem::take(&mut hours_unreadable) || brain_hours::lost(&dirs.data) {
-            let said = hours_cmd::ready(dirs, clock.now())
-                .err()
-                .map(|e| format!("{e:#}"));
-            if said.is_some() && said != ready_said {
-                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
-            }
-            ready_said = said;
-        }
+        let mut events = Vec::new();
         // An unreadable config is a passing state, not another vault.
         if Config::load(dirs).is_ok_and(|c| c.vault != root) {
             eprintln!("the vault has changed; starting over on it");
@@ -660,6 +700,9 @@ fn serve(
             let was_open = up && !opened;
             let led_by_event = std::mem::take(&mut heard);
             let started = Instant::now();
+            if routine {
+                wait_at_gate("BRAIN_TEST_ROUTINE_GATE");
+            }
             // A folder that is away is sought above and waited for: there is nothing to pass over.
             match (!away).then(|| pass(&mut idx, &vault, &**clock, &mut missed)) {
                 None => next = Instant::now() + RETRY,
@@ -709,15 +752,28 @@ fn serve(
                     // one costs nothing, and the pass after it, which is no routine one, finds
                     // what was saved while it opened.
                     if found && !led_by_event && was_open {
-                        eprintln!(
-                            "{}",
-                            terminal(
-                                "the watcher reported nothing of the notes just found; watching the notes folder again"
-                            )
-                        );
-                        watch.close();
-                        routine = false;
-                        next = Instant::now();
+                        // A save made while the pass ran is found by it before its event is read,
+                        // so what is queued says whether the watcher is deaf. The watcher holds
+                        // a save for `DEBOUNCE` first, and an error of its own says nothing.
+                        if cfg!(debug_assertions)
+                            && std::env::var_os("BRAIN_TEST_WATCH_ERROR").is_some()
+                        {
+                            let error = notify::Error::generic("a watcher error");
+                            let _ = tx.send(Err(vec![error]));
+                        }
+                        std::thread::sleep(4 * DEBOUNCE);
+                        take_queued(&rx, &mut events);
+                        if !events.iter().any(|e| e.is_ok() && matters(&vault.root, e)) {
+                            eprintln!(
+                                "{}",
+                                terminal(
+                                    "the watcher reported nothing of the notes just found; watching the notes folder again"
+                                )
+                            );
+                            watch.close();
+                            routine = false;
+                            next = Instant::now();
+                        }
                     }
                     changed |= r.added + r.changed + r.removed > 0;
                 }
@@ -730,7 +786,7 @@ fn serve(
                         report(Store::open(&dirs.data).and_then(|s| s.raise(DOUBT, question)));
                     }
                     eprintln!("{}", terminal(&format!("pass {passes} failed: {e:#}")));
-                    usage::count(&store, clock.today(), Event::ErrorIndex, None);
+                    usage::count(&dirs.data, clock.today(), Event::ErrorIndex, None);
                     next = Instant::now() + RETRY;
                     routine = false;
                     // A vault folder that went away and came back is a new folder to the
@@ -742,18 +798,12 @@ fn serve(
             // At start and hourly; a pass comes at least every BACKSTOP, so the hour holds.
             if last_send.is_none_or(|t: Instant| t.elapsed() >= send_every) {
                 last_send = Some(Instant::now());
+                crate::push::sweep(&dirs.data, clock.now().into());
                 if let Err(e) = brain_reflex::prune(&dirs.data, clock.now()) {
                     eprintln!("{}", terminal(&format!("pruning traces failed: {e:#}")));
                 }
                 // One a day: a copy already made today is kept as it is.
                 if let Err(e) = brain_index::store::copy_today(&dirs.data, clock.today()) {
-                    eprintln!("{}", terminal(&format!("{e:#}")));
-                }
-                // A record of hours that opens but does not read whole is brought back within the
-                // hour, by the check a turn's size look and open cannot make.
-                if let Err(e) = hours_cmd::ready(dirs, clock.now())
-                    .and_then(|()| brain_hours::copy_today(&dirs.data, clock.today()))
-                {
                     eprintln!("{}", terminal(&format!("{e:#}")));
                 }
                 match usage::send_due(dirs, &idx, &**clock) {
@@ -767,7 +817,7 @@ fn serve(
                 && last_update.is_none_or(|t: Instant| t.elapsed() >= UPDATE_EVERY)
             {
                 last_update = Some(Instant::now());
-                if let Some(v) = update_self(dirs, &store, &**clock, from_dir) {
+                if let Some(v) = update_self(dirs, &**clock, from_dir) {
                     return Ok(Some(v));
                 }
             }
@@ -829,9 +879,8 @@ fn serve(
             // taken from its window and not kept would be asked for again.
             if bridging.is_none() {
                 let said = hours
-                    .turn(dirs, clock.now(), asking.is_some() || trimmer.is_asking())
+                    .turn(dirs, asking.is_some() || trimmer.is_asking())
                     .err()
-                    .inspect(|e| hours_unreadable = hours_cmd::lost(e))
                     .map(|e| format!("{e:#}"));
                 if said.is_some() && said != hours_said {
                     eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
@@ -851,17 +900,24 @@ fn serve(
         }
         // One batch a turn, so a save made during a long first embed waits for one batch only.
         if embedding && let Some(p) = &provider {
+            // A person's search is waiting on the embedder: it goes first.
+            if host
+                .as_ref()
+                .is_some_and(|h| h.interactive_embed_waiting().load(Ordering::Relaxed) > 0)
+            {
+                std::thread::sleep(YIELD);
+            }
             embedding = match idx.embed_batch(&**p, EMBED_BATCH, clock.today()) {
                 Ok(e) => {
                     if let Some(why) = &e.stopped {
                         eprintln!("{}", terminal(&format!("embedding stopped: {why}")));
-                        usage::count(&store, clock.today(), Event::ErrorEmbed, None);
+                        usage::count(&dirs.data, clock.today(), Event::ErrorEmbed, None);
                     }
                     e.pending > 0 && e.stopped.is_none()
                 }
                 Err(e) => {
                     eprintln!("{}", terminal(&format!("embedding failed: {e:#}")));
-                    usage::count(&store, clock.today(), Event::ErrorEmbed, None);
+                    usage::count(&dirs.data, clock.today(), Event::ErrorEmbed, None);
                     false
                 }
             };
@@ -876,15 +932,21 @@ fn serve(
             changed = false;
             last_recheck = Some(Instant::now());
             let (provider, clock, scores) = (provider.clone(), clock.clone(), scores.clone());
-            rechecking = Some(recheck(&dirs.data, &store, provider, clock, scores));
+            let scorer = reranker
+                .as_ref()
+                .map(|(slot, _)| Arc::clone(slot) as Arc<dyn Reranker>);
+            let waiting = host.as_ref().map(InferHost::interactive_rerank_waiting);
+            rechecking = Some(recheck(
+                &dirs.data, provider, scorer, waiting, clock, scores,
+            ));
         }
         if last_slips.is_none_or(|t: Instant| t.elapsed() >= slips_every)
             && slipping.as_ref().is_none_or(JoinHandle::is_finished)
         {
             last_slips = Some(Instant::now());
-            slipping = Some(raise_slips(dirs, &vault.root, &store, clock.clone()));
+            slipping = Some(raise_slips(dirs, &vault.root, clock.clone()));
         }
-        let wait = if embedding {
+        let wait = if embedding || !events.is_empty() {
             Duration::ZERO
         } else {
             // A tick still running is no reason to wake: the next starts only once it ends.
@@ -899,19 +961,15 @@ fn serve(
                 .min(next_sessions.saturating_duration_since(Instant::now()))
                 .min(slipped.unwrap_or(Duration::MAX))
         };
-        let mut events = Vec::new();
         // `tx` is held above, so the channel only ever times out.
         if let Ok(event) = rx.recv_timeout(wait) {
             events.push(event);
         }
-        events.extend(rx.try_iter());
-        if deaf_watch() {
-            events.clear();
-        }
+        take_queued(&rx, &mut events);
         due = Instant::now() >= next;
         for event in &events {
             if event.is_err() {
-                usage::count(&store, clock.today(), Event::ErrorWatch, None);
+                usage::count(&dirs.data, clock.today(), Event::ErrorWatch, None);
             }
             if matters(&vault.root, event) {
                 due = true;
@@ -922,9 +980,132 @@ fn serve(
     }
 }
 
-type Service = (Vault, Index, Option<Arc<dyn EmbeddingProvider>>);
+/// Every event waiting, onto `events`. A test can make the watch deaf, and then only errors come.
+fn take_queued(rx: &Receiver<DebounceEventResult>, events: &mut Vec<DebounceEventResult>) {
+    events.extend(rx.try_iter());
+    if deaf_watch() {
+        events.retain(Result::is_err);
+    }
+}
 
-/// What the daemon serves the notes folder at `root` with: the vault, its index and the embedder.
+/// Raised when the daemon's loop ends, so the thread that loads Core ML starts nothing more.
+#[derive(Default)]
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Where Core ML's files go, or nothing when this computer has no Core ML GPU or a setting keeps
+/// the CPU pool. A debug build with the test embedder never has one, so no test downloads a model.
+fn core_ml_root(
+    dirs: &Dirs,
+    env: Option<&str>,
+    config: Option<&str>,
+    test_build: bool,
+    supported: bool,
+) -> Option<PathBuf> {
+    coreml::enabled(supported && !test_build, env, config).then(|| dirs.models.join("coreml"))
+}
+
+/// Starts the thread that moves the reranker onto Core ML where `core_ml_root` says. Searches are
+/// answered by the pool until it swaps in, and a failure is said once. A compile already running
+/// when the daemon ends is not interrupted.
+fn start_core_ml(
+    dirs: &Dirs,
+    slot: Arc<Swappable>,
+    searching: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    scores: Arc<Mutex<Scores>>,
+) {
+    let config = Config::load(dirs).ok().map(|c| c.rerank.backend);
+    let Some(root) = core_ml_root(
+        dirs,
+        std::env::var("BRAIN_RERANK_BACKEND").ok().as_deref(),
+        config.as_deref(),
+        cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some(),
+        brain_platform::SUPPORTS_COREML,
+    ) else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("rerank-coreml".into())
+        .spawn(move || {
+            // The first compile takes a gigabyte for ten seconds: not while a search is asked.
+            while searching.load(Ordering::SeqCst) > 0 && !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
+            match coreml::run(&slot, &root) {
+                Ok(()) => forget_held(&scores),
+                Err(e) => eprintln!(
+                    "{}",
+                    terminal(&format!("reranking stays on the CPU: {e:#}"))
+                ),
+            }
+        });
+}
+
+/// What is held was scored by the other model, and is not the new one's to repeat.
+fn forget_held(scores: &Mutex<Scores>) {
+    scores
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .forget();
+}
+
+/// The reranker and how many workers it was loaded with.
+type Scorer = (Arc<dyn Reranker>, usize);
+
+type Service = (
+    Vault,
+    Index,
+    Option<Arc<dyn EmbeddingProvider>>,
+    Option<Scorer>,
+);
+
+/// How long background work waits for a person's request to the models.
+const YIELD: Duration = Duration::from_millis(10);
+
+/// The reranker the daemon holds. A debug build told to use the test embedder, with no ONNX
+/// Runtime to load the model in, scores by shared words instead, so a test needs no model.
+fn load_reranker() -> Option<Scorer> {
+    let workers = if cfg!(debug_assertions)
+        && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some()
+        && std::env::var_os("ORT_DYLIB_PATH").is_none()
+    {
+        1
+    } else {
+        rerank::host_workers()
+    };
+    build_reranker(workers)
+        .map_err(|e| {
+            eprintln!(
+                "{}",
+                terminal(&format!("reranking off, search is not judged: {e:#}"))
+            )
+        })
+        .ok()
+        .map(|scorer| (scorer, workers))
+}
+
+/// The reranker on the CPU with `workers` threads, or the test one that scores by shared words
+/// where a debug build told to use the test embedder has no ONNX Runtime to load the model in.
+fn build_reranker(workers: usize) -> anyhow::Result<Arc<dyn Reranker>> {
+    if cfg!(debug_assertions)
+        && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some()
+        && std::env::var_os("ORT_DYLIB_PATH").is_none()
+    {
+        return Ok(Arc::new(WordOverlap));
+    }
+    Ok(Arc::new(LocalReranker::load(workers)?))
+}
+
+/// What the daemon serves the notes folder at `root` with: the vault, its index and the models.
 fn start(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> anyhow::Result<Service> {
     let vault = Vault::open(root)?;
     wait_at_gate("BRAIN_TEST_START_GATE");
@@ -940,7 +1121,7 @@ fn start(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> anyhow::Result<Service>
         })
         .ok()
         .map(Arc::<dyn EmbeddingProvider>::from);
-    Ok((vault, idx, provider))
+    Ok((vault, idx, provider, load_reranker()))
 }
 
 /// A watch of the notes folder at `root`, feeding `tx`.
@@ -986,23 +1167,37 @@ fn bridge(dirs: &Dirs, root: &Path, clock: Arc<dyn Clock>) -> JoinHandle<Option<
 /// reranked search, and a few hundred in turn would keep every save waiting for minutes.
 fn recheck(
     data: &Path,
-    store: &Path,
     provider: Option<Arc<dyn EmbeddingProvider>>,
+    reranker: Option<Arc<dyn Reranker>>,
+    waiting: Option<Arc<AtomicUsize>>,
     clock: Arc<dyn Clock>,
     scores: Arc<Mutex<Scores>>,
 ) -> JoinHandle<()> {
-    let (data, store) = (data.to_path_buf(), store.to_path_buf());
+    let data = data.to_path_buf();
     std::thread::spawn(move || {
         // Taken out and put back, as only one recheck runs at a time: the lock is never held
         // across one, so a recheck that panics loses the memory and no more.
-        let mut told = std::mem::take(&mut *scores.lock().unwrap());
+        let mut told = scores.lock().unwrap().take();
         let before = told.pairs_scored();
         let filled = Index::open(&data).and_then(|idx| {
-            let activity = Activity::open(&store)?;
-            gaps::recheck(&idx, &activity, provider.as_deref(), &*clock, &mut told)
+            let activity = Activity::open(&data)?;
+            let interactive = || {
+                waiting
+                    .as_ref()
+                    .is_some_and(|w| w.load(Ordering::Relaxed) > 0)
+            };
+            gaps::recheck(
+                &idx,
+                &activity,
+                provider.as_deref(),
+                reranker.as_deref(),
+                &*clock,
+                &mut told,
+                &interactive,
+            )
         });
         let scored = told.pairs_scored() - before;
-        *scores.lock().unwrap() = told;
+        scores.lock().unwrap().restore(told);
         match filled {
             Ok(n) => eprintln!("recheck: {n} gaps filled, {scored} pairs scored"),
             Err(e) => eprintln!("{}", terminal(&format!("recheck failed: {e:#}"))),
@@ -1012,12 +1207,12 @@ fn recheck(
 
 /// Raises the asks nobody was shown beside the daemon's loop: a tick reads a week of rooms and
 /// every reader's seen sets, which no save should wait on.
-fn raise_slips(dirs: &Dirs, root: &Path, store: &Path, clock: Arc<dyn Clock>) -> JoinHandle<()> {
-    let (dirs, root, store) = (dirs.clone(), root.to_path_buf(), store.to_path_buf());
+fn raise_slips(dirs: &Dirs, root: &Path, clock: Arc<dyn Clock>) -> JoinHandle<()> {
+    let (dirs, root) = (dirs.clone(), root.to_path_buf());
     std::thread::spawn(move || {
         let raised = Vault::open(&root).and_then(|vault| {
             let config = Config::load(&dirs)?;
-            slips::tick(&dirs.data, &store, &vault, &config, clock.now())
+            slips::tick(&dirs.data, &vault, &config, clock.now())
         });
         match raised {
             Ok(0) => {}
@@ -1179,6 +1374,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_core_ml_thread_is_told_to_stop_when_the_loop_ends() {
+        let stop = StopOnDrop::default();
+        let flag = Arc::clone(&stop.0);
+        assert!(!flag.load(Ordering::SeqCst));
+        drop(stop);
+        assert!(flag.load(Ordering::SeqCst));
+    }
+
+    /// Core ML's folder is named only where the computer has Core ML and nothing keeps the pool:
+    /// not under a test build, not on `cpu` from the environment or the config.
+    #[test]
+    fn core_ml_starts_only_where_it_is_supported_and_not_switched_off() {
+        let dirs = Dirs::from_home(Path::new("/brain"));
+        let root = |env, config, test_build, supported| {
+            core_ml_root(&dirs, env, config, test_build, supported)
+        };
+        assert_eq!(
+            root(None, Some("auto"), false, true),
+            Some(dirs.models.join("coreml"))
+        );
+        assert_eq!(root(None, None, true, true), None);
+        assert_eq!(root(None, None, false, false), None);
+        assert_eq!(root(Some("cpu"), None, false, true), None);
+        assert_eq!(root(None, Some("cpu"), false, true), None);
+        assert!(root(Some("auto"), Some("cpu"), false, true).is_some());
+    }
+
+    #[test]
     fn a_miss_or_a_failed_pass_holds_the_next_one() {
         let whole = Reindexed::default();
         let missed = Reindexed {
@@ -1236,7 +1459,7 @@ mod tests {
         let old = root.join("old");
         put(&old, "a.md");
         let dirs = Dirs::from_home(&root.join("home"));
-        Config::update(&dirs, |_| Ok(Config::new(old.clone(), "robin".into()))).unwrap();
+        Config::update(&dirs, |_| Ok(Config::new(old.clone(), "riley".into()))).unwrap();
         let vault = Vault::open(&old).unwrap();
         let now = SystemClock.now();
         writer_index(&dirs, &vault, now)

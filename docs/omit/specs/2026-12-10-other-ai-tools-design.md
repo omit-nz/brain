@@ -1,13 +1,13 @@
 # brain from Codex and ChatGPT, and a left out folder that leaves out its memory too
 
-Status: design, 10 Dec 2026. Nothing here is built. This repository is public, so it holds only what brain itself does. How omit keeps a client's brain up, and the folder it does that from, is omit's service and is specified in omit's own repository; the two are reviewed together.
+Status: design, 10 Dec 2026. Nothing here is built. This spec holds only what brain itself does.
 
 ## Intent
 
-Two things, one deadline (Mon 14 Dec 2026, 09:00 NZDT).
+Two things.
 
-1. A person who uses ChatGPT and Codex, not Claude, can ask their own brain from both. The maintainer, 10 Dec: "let's get the brain ready for him. he uses ChatGPT" and "we need the brain to be able to be connected to ChatGPT / Codex by then".
-2. A promise omit makes to a client must be true of the software: work done for a client in a folder omit's brain was told to leave out leaves nothing in omit's brain. Today that holds for what was said in sessions and fails for auto-memory.
+1. A person who uses ChatGPT and Codex, not Claude, can ask their own brain from both.
+2. A folder a person leaves out must leave nothing in their brain. Today that holds for what was said in sessions and fails for auto-memory.
 
 ## Vision
 
@@ -17,7 +17,7 @@ Two things, one deadline (Mon 14 Dec 2026, 09:00 NZDT).
 - **4, privacy jumps the order.** Part 1 is a privacy hole, so it ships first and alone.
 - **8, say only what a release does.** The page this adds says what was proven and on which plan; the README says nothing until a release holds it.
 - **9, model agnostic.** This is the first door that is not Claude's.
-- **Bends 3, no commands for the person.** `brain connect codex` is a command, as `brain connect claude-code` is today, and the ChatGPT steps are clicks in ChatGPT plus two commands for a tunnel brain does not own. For the first client omit runs these at the install. A window that does it behind one question is the follow up, not this spec.
+- **Bends 3, no commands for the person.** `brain connect codex` is a command, as `brain connect claude-code` is today, and the ChatGPT steps are clicks in ChatGPT plus two commands for a tunnel brain does not own. Whoever installs brain runs these once. A window that does it behind one question is the follow up, not this spec.
 
 ## What exists (read on origin/main 3172d9d0)
 
@@ -63,8 +63,8 @@ Outside brain, from OpenAI's pages as read on 10 Dec 2026:
 The memory readers take the same list `brain transcripts skip` writes, and pass over a project that belongs to a left out folder. The filter sits in `memory::sources` (`crates/brain/src/import/memory.rs`), which both readers call: the daemon's follow pass (`import/follow.rs:105`) and the one-shot `brain import` (`import/mod.rs:433`). One place, so neither can copy what the other leaves out. A third thing reads the same folder: the trim of a long memory index, which a person switches on (`crates/brain/src/memory_trim.rs:111-126`), rewrites Claude Code's own files and keeps a copy of each under brain's data folder. It takes the same list and touches no left out project.
 
 - **Which project.** Claude Code names a project folder after its working folder with every character that is not a letter or digit turned into `-`. A project is left out when its name is that form of a left out folder as stored (a skip is stored under every spelling `spellings` gives it, `sessions/mod.rs:771-787`, and each stored row is tried), or starts with that form followed by `-`. So `/work/kiln` leaves out `-work-kiln` and `-work-kiln-glazes-2026`, a project below it. It also leaves out `-work-kiln-shed`, which sessions would not: the name cannot tell `/` from `-`, and for a privacy fence the wide reading is the safe one. A memory pass already reports what it did not look at and why (`brain memory run`, the `skipped` list, `cli.rs:2031`); each left out project joins that list with the folder that did it, so a wide match is seen, not silent; `brain transcripts status` keeps its `left out: <folder>` line byte for byte, since tests and other tools read it; the help and the docs carry the word that memory goes too.
-- **Where Claude Code keeps a memory.** Under the project of the working folder's root: the nearest folder above it that holds a `.git`, and for a worktree its main repository. brain already reads it so (`crates/brain/src/brief.rs:150-172`), and on 10 Dec, of 242 project folders holding a memory folder on a Mac, none was a worktree's. So leaving out a repository leaves out the memory its worktrees and subfolders write, which is kept under the repository's own name, and leaving out a plain folder leaves out the memory of every project below it. Leaving out a folder inside a repository cannot leave out that folder's memory: it is the repository's, shared with the rest of it, and the wide reading does not reach up. `brain transcripts skip` says so when the folder sits inside a repository, names the repository, and leaves its memory alone; the person leaves out the repository if that is what they mean.
-- **The form is checked against real names.** Before the rule is written, the form is read off project folders Claude Code itself made for working folders holding a dot, an underscore, a space and a leading dot, and those pairs are the rule's test cases. If Claude Code's form differs from the one above, the rule follows Claude Code. Read on 10 Dec on a Mac with 1,092 project folders that hold sessions: every name is this form of a working folder its sessions record, and a dot, an underscore, a space and a leading dot each became `-`. No name there is longer than 130 characters and none comes from a folder with a letter outside ASCII, so those two cases are not shown and the rule claims nothing about them.
+- **Where Claude Code keeps a memory.** Under the project of the working folder's root: the nearest folder above it that holds a `.git`, and for a worktree its main repository. brain already reads it so (`crates/brain/src/brief.rs:150-172`), and a check on a real Mac found no worktree among the project folders that hold a memory folder. So leaving out a repository leaves out the memory its worktrees and subfolders write, which is kept under the repository's own name, and leaving out a plain folder leaves out the memory of every project below it. Leaving out a folder inside a repository cannot leave out that folder's memory: it is the repository's, shared with the rest of it, and the wide reading does not reach up. `brain transcripts skip` says so when the folder sits inside a repository, names the repository, and leaves its memory alone; the person leaves out the repository if that is what they mean.
+- **The form is checked against real names.** Before the rule is written, the form is read off project folders Claude Code itself made for working folders holding a dot, an underscore, a space and a leading dot, and those pairs are the rule's test cases. If Claude Code's form differs from the one above, the rule follows Claude Code. Read on a Mac with many project folders that hold sessions: every name is this form of a working folder its sessions record, and a dot, an underscore, a space and a leading dot each became `-`. No name there is very long and none comes from a folder with a letter outside ASCII, so those two cases are not shown and the rule claims nothing about them.
 - **Copies already made.** They are archived at the first pass after the skip, with no two pass wait: the wait exists because a source that is missing may come back, and here the person said to leave it out. `archive_due` (`import/follow.rs:507-560`) is still the one gate; today it passes only a copy whose source is gone twice running, and it gains a second reason, the copy's project is left out. The early return for a pass with no sources (`follow.rs:106-112`) must not fire when the sources are empty because they were left out, or skipping the only project with copies would archive nothing. `brain transcripts skip` says that the folder's memory copies will be archived and where the archive is, because an archived copy is still a copy and only the person removes it for good; brain deletes no note.
 - **Unskip** copies them again at the next pass.
 - **Fail closed.** The list is in the sessions store. No store yet (sessions never switched on, so nothing was ever skipped) is an empty list, read without creating the store (`open_existing`, `sessions/mod.rs:125`). A store that is there and cannot be read copies nothing and is a failed pass, which the daemon tries again.
@@ -102,13 +102,13 @@ The page states only what the proof below showed, names the plan it was shown on
 
 ## What the proof changed, 11 Dec
 
-A Business workspace was there to use on 11 Dec, which replaces "no Business workspace is bought" below, and the line that the page calls ChatGPT not yet proven. Both halves were then tried on the maintainer's Mac against a scratch brain. Reading worked in Codex and ChatGPT without brain being named. Saving from ChatGPT needed a custom instructions block; `docs/other-tools.md` has it and what was and was not shown. Having the connector's own wording save "remember that..." was not enough. "Answers the person's account alone" under Part 3 is also withdrawn: it was not shown, and the page now says leaving the plugin unpublished may not be enough.
+Both halves were tried on a Business workspace against a scratch brain. Reading worked in Codex and ChatGPT without brain being named. Saving from ChatGPT needed a custom instructions block; `docs/other-tools.md` has it and what was and was not shown. Having the connector's own wording save "remember that..." was not enough. "Answers the person's account alone" under Part 3 is also withdrawn: it was not shown, and the page now says leaving the plugin unpublished may not be enough.
 
 ## Proof
 
 - Part 1: the tests above, and `scripts/test.sh` whole.
 - Codex: the Codex CLI, pointed by `brain connect codex` at a brain built from this branch under a scratch `BRAIN_HOME` with a made up vault, asks a question and names the note it answered from. The time from start to the first reply is measured against Codex's 10 second limit.
-- ChatGPT: no workspace is bought for the proof (the maintainer, 10 Dec). Before Monday the tunnel half is tried on the maintainer's Mac as far as his own OpenAI login allows: `tunnel-client` starts the same scratch brain and holds its connection to OpenAI. If his login cannot make a tunnel, that is written down as found. The ChatGPT half, a search that runs with no approval prompt and a capture that asks first, is first shown on the first client's own workspace at their setup. Until then the page says ChatGPT is not yet proven, and the client's setup steps say so in plain words.
+- ChatGPT: the tunnel half is that `tunnel-client` starts the same scratch brain and holds its connection to OpenAI. The ChatGPT half is a search that runs with no approval prompt and a capture that asks first. The ChatGPT half was unproven on 10 Dec; what the workspace try showed is above.
 
 ## Left to the builder
 
@@ -124,11 +124,6 @@ A Business workspace was there to use on 11 Dec, which replaces "no Business wor
 - `--door other`, no new door names.
 - Three pull requests, in this order: Part 1; Parts 2 and 3; the page once the proof has run.
 
-## Open questions
+## ChatGPT plans
 
-Open question: which ChatGPT plan is the first client on, and are they the workspace's owner or admin? OpenAI's help page allows custom servers on Business and Enterprise/Edu only. On another plan, Codex holds for Monday and ChatGPT waits for a plan change or for a proof that their plan allows it. Asked through the chief of staff on 10 Dec.
-
-## The maintainer's answers, 10 Dec 16:33 (relayed by the chief of staff)
-
-- The Codex CLI and OpenAI's `tunnel-client` go on the maintainer's Mac for the proof, on his own OpenAI login, with the brain under test built from the branch under a scratch home and never installed. No Business workspace is bought.
-- The first client gets a release cut on Sunday if all three pull requests are through their final review, and the maintainer cuts it. Otherwise they get 0.8.0 on Monday, which answers Codex through one `codex mcp add` line and would answer ChatGPT with an approval prompt on every search, and the release follows.
+OpenAI's help page allows custom servers on Business and Enterprise/Edu only.

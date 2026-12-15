@@ -846,7 +846,7 @@ fn share_off_stops_sharing_of_every_notes_folder() {
     h.run(&[
         "init",
         "--me",
-        "robin",
+        "riley",
         "--vault",
         other.path().to_str().unwrap(),
     ]);

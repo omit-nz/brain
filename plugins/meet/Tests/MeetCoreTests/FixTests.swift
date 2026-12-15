@@ -90,7 +90,7 @@ private final class Counter: @unchecked Sendable {
     track.write(buffer(1), hostTime: AVAudioTime.hostTime(forSeconds: 10 + 179))
     track.close()
     // The process died, so there is no `ended`.
-    try Session(started: Date(), consentAt: Date(), me: "robin", with: [], notes: folders.env.notes.path).save(folder)
+    try Session(started: Date(), consentAt: Date(), me: "riley", with: [], notes: folders.env.notes.path).save(folder)
     let finisher = Engines(transcriber: Nothing(), diariser: Nothing(), timeZone: .current)
     #expect(await retry(env: folders.env, terminal: FakeTerminal(), finisher: finisher) == 0)
     let name = try #require(try FileManager.default.contentsOfDirectory(atPath: folders.env.notes.path).first)
@@ -111,7 +111,7 @@ private struct Nothing: Transcriber, Diariser {
     track.write(buffer(1), hostTime: AVAudioTime.hostTime(forSeconds: 10))
     track.close()
     let note = try await Engines(transcriber: Nothing(), diariser: Nothing()).finish(
-        folder, Session(started: Date(), consentAt: Date(), me: "robin", with: [], notes: folders.env.notes.path))
+        folder, Session(started: Date(), consentAt: Date(), me: "riley", with: [], notes: folders.env.notes.path))
     #expect(try String(contentsOf: note, encoding: .utf8).contains("Nothing was heard."))
 }
 

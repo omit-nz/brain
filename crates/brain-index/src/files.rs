@@ -8,6 +8,9 @@ pub const CACHE: &str = "cache.db";
 pub const BRAIN_COPIES: &str = "brain-copies";
 /// Says `BRAIN` was made here once, so a missing one is restored from its copies, not built anew.
 pub const BRAIN_MADE: &str = "brain.made";
+/// There while a fence of `BRAIN`'s may be missing from its copy in `CACHE`, which is then not
+/// trusted to hold them all.
+pub const MIRROR_OWED: &str = "mirror.owed";
 /// Where the stores of a release before `BRAIN` are kept once folded into it, never deleted.
 pub const LEGACY_ARCHIVE: &str = "legacy-pre-brain-db";
 /// The store of a release before `BRAIN`'s: a writer's start makes nothing over it.
@@ -24,6 +27,16 @@ pub const HOURS: &str = "hours.db";
 pub const HOURS_COPIES: &str = "hours-copies";
 /// Says an hours record was made here once, so a missing one is restored from its copies, not built anew.
 pub const HOURS_MADE: &str = "hours.made";
+/// The past sessions of a release before `BRAIN`: the switch, what was deleted, and the words.
+pub const TRANSCRIPTS: &str = "transcripts.db";
+/// The activity record of a release before `BRAIN`.
+pub const ACTIVITY: &str = "activity.db";
+/// The hook verdicts of a release before `BRAIN`.
+pub const VERDICTS: &str = "verdicts.db";
+/// The index of a release before `BRAIN`, after `OLD_INDEX`.
+pub const INDEX_2: &str = "index-2.db";
+/// The names under which a release before `BRAIN` kept what cannot be made again.
+pub const TRUTH: [&str; 4] = [STORE, HOURS, TRANSCRIPTS, ACTIVITY];
 /// Held by the one process that writes the store and the index.
 pub const WRITER_LOCK: &str = "writer.lock";
 /// Held by the daemon alone, for as long as it serves.

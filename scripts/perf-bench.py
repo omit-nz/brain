@@ -858,7 +858,12 @@ def bench_daemon_surface(
                             conn.close()
                     time.sleep(0.015)
                 if found_ns is None:
-                    raise TimeoutError(f"daemon did not index incremental note {sentinel} within {save_wait_s:.0f}s")
+                    # The workspace is removed on the way out, and the log with it.
+                    log_tail = daemon_log.read_text(errors="replace")[-4000:]
+                    raise TimeoutError(
+                        f"daemon did not index incremental note {sentinel} within {save_wait_s:.0f}s "
+                        f"(exit {daemon_proc.poll()}): {log_tail}"
+                    )
                 save_to_searchable.append((found_ns - t_write) / 1e6)
                 time.sleep(0.6)
 

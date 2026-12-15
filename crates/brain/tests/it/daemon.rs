@@ -50,6 +50,11 @@ pub(crate) struct Daemon {
     stderr: Arc<Mutex<String>>,
 }
 
+/// Where ll-core would stage a runtime it fetched. It makes the folder before it asks for anything.
+pub(crate) fn ort_dir(h: &Home) -> PathBuf {
+    h.home.path().join("fetched-runtime")
+}
+
 impl Daemon {
     fn start(h: &Home) -> Daemon {
         Daemon::start_with(h, &[])
@@ -62,11 +67,18 @@ impl Daemon {
 
     pub(crate) fn start_with(h: &Home, env: &[(&str, &str)]) -> Daemon {
         crate::seed_models_for_runtime(h.home.path(), env);
-        let mut child = crate::confined(&crate::built(), h.user.path())
+        let mut cmd = crate::confined(&crate::built(), h.user.path());
+        // With no runtime to load a model in, the test embedder and its word-overlap reranker
+        // stand in, so no daemon test fetches the runtime or the model.
+        if !env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH") {
+            cmd.env("BRAIN_TEST_EMBEDDER", "1");
+        }
+        let mut child = cmd
             .arg("daemon")
             // A watch can be dead from the start, so a test that is not about the watcher
             // does not wait on it alone.
             .env("BRAIN_TEST_BACKSTOP_MS", "2000")
+            .env("LL_ORT_DIR", ort_dir(h))
             .env_remove("ORT_DYLIB_PATH")
             .envs(env.iter().copied())
             .env("BRAIN_HOME", h.home.path())
@@ -132,7 +144,7 @@ impl Daemon {
         );
     }
 
-    fn kill(&mut self) {
+    pub(crate) fn kill(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -217,6 +229,21 @@ fn the_daemon_indexes_a_new_note() {
     assert_eq!(found(&h, "pelicans"), vec!["a.md"]);
 }
 
+/// A daemon test that fetched the ONNX Runtime waited on the network inside its own 20 s limit.
+/// ll-core makes its runtime folder before it asks for anything, so the folder tells.
+#[test]
+fn a_daemon_started_by_a_test_fetches_nothing() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::start(&h);
+    d.wait_for_passes(1);
+    assert!(
+        !ort_dir(&h).exists(),
+        "the daemon went for the ONNX Runtime:\n{}",
+        d.stderr()
+    );
+}
+
 /// Each recheck searches every open gap, so saves do not trigger one each: the first pass that
 /// changed notes does, then nothing until an hour has gone.
 #[test]
@@ -272,7 +299,7 @@ fn the_daemon_catches_up_after_a_burst_an_atomic_save_and_a_folder_rename() {
     fresh.run(&[
         "init",
         "--me",
-        "robin",
+        "riley",
         "--vault",
         h.vault.path().to_str().unwrap(),
     ]);
@@ -280,10 +307,16 @@ fn the_daemon_catches_up_after_a_burst_an_atomic_save_and_a_folder_rename() {
     assert_eq!(notes(&fresh), 500);
     let queries = ["burst", "editor saved"];
     until(
-        "the index a fresh `brain index` builds",
-        || notes(&h) == 500 && queries.iter().all(|q| found(&h, q) == found(&fresh, q)),
+        "the folder's notes under their new names",
+        || notes(&h) == 500 && found(&h, "editor saved") == vec!["y/n001.md"],
         || d.stderr(),
     );
+    // A search with a daemon running is the daemon's; beside the index alone it is the same
+    // words a fresh index gives.
+    drop(d);
+    for q in queries {
+        assert_eq!(found(&h, q), found(&fresh, q), "{q}");
+    }
     assert_eq!(found(&h, "editor saved"), vec!["y/n001.md"]);
 }
 
@@ -603,6 +636,61 @@ fn a_save_the_watch_never_reports_is_indexed_by_the_routine_pass() {
     assert!(d.passes() <= 3, "{}", d.stderr());
 }
 
+/// A save made while a routine pass runs is found by that pass before its event is read, which
+/// says nothing of the watcher.
+#[test]
+fn a_save_during_a_routine_pass_is_no_deaf_watch() {
+    let h = Home::new();
+    h.init();
+    let gate = h.user.path().join("routine-gate");
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_ROUTINE_GATE", gate.to_str().unwrap()),
+            ("BRAIN_TEST_BACKSTOP_MS", "500"),
+        ],
+    );
+    d.wait_for_passes(1);
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    until("the held routine pass", || waiting.exists(), || d.stderr());
+    h.put("a.md", &note_with_id(1, "a note about pelicans"));
+    // Released at once: the watcher still holds the save when the pass judges it.
+    fs::remove_file(&waiting).unwrap();
+    wait_for_notes(&h, &d, 1);
+    // The line would come straight after the pass that indexed the note.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(
+        !d.stderr().contains("watching the notes folder again"),
+        "{}",
+        d.stderr()
+    );
+}
+
+/// An error of the watcher's own, waiting when a routine pass finds a save, is no word that the
+/// watch hears.
+#[test]
+fn a_watch_error_does_not_stand_for_a_heard_save() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_WATCH_ERROR", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "2000"),
+        ],
+    );
+    d.wait_for_passes(1);
+    h.put("n.md", &note_with_id(1, "a note about pelicans"));
+    wait_for_notes(&h, &d, 1);
+    until(
+        "the watch to be opened again",
+        || d.stderr().contains("watching the notes folder again"),
+        || d.stderr(),
+    );
+}
+
 /// A watch the system dropped (its event service restarted) reports nothing, and only the routine
 /// pass finds saves: the first it finds opens the watch again, once, and a pass follows at once
 /// that is no routine one, so it starts no second round.
@@ -896,6 +984,8 @@ fn updating_daemon(
         .env("BRAIN_HOME", h.home.path())
         .env("BRAIN_TEST_RELEASE_KEY", hex)
         .env("BRAIN_TEST_BACKSTOP_MS", "2000")
+        .env("BRAIN_TEST_EMBEDDER", "1")
+        .env("LL_ORT_DIR", ort_dir(h))
         .env_remove("ORT_DYLIB_PATH")
         .env_remove("LL_MODELS_DIR")
         .stderr(std::fs::File::create(h.home.path().join("daemon.err")).unwrap())
@@ -1083,7 +1173,7 @@ fn a_save_during_a_gap_recheck_is_indexed_without_waiting_for_it() {
     let h = Home::new();
     h.init();
     h.put("a.md", &note_with_id(1, "a note about pelicans"));
-    let activity = Activity::open(&h.home.path().join("data/activity.db")).unwrap();
+    let activity = Activity::open(&h.home.path().join("data")).unwrap();
     for n in 0..60 {
         let query = format!("zeppelin hangar {n}");
         activity
@@ -1188,7 +1278,7 @@ fn failed_rechecks_forget_what_they_no_longer_ask_for() {
     let h = Home::new();
     let d = reranking_rechecks(&h);
     let save = |rel, text| recheck_after_saving(&h, &d, rel, text);
-    let activity = rusqlite::Connection::open(h.home.path().join("data/activity.db")).unwrap();
+    let activity = rusqlite::Connection::open(h.home.path().join("data/brain.db")).unwrap();
     activity
         .execute_batch(
             "CREATE TRIGGER stuck BEFORE UPDATE ON gaps BEGIN SELECT RAISE(ABORT, 'stuck'); END",
@@ -1221,7 +1311,7 @@ fn a_gap_recheck_waits_for_the_pending_embeddings() {
     for n in 0..NOTES {
         h.put(&format!("n{n:04}.md"), &note_with_id(n, "to embed"));
     }
-    Activity::open(&h.home.path().join("data/activity.db"))
+    Activity::open(&h.home.path().join("data"))
         .unwrap()
         .log_gap(SystemClock.now(), Door::Cli, "zeppelin hangar", None)
         .unwrap();
@@ -1266,7 +1356,7 @@ fn a_gap_a_recheck_fills_is_counted_on_the_local_day() {
         .now()
         .to_zoned(jiff::tz::TimeZone::get(zone).unwrap())
         .date();
-    let activity = Activity::open(&h.home.path().join("data/activity.db")).unwrap();
+    let activity = Activity::open(&h.home.path().join("data")).unwrap();
     let filled: u64 = activity
         .day(local)
         .unwrap()
@@ -1287,8 +1377,7 @@ fn the_daemon_prunes_traces_and_verdicts() {
         .assert()
         .success();
     let data = h.home.path().join("data");
-    let verdicts = data.join(brain_reflex::VERDICTS);
-    brain_reflex::Verdicts::open(&verdicts).unwrap();
+    let verdicts = data.join(brain_index::files::CACHE);
     let old = |db: &std::path::Path, sql: &str| {
         rusqlite::Connection::open(db)
             .unwrap()
@@ -1301,7 +1390,7 @@ fn the_daemon_prunes_traces_and_verdicts() {
     );
     old(
         &verdicts,
-        "INSERT INTO verdicts(reflex, version, backend, point, at, input_text, fired, confidence, reason, acted, latency_ms)
+        "INSERT INTO reflex_verdicts(reflex, version, backend, point, at, input_text, fired, confidence, reason, acted, latency_ms)
          VALUES ('r', 1, 'rule', 'prompt', 0, '', 0, 0, '', 0, 0)",
     );
     let count = |db: &std::path::Path, sql: &str| -> i64 {
@@ -1318,10 +1407,41 @@ fn the_daemon_prunes_traces_and_verdicts() {
                 &data.join(brain_reflex::TRACES),
                 "SELECT count(*) FROM runs",
             ) == 0
-                && count(&verdicts, "SELECT count(*) FROM verdicts") == 0
+                && count(&verdicts, "SELECT count(*) FROM reflex_verdicts") == 0
         },
         || d.stderr(),
     );
+}
+
+#[test]
+fn daemon_sweeps_stale_antigravity_push_files_on_startup() {
+    let h = Home::new();
+    h.init();
+    let push = h.home.path().join("data/push");
+    fs::create_dir_all(&push).unwrap();
+    let file = |name: &str, days: u64| {
+        let path = push.join(name);
+        fs::write(&path, "").unwrap();
+        let at =
+            std::time::SystemTime::from(SystemClock.now()) - Duration::from_secs(days * 86_400);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    };
+    let staged = "stale-conv.post-write.0123456789abcdef0123456789abcdef";
+    file("stale-conv.live", 8);
+    file(staged, 8);
+    file("fresh-conv.live", 0);
+    let d = Daemon::start(&h);
+    until(
+        "swept the stale conversation",
+        || !push.join("stale-conv.live").exists() && !push.join(staged).exists(),
+        || d.stderr(),
+    );
+    assert!(push.join("fresh-conv.live").exists());
 }
 
 #[test]
@@ -1362,7 +1482,7 @@ fn a_removed_note_leaves_the_traces_while_the_daemon_runs() {
     h.init();
     h.put(
         "due.md",
-        "---\nid: 0195f2e0-0000-7000-8000-000000000001\nowner: robin\nreview: 2020-01-01\n---\nbody\n",
+        "---\nid: 0195f2e0-0000-7000-8000-000000000001\nowner: riley\nreview: 2020-01-01\n---\nbody\n",
     );
     let d = Daemon::start(&h);
     wait_for_notes(&h, &d, 1);
@@ -1416,7 +1536,7 @@ fn a_purge_is_done_once_and_later_traces_stay() {
         let h = Home::new();
         h.init();
         let due =
-            "---\nid: 0195f2e0-0000-7000-8000-000000000001\nowner: robin\nreview: 2020-01-01\n";
+            "---\nid: 0195f2e0-0000-7000-8000-000000000001\nowner: riley\nreview: 2020-01-01\n";
         let shared = format!("{due}---\nbody\n");
         h.put("due.md", &shared);
         let d = Daemon::start(&h);
@@ -1497,7 +1617,7 @@ fn a_running_daemon_follows_a_new_vault() {
     h.run(&[
         "init",
         "--me",
-        "robin",
+        "riley",
         "--vault",
         next.path().to_str().unwrap(),
     ]);
@@ -1714,7 +1834,11 @@ fn a_renamed_folder_is_followed_with_no_rebuild() {
         "{said}"
     );
     assert_eq!(ids(&h), before);
-    assert_eq!(found(&h, "pelican").len(), 50);
+    // Once the daemon holds the models a search is judged by them, and a judged search keeps its
+    // best thirty.
+    let hits = found(&h, "pelican");
+    assert!(hits.len() >= 30, "{hits:?}");
+    assert!(hits.iter().all(|p| p.starts_with("note")), "{hits:?}");
 }
 
 #[cfg(target_os = "macos")]
