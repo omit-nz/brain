@@ -24,6 +24,15 @@ use crate::slips;
 /// How long a watch sleeps with no event before it reads the room again.
 const REREAD: Duration = Duration::from_secs(60);
 
+/// The wait before a watch's `step`th timed re-read: a second, then twice as long each time up to
+/// `reread`. A post made between a watch's first read and its event stream going live has no event
+/// to wake it, and a new watch may be in that gap, so it looks again soon.
+pub(crate) fn reread_gap(step: u32, reread: Duration) -> Duration {
+    Duration::from_secs(1)
+        .saturating_mul(1u32.checked_shl(step).unwrap_or(u32::MAX))
+        .min(reread)
+}
+
 /// How long a post that does not read is left for the rest of its write before it is named as
 /// unreadable: a sync tool or a notes app may write a file in more than one go.
 const SETTLE: Duration = Duration::from_secs(2);
@@ -526,7 +535,13 @@ pub(crate) fn hear(
     // watched may have posts the watch missed. Apart from `settle_at`, so an earlier unsettled
     // post elsewhere never shortens it.
     let mut dir_due: BTreeMap<String, Instant> = BTreeMap::new();
-    let mut next_reread = Instant::now() + reread;
+    // A test that names the re-read gap gets that gap throughout.
+    let mut rereads = if test_ms("BRAIN_TEST_REREAD_MS").is_some() {
+        u32::MAX
+    } else {
+        0
+    };
+    let mut next_reread = Instant::now() + reread_gap(rereads, reread);
     // When the watch was last armed, and whether an error event asked for it again.
     let mut armed = Instant::now();
     let mut errored = false;
@@ -750,7 +765,8 @@ pub(crate) fn hear(
             // What is due by the clock comes first, so events that never stop hold nothing off.
             let now = Instant::now();
             if now >= next_reread {
-                next_reread = now + reread;
+                rereads = rereads.saturating_add(1);
+                next_reread = now + reread_gap(rereads, reread);
                 reload = also.is_some();
                 rearm = true;
                 // A new watch each minute replaces one that died without a word.
@@ -1016,6 +1032,18 @@ fn watch_if_there(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_watch_looks_again_at_once_then_less_often_up_to_the_re_read() {
+        let r = Duration::from_secs(60);
+        let gaps: Vec<u64> = (0..9).map(|n| reread_gap(n, r).as_secs()).collect();
+        assert_eq!(gaps, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+        assert_eq!(reread_gap(u32::MAX, r), r);
+        assert_eq!(
+            reread_gap(0, Duration::from_millis(500)),
+            Duration::from_millis(500)
+        );
+    }
+
     use super::*;
     use brain_platform::clock::SystemClock;
 
