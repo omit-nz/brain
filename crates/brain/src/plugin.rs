@@ -72,10 +72,14 @@ fn quotable_in(exe: &Path, windows: bool) -> anyhow::Result<&str> {
     let path = exe.to_str().context("brain's path is not UTF-8")?;
     // The hook command quotes the path for a shell, which a single quote would end.
     let ends = |c: char| c == '\'' || (windows && ('\u{2018}'..='\u{201B}').contains(&c));
-    anyhow::ensure!(
-        !path.contains(ends),
-        "{path} holds a single quote, which a hook command cannot carry"
-    );
+    if let Some(quote) = path.chars().find(|&c| ends(c)) {
+        let name = if quote == '\'' {
+            "a single quote".to_string()
+        } else {
+            format!("a typographic single quote (U+{:04X})", quote as u32)
+        };
+        anyhow::bail!("{path} holds {name}, which a hook command cannot carry");
+    }
     Ok(path)
 }
 
@@ -266,10 +270,20 @@ mod tests {
     fn a_windows_path_with_a_typographic_single_quote_is_refused() {
         for quote in ['\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'] {
             let path = format!("C:\\Users\\O{quote}Brien\\brain.exe");
-            assert!(quotable_in(Path::new(&path), true).is_err(), "{quote}");
+            let said = quotable_in(Path::new(&path), true).unwrap_err().to_string();
+            assert!(
+                said.contains(&format!(
+                    "a typographic single quote (U+{:04X})",
+                    quote as u32
+                )),
+                "{said}"
+            );
             assert!(quotable_in(Path::new(&path), false).is_ok(), "{quote}");
         }
-        assert!(quotable_in(Path::new("/Users/o'brien/brain"), false).is_err());
+        let said = quotable_in(Path::new("/Users/o'brien/brain"), false)
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("holds a single quote,"), "{said}");
         assert!(quotable_in(Path::new(r"C:\Users\o'brien\brain.exe"), true).is_err());
         assert!(quotable_in(Path::new(r"C:\Users\Ana Lee\brain.exe"), true).is_ok());
     }
