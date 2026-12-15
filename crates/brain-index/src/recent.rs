@@ -137,6 +137,12 @@ pub(crate) fn stem(path: &str) -> String {
         .unwrap_or_default()
 }
 
+/// A name as notes are matched by it: lowercased, with the final sigma written as the plain one,
+/// since a name typed either way means the same note.
+fn fold(name: &str) -> String {
+    name.to_lowercase().replace('ς', "σ")
+}
+
 /// What a line of `supersedes` may name, the line itself first and then the link inside it: `[[x]]`,
 /// or the `[x]` the flow list parser leaves of an unquoted one.
 fn written_names(written: &str) -> impl Iterator<Item = &str> {
@@ -163,9 +169,13 @@ pub(crate) fn named_by(notes: &[Named]) -> (Vec<String>, Vec<String>) {
         // A stem is lowercased as a whole name too, since Greek has a final sigma: the name is
         // lowercased before its stem or after it, as it is looked up either way.
         let lower = name.to_lowercase();
-        stems.insert(stem(name));
-        stems.insert(stem(&lower));
-        stems.insert(lower.clone());
+        for found in [stem(name), stem(&lower), lower.clone()] {
+            // A stored stem ends in the final sigma its file name was lowercased to.
+            if let Some(plain) = found.strip_suffix('σ') {
+                stems.insert(format!("{plain}ς"));
+            }
+            stems.insert(found);
+        }
         if let Some(file) = Path::new(name).file_name() {
             stems.insert(file.to_string_lossy().to_lowercase());
         }
@@ -201,18 +211,18 @@ pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
     let mut files: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, n) in notes.iter().enumerate() {
         for name in [Some(&n.path), n.id.as_ref()].into_iter().flatten() {
-            exact.entry(name.to_lowercase()).or_default().push(i);
+            exact.entry(fold(name)).or_default().push(i);
         }
         let path = Path::new(&n.path);
         for name in [path.file_name(), path.file_stem()].into_iter().flatten() {
-            let name = name.to_string_lossy().to_lowercase();
+            let name = fold(&name.to_string_lossy());
             files.entry(name).or_default().push(i);
         }
     }
-    let id_or_path = |name: &str| only(exact.get(&name.to_lowercase())?);
+    let id_or_path = |name: &str| only(exact.get(&fold(name))?);
     // An id or a path first: a note at the vault root has its file name as its path.
     let named = |name: &str| {
-        let key = name.to_lowercase();
+        let key = fold(name);
         only(exact.get(&key).or_else(|| files.get(&key))?)
     };
     let superseded = |written: &str| written_names(written).find_map(named);
