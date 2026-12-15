@@ -68,6 +68,12 @@ impl Daemon {
             // does not wait on it alone.
             .env("BRAIN_TEST_BACKSTOP_MS", "2000")
             .env_remove("ORT_DYLIB_PATH")
+            // With no runtime to load a model in, the test embedder and its word-overlap reranker
+            // stand in, so no daemon test fetches the runtime or the model.
+            .envs(
+                (!env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH"))
+                    .then_some(("BRAIN_TEST_EMBEDDER", "1")),
+            )
             .envs(env.iter().copied())
             .env("BRAIN_HOME", h.home.path())
             .env_remove("LL_MODELS_DIR")
@@ -217,6 +223,22 @@ fn the_daemon_indexes_a_new_note() {
     assert_eq!(found(&h, "pelicans"), vec!["a.md"]);
 }
 
+/// A daemon test that fetched the ONNX Runtime waited on the network inside its own 20 s limit.
+/// ll-core stages what it fetches under `.learning-loop` in the home folder, which it makes before
+/// it asks for anything.
+#[test]
+fn a_daemon_started_by_a_test_fetches_nothing() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::start(&h);
+    d.wait_for_passes(1);
+    assert!(
+        !h.user.path().join(".learning-loop").exists(),
+        "the daemon went for the ONNX Runtime:\n{}",
+        d.stderr()
+    );
+}
+
 /// Each recheck searches every open gap, so saves do not trigger one each: the first pass that
 /// changed notes does, then nothing until an hour has gone.
 #[test]
@@ -280,10 +302,16 @@ fn the_daemon_catches_up_after_a_burst_an_atomic_save_and_a_folder_rename() {
     assert_eq!(notes(&fresh), 500);
     let queries = ["burst", "editor saved"];
     until(
-        "the index a fresh `brain index` builds",
-        || notes(&h) == 500 && queries.iter().all(|q| found(&h, q) == found(&fresh, q)),
+        "the folder's notes under their new names",
+        || notes(&h) == 500 && found(&h, "editor saved") == vec!["y/n001.md"],
         || d.stderr(),
     );
+    // A search with a daemon running is the daemon's; beside the index alone it is the same
+    // words a fresh index gives.
+    drop(d);
+    for q in queries {
+        assert_eq!(found(&h, q), found(&fresh, q), "{q}");
+    }
     assert_eq!(found(&h, "editor saved"), vec!["y/n001.md"]);
 }
 
