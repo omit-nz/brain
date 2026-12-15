@@ -16,7 +16,7 @@ At 156k the daemon was sampled during 20 saves: nearly all busy time is `Index::
 
 ## Vision
 
-Serves 2 (never in the way: a save is searchable at once, at any vault size). Keeps 6 (nothing deleted without a person's yes: the narrow pass cannot delete or purge anything) and 7 (search answers what it did: the narrow pass must produce the same rows as a full pass or decline, but for the two split cases named under "Where it can differ"). Keeps 5: no file is changed. Nothing for the person to do.
+Serves 2 (never in the way: a save is searchable at once, at any vault size) and 4 (a save no longer waits on a pass over every note, which is the jump from in the way to out of it).  Keeps 6 (nothing deleted without a person's yes: the narrow pass cannot delete or purge anything) and 7 (search answers what it did: the narrow pass must produce the same rows as a full pass or decline; it bends 7 only in the two split cases named under "Where it can differ", which a later full pass does not heal). Keeps 5: no file is changed. Nothing for the person to do.
 
 ## The design
 
@@ -67,7 +67,7 @@ All of it is decided before any write transaction opens (today `owe` is decided 
 
 The hash and identity probes look only at this source, at gone records too, and compare `birth_ns` with `IS`, since it is null on some systems. The frontmatter probe looks at every source.
 
-The probes are `EXISTS` queries on `notes_file_hash`, the primary keys and two new indexes, `notes(source, here, path COLLATE NOCASE)` and `notes(source, file_id) WHERE file_id IS NOT NULL`. A file under 64 bytes is probed by its path (and the path's hash), never by file hash, which would walk every empty note. The index ignores case also for the folder query below, since a disk that ignores case may report a removed folder in another spelling (ASCII only; any other letter waits for the routine pass). Nothing about other records is loaded, aliases included, so a note with a thousand identical template twins costs one lookup.
+The probes are `EXISTS` queries on `notes_file_hash`, the primary keys and two indexes already on main (`notes_here_path` on `notes(source, here, path COLLATE NOCASE)` and `notes_file` on `notes(source, file_id) WHERE file_id IS NOT NULL`, `migrations/store/0004_narrow_indexes.sql`). A file under 64 bytes is probed by its path (and the path's hash), never by file hash, which would walk every empty note. The index ignores case also for the folder query below, since a disk that ignores case may report a removed folder in another spelling (ASCII only; any other letter waits for the routine pass). Nothing about other records is loaded, aliases included, so a note with a thousand identical template twins costs one lookup.
 
 The other reads that take whole tables today become lookups for the paths' records: the index's rows (`main.notes`, read twice), the set of every id held (the last probe replaces it) and the `main.skipped` delete with its scan for `embedded = -1`.
 
@@ -121,7 +121,7 @@ Today an attachment or a temporary file starts a full pass. Under this table it 
 - An editor that keeps the old file as a backup takes the full pass, since the old file still exists.
 - A save during a routine full pass still waits for it. The routine pass is at most about 2% of the time (50 times a pass's cost between passes), so it shows above p98, not at p95.
 - Renaming a note takes the full pass, so an app that makes `Untitled.md` and renames it pays for one full pass after the first save, and typing queues behind it.
-- A save during an embedding round waits for the round. Today each round also runs three statements over every note (`embed.rs`: the reset of `embedded`, the choice of what to embed and the pending count), which made a round 626 ms (median) at 312k and a save made just after another take 645 ms (p95 900). So they are part of this change: the reset runs only when the model or recipe changes, and the other two use a partial index on the index database.
+- A save during an embedding round waits for the round. Today each round also runs three statements over every note (`embed.rs`: the reset of `embedded`, the choice of what to embed and the pending count), which made a round 626 ms (median) at 312k and a save made just after another take 645 ms (p95 900). The reset now runs only when the model or recipe changes and the other two use the `notes_pending` partial index: that part is already on main.
 - A new note that is a byte-for-byte copy of another (64 bytes or more), a rename, a move and a delete take the full pass. They are as slow as today.
 - A followed assistant memory that changed still runs a full pass, as today, and a save during it waits.
 - A save that needs the full pass just after a miss waits for its 1 s hold, as with 171.
@@ -152,7 +152,7 @@ So the target is reachable. The long tail on empty notes is about as long as a r
 
 ## The migration
 
-Two indexes, added to the store's migrations (which only add). No table or row changes. As with any store migration, an older brain that opens this store refuses it afterwards. It ships in a release after the storage consolidation's first one, in whatever naming that leaves, so this work does not merge until that release is tagged.
+The two indexes and the embedding round's partial index are already on main and in the v0.10.0 tag, so this work adds no migration. Store migrations only add, and an older brain that opens a store with them refuses it afterwards.
 
 ## Tests
 

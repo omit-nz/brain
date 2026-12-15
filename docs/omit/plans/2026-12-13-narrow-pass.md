@@ -17,7 +17,7 @@
 - No statement of the narrow path scans a notes table. Guard: test: `the_narrow_path_scans_no_table` (Task 3).
 - A narrow pass moves no timer and does not clear a pending miss. Guard: test: `a_narrow_save_moves_no_timer_and_keeps_a_miss` (Task 6).
 - No file of the person's is changed. Guard: the existing daemon test `the_daemon_writes_no_id_into_a_note`, unchanged.
-- Store migrations only add. These two ship in a release after the storage consolidation's first one, so this work does not merge until that release is tagged. Guard: `brain-repo-rules` `store_migrations_only_add` for the first half; the second is the order of release (Handoffs).
+- Store migrations only add. The two indexes and the pending index are already on main (v0.10.0). Guard: `brain-repo-rules` `store_migrations_only_add`.
 
 ### Codebase care
 
@@ -69,7 +69,7 @@ none
 
 ## Handoffs
 
-- Storage consolidation lane: Task 1's migration is named after it, and this work merges only once its first release is tagged.
+- Storage consolidation lane: landed; Tasks 1 and 7's indexes are on main.
 
 ## Library contract
 
@@ -81,7 +81,9 @@ none
 
 ---
 
-### Task 1: Two indexes in the store
+### Task 1: Two indexes in the store (already on main: only the checks remain)
+
+Main has `migrations/store/0004_narrow_indexes.sql` (`notes_here_path`, `notes_file`), `ORDER BY rowid` in `records()` and the fixture. Run the two named tests below against main; add nothing that already exists.
 
 **Files:**
 - Create: `crates/brain-index/migrations/store/NNNN_narrow_indexes.sql` (NNNN is the next free number at execution)
@@ -89,7 +91,7 @@ none
 - Modify: `crates/brain-index/src/reindex.rs` (`records`)
 - Test: `crates/brain-index/tests/it/upgrade.rs`, `crates/brain-index/tests/it/store.rs`, `crates/brain-index/tests/fixtures/store/`
 
-**Produces:** indexes `notes_source_path` on `notes(source, here, path COLLATE NOCASE)` and `notes_source_file` on `notes(source, file_id) WHERE file_id IS NOT NULL`.
+**Produces:** indexes `notes_here_path` on `notes(source, here, path COLLATE NOCASE)` and `notes_file` on `notes(source, file_id) WHERE file_id IS NOT NULL`.
 
 - [ ] Write the failing test `the_narrow_indexes_are_made`: a store upgraded from the previous schema fixture lists both names in `sqlite_master`. Run it, see it fail.
 - [ ] Write `records_come_in_rowid_order`: a gone record inserted after a present one, at one path with one hash, is still listed second. It goes red once the path index exists, since `claim` breaks ties by this order and the index would reorder the full pass's load.
@@ -191,7 +193,9 @@ A batch of `Paths` with no share request, no timed pass due and the folder prese
 - [ ] Implement. Move the four timing tests off fixed waits as the spec's "Tests that move with this change" says (a sentinel note for `settled`, routine passes counted for the purge test).
 - [ ] Run `scripts/test.sh`; the burst, two-step and put-back tests stay unchanged and green. Commit `feat: a save is indexed without reading the whole vault`.
 
-### Task 7: The embedding round reads only what is pending
+### Task 7: The embedding round reads only what is pending (already on main: only the checks remain)
+
+Main resets only when `embedded_for` changes and uses `notes_pending` (`embed.rs`, `migrations/index2/0003_pending.sql`). Run the named tests against main; add nothing that already exists.
 
 **Files:**
 - Modify: `crates/brain-index/src/embed.rs`, `crates/brain-index/src/db.rs` (`INDEX_MIGRATIONS`)
@@ -201,7 +205,7 @@ A batch of `Paths` with no share request, no timed pass due and the folder prese
 The reset of `embedded` runs only when `meta` key `embedded_for` differs from this model and `embed::RECIPE` (vector rows are never deleted, and `index_row` sets `embedded` by looking for one). The pending choice and count use the partial index.
 
 - [ ] Write the failing tests: `a_round_with_nothing_new_does_not_reset` (set one row `embedded = 1` with no vector after a round: the next round leaves it), `a_new_model_embeds_every_note_again` (stays green on old), `the_pending_statements_use_the_index` (the statements are the hidden consts the code runs; `EXPLAIN QUERY PLAN` of each names `notes_pending`).
-- [ ] An older brain meets a newer index, as CODING_STANDARDS asks. No released binary opens `cache.db` or `brain.db` (v0.9.0 opens `store.db` and `index-2.db`), so record one run of a build of `origin/main` without this change over a folder with both migrations applied, and record what it says.
+- [ ] An older brain meets a newer index, as CODING_STANDARDS asks. The v0.10.0 release already opens `cache.db` and `brain.db` with both migrations, so record one run of v0.10.0 over a folder this change has passed, and record what it says.
 - [ ] Implement, run `scripts/test.sh`, commit `perf: an embedding round reads only what is pending`.
 
 ### Task 8: Measure and say
