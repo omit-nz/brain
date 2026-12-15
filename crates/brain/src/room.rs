@@ -43,18 +43,18 @@ pub enum Kind {
     Status,
     Ask,
     Red,
-    Robin,
+    Person,
 }
 
 impl Kind {
-    const KEY: &'static str = "kind";
+    const KEY: &'static str = "post_kind";
 
     pub fn name(self) -> &'static str {
         match self {
             Kind::Status => "status",
             Kind::Ask => "ask",
             Kind::Red => "red",
-            Kind::Robin => "robin",
+            Kind::Person => "person",
         }
     }
 

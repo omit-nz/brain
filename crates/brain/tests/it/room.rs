@@ -916,13 +916,15 @@ fn a_post_with_a_kind_keeps_it_in_its_frontmatter_and_read_shows_it() {
     let h = home();
     let rel = room(&h, T, &["post", "all quiet", "--kind", "status"]);
     assert!(
-        read(&h, rel.trim()).contains("\nkind: status\n"),
+        read(&h, rel.trim()).contains("\npost_kind: status\n"),
         "{}",
         read(&h, rel.trim())
     );
+    // `kind` is a note's own key; a post's lives under another so no note reads it.
+    assert!(!read(&h, rel.trim()).contains("\nkind:"));
     let plain = room(&h, T, &["post", "no kind given"]);
     assert!(
-        !read(&h, plain.trim()).contains("kind:"),
+        !read(&h, plain.trim()).contains("post_kind:"),
         "{}",
         read(&h, plain.trim())
     );
@@ -947,7 +949,7 @@ fn an_unknown_kind_is_refused_at_post_and_read_as_an_ask() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("20261126T080000Z-odd.md"),
-        "---\nid: a\nroom: squads\nauthor: w\nposted: 2026-11-26T08:00:00Z\ntitle: Odd\nkind: urgent\n---\nbody\n",
+        "---\nid: a\nroom: squads\nauthor: w\nposted: 2026-11-26T08:00:00Z\ntitle: Odd\npost_kind: urgent\n---\nbody\n",
     )
     .unwrap();
     let shown = room(&h, T, &["read"]);
@@ -979,5 +981,5 @@ fn the_copy_of_an_ask_carries_its_kind() {
         .map(|f| read(&h, &format!("rooms/lane-ana/{f}")))
         .find(|t| t.contains("\ncopy_of: "))
         .expect("no copy");
-    assert!(copy.contains("\nkind: red\n"), "{copy}");
+    assert!(copy.contains("\npost_kind: red\n"), "{copy}");
 }

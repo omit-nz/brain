@@ -429,7 +429,7 @@ fn a_watch_given_one_kind_gives_the_posts_with_no_kind_or_an_unknown_one_only_if
     put(
         &h,
         "20261126T080001Z-odd.md",
-        b"---\nid: a\nroom: squads\nauthor: w\nposted: 2026-11-26T08:00:01Z\ntitle: Odd\nkind: urgent\n---\nodd kind\n",
+        b"---\nid: a\nroom: squads\nauthor: w\nposted: 2026-11-26T08:00:01Z\ntitle: Odd\npost_kind: urgent\n---\nodd kind\n",
     );
     h.run(&[
         "--now", T, "room", "post", "marker", "--as", "writer", "--kind", "status",
@@ -1066,7 +1066,7 @@ fn a_watch_given_kinds_passes_over_the_rest_and_a_missing_or_unknown_kind_is_an_
     for (kind, text) in [
         ("status", "routine"),
         ("red", "broken"),
-        ("robin", "for him"),
+        ("person", "for them"),
     ] {
         h.run(&[
             "--now", T, "room", "post", text, "--as", "writer", "--kind", kind,
@@ -1076,14 +1076,14 @@ fn a_watch_given_kinds_passes_over_the_rest_and_a_missing_or_unknown_kind_is_an_
     put(
         &h,
         "20261126T080001Z-odd.md",
-        b"---\nid: a\nroom: squads\nauthor: w\nposted: 2026-11-26T08:00:01Z\ntitle: Odd\nkind: urgent\n---\nodd kind\n",
+        b"---\nid: a\nroom: squads\nauthor: w\nposted: 2026-11-26T08:00:01Z\ntitle: Odd\npost_kind: urgent\n---\nodd kind\n",
     );
     let got = once(&h, &["--as", "reader", "--kind", "ask", "--kind", "red"]);
     let text = got.join("\n");
     for given in ["broken", "no kind", "odd kind"] {
         assert!(text.contains(&format!(">{given}</post>")), "{got:?}");
     }
-    for passed in ["routine", "for him"] {
+    for passed in ["routine", "for them"] {
         assert!(!text.contains(passed), "{got:?}");
     }
     assert_eq!(new_titles(&h, "reader").trim(), "nothing new in squads");
