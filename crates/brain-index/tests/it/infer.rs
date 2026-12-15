@@ -11,7 +11,7 @@ use brain_index::infer::{
     InferBusy, InferClient, InferErr, InferHost, Limits, MAX_BATCH, MAX_QUERY_BYTES,
     MAX_TEXT_BYTES, PROTO_VERSION, Request, Response,
 };
-use brain_index::rerank::{RERANK_MODEL_FINGERPRINT, Reranker};
+use brain_index::rerank::{RERANK_MODEL_FINGERPRINT, Reranker, Swappable};
 use brain_index::{HashEmbedder, files};
 use brain_platform::fs::Lock;
 use brain_platform::ipc::{self, read_frame, write_frame};
@@ -316,6 +316,8 @@ fn with_no_host_the_client_loads_its_own_models_once() {
 
 #[test]
 fn a_host_that_is_restarting_is_given_one_more_try_before_the_client_goes_local() {
+    // SAFETY: nextest runs each test in its own process, and no other thread reads the env yet.
+    unsafe { std::env::set_var("BRAIN_TEST_INFER_RESTART_WAIT_MS", "1000") };
     let dir = tempfile::tempdir().unwrap();
     let _daemon = Lock::acquire(&dir.path().join(files::DAEMON_LOCK)).unwrap();
     let scorer = Scorer::new(RERANK_MODEL_FINGERPRINT);
@@ -338,7 +340,7 @@ fn a_host_that_is_restarting_is_given_one_more_try_before_the_client_goes_local(
     let client = client_with_own_models(dir.path(), &own);
     let started = Instant::now();
     client.score("q", &texts(2)).unwrap();
-    assert!(started.elapsed() >= Duration::from_millis(100));
+    assert!(started.elapsed() >= Duration::from_millis(1000));
     assert_eq!(client.local_loads(), 1);
 }
 
@@ -610,4 +612,59 @@ fn a_passage_past_what_a_model_reads_is_cut_as_a_local_model_cuts_it() {
     );
     assert_eq!(client.embed_batch(&[passage]).unwrap().len(), 1);
     assert_eq!(embedder.batches.load(Ordering::SeqCst), 1);
+}
+
+/// `status` reads what a running host says of itself, within a moment, and is `None` where no
+/// host runs.
+#[test]
+fn status_reads_a_running_host_and_nothing_without_one() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(brain_index::infer::status(dir.path()).is_none());
+    let scorer = Scorer::new(RERANK_MODEL_FINGERPRINT);
+    let (host, _) = host(dir.path(), &scorer, calm());
+    let said = brain_index::infer::status(dir.path()).expect("a host is running");
+    assert_eq!(said.rerank_workers, 2);
+    assert_eq!(said.rerank_backend, "cpu");
+    assert_eq!(said.rerank_model, RERANK_MODEL_FINGERPRINT);
+    assert_eq!(said.rerank_calls, 0);
+    drop(host);
+    assert!(brain_index::infer::status(dir.path()).is_none());
+}
+
+/// Scores as `Scorer` does and says it runs on the GPU.
+struct OnGpu(Arc<Scorer>);
+
+impl Reranker for OnGpu {
+    fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+        self.0.score(query, passages)
+    }
+
+    fn fingerprint(&self) -> &str {
+        self.0.fingerprint()
+    }
+
+    fn backend(&self) -> String {
+        "coreml-gpu(b1)".into()
+    }
+}
+
+/// The daemon swaps a faster reranker in under a running host: the status says so, and a client
+/// that asked for the same model is served by it and never sent to load its own.
+#[test]
+fn a_reranker_swapped_in_under_a_host_is_the_one_that_scores_and_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let cpu = Scorer::new(RERANK_MODEL_FINGERPRINT);
+    let gpu = Scorer::new(RERANK_MODEL_FINGERPRINT);
+    let slot = Arc::new(Swappable::new(
+        cpu.clone(),
+        Box::new(|| anyhow::bail!("not asked to")),
+    ));
+    let _host = InferHost::start(dir.path(), embedder(), slot.clone(), 2, calm()).unwrap();
+    let client = client_that_never_loads(dir.path());
+    client.score("q", &["a".into()]).unwrap();
+    slot.swap(Arc::new(OnGpu(gpu.clone())));
+    client.score("q", &["a".into(), "b".into()]).unwrap();
+    assert_eq!((cpu.calls(), gpu.calls()), (vec![1], vec![2]));
+    let said = brain_index::infer::status(dir.path()).unwrap();
+    assert_eq!(said.rerank_backend, "coreml-gpu(b1)");
 }

@@ -68,7 +68,7 @@ fn a_headline_with_a_colon_and_quotes_comes_back_as_cut() {
         include_rooms: false,
         today: today(),
     };
-    let found = index.search(&query, Some(&*models.embedder)).unwrap();
+    let found = index.search(&query, Some(&*models.embedder), None).unwrap();
     assert_eq!(found.hits[0].title, "Animals: Say \"no\": when");
 }
 
@@ -137,7 +137,9 @@ fn ask_order_and_notes_match_the_index_search() {
         include_rooms: false,
         today: today(),
     };
-    let found = index.search(&query, Some(&*models.embedder)).unwrap();
+    let found = index
+        .search(&query, Some(&*models.embedder), Some(&*models.reranker))
+        .unwrap();
     assert_eq!(found.hits.len(), answer.passages.len());
     for (hit, passage) in found.hits.iter().zip(&answer.passages) {
         assert!(hit.body.contains(passage.text.trim()), "{}", hit.path);

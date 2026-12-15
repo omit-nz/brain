@@ -8,7 +8,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -45,6 +45,22 @@ const IO_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a client waits for a daemon that holds its lock but does not answer, which is one
 /// that is starting or restarting, before trying once more.
 const RESTART_WAIT: Duration = Duration::from_millis(100);
+
+/// `RESTART_WAIT`, or in a debug build the milliseconds `BRAIN_TEST_INFER_RESTART_WAIT_MS` names,
+/// so a test of a host that starts during it is not a race with a slow runner.
+fn restart_wait() -> Duration {
+    cfg!(debug_assertions)
+        .then(|| {
+            std::env::var("BRAIN_TEST_INFER_RESTART_WAIT_MS")
+                .ok()?
+                .parse()
+                .ok()
+        })
+        .flatten()
+        .map_or(RESTART_WAIT, Duration::from_millis)
+}
+/// How long a daemon that answered no host is not waited on again.
+const GONE_FOR: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
@@ -93,6 +109,10 @@ pub struct HostStatus {
     pub embed_model: String,
     pub rerank_model: String,
     pub rerank_workers: usize,
+    /// What scores now: `cpu`, or `coreml-gpu(b1)` once the daemon has swapped it in. A host from
+    /// before this field says nothing.
+    #[serde(default)]
+    pub rerank_backend: String,
     pub embed_calls: usize,
     pub rerank_calls: usize,
     pub busy_rejections: usize,
@@ -295,6 +315,7 @@ impl Shared {
             embed_model: EMBED_MODEL_FINGERPRINT.to_string(),
             rerank_model: self.reranker.fingerprint().to_string(),
             rerank_workers: self.rerank_workers,
+            rerank_backend: self.reranker.backend(),
             embed_calls: self.embed_calls.load(Ordering::SeqCst),
             rerank_calls: self.rerank_calls.load(Ordering::SeqCst),
             busy_rejections: self.busy_rejections.load(Ordering::SeqCst),
@@ -501,6 +522,7 @@ pub struct InferClient {
     load_reranker: LoadReranker,
     /// A host that is not this build is not asked again by this process.
     local_only: AtomicBool,
+    gone_until: Mutex<Option<Instant>>,
     remote_calls: AtomicUsize,
     local_loads: AtomicUsize,
     busy_hits: AtomicUsize,
@@ -523,12 +545,13 @@ impl InferClient {
     ) -> InferClient {
         InferClient {
             data_dir: data_dir.to_path_buf(),
-            config: ll_core::models::bge_small::config(),
+            config: embed::model_config(),
             embedder: OnceLock::new(),
             reranker: OnceLock::new(),
             load_embedder,
             load_reranker,
             local_only: AtomicBool::new(false),
+            gone_until: Mutex::new(None),
             remote_calls: AtomicUsize::new(0),
             local_loads: AtomicUsize::new(0),
             busy_hits: AtomicUsize::new(0),
@@ -602,9 +625,13 @@ impl InferClient {
                 self.busy_hits.fetch_add(1, Ordering::SeqCst);
                 return Err(InferBusy { queue_depth: 0 }.into());
             }
-            if running && !retried {
+            let gone = *self
+                .gone_until
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if running && !retried && gone.is_none_or(|until| Instant::now() >= until) {
                 retried = true;
-                thread::sleep(RESTART_WAIT);
+                thread::sleep(restart_wait());
                 continue;
             }
             // A socket that refuses beside a held lock is a backlog spike, not a host that is
@@ -612,6 +639,13 @@ impl InferClient {
             if running && failed.is_refused() {
                 self.busy_hits.fetch_add(1, Ordering::SeqCst);
                 return Err(InferBusy { queue_depth: 0 }.into());
+            }
+            if running {
+                // A daemon up with no host to ask: the next calls do not wait to find that out.
+                *self
+                    .gone_until
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now() + GONE_FOR);
             }
             return Ok(Outcome::Local);
         }
@@ -645,6 +679,20 @@ impl InferClient {
             .as_ref()
             .map(|reranker| &**reranker)
             .map_err(|e| anyhow!("{e}"))
+    }
+}
+
+/// The host of this data folder's status, or `None` when none answers at once.
+pub fn status(data_dir: &Path) -> Option<HostStatus> {
+    let request = serde_json::to_vec(&Request::Status {
+        proto: PROTO_VERSION,
+    })
+    .ok()?;
+    let mut stream = ipc::connect(data_dir, CONNECT_TIMEOUT, CONNECT_TIMEOUT).ok()?;
+    ipc::write_frame(&mut stream, &request).ok()?;
+    match serde_json::from_slice(&ipc::read_frame(&mut stream).ok()?).ok()? {
+        Response::Status(status) => Some(status),
+        _ => None,
     }
 }
 
@@ -727,6 +775,25 @@ impl Reranker for InferClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A daemon up with no host to ask is found out once, and its next calls do not wait to find
+    /// it out again for a while.
+    #[test]
+    fn a_daemon_with_no_host_is_not_waited_on_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let _daemon = Lock::acquire(&dir.path().join(files::DAEMON_LOCK)).unwrap();
+        let client = InferClient::new(dir.path());
+        let status = || Request::Status {
+            proto: PROTO_VERSION,
+        };
+        assert!(client.gone_until.lock().unwrap().is_none());
+        assert!(matches!(client.ask(&status()).unwrap(), Outcome::Local));
+        assert!(client.gone_until.lock().unwrap().is_some());
+        // Past the window the wait is made again, and the window with it.
+        *client.gone_until.lock().unwrap() = Some(Instant::now());
+        assert!(matches!(client.ask(&status()).unwrap(), Outcome::Local));
+        assert!(client.gone_until.lock().unwrap().unwrap() > Instant::now());
+    }
 
     struct Idle;
 

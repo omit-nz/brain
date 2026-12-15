@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_index::activity::{Activity, Reported};
+use brain_index::infer::{self, InferBusy, InferClient};
+use brain_index::rerank::{self, Reranker};
 use brain_index::store::{self, Updating};
 use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, embed, is_gap};
 use brain_note::{Kind, Vault};
@@ -329,6 +331,9 @@ struct LearningLoop {
     /// Share without learning-loop's rules.
     #[arg(long)]
     no_ll_config: bool,
+    /// A folder of the brain vault to copy these notes into, so two source vaults never share a path.
+    #[arg(long)]
+    into: Option<PathBuf>,
     /// Show what would change and write nothing.
     #[arg(long)]
     dry_run: bool,
@@ -363,6 +368,10 @@ enum RoomAction {
         /// Who is posting; the name brain was set up with unless given.
         #[arg(long = "as")]
         author: Option<String>,
+        /// What the post is for; a watch given `--kind` passes over the others. A post with no
+        /// kind counts as an ask.
+        #[arg(long, value_enum)]
+        kind: Option<room::Kind>,
     },
     /// The posts this reader has not been shown yet, oldest first.
     New {
@@ -406,6 +415,10 @@ enum RoomAction {
         /// Pass over posts whose title or text holds this, in any case; give it again for more.
         #[arg(long, value_name = "TEXT", value_parser = NonEmptyStringValueParser::new())]
         ignore: Vec<String>,
+        /// Pass over posts of any other kind, which count as seen; give it again for more. A post
+        /// with a missing or unknown kind is an ask. With none given, every post is heard.
+        #[arg(long, value_enum)]
+        kind: Vec<room::Kind>,
     },
 }
 
@@ -1002,7 +1015,17 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
     if r.added + r.changed + r.removed > 0 {
         // This process ends here, so it has no earlier scores to start from.
         let scores = &mut Scores::default();
-        let filled = gaps::recheck(&idx, &activity(dirs)?, provider.as_deref(), clock, scores)?;
+        // No daemon runs, which is why this holds the writer lock: the models load here.
+        let reranker = rerank::local().ok().map(|r| r as &dyn Reranker);
+        let filled = gaps::recheck(
+            &idx,
+            &activity(dirs)?,
+            provider.as_deref(),
+            reranker,
+            clock,
+            scores,
+            &|| false,
+        )?;
         if filled > 0 {
             println!("{}", plural(filled, "gap") + " filled");
         }
@@ -1243,7 +1266,8 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
         println!("{said}");
         return Ok(());
     }
-    let provider = embed::load().ok();
+    let infer = InferClient::new(&dirs.data);
+    let rerank = infer.can_rerank();
     let q = Query {
         text,
         limit: s.limit,
@@ -1253,12 +1277,30 @@ fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::
         } else {
             Scope::Mine
         },
-        rerank: embed::runtime().is_ok(),
+        rerank,
         include_rooms: s.rooms,
         today: clock.today(),
     };
     let started = std::time::Instant::now();
-    let found = idx.search(&q, provider.as_deref())?;
+    let reranker = rerank.then_some(&infer as &dyn Reranker);
+    let found = match idx.search(&q, Some(&infer), reranker) {
+        Err(e) if e.downcast_ref::<InferBusy>().is_some() => {
+            anyhow::bail!(
+                "brain search is busy with other requests right now; try again in a moment."
+            )
+        }
+        // No embedder to be had: the words and links still answer.
+        Err(e) => {
+            eprintln!(
+                "{}",
+                terminal(&format!(
+                    "brain could not use its models, so search matches words only: {e:#}"
+                ))
+            );
+            idx.search(&Query { rerank: false, ..q }, None, None)?
+        }
+        found => found?,
+    };
     let ms = started.elapsed().as_millis();
     usage::searched(&dirs.data, clock, Door::Cli, text, &found, ms);
     let gap = is_gap(&found);
@@ -1359,7 +1401,10 @@ fn post_lines(page: &room::Page) -> Vec<String> {
     for p in &page.posts {
         match &p.read {
             Ok(m) => {
-                lines.push(format!("{}  {}  {}", m.posted, m.author, m.title));
+                let kind = m
+                    .kind
+                    .map_or(String::new(), |k| format!("[{}]  ", k.name()));
+                lines.push(format!("{}  {}  {kind}{}", m.posted, m.author, m.title));
                 lines.extend(m.body.trim_end().lines().map(|l| format!("    {l}")));
             }
             Err(why) => lines.push(format!("{}  (cannot be read: {why})", p.file)),
@@ -1401,6 +1446,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             room: name,
             title,
             author,
+            kind,
         } => {
             let author = author.unwrap_or_else(|| config.me.clone());
             let p = room::post(
@@ -1412,6 +1458,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 clock.now(),
                 &text,
                 title.as_deref(),
+                kind,
             )?;
             println!("{}", terminal(&p.rel));
             for to in &p.copies {
@@ -1486,6 +1533,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             once,
             peek,
             ignore,
+            kind,
         } => {
             let watching = crate::room_watch::Watching {
                 rooms: &rooms,
@@ -1494,6 +1542,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 once,
                 peek,
                 ignore: &ignore,
+                kinds: &kind,
             };
             crate::room_watch::watch(
                 &vault,
@@ -1850,6 +1899,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     let version = env!("CARGO_PKG_VERSION");
     let runtime = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
     let daemon = daemon::running(dirs);
+    let models = infer::status(&dirs.data);
     // `None` for a count its records cannot say.
     let (mut behind, mut archived, mut unread) = (Some(0), Some(0), Vec::new());
     if let Ok(vault) = Vault::open(&config.vault) {
@@ -1910,6 +1960,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     if as_json {
         let v = json!({
             "daemon": daemon,
+            "shared_models": models,
             "runtime": runtime,
             "notes": s.notes,
             "embedded": s.embedded,
@@ -1950,6 +2001,20 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             None => "ONNX Runtime: none, so search uses words and links only".into(),
         },
         format!("daemon: {}", if daemon { "running" } else { "not running" }),
+        match &models {
+            Some(m) => format!(
+                "Shared models: ready ({} workers, reranking on {}, {} searches, {} busy)",
+                m.rerank_workers,
+                if m.rerank_backend.is_empty() {
+                    "cpu"
+                } else {
+                    &m.rerank_backend
+                },
+                m.rerank_calls,
+                m.busy_rejections
+            ),
+            None => "Shared models: off".into(),
+        },
     ];
     lines.push(shared_line(&config.vault, folder.as_deref()));
     lines.extend(notices.iter().map(|n| n.to_string()));
@@ -2050,12 +2115,17 @@ fn import_learning_loop(
     let src = Vault::open(&a.from)?;
     import::check_apart(&src, &dst)?;
     let share = import::share_folders(&src, &a.share)?;
+    let into = match &a.into {
+        Some(into) => import::into_folder(&dst.layout, into)?,
+        None => PathBuf::new(),
+    };
     let blocklist = a.ll_config.as_deref().map(Blocklist::load).transpose()?;
     let w = Written {
         me: &config.me,
         share: &share,
         blocklist: blocklist.as_ref(),
         layout: &dst.layout,
+        into: &into,
     };
     // Held from the ledger's read to its last save, so a memory pass never writes it too.
     let _held = if a.dry_run {
@@ -2074,7 +2144,15 @@ fn import_learning_loop(
     let of = VaultId::of(dirs, &dst)?;
     let (plan, written) = if a.dry_run {
         (
-            import::plan(&src, a.memory.as_deref(), &dst, &of, &ledger, &left_out)?,
+            import::plan(
+                &src,
+                a.memory.as_deref(),
+                &dst,
+                &of,
+                &ledger,
+                &left_out,
+                &into,
+            )?,
             Vec::new(),
         )
     } else {

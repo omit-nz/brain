@@ -378,6 +378,7 @@ mod tests {
                 guards: Default::default(),
                 rooms: Default::default(),
                 hours: Default::default(),
+                rerank: Default::default(),
             })
         })
         .unwrap();

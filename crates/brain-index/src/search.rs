@@ -5,7 +5,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use anyhow::Context;
 use brain_note::{Disclosure, Kind, Place, is_post};
 use jiff::civil::Date;
 use ll_core::embed::EmbeddingProvider;
@@ -19,7 +18,9 @@ use crate::embed::{RECIPE, read_part};
 use crate::links::Links;
 use crate::recent::{self, Named};
 use crate::reindex::sha256;
-use crate::rerank::{self, Reranker, best_first};
+use anyhow::Context;
+
+use crate::rerank::{Reranker, best_first};
 use crate::sharing;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +36,7 @@ pub struct Query<'a> {
     pub limit: usize,
     pub kinds: Option<&'a [Kind]>,
     pub scope: Scope,
+    /// Whether the hits are judged by the cross-encoder, which `search` is then given.
     pub rerank: bool,
     /// Whether room posts are searched. They are read in their rooms, and there are far more of
     /// them than notes.
@@ -154,13 +156,18 @@ fn stands(score: f64, holds_topic: bool) -> bool {
 /// Whether a reranked search for `query` would take a note of `title` and `body` as a hit: judged
 /// on the query and, when it asks for the latest, on the topic cut out of it. Needs ONNX Runtime;
 /// a model that scores nothing answers nothing.
-pub fn answers(query: &str, title: &str, body: &str) -> anyhow::Result<bool> {
+pub fn answers(
+    query: &str,
+    title: &str,
+    body: &str,
+    reranker: &dyn Reranker,
+) -> anyhow::Result<bool> {
     let doc = [passage(title, body)];
     // Decided on what the person typed, as a search decides it.
     let short = is_topic(query);
     let topic = recent::latest(query).flatten();
     for text in std::iter::once(query).chain(topic.as_deref()) {
-        let Some(score) = rerank::local()?.score(text, &doc)?[0] else {
+        let Some(score) = reranker.score(text, &doc)?[0] else {
             continue;
         };
         let holds = match every_word(text).filter(|_| short) {
@@ -211,12 +218,37 @@ pub struct Scores {
     /// Each pair's score, and whether it was asked for since `keep_asked`.
     held: HashMap<Pair, (f64, bool)>,
     scored: usize,
+    /// Set by `forget` on what a recheck left in place of the memory it took out, so what it puts
+    /// back is dropped.
+    forgotten: bool,
 }
 
 impl Scores {
+    /// Takes the memory out for a recheck, leaving an empty one to say if it is forgotten meanwhile.
+    pub fn take(&mut self) -> Scores {
+        std::mem::take(self)
+    }
+
+    /// Puts back what `take` took, unless `forget` came between.
+    pub fn restore(&mut self, taken: Scores) {
+        *self = if self.forgotten {
+            Scores::default()
+        } else {
+            taken
+        };
+    }
+
     /// How many pairs the model has scored into this memory since it was made.
     pub fn pairs_scored(&self) -> usize {
         self.scored
+    }
+
+    /// Forgets every pair: what is held was scored by a reranker that is no longer the one scoring.
+    pub fn forget(&mut self) {
+        *self = Scores {
+            forgotten: true,
+            ..Scores::default()
+        };
     }
 
     /// Forgets each pair not asked for since the last call, so none is held for ever.
@@ -251,6 +283,23 @@ impl Scores {
         })))
     }
 }
+
+/// The query that reads notes as `Named`, the ones `filter` keeps.
+fn named_select(view: &str, filter: &str) -> String {
+    format!(
+        "SELECT n.path, n.frontmatter_id, n.told_said, n.corrects, n.supersedes,
+                v.id IS NOT NULL, MIN(COALESCE(NULLIF(n.birth_ns, 0), n.mtime_ns), n.mtime_ns)
+         FROM known n LEFT JOIN {view} v ON v.id = n.id
+         WHERE {filter}"
+    )
+}
+
+const DECLARES: &str = "n.corrects IS NOT NULL OR n.supersedes IS NOT NULL";
+
+/// What a declaration's names look up: every note that answers to one, and no declaring note.
+const NAMED: &str = "NOT (n.corrects IS NOT NULL OR n.supersedes IS NOT NULL)
+                     AND (n.stem IN (SELECT value FROM json_each(?1))
+                          OR n.frontmatter_id IN (SELECT value FROM json_each(?2)))";
 
 const WEIGHTS: &str = "10.0, 5.0, 1.0";
 
@@ -313,11 +362,11 @@ fn one_post_per_room(hits: &mut Vec<Hit>) {
     hits.extend(rest);
 }
 
-fn stem(path: &str) -> String {
-    Path::new(path)
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_lowercase())
-        .unwrap_or_default()
+/// What a search asks its words of: an embedder for the vectors and a reranker for the judging.
+#[derive(Clone, Copy)]
+struct Models<'a> {
+    provider: Option<&'a dyn EmbeddingProvider>,
+    reranker: Option<&'a dyn Reranker>,
 }
 
 impl Index {
@@ -325,8 +374,9 @@ impl Index {
         &self,
         q: &Query<'_>,
         provider: Option<&dyn EmbeddingProvider>,
+        reranker: Option<&dyn Reranker>,
     ) -> anyhow::Result<Found> {
-        self.search_remembering(q, provider, &mut Scores::default())
+        self.search_remembering(q, provider, reranker, &mut Scores::default())
     }
 
     /// `search`, asking the cross-encoder only for the pairs `scores` does not hold.
@@ -334,11 +384,9 @@ impl Index {
         &self,
         q: &Query<'_>,
         provider: Option<&dyn EmbeddingProvider>,
+        reranker: Option<&dyn Reranker>,
         scores: &mut Scores,
     ) -> anyhow::Result<Found> {
-        if q.rerank {
-            crate::embed::runtime().context("reranking needs ONNX Runtime")?;
-        }
         // SQLite reads a NUL as the end of a string, so it parts words as a space does.
         let words = q.text.split(|c: char| c.is_whitespace() || c == '\0');
         let text = words
@@ -353,9 +401,10 @@ impl Index {
                 reranked: false,
             });
         }
+        let models = Models { provider, reranker };
         // Decided on what the person typed, never on a topic cut out of it below.
         let short = is_topic(&text);
-        let (mut found, judged) = self.judged(&text, short, q, provider, &[], scores)?;
+        let (mut found, judged) = self.judged(&text, short, q, models, &[], scores)?;
         // Asking for the latest: the topic is also asked on its own, since a question's framing
         // can leave every note under the floor, and the answer is ordered by date.
         if found.reranked
@@ -364,7 +413,7 @@ impl Index {
             if let Some(topic) = topic {
                 // The whole question may have found a note the topic alone ranks too low to
                 // judge, as in a long note about many things, so those are judged on it too.
-                let (about, _) = self.judged(&topic, short, q, provider, &judged, scores)?;
+                let (about, _) = self.judged(&topic, short, q, models, &judged, scores)?;
                 if about.reranked {
                     for hit in about.hits {
                         if !found.hits.iter().any(|h| h.path == hit.path) {
@@ -400,7 +449,7 @@ impl Index {
         text: &str,
         short: bool,
         q: &Query<'_>,
-        provider: Option<&dyn EmbeddingProvider>,
+        Models { provider, reranker }: Models<'_>,
         also: &[String],
         scores: &mut Scores,
     ) -> anyhow::Result<(Found, Vec<String>)> {
@@ -476,6 +525,7 @@ impl Index {
 
         let mut judged = Vec::new();
         if q.rerank {
+            let reranker = reranker.context("reranking needs a reranker")?;
             let mut pool = hits[..hits.len().min(RERANK_TOP)].to_vec();
             for path in also {
                 if !pool.iter().any(|h| h.path == *path) {
@@ -483,7 +533,7 @@ impl Index {
                 }
             }
             let docs: Vec<String> = pool.iter().map(|h| passage(&h.title, &h.body)).collect();
-            let order = scores.ranked(rerank::local()?, text, &docs)?;
+            let order = scores.ranked(reranker, text, &docs)?;
             let holding = if short {
                 self.holding_all(text, config)?
             } else {
@@ -662,12 +712,19 @@ impl Index {
 
     /// Every note as far as a declaration can name it, `seen` when `view` holds it.
     pub(crate) fn named(&self, view: &str, today: jiff::civil::Date) -> anyhow::Result<Vec<Named>> {
-        let mut st = self.conn.prepare(&format!(
-            "SELECT n.path, n.frontmatter_id, n.told_said, n.corrects, n.supersedes,
-                    v.id IS NOT NULL, MIN(COALESCE(NULLIF(n.birth_ns, 0), n.mtime_ns), n.mtime_ns)
-             FROM known n LEFT JOIN {view} v ON v.id = n.id"
-        ))?;
-        let notes = st.query_map([], |r| {
+        self.named_where(view, today, "1", [])
+    }
+
+    /// The notes `named` holds that `filter` keeps, as `named` reads them.
+    fn named_where(
+        &self,
+        view: &str,
+        today: jiff::civil::Date,
+        filter: &str,
+        params: impl rusqlite::Params,
+    ) -> anyhow::Result<Vec<Named>> {
+        let mut st = self.conn.prepare_cached(&named_select(view, filter))?;
+        let notes = st.query_map(params, |r| {
             Ok(Named {
                 path: r.get(0)?,
                 id: r.get(1)?,
@@ -681,21 +738,34 @@ impl Index {
         Ok(notes.collect::<Result<_, _>>()?)
     }
 
+    /// The notes that declare a correction or supersession, and every note one of them can name:
+    /// what `recent::overtakers` needs for the same marks as over every note, in the time it
+    /// takes to read the declarations and look their names up.
+    fn declarations(&self, view: &str, today: jiff::civil::Date) -> anyhow::Result<Vec<Named>> {
+        let mut notes = self.named_where(view, today, DECLARES, [])?;
+        let (stems, ids) = recent::named_by(&notes);
+        if stems.is_empty() && ids.is_empty() {
+            return Ok(notes);
+        }
+        let named = self.named_where(
+            view,
+            today,
+            NAMED,
+            [serde_json::to_string(&stems)?, serde_json::to_string(&ids)?],
+        )?;
+        notes.extend(named);
+        Ok(notes)
+    }
+
     /// Marks each hit within the limit that another note corrects or supersedes, and lists that
     /// note directly above it: from further down the search's own hits when it is one of them, or
     /// added when the hit it overtakes was itself judged.
     fn mark_overtaken(&self, hits: &mut Vec<Hit>, q: &Query<'_>) -> anyhow::Result<()> {
         let items = config(q).items_table;
-        let declares: bool = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM notes
-                           WHERE corrects IS NOT NULL OR supersedes IS NOT NULL)",
-            [],
-            |r| r.get(0),
-        )?;
-        if !declares {
+        let notes = self.declarations(items, q.today)?;
+        if notes.is_empty() {
             return Ok(());
         }
-        let notes = self.named(items, q.today)?;
         let marks = recent::overtakers(&notes);
         let mut raised = HashSet::new();
         let mut i = 0;
@@ -737,7 +807,8 @@ impl Index {
             .prepare(&format!("SELECT path FROM {items} ORDER BY path"))?;
         let paths: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
         let at: HashMap<&str, usize> = paths.iter().map(String::as_str).zip(0..).collect();
-        let by_stem: HashMap<String, usize> = paths.iter().map(|p| stem(p)).zip(0..).collect();
+        let by_stem: HashMap<String, usize> =
+            paths.iter().map(|p| recent::stem(p)).zip(0..).collect();
         let mut st = self.conn.prepare(&format!(
             "SELECT n.path, l.target FROM links l JOIN {items} n ON n.id = l.source_id"
         ))?;
@@ -773,6 +844,51 @@ mod tests {
 
     use super::*;
 
+    /// What a search of a vault of any size reads to mark what a note overtakes: the declaring
+    /// notes through their index, and the notes a name can mean through the stem's or the id's.
+    #[test]
+    fn what_marks_are_read_from_is_looked_up_not_scanned() {
+        let data = tempfile::tempdir().unwrap();
+        crate::db::open(
+            &data.path().join(crate::files::BRAIN),
+            crate::store::MIGRATIONS,
+            crate::db::Durability::Full,
+        )
+        .unwrap();
+        let index = crate::db::open(
+            &data.path().join(crate::files::CACHE),
+            crate::db::INDEX_MIGRATIONS,
+            crate::db::Durability::Normal,
+        )
+        .unwrap();
+        let idx = Index::with_store(index, data.path()).unwrap();
+        let plan = |filter: &str, params: Vec<&str>| -> String {
+            let sql = format!(
+                "EXPLAIN QUERY PLAN {}",
+                named_select(MINE.items_table, filter)
+            );
+            let mut st = idx.conn.prepare(&sql).unwrap();
+            let rows = st
+                .query_map(rusqlite::params_from_iter(params), |r| {
+                    r.get::<_, String>(3)
+                })
+                .unwrap();
+            rows.map(Result::unwrap).collect::<Vec<_>>().join("\n")
+        };
+        let (declaring, named) = (plan(DECLARES, vec![]), plan(NAMED, vec!["[]", "[]"]));
+        assert!(declaring.contains("notes_declares"), "{declaring}");
+        for index in ["notes_stem", "notes_frontmatter_id"] {
+            assert!(named.contains(index), "{named}");
+        }
+        // Only the declaring notes' own index is walked; every other table is looked up in.
+        for plan in [&declaring, &named] {
+            let walked = |l: &&str| {
+                l.contains("SCAN") && !l.contains("json_each") && !l.contains("notes_declares")
+            };
+            assert!(plan.lines().find(walked).is_none(), "{plan}");
+        }
+    }
+
     /// Scores a passage by the number it holds, and fails on one that holds none.
     struct Numbered;
 
@@ -784,6 +900,43 @@ mod tests {
         fn fingerprint(&self) -> &str {
             "numbered"
         }
+    }
+
+    #[test]
+    fn forgotten_pairs_are_scored_again() {
+        let docs = ["1", "2"].map(String::from);
+        let mut scores = Scores::default();
+        scores.ranked(&Numbered, "q", &docs).unwrap();
+        scores.forget();
+        scores.ranked(&Numbered, "q", &docs).unwrap();
+        assert_eq!(scores.pairs_scored(), 2);
+        assert_eq!(scores.held.len(), 2);
+    }
+
+    #[test]
+    fn pairs_taken_for_a_recheck_are_dropped_when_forgotten_meanwhile() {
+        let docs = ["1", "2"].map(String::from);
+        let mut memory = Scores::default();
+        let mut taken = memory.take();
+        taken.ranked(&Numbered, "q", &docs).unwrap();
+        memory.forget();
+        memory.restore(taken);
+        assert_eq!(memory.held.len(), 0);
+        let mut taken = memory.take();
+        taken.ranked(&Numbered, "q", &docs).unwrap();
+        memory.restore(taken);
+        assert_eq!(memory.held.len(), 2);
+    }
+
+    #[test]
+    fn a_forget_before_the_take_does_not_drop_what_was_taken() {
+        let docs = ["1", "2"].map(String::from);
+        let mut memory = Scores::default();
+        memory.forget();
+        let mut taken = memory.take();
+        taken.ranked(&Numbered, "q", &docs).unwrap();
+        memory.restore(taken);
+        assert_eq!(memory.held.len(), 2);
     }
 
     #[test]

@@ -5,6 +5,7 @@
 
 pub mod activity;
 pub mod copies;
+pub mod coreml;
 pub mod db;
 pub mod embed;
 pub mod files;

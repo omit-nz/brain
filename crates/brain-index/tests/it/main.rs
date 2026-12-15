@@ -1,4 +1,5 @@
 mod activity;
+mod coreml;
 mod due_perf_timing;
 mod edges;
 mod embed;
@@ -17,6 +18,7 @@ mod rerank;
 mod search;
 mod sessions;
 mod sharing;
+mod stems;
 mod store;
 mod upgrade;
 mod vaults;

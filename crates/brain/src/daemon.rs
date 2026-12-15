@@ -6,14 +6,18 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
 use brain::update;
 use brain_index::activity::Activity;
+use brain_index::coreml;
+use brain_index::infer::{InferHost, Limits};
+use brain_index::rerank::{self, LocalReranker, Reranker, Swappable, WordOverlap};
 use brain_index::store::{DOUBT, MOVED, Store, Updating};
 use brain_index::vaults::Doubted;
 use brain_index::{Index, Reindexed, Scores, embed};
@@ -22,6 +26,7 @@ use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{DirId, Lock, is_folder};
+use brain_platform::ipc;
 use brain_platform::process;
 use brain_report::Event;
 use ll_core::embed::EmbeddingProvider;
@@ -561,10 +566,54 @@ fn serve(
     // no events, and the passes by the clock carry on.
     let (tx, rx) = mpsc::channel();
     let mut watch: Held<Debouncer<notify::RecommendedWatcher, NoCache>> = Held::new();
-    let (vault, mut idx, provider) = match start(dirs, &root, &**clock) {
+    let (vault, mut idx, provider, reranker) = match start(dirs, &root, &**clock) {
         // Moved while this started: the wait above finds it.
         Err(_) if !root.is_dir() => return Ok(None),
         started => started?,
+    };
+    // Every session on this computer asks these two models, so none loads its own. Served until
+    // this returns, which is before the daemon lock is let go.
+    // One slot for the host and the rechecks, so both score on whatever scores best now.
+    // Kept from one recheck to the next, so each asks the cross-encoder only for what is new.
+    let scores = Arc::new(Mutex::new(Scores::default()));
+    let reranker = reranker.map(|(scorer, workers)| {
+        let held = Arc::clone(&scores);
+        let rebuild = Box::new(move || {
+            let first = build_reranker(workers)?;
+            forget_held(&held);
+            Ok(first)
+        });
+        (Arc::new(Swappable::new(scorer, rebuild)), workers)
+    });
+    let stop_core_ml = StopOnDrop::default();
+    let host = match (&provider, &reranker) {
+        (Some(embedder), Some((slot, workers))) => InferHost::start(
+            &dirs.data,
+            Arc::clone(embedder),
+            Arc::clone(slot) as Arc<dyn Reranker>,
+            *workers,
+            Limits::default(),
+        )
+        .inspect_err(|e| {
+            eprintln!(
+                "{}",
+                terminal(&format!("sessions load their own models: {e:#}"))
+            )
+        })
+        .ok()
+        .inspect(|host| {
+            start_core_ml(
+                dirs,
+                Arc::clone(slot),
+                host.interactive_rerank_waiting(),
+                Arc::clone(&stop_core_ml.0),
+                Arc::clone(&scores),
+            )
+        }),
+        _ => {
+            let _ = ipc::clear(&dirs.data);
+            None
+        }
     };
     let mut passes = 0u64;
     let mut due = true;
@@ -579,8 +628,6 @@ fn serve(
     let mut last_slips: Option<Instant> = None;
     let mut slipping: Option<JoinHandle<()>> = None;
     let slips_every = test_ms("BRAIN_TEST_SLIPS_EVERY_MS").unwrap_or(slips::EVERY);
-    // Kept from one recheck to the next, so each asks the cross-encoder only for what is new.
-    let scores = Arc::new(Mutex::new(Scores::default()));
     let mut last_send: Option<Instant> = None;
     let mut last_update: Option<Instant> = None;
     let mut last_follow: Option<Instant> = None;
@@ -853,6 +900,13 @@ fn serve(
         }
         // One batch a turn, so a save made during a long first embed waits for one batch only.
         if embedding && let Some(p) = &provider {
+            // A person's search is waiting on the embedder: it goes first.
+            if host
+                .as_ref()
+                .is_some_and(|h| h.interactive_embed_waiting().load(Ordering::Relaxed) > 0)
+            {
+                std::thread::sleep(YIELD);
+            }
             embedding = match idx.embed_batch(&**p, EMBED_BATCH, clock.today()) {
                 Ok(e) => {
                     if let Some(why) = &e.stopped {
@@ -878,7 +932,13 @@ fn serve(
             changed = false;
             last_recheck = Some(Instant::now());
             let (provider, clock, scores) = (provider.clone(), clock.clone(), scores.clone());
-            rechecking = Some(recheck(&dirs.data, provider, clock, scores));
+            let scorer = reranker
+                .as_ref()
+                .map(|(slot, _)| Arc::clone(slot) as Arc<dyn Reranker>);
+            let waiting = host.as_ref().map(InferHost::interactive_rerank_waiting);
+            rechecking = Some(recheck(
+                &dirs.data, provider, scorer, waiting, clock, scores,
+            ));
         }
         if last_slips.is_none_or(|t: Instant| t.elapsed() >= slips_every)
             && slipping.as_ref().is_none_or(JoinHandle::is_finished)
@@ -928,9 +988,124 @@ fn take_queued(rx: &Receiver<DebounceEventResult>, events: &mut Vec<DebounceEven
     }
 }
 
-type Service = (Vault, Index, Option<Arc<dyn EmbeddingProvider>>);
+/// Raised when the daemon's loop ends, so the thread that loads Core ML starts nothing more.
+#[derive(Default)]
+struct StopOnDrop(Arc<AtomicBool>);
 
-/// What the daemon serves the notes folder at `root` with: the vault, its index and the embedder.
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Where Core ML's files go, or nothing when this computer has no Core ML GPU or a setting keeps
+/// the CPU pool. A debug build with the test embedder never has one, so no test downloads a model.
+fn core_ml_root(
+    dirs: &Dirs,
+    env: Option<&str>,
+    config: Option<&str>,
+    test_build: bool,
+    supported: bool,
+) -> Option<PathBuf> {
+    coreml::enabled(supported && !test_build, env, config).then(|| dirs.models.join("coreml"))
+}
+
+/// Starts the thread that moves the reranker onto Core ML where `core_ml_root` says. Searches are
+/// answered by the pool until it swaps in, and a failure is said once. A compile already running
+/// when the daemon ends is not interrupted.
+fn start_core_ml(
+    dirs: &Dirs,
+    slot: Arc<Swappable>,
+    searching: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    scores: Arc<Mutex<Scores>>,
+) {
+    let config = Config::load(dirs).ok().map(|c| c.rerank.backend);
+    let Some(root) = core_ml_root(
+        dirs,
+        std::env::var("BRAIN_RERANK_BACKEND").ok().as_deref(),
+        config.as_deref(),
+        cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some(),
+        brain_platform::SUPPORTS_COREML,
+    ) else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("rerank-coreml".into())
+        .spawn(move || {
+            // The first compile takes a gigabyte for ten seconds: not while a search is asked.
+            while searching.load(Ordering::SeqCst) > 0 && !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
+            match coreml::run(&slot, &root) {
+                Ok(()) => forget_held(&scores),
+                Err(e) => eprintln!(
+                    "{}",
+                    terminal(&format!("reranking stays on the CPU: {e:#}"))
+                ),
+            }
+        });
+}
+
+/// What is held was scored by the other model, and is not the new one's to repeat.
+fn forget_held(scores: &Mutex<Scores>) {
+    scores
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .forget();
+}
+
+/// The reranker and how many workers it was loaded with.
+type Scorer = (Arc<dyn Reranker>, usize);
+
+type Service = (
+    Vault,
+    Index,
+    Option<Arc<dyn EmbeddingProvider>>,
+    Option<Scorer>,
+);
+
+/// How long background work waits for a person's request to the models.
+const YIELD: Duration = Duration::from_millis(10);
+
+/// The reranker the daemon holds. A debug build told to use the test embedder, with no ONNX
+/// Runtime to load the model in, scores by shared words instead, so a test needs no model.
+fn load_reranker() -> Option<Scorer> {
+    let workers = if cfg!(debug_assertions)
+        && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some()
+        && std::env::var_os("ORT_DYLIB_PATH").is_none()
+    {
+        1
+    } else {
+        rerank::host_workers()
+    };
+    build_reranker(workers)
+        .map_err(|e| {
+            eprintln!(
+                "{}",
+                terminal(&format!("reranking off, search is not judged: {e:#}"))
+            )
+        })
+        .ok()
+        .map(|scorer| (scorer, workers))
+}
+
+/// The reranker on the CPU with `workers` threads, or the test one that scores by shared words
+/// where a debug build told to use the test embedder has no ONNX Runtime to load the model in.
+fn build_reranker(workers: usize) -> anyhow::Result<Arc<dyn Reranker>> {
+    if cfg!(debug_assertions)
+        && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some()
+        && std::env::var_os("ORT_DYLIB_PATH").is_none()
+    {
+        return Ok(Arc::new(WordOverlap));
+    }
+    Ok(Arc::new(LocalReranker::load(workers)?))
+}
+
+/// What the daemon serves the notes folder at `root` with: the vault, its index and the models.
 fn start(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> anyhow::Result<Service> {
     let vault = Vault::open(root)?;
     wait_at_gate("BRAIN_TEST_START_GATE");
@@ -946,7 +1121,7 @@ fn start(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> anyhow::Result<Service>
         })
         .ok()
         .map(Arc::<dyn EmbeddingProvider>::from);
-    Ok((vault, idx, provider))
+    Ok((vault, idx, provider, load_reranker()))
 }
 
 /// A watch of the notes folder at `root`, feeding `tx`.
@@ -993,6 +1168,8 @@ fn bridge(dirs: &Dirs, root: &Path, clock: Arc<dyn Clock>) -> JoinHandle<Option<
 fn recheck(
     data: &Path,
     provider: Option<Arc<dyn EmbeddingProvider>>,
+    reranker: Option<Arc<dyn Reranker>>,
+    waiting: Option<Arc<AtomicUsize>>,
     clock: Arc<dyn Clock>,
     scores: Arc<Mutex<Scores>>,
 ) -> JoinHandle<()> {
@@ -1000,14 +1177,27 @@ fn recheck(
     std::thread::spawn(move || {
         // Taken out and put back, as only one recheck runs at a time: the lock is never held
         // across one, so a recheck that panics loses the memory and no more.
-        let mut told = std::mem::take(&mut *scores.lock().unwrap());
+        let mut told = scores.lock().unwrap().take();
         let before = told.pairs_scored();
         let filled = Index::open(&data).and_then(|idx| {
             let activity = Activity::open(&data)?;
-            gaps::recheck(&idx, &activity, provider.as_deref(), &*clock, &mut told)
+            let interactive = || {
+                waiting
+                    .as_ref()
+                    .is_some_and(|w| w.load(Ordering::Relaxed) > 0)
+            };
+            gaps::recheck(
+                &idx,
+                &activity,
+                provider.as_deref(),
+                reranker.as_deref(),
+                &*clock,
+                &mut told,
+                &interactive,
+            )
         });
         let scored = told.pairs_scored() - before;
-        *scores.lock().unwrap() = told;
+        scores.lock().unwrap().restore(told);
         match filled {
             Ok(n) => eprintln!("recheck: {n} gaps filled, {scored} pairs scored"),
             Err(e) => eprintln!("{}", terminal(&format!("recheck failed: {e:#}"))),
@@ -1182,6 +1372,34 @@ fn matters(root: &Path, result: &DebounceEventResult) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_core_ml_thread_is_told_to_stop_when_the_loop_ends() {
+        let stop = StopOnDrop::default();
+        let flag = Arc::clone(&stop.0);
+        assert!(!flag.load(Ordering::SeqCst));
+        drop(stop);
+        assert!(flag.load(Ordering::SeqCst));
+    }
+
+    /// Core ML's folder is named only where the computer has Core ML and nothing keeps the pool:
+    /// not under a test build, not on `cpu` from the environment or the config.
+    #[test]
+    fn core_ml_starts_only_where_it_is_supported_and_not_switched_off() {
+        let dirs = Dirs::from_home(Path::new("/brain"));
+        let root = |env, config, test_build, supported| {
+            core_ml_root(&dirs, env, config, test_build, supported)
+        };
+        assert_eq!(
+            root(None, Some("auto"), false, true),
+            Some(dirs.models.join("coreml"))
+        );
+        assert_eq!(root(None, None, true, true), None);
+        assert_eq!(root(None, None, false, false), None);
+        assert_eq!(root(Some("cpu"), None, false, true), None);
+        assert_eq!(root(None, Some("cpu"), false, true), None);
+        assert!(root(Some("auto"), Some("cpu"), false, true).is_some());
+    }
 
     #[test]
     fn a_miss_or_a_failed_pass_holds_the_next_one() {
