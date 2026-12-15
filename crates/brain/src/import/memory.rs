@@ -108,6 +108,7 @@ pub fn sources(
             match read {
                 Ok(Ok(raw)) => out.push(Source {
                     key,
+                    src_rel: dst_folder.join(&name).join(&fname),
                     dst_rel: dst_folder.join(&name).join(&fname),
                     raw,
                     memory: true,

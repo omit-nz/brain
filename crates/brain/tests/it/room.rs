@@ -910,3 +910,76 @@ fn a_post_is_said_on_the_local_day() {
         assert_eq!(found["hits"][0]["said"], day, "{tz}");
     }
 }
+
+#[test]
+fn a_post_with_a_kind_keeps_it_in_its_frontmatter_and_read_shows_it() {
+    let h = home();
+    let rel = room(&h, T, &["post", "all quiet", "--kind", "status"]);
+    assert!(
+        read(&h, rel.trim()).contains("\npost_kind: status\n"),
+        "{}",
+        read(&h, rel.trim())
+    );
+    // `kind` is a note's own key; a post's lives under another so no note reads it.
+    assert!(!read(&h, rel.trim()).contains("\nkind:"));
+    let plain = room(&h, T, &["post", "no kind given"]);
+    assert!(
+        !read(&h, plain.trim()).contains("post_kind:"),
+        "{}",
+        read(&h, plain.trim())
+    );
+    let shown = room(&h, T, &["read"]);
+    assert!(shown.contains("  [status]  all quiet"), "{shown}");
+    assert!(
+        shown.contains("  no kind given") && !shown.contains("[status]  no kind given"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn an_unknown_kind_is_refused_at_post_and_read_as_an_ask() {
+    let h = home();
+    let out = h
+        .brain()
+        .args(["room", "post", "x", "--kind", "urgent"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let dir = h.vault.path().join("rooms/squads");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("20261126T080000Z-odd.md"),
+        "---\nid: a\nroom: squads\nauthor: w\nposted: 2026-11-26T08:00:00Z\ntitle: Odd\npost_kind: urgent\n---\nbody\n",
+    )
+    .unwrap();
+    let shown = room(&h, T, &["read"]);
+    assert!(shown.contains("  w  Odd"), "{shown}");
+}
+
+#[test]
+fn the_copy_of_an_ask_carries_its_kind() {
+    let h = home();
+    reads(&h, "lane-bo", "ana", "2026-12-03T04:44:29Z");
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    let out = room(
+        &h,
+        ASKED,
+        &[
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo [c4e2a9]",
+            ASK,
+            "--kind",
+            "red",
+        ],
+    );
+    assert!(out.contains("copied to lane-ana"), "{out}");
+    let copy = in_room(&h, "lane-ana")
+        .into_iter()
+        .map(|f| read(&h, &format!("rooms/lane-ana/{f}")))
+        .find(|t| t.contains("\ncopy_of: "))
+        .expect("no copy");
+    assert!(copy.contains("\npost_kind: red\n"), "{copy}");
+}
