@@ -115,15 +115,15 @@ fn parse_export(provider: Provider, path: &std::path::Path) -> anyhow::Result<Ex
             continue;
         }
         let parsed = if is_conversations(&f.name) {
-            let parse = match provider {
-                Provider::ChatGpt => chatgpt::parse,
-                Provider::Claude => claude::parse,
-                Provider::Gemini => gemini::parse,
-            };
-            if provider == Provider::Gemini {
-                export.unread += gemini::unread(&f.bytes);
+            match provider {
+                Provider::ChatGpt => chatgpt::parse(&f.bytes).map(|c| (c, 0)),
+                Provider::Claude => claude::parse(&f.bytes).map(|c| (c, 0)),
+                Provider::Gemini => gemini::parse_counting(&f.bytes),
             }
-            parse(&f.bytes).map(|c| export.conversations.extend(c))
+            .map(|(c, unread)| {
+                export.conversations.extend(c);
+                export.unread += unread;
+            })
         } else {
             claude::memory(&f.bytes).map(|m| export.memory = m.or(export.memory.take()))
         };

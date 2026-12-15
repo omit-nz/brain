@@ -97,6 +97,9 @@ fn walk(
         if kind.is_symlink() {
             continue;
         }
+        if !kind.is_dir() && !kind.is_file() {
+            continue;
+        }
         if kind.is_dir() {
             walk(root, &path, wanted, out)?;
         } else {

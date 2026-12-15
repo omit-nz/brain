@@ -33,22 +33,28 @@ struct Turn {
     reply: String,
 }
 
-pub fn parse(bytes: &[u8]) -> anyhow::Result<Vec<Conversation>> {
+/// The conversations, and how many Gemini records held no prompt brain could read: a title that
+/// does not begin `Prompted`, as a Takeout in another language writes it.
+pub fn parse_counting(bytes: &[u8]) -> anyhow::Result<(Vec<Conversation>, usize)> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let all: Value = serde_json::from_slice(bytes).context("the activity file is not JSON")?;
     let Value::Array(all) = all else {
         bail!("the activity file is not a list of records");
     };
     let mut by_conversation: BTreeMap<String, Vec<Turn>> = BTreeMap::new();
+    let mut unread = 0;
     for r in all.iter().filter(|r| is_gemini(r)) {
-        let Some(turn) = turn(r) else { continue };
+        let Some(turn) = turn(r) else {
+            unread += usize::from(r.get("safeHtmlItem").is_some());
+            continue;
+        };
         let id = conversation_id(r).unwrap_or_else(|| {
             // Without a link a turn stands alone, named by what makes it that turn.
             format!("turn-{}-{}", turn.time, &sha(turn.prompt.as_bytes())[..16])
         });
         by_conversation.entry(id).or_default().push(turn);
     }
-    Ok(by_conversation
+    let conversations = by_conversation
         .into_iter()
         .map(|(id, mut turns)| {
             // Stable, so records of one second keep the order the file gave them.
@@ -81,25 +87,14 @@ pub fn parse(bytes: &[u8]) -> anyhow::Result<Vec<Conversation>> {
             Conversation {
                 id,
                 title,
-                started: turns.first().map(|t| t.time),
-                updated: turns.last().map(|t| t.time),
+                started: turns.first().map(|t| t.time.div_euclid(1000)),
+                updated: turns.last().map(|t| t.time.div_euclid(1000)),
                 messages,
                 unknown: Vec::new(),
             }
         })
-        .collect())
-}
-
-/// How many Gemini records of the file hold no prompt brain can read: a title that does not
-/// begin `Prompted`, as a Takeout in another language writes it.
-pub fn unread(bytes: &[u8]) -> usize {
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    let Ok(Value::Array(all)) = serde_json::from_slice(bytes) else {
-        return 0;
-    };
-    all.iter()
-        .filter(|r| is_gemini(r) && r.get("safeHtmlItem").is_some() && turn(r).is_none())
-        .count()
+        .collect();
+    Ok((conversations, unread))
 }
 
 fn is_gemini(r: &Value) -> bool {
@@ -139,7 +134,7 @@ fn turn(r: &Value) -> Option<Turn> {
         .as_str()?
         .parse::<jiff::Timestamp>()
         .ok()?
-        .as_second();
+        .as_millisecond();
     let detail = |name: &str| {
         r.get("details")
             .and_then(Value::as_array)?
@@ -221,6 +216,10 @@ mod tests {
 
     use super::*;
 
+    fn parse(bytes: &[u8]) -> anyhow::Result<Vec<Conversation>> {
+        Ok(parse_counting(bytes)?.0)
+    }
+
     fn record(time: &str, prompt: &str, reply: &str, url: &str) -> Value {
         json!({"header": "Gemini Apps", "title": format!("Prompted {prompt}"),
                "time": time, "products": ["Gemini Apps"],
@@ -263,6 +262,19 @@ mod tests {
     }
 
     #[test]
+    fn turns_in_one_second_keep_their_order_by_the_millisecond() {
+        let a = "https://gemini.google.com/app/abc";
+        // Newest first, as the file lists them, a few milliseconds apart.
+        let export = json!([
+            record("2026-01-01T00:00:00.900Z", "second", "<p>b</p>", a),
+            record("2026-01-01T00:00:00.100Z", "first", "<p>a</p>", a),
+        ]);
+        let c = &parse(export.to_string().as_bytes()).unwrap()[0];
+        assert_eq!(c.messages[0].text, "first");
+        assert_eq!(c.messages[2].text, "second");
+    }
+
+    #[test]
     fn a_record_with_no_link_stands_alone_and_keeps_its_id_between_runs() {
         let mut r = record("2026-01-01T00:00:00Z", "hello", "<p>Hi</p>", "");
         r["details"] = json!([]);
@@ -288,8 +300,8 @@ mod tests {
         let mut r = record("2026-01-01T00:00:00Z", "x", "<p>Hi</p>", "");
         r["title"] = json!("Pregunta: hola");
         let file = json!([r, record("2026-01-01T00:00:00Z", "ok", "<p>a</p>", "")]).to_string();
-        assert_eq!(unread(file.as_bytes()), 1);
-        assert_eq!(parse(file.as_bytes()).unwrap().len(), 1);
+        let (all, unread) = parse_counting(file.as_bytes()).unwrap();
+        assert_eq!((all.len(), unread), (1, 1));
     }
 
     #[test]
