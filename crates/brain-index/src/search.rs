@@ -185,7 +185,7 @@ pub fn answers(
 const TOKENIZE: &str = "porter unicode61 remove_diacritics 1";
 
 /// Whether the FTS expression `every` matches this note, as the index would match it.
-fn holds_alone(every: &str, title: &str, body: &str) -> anyhow::Result<bool> {
+pub(crate) fn holds_alone(every: &str, title: &str, body: &str) -> anyhow::Result<bool> {
     let alone = crate::db::open_memory()?;
     alone.execute_batch(&format!(
         "CREATE VIRTUAL TABLE note USING fts5(title, body, tokenize = '{TOKENIZE}')"

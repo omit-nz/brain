@@ -23,7 +23,7 @@ pub use crate::db::Newer;
 use crate::reindex::abort_at;
 use crate::rerank::{Reranker, best_first};
 use crate::search::passage;
-use crate::search::{every_word, is_topic};
+use crate::search::{every_word, holds_alone, is_topic};
 use crate::{RERANK_FLOOR, db, files, scrub};
 
 /// The session steps of brain 0.9.0's own file, frozen as that release shipped them.
@@ -218,10 +218,44 @@ const SEARCH_SQL: &str = "WITH top AS MATERIALIZED (
  LEFT JOIN session_titles t ON t.session = e.session
  ORDER BY top.r, top.at DESC";
 
+/// A folder's newest exchanges, for a question that names the work the folder is named for.
+const FOLDER_SQL: &str = "SELECT e.session, e.cwd,
+        ifnull(t.title, (SELECT f.title FROM session_exchanges f
+                         WHERE f.session = e.session AND f.title IS NOT NULL
+                         ORDER BY f.at LIMIT 1)),
+        e.at, e.agent, e.text, e.id
+ FROM session_exchanges e
+ LEFT JOIN session_titles t ON t.session = e.session
+ WHERE e.cwd = ?1 AND e.session IS NOT ?2
+ ORDER BY e.at DESC";
+
+/// How many sessions working in a named folder join the judging, newest first.
+const JUDGED_BY_FOLDER: usize = 10;
+
 /// Checks only the judged exchanges for holding every topic word, using FTS5 rowid lookup.
 const HOLDING_SQL: &str = "SELECT rowid FROM session_exchanges_fts
  WHERE session_exchanges_fts MATCH ?1
    AND rowid IN (SELECT value FROM json_each(?2))";
+
+/// Whether `query` holds every word of the name of the folder `cwd`, matched as the index matches
+/// words. A folder named in one word is a common word (`crates`, `kiln`), not the name of a piece
+/// of work, and home, the temp folder and a repository's main checkout (a `.git` folder where a
+/// worktree holds a `.git` file) name nothing: every session there would match.
+fn names_folder(query: &str, cwd: &str) -> bool {
+    let cwd = Path::new(cwd);
+    let generic = [Some(std::env::temp_dir()), std::env::home_dir()]
+        .into_iter()
+        .flatten()
+        .chain(["/tmp", "/private/tmp"].map(PathBuf::from))
+        .any(|p| p == cwd)
+        || cwd.join(".git").is_dir();
+    let Some(name) = cwd.file_name().filter(|_| !generic) else {
+        return false;
+    };
+    every_word(&name.to_string_lossy().replace(['-', '_'], " "))
+        .filter(|every| every.split_whitespace().count() > 1)
+        .is_some_and(|every| holds_alone(&every, "", query).unwrap_or(false))
+}
 
 impl Sessions {
     /// The store in `data`, which only a writer's start makes: before that it is
@@ -547,6 +581,13 @@ impl Sessions {
             hit.at = Timestamp::from_millisecond(at)?;
             hits.push(hit);
         }
+        let judged_by_word = hits.len();
+        if reranker.is_some() {
+            for hit in self.worked_in(query, asking)? {
+                ids.push(hit.1);
+                hits.push(hit.0);
+            }
+        }
         if let Some(reranker) = reranker.filter(|_| !hits.is_empty()) {
             let docs: Vec<String> = hits
                 .iter()
@@ -564,20 +605,70 @@ impl Sessions {
             // A cross-encoder that scored nothing leaves the word order, unjudged.
             if !order.is_empty() {
                 let mut found: Vec<Option<Hit>> = hits.into_iter().map(Some).collect();
-                hits = order
-                    .iter()
-                    .filter(|&&(at, score)| score >= RERANK_FLOOR || holding.contains(&ids[at]))
-                    .filter_map(|&(at, score)| {
-                        found[at].take().map(|mut h| {
-                            h.score = Some(score as f32);
-                            h
-                        })
+                let mut scored = |&(at, score): &(usize, f64)| {
+                    found[at].take().map(|mut h| {
+                        h.score = Some(score as f32);
+                        h
                     })
-                    .collect();
+                };
+                let (said, worked): (Vec<_>, Vec<_>) = order
+                    .iter()
+                    .filter(|&&(at, score)| {
+                        score >= RERANK_FLOOR || holding.contains(&ids[at]) || at >= judged_by_word
+                    })
+                    .partition(|&&(at, score)| {
+                        at < judged_by_word && (score >= RERANK_FLOOR || holding.contains(&ids[at]))
+                    });
+                hits = said.iter().filter_map(&mut scored).collect();
+                // What only its folder keeps comes after what was judged to answer.
+                hits.extend(worked.iter().filter_map(&mut scored));
+            } else {
+                hits.truncate(judged_by_word);
             }
         }
         hits.truncate(limit);
         Ok(hits)
+    }
+
+    /// The newest exchange of up to `JUDGED_BY_FOLDER` sessions, newest first, working in a folder
+    /// whose name `query` holds whole: asking who works on something asks about the sessions in
+    /// the folder named for it, whatever was said in them.
+    fn worked_in(&self, query: &str, asking: Option<&str>) -> anyhow::Result<Vec<(Hit, i64)>> {
+        let mut found = Vec::new();
+        let mut st = self.conn.prepare(FOLDER_SQL)?;
+        let cwds = self
+            .conn
+            .prepare("SELECT DISTINCT cwd FROM session_exchanges WHERE cwd IS NOT NULL")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut seen = HashSet::new();
+        for cwd in cwds.iter().filter(|c| names_folder(query, c)) {
+            let rows = st.query_map(params![cwd, asking], |r| {
+                Ok((
+                    Hit {
+                        session: r.get(0)?,
+                        cwd: r.get(1)?,
+                        title: r.get(2)?,
+                        at: Timestamp::UNIX_EPOCH,
+                        agent: r.get(4)?,
+                        text: r.get(5)?,
+                        score: None,
+                    },
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(6)?,
+                ))
+            })?;
+            for row in rows {
+                let (mut hit, at, id) = row?;
+                if seen.insert(hit.session.clone()) {
+                    hit.at = Timestamp::from_millisecond(at)?;
+                    found.push((hit, id));
+                }
+            }
+        }
+        found.sort_by_key(|(hit, _)| std::cmp::Reverse(hit.at));
+        found.truncate(JUDGED_BY_FOLDER);
+        Ok(found)
     }
 
     /// What `delete` would take, taking nothing.
