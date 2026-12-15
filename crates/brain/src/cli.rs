@@ -290,6 +290,23 @@ enum ImportFrom {
     LearningLoop(LearningLoop),
     /// Take out the review dates that brain 0.2.5 and earlier stamped on imported notes.
     ClearReviewDates(ClearReviewDates),
+    /// What ChatGPT holds: its data export, and the memories copied from its settings.
+    Chatgpt(ProviderImport),
+    /// What Claude holds: its data export, and the memories copied from its settings.
+    Claude(ProviderImport),
+    /// What Gemini holds: its Google Takeout activity, and the saved info copied from its settings.
+    Gemini(ProviderImport),
+}
+
+#[derive(Args)]
+struct ProviderImport {
+    /// The provider's data export: the zip as it was sent, the folder it was unzipped into, or
+    /// its conversations file.
+    #[arg(required_unless_present = "memory")]
+    file: Option<PathBuf>,
+    /// A text file of the memories and custom instructions copied from the provider's settings.
+    #[arg(long)]
+    memory: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -789,6 +806,15 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Import {
             from: ImportFrom::LearningLoop(args),
         } => import_learning_loop(dirs, clock.today(), args),
+        Command::Import {
+            from: ImportFrom::Chatgpt(a),
+        } => provider_import(dirs, import::provider::Provider::ChatGpt, &a),
+        Command::Import {
+            from: ImportFrom::Claude(a),
+        } => provider_import(dirs, import::provider::Provider::Claude, &a),
+        Command::Import {
+            from: ImportFrom::Gemini(a),
+        } => provider_import(dirs, import::provider::Provider::Gemini, &a),
         Command::Import {
             from: ImportFrom::ClearReviewDates(args),
         } => clear_review_dates(dirs, clock.today(), args),
@@ -2037,6 +2063,14 @@ pub(crate) fn plural(n: usize, word: &str) -> String {
     } else {
         format!("{n} {word}s")
     }
+}
+
+fn provider_import(
+    dirs: &Dirs,
+    provider: import::provider::Provider,
+    a: &ProviderImport,
+) -> anyhow::Result<()> {
+    import::provider::run(dirs, provider, a.file.as_deref(), a.memory.as_deref())
 }
 
 fn import_learning_loop(

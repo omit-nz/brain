@@ -28,7 +28,7 @@ fn copy_tree(from: &Path, to: &Path) {
 }
 
 /// Every file under `root` with its bytes, keyed by its path with `/`.
-fn snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
+pub(super) fn snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut out = BTreeMap::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {

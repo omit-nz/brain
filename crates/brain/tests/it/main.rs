@@ -27,6 +27,7 @@ mod misses;
 mod offer;
 mod people_cli;
 mod post_write;
+mod provider_import;
 mod record;
 mod room;
 mod room_guard;

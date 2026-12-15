@@ -9,6 +9,7 @@ mod blocklist;
 mod follow;
 mod hashes;
 mod memory;
+pub mod provider;
 mod report;
 mod review;
 mod vault;
