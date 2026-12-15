@@ -205,7 +205,7 @@ Main resets only when `embedded_for` changes and uses `notes_pending` (`embed.rs
 The reset of `embedded` runs only when `meta` key `embedded_for` differs from this model and `embed::RECIPE` (vector rows are never deleted, and `index_row` sets `embedded` by looking for one). The pending choice and count use the partial index.
 
 - [ ] Write the failing tests: `a_round_with_nothing_new_does_not_reset` (set one row `embedded = 1` with no vector after a round: the next round leaves it), `a_new_model_embeds_every_note_again` (stays green on old), `the_pending_statements_use_the_index` (the statements are the hidden consts the code runs; `EXPLAIN QUERY PLAN` of each names `notes_pending`).
-- [ ] An older brain meets a newer index, as CODING_STANDARDS asks. v0.10.0 opens `store.db` and `index-2.db` and has neither migration, so it is no evidence: record one run of a build of `origin/main` before this change over a folder with both migrations applied, and record what it says.
+- [ ] An older brain meets a newer index, as CODING_STANDARDS asks. Main already carries both migrations, so the older brain is a build from before Stage A (v0.10.0 opens `store.db` and `index-2.db`, and has neither migration): record one run of it over a folder this change has passed, and record what it says.
 - [ ] Implement, run `scripts/test.sh`, commit `perf: an embedding round reads only what is pending`.
 
 ### Task 8: Measure and say
