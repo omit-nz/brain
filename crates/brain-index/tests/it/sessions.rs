@@ -1590,3 +1590,140 @@ fn the_session_asking_is_not_found_by_its_folder() {
         .unwrap();
     assert!(hits.is_empty(), "{hits:?}");
 }
+
+/// Scores by what a passage says: the answer above the floor, a near miss and the rest below it.
+struct ByText;
+
+impl brain_index::rerank::Reranker for ByText {
+    fn score(&self, _: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+        Ok(passages
+            .iter()
+            .map(|p| {
+                Some(if p.contains("ledger") {
+                    1.0
+                } else if p.contains("slightly") {
+                    -0.5
+                } else {
+                    -1.0
+                })
+            })
+            .collect())
+    }
+
+    fn fingerprint(&self) -> &str {
+        "by-text"
+    }
+}
+
+/// Nothing scored: the judging leaves the word order, and a folder adds nothing to it.
+struct Silent;
+
+impl brain_index::rerank::Reranker for Silent {
+    fn score(&self, _: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+        Ok(passages.iter().map(|_| None).collect())
+    }
+
+    fn fingerprint(&self) -> &str {
+        "silent"
+    }
+}
+
+const WORKING: &str = "who is working on deck process right now";
+
+#[test]
+fn what_a_folder_keeps_follows_what_was_judged_and_runs_newest_first_whatever_it_scored() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in(
+                "u1",
+                "s1",
+                20,
+                "/work/deck-process",
+                "slightly off the margins\n\ndone",
+            ),
+            said_in(
+                "u2",
+                "s2",
+                22,
+                "/work/deck-process",
+                "recolour the title slide\n\ndone",
+            ),
+            said_in(
+                "u3",
+                "s3",
+                21,
+                "/work/elsewhere",
+                "the deck process ledger\n\nyes",
+            ),
+            said_in(
+                "u4",
+                "s4",
+                21,
+                "/work/deck-process",
+                "the deck process ledger\n\nyes",
+            ),
+        ],
+    );
+    let found = |limit| -> Vec<String> {
+        t.s.search(WORKING, limit, Some(&ByText), None)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.session)
+            .collect()
+    };
+    // The judged answers first (s4 said it in the folder and is listed once, among them), then
+    // the folder's other sessions, the newer first although the older scored higher.
+    assert_eq!(found(10), ["s3", "s4", "s2", "s1"]);
+    assert_eq!(found(3), ["s3", "s4", "s2"]);
+}
+
+#[test]
+fn a_folder_adds_at_most_ten_sessions() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        (0..12)
+            .map(|i| {
+                said_in(
+                    &format!("u{i}"),
+                    &format!("s{i}"),
+                    10 + i as i8,
+                    "/work/deck-process",
+                    "nudge the margins\n\ndone",
+                )
+            })
+            .collect(),
+    );
+    let hits = t.s.search(WORKING, 20, Some(&Unconvinced), None).unwrap();
+    assert_eq!(hits.len(), 10);
+    assert_eq!(hits[0].session, "s11");
+}
+
+#[test]
+fn a_cross_encoder_that_scored_nothing_leaves_the_word_order_with_no_folder_hits() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in(
+                "u1",
+                "s1",
+                20,
+                "/work/deck-process",
+                "nudge the margins\n\ndone",
+            ),
+            said_in(
+                "u2",
+                "s2",
+                21,
+                "/work/elsewhere",
+                "the deck process doc\n\nyes",
+            ),
+        ],
+    );
+    let hits = t.s.search(WORKING, 10, Some(&Silent), None).unwrap();
+    let sessions: Vec<&str> = hits.iter().map(|h| h.session.as_str()).collect();
+    assert_eq!(sessions, ["s2"]);
+}

@@ -238,23 +238,18 @@ const HOLDING_SQL: &str = "SELECT rowid FROM session_exchanges_fts
    AND rowid IN (SELECT value FROM json_each(?2))";
 
 /// Whether `query` holds every word of the name of the folder `cwd`, matched as the index matches
-/// words. A folder named in one word is a common word (`crates`, `kiln`), not the name of a piece
-/// of work, and home, the temp folder and a repository's main checkout (a `.git` folder where a
-/// worktree holds a `.git` file) name nothing: every session there would match.
+/// words. A folder named in one word is a common word (`crates`, `kiln`, home, the temp folder),
+/// not the name of a piece of work, and a repository's main checkout (a `.git` folder where a
+/// worktree holds a `.git` file) names nothing: every session there would match.
 fn names_folder(query: &str, cwd: &str) -> bool {
     let cwd = Path::new(cwd);
-    let generic = [Some(std::env::temp_dir()), std::env::home_dir()]
-        .into_iter()
-        .flatten()
-        .chain(["/tmp", "/private/tmp"].map(PathBuf::from))
-        .any(|p| p == cwd)
-        || cwd.join(".git").is_dir();
-    let Some(name) = cwd.file_name().filter(|_| !generic) else {
+    let Some(name) = cwd.file_name() else {
         return false;
     };
     every_word(&name.to_string_lossy().replace(['-', '_'], " "))
         .filter(|every| every.split_whitespace().count() > 1)
         .is_some_and(|every| holds_alone(&every, "", query).unwrap_or(false))
+        && !cwd.join(".git").is_dir()
 }
 
 impl Sessions {
@@ -620,8 +615,12 @@ impl Sessions {
                         at < judged_by_word && (score >= RERANK_FLOOR || holding.contains(&ids[at]))
                     });
                 hits = said.iter().filter_map(&mut scored).collect();
-                // What only its folder keeps comes after what was judged to answer.
-                hits.extend(worked.iter().filter_map(&mut scored));
+                // What only its folder keeps comes after what was judged to answer, newest
+                // first, each session once.
+                let mut kept: Vec<Hit> = worked.iter().filter_map(&mut scored).collect();
+                kept.retain(|h| !hits.iter().any(|said| said.session == h.session));
+                kept.sort_by_key(|h| std::cmp::Reverse(h.at));
+                hits.extend(kept);
             } else {
                 hits.truncate(judged_by_word);
             }
