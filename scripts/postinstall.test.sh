@@ -32,6 +32,8 @@ home=$(mktemp -d)
 run
 check "fresh home: exits 0" "$code" 0
 check "fresh home: one PATH line" "$(count "$home/.zprofile")" 1
+# shellcheck disable=SC2016
+check "fresh home: the line written" "$(cat "$home/.zprofile")" 'export PATH="$HOME/.local/bin:$PATH" # added by brain.pkg'
 check "fresh home: brain is linked" "$(test -L "$home/.local/bin/brain" && echo yes)" yes
 rm -rf "$home"
 
@@ -41,6 +43,25 @@ run
 check "no trailing newline: exits 0" "$code" 0
 check "no trailing newline: the alias keeps its own line" "$(sed -n 1p "$home/.zprofile")" 'alias ll="ls -l"'
 check "no trailing newline: the PATH line is its own line" "$(sed -n 2p "$home/.zprofile" | grep -c -F "$marker")" 1
+rm -rf "$home"
+
+home=$(mktemp -d)
+# shellcheck disable=SC2016
+printf '# export PATH="$HOME/.local/bin:$PATH"\n' >"$home/.zprofile"
+run
+check "a commented-out PATH line: the PATH line is added" "$(count "$home/.zprofile")" 1
+rm -rf "$home"
+
+home=$(mktemp -d)
+: >"$home/.zprofile"
+run
+check "an empty profile: no blank line before the PATH line" "$(sed -n 1p "$home/.zprofile" | grep -c -F "$marker")" 1
+rm -rf "$home"
+
+home=$(mktemp -d)
+printf 'export FOO=1\n' >"$home/.zprofile"
+run
+check "a profile ending in a newline: no blank line added" "$(sed -n 2p "$home/.zprofile" | grep -c -F "$marker")" 1
 rm -rf "$home"
 
 home=$(mktemp -d)
