@@ -1313,3 +1313,30 @@ fn into_refuses_a_reserved_name() {
     assert!(said.contains("--into"), "{said}");
     assert!(!i.h.vault.path().join("areas").exists());
 }
+
+#[test]
+fn files_skipped_under_into_are_named_by_their_destination_in_a_dry_run_and_an_import() {
+    let i = Import::new();
+    fs::write(
+        i.src.path().join("3-permanent/not-text.md"),
+        [0xff, 0xfe, 0x00, 0xc3],
+    )
+    .unwrap();
+    fs::write(
+        i.src.path().join("3-permanent/huge.md"),
+        vec![b'a'; 2 * 1024 * 1024 + 1],
+    )
+    .unwrap();
+    for extra in [
+        &["--into", "area-a", "--dry-run"][..],
+        &["--into", "area-a"][..],
+    ] {
+        let out = i.import(extra);
+        assert!(
+            out.contains("  vault/area-a/3-permanent/not-text.md:"),
+            "{out}"
+        );
+        assert!(out.contains("  vault/area-a/3-permanent/huge.md:"), "{out}");
+        assert!(!out.contains("  vault/3-permanent/"), "{out}");
+    }
+}
