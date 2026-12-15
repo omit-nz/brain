@@ -331,6 +331,9 @@ struct LearningLoop {
     /// Share without learning-loop's rules.
     #[arg(long)]
     no_ll_config: bool,
+    /// A folder of the brain vault to copy these notes into, so two source vaults never share a path.
+    #[arg(long)]
+    into: Option<PathBuf>,
     /// Show what would change and write nothing.
     #[arg(long)]
     dry_run: bool,
@@ -2112,12 +2115,17 @@ fn import_learning_loop(
     let src = Vault::open(&a.from)?;
     import::check_apart(&src, &dst)?;
     let share = import::share_folders(&src, &a.share)?;
+    let into = match &a.into {
+        Some(into) => import::into_folder(&dst.layout, into)?,
+        None => PathBuf::new(),
+    };
     let blocklist = a.ll_config.as_deref().map(Blocklist::load).transpose()?;
     let w = Written {
         me: &config.me,
         share: &share,
         blocklist: blocklist.as_ref(),
         layout: &dst.layout,
+        into: &into,
     };
     // Held from the ledger's read to its last save, so a memory pass never writes it too.
     let _held = if a.dry_run {
@@ -2136,7 +2144,15 @@ fn import_learning_loop(
     let of = VaultId::of(dirs, &dst)?;
     let (plan, written) = if a.dry_run {
         (
-            import::plan(&src, a.memory.as_deref(), &dst, &of, &ledger, &left_out)?,
+            import::plan(
+                &src,
+                a.memory.as_deref(),
+                &dst,
+                &of,
+                &ledger,
+                &left_out,
+                &into,
+            )?,
             Vec::new(),
         )
     } else {

@@ -671,6 +671,7 @@ mod tests {
                 from: None,
                 vault: None,
                 vault_id: None,
+                src_rel: None,
                 missing: false,
             },
         );
