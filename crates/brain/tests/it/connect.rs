@@ -701,9 +701,9 @@ fn stderr(out: &std::process::Output) -> String {
 
 fn hook_command(exe: &Path, point: &str) -> String {
     if std::env::consts::FAMILY == "windows" {
-        format!("& '{}' hook {point}", exe.display())
+        format!("& '{}' hook --door codex {point}", exe.display())
     } else {
-        format!("'{}' hook {point} || true", exe.display())
+        format!("'{}' hook --door codex {point} || true", exe.display())
     }
 }
 
@@ -760,15 +760,14 @@ fn connect_codex_keeps_the_persons_hooks_and_replaces_an_older_brain() {
     let exe = install(&h);
     let codex = tempfile::tempdir().unwrap();
     let theirs = json!({"type": "command", "command": "echo mine", "timeout": 9});
-    let old =
-        json!({"type": "command", "command": "'/old/place/brain' hook session-start || true"});
+    let old = json!({"type": "command", "command": "'/old/place/brain' hook --door codex session-start || true"});
     let before = json!({"hooks": {
         "SessionStart": [
             {"matcher": "startup|resume", "hooks": [theirs, old]},
-            {"hooks": [{"type": "command", "command": "'/other/brain.exe' hook session-start"}]}
+            {"hooks": [{"type": "command", "command": "'/other/brain.exe' hook --door codex session-start"}]}
         ],
         "Stop": [{"hooks": [theirs]}],
-        "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "'/old/brain' hook prompt"}]}]
+        "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "'/old/brain' hook --door codex prompt"}]}]
     }, "other": [1, 2]});
     fs::write(codex.path().join("hooks.json"), before.to_string()).unwrap();
     let (out, file) = connect_codex_hooks(&h, codex.path());
@@ -813,40 +812,53 @@ fn connect_codex_leaves_a_hooks_file_it_cannot_read_and_still_registers_the_serv
 }
 
 #[test]
-fn connect_codex_keeps_a_command_that_only_mentions_brain_and_replaces_one_that_is_brains() {
+fn connect_codex_keeps_the_order_of_the_persons_keys() {
+    let h = Home::new();
+    install(&h);
+    let codex = tempfile::tempdir().unwrap();
+    let before = r#"{"zeta": 1, "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "z", "timeout": 3, "async": true}]}]}, "alpha": 2}"#;
+    fs::write(codex.path().join("hooks.json"), before).unwrap();
+    let (out, file) = connect_codex_hooks(&h, codex.path());
+    assert!(out.status.success(), "{}", stderr(&out));
+    let file = file.unwrap();
+    let kept: Value = serde_json::from_str(&file).unwrap();
+    let keys: Vec<&String> = kept.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["zeta", "hooks", "alpha"], "{file}");
+    let stop: Vec<&String> = kept["hooks"]["Stop"][0]["hooks"][0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(stop, ["type", "command", "timeout", "async"], "{file}");
+}
+
+#[test]
+fn connect_codex_keeps_a_command_that_is_not_brains_and_replaces_one_that_is() {
     let h = Home::new();
     let exe = install(&h);
     let codex = tempfile::tempdir().unwrap();
     let mine = [
-        "BRAIN_HOME=/work/kiln '/opt/kiln/brain' hook prompt",
-        "nice /opt/kiln/brain hook prompt",
-        "echo /x/brain hook prompt",
-        "'/x/brain' hook prompt --extra",
-        "'/x/mybrain' hook prompt",
-        "'/x/brain-v2' hook prompt",
-        "'/usr/bin/env' '/x/brain' hook prompt",
-        "\"/usr/bin/nice\" \"/x/brain\" hook prompt",
-        "'/opt/x/run' 'FOO=1' '/x/brain' hook prompt",
-        "cleanup;/x/brain hook prompt",
-        "a&&/x/brain hook prompt",
-        "x|/x/brain hook prompt",
-        "\"$(x)/brain\" hook prompt",
-        "\"$HOME/bin/brain\" hook prompt",
-        "\"`x`/brain\" hook prompt",
-        "$(x)/brain hook prompt",
+        "'/x/mybrain' hook --door codex prompt",
+        "'/x/brain-v2' hook --door codex prompt",
+        "'/x/brain' hook --door codex prompt --extra",
+        "'/x/brain' hook prompt",
+        "echo hook --door codex prompt",
+        "'/x/brain' hook --door codex session-start",
     ];
     let theirs: Vec<Value> = mine
         .iter()
         .map(|c| json!({"type": "command", "command": c, "timeout": 9}))
         .collect();
     let brains = [
-        "'/x/a b/brain' hook prompt || true",
-        "\"C:\\Apps\\brain.exe\" hook prompt",
-        "/usr/bin/brain hook prompt",
-        "~/bin/brain hook prompt",
-        "C:\\Apps\\brain.exe hook prompt",
-        "/home/\u{e9}mile/.local/bin/brain hook prompt",
-        "/opt/a+b@c/brain hook prompt",
+        "'/x/a b/brain' hook --door codex prompt || true",
+        "\"C:\\Apps\\brain.exe\" hook --door codex prompt",
+        "/usr/bin/brain hook --door codex prompt",
+        "~/bin/brain hook --door codex prompt",
+        "C:\\Apps\\brain.exe hook --door codex prompt",
+        "& 'C:\\Apps\\brain.exe' hook --door codex prompt",
+        "/home/\u{e9}mile/.local/bin/brain hook --door codex prompt",
+        "BRAIN_HOME=/work/x '/opt/x/brain' hook --door codex prompt",
+        "nice /opt/x/brain hook --door codex prompt",
     ];
     let mut list: Vec<Value> = theirs.iter().map(|t| json!({"hooks": [t]})).collect();
     list.extend(

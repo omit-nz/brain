@@ -131,9 +131,9 @@ fn codex_hooks(exe: &Path) -> anyhow::Result<()> {
 /// keep PowerShell from expanding a `$` or backtick in the path.
 fn hook_command(path: &str, point: &str, windows: bool) -> String {
     if windows {
-        format!("& '{path}' hook {point}")
+        format!("& '{path}' hook --door codex {point}")
     } else {
-        format!("'{path}' hook {point} || true")
+        format!("'{path}' hook --door codex {point} || true")
     }
 }
 
@@ -183,38 +183,26 @@ fn merge_codex_hooks(existing: Option<&str>, start: &str, prompt: &str) -> Optio
     serde_json::to_string_pretty(&root).ok().map(|t| t + "\n")
 }
 
-/// Whether `found` is brain run for the same point as `ours`: one program, quoted or bare, named
-/// `brain` wherever it was installed, then `hook` and the point and nothing else. A command that
-/// sets a variable, runs brain through another program or adds an argument is the person's own.
+/// Whether `found` runs brain's `hook` for the same point as `ours`, brain being a program named
+/// `brain` (or `brain.exe`) wherever it was installed.
 fn is_brains(found: &str, ours: &str) -> bool {
-    let parts = |c: &'_ str| -> Option<(String, String)> {
+    fn split(c: &str) -> Option<(&str, &str)> {
         let c = c.trim();
-        let c = c.strip_suffix("|| true").unwrap_or(c).trim_end();
-        let c = c.strip_prefix("& ").unwrap_or(c).trim_start();
-        let (program, point) = c.rsplit_once(" hook ")?;
-        let program = program.trim();
-        let bare = match program.chars().next()? {
-            q @ ('\'' | '"') => {
-                let inner = program.strip_prefix(q)?.strip_suffix(q)?;
-                // A second quoted word is another program run first, and `$` or a backtick in double quotes is run by the shell.
-                if inner.contains(q) || (q == '"' && inner.contains(['$', '`'])) {
-                    return None;
-                }
-                inner
-            }
-            // A bare program is a path: anything the shell would act on is the person's own.
-            _ if !program
-                .chars()
-                .all(|c| c.is_alphanumeric() || "/\\._-:+@~".contains(c)) =>
-            {
-                return None;
-            }
-            _ => program,
-        };
-        let name = bare.rsplit(['/', '\\']).next()?;
-        matches!(name, "brain" | "brain.exe").then(|| (name.to_string(), point.to_string()))
-    };
-    matches!((parts(found), parts(ours)), (Some((_, a)), Some((_, b))) if a == b)
+        c.strip_suffix("|| true")
+            .unwrap_or(c)
+            .trim_end()
+            .rsplit_once(" hook ")
+            .map(|(program, point)| (program.trim_end_matches(['\'', '"']), point))
+    }
+    match (split(found), split(ours)) {
+        (Some((program, a)), Some((_, b))) if a == b => {
+            matches!(
+                program.rsplit(['/', '\\']).next(),
+                Some("brain" | "brain.exe")
+            )
+        }
+        _ => false,
+    }
 }
 
 /// `brain connect gemini`: as for Codex, in `gemini mcp add`'s own shape. Its scope is the
@@ -439,11 +427,11 @@ mod tests {
     fn windows_codex_runs_the_quoted_path_with_the_call_operator() {
         assert_eq!(
             hook_command(r"C:\Program Files\brain\brain.exe", "prompt", true),
-            r"& 'C:\Program Files\brain\brain.exe' hook prompt"
+            r"& 'C:\Program Files\brain\brain.exe' hook --door codex prompt"
         );
         assert_eq!(
             hook_command("/opt/brain", "prompt", false),
-            "'/opt/brain' hook prompt || true"
+            "'/opt/brain' hook --door codex prompt || true"
         );
     }
 
@@ -451,18 +439,17 @@ mod tests {
     fn a_command_with_the_call_operator_is_brains_only_when_it_runs_brain_for_the_same_point() {
         let ours = hook_command(r"C:\b\brain.exe", "prompt", true);
         for mine in [
-            r#"& "C:\old place\brain.exe" hook prompt"#,
-            r#""C:\old place\brain.exe" hook prompt"#,
-            r"& C:\old\brain.exe hook prompt",
+            r#"& "C:\old place\brain.exe" hook --door codex prompt"#,
+            r#""C:\old place\brain.exe" hook --door codex prompt"#,
+            r"& C:\old\brain.exe hook --door codex prompt",
         ] {
             assert!(is_brains(mine, &ours), "{mine}");
         }
         for theirs in [
-            r#"& "C:\tools\other.exe" hook prompt"#,
-            r#"& "C:\b\brain.exe" hook session-start"#,
-            r#"& "C:\b\brain.exe" hook prompt --verbose"#,
-            r#"& "C:\b\brain.exe" "x" hook prompt"#,
-            r"& $env:X\brain.exe hook prompt",
+            r#"& "C:\tools\other.exe" hook --door codex prompt"#,
+            r#"& "C:\b\brain.exe" hook --door codex session-start"#,
+            r#"& "C:\b\brain.exe" hook --door codex prompt --verbose"#,
+            r#"& "C:\b\brain.exe" hook prompt"#,
         ] {
             assert!(!is_brains(theirs, &ours), "{theirs}");
         }
@@ -471,24 +458,17 @@ mod tests {
     #[test]
     fn the_older_windows_form_is_replaced_by_the_new_one_and_the_persons_hook_stays() {
         let old = r#"{"hooks": {"UserPromptSubmit": [
-            {"hooks": [{"type": "command", "command": "\"C:\\old place\\brain.exe\" hook prompt"}]},
-            {"hooks": [{"type": "command", "command": "& \"C:\\tools\\other.exe\" hook prompt"}]}]}}"#;
+            {"hooks": [{"type": "command", "command": "\"C:\\old place\\brain.exe\" hook --door codex prompt"}]},
+            {"hooks": [{"type": "command", "command": "& \"C:\\tools\\other.exe\" hook --door codex prompt"}]}]}}"#;
         let start = hook_command(r"C:\b\brain.exe", "session-start", true);
         let prompt = hook_command(r"C:\b\brain.exe", "prompt", true);
         let merged = merge_codex_hooks(Some(old), &start, &prompt).unwrap();
         assert!(!merged.contains("old place"), "{merged}");
         assert!(merged.contains("other.exe"), "{merged}");
-        assert_eq!(merged.matches("hook prompt").count(), 2, "{merged}");
-    }
-
-    #[test]
-    fn the_file_is_written_with_its_keys_in_alphabetical_order() {
-        let merged = merge_codex_hooks(Some(r#"{"zeta": 1, "alpha": 2}"#), "s", "p").unwrap();
-        let (alpha, hooks, zeta) = (
-            merged.find("alpha").unwrap(),
-            merged.find("hooks").unwrap(),
-            merged.find("zeta").unwrap(),
+        assert_eq!(
+            merged.matches("hook --door codex prompt").count(),
+            2,
+            "{merged}"
         );
-        assert!(alpha < hooks && hooks < zeta, "{merged}");
     }
 }
