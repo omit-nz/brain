@@ -1783,6 +1783,7 @@ fn a_session_in_two_named_folders_is_kept_by_its_newest_exchange() {
         "a.jsonl",
         vec![
             said_in("u1", "s1", 20, "/work/deck-process", "older\n\ndone"),
+            said_in("u4", "s1", 19, "/old/deck_process", "oldest\n\ndone"),
             said_in("u2", "s1", 22, "/old/deck_process", "newer\n\ndone"),
             said_in("u3", "s2", 21, "/work/deck-process", "between\n\ndone"),
         ],
@@ -1796,4 +1797,32 @@ fn a_session_in_two_named_folders_is_kept_by_its_newest_exchange() {
     assert_eq!(kept[0].0, "s1");
     assert!(kept[0].1.contains("newer"));
     assert_eq!(kept[1].0, "s2");
+}
+
+/// A session whose words and whose folder both answer is listed once.
+#[test]
+fn a_session_the_words_and_its_folder_both_answer_is_listed_once() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in(
+                "u1",
+                "s1",
+                20,
+                "/work/elsewhere",
+                "the deck process ledger\n\nyes",
+            ),
+            said_in(
+                "u2",
+                "s1",
+                22,
+                "/work/deck-process",
+                "the ledger again\n\nyes",
+            ),
+        ],
+    );
+    let hits = t.s.search(WORKING, 10, Some(&ByText), None).unwrap();
+    let sessions: Vec<&str> = hits.iter().map(|h| h.session.as_str()).collect();
+    assert_eq!(sessions, ["s1"]);
 }

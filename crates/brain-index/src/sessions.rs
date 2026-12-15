@@ -622,10 +622,14 @@ impl Sessions {
                             || worked_ids.contains(&ids[at])
                     })
                     .partition(|&&(at, score)| score >= RERANK_FLOOR || holding.contains(&ids[at]));
-                hits = said.iter().filter_map(&mut scored).collect();
-                // What only its folder keeps comes after what was judged to answer, newest first,
-                // and a session already answering is not listed again.
-                let answering: HashSet<String> = hits.iter().map(|h| h.session.clone()).collect();
+                // A session is listed once, by what answers best.
+                let mut answering = HashSet::new();
+                hits = said
+                    .iter()
+                    .filter_map(&mut scored)
+                    .filter(|h| answering.insert(h.session.clone()))
+                    .collect();
+                // What only its folder keeps comes after what was judged to answer, newest first.
                 let mut kept: Vec<Hit> = worked
                     .iter()
                     .filter_map(&mut scored)
