@@ -16,18 +16,22 @@ brain reads the notes the person marked as rules, builds a check for each rule t
 - **4, make it work, then right, then fast.** Part 1 ships checks in shadow with their numbers. Proposals and refusing come after the numbers exist.
 - **5, local first, nothing written into notes brain did not create.** brain edits no rule note. A check lives in `brain.db`, brain's own backed up store, and names its note by id and a hash of its words.
 - **6, consent.** A check starts in shadow (it logs, never acts). Going live, and every proposed change, waits for the person's yes. A refusal only ever stops an action the person's own rule names: a check's match is never wider than its rule's own cases, and a tuned check that widens it needs the person's yes with the added cases shown.
-- **7, a recall regression is a top bug.** A check never touches search. Its own gate is the same idea: each check carries the cases its rule gave, and a tuned check must keep every one.
+- **7, a recall regression is a top bug.** A check never touches search. Its own gate is the same idea: each check carries the cases its rule gave, and a tuned check must keep every one. Keeping the cases proves nothing was lost, not that the match did not widen: a tuned check that matches more than the old one is shown to the person as added cases before it can apply.
 - **8, say only what a release does.** The README lists the tool as planned (`docs/planned.md`) until a release holds it, and the README cli test runs with that edit.
 - **9, model agnostic.** A check is a data record and a pattern test, no model at run time. A model may help draft a check from a note; the person confirms it, and a note tagged no-ai is never given to one (it can still hold a check written by hand). A fire on such a rule stores only the check id and the matched span's offsets, never the note's words, and its tuning cases never go to a model.
-- **Bends little, and says so.** It adds one tool and one table. Part 3 adds a hook point, which changes the hook count that `ARCHITECTURE.md` and the connect test name, as `docs/specs/write-guards.md` did for `post-write`.
+- **Bends little, and says so.** It adds one tool and one table. Part 3 adds a hook point, which changes the hook list that `ARCHITECTURE.md`, `docs/install.md` (it says five hooks for Claude Code and four for Antigravity) and the connect test name, as `docs/specs/write-guards.md` did for `post-write`. `ARCHITECTURE.md` also says `post-write` records nothing: a check at `post-write` writes counters, so that sentence changes with part 1.
 
-## What exists (read on origin/main 3de68288)
+## What exists (read on origin/main 5d272aed)
 
-- Reflexes decide at four hook points (`Point` in `crates/brain-reflex/src/lib.rs:27`: session start, prompt, stop, session end) and a reflex ships in shadow or live (`Stage`, `lib.rs:68`); `REGISTRY` (`lib.rs:138`) is empty today, so no reflex runs yet. A run is traced and a verdict row is kept (`store.rs:80`); an unlabelled row is deleted after 90 days (`store.rs:246`).
-- The hook has a 250 ms budget and says nothing past it (`crates/brain/src/hook.rs:25`). A `post-write` hook checks a note after it is saved and never refuses; it is not a reflex and records no trace or verdict (`ARCHITECTURE.md:15`, `docs/specs/write-guards.md`). Codex gets the MCP server and no hooks; Antigravity's hook cannot add to a session (`ARCHITECTURE.md:15`).
-- A note's `kind` is `knowledge`, `rule` or `history`; `rule` is accepted as a value by the kind check (`docs/specs/write-guards.md`) and used as a search filter (`mcp.rs:237`); nothing reads a rule note as a rule.
-- A verdict row has a `right` or `wrong` label and labelled rows are kept (`crates/brain-reflex/migrations/0001_verdicts.sql`, `store.rs:249`), but no code sets one, and a rule that was broken with no fire has no row to label. There is no hook before a tool runs, so nothing can refuse an action today.
-- The tool list is pinned by a test (`crates/brain/tests/it/mcp.rs:232`).
+- Reflexes decide at four hook points (`Point` in `crates/brain-reflex/src/lib.rs:27`: session start, prompt, stop, session end) and a reflex ships in shadow or live (`Stage`, `lib.rs:68`); `REGISTRY` (`lib.rs:138`) is empty today, so no reflex runs yet. A run is traced and a verdict row is kept (`reflex_verdicts` in `cache.db`, `store.rs:21`); `prune` deletes an unlabelled row after 90 days (`RETENTION`, `store.rs:77`; `prune`, `store.rs:247`).
+- The hook has a 250 ms budget and says nothing past it (`BUDGET`, `crates/brain/src/hook.rs:31`). A `post-write` hook checks a note after it is saved and never refuses; it is not a reflex and records no trace or verdict (`ARCHITECTURE.md:15`, `docs/specs/write-guards.md`). Codex gets the MCP server and no hooks; Antigravity's hook cannot add to a session (`ARCHITECTURE.md:15`).
+- A note's `kind` is `knowledge`, `rule` or `history`; `rule` is accepted as a value by the kind check (`docs/specs/write-guards.md`) and used as a search filter (`kinds`, `crates/brain-index/src/search.rs:37`); nothing reads a rule note as a rule.
+- A verdict row has a `right` or `wrong` label and `prune` keeps labelled rows (`store.rs:249`; `Verdicts::remove`, `store.rs:237`, deletes labelled or not), but no code sets one, and a rule that was broken with no fire has no row to label. There is no hook before a tool runs, so nothing can refuse an action today.
+- The tool list is pinned by a test (`the_server_lists_the_twenty_one_tools`, `crates/brain/tests/it/mcp.rs:249`), and so is its read-only list.
+
+## Container check
+
+The cheaper path was weighed: a hand-written front matter check run by the existing `post-write` guard, with no table. It cannot hold a check on what the person types, a count or a clock, keeps no numbers and so cannot be tuned. It stays as open call 1's hand-written door into the same `checks` table, so there is one shape and not two.
 
 ## Goals
 
@@ -49,7 +53,7 @@ brain reads the notes the person marked as rules, builds a check for each rule t
 
 **Tuning.** Each check keeps its cases (the rule note's own examples, plus every labelled fire and miss). A proposal is a changed pattern or limit that passes all of them and fixes at least one labelled case, shown as before and after on those cases. Three kinds only: loosen after false alarms, tighten after misses, retire after a long run with no fire and no miss. Nothing applies without a yes.
 
-**The tool.** One new agent tool, `rules`: list (what each rule became and how it does), show one check, turn on, turn off, accept or refuse a proposal. It is the 22nd tool (the test at `mcp.rs:232` lists 21), so that test and its name change with it. A portal view of the same data is a later slice.
+**The tool.** One new agent tool, `rules`: list (what each rule became and how it does), show one check, turn on, turn off, accept or refuse a proposal. It is the 22nd tool (the test at `mcp.rs:249` lists 21), so that test, its name and its read-only list (which needs a stance on `rules`) change with it. A portal view of the same data is a later slice.
 
 ## Non-goals
 
@@ -69,6 +73,6 @@ Each slice ships with tests that fail on the old behaviour. Slice 1 is the build
 
 ## Open calls for the maintainer
 
-1. Where a rule note marks itself checkable by hand (a front matter key naming the pattern) as well as by brain's draft: both, or draft only. Recommended: both; hand-written is the only way for a no-ai note. Whether write-guards accepts an unknown key is unchecked: slice 1 settles it first.
+1. Where a rule note marks itself checkable by hand (a front matter key naming the pattern) as well as by brain's draft: both, or draft only. Recommended: both; hand-written is the only way for a no-ai note. Write-guards' rule table (`docs/specs/write-guards.md`) holds no rule against an unknown front matter key, so one is accepted; slice 1 pins that with a test.
 2. Whether a check may refuse in the first release that has the new hook, or only say. Recommended: say only in that release, refuse in the next.
 3. Whether the verdict gesture words (a fire was wrong, a rule was missed) read the same as `report_miss`. The store is separate either way; recommended: separate words too, since the subject is a rule and not an answer.
