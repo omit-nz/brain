@@ -7,7 +7,7 @@ use anyhow::Context;
 use brain_note::{Split, holds_secret, rel_key, text_of};
 use brain_platform::fs::{Privacy, replace_unchanged};
 
-use super::render::{MADE, Rendered, sha, without_made};
+use super::render::{MADE, Rendered, sha};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
@@ -22,14 +22,19 @@ pub struct Outcome {
 
 /// Whether `existing` is a note brain wrote and nobody has written in since.
 fn ours(existing: &str) -> bool {
-    let split = Split::parse(existing);
-    let made = split
-        .fm
-        .as_ref()
-        .ok()
-        .and_then(Option::as_ref)
-        .and_then(|fm| text_of(fm.get(MADE)));
-    made.is_some_and(|made| made == sha(without_made(existing).as_bytes()))
+    let mut split = Split::parse(existing);
+    let Ok(Some(fm)) = split.fm.as_mut() else {
+        return false;
+    };
+    let Some(made) = text_of(fm.get(MADE)) else {
+        return false;
+    };
+    // The hash line as brain wrote it, alone; anything added to it or around it is an edit.
+    if !fm.holds_only(MADE, &made) {
+        return false;
+    }
+    fm.remove(MADE);
+    made == sha(split.render().as_bytes())
 }
 
 pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
@@ -93,7 +98,7 @@ mod tests {
     }
 
     fn render(text: &str) -> Vec<Rendered> {
-        conversation(Provider::ChatGpt, &convo(text), "robin").unwrap()
+        conversation(Provider::ChatGpt, &convo(text), "me").unwrap()
     }
 
     #[test]
@@ -156,6 +161,33 @@ mod tests {
         let out = write(dir.path(), &notes).unwrap();
         assert_eq!(out.kept.len(), 1);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), mine);
+    }
+
+    #[test]
+    fn a_hash_line_in_the_body_is_the_persons_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = render("hello");
+        write(dir.path(), &notes).unwrap();
+        let path = dir.path().join(&notes[0].rel);
+        let mine = format!(
+            "{}import_hash: mine\n",
+            std::fs::read_to_string(&path).unwrap()
+        );
+        write_atomic(dir.path(), &notes[0].rel, mine.as_bytes(), Privacy::Normal).unwrap();
+        let out = write(dir.path(), &render("hello again")).unwrap();
+        assert_eq!(out.kept.len(), 1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), mine);
+    }
+
+    #[test]
+    fn a_conversation_that_says_import_hash_still_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), &render("see\nimport_hash: abc\nthis")).unwrap();
+        let grown = render("see\nimport_hash: abc\nthis, and more");
+        let out = write(dir.path(), &grown).unwrap();
+        assert_eq!(out.updated.len(), 1, "{out:?}");
+        let out = write(dir.path(), &grown).unwrap();
+        assert_eq!(out.unchanged, 1);
     }
 
     #[test]

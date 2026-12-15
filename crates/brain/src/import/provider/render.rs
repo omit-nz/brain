@@ -21,14 +21,6 @@ pub struct Rendered {
     pub text: String,
 }
 
-/// `text` as brain wrote it before it added its hash line.
-pub(super) fn without_made(text: &str) -> String {
-    let prefix = format!("{MADE}: ");
-    text.split_inclusive('\n')
-        .filter(|l| !l.starts_with(&prefix))
-        .collect()
-}
-
 pub(super) fn sha(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -235,8 +227,8 @@ mod tests {
 
     #[test]
     fn a_conversation_reads_the_same_every_time() {
-        let a = conversation(Provider::ChatGpt, &convo(), "robin").unwrap();
-        let b = conversation(Provider::ChatGpt, &convo(), "robin").unwrap();
+        let a = conversation(Provider::ChatGpt, &convo(), "me").unwrap();
+        let b = conversation(Provider::ChatGpt, &convo(), "me").unwrap();
         assert_eq!(a, b);
         assert_eq!(a.len(), 1);
         let text = &a[0].text;
@@ -255,8 +247,8 @@ mod tests {
     fn a_renamed_conversation_keeps_its_file_and_id() {
         let mut renamed = convo();
         renamed.title = "Other".into();
-        let a = conversation(Provider::Claude, &convo(), "robin").unwrap();
-        let b = conversation(Provider::Claude, &renamed, "robin").unwrap();
+        let a = conversation(Provider::Claude, &convo(), "me").unwrap();
+        let b = conversation(Provider::Claude, &renamed, "me").unwrap();
         assert_eq!(a[0].rel, b[0].rel);
         let id = |r: &Rendered| r.text.lines().nth(1).unwrap().to_string();
         assert_eq!(id(&a[0]), id(&b[0]));
@@ -264,8 +256,8 @@ mod tests {
 
     #[test]
     fn two_providers_never_share_a_file_or_an_id() {
-        let a = conversation(Provider::ChatGpt, &convo(), "robin").unwrap();
-        let b = conversation(Provider::Claude, &convo(), "robin").unwrap();
+        let a = conversation(Provider::ChatGpt, &convo(), "me").unwrap();
+        let b = conversation(Provider::Claude, &convo(), "me").unwrap();
         assert_ne!(a[0].rel, b[0].rel);
         assert_ne!(a[0].text.lines().nth(1), b[0].text.lines().nth(1));
     }
@@ -279,7 +271,7 @@ mod tests {
                 text: format!("line {i} {}", "x".repeat(100)),
             })
             .collect();
-        let parts = conversation_in_parts(Provider::ChatGpt, &c, "robin", 1000).unwrap();
+        let parts = conversation_in_parts(Provider::ChatGpt, &c, "me", 1000).unwrap();
         assert!(parts.len() > 2);
         let rels: std::collections::HashSet<_> = parts.iter().map(|p| &p.rel).collect();
         assert_eq!(rels.len(), parts.len());
@@ -307,7 +299,7 @@ mod tests {
         let m = memory(
             Provider::ChatGpt,
             "  likes short reports\n- uses NZ spelling\n",
-            "robin",
+            "me",
         )
         .unwrap();
         assert_eq!(m.rel, PathBuf::from("ai-history/chatgpt/chatgpt-memory.md"));
@@ -321,7 +313,7 @@ mod tests {
             memory(
                 Provider::ChatGpt,
                 "  likes short reports\n- uses NZ spelling\n",
-                "robin"
+                "me"
             )
             .unwrap()
         );
