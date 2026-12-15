@@ -327,6 +327,7 @@ fn config(q: &Query<'_>) -> &'static FtsConfig {
 }
 
 /// A note's score and path, ordered so the nearest sorts first and the pool's worst is its top.
+/// Copies of a text tie on score and go by path, like every other tie.
 struct Nearer(f32, String);
 
 impl Ord for Nearer {
@@ -353,7 +354,8 @@ impl PartialEq for Nearer {
 impl Eq for Nearer {}
 
 /// How long each stage of a search took, printed as one line to stderr when
-/// `BRAIN_SEARCH_TIMERS` is set.
+/// `BRAIN_SEARCH_TIMERS` is 1. A search for the latest judges twice, so its stages from `fts` to
+/// `rerank` appear twice.
 struct Stages {
     on: bool,
     began: Instant,
