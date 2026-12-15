@@ -1385,6 +1385,7 @@ impl Server {
                 s.clock.now(),
                 &a.text,
                 a.title.as_deref(),
+                None,
             )?;
             let mut reply = format!(
                 "Posted to {name}: {}",

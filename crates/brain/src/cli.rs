@@ -365,6 +365,10 @@ enum RoomAction {
         /// Who is posting; the name brain was set up with unless given.
         #[arg(long = "as")]
         author: Option<String>,
+        /// What the post is for; a watch given `--kind` passes over the others. A post with no
+        /// kind counts as an ask.
+        #[arg(long, value_enum)]
+        kind: Option<room::Kind>,
     },
     /// The posts this reader has not been shown yet, oldest first.
     New {
@@ -408,6 +412,10 @@ enum RoomAction {
         /// Pass over posts whose title or text holds this, in any case; give it again for more.
         #[arg(long, value_name = "TEXT", value_parser = NonEmptyStringValueParser::new())]
         ignore: Vec<String>,
+        /// Pass over posts of any other kind, which count as seen; give it again for more. A post
+        /// with a missing or unknown kind is an ask. With none given, every post is heard.
+        #[arg(long, value_enum)]
+        kind: Vec<room::Kind>,
     },
 }
 
@@ -1390,7 +1398,10 @@ fn post_lines(page: &room::Page) -> Vec<String> {
     for p in &page.posts {
         match &p.read {
             Ok(m) => {
-                lines.push(format!("{}  {}  {}", m.posted, m.author, m.title));
+                let kind = m
+                    .kind
+                    .map_or(String::new(), |k| format!("[{}]  ", k.name()));
+                lines.push(format!("{}  {}  {kind}{}", m.posted, m.author, m.title));
                 lines.extend(m.body.trim_end().lines().map(|l| format!("    {l}")));
             }
             Err(why) => lines.push(format!("{}  (cannot be read: {why})", p.file)),
@@ -1432,6 +1443,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             room: name,
             title,
             author,
+            kind,
         } => {
             let author = author.unwrap_or_else(|| config.me.clone());
             let p = room::post(
@@ -1443,6 +1455,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 clock.now(),
                 &text,
                 title.as_deref(),
+                kind,
             )?;
             println!("{}", terminal(&p.rel));
             for to in &p.copies {
@@ -1517,6 +1530,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             once,
             peek,
             ignore,
+            kind,
         } => {
             let watching = crate::room_watch::Watching {
                 rooms: &rooms,
@@ -1525,6 +1539,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 once,
                 peek,
                 ignore: &ignore,
+                kinds: &kind,
             };
             crate::room_watch::watch(
                 &vault,
