@@ -812,6 +812,16 @@ fn a_greek_name_ending_in_sigma_finds_its_note() {
     assert_eq!(hit(&found, "ΟΔΟΣ.md").overtaken_by.as_deref(), Some("b.md"));
 }
 
+/// A name with the final sigma finds the note whose file name holds a plain one.
+#[test]
+fn a_final_sigma_name_finds_a_plain_sigma_note() {
+    let f = Fixture::new();
+    f.put("οδοσ.md", "quince\n");
+    f.put("b.md", "---\nsupersedes: οδος.md\n---\npear\n");
+    let found = words(&f, "quince");
+    assert_eq!(hit(&found, "οδοσ.md").overtaken_by.as_deref(), Some("b.md"));
+}
+
 /// A name typed with a plain sigma at the end still finds the note whose file name ends in a
 /// final one, as the other way round does.
 #[test]

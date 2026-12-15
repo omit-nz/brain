@@ -174,6 +174,7 @@ pub(crate) fn named_by(notes: &[Named]) -> (Vec<String>, Vec<String>) {
             if let Some(plain) = found.strip_suffix('σ') {
                 stems.insert(format!("{plain}ς"));
             }
+            stems.insert(found.replace('ς', "σ"));
             stems.insert(found);
         }
         if let Some(file) = Path::new(name).file_name() {
