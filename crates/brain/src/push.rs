@@ -333,7 +333,7 @@ pub fn listen(dirs: &Dirs, clock: &dyn Clock, out: &mut impl Write) -> anyhow::R
         Some(&also),
         Lost::Skip,
         false,
-        &[],
+        room_watch::Pass::default(),
         &format!("listening for {session}"),
         clock,
         out,
