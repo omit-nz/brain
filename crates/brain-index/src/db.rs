@@ -13,6 +13,7 @@ use brain_platform::fs::{
     wait_at_gate,
 };
 use rusqlite::config::DbConfig;
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
 
 /// A database's migrations: steps known by name within `namespace`, in the order they run. Each
@@ -48,6 +49,10 @@ pub const INDEX_MIGRATIONS: &Migrations = &Migrations {
         (
             "0003_pending",
             include_str!("../migrations/index2/0003_pending.sql"),
+        ),
+        (
+            "0004_stems",
+            include_str!("../migrations/index2/0004_stems.sql"),
         ),
     ],
 };
@@ -99,6 +104,12 @@ fn settle(
     conn.pragma_update(None, "foreign_keys", "ON")?;
     // Deleted rows are zeroed, not left in free pages; a database attached later takes this too.
     conn.pragma_update(None, "secure_delete", "ON")?;
+    conn.create_scalar_function(
+        "brain_stem",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| Ok(crate::recent::stem(&ctx.get::<String>(0)?)),
+    )?;
     let copy = (durability == Durability::Full).then_some(path);
     migrate(&mut conn, migrations, copy)
         .with_context(|| format!("migrating {}", path.display()))?;

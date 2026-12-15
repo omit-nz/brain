@@ -184,8 +184,9 @@ fn a_daemon_with_no_models_is_not_busy_for_ever() {
     let mut first = Daemon::start_with(&h, &HOST);
     serving(&h);
     first.kill();
-    // No runtime and no test embedder: nothing to serve.
-    let bare = Daemon::start_with(&h, &[]);
+    // A runtime that is not there and no test embedder: nothing to serve, and nothing fetched.
+    let gone = h.home.path().join("no-runtime");
+    let bare = Daemon::start_with(&h, &[("ORT_DYLIB_PATH", gone.to_str().unwrap())]);
     bare.wait_for_passes(1);
     let mut m = Mcp::start_logging(&h, &[(AUDIT, "1"), HOST[0]], "mcp0.err");
     let (text, failed) = ask(&mut m, "search_my_brain", "mailbox");
@@ -278,6 +279,49 @@ fn capture_withdraw_and_past_sessions_stay_remote() {
     assert!(!gaps.to_string().contains("celadon"), "{gaps}");
     let host = infer::status(&data(&h)).unwrap();
     assert!(host.rerank_calls >= 2, "{host:?}");
+}
+
+#[test]
+fn two_concurrent_callers_with_past_sessions_never_hit_busy() {
+    let h = indexed(&[(
+        "glaze.md",
+        "the celadon glaze is kept on the top shelf of the kiln shed\n",
+    )]);
+    h.run(&["transcripts", "on"]);
+    session(
+        &h,
+        "-work",
+        "f0",
+        &turn(
+            "s1",
+            "s1",
+            "/work/kiln",
+            ago(3_600),
+            "where is the celadon glaze kept",
+            "The celadon glaze is kept on the top shelf of the kiln shed.",
+        ),
+    );
+    h.run(&["transcripts", "run"]);
+    let _daemon = Daemon::start_with(&h, &HOST);
+    serving(&h);
+    let runs: Vec<_> = (0..2)
+        .map(|i| {
+            let mut m = Mcp::start_logging(&h, &[(AUDIT, "1")], &format!("mcp{i}.err"));
+            std::thread::spawn(move || {
+                let res = ask(&mut m, "search_my_brain", "where is the celadon glaze kept");
+                (res, m)
+            })
+        })
+        .collect();
+    for run in runs {
+        let ((text, failed), _m) = run.join().unwrap();
+        assert!(!failed, "{text}");
+        assert!(text.contains("path=\"glaze.md\""), "{text}");
+        assert!(text.contains("<session id=\"s1\""), "{text}");
+    }
+    let host = infer::status(&data(&h)).unwrap();
+    assert_eq!(host.busy_rejections, 0, "{host:?}");
+    assert!(host.rerank_calls >= 4, "{host:?}");
 }
 
 #[test]

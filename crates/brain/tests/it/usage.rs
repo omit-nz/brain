@@ -580,6 +580,8 @@ fn daemon_until_sent(h: &Home) -> String {
     let mut d = crate::confined(&crate::built(), h.user.path())
         .args(["--now", &at(TODAY), "daemon"])
         .env("BRAIN_HOME", h.home.path())
+        .env("BRAIN_TEST_EMBEDDER", "1")
+        .env("LL_ORT_DIR", crate::daemon::ort_dir(h))
         .env_remove("ORT_DYLIB_PATH")
         .env_remove("LL_MODELS_DIR")
         .stderr(fs::File::create(&err).unwrap())

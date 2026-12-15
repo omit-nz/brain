@@ -546,7 +546,7 @@ mod tests {
     }
 
     fn post(vault: &Vault, data: &Path, room: &str, author: &str, at: &str, text: &str) {
-        room::post(vault, data, room, author, "", ts(at), text, None).unwrap();
+        room::post(vault, data, room, author, "", ts(at), text, None, None).unwrap();
     }
 
     /// Two asks for ana posted where ana does not read, half an hour after ana last read.

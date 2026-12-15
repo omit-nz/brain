@@ -71,12 +71,21 @@ fn settled(vault: &Vault, p: &Post) -> bool {
             .map_or(true, |t| t.elapsed().map_or(true, |age| age >= SETTLE))
 }
 
-/// Whether a post's title or text holds one of `ignore`, in any case. One that cannot be read is
-/// never passed over.
-fn ignored(p: &Post, ignore: &[String]) -> bool {
+/// What a watch passes over: posts holding one of `ignore`, and, when `kinds` is not empty, posts
+/// of any other kind.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Pass<'a> {
+    pub ignore: &'a [String],
+    pub kinds: &'a [room::Kind],
+}
+
+/// Whether a post's title or text holds one of `pass.ignore`, in any case, or its kind is not one
+/// of `pass.kinds`. One that cannot be read is never passed over.
+fn ignored(p: &Post, pass: Pass) -> bool {
     p.read.as_ref().is_ok_and(|m| {
         let text = format!("{}\n{}", m.title, m.body).to_lowercase();
-        ignore.iter().any(|i| text.contains(&i.to_lowercase()))
+        pass.ignore.iter().any(|i| text.contains(&i.to_lowercase()))
+            || (!pass.kinds.is_empty() && !pass.kinds.contains(&m.effective_kind()))
     })
 }
 
@@ -341,6 +350,8 @@ pub struct Watching<'a> {
     pub peek: bool,
     /// Posts holding one of these are not given.
     pub ignore: &'a [String],
+    /// Posts of any other kind are not given; none given means every kind.
+    pub kinds: &'a [room::Kind],
 }
 
 /// Writes each unseen post `keep` takes to `out` as one line, then again on every change to its
@@ -392,7 +403,10 @@ pub fn watch(
         None,
         Lost::Stop,
         w.once,
-        w.ignore,
+        Pass {
+            ignore: w.ignore,
+            kinds: w.kinds,
+        },
         &format!("watching {} as {}", w.rooms.join(", "), w.reader),
         clock,
         out,
@@ -411,7 +425,7 @@ pub(crate) fn hear(
     also: Option<&Path>,
     lost: Lost,
     once: bool,
-    ignore: &[String],
+    pass: Pass,
     ready: &str,
     clock: &dyn Clock,
     out: &mut impl Write,
@@ -599,7 +613,7 @@ pub(crate) fn hear(
                         .posts
                         .iter()
                         .map(|p| {
-                            let skipped = ignored(p, ignore);
+                            let skipped = ignored(p, pass);
                             let line = (!skipped && !own(p, &f.reader))
                                 .then(|| fence_post(p).replace('\n', "&#10;"));
                             let ask = slips::asked_of(p, &f.reader).filter(|_| !skipped);
@@ -1030,6 +1044,7 @@ mod tests {
             once: false,
             peek: false,
             ignore: &[],
+            kinds: &[],
         };
         watch(vault, data, &watching, &SystemClock, &mut OneLine(false)).unwrap();
     }
