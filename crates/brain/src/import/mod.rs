@@ -58,8 +58,8 @@ pub struct LedgerEntry {
     /// The id of that vault, once it has one on record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault_id: Option<String>,
-    /// The source's path in the folder it was found in, when the copy's path in the vault is not
-    /// it, as under `--into`; unknown for a copy whose path is its source's.
+    /// The source's path in the folder it was found in, which the copy's path in the vault is not
+    /// under `--into`; unknown for a copy made before this was kept, and for a memory copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub src_rel: Option<PathBuf>,
     /// The last pass did not find the source.
