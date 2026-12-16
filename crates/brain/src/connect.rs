@@ -307,11 +307,16 @@ fn claude(command: &mut Command) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brain_platform::fs::{Privacy, write_atomic};
+
+    fn put(dir: &Path, name: &str, text: impl AsRef<[u8]>) {
+        write_atomic(dir, Path::new(name), text.as_ref(), Privacy::Normal).unwrap();
+    }
 
     #[test]
     fn a_cmd_shim_is_found_when_exe_is_not() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("codex.cmd"), "").unwrap();
+        put(dir.path(), "codex.cmd", "");
         let path = std::env::join_paths([dir.path()]).unwrap();
         let found = on_path(OsStr::new("codex"), &path, &["exe", "cmd", "bat"]);
         assert_eq!(found, dir.path().join("codex.cmd").into_os_string());
@@ -320,8 +325,8 @@ mod tests {
     #[test]
     fn exe_wins_over_cmd_in_the_same_folder() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("codex.cmd"), "").unwrap();
-        std::fs::write(dir.path().join("codex.exe"), "").unwrap();
+        put(dir.path(), "codex.cmd", "");
+        put(dir.path(), "codex.exe", "");
         let path = std::env::join_paths([dir.path()]).unwrap();
         let found = on_path(OsStr::new("codex"), &path, &["exe", "cmd", "bat"]);
         assert_eq!(found, dir.path().join("codex.exe").into_os_string());
@@ -330,8 +335,8 @@ mod tests {
     #[test]
     fn the_first_folder_on_path_wins_over_a_later_exe() {
         let (first, later) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        std::fs::write(first.path().join("codex.cmd"), "").unwrap();
-        std::fs::write(later.path().join("codex.exe"), "").unwrap();
+        put(first.path(), "codex.cmd", "");
+        put(later.path(), "codex.exe", "");
         let path = std::env::join_paths([first.path(), later.path()]).unwrap();
         let found = on_path(OsStr::new("codex"), &path, &["exe", "cmd", "bat"]);
         assert_eq!(found, first.path().join("codex.cmd").into_os_string());
@@ -344,11 +349,11 @@ mod tests {
     fn register_runs_a_cmd_shim() {
         let dir = tempfile::tempdir().unwrap();
         let calls = dir.path().join("calls");
-        std::fs::write(
-            dir.path().join("codex.cmd"),
+        put(
+            dir.path(),
+            "codex.cmd",
             format!("@echo %* >> \"{}\"\r\n", calls.display()),
-        )
-        .unwrap();
+        );
         let status = register(dir.path().join("codex"), &[], |add| {
             add.arg("brain");
         })
