@@ -1073,3 +1073,13 @@ fn connect_remove_is_for_codex_only_and_names_the_other_tool() {
         stderr(&out)
     );
 }
+
+#[test]
+fn a_confined_brain_never_sees_the_runners_codex_folder() {
+    let user = tempfile::tempdir().unwrap();
+    let c = super::confined(Path::new("brain"), user.path());
+    assert!(
+        c.get_envs()
+            .any(|(key, value)| key == "CODEX_HOME" && value.is_none())
+    );
+}

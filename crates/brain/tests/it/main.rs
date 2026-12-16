@@ -67,6 +67,8 @@ pub(crate) fn built() -> PathBuf {
 pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
     let mut c = std::process::Command::new(program);
     c.env("HOME", user)
+        // Codex's own folder wins over HOME, so a developer's would take the block a connect writes.
+        .env_remove("CODEX_HOME")
         .env("USERPROFILE", user)
         .env("BRAIN_HOME", user.join("brain-home"))
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
