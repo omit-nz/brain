@@ -84,13 +84,11 @@ function Install-Brain([string]$Version) {
     }
 }
 
-# Puts a folder on the user PATH once, keeping the value as the registry holds it (%VAR% entries
-# stay unexpanded); SetEnvironmentVariable tells Explorer and new windows of the change, and this
-# window gets it too.
+# Puts a folder on the user PATH once. SetEnvironmentVariable tells Explorer and new windows of the
+# change but stores a plain string, so the entries are read expanded: a %VAR% kept raw would reach
+# programs unexpanded. This window gets the folder too.
 function Add-UserPath($Dir) {
-    $key = Get-Item 'HKCU:\Environment'
-    $user = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
-    $entries = @($user -split ';' | Where-Object { $_ })
+    $entries = @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ })
     if (($entries | ForEach-Object { $_.TrimEnd('\') }) -notcontains $Dir.TrimEnd('\')) {
         [Environment]::SetEnvironmentVariable('Path', ((@($entries) + $Dir) -join ';'), 'User')
     }

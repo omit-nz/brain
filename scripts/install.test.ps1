@@ -57,8 +57,9 @@ try {
     Check 'the installed brain runs' ((& "$dest\brain.exe" --version) -match [regex]::Escape($version))
     Check 'the folder is on the user PATH' (((Get-UserPath) -split ';') -contains $dest)
 
-    # A %VAR% entry the user already has stays unexpanded in the registry.
-    Check 'an existing %VAR% PATH entry is kept unexpanded' ((Get-UserPath) -match [regex]::Escape('%SystemRoot%'))
+    # A %VAR% entry the user already has is written back expanded, so programs get a real path.
+    Check 'an existing %VAR% PATH entry is stored expanded' (((Get-UserPath) -split ';') -contains "$env:SystemRoot\brain-test-entry")
+    Check 'no %VAR% is left in the stored PATH' ((Get-UserPath) -notmatch '%')
 
     # A second install swaps over the first: a marker in the old folder must be gone.
     Set-Content "$dest\old-install-marker" 'old'
