@@ -118,6 +118,9 @@ try {
         Check "a version that is not a release is refused: '$($bad.Trim())'" ($err -match 'not a release version')
     }
 
+    Check 'a brain.exe Windows cannot start is not called unsigned' ((Get-VerifyFailure $name -1073741515) -match 'Visual C\+\+ runtime')
+    Check 'any other failure names its exit code' ((Get-VerifyFailure $name 1) -match 'exit code 1')
+
     # The form docs/install.md gives, from the file as GitHub serves it.
     $env:BRAIN_HOME = Join-Path $box 'home-docs'
     & ([scriptblock]::Create((Get-Content -Raw "$PSScriptRoot\install.ps1"))) $version | Out-Null

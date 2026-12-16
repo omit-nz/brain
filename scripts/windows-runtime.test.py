@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Tests for windows-runtime.py over made-up PE files that hold an import table and no code."""
+
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SCRIPT = Path(__file__).with_name("windows-runtime.py")
+RUNTIME = ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+
+
+def pe(*needs):
+    # One section at address 0x1000 and file offset 0x200: the import table, then its names.
+    table = bytearray(20 * (len(needs) + 1))
+    names = bytearray()
+    for i, need in enumerate(needs):
+        struct.pack_into("<I", table, 20 * i + 12, 0x1000 + len(table) + len(names))
+        names += need.encode() + b"\0"
+    body = bytes(table + names)
+    head = bytearray(0x200)
+    struct.pack_into("<I", head, 0x3C, 0x40)
+    head[0x40:0x44] = b"PE\0\0"
+    struct.pack_into("<H12xH", head, 0x46, 1, 240)
+    struct.pack_into("<H", head, 0x58, 0x20B)
+    struct.pack_into("<I", head, 0x58 + 112 + 8, 0x1000)
+    struct.pack_into("<IIII", head, 0x58 + 240 + 8, len(body), 0x1000, len(body), 0x200)
+    return bytes(head) + body
+
+
+def run(exe_needs, library_needs, redist=RUNTIME):
+    with tempfile.TemporaryDirectory() as box:
+        folder, source = Path(box, "brain"), Path(box, "redist")
+        (folder / "lib").mkdir(parents=True)
+        source.mkdir()
+        (folder / "brain.exe").write_bytes(pe(*exe_needs))
+        (folder / "lib" / "onnxruntime.dll").write_bytes(pe(*library_needs))
+        for name in redist:
+            (source / name).write_bytes(pe("KERNEL32.dll"))
+        done = subprocess.run(
+            [sys.executable, "-I", SCRIPT, folder, source], capture_output=True, text=True
+        )
+        return done, {p.name for p in folder.glob("*.dll")}
+
+
+def check(label, ok):
+    print(("ok   " if ok else "FAIL ") + label)
+    return ok
+
+
+done, beside = run(["KERNEL32.dll", "VCRUNTIME140.dll"], ["MSVCP140.dll", "VCRUNTIME140_1.dll"])
+passed = [
+    check("a folder whose runtime imports are all met passes", done.returncode == 0),
+    check("the runtime lands beside brain.exe", beside == set(RUNTIME)),
+]
+done, _ = run(["VCRUNTIME140.dll"], ["VCOMP140.DLL"])
+passed.append(check("a library's unmet runtime import is refused", "VCOMP140.DLL" in done.stderr))
+done, _ = run(["concrt140.dll"], [])
+passed.append(check("an unmet import of brain.exe is refused", "concrt140.dll" in done.stderr))
+done, _ = run([], [], redist=RUNTIME[:3])
+passed.append(check("a runtime folder short a file is refused", "has no vcruntime140_1.dll" in done.stderr))
+sys.exit(0 if all(passed) else 1)
