@@ -132,7 +132,8 @@ pub fn disconnect() -> anyhow::Result<()> {
         return Ok(());
     };
     if text.is_empty() && !linked {
-        std::fs::remove_file(&file).with_context(|| format!("removing {}", file.display()))?;
+        brain_platform::fs::remove_any(&file)
+            .with_context(|| format!("removing {}", file.display()))?;
     } else {
         write_atomic(
             &home,
