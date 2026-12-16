@@ -1069,6 +1069,63 @@ fn connect_codex_remove_takes_out_only_the_block() {
 }
 
 #[test]
+fn connect_codex_writes_through_a_linked_agents_md() {
+    let h = Home::new();
+    install(&h);
+    let tool = stub("codex");
+    let home = tempfile::tempdir().unwrap();
+    let real = home.path().join("dotfiles/AGENTS.md");
+    fs::create_dir_all(real.parent().unwrap()).unwrap();
+    fs::write(&real, "Mine.\n").unwrap();
+    let link = home.path().join(".codex/AGENTS.md");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let run = |more: &[&str]| connect_to(&h, tool.path(), home.path(), "codex", more);
+    let out = run(&[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(fs::read_to_string(&real).unwrap().contains("brain:begin"));
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(run(&["--remove"]).status.success());
+    assert_eq!(fs::read_to_string(&real).unwrap(), "Mine.\n");
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[test]
+fn connect_codex_names_the_file_when_the_block_cannot_be_added_and_remove_refuses_it_too() {
+    let h = Home::new();
+    install(&h);
+    let tool = stub("codex");
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join(".codex/AGENTS.md");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let broken = "<!-- brain:end -->\nthen\n<!-- brain:begin -->\n";
+    fs::write(&file, broken).unwrap();
+    let out = connect_to(&h, tool.path(), home.path(), "codex", &[]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("instructions are not added"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(stderr(&out).contains("AGENTS.md"), "{}", stderr(&out));
+    let calls = fs::read_to_string(tool.path().join("calls")).unwrap();
+    assert!(calls.contains("mcp add brain"), "{calls}");
+    let out = connect_to(&h, tool.path(), home.path(), "codex", &["--remove"]);
+    assert!(!out.status.success());
+    assert_eq!(fs::read_to_string(&file).unwrap(), broken);
+}
+
+#[test]
 fn connect_codex_leaves_an_agents_md_with_broken_markers_alone() {
     let h = Home::new();
     install(&h);

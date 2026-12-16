@@ -30,13 +30,35 @@ fn home() -> anyhow::Result<PathBuf> {
     }
 }
 
-/// Where the block is in `text`: from its begin marker to the end of its end marker. An end marker
-/// before the begin marker, or a lone marker, is a file brain cannot tell its own lines in.
+/// The folder and file to write: AGENTS.md as the person's dotfiles may link it, so a link is
+/// followed to the file it names and that file is written in place.
+fn located() -> anyhow::Result<(PathBuf, PathBuf)> {
+    let file = home()?.join("AGENTS.md");
+    let file = std::fs::canonicalize(&file).unwrap_or(file);
+    let home = file
+        .parent()
+        .context("AGENTS.md has no folder")?
+        .to_path_buf();
+    Ok((home, file))
+}
+
+/// Where the block is in `text`: from its begin marker line to the end of its end marker line. A
+/// marker counts only as a whole line, so the person's own prose naming one is just prose. One
+/// begin and one end, in that order, or it is a file brain cannot tell its own lines in.
 fn span(text: &str) -> anyhow::Result<Option<Range<usize>>> {
-    match (text.find(BEGIN), text.find(END)) {
-        (None, None) => Ok(None),
-        (Some(b), Some(e)) if b < e => Ok(Some(b..e + END.len())),
-        _ => anyhow::bail!("its brain markers are not a pair, so brain left it alone"),
+    let (mut begins, mut ends, mut at) = (vec![], vec![], 0);
+    for line in text.split_inclusive('\n') {
+        match line.trim() {
+            BEGIN => begins.push(at),
+            END => ends.push(at + line.trim_end().len()),
+            _ => {}
+        }
+        at += line.len();
+    }
+    match (&begins[..], &ends[..]) {
+        ([], []) => Ok(None),
+        ([b], [e]) if b < e => Ok(Some(*b..*e)),
+        _ => anyhow::bail!("its brain markers are not one pair, so brain left it alone"),
     }
 }
 
@@ -45,21 +67,26 @@ fn put(text: &str) -> anyhow::Result<String> {
     Ok(match span(text)? {
         Some(at) => format!("{}{BLOCK}{}", &text[..at.start], &text[at.end..]),
         None if text.trim().is_empty() => format!("{BLOCK}\n"),
-        None => format!("{}\n\n{BLOCK}\n", text.trim_end()),
+        None => format!("{}\n\n{BLOCK}\n", text.trim_end_matches(['\n', '\r'])),
     })
 }
 
-/// `text` without the block; `None` when it holds none.
+/// `text` without the block; `None` when it holds none. Only the blank lines around it go.
 fn take(text: &str) -> anyhow::Result<Option<String>> {
     let Some(at) = span(text)? else {
         return Ok(None);
     };
-    let (before, after) = (text[..at.start].trim_end(), text[at.end..].trim());
-    Ok(Some(match (before.is_empty(), after.is_empty()) {
+    let nl = ['\n', '\r'];
+    let (before, after) = (
+        text[..at.start].trim_end_matches(nl),
+        text[at.end..].trim_start_matches(nl),
+    );
+    let (before_blank, after_blank) = (before.trim().is_empty(), after.trim().is_empty());
+    Ok(Some(match (before_blank, after_blank) {
         (true, true) => String::new(),
         (false, true) => format!("{before}\n"),
-        (true, false) => format!("{after}\n"),
-        (false, false) => format!("{before}\n\n{after}\n"),
+        (true, false) => after.to_string(),
+        (false, false) => format!("{before}\n\n{after}"),
     }))
 }
 
@@ -73,7 +100,7 @@ fn read(file: &std::path::Path) -> anyhow::Result<String> {
 
 /// Writes the block into Codex's AGENTS.md, and says so.
 pub fn connect() -> anyhow::Result<()> {
-    let (home, file) = (home()?, home()?.join("AGENTS.md"));
+    let (home, file) = located()?;
     let text = put(&read(&file)?).with_context(|| file.display().to_string())?;
     if !is_folder(&home) {
         create_dir_private(&home)?;
@@ -94,7 +121,7 @@ pub fn connect() -> anyhow::Result<()> {
 
 /// Takes the block out of Codex's AGENTS.md, and the file too when nothing else was in it.
 pub fn disconnect() -> anyhow::Result<()> {
-    let (home, file) = (home()?, home()?.join("AGENTS.md"));
+    let (home, file) = located()?;
     let Some(text) = take(&read(&file)?).with_context(|| file.display().to_string())? else {
         println!("{} holds no brain instructions.", file.display());
         return Ok(());
@@ -159,6 +186,30 @@ mod tests {
     #[test]
     fn take_of_a_file_without_the_block_is_none() {
         assert_eq!(take("just mine\n").unwrap(), None);
+    }
+
+    #[test]
+    fn prose_naming_a_marker_is_not_a_marker() {
+        let mine = format!("Do not edit the `{BEGIN}` line.\nKeep it.\n");
+        let out = put(&mine).unwrap();
+        assert!(out.starts_with(&mine), "{out}");
+        assert_eq!(take(&out).unwrap().as_deref(), Some(mine.as_str()));
+    }
+
+    #[test]
+    fn two_blocks_are_refused_not_half_handled() {
+        let two = format!("{BLOCK}\nmiddle\n{BLOCK}\n");
+        assert!(put(&two).is_err());
+        assert!(take(&two).is_err());
+    }
+
+    #[test]
+    fn take_keeps_the_indent_of_the_line_after_the_block() {
+        let text = format!("above\n\n{BLOCK}\n\n    indented code\n");
+        assert_eq!(
+            take(&text).unwrap().as_deref(),
+            Some("above\n\n    indented code\n")
+        );
     }
 
     #[test]
