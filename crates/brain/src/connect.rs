@@ -8,7 +8,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use anyhow::Context;
 use brain::update;
 use brain_platform::dirs::Dirs;
-use brain_platform::service;
+use brain_platform::{process, service};
 
 use crate::config::Config;
 use crate::plugin;
@@ -94,7 +94,7 @@ fn register(
     name: Option<&str>,
 ) -> std::io::Result<ExitStatus> {
     let mcp = |verb| {
-        let mut command = Command::new(program);
+        let mut command = process::tool(program);
         command.args(["mcp", verb]).args(scope).arg("brain");
         command
     };
@@ -142,14 +142,14 @@ fn hooks(dirs: &Dirs, exe: &Path) -> anyhow::Result<()> {
         exe.display()
     );
     let folder = plugin::write(dirs, exe)?;
-    let _ = Command::new("claude")
+    let _ = process::tool("claude")
         .args(["plugin", "marketplace", "remove", "brain"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
     let add = ["plugin", "marketplace", "add"];
-    claude(Command::new("claude").args(add).arg(folder))?;
-    claude(Command::new("claude").args(["plugin", "install", "brain@brain"]))
+    claude(process::tool("claude").args(add).arg(folder))?;
+    claude(process::tool("claude").args(["plugin", "install", "brain@brain"]))
 }
 
 fn claude(command: &mut Command) -> anyhow::Result<()> {
