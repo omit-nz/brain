@@ -8,6 +8,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+pub(crate) use brain_note::SLIP_OF;
 use brain_note::{COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Vault, rel_key, text_of};
 use brain_platform::fs::{
     Lock, Privacy, create_dir_private, create_new, is_folder, is_link, write_atomic,
@@ -33,7 +34,6 @@ pub const PAGE: usize = 50;
 /// The frontmatter keys of a slip brain posts: the ask's id, and who was not shown it.
 /// For a copy: the room its original was posted in.
 pub(crate) const POSTED_IN: &str = "posted_in";
-pub(crate) const SLIP_OF: &str = "slip_of";
 pub(crate) const OWES: &str = "owes";
 
 /// What a post is for, so a watch can pass over the routine ones. A post with none, or one this
