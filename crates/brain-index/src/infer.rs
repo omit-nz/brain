@@ -771,6 +771,18 @@ impl Reranker for InferClient {
     fn fingerprint(&self) -> &str {
         RERANK_MODEL_FINGERPRINT
     }
+
+    /// What the host scores on, asked of it now. A reranker loaded here is on the CPU.
+    fn backend(&self) -> String {
+        status(&self.data_dir)
+            .filter(|host| {
+                !self.local_only.load(Ordering::SeqCst)
+                    && host.rerank_model == RERANK_MODEL_FINGERPRINT
+            })
+            .map(|host| host.rerank_backend)
+            .filter(|backend| !backend.is_empty())
+            .unwrap_or_else(|| "cpu".into())
+    }
 }
 
 #[cfg(test)]

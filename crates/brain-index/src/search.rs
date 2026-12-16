@@ -376,7 +376,7 @@ impl PartialEq for Nearer {
 
 impl Eq for Nearer {}
 
-/// How long each stage of a search took, printed as one line to stderr when
+/// How long each stage of a search took and what reranked it, printed as one line to stderr when
 /// `BRAIN_SEARCH_TIMERS` is 1. A search for the latest judges twice, so its stages from `fts` to
 /// `rerank` appear twice.
 struct Stages {
@@ -407,15 +407,23 @@ impl Stages {
         }
     }
 
-    fn print(&self) {
+    /// `scored` is the reranker that judged the search, asked what it runs on only when the line
+    /// is printed: a host is asked over its socket.
+    fn print(&self, scored: Option<&dyn Reranker>) {
         if self.on {
+            let total = self.began.elapsed().as_secs_f64() * 1e3;
+            let backend = scored.map(Reranker::backend);
             eprintln!(
-                "brain.search.ms{} total={:.3}",
-                self.line.borrow(),
-                self.began.elapsed().as_secs_f64() * 1e3
+                "{}",
+                timers_line(&self.line.borrow(), total, backend.as_deref())
             );
         }
     }
+}
+
+fn timers_line(stages: &str, total: f64, backend: Option<&str>) -> String {
+    let scored = backend.map_or(String::new(), |b| format!(" rerank_backend={b}"));
+    format!("brain.search.ms{stages} total={total:.3}{scored}")
 }
 
 /// How many fused candidates the kinds filter and the limit choose from.
@@ -540,7 +548,7 @@ impl Index {
         one_post_per_room(shown);
         self.mark_overtaken(shown, q)?;
         stages.mark("overtaken");
-        stages.print();
+        stages.print(reranker.filter(|_| found.reranked));
         shown.truncate(q.limit);
         Ok(found)
     }
@@ -1189,5 +1197,21 @@ mod tests {
         let fused: HashMap<String, f64> = (0..40).map(|i| (format!("n{i:02}.md"), 0.5)).collect();
         let kept: Vec<String> = best(fused, 3).into_iter().map(|(p, _)| p).collect();
         assert_eq!(kept, ["n00.md", "n01.md", "n02.md"]);
+    }
+}
+
+#[cfg(test)]
+mod timer_tests {
+    #[test]
+    fn the_timers_line_names_what_scored_when_something_did() {
+        let line = |backend| super::timers_line(" fts=1.000 rerank=2.000", 3.5, backend);
+        assert_eq!(
+            line(Some("directml-gpu(b1)")),
+            "brain.search.ms fts=1.000 rerank=2.000 total=3.500 rerank_backend=directml-gpu(b1)"
+        );
+        assert_eq!(
+            line(None),
+            "brain.search.ms fts=1.000 rerank=2.000 total=3.500"
+        );
     }
 }
