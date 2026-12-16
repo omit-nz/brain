@@ -74,7 +74,7 @@ try {
     # the old install in place.
     $holder = Start-Process "$env:SystemRoot\System32\ping.exe" -ArgumentList '-n', '30', '127.0.0.1' -WorkingDirectory $dest -PassThru -WindowStyle Hidden
     try { $err = Run $box $home1 } finally { Stop-Process -Id $holder.Id -Force; $holder.WaitForExit() }
-    Check 'an install the swap cannot replace fails' ($null -ne $err)
+    Check 'an install the swap cannot replace fails and says to close brain' ($err -match 'close brain')
     Check 'a failed swap keeps the old install' (Test-Path "$dest\brain.exe")
     Check 'a failed swap leaves no staging folder' (@(Get-ChildItem (Split-Path $dest) -Filter '.brain-new-*').Count -eq 0)
 

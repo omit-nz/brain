@@ -8,6 +8,7 @@
 # user PATH. docs/release.md says what this first install trusts. Runs in Windows PowerShell 5.1
 # and PowerShell 7.
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $repo = 'omit-nz/brain'
 
@@ -58,14 +59,18 @@ function Install-Brain([string]$Version) {
         New-Item -ItemType Directory -Force -Path $parent | Out-Null
         $stage = Join-Path $parent (".brain-new-" + [guid]::NewGuid())
         New-Item -ItemType Directory -Path $stage | Out-Null
-        Copy-Item -Recurse $new "$stage\brain"
-        if (Test-Path $dest) { Move-Item $dest "$stage\old" }
+        Copy-Item -LiteralPath $new -Destination "$stage\brain" -Recurse
+        if (Test-Path -LiteralPath $dest) {
+            try { Move-Item -LiteralPath $dest -Destination "$stage\old" } catch {
+                throw "could not replace the old install; close brain and any window open in $dest, then run this again: $_"
+            }
+        }
         try {
-            Move-Item "$stage\brain" $dest
+            Move-Item -LiteralPath "$stage\brain" -Destination $dest
         } catch {
             $why = $_
-            if (Test-Path "$stage\old") {
-                try { Move-Item "$stage\old" $dest } catch {
+            if (Test-Path -LiteralPath "$stage\old") {
+                try { Move-Item -LiteralPath "$stage\old" -Destination $dest } catch {
                     $kept = $stage
                     $stage = $null
                     throw "the swap failed; the old install is at $kept\old, rename it to $dest"
