@@ -328,6 +328,40 @@ mod tests {
     }
 
     #[test]
+    fn the_first_folder_on_path_wins_over_a_later_exe() {
+        let (first, later) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(first.path().join("codex.cmd"), "").unwrap();
+        std::fs::write(later.path().join("codex.exe"), "").unwrap();
+        let path = std::env::join_paths([first.path(), later.path()]).unwrap();
+        let found = on_path(OsStr::new("codex"), &path, &["exe", "cmd", "bat"]);
+        assert_eq!(found, first.path().join("codex.cmd").into_os_string());
+    }
+
+    /// `register` runs an npm shim: Rust alone looks for `codex.exe`, so this fails if `register`
+    /// spawns the bare name. The program is a full path, which `on_path` keeps whole.
+    #[cfg(windows)]
+    #[test]
+    fn register_runs_a_cmd_shim() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = dir.path().join("calls");
+        std::fs::write(
+            dir.path().join("codex.cmd"),
+            format!("@echo %* >> \"{}\"\r\n", calls.display()),
+        )
+        .unwrap();
+        let status = register(dir.path().join("codex"), &[], |add| {
+            add.arg("brain");
+        })
+        .unwrap();
+        assert!(status.success());
+        let said = std::fs::read_to_string(calls).unwrap();
+        assert!(
+            said.contains("mcp remove brain") && said.contains("mcp add brain"),
+            "{said}"
+        );
+    }
+
+    #[test]
     fn a_tool_that_is_not_there_stays_its_own_name() {
         let dir = tempfile::tempdir().unwrap();
         let path = std::env::join_paths([dir.path()]).unwrap();
