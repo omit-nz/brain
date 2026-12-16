@@ -1,6 +1,6 @@
 //! `brain connect`: registers the installed brain as an AI tool's MCP server, and for Claude Code
 //! its hooks as a plugin, through that tool's own commands, so brain never edits another app's
-//! settings or instructions.
+//! settings. The one file it writes in another app's folder is Codex's AGENTS.md, a marked block.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -45,7 +45,7 @@ pub fn claude_code(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyh
     Ok(())
 }
 
-/// `brain connect codex`: the MCP server only. Codex runs no session start hook, so its first
+/// `brain connect codex`: the MCP server, and brain's block in Codex's AGENTS.md. Codex runs no session start hook, so its first
 /// call of the server is given what a session starts with.
 pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Result<()> {
     let exe = prepare(dirs, name, indexes)?;
@@ -62,6 +62,9 @@ pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Re
         status.success(),
         "codex mcp add failed ({status}); brain is not connected to Codex now, so run brain connect codex again"
     );
+    crate::codex_agents::connect().context(
+        "Codex can search your brain, but its instructions are not added; once the cause that follows is put right, run brain connect codex again",
+    )?;
     println!("Codex can now search your brain; start a new session.");
     Ok(())
 }

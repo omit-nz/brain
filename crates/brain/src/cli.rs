@@ -200,7 +200,7 @@ enum Command {
         /// named before are replaced, and kept when none is named.
         #[arg(long = "index")]
         indexes: Vec<PathBuf>,
-        /// Take brain out of the tool again (Antigravity only).
+        /// Take brain out of the tool again (Antigravity, or Codex's AGENTS.md block only).
         #[arg(long)]
         remove: bool,
     },
@@ -772,11 +772,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             remove,
         } => {
             if remove {
-                anyhow::ensure!(
-                    matches!(tool, ConnectTool::Antigravity),
-                    "--remove is supported only for antigravity"
-                );
-                return connect::disconnect_antigravity(dirs);
+                return match tool {
+                    ConnectTool::Antigravity => connect::disconnect_antigravity(dirs),
+                    ConnectTool::Codex => crate::codex_agents::disconnect(),
+                    _ => anyhow::bail!("--remove is supported only for antigravity and codex"),
+                };
             }
             let (name, indexes) = (name.as_deref(), &indexes[..]);
             match tool {
