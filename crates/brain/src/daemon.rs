@@ -989,7 +989,7 @@ fn take_queued(rx: &Receiver<DebounceEventResult>, events: &mut Vec<DebounceEven
     }
 }
 
-/// Raised when the daemon's loop ends, so the thread that loads Core ML starts nothing more.
+/// Raised when the daemon's loop ends, so the thread that loads the GPU reranker starts nothing more.
 #[derive(Default)]
 struct StopOnDrop(Arc<AtomicBool>);
 
@@ -1389,7 +1389,7 @@ mod tests {
         assert!(flag.load(Ordering::SeqCst));
     }
 
-    /// Core ML's folder is named only where the computer has Core ML and nothing keeps the pool:
+    /// A GPU's folder is named only where the build has a way to it and nothing keeps the pool:
     /// not under a test build, not on `cpu` from the environment or the config.
     #[test]
     fn a_gpu_is_tried_only_where_there_is_a_way_to_one_and_nothing_switches_it_off() {
