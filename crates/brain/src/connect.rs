@@ -2,14 +2,13 @@
 //! its hooks as a plugin, through that tool's own commands, so brain never edits another app's
 //! settings or instructions.
 
-use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
 use anyhow::Context;
 use brain::update;
 use brain_platform::dirs::Dirs;
-use brain_platform::service;
+use brain_platform::{process, service};
 
 use crate::config::Config;
 use crate::plugin;
@@ -208,7 +207,7 @@ fn register(
     entry: impl FnOnce(&mut Command),
 ) -> std::io::Result<ExitStatus> {
     let mcp = |verb| {
-        let mut command = tool(program.as_ref());
+        let mut command = process::tool(program.as_ref());
         command.args(["mcp", verb]).args(scope);
         command
     };
@@ -220,34 +219,6 @@ fn register(
     let mut add = mcp("add");
     entry(&mut add);
     add.status()
-}
-
-/// A command for an AI tool found on PATH. Rust looks for `name.exe` alone on Windows, so a tool
-/// npm installs as `name.cmd` (Codex, Gemini CLI) is found here.
-fn tool(program: impl AsRef<OsStr>) -> Command {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let exts: &[&str] = if cfg!(windows) {
-        &["exe", "cmd", "bat"]
-    } else {
-        &[]
-    };
-    Command::new(on_path(program.as_ref(), &path, exts))
-}
-
-/// The first `program.<ext>` in a folder of `path`, trying `exts` in order, or `program` as given.
-fn on_path(program: &OsStr, path: &OsStr, exts: &[&str]) -> OsString {
-    for dir in std::env::split_paths(path) {
-        for ext in exts {
-            let mut name = program.to_os_string();
-            name.push(".");
-            name.push(ext);
-            let found = dir.join(name);
-            if found.is_file() {
-                return found.into_os_string();
-            }
-        }
-    }
-    program.to_os_string()
 }
 
 /// The arguments the installed brain serves with.
@@ -288,91 +259,18 @@ fn hooks(dirs: &Dirs, exe: &Path) -> anyhow::Result<()> {
         exe.display()
     );
     let folder = plugin::write(dirs, exe)?;
-    let _ = tool("claude")
+    let _ = process::tool("claude")
         .args(["plugin", "marketplace", "remove", "brain"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
     let add = ["plugin", "marketplace", "add"];
-    claude(tool("claude").args(add).arg(folder))?;
-    claude(tool("claude").args(["plugin", "install", "brain@brain"]))
+    claude(process::tool("claude").args(add).arg(folder))?;
+    claude(process::tool("claude").args(["plugin", "install", "brain@brain"]))
 }
 
 fn claude(command: &mut Command) -> anyhow::Result<()> {
     let status = command.status().context("running claude")?;
     anyhow::ensure!(status.success(), "claude plugin failed ({status})");
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use brain_platform::fs::{Privacy, write_atomic};
-
-    fn put(dir: &Path, name: &str, text: impl AsRef<[u8]>) {
-        write_atomic(dir, Path::new(name), text.as_ref(), Privacy::Normal).unwrap();
-    }
-
-    #[test]
-    fn a_cmd_shim_is_found_when_exe_is_not() {
-        let dir = tempfile::tempdir().unwrap();
-        put(dir.path(), "codex.cmd", "");
-        let path = std::env::join_paths([dir.path()]).unwrap();
-        let found = on_path(OsStr::new("codex"), &path, &["exe", "cmd", "bat"]);
-        assert_eq!(found, dir.path().join("codex.cmd").into_os_string());
-    }
-
-    #[test]
-    fn exe_wins_over_cmd_in_the_same_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        put(dir.path(), "codex.cmd", "");
-        put(dir.path(), "codex.exe", "");
-        let path = std::env::join_paths([dir.path()]).unwrap();
-        let found = on_path(OsStr::new("codex"), &path, &["exe", "cmd", "bat"]);
-        assert_eq!(found, dir.path().join("codex.exe").into_os_string());
-    }
-
-    #[test]
-    fn the_first_folder_on_path_wins_over_a_later_exe() {
-        let (first, later) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        put(first.path(), "codex.cmd", "");
-        put(later.path(), "codex.exe", "");
-        let path = std::env::join_paths([first.path(), later.path()]).unwrap();
-        let found = on_path(OsStr::new("codex"), &path, &["exe", "cmd", "bat"]);
-        assert_eq!(found, first.path().join("codex.cmd").into_os_string());
-    }
-
-    /// `register` runs an npm shim: Rust alone looks for `codex.exe`, so this fails if `register`
-    /// spawns the bare name. The program is a full path, which `on_path` keeps whole.
-    #[cfg(windows)]
-    #[test]
-    fn register_runs_a_cmd_shim() {
-        let dir = tempfile::tempdir().unwrap();
-        let calls = dir.path().join("calls");
-        put(
-            dir.path(),
-            "codex.cmd",
-            format!("@echo %* >> \"{}\"\r\n", calls.display()),
-        );
-        let status = register(dir.path().join("codex"), &[], |add| {
-            add.arg("brain");
-        })
-        .unwrap();
-        assert!(status.success());
-        let said = std::fs::read_to_string(calls).unwrap();
-        assert!(
-            said.contains("mcp remove brain") && said.contains("mcp add brain"),
-            "{said}"
-        );
-    }
-
-    #[test]
-    fn a_tool_that_is_not_there_stays_its_own_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = std::env::join_paths([dir.path()]).unwrap();
-        assert_eq!(
-            on_path(OsStr::new("codex"), &path, &["exe", "cmd"]),
-            OsString::from("codex")
-        );
-    }
 }
