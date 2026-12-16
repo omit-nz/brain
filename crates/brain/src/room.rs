@@ -150,7 +150,7 @@ pub fn post(
         .then(|| asks::Readers::load(vault, data))
         .transpose()?;
     for name in &names {
-        // An open asker hears the answer wherever it last read, and is never refused.
+        // An open asker hears the answer in its own lane room, and is never refused.
         if let Some((_, home)) = askers.iter().find(|(asker, _)| asker == name) {
             if !homes.contains(home) {
                 homes.push(home.clone());
@@ -226,7 +226,7 @@ fn lane_room(name: &str) -> String {
 
 /// Who asked `author` something in the last `asks::LIVE`, when `room` is `author`'s own lane room:
 /// each other author of an original post there whose first line, after an optional `H:MM` or
-/// `HH:MM`, is an ask for `author`; with the room each reads, when that room exists. A reply goes
+/// `HH:MM`, is an ask for `author`; with that asker's own lane room, when it exists. A reply goes
 /// there whether or not the asker has read this room since, and with no answered state to track a
 /// later post by `author` goes there too.
 fn open_askers(
@@ -252,11 +252,17 @@ fn open_askers(
             (1..=2).contains(&h.len())
                 && m.len() == 2
                 && h.bytes().chain(m.bytes()).all(|b| b.is_ascii_digit())
+                && h.parse::<u8>().is_ok_and(|h| h <= 23)
+                && m.parse::<u8>().is_ok_and(|m| m <= 59)
         });
         let ask = if timed { rest.trim_start() } else { line };
         let home = lane_room(&asker);
         if message.copy_of.is_none()
+            && message.slip_of.is_none()
             && asker != author
+            && home != room
+            && check_room(&home).is_ok()
+            && refuse_link(vault, &folder(&home)).is_ok()
             && asks::addressees(ask, me).contains(&author)
             && vault.root.join(folder(&home)).is_dir()
             && !askers.iter().any(|(a, _)| *a == asker)

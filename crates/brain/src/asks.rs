@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn a_time_in_front_of_an_ask_is_no_address() {
-        assert!(addressees("19:21 For neon-monorepo: x", "riley").is_empty());
+        assert!(addressees("19:21 For bo: x", "riley").is_empty());
     }
 
     #[test]
