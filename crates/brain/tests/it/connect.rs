@@ -1099,6 +1099,17 @@ fn connect_codex_writes_through_a_linked_agents_md() {
             .file_type()
             .is_symlink()
     );
+    // A linked file that held only the block is emptied; the link still reaches its target.
+    fs::write(&real, "").unwrap();
+    assert!(run(&[]).status.success());
+    assert!(run(&["--remove"]).status.success());
+    assert_eq!(fs::read_to_string(&real).unwrap(), "");
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
 }
 
 #[test]

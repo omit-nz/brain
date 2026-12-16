@@ -36,7 +36,7 @@ fn located() -> anyhow::Result<(PathBuf, PathBuf, bool)> {
     let file = home()?.join("AGENTS.md");
     let linked = is_link(&file);
     let file = if linked {
-        std::fs::canonicalize(&file)?
+        std::fs::canonicalize(&file).with_context(|| format!("following {}", file.display()))?
     } else {
         file
     };
