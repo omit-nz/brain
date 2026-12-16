@@ -1825,7 +1825,7 @@ mod folder_search_tests {
             .unwrap();
         }
         let sessions = Sessions {
-            truth: Connection::open_in_memory().unwrap(),
+            truth: crate::db::open_memory().unwrap(),
             conn,
             data: dir.path().to_path_buf(),
             now: Timestamp::UNIX_EPOCH,
