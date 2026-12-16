@@ -186,16 +186,39 @@ const TOKENIZE: &str = "porter unicode61 remove_diacritics 1";
 
 /// Whether the FTS expression `every` matches this note, as the index would match it.
 fn holds_alone(every: &str, title: &str, body: &str) -> anyhow::Result<bool> {
-    let alone = crate::db::open_memory()?;
-    alone.execute_batch(&format!(
-        "CREATE VIRTUAL TABLE note USING fts5(title, body, tokenize = '{TOKENIZE}')"
-    ))?;
-    alone.execute("INSERT INTO note VALUES (?1, ?2)", [title, body])?;
-    Ok(alone.query_row(
-        "SELECT count(*) > 0 FROM note WHERE note MATCH ?1",
-        [every],
-        |r| r.get(0),
-    )?)
+    Held::new_note(title, body)?.matches(every)
+}
+
+#[cfg(test)]
+thread_local!(pub(crate) static BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+/// One text held in a table of its own, asked again and again whether it holds some words as the
+/// index reads words.
+pub(crate) struct Held(rusqlite::Connection);
+
+impl Held {
+    pub(crate) fn new(body: &str) -> anyhow::Result<Held> {
+        Held::new_note("", body)
+    }
+
+    fn new_note(title: &str, body: &str) -> anyhow::Result<Held> {
+        #[cfg(test)]
+        BUILT.with(|n| n.set(n.get() + 1));
+        let alone = crate::db::open_memory()?;
+        alone.execute_batch(&format!(
+            "CREATE VIRTUAL TABLE note USING fts5(title, body, tokenize = '{TOKENIZE}')"
+        ))?;
+        alone.execute("INSERT INTO note VALUES (?1, ?2)", [title, body])?;
+        Ok(Held(alone))
+    }
+
+    pub(crate) fn matches(&self, every: &str) -> anyhow::Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT count(*) > 0 FROM note WHERE note MATCH ?1",
+            [every],
+            |r| r.get(0),
+        )?)
+    }
 }
 
 #[cfg(test)]
