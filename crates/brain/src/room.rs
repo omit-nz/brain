@@ -144,11 +144,19 @@ pub fn post(
     check_name(author)?;
     let mut homes: Vec<String> = Vec::new();
     let names = asks::addressees(text, me);
+    let askers = open_askers(vault, room, author, me, now);
     // Read once a post, not once an addressee; a post with none reads nothing.
     let readers = (!names.is_empty())
         .then(|| asks::Readers::load(vault, data))
         .transpose()?;
     for name in &names {
+        // An open asker hears the answer in its own lane room, and is never refused.
+        if let Some((_, home)) = askers.iter().find(|(asker, _)| asker == name) {
+            if !homes.contains(home) {
+                homes.push(home.clone());
+            }
+            continue;
+        }
         let readings = readers
             .as_ref()
             .map(|r| r.of(data, name))
@@ -173,6 +181,14 @@ pub fn post(
         }
         if !homes.contains(&readings[0].room) {
             homes.push(readings[0].room.clone());
+        }
+    }
+    // A post that names nobody still answers whoever asked its author, in its author's own room.
+    if names.is_empty() {
+        for (_, home) in askers {
+            if !homes.contains(&home) {
+                homes.push(home);
+            }
         }
     }
     let own: Vec<(&str, &str)> = kind.map(|k| (Kind::KEY, k.name())).into_iter().collect();
@@ -201,6 +217,60 @@ pub fn post(
         }
     }
     Ok(posted)
+}
+
+/// The room a lane named `name` reads: `lane-` and the name with its spaces as dashes.
+fn lane_room(name: &str) -> String {
+    format!("lane-{}", name.replace(' ', "-"))
+}
+
+/// Who asked `author` something in the last `asks::LIVE`, when `room` is `author`'s own lane room:
+/// each other author of an original post there whose first line, after an optional `H:MM` or
+/// `HH:MM`, is an ask for `author`; with that asker's own lane room, when it exists. A reply goes
+/// there whether or not the asker has read this room since, and with no answered state to track a
+/// later post by `author` goes there too.
+fn open_askers(
+    vault: &Vault,
+    room: &str,
+    author: &str,
+    me: &str,
+    now: Timestamp,
+) -> Vec<(String, String)> {
+    let author = asks::name(author);
+    if room != lane_room(&author) {
+        return Vec::new();
+    }
+    let Ok(posts) = posts_since(vault, room, now - asks::LIVE) else {
+        return Vec::new();
+    };
+    let mut askers: Vec<(String, String)> = Vec::new();
+    for message in posts.into_iter().filter_map(|p| p.read.ok()) {
+        let asker = asks::name(&message.author);
+        let line = asks::first_line(&message.body).unwrap_or_default();
+        let (stamp, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let timed = stamp.split_once(':').is_some_and(|(h, m)| {
+            (1..=2).contains(&h.len())
+                && m.len() == 2
+                && h.bytes().chain(m.bytes()).all(|b| b.is_ascii_digit())
+                && h.parse::<u8>().is_ok_and(|h| h <= 23)
+                && m.parse::<u8>().is_ok_and(|m| m <= 59)
+        });
+        let ask = if timed { rest.trim_start() } else { line };
+        let home = lane_room(&asker);
+        if message.copy_of.is_none()
+            && message.slip_of.is_none()
+            && asker != author
+            && home != room
+            && check_room(&home).is_ok()
+            && refuse_link(vault, &folder(&home)).is_ok()
+            && asks::addressees(ask, me).contains(&author)
+            && vault.root.join(folder(&home)).is_dir()
+            && !askers.iter().any(|(a, _)| *a == asker)
+        {
+            askers.push((asker, home));
+        }
+    }
+    askers
 }
 
 /// Writes one post file, named `<UTC time as YYYYMMDDTHHMMSSZ>-<slug of the title>.md`, then

@@ -202,3 +202,15 @@ fn the_pipe_is_up_before_the_first_client_and_serves_clients_in_turn() {
         assert_eq!(read_frame(&mut stream).unwrap(), message.as_bytes());
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn the_published_pipe_name_carries_the_neutral_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let _server = echo(dir.path());
+    let name = std::fs::read_to_string(dir.path().join("infer.pipe")).unwrap();
+    assert!(
+        name.trim().starts_with(r"\\.\pipe\brain-infer-"),
+        "published {name}"
+    );
+}

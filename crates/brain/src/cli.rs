@@ -200,7 +200,7 @@ enum Command {
         /// named before are replaced, and kept when none is named.
         #[arg(long = "index")]
         indexes: Vec<PathBuf>,
-        /// Take brain out of the tool again (Antigravity only).
+        /// Take brain out of the tool again (Antigravity, or Codex's AGENTS.md block only).
         #[arg(long)]
         remove: bool,
     },
@@ -301,6 +301,23 @@ enum ImportFrom {
     LearningLoop(LearningLoop),
     /// Take out the review dates that brain 0.2.5 and earlier stamped on imported notes.
     ClearReviewDates(ClearReviewDates),
+    /// What ChatGPT holds: its data export, and the memories copied from its settings.
+    Chatgpt(ProviderImport),
+    /// What Claude holds: its data export, and the memories copied from its settings.
+    Claude(ProviderImport),
+    /// What Gemini holds: its Google Takeout activity, and the saved info copied from its settings.
+    Gemini(ProviderImport),
+}
+
+#[derive(Args)]
+struct ProviderImport {
+    /// The provider's data export: the zip as it was sent, the folder it was unzipped into, or
+    /// its conversations file.
+    #[arg(required_unless_present = "memory")]
+    file: Option<PathBuf>,
+    /// A text file of the memories and custom instructions copied from the provider's settings.
+    #[arg(long)]
+    memory: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -772,11 +789,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             remove,
         } => {
             if remove {
-                anyhow::ensure!(
-                    matches!(tool, ConnectTool::Antigravity),
-                    "--remove is supported only for antigravity"
-                );
-                return connect::disconnect_antigravity(dirs);
+                return match tool {
+                    ConnectTool::Antigravity => connect::disconnect_antigravity(dirs),
+                    ConnectTool::Codex => crate::codex_agents::disconnect(),
+                    _ => anyhow::bail!("--remove is supported only for antigravity and codex"),
+                };
             }
             let (name, indexes) = (name.as_deref(), &indexes[..]);
             match tool {
@@ -818,6 +835,15 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Import {
             from: ImportFrom::LearningLoop(args),
         } => import_learning_loop(dirs, clock.today(), args),
+        Command::Import {
+            from: ImportFrom::Chatgpt(a),
+        } => provider_import(dirs, import::provider::Provider::ChatGpt, &a),
+        Command::Import {
+            from: ImportFrom::Claude(a),
+        } => provider_import(dirs, import::provider::Provider::Claude, &a),
+        Command::Import {
+            from: ImportFrom::Gemini(a),
+        } => provider_import(dirs, import::provider::Provider::Gemini, &a),
         Command::Import {
             from: ImportFrom::ClearReviewDates(args),
         } => clear_review_dates(dirs, clock.today(), args),
@@ -2103,6 +2129,14 @@ pub(crate) fn plural(n: usize, word: &str) -> String {
     } else {
         format!("{n} {word}s")
     }
+}
+
+fn provider_import(
+    dirs: &Dirs,
+    provider: import::provider::Provider,
+    a: &ProviderImport,
+) -> anyhow::Result<()> {
+    import::provider::run(dirs, provider, a.file.as_deref(), a.memory.as_deref())
 }
 
 fn import_learning_loop(

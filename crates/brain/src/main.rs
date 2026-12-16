@@ -5,6 +5,7 @@ mod calls;
 mod capture;
 mod cli;
 mod clients_cmd;
+mod codex_agents;
 mod config;
 mod connect;
 mod daemon;
