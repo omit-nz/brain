@@ -265,6 +265,11 @@ mod tests {
     use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
 
     #[test]
+    fn a_time_in_front_of_an_ask_is_no_address() {
+        assert!(addressees("19:21 For bo: x", "riley").is_empty());
+    }
+
+    #[test]
     fn an_ask_names_its_addressee() {
         assert_eq!(
             addressees(

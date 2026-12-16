@@ -12,6 +12,14 @@ On Linux (x86_64), and for CI and scripted installs:
 curl --proto '=https' -fsSL https://raw.githubusercontent.com/omit-nz/brain/main/scripts/install.sh | bash
 ```
 
+On Windows (x86_64), in PowerShell:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/omit-nz/brain/main/scripts/install.ps1))) 0.10.0
+```
+
+Name the version, as in the line above. It checks the archive against `SHA256SUMS` and the brain inside it checks the release signature, then the install folder goes on your user PATH. Open a new PowerShell window afterwards. It needs Windows 10 version 1803 or later on an x64 computer; close brain and any window open in its install folder before updating.
+
 Then `brain update` moves you to each new release once its signature checks. [docs/release.md](release.md) says what is trusted and when, and [SECURITY.md](../SECURITY.md) answers the questions a security review asks.
 
 ## Connect your AI

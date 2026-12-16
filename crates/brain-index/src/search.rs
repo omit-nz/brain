@@ -2,8 +2,11 @@
 //! by weighted reciprocal rank; the cross-encoder reranks the top when asked. A shared-only search
 //! reads every lane through `shared_notes`, so a private note never takes a place in the results.
 
-use std::collections::{HashMap, HashSet};
+use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::Path;
+use std::time::Instant;
 
 use brain_note::{Disclosure, Kind, Place, is_post};
 use jiff::civil::Date;
@@ -186,16 +189,39 @@ const TOKENIZE: &str = "porter unicode61 remove_diacritics 1";
 
 /// Whether the FTS expression `every` matches this note, as the index would match it.
 fn holds_alone(every: &str, title: &str, body: &str) -> anyhow::Result<bool> {
-    let alone = crate::db::open_memory()?;
-    alone.execute_batch(&format!(
-        "CREATE VIRTUAL TABLE note USING fts5(title, body, tokenize = '{TOKENIZE}')"
-    ))?;
-    alone.execute("INSERT INTO note VALUES (?1, ?2)", [title, body])?;
-    Ok(alone.query_row(
-        "SELECT count(*) > 0 FROM note WHERE note MATCH ?1",
-        [every],
-        |r| r.get(0),
-    )?)
+    Held::new_note(title, body)?.matches(every)
+}
+
+#[cfg(test)]
+thread_local!(pub(crate) static BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+/// One text held in a table of its own, asked again and again whether it holds some words as the
+/// index reads words.
+pub(crate) struct Held(rusqlite::Connection);
+
+impl Held {
+    pub(crate) fn new(body: &str) -> anyhow::Result<Held> {
+        Held::new_note("", body)
+    }
+
+    fn new_note(title: &str, body: &str) -> anyhow::Result<Held> {
+        #[cfg(test)]
+        BUILT.with(|n| n.set(n.get() + 1));
+        let alone = crate::db::open_memory()?;
+        alone.execute_batch(&format!(
+            "CREATE VIRTUAL TABLE note USING fts5(title, body, tokenize = '{TOKENIZE}')"
+        ))?;
+        alone.execute("INSERT INTO note VALUES (?1, ?2)", [title, body])?;
+        Ok(Held(alone))
+    }
+
+    pub(crate) fn matches(&self, every: &str) -> anyhow::Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT count(*) > 0 FROM note WHERE note MATCH ?1",
+            [every],
+            |r| r.get(0),
+        )?)
+    }
 }
 
 #[cfg(test)]
@@ -323,6 +349,75 @@ fn config(q: &Query<'_>) -> &'static FtsConfig {
     }
 }
 
+/// A note's score and path, ordered so the nearest sorts first and the pool's worst is its top.
+/// Copies of a text tie on score and go by path, like every other tie.
+struct Nearer(f32, String);
+
+impl Ord for Nearer {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .0
+            .total_cmp(&self.0)
+            .then_with(|| self.1.cmp(&other.1))
+    }
+}
+
+impl PartialOrd for Nearer {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Nearer {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Nearer {}
+
+/// How long each stage of a search took, printed as one line to stderr when
+/// `BRAIN_SEARCH_TIMERS` is 1. A search for the latest judges twice, so its stages from `fts` to
+/// `rerank` appear twice.
+struct Stages {
+    on: bool,
+    began: Instant,
+    at: Cell<Instant>,
+    line: RefCell<String>,
+}
+
+impl Stages {
+    fn start() -> Stages {
+        let on = std::env::var_os("BRAIN_SEARCH_TIMERS").is_some_and(|v| v == "1");
+        Stages {
+            on,
+            began: Instant::now(),
+            at: Cell::new(Instant::now()),
+            line: RefCell::default(),
+        }
+    }
+
+    fn mark(&self, stage: &str) {
+        if self.on {
+            let ms = self.at.get().elapsed().as_secs_f64() * 1e3;
+            self.line
+                .borrow_mut()
+                .push_str(&format!(" {stage}={ms:.3}"));
+            self.at.set(Instant::now());
+        }
+    }
+
+    fn print(&self) {
+        if self.on {
+            eprintln!(
+                "brain.search.ms{} total={:.3}",
+                self.line.borrow(),
+                self.began.elapsed().as_secs_f64() * 1e3
+            );
+        }
+    }
+}
+
 /// How many fused candidates the kinds filter and the limit choose from.
 const POOL: usize = 200;
 /// How many of the top the cross-encoder reorders.
@@ -367,6 +462,7 @@ fn one_post_per_room(hits: &mut Vec<Hit>) {
 struct Models<'a> {
     provider: Option<&'a dyn EmbeddingProvider>,
     reranker: Option<&'a dyn Reranker>,
+    stages: &'a Stages,
 }
 
 impl Index {
@@ -401,7 +497,12 @@ impl Index {
                 reranked: false,
             });
         }
-        let models = Models { provider, reranker };
+        let stages = Stages::start();
+        let models = Models {
+            provider,
+            reranker,
+            stages: &stages,
+        };
         // Decided on what the person typed, never on a topic cut out of it below.
         let short = is_topic(&text);
         let (mut found, judged) = self.judged(&text, short, q, models, &[], scores)?;
@@ -429,6 +530,7 @@ impl Index {
         if found.reranked && recent::latest(&text).is_none() && !recent::about_past(&text) {
             self.newer_first(&mut found.hits, &text, config(q))?;
         }
+        stages.mark("newer");
         let shown = if found.hits.is_empty() {
             &mut found.near
         } else {
@@ -437,8 +539,50 @@ impl Index {
         };
         one_post_per_room(shown);
         self.mark_overtaken(shown, q)?;
+        stages.mark("overtaken");
+        stages.print();
         shown.truncate(q.limit);
         Ok(found)
+    }
+
+    /// The `POOL` notes of `items` whose vector lies nearest `qv`, nearest first, copies of a text
+    /// by path. A row is read in place, and a path copied only when it enters the pool.
+    fn nearest(&self, items: &str, model: &str, qv: &[f32]) -> anyhow::Result<Vec<(String, f32)>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT n.path, v.data FROM vectors v JOIN {items} n ON n.text_hash = v.text_hash
+             WHERE v.model = ?1 AND v.recipe = ?2"
+        ))?;
+        let mut rows = st.query(params![model, RECIPE])?;
+        let mut pool: BinaryHeap<Nearer> = BinaryHeap::with_capacity(POOL + 1);
+        let mut v: Vec<f32> = Vec::with_capacity(qv.len());
+        while let Some(r) = rows.next()? {
+            v.clear();
+            let data = r.get_ref(1)?.as_blob()?;
+            v.extend(
+                data.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|b| f32::from_le_bytes(*b)),
+            );
+            let score = dot_product(qv, &v);
+            let path = r.get_ref(0)?.as_str()?;
+            if pool.len() == POOL {
+                let worst = pool.peek().expect("a full pool has a worst");
+                let beats = score
+                    .total_cmp(&worst.0)
+                    .then_with(|| worst.1.as_str().cmp(path));
+                if beats.is_le() {
+                    continue;
+                }
+                pool.pop();
+            }
+            pool.push(Nearer(score, path.to_owned()));
+        }
+        Ok(pool
+            .into_sorted_vec()
+            .into_iter()
+            .map(|n| (n.1, n.0))
+            .collect())
     }
 
     /// Every hit for `text`, ranked, and judged by the cross-encoder when the query asks, with the
@@ -449,7 +593,11 @@ impl Index {
         text: &str,
         short: bool,
         q: &Query<'_>,
-        Models { provider, reranker }: Models<'_>,
+        Models {
+            provider,
+            reranker,
+            stages,
+        }: Models<'_>,
         also: &[String],
         scores: &mut Scores,
     ) -> anyhow::Result<(Found, Vec<String>)> {
@@ -473,6 +621,7 @@ impl Index {
         // Equal word scores arrive in row order; a rank lane goes by path as the fused one does.
         bm25.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.1.cmp(&b.1)));
         bm25.truncate(POOL);
+        stages.mark("fts");
         found.words = !bm25.is_empty();
         add_weighted_rrf(
             &mut fused,
@@ -482,29 +631,13 @@ impl Index {
 
         if let Some(provider) = provider {
             let qv = provider.embed_query(text)?;
-            let mut st = self.conn.prepare(&format!(
-                "SELECT n.path, v.data FROM vectors v JOIN {items} n ON n.text_hash = v.text_hash
-                 WHERE v.model = ?1 AND v.recipe = ?2"
-            ))?;
-            let mut scored: Vec<(String, f32)> = st
-                .query_map(params![provider.config().model_id, RECIPE], |r| {
-                    let data: Vec<u8> = r.get(1)?;
-                    let v: Vec<f32> = data
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|b| f32::from_le_bytes(*b))
-                        .collect();
-                    Ok((r.get(0)?, dot_product(&qv, &v)))
-                })?
-                .collect::<Result<_, _>>()?;
-            // Copies of a text tie here too, and go by path like every other tie.
-            scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            scored.truncate(POOL);
+            stages.mark("embed");
+            let nearest = self.nearest(items, &provider.config().model_id, &qv)?;
+            stages.mark("vec");
             add_weighted_rrf(
                 &mut fused,
                 weights.vec,
-                scored.iter().map(|(p, _)| p.as_str()),
+                nearest.iter().map(|(p, _)| p.as_str()),
             );
         }
 
@@ -517,12 +650,14 @@ impl Index {
             let ranked = links.walk(&seeds);
             add_weighted_rrf(&mut fused, weights.ppr, ranked.into_iter());
         }
+        stages.mark("ppr");
 
         let mut hits = Vec::new();
         for (path, score) in best(fused, POOL) {
             hits.extend(self.hit(items, path, score, q)?);
         }
 
+        stages.mark("hydrate");
         let mut judged = Vec::new();
         if q.rerank {
             let reranker = reranker.context("reranking needs a reranker")?;
@@ -559,6 +694,7 @@ impl Index {
             }
         }
 
+        stages.mark("rerank");
         found.hits = hits;
         Ok((found, judged))
     }
@@ -844,6 +980,22 @@ mod tests {
 
     use super::*;
 
+    fn empty(data: &tempfile::TempDir) -> Index {
+        crate::db::open(
+            &data.path().join(crate::files::BRAIN),
+            crate::store::MIGRATIONS,
+            crate::db::Durability::Full,
+        )
+        .unwrap();
+        let index = crate::db::open(
+            &data.path().join(crate::files::CACHE),
+            crate::db::INDEX_MIGRATIONS,
+            crate::db::Durability::Normal,
+        )
+        .unwrap();
+        Index::with_store(index, data.path()).unwrap()
+    }
+
     /// What a search of a vault of any size reads to mark what a note overtakes: the declaring
     /// notes through their index, and the notes a name can mean through the stem's or the id's.
     #[test]
@@ -886,6 +1038,87 @@ mod tests {
                 l.contains("SCAN") && !l.contains("json_each") && !l.contains("notes_declares")
             };
             assert!(plan.lines().find(walked).is_none(), "{plan}");
+        }
+    }
+
+    /// The scan as it was: every row read into a vector and a path, all sorted, then cut.
+    fn scanned(idx: &Index, items: &str, qv: &[f32]) -> Vec<(String, f32)> {
+        let mut st = idx
+            .conn
+            .prepare(&format!(
+                "SELECT n.path, v.data FROM vectors v JOIN {items} n ON n.text_hash = v.text_hash
+                 WHERE v.model = ?1 AND v.recipe = ?2"
+            ))
+            .unwrap();
+        let mut scored: Vec<(String, f32)> = st
+            .query_map(params!["m", RECIPE], |r| {
+                let data: Vec<u8> = r.get(1)?;
+                let v: Vec<f32> = data
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|b| f32::from_le_bytes(*b))
+                    .collect();
+                Ok((r.get(0)?, dot_product(qv, &v)))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        scored.truncate(POOL);
+        scored
+    }
+
+    /// Notes that share a text share a score, and with six to a text the groups of equal score
+    /// straddle the cut at `POOL`; the pool the heap keeps is the one the full sort kept, in the
+    /// same order, in every view.
+    #[test]
+    fn the_nearest_notes_are_those_a_full_sort_keeps_in_its_order() {
+        let data = tempfile::tempdir().unwrap();
+        let idx = empty(&data);
+        idx.conn
+            .execute_batch(
+                "INSERT INTO meta (key, value) VALUES ('vault', 'v');
+                 INSERT INTO store.vaults VALUES ('v', '/v', NULL, 'Saved', '', 1);",
+            )
+            .unwrap();
+        for i in 0..300u32 {
+            let (group, path) = (
+                i / 6,
+                format!("{}n{i:03}.md", if i % 5 == 0 { "rooms/" } else { "" }),
+            );
+            let hash = group.to_le_bytes().to_vec();
+            idx.conn
+                .execute(
+                    "INSERT INTO notes (id, note, path, hash, size, mtime_ns, title, tags, kind,
+                         place, disclosure, text_hash) VALUES (?1, ?2, ?3, x'00', 0, 0, '', '',
+                         'knowledge', 'kept', 'shared', ?4)",
+                    params![i + 1, format!("note{i}"), path, hash],
+                )
+                .unwrap();
+            let (sin, cos) = (group as f32 * 0.07).sin_cos();
+            let v: Vec<u8> = [cos, sin, 0.0, 0.0]
+                .iter()
+                .flat_map(|x| x.to_le_bytes())
+                .collect();
+            idx.conn
+                .execute(
+                    "INSERT OR IGNORE INTO vectors VALUES ('m', ?1, ?2, ?3, '')",
+                    params![RECIPE, hash, v],
+                )
+                .unwrap();
+        }
+        for qv in [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.6, 0.8, 0.0, 0.0],
+        ] {
+            for config in [&MINE, &MINE_AND_ROOMS, &SHARED, &SHARED_AND_ROOMS] {
+                let want = scanned(&idx, config.items_table, &qv);
+                assert_eq!(want.len(), POOL, "{}", config.items_table);
+                let got = idx.nearest(config.items_table, "m", &qv).unwrap();
+                assert_eq!(got, want, "{}", config.items_table);
+            }
         }
     }
 

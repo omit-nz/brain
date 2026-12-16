@@ -1,6 +1,7 @@
 //! `brain connect`: registers the installed brain as an AI tool's MCP server, and for Claude Code
 //! its hooks as a plugin, through that tool's own commands, so brain never edits another app's
-//! settings or instructions.
+//! settings. The two files it writes in another app's folder are Codex's: a marked block in
+//! AGENTS.md, and brain's own entries in `hooks.json`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -9,7 +10,7 @@ use anyhow::Context;
 use brain::update;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, create_dir_private, is_folder, is_link, write_atomic};
-use brain_platform::service;
+use brain_platform::{process, service};
 
 use crate::config::Config;
 use crate::plugin;
@@ -46,9 +47,9 @@ pub fn claude_code(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyh
     Ok(())
 }
 
-/// `brain connect codex`: the MCP server, and brain's two hooks in Codex's `hooks.json`. Until the
-/// person trusts the hooks in `/hooks`, Codex skips them, so the first call of the server is
-/// still given what a session starts with.
+/// `brain connect codex`: the MCP server, brain's block in Codex's AGENTS.md and brain's two hooks
+/// in its `hooks.json`. Until the person trusts the hooks in `/hooks`, Codex skips them, so the
+/// first call of the server is still given what a session starts with.
 pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Result<()> {
     let exe = prepare(dirs, name, indexes)?;
     let status = register("codex", &[], |add| {
@@ -64,9 +65,14 @@ pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Re
         status.success(),
         "codex mcp add failed ({status}); brain is not connected to Codex now, so run brain connect codex again"
     );
-    codex_hooks(&exe).context(
+    // Neither needs the other, so one that cannot be added does not cost the person the other.
+    let instructions = crate::codex_agents::connect().context(
+        "Codex can search your brain, but its instructions are not added; once the cause that follows is put right, run brain connect codex again",
+    );
+    let hooks = codex_hooks(&exe).context(
         "Codex can search your brain, but the hooks are not connected; once the cause that follows is put right, run brain connect codex again",
-    )?;
+    );
+    instructions.and(hooks)?;
     println!("Codex can now search your brain; start a new session.");
     Ok(())
 }
@@ -85,12 +91,7 @@ fn codex_hooks(exe: &Path) -> anyhow::Result<()> {
     };
     let (start, prompt) = (command("session-start")?, command("prompt")?);
     knows_hooks(exe)?;
-    let home = match std::env::var_os("CODEX_HOME").filter(|h| !h.is_empty()) {
-        Some(home) => PathBuf::from(home),
-        None => std::env::home_dir()
-            .context("this computer names no home folder")?
-            .join(".codex"),
-    };
+    let home = crate::codex_agents::home()?;
     let file = home.join("hooks.json");
     let alone = |what: &Path, why: &str| {
         eprintln!(
@@ -346,7 +347,7 @@ fn register(
     entry: impl FnOnce(&mut Command),
 ) -> std::io::Result<ExitStatus> {
     let mcp = |verb| {
-        let mut command = Command::new(program.as_ref());
+        let mut command = process::tool(program.as_ref());
         command.args(["mcp", verb]).args(scope);
         command
     };
@@ -386,14 +387,14 @@ fn hooks(dirs: &Dirs, exe: &Path) -> anyhow::Result<()> {
     plugin::quotable(exe)?;
     knows_hooks(exe)?;
     let folder = plugin::write(dirs, exe)?;
-    let _ = Command::new("claude")
+    let _ = process::tool("claude")
         .args(["plugin", "marketplace", "remove", "brain"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
     let add = ["plugin", "marketplace", "add"];
-    claude(Command::new("claude").args(add).arg(folder))?;
-    claude(Command::new("claude").args(["plugin", "install", "brain@brain"]))
+    claude(process::tool("claude").args(add).arg(folder))?;
+    claude(process::tool("claude").args(["plugin", "install", "brain@brain"]))
 }
 
 /// An installed brain from before `hook` exits 2 on it, which blocks every prompt.
