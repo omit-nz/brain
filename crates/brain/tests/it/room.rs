@@ -983,3 +983,158 @@ fn the_copy_of_an_ask_carries_its_kind() {
         .expect("no copy");
     assert!(copy.contains("\npost_kind: red\n"), "{copy}");
 }
+
+const OPENED: &str = "2026-12-15T06:21:00Z";
+const ANSWERED: &str = "2026-12-15T06:26:00Z";
+const TIMED_ASK: &str = "19:21 For neon-monorepo, from portal-dashboard: the heads moved";
+
+/// `asker` posts a time-prefixed ask for neon-monorepo in lane-neon-monorepo, having a room of its own.
+fn asks_neon(h: &Home, asker: &str, at: &str) {
+    reads(h, &format!("lane-{asker}"), asker, "2026-12-15T06:00:00Z");
+    room(
+        h,
+        at,
+        &[
+            "post",
+            "--room",
+            "lane-neon-monorepo",
+            "--as",
+            asker,
+            TIMED_ASK,
+        ],
+    );
+}
+
+fn neon_posts(h: &Home, at: &str, text: &str) -> String {
+    room(
+        h,
+        at,
+        &[
+            "post",
+            "--room",
+            "lane-neon-monorepo",
+            "--as",
+            "neon-monorepo",
+            text,
+        ],
+    )
+}
+
+#[test]
+fn a_verdict_in_the_answerers_room_reaches_the_asker_whose_ask_has_a_time_in_front() {
+    let h = home();
+    asks_neon(&h, "portal-dashboard", OPENED);
+    let out = neon_posts(&h, ANSWERED, "HAPPY PR 1675");
+    assert!(out.contains("copied to lane-portal-dashboard"), "{out}");
+    assert_eq!(in_room(&h, "lane-portal-dashboard").len(), 2);
+}
+
+#[test]
+fn the_copy_lands_though_the_asker_read_the_answerers_room_after_asking() {
+    let h = home();
+    asks_neon(&h, "portal-dashboard", OPENED);
+    room(
+        &h,
+        "2026-12-15T06:22:00Z",
+        &[
+            "new",
+            "--room",
+            "lane-neon-monorepo",
+            "--as",
+            "portal-dashboard",
+        ],
+    );
+    let out = neon_posts(&h, ANSWERED, "HAPPY PR 1675");
+    assert!(out.contains("copied to lane-portal-dashboard"), "{out}");
+}
+
+#[test]
+fn each_open_asker_gets_the_verdict_in_its_own_room() {
+    let h = home();
+    asks_neon(&h, "portal-dashboard", OPENED);
+    asks_neon(&h, "pr-queue", "2026-12-15T06:22:00Z");
+    neon_posts(&h, ANSWERED, "HAPPY PR 1675");
+    assert_eq!(in_room(&h, "lane-portal-dashboard").len(), 2);
+    assert_eq!(in_room(&h, "lane-pr-queue").len(), 2);
+}
+
+#[test]
+fn a_claim_line_and_the_verdict_after_it_are_both_copied() {
+    let h = home();
+    asks_neon(&h, "portal-dashboard", OPENED);
+    neon_posts(&h, "2026-12-15T06:23:00Z", "claiming the read");
+    neon_posts(&h, ANSWERED, "HAPPY PR 1675");
+    assert_eq!(in_room(&h, "lane-portal-dashboard").len(), 3);
+}
+
+#[test]
+fn an_addressed_verdict_reaches_an_open_asker_who_read_the_room_since() {
+    let h = home();
+    asks_neon(&h, "portal-dashboard", OPENED);
+    room(
+        &h,
+        "2026-12-15T06:22:00Z",
+        &[
+            "new",
+            "--room",
+            "lane-neon-monorepo",
+            "--as",
+            "portal-dashboard",
+        ],
+    );
+    let out = neon_posts(
+        &h,
+        ANSWERED,
+        "For portal-dashboard, from neon-monorepo: HAPPY",
+    );
+    assert!(out.contains("copied to lane-portal-dashboard"), "{out}");
+    assert_eq!(in_room(&h, "lane-portal-dashboard").len(), 2);
+}
+
+#[test]
+fn an_ask_older_than_two_hours_is_not_open() {
+    let h = home();
+    asks_neon(&h, "portal-dashboard", OPENED);
+    let out = neon_posts(&h, "2026-12-15T08:21:01Z", "HAPPY PR 1675");
+    assert!(!out.contains("copied"), "{out}");
+    assert_eq!(in_room(&h, "lane-portal-dashboard").len(), 1);
+}
+
+#[test]
+fn a_post_addressed_to_another_lane_goes_there_and_not_to_the_asker() {
+    let h = home();
+    asks_neon(&h, "portal-dashboard", OPENED);
+    reads(&h, "lane-pr-queue", "pr-queue", "2026-12-15T06:20:00Z");
+    let out = neon_posts(&h, ANSWERED, "For pr-queue: HAPPY PR 1675");
+    assert!(out.contains("copied to lane-pr-queue"), "{out}");
+    assert_eq!(in_room(&h, "lane-portal-dashboard").len(), 1);
+}
+
+#[test]
+fn a_post_by_someone_else_in_the_answerers_room_is_not_copied_to_the_asker() {
+    let h = home();
+    asks_neon(&h, "portal-dashboard", OPENED);
+    room(
+        &h,
+        ANSWERED,
+        &[
+            "post",
+            "--room",
+            "lane-neon-monorepo",
+            "--as",
+            "pr-queue",
+            "HAPPY",
+        ],
+    );
+    assert_eq!(in_room(&h, "lane-portal-dashboard").len(), 1);
+}
+
+#[test]
+fn an_open_asker_who_read_nothing_for_hours_never_refuses_the_answer() {
+    let h = home();
+    asks_neon(&h, "portal-dashboard", OPENED);
+    for text in ["HAPPY", "For portal-dashboard, from neon-monorepo: HAPPY"] {
+        let out = neon_posts(&h, "2026-12-15T07:50:00Z", text);
+        assert!(out.contains("lane-neon-monorepo"), "{out}");
+    }
+}
