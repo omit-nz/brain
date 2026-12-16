@@ -109,7 +109,8 @@ pub struct HostStatus {
     pub embed_model: String,
     pub rerank_model: String,
     pub rerank_workers: usize,
-    /// What scores now: `cpu`, or `coreml-gpu(b1)` once the daemon has swapped it in. A host from
+    /// What scores now: `cpu`, or `coreml-gpu(b1)` or `directml-gpu(b1)` once the daemon has swapped
+    /// a GPU in. A host from
     /// before this field says nothing.
     #[serde(default)]
     pub rerank_backend: String,

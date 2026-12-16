@@ -1,22 +1,22 @@
 //! The cross-encoder on Core ML, held to the CPU pool's answers. It needs the full-precision file
-//! (`BRAIN_COREML_MODEL_PATH`) and a Mac with Apple silicon, and says so where it is skipped.
+//! (`BRAIN_GPU_MODEL_PATH`) and a Mac with Apple silicon, and says so where it is skipped.
 
 use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use brain_index::coreml::cache_dir;
-use brain_index::rerank::{self, CoreMlReranker, Reranker};
-use brain_platform::SUPPORTS_COREML;
+use brain_index::gpu::cache_dir;
+use brain_index::rerank::{self, GpuReranker, Reranker};
+use brain_platform::Gpu;
 
 fn model() -> Option<PathBuf> {
-    if !SUPPORTS_COREML {
+    if brain_platform::GPU != Some(Gpu::CoreMl) {
         eprintln!("skipped: this computer has no Core ML GPU");
         return None;
     }
-    let path = std::env::var_os("BRAIN_COREML_MODEL_PATH").map(PathBuf::from);
+    let path = std::env::var_os("BRAIN_GPU_MODEL_PATH").map(PathBuf::from);
     if path.is_none() {
-        eprintln!("skipped: BRAIN_COREML_MODEL_PATH names no full-precision model");
+        eprintln!("skipped: BRAIN_GPU_MODEL_PATH names no full-precision model");
     }
     path
 }
@@ -50,7 +50,7 @@ fn core_ml_agrees_with_the_cpu_pool_on_what_answers() {
     let Some(model) = model() else { return };
     let cache = tempfile::tempdir().unwrap();
     let at = Instant::now();
-    let gpu = CoreMlReranker::load(&model, &cache_dir(cache.path())).unwrap();
+    let gpu = GpuReranker::load(Gpu::CoreMl, &model, &cache_dir(cache.path())).unwrap();
     let first = at.elapsed();
     let passages = passages();
     let cpu = rerank::local().unwrap();
@@ -86,7 +86,7 @@ fn core_ml_agrees_with_the_cpu_pool_on_what_answers() {
     assert!(fs::read_dir(cache_dir(cache.path())).unwrap().count() > 0);
     drop(gpu);
     let at = Instant::now();
-    CoreMlReranker::load(&model, &cache_dir(cache.path())).unwrap();
+    GpuReranker::load(Gpu::CoreMl, &model, &cache_dir(cache.path())).unwrap();
     eprintln!(
         "first load {first:?}, from the compile on disk {:?}",
         at.elapsed()

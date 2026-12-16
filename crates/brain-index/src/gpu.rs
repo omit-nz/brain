@@ -1,6 +1,6 @@
-//! The cross-encoder on Core ML: the same MiniLM as `rerank`, at full precision, compiled for the
-//! Mac's GPU once and kept on disk. The daemon starts on its CPU pool, fetches and compiles this in
-//! the background, and swaps it in when it answers; any failure leaves the pool where it is.
+//! The cross-encoder on the computer's GPU: the same MiniLM as `rerank`, at full precision, on Core
+//! ML or DirectML. The daemon starts on its CPU pool, fetches and loads this in the background, and
+//! swaps it in when it judges as the model should; any failure leaves the pool where it is.
 
 use std::fs;
 use std::io::Read;
@@ -10,16 +10,17 @@ use std::process::Command;
 use std::sync::Arc;
 
 use anyhow::{Context, anyhow, bail, ensure};
+use brain_platform::Gpu;
 use brain_platform::fs::{create_dir_private, remove, remove_any, replace_file};
 use sha2::{Digest, Sha256};
 
-use crate::rerank::{CoreMlReranker, Reranker, Swappable};
+use crate::rerank::{GpuReranker, Reranker, Swappable};
 
 /// The full-precision file the int8 one was made from, at the same pinned commit.
 const MODEL_URL: &str = "https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/resolve/a09144355adeed5f58c8ed011d209bf8ee5a1fec/onnx/model.onnx";
 const MODEL_SHA256: &str = "c623d0bcb99f4622beb413eaef00cfbe5db20df9f1dd982da4b4f26022881870";
 
-/// Whether to start the Core ML reranker: the computer supports it and nothing switches it off.
+/// Whether to start the GPU reranker: the computer supports it and nothing switches it off.
 /// `BRAIN_RERANK_BACKEND` outranks the config's `[rerank] backend`; `cpu` in either keeps the pool.
 pub fn enabled(supported: bool, env: Option<&str>, config: Option<&str>) -> bool {
     let named = env.filter(|e| !e.trim().is_empty()).or(config);
@@ -86,10 +87,10 @@ fn is(path: &Path, sha256: &str) -> bool {
         == sha256
 }
 
-/// The Core ML reranker, from the file `BRAIN_COREML_MODEL_PATH` names or the pinned one fetched
-/// into `root`.
-fn load_from(root: &Path, url: &str) -> anyhow::Result<Arc<dyn Reranker>> {
-    let model = match std::env::var_os("BRAIN_COREML_MODEL_PATH").filter(|p| !p.is_empty()) {
+/// The reranker on `gpu`, from the file `BRAIN_GPU_MODEL_PATH` names or the pinned one fetched into
+/// `root`.
+fn load_from(gpu: Gpu, root: &Path, url: &str) -> anyhow::Result<Arc<dyn Reranker>> {
+    let model = match std::env::var_os("BRAIN_GPU_MODEL_PATH").filter(|p| !p.is_empty()) {
         Some(own) => PathBuf::from(own),
         None => {
             create_dir_private(root).with_context(|| format!("making {}", root.display()))?;
@@ -98,16 +99,22 @@ fn load_from(root: &Path, url: &str) -> anyhow::Result<Arc<dyn Reranker>> {
             model
         }
     };
-    let loaded = CoreMlReranker::load(&model, &cache_dir(root))?;
+    let loaded = GpuReranker::load(gpu, &model, &cache_dir(root))?;
     prune_older(root);
     Ok(Arc::new(loaded))
 }
 
-/// Makes the Core ML reranker under `root` and swaps it in. Any failure, a panic included, leaves
+/// Makes the reranker on `gpu` under `root` and swaps it in. Any failure, a panic included, leaves
 /// `slot` as it was and says why.
-pub fn run(slot: &Swappable, root: &Path) -> anyhow::Result<()> {
-    upgrade(slot, || load_from(root, MODEL_URL))
+pub fn run(slot: &Swappable, gpu: Gpu, root: &Path) -> anyhow::Result<()> {
+    upgrade(slot, || load_from(gpu, root, MODEL_URL))
 }
+
+/// A question, a passage that answers it and one that does not. A reranker is trusted only when it
+/// puts the two on their sides of the answer floor: a driver can run the model and get it wrong.
+const WARM_QUERY: &str = "what is the capital of France";
+const WARM_ANSWERS: &str = "Paris is the capital and largest city of France.";
+const WARM_DOES_NOT: &str = "The ledger was carried over to the next page.";
 
 fn upgrade(
     slot: &Swappable,
@@ -115,10 +122,11 @@ fn upgrade(
 ) -> anyhow::Result<()> {
     let next = panic::catch_unwind(AssertUnwindSafe(|| {
         let next = load()?;
-        let warm = next.score("warm", &["warm".to_string()])?;
+        let warm = next.score(WARM_QUERY, &[WARM_ANSWERS.into(), WARM_DOES_NOT.into()])?;
         ensure!(
-            matches!(warm.as_slice(), [Some(_)]),
-            "the new reranker scored nothing"
+            matches!(warm.as_slice(), [Some(yes), Some(no)] if *yes >= 0.0 && *no < 0.0),
+            "{} scored a known answer and a known non-answer as {warm:?}",
+            next.backend()
         );
         Ok(next)
     }))
@@ -150,7 +158,16 @@ mod tests {
 
     impl Reranker for Fixed {
         fn score(&self, _: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
-            Ok(passages.iter().map(|_| self.0).collect())
+            Ok(passages
+                .iter()
+                .map(|p| {
+                    if p == WARM_DOES_NOT {
+                        self.0.map(|_| -1.0)
+                    } else {
+                        self.0
+                    }
+                })
+                .collect())
         }
 
         fn fingerprint(&self) -> &str {
@@ -178,6 +195,28 @@ mod tests {
         let slot = slot();
         upgrade(&slot, || Ok(Arc::new(Fixed(Some(2.0), "gpu")))).unwrap();
         assert_eq!((asked(&slot), slot.backend().as_str()), (Some(2.0), "gpu"));
+    }
+
+    #[test]
+    fn a_reranker_that_scores_on_the_wrong_side_is_not_swapped_in() {
+        // A driver can run the model and get it wrong: everything an answer, or nothing one.
+        for constant in [2.0, -2.0, f64::NAN] {
+            struct Constant(f64);
+            impl Reranker for Constant {
+                fn score(&self, _: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+                    Ok(vec![Some(self.0); passages.len()])
+                }
+                fn fingerprint(&self) -> &str {
+                    "model"
+                }
+                fn backend(&self) -> String {
+                    "gpu".into()
+                }
+            }
+            let slot = slot();
+            assert!(upgrade(&slot, || Ok(Arc::new(Constant(constant)))).is_err());
+            assert_eq!(slot.backend(), "cpu", "{constant}");
+        }
     }
 
     #[test]

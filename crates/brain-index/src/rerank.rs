@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::thread;
 
 use anyhow::{Context, anyhow, ensure};
+use brain_platform::Gpu;
 use brain_platform::fs::create_dir_private;
 use ort::ep;
 use ort::session::Session;
@@ -22,10 +23,8 @@ use crate::embed::{self, read_part};
 const MODEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/reranker.onnx"));
 const TOKENIZER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/reranker_tokenizer.json"));
 
-/// Core ML compiles for one shape: a pair at a time, padded to the model's whole window.
-const COREML_SEQ: usize = 512;
-
-const COREML_BACKEND: &str = "coreml-gpu(b1)";
+/// A GPU session is made for one shape: a pair at a time, padded to the model's whole window.
+const GPU_SEQ: usize = 512;
 
 /// The model that scores, and the pinned bytes it is.
 pub const RERANK_MODEL_FINGERPRINT: &str = "ms-marco-MiniLM-L-6-v2:int8:e9d8ebf8";
@@ -281,40 +280,65 @@ impl Reranker for LocalReranker {
     }
 }
 
-/// The reranker on Core ML.
-pub struct CoreMlReranker {
+/// The reranker on a GPU.
+pub struct GpuReranker {
     session: Mutex<Session>,
     tokenizer: Tokenizer,
+    backend: &'static str,
 }
 
-impl CoreMlReranker {
-    /// Compiles `model` for the GPU, or loads what an earlier compile left in `cache`.
-    pub fn load(model: &Path, cache: &Path) -> anyhow::Result<CoreMlReranker> {
+impl GpuReranker {
+    /// Loads `model` on `gpu`, or fails where there is no GPU that takes it: ort would otherwise
+    /// make the session on the CPU and say nothing. Core ML keeps its compile in `cache`.
+    pub fn load(gpu: Gpu, model: &Path, cache: &Path) -> anyhow::Result<GpuReranker> {
         embed::runtime()?;
-        create_dir_private(cache).with_context(|| format!("making {}", cache.display()))?;
-        let provider = ep::CoreML::default()
-            .with_model_format(ep::coreml::ModelFormat::MLProgram)
-            .with_compute_units(ep::coreml::ComputeUnits::CPUAndGPU)
-            .with_static_input_shapes(true)
-            .with_model_cache_dir(cache.to_string_lossy())
-            .build()
-            .error_on_failure();
-        let session = Session::builder()?
-            .with_execution_providers([provider])
-            .map_err(|e| anyhow!("{e}"))?
+        let builder = Session::builder()?;
+        let (builder, provider, backend) = match gpu {
+            Gpu::CoreMl => {
+                create_dir_private(cache).with_context(|| format!("making {}", cache.display()))?;
+                let provider = ep::CoreML::default()
+                    .with_model_format(ep::coreml::ModelFormat::MLProgram)
+                    .with_compute_units(ep::coreml::ComputeUnits::CPUAndGPU)
+                    .with_static_input_shapes(true)
+                    .with_model_cache_dir(cache.to_string_lossy())
+                    .build();
+                (builder, provider, "coreml-gpu(b1)")
+            }
+            // DirectML takes no memory pattern and no parallel execution. Of two GPUs it is asked
+            // for the faster.
+            Gpu::DirectMl => {
+                let builder = builder
+                    .with_memory_pattern(false)
+                    .map_err(|e| anyhow!("{e}"))?
+                    .with_parallel_execution(false)
+                    .map_err(|e| anyhow!("{e}"))?;
+                let provider = ep::DirectML::default()
+                    .with_device_filter(ep::directml::DeviceFilter::Gpu)
+                    .with_performance_preference(
+                        ep::directml::PerformancePreference::HighPerformance,
+                    )
+                    .build();
+                (builder, provider, "directml-gpu(b1)")
+            }
+        };
+        let session = builder
+            .with_execution_providers([provider.error_on_failure()])
+            .map_err(|e| anyhow!("{backend}: {e}"))?
             .with_dimension_override("batch_size", 1)
             .map_err(|e| anyhow!("{e}"))?
-            .with_dimension_override("sequence_length", COREML_SEQ as i64)
+            .with_dimension_override("sequence_length", GPU_SEQ as i64)
             .map_err(|e| anyhow!("{e}"))?
-            .commit_from_file(model)?;
+            .commit_from_file(model)
+            .with_context(|| format!("{backend}: making the session"))?;
         let mut tokenizer = tokenizer(TOKENIZER)?;
         tokenizer.with_padding(Some(PaddingParams {
-            strategy: PaddingStrategy::Fixed(COREML_SEQ),
+            strategy: PaddingStrategy::Fixed(GPU_SEQ),
             ..Default::default()
         }));
-        Ok(CoreMlReranker {
+        Ok(GpuReranker {
             session: Mutex::new(session),
             tokenizer,
+            backend,
         })
     }
 
@@ -322,7 +346,7 @@ impl CoreMlReranker {
         let encoding = self.tokenizer.encode((query, passage), true).ok()?;
         let row = |ids: &[u32]| {
             let ids: Vec<i64> = ids.iter().map(|&id| i64::from(id)).collect();
-            Tensor::from_array(([1, COREML_SEQ], ids.into_boxed_slice())).ok()
+            Tensor::from_array(([1, GPU_SEQ], ids.into_boxed_slice())).ok()
         };
         let inputs = vec![
             ("input_ids", row(encoding.get_ids())?),
@@ -337,7 +361,7 @@ impl CoreMlReranker {
     }
 }
 
-impl Reranker for CoreMlReranker {
+impl Reranker for GpuReranker {
     fn score(&self, query: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
         let query = read_part(query);
         Ok(passages
@@ -352,7 +376,7 @@ impl Reranker for CoreMlReranker {
     }
 
     fn backend(&self) -> String {
-        COREML_BACKEND.into()
+        self.backend.into()
     }
 }
 

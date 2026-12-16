@@ -15,13 +15,14 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, ensure};
 use brain::update;
 use brain_index::activity::Activity;
-use brain_index::coreml;
+use brain_index::gpu;
 use brain_index::infer::{InferHost, Limits};
 use brain_index::rerank::{self, LocalReranker, Reranker, Swappable, WordOverlap};
 use brain_index::store::{DOUBT, MOVED, Store, Updating};
 use brain_index::vaults::Doubted;
 use brain_index::{Index, Reindexed, Scores, embed};
 use brain_note::{Vault, mark};
+use brain_platform::Gpu;
 use brain_platform::clock::Clock;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
@@ -585,7 +586,7 @@ fn serve(
         });
         (Arc::new(Swappable::new(scorer, rebuild)), workers)
     });
-    let stop_core_ml = StopOnDrop::default();
+    let stop_gpu = StopOnDrop::default();
     let host = match (&provider, &reranker) {
         (Some(embedder), Some((slot, workers))) => InferHost::start(
             &dirs.data,
@@ -602,11 +603,11 @@ fn serve(
         })
         .ok()
         .inspect(|host| {
-            start_core_ml(
+            start_gpu(
                 dirs,
                 Arc::clone(slot),
                 host.interactive_rerank_waiting(),
-                Arc::clone(&stop_core_ml.0),
+                Arc::clone(&stop_gpu.0),
                 Arc::clone(&scores),
             )
         }),
@@ -998,22 +999,28 @@ impl Drop for StopOnDrop {
     }
 }
 
-/// Where Core ML's files go, or nothing when this computer has no Core ML GPU or a setting keeps
-/// the CPU pool. A debug build with the test embedder never has one, so no test downloads a model.
-fn core_ml_root(
+/// The GPU to try and where its files go, or nothing when this build has no way to one or a
+/// setting keeps the CPU pool. A debug build with the test embedder never has one, so no test
+/// downloads a model.
+fn gpu_root(
     dirs: &Dirs,
     env: Option<&str>,
     config: Option<&str>,
     test_build: bool,
-    supported: bool,
-) -> Option<PathBuf> {
-    coreml::enabled(supported && !test_build, env, config).then(|| dirs.models.join("coreml"))
+    gpu: Option<Gpu>,
+) -> Option<(Gpu, PathBuf)> {
+    let gpu = gpu.filter(|_| gpu::enabled(!test_build, env, config))?;
+    let folder = match gpu {
+        Gpu::CoreMl => "coreml",
+        Gpu::DirectMl => "directml",
+    };
+    Some((gpu, dirs.models.join(folder)))
 }
 
-/// Starts the thread that moves the reranker onto Core ML where `core_ml_root` says. Searches are
-/// answered by the pool until it swaps in, and a failure is said once. A compile already running
+/// Starts the thread that moves the reranker onto the GPU where `gpu_root` says. Searches are
+/// answered by the pool until it swaps in, and a failure is said once. A load already running
 /// when the daemon ends is not interrupted.
-fn start_core_ml(
+fn start_gpu(
     dirs: &Dirs,
     slot: Arc<Swappable>,
     searching: Arc<AtomicUsize>,
@@ -1021,17 +1028,17 @@ fn start_core_ml(
     scores: Arc<Mutex<Scores>>,
 ) {
     let config = Config::load(dirs).ok().map(|c| c.rerank.backend);
-    let Some(root) = core_ml_root(
+    let Some((gpu, root)) = gpu_root(
         dirs,
         std::env::var("BRAIN_RERANK_BACKEND").ok().as_deref(),
         config.as_deref(),
         cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_EMBEDDER").is_some(),
-        brain_platform::SUPPORTS_COREML,
+        brain_platform::GPU,
     ) else {
         return;
     };
     let _ = std::thread::Builder::new()
-        .name("rerank-coreml".into())
+        .name("rerank-gpu".into())
         .spawn(move || {
             // The first compile takes a gigabyte for ten seconds: not while a search is asked.
             while searching.load(Ordering::SeqCst) > 0 && !stop.load(Ordering::SeqCst) {
@@ -1040,7 +1047,7 @@ fn start_core_ml(
             if stop.load(Ordering::SeqCst) {
                 return;
             }
-            match coreml::run(&slot, &root) {
+            match gpu::run(&slot, gpu, &root) {
                 Ok(()) => forget_held(&scores),
                 Err(e) => eprintln!(
                     "{}",
@@ -1374,7 +1381,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_core_ml_thread_is_told_to_stop_when_the_loop_ends() {
+    fn the_gpu_thread_is_told_to_stop_when_the_loop_ends() {
         let stop = StopOnDrop::default();
         let flag = Arc::clone(&stop.0);
         assert!(!flag.load(Ordering::SeqCst));
@@ -1385,20 +1392,19 @@ mod tests {
     /// Core ML's folder is named only where the computer has Core ML and nothing keeps the pool:
     /// not under a test build, not on `cpu` from the environment or the config.
     #[test]
-    fn core_ml_starts_only_where_it_is_supported_and_not_switched_off() {
-        let dirs = Dirs::from_home(Path::new("/brain"));
-        let root = |env, config, test_build, supported| {
-            core_ml_root(&dirs, env, config, test_build, supported)
-        };
-        assert_eq!(
-            root(None, Some("auto"), false, true),
-            Some(dirs.models.join("coreml"))
-        );
-        assert_eq!(root(None, None, true, true), None);
-        assert_eq!(root(None, None, false, false), None);
-        assert_eq!(root(Some("cpu"), None, false, true), None);
-        assert_eq!(root(None, Some("cpu"), false, true), None);
-        assert!(root(Some("auto"), Some("cpu"), false, true).is_some());
+    fn a_gpu_is_tried_only_where_there_is_a_way_to_one_and_nothing_switches_it_off() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(home.path());
+        let at = |env, config, test_build, gpu| gpu_root(&dirs, env, config, test_build, gpu);
+        for (gpu, folder) in [(Gpu::CoreMl, "coreml"), (Gpu::DirectMl, "directml")] {
+            let there = Some((gpu, dirs.models.join(folder)));
+            assert_eq!(at(None, None, false, Some(gpu)), there);
+            assert_eq!(at(Some("auto"), Some("cpu"), false, Some(gpu)), there);
+            assert_eq!(at(Some("cpu"), None, false, Some(gpu)), None);
+            assert_eq!(at(None, Some("cpu"), false, Some(gpu)), None);
+            assert_eq!(at(None, None, true, Some(gpu)), None);
+        }
+        assert_eq!(at(None, None, false, None), None);
     }
 
     #[test]
