@@ -72,7 +72,12 @@ jobs:
       - run: cargo test --doc --workspace --locked
       # The release's own step, against this runner's Visual Studio.
       - if: matrix.os == 'windows-2025'
-        run: python3 -I scripts/windows-runtime.py target/debug
+        run: |
+          dir="$RUNNER_TEMP/runtime-check"
+          mkdir -p "$dir/lib"
+          cp target/debug/brain.exe "$dir/"
+          cp "$ORT_DYLIB_PATH" "$dir/lib/"
+          python3 -I scripts/windows-runtime.py "$dir"
 
   # brain.pkg, unsigned, built from pkg/ and installed the way a person installs it: into the
   # runner's own home, with no admin password.
