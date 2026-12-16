@@ -13,6 +13,7 @@ $tar = "$env:SystemRoot\System32\tar.exe"
 
 function Get-UserPath { (Get-Item 'HKCU:\Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames') }
 $userPath = Get-UserPath
+Set-ItemProperty -Path 'HKCU:\Environment' -Name Path -Type ExpandString -Value ((@($userPath, '%SystemRoot%\brain-test-entry') | Where-Object { $_ }) -join ';')
 $box = Join-Path ([IO.Path]::GetTempPath()) ("brain-install-test-" + [guid]::NewGuid())
 
 try {
@@ -55,6 +56,9 @@ try {
     Check 'a good release installs' ($null -eq $err)
     Check 'the installed brain runs' ((& "$dest\brain.exe" --version) -match [regex]::Escape($version))
     Check 'the folder is on the user PATH' (((Get-UserPath) -split ';') -contains $dest)
+
+    # A %VAR% entry the user already has stays unexpanded in the registry.
+    Check 'an existing %VAR% PATH entry is kept unexpanded' ((Get-UserPath) -match [regex]::Escape('%SystemRoot%'))
 
     # A second install swaps over the first: a marker in the old folder must be gone.
     Set-Content "$dest\old-install-marker" 'old'

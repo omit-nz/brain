@@ -85,13 +85,14 @@ function Install-Brain([string]$Version) {
 }
 
 # Puts a folder on the user PATH once, keeping the value as the registry holds it (%VAR% entries
-# stay unexpanded); this window gets it too.
+# stay unexpanded); SetEnvironmentVariable tells Explorer and new windows of the change, and this
+# window gets it too.
 function Add-UserPath($Dir) {
     $key = Get-Item 'HKCU:\Environment'
     $user = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
     $entries = @($user -split ';' | Where-Object { $_ })
     if (($entries | ForEach-Object { $_.TrimEnd('\') }) -notcontains $Dir.TrimEnd('\')) {
-        Set-ItemProperty -Path 'HKCU:\Environment' -Name Path -Type ExpandString -Value ((@($entries) + $Dir) -join ';')
+        [Environment]::SetEnvironmentVariable('Path', ((@($entries) + $Dir) -join ';'), 'User')
     }
     if (($env:Path -split ';') -notcontains $Dir) { $env:Path += ";$Dir" }
 }
