@@ -24,6 +24,8 @@ function Get-Version($Version) {
 
 function Install-Brain([string]$Version) {
     $Version = Get-Version $Version
+    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    if ($arch -ne 'AMD64') { throw "brain publishes no release for Windows on $arch" }
     $name = "brain-$Version-x86_64-pc-windows-msvc.tar.gz"
     $base = "https://github.com/$repo/releases/download/v$Version"
     $work = Join-Path ([IO.Path]::GetTempPath()) ("brain-install-" + [guid]::NewGuid())
@@ -32,9 +34,11 @@ function Install-Brain([string]$Version) {
     try {
         Fetch "$base/$name" "$work\$name"
         Fetch "$base/SHA256SUMS" "$work\SHA256SUMS"
-        $line = Get-Content "$work\SHA256SUMS" | Where-Object { ($_ -split '\s+', 2)[1] -in @($name, "*$name") }
-        if (-not $line) { throw "SHA256SUMS does not list $name" }
-        $expected = ($line -split '\s+')[0].ToLower()
+        $lines = @(Get-Content "$work\SHA256SUMS" | Where-Object { ($_.Trim() -split '\s+', 2)[1] -in @($name, "*$name") })
+        if ($lines.Count -eq 0) { throw "SHA256SUMS does not list $name" }
+        if ($lines.Count -gt 1) { throw "SHA256SUMS lists $name more than once" }
+        $expected = ($lines[0].Trim() -split '\s+')[0].ToLower()
+        if ($expected -notmatch '^[0-9a-f]{64}$') { throw "SHA256SUMS holds no SHA-256 for $name" }
         $got = (Get-FileHash -Algorithm SHA256 "$work\$name").Hash.ToLower()
         if ($got -ne $expected) { throw "$name has SHA-256 $got, SHA256SUMS says $expected; nothing installed" }
 
@@ -48,7 +52,8 @@ function Install-Brain([string]$Version) {
 
         # The new release is copied in beside the install first, so the swap is two renames on one
         # volume, and a failed swap puts the old install back.
-        $dest = (& "$new\brain.exe" install-dir).Trim()
+        $dest = (& "$new\brain.exe" install-dir | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or -not $dest) { throw "the brain in $name did not say where to install" }
         $parent = Split-Path $dest
         New-Item -ItemType Directory -Force -Path $parent | Out-Null
         $stage = Join-Path $parent (".brain-new-" + [guid]::NewGuid())
@@ -71,7 +76,8 @@ function Install-Brain([string]$Version) {
 
         Add-UserPath $dest
         & "$dest\brain.exe" --version
-        Write-Host "Open a new PowerShell window, then run: brain connect codex"
+        if ($LASTEXITCODE -ne 0) { throw "the installed brain does not run" }
+        Write-Host "Open a new PowerShell window to use brain."
     } finally {
         Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
         if ($stage) { Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue }

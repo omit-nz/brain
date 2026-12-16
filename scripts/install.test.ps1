@@ -99,6 +99,14 @@ try {
     $err = Run $missing
     Check 'an archive SHA256SUMS does not list is refused' ($err -match 'does not list')
 
+    $twice = Damaged 'twice' {
+        param($d)
+        $line = (Get-Content "$d\SHA256SUMS") | Where-Object { $_ -match [regex]::Escape($name) }
+        Add-Content "$d\SHA256SUMS" $line
+    }
+    $err = Run $twice
+    Check 'an archive SHA256SUMS lists twice is refused' ($err -match 'more than once')
+
     foreach ($bad in @('1.2', "1.2.3`n", '1.2.3/../x', '')) {
         $err = try { Get-Version $bad; $null } catch { "$_" }
         Check "a version that is not a release is refused: '$($bad.Trim())'" ($err -match 'not a release version')
