@@ -23,14 +23,14 @@ for job in test pkg wasm semver scripts repo gitleaks; do
 done
 grep -q 'os: \[macos-15, ubuntu-24.04, windows-2025\]' "$ci" || { echo "the test matrix is not the three required systems" >&2; exit 1; }
 
-# A merge group's macOS leg only answers the required check: every step of the test job that
-# builds or tests holds the FULL condition, or five queued entries each hold a macOS runner for
-# 20 to 26 minutes and the queue times out.
+# A merge group's macOS leg only answers the required check: every step of the test job but the
+# checkout holds the FULL condition, or five queued entries each hold a macOS runner for 20 to 26
+# minutes and the queue times out.
 # shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
 grep -qF "FULL: \${{ github.event_name != 'merge_group' || matrix.os != 'macos-15' }}" "$ci" || { echo "the test job does not say which leg is full" >&2; exit 1; }
-unguarded=$(awk '/^  test:/{t=1;next} /^  [a-z]/{t=0} t && /^      - /{ if (step ~ /cargo / && step !~ /env.FULL/) print step; step="" } t{step=step $0 "\n"} END{ if (t && step ~ /cargo / && step !~ /env.FULL/) print step }' "$ci")
+unguarded=$(awk '/^  test:/{j=1;next} /^  [a-z]/{j=0;t=0} j && /^    steps:/{t=1;next} t && /^      - /{ if (step !~ /actions\/checkout/ && step !~ /env.FULL/) print step; step="" } t{step=step $0 "\n"} END{ if (t && step !~ /actions\/checkout/ && step !~ /env.FULL/) print step }' "$ci")
 if [ -n "$unguarded" ]; then
-  echo "a test step builds or tests without the FULL condition: it would run on a merge group's macOS leg" >&2
+  echo "a test step has no FULL condition: it would run on a merge group's macOS leg" >&2
   echo "$unguarded" >&2
   exit 1
 fi
