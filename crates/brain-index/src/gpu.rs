@@ -15,6 +15,7 @@ use brain_platform::fs::{create_dir_private, remove, remove_any, replace_file};
 use sha2::{Digest, Sha256};
 
 use crate::rerank::{GpuReranker, Reranker, Swappable};
+use crate::search::RERANK_FLOOR;
 
 /// The full-precision file the int8 one was made from, at the same pinned commit.
 const MODEL_URL: &str = "https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/resolve/a09144355adeed5f58c8ed011d209bf8ee5a1fec/onnx/model.onnx";
@@ -124,7 +125,7 @@ fn upgrade(
         let next = load()?;
         let warm = next.score(WARM_QUERY, &[WARM_ANSWERS.into(), WARM_DOES_NOT.into()])?;
         ensure!(
-            matches!(warm.as_slice(), [Some(yes), Some(no)] if *yes >= 0.0 && *no < 0.0),
+            matches!(warm.as_slice(), [Some(yes), Some(no)] if *yes >= RERANK_FLOOR && *no < RERANK_FLOOR),
             "{} scored a known answer and a known non-answer as {warm:?}",
             next.backend()
         );

@@ -40,7 +40,6 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
             ort.display()
         );
     }
-    load_companions(&ort)?;
     // SAFETY: loading runs the library's initialisers, which the ort crate runs anyway when it
     // loads the same file; this only learns whether it loads at all.
     let lib = unsafe { libloading::Library::new(&ort) }.with_context(|| {
@@ -82,17 +81,16 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
     Ok(ort)
 }
 
-/// Loads for good the DirectML.dll staged beside `ort`, where there is one. ONNX Runtime asks for
-/// it by name, which Windows answers from System32 and never from the runtime's own folder, unless
-/// a library of that name is loaded already.
-fn load_companions(ort: &Path) -> anyhow::Result<()> {
-    let companion = ort.with_file_name("DirectML.dll");
-    if companion.is_file() {
-        // SAFETY: the library brain ships for ONNX Runtime to load; this only loads it first.
-        let lib = unsafe { libloading::Library::new(&companion) }
-            .with_context(|| format!("{} cannot be loaded", companion.display()))?;
-        std::mem::forget(lib);
-    }
+/// Loads for good the DirectML.dll staged beside `ort`. ONNX Runtime loads that name only when the
+/// DirectML provider is first used, and Windows would answer it from System32, never from the
+/// runtime's own folder, unless a library of that name is loaded already. An error is a reason not
+/// to use the provider, and nothing more: the runtime runs on the CPU without it.
+pub(crate) fn load_directml(ort: &Path) -> anyhow::Result<()> {
+    let staged = ort.with_file_name("DirectML.dll");
+    // SAFETY: the library brain ships for ONNX Runtime to load; this only loads it first.
+    let lib = unsafe { libloading::Library::new(&staged) }
+        .with_context(|| format!("{} cannot be loaded", staged.display()))?;
+    std::mem::forget(lib);
     Ok(())
 }
 
@@ -486,16 +484,19 @@ impl Index {
 }
 
 #[cfg(test)]
-mod companion_tests {
+mod directml_tests {
     use std::path::Path;
 
     use brain_platform::fs::{Privacy, write_atomic};
 
+    /// DirectML is optional: a DLL that will not load costs the GPU and nothing else, so only the
+    /// DirectML load asks for it and `runtime`, which every model goes through, never does.
     #[test]
-    fn a_library_staged_beside_the_runtime_is_loaded_before_it() {
+    fn only_the_directml_load_needs_the_staged_directml() {
         let dir = tempfile::tempdir().unwrap();
         let ort = dir.path().join("onnxruntime.dll");
-        super::load_companions(&ort).unwrap();
+        let absent = super::load_directml(&ort).unwrap_err();
+        assert!(format!("{absent:#}").contains("DirectML.dll"), "{absent:#}");
         write_atomic(
             dir.path(),
             Path::new("DirectML.dll"),
@@ -503,7 +504,11 @@ mod companion_tests {
             Privacy::Normal,
         )
         .unwrap();
-        let said = super::load_companions(&ort).unwrap_err();
-        assert!(format!("{said:#}").contains("DirectML.dll"), "{said:#}");
+        let broken = super::load_directml(&ort).unwrap_err();
+        assert!(format!("{broken:#}").contains("DirectML.dll"), "{broken:#}");
+        let source = include_str!("embed.rs");
+        let runtime = &source[source.find("pub fn runtime()").unwrap()..];
+        let runtime = &runtime[..runtime.find("\n}\n").unwrap()];
+        assert!(!runtime.contains("load_directml") && !runtime.contains("load_companions"));
     }
 }

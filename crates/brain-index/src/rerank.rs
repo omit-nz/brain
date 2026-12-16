@@ -291,7 +291,7 @@ impl GpuReranker {
     /// Loads `model` on `gpu`, or fails where there is no GPU that takes it: ort would otherwise
     /// make the session on the CPU and say nothing. Core ML keeps its compile in `cache`.
     pub fn load(gpu: Gpu, model: &Path, cache: &Path) -> anyhow::Result<GpuReranker> {
-        embed::runtime()?;
+        let ort = embed::runtime()?;
         let builder = Session::builder()?;
         let (builder, provider, backend) = match gpu {
             Gpu::CoreMl => {
@@ -307,6 +307,7 @@ impl GpuReranker {
             // DirectML takes no memory pattern and no parallel execution. Of two GPUs it is asked
             // for the faster.
             Gpu::DirectMl => {
+                embed::load_directml(&ort)?;
                 let builder = builder
                     .with_memory_pattern(false)
                     .map_err(|e| anyhow!("{e}"))?
@@ -323,7 +324,7 @@ impl GpuReranker {
         };
         let session = builder
             .with_execution_providers([provider.error_on_failure()])
-            .map_err(|e| anyhow!("{backend}: {e}"))?
+            .map_err(|e| anyhow!("registering {backend}: {e}"))?
             .with_dimension_override("batch_size", 1)
             .map_err(|e| anyhow!("{e}"))?
             .with_dimension_override("sequence_length", GPU_SEQ as i64)

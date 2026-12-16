@@ -629,6 +629,7 @@ fn status_reads_a_running_host_and_nothing_without_one() {
     assert_eq!(said.rerank_calls, 0);
     drop(host);
     assert!(brain_index::infer::status(dir.path()).is_none());
+    assert_eq!(InferClient::new(dir.path()).backend(), "unknown");
 }
 
 /// Scores as `Scorer` does and says it runs on the GPU.

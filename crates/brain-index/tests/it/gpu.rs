@@ -117,6 +117,12 @@ fn this_computer_reranks_on_what_is_expected_of_it() {
         Err(e) => eprintln!("{gpu:?}: not bound: {e:#}"),
     }
     assert_eq!(slot.backend(), expected, "{made:?}");
+    // On the CPU for the one right reason: the runtime and DirectML loaded, and it was the
+    // provider that found no GPU. A bad model file or a missing DLL leaves the CPU too.
+    if expected == "cpu" {
+        let why = format!("{:#}", made.unwrap_err());
+        assert!(why.starts_with("registering directml-gpu(b1): "), "{why}");
+    }
     let scores = slot
         .score(
             "what is the capital of France",
