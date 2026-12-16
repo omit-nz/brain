@@ -544,6 +544,7 @@ pub(crate) fn hear(
     let mut errored = false;
     let mut printed = false;
     let mut said_ready = false;
+    let started_under = brain_platform::process::parent();
     // The posts a peek has given, which no seen set on disk records.
     let mut peeked: std::collections::HashSet<PathBuf> = Default::default();
     loop {
@@ -759,6 +760,10 @@ pub(crate) fn hear(
             settle_at.or(Some(Instant::now() + reread.min(SETTLE)))
         };
         loop {
+            // A session that ended leaves its `--once` watch to launchd, waiting for ever.
+            if once && brain_platform::process::orphaned(started_under) {
+                return Ok(());
+            }
             // What is due by the clock comes first, so events that never stop hold nothing off.
             let now = Instant::now();
             if now >= next_reread {

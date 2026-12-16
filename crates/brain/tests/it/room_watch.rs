@@ -155,6 +155,56 @@ fn a_watch_with_no_event_for_a_new_post_reads_it_within_seconds() {
     assert!(line.contains(">just after</post>"), "{line}");
 }
 
+/// A session that ends leaves its background shell to launchd, and a `--once` watch waits on
+/// for ever. With its parent gone it exits on its next tick.
+#[cfg(unix)]
+#[test]
+fn a_once_watch_exits_when_its_parent_is_gone() {
+    let h = home();
+    let watch = h.command();
+    let mut shell = std::process::Command::new("sh");
+    shell
+        .arg("-c")
+        .arg(r#""$@" >/dev/null 2>&1 & echo $!; wait"#)
+        .arg("sh")
+        .arg(watch.get_program())
+        .args(["room", "watch", "--as", "orphan", "--once"])
+        .current_dir(watch.get_current_dir().unwrap())
+        .env("BRAIN_TEST_REREAD_MS", "300")
+        .stdout(Stdio::piped());
+    for (key, value) in watch.get_envs() {
+        match value {
+            Some(v) => shell.env(key, v),
+            None => shell.env_remove(key),
+        };
+    }
+    let mut shell = shell.spawn().unwrap();
+    let mut pid = String::new();
+    BufReader::new(shell.stdout.take().unwrap())
+        .read_line(&mut pid)
+        .unwrap();
+    let alive = || {
+        std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    // Past the first read, in the wait it never leaves.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(alive(), "the watch ended with its parent still there");
+    shell.kill().unwrap();
+    shell.wait().unwrap();
+    let end = std::time::Instant::now() + BOUND;
+    while alive() && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!alive(), "the watch outlived its parent");
+    // Clean up an orphan the old code leaves, so the test does not.
+    let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+}
+
 /// A watch that cannot start is said once, and the timed re-read carries on alone.
 #[test]
 fn a_watch_that_cannot_start_goes_on_reading_by_the_clock() {
