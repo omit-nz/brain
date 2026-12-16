@@ -983,3 +983,258 @@ fn the_copy_of_an_ask_carries_its_kind() {
         .expect("no copy");
     assert!(copy.contains("\npost_kind: red\n"), "{copy}");
 }
+
+const OPENED: &str = "2026-12-15T06:21:00Z";
+const ANSWERED: &str = "2026-12-15T06:26:00Z";
+const TIMED_ASK: &str = "19:21 For bo, from ana: the heads moved";
+
+/// `asker` posts a time-prefixed ask for bo in lane-bo, having a room of its own.
+fn asks_bo(h: &Home, asker: &str, at: &str) {
+    asks_bo_having_read_at(h, asker, "2026-12-15T06:00:00Z", at);
+}
+
+/// The same, the asker's own room last read at `read_at`.
+fn asks_bo_having_read_at(h: &Home, asker: &str, read_at: &str, at: &str) {
+    reads(h, &format!("lane-{asker}"), asker, read_at);
+    room(
+        h,
+        at,
+        &["post", "--room", "lane-bo", "--as", asker, TIMED_ASK],
+    );
+}
+
+/// `brain room post` at `at` expected to fail; its stderr.
+fn refused_at(h: &Home, at: &str, room_name: &str, author: &str, text: &str) -> String {
+    let out = h
+        .brain()
+        .args([
+            "--now", at, "room", "post", "--room", room_name, "--as", author, text,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+fn bo_posts(h: &Home, at: &str, text: &str) -> String {
+    room(h, at, &["post", "--room", "lane-bo", "--as", "bo", text])
+}
+
+#[test]
+fn a_verdict_in_the_answerers_room_reaches_the_asker_whose_ask_has_a_time_in_front() {
+    let h = home();
+    asks_bo(&h, "ana", OPENED);
+    let out = bo_posts(&h, ANSWERED, "HAPPY PR 42");
+    assert!(out.contains("copied to lane-ana"), "{out}");
+    assert_eq!(in_room(&h, "lane-ana").len(), 2);
+}
+
+#[test]
+fn the_copy_lands_though_the_asker_read_the_answerers_room_after_asking() {
+    let h = home();
+    asks_bo(&h, "ana", OPENED);
+    room(
+        &h,
+        "2026-12-15T06:22:00Z",
+        &["new", "--room", "lane-bo", "--as", "ana"],
+    );
+    let out = bo_posts(&h, ANSWERED, "HAPPY PR 42");
+    assert!(out.contains("copied to lane-ana"), "{out}");
+}
+
+#[test]
+fn each_open_asker_gets_the_verdict_in_its_own_room() {
+    let h = home();
+    asks_bo(&h, "ana", OPENED);
+    asks_bo(&h, "cy", "2026-12-15T06:22:00Z");
+    bo_posts(&h, ANSWERED, "HAPPY PR 42");
+    assert_eq!(in_room(&h, "lane-ana").len(), 2);
+    assert_eq!(in_room(&h, "lane-cy").len(), 2);
+}
+
+#[test]
+fn a_claim_line_and_the_verdict_after_it_are_both_copied() {
+    let h = home();
+    asks_bo(&h, "ana", OPENED);
+    bo_posts(&h, "2026-12-15T06:23:00Z", "claiming the read");
+    bo_posts(&h, ANSWERED, "HAPPY PR 42");
+    assert_eq!(in_room(&h, "lane-ana").len(), 3);
+}
+
+#[test]
+fn an_addressed_verdict_reaches_an_open_asker_who_read_the_room_since() {
+    let h = home();
+    asks_bo(&h, "ana", OPENED);
+    room(
+        &h,
+        "2026-12-15T06:22:00Z",
+        &["new", "--room", "lane-bo", "--as", "ana"],
+    );
+    let out = bo_posts(&h, ANSWERED, "For ana, from bo: HAPPY");
+    assert!(out.contains("copied to lane-ana"), "{out}");
+    assert_eq!(in_room(&h, "lane-ana").len(), 2);
+}
+
+#[test]
+fn an_ask_older_than_two_hours_is_not_open() {
+    let h = home();
+    asks_bo(&h, "ana", OPENED);
+    let out = bo_posts(&h, "2026-12-15T08:21:01Z", "HAPPY PR 42");
+    assert!(!out.contains("copied"), "{out}");
+    assert_eq!(in_room(&h, "lane-ana").len(), 1);
+}
+
+#[test]
+fn a_post_addressed_to_another_lane_goes_there_and_not_to_the_asker() {
+    let h = home();
+    asks_bo(&h, "ana", OPENED);
+    reads(&h, "lane-cy", "cy", "2026-12-15T06:20:00Z");
+    let out = bo_posts(&h, ANSWERED, "For cy: HAPPY PR 42");
+    assert!(out.contains("copied to lane-cy"), "{out}");
+    assert_eq!(in_room(&h, "lane-ana").len(), 1);
+}
+
+#[test]
+fn a_post_by_someone_else_in_the_answerers_room_is_not_copied_to_the_asker() {
+    let h = home();
+    asks_bo(&h, "ana", OPENED);
+    room(
+        &h,
+        ANSWERED,
+        &["post", "--room", "lane-bo", "--as", "cy", "HAPPY"],
+    );
+    assert_eq!(in_room(&h, "lane-ana").len(), 1);
+}
+
+#[test]
+fn an_open_asker_who_read_nothing_for_hours_never_refuses_the_answer() {
+    let h = home();
+    asks_bo_having_read_at(&h, "ana", "2026-12-15T04:00:00Z", OPENED);
+    for text in ["HAPPY", "For ana, from bo: HAPPY"] {
+        let out = bo_posts(&h, "2026-12-15T07:50:00Z", text);
+        assert!(out.contains("copied to lane-ana"), "{out}");
+    }
+}
+
+#[test]
+fn an_addressee_who_never_asked_and_read_nothing_for_hours_is_still_refused() {
+    let h = home();
+    asks_bo_having_read_at(&h, "ana", "2026-12-15T04:00:00Z", OPENED);
+    reads(&h, "lane-cy", "cy", "2026-12-15T04:00:00Z");
+    let err = refused_at(&h, "2026-12-15T07:50:00Z", "lane-bo", "bo", "For cy: HAPPY");
+    assert!(err.contains("cy has read nothing since"), "{err}");
+}
+
+#[test]
+fn a_slip_naming_the_author_is_no_ask() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-15T06:00:00Z");
+    let dir = h.vault.path().join("rooms/lane-bo");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("20261215T062100Z-slip.md"),
+        "---\nid: 0193a000-0000-7000-8000-000000000001\nauthor: ana\nslip_of: 0193a000-0000-7000-8000-000000000002\nowes: bo\n---\nFor bo: a slip that quotes the ask.\n",
+    )
+    .unwrap();
+    bo_posts(&h, ANSWERED, "HAPPY");
+    assert_eq!(in_room(&h, "lane-ana").len(), 1);
+}
+
+#[test]
+fn an_asker_with_no_room_folder_is_skipped_and_the_post_still_lands() {
+    let h = home();
+    room(
+        &h,
+        OPENED,
+        &["post", "--room", "lane-bo", "--as", "ana", TIMED_ASK],
+    );
+    let out = bo_posts(&h, ANSWERED, "HAPPY");
+    assert!(!out.contains("copied"), "{out}");
+    assert!(in_room(&h, "lane-ana").is_empty());
+}
+
+#[test]
+fn an_author_with_a_session_suffix_still_finds_its_asker() {
+    let h = home();
+    asks_bo(&h, "ana", OPENED);
+    room(
+        &h,
+        ANSWERED,
+        &["post", "--room", "lane-bo", "--as", "bo [c4e2a9]", "HAPPY"],
+    );
+    assert_eq!(in_room(&h, "lane-ana").len(), 2);
+}
+
+#[test]
+fn a_one_digit_hour_opens_the_ask_and_an_hour_past_23_does_not() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-15T06:00:00Z");
+    reads(&h, "lane-cy", "cy", "2026-12-15T06:00:00Z");
+    for (asker, ask) in [("ana", "9:05 For bo: moved"), ("cy", "25:05 For bo: moved")] {
+        room(
+            &h,
+            OPENED,
+            &["post", "--room", "lane-bo", "--as", asker, ask],
+        );
+    }
+    bo_posts(&h, ANSWERED, "HAPPY");
+    assert_eq!(in_room(&h, "lane-ana").len(), 2);
+    assert_eq!(in_room(&h, "lane-cy").len(), 1);
+}
+
+#[test]
+fn an_asker_whose_name_maps_to_the_authors_own_room_is_not_copied_into_it() {
+    let h = home();
+    reads(&h, "lane-foo-bar", "foo-bar", "2026-12-15T06:00:00Z");
+    room(
+        &h,
+        OPENED,
+        &[
+            "post",
+            "--room",
+            "lane-foo-bar",
+            "--as",
+            "foo bar",
+            "For foo-bar: moved",
+        ],
+    );
+    let before = in_room(&h, "lane-foo-bar").len();
+    let out = room(
+        &h,
+        ANSWERED,
+        &["post", "--room", "lane-foo-bar", "--as", "foo-bar", "HAPPY"],
+    );
+    assert!(!out.contains("copied"), "{out}");
+    assert_eq!(in_room(&h, "lane-foo-bar").len(), before + 1);
+}
+
+#[test]
+fn an_asker_whose_name_is_no_room_name_is_skipped() {
+    let h = home();
+    fs::create_dir_all(h.vault.path().join("rooms/lane-ana.x")).unwrap();
+    room(
+        &h,
+        OPENED,
+        &["post", "--room", "lane-bo", "--as", "ana.x", TIMED_ASK],
+    );
+    let out = bo_posts(&h, ANSWERED, "HAPPY");
+    assert!(!out.contains("copied"), "{out}");
+    assert!(in_room(&h, "lane-ana.x").is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_asker_whose_room_folder_is_a_link_is_skipped() {
+    let h = home();
+    let elsewhere = tempfile::tempdir().unwrap();
+    fs::create_dir_all(h.vault.path().join("rooms")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), h.vault.path().join("rooms/lane-ana")).unwrap();
+    room(
+        &h,
+        OPENED,
+        &["post", "--room", "lane-bo", "--as", "ana", TIMED_ASK],
+    );
+    let out = bo_posts(&h, ANSWERED, "HAPPY");
+    assert!(!out.contains("copied"), "{out}");
+    assert_eq!(files(elsewhere.path()).len(), 0);
+}
