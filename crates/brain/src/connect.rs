@@ -75,7 +75,7 @@ pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Re
     match (instructions, hooks) {
         // The returned error is the only one printed for the caller, so the other is said here.
         (Err(first), Err(second)) => {
-            eprintln!("brain: {second:#}");
+            eprintln!("{}", crate::out::terminal(&format!("brain: {second:#}")));
             return Err(first);
         }
         (instructions, hooks) => instructions.and(hooks)?,

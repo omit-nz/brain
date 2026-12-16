@@ -1530,17 +1530,30 @@ fn connect_codex_leaves_an_agents_md_with_broken_markers_alone() {
 #[test]
 fn connect_codex_says_both_when_neither_the_block_nor_the_hooks_can_be_added() {
     let h = Home::new();
-    script(
-        &h.home.path().join("data/bin/brain-current/brain"),
-        "exit 2",
-    );
+    // A folder name that would colour the terminal, so the path in the second message is escaped.
+    let brain_home = h.home.path().join("\u{1b}[31mred");
+    script(&brain_home.join("data/bin/brain-current/brain"), "exit 2");
     let codex = tempfile::tempdir().unwrap();
     fs::write(codex.path().join("AGENTS.md"), "<!-- brain:begin -->\n").unwrap();
-    let (out, _) = connect_codex_hooks(&h, codex.path());
+    let tool = stub("codex");
+    let out = h
+        .brain()
+        .env("PATH", tool.path())
+        .env("BRAIN_HOME", &brain_home)
+        .env("CODEX_HOME", codex.path())
+        .args(["connect", "codex"])
+        .output()
+        .unwrap();
     assert!(!out.status.success());
     let said = stderr(&out);
-    assert!(said.contains("instructions are not added"), "{said}");
-    assert!(said.contains("hooks are not connected"), "{said}");
+    assert_eq!(
+        said.matches("instructions are not added").count(),
+        1,
+        "{said}"
+    );
+    assert_eq!(said.matches("hooks are not connected").count(), 1, "{said}");
+    assert!(said.contains("brain update first"), "{said}");
+    assert!(!said.contains('\u{1b}'), "{said:?}");
 }
 
 /// A real `codex mcp remove` says there was no such server on a first connect.
