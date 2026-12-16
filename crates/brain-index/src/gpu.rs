@@ -223,8 +223,10 @@ mod tests {
 
     #[test]
     fn nothing_is_fetched_for_a_gpu_that_cannot_be_reached() {
-        // No DirectML.dll is staged beside a test's runtime, as none answers on a computer with no
-        // GPU: the refusal comes before the folder for the 91 MB model is so much as made.
+        // Where DirectML cannot be had, for want of its DLL or of a GPU, the refusal comes before the folder for the 91 MB model is so much as made.
+        if GpuReranker::reachable(Gpu::DirectMl).is_ok() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("directml");
         assert!(load_from(Gpu::DirectMl, &root, "file:///nowhere").is_err());
