@@ -55,6 +55,24 @@ fn a_hook_drops_runs_past_their_age() {
     assert_eq!(aged, 0);
 }
 
+/// Codex's hooks take the door Claude Code's do: the same words, the same run, under its own name.
+#[test]
+fn a_codex_hook_runs_as_a_claude_code_hook_does() {
+    let h = Home::new();
+    h.init();
+    for args in [
+        &["--door", "codex", "prompt"][..],
+        &["--door=codex", "prompt"],
+    ] {
+        quiet(&hook(&h, args, r#"{"session_id":"s-1","prompt":"hi"}"#));
+    }
+    let db = rusqlite::Connection::open(h.home.path().join("data/traces.db")).unwrap();
+    let runs: i64 = db
+        .query_row("SELECT count(*) FROM runs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(runs, 2);
+}
+
 #[test]
 fn a_hook_records_a_run_that_replays() {
     let h = Home::new();
