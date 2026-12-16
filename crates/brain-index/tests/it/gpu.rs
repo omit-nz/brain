@@ -121,7 +121,11 @@ fn this_computer_reranks_on_what_is_expected_of_it() {
     // provider that found no GPU. A bad model file or a missing DLL leaves the CPU too.
     if expected == "cpu" {
         let why = format!("{:#}", made.unwrap_err());
-        assert!(why.starts_with("registering directml-gpu(b1): "), "{why}");
+        assert!(
+            why.starts_with("registering directml-gpu(b1): ")
+                && why.contains("No devices detected that match the filter criteria"),
+            "{why}"
+        );
     }
     let scores = slot
         .score(
