@@ -1437,3 +1437,13 @@ fn connect_antigravity_remove_takes_brain_out_and_other_tools_refuse_it() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("supported only for antigravity"));
 }
+
+#[test]
+fn a_confined_brain_never_sees_the_runners_codex_folder() {
+    let user = tempfile::tempdir().unwrap();
+    let c = super::confined(Path::new("brain"), user.path());
+    assert!(
+        c.get_envs()
+            .any(|(key, value)| key == "CODEX_HOME" && value.is_none())
+    );
+}
