@@ -1074,7 +1074,7 @@ fn connect_codex_writes_through_a_linked_agents_md() {
     install(&h);
     let tool = stub("codex");
     let home = tempfile::tempdir().unwrap();
-    let real = home.path().join("dotfiles/AGENTS.md");
+    let real = home.path().join("dotfiles/codex-agents.md");
     fs::create_dir_all(real.parent().unwrap()).unwrap();
     fs::write(&real, "Mine.\n").unwrap();
     let link = home.path().join(".codex/AGENTS.md");
@@ -1084,6 +1084,7 @@ fn connect_codex_writes_through_a_linked_agents_md() {
     let out = run(&[]);
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(fs::read_to_string(&real).unwrap().contains("brain:begin"));
+    assert!(!real.with_file_name("AGENTS.md").exists());
     assert!(
         fs::symlink_metadata(&link)
             .unwrap()

@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use anyhow::Context;
-use brain_platform::fs::{Privacy, create_dir_private, is_folder, write_atomic};
+use brain_platform::fs::{Privacy, create_dir_private, is_folder, is_link, write_atomic};
 
 const BEGIN: &str = "<!-- brain:begin -->";
 const END: &str = "<!-- brain:end -->";
@@ -30,16 +30,21 @@ fn home() -> anyhow::Result<PathBuf> {
     }
 }
 
-/// The folder and file to write: AGENTS.md as the person's dotfiles may link it, so a link is
-/// followed to the file it names and that file is written in place.
-fn located() -> anyhow::Result<(PathBuf, PathBuf)> {
+/// The folder and file to write, and whether AGENTS.md is a link, as a person's dotfiles may
+/// make it: a link is followed to the file it names and that file is written in place.
+fn located() -> anyhow::Result<(PathBuf, PathBuf, bool)> {
     let file = home()?.join("AGENTS.md");
-    let file = std::fs::canonicalize(&file).unwrap_or(file);
+    let linked = is_link(&file);
+    let file = if linked {
+        std::fs::canonicalize(&file)?
+    } else {
+        file
+    };
     let home = file
         .parent()
         .context("AGENTS.md has no folder")?
         .to_path_buf();
-    Ok((home, file))
+    Ok((home, file, linked))
 }
 
 /// Where the block is in `text`: from its begin marker line to the end of its end marker line. A
@@ -100,14 +105,14 @@ fn read(file: &std::path::Path) -> anyhow::Result<String> {
 
 /// Writes the block into Codex's AGENTS.md, and says so.
 pub fn connect() -> anyhow::Result<()> {
-    let (home, file) = located()?;
+    let (home, file, _) = located()?;
     let text = put(&read(&file)?).with_context(|| file.display().to_string())?;
     if !is_folder(&home) {
         create_dir_private(&home)?;
     }
     write_atomic(
         &home,
-        "AGENTS.md".as_ref(),
+        file.file_name().unwrap().as_ref(),
         text.as_bytes(),
         Privacy::Normal,
     )
@@ -119,19 +124,19 @@ pub fn connect() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Takes the block out of Codex's AGENTS.md, and the file too when nothing else was in it.
+/// Takes the block out of Codex's AGENTS.md, and the file too when nothing else was in it (a linked file is emptied, so the link keeps its target).
 pub fn disconnect() -> anyhow::Result<()> {
-    let (home, file) = located()?;
+    let (home, file, linked) = located()?;
     let Some(text) = take(&read(&file)?).with_context(|| file.display().to_string())? else {
         println!("{} holds no brain instructions.", file.display());
         return Ok(());
     };
-    if text.is_empty() {
+    if text.is_empty() && !linked {
         std::fs::remove_file(&file).with_context(|| format!("removing {}", file.display()))?;
     } else {
         write_atomic(
             &home,
-            "AGENTS.md".as_ref(),
+            file.file_name().unwrap().as_ref(),
             text.as_bytes(),
             Privacy::Normal,
         )
