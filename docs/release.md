@@ -60,6 +60,8 @@ Before 1.0, a feature (`feat`) or a breaking change bumps the minor and anything
 
 Every commit subject and PR title reads `type: summary` or `type(scope): summary`, with type one of `feat`, `fix`, `test`, `refactor`, `docs`, `style`, `perf`, `chore`, `ci`, `build`, `revert`, `spec` or `plan`. CI's `semver` job refuses a PR with any other, or with a title that asks for a smaller bump than its commits. A subject with no type that is already on `main` counts as a feature. The same job refuses a `Cargo.toml` version that is not yet tagged and is not the next one, and `release.yml` asks again of the tag.
 
+v0.11.0 was cut from a branch off v0.10.0, not from main, so it holds only the connect fixes and not the other changes on main. Main's next release is 0.12.0 or later: `scripts/semver.sh` counts the commits main holds that v0.11.0 does not, and asks for 0.12.0.
+
 ## Checking a brain release yourself
 
 From the release's assets, in one folder:
