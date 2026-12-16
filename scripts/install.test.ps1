@@ -23,10 +23,10 @@ function Check($Label, $Ok) {
     if ($Ok) { Write-Host "ok   $Label" } else { Write-Host "FAIL $Label"; $script:failed++ }
 }
 
-# Runs an install into a fresh home; returns the error text, or $null when it succeeded.
-function Run($Serve) {
+# Runs an install into a fresh home, or into $Home; returns the error text, or $null when it succeeded.
+function Run($Serve, $Home = (Join-Path $box ("home-" + [guid]::NewGuid()))) {
     $script:serve = $Serve
-    $env:BRAIN_HOME = Join-Path $box ("home-" + [guid]::NewGuid())
+    $env:BRAIN_HOME = $Home
     try { Install-Brain $version | Out-Null; $null } catch { "$_" }
 }
 
@@ -38,7 +38,7 @@ Check 'a good release installs' ($null -eq $err)
 Check 'the installed brain runs' ((& "$dest\brain.exe" --version) -match [regex]::Escape($version))
 Check 'the folder is on the user PATH' (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $dest)
 $before = ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';').Count
-Run $box | Out-Null
+Run $box $env:BRAIN_HOME | Out-Null
 Check 'a second install adds no second PATH entry' (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';').Count -eq $before)
 
 $tamper = Join-Path $box 'tampered'
