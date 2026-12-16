@@ -55,6 +55,14 @@ jobs:
           cargo tree --locked --color never -p brain -e normal,features -i rustls |
             grep -F 'rustls feature "prefer-post-quantum"' >/dev/null
       - run: cargo test --doc --workspace --locked
+      # The release's own step, against this runner's Visual Studio.
+      - if: matrix.os == 'windows-2025'
+        run: |
+          dir="$RUNNER_TEMP/runtime-check"
+          mkdir -p "$dir/lib"
+          cp target/debug/brain.exe "$dir/"
+          cp "$ORT_DYLIB_PATH" "$dir/lib/"
+          python3 -I scripts/windows-runtime.py "$dir"
 
   # brain.pkg, unsigned, built from pkg/ and installed the way a person installs it: into the
   # runner's own home, with no admin password.
@@ -149,6 +157,7 @@ jobs:
       - run: bash scripts/release-key.test.sh
       - run: bash scripts/install.test.sh
       - run: bash scripts/fetch-ort.test.sh
+      - run: python3 -I scripts/windows-runtime.test.py
       - run: bash scripts/upgrade-check.test.sh
       - run: npm ci --ignore-scripts --prefix mcpb/tool
       - run: bash scripts/verify-mcpb.test.sh
