@@ -91,6 +91,7 @@ fn is(path: &Path, sha256: &str) -> bool {
 /// The reranker on `gpu`, from the file `BRAIN_GPU_MODEL_PATH` names or the pinned one fetched into
 /// `root`.
 fn load_from(gpu: Gpu, root: &Path, url: &str) -> anyhow::Result<Arc<dyn Reranker>> {
+    GpuReranker::reachable(gpu)?;
     let model = match std::env::var_os("BRAIN_GPU_MODEL_PATH").filter(|p| !p.is_empty()) {
         Some(own) => PathBuf::from(own),
         None => {
@@ -218,6 +219,16 @@ mod tests {
             assert!(upgrade(&slot, || Ok(Arc::new(Constant(constant)))).is_err());
             assert_eq!(slot.backend(), "cpu", "{constant}");
         }
+    }
+
+    #[test]
+    fn nothing_is_fetched_for_a_gpu_that_cannot_be_reached() {
+        // No DirectML.dll is staged beside a test's runtime, as none answers on a computer with no
+        // GPU: the refusal comes before the folder for the 91 MB model is so much as made.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("directml");
+        assert!(load_from(Gpu::DirectMl, &root, "file:///nowhere").is_err());
+        assert!(!root.exists());
     }
 
     #[test]

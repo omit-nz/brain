@@ -280,6 +280,20 @@ impl Reranker for LocalReranker {
     }
 }
 
+const DIRECTML_BACKEND: &str = "directml-gpu(b1)";
+
+/// DirectML on a GPU, and of two the faster.
+fn directml() -> ep::ExecutionProviderDispatch {
+    ep::DirectML::default()
+        .with_device_filter(ep::directml::DeviceFilter::Gpu)
+        .with_performance_preference(ep::directml::PerformancePreference::HighPerformance)
+        .build()
+}
+
+fn unregistered(backend: &str, e: impl std::fmt::Display) -> anyhow::Error {
+    anyhow!("registering {backend}: {e}")
+}
+
 /// The reranker on a GPU.
 pub struct GpuReranker {
     session: Mutex<Session>,
@@ -288,6 +302,19 @@ pub struct GpuReranker {
 }
 
 impl GpuReranker {
+    /// Fails where `gpu` is known to be out of reach before there is a model to load, so nothing
+    /// is downloaded for it: DirectML looks for its device when it is registered. Core ML says
+    /// nothing until it compiles.
+    pub fn reachable(gpu: Gpu) -> anyhow::Result<()> {
+        if gpu == Gpu::DirectMl {
+            embed::load_directml(&embed::runtime()?)?;
+            Session::builder()?
+                .with_execution_providers([directml().error_on_failure()])
+                .map_err(|e| unregistered(DIRECTML_BACKEND, e))?;
+        }
+        Ok(())
+    }
+
     /// Loads `model` on `gpu`, or fails where there is no GPU that takes it: ort would otherwise
     /// make the session on the CPU and say nothing. Core ML keeps its compile in `cache`.
     pub fn load(gpu: Gpu, model: &Path, cache: &Path) -> anyhow::Result<GpuReranker> {
@@ -304,8 +331,7 @@ impl GpuReranker {
                     .build();
                 (builder, provider, "coreml-gpu(b1)")
             }
-            // DirectML takes no memory pattern and no parallel execution. Of two GPUs it is asked
-            // for the faster.
+            // DirectML takes no memory pattern and no parallel execution.
             Gpu::DirectMl => {
                 embed::load_directml(&ort)?;
                 let builder = builder
@@ -313,18 +339,12 @@ impl GpuReranker {
                     .map_err(|e| anyhow!("{e}"))?
                     .with_parallel_execution(false)
                     .map_err(|e| anyhow!("{e}"))?;
-                let provider = ep::DirectML::default()
-                    .with_device_filter(ep::directml::DeviceFilter::Gpu)
-                    .with_performance_preference(
-                        ep::directml::PerformancePreference::HighPerformance,
-                    )
-                    .build();
-                (builder, provider, "directml-gpu(b1)")
+                (builder, directml(), DIRECTML_BACKEND)
             }
         };
         let session = builder
             .with_execution_providers([provider.error_on_failure()])
-            .map_err(|e| anyhow!("registering {backend}: {e}"))?
+            .map_err(|e| unregistered(backend, e))?
             .with_dimension_override("batch_size", 1)
             .map_err(|e| anyhow!("{e}"))?
             .with_dimension_override("sequence_length", GPU_SEQ as i64)

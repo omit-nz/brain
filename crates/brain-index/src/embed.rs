@@ -30,10 +30,12 @@ pub fn runtime_loaded() -> bool {
 /// The process's one thread pool is given here, before any model loads, so a caller that checks
 /// the runtime first has it.
 pub fn runtime() -> anyhow::Result<PathBuf> {
-    let ort = PathBuf::from(
-        std::env::var_os("ORT_DYLIB_PATH")
-            .context("ORT_DYLIB_PATH is not set, so there is no ONNX Runtime")?,
-    );
+    runtime_at(PathBuf::from(std::env::var_os("ORT_DYLIB_PATH").context(
+        "ORT_DYLIB_PATH is not set, so there is no ONNX Runtime",
+    )?))
+}
+
+fn runtime_at(ort: PathBuf) -> anyhow::Result<PathBuf> {
     if !ort.is_file() {
         bail!(
             "ORT_DYLIB_PATH names {}, which is not a file",
@@ -506,9 +508,14 @@ mod directml_tests {
         .unwrap();
         let broken = super::load_directml(&ort).unwrap_err();
         assert!(format!("{broken:#}").contains("DirectML.dll"), "{broken:#}");
-        let source = include_str!("embed.rs");
-        let runtime = &source[source.find("pub fn runtime()").unwrap()..];
-        let runtime = &runtime[..runtime.find("\n}\n").unwrap()];
-        assert!(!runtime.contains("load_directml") && !runtime.contains("load_companions"));
+        let real = std::env::var_os("ORT_DYLIB_PATH").expect("ORT_DYLIB_PATH names ONNX Runtime");
+        write_atomic(
+            dir.path(),
+            Path::new("onnxruntime.dll"),
+            &std::fs::read(real).unwrap(),
+            Privacy::Normal,
+        )
+        .unwrap();
+        super::runtime_at(ort).unwrap();
     }
 }
