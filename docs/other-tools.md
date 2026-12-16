@@ -12,6 +12,8 @@ brain connect codex
 
 It runs Codex's own `codex mcp remove brain` and `codex mcp add`, so it replaces a server named `brain` that you added yourself, and a `BRAIN_HOME`, `XDG_DATA_HOME` or `XDG_CONFIG_HOME` you have set goes into the entry. Start a new session afterwards.
 
+It also writes a short block of instructions, between `<!-- brain:begin -->` and `<!-- brain:end -->`, into `AGENTS.md` in Codex's folder (`CODEX_HOME`, else `~/.codex`), so Codex searches brain before it answers and saves to it when asked. What you wrote outside the markers is never touched, and running connect again changes nothing. `brain connect codex --remove` takes only that block out and leaves the server in place.
+
 Tried with Codex CLI 0.175.0 signed in to ChatGPT: asked a question without naming brain, it searched and answered from the note, in a run that would have rejected an approval prompt.
 
 ## ChatGPT

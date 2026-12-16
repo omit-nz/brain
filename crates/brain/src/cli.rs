@@ -192,6 +192,9 @@ enum Command {
         /// named before are replaced, and kept when none is named.
         #[arg(long = "index")]
         indexes: Vec<PathBuf>,
+        /// Take brain out of the tool again (Codex's AGENTS.md block only).
+        #[arg(long)]
+        remove: bool,
     },
     /// Keep brain's copies of Claude Code's auto-memory in step with their sources.
     Memory {
@@ -732,15 +735,28 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             mcp::run(dirs, clock, door.into(), name)
         }
         Command::Connect {
-            tool: ConnectTool::ClaudeCode,
+            tool,
             name,
             indexes,
-        } => connect::claude_code(dirs, name.as_deref(), &indexes),
-        Command::Connect {
-            tool: ConnectTool::Codex,
-            name,
-            indexes,
-        } => connect::codex(dirs, name.as_deref(), &indexes),
+            remove,
+        } => {
+            if remove {
+                return match tool {
+                    ConnectTool::Codex => crate::codex_agents::disconnect(),
+                    _ => anyhow::bail!(
+                        "--remove is supported only for codex, not {}",
+                        tool.to_possible_value()
+                            .expect("every tool has a name")
+                            .get_name()
+                    ),
+                };
+            }
+            let (name, indexes) = (name.as_deref(), &indexes[..]);
+            match tool {
+                ConnectTool::ClaudeCode => connect::claude_code(dirs, name, indexes),
+                ConnectTool::Codex => connect::codex(dirs, name, indexes),
+            }
+        }
         Command::Show { target } => show(dirs, &target),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
         Command::Status { json } => status(dirs, clock.now(), json),
