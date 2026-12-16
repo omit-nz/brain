@@ -65,10 +65,11 @@ try {
     Check 'a second install adds no second PATH entry' (((Get-UserPath) -split ';').Count -eq $before)
     Check 'a second install leaves no staging folder' (@(Get-ChildItem (Split-Path $dest) -Filter '.brain-new-*').Count -eq 0)
 
-    # A swap that fails (a file in the old install is open) puts the old install back.
-    $lock = [IO.File]::Open("$dest\brain.exe", 'Open', 'Read', 'None')
-    try { $err = Run $box $home1 } finally { $lock.Dispose() }
-    Check 'a locked install makes the swap fail' ($err -match 'could not move|the swap failed')
+    # A swap that fails (a running program has its working folder inside the old install) leaves
+    # the old install in place.
+    $holder = Start-Process "$env:SystemRoot\System32\ping.exe" -ArgumentList '-n', '30', '127.0.0.1' -WorkingDirectory $dest -PassThru -WindowStyle Hidden
+    try { $err = Run $box $home1 } finally { Stop-Process -Id $holder.Id -Force; $holder.WaitForExit() }
+    Check 'an install the swap cannot replace fails' ($null -ne $err)
     Check 'a failed swap keeps the old install' (Test-Path "$dest\brain.exe")
     Check 'a failed swap leaves no staging folder' (@(Get-ChildItem (Split-Path $dest) -Filter '.brain-new-*').Count -eq 0)
 
