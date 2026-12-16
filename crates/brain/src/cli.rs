@@ -200,7 +200,7 @@ enum Command {
         /// named before are replaced, and kept when none is named.
         #[arg(long = "index")]
         indexes: Vec<PathBuf>,
-        /// Take brain out of the tool again (Antigravity only).
+        /// Take brain out of the tool again (Antigravity, or Codex's AGENTS.md block only).
         #[arg(long)]
         remove: bool,
     },
@@ -301,6 +301,23 @@ enum ImportFrom {
     LearningLoop(LearningLoop),
     /// Take out the review dates that brain 0.2.5 and earlier stamped on imported notes.
     ClearReviewDates(ClearReviewDates),
+    /// What ChatGPT holds: its data export, and the memories copied from its settings.
+    Chatgpt(ProviderImport),
+    /// What Claude holds: its data export, and the memories copied from its settings.
+    Claude(ProviderImport),
+    /// What Gemini holds: its Google Takeout activity, and the saved info copied from its settings.
+    Gemini(ProviderImport),
+}
+
+#[derive(Args)]
+struct ProviderImport {
+    /// The provider's data export: the zip as it was sent, the folder it was unzipped into, or
+    /// its conversations file.
+    #[arg(required_unless_present = "memory")]
+    file: Option<PathBuf>,
+    /// A text file of the memories and custom instructions copied from the provider's settings.
+    #[arg(long)]
+    memory: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -331,6 +348,9 @@ struct LearningLoop {
     /// Share without learning-loop's rules.
     #[arg(long)]
     no_ll_config: bool,
+    /// A folder of the brain vault to copy these notes into, so two source vaults never share a path.
+    #[arg(long)]
+    into: Option<PathBuf>,
     /// Show what would change and write nothing.
     #[arg(long)]
     dry_run: bool,
@@ -769,11 +789,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             remove,
         } => {
             if remove {
-                anyhow::ensure!(
-                    matches!(tool, ConnectTool::Antigravity),
-                    "--remove is supported only for antigravity"
-                );
-                return connect::disconnect_antigravity(dirs);
+                return match tool {
+                    ConnectTool::Antigravity => connect::disconnect_antigravity(dirs),
+                    ConnectTool::Codex => crate::codex_agents::disconnect(),
+                    _ => anyhow::bail!("--remove is supported only for antigravity and codex"),
+                };
             }
             let (name, indexes) = (name.as_deref(), &indexes[..]);
             match tool {
@@ -815,6 +835,15 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Import {
             from: ImportFrom::LearningLoop(args),
         } => import_learning_loop(dirs, clock.today(), args),
+        Command::Import {
+            from: ImportFrom::Chatgpt(a),
+        } => provider_import(dirs, import::provider::Provider::ChatGpt, &a),
+        Command::Import {
+            from: ImportFrom::Claude(a),
+        } => provider_import(dirs, import::provider::Provider::Claude, &a),
+        Command::Import {
+            from: ImportFrom::Gemini(a),
+        } => provider_import(dirs, import::provider::Provider::Gemini, &a),
         Command::Import {
             from: ImportFrom::ClearReviewDates(args),
         } => clear_review_dates(dirs, clock.today(), args),
@@ -2102,6 +2131,14 @@ pub(crate) fn plural(n: usize, word: &str) -> String {
     }
 }
 
+fn provider_import(
+    dirs: &Dirs,
+    provider: import::provider::Provider,
+    a: &ProviderImport,
+) -> anyhow::Result<()> {
+    import::provider::run(dirs, provider, a.file.as_deref(), a.memory.as_deref())
+}
+
 fn import_learning_loop(
     dirs: &Dirs,
     today: jiff::civil::Date,
@@ -2112,12 +2149,17 @@ fn import_learning_loop(
     let src = Vault::open(&a.from)?;
     import::check_apart(&src, &dst)?;
     let share = import::share_folders(&src, &a.share)?;
+    let into = match &a.into {
+        Some(into) => import::into_folder(&dst.layout, into)?,
+        None => PathBuf::new(),
+    };
     let blocklist = a.ll_config.as_deref().map(Blocklist::load).transpose()?;
     let w = Written {
         me: &config.me,
         share: &share,
         blocklist: blocklist.as_ref(),
         layout: &dst.layout,
+        into: &into,
     };
     // Held from the ledger's read to its last save, so a memory pass never writes it too.
     let _held = if a.dry_run {
@@ -2136,7 +2178,15 @@ fn import_learning_loop(
     let of = VaultId::of(dirs, &dst)?;
     let (plan, written) = if a.dry_run {
         (
-            import::plan(&src, a.memory.as_deref(), &dst, &of, &ledger, &left_out)?,
+            import::plan(
+                &src,
+                a.memory.as_deref(),
+                &dst,
+                &of,
+                &ledger,
+                &left_out,
+                &into,
+            )?,
             Vec::new(),
         )
     } else {

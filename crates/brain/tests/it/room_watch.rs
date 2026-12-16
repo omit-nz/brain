@@ -117,7 +117,14 @@ fn a_watch_hears_a_post_as_it_lands() {
 #[test]
 fn a_deaf_watch_hears_nothing_until_its_reread() {
     let h = home();
-    let deaf = Watch::start(&h, &["--as", "a"], &[("BRAIN_TEST_DEAF_WATCH", "1")]);
+    let deaf = Watch::start(
+        &h,
+        &["--as", "a"],
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_REREAD_MS", "60000"),
+        ],
+    );
     post(&h, "writer", "one");
     assert_eq!(deaf.next(Duration::from_secs(5)), None, "it polled");
     let rereads = Watch::start(
@@ -134,6 +141,18 @@ fn a_deaf_watch_hears_nothing_until_its_reread() {
         got.push(rereads.next(BOUND).expect("the re-read never came"));
     }
     assert!(got[1].contains(">two</post>"), "{got:?}");
+}
+
+/// A post made as a watch comes up, that no event wakes it for, is read soon and not a minute on.
+#[test]
+fn a_watch_with_no_event_for_a_new_post_reads_it_within_seconds() {
+    let h = home();
+    let w = Watch::start(&h, &["--as", "a"], &[("BRAIN_TEST_DEAF_WATCH", "1")]);
+    post(&h, "writer", "just after");
+    let line = w
+        .next(Duration::from_secs(10))
+        .expect("it waited for the minute");
+    assert!(line.contains(">just after</post>"), "{line}");
 }
 
 /// A watch that cannot start is said once, and the timed re-read carries on alone.

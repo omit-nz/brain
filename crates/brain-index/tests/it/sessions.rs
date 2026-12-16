@@ -1406,3 +1406,423 @@ fn a_session_fence_takes_an_exchange_seen_under_it() {
     let again = Sessions::open(&data, at(28), "1").unwrap();
     assert!(again.search("glaze", 10, None, None).unwrap().is_empty());
 }
+
+/// Judges every passage below the floor, as a cross-encoder does a question about nothing said.
+struct Unconvinced;
+
+impl brain_index::rerank::Reranker for Unconvinced {
+    fn score(&self, _: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+        Ok(passages.iter().map(|_| Some(-1.0)).collect())
+    }
+
+    fn fingerprint(&self) -> &str {
+        "unconvinced"
+    }
+}
+
+fn said_in(uuid: &str, session: &str, on: i8, cwd: &str, text: &str) -> Exchange {
+    Exchange {
+        cwd: Some(cwd.into()),
+        ..ex(uuid, session, on, text)
+    }
+}
+
+fn judged_sessions(t: &Store, query: &str) -> Vec<String> {
+    t.s.search(query, 10, Some(&Unconvinced), None)
+        .unwrap()
+        .into_iter()
+        .map(|h| h.session)
+        .collect()
+}
+
+/// A question that names the work a folder is named for asks about the sessions working there,
+/// whatever was said in them.
+#[test]
+fn a_question_naming_a_sessions_folder_finds_the_sessions_working_there() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in(
+                "u1",
+                "s1",
+                20,
+                "/work/deck-process",
+                "nudge the margins\n\ndone",
+            ),
+            said_in(
+                "u2",
+                "s2",
+                21,
+                "/work/deck-process",
+                "recolour the title slide\n\ndone",
+            ),
+            said_in(
+                "u3",
+                "s2",
+                22,
+                "/work/deck-process",
+                "and the footer\n\ndone",
+            ),
+            said_in(
+                "u4",
+                "s3",
+                22,
+                "/work/elsewhere",
+                "the deck process doc is long\n\nyes",
+            ),
+        ],
+    );
+    // Newest first, each session once; what was said elsewhere is under the floor.
+    assert_eq!(
+        judged_sessions(&t, "who is working on deck process right now"),
+        ["s2", "s1"]
+    );
+}
+
+/// Folder words are matched as the index matches words.
+#[test]
+fn a_folder_is_named_as_the_index_reads_words() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![said_in(
+            "u1",
+            "s1",
+            20,
+            "/work/cafe_roster",
+            "swap the shifts\n\ndone",
+        )],
+    );
+    assert_eq!(
+        judged_sessions(&t, "who is on cafe rosters this week"),
+        ["s1"]
+    );
+}
+
+/// A folder named in one word is a common word, not the name of a piece of work; a question that
+/// names only part of a folder's name does not name it.
+#[test]
+fn one_word_of_a_folders_name_keeps_the_floor() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in("u1", "s1", 20, "/work/kiln", "swap the shifts\n\ndone"),
+            said_in(
+                "u2",
+                "s2",
+                20,
+                "/work/deck-process",
+                "nudge the margins\n\ndone",
+            ),
+        ],
+    );
+    for query in [
+        "who is working on the kiln right now",
+        "who is working on the deck today",
+    ] {
+        assert_eq!(judged_sessions(&t, query), Vec::<String>::new(), "{query}");
+    }
+}
+
+/// A repository's main checkout holds a `.git` folder where a worktree holds a `.git` file, and
+/// every session there would match the repository's name.
+#[test]
+fn a_main_checkout_names_no_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let checkout = dir.path().join("deck-process");
+    fs::create_dir_all(checkout.join(".git")).unwrap();
+    let worktree = dir.path().join("deck-notes");
+    fs::create_dir_all(&worktree).unwrap();
+    fs::write(worktree.join(".git"), "gitdir: elsewhere").unwrap();
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in(
+                "u1",
+                "s1",
+                20,
+                checkout.to_str().unwrap(),
+                "nudge the margins\n\ndone",
+            ),
+            said_in(
+                "u2",
+                "s2",
+                20,
+                worktree.to_str().unwrap(),
+                "swap the shifts\n\ndone",
+            ),
+        ],
+    );
+    assert_eq!(
+        judged_sessions(&t, "who is working on deck process right now"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        judged_sessions(&t, "who is working on deck notes right now"),
+        ["s2"]
+    );
+}
+
+/// The session asking is no answer to its own question.
+#[test]
+fn the_session_asking_is_not_found_by_its_folder() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![said_in(
+            "u1",
+            "s1",
+            20,
+            "/work/deck-process",
+            "nudge the margins\n\ndone",
+        )],
+    );
+    let hits =
+        t.s.search(
+            "who is working on deck process",
+            10,
+            Some(&Unconvinced),
+            Some("s1"),
+        )
+        .unwrap();
+    assert!(hits.is_empty(), "{hits:?}");
+}
+
+/// Scores by what a passage says: the answer above the floor, a near miss and the rest below it.
+struct ByText;
+
+impl brain_index::rerank::Reranker for ByText {
+    fn score(&self, _: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+        Ok(passages
+            .iter()
+            .map(|p| {
+                Some(if p.contains("ledger") {
+                    1.0
+                } else if p.contains("slightly") {
+                    -0.5
+                } else {
+                    -1.0
+                })
+            })
+            .collect())
+    }
+
+    fn fingerprint(&self) -> &str {
+        "by-text"
+    }
+}
+
+/// Nothing scored: the judging leaves the word order, and a folder adds nothing to it.
+struct Silent;
+
+impl brain_index::rerank::Reranker for Silent {
+    fn score(&self, _: &str, passages: &[String]) -> anyhow::Result<Vec<Option<f64>>> {
+        Ok(passages.iter().map(|_| None).collect())
+    }
+
+    fn fingerprint(&self) -> &str {
+        "silent"
+    }
+}
+
+const WORKING: &str = "who is working on deck process right now";
+
+#[test]
+fn what_a_folder_keeps_follows_what_was_judged_and_runs_newest_first_whatever_it_scored() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in(
+                "u1",
+                "s1",
+                20,
+                "/work/deck-process",
+                "slightly off the margins\n\ndone",
+            ),
+            said_in(
+                "u2",
+                "s2",
+                22,
+                "/work/deck-process",
+                "recolour the title slide\n\ndone",
+            ),
+            said_in(
+                "u3",
+                "s3",
+                21,
+                "/work/elsewhere",
+                "the deck process ledger\n\nyes",
+            ),
+            said_in(
+                "u4",
+                "s4",
+                21,
+                "/work/deck-process",
+                "the deck process ledger\n\nyes",
+            ),
+        ],
+    );
+    let found = |limit| -> Vec<String> {
+        t.s.search(WORKING, limit, Some(&ByText), None)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.session)
+            .collect()
+    };
+    // The judged answers first (s4 said it in the folder and is listed once, among them), then
+    // the folder's other sessions, the newer first although the older scored higher.
+    assert_eq!(found(10), ["s3", "s4", "s2", "s1"]);
+    assert_eq!(found(3), ["s3", "s4", "s2"]);
+}
+
+#[test]
+fn a_folder_adds_at_most_ten_sessions() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        (0..12)
+            .map(|i| {
+                said_in(
+                    &format!("u{i}"),
+                    &format!("s{i}"),
+                    10 + i as i8,
+                    "/work/deck-process",
+                    "nudge the margins\n\ndone",
+                )
+            })
+            .collect(),
+    );
+    let hits = t.s.search(WORKING, 20, Some(&Unconvinced), None).unwrap();
+    assert_eq!(hits.len(), 10);
+    assert_eq!(hits[0].session, "s11");
+}
+
+#[test]
+fn a_cross_encoder_that_scored_nothing_leaves_the_word_order_with_no_folder_hits() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in(
+                "u1",
+                "s1",
+                20,
+                "/work/deck-process",
+                "nudge the margins\n\ndone",
+            ),
+            said_in(
+                "u2",
+                "s2",
+                21,
+                "/work/elsewhere",
+                "the deck process doc\n\nyes",
+            ),
+        ],
+    );
+    let hits = t.s.search(WORKING, 10, Some(&Silent), None).unwrap();
+    let sessions: Vec<&str> = hits.iter().map(|h| h.session.as_str()).collect();
+    assert_eq!(sessions, ["s2"]);
+}
+
+/// A folder's session the cross-encoder puts above the floor is judged as any answer is, ahead of
+/// what the folder alone keeps.
+#[test]
+fn a_folders_session_that_scores_above_the_floor_is_judged_not_merely_kept() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in(
+                "u1",
+                "s1",
+                22,
+                "/work/deck-process",
+                "nudge the margins\n\ndone",
+            ),
+            said_in(
+                "u2",
+                "s2",
+                19,
+                "/work/deck-process",
+                "the quarterly ledger\n\nyes",
+            ),
+        ],
+    );
+    let hits = t.s.search(WORKING, 10, Some(&ByText), None).unwrap();
+    let sessions: Vec<&str> = hits.iter().map(|h| h.session.as_str()).collect();
+    assert_eq!(sessions, ["s2", "s1"]);
+}
+
+/// A folder's session that also shares a common word with the question is found by the words, and
+/// under the floor: the folder still keeps it.
+#[test]
+fn a_folders_session_the_words_found_below_the_floor_is_still_kept_by_its_folder() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![said_in(
+            "u1",
+            "s1",
+            20,
+            "/work/deck-process",
+            "working on the margins right now\n\ndone",
+        )],
+    );
+    assert_eq!(judged_sessions(&t, WORKING), ["s1"]);
+}
+
+/// A session that worked in two named folders is listed once, by its newest exchange.
+#[test]
+fn a_session_in_two_named_folders_is_kept_by_its_newest_exchange() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in("u1", "s1", 20, "/work/deck-process", "older\n\ndone"),
+            said_in("u4", "s1", 19, "/old/deck_process", "oldest\n\ndone"),
+            said_in("u2", "s1", 22, "/old/deck_process", "newer\n\ndone"),
+            said_in("u3", "s2", 21, "/work/deck-process", "between\n\ndone"),
+        ],
+    );
+    let hits = t.s.search(WORKING, 10, Some(&Unconvinced), None).unwrap();
+    let kept: Vec<(&str, &str)> = hits
+        .iter()
+        .map(|h| (h.session.as_str(), h.text.as_str()))
+        .collect();
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[0].0, "s1");
+    assert!(kept[0].1.contains("newer"));
+    assert_eq!(kept[1].0, "s2");
+}
+
+/// A session whose words and whose folder both answer is listed once.
+#[test]
+fn a_session_the_words_and_its_folder_both_answer_is_listed_once() {
+    let mut t = Store::new();
+    t.take(
+        "a.jsonl",
+        vec![
+            said_in(
+                "u1",
+                "s1",
+                20,
+                "/work/elsewhere",
+                "the deck process ledger\n\nyes",
+            ),
+            said_in(
+                "u2",
+                "s1",
+                22,
+                "/work/deck-process",
+                "the ledger again\n\nyes",
+            ),
+        ],
+    );
+    let hits = t.s.search(WORKING, 10, Some(&ByText), None).unwrap();
+    let sessions: Vec<&str> = hits.iter().map(|h| h.session.as_str()).collect();
+    assert_eq!(sessions, ["s1"]);
+}

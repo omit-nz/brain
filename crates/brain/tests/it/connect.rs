@@ -54,6 +54,7 @@ fn connect_to(
     h.brain()
         .env("PATH", path)
         .env("HOME", home)
+        .env_remove("CODEX_HOME")
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["connect", tool])
@@ -714,7 +715,11 @@ fn connect_registers_the_installed_brain_for_codex() {
             ),
         ]
     );
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), CODEX_CAN);
+    assert!(
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .ends_with(CODEX_CAN)
+    );
 }
 
 #[test]
@@ -979,15 +984,179 @@ fn connect_gemini_says_what_went_wrong() {
 }
 
 #[test]
-fn connect_codex_writes_no_file() {
+fn connect_codex_writes_only_the_block_in_agents_md() {
     let h = Home::new();
     install(&h);
     let tool = stub("codex");
     let home = tempfile::tempdir().unwrap();
     let out = connect_to(&h, tool.path(), home.path(), "codex", &[]);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    let names: Vec<_> = fs::read_dir(home.path().join(".codex"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["AGENTS.md"]);
+    let text = fs::read_to_string(home.path().join(".codex/AGENTS.md")).unwrap();
+    assert!(text.starts_with("<!-- brain:begin -->\n"), "{text}");
+    assert!(text.contains("search brain first"), "{text}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("AGENTS.md"));
     assert!(!plugin(&h).exists());
+}
+
+#[test]
+fn connect_codex_keeps_the_persons_instructions_and_a_second_connect_adds_nothing() {
+    let h = Home::new();
+    install(&h);
+    let tool = stub("codex");
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("elsewhere/AGENTS.md");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "Reply in French.\n").unwrap();
+    let run = || {
+        h.brain()
+            .env("PATH", tool.path())
+            .env("HOME", home.path())
+            .env("CODEX_HOME", file.parent().unwrap())
+            .args(["connect", "codex"])
+            .output()
+            .unwrap()
+    };
+    assert!(run().status.success());
+    let once = fs::read_to_string(&file).unwrap();
+    assert!(
+        once.starts_with("Reply in French.\n\n<!-- brain:begin -->"),
+        "{once}"
+    );
+    assert!(run().status.success());
+    assert_eq!(fs::read_to_string(&file).unwrap(), once);
+    assert!(!home.path().join(".codex").exists());
+}
+
+#[test]
+fn connect_codex_remove_takes_out_only_the_block() {
+    let h = Home::new();
+    install(&h);
+    let tool = stub("codex");
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join(".codex/AGENTS.md");
+    let run = |more: &[&str]| connect_to(&h, tool.path(), home.path(), "codex", more);
+    assert!(run(&[]).status.success());
+    let calls = tool.path().join("calls");
+    let before = fs::read_to_string(&calls).unwrap();
+    // The person adds a line of their own after brain's block.
+    fs::write(
+        &file,
+        format!("{}\nMine.\n", fs::read_to_string(&file).unwrap()),
+    )
+    .unwrap();
+    let out = run(&["--remove"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "Mine.\n");
+    assert_eq!(
+        fs::read_to_string(&calls).unwrap(),
+        before,
+        "codex was not run"
+    );
+    // A file that held only the block goes with it.
+    fs::write(&file, "").unwrap();
+    assert!(run(&[]).status.success());
+    assert!(run(&["--remove"]).status.success());
+    assert!(!file.exists());
+    // Nothing to take out is said, not an error.
+    let out = run(&["--remove"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("holds no brain instructions"));
+}
+
+#[test]
+fn connect_codex_writes_through_a_linked_agents_md() {
+    let h = Home::new();
+    install(&h);
+    let tool = stub("codex");
+    let home = tempfile::tempdir().unwrap();
+    let real = home.path().join("dotfiles/codex-agents.md");
+    fs::create_dir_all(real.parent().unwrap()).unwrap();
+    fs::write(&real, "Mine.\n").unwrap();
+    let link = home.path().join(".codex/AGENTS.md");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let run = |more: &[&str]| connect_to(&h, tool.path(), home.path(), "codex", more);
+    let out = run(&[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(fs::read_to_string(&real).unwrap().contains("brain:begin"));
+    assert!(!real.with_file_name("AGENTS.md").exists());
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(run(&["--remove"]).status.success());
+    assert_eq!(fs::read_to_string(&real).unwrap(), "Mine.\n");
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    // A linked file that held only the block is emptied; the link still reaches its target.
+    fs::write(&real, "").unwrap();
+    assert!(run(&[]).status.success());
+    assert!(run(&["--remove"]).status.success());
+    assert_eq!(fs::read_to_string(&real).unwrap(), "");
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[test]
+fn connect_codex_names_the_file_when_the_block_cannot_be_added_and_remove_refuses_it_too() {
+    let h = Home::new();
+    install(&h);
+    let tool = stub("codex");
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join(".codex/AGENTS.md");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let broken = "<!-- brain:end -->\nthen\n<!-- brain:begin -->\n";
+    fs::write(&file, broken).unwrap();
+    let out = connect_to(&h, tool.path(), home.path(), "codex", &[]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("instructions are not added"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(stderr(&out).contains("AGENTS.md"), "{}", stderr(&out));
+    let calls = fs::read_to_string(tool.path().join("calls")).unwrap();
+    assert!(calls.contains("mcp add brain"), "{calls}");
+    let out = connect_to(&h, tool.path(), home.path(), "codex", &["--remove"]);
+    assert!(!out.status.success());
+    assert_eq!(fs::read_to_string(&file).unwrap(), broken);
+}
+
+#[test]
+fn connect_codex_leaves_an_agents_md_with_broken_markers_alone() {
+    let h = Home::new();
+    install(&h);
+    let tool = stub("codex");
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join(".codex/AGENTS.md");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "<!-- brain:begin -->\nhalf a block\n").unwrap();
+    let out = connect_to(&h, tool.path(), home.path(), "codex", &[]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("brain left it alone"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "<!-- brain:begin -->\nhalf a block\n"
+    );
 }
 
 /// A real `codex mcp remove` says there was no such server on a first connect.
@@ -1004,7 +1173,11 @@ fn connect_codex_says_nothing_of_the_remove() {
     let path = format!("{}:/usr/bin:/bin", stub.path().display());
     let out = connect_codex(&h, Path::new(&path), &[]);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), CODEX_CAN);
+    assert!(
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .ends_with(CODEX_CAN)
+    );
     assert!(!stderr(&out).contains("No MCP server"), "{}", stderr(&out));
 }
 
@@ -1258,7 +1431,7 @@ fn connect_antigravity_remove_takes_brain_out_and_other_tools_refuse_it() {
     assert!(!h.home.path().join("data/agy-plugin").exists());
     let out = h
         .brain()
-        .args(["connect", "codex", "--remove"])
+        .args(["connect", "gemini", "--remove"])
         .output()
         .unwrap();
     assert!(!out.status.success());

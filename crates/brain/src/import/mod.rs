@@ -9,6 +9,7 @@ mod blocklist;
 mod follow;
 mod hashes;
 mod memory;
+pub mod provider;
 mod report;
 mod review;
 mod vault;
@@ -58,6 +59,10 @@ pub struct LedgerEntry {
     /// The id of that vault, once it has one on record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault_id: Option<String>,
+    /// The source's path in the folder it was found in, which the copy's path in the vault is not
+    /// under `--into`; unknown for a copy made before this was kept, and for a memory copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src_rel: Option<PathBuf>,
     /// The last pass did not find the source.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub missing: bool,
@@ -223,7 +228,10 @@ impl Ledger {
     /// source folder was never recorded.
     pub fn moved_on(&self, vault: &Vault, of: &VaultId, path: &str) -> Option<PathBuf> {
         let (entry, source) = match self.current(&format!("vault/{path}"), of) {
-            Some(entry) => (entry, entry.from.as_ref()?.join(path)),
+            Some(entry) => {
+                let rel = entry.src_rel.as_deref().unwrap_or(Path::new(path));
+                (entry, entry.from.as_ref()?.join(rel))
+            }
             None => {
                 let rest = vault.layout.in_memory(Path::new(path))?;
                 let key = format!("memory/{}", rel_key(rest));
@@ -324,6 +332,8 @@ type Todo = (Source, Option<String>);
 /// One file the import reads and where its copy goes.
 pub struct Source {
     key: String,
+    /// The source's path in the folder it was found in.
+    src_rel: PathBuf,
     dst_rel: PathBuf,
     raw: String,
     memory: bool,
@@ -339,6 +349,8 @@ pub struct Written<'a> {
     pub share: &'a [PathBuf],
     pub blocklist: Option<&'a Blocklist>,
     pub layout: &'a Layout,
+    /// The vault folder `--into` puts vault notes in; empty for none.
+    pub into: &'a Path,
 }
 
 impl<'a> Written<'a> {
@@ -349,6 +361,7 @@ impl<'a> Written<'a> {
             share: &[],
             blocklist: None,
             layout: &vault.layout,
+            into: Path::new(""),
         }
     }
 
@@ -418,6 +431,48 @@ pub fn share_folders(src: &Vault, share: &[PathBuf]) -> anyhow::Result<Vec<PathB
         .collect()
 }
 
+/// The `--into` folder as a vault path, with `./` dropped. Every component must be a plain name
+/// that no walk or visibility rule reads: not hidden, not one of the vault's own folders.
+pub fn into_folder(layout: &Layout, into: &Path) -> anyhow::Result<PathBuf> {
+    let mut rel = PathBuf::new();
+    for c in into.components() {
+        match c {
+            Component::CurDir => {}
+            Component::Normal(name) => rel.push(name),
+            _ => bail!("--into {}: name a folder inside the vault", into.display()),
+        }
+    }
+    let reserved = [
+        &layout.inbox,
+        &layout.private,
+        &layout.archive,
+        &layout.memory,
+    ]
+    .into_iter()
+    .flat_map(|p| p.iter().map(|c| c.to_string_lossy().into_owned()))
+    .chain([
+        brain_note::INBOX.to_string(),
+        crate::room::ROOMS.to_string(),
+    ])
+    .collect::<Vec<_>>();
+    for name in rel.iter().map(|c| c.to_string_lossy()) {
+        let hidden = name.starts_with('.') || name.starts_with('_');
+        if hidden || reserved.iter().any(|r| r.eq_ignore_ascii_case(&name)) {
+            bail!(
+                "--into {}: {name} is not a name for an import folder",
+                into.display()
+            );
+        }
+    }
+    if rel.as_os_str().is_empty() {
+        bail!(
+            "--into {:?}: name a folder inside the vault",
+            into.display().to_string()
+        );
+    }
+    Ok(rel)
+}
+
 /// Refuses a source that is the brain vault or inside it, or holds it.
 pub fn check_apart(src: &Vault, dst: &Vault) -> anyhow::Result<()> {
     if src.root.starts_with(&dst.root) || dst.root.starts_with(&src.root) {
@@ -435,9 +490,10 @@ fn sources(
     memory: Option<&Path>,
     dst: &Vault,
     left_out: &[PathBuf],
+    into: &Path,
     skipped: &mut Vec<(String, Skip)>,
 ) -> anyhow::Result<Vec<Source>> {
-    let mut out = vault::sources(src, skipped);
+    let mut out = vault::sources(src, into, skipped);
     if let Some(root) = memory {
         out.extend(memory::sources(
             root,
@@ -459,9 +515,10 @@ fn classify(
     of: &VaultId,
     ledger: &Ledger,
     left_out: &[PathBuf],
+    into: &Path,
 ) -> anyhow::Result<(ImportPlan, Vec<Todo>)> {
     let mut plan = ImportPlan::default();
-    let all = sources(src, memory, dst, left_out, &mut plan.skipped)?;
+    let all = sources(src, memory, dst, left_out, into, &mut plan.skipped)?;
     let todo = classify_sources(all, dst, of, ledger, &mut plan);
     Ok((plan, todo))
 }
@@ -524,8 +581,9 @@ pub fn plan(
     of: &VaultId,
     ledger: &Ledger,
     left_out: &[PathBuf],
+    into: &Path,
 ) -> anyhow::Result<ImportPlan> {
-    Ok(classify(src, memory, dst, of, ledger, left_out)?.0)
+    Ok(classify(src, memory, dst, of, ledger, left_out, into)?.0)
 }
 
 /// Classifies, then writes every new and updated copy, each with its id, and records it in the
@@ -542,7 +600,7 @@ pub fn apply(
     left_out: &[PathBuf],
 ) -> anyhow::Result<(ImportPlan, Vec<String>)> {
     let mut plan = ImportPlan::default();
-    let all = sources(src, memory, dst, left_out, &mut plan.skipped)?;
+    let all = sources(src, memory, dst, left_out, w.into, &mut plan.skipped)?;
     // A record from before the ledger kept where a source was found learns it here.
     for s in &all {
         let present = dst.root.join(&s.dst_rel).is_file();
@@ -611,6 +669,7 @@ fn write_one(
             from: s.from.clone(),
             vault: Some(of.root.clone()),
             vault_id: of.id.clone(),
+            src_rel: (!s.memory).then(|| s.src_rel.clone()),
             missing: false,
         },
     );
@@ -729,5 +788,80 @@ mod tests {
         settle(&mut ledger, &vault, &["vault/a.md".into()]).unwrap();
         let entry = &ledger.0["vault/a.md"];
         assert!(entry.copy.accepts("new") && entry.copy.accepts(&hash(b"as it was\n")));
+    }
+
+    #[test]
+    fn into_refuses_reserved_and_hidden_names() {
+        let layout = Layout::default();
+        for bad in [
+            "",
+            "/abs",
+            "..",
+            "a/../b",
+            "0-inbox",
+            "private",
+            "_archive",
+            "working-memory",
+            "inbox",
+            "rooms",
+            "Private",
+            "INBOX",
+            "Rooms",
+            "Working-Memory",
+            ".hidden",
+            "_tmp",
+            "areas/private",
+            "areas/inbox",
+            "areas/.hidden",
+            "areas/_tmp",
+        ] {
+            assert!(
+                into_folder(&layout, Path::new(bad)).is_err(),
+                "{bad:?} was taken"
+            );
+        }
+        for (given, kept) in [
+            ("general", "general"),
+            ("./area-a", "area-a"),
+            ("areas/general", "areas/general"),
+        ] {
+            assert_eq!(
+                into_folder(&layout, Path::new(given)).unwrap(),
+                Path::new(kept)
+            );
+        }
+    }
+
+    #[test]
+    fn an_old_ledger_entry_without_src_rel_still_finds_its_source() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        write_atomic(src.path(), Path::new("a.md"), b"now\n", Privacy::Normal).unwrap();
+        let ledger: Ledger = serde_json::from_value(serde_json::json!({
+            "vault/a.md": {
+                "id": null, "src_hash": hash(b"then\n"), "dst_hash": "x", "from": src.path(),
+            }
+        }))
+        .unwrap();
+        let vault = Vault::open(dst.path()).unwrap();
+        let moved = ledger.moved_on(&vault, &VaultId::at(&vault), "a.md");
+        assert_eq!(moved, Some(src.path().join("a.md")));
+    }
+
+    #[test]
+    fn a_copy_under_into_finds_its_source_by_src_rel() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        write_atomic(src.path(), Path::new("a.md"), b"now\n", Privacy::Normal).unwrap();
+        let ledger: Ledger = serde_json::from_value(serde_json::json!({
+            "vault/area/a.md": {
+                "id": null, "src_hash": hash(b"then\n"), "dst_hash": "x", "from": src.path(),
+                "src_rel": "a.md",
+            }
+        }))
+        .unwrap();
+        let vault = Vault::open(dst.path()).unwrap();
+        let moved = ledger.moved_on(&vault, &VaultId::at(&vault), "area/a.md");
+        assert_eq!(moved, Some(src.path().join("a.md")));
     }
 }

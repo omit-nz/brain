@@ -28,7 +28,7 @@ fn copy_tree(from: &Path, to: &Path) {
 }
 
 /// Every file under `root` with its bytes, keyed by its path with `/`.
-fn snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
+pub(super) fn snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut out = BTreeMap::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -1173,4 +1173,170 @@ fn an_unreadable_follow_archive_does_not_fail_a_finished_import() {
     fs::write(i.h.home.path().join("data/follow-archive.json"), "not json").unwrap();
     let said = i.import(&[]);
     assert!(said.contains("new"), "{said}");
+}
+
+impl Import {
+    /// A second source repository with the same paths as the first.
+    fn other(&self) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        copy_tree(&fixture("ll-vault"), dir.path());
+        dir
+    }
+
+    fn import_from(&self, from: &Path, extra: &[&str]) -> String {
+        let mut args = vec![
+            "--now",
+            NOW,
+            "import",
+            "learning-loop",
+            "--from",
+            from.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        self.h.run(&args)
+    }
+}
+
+#[test]
+fn two_repos_with_one_path_import_under_their_own_into() {
+    let i = Import::new();
+    let other = i.other();
+    fs::write(
+        other.path().join("3-permanent/kept-idea.md"),
+        "---\nid: 5d0a3f3e-6a62-4e07-b1b5-0d0c5b3a9a11\n---\nthe other repository's idea\n",
+    )
+    .unwrap();
+    let first = i.import(&["--into", "area-a"]);
+    assert!(first.contains("0 conflicts"), "{first}");
+    let second = i.import_from(other.path(), &["--into", "area-b"]);
+    assert!(second.contains("0 conflicts"), "{second}");
+    assert!(
+        i.copy("area-a/3-permanent/kept-idea.md")
+            .contains("A kept idea")
+    );
+    assert!(
+        i.copy("area-b/3-permanent/kept-idea.md")
+            .contains("the other repository's idea")
+    );
+    assert!(i.import(&["--into", "area-a"]).contains("0 new, 0 updated"));
+    let again = i.import_from(other.path(), &["--into", "area-b"]);
+    assert!(again.contains("0 new, 0 updated"), "{again}");
+}
+
+#[test]
+fn into_keeps_share_blocklist_and_inbox_rules_of_the_source() {
+    let i = Import::new();
+    let config = fixture("ll-config");
+    i.import(&[
+        "--into",
+        "area-a",
+        "--share",
+        "3-permanent",
+        "--ll-config",
+        config.to_str().unwrap(),
+    ]);
+    let vis = |rel: &str| line(&i.copy(rel), "visibility").map(str::to_string);
+    assert_eq!(
+        vis("area-a/3-permanent/kept-idea.md").as_deref(),
+        Some("shared")
+    );
+    assert_eq!(
+        vis("area-a/3-permanent/lease-agreement.md").as_deref(),
+        Some("private")
+    );
+    let inbox = i.copy("area-a/0-inbox/captured.md");
+    assert_eq!(line(&inbox, "visibility"), Some("private"));
+    assert_eq!(line(&inbox, "owner"), None, "{inbox}");
+}
+
+#[test]
+fn a_dry_run_under_into_plans_what_apply_writes() {
+    let i = Import::new();
+    let dry = i.import(&["--into", "area-a", "--dry-run"]);
+    assert!(!i.h.vault.path().join("area-a").exists());
+    let wrote = i.import(&["--into", "area-a"]);
+    let counts = |s: &str| {
+        s.lines()
+            .next()
+            .unwrap()
+            .replace(" (dry run: nothing written)", "")
+    };
+    assert_eq!(counts(&dry), counts(&wrote));
+}
+
+#[test]
+fn into_leaves_memory_where_it_was() {
+    let i = Import::new();
+    let mem = i.mem.path().to_str().unwrap().to_string();
+    i.import(&["--into", "area-a", "--memory", &mem]);
+    let area = i.h.vault.path().join("area-a");
+    assert!(i.h.vault.path().join("working-memory").is_dir());
+    assert!(!area.join("working-memory").exists());
+}
+
+#[test]
+fn a_changed_into_imports_a_second_copy_and_leaves_the_first() {
+    let i = Import::new();
+    i.import(&["--into", "area-a"]);
+    let out = i.import(&["--into", "area-b"]);
+    assert!(out.contains("0 conflicts"), "{out}");
+    assert!(
+        i.h.vault
+            .path()
+            .join("area-a/3-permanent/kept-idea.md")
+            .is_file()
+    );
+    assert!(
+        i.h.vault
+            .path()
+            .join("area-b/3-permanent/kept-idea.md")
+            .is_file()
+    );
+}
+
+#[test]
+fn a_copy_under_into_is_behind_when_its_source_changes() {
+    let i = Import::new();
+    i.import(&["--into", "area-a"]);
+    assert_eq!(i.h.json(&["status", "--json"])["behind_source"], 0);
+    let src = i
+        .source("3-permanent/kept-idea.md")
+        .replace("A kept idea", "Moved on");
+    fs::write(i.src.path().join("3-permanent/kept-idea.md"), src).unwrap();
+    assert_eq!(i.h.json(&["status", "--json"])["behind_source"], 1);
+}
+
+#[test]
+fn into_refuses_a_reserved_name() {
+    let i = Import::new();
+    let said = i.import_fails(&["--into", "areas/private"]);
+    assert!(said.contains("--into"), "{said}");
+    assert!(!i.h.vault.path().join("areas").exists());
+}
+
+#[test]
+fn files_skipped_under_into_are_named_by_their_destination_in_a_dry_run_and_an_import() {
+    let i = Import::new();
+    fs::write(
+        i.src.path().join("3-permanent/not-text.md"),
+        [0xff, 0xfe, 0x00, 0xc3],
+    )
+    .unwrap();
+    fs::write(
+        i.src.path().join("3-permanent/huge.md"),
+        vec![b'a'; 2 * 1024 * 1024 + 1],
+    )
+    .unwrap();
+    for extra in [
+        &["--into", "area-a", "--dry-run"][..],
+        &["--into", "area-a"][..],
+    ] {
+        let out = i.import(extra);
+        assert!(
+            out.contains("  vault/area-a/3-permanent/not-text.md:"),
+            "{out}"
+        );
+        assert!(out.contains("  vault/area-a/3-permanent/huge.md:"), "{out}");
+        assert!(!out.contains("  vault/3-permanent/"), "{out}");
+    }
 }

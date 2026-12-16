@@ -184,8 +184,9 @@ fn a_daemon_with_no_models_is_not_busy_for_ever() {
     let mut first = Daemon::start_with(&h, &HOST);
     serving(&h);
     first.kill();
-    // No runtime and no test embedder: nothing to serve.
-    let bare = Daemon::start_with(&h, &[]);
+    // A runtime that is not there and no test embedder: nothing to serve, and nothing fetched.
+    let gone = h.home.path().join("no-runtime");
+    let bare = Daemon::start_with(&h, &[("ORT_DYLIB_PATH", gone.to_str().unwrap())]);
     bare.wait_for_passes(1);
     let mut m = Mcp::start_logging(&h, &[(AUDIT, "1"), HOST[0]], "mcp0.err");
     let (text, failed) = ask(&mut m, "search_my_brain", "mailbox");
