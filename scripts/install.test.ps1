@@ -59,6 +59,11 @@ Check 'an archive SHA256SUMS does not list is refused' ($err -match 'does not li
 $err = try { Get-Version 'v1.2'; $null } catch { "$_" }
 Check 'a version that is not a release is refused' ($err -match 'not a release version')
 
+# The form docs/install.md gives, from the file as GitHub serves it.
+$env:BRAIN_HOME = Join-Path $box 'home-docs'
+& ([scriptblock]::Create((Get-Content -Raw "$PSScriptRoot\install.ps1"))) $version | Out-Null
+Check 'the documented one-liner installs' ((Get-ChildItem $env:BRAIN_HOME -Recurse -Filter brain.exe).Count -eq 1)
+
 [Environment]::SetEnvironmentVariable('Path', $userPath, 'User')
 Remove-Item -Recurse -Force $box
 if ($failed) { exit 1 }
