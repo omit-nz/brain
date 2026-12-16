@@ -3,13 +3,14 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
-use brain_index::gpu::cache_dir;
-use brain_index::rerank::{self, GpuReranker, Reranker};
+use brain_index::gpu::{self, cache_dir};
+use brain_index::rerank::{self, GpuReranker, LocalReranker, Reranker, Swappable};
 use brain_platform::Gpu;
 
-fn model() -> Option<PathBuf> {
+fn core_ml_model() -> Option<PathBuf> {
     if brain_platform::GPU != Some(Gpu::CoreMl) {
         eprintln!("skipped: this computer has no Core ML GPU");
         return None;
@@ -47,7 +48,7 @@ fn passages() -> Vec<String> {
 /// the order of what scored best is the same. A second load reads the compile from disk.
 #[test]
 fn core_ml_agrees_with_the_cpu_pool_on_what_answers() {
-    let Some(model) = model() else { return };
+    let Some(model) = core_ml_model() else { return };
     let cache = tempfile::tempdir().unwrap();
     let at = Instant::now();
     let gpu = GpuReranker::load(Gpu::CoreMl, &model, &cache_dir(cache.path())).unwrap();
@@ -91,4 +92,44 @@ fn core_ml_agrees_with_the_cpu_pool_on_what_answers() {
         "first load {first:?}, from the compile on disk {:?}",
         at.elapsed()
     );
+}
+
+/// What this computer does when brain tries its GPU, held to what `BRAIN_TEST_GPU_EXPECT` says it
+/// should: the GPU backend's name where there is one, `cpu` where there is none. CI sets it, with
+/// `BRAIN_GPU_MODEL_PATH`, on the runners it knows.
+#[test]
+fn this_computer_reranks_on_what_is_expected_of_it() {
+    let Ok(expected) = std::env::var("BRAIN_TEST_GPU_EXPECT") else {
+        eprintln!("skipped: BRAIN_TEST_GPU_EXPECT says nothing of this computer");
+        return;
+    };
+    let model = PathBuf::from(
+        std::env::var_os("BRAIN_GPU_MODEL_PATH").expect("BRAIN_GPU_MODEL_PATH names the model"),
+    );
+    assert!(model.is_file(), "{} is not a file", model.display());
+    let gpu = brain_platform::GPU.expect("this build has a way to a GPU");
+    let pool = || -> anyhow::Result<Arc<dyn Reranker>> { Ok(Arc::new(LocalReranker::load(1)?)) };
+    let slot = Swappable::new(pool().unwrap(), Box::new(pool));
+    let root = tempfile::tempdir().unwrap();
+    let made = gpu::run(&slot, gpu, root.path());
+    match &made {
+        Ok(()) => eprintln!("{gpu:?}: bound"),
+        Err(e) => eprintln!("{gpu:?}: not bound: {e:#}"),
+    }
+    assert_eq!(slot.backend(), expected, "{made:?}");
+    let scores = slot
+        .score(
+            "what is the capital of France",
+            &[
+                "Paris is the capital and largest city of France.".into(),
+                "The ledger was carried over to the next page.".into(),
+            ],
+        )
+        .unwrap();
+    assert!(
+        matches!(scores.as_slice(), [Some(yes), Some(no)] if *yes >= 0.0 && *no < 0.0),
+        "{scores:?}"
+    );
+    // Still on it after a search: a backend that failed one would have been taken out.
+    assert_eq!(slot.backend(), expected);
 }
