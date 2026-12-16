@@ -54,7 +54,6 @@ fn connect_to(
     h.brain()
         .env("PATH", path)
         .env("HOME", home)
-        .env_remove("CODEX_HOME")
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["connect", tool])
