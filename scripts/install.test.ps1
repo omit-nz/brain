@@ -1,11 +1,11 @@
-# Tests for install.ps1 on a Windows runner, against the real v0.10.0 release in a throwaway
+# Tests for install.ps1 on a Windows runner, against the real v0.11.0 release in a throwaway
 # BRAIN_HOME. The archive and SHA256SUMS are downloaded once; the checks then serve them, or a
 # damaged copy, from a folder in place of GitHub. It edits the user PATH of the machine it runs
 # on and puts it back, so run it on a CI runner.
 #
 # Usage: pwsh scripts/install.test.ps1   (or powershell scripts/install.test.ps1)
 $ErrorActionPreference = 'Stop'
-$version = '0.10.0'
+$version = '0.11.0'
 $name = "brain-$version-x86_64-pc-windows-msvc.tar.gz"
 $base = "https://github.com/omit-nz/brain/releases/download/v$version"
 $failed = 0

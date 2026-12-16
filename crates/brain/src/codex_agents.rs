@@ -21,7 +21,8 @@ brain by omit is my memory and the context for my work. You have none of your ow
 - When I ask what needs my attention, check brain for what is due.
 <!-- brain:end -->";
 
-fn home() -> anyhow::Result<PathBuf> {
+/// Codex's folder: `CODEX_HOME`, else `~/.codex`.
+pub(crate) fn home() -> anyhow::Result<PathBuf> {
     match std::env::var_os("CODEX_HOME").filter(|h| !h.is_empty()) {
         Some(home) => Ok(PathBuf::from(home)),
         None => Ok(std::env::home_dir()

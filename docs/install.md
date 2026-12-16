@@ -15,7 +15,7 @@ curl --proto '=https' -fsSL https://raw.githubusercontent.com/omit-nz/brain/main
 On Windows (x86_64), in PowerShell:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/omit-nz/brain/main/scripts/install.ps1))) 0.10.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/omit-nz/brain/main/scripts/install.ps1))) 0.11.0
 ```
 
 Name the version, as in the line above. It checks the archive against `SHA256SUMS` and the brain inside it checks the release signature, then the install folder goes on your user PATH. Open a new PowerShell window afterwards. It needs Windows 10 version 1803 or later on an x64 computer; close brain and any window open in its install folder before updating.
@@ -31,4 +31,4 @@ Then `brain update` moves you to each new release once its signature checks. [do
 
 Each reaches your notes through the same twenty one tools: search your brain, search only the folder you chose to share, capture, correct, say a note is still true, due, six for rooms, report what a search missed, report an ask that went unread, ask to share a folder, stop sharing, turn background updating back on once you say yes, your clients, your hours, setup, and the guided first run.
 
-From the next release, `brain connect codex` and `brain connect gemini` connect Codex and Gemini CLI, each through that tool's own `mcp` command, and both take `--index <folder>`. Neither tool runs a session start hook, and nor does Claude Desktop, so from the next release the first brain tool call of a session carries what a Claude Code session starts with: the notes due for review and the memory indexes named.
+From the next release, `brain connect codex` and `brain connect gemini` connect Codex and Gemini CLI, each through that tool's own `mcp` command, and both take `--index <folder>`. Gemini CLI and Claude Desktop run no session start hook that brain adds, and Codex runs brain's only once you trust it in `/hooks` (see [docs/other-tools.md](other-tools.md)), so from the next release the first brain tool call of a session carries what a Claude Code session starts with: the notes due for review and the memory indexes named.
