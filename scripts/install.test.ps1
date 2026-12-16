@@ -23,10 +23,10 @@ function Check($Label, $Ok) {
     if ($Ok) { Write-Host "ok   $Label" } else { Write-Host "FAIL $Label"; $script:failed++ }
 }
 
-# Runs an install into a fresh home, or into $Home; returns the error text, or $null when it succeeded.
-function Run($Serve, $Home = (Join-Path $box ("home-" + [guid]::NewGuid()))) {
+# Runs an install into a fresh home, or into $Dir; returns the error text, or $null when it succeeded.
+function Run($Serve, $Dir = (Join-Path $box ("home-" + [guid]::NewGuid()))) {
     $script:serve = $Serve
-    $env:BRAIN_HOME = $Home
+    $env:BRAIN_HOME = $Dir
     try { Install-Brain $version | Out-Null; $null } catch { "$_" }
 }
 
