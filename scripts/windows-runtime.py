@@ -17,7 +17,7 @@ from pathlib import Path
 
 RUNTIME = ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")
 # What the redistributable brings and Windows does not.
-# msvcp with a version number: Windows ships its own msvcp_win.dll.
+# msvcp1xx only: Windows ships its own msvcp_win.dll and msvcp60.dll.
 NOT_WINDOWS = ("msvcp1", "vcruntime", "concrt", "vcomp", "vccorlib")
 
 
