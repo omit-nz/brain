@@ -72,7 +72,14 @@ pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Re
     let hooks = codex_hooks(&exe).context(
         "Codex can search your brain, but the hooks are not connected; once the cause that follows is put right, run brain connect codex again",
     );
-    instructions.and(hooks)?;
+    match (instructions, hooks) {
+        // The returned error is the only one printed for the caller, so the other is said here.
+        (Err(first), Err(second)) => {
+            eprintln!("brain: {second:#}");
+            return Err(first);
+        }
+        (instructions, hooks) => instructions.and(hooks)?,
+    }
     println!("Codex can now search your brain; start a new session.");
     Ok(())
 }

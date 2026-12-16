@@ -1526,6 +1526,23 @@ fn connect_codex_leaves_an_agents_md_with_broken_markers_alone() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn connect_codex_says_both_when_neither_the_block_nor_the_hooks_can_be_added() {
+    let h = Home::new();
+    script(
+        &h.home.path().join("data/bin/brain-current/brain"),
+        "exit 2",
+    );
+    let codex = tempfile::tempdir().unwrap();
+    fs::write(codex.path().join("AGENTS.md"), "<!-- brain:begin -->\n").unwrap();
+    let (out, _) = connect_codex_hooks(&h, codex.path());
+    assert!(!out.status.success());
+    let said = stderr(&out);
+    assert!(said.contains("instructions are not added"), "{said}");
+    assert!(said.contains("hooks are not connected"), "{said}");
+}
+
 /// A real `codex mcp remove` says there was no such server on a first connect.
 #[test]
 fn connect_codex_says_nothing_of_the_remove() {
