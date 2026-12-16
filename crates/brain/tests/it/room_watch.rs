@@ -156,7 +156,7 @@ fn a_watch_with_no_event_for_a_new_post_reads_it_within_seconds() {
 }
 
 /// A session that ends leaves its background shell to launchd, and a `--once` watch waits on
-/// for ever. With its parent gone it exits on its next tick.
+/// for ever. With its parent gone it exits on its next tick after its first read.
 #[cfg(unix)]
 #[test]
 fn a_once_watch_exits_when_its_parent_is_gone() {
@@ -183,6 +183,7 @@ fn a_once_watch_exits_when_its_parent_is_gone() {
     BufReader::new(shell.stdout.take().unwrap())
         .read_line(&mut pid)
         .unwrap();
+    assert!(!pid.trim().is_empty(), "the shell named no watch");
     let alive = || {
         std::process::Command::new("kill")
             .args(["-0", pid.trim()])
@@ -200,9 +201,10 @@ fn a_once_watch_exits_when_its_parent_is_gone() {
     while alive() && std::time::Instant::now() < end {
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(!alive(), "the watch outlived its parent");
-    // Clean up an orphan the old code leaves, so the test does not.
+    let outlived = alive();
+    // An orphan the old code leaves is stopped before the verdict, so a red run leaks none.
     let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+    assert!(!outlived, "the watch outlived its parent");
 }
 
 /// A watch that cannot start is said once, and the timed re-read carries on alone.
