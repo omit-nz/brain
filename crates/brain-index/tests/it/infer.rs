@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use brain_index::embed::{self, EMBED_MODEL_FINGERPRINT};
+use brain_index::gpu::{self, SwappableEmbedder};
 use brain_index::infer::{
     InferBusy, InferClient, InferErr, InferHost, Limits, MAX_BATCH, MAX_QUERY_BYTES,
     MAX_TEXT_BYTES, PROTO_VERSION, Request, Response,
@@ -73,9 +74,13 @@ fn embedder() -> Arc<CountingEmbedder> {
     })
 }
 
+fn held(embedder: Arc<CountingEmbedder>) -> Arc<SwappableEmbedder> {
+    Arc::new(SwappableEmbedder::new(embedder))
+}
+
 fn host(dir: &Path, scorer: &Arc<Scorer>, limits: Limits) -> (InferHost, Arc<CountingEmbedder>) {
     let embedder = embedder();
-    let host = InferHost::start(dir, embedder.clone(), scorer.clone(), 2, limits).unwrap();
+    let host = InferHost::start(dir, held(embedder.clone()), scorer.clone(), 2, limits).unwrap();
     (host, embedder)
 }
 
@@ -328,7 +333,7 @@ fn a_host_that_is_restarting_is_given_one_more_try_before_the_client_goes_local(
         let scorer = scorer.clone();
         move || {
             thread::sleep(Duration::from_millis(40));
-            InferHost::start(&path, embedder(), scorer, 1, calm()).unwrap()
+            InferHost::start(&path, held(embedder()), scorer, 1, calm()).unwrap()
         }
     });
     assert_eq!(client.score("q", &texts(2)).unwrap().len(), 2);
@@ -506,7 +511,7 @@ fn a_scorer_that_panics_fails_that_request_and_the_host_goes_on() {
         },
         AtomicUsize::new(0),
     ));
-    let _host = InferHost::start(dir.path(), embedder(), reranker, 1, calm()).unwrap();
+    let _host = InferHost::start(dir.path(), held(embedder()), reranker, 1, calm()).unwrap();
     let request = || rerank_request(RERANK_MODEL_FINGERPRINT, "q".into(), texts(2));
     assert!(matches!(
         ask(dir.path(), &request()),
@@ -660,7 +665,7 @@ fn a_reranker_swapped_in_under_a_host_is_the_one_that_scores_and_shows() {
         cpu.clone(),
         Box::new(|| anyhow::bail!("not asked to")),
     ));
-    let _host = InferHost::start(dir.path(), embedder(), slot.clone(), 2, calm()).unwrap();
+    let _host = InferHost::start(dir.path(), held(embedder()), slot.clone(), 2, calm()).unwrap();
     let client = client_that_never_loads(dir.path());
     client.score("q", &["a".into()]).unwrap();
     assert_eq!(client.backend(), "cpu");
@@ -674,4 +679,23 @@ fn a_reranker_swapped_in_under_a_host_is_the_one_that_scores_and_shows() {
     assert_eq!((cpu.calls(), gpu.calls()), (vec![1], vec![2]));
     let said = brain_index::infer::status(dir.path()).unwrap();
     assert_eq!(said.rerank_backend, "coreml-gpu(b1)");
+}
+
+/// The daemon swaps a GPU embedder in under a running host, and the status says so. A host from
+/// before the field says nothing of it.
+#[test]
+fn an_embedder_swapped_in_under_a_host_shows_in_its_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let slot = held(embedder());
+    let scorer = Scorer::new(RERANK_MODEL_FINGERPRINT);
+    let _host = InferHost::start(dir.path(), slot.clone(), scorer, 2, calm()).unwrap();
+    let said = brain_index::infer::status(dir.path()).unwrap();
+    assert_eq!(said.embed_backend, "cpu");
+    gpu::upgrade_embedder(&slot, || Ok((embedder(), "directml-gpu(b1)"))).unwrap();
+    let said = brain_index::infer::status(dir.path()).unwrap();
+    assert_eq!(said.embed_backend, "directml-gpu(b1)");
+    let mut older = serde_json::to_value(&said).unwrap();
+    older.as_object_mut().unwrap().remove("embed_backend");
+    let older: brain_index::infer::HostStatus = serde_json::from_value(older).unwrap();
+    assert_eq!(older.embed_backend, "");
 }

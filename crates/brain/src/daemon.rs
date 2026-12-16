@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, ensure};
 use brain::update;
 use brain_index::activity::Activity;
-use brain_index::gpu;
+use brain_index::gpu::{self, SwappableEmbedder};
 use brain_index::infer::{InferHost, Limits};
 use brain_index::rerank::{self, LocalReranker, Reranker, Swappable, WordOverlap};
 use brain_index::store::{DOUBT, MOVED, Store, Updating};
@@ -605,6 +605,7 @@ fn serve(
         .inspect(|host| {
             start_gpu(
                 dirs,
+                Arc::clone(embedder),
                 Arc::clone(slot),
                 host.interactive_rerank_waiting(),
                 Arc::clone(&stop_gpu.0),
@@ -938,7 +939,12 @@ fn serve(
                 .map(|(slot, _)| Arc::clone(slot) as Arc<dyn Reranker>);
             let waiting = host.as_ref().map(InferHost::interactive_rerank_waiting);
             rechecking = Some(recheck(
-                &dirs.data, provider, scorer, waiting, clock, scores,
+                &dirs.data,
+                provider.clone().map(|p| p as Arc<dyn EmbeddingProvider>),
+                scorer,
+                waiting,
+                clock,
+                scores,
             ));
         }
         if last_slips.is_none_or(|t: Instant| t.elapsed() >= slips_every)
@@ -989,7 +995,7 @@ fn take_queued(rx: &Receiver<DebounceEventResult>, events: &mut Vec<DebounceEven
     }
 }
 
-/// Raised when the daemon's loop ends, so the thread that loads the GPU reranker starts nothing more.
+/// Raised when the daemon's loop ends, so the thread that loads the GPU models starts nothing more.
 #[derive(Default)]
 struct StopOnDrop(Arc<AtomicBool>);
 
@@ -1017,11 +1023,12 @@ fn gpu_root(
     Some((gpu, dirs.models.join(folder)))
 }
 
-/// Starts the thread that moves the reranker onto the GPU where `gpu_root` says. Searches are
+/// Starts the thread that moves the models onto the GPU where `gpu_root` says. Searches are
 /// answered by the pool until it swaps in, and a failure is said once. A load already running
 /// when the daemon ends is not interrupted.
 fn start_gpu(
     dirs: &Dirs,
+    embedder: Arc<SwappableEmbedder>,
     slot: Arc<Swappable>,
     searching: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
@@ -1047,14 +1054,32 @@ fn start_gpu(
             if stop.load(Ordering::SeqCst) {
                 return;
             }
-            match gpu::run(&slot, gpu, &root) {
-                Ok(()) => forget_held(&scores),
-                Err(e) => eprintln!(
-                    "{}",
-                    terminal(&format!("reranking stays on the CPU: {e:#}"))
-                ),
-            }
+            let stays = |what: &str, e: anyhow::Error| {
+                eprintln!("{}", terminal(&format!("{what} stays on the CPU: {e:#}")))
+            };
+            each_on(
+                gpu,
+                &stop,
+                || match gpu::run(&slot, gpu, &root) {
+                    Ok(()) => forget_held(&scores),
+                    Err(e) => stays("reranking", e),
+                },
+                || {
+                    if let Err(e) = gpu::run_embedder(&embedder) {
+                        stays("embedding", e);
+                    }
+                },
+            );
         });
+}
+
+/// Each model's turn on `gpu`, the reranker first. Only DirectML has an embedder, and it is tried
+/// whether or not the reranker was taken; a daemon that has ended by then tries nothing more.
+fn each_on(gpu: Gpu, stop: &AtomicBool, rerank: impl FnOnce(), embed: impl FnOnce()) {
+    rerank();
+    if gpu == Gpu::DirectMl && !stop.load(Ordering::SeqCst) {
+        embed();
+    }
 }
 
 /// What is held was scored by the other model, and is not the new one's to repeat.
@@ -1068,12 +1093,7 @@ fn forget_held(scores: &Mutex<Scores>) {
 /// The reranker and how many workers it was loaded with.
 type Scorer = (Arc<dyn Reranker>, usize);
 
-type Service = (
-    Vault,
-    Index,
-    Option<Arc<dyn EmbeddingProvider>>,
-    Option<Scorer>,
-);
+type Service = (Vault, Index, Option<Arc<SwappableEmbedder>>, Option<Scorer>);
 
 /// How long background work waits for a person's request to the models.
 const YIELD: Duration = Duration::from_millis(10);
@@ -1127,7 +1147,7 @@ fn start(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> anyhow::Result<Service>
             )
         })
         .ok()
-        .map(Arc::<dyn EmbeddingProvider>::from);
+        .map(|cpu| Arc::new(SwappableEmbedder::new(Arc::from(cpu))));
     Ok((vault, idx, provider, load_reranker()))
 }
 
@@ -1405,6 +1425,28 @@ mod tests {
             assert_eq!(at(None, None, true, Some(gpu)), None);
         }
         assert_eq!(at(None, None, false, None), None);
+    }
+
+    #[test]
+    fn only_directml_is_tried_for_the_embedder_and_not_once_the_daemon_has_ended() {
+        for (gpu, ends, ran) in [
+            (Gpu::DirectMl, false, vec!["rerank", "embed"]),
+            (Gpu::DirectMl, true, vec!["rerank"]),
+            (Gpu::CoreMl, false, vec!["rerank"]),
+        ] {
+            let stop = AtomicBool::new(false);
+            let said = Mutex::new(Vec::new());
+            each_on(
+                gpu,
+                &stop,
+                || {
+                    said.lock().unwrap().push("rerank");
+                    stop.store(ends, Ordering::SeqCst);
+                },
+                || said.lock().unwrap().push("embed"),
+            );
+            assert_eq!(said.into_inner().unwrap(), ran, "{gpu:?} {ends}");
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The cross-encoder on Core ML, held to the CPU pool's answers. It needs the full-precision file
+//! The models on a GPU. The cross-encoder on Core ML is held to the CPU pool's answers. It needs the full-precision file
 //! (`BRAIN_GPU_MODEL_PATH`) and a Mac with Apple silicon, and says so where it is skipped.
 
 use std::fs;
@@ -6,9 +6,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use brain_index::gpu::{self, cache_dir};
+use brain_index::embed;
+use brain_index::gpu::{self, SwappableEmbedder, cache_dir};
 use brain_index::rerank::{self, GpuReranker, LocalReranker, Reranker, Swappable};
 use brain_platform::Gpu;
+use ll_core::embed::EmbeddingProvider;
 
 fn core_ml_model() -> Option<PathBuf> {
     if brain_platform::GPU != Some(Gpu::CoreMl) {
@@ -141,5 +143,37 @@ fn this_computer_reranks_on_what_is_expected_of_it() {
         "{scores:?}"
     );
     // Still on it after a search: a backend that failed one would have been taken out.
+    assert_eq!(slot.backend(), expected);
+}
+
+/// What this computer does when brain tries its GPU for the embedder, on the runner that has
+/// DirectML and no GPU: the provider is refused and the CPU goes on embedding.
+#[test]
+fn this_computer_embeds_on_what_is_expected_of_it() {
+    let Ok(expected) = std::env::var("BRAIN_TEST_GPU_EXPECT") else {
+        eprintln!("skipped: BRAIN_TEST_GPU_EXPECT says nothing of this computer");
+        return;
+    };
+    if brain_platform::GPU != Some(Gpu::DirectMl) {
+        eprintln!("skipped: only DirectML has an embedder");
+        return;
+    }
+    let slot = SwappableEmbedder::new(Arc::from(embed::load().unwrap()));
+    let made = gpu::run_embedder(&slot);
+    match &made {
+        Ok(()) => eprintln!("embedder: bound"),
+        Err(e) => eprintln!("embedder: not bound: {e:#}"),
+    }
+    assert_eq!(slot.backend(), expected, "{made:?}");
+    if expected == "cpu" {
+        let why = format!("{:#}", made.unwrap_err());
+        assert!(
+            why.starts_with("registering directml-gpu(b1): ")
+                && why.contains("No devices detected that match the filter criteria"),
+            "{why}"
+        );
+    }
+    let vectors = slot.embed_batch(&["brain".to_string()]).unwrap();
+    assert_eq!(vectors[0].len(), 384);
     assert_eq!(slot.backend(), expected);
 }

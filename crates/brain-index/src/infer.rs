@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::embed::{self, EMBED_MODEL_FINGERPRINT};
 use crate::files;
+use crate::gpu::SwappableEmbedder;
 use crate::rerank::{self, RERANK_MODEL_FINGERPRINT, Reranker};
 
 /// Raised when either side of the wire changes shape.
@@ -114,6 +115,9 @@ pub struct HostStatus {
     /// before this field says nothing.
     #[serde(default)]
     pub rerank_backend: String,
+    /// What embeds now: `cpu`, or `directml-gpu(b1)`. A host from before this field says nothing.
+    #[serde(default)]
+    pub embed_backend: String,
     pub embed_calls: usize,
     pub rerank_calls: usize,
     pub busy_rejections: usize,
@@ -166,7 +170,7 @@ struct Job {
 }
 
 struct Shared {
-    embedder: Arc<dyn EmbeddingProvider>,
+    embedder: Arc<SwappableEmbedder>,
     reranker: Arc<dyn Reranker>,
     rerank_workers: usize,
     limits: Limits,
@@ -208,7 +212,7 @@ impl InferHost {
     /// no other host is up. `rerank_workers` is what the reranker was loaded with, for the status.
     pub fn start(
         data_dir: &Path,
-        embedder: Arc<dyn EmbeddingProvider>,
+        embedder: Arc<SwappableEmbedder>,
         reranker: Arc<dyn Reranker>,
         rerank_workers: usize,
         limits: Limits,
@@ -317,6 +321,7 @@ impl Shared {
             rerank_model: self.reranker.fingerprint().to_string(),
             rerank_workers: self.rerank_workers,
             rerank_backend: self.reranker.backend(),
+            embed_backend: self.embedder.backend().to_string(),
             embed_calls: self.embed_calls.load(Ordering::SeqCst),
             rerank_calls: self.rerank_calls.load(Ordering::SeqCst),
             busy_rejections: self.busy_rejections.load(Ordering::SeqCst),
@@ -834,7 +839,9 @@ mod tests {
     #[test]
     fn a_rerank_after_stop_is_refused_at_once() {
         let shared = Shared {
-            embedder: Arc::new(crate::HashEmbedder::new(4)),
+            embedder: Arc::new(SwappableEmbedder::new(Arc::new(crate::HashEmbedder::new(
+                4,
+            )))),
             reranker: Arc::new(Idle),
             rerank_workers: 1,
             limits: Limits {

@@ -5,16 +5,21 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use jiff::civil::Date;
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 use ll_core::models::bge_small::{BgeSmallProvider, ensure_model};
 use ort::environment::GlobalThreadPoolOptions;
+use ort::session::Session;
+use ort::session::builder::SessionBuilder;
+use ort::value::Tensor;
 use rusqlite::OptionalExtension;
 use rusqlite::params;
+use tokenizers::{Tokenizer, TruncationParams};
 
-use crate::{Index, db, files};
+use crate::{Index, db, files, rerank};
 
 static RUNTIME_LOADED: AtomicBool = AtomicBool::new(false);
 
@@ -482,6 +487,151 @@ impl Index {
             self.conn
                 .query_row(PENDING_COUNT_SQL, [], |r| r.get::<_, i64>(0))? as usize;
         Ok(out)
+    }
+}
+
+/// bge-small in a session of brain's own, so it can be given a provider: ll-core's holds its
+/// session to the CPU. It reads and pools as ll-core's does, which the vectors in the index need.
+pub(crate) struct BgeSession {
+    session: Mutex<Session>,
+    tokenizer: Tokenizer,
+    config: ModelConfig,
+}
+
+/// bge-small on DirectML, or why not: the same file the CPU runs, since the index holds that
+/// file's vectors. The provider is registered before the model is looked for, so a computer with
+/// no GPU downloads nothing.
+pub(crate) fn on_directml() -> anyhow::Result<(Arc<dyn EmbeddingProvider>, &'static str)> {
+    load_directml(&runtime()?)?;
+    let builder = Session::builder()?
+        .with_memory_pattern(false)
+        .map_err(|e| anyhow!("{e}"))?
+        .with_parallel_execution(false)
+        .map_err(|e| anyhow!("{e}"))?
+        .with_execution_providers([rerank::directml().error_on_failure()])
+        .map_err(|e| rerank::unregistered(rerank::DIRECTML_BACKEND, e))?;
+    let (model, tokenizer) = ensure_model()?;
+    let session = BgeSession::new(builder, &model, &tokenizer)?;
+    Ok((Arc::new(session), rerank::DIRECTML_BACKEND))
+}
+
+impl BgeSession {
+    fn new(builder: SessionBuilder, model: &Path, tokenizer: &Path) -> anyhow::Result<BgeSession> {
+        let session = { builder }
+            .commit_from_file(model)
+            .map_err(|e| anyhow!("making the embedding session: {e}"))?;
+        let config = ll_core::models::bge_small::config();
+        let mut tokenizer = Tokenizer::from_file(tokenizer)
+            .map_err(|e| anyhow!("reading the embedder's tokenizer: {e}"))?;
+        tokenizer
+            .with_truncation(Some(TruncationParams {
+                max_length: config.max_tokens,
+                ..Default::default()
+            }))
+            .map_err(|e| anyhow!("{e}"))?
+            .with_padding(None);
+        Ok(BgeSession {
+            session: Mutex::new(session),
+            tokenizer,
+            config,
+        })
+    }
+}
+
+impl EmbeddingProvider for BgeSession {
+    fn embed_batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let encodings = self
+            .tokenizer
+            .encode_batch(texts.to_vec(), true)
+            .map_err(|e| anyhow!("{e}"))?;
+        let width = encodings.iter().map(|e| e.len()).max().unwrap_or(0);
+        // Each text's row, filled out with zeros to the longest.
+        let rows = |of: fn(&tokenizers::Encoding) -> &[u32]| {
+            let mut flat = vec![0i64; texts.len() * width];
+            for (row, encoding) in flat.chunks_mut(width.max(1)).zip(&encodings) {
+                for (to, &from) in row.iter_mut().zip(of(encoding)) {
+                    *to = i64::from(from);
+                }
+            }
+            Tensor::from_array(([texts.len(), width], flat.into_boxed_slice()))
+        };
+        let inputs = ort::inputs! {
+            "input_ids" => rows(tokenizers::Encoding::get_ids)?,
+            "attention_mask" => rows(tokenizers::Encoding::get_attention_mask)?,
+            "token_type_ids" => rows(tokenizers::Encoding::get_type_ids)?,
+        };
+        let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        let outputs = session.run(inputs)?;
+        let (_, output) = outputs
+            .iter()
+            .next()
+            .context("the embedding session returned no outputs")?;
+        let (shape, data) = output.try_extract_tensor::<f32>()?;
+        let dim = self.config.dim;
+        if shape.len() != 3 || data.len() != texts.len() * width * dim {
+            bail!("expected a [batch, tokens, {dim}] embedding output, got shape {shape:?}");
+        }
+        Ok(encodings
+            .iter()
+            .zip(data.chunks(width * dim))
+            .map(|(encoding, tokens)| {
+                let mut pooled = vec![0f32; dim];
+                let held = encoding.len();
+                for token in tokens.chunks(dim).take(held) {
+                    for (sum, x) in pooled.iter_mut().zip(token) {
+                        *sum += x;
+                    }
+                }
+                pooled.iter_mut().for_each(|x| *x /= held as f32);
+                let norm = pooled.iter().map(|x| x * x).sum::<f32>().sqrt();
+                if norm > 0.0 {
+                    pooled.iter_mut().for_each(|x| *x /= norm);
+                }
+                pooled
+            })
+            .collect())
+    }
+
+    fn config(&self) -> &ModelConfig {
+        &self.config
+    }
+}
+
+#[cfg(test)]
+mod bge_tests {
+    use super::*;
+
+    /// On the CPU, where both run, brain's session makes ll-core's vectors: one batch of texts of
+    /// different lengths, one past the model's window.
+    #[test]
+    fn a_session_of_our_own_makes_the_vectors_ll_cores_does() {
+        runtime().expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
+        let (model, tokenizer) = ensure_model().unwrap();
+        let ours = BgeSession::new(Session::builder().unwrap(), &model, &tokenizer).unwrap();
+        let theirs = BgeSmallProvider::from_files(&model, &tokenizer).unwrap();
+        let texts = [
+            "when is the orchard pruned".to_string(),
+            "Prune the orchard in July, while the trees are dormant. ".repeat(80),
+            "Zoë signs off the café's invoices on Fridays.".to_string(),
+        ];
+        let (got, want) = (
+            ours.embed_batch(&texts).unwrap(),
+            theirs.embed_batch(&texts).unwrap(),
+        );
+        assert_eq!(got.len(), want.len());
+        for (got, want) in got.iter().zip(&want) {
+            assert_eq!(got.len(), want.len());
+            let apart = got
+                .iter()
+                .zip(want)
+                .map(|(g, w)| (g - w).abs())
+                .fold(0f32, f32::max);
+            assert!(apart < 1e-5, "{apart}");
+        }
+        assert!(ours.embed_batch(&[]).unwrap().is_empty());
     }
 }
 

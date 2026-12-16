@@ -280,17 +280,17 @@ impl Reranker for LocalReranker {
     }
 }
 
-const DIRECTML_BACKEND: &str = "directml-gpu(b1)";
+pub(crate) const DIRECTML_BACKEND: &str = "directml-gpu(b1)";
 
 /// DirectML on a GPU, and of two the faster.
-fn directml() -> ep::ExecutionProviderDispatch {
+pub(crate) fn directml() -> ep::ExecutionProviderDispatch {
     ep::DirectML::default()
         .with_device_filter(ep::directml::DeviceFilter::Gpu)
         .with_performance_preference(ep::directml::PerformancePreference::HighPerformance)
         .build()
 }
 
-fn unregistered(backend: &str, e: impl std::fmt::Display) -> anyhow::Error {
+pub(crate) fn unregistered(backend: &str, e: impl std::fmt::Display) -> anyhow::Error {
     anyhow!("registering {backend}: {e}")
 }
 

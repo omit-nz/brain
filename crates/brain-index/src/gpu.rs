@@ -7,11 +7,12 @@ use std::io::Read;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use anyhow::{Context, anyhow, bail, ensure};
 use brain_platform::Gpu;
 use brain_platform::fs::{create_dir_private, remove, remove_any, replace_file};
+use ll_core::embed::{EmbeddingProvider, ModelConfig};
 use sha2::{Digest, Sha256};
 
 use crate::rerank::{GpuReranker, Reranker, Swappable};
@@ -135,6 +136,224 @@ fn upgrade(
     .map_err(|_| anyhow!("loading panicked"))??;
     slot.swap(next);
     Ok(())
+}
+
+/// The embedder a process holds: the CPU one for good, and a GPU one in front of it once one is
+/// swapped in.
+pub struct SwappableEmbedder {
+    cpu: Arc<dyn EmbeddingProvider>,
+    gpu: RwLock<Option<(Arc<dyn EmbeddingProvider>, &'static str)>>,
+}
+
+impl SwappableEmbedder {
+    pub fn new(cpu: Arc<dyn EmbeddingProvider>) -> SwappableEmbedder {
+        SwappableEmbedder {
+            cpu,
+            gpu: RwLock::default(),
+        }
+    }
+
+    /// What embeds now.
+    pub fn backend(&self) -> &'static str {
+        self.current().map_or("cpu", |(_, backend)| backend)
+    }
+
+    fn current(&self) -> Option<(Arc<dyn EmbeddingProvider>, &'static str)> {
+        self.gpu
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl EmbeddingProvider for SwappableEmbedder {
+    /// A call the GPU fails, or answers with what is no vector, is the CPU's to answer, and takes
+    /// the GPU out if the CPU can: texts neither takes say nothing against the GPU.
+    fn embed_batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+        let Some((gpu, backend)) = self.current() else {
+            return self.cpu.embed_batch(texts);
+        };
+        if let Ok(vectors) = gpu.embed_batch(texts)
+            && vectors.len() == texts.len()
+            && vectors.iter().flatten().all(|x| x.is_finite())
+        {
+            return Ok(vectors);
+        }
+        let vectors = self.cpu.embed_batch(texts)?;
+        let mut slot = self.gpu.write().unwrap_or_else(PoisonError::into_inner);
+        if slot.take_if(|(held, _)| Arc::ptr_eq(held, &gpu)).is_some() {
+            eprintln!("embedding is back on the CPU: the {backend} embedder failed a call");
+        }
+        Ok(vectors)
+    }
+
+    fn config(&self) -> &ModelConfig {
+        self.cpu.config()
+    }
+}
+
+/// Makes the embedder on DirectML and swaps it in. Any failure, a panic included, leaves `slot` as
+/// it was and says why.
+pub fn run_embedder(slot: &SwappableEmbedder) -> anyhow::Result<()> {
+    upgrade_embedder(slot, crate::embed::on_directml)
+}
+
+/// What a GPU embedder is tried on before it is trusted: texts of different lengths in one run, so
+/// padding is tried too, one past the model's window, and letters outside ASCII.
+fn warm_texts() -> [String; 4] {
+    [
+        "when is the orchard pruned".into(),
+        "Prune the orchard in July, while the trees are dormant. ".repeat(80),
+        "Zoë signs off the café's invoices on Fridays.".into(),
+        "brain".into(),
+    ]
+}
+
+/// How close a GPU's vector must be to the CPU's for the same text. Vectors already in the index
+/// were made on the CPU, and are compared with what this one makes.
+const SAME_VECTOR: f32 = 0.999;
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    let dot = |x: &[f32], y: &[f32]| x.iter().zip(y).map(|(x, y)| x * y).sum::<f32>();
+    dot(a, b) / (dot(a, a) * dot(b, b)).sqrt()
+}
+
+#[doc(hidden)]
+pub fn upgrade_embedder(
+    slot: &SwappableEmbedder,
+    load: impl FnOnce() -> anyhow::Result<(Arc<dyn EmbeddingProvider>, &'static str)>,
+) -> anyhow::Result<()> {
+    let next = panic::catch_unwind(AssertUnwindSafe(|| {
+        let (next, backend) = load()?;
+        let texts = warm_texts();
+        let (ours, theirs) = (slot.cpu.embed_batch(&texts)?, next.embed_batch(&texts)?);
+        ensure!(
+            ours.len() == theirs.len()
+                && ours.iter().zip(&theirs).all(|(ours, theirs)| {
+                    ours.len() == theirs.len() && cosine(ours, theirs) >= SAME_VECTOR
+                }),
+            "{backend} does not make the vectors the CPU makes"
+        );
+        Ok((next, backend))
+    }))
+    .map_err(|_| anyhow!("loading panicked"))??;
+    *slot.gpu.write().unwrap_or_else(PoisonError::into_inner) = Some(next);
+    Ok(())
+}
+
+#[cfg(test)]
+mod embedder_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    /// Answers every text with `vector`, or fails where there is none, and counts its calls.
+    struct Says {
+        vector: Option<Vec<f32>>,
+        calls: AtomicUsize,
+        config: ModelConfig,
+    }
+
+    fn says(vector: Option<&[f32]>) -> Arc<Says> {
+        Arc::new(Says {
+            vector: vector.map(<[f32]>::to_vec),
+            calls: AtomicUsize::new(0),
+            config: ModelConfig::new("says".into(), 2, 512),
+        })
+    }
+
+    impl EmbeddingProvider for Says {
+        fn embed_batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let vector = self.vector.clone().context("made to fail")?;
+            Ok(vec![vector; texts.len()])
+        }
+
+        fn config(&self) -> &ModelConfig {
+            &self.config
+        }
+    }
+
+    fn with_gpu(cpu: &Arc<Says>, gpu: &Arc<Says>) -> SwappableEmbedder {
+        let slot = SwappableEmbedder::new(cpu.clone());
+        *slot.gpu.write().unwrap() = Some((gpu.clone(), "gpu"));
+        slot
+    }
+
+    fn ask(slot: &SwappableEmbedder) -> anyhow::Result<Vec<Vec<f32>>> {
+        slot.embed_batch(&["a".into(), "b".into()])
+    }
+
+    #[test]
+    fn a_swapped_in_embedder_answers_and_the_cpu_is_not_asked() {
+        let (cpu, gpu) = (says(Some(&[1.0, 0.0])), says(Some(&[0.0, 1.0])));
+        let slot = with_gpu(&cpu, &gpu);
+        assert_eq!(ask(&slot).unwrap(), [[0.0, 1.0], [0.0, 1.0]]);
+        assert_eq!(
+            (slot.backend(), cpu.calls.load(Ordering::SeqCst)),
+            ("gpu", 0)
+        );
+    }
+
+    #[test]
+    fn a_call_the_gpu_fails_is_answered_by_the_cpu_and_the_gpu_is_taken_out() {
+        for bad in [
+            None,
+            Some(&[f32::NAN, 0.0][..]),
+            Some(&[f32::INFINITY, 0.0][..]),
+        ] {
+            let (cpu, gpu) = (says(Some(&[1.0, 0.0])), says(bad));
+            let slot = with_gpu(&cpu, &gpu);
+            assert_eq!(ask(&slot).unwrap(), [[1.0, 0.0], [1.0, 0.0]], "{bad:?}");
+            assert_eq!(slot.backend(), "cpu", "{bad:?}");
+            ask(&slot).unwrap();
+            assert_eq!(gpu.calls.load(Ordering::SeqCst), 1, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_call_both_fail_is_the_texts_fault_and_the_gpu_stays() {
+        let (cpu, gpu) = (says(None), says(None));
+        let slot = with_gpu(&cpu, &gpu);
+        assert!(ask(&slot).is_err());
+        assert_eq!(slot.backend(), "gpu");
+    }
+
+    #[test]
+    fn an_embedder_that_agrees_with_the_cpu_is_swapped_in() {
+        let slot = SwappableEmbedder::new(says(Some(&[1.0, 0.0])));
+        upgrade_embedder(&slot, || Ok((says(Some(&[0.9999, 0.01])), "gpu"))).unwrap();
+        assert_eq!(slot.backend(), "gpu");
+    }
+
+    #[test]
+    fn an_embedder_that_does_not_agree_with_the_cpu_is_not_swapped_in() {
+        // Cosines of 0.995, 0 and -1 to the CPU's vector, then no number, no length and another width.
+        for wrong in [
+            &[0.995, 0.0999][..],
+            &[0.0, 1.0],
+            &[-1.0, 0.0],
+            &[f32::NAN, 0.0],
+            &[0.0, 0.0],
+            &[1.0],
+        ] {
+            let slot = SwappableEmbedder::new(says(Some(&[1.0, 0.0])));
+            assert!(
+                upgrade_embedder(&slot, || Ok((says(Some(wrong)), "gpu"))).is_err(),
+                "{wrong:?}"
+            );
+            assert_eq!(slot.backend(), "cpu", "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn an_embedder_that_fails_to_load_to_run_or_panics_leaves_the_cpu() {
+        let slot = SwappableEmbedder::new(says(Some(&[1.0, 0.0])));
+        assert!(upgrade_embedder(&slot, || Err(anyhow!("no gpu"))).is_err());
+        assert!(upgrade_embedder(&slot, || Ok((says(None), "gpu"))).is_err());
+        assert!(upgrade_embedder(&slot, || panic!("a made-up failure of DirectML")).is_err());
+        assert_eq!(slot.backend(), "cpu");
+    }
 }
 
 #[cfg(test)]
