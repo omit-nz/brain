@@ -40,6 +40,7 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
             ort.display()
         );
     }
+    load_companions(&ort)?;
     // SAFETY: loading runs the library's initialisers, which the ort crate runs anyway when it
     // loads the same file; this only learns whether it loads at all.
     let lib = unsafe { libloading::Library::new(&ort) }.with_context(|| {
@@ -79,6 +80,20 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
     share_threads()?;
     RUNTIME_LOADED.store(true, Ordering::Relaxed);
     Ok(ort)
+}
+
+/// Loads for good the DirectML.dll staged beside `ort`, where there is one. ONNX Runtime asks for
+/// it by name, which Windows answers from System32 and never from the runtime's own folder, unless
+/// a library of that name is loaded already.
+fn load_companions(ort: &Path) -> anyhow::Result<()> {
+    let companion = ort.with_file_name("DirectML.dll");
+    if companion.is_file() {
+        // SAFETY: the library brain ships for ONNX Runtime to load; this only loads it first.
+        let lib = unsafe { libloading::Library::new(&companion) }
+            .with_context(|| format!("{} cannot be loaded", companion.display()))?;
+        std::mem::forget(lib);
+    }
+    Ok(())
 }
 
 /// The model that embeds, and the bytes ll-core pins for it.
@@ -467,5 +482,28 @@ impl Index {
             self.conn
                 .query_row(PENDING_COUNT_SQL, [], |r| r.get::<_, i64>(0))? as usize;
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod companion_tests {
+    use std::path::Path;
+
+    use brain_platform::fs::{Privacy, write_atomic};
+
+    #[test]
+    fn a_library_staged_beside_the_runtime_is_loaded_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let ort = dir.path().join("onnxruntime.dll");
+        super::load_companions(&ort).unwrap();
+        write_atomic(
+            dir.path(),
+            Path::new("DirectML.dll"),
+            b"not a library",
+            Privacy::Normal,
+        )
+        .unwrap();
+        let said = super::load_companions(&ort).unwrap_err();
+        assert!(format!("{said:#}").contains("DirectML.dll"), "{said:#}");
     }
 }
