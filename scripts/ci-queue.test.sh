@@ -28,7 +28,7 @@ grep -q 'os: \[macos-15, ubuntu-24.04, windows-2025\]' "$ci" || { echo "the test
 # minutes and the queue times out.
 # shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
 grep -qF "FULL: \${{ github.event_name != 'merge_group' || matrix.os != 'macos-15' }}" "$ci" || { echo "the test job does not say which leg is full" >&2; exit 1; }
-unguarded=$(awk '/^  test:/{j=1;next} /^  [a-z]/{j=0;t=0} j && /^    steps:/{t=1;next} t && /^      - /{ if (step !~ /actions\/checkout/ && step !~ /env.FULL/) print step; step="" } t{step=step $0 "\n"} END{ if (t && step !~ /actions\/checkout/ && step !~ /env.FULL/) print step }' "$ci")
+unguarded=$(awk 'function flush() { if (step != "" && step !~ /actions\/checkout/ && step !~ /if:.*env\.FULL == .true./) print step; step = "" } /^  test:/{j=1;next} /^  [a-z]/{ if (t) flush(); j=0;t=0 } j && /^    steps:/{t=1;next} t && /^      - /{ flush() } t{step=step $0 "\n"} END{ if (t) flush() }' "$ci")
 if [ -n "$unguarded" ]; then
   echo "a test step has no FULL condition: it would run on a merge group's macOS leg" >&2
   echo "$unguarded" >&2
