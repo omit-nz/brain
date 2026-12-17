@@ -9,11 +9,11 @@ use serde_json::json;
 use super::Home;
 use super::mcp::Mcp;
 
-const ANA_READ: &str = "2026-12-06T04:44:29Z";
-const FIRST: &str = "2026-12-06T05:13:42Z";
-const SECOND: &str = "2026-12-06T05:14:59Z";
+pub(super) const ANA_READ: &str = "2026-12-06T04:44:29Z";
+pub(super) const FIRST: &str = "2026-12-06T05:13:42Z";
+pub(super) const SECOND: &str = "2026-12-06T05:14:59Z";
 /// Before the asks, so `slips_since` sits before them.
-const START: &str = "2026-12-06T04:52:36Z";
+pub(super) const START: &str = "2026-12-06T04:52:36Z";
 
 fn home() -> Home {
     let h = Home::new();
@@ -39,7 +39,7 @@ fn at(h: &Home, now: &str, args: &[&str]) -> String {
 }
 
 /// `reader` reads `room`, which holds a post so its folder is there.
-fn reads(h: &Home, room: &str, reader: &str, now: &str) {
+pub(super) fn reads(h: &Home, room: &str, reader: &str, now: &str) {
     at(
         h,
         now,
@@ -48,7 +48,7 @@ fn reads(h: &Home, room: &str, reader: &str, now: &str) {
     at(h, now, &["room", "new", "--room", room, "--as", reader]);
 }
 
-fn ask(h: &Home, now: &str, text: &str) -> String {
+pub(super) fn ask(h: &Home, now: &str, text: &str) -> String {
     at(
         h,
         now,

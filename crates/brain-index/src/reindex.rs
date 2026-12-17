@@ -905,9 +905,9 @@ pub(crate) fn insert(
         "INSERT INTO store.notes(id, source, path, volume, file_id, birth_ns, size, mtime_ns,
                                  file_hash, words_hash, here, first_seen, said, said_from,
                                  owner, line_owner, confirmed, line_confirmed, review,
-                                 line_review, status, line_status, status_at)
+                                 line_review, status, line_status, status_at, no_ai)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                 ?18, ?19, ?20, ?21, ?22)",
+                 ?18, ?19, ?20, ?21, ?22, ?23)",
         params![
             id,
             source,
@@ -931,6 +931,7 @@ pub(crate) fn insert(
             status.0.clone(),
             status.1,
             status.0.map(|_| today.to_string()),
+            n.no_ai,
         ],
     )?;
     if let Some(day) = &confirmed.0 {
@@ -955,8 +956,8 @@ fn update(
     tx.execute(
         "UPDATE store.notes SET volume = ?1, file_id = ?2, birth_ns = ?3, size = ?4,
                 mtime_ns = ?5, file_hash = ?6, words_hash = ?7, said = ?8,
-                said_from = ?9
-         WHERE id = ?10",
+                said_from = ?9, no_ai = ?10
+         WHERE id = ?11",
         params![
             volume,
             file_id,
@@ -967,6 +968,7 @@ fn update(
             &words[..],
             said,
             said_from,
+            n.no_ai,
             id
         ],
     )?;
@@ -1093,8 +1095,9 @@ fn index_row(
     let id: i64 = tx.query_row(
         "INSERT INTO main.notes(note, frontmatter_id, path, hash, size, mtime_ns, title, tags,
                                 kind, place, disclosure, owner, review, said, corrects,
-                                supersedes, text_hash, stem, embedded)
+                                supersedes, text_hash, stem, no_ai, embedded)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?20,
+                 ?21,
                  EXISTS (SELECT 1 FROM main.vectors
                          WHERE model = ?18 AND recipe = ?19 AND text_hash = ?17))
          ON CONFLICT(note) DO UPDATE SET
@@ -1104,7 +1107,7 @@ fn index_row(
              place = excluded.place, disclosure = excluded.disclosure, owner = excluded.owner,
              review = excluded.review, said = excluded.said, corrects = excluded.corrects,
              supersedes = excluded.supersedes, text_hash = excluded.text_hash,
-             stem = excluded.stem, embedded = excluded.embedded
+             stem = excluded.stem, no_ai = excluded.no_ai, embedded = excluded.embedded
          RETURNING id",
         params![
             note.to_string(),
@@ -1127,6 +1130,7 @@ fn index_row(
             model,
             RECIPE,
             crate::recent::stem(path),
+            n.no_ai,
         ],
         |r| r.get(0),
     )?;

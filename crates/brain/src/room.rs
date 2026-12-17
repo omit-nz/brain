@@ -381,7 +381,7 @@ impl Screen {
         let dir = place.dir();
         let mut shown = Vec::new();
         for name in names {
-            if !index.stamp_hides(&rel_key(&dir.join(&name)))? {
+            if !index.mark_hides(&rel_key(&dir.join(&name)))? {
                 shown.push(name);
             }
         }

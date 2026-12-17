@@ -49,6 +49,15 @@ impl Sight {
             Sight::Index(index) => index.sees(&brain_note::rel_key(rel)),
         }
     }
+
+    /// `Index::sees_frontmatter`.
+    pub fn sees_frontmatter(&self, rel: &Path) -> bool {
+        match self {
+            Sight::Everything => true,
+            Sight::Nothing => false,
+            Sight::Index(index) => index.sees_frontmatter(&brain_note::rel_key(rel)),
+        }
+    }
 }
 
 /// Whether a person is at this process's terminal: stdin and stdout both. A test types into a pipe

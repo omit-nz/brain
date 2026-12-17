@@ -51,7 +51,7 @@ struct Response {
 }
 
 /// What to add to the session, or `None` when the write brought nothing to say, or the note is
-/// one `asker` may not read. A payload of another shape is nothing to say.
+/// one `asker` may not be told of. A payload of another shape is nothing to say.
 pub fn say(
     dirs: &Dirs,
     payload: &str,
@@ -70,7 +70,8 @@ pub fn say(
     };
     // Whatever it found, the save is stamped: a commercial caller's words are its tier's.
     stamps::saved(dirs, caller, asker, &rel)?;
-    if !checked(&vault, dirs, asker, &rel) {
+    let sight = Sight::of(dirs, asker);
+    if !checked(&vault, &sight, &rel) {
         return Ok(None);
     }
     let Ok(text) = vault.read(&rel) else {
@@ -83,7 +84,8 @@ pub fn say(
         true => Wrote::New,
         false => Wrote::Patch(&response.structured_patch),
     };
-    let found = guard::check(&text, &wrote, &config.guards.rules(&vault.root, &rel));
+    let mut found = guard::check(&text, &wrote, &config.guards.rules(&vault.root, &rel));
+    unquoted(&sight, &rel, &mut found);
     Ok((!found.is_empty()).then(|| {
         json!({
             "hookSpecificOutput": {
@@ -95,10 +97,19 @@ pub fn say(
     }))
 }
 
-/// Whether what a write put in `rel` is said to `asker`: not for a memory copy, which is not the
-/// person's note to mend, nor for a note the caller may not read.
-fn checked(vault: &Vault, dirs: &Dirs, asker: &Asker, rel: &Path) -> bool {
-    !vault.layout.is_memory(rel) && Sight::of(dirs, asker).sees(rel)
+/// Whether anything a write put in `rel` may be said: not for a memory copy, which is not the
+/// person's note to mend, nor for a note a floor or a stamp keeps the caller from.
+fn checked(vault: &Vault, sight: &Sight, rel: &Path) -> bool {
+    !vault.layout.is_memory(rel) && sight.sees_frontmatter(rel)
+}
+
+/// Drops what quotes the words of a note the caller may not read. What `no-ai` alone holds back
+/// is still told what its frontmatter is wrong in: a block brain cannot read holds a note back,
+/// and the write that broke it is the one to mend it.
+fn unquoted(sight: &Sight, rel: &Path, found: &mut Vec<Finding>) {
+    if !sight.sees(rel) {
+        found.retain(|f| !matches!(f.problem, Problem::Dash { .. }));
+    }
 }
 
 /// Where `path` is in the vault, when it is a note the walk would read.
@@ -514,7 +525,7 @@ pub fn stage_antigravity(
         return Ok(());
     };
     stamps::saved(dirs, caller, asker, &rel)?;
-    if !checked(&vault, dirs, asker, &rel) {
+    if !checked(&vault, &Sight::of(dirs, asker), &rel) {
         return Ok(());
     }
     let Ok(text) = vault.read(&rel) else {
@@ -620,8 +631,7 @@ pub fn drain_staged(
     let mut notes: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for entry in vault.walk() {
         if let Entry::Note { rel, .. } = entry
-            && !vault.layout.is_memory(&rel)
-            && sight.sees(&rel)
+            && checked(&vault, &sight, &rel)
         {
             notes.entry(rel_hash(&rel)).or_default().push(rel);
         }
@@ -650,7 +660,8 @@ pub fn drain_staged(
                 continue;
             };
             let rules = config.guards.rules(&vault.root, rel);
-            let found = findings(&text, &edits, &staged.salt, &rules);
+            let mut found = findings(&text, &edits, &staged.salt, &rules);
+            unquoted(&sight, rel, &mut found);
             if found.is_empty() {
                 continue;
             }

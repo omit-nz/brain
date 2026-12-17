@@ -374,6 +374,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("store", "0004_narrow_indexes"),
             ("store", "0005_floors_callers_stamps"),
             ("store", "0006_watch_tokens"),
+            ("store", "0007_no_ai"),
         ])
     );
     assert_eq!(
@@ -383,6 +384,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("index", "0002_drop_unscoped_view"),
             ("index", "0003_pending"),
             ("index", "0004_stems"),
+            ("index", "0005_no_ai"),
             ("sessions_cache", "0001_sessions_cache"),
             ("sessions_cache", "0002_exchange_root"),
         ])

@@ -221,6 +221,6 @@ fn a_stamp_spelled_another_way_is_met_by_a_quote_and_a_room_read() {
         person: None,
     }))
     .unwrap();
-    assert!(idx.stamp_hides("rooms/kiln/post.md").unwrap());
-    assert!(!idx.stamp_hides("rooms/kiln/other.md").unwrap());
+    assert!(idx.mark_hides("rooms/kiln/post.md").unwrap());
+    assert!(!idx.mark_hides("rooms/kiln/other.md").unwrap());
 }

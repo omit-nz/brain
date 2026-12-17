@@ -527,3 +527,92 @@ fn a_floor_file_written_after_the_pass_hides_its_folder_from_a_consumer_at_once(
         .unwrap();
     assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 2);
 }
+
+/// One untagged note and one tagged `no-ai`, read by a pass.
+fn tagged_and_not() -> (Fixture, Index) {
+    let f = Fixture::new();
+    f.put("notes/open.md", "quokka open\n");
+    f.put("notes/held.md", "quokka held #no-ai\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    (f, idx)
+}
+
+#[test]
+fn a_no_ai_note_is_hidden_from_every_tier_and_never_counted_as_shared() {
+    let (f, idx) = tagged_and_not();
+    for who in [
+        None,
+        Some(caller(Tier::Consumer, "google")),
+        Some(caller(Tier::Owner, "anthropic")),
+    ] {
+        idx.as_caller(who.as_ref()).unwrap();
+        assert_eq!(
+            paths(&idx, "quokka", Scope::Mine),
+            ["notes/open.md"],
+            "{who:?}"
+        );
+        assert_eq!(idx.note_count().unwrap(), 1, "{who:?}");
+    }
+    idx.as_person();
+    assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 2);
+    assert!(idx.sees("notes/held.md"));
+    drop(idx);
+    // Whoever asks, it is not the company's: the person's own count and search of what is
+    // shared leave it out too.
+    f.share(Some(""));
+    let idx = f.index();
+    assert_eq!(idx.shared_count("").unwrap(), 1);
+    assert_eq!(paths(&idx, "quokka", Scope::SharedOnly), ["notes/open.md"]);
+}
+
+#[test]
+fn a_tagged_note_taken_away_since_the_last_pass_is_still_held_back() {
+    let (f, idx) = tagged_and_not();
+    fs::remove_file(f.vault.path().join("notes/held.md")).unwrap();
+    idx.as_caller(None).unwrap();
+    assert!(!idx.sees("notes/held.md"));
+}
+
+#[test]
+fn a_note_read_before_the_tag_was_applied_is_marked_by_the_next_pass() {
+    let (f, mut idx) = tagged_and_not();
+    // As the release before left it: read under its rules, nothing marked.
+    f.sql()
+        .execute_batch(
+            "UPDATE notes SET no_ai = 0; UPDATE meta SET value = '14' WHERE key = 'rules'",
+        )
+        .unwrap();
+    f.store().execute("UPDATE notes SET no_ai = 0", []).unwrap();
+    f.pass(&mut idx);
+    idx.as_caller(None).unwrap();
+    assert_eq!(paths(&idx, "quokka", Scope::Mine), ["notes/open.md"]);
+}
+
+#[test]
+fn a_door_that_reads_the_disk_takes_the_rows_word_only_for_bytes_read_under_these_rules() {
+    let (f, idx) = tagged_and_not();
+    // A row of these bytes that says nothing of a tag stands, and the file is not read again.
+    f.sql().execute("UPDATE notes SET no_ai = 0", []).unwrap();
+    f.store().execute("UPDATE notes SET no_ai = 0", []).unwrap();
+    idx.as_caller(None).unwrap();
+    assert!(idx.sees("notes/held.md"));
+    // One an older release's rules made does not.
+    f.sql()
+        .execute("UPDATE meta SET value = '14' WHERE key = 'rules'", [])
+        .unwrap();
+    assert!(!idx.sees("notes/held.md"));
+    assert!(idx.mark_hides("notes/held.md").unwrap());
+    assert!(idx.sees("notes/open.md"));
+}
+
+#[test]
+fn a_tag_a_pass_meets_after_the_caller_was_applied_still_keeps_the_note_back() {
+    let (f, mut idx) = tagged_and_not();
+    idx.as_caller(None).unwrap();
+    f.put("notes/open.md", "quokka open, now #no-ai\n");
+    f.pass(&mut idx);
+    // The marks were taken before the pass; the disk doors still hold the note back.
+    assert!(!idx.sees("notes/open.md"));
+    assert!(idx.mark_hides("notes/open.md").unwrap());
+}

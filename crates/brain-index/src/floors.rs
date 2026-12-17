@@ -170,7 +170,7 @@ fn find_floors(root: &Path) -> Found {
 
 impl Index {
     /// The vault id and folder this index answers for, once a pass has named them.
-    fn vault_here(&self) -> anyhow::Result<Option<(String, std::path::PathBuf)>> {
+    pub(crate) fn vault_here(&self) -> anyhow::Result<Option<(String, std::path::PathBuf)>> {
         Ok(self
             .conn
             .query_row(

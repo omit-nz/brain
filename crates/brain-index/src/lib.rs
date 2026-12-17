@@ -326,13 +326,18 @@ impl Index {
     /// The gone notes that held what the person told brain, until their seven days have passed,
     /// so what was told is never lost unsaid.
     pub fn lost_told(&self, now: jiff::Timestamp) -> anyhow::Result<Vec<store::Lost>> {
-        Ok(store::gone(&self.conn, "store.notes")?
-            .into_iter()
-            .filter(|g| g.named(now))
-            .map(|g| g.lost)
-            // A deleted note keeps the floor of the folder it was in.
-            .filter(|l| !self.hides(&l.path, &l.id.to_string()))
-            .collect())
+        let mut told = Vec::new();
+        for gone in store::gone(&self.conn, "store.notes")? {
+            if !gone.named(now) {
+                continue;
+            }
+            // A deleted note keeps the floor of the folder it was in, and its tag.
+            let id = gone.lost.id.to_string();
+            if !self.hides(&gone.lost.path, &id) && !self.gone_tagged(&id)? {
+                told.push(gone.lost);
+            }
+        }
+        Ok(told)
     }
 
     /// `owner`'s kept notes whose review falls on or before `by`, oldest review first.

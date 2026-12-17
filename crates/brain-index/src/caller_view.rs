@@ -1,9 +1,10 @@
 //! What a caller sees of the notes. Every reader selects from the TEMP view `visible_notes`; it
 //! hides a note by one scalar, `hidden(path, note)`, whose state is the caller's: the folders it
-//! does not meet the floor of, the notes stamped above its tier. A fresh index hides nothing, so
-//! the pass that writes it and the person at a terminal read every note; a door that answers a
-//! model calls `Index::as_caller` first. Paths are compared by `brain_note::norm`, never by SQL
-//! `LIKE`, which fails open on case, Unicode forms and the vault root.
+//! does not meet the floor of, the notes stamped above its tier; and a model sees no note tagged
+//! `no-ai`. A fresh index hides nothing, so the pass that writes it and the person at a terminal
+//! read every note; a door that answers a model calls `Index::as_caller` first. Paths are compared
+//! by `brain_note::norm`, never by SQL `LIKE`, which fails open on case, Unicode forms and the
+//! vault root.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -11,8 +12,9 @@ use std::sync::{Arc, RwLock};
 
 use brain_note::floor::{Caller, Floor, Tier, caller_satisfies, strictest};
 use brain_note::norm::{normalise, within};
+use brain_note::{Split, kept_from_ai};
 use rusqlite::functions::FunctionFlags;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Index;
 
@@ -102,6 +104,8 @@ pub(crate) struct Hidden {
     floored: Vec<String>,
     /// Every stamp, for the caller or not: a stamped note is never shared.
     stamped_all: Stamped,
+    /// Whether a model is asking, whom a `no-ai` note is kept from.
+    model: bool,
 }
 
 pub(crate) type Shared = Arc<RwLock<Hidden>>;
@@ -117,7 +121,13 @@ fn under_any(folders: &[String], path: &str) -> bool {
     }
 }
 
-/// Registers `hidden` and `floored` over `state` and makes `visible_notes`.
+/// Whether the file at `at` says `no-ai`. One that cannot be read shows a reader nothing.
+fn file_tagged(at: &Path) -> bool {
+    std::fs::read(at)
+        .is_ok_and(|bytes| kept_from_ai(&Split::parse(&String::from_utf8_lossy(&bytes))))
+}
+
+/// Registers `hidden`, `floored` and `for_model` over `state` and makes `visible_notes`.
 pub(crate) fn attach(conn: &Connection, state: &Shared) -> rusqlite::Result<()> {
     let s = Arc::clone(state);
     conn.create_scalar_function("hidden", 2, FunctionFlags::SQLITE_UTF8, move |ctx| {
@@ -131,9 +141,14 @@ pub(crate) fn attach(conn: &Connection, state: &Shared) -> rusqlite::Result<()> 
         let (path, note): (String, String) = (ctx.get(0)?, ctx.get(1)?);
         Ok(under_any(&h.floored, &path) || h.stamped_all.holds(&path, &note))
     })?;
+    let s = Arc::clone(state);
+    conn.create_scalar_function("for_model", 0, FunctionFlags::SQLITE_UTF8, move |_| {
+        Ok(s.read().unwrap_or_else(|e| e.into_inner()).model)
+    })?;
     conn.execute_batch(
         "CREATE TEMP VIEW visible_notes AS
-         SELECT n.* FROM main.notes n WHERE NOT hidden(n.path, n.note)",
+         SELECT n.* FROM main.notes n
+         WHERE NOT hidden(n.path, n.note) AND NOT (n.no_ai AND for_model())",
     )
 }
 
@@ -199,9 +214,13 @@ impl Index {
         };
     }
 
-    /// Whether the caller this index answers as may read what is at `rel`, a path in the vault:
-    /// the note indexed there, or a file that is no note yet, judged by the folders it is in.
+    /// Whether the caller may read what is at `rel`, a path in the vault.
     pub fn may_see_path(&self, rel: &str) -> anyhow::Result<bool> {
+        Ok(self.meets_marks(rel)? && !self.tagged(rel)?)
+    }
+
+    /// `may_see_path` by the folder's floors and the stamps alone, `no-ai` aside.
+    fn meets_marks(&self, rel: &str) -> anyhow::Result<bool> {
         let note: Option<String> = self
             .conn
             .query_row("SELECT note FROM main.notes WHERE path = ?1", [rel], |r| {
@@ -221,16 +240,75 @@ impl Index {
             .optional()?)
     }
 
-    /// Whether a stamp keeps the caller from what is at `rel`, one on the path or on the note
-    /// indexed there, whatever floor its folders have: a room's floor is its resolver's to judge.
-    pub fn stamp_hides(&self, rel: &str) -> anyhow::Result<bool> {
+    /// Whether a mark on the note keeps the caller from what is at `rel`, a stamp or `no-ai`, on
+    /// the path or on the note indexed there, whatever floor its folders have: a room's floor is
+    /// its resolver's to judge.
+    pub fn mark_hides(&self, rel: &str) -> anyhow::Result<bool> {
         let note: Option<String> = self
             .conn
             .prepare_cached("SELECT note FROM main.notes WHERE path = ?1")?
             .query_row([rel], |r| r.get(0))
             .optional()?;
-        let h = self.hidden.read().unwrap_or_else(|e| e.into_inner());
-        Ok(h.stamped.holds(rel, note.as_deref().unwrap_or_default()))
+        let stamped = {
+            let h = self.hidden.read().unwrap_or_else(|e| e.into_inner());
+            h.stamped.holds(rel, note.as_deref().unwrap_or_default())
+        };
+        Ok(stamped || self.tagged(rel)?)
+    }
+
+    fn for_model(&self) -> bool {
+        self.hidden.read().unwrap_or_else(|e| e.into_inner()).model
+    }
+
+    /// Whether `no-ai` keeps the caller from what is at `rel`. A tagged row does; an untagged one
+    /// speaks only for the very bytes it was made from, under these rules, so that a door which
+    /// reads the disk never shows a tag the last pass has not met.
+    fn tagged(&self, rel: &str) -> anyhow::Result<bool> {
+        if !self.for_model() {
+            return Ok(false);
+        }
+        let Some((_, root)) = self.vault_here()? else {
+            return Ok(false);
+        };
+        let at = root.join(rel);
+        let (size, mtime_ns) = crate::reindex::stat(&at).ok().unzip();
+        let row: Option<(bool, bool)> = self
+            .conn
+            .prepare_cached(
+                "SELECT no_ai,
+                        size IS ?2 AND mtime_ns IS ?3
+                            AND EXISTS (SELECT 1 FROM main.meta
+                                        WHERE key = 'rules' AND value = ?4)
+                 FROM main.notes WHERE path = ?1",
+            )?
+            .query_row(
+                params![rel, size, mtime_ns, brain_note::RULES.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(match row {
+            Some((true, _)) => true,
+            Some((false, true)) => false,
+            _ => file_tagged(&at),
+        })
+    }
+
+    /// Whether the file at `rel` is tagged `no-ai` as it stands, whoever asks: what quotes it
+    /// reaches no model either.
+    pub fn no_ai_at(&self, rel: &str) -> anyhow::Result<bool> {
+        Ok(self
+            .vault_here()?
+            .is_some_and(|(_, root)| file_tagged(&root.join(rel))))
+    }
+
+    /// Whether the gone note `id` is kept from the caller by `no-ai`: it has left the index, so
+    /// the store says what it was.
+    pub(crate) fn gone_tagged(&self, id: &str) -> anyhow::Result<bool> {
+        Ok(self.for_model()
+            && self
+                .conn
+                .prepare_cached("SELECT 1 FROM store.notes WHERE id = ?1 AND no_ai")?
+                .exists([id])?)
     }
 
     /// The highest stamp on what is at `rel`, on the path or on the note indexed there, whoever
@@ -260,6 +338,12 @@ impl Index {
     /// `may_see_path`, with a path the index cannot judge as one the caller may not read.
     pub fn sees(&self, rel: &str) -> bool {
         self.may_see_path(rel).unwrap_or(false)
+    }
+
+    /// `sees` with `no-ai` aside, for a door that says what is wrong with a note's frontmatter
+    /// and quotes none of its words.
+    pub fn sees_frontmatter(&self, rel: &str) -> bool {
+        self.meets_marks(rel).unwrap_or(false)
     }
 
     /// Whether the caller this index answers as is kept from the note `id` at `path`.
@@ -295,6 +379,7 @@ impl Index {
         h.folders = folders;
         h.stamped = above;
         h.stamped_all = all;
+        h.model = true;
         Ok(())
     }
 }

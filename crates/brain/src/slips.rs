@@ -342,6 +342,10 @@ fn post(
     // else, and nothing in its place. It carries the post's stamp, as a copy does.
     let mut hold = None;
     if let Some(index) = floors {
+        // A post no model may read is quoted into no room.
+        if index.no_ai_at(&slip.rel)? {
+            return Ok(Posted::Held);
+        }
         let stamp = index.stamp_at(&slip.rel)?;
         let mut held = index.floor_of(&slip.rel)?;
         if let Some(tier) = stamp {

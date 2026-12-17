@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::dates::candidates;
 use crate::disclosure::{Disclosure, Place, disclosure, silent};
 use crate::frontmatter::{Split, Value, text_of};
+use crate::kept_from_ai;
 use crate::links::wikilinks;
 use crate::prose::prose;
 use crate::sharing::named_private;
@@ -62,6 +63,8 @@ pub struct Note {
     /// The title the note gives itself, in frontmatter or a first heading; never its file name.
     pub own_title: Option<String>,
     pub disclosure: Disclosure,
+    /// Tagged `no-ai`, as `kept_from_ai` reads it: the note reaches no model.
+    pub no_ai: bool,
     /// Shared by a release before the shared folder only because its frontmatter says nothing.
     pub silent: bool,
     pub body: String,
@@ -192,6 +195,7 @@ impl Note {
                 .filter(|s| matches!(s.as_str(), "open" | "done")),
             lines: split.fm.is_ok().then_some(lines),
             disclosure: disclosure(&split, said),
+            no_ai: kept_from_ai(&split),
             silent: silent(&split, place),
             body: split.body.to_string(),
             links: wikilinks(split.body),

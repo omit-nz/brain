@@ -54,6 +54,10 @@ pub const INDEX_MIGRATIONS: &Migrations = &Migrations {
             "0004_stems",
             include_str!("../migrations/index2/0004_stems.sql"),
         ),
+        (
+            "0005_no_ai",
+            include_str!("../migrations/index2/0005_no_ai.sql"),
+        ),
     ],
 };
 
