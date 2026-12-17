@@ -10,7 +10,7 @@
 
 **Spec:** `docs/omit/specs/2026-12-07-brain-crm-design.md` (two cold reviews; not yet on main, see Handoffs). Also `docs/omit/specs/2026-12-03-brain-people.md` and `docs/omit/specs/2026-12-08-people-profiles-design.md`.
 
-**Starts after:** the folder policy PR (the `[floors]` shape, `Asker`, `DOORS`) and the people wiring branch (the `person` and `person_tell` tools) are both on main, and the CRM design spec is on main. The plan does not build any of them. It ships as three PRs: PR 1 is Tasks 1 and 2, PR 2 is Tasks 3 to 5, PR 3 is Tasks 6 to 9.
+**Starts after:** the folder policy PR (the `[floors]` shape, `Asker`, `DOORS`) and the people wiring branch (the `person` and `person_tell` tools) are both on main, and the CRM design spec is on main. The plan does not build any of them. It ships as five PRs, each under the 800 line limit by estimate (tests included): PR 1 is Tasks 1 and 2 (about 450 lines), PR 2 is Tasks 3 and 4 (about 700), PR 3 is Task 5 (about 600), PR 4 is Tasks 6 and 8 (about 750), PR 5 is Tasks 7, 7b and 9 (about 700). The executor measures each before opening it and splits at a task boundary if it is over.
 
 ## Container check
 
@@ -21,9 +21,10 @@ The CRM spec's `## Container check` has none (it is a design spec), so the plan 
 Values copied from the spec and its rulings; each constraint's guard is a task below.
 
 - Ids are uuid v7 text. Guard: `test: new_records_get_uuid_v7_ids` (Task 4). Migrations only add and each released schema has a fixture. Guard: `test: store_upgrade_fixture_keeps_people` and the existing `every_store_schema_has_a_fixture` (Task 2).
-- "A handle is not unique: two live records holding one handle is a proposal." (spec: Q1) Guard: `test: two_records_may_hold_one_handle` (Task 3).
+- "A handle is not unique: two live records holding one handle is a proposal (Q2)." (spec:95) Guard: `test: two_records_may_hold_one_handle` (Task 3).
 - Every CRM write goes through `crm::write`, one transaction, and the outbox row is written in it. Guard: `test: only_crm_write_changes_crm_tables` repo rule (Task 4), `test: outbox_row_commits_with_the_change` (Task 4).
-- Facts are never batch writes and no undo touches one. Guard: `test: undo_leaves_facts` (Task 5).
+- "Every fact (`person_facts` of any scope, `handle_facts`, `company_facts`) is written by the people fact writer, as `note_decline` writes today, outside any batch, and no undo ever touches one." (spec:156)
+  - Facts are never batch writes and no undo touches one. Guard: `test: undo_leaves_facts` (Task 5).
 - One fact writer, `people::facts`: every insert into `person_facts`, `handle_facts` and `company_facts` goes through it, and each writes its outbox row in the same transaction. Guard: the extended repo rule `only_the_fact_writer_writes_facts` replacing `only_the_daemon_lifts_a_no`'s table list (Task 5), and `test: a_told_ai_decline_reaches_the_outbox` (Task 5).
 - An outreach decline is never a recording decline: `may_record` ignores the `outreach` scope. Guard: `test: may_record_ignores_outreach` (Task 5).
 - A handle that carries an outreach decline cannot be removed. Guard: `test: declined_handle_cannot_be_removed` (Task 5).
@@ -66,6 +67,8 @@ Line format, one JSON object per line, written in `docs/crm-bridge.md` and typed
 Tables the Task 2 migration adds beyond that list: `bridge_lines(bridge TEXT, line_id TEXT, PRIMARY KEY (bridge, line_id))`, `batches(id, writer_kind, writer, at, label)`, `changes(id, batch, record_kind, record, verb, before, after)`, `handle_facts(id, kind, value, scope, source, state, at, evidence_key)`, `company_facts(id, company, scope, source, state, at, evidence_key)`, and a `store_meta(key, value)` row `store_id`. `Source` gains `Bridge` and `Import` arms; `Scope` gains `Outreach`. Registering: `store.rs` lists the migration by `include_str!`, `tests/fixtures/store/N.sql` holds the released fixture, the `TOLD` list in `rules.rs` names the new fact tables.
 
 Upgrade order: the `Scope::Outreach` arm and the exhaustive matches (`lift.rs`, `mcp.rs`) ship in PR 2, and no outreach row is written until the release that holds them is installed; the first writer is the backfill, which runs after the update. A binary older than the people floor ignores `[floors] people`, so the release note says to update every seat together, and `brain status` warns about an unpinned tool as the folder policy does. An unpinned tool loses `person` on upgrade; that is intended and said in the release note.
+
+A reply never names a hidden record. When a create meets a handle held by a record the caller may not see (a person with an `ai` decline, a marked company, or any record the floor hides), it answers "an existing record holds this handle; ask the person" with no id, name or count, and writes nothing; a stale-version reply likewise returns no record for a hidden one. Tests: `create_with_a_hidden_holder_names_no_record` (Task 4), `stale_reply_for_a_hidden_record_names_none` (Task 4), `crm_show_of_a_hidden_record_equals_show_of_a_missing_id` (Task 7).
 
 ## Second executor
 
@@ -114,6 +117,7 @@ none (rusqlite and the existing store opener only).
 ## Task 1: The people floor (first, nothing else ships without it)
 
 **Files:**
+- Create: `crates/brain/src/people_gate.rs` and `crates/brain/tests/it/people_floor.rs` (with their `mod` lines in `crates/brain/src/lib.rs` and `crates/brain/tests/it/main.rs`)
 - Modify: `crates/brain/src/config.rs` (add `people` to `FloorsConfig`, a table of the same shape as `clients` and `hours`), `crates/brain/src/doors.rs`, `crates/brain/src/mcp.rs` (the `person` and `person_tell` handlers), `crates/brain/src/people.rs` (the `brain people` CLI), `docs/visibility.md`
 - Create: `crates/brain/src/people_gate.rs`
 - Create: `crates/brain/tests/it/people_floor.rs`
@@ -169,7 +173,7 @@ none (rusqlite and the existing store opener only).
 - Produces: `pub fn write(store: &mut Store, writer: Writer, changes: Vec<Change>) -> Result<BatchId, WriteError>` with `Writer::{Person, Agent(session), Bridge(name), Import, Daemon}` and verbs: create, rename, add or remove a name, add a handle (many live values for email, profile and domain; `replace` for phone and registry, as the Decisions list says; never deletes one), remove a handle, add a link, start and end a membership, archive. A change naming an older `version` returns `WriteError::Stale(record)` and writes nothing. Creating with a handle one live record holds writes nothing and returns that record; creating with an equal folded name writes and returns the candidate.
 - Every successful write inserts `changes` rows (before and after as JSON) and one `outbox` row per touched record, in the same transaction. A creation or change by an agent with no session id is writer `unknown`.
 
-- [ ] **Step 1: Failing tests**: `outbox_row_commits_with_the_change` (kill the transaction after the insert; neither row exists), `stale_version_writes_nothing`, `moving_a_person_ends_one_membership_and_starts_another_in_one_batch`, `replace_handle_deactivates_old_and_keeps_it`, `a_second_email_leaves_the_first_active`, `new_records_get_uuid_v7_ids`, `create_with_held_handle_returns_the_record_and_writes_nothing`, and the repo rule `only_crm_write_changes_crm_tables`: it names the table list (`companies`, `company_names`, `person_handles`, `company_handles`, `links`, `note_links`, `archived`, `memberships`, `batches`, `changes`, `outbox`, and `people` and `person_names` when a CRM verb writes them; `consent.rs::make` is the people code's own path and is listed as allowed). A planted `INSERT INTO companies` outside `crm::write` fails it; mutate to show red.
+- [ ] **Step 1: Failing tests**: `outbox_row_commits_with_the_change` (kill the transaction after the insert; neither row exists), `stale_version_writes_nothing`, `moving_a_person_ends_one_membership_and_starts_another_in_one_batch`, `replace_handle_deactivates_old_and_keeps_it`, `a_second_email_leaves_the_first_active`, `new_records_get_uuid_v7_ids`, `create_with_a_hidden_holder_names_no_record`, `stale_reply_for_a_hidden_record_names_none`, `create_with_held_handle_returns_the_record_and_writes_nothing`, and the repo rule `only_crm_write_changes_crm_tables`: it names the table list (`companies`, `company_names`, `person_handles`, `company_handles`, `links`, `note_links`, `archived`, `memberships`, `batches`, `changes`, `outbox`, and `people` and `person_names` when a CRM verb writes them; `consent.rs::make` is the people code's own path and is listed as allowed). A planted `INSERT INTO companies` outside `crm::write` fails it; mutate to show red.
 - [ ] **Step 2: Run** and see them fail.
 - [ ] **Step 3: Implement** `write`; the repo rule is a lexical guard in the shape of `only_the_daemon_grants_a_share`.
 - [ ] **Step 4: Run** and pass. Commit `feat(people): one writer for records, with a batch and an outbox row`.
@@ -218,7 +222,7 @@ none (rusqlite and the existing store opener only).
 - Produces: `crm` (find a company or person by name or handle; show one with names, handles, links, current and past members, outreach state) and `crm_tell` (one change or a list as one batch: every free verb of Task 4, `undo`). `person` and `person_tell` gain handles, links and memberships. Each calls `people_gate` first. A guarded verb (archive, unarchive, merge, lifting a decline, removing a handle that carries one, ending an engagement by word) returns the plain refusal "the person does this at a terminal" because requests are not built; a marked company and a person with an `ai` decline stay out of every reply.
 - The tool descriptions are rehearsed before release as brain's tool changes are.
 
-- [ ] **Step 1: Failing tests** in `crm_tools.rs`: one per tool path through a real MCP server over a temp store: `crm_finds_by_handle`, `crm_tell_batches_one_move`, `guarded_verb_is_refused_with_where_to_go`, `marked_company_is_in_no_reply`, `person_with_ai_decline_is_in_no_reply`, `tools_list_has_no_verb_that_lifts_a_decline`, and the Task 1 differential repeated for `crm` and `crm_tell`.
+- [ ] **Step 1: Failing tests** in `crm_tools.rs`: one per tool path through a real MCP server over a temp store: `crm_finds_by_handle`, `crm_show_of_a_hidden_record_equals_show_of_a_missing_id`, `crm_tell_batches_one_move`, `guarded_verb_is_refused_with_where_to_go`, `marked_company_is_in_no_reply`, `person_with_ai_decline_is_in_no_reply`, `tools_list_has_no_verb_that_lifts_a_decline`, and the Task 1 differential repeated for `crm` and `crm_tell`.
 - [ ] **Step 2: Run**; expect fail.
 - [ ] **Step 3: Implement** by calling `crm::find` and `crm::write` only; no SQL in the tool layer (the repo rule from Task 4 holds it).
 - [ ] **Step 4: Run** and pass. Commit `feat(people): crm and crm_tell, and handles on person`.
