@@ -10,6 +10,21 @@ use serde::Deserialize;
 /// The file a folder declares its floor in. A dot file, so the vault walk skips it.
 pub const FILE: &str = ".brain-floor.toml";
 
+/// The master gate over floors: false in every release build, so a build that carries the floor
+/// code behaves as it did without it. A debug build turns it on with `BRAIN_FLOORS_ON=1`, for
+/// tests; a release build ignores the variable.
+pub fn floors_enabled() -> bool {
+    floors_enabled_with(
+        std::env::var("BRAIN_FLOORS_ON").ok().as_deref(),
+        cfg!(debug_assertions),
+    )
+}
+
+/// `floors_enabled` over its two inputs, so both builds can be tried in one.
+pub fn floors_enabled_with(variable: Option<&str>, debug_build: bool) -> bool {
+    debug_build && variable == Some("1")
+}
+
 /// The kind of account a tool runs on; the one closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tier {

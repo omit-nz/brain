@@ -104,6 +104,12 @@ impl Fixture {
         Index::open(self.data.path()).unwrap()
     }
 
+    /// `index`, with floors counting: the gate is off in a build that does not ask for it, and an
+    /// index each test sets for itself leaves no test depending on another's environment.
+    fn index_with_floors(&self) -> Index {
+        self.index().with_floors(true).unwrap()
+    }
+
     fn pass(&self, idx: &mut Index) -> Reindexed {
         idx.reindex(&self.vault(), now()).unwrap()
     }

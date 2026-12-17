@@ -77,8 +77,11 @@ impl Index {
 
     /// From now on this index answers as `caller`: `None` is a caller brain cannot place, which
     /// meets only the open floor. Read afresh at each call, so a revoke or a tightened floor
-    /// holds on the next one.
+    /// holds on the next one. With floors off it hides nothing from anyone.
     pub fn as_caller(&self, caller: Option<&Caller>) -> anyhow::Result<()> {
+        if !self.floors {
+            return Ok(());
+        }
         let folders = self
             .floors_in_force()?
             .into_iter()

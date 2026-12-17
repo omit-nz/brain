@@ -1,4 +1,6 @@
-use brain_note::floor::{Caller, Floor, Tier, caller_satisfies, parse, read, strictest};
+use brain_note::floor::{
+    Caller, Floor, Tier, caller_satisfies, floors_enabled_with, parse, read, strictest,
+};
 
 fn caller(tier: Tier, provider: &str, person: Option<&str>) -> Caller {
     Caller {
@@ -103,5 +105,19 @@ fn every_bad_floor_file_reads_as_owner_only() {
         std::fs::write(&real, "min_tier = \"consumer\"").unwrap();
         std::os::unix::fs::symlink(&real, dir.path().join(".brain-floor.toml")).unwrap();
         assert_eq!(read(dir.path()), Floor::owner_only());
+    }
+}
+
+#[test]
+fn the_floors_gate_opens_only_in_a_debug_build_with_the_variable_set() {
+    // A debug build turns on for BRAIN_FLOORS_ON=1 and for nothing else.
+    assert!(floors_enabled_with(Some("1"), true));
+    assert!(!floors_enabled_with(None, true));
+    for other in ["", "0", "true", "yes", "1 "] {
+        assert!(!floors_enabled_with(Some(other), true), "{other:?}");
+    }
+    // A release build ignores the variable whatever it holds.
+    for value in [None, Some("1"), Some("0")] {
+        assert!(!floors_enabled_with(value, false), "{value:?}");
     }
 }

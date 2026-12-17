@@ -133,6 +133,9 @@ impl Index {
     /// Records the floor files the vault holds now, and for each one an accepted record names the
     /// folder it is at. A file no longer there is forgotten; the accepted record is not.
     pub fn refresh_floors(&self, vault: &Vault) -> anyhow::Result<()> {
+        if !self.floors {
+            return Ok(());
+        }
         let Some((id, _)) = self.vault_here()? else {
             return Ok(());
         };
@@ -230,8 +233,11 @@ impl Index {
 
     /// The floors in force, one per folder that has any: the stricter of an accepted record for
     /// the folder and its file; a file changed since a pass saw it, or no record names, is owner
-    /// only. Empty before a pass has named the vault.
+    /// only. Empty before a pass has named the vault, and while floors are off.
     pub fn floors_in_force(&self) -> anyhow::Result<Vec<InForce>> {
+        if !self.floors {
+            return Ok(Vec::new());
+        }
         let Some((id, root)) = self.vault_here()? else {
             return Ok(Vec::new());
         };

@@ -47,7 +47,7 @@ fn firm() -> (Fixture, Index) {
         "retainers/.brain-floor.toml",
         "id = \"f1\"\nmin_tier = \"commercial\"\n",
     );
-    let mut idx = f.index();
+    let mut idx = f.index_with_floors();
     f.pass(&mut idx);
     idx.accept_floor(&f.vault(), "retainers").unwrap();
     (f, idx)
@@ -96,7 +96,7 @@ fn a_folder_spelled_another_way_is_still_floored() {
         "Retainers/.brain-floor.toml",
         "id = \"f1\"\nmin_tier = \"commercial\"\n",
     );
-    let mut idx = f.index();
+    let mut idx = f.index_with_floors();
     f.pass(&mut idx);
     idx.accept_floor(&f.vault(), "Retainers").unwrap();
     idx.as_caller(Some(&caller(Tier::Consumer, "google")))
@@ -109,7 +109,7 @@ fn a_floor_at_the_vault_root_hides_every_note() {
     let f = Fixture::new();
     f.put("notes/open.md", "quokka open\n");
     f.put(".brain-floor.toml", "id = \"r1\"\nmin_tier = \"owner\"\n");
-    let mut idx = f.index();
+    let mut idx = f.index_with_floors();
     f.pass(&mut idx);
     idx.accept_floor(&f.vault(), "").unwrap();
     idx.as_caller(Some(&caller(Tier::Commercial, "anthropic")))
@@ -203,4 +203,88 @@ fn no_raw_notes_read_outside_the_allow_list() {
 
 fn regex_lite(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| (*w).to_string()).collect()
+}
+
+fn vault_of_two(f: &Fixture) {
+    f.put("notes/open.md", "quokka open\n");
+    f.put("retainers/case.md", "quokka retainer\n");
+}
+
+/// Every hit, as everything a reader is shown of it that a pass does not make up.
+fn shown(idx: &Index, scope: Scope) -> Vec<String> {
+    let q = Query {
+        text: "quokka",
+        limit: 20,
+        kinds: None,
+        scope,
+        rerank: false,
+        include_rooms: false,
+        today: super::today(),
+    };
+    idx.search(&q, None, None)
+        .unwrap()
+        .hits
+        .into_iter()
+        .map(|h| {
+            format!(
+                "{} {} {:?} {} {} {}",
+                h.path, h.title, h.kind, h.score, h.snippet, h.body
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn with_the_gate_off_a_floor_file_changes_nothing_any_caller_reads() {
+    let plain = Fixture::new();
+    vault_of_two(&plain);
+    let mut base = plain.index();
+    plain.pass(&mut base);
+
+    let with = Fixture::new();
+    vault_of_two(&with);
+    with.put(
+        "retainers/.brain-floor.toml",
+        "id = \"f1\"\nmin_tier = \"owner\"\n",
+    );
+    with.put(".brain-floor.toml", "min_tier = \"owner\"\n");
+    let mut idx = with.index();
+    with.pass(&mut idx);
+    with.store()
+        .execute(
+            "INSERT INTO stamps(key, kind, tier) VALUES ('notes/open.md', 'path', 'owner')",
+            [],
+        )
+        .unwrap();
+
+    let unknown = None;
+    let consumer = caller(Tier::Consumer, "google");
+    let commercial = caller(Tier::Commercial, "anthropic");
+    for who in [unknown, Some(&consumer), Some(&commercial)] {
+        idx.as_caller(who).unwrap();
+        base.as_caller(who).unwrap();
+        for scope in [Scope::Mine, Scope::SharedOnly] {
+            assert_eq!(shown(&idx, scope), shown(&base, scope), "{who:?}");
+        }
+        assert_eq!(shown(&idx, Scope::Mine).len(), 2, "{who:?}");
+        assert_eq!(idx.note_count().unwrap(), 2, "{who:?}");
+    }
+    assert!(idx.floors_in_force().unwrap().is_empty());
+    let seen: i64 = with
+        .store()
+        .query_row("SELECT count(*) FROM floor_seen", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(seen, 0);
+}
+
+#[test]
+fn with_the_gate_off_floors_an_earlier_build_recorded_hide_nothing() {
+    let (f, on) = firm();
+    drop(on);
+    let idx = f.index();
+    assert!(idx.floors_in_force().unwrap().is_empty());
+    for who in [None, Some(&caller(Tier::Consumer, "google"))] {
+        idx.as_caller(who).unwrap();
+        assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 2, "{who:?}");
+    }
 }

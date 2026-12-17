@@ -8,7 +8,7 @@ fn vault_with_retainers(f: &Fixture) -> Index {
     f.put("notes/open.md", "# Open\n\nsupplier prices\n");
     f.put("retainers/case.md", "# Case\n\nretainer terms\n");
     f.put("retainers/.brain-floor.toml", COMMERCIAL);
-    let mut idx = f.index();
+    let mut idx = f.index_with_floors();
     f.pass(&mut idx);
     idx
 }
@@ -25,7 +25,7 @@ fn tier_of(idx: &Index, folder: &str) -> Option<Tier> {
 fn an_index_with_no_floor_files_reads_every_row_as_open() {
     let f = Fixture::new();
     f.put("notes/open.md", "# Open\n\nwords\n");
-    let mut idx = f.index();
+    let mut idx = f.index_with_floors();
     f.pass(&mut idx);
     assert!(idx.floors_in_force().unwrap().is_empty());
 }
@@ -110,7 +110,7 @@ fn a_floor_file_that_does_not_parse_is_owner_only_and_cannot_be_accepted() {
     let f = Fixture::new();
     f.put("notes/open.md", "# Open\n\nwords\n");
     f.put("retainers/.brain-floor.toml", "min_tier = \"gold\"\n");
-    let mut idx = f.index();
+    let mut idx = f.index_with_floors();
     f.pass(&mut idx);
     assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Owner));
     assert!(idx.accept_floor(&f.vault(), "retainers").is_err());

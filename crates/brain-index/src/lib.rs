@@ -66,6 +66,9 @@ pub struct Index {
     conn: Connection,
     /// What `visible_notes` hides: nothing until a door calls `as_caller`.
     hidden: caller_view::Shared,
+    /// Whether floors count at all: `brain_note::floor::floors_enabled` at open. Off, every path is
+    /// the open floor and nothing is recorded.
+    floors: bool,
     /// The data folder, whose copies a pass scrubs of what it forgets.
     data: PathBuf,
 }
@@ -122,10 +125,19 @@ impl Index {
         let index = Index {
             conn,
             hidden,
+            floors: brain_note::floor::floors_enabled(),
             data: data.to_path_buf(),
         };
         index.load_floored()?;
         Ok(index)
+    }
+
+    /// Floors on or off whatever the build and the environment say, for tests in a debug build.
+    #[cfg(debug_assertions)]
+    pub fn with_floors(mut self, on: bool) -> anyhow::Result<Index> {
+        self.floors = on;
+        self.load_floored()?;
+        Ok(self)
     }
 
     /// The notices `door` has not said, each with its kind.
