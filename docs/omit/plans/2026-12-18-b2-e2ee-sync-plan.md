@@ -61,7 +61,7 @@ Spec: none in the repository, so the question is asked here. Could something bra
 - A client accepts a key, a member or a grant only from a roster operation signed by a device the roster authorises for it; a missing, unknown or unsigned input is refused, never defaulted. Guard: test: `an_operation_the_roster_does_not_authorise_is_refused` (Task 3).
 - Nothing leaves the computer until the person says yes in a window that names the folder. Guard: test: `no_request_is_sent_before_the_yes` (Task 11).
 - Never synced: anything outside a chosen folder, hidden files, links, the vault's private, memory and archive folders, and any file that `brain_note::disclosure::holds_secret` matches. Guard: test: `excluded_files_are_never_sealed` (Task 8).
-- Sync never deletes a person's file: a removal by a teammate moves it into the vault's archive folder. Guard: test: `a_teammates_delete_archives` (Task 8).
+- Sync never deletes a person's file, with one exception: after a verified removal, the removed computer deletes its synced copies (Task 14). A teammate's delete still moves the file into the vault's archive folder. Guard: test: `a_teammates_delete_archives` (Task 8), test: `a_refusal_alone_deletes_nothing` (Task 14).
 - A release before this one keeps working on the same data folder: sync state lives in a new file, `sync.db`, and `config.toml` gains no key. Guard: test: `sync_state_is_a_file_of_its_own` (Task 7).
 - The recovery kit and join codes never enter a model conversation: they are shown and typed in system windows, so team create and join are macOS only in this version. Guard: test: `no_tool_reply_holds_a_code_or_the_kit` (Task 11).
 - A relay ticket is not authority: a removed device may still hold one, and only the access list admits a request. Guard: test: `an_unsigned_or_unlisted_request_reads_nothing` (Task 5).
@@ -162,7 +162,7 @@ Spec: none in the repository, so the question is asked here. Could something bra
 ## Calls for the maintainer
 
 1. Accept the pseudonym design (differences 1 to 3 above)? Without it, membership is plaintext on the server.
-2. A relay that colludes with a removed device and hides every newer entry can keep one member sealing under the old key. A removed owner with the relay could also add devices and rotate keys for that member, and a removed writer could put files into that member's folder. No client-only fix exists. A signed roster checkpoint that expires (say 7 days) would bound it, at the price that writing stops when no owner has been online. Default in this plan: no expiry, publish the limit.
+2. A relay that colludes with a removed device and hides every newer entry can keep one member sealing under the old key. A removed owner with the relay could also add devices and rotate keys for that member, and a removed writer could put files into that member's folder, and a removed owner could make that member's computer believe it was removed and wipe. No client-only fix exists. A signed roster checkpoint that expires (say 7 days) would bound it, at the price that writing stops when no owner has been online. Default in this plan: no expiry, publish the limit.
 3. Passkey unlock, streaming encryption and `argon2`, all named in the design, left out of this version. Yes?
 4. Files holding a secret are not synced to teammates. Yes?
 5. A write is labelled `Agent` when a brain hook or `capture` recorded it, and `Unrecorded` otherwise; brain cannot prove a person typed something. Enough for the multiplayer requirement?
@@ -170,6 +170,8 @@ Spec: none in the repository, so the question is asked here. Could something bra
 
 7. The relay's access table shows, in plain view, one random public key per device per folder with its right and expiry, so the dashboard shows how many devices and admins each log has, though no name. Acceptable against proof (b)? Default yes, and Task 13 records what the table shows.
 8. Appends merging into one note, with no separate inbox queue: enough for the design's inbox workflow? Default yes.
+
+9. Wipe on removal deletes only files that still match what sync last wrote or sent; a file changed or added on that computer since is left and counted in the receipt. Yes, or delete everything in the folder? Default: leave them.
 
 Tasks 3 onward assume yes to 1 and 6. Answer them before Task 3 starts.
 
@@ -191,20 +193,20 @@ One lane's build days, review rounds included. ESTIMATE, with a weak basis: the 
 | 10 join | 1.25 | 3, 5, 9 |
 | 11 create, share, accept, daemon, windows (3 PRs) | 2.5 | 8, 10 |
 | 12 verify and plaintext proof | 0.75 | 11 |
-| 13 two computers on staging | 0.5 | 6, 12 |
-| **Canary demo slice (1 to 13)** | **13.25** | |
-| 14 removal and rotation | 1.25 | 11 |
+| 14 removal, rotation and wipe | 2 | 11 |
+| 13 two computers on staging, with a removal | 0.5 | 6, 12, 14 |
+| **Canary demo slice (1 to 14)** | **15.25** | |
 | 15 merge and multiplayer append | 0.75 | 8 |
 | 16 second owner and recovery | 1.25 | 14 |
 | 17 partner grants | 1.5 | 14 |
 | 18 account tickets | 0.75 | 11 |
 | 19 outside cryptography review (brief; the wait is not counted) | 0.5 | 17 |
 | 20 review fold and release | 1 | 19 |
-| **Done (1 to 20)** | **20.25** | |
+| **Done (1 to 20)** | **21** | |
 
-With two lanes, 4, 6 and 9 run beside the main line, and the demo slice is about 10 working days. Waiting on a deploy yes or on the external review is not in these figures.
+The longest chain to the demo is 1, 2, 3, 7, 8, 11, 14, 13: about 10 build days, so two or three lanes finish the demo slice in about 11 and more lanes mostly speed reviews. 4, 6, 9, 5 and 10 run beside the chain. Waiting on a deploy yes or on the outside review is not in these figures.
 
-The demo slice shows both proofs and two computers syncing. It does not show removal (Task 14). Do not promise a client revocation before Task 14 lands.
+The demo slice shows both proofs, two computers syncing, and a removal: the removed computer is refused, deletes its synced copies and reports it. The deletion is best effort: a computer that never connects, or runs other software, keeps what it had. Do not promise a client more than that.
 
 ---
 
@@ -292,7 +294,7 @@ Ports the rules of the branch's `Members::apply`, `check` and `check_removal` (a
 **Interfaces:**
 - Consumes: Tasks 1 and 2.
 - Produces:
-  - `enum Role { Owner, Member }`, `brain_wire::Right`, `enum ActorKind { Agent, Unrecorded }`.
+  - `enum Role { Owner, Member }`, `brain_wire::Right` (Task 14 adds `Removed { until_seq: u64 }`), `enum ActorKind { Agent, Unrecorded }`.
   - `struct Device { id: Id, identity: [u8; 32], wrap: WrapPublic, access: Vec<[u8; 32]> }` (`WrapPublic` is the 1216 byte X-Wing public key; 64 access keys, by slot).
   - `enum Op { Genesis { person: Id, name: String, recovery: Device, first: Device }, AddDevice { person: Id, name: String, device: Device }, RemoveDevice { device: Id, heads: Vec<(Id, Head)> }, SetRole { person: Id, role: Role }, AddFolder { log: Id, slot: u8, name: String, wraps: Vec<(Id, Vec<u8>)> }, Grant { log: Id, device: Id, right: Right, wrap: Vec<u8> }, Revoke { log: Id, device: Id, head: Head }, ReplaceRecovery { device: Device }, NewEpoch { log: Id, epoch: u32, wraps: Vec<(Id, Vec<u8>)>, back: Option<Vec<u8>> } }`. `Grant.wrap` is the folder's current epoch key for that device. A new folder is at epoch 1, and `AddFolder.wraps` holds it for every owner device and the recovery kit, which count as granted. A roster `NewEpoch` has `log == org` and carries no wraps or back link inside the operation: they are in the entry's clear part.
   - `struct RosterPayload { clear: Clear { wraps: Vec<Vec<u8>>, back: Option<Vec<u8>> }, sealed: Vec<u8> }`; `fn roster_keys(entries, &DeviceSeed) -> Result<Vec<EpochKey>>` tries each anonymous wrap and walks the back links.
@@ -321,7 +323,7 @@ Ports the rules of the branch's `Members::apply`, `check` and `check_removal` (a
 
 - [ ] **Step 1: Write the failing test** `the_relay_never_links_a_decryptor`: run `cargo tree -p brain-relay -e normal,build,dev --target all` and fail on any name in the Global Constraint's ban list, which also holds `poly1305`, `aws-lc-rs`, `sodiumoxide`, `orion` and `hpke-rs`. A second case scans the source of `brain-wire` and `brain-relay` for `decrypt` and fails on a match. Plant cases: a direct dependency, a transitive one, a dev dependency.
 - [ ] **Step 2:** It fails because `brain-relay` does not exist. Create the empty crate `crates/brain-relay/Cargo.toml` and `crates/brain-relay/src/lib.rs` depending on `brain-wire` only.
-- [ ] **Step 3:** Write `docs/team-sync-design.md`: the byte layouts of the entry, blob, payload and wrap with the Task 2 vectors; the table of what the relay sees and never sees from the Design section; how to check it yourself; and the limits, stated plainly: key wraps are post-quantum hybrid and signatures are not yet; the post-quantum crates have had no independent audit, and the X25519 half is what remains if ML-KEM is broken; removed people keep what they synced; a removed member's ticket stays valid until it expires and can fill join requests and make new logs and blobs; a malicious client update reads everything; a relay can withhold or delete; the withheld removal case in Calls 2; counts, padded sizes, times and addresses are visible, and so is which keys act together; every member sees every folder name; the 72 hour recovery delay is enforced by the relay alone. Every line says planned until a release ships it.
+- [ ] **Step 3:** Write `docs/team-sync-design.md`: the byte layouts of the entry, blob, payload and wrap with the Task 2 vectors; the table of what the relay sees and never sees from the Design section; how to check it yourself; and the limits, stated plainly: key wraps are post-quantum hybrid and signatures are not yet; the post-quantum crates have had no independent audit, and the X25519 half is what remains if ML-KEM is broken; removal asks the removed computer to delete its synced copies, which it may never do, and nothing reaches copies made elsewhere; a removed member's ticket stays valid until it expires and can fill join requests and make new logs and blobs; a malicious client update reads everything; a relay can withhold or delete; the withheld removal case in Calls 2; counts, padded sizes, times and addresses are visible, and so is which keys act together; every member sees every folder name; the 72 hour recovery delay is enforced by the relay alone. Every line says planned until a release ships it.
 - [ ] **Step 4:** `scripts/test.sh -p brain-repo-rules` and `sh scripts/no-dashes.sh` pass.
 - [ ] **Step 5:** Commit `docs: team sync design, and a guard that the relay cannot decrypt`.
 
@@ -560,26 +562,40 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
 - Modify: `docs/team-sync-design.md`
 
 - [ ] **Step 1:** Run this build, with `--features team-sync`, under a scratch `BRAIN_HOME` on two computers with `brain daemon` by hand (never `brain start`, never a live data folder).
-- [ ] **Step 2:** Create, invite, join, share; save on each; break the network and edit on both.
+- [ ] **Step 2:** Create, invite, join, share; save on each; break the network and edit on both; remove the second computer and see it refused, wiped and reported.
 - [ ] **Step 3:** Run `brain sync verify --canary` and walk the dashboard: R2 object list and one object, the `Log` object's tables, logs off. Record what the access table shows (Calls 7).
 - [ ] **Step 4:** Ledger each Live check item with what was seen, and write any surprise as a failing test before fixing it.
 - [ ] **Step 5:** Commit `docs: what the team sync proof showed on staging`.
 
-### Task 14: Removal and rotation
+### Task 14: Removal, rotation and wipe
 
 **Files:**
-- Create: `crates/brain-sync/src/remove.rs`
+- Create: `crates/brain-sync/src/remove.rs`, `crates/brain-sync/src/wipe.rs`
+- Modify: `crates/brain-wire/src/request.rs`, `crates/brain-sync/src/roster.rs`, `crates/brain-sync/src/state.rs`, `crates/brain-relay/src/handle.rs`
 - Modify: `crates/brain-sync/src/log.rs`, `crates/brain/src/sync.rs`, `crates/brain/src/mcp.rs`, `crates/brain/src/cli.rs`, `docs/commands.md`
 - Create: `crates/brain/tests/it/sync_remove.rs`
 
 **Interfaces:**
 - Produces: `fn remove_device(.., device: Id, folder: Option<Id>) -> Result<Removal>` (one folder or the whole team; a `Role` change downwards runs the same access step) where `struct Removal { done: Vec<Id>, waiting: Vec<Id> }`; `team_sync` action `remove`; `fn audit(&Roster, logs) -> Vec<Finding>`.
+- Produces for the wipe: `Right::Removed { until_seq }`; relay route `POST /removed` and `GET /removed` (Admin) on the roster log; `struct Receipt { device: Id, removal_seq: u64, deleted: u32, left: u32, at_ms: u64, signature: [u8; 64] }`; `fn wipe(&State, &Vault, folders) -> Result<Receipt>`.
 
-Order, each step safe to repeat: (1) write `RemoveDevice` with the heads, at the roster log's current epoch, so the intent is in the roster before anything else changes; (2) for each log, read the list version, pull the roster, replace the access list without the device's keys and raise a folder log's epoch in that one write (refusal is immediate, and no old epoch entry is taken after it); (3) write a `NewEpoch` per folder; (4) rotate the roster key with a `NewEpoch` for the roster whose clear part wraps the new key to each remaining device and the recovery kit, still at the old epoch; (5) raise the roster log's epoch. Any owner finishes a removal cut short, from what the roster and relay show. Give nothing to the removed device's 64 keys again.
+**Wipe on removal.** `Roster::access_list` keeps a removed device's roster log key as `Removed { until_seq }`, where `until_seq` is its `RemoveDevice` entry. That key may read roster entries up to that one and post one receipt, and nothing else. On its next contact the removed computer applies those entries with the same checks as any roster entry, and only a verified `RemoveDevice` naming itself, or a `Revoke` of a folder it holds, starts a wipe. A refusal, a 403 or a `Forked` log never deletes anything. A `Revoke` of one folder needs no relay support: the computer still reads the roster.
+
+The wipe records in `sync.db` that it has started, deletes each synced file of those folders that still matches what sync last wrote or sent, writes one line per file to `sync-wipe.log` in the data folder, clears the merge bases, posts the receipt and, for a whole device, forgets the seed last. A file changed or added since is left and counted (Calls 9). A wipe cut short finishes on the next pass. The person is told when it has happened, and the `accept` window of Task 11 says beforehand that removal deletes the copies.
+
+The receipt is signed by the removed computer and sealed under the roster key it last held, so the relay reads nothing from it. It is that computer's own report, not proof. `status` lists every removal from the roster with its time and either the receipt's counts or `no report`.
+
+Order, each step safe to repeat: (1) write `RemoveDevice` with the heads, at the roster log's current epoch, so the intent is in the roster before anything else changes; (2) for each log, read the list version, pull the roster, replace the access list without the device's keys and raise a folder log's epoch in that one write (refusal is immediate, and no old epoch entry is taken after it); (3) write a `NewEpoch` per folder; (4) rotate the roster key with a `NewEpoch` for the roster whose clear part wraps the new key to each remaining device and the recovery kit, still at the old epoch; (5) raise the roster log's epoch. Any owner finishes a removal cut short, from what the roster and relay show. Apart from the `Removed` right, give nothing to the removed device's 64 keys again.
 
 - [ ] **Step 1: Write the failing tests**
   - `a_second_owner_who_has_not_seen_a_removal_cannot_put_the_device_back`: its access write gets 409 or is built from a roster that already holds the removal.
-  - `a_removed_computer_is_refused_on_its_next_request`, including when it had approved joins and made grants as an owner: no key it holds is listed anywhere.
+  - `a_removed_computer_is_refused_on_its_next_request`, including when it had approved joins and made grants as an owner: its only listed key is the `Removed` one, which reads no folder log and no entry past its removal.
+  - `a_removed_computer_deletes_its_synced_copies_and_reports_it`, offline through two rotations first; search finds none of the deleted text afterwards.
+  - `a_refusal_alone_deletes_nothing`: the relay answers 401, 403 and a forked log, and a removal entry signed by a member; every file stays.
+  - `a_file_changed_or_added_since_the_last_sync_is_left_and_counted`.
+  - `a_wipe_cut_short_finishes_on_the_next_pass`, cut after each step.
+  - `a_revoked_folder_is_wiped_and_the_others_stay`.
+  - `the_receipt_is_unreadable_to_the_relay_and_a_second_one_replaces_it`.
   - `a_device_joining_after_a_removal_reads_the_whole_roster`.
   - `one_folder_can_be_taken_from_one_device`.
   - `what_is_written_after_removal_cannot_be_opened_with_any_key_it_held`.
@@ -588,9 +604,9 @@ Order, each step safe to repeat: (1) write `RemoveDevice` with the heads, at the
   - `a_member_who_was_offline_seals_nothing_under_the_old_epoch_once_it_sees_one_newer_entry`.
   - `the_auditor_stops_writes_when_a_removal_has_no_new_epoch`.
 - [ ] **Step 2:** They fail.
-- [ ] **Step 3:** Implement. The window's words say what stays: files already on their computer.
+- [ ] **Step 3:** Implement. The window's words say that their computer deletes the synced copies when it next connects, and that brain cannot reach a computer that does not, or copies made elsewhere.
 - [ ] **Step 4:** Tests pass.
-- [ ] **Step 5:** Commit `feat: removing a person rotates the keys`.
+- [ ] **Step 5:** Commit `feat: removing a person rotates the keys and wipes their copies`.
 
 ### Task 15: Merge and multiplayer append
 
