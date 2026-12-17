@@ -164,6 +164,22 @@ Migration numbers below are the next free `NNNN` on the executing branch, named 
 - [ ] **Step 4: Run** `cargo nextest run -p brain doors mcp due brief share` and expect PASS.
 - [ ] **Step 5: Commit** `feat: every door answers a caller from the floors it meets`.
 
+### Task 5b: Imported AI history follows the per-model filter
+
+**Files:**
+- Modify: `crates/brain/src/import/provider/run.rs` (before the first note is written, a folder `ai-history/<provider>/` that holds no floor file is given one; once the notes are in and indexed it is accepted), `crates/brain/src/import/provider/mod.rs` (`Provider::caller`: chatgpt is `openai`, claude is `anthropic`, gemini is `google`), `crates/brain/src/floor_cmd.rs` (`give`, and `accepted` made public: the one route `brain floor set` writes and accepts by), `crates/brain/tests/it/callers.rs` (`seat_of`), `crates/brain/tests/it/provider_import.rs`
+- Test: `crates/brain/tests/it/provider_import.rs`
+
+**Interfaces:**
+- Consumes: Tasks 2 to 5 (`Index::accept_floor`, the caller predicate, the doors).
+- Produces: `floor_cmd::give(vault, rel, &Set) -> Result<bool>` (writes the floor file unless the folder holds one; a file there, a link included, is the person's and is left as it is); every folder `ai-history/<provider>/` holds `min_tier = "consumer"` and `providers = ["<caller name>"]`, so a note of it is found only by a tool of that provider, or the person at a terminal.
+
+- [ ] **Step 1: Write failing tests**: `chatgpt_history_is_found_only_by_an_openai_tool_or_the_person`, `claude_history_is_found_only_by_an_anthropic_tool_or_the_person`, `gemini_history_is_found_only_by_a_google_tool_or_the_person` (the matching provider's tool finds it, each other provider's tool and an unknown caller find nothing, the person at a terminal finds all three); `a_second_import_leaves_the_floor_file_and_the_floor_in_force`; `a_floor_the_person_set_is_not_written_over_by_an_import`; `a_floor_file_changed_looser_by_hand_is_left_as_it_is_and_the_accepted_floor_holds`; `deleting_the_floor_file_does_not_open_the_history_and_an_import_writes_it_again`.
+- [ ] **Step 2: Run** `cargo nextest run -p brain --test it provider_import` and expect FAIL.
+- [ ] **Step 3: Implement** the floor file before the first note, the accept after the index pass (a floor that cannot be accepted fails the import with `brain floor accept <folder>` named, and reads as the person's alone meanwhile). No prompt: the floor is stricter than the open folder it replaces.
+- [ ] **Step 4: Run** `cargo nextest run -p brain provider_import` and expect PASS.
+- [ ] **Step 5: Commit** `feat: imported AI history is readable only by the provider that wrote it`.
+
 ### Task 6: Rooms: one resolver, a shadow for a failing caller
 
 **Files:**

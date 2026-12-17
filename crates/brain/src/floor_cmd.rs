@@ -147,7 +147,27 @@ pub fn accept(
     Ok(())
 }
 
-fn accepted(dirs: &Dirs, config: &Config, vault: &Vault, rel: &str) -> anyhow::Result<()> {
+/// Gives the folder `rel` of the vault the floor `wish` as a floor file, unless it holds one
+/// already: a file there is the person's, whatever it says, and is left as it is. Whether this
+/// wrote one. It is not accepted: `accepted` does that, and only for a floor that is stricter than
+/// the open folder it replaces.
+pub fn give(vault: &Vault, rel: &str, wish: &Set) -> anyhow::Result<bool> {
+    let at = vault.root.join(rel);
+    if std::fs::symlink_metadata(at.join(FILE)).is_ok() {
+        return Ok(false);
+    }
+    let text = file_text(&uuid::Uuid::now_v7().to_string(), wish)?;
+    write_atomic(
+        &vault.root,
+        &Path::new(rel).join(FILE),
+        text.as_bytes(),
+        Privacy::Normal,
+    )
+    .with_context(|| format!("writing {}", at.join(FILE).display()))?;
+    Ok(true)
+}
+
+pub fn accepted(dirs: &Dirs, config: &Config, vault: &Vault, rel: &str) -> anyhow::Result<()> {
     let index = Index::open(&dirs.data)?;
     index.check(&config.vault)?;
     index.accept_floor(vault, rel)

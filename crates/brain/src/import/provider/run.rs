@@ -6,6 +6,7 @@ use std::path::Path;
 
 use anyhow::{Context, bail};
 use brain_note::Vault;
+use brain_note::floor::Tier;
 use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
@@ -13,6 +14,7 @@ use brain_platform::fs::Lock;
 use crate::cli::plural;
 use crate::config::Config;
 use crate::daemon::{self, writer_lock};
+use crate::floor_cmd::{Set, accepted, give};
 use crate::out::terminal;
 
 use super::{Conversation, Outcome, Provider, Rendered, conversation, memory, parse_export, write};
@@ -138,6 +140,18 @@ pub fn run(
     let vault = Vault::open(&config.vault)?;
     let made = notes(provider, file, pasted, &config.me)?;
     let lock = Lock::try_acquire(&writer_lock(dirs))?;
+    // The floor is in place before the first note, so no note of the history is ever open.
+    let folder = format!("ai-history/{}", provider.slug());
+    let floor = if made.notes.is_empty() {
+        false
+    } else {
+        let wish = Set {
+            tier: Tier::Consumer,
+            providers: Some(vec![provider.caller().into()]),
+            people: None,
+        };
+        give(&vault, &folder, &wish)?
+    };
     let outcome = write(&vault.root, &made.notes)?;
     println!("{}\n", terminal(&summary(provider, &made, &outcome)));
     let now = SystemClock.now();
@@ -148,6 +162,19 @@ pub fn run(
             daemon::forget(dirs, &r, now);
         }
         None => println!("brain's daemon will index them"),
+    }
+    if floor {
+        // Stricter than the open folder it was, so it asks nothing of the person. Until it is
+        // accepted the folder reads as the person's alone.
+        accepted(dirs, &config, &vault, &folder).with_context(|| {
+            format!(
+                "the notes are written, but their floor is not accepted yet, so {folder} reads as yours alone until you run `brain floor accept {folder}`"
+            )
+        })?;
+        println!(
+            "{folder} is read only by a {} tool or you, at a terminal.",
+            provider.caller()
+        );
     }
     Ok(())
 }
