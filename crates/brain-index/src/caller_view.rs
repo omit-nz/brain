@@ -177,14 +177,11 @@ impl Index {
     /// The floor in force at `rel`: the strictest of every folder's floor it is in, the open
     /// floor where there is none, and owner only for a path no normal form can be made of.
     pub fn floor_of(&self, rel: &str) -> anyhow::Result<Floor> {
-        let floors = self.floors_in_force()?;
-        if floors.is_empty() {
-            return Ok(Floor::open());
-        }
         let Some(path) = normalise(Path::new(rel)) else {
             return Ok(Floor::owner_only());
         };
-        Ok(floors
+        Ok(self
+            .floors_in_force()?
             .iter()
             .filter(|f| within(&path, &f.folder))
             .fold(Floor::open(), |floor, f| strictest(&floor, &f.floor)))

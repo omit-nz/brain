@@ -90,10 +90,9 @@ pub(super) fn hold(
         }
     }
     all.retain(|s| {
-        !s.memory
-            || !held_back
-                .iter()
-                .any(|folder| s.dst_rel.parent() == Some(folder))
+        !held_back
+            .iter()
+            .any(|folder| s.dst_rel.parent() == Some(folder))
     });
     Ok(all)
 }
@@ -109,7 +108,6 @@ fn floors_of_memories(
     let listed = Config::load(dirs)?.session.indexes;
     let read = all
         .iter()
-        .filter(|s| s.memory)
         .filter_map(|s| s.dst_rel.parent()?.file_name())
         .map(|name| name.to_owned());
     let held = fs::read_dir(vault.root.join(&vault.layout.memory))
