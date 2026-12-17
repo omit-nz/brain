@@ -319,6 +319,7 @@ fn post(
     );
     let written = room::write(
         vault,
+        &config.guard,
         &to,
         "brain",
         now,
@@ -545,7 +546,17 @@ mod tests {
     }
 
     fn reads(vault: &Vault, data: &Path, room: &str, reader: &str, at: &str) {
-        room::write(vault, room, reader, ts(at), "up", None, &[]).unwrap();
+        room::write(
+            vault,
+            &Default::default(),
+            room,
+            reader,
+            ts(at),
+            "up",
+            None,
+            &[],
+        )
+        .unwrap();
         room::read_new(vault, data, room, reader, ts(at), room::keep_all, |p| {
             ((), p.posts.len())
         })
@@ -553,7 +564,18 @@ mod tests {
     }
 
     fn post(vault: &Vault, data: &Path, room: &str, author: &str, at: &str, text: &str) {
-        room::post(vault, data, room, author, "", ts(at), text, None).unwrap();
+        room::post(
+            vault,
+            data,
+            &Default::default(),
+            room,
+            author,
+            "",
+            ts(at),
+            text,
+            None,
+        )
+        .unwrap();
     }
 
     /// Two asks for ana posted where ana does not read, half an hour after ana last read.
@@ -722,6 +744,7 @@ mod tests {
         .unwrap();
         room::write(
             &vault,
+            &Default::default(),
             "elsewhere",
             "ana [1a2b3c]",
             ts("2026-12-06T05:52:36Z"),
@@ -791,6 +814,7 @@ mod tests {
         .unwrap();
         room::write(
             &vault,
+            &Default::default(),
             "elsewhere",
             "brain",
             ts("2026-12-06T07:52:36Z"),

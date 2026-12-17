@@ -248,6 +248,7 @@ dependencies = [
  "notify",
  "notify-debouncer-full",
  "omit-agent-trace",
+ "regex",
  "reqwest",
  "rmcp",
  "rusqlite",
@@ -261,6 +262,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+ "unicode-normalization",
  "uuid",
  "zipsign-api",
 ]

@@ -1419,6 +1419,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             let p = room::post(
                 &vault,
                 &dirs.data,
+                &config.guard,
                 &name,
                 &author,
                 &config.me,
