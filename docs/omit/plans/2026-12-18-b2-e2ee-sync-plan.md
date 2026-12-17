@@ -130,7 +130,7 @@ Spec: none in the repository, so the question is asked here. Could something bra
 
 - Maintainer: the staging deploy in Task 6 needs a Cloudflare account yes, a route, an R2 bucket and a ticket signing key held outside the repository.
 - Maintainer: tickets for real teams come from an account service that is not in this repository (Task 18). Until it exists a ticket is minted by hand.
-- Maintainer: an external cryptography review is booked before partner grants ship (Task 17).
+- Maintainer: book and pay for the outside cryptography review (Task 19). No release carries team sync before it is done. Booking has a lead time, so it starts when the canary demo passes.
 
 ## Library contract
 
@@ -192,8 +192,9 @@ One lane's build days, review rounds included. ESTIMATE, with a weak basis: the 
 | 16 second owner and recovery | 1 | 14 |
 | 17 partner grants | 1.25 | 14 |
 | 18 account tickets | 0.75 | 11 |
-| 19 review fold and release | 1 | 17 |
-| **Done (1 to 19)** | **18** | |
+| 19 outside cryptography review (brief; the wait is not counted) | 0.5 | 17 |
+| 20 review fold and release | 1 | 19 |
+| **Done (1 to 20)** | **18.5** | |
 
 With two lanes, 4, 6 and 9 run beside the main line, and the demo slice is about 9 working days. Waiting on a deploy yes or on the external review is not in these figures.
 
@@ -632,12 +633,27 @@ Ports the branch's RFC 8628 device flow (`Account::start` and the poll) and its 
 - [ ] **Step 4:** Tests pass.
 - [ ] **Step 5:** Commit `feat: sign in once for team sync`.
 
-### Task 19: Review and release
+### Task 19: Outside cryptography review
+
+**Files:**
+- Create: `docs/team-sync-review.md`
+- Modify: `docs/team-sync-design.md`
+
+`x-wing`, `ml-kem` and `hpke` have had no independent audit, and the protocol around them is new. A cold review by a model is not this review.
+
+- [ ] **Step 1:** Write `docs/team-sync-review.md`, the brief for the reviewer: the commit to review; the design document; the threat it must hold against (a relay and its operator, a removed member, a recording read by a later quantum computer); and the scope: the wrap, file and payload formats, how X-Wing is used through `hpke`, the `x-wing`, `ml-kem` and `hpke` versions in the lockfile, the roster rules, join and recovery, the relay's access checks and the padding.
+- [ ] **Step 2:** The maintainer books a reviewer outside the project (Handoffs).
+- [ ] **Step 3:** Record in the brief who reviewed which commit, and each finding with its severity and what was done. A change to the reviewed code after that commit is listed there too.
+- [ ] **Step 4:** Commit `docs: the outside review of team sync`.
+
+### Task 20: Review and release
+
+This task does not start until Task 19's findings are recorded.
 
 **Files:**
 - Modify: `docs/team-sync-design.md`, `docs/features.md`, `docs/planned.md`, `Cargo.toml`, `README.md`, `SECURITY.md`, `crates/brain-repo-rules/tests/rules.rs`, `crates/brain-repo-rules/tests/source.rs`
 
-- [ ] **Step 1:** Fold the external review: each finding a failing test first.
+- [ ] **Step 1:** Fold the outside review from Task 19: each finding a failing test first.
 - [ ] **Step 2:** A random input test of `Entry::from_bytes`, `open_file`, `safe_path` and `Roster::apply`: no panic, nothing accepted that was not made by the code.
 - [ ] **Step 3:** `README.md` and `SECURITY.md` say brain never sends note text or paths: rewrite both to except a folder the person shared. The README check that keeps the words sync and relay inside the planned section changes with them, and `RELEASED` and `RELEASED_IN` gain the `sync` steps.
 - [ ] **Step 4:** Move the lines a release now ships from planned to fact; set the next minor version with `scripts/semver.sh`.
