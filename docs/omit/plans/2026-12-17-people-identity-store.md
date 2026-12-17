@@ -96,7 +96,10 @@ none
 
 ## Handoffs
 
-- The CRM design spec and the `feat/people-wiring` branch (the `person` and `person_tell` tools) must be on main before Task 7; the folder policy PR must be on main before Task 1. Raised when this plan is walked.
+- Prerequisites, each with its state at 17 Dec 21:15 and its owner. The order is the maintainers' to set.
+  1. Folder policy: branch `worktree-brain-folder-policy` (head `74dcd8b2`, 17 Dec 20:12), no PR open yet, built by the model filter lane. Needed before Task 1.
+  2. People wiring (`person` and `person_tell`): branch `feat/people-wiring` (head `9bcfdc57`, 6 Dec). It is not on main: its PR 90 merged into `feat/meet-watch`, whose own PR 61 was closed unmerged, and the chain is 55 commits ahead of main. It needs a fresh PR from `feat/people-wiring` after merging main in, and review. No owner yet. Needed before Task 7, and before Task 5 (it rewrites `consent.rs`).
+  3. CRM design spec: branch `worktree-brain-crm-spec` (head `f25b2072`, 7 Dec), docs only, no PR. It needs a docs PR to main. No owner yet. Needed so the plan's **Spec:** path exists.
 - The folder policy build: Task 1 uses its `Asker::meets`, `DOORS` and the `[floors]` shape (the folder policy lane's own answer: config shape, no `floor_id` column).
 - The service-side plan (a separate document in the service's own repo): consumes Task 6's outbox contract and Task 8's in-format. The line format in `docs/crm-bridge.md` is the only thing the two plans share.
 
