@@ -55,9 +55,9 @@ jobs:
             $null = $run.Handle
             while (-not $run.HasExited) {
               Start-Sleep -Seconds 5
-              $old = Get-Process | Where-Object { $_.ProcessName -match '^it-' -and $_.StartTime -lt (Get-Date).AddSeconds(-90) }
+              $old = Get-Process | Where-Object { $_.ProcessName -match '^it-' -and $_.StartTime -lt (Get-Date).AddSeconds(-110) }
               if (-not $old) { continue }
-              "[dbg-hang] older than 90s: $($old.Id -join ' ')"
+              "[dbg-hang] older than 110s: $($old.Id -join ' ')"
               $all = Get-CimInstance Win32_Process
               $picked = @{}
               $all | Where-Object { $_.Name -match '^(it-|brain|cargo-nextest)' } | ForEach-Object { $picked[$_.ProcessId] = $_ }
