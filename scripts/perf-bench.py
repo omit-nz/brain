@@ -55,6 +55,10 @@ LARGE_MEMORY_FLOOR, LARGE_MEMORY_PER_NOTE = 2 * 1024**3, 8 * 1024
 # How a scale ends without figures, and what brain allows a hook (`BUDGET` in hook.rs).
 UNFINISHED = ("refused", "stopped", "failed")
 HOOK_BUDGET_MS = 250
+# How long a daemon asked to stop has before `small` kills it.
+DAEMON_STOP_S = 60
+# How long a daemon asked to stop has before `small` kills it.
+DAEMON_STOP_S = 60
 LARGE_SEARCH_MODE = (
     "word search only: no ONNX Runtime and no model, so no vector search and no rerank, "
     "and search_my_brain reads no past exchanges"
@@ -1185,6 +1189,30 @@ class ScaleTimeout(BaseException):
     """A scale passed its wall-clock limit. Not an Exception, so no broad handler swallows it."""
 
 
+def time_searches(client: McpClient, queries: list[str]) -> list[float]:
+    """The wall time of each search, after two to warm up. A search brain failed is no figure."""
+    def one(query: str) -> float:
+        ms, reply = client.call_tool("search_my_brain", {"query": query, "limit": 5})
+        if reply.get("result", {}).get("isError"):
+            raise RuntimeError(f"search_my_brain failed: {reply['result'].get('content')}")
+        return ms
+
+    for query in SEARCH_QUERIES[:2]:
+        one(query)
+    return [one(query) for query in queries]
+
+
+def model_calls(brain_bin: str, env: dict[str, str]) -> tuple[int, int]:
+    """How many times the daemon has run its embedder and its reranker."""
+    rc, _, _, _, out, err = run_timed_cmd([brain_bin, "status", "--json"], env)
+    if rc != 0:
+        raise RuntimeError(f"brain status failed: {err.decode(errors='replace')}")
+    models = json.loads(out).get("shared_models")
+    if not models:
+        raise RuntimeError("the daemon is not holding the models")
+    return models["embed_calls"], models["rerank_calls"]
+
+
 def bench_small_scale(brain_bin: str, notes: int, seed: int, models: Path) -> dict[str, Any]:
     tmp, vault, bhome, fhome, env = isolated_workspace(f"brain-perf-small-{notes}-")
     daemon = client = None
@@ -1194,18 +1222,22 @@ def bench_small_scale(brain_bin: str, notes: int, seed: int, models: Path) -> di
         held.mkdir(parents=True, exist_ok=True)
         for model in models.iterdir():
             # Core ML compiles its own copy beside the models; this run's brain makes its own.
-            if model.name != "coreml":
-                (held / model.name).symlink_to(model.resolve())
+            # Copied, not linked: brain downloads over a file it finds missing or wrong.
+            if model.name == "coreml":
+                continue
+            copy = shutil.copytree if model.is_dir() else shutil.copy2
+            copy(model, held / model.name)
         generate_synthetic_vault(vault, num_notes=notes, seed=seed)
         idx = index_vault(brain_bin, env, init_ms, notes)
-        if " 0 pending" not in idx["output"]:
+        if " 0 failed, 0 pending" not in idx["output"]:
             raise RuntimeError(f"brain index left notes without a vector: {idx['output']}")
         daemon = subprocess.Popen(
             [brain_bin, "daemon"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            env=env,
+            # One backend for the whole run: Core ML would swap in whenever it finished compiling.
+            env={**env, "BRAIN_RERANK_BACKEND": "cpu"},
         )
         deadline = time.perf_counter() + 300.0
         while b"Shared models: ready" not in run_timed_cmd([brain_bin, "status"], env)[4]:
@@ -1214,21 +1246,27 @@ def bench_small_scale(brain_bin: str, notes: int, seed: int, models: Path) -> di
             time.sleep(0.5)
         client = McpClient(brain_bin, env)
         client.initialize()
-        for q in SEARCH_QUERIES[:2]:
-            client.call_tool("search_my_brain", {"query": q, "limit": 5})
-        search_ms = [
-            client.call_tool(
-                "search_my_brain", {"query": SEARCH_QUERIES[i % len(SEARCH_QUERIES)], "limit": 5}
-            )[0]
-            for i in range(40)
-        ]
+        # Every query is new: brain holds the scores of a repeated one and skips the reranker.
+        queries = [f"{SEARCH_QUERIES[i % len(SEARCH_QUERIES)]} {i}" for i in range(40)]
+        before = model_calls(brain_bin, env)
+        search_ms = time_searches(client, queries)
+        after = model_calls(brain_bin, env)
+        # MCP answers by words alone when a model fails, and says so only on stderr.
+        if any(now - then < len(queries) for then, now in zip(before, after)):
+            raise RuntimeError(
+                f"not every search was embedded and reranked: model calls went from {before} to {after}"
+            )
         return {"indexing": idx, "mcp_search": summarize_ms(search_ms)}
     finally:
         if client:
             client.close()
         if daemon:
             daemon.terminate()
-            daemon.wait(timeout=60)
+            try:
+                daemon.wait(timeout=DAEMON_STOP_S)
+            except subprocess.TimeoutExpired:
+                daemon.kill()
+                daemon.wait()
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -1256,15 +1294,9 @@ def bench_large_scale(brain_bin: str, notes: int, seed: int, limit_s: int) -> di
         client = McpClient(brain_bin, env)
         try:
             client.initialize()
-            for q in SEARCH_QUERIES[:2]:
-                client.call_tool("search_my_brain", {"query": q, "limit": 5})
-            search_ms = [
-                client.call_tool(
-                    "search_my_brain",
-                    {"query": SEARCH_QUERIES[i % len(SEARCH_QUERIES)], "limit": 5},
-                )[0]
-                for i in range(40)
-            ]
+            search_ms = time_searches(
+                client, [SEARCH_QUERIES[i % len(SEARCH_QUERIES)] for i in range(40)]
+            )
             assert client.proc.stdin is not None
             client.proc.stdin.close()
             _, mcp_usage = reap_wait4(client.proc)
@@ -1316,6 +1348,13 @@ def bench_large_scale(brain_bin: str, notes: int, seed: int, limit_s: int) -> di
     return out
 
 
+def unwind_on_kill() -> None:
+    """A kill or a closed terminal unwinds as Ctrl-C does, unless the caller asked to ignore it."""
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) != signal.SIG_IGN:
+            signal.signal(sig, signal.default_int_handler)
+
+
 def run_large(brain_bin: Path, seed: int, scales: tuple[int, ...]) -> dict[str, Any]:
     """One scale at a time. A scale that is refused, too slow or broken says so and keeps the rest."""
     shipped = brain_bin.resolve().parent / "lib"
@@ -1326,10 +1365,7 @@ def run_large(brain_bin: Path, seed: int, scales: tuple[int, ...]) -> dict[str, 
         )
     os.environ.pop("ORT_DYLIB_PATH", None)
     signal.signal(signal.SIGALRM, _on_alarm)
-    # A kill or a closed terminal unwinds as Ctrl-C does, unless the caller asked to ignore it.
-    for sig in (signal.SIGTERM, signal.SIGHUP):
-        if signal.getsignal(sig) != signal.SIG_IGN:
-            signal.signal(sig, signal.default_int_handler)
+    unwind_on_kill()
     out: dict[str, Any] = {}
     for notes in scales:
         short = short_of(notes)
@@ -1411,6 +1447,7 @@ def run_benchmark(
         return {"meta": meta, "large": large}
 
     if profile == "small":
+        unwind_on_kill()
         scales = {str(n): bench_small_scale(str(brain_bin), n, seed, models) for n in SMALL_SCALES}
         close_meta(meta, noisy_reasons, max_load_ratio)
         return {"meta": meta, "scales": scales}
@@ -1683,8 +1720,17 @@ def compare_reports(
     b_noisy = bool(baseline.get("meta", {}).get("noisy", False))
     c_noisy = bool(candidate.get("meta", {}).get("noisy", False))
     either_noisy = b_noisy or c_noisy
-    if either_noisy and c_profile == "small":
-        raise ValueError("small is a floor only on a quiet host: a noisy run says nothing")
+    if "small" in (b_profile, c_profile):
+        if either_noisy:
+            raise ValueError("small is a floor only on a quiet host: a noisy run says nothing")
+
+        def measured(report: dict[str, Any]) -> list[Any]:
+            meta = report.get("meta", {})
+            same = [meta.get(k) for k in ("profile", "seed", "machine", "ncpu", "ort_enabled")]
+            return same + sorted(report.get("scales", {}))
+
+        if measured(baseline) != measured(candidate):
+            raise ValueError("small compares runs of one seed, host and set of scales only")
 
     b_metrics = extract_key_metrics(baseline)
     c_metrics = extract_key_metrics(candidate)
@@ -1888,6 +1934,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "run":
         if args.scale and args.profile != "large":
             p_run.error("--scale goes with --profile large")
+        if args.models and args.profile != "small":
+            p_run.error("--models goes with --profile small")
         check_binary_release(args.bin, allow_debug=args.allow_debug)
         report = run_benchmark(args.bin, args.profile, args.seed, args.max_load_ratio, args.scale, args.models)
         if args.out:
