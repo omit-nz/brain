@@ -2,6 +2,7 @@
 
 mod dates;
 mod disclosure;
+pub mod floor;
 mod frontmatter;
 pub mod gate;
 pub mod guard;
