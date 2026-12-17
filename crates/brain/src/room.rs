@@ -90,7 +90,10 @@ pub fn check_name(name: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         (1..=60).contains(&n)
             && !name.chars().any(|c| c.is_control()
-                || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}')),
+                || matches!(
+                    c,
+                    '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2060}' | '\u{feff}'
+                )),
         "a name is 1 to 60 characters on one line"
     );
     Ok(())

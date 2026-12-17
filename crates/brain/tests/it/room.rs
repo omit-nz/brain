@@ -1348,6 +1348,9 @@ fn a_name_with_a_zero_width_character_is_refused() {
     let why = refused(&h, &["post", "hi", "--as", "ri\u{200b}ley"]);
     assert!(why.contains("a name is 1 to 60 characters"), "{why}");
     assert!(in_room(&h, "squads").is_empty());
+    // A joiner some scripts need in a person's name stays allowed.
+    room(&h, T, &["post", "hi", "--as", "my\u{200c}name"]);
+    assert_eq!(in_room(&h, "squads").len(), 1);
 }
 
 #[test]
