@@ -293,6 +293,30 @@ fn a_new_floor_file_at_a_recorded_path_is_owner_only_until_the_pass() {
     assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Owner));
 }
 
+#[test]
+fn an_unaccepted_floor_gone_since_the_pass_is_owner_only_until_the_next_one() {
+    let f = Fixture::new();
+    let mut idx = vault_with_retainers(&f);
+    rename(&f, "retainers", "moved");
+    assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Owner));
+    f.pass(&mut idx);
+    assert_eq!(tier_of(&idx, "retainers"), None);
+}
+
+#[test]
+fn a_stricter_file_gone_since_the_pass_holds_until_the_next_one() {
+    let f = Fixture::new();
+    let mut idx = vault_with_retainers(&f);
+    idx.accept_floor(&f.vault(), "retainers").unwrap();
+    let file = "retainers/.brain-floor.toml";
+    f.put(file, "id = \"f1\"\nmin_tier = \"owner\"\n");
+    f.pass(&mut idx);
+    std::fs::remove_file(f.vault.path().join(file)).unwrap();
+    assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Owner));
+    f.pass(&mut idx);
+    assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Commercial));
+}
+
 /// A backslash is part of a name on unix and a separator to the normaliser, so `a\b` and `a/b`
 /// are two disk folders of one name on any unix disk, one that folds case included.
 #[cfg(unix)]
@@ -315,6 +339,12 @@ fn two_disk_folders_of_one_name_are_owner_only_when_their_floor_files_differ() {
         assert_eq!(tier_of(&idx, "a/b"), Some(Tier::Owner), "{looser}");
         assert!(idx.accept_floor(&f.vault(), "a/b").is_err(), "{looser}");
         f.put(looser, COMMERCIAL);
+    }
+    // Either folder may be the one read second, so each takes a turn at not being text.
+    for broken in ["a/b/.brain-floor.toml", "a\\b/.brain-floor.toml"] {
+        std::fs::write(f.vault.path().join(broken), [0xff, 0xfe]).unwrap();
+        assert!(idx.accept_floor(&f.vault(), "a/b").is_err(), "{broken}");
+        f.put(broken, COMMERCIAL);
     }
 }
 

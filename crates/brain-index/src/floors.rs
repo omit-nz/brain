@@ -1,7 +1,8 @@
 //! The floors a vault's folders declare, as the store records them. A floor file is only a
 //! request: the floor in force is the stricter of the file and what the person accepted, a file
 //! changed since a pass last saw it reads as owner only until the next pass, and a floor file no
-//! accepted record names is owner only until accepted. Nothing here writes a floor file.
+//! accepted record names is owner only until accepted. A file gone since the pass is judged as
+//! the pass saw it, until the next one. Nothing here writes a floor file.
 //!
 //! The store knows a folder by its key, the form `brain_note::norm` compares, so every spelling
 //! of it is one record; the disk is read through the folders as the walk finds them.
@@ -285,7 +286,7 @@ impl Index {
 
     /// The floors in force, one per folder that has any: the stricter of an accepted record for
     /// the folder and its file; a file changed since a pass saw it, or no record names, is owner
-    /// only. Empty before a pass has named the vault, and while floors are off.
+    /// only, gone or not. Empty before a pass has named the vault, and while floors are off.
     pub fn floors_in_force(&self) -> anyhow::Result<Vec<InForce>> {
         if !self.floors {
             return Ok(Vec::new());
@@ -317,26 +318,39 @@ impl Index {
                 let (tier, providers, people, rid) = row?;
                 floor = floor::strictest(&floor, &floor_of(tier, providers, people, rid));
             }
-            // A file on disk counts only as a pass saw it and under an id accepted for this
-            // folder: unseen, changed since or unaccepted, it is owner only. A file gone
-            // leaves the record alone to hold.
-            let at = disk.get(&folder).map(Vec::as_slice).unwrap_or_default();
-            if let Some(now) = read_key(at) {
-                let named = self
-                    .conn
-                    .query_row(
-                        "SELECT s.tier, s.providers, s.people, s.id FROM store.floor_seen s
-                         WHERE s.vault = ?1 AND s.folder = ?2 AND s.hash = ?3
-                           AND EXISTS (SELECT 1 FROM store.floor_paths p
-                                       JOIN store.floors_accepted a ON a.id = p.id
-                                       WHERE p.vault = s.vault AND p.folder = s.folder
-                                         AND p.id = s.id)",
-                        params![id, folder, now.hash],
-                        |r| Ok(floor_of(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                    )
-                    .optional()?;
-                floor = floor::strictest(&floor, &named.unwrap_or_else(Floor::owner_only));
-            }
+            let now = read_key(disk.get(&folder).map(Vec::as_slice).unwrap_or_default());
+            let seen = self
+                .conn
+                .query_row(
+                    "SELECT s.hash, s.tier, s.providers, s.people, s.id,
+                            EXISTS (SELECT 1 FROM store.floor_paths p
+                                    JOIN store.floors_accepted a ON a.id = p.id
+                                    WHERE p.vault = s.vault AND p.folder = s.folder
+                                      AND p.id = s.id)
+                     FROM store.floor_seen s WHERE s.vault = ?1 AND s.folder = ?2",
+                    params![id, folder],
+                    |r| {
+                        Ok((
+                            r.get::<_, Vec<u8>>(0)?,
+                            floor_of(r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?),
+                            r.get::<_, bool>(5)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let judged = match (seen, now) {
+                // Seen under an id accepted for this folder, and since unchanged or gone:
+                // what the pass saw holds.
+                (Some((hash, saw, true)), now) if now.as_ref().is_none_or(|f| f.hash == hash) => {
+                    saw
+                }
+                // No file and no pass saw one: the record alone holds.
+                (None, None) => Floor::open(),
+                // Unseen, changed or unaccepted, a file gone since the pass included: the
+                // index may still hold the notes it guarded.
+                _ => Floor::owner_only(),
+            };
+            floor = floor::strictest(&floor, &judged);
             out.push(InForce { folder, floor });
         }
         Ok(out)
