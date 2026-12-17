@@ -1455,6 +1455,108 @@ fn connect_codex_remove_takes_out_the_server_the_block_and_brains_hooks() {
 }
 
 #[test]
+fn connect_codex_remove_says_an_unreadable_hooks_file() {
+    let h = Home::new();
+    install(&h);
+    let tool = stub("codex");
+    let home = tempfile::tempdir().unwrap();
+    let hooks = home.path().join(".codex/hooks.json");
+    let run = |more: &[&str]| connect_to(&h, tool.path(), home.path(), "codex", more);
+    assert!(run(&[]).status.success());
+    let whole = fs::read_to_string(&hooks).unwrap();
+    let person_edit = whole.trim_end().trim_end_matches('}').to_string() + ",}\n";
+    let event_not_a_list = r#"{"hooks": {"UserPromptSubmit": "brain hook --door codex prompt"}}"#;
+    for broken in [
+        person_edit.as_bytes(),
+        event_not_a_list.as_bytes(),
+        b"\xff\xfe",
+    ] {
+        fs::write(&hooks, broken).unwrap();
+        let out = run(&["--remove"]);
+        assert!(!out.status.success());
+        assert!(stderr(&out).contains("hooks.json"), "{}", stderr(&out));
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("no longer runs brain"));
+        assert_eq!(fs::read(&hooks).unwrap(), broken);
+    }
+}
+
+#[test]
+fn connect_codex_remove_leaves_a_linked_hooks_file() {
+    let h = Home::new();
+    install(&h);
+    let tool = stub("codex");
+    let home = tempfile::tempdir().unwrap();
+    let run = |more: &[&str]| connect_to(&h, tool.path(), home.path(), "codex", more);
+    assert!(run(&[]).status.success());
+    let real = home.path().join("dotfiles");
+    fs::rename(home.path().join(".codex"), &real).unwrap();
+    std::os::unix::fs::symlink(&real, home.path().join(".codex")).unwrap();
+    let before = fs::read_to_string(real.join("hooks.json")).unwrap();
+    let out = run(&["--remove"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("is a link"), "{}", stderr(&out));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("no longer runs brain"));
+    assert_eq!(fs::read_to_string(real.join("hooks.json")).unwrap(), before);
+    // A linked file with none of brain's hooks needs no edit, so nothing is asked of the person.
+    for clean in [r#"{"hooks": {}}"#, ""] {
+        fs::write(real.join("hooks.json"), clean).unwrap();
+        let out = run(&["--remove"]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert!(!stderr(&out).contains("hooks.json"), "{}", stderr(&out));
+    }
+}
+
+#[test]
+fn connect_codex_remove_says_every_failure() {
+    let h = Home::new();
+    install(&h);
+    let home = tempfile::tempdir().unwrap();
+    let codex = home.path().join(".codex");
+    fs::create_dir_all(&codex).unwrap();
+    fs::write(codex.join("AGENTS.md"), "<!-- brain:begin -->\n").unwrap();
+    fs::write(codex.join("hooks.json"), "{,}").unwrap();
+    let tool = tempfile::tempdir().unwrap();
+    script(
+        &tool.path().join("codex"),
+        "echo 'config is broken' >&2\nexit 3",
+    );
+    let out = connect_to(&h, tool.path(), home.path(), "codex", &["--remove"]);
+    assert!(!out.status.success());
+    let said = stderr(&out);
+    for part in [
+        "brain markers",
+        "hooks.json",
+        "codex mcp list",
+        "config is broken",
+    ] {
+        assert!(said.contains(part), "no {part:?} in {said}");
+    }
+}
+
+#[test]
+fn connect_codex_remove_keeps_the_order_of_the_persons_events() {
+    let h = Home::new();
+    install(&h);
+    let tool = stub("codex");
+    let home = tempfile::tempdir().unwrap();
+    let hooks = home.path().join(".codex/hooks.json");
+    let run = |more: &[&str]| connect_to(&h, tool.path(), home.path(), "codex", more);
+    assert!(run(&[]).status.success());
+    let mut added: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&hooks).unwrap()).unwrap();
+    for event in ["Stop", "PreToolUse"] {
+        added["hooks"][event] =
+            serde_json::json!([{"hooks": [{"type": "command", "command": "echo mine"}]}]);
+    }
+    fs::write(&hooks, added.to_string()).unwrap();
+    assert!(run(&["--remove"]).status.success());
+    let left: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&hooks).unwrap()).unwrap();
+    let events: Vec<&String> = left["hooks"].as_object().unwrap().keys().collect();
+    assert_eq!(events, ["Stop", "PreToolUse"]);
+}
+
+#[test]
 fn connect_codex_writes_through_a_linked_agents_md() {
     let h = Home::new();
     install(&h);
