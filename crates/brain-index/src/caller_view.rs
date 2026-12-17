@@ -31,14 +31,17 @@ pub(crate) struct Hidden {
 pub(crate) type Shared = Arc<RwLock<Hidden>>;
 
 fn under_any(folders: &[String], path: &str) -> bool {
+    if folders.is_empty() {
+        return false;
+    }
     match normalise(Path::new(path)) {
         Some(path) => folders.iter().any(|f| within(&path, f)),
         // A path no normal form can be made of meets the strictest floor.
-        None => !folders.is_empty(),
+        None => true,
     }
 }
 
-/// Registers `hidden` and `floored` over `state` and makes `visible_notes`.
+/// Registers `hidden` and `floored` over `state`.
 pub(crate) fn attach(conn: &Connection, state: &Shared) -> rusqlite::Result<()> {
     let s = Arc::clone(state);
     conn.create_scalar_function("hidden", 2, FunctionFlags::SQLITE_UTF8, move |ctx| {
@@ -53,10 +56,18 @@ pub(crate) fn attach(conn: &Connection, state: &Shared) -> rusqlite::Result<()> 
         let h = s.read().unwrap_or_else(|e| e.into_inner());
         Ok(under_any(&h.floored, &ctx.get::<String>(0)?))
     })?;
-    conn.execute_batch(
+    Ok(())
+}
+
+/// The view every reader selects from. With floors off it is the table itself, so no row meets a
+/// callback that could not hide it.
+pub(crate) fn view(floors: bool) -> &'static str {
+    if floors {
         "CREATE TEMP VIEW visible_notes AS
-         SELECT n.* FROM main.notes n WHERE NOT hidden(n.path, n.note)",
-    )
+         SELECT n.* FROM main.notes n WHERE NOT hidden(n.path, n.note)"
+    } else {
+        "CREATE TEMP VIEW visible_notes AS SELECT n.* FROM main.notes n"
+    }
 }
 
 impl Index {
