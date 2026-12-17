@@ -4,6 +4,7 @@
 //! (counts and gaps) and what was said in past sessions.
 
 pub mod activity;
+mod caller_view;
 pub mod copies;
 pub mod coreml;
 pub mod db;
@@ -63,6 +64,8 @@ impl std::error::Error for OtherVault {}
 
 pub struct Index {
     conn: Connection,
+    /// What `visible_notes` hides: nothing until a door calls `as_caller`.
+    hidden: caller_view::Shared,
     /// The data folder, whose copies a pass scrubs of what it forgets.
     data: PathBuf,
 }
@@ -105,19 +108,24 @@ impl Index {
 
     fn with_store(conn: Connection, data: &Path) -> anyhow::Result<Index> {
         db::attach(&conn, &data.join(files::BRAIN), "store", store::MIGRATIONS)?;
+        let hidden = caller_view::Shared::default();
+        caller_view::attach(&conn, &hidden)?;
         conn.execute_batch(
             "CREATE TEMP VIEW known AS
              SELECT n.*, COALESCE(s.owner, n.owner) AS told_owner, s.review AS told_review,
                     s.confirmed,
                     s.confirmed_hash, s.kept, s.status, s.status_at, s.first_seen, s.changed,
                     s.changed_file_ns, s.said AS told_said, s.birth_ns
-             FROM main.notes n JOIN store.notes s ON s.id = n.note",
+             FROM visible_notes n JOIN store.notes s ON s.id = n.note",
         )?;
         sharing::attach(&conn)?;
-        Ok(Index {
+        let index = Index {
             conn,
+            hidden,
             data: data.to_path_buf(),
-        })
+        };
+        index.load_floored()?;
+        Ok(index)
     }
 
     /// The notices `door` has not said, each with its kind.
@@ -219,7 +227,7 @@ impl Index {
     pub fn note_count(&self) -> anyhow::Result<usize> {
         let n: i64 = self
             .conn
-            .query_row("SELECT count(*) FROM notes", [], |r| r.get(0))?;
+            .query_row("SELECT count(*) FROM visible_notes", [], |r| r.get(0))?;
         Ok(n as usize)
     }
 

@@ -1,0 +1,117 @@
+//! What a caller sees of the notes. Every reader selects from the TEMP view `visible_notes`; it
+//! hides a note by one scalar, `hidden(path, note)`, whose state is the caller's: the folders it
+//! does not meet the floor of, the notes stamped above its tier. A fresh index hides nothing, so
+//! the pass that writes it and the person at a terminal read every note; a door that answers a
+//! model calls `Index::as_caller` first. Paths are compared by `brain_note::norm`, never by SQL
+//! `LIKE`, which fails open on case, Unicode forms and the vault root.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::{Arc, RwLock};
+
+use brain_note::floor::{Caller, Tier, caller_satisfies};
+use brain_note::norm::{normalise, within};
+use rusqlite::Connection;
+use rusqlite::functions::FunctionFlags;
+
+use crate::Index;
+
+/// What the registered scalars judge by, replaced whole by `as_caller`.
+#[derive(Default)]
+pub(crate) struct Hidden {
+    /// Normalised folders the caller does not meet the floor of; `""` is the whole vault.
+    folders: Vec<String>,
+    /// Notes (by record id) and paths stamped above the caller.
+    stamped_notes: HashSet<String>,
+    stamped_paths: HashSet<String>,
+    /// Every folder that has a floor, for the caller or not: a floored note is never shared.
+    floored: Vec<String>,
+}
+
+pub(crate) type Shared = Arc<RwLock<Hidden>>;
+
+fn under_any(folders: &[String], path: &str) -> bool {
+    match normalise(Path::new(path)) {
+        Some(path) => folders.iter().any(|f| within(&path, f)),
+        // A path no normal form can be made of meets the strictest floor.
+        None => !folders.is_empty(),
+    }
+}
+
+/// Registers `hidden` and `floored` over `state` and makes `visible_notes`.
+pub(crate) fn attach(conn: &Connection, state: &Shared) -> rusqlite::Result<()> {
+    let s = Arc::clone(state);
+    conn.create_scalar_function("hidden", 2, FunctionFlags::SQLITE_UTF8, move |ctx| {
+        let h = s.read().unwrap_or_else(|e| e.into_inner());
+        let (path, note): (String, String) = (ctx.get(0)?, ctx.get(1)?);
+        Ok(h.stamped_notes.contains(&note)
+            || h.stamped_paths.contains(&path)
+            || under_any(&h.folders, &path))
+    })?;
+    let s = Arc::clone(state);
+    conn.create_scalar_function("floored", 1, FunctionFlags::SQLITE_UTF8, move |ctx| {
+        let h = s.read().unwrap_or_else(|e| e.into_inner());
+        Ok(under_any(&h.floored, &ctx.get::<String>(0)?))
+    })?;
+    conn.execute_batch(
+        "CREATE TEMP VIEW visible_notes AS
+         SELECT n.* FROM main.notes n WHERE NOT hidden(n.path, n.note)",
+    )
+}
+
+impl Index {
+    /// Every folder with a floor in force, for `floored`; read at open, so a share never meets a
+    /// floored note whoever asks.
+    pub(crate) fn load_floored(&self) -> anyhow::Result<()> {
+        let folders = self
+            .floors_in_force()?
+            .into_iter()
+            .map(|f| normalise(Path::new(&f.folder)).unwrap_or_default())
+            .collect();
+        self.hidden
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .floored = folders;
+        Ok(())
+    }
+
+    /// From now on this index answers as `caller`: `None` is a caller brain cannot place, which
+    /// meets only the open floor. Read afresh at each call, so a revoke or a tightened floor
+    /// holds on the next one.
+    pub fn as_caller(&self, caller: Option<&Caller>) -> anyhow::Result<()> {
+        let folders = self
+            .floors_in_force()?
+            .into_iter()
+            .filter(|f| !caller_satisfies(&f.floor, caller))
+            .map(|f| normalise(Path::new(&f.folder)).unwrap_or_default())
+            .collect();
+        let rank = |tier: &str| Tier::parse(tier).map(|t| t as i32).unwrap_or(i32::MAX);
+        let mine = caller.map_or(-1, |c| c.tier as i32);
+        let (mut notes, mut paths) = (HashSet::new(), HashSet::new());
+        let mut st = self
+            .conn
+            .prepare("SELECT key, kind, tier FROM store.stamps")?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (key, kind, tier) = row?;
+            if rank(&tier) > mine {
+                if kind == "note" {
+                    notes.insert(key)
+                } else {
+                    paths.insert(key)
+                };
+            }
+        }
+        let mut h = self.hidden.write().unwrap_or_else(|e| e.into_inner());
+        h.folders = folders;
+        h.stamped_notes = notes;
+        h.stamped_paths = paths;
+        Ok(())
+    }
+}
