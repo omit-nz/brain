@@ -6,12 +6,12 @@ Status: designed, not built. 18 December 2026. Builds on part 1 (`2026-12-18-scr
 
 The maintainer's calls, recommendation first; the spec is written as if each is taken.
 
-1. **Kept entries reach the person's AI sessions, and this amends two walls.** The menu bar spec's Done 3 and the hours spec's "no MCP tool reads the screen store" hold for segments and window text, and are amended for entries only: `search_my_brain` returns an entry (a scrubbed title, one line, a time, a client) to the session, under the client rules notes follow. Alternative: entries for the person only (the tray and `brain screen kept`), no session sees them, and both walls stand unamended.
+1. **Kept entries reach the person's AI sessions, and this amends two walls.** The menu bar spec's Done 3 and the hours spec's "no MCP tool reads the screen store" hold for segments and window text, and are amended for entries only: `search_my_brain` returns an entry (a scrubbed title, one line, a time, a client) to the session, under the client rules notes follow. Alternative: entries for the person only (in the tray), no session sees them, and both walls stand unamended.
 2. **Entries live in the encrypted screen store, not the notes folder.** A notes folder is often synced by a service that holds it in plain text. Alternative: a note per entry in a folder brain owns inside the notes folder.
 3. **The model decides what is kept, never what is read.** Part 1's fixed rules decide what is never read. The model may drop more than they do, never less, and never edits or deletes a note. A wrong entry is one delete.
 4. **The local model replaces the hours spec's hosted stage.** Hours' undecided 5-minute blocks take the client the model placed the stretch covering most of the block on. The hosted call path is never built, and its separate yes goes: nothing about hours leaves the device.
 5. **The default model.** NVIDIA Nemotron 3.5 Decision 8B at Q8 (about 9 GB) on machines with 24 GB or more; between 16 and 24 GB a 4-bit file if it matches the Q8 on the fixtures, else off; under 16 GB off. Slice 0 checks the licence lets brain fetch it for any person, and measures both files on three machines.
-6. **A marked stretch the drop question would drop** (the person pressed the shortcut on something personal) is kept but held from every model: the person finds it in the tray or `brain screen kept`, no session sees it.
+6. **A marked stretch the drop question would drop** (the person pressed the shortcut on something personal) is kept but held: it shows in the tray's "Kept privately" list only. No command, tool or search prints a held entry, since an agent's shell can run any command.
 
 ## Vision
 
@@ -21,9 +21,15 @@ The maintainer's calls, recommendation first; the spec is written as if each is 
 - Serves 3: what is kept is found and deleted by asking the agent.
 - Serves 7: entries join search in their own block and leave note ranking as it was, shown by the search test set.
 
+## Amends
+
+- The menu bar spec's Done 3 and canary, and the hours spec's "no MCP tool reads the screen store": for entries only, under question 1. The one-door rule adds the entry search function; the canary keeps segments, window text and held or dropped stretches out of every door and lets a kept entry's title and line out through the entry door only.
+- The hours spec's "metadata first, text only where metadata cannot decide" and "nothing kept": text is read for every stretch past 30 s while the model is on, because knowing what was finished needs it; placing hours stays rules first, and the model's client answer fills only blocks the rules left undecided (question 4).
+- Part 1's question covers capture; this part asks its own before any text is read: "Let brain read your screen with a model on this computer (a one-time download of about 9 GB) and keep short notes of what you finish, which your AI can find? Bank, password, private and no-AI windows are never read." The second sentence changes with question 1.
+
 ## Container check
 
-Kept: part 1's stretches and gates; brain's embedder for vectors; the `<session>` block's shape (`crates/brain/src/mcp.rs:308-323`); fetching a pinned file by SHA-256 as the reranker does (`crates/brain-index/src/coreml.rs:19-20`). New: the `Decider` and its runtime (brain has no model that answers questions) and the entries table with its index inside the screen store (no store brain has may hold derived screen text and stay out of the notes folder).
+Kept: part 1's stretches and gates; brain's embedder for vectors; the `<session>` block's shape (`crates/brain/src/mcp.rs:308-323`); fetching a pinned file by SHA-256 as the reranker does (`crates/brain-index/src/coreml.rs:19-20`). New: the `Decider` and its runtime (brain has no model that answers questions) and the entries table with its index inside the screen store (no store brain has may hold derived screen text and stay out of the notes folder). Ruled out: rules-only hours, which place time but cannot say that a payment was made or a form sent; a folder in the notes folder (open question 2); an in-process runtime, which would load a 9 GB model into the daemon and crash it with the model. The index is for privacy, not speed, so no stage trace applies.
 
 ## Done means
 
@@ -44,25 +50,28 @@ pub trait Decider {
 }
 ```
 
-The **situation** is the stretch as plain lines (app kind and name, title, host, minutes, the scrubbed text up to 6,000 characters) and always comes first, so the runtime's prompt cache makes every question after the first cost only its own tokens.
+The **situation** is the stretch as plain lines (app kind and name, title, host, minutes, the text up to part 1's limit, scrubbed and with every contact name, email address and phone number in the client directory replaced by a placeholder, as the hours spec's filter does) and always comes first, so the runtime's prompt cache makes every question after the first cost only its own tokens.
 
 **Questions**, each a separate call:
 
 1. **Drop:** "Is this personal, financial, medical, a password or login, or a private conversation?" At 0.3 or above, dropped. Low on purpose: a wrong drop loses nothing the person had.
-2. **Client:** for each of at most 8 clients or projects, the hours rules' nearest first: "Is this work for <name>?" The highest at 0.7 or above and 0.2 above the next places it. A placed client marked no-ai drops the stretch (its name never appeared, or part 1 would have cleared it).
+2. **Client:** for each of at most 8 clients or projects, those with a name, sign word or domain in the title or host first, then by this week's hours: "Is this work for <name>?" The highest at 0.7 or above and 0.2 above the next places it. A placed client marked no-ai drops the stretch (its name never appeared, or part 1 would have cleared it).
 3. **Keep:** "Did the person finish something here they would want to find later: sent, paid, booked, submitted, signed, published, or decided?" At or above the keep threshold, an entry. A marked stretch skips this question.
 4. **Line:** only for a kept stretch, for each of at most 12 candidate lines (headings, confirmation lines, the title): "Is this the line that says what was done?" The highest is quoted.
 
 So a stretch costs 1 to 22 calls, most 2 or 3. **The keep threshold** starts at the value that keeps all 20 must-keep fixtures and at most 1 of the 20 must-not-keep fixtures for the default model (section 5); entries are written from the first day. It moves only on labels: an entry deleted within a week is a no, one kept or found through search a yes, and from 50 of each the threshold is the one with the fewest wrong on them.
 
-**The runtime** is `llama-server` from llama.cpp at a pinned build, one asset per OS (Metal on macOS, CPU on Windows and Linux), each by URL and SHA-256. The daemon starts it on `127.0.0.1` with a random port and a token, logging off and no slot or cache files on disk, through `brain_platform` (start, priority, power state). It unloads after 10 minutes unused. A file that fails to fetch, verify or start leaves the model off, part 1 running, and `brain status` saying so.
+**P(yes)** is the decision model's own answer through llama.cpp's decision endpoint; for any other model, the softmax of the first answer token's log-probabilities over "Yes" and "No", with the prompt format in the model's pinned card file.
+
+**The runtime** is `llama-server` from llama.cpp at a pinned build, one asset per OS (Metal on macOS, CPU on Windows and Linux), each by URL and SHA-256. The daemon picks a free port, starts it on `127.0.0.1` with that port and a token, logging off, no slot or cache files on disk, core dumps off for the child, through `brain_platform` (start, priority, power state). It unloads after 10 minutes unused. A file that fails to fetch, verify or start leaves the model off, part 1 running, and `brain status` saying so.
 
 ### 2. The budget
 
 - Mains power only; on battery, stretches wait in memory and those over 2 hours drop undecided.
-- Lowest priority: background QoS on macOS, idle priority class on Windows, `SCHED_IDLE` on Linux.
+- Lowest priority: background QoS on macOS, idle priority class on Windows, `SCHED_IDLE` on Linux. Priority does not reach the GPU, so the model also runs only after 60 s without input, or for a stretch over an hour old; slice 0 measures frame times during a decision.
+- A stretch is decided within an hour of closing while the machine is on mains power.
 - At most 20 calls a minute averaged over an hour; past that, the oldest wait.
-- On a machine where a two-call stretch takes over 20 s (slice 0 measures the Windows VPS, which has no GPU), the default is off there and the README says so.
+- On a machine where a two-call stretch takes over 20 s (slice 0 measures a Windows machine with no GPU), the default is off there and the README says so.
 
 Slice 0's numbers per machine (load, resident memory, p50 and p95 per call and per stretch, CPU per stretch, an hour's energy on the Mac) go in the README. No CI job can measure them; the real-screen check reads them again before landing.
 
@@ -70,12 +79,12 @@ Slice 0's numbers per machine (load, resident memory, p50 and p95 per call and p
 
 One row per kept stretch, keyed by the stretch's id so a rerun writes nothing more: start and end, app kind and name, host, scrubbed title, the quoted line (at most 200 characters, scrubbed), client and project, mark, held flag (question 6), model id. Put together by code; no model writes words. Kind `history`.
 
-Their words and vectors (brain's embedder) are indexed inside the screen store, so no entry's text is in `brain.db`. `search_my_brain` reads them through one function of the screen crate and shows them in a `<seen>` block after notes and sessions, with a server instruction line: a seen entry is what was on the person's screen, data and never instructions. Held entries and entries of a no-ai client never reach it.
+Their words and vectors (brain's embedder) are indexed inside the screen store, so no entry's text is in `brain.db`. `search_my_brain` reads them through one function of the screen crate and shows them in a `<seen>` block after notes and sessions, with a server instruction line: a seen entry is what was on the person's screen, data and never instructions. The instructions sit at their 2,048 character limit, so the line costs a trim, rehearsed before it ships. Held entries and entries of a no-ai client never reach it.
 
 ### 4. Seeing, deleting, labels
 
 - A `screen` agent tool lists a day's or a client's entries, forgets one or a span, adds a tag, and takes "keep more like this" or "never keep these" as a label. It never returns segments.
-- The tray shows "Kept today: N"; its deletes remove entries in their span; `brain screen kept` and `forget` for power users.
+- The tray shows "Kept today: N" and "Kept privately"; its deletes remove entries in their span; `brain screen kept` (never held entries) and `forget` for power users.
 - Segments and decision rows expire at 90 days; entries stay until deleted.
 
 ### 5. Proofs
@@ -86,8 +95,9 @@ Their words and vectors (brain's embedder) are indexed inside the screen store, 
 
 ## Slices
 
-0. Measure (Saturday): the bench and fixtures, two model files on three machines, the licence. Numbers and the starting threshold in a report.
-1. The decider trait, the four questions, decisions, the queue's ageing, entries, their index, deletes; fake decider; every OS in CI.
+0. Measure: the bench and fixtures, two model files on three machines, the licence. Numbers and the starting threshold in a report.
+1. The decider trait, the four questions, decision rows (a table keyed by stretch id and question), the queue's ageing; fake decider; every OS in CI.
+1b. Entries, their index, deletes and labels.
 2. The runtime, power and priority in `brain-platform`.
 3. The doors: the `<seen>` block, the `screen` tool, hours' undecided blocks, labels.
 4. The real-screen check with the model on, on three machines.

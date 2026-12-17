@@ -41,9 +41,9 @@ Deciding what a stretch becomes, entries and the search door (part 2). OCR on Li
 ### 1. The app bundle (first; shared with end-to-end sync)
 
 - `Brain.app/Contents/MacOS/brain` (the same binary, identifier `nz.omit.brain`), `Contents/MacOS/brain-tray`, the runtime library in `Contents/Frameworks/`, `embedded.provisionprofile`, `LSUIElement`. Minimum macOS 14 (window capture uses `SCScreenshotManager`).
-- **The bridge release.** The installed updater checks `brain` and `lib/<runtime>` at the release folder's root (`crates/brain/src/update.rs:217-235`), so the first bundle release carries both layouts: the root copies for the old updater, the bundle for the new. The new updater checks the bundle with `codesign --verify --strict --deep` against the team requirement, and a later release drops the root copies. `~/.local/bin/brain` links into the bundle.
+- **The bridge release.** The installed updater checks `brain` and `lib/<runtime>` at the release folder's root (`crates/brain/src/update.rs:217-235`) and restarts the daemon from the root binary, so the first bundle release carries both layouts: the root copies for the old updater, the bundle for the new. The root binary, on its first start beside a `Brain.app`, points `~/.local/bin/brain` and the launch agent into the bundle and restarts from it, once. `brain.pkg` installs the bundle; the Claude Desktop extension keeps its own signed copy of the binary. The new updater checks the bundle with `codesign --verify --strict --deep` against the team requirement, and a later release drops the root copies. `~/.local/bin/brain` links into the bundle.
 - **The launch.** The spike (below) decides between the launch agent running the bundle's binary with `AssociatedBundleIdentifiers` and starting the bundle through LaunchServices (the port's last commit); the route that makes macOS charge `Brain.app` for Screen Recording wins.
-- **Signing.** Inside out, hardened runtime, the entitlements, notarised, stapled. `sign-macos.sh` refuses a profile that expires within 180 days, since an expired profile stops the bundle from launching and with it the update that would replace it.
+- **Signing.** Inside out, hardened runtime, the entitlements, notarised, stapled. `sign-macos.sh` refuses a profile that expires within 180 days, since an expired profile stops the bundle from launching and with it the update that would replace it, and `brain status` says so from 30 days before an installed profile lapses.
 - **Spike, on a Mac from a signed build, before the slice merges:** first grant charged to `Brain.app`; grants and the keychain item survive an update; the item reads with no prompt after an update and while locked; a program signed by the same team but another identifier cannot read it.
 - **Price:** about 16 hours (layout 2, signing and verify 4, install and bridge update 5, launch 1, profile 2, spike 2). The maintainer makes the App ID and profile and adds it as a release secret.
 
@@ -57,7 +57,7 @@ Deciding what a stretch becomes, entries and the search door (part 2). OCR on Li
 
 A **stretch** is a run of segments on one window (same scrubbed title, or same host in a browser), closed after 2 minutes on other windows, on idle, pause or lock, or at 15 minutes. Text and pixels are read only while part 2's model is on; until then part 1 reads metadata alone, and a closed stretch's text, if any, is cleared at once. Hours place stretches with their rules, as the hours spec.
 
-The store is the port's, without its text tables (the hours spec, section 1), encrypted with SQLCipher. Main builds rusqlite with `bundled` (`Cargo.toml:15`); this part switches the workspace to `bundled-sqlcipher-vendored-openssl` and brings the port's `db::open_keyed` into `crates/brain-index/src/db.rs`, the one opener (`crates/brain-repo-rules/tests/source.rs:317-323`). A CI job slower by more than a third stops the slice for the maintainer.
+The store is the port's, without its text tables (the hours spec, section 1), with two columns added to `screen_segments`: `stretch_id` and `marked`. It is encrypted with SQLCipher. Main builds rusqlite with `bundled` and `functions` (`Cargo.toml:15`); this part switches `bundled` to `bundled-sqlcipher-vendored-openssl` and keeps `functions` and brings the port's `db::open_keyed` into `crates/brain-index/src/db.rs`, the one opener (`crates/brain-repo-rules/tests/source.rs:317-323`). A CI job slower by more than a third stops the slice for the maintainer.
 
 ### 3. What is never read
 
@@ -68,8 +68,8 @@ Applied before any text is read; each gates the whole window, which then keeps a
 - a private window, or one whose privacy cannot be told; on Windows and Linux, until the probe spike finds a signal for a browser, its windows are gated;
 - an uncatalogued app showing web content, and a browser whose address cannot be read;
 - the never list; the catalogue's sensitive apps and sites (password managers, banks and payments, health, mail and webmail, personal chat), off unless turned on;
-- a client marked no-ai, by its domains in the address or its name or a contact in the title or the window's folder; and, once text is read, by the same names in the text, which clears the text before anything else sees it (the port's source applied this rule only when an agent read; here it runs first);
-- a folder or site the person marked private;
+- a client marked no-ai, by its domains in the address or its name or a contact in the title (an editor's or terminal's title carries its folder; no OS gives brain a window's folder otherwise); and, once text is read, by the same names in the text, which clears the text before anything else sees it (the port's source applied this rule only when an agent read; here it runs first);
+- a site the person marked private, or a folder they marked private named in the title;
 - an unreadable directory, never list or catalogue, until it reads again;
 - a window that changed while it was read: that sample is dropped.
 
@@ -86,23 +86,25 @@ All of it in `brain-platform`, one module per OS, behind the port's `Probe`.
 | Password field | `AXSecureTextField`, secure input | `IsPassword` | AT-SPI password role | same |
 | Idle, lock | `CGEventSource`, session lock | `GetLastInputInfo`, session lock | XScreenSaver idle, logind lock | logind |
 | Pixels, OCR | ScreenCaptureKit, Vision | `Windows.Graphics.Capture`, `Windows.Media.Ocr` (none without an installed OCR language) | none | none |
-| Key | data protection keychain | DPAPI | Secret Service | Secret Service |
+| Key | data protection keychain | DPAPI | Secret Service | Secret Service (all through `brain_platform::secret`, end-to-end sync's Task 9) |
 | Permission | Accessibility, Screen Recording (macOS 15 asks again from time to time; the tray says when it lapsed), Automation per Chrome-family browser | none | none | the desktop's accessibility switch |
 | Login start | launchd | Task Scheduler at logon | `systemd --user`, XDG autostart for the tray | same |
 | Out of backups | `NSURLIsExcludedFromBackupKey` | said in the README | said in the README | same |
 
 - **The key on Windows and Linux** keeps the store from other users and from an offline copy, not from the person's own programs: DPAPI and Secret Service answer any program of the same user. On macOS only brain reads it. Said in `docs/limits.md`.
-- **No Secret Service, no tray host, no accessibility bus:** capture stays off and `brain status` says why.
+- **No Secret Service, no tray host, no accessibility bus:** capture stays off and `brain status` says why. Stock GNOME has no tray host; with the AppIndicator extension (Ubuntu ships it) it has one. `brain-tray` needs GTK 3 and libayatana-appindicator on Linux; `brain` needs neither.
+- **Wayland browsers** expose their address only with accessibility on; until the probe spike shows a browser's address and private state there, its windows are gated.
 
 ### 5. The tray, the mark and the shortcut
 
 - `brain-tray` (the `tray-icon` crate) holds `tray.lock` in the data folder (`brain_platform::fs::Lock`, freed by the OS when it dies). The daemon checks it before every sample; quitting or crashing the tray stops capture until it is back. It talks to the daemon only through `brain screen` commands, so every action has one implementation.
 - **Menu:** the menu bar spec's ("The menu bar item"): state line, pause for an hour, until tomorrow, resume, the three deletes, "Don't record" and "Not recorded", "Turn off screen context...", plus **Mark this moment**. The Swift app of the menu bar spec, `nz.omit.brain.menu`, is not built.
 - **Mark this moment** and **the shortcut** (the `global-hotkey` crate; Control Option Command K on macOS, Control Alt Shift K elsewhere; none on Wayland, where the tray item is the way) set the current stretch's mark: "the person said this matters". Part 2 keeps a marked stretch. A mark on a gated window marks nothing, and the icon shows that once. A tag is added later by asking the agent, so no text box is needed.
+- **Not in the tray:** the menu bar spec's "Client hours this week" is the `hours` agent tool, which exists; "Record a call..." stays `brain meet` in a terminal until its own spec.
 
 ### 6. Turning on, seeing, deleting
 
-- **Turning on:** one window, "Let brain keep a private record of what is on your screen, on this computer only? You can pause or delete any of it from the tray." Windows and Linux get the window brain lacks today: `MessageBoxW` on Windows, the desktop portal's or `zenity`'s question on Linux, through `brain_platform::dialog`. With no way to ask, it stays off.
+- **Turning on:** one window, "Let brain keep a private record of what is on your screen, on this computer only? You can pause or delete any of it from the tray." Windows and Linux get the window brain lacks today through `brain_platform::dialog`, as end-to-end sync's plan builds it (its Task 9b); whichever lands first builds it to that interface. With no way to ask, it stays off. Part 2 asks its own question before any text is read.
 - **Deleting:** the tray's three deletes and `off --delete` remove segments and any waiting text in the span in one transaction. `brain screen` commands as the menu bar spec, none printing screen text.
 - **Read guard and canary:** the menu bar spec's, unchanged; the canary also scans every file under the data and temp folders for a window text and an OCR canary after a run.
 
