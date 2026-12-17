@@ -13,6 +13,14 @@ fn vault_with_retainers(f: &Fixture) -> Index {
     idx
 }
 
+fn in_force(idx: &Index) -> Vec<(String, Option<Tier>)> {
+    idx.floors_in_force()
+        .unwrap()
+        .into_iter()
+        .map(|i| (i.folder, i.floor.tier))
+        .collect()
+}
+
 fn tier_of(idx: &Index, folder: &str) -> Option<Tier> {
     idx.floors_in_force()
         .unwrap()
@@ -166,6 +174,43 @@ fn an_unaccepted_floor_cannot_be_loosened_by_borrowing_an_accepted_id() {
 }
 
 #[test]
+fn an_unaccepted_floor_with_no_id_cannot_borrow_an_accepted_one_on_a_later_pass() {
+    let f = Fixture::new();
+    f.put(
+        "notes/.brain-floor.toml",
+        "id = \"c1\"\nmin_tier = \"consumer\"\n",
+    );
+    f.put("suppliers/.brain-floor.toml", "min_tier = \"owner\"\n");
+    let mut idx = f.index_with_floors();
+    f.pass(&mut idx);
+    idx.accept_floor(&f.vault(), "notes").unwrap();
+    f.put(
+        "suppliers/.brain-floor.toml",
+        "id = \"c1\"\nmin_tier = \"consumer\"\n",
+    );
+    f.pass(&mut idx);
+    assert_eq!(tier_of(&idx, "suppliers"), Some(Tier::Owner));
+    f.pass(&mut idx);
+    assert_eq!(tier_of(&idx, "suppliers"), Some(Tier::Owner));
+}
+
+#[test]
+fn a_borrowed_id_leaves_no_record_on_the_folder() {
+    let f = Fixture::new();
+    let mut idx = vault_with_retainers(&f);
+    idx.accept_floor(&f.vault(), "retainers").unwrap();
+    let file = "suppliers/.brain-floor.toml";
+    f.put(file, "id = \"s1\"\nmin_tier = \"owner\"\n");
+    f.pass(&mut idx);
+    f.put(file, "id = \"f1\"\nmin_tier = \"consumer\"\n");
+    f.pass(&mut idx);
+    // The folder's own floor, accepted, holds nothing of the record it tried to borrow.
+    f.put(file, "id = \"s1\"\nmin_tier = \"consumer\"\n");
+    idx.accept_floor(&f.vault(), "suppliers").unwrap();
+    assert_eq!(tier_of(&idx, "suppliers"), Some(Tier::Consumer));
+}
+
+#[test]
 fn a_never_accepted_floor_file_that_is_deleted_leaves_the_folder_open() {
     let f = Fixture::new();
     let mut idx = vault_with_retainers(&f);
@@ -173,6 +218,116 @@ fn a_never_accepted_floor_file_that_is_deleted_leaves_the_folder_open() {
     std::fs::remove_file(f.vault.path().join("retainers/.brain-floor.toml")).unwrap();
     f.pass(&mut idx);
     assert_eq!(tier_of(&idx, "retainers"), None);
+}
+
+/// `disk` holds a floor file the pass saw under one id and then another, so only the person
+/// accepting it, spelled `typed`, can let it loose.
+fn accept_after_a_changed_id(disk: &str, typed: &str, key: &str) {
+    let f = Fixture::new();
+    let file = format!("{disk}/.brain-floor.toml");
+    f.put(&file, "id = \"s1\"\nmin_tier = \"owner\"\n");
+    let mut idx = f.index_with_floors();
+    f.pass(&mut idx);
+    f.put(&file, "id = \"s2\"\nmin_tier = \"consumer\"\n");
+    f.pass(&mut idx);
+    assert_eq!(in_force(&idx), [(key.to_string(), Some(Tier::Owner))]);
+    idx.accept_floor(&f.vault(), typed).unwrap();
+    assert_eq!(in_force(&idx), [(key.to_string(), Some(Tier::Consumer))]);
+}
+
+#[test]
+fn a_folder_is_accepted_however_its_name_is_cased() {
+    accept_after_a_changed_id("Suppliers", "suppliers", "suppliers");
+}
+
+#[test]
+fn a_folder_is_accepted_however_its_name_is_composed() {
+    accept_after_a_changed_id("Cafe\u{301}", "Caf\u{e9}", "caf\u{e9}");
+}
+
+fn rename(f: &Fixture, from: &str, to: &str) {
+    std::fs::rename(f.vault.path().join(from), f.vault.path().join(to)).unwrap();
+}
+
+#[test]
+fn a_case_rename_keeps_the_accepted_floor() {
+    let f = Fixture::new();
+    let mut idx = vault_with_retainers(&f);
+    idx.accept_floor(&f.vault(), "retainers").unwrap();
+    rename(&f, "retainers", "Retainers");
+    let held = [("retainers".to_string(), Some(Tier::Commercial))];
+    assert_eq!(in_force(&idx), held);
+    f.pass(&mut idx);
+    assert_eq!(in_force(&idx), held);
+}
+
+#[test]
+fn a_case_rename_cannot_borrow_an_accepted_id() {
+    let f = Fixture::new();
+    let mut idx = vault_with_retainers(&f);
+    idx.accept_floor(&f.vault(), "retainers").unwrap();
+    f.put(
+        "suppliers/.brain-floor.toml",
+        "id = \"s1\"\nmin_tier = \"owner\"\n",
+    );
+    f.pass(&mut idx);
+    rename(&f, "suppliers", "Suppliers");
+    f.put(
+        "Suppliers/.brain-floor.toml",
+        "id = \"f1\"\nmin_tier = \"consumer\"\n",
+    );
+    f.pass(&mut idx);
+    assert_eq!(tier_of(&idx, "suppliers"), Some(Tier::Owner));
+    assert_eq!(in_force(&idx).len(), 2);
+}
+
+#[test]
+fn a_new_floor_file_at_a_recorded_path_is_owner_only_until_the_pass() {
+    let f = Fixture::new();
+    let mut idx = vault_with_retainers(&f);
+    idx.accept_floor(&f.vault(), "retainers").unwrap();
+    std::fs::remove_file(f.vault.path().join("retainers/.brain-floor.toml")).unwrap();
+    f.pass(&mut idx);
+    assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Commercial));
+    f.put("retainers/.brain-floor.toml", "min_tier = \"owner\"\n");
+    assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Owner));
+}
+
+/// A backslash is part of a name on unix and a separator to the normaliser, so `a\b` and `a/b`
+/// are two disk folders of one name on any unix disk, one that folds case included.
+#[cfg(unix)]
+#[test]
+fn two_disk_folders_of_one_name_are_owner_only_when_their_floor_files_differ() {
+    let f = Fixture::new();
+    f.put("a/b/.brain-floor.toml", COMMERCIAL);
+    f.put("a\\b/.brain-floor.toml", COMMERCIAL);
+    let mut idx = f.index_with_floors();
+    f.pass(&mut idx);
+    idx.accept_floor(&f.vault(), "a/b").unwrap();
+    assert_eq!(
+        in_force(&idx),
+        [("a/b".to_string(), Some(Tier::Commercial))]
+    );
+    for looser in ["a/b/.brain-floor.toml", "a\\b/.brain-floor.toml"] {
+        f.put(looser, "id = \"f1\"\nmin_tier = \"consumer\"\n");
+        assert_eq!(tier_of(&idx, "a/b"), Some(Tier::Owner), "{looser}");
+        f.pass(&mut idx);
+        assert_eq!(tier_of(&idx, "a/b"), Some(Tier::Owner), "{looser}");
+        assert!(idx.accept_floor(&f.vault(), "a/b").is_err(), "{looser}");
+        f.put(looser, COMMERCIAL);
+    }
+}
+
+/// `odd\..` is one folder name on unix that the normaliser reads as `odd/..`, so it has no key.
+#[cfg(unix)]
+#[test]
+fn a_floor_file_in_a_folder_with_no_key_holds_the_whole_vault() {
+    let f = Fixture::new();
+    f.put("notes/open.md", "# Open\n\nwords\n");
+    f.put("odd\\../.brain-floor.toml", COMMERCIAL);
+    let mut idx = f.index_with_floors();
+    f.pass(&mut idx);
+    assert_eq!(in_force(&idx), [(String::new(), Some(Tier::Owner))]);
 }
 
 #[test]
@@ -190,7 +345,7 @@ fn accepting_a_folder_outside_the_vault_is_refused() {
         "../{}",
         f.data.path().file_name().unwrap().to_string_lossy()
     );
-    for folder in [beside.as_str(), outside.as_str()] {
+    for folder in [beside.as_str(), outside.as_str(), "/retainers"] {
         assert!(idx.accept_floor(&f.vault(), folder).is_err(), "{folder}");
     }
     let n: i64 = f
