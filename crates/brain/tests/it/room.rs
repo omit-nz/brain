@@ -274,7 +274,7 @@ fn read_shows_the_last_posts_newest_last_and_marks_none_seen() {
     let out = room(&h, T, &["read", "--last", "2"]);
     assert_eq!(titles(&out), ["B", "C"], "{out}");
     assert!(
-        out.contains("2026-11-26T08:00:01Z  manager  B\n    B body\n"),
+        out.contains("2026-11-26T08:00:01Z  manager [unstamped]  B\n    B body\n"),
         "{out}"
     );
     assert!(out.contains("1 older not shown"), "{out}");
@@ -307,10 +307,13 @@ fn new_shows_each_post_once_per_reader() {
     let out = room(&h, T, &["new", "--as", "manager"]);
     assert_eq!(titles(&out), ["A", "B"], "{out}");
     assert!(
-        out.contains("2026-11-26T08:00:00Z  manager  A\n    a body\n"),
+        out.contains("2026-11-26T08:00:00Z  manager [unstamped]  A\n    a body\n"),
         "{out}"
     );
-    assert!(out.contains("2026-11-26T08:00:01Z  riley  B\n"), "{out}");
+    assert!(
+        out.contains("2026-11-26T08:00:01Z  riley [unstamped]  B\n"),
+        "{out}"
+    );
     assert_eq!(
         room(&h, T, &["new", "--as", "manager"]).trim(),
         "nothing new in squads"
@@ -523,7 +526,7 @@ fn a_post_without_frontmatter_is_shown_as_its_text() {
     );
     let out = room(&h, T, &["new"]);
     assert!(
-        out.starts_with("2026-11-26T08:00:00Z    just text\n    just text\n    more"),
+        out.starts_with("2026-11-26T08:00:00Z   [unstamped]  just text\n    just text\n    more"),
         "{out}"
     );
 }
@@ -953,7 +956,7 @@ fn an_unknown_kind_is_refused_at_post_and_read_as_an_ask() {
     )
     .unwrap();
     let shown = room(&h, T, &["read"]);
-    assert!(shown.contains("  w  Odd"), "{shown}");
+    assert!(shown.contains("  w [unstamped]  Odd"), "{shown}");
 }
 
 #[test]
@@ -1237,4 +1240,92 @@ fn an_asker_whose_room_folder_is_a_link_is_skipped() {
     let out = bo_posts(&h, ANSWERED, "HAPPY");
     assert!(!out.contains("copied"), "{out}");
     assert_eq!(files(elsewhere.path()).len(), 0);
+}
+
+const SESSION: &str = "0a1b2c3d-1111-4222-8333-444455556666";
+
+/// `brain --now <at> room <args>` run inside Claude Code session `session`, whatever it exits as.
+fn room_in(h: &Home, session: &str, at: &str, args: &[&str]) -> std::process::Output {
+    h.command()
+        .args(["--now", at, "room"])
+        .args(args)
+        .env("CLAUDE_CODE_SESSION_ID", session)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_post_made_in_a_session_carries_its_session() {
+    let h = home();
+    let out = room_in(&h, SESSION, T, &["post", "hi", "--as", "manager"]);
+    assert!(out.status.success(), "{out:?}");
+    let rel = String::from_utf8(out.stdout).unwrap();
+    let text = read(&h, rel.trim());
+    assert!(text.contains(&format!("\nsession: {SESSION}\n")), "{text}");
+}
+
+#[test]
+fn a_post_through_mcp_carries_its_session() {
+    let h = home();
+    let mut lane = super::mcp::Mcp::spawn(
+        &h,
+        &[("CLAUDE_CODE_SESSION_ID", SESSION)],
+        &["--as", "manager"],
+    );
+    let (text, err) = lane.text("room_post", serde_json::json!({"text": "hi"}));
+    assert!(!err, "{text}");
+    let posts = in_room(&h, "squads");
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    let text = read(&h, &format!("rooms/squads/{}", posts[0]));
+    assert!(text.contains(&format!("\nsession: {SESSION}\n")), "{text}");
+}
+
+/// A session posting as the owner's own name is how one command forges the owner.
+#[test]
+fn a_session_cannot_post_as_the_owner() {
+    let h = home();
+    for args in [
+        &["post", "hi"][..],
+        &["post", "hi", "--as", "riley"],
+        &["post", "hi", "--as", "RILEY"],
+        &["post", "hi", "--as", " Riley "],
+    ] {
+        let out = room_in(&h, SESSION, T, args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(why.contains("--as <lane name>"), "{args:?}: {why}");
+    }
+    assert!(in_room(&h, "squads").is_empty());
+    // Another name goes through, and the owner outside a session posts as before.
+    let ok = room_in(&h, SESSION, T, &["post", "hi", "--as", "manager"]);
+    assert!(ok.status.success(), "{ok:?}");
+    let rel = room(&h, T, &["post", "mine"]);
+    assert!(read(&h, rel.trim()).contains("\nauthor: riley\n"));
+}
+
+#[test]
+fn a_copy_carries_the_session_of_the_post_it_copies() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    let out = room_in(
+        &h,
+        SESSION,
+        ASKED,
+        &["post", "--room", "lane-bo", "--as", "bo [c4e2a9]", ASK],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let copy = &in_room(&h, "lane-ana")[1];
+    let text = read(&h, &format!("rooms/lane-ana/{copy}"));
+    assert!(text.contains("copy_of: "), "{text}");
+    assert!(text.contains(&format!("\nsession: {SESSION}\n")), "{text}");
+}
+
+#[test]
+fn read_shows_the_session_beside_the_author_and_unstamped_where_there_is_none() {
+    let h = home();
+    room_in(&h, SESSION, T, &["post", "signed", "--as", "manager"]);
+    put_post(&h, "20261126T080001Z-old.md", "written before stamps");
+    let out = room(&h, T, &["read"]);
+    assert!(out.contains("manager [0a1b2c3d]  signed"), "{out}");
+    assert!(out.contains("[unstamped]"), "{out}");
 }

@@ -114,6 +114,32 @@ fn a_watch_hears_a_post_as_it_lands() {
     assert!(line.contains(">hello there</post>"), "{line}");
 }
 
+/// A post that borrows the reader's name is not the reader's own unless it came from the
+/// reader's session.
+#[test]
+fn a_post_signed_with_the_readers_name_from_another_session_wakes_it() {
+    let h = home();
+    let post_in = |session: &str, text: &str| {
+        let out = h
+            .command()
+            .args(["--now", T, "room", "post", text, "--as", "lead"])
+            .env("CLAUDE_CODE_SESSION_ID", session)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let w = Watch::start(
+        &h,
+        &["--as", "lead"],
+        &[("CLAUDE_CODE_SESSION_ID", "aaaaaaaa-1")],
+    );
+    post_in("aaaaaaaa-1", "from the reader itself");
+    post_in("bbbbbbbb-1", "from another session");
+    let line = w.next(BOUND).expect("the post never arrived");
+    assert!(line.contains(">from another session</post>"), "{line}");
+    assert!(line.contains("session=\"bbbbbbbb\""), "{line}");
+}
+
 #[test]
 fn a_deaf_watch_hears_nothing_until_its_reread() {
     let h = home();
