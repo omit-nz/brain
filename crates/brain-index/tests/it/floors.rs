@@ -509,16 +509,27 @@ fn only_the_floor_of_a_folder_that_is_gone_can_be_forgotten() {
     std::fs::remove_file(&file).unwrap();
     assert!(idx.forget_floor("retainers").is_err());
     std::fs::write(&file, COMMERCIAL).unwrap();
-    // Gone since the last pass, so the pass's row is still there.
     rename(&f, "retainers", ".held");
+    // The index still holds the note from there, and the floor is what hides it.
+    assert!(idx.forget_floor("retainers").is_err());
+    f.pass(&mut idx);
     idx.forget_floor("Retainers").unwrap();
     assert_eq!(tier_of(&idx, "retainers"), None);
     assert!(idx.floor_drift().unwrap().is_empty());
     // Brought back, it has its floor again.
-    f.pass(&mut idx);
     rename(&f, ".held", "retainers");
     f.pass(&mut idx);
     assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Commercial));
+    // A folder with no note in it is forgotten before any pass, and the pass's row goes too.
+    f.put(
+        "empty/.brain-floor.toml",
+        "id = \"e1\"\nmin_tier = \"owner\"\n",
+    );
+    f.pass(&mut idx);
+    accept(&idx, &f.vault(), "empty").unwrap();
+    rename(&f, "empty", ".empty");
+    idx.forget_floor("empty").unwrap();
+    assert_eq!(tier_of(&idx, "empty"), None);
 }
 
 /// The record of an id is one floor. A folder holding another's id is accepted only at that very

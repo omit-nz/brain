@@ -427,9 +427,9 @@ impl Index {
         }
     }
 
-    /// The person forgets what they accepted for a folder that is gone. The record of its id
-    /// stays, so the folder brought back, or found where it was moved, has its floor again.
-    pub fn forget_floor(&self, folder: &str) -> anyhow::Result<()> {
+    /// Whether the floor accepted for `folder` may be forgotten: the folder is gone, and the
+    /// index holds no note from it. Until a pass drops them, the floor is what hides them.
+    pub fn may_forget(&self, folder: &str) -> anyhow::Result<()> {
         let gone = key(folder);
         anyhow::ensure!(
             self.floor_drift()?
@@ -437,6 +437,18 @@ impl Index {
                 .any(|(f, how)| *how == Drift::Gone && key(f) == gone),
             "{folder} is not a folder that is gone"
         );
+        anyhow::ensure!(
+            !self.holds_under(&gone)?,
+            "the index still holds notes from {folder}, which its floor keeps back; run `brain index`, then `brain floor accept` again"
+        );
+        Ok(())
+    }
+
+    /// The person forgets what they accepted for a folder that is gone. The record of its id
+    /// stays, so the folder brought back, or found where it was moved, has its floor again.
+    pub fn forget_floor(&self, folder: &str) -> anyhow::Result<()> {
+        self.may_forget(folder)?;
+        let gone = key(folder);
         let (vault, _) = self.here()?;
         let tx = self.conn.unchecked_transaction()?;
         for sql in [

@@ -107,7 +107,7 @@ fn describe(rel: &str, accepted: Option<&Floor>, floor: Option<&Floor>) -> Strin
     };
     let before = accepted.map_or("none yet".to_string(), summary);
     let after = floor.map_or(
-        "none: the folder is gone, and a yes forgets what you accepted for it".to_string(),
+        "none: the folder is gone, and a yes forgets what you accepted for it; names of notes deleted with it may be shown again".to_string(),
         |floor| {
             format!(
                 "{}\nProviders: {}\nPeople:    {}",
@@ -141,6 +141,8 @@ fn forget(
 ) -> anyhow::Result<()> {
     // The name is the store's, from a folder a tool may have made, so it is never a line.
     let name = rel.replace(char::is_control, " ");
+    // Refused before the person is asked, not after.
+    index.may_forget(rel)?;
     let accepted = index.accepted_floor(rel)?;
     callers::confirm(
         terminal,

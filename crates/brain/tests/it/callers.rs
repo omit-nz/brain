@@ -2188,6 +2188,42 @@ fn a_copy_no_index_has_seen_is_found_before_the_person_is_asked() {
     );
 }
 
+/// A folder leaves the disk before the index knows it, and until then its floor is what hides the
+/// notes still held under it.
+#[test]
+fn a_floor_is_not_forgotten_while_the_index_still_holds_its_notes() {
+    for renamed in [false, true] {
+        let h = firm();
+        let config = config_folder("seat-held");
+        let id = seat(&h, "consumer", config.path());
+        let from = h.vault.path().join("retainers");
+        if renamed {
+            fs::rename(&from, h.vault.path().join("archive")).unwrap();
+        } else {
+            fs::remove_dir_all(&from).unwrap();
+        }
+        let out = floor(&h, &["accept", "retainers"], "yes retainers\n");
+        let found = searched(&h, &id, config.path(), RETAINER);
+        assert!(!found.contains("retainers/fees.md"), "{renamed}: {found}");
+        assert!(!out.status.success(), "{renamed}: {}", said(&out));
+        assert!(
+            said(&out).contains("run `brain index`") && !said(&out).contains("yes retainers"),
+            "{renamed}: {}",
+            said(&out)
+        );
+        h.run(&["index"]);
+        let out = floor(&h, &["accept", "retainers"], "yes retainers\n");
+        assert!(out.status.success(), "{renamed}: {}", said(&out));
+        assert!(
+            said(&out).contains("names of notes deleted with it may be shown again"),
+            "{}",
+            said(&out)
+        );
+        let found = searched(&h, &id, config.path(), RETAINER);
+        assert!(!found.contains("fees.md"), "{renamed}: {found}");
+    }
+}
+
 /// `status` offers the command that will work: `accept` refuses a file with no id, and one whose
 /// id another path holds at another floor.
 #[test]
