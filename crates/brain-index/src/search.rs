@@ -14,7 +14,7 @@ use ll_core::embed::EmbeddingProvider;
 use ll_core::scoring::{
     FtsConfig, FusionWeights, add_weighted_rrf, dot_product, fts_escape_or, try_fts_bm25_query,
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 
 use crate::Index;
 use crate::embed::{RECIPE, read_part};
@@ -309,6 +309,21 @@ impl Scores {
             Some(*score)
         })))
     }
+}
+
+/// The query that reads the notes at a JSON array of paths as hits, each with its place in the
+/// array. `CROSS JOIN` keeps the paths the outer loop, so each note is looked up by its own.
+/// The caller puts them in order: `ORDER BY` here would sort every body with them.
+fn hydrate_select(items: &str) -> String {
+    format!(
+        "SELECT n.note, n.title, n.kind, {}, c.body, n.place, k.first_seen,
+                k.changed, k.told_said, j.key
+         FROM json_each(?1) j CROSS JOIN {items} n ON n.path = j.value
+         JOIN known k ON k.id = n.id JOIN notes_content c ON c.id = n.id
+         {}",
+        sharing::EFFECTIVE,
+        sharing::join_vault()
+    )
 }
 
 /// The query that reads notes as `Named`, the ones `filter` keeps.
@@ -715,21 +730,19 @@ impl Index {
         }
         stages.mark("ppr");
 
-        let mut hits = Vec::new();
-        for (path, score) in best(fused, POOL) {
-            hits.extend(self.hit(items, path, score, q)?);
-        }
+        let mut hits = self.hits(items, &best(fused, POOL), q)?;
 
         stages.mark("hydrate");
         let mut judged = Vec::new();
         if q.rerank {
             let reranker = reranker.context("reranking needs a reranker")?;
             let mut pool = hits[..hits.len().min(RERANK_TOP)].to_vec();
-            for path in also {
-                if !pool.iter().any(|h| h.path == *path) {
-                    pool.extend(self.hit(items, path.clone(), 0.0, q)?);
-                }
-            }
+            let outside: Vec<(String, f64)> = also
+                .iter()
+                .filter(|path| !pool.iter().any(|h| h.path == **path))
+                .map(|path| (path.clone(), 0.0))
+                .collect();
+            pool.extend(self.hits(items, &outside, q)?);
             let docs: Vec<String> = pool.iter().map(|h| passage(&h.title, &h.body)).collect();
             let order = scores.ranked(reranker, text, &docs)?;
             let holding = if short {
@@ -849,64 +862,47 @@ impl Index {
         Ok(paths.collect::<Result<_, _>>()?)
     }
 
-    /// The note at `path` as a hit, when the scope's view holds it and the query takes its kind.
-    fn hit(
+    /// The notes at `asked` as hits, in that order: each the scope's view holds and the query
+    /// takes the kind of.
+    fn hits(
         &self,
         items: &str,
-        path: String,
-        score: f64,
+        asked: &[(String, f64)],
         q: &Query<'_>,
-    ) -> anyhow::Result<Option<Hit>> {
-        let mut st = self.conn.prepare_cached(&format!(
-            "SELECT n.note, n.title, n.kind, {}, c.body, n.place, k.first_seen,
-                    k.changed, k.told_said
-             FROM {items} n JOIN known k ON k.id = n.id JOIN notes_content c ON c.id = n.id
-             {}
-             WHERE n.path = ?1",
-            sharing::EFFECTIVE,
-            sharing::join_vault()
-        ))?;
-        let row = st
-            .query_row([&path], |r| {
-                Ok((
-                    crate::record_id(r, 0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, Option<String>>(7)?,
-                    r.get::<_, Option<String>>(8)?,
-                ))
-            })
-            .optional()?;
-        // A path the view does not hold is not a hit; any other failure is an error.
-        let Some((note, title, kind, disclosure, body, place, first_seen, changed, dates)) = row
-        else {
-            return Ok(None);
-        };
-        let kind = Kind::parse(&kind);
-        if q.kinds.is_some_and(|ks| !ks.contains(&kind)) {
-            return Ok(None);
+    ) -> anyhow::Result<Vec<Hit>> {
+        let paths = serde_json::to_string(&asked.iter().map(|(p, _)| p).collect::<Vec<_>>())?;
+        let mut st = self.conn.prepare_cached(&hydrate_select(items))?;
+        let mut rows = st.query([paths])?;
+        let mut hits: Vec<Option<Hit>> = asked.iter().map(|_| None).collect();
+        while let Some(r) = rows.next()? {
+            let kind = Kind::parse(&r.get::<_, String>(2)?);
+            if q.kinds.is_some_and(|ks| !ks.contains(&kind)) {
+                continue;
+            }
+            let at = r.get::<_, i64>(9)? as usize;
+            let (path, score) = &asked[at];
+            let body: String = r.get(4)?;
+            let changed: Option<String> = r.get(7)?;
+            let dates: Option<String> = r.get(8)?;
+            hits[at] = Some(Hit {
+                note: crate::record_id(r, 0)?,
+                path: path.clone(),
+                title: r.get(1)?,
+                kind,
+                disclosure: Disclosure::parse(&r.get::<_, String>(3)?),
+                place: Place::parse(&r.get::<_, String>(5)?),
+                score: *score,
+                snippet: snippet(&body),
+                body,
+                changed: changed.as_deref().map(str::parse).transpose()?,
+                first_seen: r.get::<_, String>(6)?.parse()?,
+                said: recent::said(dates.as_deref(), q.today),
+                overtaken_by: None,
+                older_than: None,
+                added: false,
+            });
         }
-        Ok(Some(Hit {
-            note,
-            path,
-            title,
-            kind,
-            disclosure: Disclosure::parse(&disclosure),
-            place: Place::parse(&place),
-            score,
-            snippet: snippet(&body),
-            body,
-            changed: changed.as_deref().map(str::parse).transpose()?,
-            first_seen: first_seen.parse()?,
-            said: recent::said(dates.as_deref(), q.today),
-            overtaken_by: None,
-            older_than: None,
-            added: false,
-        }))
+        Ok(hits.into_iter().flatten().collect())
     }
 
     /// Every note as far as a declaration can name it, `seen` when `view` holds it.
@@ -986,7 +982,8 @@ impl Index {
             let over = match listed {
                 Some(at) => Some(hits.remove(at)),
                 None => self
-                    .hit(items, by.to_string(), hits[i].score, q)?
+                    .hits(items, &[(by.to_string(), hits[i].score)], q)?
+                    .pop()
                     .map(|h| Hit { added: true, ..h }),
             };
             // The one just placed here is looked at next: it may be overtaken in turn.
@@ -1103,6 +1100,27 @@ mod tests {
                 l.contains("SCAN") && !l.contains("json_each") && !l.contains("notes_declares")
             };
             assert!(plan.lines().find(walked).is_none(), "{plan}");
+        }
+    }
+
+    /// A pool is looked up path by path, whatever the size of the vault, in every view, and no
+    /// note's text is sorted: a sorter that outgrows its memory writes it to a temporary file.
+    #[test]
+    fn a_pool_is_hydrated_by_looking_up_not_scanning() {
+        let data = tempfile::tempdir().unwrap();
+        let idx = empty(&data);
+        for config in [&MINE, &MINE_AND_ROOMS, &SHARED, &SHARED_AND_ROOMS] {
+            let sql = format!("EXPLAIN QUERY PLAN {}", hydrate_select(config.items_table));
+            let mut st = idx.conn.prepare(&sql).unwrap();
+            let plan = st
+                .query_map(["[]"], |r| r.get::<_, String>(3))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let walked = |l: &&str| l.contains("SCAN") && !l.contains("VIRTUAL TABLE");
+            assert!(plan.lines().find(walked).is_none(), "{plan}");
+            assert!(!plan.contains("TEMP B-TREE"), "{plan}");
         }
     }
 
@@ -1371,6 +1389,125 @@ mod tests {
             let idx = filled(&data, notes, per_text, 0);
             let _host = hosted(&data);
             same_in_every_view(&idx);
+        }
+    }
+
+    /// Hydration as it was: one row asked for at a time.
+    fn one_by_one(idx: &Index, items: &str, asked: &[(String, f64)], q: &Query<'_>) -> Vec<Hit> {
+        let mut hits = Vec::new();
+        for (path, score) in asked {
+            let mut st = idx
+                .conn
+                .prepare_cached(&format!(
+                    "SELECT n.note, n.title, n.kind, {}, c.body, n.place, k.first_seen,
+                            k.changed, k.told_said
+                     FROM {items} n JOIN known k ON k.id = n.id
+                     JOIN notes_content c ON c.id = n.id
+                     {}
+                     WHERE n.path = ?1",
+                    sharing::EFFECTIVE,
+                    sharing::join_vault()
+                ))
+                .unwrap();
+            let mut rows = st.query([path]).unwrap();
+            let Some(r) = rows.next().unwrap() else {
+                continue;
+            };
+            let text = |i| r.get::<_, String>(i).unwrap();
+            let maybe = |i| r.get::<_, Option<String>>(i).unwrap();
+            let kind = Kind::parse(&text(2));
+            if q.kinds.is_some_and(|ks| !ks.contains(&kind)) {
+                continue;
+            }
+            hits.push(Hit {
+                note: crate::record_id(r, 0).unwrap(),
+                path: path.clone(),
+                title: text(1),
+                kind,
+                disclosure: Disclosure::parse(&text(3)),
+                place: Place::parse(&text(5)),
+                score: *score,
+                snippet: snippet(&text(4)),
+                body: text(4),
+                changed: maybe(7).map(|d| d.parse().unwrap()),
+                first_seen: text(6).parse().unwrap(),
+                said: recent::said(maybe(8).as_deref(), q.today),
+                overtaken_by: None,
+                older_than: None,
+                added: false,
+            });
+        }
+        hits
+    }
+
+    /// A pool read in one query is, hit for hit, the one read a note at a time: in the pool's
+    /// order, in every view, without what the view or the query's kinds leave out.
+    #[test]
+    fn a_pool_is_hydrated_in_its_order_without_what_the_view_leaves_out() {
+        let data = tempfile::tempdir().unwrap();
+        let idx = empty(&data);
+        idx.conn
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 INSERT INTO meta (key, value) VALUES ('vault', 'v');
+                 INSERT INTO store.vaults VALUES ('v', '/v', NULL, 'Saved', '', 1);",
+            )
+            .unwrap();
+        let mut asked = Vec::new();
+        for i in 0..60u32 {
+            let odd = ["", " \"q\"", " \\b", " é 名 𝒳", " a\u{0}b"][i as usize % 7 % 5];
+            let path = format!("{}n{i:02}{odd}.md", if i % 5 == 0 { "rooms/" } else { "" });
+            let note = format!("00000000-0000-0000-0000-{i:012}");
+            let kind = if i % 4 == 0 { "rule" } else { "knowledge" };
+            let shared = if i % 3 == 0 { "private" } else { "shared" };
+            idx.conn
+                .execute(
+                    "INSERT INTO notes (id, note, path, hash, size, mtime_ns, title, tags, kind,
+                         place, disclosure, text_hash)
+                     VALUES (?1, ?2, ?3, x'00', 0, 0, ?3, '', ?4, 'kept', ?5, x'00')",
+                    params![i + 1, note, path, kind, shared],
+                )
+                .unwrap();
+            idx.conn
+                .execute(
+                    "INSERT INTO notes_content VALUES (?1, ?2, '', ?3)",
+                    params![i + 1, path, format!("body {i}")],
+                )
+                .unwrap();
+            idx.conn
+                .execute(
+                    "INSERT INTO store.notes (id, source, path, size, mtime_ns, file_hash,
+                         words_hash, here, first_seen, changed, said)
+                     VALUES (?1, 1, ?2, 0, 0, x'00', x'00', 1, '2026-01-01', '2026-02-02',
+                         '2026-03-03')",
+                    params![note, path],
+                )
+                .unwrap();
+            asked.push((path, f64::from(i)));
+        }
+        // Not the order of the rows, and a path no note holds.
+        asked.reverse();
+        asked.insert(7, ("gone.md".to_string(), 0.5));
+        let today = jiff::civil::date(2026, 6, 1);
+        let rules = [Kind::Rule];
+        for config in [&MINE, &MINE_AND_ROOMS, &SHARED, &SHARED_AND_ROOMS] {
+            for kinds in [None, Some(&rules[..])] {
+                let q = Query {
+                    text: "",
+                    limit: 10,
+                    kinds,
+                    scope: Scope::Mine,
+                    rerank: false,
+                    include_rooms: false,
+                    today,
+                };
+                let got = idx.hits(config.items_table, &asked, &q).unwrap();
+                let want = one_by_one(&idx, config.items_table, &asked, &q);
+                assert!(!want.is_empty() && want.len() < asked.len());
+                assert_eq!(format!("{got:#?}"), format!("{want:#?}"));
+                let order: Vec<f64> = got.iter().map(|h| h.score).collect();
+                assert!(order.is_sorted_by(|a, b| a > b), "{order:?}");
+            }
         }
     }
 
