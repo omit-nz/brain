@@ -358,7 +358,7 @@ pub fn listen(
         }
     };
     // Asked again at every wake, so a revoke holds on the next one.
-    let mut who = || crate::callers::resolve(data, caller, false);
+    let mut who = || Ok(crate::callers::resolve(data, caller, false));
     room_watch::hear(
         &vault,
         data,

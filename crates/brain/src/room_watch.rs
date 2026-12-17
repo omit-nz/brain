@@ -396,12 +396,12 @@ pub fn watch(
     vault: &Vault,
     data: &Path,
     w: &Watching,
-    who: &mut dyn FnMut() -> Asker,
+    who: &mut dyn FnMut() -> anyhow::Result<Asker>,
     clock: &dyn Clock,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
     room::check_name(w.reader)?;
-    let first = who();
+    let first = who()?;
     let rooms = Rooms::new(vault, data, &first);
     // Every room is checked before any is taken.
     let mut places = Vec::new();
@@ -461,7 +461,7 @@ pub(crate) fn hear(
     vault: &Vault,
     data: &Path,
     follows: &mut dyn FnMut() -> Vec<Follow>,
-    who: &mut dyn FnMut() -> Asker,
+    who: &mut dyn FnMut() -> anyhow::Result<Asker>,
     also: Option<&Path>,
     lost: Lost,
     once: bool,
@@ -591,7 +591,7 @@ pub(crate) fn hear(
         }
         // Who is watching and which rooms that is let into are asked at every wake, not once at
         // the start: a caller revoked, or a floor made stricter, holds from this read on.
-        let asker = who();
+        let asker = who()?;
         let rooms_now = Rooms::new(vault, data, &asker);
         let places: Vec<Option<Place>> = current
             .iter()
@@ -1154,7 +1154,7 @@ mod tests {
             vault,
             data,
             &watching,
-            &mut || Asker::Person,
+            &mut || Ok(Asker::Person),
             &SystemClock,
             &mut OneLine(false),
         )

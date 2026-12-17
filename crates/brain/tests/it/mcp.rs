@@ -2772,11 +2772,21 @@ fn a_reply_says_changed_only_when_it_changed_something() {
     assert!(text.contains("still holds a dash"), "{text}");
 }
 
-/// The line of a `room_join` reply that holds the watch command.
+/// The line of a `room_join` reply that holds the watch command, without the token every one
+/// carries, which is a secret a test has no use to compare.
 fn watch_line(text: &str) -> &str {
-    text.lines()
+    let line = text
+        .lines()
         .find(|l| l.contains(" room watch "))
-        .unwrap_or_else(|| panic!("no watch command in {text}"))
+        .unwrap_or_else(|| panic!("no watch command in {text}"));
+    let (command, token) = line
+        .rsplit_once(" --follow=")
+        .unwrap_or_else(|| panic!("no token in {line}"));
+    assert!(
+        token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{line}"
+    );
+    command
 }
 
 #[test]
@@ -2848,7 +2858,11 @@ fn room_join_gives_a_command_that_runs_for_a_name_led_by_a_dash() {
     let mut m = Mcp::start(&h);
     let (text, err) = m.text("room_join", json!({"as": "-lane"}));
     assert!(!err, "{text}");
-    let line = watch_line(&text).to_string();
+    let line = text
+        .lines()
+        .find(|l| l.contains(" room watch "))
+        .unwrap()
+        .to_string();
     let mut manager = Mcp::start_as(&h, "manager");
     manager.text("room_post", json!({"text": "for the dash"}));
     let out = super::confined(Path::new("sh"), h.user.path())

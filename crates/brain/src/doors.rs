@@ -47,7 +47,6 @@ const VIEW: &str = "Call::index_of -> Index::as_caller: every read goes through 
 const CLI_VIEW: &str = "cli::reader -> Index::as_caller: every read goes through visible_notes";
 const PATH: &str = "callers::Sight: the index's may_see_path for the path it reads";
 const ROW: &str = "activity rows record the asker; readable() and counts for anyone but the person";
-const ROOMS: &str = "task 6: the room resolver and its shadow";
 const ROOM: &str = "room::Rooms::place: the real room only for a caller that meets its floor, else the caller's own shadow";
 const CORRECT: &str = "task 8: a commercial caller's correction is stamped with its tier";
 const SESSIONS: &str = "task 7: sessions follow the floor of their root and folder";
@@ -98,8 +97,16 @@ pub const DOORS: &[Door] = &[
     door(Tool, "hours", "[floors] hours, judged by Asker::meets"),
     door(Tool, "room_post", ROOM),
     door(Tool, "room_new", ROOM),
-    partly(Tool, "room_join", "none yet", ROOMS),
-    partly(Tool, "room_leave", "none yet", ROOMS),
+    door(
+        Tool,
+        "room_join",
+        "room::Rooms::place; the watch token it prints carries the caller that joined, for that room and reader only",
+    ),
+    door(
+        Tool,
+        "room_leave",
+        "watch_token::revoke and push::remove delete only the rows of the caller that asks, and the reply never tells of another's",
+    ),
     door(Tool, "room_read", ROOM),
     door(Tool, "room_list", ROOM),
     door(Command, "search", CLI_VIEW),
@@ -138,8 +145,16 @@ pub const DOORS: &[Door] = &[
         "task 7: a project whose code folder carries a floor is copied under that floor",
     ),
     partly(Command, "transcripts", "none yet", SESSIONS),
-    partly(Command, "room", "none yet", ROOMS),
-    partly(Command, "listen", "none yet", ROOMS),
+    door(
+        Command,
+        "room",
+        "room::Rooms::place for the asker; a watch given --follow is the caller its token names, asked again at every read pass",
+    ),
+    door(
+        Command,
+        "listen",
+        "push::listen hears only the follows its own caller joined, asked again at every read pass",
+    ),
     door(
         Hook,
         "session-start",

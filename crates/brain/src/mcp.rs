@@ -1560,14 +1560,14 @@ impl Server {
                 if hooked {
                     return Ok(format!(
                         "{new}\n\nJoined {name} as {reader} for conversation {id}. New posts arrive automatically during active turns and before turn end via Brain's Antigravity hooks; only when going idle to wait for a future post, run one background task: {} --peek --once{lost}",
-                        watch_command(name, reader, named)?
+                        watch_command(s, name, reader, named)?
                     ));
                 }
                 return Ok(format!(
                     "{new}\n\nJoined {name} as {reader}. Each new post now wakes this session on its own; run no watcher.{lost}"
                 ));
             }
-            let command = watch_command(name, reader, named)?;
+            let command = watch_command(s, name, reader, named)?;
             if s.antigravity() {
                 let how = if !plugin::installed_antigravity() {
                     "Connect Antigravity hooks with `brain connect antigravity` (and keep the brain plugin enabled) to receive posts automatically during turns, or run in the background when going idle"
@@ -1606,7 +1606,10 @@ impl Server {
                 Some(id) => crate::push::remove(&s.data, &id, name, reader, s.caller.as_deref())?,
                 None => false,
             };
-            Ok(if left {
+            // The watch tokens this caller minted for it, and no other caller's, however alike the
+            // room and the name: a reply that says nothing of what another caller holds.
+            let revoked = crate::watch_token::revoke(&s.data, s.caller.as_deref(), name, reader)?;
+            Ok(if left || revoked > 0 {
                 format!("Left {name}.")
             } else {
                 format!("This session was not following {name}.")
@@ -2157,13 +2160,15 @@ fn newer_message(e: &anyhow::Error) -> Option<String> {
 }
 
 /// The command that hears a room in the background, as this server would run it.
-fn watch_command(name: &str, reader: &str, named: bool) -> anyhow::Result<String> {
+fn watch_command(s: &Call<'_>, name: &str, reader: &str, named: bool) -> anyhow::Result<String> {
+    let token =
+        crate::watch_token::mint(&s.data, s.caller.as_deref(), name, reader, s.clock.now())?;
     let exe = undeleted(std::env::current_exe()?);
     let home = std::env::var_os("BRAIN_HOME")
         .map(|h| format!("BRAIN_HOME={} ", quote(&h.to_string_lossy())))
         .unwrap_or_default();
     Ok(format!(
-        "{home}{} room watch --room={} --as={}{}",
+        "{home}{} room watch --room={} --as={}{} --follow={token}",
         quote(&exe.to_string_lossy()),
         quote(name),
         quote(reader),

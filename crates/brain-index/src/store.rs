@@ -118,6 +118,10 @@ pub const MIGRATIONS: &db::Migrations = &db::Migrations {
             "0005_floors_callers_stamps",
             include_str!("../migrations/store/0005_floors_callers_stamps.sql"),
         ),
+        (
+            "0006_watch_tokens",
+            include_str!("../migrations/store/0006_watch_tokens.sql"),
+        ),
     ],
 };
 

@@ -29,6 +29,7 @@ mod sharing;
 pub mod store;
 pub mod upgrade;
 pub mod vaults;
+mod watch_tokens;
 
 use std::collections::BTreeMap;
 use std::fmt;

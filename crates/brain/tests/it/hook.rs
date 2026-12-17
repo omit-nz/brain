@@ -320,6 +320,11 @@ fn room_join_asks_for_a_live_conversation_and_a_plugin_that_is_on() {
         said.contains("Connect Antigravity hooks with `brain connect antigravity`"),
         "{said}"
     );
+    // Every branch that prints a command prints it with the token the watch is let in by.
+    assert!(
+        said.contains(" room watch ") && said.contains(" --follow="),
+        "{said}"
+    );
     plugin_on(&h);
     // A prose slug, no session and a conversation no hook has touched are no conversation.
     for session in [
@@ -332,6 +337,7 @@ fn room_join_asks_for_a_live_conversation_and_a_plugin_that_is_on() {
             said.contains("Pass session (your Conversation ID) to room_join"),
             "{said}"
         );
+        assert!(said.contains(" --follow="), "{said}");
     }
     assert_eq!(push_files(&h), ["conv-a.live"]);
     // A conversation whose last step was three hours ago is not live.
@@ -351,6 +357,10 @@ fn room_join_asks_for_a_live_conversation_and_a_plugin_that_is_on() {
         said.contains(
             "Joined squads as agent-a for conversation conv-a. New posts arrive automatically"
         ),
+        "{said}"
+    );
+    assert!(
+        said.contains(" --peek --once") && said.contains(" --follow="),
         "{said}"
     );
     assert!(h.home.path().join("data/push/conv-a.json").is_file());
@@ -397,11 +407,18 @@ fn room_leave_follows_a_conversation_whose_plugin_went_off_and_makes_no_file_for
             json!({"room": "squads", "as": "agent-a", "session": slug}),
         )
         .0;
-    assert_eq!(said, "This session was not following squads.");
+    // The join minted a watch token for this caller, and a leave takes it whatever session it
+    // names; the follow of conv-a is another thing, which a slug does not reach.
+    assert_eq!(said, "Left squads.");
     assert!(
         push_files(&h).iter().all(|f| !f.contains("acme")),
         "{:?}",
         push_files(&h)
+    );
+    assert!(
+        fs::read_to_string(h.home.path().join("data/push/conv-a.json"))
+            .unwrap()
+            .contains("squads")
     );
     fs::write(
         h.user.path().join(".gemini/config/config.json"),

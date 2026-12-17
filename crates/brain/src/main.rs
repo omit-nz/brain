@@ -41,6 +41,7 @@ mod share;
 mod slips;
 mod tutorial;
 mod usage;
+mod watch_token;
 
 use std::process::ExitCode;
 

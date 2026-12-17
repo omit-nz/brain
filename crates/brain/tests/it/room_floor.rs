@@ -38,14 +38,12 @@ fn matter() -> Home {
 
 /// Floors `rooms/<room>` at `commercial`, as the person does at a terminal.
 fn floor_room(h: &Home, room: &str) {
+    floor_room_at(h, room, "commercial");
+}
+
+fn floor_room_at(h: &Home, room: &str, tier: &str) {
     let mut set = h.command();
-    set.args([
-        "floor",
-        "set",
-        &format!("rooms/{room}"),
-        "--min-tier",
-        "commercial",
-    ]);
+    set.args(["floor", "set", &format!("rooms/{room}"), "--min-tier", tier]);
     let out = typed(set, &format!("yes rooms/{room}\n"));
     assert!(out.status.success(), "{}", said(&out));
 }
@@ -987,4 +985,548 @@ fn a_damaged_post_in_a_shadow_is_named_by_the_room_and_never_by_the_shadow() {
         "{read}"
     );
     assert!(!read.contains(".held"), "{read}");
+}
+
+/// The token a `room_join` reply's command carries.
+fn token_in(reply: &str) -> String {
+    reply
+        .split("--follow=")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no --follow in {reply}"))
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+/// `brain room watch` as a Monitor runs it, with `extra` after the room and the reader.
+fn watch_args<'a>(room: &'a str, reader: &'a str, extra: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec!["room", "watch", "--room", room, "--as", reader];
+    args.extend_from_slice(extra);
+    args
+}
+
+/// A watch left running: what it prints, line by line, and what it says on stderr.
+struct Watching {
+    child: std::process::Child,
+    lines: std::sync::mpsc::Receiver<String>,
+    said: std::sync::Arc<std::sync::Mutex<String>>,
+}
+
+impl Watching {
+    fn start(h: &Home, args: &[&str]) -> Watching {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+        let mut child = h
+            .command()
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (tx, lines) = std::sync::mpsc::channel();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        std::thread::spawn(move || {
+            for l in out.lines().map_while(Result::ok) {
+                if tx.send(l).is_err() {
+                    break;
+                }
+            }
+        });
+        let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let (err, sink) = (BufReader::new(child.stderr.take().unwrap()), said.clone());
+        std::thread::spawn(move || {
+            for l in err.lines().map_while(Result::ok) {
+                let mut s = sink.lock().unwrap();
+                s.push_str(&l);
+                s.push('\n');
+            }
+        });
+        let w = Watching { child, lines, said };
+        w.until_said("watching");
+        w
+    }
+
+    fn until_said(&self, what: &str) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !self.said().contains(what) {
+            assert!(
+                std::time::Instant::now() < end,
+                "never said {what}: {}",
+                self.said()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    fn said(&self) -> String {
+        self.said.lock().unwrap().clone()
+    }
+
+    /// Whether a line holding `text` is printed within `secs`.
+    fn hears(&self, text: &str, secs: u64) -> bool {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        while let Some(left) = end.checked_duration_since(std::time::Instant::now()) {
+            match self.lines.recv_timeout(left) {
+                Ok(l) if l.contains(text) => return true,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+
+    fn next(&self, secs: u64) -> Option<String> {
+        self.lines
+            .recv_timeout(std::time::Duration::from_secs(secs))
+            .ok()
+    }
+
+    /// Whether it ended within `secs`.
+    fn ended(&mut self, secs: u64) -> bool {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        while std::time::Instant::now() < end {
+            if self.child.try_wait().unwrap().is_some() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        false
+    }
+}
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// What a watch run to its end printed and said, and whether it succeeded.
+fn watch_out(h: &Home, args: &[&str]) -> (bool, String, String) {
+    let out = h.brain().args(args).write_stdin("").output().unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn a_commercial_caller_on_the_unhooked_path_watches_its_real_room_through_the_token() {
+    let h = matter();
+    let (_id, mut com) = commercial(&h);
+    let (joined, _) = com.text("room_join", json!({"room": FLOORED, "as": "ana"}));
+    assert!(joined.contains(MATTER), "{joined}");
+    let token = token_in(&joined);
+    // The token is never printed apart from the command it is in.
+    assert!(!joined.contains("--caller"), "{joined}");
+    h.run(&[
+        "room",
+        "post",
+        "Second quokkamatter line.",
+        "--room",
+        FLOORED,
+        "--as",
+        "riley-lane",
+    ]);
+    let follow = format!("--follow={token}");
+    let (ok, said, err) = watch_out(
+        &h,
+        &watch_args(FLOORED, "ana", &[&follow, "--once", "--peek"]),
+    );
+    assert!(
+        ok && said.contains("Second quokkamatter line."),
+        "{said} {err}"
+    );
+    // Without it the same watch is no one in particular, and `--as` picks no one: it is given the
+    // shadow, which holds nothing, and never the real room.
+    let bare = Watching::start(&h, &watch_args(FLOORED, "ana", &["--peek"]));
+    assert!(bare.next(3).is_none(), "{:?}", bare.said());
+}
+
+#[test]
+fn a_follow_token_used_with_another_room_or_reader_is_refused() {
+    let h = matter();
+    let (_id, mut com) = commercial(&h);
+    let (joined, _) = com.text("room_join", json!({"room": FLOORED, "as": "ana"}));
+    let follow = format!("--follow={}", token_in(&joined));
+    for args in [
+        watch_args("lane-ana", "ana", &[&follow, "--once", "--peek"]),
+        watch_args(FLOORED, "bo", &[&follow, "--once", "--peek"]),
+        watch_args(
+            FLOORED,
+            "ana",
+            &[&follow, "--room", "lane-ana", "--once", "--peek"],
+        ),
+    ] {
+        let (ok, said, err) = watch_out(&h, &args);
+        assert!(!ok && said.is_empty(), "{args:?}: {said}");
+        assert!(
+            err.contains("not for that room and reader"),
+            "{args:?}: {err}"
+        );
+        assert!(!err.contains(MATTER), "{err}");
+    }
+}
+
+#[test]
+fn an_unknown_expired_mismatched_or_revoked_follow_token_watches_nothing_and_says_so_on_stderr() {
+    let h = matter();
+    let (id, mut com) = commercial(&h);
+    let (joined, _) = com.text("room_join", json!({"room": FLOORED, "as": "ana"}));
+    let token = token_in(&joined);
+    let (joined, _) = com.text("room_join", json!({"room": FLOORED, "as": "ana"}));
+    let lapsing = format!("--follow={}", token_in(&joined));
+    h.run(&[
+        "room",
+        "post",
+        "Another quokkamatter line.",
+        "--room",
+        FLOORED,
+        "--as",
+        "riley-lane",
+    ]);
+    let follow = format!("--follow={token}");
+    let unknown = "--follow=00112233445566778899aabbccddeeff";
+    let attempts = [
+        ("unknown", None, "ana", unknown, "unknown or has expired"),
+        (
+            "mismatched",
+            None,
+            "bo",
+            follow.as_str(),
+            "not for that room and reader",
+        ),
+        // A day and more after the join, with no read between.
+        (
+            "expired",
+            Some("2027-01-20T00:00:00Z"),
+            "ana",
+            lapsing.as_str(),
+            "unknown or has expired",
+        ),
+    ];
+    for (what, now, reader, flag, says) in attempts {
+        let mut args = Vec::new();
+        if let Some(now) = now {
+            args.extend(["--now", now]);
+        }
+        args.extend(watch_args(FLOORED, reader, &[flag, "--once", "--peek"]));
+        let (ok, said, err) = watch_out(&h, &args);
+        assert!(!ok && said.is_empty(), "{what}: {said}");
+        assert!(err.contains(says), "{what}: {err}");
+        assert!(!err.contains(MATTER), "{what}: {err}");
+    }
+    // Good, until its caller is revoked.
+    let (ok, said, _) = watch_out(
+        &h,
+        &watch_args(FLOORED, "ana", &[&follow, "--once", "--peek"]),
+    );
+    assert!(ok && said.contains("Another quokkamatter line."), "{said}");
+    let out = h
+        .brain()
+        .args(["callers", "revoke", &super::callers::digest(&id)])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", said_of(&out));
+    let (ok, said, err) = watch_out(
+        &h,
+        &watch_args(FLOORED, "ana", &[&follow, "--once", "--peek"]),
+    );
+    assert!(!ok && said.is_empty(), "{said}");
+    assert!(err.contains("no longer connected"), "{err}");
+}
+
+fn said_of(out: &Output) -> String {
+    said(out)
+}
+
+#[test]
+fn room_leave_by_a_consumer_leaves_a_commercial_callers_token_and_answers_the_same_whether_or_not_it_existed()
+ {
+    let h = matter();
+    let (_, mut com) = commercial(&h);
+    let (_, mut low) = consumer(&h);
+    let (joined, _) = com.text("room_join", json!({"room": FLOORED, "as": "ana"}));
+    let follow = format!("--follow={}", token_in(&joined));
+    let leave = |m: &mut Mcp| {
+        m.text("room_leave", json!({"room": FLOORED, "as": "ana"}))
+            .0
+    };
+    let with_a_token = leave(&mut low);
+    assert!(with_a_token.contains("not following"), "{with_a_token}");
+    h.run(&[
+        "room",
+        "post",
+        "Third quokkamatter line.",
+        "--room",
+        FLOORED,
+        "--as",
+        "riley-lane",
+    ]);
+    let (ok, said, err) = watch_out(
+        &h,
+        &watch_args(FLOORED, "ana", &[&follow, "--once", "--peek"]),
+    );
+    assert!(
+        ok && said.contains("Third quokkamatter line."),
+        "{said} {err}"
+    );
+    // The caller that joined leaves, and the token goes with the follow.
+    assert_eq!(leave(&mut com), format!("Left {FLOORED}."));
+    let (ok, said, err) = watch_out(
+        &h,
+        &watch_args(FLOORED, "ana", &[&follow, "--once", "--peek"]),
+    );
+    assert!(
+        !ok && said.is_empty() && err.contains("unknown or has expired"),
+        "{said} {err}"
+    );
+    assert_eq!(leave(&mut low), with_a_token);
+    assert!(leave(&mut com).contains("not following"));
+}
+
+#[test]
+fn room_leave_by_a_session_id_removes_only_the_follow_the_caller_joined() {
+    let h = matter();
+    let (low_id, _) = consumer(&h);
+    let com_id = seat(&h, "commercial", config_folder("room-com-leave").path());
+    follow(&h, "conv-a", "ana", &com_id);
+    let as_agy = |id: &str| Mcp::through(&h, "antigravity", &[], &["--caller", id]);
+    let leave = |m: &mut Mcp| {
+        m.text(
+            "room_leave",
+            json!({"room": FLOORED, "as": "ana", "session": "conv-a"}),
+        )
+        .0
+    };
+    let held = || fs::read_to_string(h.home.path().join("data/push/conv-a.json")).unwrap();
+    let told = leave(&mut as_agy(&low_id));
+    assert!(
+        told.contains("not following") && held().contains(&com_id),
+        "{told} {}",
+        held()
+    );
+    // The same words, the follow there or not.
+    assert_eq!(
+        told,
+        leave(&mut as_agy(&seat(
+            &h,
+            "consumer",
+            config_folder("room-con2").path()
+        )))
+    );
+    assert_eq!(leave(&mut as_agy(&com_id)), format!("Left {FLOORED}."));
+    assert!(!held().contains(&com_id), "{}", held());
+}
+
+#[test]
+fn a_token_idle_for_24_hours_expires_and_each_read_pass_slides_it() {
+    let h = matter();
+    let id = seat(&h, "commercial", config_folder("room-com-slide").path());
+    let join = |reader: &str| {
+        let mut m = Mcp::spawn(&h, &[], &["--now", "2026-12-17T08:00:00Z", "--caller", &id]);
+        token_in(
+            &m.text("room_join", json!({"room": FLOORED, "as": reader}))
+                .0,
+        )
+    };
+    let (read, idle) = (join("ana"), join("bo"));
+    h.run(&[
+        "room",
+        "post",
+        "Fourth quokkamatter line.",
+        "--room",
+        FLOORED,
+        "--as",
+        "riley-lane",
+    ]);
+    let at = |now: &str, reader: &str, token: &str| {
+        let follow = format!("--follow={token}");
+        let mut args = vec!["--now", now];
+        args.extend(watch_args(FLOORED, reader, &[&follow, "--once", "--peek"]));
+        watch_out(&h, &args)
+    };
+    // Each read starts the day again: 23, 46 and 69 hours on from the join all hold.
+    for now in [
+        "2026-12-18T07:00:00Z",
+        "2026-12-19T06:00:00Z",
+        "2026-12-20T05:00:00Z",
+    ] {
+        let (ok, said, err) = at(now, "ana", &read);
+        assert!(
+            ok && said.contains("Fourth quokkamatter line."),
+            "{now}: {said} {err}"
+        );
+    }
+    // The one never read has idled a day and more.
+    let (ok, said, err) = at("2026-12-18T09:00:00Z", "bo", &idle);
+    assert!(
+        !ok && said.is_empty() && err.contains("unknown or has expired"),
+        "{said} {err}"
+    );
+}
+
+#[test]
+fn two_callers_joining_one_floored_room_keep_separate_reader_files() {
+    use super::listen::Listener;
+    let h = matter();
+    let (low_id, mut poster) = consumer(&h);
+    let com_id = seat(&h, "commercial", config_folder("room-com-two").path());
+    poster.text(
+        "room_post",
+        json!({"room": FLOORED, "as": "pat", "text": "Opening the shadow."}),
+    );
+    let _low_ear = Listener::start_as(&h, "s-low", &low_id);
+    let _com_ear = Listener::start_as(&h, "s-com", &com_id);
+    let join = |session: &str, id: &str| {
+        let mut m = Mcp::spawn(
+            &h,
+            &[("CLAUDE_CODE_SESSION_ID", session)],
+            &["--caller", id, "--as", "lane"],
+        );
+        m.text("room_join", json!({"room": FLOORED})).0
+    };
+    let low = join("s-low", &low_id);
+    let com = join("s-com", &com_id);
+    for said in [&low, &com] {
+        assert!(
+            said.contains("Each new post now wakes this session"),
+            "{said}"
+        );
+        assert!(!said.contains("no longer hears it"), "{said}");
+    }
+    let marks = |key: &str| {
+        h.home
+            .path()
+            .join("data/room-readers")
+            .join(format!("{}.watch", reader_name(key, "lane")))
+    };
+    let shadow = shadow_key(&h, FLOORED);
+    assert_eq!(fs::read_to_string(marks(FLOORED)).unwrap(), "session:s-com");
+    assert_eq!(fs::read_to_string(marks(&shadow)).unwrap(), "session:s-low");
+}
+
+/// Whether the listener gives a line holding `text` within `secs`.
+fn listener_hears(l: &super::listen::Listener, text: &str, secs: u64) -> bool {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while let Some(left) = end.checked_duration_since(std::time::Instant::now()) {
+        match l.next(left) {
+            Some(line) if line.contains(text) => return true,
+            Some(_) => {}
+            None => return false,
+        }
+    }
+    false
+}
+
+fn revoke(h: &Home, id: &str) {
+    let out = h
+        .brain()
+        .args(["callers", "revoke", &super::callers::digest(id)])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+}
+
+#[test]
+fn a_running_watch_and_listen_stop_at_the_next_wake_after_revocation_or_a_tighter_floor() {
+    use super::listen::Listener;
+    let person_says = |h: &Home, text: &str| {
+        h.run(&[
+            "room",
+            "post",
+            text,
+            "--room",
+            FLOORED,
+            "--as",
+            "riley-lane",
+        ]);
+    };
+    // A watch that carries a token: a revoke ends it, and it prints nothing more.
+    let h = matter();
+    let (id, mut com) = commercial(&h);
+    let (joined, _) = com.text("room_join", json!({"room": FLOORED, "as": "ana"}));
+    let token = format!("--follow={}", token_in(&joined));
+    let mut watch = Watching::start(&h, &watch_args(FLOORED, "ana", &[&token, "--peek"]));
+    person_says(&h, "Said while connected.");
+    assert!(watch.hears("Said while connected.", 20));
+    revoke(&h, &id);
+    person_says(&h, "Said after the revoke.");
+    assert!(watch.ended(20), "the watch went on");
+    assert!(!watch.hears("after the revoke", 1));
+    assert!(
+        watch.said().contains("no longer connected"),
+        "{}",
+        watch.said()
+    );
+
+    // A watch of a caller named by flag is the shadow's once its floor is tighter, and says so.
+    let h = matter();
+    let (com_id, _) = commercial(&h);
+    let flagged = [
+        "--caller", &com_id, "room", "watch", "--room", FLOORED, "--as", "ana",
+    ];
+    let watch = Watching::start(&h, &flagged);
+    person_says(&h, "Said under the old floor.");
+    assert!(watch.hears("Said under the old floor.", 20));
+    floor_room_at(&h, FLOORED, "owner");
+    person_says(&h, "Said under the new floor.");
+    assert!(
+        !watch.hears("Said under the new floor.", 3),
+        "{}",
+        watch.said()
+    );
+    assert!(
+        watch.said().contains("is not open to this reader any more"),
+        "{}",
+        watch.said()
+    );
+
+    // A listener of a followed room: a revoke and a tighter floor each end what it hears.
+    for tighter in [false, true] {
+        let h = matter();
+        let (id, _) = commercial(&h);
+        follow(&h, "s-com", "ana", &id);
+        hold(&h, FLOORED, "ana", "s-com");
+        let heard = Listener::start_as(&h, "s-com", &id);
+        person_says(&h, "Said while it could hear.");
+        assert!(listener_hears(&heard, "Said while it could hear.", 20));
+        if tighter {
+            floor_room_at(&h, FLOORED, "owner");
+        } else {
+            revoke(&h, &id);
+        }
+        person_says(&h, "Said once it could not.");
+        assert!(
+            !listener_hears(&heard, "Said once it could not.", 3),
+            "tighter {tighter}"
+        );
+    }
+}
+
+#[test]
+fn a_caller_brain_could_not_place_watches_as_no_one_through_its_token() {
+    let h = matter();
+    let mut nobody = Mcp::spawn(&h, &[], &[]);
+    let (joined, _) = nobody.text("room_join", json!({"room": FLOORED, "as": "ana"}));
+    assert!(!joined.contains(MATTER), "{joined}");
+    let follow = format!("--follow={}", token_in(&joined));
+    h.run(&[
+        "room",
+        "post",
+        "Fifth quokkamatter line.",
+        "--room",
+        FLOORED,
+        "--as",
+        "riley-lane",
+    ]);
+    // The token names no caller, so the watch is the shadow's, which holds nothing of the room.
+    let watch = Watching::start(&h, &watch_args(FLOORED, "ana", &[&follow, "--peek"]));
+    assert!(!watch.hears("quokkamatter", 3), "{}", watch.said());
+    // Leaving as the same unplaced caller takes the token with it.
+    let (left, _) = nobody.text("room_leave", json!({"room": FLOORED, "as": "ana"}));
+    assert_eq!(left, format!("Left {FLOORED}."));
 }

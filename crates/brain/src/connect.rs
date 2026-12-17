@@ -803,6 +803,21 @@ mod tests {
     }
 
     #[test]
+    fn a_reconnect_replaces_an_unpinned_codex_hook_entry() {
+        let id = "c".repeat(32);
+        let start = hook_command("/opt/brain", "session-start", false, None);
+        let unpinned = hook_command("/opt/brain", "prompt", false, None);
+        let pinned_start = hook_command("/opt/brain", "session-start", false, Some(&id));
+        let pinned = hook_command("/opt/brain", "prompt", false, Some(&id));
+        let before = merge_codex_hooks(None, &start, &unpinned).unwrap();
+        let after = merge_codex_hooks(Some(&before), &pinned_start, &pinned).unwrap();
+        // Both points were replaced, not added to: no entry is left that runs with no caller.
+        assert_eq!(after.matches("hook --door codex").count(), 2, "{after}");
+        assert_eq!(after.matches("--caller").count(), 2, "{after}");
+        assert!(!after.contains("codex prompt") && !after.contains("codex session-start"));
+    }
+
+    #[test]
     fn the_older_windows_form_is_replaced_by_the_new_one_and_the_persons_hook_stays() {
         let old = r#"{"hooks": {"UserPromptSubmit": [
             {"hooks": [{"type": "command", "command": "\"C:\\old place\\brain.exe\" hook --door codex prompt"}]},

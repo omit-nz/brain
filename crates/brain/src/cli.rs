@@ -468,6 +468,10 @@ enum RoomAction {
         /// with a missing or unknown kind is an ask. With none given, every post is heard.
         #[arg(long, value_enum)]
         kind: Vec<room::Kind>,
+        /// The token `room_join` printed with this command: it names the caller that joined, for
+        /// this room and reader only. Without it the watch is whoever `--caller` names.
+        #[arg(long, value_name = "TOKEN")]
+        follow: Option<String>,
     },
 }
 
@@ -1759,15 +1763,31 @@ fn room_cmd(
             peek,
             ignore,
             kind,
+            follow,
         } => {
+            let reader = reader.unwrap_or(config.me);
             let watching = crate::room_watch::Watching {
                 rooms: &rooms,
-                reader: &reader.unwrap_or(config.me),
+                reader: &reader,
                 named,
                 once,
                 peek,
                 ignore: &ignore,
                 kinds: &kind,
+            };
+            let mut by_token;
+            let mut by_flag;
+            let who: &mut dyn FnMut() -> anyhow::Result<Asker> = match &follow {
+                Some(token) => {
+                    by_token = || {
+                        crate::watch_token::asker(&dirs.data, token, &rooms, &reader, clock.now())
+                    };
+                    &mut by_token
+                }
+                None => {
+                    by_flag = || Ok(who());
+                    &mut by_flag
+                }
             };
             crate::room_watch::watch(
                 &vault,

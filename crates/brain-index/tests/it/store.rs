@@ -373,6 +373,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("store", "0003_people"),
             ("store", "0004_narrow_indexes"),
             ("store", "0005_floors_callers_stamps"),
+            ("store", "0006_watch_tokens"),
         ])
     );
     assert_eq!(
@@ -418,6 +419,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             "stamps",
             "supersessions",
             "vaults",
+            "watch_tokens",
         ]
     );
     assert_eq!(triggers, Vec::<String>::new());
@@ -3996,4 +3998,119 @@ fn the_due_indexes_leave_the_stores_schema_for_a_release_that_has_it_as_it_was()
     // A second start builds nothing again.
     brain_index::upgrade::ready(f.data.path(), &f.vault(), crate::now()).unwrap();
     assert_eq!(index_names(&f), ["notes_review", "notes_said"]);
+}
+
+const IDLE: i64 = 24 * 3600;
+
+/// A store made the way setup makes one: the vault pass is what makes it.
+fn made_store(f: &Fixture) -> Store {
+    f.put("a.md", "a note\n");
+    pass(f);
+    Store::open(f.data.path()).unwrap()
+}
+
+#[test]
+fn a_watch_token_names_its_caller_room_and_reader_until_it_is_idle_a_day() {
+    let f = Fixture::new();
+    let store = made_store(&f);
+    store
+        .add_watch_token("h1", Some("c1"), "matter-x", "ana", 1_000, IDLE)
+        .unwrap();
+    let row = store
+        .touch_watch_token("h1", 1_000 + IDLE - 1, IDLE)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            row.caller.as_deref(),
+            row.room.as_str(),
+            row.reader.as_str()
+        ),
+        (Some("c1"), "matter-x", "ana")
+    );
+    // Reading slid it: a day on from the read, not from the join.
+    assert!(
+        store
+            .touch_watch_token("h1", 1_000 + 2 * IDLE - 2, IDLE)
+            .unwrap()
+            .is_some()
+    );
+    // A day with no read, and it is gone, for this read and every later one.
+    assert!(
+        store
+            .touch_watch_token("h1", 1_000 + 3 * IDLE, IDLE)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .touch_watch_token("h1", 1_000 + 2 * IDLE - 2, IDLE)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .touch_watch_token("nothing", 1_000, IDLE)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_caller_deletes_only_its_own_tokens_and_none_matches_only_none() {
+    let f = Fixture::new();
+    let store = made_store(&f);
+    for (hash, caller) in [("h-c1", Some("c1")), ("h-c2", Some("c2")), ("h-none", None)] {
+        store
+            .add_watch_token(hash, caller, "matter-x", "ana", 0, IDLE)
+            .unwrap();
+    }
+    store
+        .add_watch_token("h-other", Some("c1"), "matter-x", "bo", 0, IDLE)
+        .unwrap();
+    store
+        .add_watch_token("h-room", Some("c1"), "lane-ana", "ana", 0, IDLE)
+        .unwrap();
+    assert_eq!(
+        store
+            .delete_watch_tokens(Some("c3"), "matter-x", "ana")
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store.delete_watch_tokens(None, "matter-x", "ana").unwrap(),
+        1
+    );
+    assert_eq!(
+        store.delete_watch_tokens(None, "matter-x", "ana").unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .delete_watch_tokens(Some("c1"), "matter-x", "ana")
+            .unwrap(),
+        1
+    );
+    let alive = |hash: &str| store.touch_watch_token(hash, 1, IDLE).unwrap().is_some();
+    assert!(alive("h-c2") && alive("h-other") && alive("h-room"));
+    assert!(!alive("h-c1") && !alive("h-none"));
+}
+
+#[test]
+fn an_expired_token_is_dropped_when_another_is_added() {
+    let f = Fixture::new();
+    let store = made_store(&f);
+    store
+        .add_watch_token("old", Some("c1"), "matter-x", "ana", 0, IDLE)
+        .unwrap();
+    store
+        .add_watch_token("new", Some("c1"), "matter-x", "ana", 3 * IDLE, IDLE)
+        .unwrap();
+    // Gone from the table, not only unreadable: a token's hash outlives it nowhere.
+    assert_eq!(
+        store
+            .delete_watch_tokens(Some("c1"), "matter-x", "ana")
+            .unwrap(),
+        1
+    );
 }
