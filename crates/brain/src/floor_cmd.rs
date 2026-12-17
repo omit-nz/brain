@@ -1,5 +1,5 @@
-//! `brain floor set` and `brain floor accept`: the only ways a folder's floor is written or
-//! accepted, and what `brain status` says where the two have come apart. Both commands ask the
+//! `brain floor set` and `brain floor accept`: the only ways a folder's floor is written,
+//! accepted or forgotten, and what `brain status` says where the two have come apart. Both commands ask the
 //! person at a terminal, who types `yes` and the folder, and neither is an MCP tool: a model that
 //! can write a vault file can write a floor file, and a file alone never opens a folder. What is
 //! recorded is the floor that was on the screen, never a file read again after the answer.
@@ -97,21 +97,61 @@ fn summary(floor: &Floor) -> String {
 }
 
 /// What the person is shown before they answer: the folder, what they accepted for it before, and
-/// the floor a yes records.
-fn describe(rel: &str, accepted: Option<&Floor>, floor: &Floor) -> String {
+/// the floor a yes records, none for a folder that is gone.
+fn describe(rel: &str, accepted: Option<&Floor>, floor: Option<&Floor>) -> String {
     let any = |names: &Option<Vec<String>>| names.as_deref().map_or("any".to_string(), list);
-    format!(
-        "Folder:    {}\nAccepted:  {}\nFloor:     {}\nProviders: {}\nPeople:    {}",
-        if rel.is_empty() {
-            "(all your notes)"
-        } else {
-            rel
+    let folder = if rel.is_empty() {
+        "(all your notes)"
+    } else {
+        rel
+    };
+    let before = accepted.map_or("none yet".to_string(), summary);
+    let after = floor.map_or(
+        "none: the folder is gone, and a yes forgets what you accepted for it".to_string(),
+        |floor| {
+            format!(
+                "{}\nProviders: {}\nPeople:    {}",
+                floor.tier.map_or("open", Tier::as_str),
+                any(&floor.providers),
+                any(&floor.people),
+            )
         },
-        accepted.map_or("none yet".to_string(), summary),
-        floor.tier.map_or("open", Tier::as_str),
-        any(&floor.providers),
-        any(&floor.people),
-    )
+    );
+    format!("Folder:    {folder}\nAccepted:  {before}\nFloor:     {after}")
+}
+
+/// The folder `asked` names, where it is gone and a floor accepted for it is still held.
+fn gone(index: &Index, vault: &Vault, asked: &str) -> anyhow::Result<Option<String>> {
+    let given = Path::new(asked);
+    let asked = normalise(given.strip_prefix(&vault.root).unwrap_or(given));
+    Ok(index
+        .floor_drift()?
+        .into_iter()
+        .find(|(f, how)| *how == Drift::Gone && normalise(Path::new(f)) == asked)
+        .map(|(f, _)| f))
+}
+
+/// `brain floor accept` of a folder that is gone: on a typed yes, its floor is forgotten.
+fn forget(
+    index: &Index,
+    rel: &str,
+    terminal: bool,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
+    // The name is the store's, from a folder a tool may have made, so it is never a line.
+    let name = rel.replace(char::is_control, " ");
+    let accepted = index.accepted_floor(rel)?;
+    callers::confirm(
+        terminal,
+        input,
+        out,
+        &describe(&name, accepted.as_ref(), None),
+        label(&name),
+    )?;
+    index.forget_floor(rel)?;
+    writeln!(out, "the floor of {} is forgotten.", label(&name))?;
+    Ok(())
 }
 
 /// Every name in a floor's lists is a plain word: the prompt prints them, and a line break in one
@@ -192,9 +232,21 @@ pub fn set(
         id: floor::read(&vault.root.join(&rel)).id,
     };
     plain_words(&wanted)?;
+    // The id this folder's floor was known by, which a copy of the folder holds too.
+    let known = Floor {
+        id: wanted
+            .id
+            .clone()
+            .or_else(|| accepted.as_ref().and_then(|a| a.id.clone())),
+        ..wanted.clone()
+    };
+    if let Some(id) = &known.id {
+        index.see_copies(&vault, id)?;
+    }
+    let copies = index.held_elsewhere(&rel, &known)?;
     // The file's id stays, unless it has none or writing its record here would change the floor
     // of another folder that holds it.
-    if wanted.id.is_none() || !index.held_elsewhere(&rel, &wanted)?.is_empty() {
+    if wanted.id.is_none() || !copies.is_empty() {
         wanted.id = Some(uuid::Uuid::now_v7().to_string());
     }
     let text = file_text(&wanted)?;
@@ -202,7 +254,7 @@ pub fn set(
         terminal,
         input,
         out,
-        &describe(&rel, accepted.as_ref(), &wanted),
+        &describe(&rel, accepted.as_ref(), Some(&wanted)),
         label(&rel),
     )?;
     let file = Path::new(&rel).join(FILE);
@@ -212,10 +264,22 @@ pub fn set(
     if !tighter(&index, &rel, &wanted, out)? {
         writeln!(out, "{} is now {}.", label(&rel), summary(&wanted))?;
     }
+    if !copies.is_empty() {
+        let names: Vec<String> = copies
+            .iter()
+            .map(|c| label(c).replace(char::is_control, " "))
+            .collect();
+        writeln!(
+            out,
+            "copies of its floor file keep the floor they had: {}; `brain floor set <folder>` changes each.",
+            names.join(", ")
+        )?;
+    }
     Ok(())
 }
 
-/// `brain floor accept <folder>`: keeps the floor the folder's file holds, as it stands.
+/// `brain floor accept <folder>`: keeps the floor the folder's file holds, as it stands; for a
+/// folder that is gone, forgets the one accepted for it.
 pub fn accept(
     dirs: &Dirs,
     folder: &str,
@@ -225,11 +289,17 @@ pub fn accept(
 ) -> anyhow::Result<()> {
     callers::need_terminal(terminal)?;
     let (vault, index) = kept(dirs)?;
+    if let Some(rel) = gone(&index, &vault, folder)? {
+        return forget(&index, &rel, terminal, input, out);
+    }
     let rel = relative(&vault, folder)?;
     let file = vault.root.join(&rel).join(FILE);
     anyhow::ensure!(!is_link(&file), "the floor file there is a link");
     let shown = index.floor_file(&vault, &rel)?;
     plain_words(&shown)?;
+    if let Some(id) = &shown.id {
+        index.see_copies(&vault, id)?;
+    }
     let accepted = index.accepted_floor(&rel)?;
     // Refused before the person is asked, not after.
     index.refuse_shared_id(&rel, &shown)?;
@@ -237,7 +307,7 @@ pub fn accept(
         terminal,
         input,
         out,
-        &describe(&rel, accepted.as_ref(), &shown),
+        &describe(&rel, accepted.as_ref(), Some(&shown)),
         label(&rel),
     )?;
     index.accept_floor(&vault, &rel, &shown)?;
@@ -272,19 +342,27 @@ pub fn status_lines(index: &Index, person: bool) -> anyhow::Result<Vec<String>> 
             drift.len()
         )]);
     }
-    Ok(drift
+    drift
         .into_iter()
         .map(|(folder, how)| {
+            // `accept` refuses a file with no id of its own, so `set` is offered for one.
+            let takes = match how {
+                Drift::Unaccepted | Drift::Changed => index.accept_takes(&folder)?,
+                _ => false,
+            };
             // A folder's name is a tool's to choose, so it is never a line of its own.
             let folder = folder.replace(char::is_control, " ");
             let (name, arg) = (label(&folder), word(label(&folder)));
             let differs = format!("floor of {name} differs from the one you accepted");
+            let unaccepted =
+                format!("floor of {name} is not one you accepted, so it reads as owner only");
+            let accept = format!("`brain floor accept {arg}`");
             let again = format!("`brain floor set {arg} --min-tier <tier>`");
-            match how {
-                Drift::Unaccepted => format!(
-                    "floor of {name} is not one you accepted, so it reads as owner only; `brain floor accept {arg}` accepts it"
-                ),
-                Drift::Changed => format!("{differs}; `brain floor accept {arg}` accepts it"),
+            Ok(match how {
+                Drift::Unaccepted if takes => format!("{unaccepted}; {accept} accepts it"),
+                Drift::Unaccepted => format!("{unaccepted}; {again} sets one"),
+                Drift::Changed if takes => format!("{differs}; {accept} accepts it"),
+                Drift::Changed => format!("{differs}; {again} replaces it"),
                 Drift::Removed => format!(
                     "{differs}: its file is gone and the accepted floor holds; {again} writes it again"
                 ),
@@ -293,9 +371,9 @@ pub fn status_lines(index: &Index, person: bool) -> anyhow::Result<Vec<String>> 
                     Path::new(&folder).join(FILE).display()
                 ),
                 Drift::Gone => format!(
-                    "{differs}: the folder is gone, and the floor holds for what was in it"
+                    "{differs}: the folder is gone, and the floor holds for what was in it; {accept} forgets it"
                 ),
-            }
+            })
         })
-        .collect())
+        .collect()
 }

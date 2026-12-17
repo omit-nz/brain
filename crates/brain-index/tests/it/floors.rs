@@ -406,6 +406,7 @@ fn with_the_gate_off_accepting_a_floor_records_nothing() {
     let mut idx = f.index();
     f.pass(&mut idx);
     accept(&idx, &f.vault(), "retainers").unwrap();
+    idx.see_copies(&f.vault(), "f1").unwrap();
     for table in ["floors_accepted", "floor_paths", "floor_seen"] {
         let n: i64 = f
             .store()
@@ -425,6 +426,97 @@ fn what_is_recorded_is_the_floor_shown_whatever_the_file_says_by_then() {
         "id = \"f1\"\nmin_tier = \"consumer\"\n",
     );
     idx.accept_floor(&f.vault(), "retainers", &shown).unwrap();
+    f.pass(&mut idx);
+    assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Commercial));
+}
+
+/// Two folders that arrived with one id, as a copy or a restored vault has them, are each
+/// accepted for themselves: a yes to one opens no other, whether a pass had seen it or not.
+#[test]
+fn accepting_one_of_two_unaccepted_copies_leaves_the_others_owner_only() {
+    let f = Fixture::new();
+    for folder in ["alpha", "bravo"] {
+        f.put(&format!("{folder}/case.md"), "# Case\n\nretainer terms\n");
+        f.put(&format!("{folder}/.brain-floor.toml"), COMMERCIAL);
+    }
+    let mut idx = f.index_with_floors();
+    f.pass(&mut idx);
+    // This one arrives after the last pass.
+    f.put("charlie/.brain-floor.toml", COMMERCIAL);
+    accept(&idx, &f.vault(), "alpha").unwrap();
+    for when in ["before the next pass", "after it"] {
+        assert_eq!(tier_of(&idx, "alpha"), Some(Tier::Commercial), "{when}");
+        assert_eq!(tier_of(&idx, "bravo"), Some(Tier::Owner), "{when}");
+        assert_eq!(tier_of(&idx, "charlie"), Some(Tier::Owner), "{when}");
+        f.pass(&mut idx);
+    }
+}
+
+/// A copy made since the last pass holds the floor its file was copied under, so accepting the
+/// original looser is refused, as it is once a pass has seen the copy.
+#[test]
+fn a_copy_no_pass_has_seen_is_not_loosened_through_its_original() {
+    let f = Fixture::new();
+    let mut idx = vault_with_retainers(&f);
+    accept(&idx, &f.vault(), "retainers").unwrap();
+    f.put("copy/.brain-floor.toml", COMMERCIAL);
+    f.put(
+        "retainers/.brain-floor.toml",
+        "id = \"f1\"\nmin_tier = \"consumer\"\n",
+    );
+    let refused = accept(&idx, &f.vault(), "retainers")
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("copy"), "{refused}");
+    f.pass(&mut idx);
+    assert_eq!(tier_of(&idx, "copy"), Some(Tier::Commercial));
+    assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Commercial));
+}
+
+/// Accepting one folder reads no other afresh: not a floor file gone since the pass, which still
+/// holds the notes the index has of it, not a copy changed since, and not a folder moved since
+/// that holds another id.
+#[test]
+fn accepting_a_folder_reads_no_other_afresh() {
+    let f = Fixture::new();
+    f.put("suppliers/.brain-floor.toml", "min_tier = \"owner\"\n");
+    let ledgers = "id = \"l1\"\nmin_tier = \"consumer\"\n";
+    f.put("ledgers/.brain-floor.toml", ledgers);
+    let mut idx = vault_with_retainers(&f);
+    accept(&idx, &f.vault(), "ledgers").unwrap();
+    accept(&idx, &f.vault(), "retainers").unwrap();
+    f.put("copy/.brain-floor.toml", COMMERCIAL);
+    f.pass(&mut idx);
+    f.put(
+        "copy/.brain-floor.toml",
+        "id = \"f1\"\nmin_tier = \"commercial\"\n# edited\n",
+    );
+    std::fs::remove_file(f.vault.path().join("suppliers/.brain-floor.toml")).unwrap();
+    rename(&f, "ledgers", "moved");
+    accept(&idx, &f.vault(), "retainers").unwrap();
+    for folder in ["suppliers", "copy", "moved"] {
+        assert_eq!(tier_of(&idx, folder), Some(Tier::Owner), "{folder}");
+    }
+}
+
+#[test]
+fn only_the_floor_of_a_folder_that_is_gone_can_be_forgotten() {
+    let f = Fixture::new();
+    let mut idx = vault_with_retainers(&f);
+    accept(&idx, &f.vault(), "retainers").unwrap();
+    assert!(idx.forget_floor("retainers").is_err());
+    let file = f.vault.path().join("retainers/.brain-floor.toml");
+    std::fs::remove_file(&file).unwrap();
+    assert!(idx.forget_floor("retainers").is_err());
+    std::fs::write(&file, COMMERCIAL).unwrap();
+    // Gone since the last pass, so the pass's row is still there.
+    rename(&f, "retainers", ".held");
+    idx.forget_floor("Retainers").unwrap();
+    assert_eq!(tier_of(&idx, "retainers"), None);
+    assert!(idx.floor_drift().unwrap().is_empty());
+    // Brought back, it has its floor again.
+    f.pass(&mut idx);
+    rename(&f, ".held", "retainers");
     f.pass(&mut idx);
     assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Commercial));
 }

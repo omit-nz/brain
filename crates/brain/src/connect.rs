@@ -126,7 +126,11 @@ fn pin(
     if let Some(person) = &seat.person {
         callers::name("person", person)?;
     }
-    let config = tool.config.as_deref().map(callers::seat_key);
+    // Kept as the person wrote it, less a trailing slash, and compared by its key.
+    let config = tool
+        .config
+        .as_deref()
+        .map(|c| c.components().collect::<PathBuf>().display().to_string());
     let store = match Store::open(&dirs.data) {
         Ok(store) => Some(store),
         Err(e) if e.is::<Updating>() => None,
@@ -142,7 +146,7 @@ fn pin(
                 .callers()?
                 .into_iter()
                 .rev()
-                .find(|row| !row.revoked && row.config_dir.as_deref() == Some(config))
+                .find(|row| !row.revoked && row.sits_on(Path::new(config)))
         }
         _ => None,
     };

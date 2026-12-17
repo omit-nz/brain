@@ -1575,20 +1575,44 @@ fn status_names_no_unpinned_tool_while_floors_are_off() {
     );
 }
 
-/// A config folder is one seat however its path is spelled, so a trailing slash still finds the
-/// seat to lower, and leaves no second live row behind it.
+/// A config folder is one seat however its path is spelled: another case and a trailing slash
+/// still find the seat to keep or to lower, and leave no second live row behind them.
 #[test]
-fn a_config_folder_spelled_with_a_slash_is_the_same_seat() {
+fn a_config_folder_spelled_another_way_is_the_same_seat() {
     let h = firm();
     let config = config_folder("seat-slash");
     let before = seat(&h, "commercial", config.path());
-    let slashed = PathBuf::from(format!("{}/", config.path().display()));
-    let (_, after) = reconnect(&h, &slashed, &["--tier", "consumer"], "");
+    let spelled = PathBuf::from(format!("{}/", other_case(config.path()).display()));
+    let (kept, _) = reconnect(&h, &spelled, &[], "");
+    assert!(kept.contains(KEPT), "{kept}");
+    assert_eq!(live(&h).len(), 1, "{:?}", live(&h));
+    let (_, after) = reconnect(&h, config.path(), &["--tier", "consumer"], "");
     let now = live(&h);
     assert_eq!(now.len(), 1, "{now:?}");
     assert!(now[0].starts_with(&digest(&after)), "{now:?}");
     let mut old = seated(&h, &before, config.path());
     assert!(!search(&mut old, RETAINER).contains("retainers"));
+}
+
+/// `folder` with its last part in capitals: the same folder to brain, and to most disks.
+fn other_case(folder: &Path) -> PathBuf {
+    let name = folder.file_name().unwrap().to_str().unwrap();
+    folder.with_file_name(name.to_uppercase())
+}
+
+/// `brain callers` names a folder as the person wrote it: the form seats are compared by is not a
+/// path they would know.
+#[test]
+fn brain_callers_names_a_config_folder_as_it_was_written() {
+    let h = firm();
+    let config = config_folder("Seat-Team");
+    let written = config.path().display().to_string();
+    seat(&h, "commercial", Path::new(&format!("{written}/")));
+    let now = live(&h);
+    assert!(
+        now[0].contains(&format!("config {written}  sessions")),
+        "{now:?}"
+    );
 }
 
 /// The folder an id is presented from is the tool's, whatever provider the person named for its
@@ -1662,15 +1686,23 @@ fn taking_brain_out_of_codex_or_gemini_revokes_the_seat_it_pinned() {
     let h = firm();
     let home = tempfile::tempdir().unwrap();
     let codex_home = config_folder("seat-codex-out");
+    // Codex is connected by one spelling of its folder and taken out by another.
+    let connected = other_case(codex_home.path());
+    fs::create_dir_all(&connected).unwrap();
     for tool in ["codex", "gemini"] {
         let stub = stub(tool);
         let run = |more: &[&str]| {
+            let folder = if more.is_empty() {
+                connected.as_path()
+            } else {
+                codex_home.path()
+            };
             let out = h
                 .command()
                 .env("PATH", stub.path())
                 .env("HOME", home.path())
                 .env("USERPROFILE", home.path())
-                .env("CODEX_HOME", codex_home.path())
+                .env("CODEX_HOME", folder)
                 .args(["connect", tool])
                 .args(more)
                 .stdin(Stdio::null())
@@ -2104,6 +2136,138 @@ fn status_names_a_floor_that_differs_from_the_accepted_one_or_cannot_be_read() {
         text.contains("floor of retainers") && text.contains("the folder is gone"),
         "{text}"
     );
+}
+
+/// Tightening a folder leaves its copies as they are, and the person is told which, whether the
+/// folder's own file still holds its id or has been lost.
+#[test]
+fn setting_a_floor_names_the_copies_that_keep_the_one_before() {
+    for file_lost in [false, true] {
+        let h = firm();
+        let set = |tier: &str| {
+            let out = floor(
+                &h,
+                &["set", "retainers", "--min-tier", tier],
+                "yes retainers\n",
+            );
+            assert!(out.status.success(), "{}", said(&out));
+            said(&out)
+        };
+        let alone = set("commercial");
+        assert!(!alone.contains("copies"), "{alone}");
+        // A backup of the retainers, floor file and all, made since the last index.
+        let file = fs::read_to_string(floor_file(&h, "retainers")).unwrap();
+        h.put("backup/.brain-floor.toml", &file);
+        if file_lost {
+            fs::remove_file(floor_file(&h, "retainers")).unwrap();
+        }
+        let told = set("owner");
+        assert!(
+            told.contains("keep the floor they had: backup;"),
+            "{file_lost}: {told}"
+        );
+    }
+}
+
+#[test]
+fn a_copy_no_index_has_seen_is_found_before_the_person_is_asked() {
+    let h = firm();
+    let id = floor_id(&h, "retainers");
+    let file = fs::read_to_string(floor_file(&h, "retainers")).unwrap();
+    h.put("backup/.brain-floor.toml", &file);
+    h.put(
+        "retainers/.brain-floor.toml",
+        &format!("id = \"{id}\"\nmin_tier = \"consumer\"\n"),
+    );
+    let out = floor(&h, &["accept", "retainers"], "yes retainers\n");
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(
+        said(&out).contains("backup") && !said(&out).contains("yes retainers"),
+        "{}",
+        said(&out)
+    );
+}
+
+/// `status` offers the command that will work: `accept` refuses a file with no id, and one whose
+/// id another path holds at another floor.
+#[test]
+fn status_offers_floor_set_where_accept_would_refuse() {
+    let h = firm();
+    // The retainers are moved and the moved file edited stricter, its id still recorded where
+    // it was; and the suppliers get a floor file written by hand.
+    fs::rename(
+        h.vault.path().join("retainers"),
+        h.vault.path().join("archive"),
+    )
+    .unwrap();
+    h.run(&["index"]);
+    let id = floor_id(&h, "archive");
+    h.put(
+        "archive/.brain-floor.toml",
+        &format!("id = \"{id}\"\nmin_tier = \"owner\"\n"),
+    );
+    h.put("suppliers/.brain-floor.toml", "min_tier = \"owner\"\n");
+    let text = status_at_terminal(&h);
+    for folder in ["archive", "suppliers"] {
+        let set = format!("`brain floor set {folder} --min-tier <tier>`");
+        assert!(text.contains(&set), "{folder}: {text}");
+        let accept = format!("floor accept {folder}");
+        assert!(!text.contains(&accept), "{folder}: {text}");
+    }
+}
+
+/// A folder renamed or deleted leaves its floor at the old path until the person says it can go.
+#[test]
+fn accepting_a_folder_that_is_gone_forgets_its_floor_after_a_typed_yes() {
+    let h = firm();
+    // A copy a tool named to pass for a line of the prompt's.
+    let forged = "old\nFloor:     open";
+    let file = fs::read_to_string(floor_file(&h, "retainers")).unwrap();
+    h.put(&format!("{forged}/.brain-floor.toml"), &file);
+    h.put(
+        "suppliers/.brain-floor.toml",
+        &format!("id = \"{HAND_ID}\"\nmin_tier = \"owner\"\n"),
+    );
+    h.run(&["index"]);
+    for folder in ["retainers", forged] {
+        fs::remove_dir_all(h.vault.path().join(folder)).unwrap();
+    }
+    h.run(&["index"]);
+    let out = floor(&h, &["accept", forged], "yes old floor:     open\n");
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(
+        !said(&out).lines().any(|l| l.starts_with("floor:     open")),
+        "{}",
+        said(&out)
+    );
+    let text = status_at_terminal(&h);
+    assert!(
+        text.contains("`brain floor accept retainers` forgets it"),
+        "{text}"
+    );
+    // Another folder's file is accepted as ever, and a removed one is not a folder that is gone.
+    let out = floor(&h, &["accept", "suppliers"], "no\n");
+    assert!(
+        said(&out).contains("Floor:     owner") && !said(&out).contains("gone"),
+        "{}",
+        said(&out)
+    );
+    fs::remove_file(floor_file(&h, "suppliers")).unwrap();
+    let out = floor(&h, &["accept", "suppliers"], "yes suppliers\n");
+    assert!(said(&out).contains("no floor file there"), "{}", said(&out));
+    let out = floor(&h, &["accept", "retainers"], "no\n");
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(status_at_terminal(&h).contains("floor of retainers"));
+    // Typed as a person might, not as the store spells it.
+    let out = floor(&h, &["accept", "Retainers/"], "yes retainers\n");
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(
+        said(&out).contains("the folder is gone") && said(&out).contains("commercial and above"),
+        "{}",
+        said(&out)
+    );
+    let after = status_at_terminal(&h);
+    assert!(!after.contains("floor of"), "{after}");
 }
 
 /// A command a floor line names is one a person may paste, so a folder's name is quoted where a

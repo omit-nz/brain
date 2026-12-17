@@ -710,7 +710,8 @@ enum FloorAction {
         #[arg(long)]
         people: Option<String>,
     },
-    /// Keep the floor the folder's file holds, as it stands.
+    /// Keep the floor the folder's file holds, as it stands; or forget that of a folder that is
+    /// gone.
     Accept { folder: String },
 }
 
