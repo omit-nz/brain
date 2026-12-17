@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
+use crate::callers::{Asker, Sight};
 use crate::config::Config;
 use crate::push;
 
@@ -50,7 +51,7 @@ struct Response {
 
 /// What to add to the session, or `None` when the write brought nothing to say. A payload of
 /// another shape is nothing to say.
-pub fn say(dirs: &Dirs, payload: &str) -> anyhow::Result<Option<String>> {
+pub fn say(dirs: &Dirs, payload: &str, asker: &Asker) -> anyhow::Result<Option<String>> {
     let Some(config) = Config::find(dirs)? else {
         return Ok(None);
     };
@@ -72,7 +73,8 @@ pub fn say(dirs: &Dirs, payload: &str) -> anyhow::Result<Option<String>> {
         false => Wrote::Patch(&response.structured_patch),
     };
     let found = guard::check(&text, &wrote, &config.guards.rules(&vault.root, &rel));
-    Ok((!found.is_empty()).then(|| {
+    let quoted = !found.is_empty() && Sight::of(&dirs.data, asker, &vault.root).sees(&rel);
+    Ok(quoted.then(|| {
         json!({
             "hookSpecificOutput": {
                 "hookEventName": "PostToolUse",
@@ -467,7 +469,7 @@ fn findings(text: &str, staged: &[&Edit], salt: &str, rules: &guard::Rules) -> V
 /// Keeps what an Antigravity write put wrong in a note, for the next step to say. A payload of
 /// another shape, a write that failed, a path that is no note, or a write with nothing wrong
 /// keeps nothing, and a write after a wrong one never takes it back.
-pub fn stage_antigravity(dirs: &Dirs, payload: &str) -> anyhow::Result<()> {
+pub fn stage_antigravity(dirs: &Dirs, payload: &str, asker: &Asker) -> anyhow::Result<()> {
     let Ok(payload) = serde_json::from_str::<Value>(payload) else {
         return Ok(());
     };
@@ -490,6 +492,10 @@ pub fn stage_antigravity(dirs: &Dirs, payload: &str) -> anyhow::Result<()> {
     let Some(rel) = note_at(&vault, Path::new(&unquote(&path))) else {
         return Ok(());
     };
+    // Kept while brain cannot tell, as what is kept holds no text and the next step judges it.
+    if Sight::of(&dirs.data, asker, &vault.root).hides(&rel) {
+        return Ok(());
+    }
     let Ok(text) = vault.read(&rel) else {
         return Ok(());
     };
@@ -582,12 +588,18 @@ pub fn drain_staged(
     dirs: &Dirs,
     config: &Config,
     session: &str,
+    asker: &Asker,
 ) -> anyhow::Result<(Option<String>, Vec<Kept>)> {
     let files = push::post_write_files(&dirs.data, session);
     if files.is_empty() {
         return Ok((None, Vec::new()));
     }
     let vault = Vault::open(&config.vault)?;
+    let sight = Sight::of(&dirs.data, asker, &vault.root);
+    // Nothing can be judged now, so everything staged waits for a step that can.
+    if matches!(sight, Sight::Nothing) {
+        return Ok((None, Vec::new()));
+    }
     let mut notes: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for entry in vault.walk() {
         if let Entry::Note { rel, .. } = entry
@@ -616,6 +628,9 @@ pub fn drain_staged(
             let exact = digest(&staged.salt, &rel_key(rel));
             let own = |e: &&Edit| e.at == exact || candidates.len() == 1;
             let edits: Vec<&Edit> = staged.edits.iter().filter(own).collect();
+            if !sight.sees(rel) {
+                continue;
+            }
             let Ok(text) = vault.read(rel) else {
                 continue;
             };

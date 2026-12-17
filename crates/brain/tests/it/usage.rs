@@ -998,3 +998,32 @@ fn no_due_count_from_another_vault_is_sent() {
     let body = String::from_utf8_lossy(&got[0].body).into_owned();
     assert!(!body.contains(Event::NotesDue.as_str()), "{body}");
 }
+
+/// The report is brain's own work, not a door: what is due takes in the notes under a floor.
+#[cfg(unix)]
+#[test]
+fn the_due_count_sent_takes_in_floored_notes() {
+    let day = "2026-11-24";
+    let h = Home::with_floors();
+    h.init();
+    on(&h, day, &["add", "a note"]);
+    h.put(
+        "retainers/due.md",
+        "---\nowner: riley\nreview: 2020-01-01\n---\nbody\n",
+    );
+    h.run(&["index"]);
+    let mut set = h.command();
+    set.args(["floor", "set", "retainers", "--min-tier", "commercial"]);
+    let out = super::callers::typed(set, "yes retainers\n");
+    assert!(out.status.success());
+    h.run(&["index"]);
+    let e = Endpoint::start(Answer::Status(204));
+    e.point(&h);
+    send(&h);
+    let got = e.got();
+    assert_eq!(got.len(), 1, "{got:?}");
+    let v = got[0].json();
+    let counts = v["counts"].as_array().unwrap();
+    let due = counts.iter().find(|c| c["event"] == "notes_due");
+    assert_eq!(due.map(|c| c["n"].clone()), Some(json!(1)), "{v}");
+}

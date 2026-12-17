@@ -802,7 +802,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     let asking = asking.as_deref();
     match cli.command {
         Command::Init { me, vault } => init(dirs, me, vault),
-        Command::Index => reindex(dirs, &*clock),
+        Command::Index => reindex(dirs, &*clock, asking),
         Command::Hook { .. } => anyhow::bail!("`brain hook` takes no option before it"),
         Command::Daemon { from_dir } => daemon::run(dirs, clock.into(), from_dir.as_deref()),
         Command::Search { text, s } => search(dirs, &*clock, &text.join(" "), s, asking),
@@ -887,7 +887,10 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Some(UsageAction::On) => usage::set(dirs, &*clock, true),
             Some(UsageAction::Off) => usage::set(dirs, &*clock, false),
             Some(UsageAction::Send) => {
-                println!("{}", usage::send_due(dirs, &index(dirs)?, &*clock)?.line());
+                println!(
+                    "{}",
+                    usage::send_due(dirs, &Index::open_as_owner(&dirs.data)?, &*clock)?.line()
+                );
                 Ok(())
             }
         },
@@ -957,7 +960,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Show { target } => show(dirs, &target, asking),
-        Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
+        Command::Share { folder } => share_folder(dirs, &folder, clock.now(), asking),
         Command::Status { json } => status(dirs, clock.now(), json, asking),
         Command::Update { check, from_dir } => match from_dir {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
@@ -1155,7 +1158,7 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
+fn reindex(dirs: &Dirs, clock: &dyn Clock, asking: Option<&str>) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
     let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))? else {
@@ -1164,30 +1167,34 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
         );
         return Ok(());
     };
+    // What a pass counts takes in notes under every floor, so only the person is told.
+    let person = callers::resolve(&dirs.data, asking, callers::at_terminal()).is_person();
+    let tell = |line: String| {
+        if person {
+            println!("{line}");
+        }
+    };
     let mut idx = daemon::writer_index(dirs, &vault, clock.now())?;
     let r = idx.reindex(&vault, clock.now())?;
     daemon::forget(dirs, &r, clock.now());
     import::rekey_if_free(dirs, &vault);
-    println!("{}", daemon::summary(&r));
+    tell(daemon::summary(&r));
     let provider = match embed::load() {
         Ok(provider) => {
             let e = idx.embed_pending(&*provider, 32, clock.today())?;
-            println!(
+            tell(format!(
                 "{} embedded, {} failed, {} pending",
                 e.done, e.failed, e.pending
-            );
+            ));
             if let Some(why) = e.stopped {
-                println!("{}", terminal(&format!("embedding stopped: {why}")));
+                tell(terminal(&format!("embedding stopped: {why}")));
             }
             Some(provider)
         }
         Err(e) => {
-            println!(
-                "{}",
-                terminal(&format!(
-                    "embeddings skipped, search uses words and links: {e:#}"
-                ))
-            );
+            tell(terminal(&format!(
+                "embeddings skipped, search uses words and links: {e:#}"
+            )));
             None
         }
     };
@@ -1206,8 +1213,12 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
             &|| false,
         )?;
         if filled > 0 {
-            println!("{}", plural(filled, "gap") + " filled");
+            tell(plural(filled, "gap") + " filled");
         }
+    }
+    // Not "up to date": embedding may have stopped, and why is the person's to read.
+    if !person {
+        println!("the index pass ran");
     }
     Ok(())
 }
@@ -2053,7 +2064,12 @@ fn lost_rows(lost: &[brain_index::store::Lost]) -> Vec<serde_json::Value> {
         .collect()
 }
 
-fn share_folder(dirs: &Dirs, folder: &str, now: jiff::Timestamp) -> anyhow::Result<()> {
+fn share_folder(
+    dirs: &Dirs,
+    folder: &str,
+    now: jiff::Timestamp,
+    asking: Option<&str>,
+) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     if folder == "off" {
         share::off(dirs)?;
@@ -2063,9 +2079,15 @@ fn share_folder(dirs: &Dirs, folder: &str, now: jiff::Timestamp) -> anyhow::Resu
     if let Some(failed) = share::last_failure(dirs)? {
         println!("{}", terminal(&failed));
     }
-    share::ask(dirs, &Vault::open(&config.vault)?, folder, now, || {
-        "brain is not running; start it with `brain start`, then ask again".into()
-    })?;
+    let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    share::ask(
+        dirs,
+        &Vault::open(&config.vault)?,
+        folder,
+        now,
+        &asker,
+        || "brain is not running; start it with `brain start`, then ask again".into(),
+    )?;
     println!("{}", share::ASKED);
     Ok(())
 }
@@ -2115,6 +2137,8 @@ fn status(
     let idx = index(dirs)?;
     // Another vault's counts are not this one's.
     let other = idx.check(&config.vault).err().map(|e| e.to_string());
+    let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    asker.apply(&idx)?;
     let s = idx.stats()?;
     let lost = idx.lost_told(now)?;
     let mark = idx.mark_problem(&config.vault)?;
@@ -2210,11 +2234,13 @@ fn status(
         said();
         return Ok(());
     }
-    let person = matches!(
-        callers::resolve(&dirs.data, asking, callers::at_terminal()),
-        callers::Asker::Person
-    );
-    let floors = floor_cmd::status_lines(&idx, person)?;
+    let floors = floor_cmd::status_lines(
+        &idx,
+        &dirs.data,
+        &config.vault,
+        &config.session.indexes,
+        asker.is_person(),
+    )?;
     if as_json {
         let mut v = json!({
             "daemon": daemon,

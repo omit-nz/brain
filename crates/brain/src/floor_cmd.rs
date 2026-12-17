@@ -2,23 +2,27 @@
 //! accepted or forgotten, and what `brain status` says where the two have come apart. Both commands ask the
 //! person at a terminal, who types `yes` and the folder, and neither is an MCP tool: a model that
 //! can write a vault file can write a floor file, and a file alone never opens a folder. What is
-//! recorded is the floor that was on the screen, never a file read again after the answer.
+//! recorded is the floor that was on the screen, never a file read again after the answer. Each
+//! takes a memory index folder the person named too, which is outside the vault.
 
 use std::ffi::OsStr;
 use std::io::{BufRead, Write};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
-use brain_index::Index;
+use brain::brief::in_vault;
 use brain_index::floors::Drift;
+use brain_index::store::Store;
+use brain_index::{Index, outside_floor_file};
 use brain_note::Vault;
-use brain_note::floor::{self, FILE, Floor, Tier};
+use brain_note::floor::{self, FILE, Floor, Tier, floors_enabled};
 use brain_note::norm::{normalise, within};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, is_folder, is_link, write_atomic};
 
 use crate::callers::{self, name};
 use crate::config::Config;
+use crate::mcp::quote;
 
 /// What the person asked of a floor.
 pub struct Set {
@@ -70,6 +74,46 @@ fn relative(vault: &Vault, folder: &str) -> anyhow::Result<String> {
         }
     }
     Ok(parts.join("/"))
+}
+
+/// A folder a floor is set on: one of the vault, by the name the vault gives it, or a memory
+/// index folder outside it, whose text brain shows a model.
+enum Place {
+    Vault(String),
+    Memory(PathBuf),
+}
+
+impl Place {
+    /// `folder` as the person typed it: one of the memory index folders they named, given whole,
+    /// else a folder of the vault. A memory index inside the vault is the vault's folder.
+    fn of(vault: &Vault, indexes: &[PathBuf], folder: &str) -> anyhow::Result<Place> {
+        let listed = indexes
+            .iter()
+            .find(|i| i.as_path() == Path::new(folder) && is_folder(i));
+        let inside = match listed {
+            Some(index) => match in_vault(&vault.root, index) {
+                Some(rel) => vault.root.join(rel),
+                None => return Ok(Place::Memory(index.clone())),
+            },
+            None => PathBuf::from(folder),
+        };
+        relative(vault, &inside.to_string_lossy()).map(Place::Vault)
+    }
+
+    fn dir(&self, vault: &Vault) -> PathBuf {
+        match self {
+            Place::Vault(rel) => vault.root.join(rel),
+            Place::Memory(folder) => folder.clone(),
+        }
+    }
+
+    /// The folder as `describe` shows it: empty for the vault itself.
+    fn name(&self) -> String {
+        match self {
+            Place::Vault(rel) => rel.clone(),
+            Place::Memory(folder) => folder.display().to_string(),
+        }
+    }
 }
 
 /// The label the person types back: the folder, or `.` for the vault itself.
@@ -182,13 +226,14 @@ fn file_text(floor: &Floor) -> anyhow::Result<String> {
     Ok(toml::to_string(&table)?)
 }
 
-/// The vault and the index that keeps its floors, both found before anything is asked or written.
-fn kept(dirs: &Dirs) -> anyhow::Result<(Vault, Index)> {
+/// The vault, the index that keeps its floors and the memory index folders, all found before
+/// anything is asked or written.
+fn kept(dirs: &Dirs) -> anyhow::Result<(Vault, Index, Vec<PathBuf>)> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
-    let index = Index::open(&dirs.data)?;
+    let index = Index::open_as_owner(&dirs.data)?;
     index.check(&config.vault)?;
-    Ok((vault, index))
+    Ok((vault, index, config.session.indexes))
 }
 
 /// Says where a folder above, or a later change to the file, holds `rel` tighter than `asked`.
@@ -224,14 +269,18 @@ pub fn set(
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
     callers::need_terminal(terminal)?;
-    let (vault, index) = kept(dirs)?;
-    let rel = relative(&vault, folder)?;
-    let accepted = index.accepted_floor(&rel)?;
+    let (vault, index, indexes) = kept(dirs)?;
+    let place = Place::of(&vault, &indexes, folder)?;
+    let rel = place.name();
+    let accepted = match &place {
+        Place::Vault(rel) => index.accepted_floor(rel)?,
+        Place::Memory(folder) => Store::open(&dirs.data)?.accepted_outside_floor(folder)?,
+    };
     let mut wanted = Floor {
         tier: Some(wish.tier),
         providers: wish.providers.clone(),
         people: wish.people.clone(),
-        id: floor::read(&vault.root.join(&rel)).id,
+        id: floor::read(&place.dir(&vault)).id,
     };
     plain_words(&wanted)?;
     // The id this folder's floor was known by, which a copy of the folder holds too.
@@ -245,7 +294,10 @@ pub fn set(
     if let Some(id) = &known.id {
         index.see_copies(&vault, id)?;
     }
-    let copies = index.held_elsewhere(&rel, &known)?;
+    let copies = match &place {
+        Place::Vault(rel) => index.held_elsewhere(rel, &known)?,
+        Place::Memory(folder) => index.held_elsewhere_outside(folder, &known)?,
+    };
     // The file's id stays, unless it has none or writing its record here would change the floor
     // of another folder that holds it.
     if wanted.id.is_none() || !copies.is_empty() {
@@ -259,11 +311,23 @@ pub fn set(
         &describe(&rel, accepted.as_ref(), Some(&wanted)),
         label(&rel),
     )?;
-    let file = Path::new(&rel).join(FILE);
-    write_atomic(&vault.root, &file, text.as_bytes(), Privacy::Normal)
-        .with_context(|| format!("writing {}", vault.root.join(&file).display()))?;
-    index.accept_floor(&vault, &rel, &wanted)?;
-    if !tighter(&index, &rel, &wanted, out)? {
+    let (root, file) = match &place {
+        Place::Vault(rel) => (vault.root.as_path(), Path::new(rel).join(FILE)),
+        Place::Memory(folder) => (folder.as_path(), PathBuf::from(FILE)),
+    };
+    write_atomic(root, &file, text.as_bytes(), Privacy::Normal)
+        .with_context(|| format!("writing {}", root.join(&file).display()))?;
+    let above = match &place {
+        Place::Vault(rel) => {
+            index.accept_floor(&vault, rel, &wanted)?;
+            tighter(&index, rel, &wanted, out)?
+        }
+        Place::Memory(folder) => {
+            index.accept_outside_floor(folder, &wanted)?;
+            false
+        }
+    };
+    if !above {
         writeln!(out, "{} is now {}.", label(&rel), summary(&wanted))?;
     }
     if !copies.is_empty() {
@@ -290,21 +354,33 @@ pub fn accept(
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
     callers::need_terminal(terminal)?;
-    let (vault, index) = kept(dirs)?;
+    let (vault, index, indexes) = kept(dirs)?;
     if let Some(rel) = gone(&index, &vault, folder)? {
         return forget(&index, &rel, terminal, input, out);
     }
-    let rel = relative(&vault, folder)?;
-    let file = vault.root.join(&rel).join(FILE);
+    let place = Place::of(&vault, &indexes, folder)?;
+    let rel = place.name();
+    let file = place.dir(&vault).join(FILE);
     anyhow::ensure!(!is_link(&file), "the floor file there is a link");
-    let shown = index.floor_file(&vault, &rel)?;
+    let shown = match &place {
+        Place::Vault(rel) => index.floor_file(&vault, rel)?,
+        Place::Memory(folder) => outside_floor_file(folder)?,
+    };
     plain_words(&shown)?;
     if let Some(id) = &shown.id {
         index.see_copies(&vault, id)?;
     }
-    let accepted = index.accepted_floor(&rel)?;
-    // Refused before the person is asked, not after.
-    index.refuse_shared_id(&rel, &shown)?;
+    let accepted = match &place {
+        Place::Vault(rel) => {
+            // Refused before the person is asked, not after.
+            index.refuse_shared_id(rel, &shown)?;
+            index.accepted_floor(rel)?
+        }
+        Place::Memory(folder) => {
+            index.refuse_shared_id_outside(folder, &shown)?;
+            Store::open(&dirs.data)?.accepted_outside_floor(folder)?
+        }
+    };
     callers::confirm(
         terminal,
         input,
@@ -312,29 +388,86 @@ pub fn accept(
         &describe(&rel, accepted.as_ref(), Some(&shown)),
         label(&rel),
     )?;
-    index.accept_floor(&vault, &rel, &shown)?;
+    match &place {
+        Place::Vault(rel) => index.accept_floor(&vault, rel, &shown)?,
+        Place::Memory(folder) => index.accept_outside_floor(folder, &shown)?,
+    }
     writeln!(out, "the floor of {} is accepted.", label(&rel))?;
-    tighter(&index, &rel, &shown, out)?;
+    if let Place::Vault(rel) = &place {
+        tighter(&index, rel, &shown, out)?;
+    }
     Ok(())
 }
 
 /// A folder as a word of a command a person may paste: quoted where a shell would read it as more
-/// than a name.
-fn word(folder: &str) -> String {
+/// than a name. cmd.exe passes single quotes through, so Windows gets double ones, but for a name
+/// PowerShell would expand or end inside them: that one keeps PowerShell's literal single quotes.
+fn word(folder: &str, windows: bool) -> String {
     let plain = folder
         .chars()
         .all(|c| c.is_alphanumeric() || "-_./".contains(c));
     if plain {
         folder.to_string()
+    } else if !windows {
+        quote(folder)
+    } else if folder.contains(['$', '`', '"', '\u{201C}', '\u{201D}', '\u{201E}']) {
+        // Doubled, as PowerShell takes a single quote, typographic ones included.
+        let doubled = |c| matches!(c, '\'' | '\u{2018}'..='\u{201B}');
+        let held: String = folder
+            .chars()
+            .flat_map(|c| std::iter::repeat_n(c, if doubled(c) { 2 } else { 1 }))
+            .collect();
+        format!("'{held}'")
     } else {
-        format!("'{}'", folder.replace('\'', r"'\''"))
+        // A backslash before the closing quote would make the quote part of the word.
+        let trailing = folder.len() - folder.trim_end_matches('\\').len();
+        format!("\"{folder}{}\"", "\\".repeat(trailing))
     }
+}
+
+/// Each folder whose floor is not the one the person accepted, in the vault or a memory index
+/// outside it: its name, how it differs, and whether `accept` would take its file, which it does
+/// not for one with no id of its own.
+fn drifted(
+    index: &Index,
+    data: &Path,
+    vault: &Path,
+    indexes: &[PathBuf],
+) -> anyhow::Result<Vec<(String, Drift, bool)>> {
+    let mut out = Vec::new();
+    for (folder, how) in index.floor_drift()? {
+        let takes =
+            matches!(how, Drift::Unaccepted | Drift::Changed) && index.accept_takes(&folder)?;
+        out.push((folder, how, takes));
+    }
+    if !floors_enabled() {
+        return Ok(out);
+    }
+    let store = Store::open(data)?;
+    // One that is not there, or is a link, is not shown to a model, so it closes nothing.
+    let outside = |f: &&PathBuf| is_folder(f) && in_vault(vault, f).is_none();
+    for folder in indexes.iter().filter(outside) {
+        let Some(how) = store.outside_floor(folder)?.1 else {
+            continue;
+        };
+        // Only a file brain reads is one `accept` takes, and it refuses what this refuses.
+        let takes = outside_floor_file(folder)
+            .is_ok_and(|floor| index.refuse_shared_id_outside(folder, &floor).is_ok());
+        out.push((folder.display().to_string(), how, takes));
+    }
+    Ok(out)
 }
 
 /// What `brain status` says of floors that are not what the person accepted: which, and the
 /// command that settles it, to the person; to anyone else only how many.
-pub fn status_lines(index: &Index, person: bool) -> anyhow::Result<Vec<String>> {
-    let drift = index.floor_drift()?;
+pub fn status_lines(
+    index: &Index,
+    data: &Path,
+    vault: &Path,
+    indexes: &[PathBuf],
+    person: bool,
+) -> anyhow::Result<Vec<String>> {
+    let drift = drifted(index, data, vault, indexes)?;
     if drift.is_empty() {
         return Ok(Vec::new());
     }
@@ -344,23 +477,19 @@ pub fn status_lines(index: &Index, person: bool) -> anyhow::Result<Vec<String>> 
             drift.len()
         )]);
     }
-    drift
+    let windows = std::env::consts::FAMILY == "windows";
+    Ok(drift
         .into_iter()
-        .map(|(folder, how)| {
-            // `accept` refuses a file with no id of its own, so `set` is offered for one.
-            let takes = match how {
-                Drift::Unaccepted | Drift::Changed => index.accept_takes(&folder)?,
-                _ => false,
-            };
+        .map(|(folder, how, takes)| {
             // A folder's name is a tool's to choose, so it is never a line of its own.
             let folder = folder.replace(char::is_control, " ");
-            let (name, arg) = (label(&folder), word(label(&folder)));
+            let (name, arg) = (label(&folder), word(label(&folder), windows));
             let differs = format!("floor of {name} differs from the one you accepted");
             let unaccepted =
                 format!("floor of {name} is not one you accepted, so it reads as owner only");
             let accept = format!("`brain floor accept {arg}`");
             let again = format!("`brain floor set {arg} --min-tier <tier>`");
-            Ok(match how {
+            match how {
                 Drift::Unaccepted if takes => format!("{unaccepted}; {accept} accepts it"),
                 Drift::Unaccepted => format!("{unaccepted}; {again} sets one"),
                 Drift::Changed if takes => format!("{differs}; {accept} accepts it"),
@@ -375,7 +504,44 @@ pub fn status_lines(index: &Index, person: bool) -> anyhow::Result<Vec<String>> 
                 Drift::Gone => format!(
                     "{differs}: the folder is gone, and the floor holds for what was in it; {accept} forgets it"
                 ),
-            })
+            }
         })
-        .collect()
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::word;
+
+    #[test]
+    fn the_offered_memory_command_is_quoted_for_the_shell() {
+        for windows in [false, true] {
+            assert_eq!(
+                word("suppliers/memory-2", windows),
+                "suppliers/memory-2",
+                "{windows}"
+            );
+        }
+        // cmd.exe passes single quotes through, so Windows gets double ones.
+        for (folder, windows) in [
+            (
+                r"C:\Users\Riley Poe\memory",
+                r#""C:\Users\Riley Poe\memory""#,
+            ),
+            (r"C:\O'Brien & co\memory", r#""C:\O'Brien & co\memory""#),
+            // A backslash before the closing quote would make the quote part of the path.
+            (r"C:\memory\", r#""C:\memory\\""#),
+            // PowerShell expands these inside double quotes, so they keep the single ones.
+            (r"C:\a$(calc)\memory", r"'C:\a$(calc)\memory'"),
+            ("a`b", "'a`b'"),
+            ("a\u{201C};calc", "'a\u{201C};calc'"),
+            ("a\u{201D};calc", "'a\u{201D};calc'"),
+            ("a\u{201E};calc", "'a\u{201E};calc'"),
+            ("a\";calc", "'a\";calc'"),
+            ("o'$x\u{2019}", "'o''$x\u{2019}\u{2019}'"),
+        ] {
+            assert_eq!(word(folder, true), windows);
+        }
+        assert_eq!(word("o'brien & co", false), r"'o'\''brien & co'");
+    }
 }

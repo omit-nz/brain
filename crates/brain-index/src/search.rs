@@ -1055,7 +1055,7 @@ mod tests {
             crate::db::Durability::Normal,
         )
         .unwrap();
-        Index::with_store(index, data.path()).unwrap()
+        Index::with_store(index, data.path(), false).unwrap()
     }
 
     /// What a search of a vault of any size reads to mark what a note overtakes: the declaring
@@ -1075,7 +1075,7 @@ mod tests {
             crate::db::Durability::Normal,
         )
         .unwrap();
-        let idx = Index::with_store(index, data.path()).unwrap();
+        let idx = Index::with_store(index, data.path(), false).unwrap();
         let plan = |filter: &str, params: Vec<&str>| -> String {
             let sql = format!(
                 "EXPLAIN QUERY PLAN {}",

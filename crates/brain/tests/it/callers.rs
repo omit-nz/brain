@@ -15,11 +15,11 @@ use super::connect::{
 };
 use super::mcp::Mcp;
 
-const RETAINER: &str = "quokkaretainer";
+pub(super) const RETAINER: &str = "quokkaretainer";
 const SUPPLIER: &str = "peonysupplier";
 
 /// `command` with a person at a terminal who types `typed`.
-fn typed(mut command: std::process::Command, typed: &str) -> Output {
+pub(super) fn typed(mut command: std::process::Command, typed: &str) -> Output {
     let mut child = command
         .env("BRAIN_TEST_TERMINAL", "1")
         .stdin(Stdio::piped())
@@ -36,7 +36,7 @@ fn typed(mut command: std::process::Command, typed: &str) -> Output {
     child.wait_with_output().unwrap()
 }
 
-fn said(out: &Output) -> String {
+pub(super) fn said(out: &Output) -> String {
     format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -46,7 +46,7 @@ fn said(out: &Output) -> String {
 
 /// A set up home with the install's `brain` in place and the firm's two folders indexed, the
 /// retainers floored at `commercial` by the person at a terminal.
-fn firm() -> Home {
+pub(super) fn firm() -> Home {
     let h = Home::with_floors();
     h.init();
     install(&h);
@@ -97,7 +97,7 @@ fn registered(calls: &Path) -> String {
 }
 
 /// Pins a seat of `tier` on its own config folder and returns its id.
-fn seat(h: &Home, tier: &str, config: &Path) -> String {
+pub(super) fn seat(h: &Home, tier: &str, config: &Path) -> String {
     let typed_in = format!("yes anthropic/{tier}\n");
     let (out, stub) = connect_claude(
         h,
@@ -109,7 +109,7 @@ fn seat(h: &Home, tier: &str, config: &Path) -> String {
     registered(&stub.path().join("calls"))
 }
 
-fn config_folder(name: &str) -> tempfile::TempDir {
+pub(super) fn config_folder(name: &str) -> tempfile::TempDir {
     tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
@@ -131,7 +131,7 @@ fn searched(h: &Home, id: &str, config: &Path, word: &str) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-fn search(m: &mut Mcp, word: &str) -> String {
+pub(super) fn search(m: &mut Mcp, word: &str) -> String {
     let (text, err) = m.text("search_my_brain", json!({"query": word}));
     assert!(!err, "{text}");
     text

@@ -101,9 +101,10 @@ impl Fixture {
         self.data.path().join(files::BRAIN)
     }
 
+    /// The index as a writer opens it: nothing hidden.
     fn index(&self) -> Index {
         make(self.data.path());
-        Index::open(self.data.path()).unwrap()
+        Index::open_as_owner(self.data.path()).unwrap()
     }
 
     /// `index`, with floors counting: the gate is off in a build that does not ask for it, and an

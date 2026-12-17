@@ -174,7 +174,7 @@ pub fn last(dirs: &Dirs, n: usize) -> anyhow::Result<Vec<Value>> {
     }
     let store = Store::open(&path)?;
     let archive = Archive::load(dirs)?;
-    let index = Index::open(&dirs.data)?;
+    let index = Index::open_as_owner(&dirs.data)?;
     // Archived: set aside by brain and held by no note now.
     let archived = |id: &str| -> anyhow::Result<bool> {
         Ok(match uuid::Uuid::parse_str(id) {
