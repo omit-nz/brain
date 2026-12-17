@@ -590,7 +590,9 @@ pub fn plan(
 /// ledger. Returns the plan and the keys written, whose hash the caller refreshes with
 /// `settle` after its own reindex, which can still give a copy a new id when another note holds
 /// its id.
+#[allow(clippy::too_many_arguments)]
 pub fn apply(
+    dirs: &Dirs,
     src: &Vault,
     memory: Option<&Path>,
     dst: &Vault,
@@ -600,7 +602,10 @@ pub fn apply(
     left_out: &[PathBuf],
 ) -> anyhow::Result<(ImportPlan, Vec<String>)> {
     let mut plan = ImportPlan::default();
-    let all = sources(src, memory, dst, left_out, w.into, &mut plan.skipped)?;
+    let mut all = sources(src, memory, dst, left_out, w.into, &mut plan.skipped)?;
+    if let Some(root) = memory {
+        all = memory::hold(dirs, dst, root, all, &mut plan.skipped)?;
+    }
     // A record from before the ledger kept where a source was found learns it here.
     for s in &all {
         let present = dst.root.join(&s.dst_rel).is_file();

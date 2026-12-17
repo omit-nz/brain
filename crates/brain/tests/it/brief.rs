@@ -31,6 +31,11 @@ impl Claude {
         self.dir.path().join("projects/-some-session/s.jsonl")
     }
 
+    /// The folder the projects sit in, which `memory follow` takes.
+    pub(crate) fn projects(&self) -> PathBuf {
+        self.dir.path().join("projects")
+    }
+
     /// A project's memory folder holding `index` as its `MEMORY.md`.
     pub(crate) fn memory(&self, project: &str, index: &str) -> PathBuf {
         let dir = self

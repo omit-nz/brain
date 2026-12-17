@@ -14,7 +14,7 @@ use brain_index::callers::{CallerRow, NewCaller};
 use brain_index::store::{Store, Updating};
 use brain_note::floor::{Caller, Tier, floors_enabled};
 use brain_note::norm::{normalise, within};
-use brain_note::rel_key;
+use brain_note::{Vault, rel_key, under};
 use brain_platform::dirs::Dirs;
 use sha2::{Digest, Sha256};
 
@@ -53,10 +53,12 @@ impl Sight {
         }
     }
 
-    /// Whether the file at `rel` under `root`, named by hand, may be read out: seen, and spelled
-    /// as the disk lists it, since a disk may fold more than the floors' comparison does.
-    pub fn shows(&self, root: &Path, rel: &Path) -> bool {
-        matches!(self, Sight::All) || (self.sees(rel) && listed(root, rel))
+    /// Whether the file at `rel` in `vault`, named by hand, may be read out: seen, and spelled
+    /// as the disk lists it, since a disk may fold more than the floors' comparison does. Nothing
+    /// archived is, since a copy moved there left its folder's floor behind.
+    pub fn shows(&self, vault: &Vault, rel: &Path) -> bool {
+        matches!(self, Sight::All)
+            || (self.sees(rel) && !under(rel, &vault.layout.archive) && listed(&vault.root, rel))
     }
 
     /// Whether brain can say the note at `rel` is kept from the asker.

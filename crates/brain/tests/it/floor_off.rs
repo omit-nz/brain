@@ -200,3 +200,40 @@ fn with_the_surface_off_the_clients_and_hours_read_no_floor() {
     h.run(&["memory", "unfollow"]);
     h.run(&["clients"]);
 }
+
+#[test]
+fn with_the_surface_off_a_memory_pass_floors_no_copy_and_names_what_it_did() {
+    let claude = Claude::new();
+    let memory = claude.memory("-matters", "- [wombat](wombat.md): the merger\n");
+    fs::write(memory.join("wombat.md"), "the wombat merger\n").unwrap();
+    let mut h = Home::with_floors();
+    h.init();
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let indexes = format!("{config}\n[session]\nindexes = {}\n", json!([memory]));
+    fs::write(&path, indexes).unwrap();
+    let typed = memory.to_str().unwrap();
+    h.brain()
+        .env("BRAIN_TEST_TERMINAL", "1")
+        .args(["floor", "set", typed, "--min-tier", "commercial"])
+        .write_stdin(format!("yes {typed}\n"))
+        .assert()
+        .success();
+    h.floors = false;
+    let projects = claude.projects();
+    let told = said(&h, &["memory", "follow", projects.to_str().unwrap()], "");
+    assert!(told.contains("1 copied"), "{told}");
+    let copy = h.vault.path().join("working-memory/-matters");
+    assert!(copy.join("wombat.md").is_file());
+    assert!(!copy.join(".brain-floor.toml").exists());
+    fs::remove_file(memory.join("wombat.md")).unwrap();
+    fs::write(memory.join("other.md"), "other\n").unwrap();
+    said(&h, &["memory", "run"], "");
+    let told = said(&h, &["memory", "run"], "");
+    assert!(
+        told.contains("archived: working-memory/-matters/wombat.md"),
+        "{told}"
+    );
+    let archived = "_archive/working-memory/-matters/wombat.md";
+    assert!(said(&h, &["show", archived], "").contains("the wombat merger"));
+}

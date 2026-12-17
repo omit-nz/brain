@@ -1070,3 +1070,299 @@ fn the_client_list_and_the_hours_take_their_floors_from_the_config() {
         "{refused}"
     );
 }
+
+/// The memory of `project`, holding one fact about `word`.
+fn memory_fact(claude: &Claude, project: &str, word: &str) -> std::path::PathBuf {
+    let dir = claude.memory(project, "- [fees](fees.md): fees\n");
+    fs::write(
+        dir.join("fees.md"),
+        format!("---\nname: fees\ndescription: the {word} fees are monthly\ntype: project\n---\n"),
+    )
+    .unwrap();
+    dir
+}
+
+fn follow(h: &Home, claude: &Claude) -> Output {
+    let projects = claude.projects();
+    person(h, &["memory", "follow", projects.to_str().unwrap()], "")
+}
+
+/// The floor file of brain's copy folder for `project`, where it has one.
+fn copy_floor(h: &Home, project: &str) -> Option<String> {
+    let folder = h.vault.path().join("working-memory").join(project);
+    fs::read_to_string(folder.join(".brain-floor.toml")).ok()
+}
+
+fn copied(h: &Home, project: &str, file: &str) -> bool {
+    h.vault
+        .path()
+        .join("working-memory")
+        .join(project)
+        .join(file)
+        .is_file()
+}
+
+/// Whether a search of a caller below every floor names the copy folder of `project`.
+fn found_below(h: &Home, word: &str, project: &str) -> bool {
+    said(&piped(h, &["search", word])).contains(&format!("working-memory/{project}/"))
+}
+
+#[test]
+fn a_floored_memorys_copy_lands_under_the_same_floor() {
+    let claude = Claude::new();
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    memory_fact(&claude, "-work-open", "peonymemory");
+    let h = indexing(&[&secret]);
+    set(&h, secret.to_str().unwrap());
+    let out = follow(&h, &claude);
+    assert!(out.status.success(), "{}", said(&out));
+    let floor = copy_floor(&h, "-retainers-work").expect("no floor on the copy");
+    assert!(floor.contains("min_tier = \"commercial\""), "{floor}");
+    assert!(copied(&h, "-retainers-work", "fees.md"));
+    assert!(copied(&h, "-work-open", "fees.md"));
+    assert_eq!(copy_floor(&h, "-work-open"), None);
+    assert!(!found_below(&h, "quokkamemory", "-retainers-work"));
+    assert!(found_below(&h, "peonymemory", "-work-open"));
+    let mine = said(&person(&h, &["search", "quokkamemory"], ""));
+    assert!(mine.contains("working-memory/-retainers-work/"), "{mine}");
+}
+
+/// The copies made before the person floored the memory are floored at the next pass, also where
+/// the pass has nothing left to read there.
+#[test]
+fn a_floor_put_on_a_memory_reaches_the_copy_it_already_has() {
+    let claude = Claude::new();
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    memory_fact(&claude, "-work-open", "peonymemory");
+    let h = indexing(&[&secret]);
+    follow(&h, &claude);
+    assert!(found_below(&h, "quokkamemory", "-retainers-work"));
+    set(&h, secret.to_str().unwrap());
+    // Not UTF-8, so no source of this project is read.
+    fs::write(secret.join("fees.md"), [0xff, 0xfe]).unwrap();
+    let out = person(&h, &["memory", "run"], "");
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(
+        copy_floor(&h, "-retainers-work").is_some(),
+        "{}",
+        said(&out)
+    );
+    assert!(!found_below(&h, "quokkamemory", "-retainers-work"));
+}
+
+#[test]
+fn a_memory_whose_copy_folder_is_held_looser_is_not_copied() {
+    let claude = Claude::new();
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    let h = indexing(&[&secret]);
+    set(&h, secret.to_str().unwrap());
+    follow(&h, &claude);
+    let copy = "working-memory/-retainers-work";
+    let out = floored(&h, &["set", copy, "--min-tier", "consumer"], copy);
+    assert!(out.status.success(), "{}", said(&out));
+    fs::write(secret.join("plans.md"), "the numbat plan\n").unwrap();
+    // Two passes, so a source taken for gone would be archived.
+    for _ in 0..2 {
+        let out = person(&h, &["memory", "run"], "");
+        assert!(out.status.success(), "{}", said(&out));
+        let told = said(&out);
+        assert!(
+            told.contains("skipped: memory/-retainers-work: unreadable: not copied, under a floor"),
+            "{told}"
+        );
+    }
+    assert!(copied(&h, "-retainers-work", "fees.md"));
+    assert!(!copied(&h, "-retainers-work", "plans.md"));
+}
+
+#[test]
+fn an_import_of_a_floored_memory_lands_under_the_same_floor() {
+    let claude = Claude::new();
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    let h = indexing(&[&secret]);
+    set(&h, secret.to_str().unwrap());
+    let (from, projects) = (tempfile::tempdir().unwrap(), claude.projects());
+    let args = [
+        "import",
+        "learning-loop",
+        "--from",
+        from.path().to_str().unwrap(),
+        "--memory",
+        projects.to_str().unwrap(),
+        "--no-ll-config",
+    ];
+    let dry: Vec<&str> = args.iter().chain(&["--dry-run"]).copied().collect();
+    let out = person(&h, &dry, "");
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(copy_floor(&h, "-retainers-work"), None);
+    let out = person(&h, &args, "");
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(
+        copy_floor(&h, "-retainers-work").is_some(),
+        "{}",
+        said(&out)
+    );
+    assert!(copied(&h, "-retainers-work", "fees.md"));
+    assert!(!found_below(&h, "quokkamemory", "-retainers-work"));
+}
+
+/// The floor is on the index as the person listed it, which here is through a link, while brain
+/// follows the folder by its own path.
+#[cfg(unix)]
+#[test]
+fn a_floor_on_a_memory_listed_by_another_path_holds_its_copy() {
+    let claude = Claude::new();
+    memory_fact(&claude, "-retainers-work", "quokkamemory");
+    let aliased = tempfile::tempdir().unwrap();
+    let alias = aliased.path().join("projects");
+    std::os::unix::fs::symlink(claude.projects(), &alias).unwrap();
+    let listed = alias.join("-retainers-work/memory");
+    let h = indexing(&[&listed]);
+    set(&h, listed.to_str().unwrap());
+    follow(&h, &claude);
+    assert!(copy_floor(&h, "-retainers-work").is_some());
+}
+
+/// A project renamed with a link left behind takes the floor of its old copies with it.
+#[cfg(unix)]
+#[test]
+fn a_renamed_projects_memory_keeps_the_floor_of_its_old_copies() {
+    let claude = Claude::new();
+    memory_fact(&claude, "-retainers-old", "quokkamemory");
+    let h = firm();
+    follow(&h, &claude);
+    set(&h, "working-memory/-retainers-old");
+    let (old, new) = (
+        claude.projects().join("-retainers-old"),
+        claude.projects().join("-retainers-new"),
+    );
+    fs::rename(&old, &new).unwrap();
+    std::os::unix::fs::symlink(&new, &old).unwrap();
+    let out = person(&h, &["memory", "run"], "");
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(copied(&h, "-retainers-new", "fees.md"), "{}", said(&out));
+    assert!(copy_floor(&h, "-retainers-new").is_some(), "{}", said(&out));
+    assert!(!found_below(&h, "quokkamemory", "-retainers-new"));
+}
+
+/// What a pass names, and how many it copied, is for the person.
+#[test]
+fn a_memory_pass_tells_a_caller_below_no_name_and_no_count() {
+    let claude = Claude::new();
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    let h = indexing(&[&secret]);
+    set(&h, secret.to_str().unwrap());
+    let projects = claude.projects();
+    let follows = ["memory", "follow", projects.to_str().unwrap()];
+    for args in [&follows[..], &["memory", "run"], &["memory", "trim", "on"]] {
+        let out = piped(&h, args);
+        let told = said(&out);
+        assert!(out.status.success(), "{told}");
+        assert!(told.contains("at your terminal"), "{args:?}: {told}");
+        assert!(
+            !told.contains("retainers") && !told.contains("copied"),
+            "{args:?}: {told}"
+        );
+    }
+    assert!(copied(&h, "-retainers-work", "fees.md"));
+    assert!(said(&person(&h, &["memory", "run"], "")).contains("copied"));
+}
+
+#[test]
+fn show_of_an_archived_file_answers_a_caller_below_as_a_missing_one() {
+    let h = firm();
+    let rel = "_archive/retainers/fees.md";
+    h.put(rel, "the quokka fee\n");
+    let shown = |rel: &str| said(&piped(&h, &["show", rel])).replace(rel, "X");
+    assert_eq!(shown(rel), shown("_archive/retainers/none.md"));
+    assert!(said(&person(&h, &["show", rel], "")).contains("the quokka fee"));
+}
+
+#[test]
+fn with_no_record_to_read_a_memory_pass_copies_nothing() {
+    let claude = Claude::new();
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    let h = indexing(&[&secret]);
+    set(&h, secret.to_str().unwrap());
+    let projects = claude.projects();
+    configure(
+        &h,
+        &format!(
+            "[memory]\nprojects = {}",
+            json!(projects.canonicalize().unwrap())
+        ),
+    );
+    fs::remove_file(h.store_db()).unwrap();
+    let out = person(&h, &["memory", "run"], "");
+    assert!(said(&out).contains("needs to update"), "{}", said(&out));
+    assert!(!copied(&h, "-retainers-work", "fees.md"), "{}", said(&out));
+}
+
+/// The index holds other notes than the ones the config names now, so the floor of the copy
+/// folder cannot be kept for them.
+#[test]
+fn a_memory_pass_copies_nothing_floored_into_a_vault_the_index_does_not_hold() {
+    let claude = Claude::new();
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    let h = indexing(&[&secret]);
+    set(&h, secret.to_str().unwrap());
+    let other = tempfile::tempdir().unwrap();
+    let other = other.path().canonicalize().unwrap();
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let kept: Vec<&str> = config
+        .lines()
+        .filter(|line| !line.starts_with("vault = "))
+        .collect();
+    fs::write(
+        &path,
+        format!("vault = {}\n{}", json!(other), kept.join("\n")),
+    )
+    .unwrap();
+    let out = follow(&h, &claude);
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(
+        !other
+            .join("working-memory/-retainers-work/fees.md")
+            .exists(),
+        "{}",
+        said(&out)
+    );
+}
+
+/// A floor stays on a memory the person no longer has brain show at each session.
+#[test]
+fn a_memory_floor_holds_its_copy_after_the_index_is_delisted() {
+    let claude = Claude::new();
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory")
+        .canonicalize()
+        .unwrap();
+    let h = indexing(&[&secret]);
+    set(&h, secret.to_str().unwrap());
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let kept: Vec<&str> = config
+        .lines()
+        .filter(|line| !line.starts_with("indexes = "))
+        .collect();
+    fs::write(&path, kept.join("\n")).unwrap();
+    follow(&h, &claude);
+    assert!(copy_floor(&h, "-retainers-work").is_some());
+}
+
+/// Two listed or followed folders that are both gone are not the same folder.
+#[test]
+fn a_gone_memory_takes_no_floor_of_another_gone_one() {
+    let claude = Claude::new();
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    let open = memory_fact(&claude, "-work-open", "peonymemory");
+    let h = indexing(&[&secret]);
+    set(&h, secret.to_str().unwrap());
+    follow(&h, &claude);
+    fs::remove_dir_all(&secret).unwrap();
+    fs::remove_dir_all(&open).unwrap();
+    memory_fact(&claude, "-work-third", "tulipmemory");
+    let out = person(&h, &["memory", "run"], "");
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(copy_floor(&h, "-work-open"), None, "{}", said(&out));
+}

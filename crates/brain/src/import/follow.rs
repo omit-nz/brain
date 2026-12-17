@@ -105,7 +105,7 @@ pub fn sync(
     }
     let mut skipped = Vec::new();
     let folders = crate::sessions::left_out(dirs)?;
-    let all = memory::sources(followed, &vault.layout.memory, &folders, &mut skipped)?;
+    let mut all = memory::sources(followed, &vault.layout.memory, &folders, &mut skipped)?;
     let mut ledger = Ledger::load(dirs)?;
     let of = VaultId::of(dirs, vault)?;
     // What is left out, each a project or one memory of it.
@@ -126,6 +126,7 @@ pub fn sync(
     if let Some(why) = refusal.as_ref().filter(|_| left_out.is_empty()) {
         bail!("{why}");
     }
+    all = memory::hold(dirs, vault, followed, all, &mut skipped)?;
     let found: Vec<String> = all.iter().map(|s| s.key.clone()).collect();
     let mut archive = Archive::load(dirs)?;
     let mut out = Followed {
@@ -502,7 +503,7 @@ fn renamed(
 
 /// The project whose memory folder `link`, a `memory/<project>` the pass did not follow, leads to
 /// among the followed projects.
-fn project_behind(followed: &Path, link: &str) -> Option<String> {
+pub(super) fn project_behind(followed: &Path, link: &str) -> Option<String> {
     let project = link.strip_prefix("memory/")?;
     let (name, rest) = memory::leads_into(followed, &followed.join(project).join("memory"))?;
     rest.as_os_str().is_empty().then_some(name)

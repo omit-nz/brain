@@ -897,7 +897,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 Ok(())
             }
         },
-        Command::Memory { action } => memory_cmd(dirs, &*clock, action),
+        Command::Memory { action } => memory_cmd(dirs, &*clock, action, &asker()),
         Command::Transcripts { action } => sessions::command(dirs, clock.now(), action),
         Command::Due { all, within, json } => due(dirs, &*clock, within, all, json, asking),
         Command::Mcp {
@@ -1025,7 +1025,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     }
 }
 
-fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::Result<()> {
+fn memory_cmd(
+    dirs: &Dirs,
+    clock: &dyn Clock,
+    action: MemoryAction,
+    asker: &callers::Asker,
+) -> anyhow::Result<()> {
     let config = match action {
         MemoryAction::Unfollow => {
             Config::edit(dirs, |config| config.memory.off())?;
@@ -1044,7 +1049,11 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
                 TrimAction::Off => memory_trim::off(dirs)?,
                 TrimAction::Undo => memory_trim::undo(dirs)?,
             };
-            println!("{}", terminal(&said));
+            if asker.is_person() {
+                println!("{}", terminal(&said));
+            } else {
+                println!("done; what it moved is said only at your terminal");
+            }
             return Ok(());
         }
     };
@@ -1075,6 +1084,13 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
             .iter()
             .map(|(k, why)| format!("skipped: {k}: {why}")),
     );
+    // Each line names a project, and a count says how much is in one.
+    if !asker.is_person() {
+        lines = vec![
+            "brain made a pass over your auto-memory; what it did is said only at your terminal"
+                .to_string(),
+        ];
+    }
     println!("{}", terminal(&lines.join("\n")));
     if let Some(why) = done.lost {
         anyhow::bail!("{why}");
@@ -1992,7 +2008,7 @@ fn show(dirs: &Dirs, target: &str, asking: Option<&str>) -> anyhow::Result<()> {
     let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
     let sight = Sight::of(&dirs.data, &asker, &config.vault);
     anyhow::ensure!(
-        sight.shows(&vault.root, Path::new(&path)),
+        sight.shows(&vault, Path::new(&path)),
         "cannot show {path}: no note there that this tool may read"
     );
     let text = vault
@@ -2561,6 +2577,7 @@ fn import_learning_loop(
         // The ledger already holds every copy written before a failure; keeping it lets the next
         // run see those copies as its own instead of as conflicts.
         match import::apply(
+            dirs,
             &src,
             a.memory.as_deref(),
             &dst,
