@@ -97,6 +97,11 @@ try {
     Set-Content "$bin\fails.cmd" '@exit /b 3'
     $err = Run $id "$bin\fails.cmd"
     Check 'a failing tunnel-client is reported' ($err -match 'exit code 3')
+
+    # Last, since the stand-in stays.
+    function Lock-File($File) { throw 'cannot lock' }
+    $err = Run $id
+    Check 'a saved key stays when its new file cannot be locked' (($err -match 'cannot lock') -and ([IO.File]::ReadAllText($file) -ceq $key))
 } finally {
     $env:USERPROFILE = $profileWas
     $env:Path = $pathWas

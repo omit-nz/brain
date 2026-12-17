@@ -36,8 +36,9 @@ function Lock-File($File) {
 }
 
 # A saved key is read before it is used, since a key saved by hand may be a stray paste or in
-# UTF-16. The file is then made again, locked while still empty, so the key is never in a file
-# others can read.
+# UTF-16. The key is then written to a new file, locked while still empty, so it is never in a
+# file others can read, and moved over the old one, so a failure leaves the saved key as it was.
+# The file must be new: locking replaces only the access list, not an owner an old file may have.
 function Save-Key($File) {
     $good = '^sk-[A-Za-z0-9_-]{20,}\z'
     $key = if (Test-Path -LiteralPath $File) { [IO.File]::ReadAllText($File).Trim() }
@@ -51,10 +52,12 @@ function Save-Key($File) {
             throw 'that was not an API key, so nothing was saved. Copy the key again and right click to paste it.'
         }
     }
-    if (Test-Path -LiteralPath $File) { Remove-Item -LiteralPath $File -Force }
-    [IO.File]::Create($File).Dispose()
-    Lock-File $File
-    [IO.File]::WriteAllText($File, $key)
+    $new = "$File.new"
+    if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force }
+    [IO.File]::Create($new).Dispose()
+    Lock-File $new
+    [IO.File]::WriteAllText($new, $key)
+    Move-Item -LiteralPath $new -Destination $File -Force
     Write-Host "The key is in $File, which only you can read."
 }
 
