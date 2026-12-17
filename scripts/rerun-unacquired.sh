@@ -30,12 +30,13 @@ $of
 OF
 # The queue drops an entry within a minute of losing a required job, before a rerun could land.
 [ "$event" != merge_group ] || { echo "a merge queue run: no rerun"; exit 0; }
-# GitHub can answer a rerun with a 500 for minutes. A newer run may arrive meanwhile, so each try asks.
+# GitHub can answer a rerun with a 500 for minutes, even one it then applies. Each try asks whether this
+# attempt is still the branch's newest.
 for try in 1 2 3 4 5; do
   [ "$try" = 1 ] || sleep 60
   newest=$(gh api -X GET "$repo/actions/workflows/ci.yml/runs" -f event="$event" -f branch="$branch" -f per_page=100 \
-    -q "[.workflow_runs[] | select(.head_repository.full_name == \"$from\")][0].id")
-  [ "$newest" = "$run" ] || { echo "run $newest is newer on $branch: no rerun"; exit 0; }
+    -q "[.workflow_runs[] | select(.head_repository.full_name == \"$from\")][0] | \"\(.id) \(.run_attempt)\"") || continue
+  [ "$newest" = "$run $attempt" ] || { echo "the newest run and attempt on $branch is $newest: no rerun"; exit 0; }
   ! gh run rerun "$run" --failed -R "$GITHUB_REPOSITORY" || exit 0
 done
 exit 1

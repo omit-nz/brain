@@ -35,13 +35,17 @@ case $path in
     for want in "-X GET" "-f event=$(jq -r .event "$here/run.json")" "-f branch=b"; do
       case $asked in *"$want"*) ;; *) exit 1 ;; esac
     done
+    [ ! -f "$here/blind" ] || [ ! -f "$here/reran" ] || { rm "$here/blind"; exit 1; }
     reply=$here/runs.json ;;
   */actions/runs/77) reply=$here/run.json ;;
   *) exit 1 ;;
 esac
 jq -r "$filter" "$reply"
 STUB
-printf '#!/bin/sh\n' >"$work/sleep"
+cat >"$work/sleep" <<'STUB'
+#!/bin/sh
+echo "$1" >>"$(dirname "$0")/slept"
+STUB
 chmod +x "$work/gh" "$work/sleep"
 
 lost='The job was not acquired by Runner of type hosted even after multiple attempts'
@@ -65,7 +69,7 @@ echo '{"event":"pull_request","head_branch":"b","head_repository":{"full_name":"
 newest() {
   list=''
   while [ $# -gt 0 ]; do
-    list="$list${list:+,}{\"id\":$1,\"head_repository\":{\"full_name\":\"$2\"}}"
+    list="$list${list:+,}{\"id\":$1,\"run_attempt\":1,\"head_repository\":{\"full_name\":\"$2\"}}"
     shift 2
   done
   echo "{\"workflow_runs\":[$list]}" >"$work/runs.json"
@@ -79,6 +83,8 @@ check() {
   for id in "$@"; do list="$list,$(job "$id")"; done
   echo "{\"jobs\":[$list]}" >"$work/jobs.json"
   rm -f "$work/reran"
+  jq --argjson at "$attempt" '.workflow_runs[].run_attempt = $at' "$work/runs.json" >"$work/at.json"
+  mv "$work/at.json" "$work/runs.json"
   PATH="$work:$PATH" GITHUB_REPOSITORY=o/r sh "$here/rerun-unacquired.sh" 77 "$attempt" >/dev/null 2>&1 || true
   got=leave
   [ ! -f "$work/reran" ] || got=$(cat "$work/reran")
@@ -122,7 +128,16 @@ refused() {
   calls=$(($(wc -l <"$work/reran")))
   [ "$calls $status" = "$3 $4" ] || { echo "FAIL: $1: expected $3 calls and exit $4, got $calls and $status"; failed=1; }
 }
+newest 77 o/r
+rm -f "$work/slept"
 refused "a rerun refused twice is asked again" 2 3 0
+[ "$(cat "$work/slept" 2>/dev/null | tr '\n' ' ')" = "60 60 " ] || { echo "FAIL: a minute between tries"; failed=1; }
+touch "$work/blind"
+refused "a lookup that fails once does not end the tries" 1 2 0
+newest 77 o/r
+jq '.workflow_runs[].run_attempt = 2' "$work/runs.json" >"$work/later"
+refused "a rerun that landed although it reported failure" 99 1 0
+newest 77 o/r
 refused "a rerun always refused gives up and goes red" 99 5 1
 newest 90 o/r 77 o/r
 mv "$work/runs.json" "$work/later"
