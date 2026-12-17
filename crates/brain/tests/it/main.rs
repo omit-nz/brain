@@ -106,6 +106,7 @@ impl Home {
     }
 
     /// A home whose brains run with the floors gate on, which only a debug build allows.
+    #[cfg(unix)]
     fn with_floors() -> Home {
         Home {
             floors: true,
