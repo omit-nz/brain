@@ -29,6 +29,7 @@ mod plugin;
 mod post_write;
 mod push;
 mod room;
+mod room_guard;
 mod room_watch;
 mod runtime;
 mod sessions;
@@ -57,7 +58,7 @@ fn main() -> ExitCode {
         _ => {}
     }
     let result = Dirs::resolve().and_then(|dirs| {
-        runtime::prepare(&dirs)?;
+        runtime::prepare(&dirs);
         // An extension takes its own arguments, so it is looked for before they are parsed.
         let mut args = std::env::args_os().skip(1);
         if let Some(name) = args.next().and_then(|a| a.into_string().ok())

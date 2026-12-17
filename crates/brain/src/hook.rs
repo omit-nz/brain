@@ -50,8 +50,8 @@ impl Format {
     }
 }
 
-/// `--door <claude-code|antigravity>` or `--door=...` wherever it stands, and the first word that
-/// is not a flag. Any flag this does not know, or a door it does not know, is no point at all.
+/// `--door <claude-code|codex|antigravity>` or `--door=...` wherever it stands, and the first word
+/// that is not a flag. Any flag this does not know, or a door it does not know, is no point at all.
 fn parse(args: Vec<OsString>) -> (Format, Option<String>) {
     let mut args = args.into_iter().filter_map(|a| a.into_string().ok());
     let (mut format, mut point, mut known) = (Format::ClaudeCode, None, true);
@@ -63,7 +63,7 @@ fn parse(args: Vec<OsString>) -> (Format, Option<String>) {
         };
         match door.as_deref() {
             Some("antigravity") => format = Format::Antigravity,
-            Some("claude-code") => {}
+            Some("claude-code" | "codex") => {}
             Some(_) => known = false,
             None if arg.starts_with("--") && !arg.starts_with("--door") => known = false,
             None if arg == "--door" => known = false,

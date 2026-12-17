@@ -1662,7 +1662,7 @@ fn a_room_post_reaches_another_reader_once() {
     assert!(!err, "{text}");
     assert_eq!(text.matches("<post ").count(), 1, "{text}");
     assert!(
-        text.contains(" room=\"squads\" author=\"manager\" posted=\""),
+        text.contains(" room=\"squads\" author=\"manager\" session=\"unstamped\" posted=\""),
         "{text}"
     );
     assert!(

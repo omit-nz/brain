@@ -7,6 +7,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use serde_json::{Value, json};
+
 use super::Home;
 use super::mcp::Mcp;
 
@@ -54,7 +56,7 @@ fn connect_to(
     h.brain()
         .env("PATH", path)
         .env("HOME", home)
-        .env_remove("CODEX_HOME")
+        .env("USERPROFILE", home)
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["connect", tool])
@@ -696,6 +698,362 @@ fn stderr(out: &std::process::Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
+fn hook_command(exe: &Path, point: &str) -> String {
+    if std::env::consts::FAMILY == "windows" {
+        format!("& '{}' hook --door codex {point}", exe.display())
+    } else {
+        format!("'{}' hook --door codex {point} || true", exe.display())
+    }
+}
+
+/// `connect codex` with `codex_home` as `CODEX_HOME`, and what it left in `hooks.json` there.
+fn connect_codex_hooks(h: &Home, codex_home: &Path) -> (std::process::Output, Option<String>) {
+    let stub = stub("codex");
+    let home = tempfile::tempdir().unwrap();
+    let out = h
+        .brain()
+        .env("PATH", stub.path())
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("CODEX_HOME", codex_home)
+        .args(["connect", "codex"])
+        .output()
+        .unwrap();
+    (out, fs::read_to_string(codex_home.join("hooks.json")).ok())
+}
+
+fn entries(file: &str, event: &str) -> Vec<Value> {
+    let root: Value = serde_json::from_str(file).unwrap();
+    root["hooks"][event].as_array().cloned().unwrap_or_default()
+}
+
+#[test]
+fn connect_codex_writes_both_hooks_once_however_often_it_runs() {
+    let h = Home::new();
+    let exe = install(&h);
+    let codex = tempfile::tempdir().unwrap();
+    for _ in 0..2 {
+        let (out, file) = connect_codex_hooks(&h, codex.path());
+        assert!(out.status.success(), "{}", stderr(&out));
+        let file = file.unwrap();
+        let start = entries(&file, "SessionStart");
+        assert_eq!(start.len(), 1, "{file}");
+        assert_eq!(start[0]["matcher"], "startup|resume");
+        assert_eq!(
+            start[0]["hooks"][0],
+            json!({"type": "command", "command": hook_command(&exe, "session-start"), "timeout": 5})
+        );
+        let prompt = entries(&file, "UserPromptSubmit");
+        assert_eq!(prompt.len(), 1, "{file}");
+        assert_eq!(
+            prompt[0]["hooks"][0]["command"],
+            hook_command(&exe, "prompt")
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("Open /hooks in Codex once"));
+    }
+}
+
+#[test]
+fn connect_codex_keeps_the_persons_hooks_and_replaces_an_older_brain() {
+    let h = Home::new();
+    let exe = install(&h);
+    let codex = tempfile::tempdir().unwrap();
+    let theirs = json!({"type": "command", "command": "echo mine", "timeout": 9});
+    let old = json!({"type": "command", "command": "'/old/place/brain' hook --door codex session-start || true"});
+    let before = json!({"hooks": {
+        "SessionStart": [
+            {"matcher": "startup|resume", "hooks": [theirs, old]},
+            {"hooks": [{"type": "command", "command": "'/other/brain.exe' hook --door codex session-start"}]}
+        ],
+        "Stop": [{"hooks": [theirs]}],
+        "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "'/old/brain' hook --door codex prompt"}]}]
+    }, "other": [1, 2]});
+    fs::write(codex.path().join("hooks.json"), before.to_string()).unwrap();
+    let (out, file) = connect_codex_hooks(&h, codex.path());
+    assert!(out.status.success(), "{}", stderr(&out));
+    let file = file.unwrap();
+    let start = entries(&file, "SessionStart");
+    assert_eq!(start.len(), 2, "{file}");
+    assert_eq!(start[0]["hooks"], json!([theirs]));
+    assert_eq!(
+        start[1]["hooks"][0]["command"],
+        hook_command(&exe, "session-start")
+    );
+    assert_eq!(entries(&file, "Stop"), vec![json!({"hooks": [theirs]})]);
+    let prompt = entries(&file, "UserPromptSubmit");
+    assert_eq!(prompt.len(), 1, "{file}");
+    assert_eq!(
+        prompt[0]["hooks"][0]["command"],
+        hook_command(&exe, "prompt")
+    );
+    let root: Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(root["other"], json!([1, 2]));
+}
+
+#[test]
+fn connect_codex_leaves_a_hooks_file_it_cannot_read_and_still_registers_the_server() {
+    let h = Home::new();
+    install(&h);
+    for bad in [
+        "not json",
+        "[1]",
+        "{\"hooks\": []}",
+        "{\"hooks\": {\"SessionStart\": 3}}",
+    ] {
+        let codex = tempfile::tempdir().unwrap();
+        fs::write(codex.path().join("hooks.json"), bad).unwrap();
+        let (out, file) = connect_codex_hooks(&h, codex.path());
+        assert!(out.status.success(), "{bad}: {}", stderr(&out));
+        assert_eq!(file.as_deref(), Some(bad));
+        assert!(stderr(&out).contains("left it alone"), "{}", stderr(&out));
+        assert!(String::from_utf8_lossy(&out.stdout).contains(CODEX_CAN));
+    }
+}
+
+#[test]
+fn connect_codex_keeps_the_order_of_the_persons_keys() {
+    let h = Home::new();
+    install(&h);
+    let codex = tempfile::tempdir().unwrap();
+    let before = r#"{"zeta": 1, "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "z", "timeout": 3, "async": true}]}]}, "alpha": 2}"#;
+    fs::write(codex.path().join("hooks.json"), before).unwrap();
+    let (out, file) = connect_codex_hooks(&h, codex.path());
+    assert!(out.status.success(), "{}", stderr(&out));
+    let file = file.unwrap();
+    let kept: Value = serde_json::from_str(&file).unwrap();
+    let keys: Vec<&String> = kept.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["zeta", "hooks", "alpha"], "{file}");
+    let stop: Vec<&String> = kept["hooks"]["Stop"][0]["hooks"][0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(stop, ["type", "command", "timeout", "async"], "{file}");
+}
+
+#[test]
+fn connect_codex_keeps_a_command_that_is_not_brains_and_replaces_one_that_is() {
+    let h = Home::new();
+    let exe = install(&h);
+    let codex = tempfile::tempdir().unwrap();
+    let mine = [
+        "'/x/mybrain' hook --door codex prompt",
+        "'/x/brain-v2' hook --door codex prompt",
+        "'/x/brain' hook --door codex prompt --extra",
+        "'/x/brain' hook prompt",
+        "echo hook --door codex prompt",
+        "'/x/brain' hook --door codex session-start",
+    ];
+    let theirs: Vec<Value> = mine
+        .iter()
+        .map(|c| json!({"type": "command", "command": c, "timeout": 9}))
+        .collect();
+    let brains = [
+        "'/x/a b/brain' hook --door codex prompt || true",
+        "\"C:\\Apps\\brain.exe\" hook --door codex prompt",
+        "/usr/bin/brain hook --door codex prompt",
+        "~/bin/brain hook --door codex prompt",
+        "C:\\Apps\\brain.exe hook --door codex prompt",
+        "& 'C:\\Apps\\brain.exe' hook --door codex prompt",
+        "/home/\u{e9}mile/.local/bin/brain hook --door codex prompt",
+        "BRAIN_HOME=/work/x '/opt/x/brain' hook --door codex prompt",
+        "nice /opt/x/brain hook --door codex prompt",
+        "nice brain hook --door codex prompt",
+        "'brain' hook --door codex prompt || true",
+        "& 'brain.exe' hook --door codex prompt",
+        "\"brain\" hook --door codex prompt",
+        "BRAIN_HOME=/work/x brain hook --door codex prompt",
+    ];
+    let mut list: Vec<Value> = theirs.iter().map(|t| json!({"hooks": [t]})).collect();
+    list.extend(
+        brains
+            .iter()
+            .map(|c| json!({"hooks": [{"type": "command", "command": c}]})),
+    );
+    list.insert(1, json!({"hooks": []}));
+    let before = json!({"hooks": {"UserPromptSubmit": list, "SessionStart": [{"hooks": []}]}});
+    fs::write(codex.path().join("hooks.json"), before.to_string()).unwrap();
+    let (out, file) = connect_codex_hooks(&h, codex.path());
+    assert!(out.status.success(), "{}", stderr(&out));
+    let file = file.unwrap();
+    let after = entries(&file, "UserPromptSubmit");
+    // The person's own empty entry stays where it was.
+    assert_eq!(after[1], json!({"hooks": []}), "{file}");
+    let commands: Vec<&str> = after
+        .iter()
+        .filter(|e| e["hooks"].as_array().is_some_and(|h| !h.is_empty()))
+        .map(|e| e["hooks"][0]["command"].as_str().unwrap())
+        .collect();
+    let mut want: Vec<String> = mine.iter().map(|c| c.to_string()).collect();
+    want.push(hook_command(&exe, "prompt"));
+    assert_eq!(commands, want, "{file}");
+    assert_eq!(
+        entries(&file, "SessionStart")[0],
+        json!({"hooks": []}),
+        "{file}"
+    );
+}
+
+#[test]
+fn connect_codex_reads_a_hooks_file_that_opens_with_a_byte_order_mark() {
+    let h = Home::new();
+    let exe = install(&h);
+    let codex = tempfile::tempdir().unwrap();
+    fs::write(
+        codex.path().join("hooks.json"),
+        "\u{feff}{\"hooks\": {\"Stop\": [{\"hooks\": []}]}}",
+    )
+    .unwrap();
+    let (out, file) = connect_codex_hooks(&h, codex.path());
+    assert!(out.status.success(), "{}", stderr(&out));
+    let file = file.unwrap();
+    assert_eq!(
+        entries(&file, "UserPromptSubmit")[0]["hooks"][0]["command"],
+        hook_command(&exe, "prompt")
+    );
+}
+
+/// What cannot be read or written as Codex's hooks leaves the server connected and exits 0.
+#[test]
+fn connect_codex_leaves_hooks_alone_it_cannot_open_and_says_the_server_is_connected() {
+    let h = Home::new();
+    install(&h);
+    let codex = tempfile::tempdir().unwrap();
+    fs::write(codex.path().join("hooks.json"), [0xff, 0xfe, 0x00]).unwrap();
+    let (out, _) = connect_codex_hooks(&h, codex.path());
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains(CODEX_CAN));
+    assert_eq!(
+        fs::read(codex.path().join("hooks.json")).unwrap(),
+        [0xff, 0xfe, 0x00]
+    );
+
+    let codex = tempfile::tempdir().unwrap();
+    fs::create_dir(codex.path().join("hooks.json")).unwrap();
+    let (out, _) = connect_codex_hooks(&h, codex.path());
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains(CODEX_CAN));
+}
+
+#[cfg(unix)]
+#[test]
+fn connect_codex_leaves_a_codex_home_that_is_a_link_alone() {
+    let h = Home::new();
+    install(&h);
+    let real = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let link = parent.path().join("codex");
+    std::os::unix::fs::symlink(real.path(), &link).unwrap();
+    let (out, _) = connect_codex_hooks(&h, &link);
+    // The instructions are not written into a linked folder either, so the connect says so.
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("instructions are not added"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(fs::read_dir(real.path()).unwrap().count(), 0);
+    assert!(stderr(&out).contains(&format!("{} is a link", link.display())));
+}
+
+#[test]
+fn connect_codex_uses_dot_codex_in_the_home_when_codex_home_is_unset() {
+    let h = Home::new();
+    let exe = install(&h);
+    let stub = stub("codex");
+    let home = tempfile::tempdir().unwrap();
+    let out = connect_to(&h, stub.path(), home.path(), "codex", &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let file = fs::read_to_string(home.path().join(".codex/hooks.json")).unwrap();
+    assert_eq!(
+        entries(&file, "UserPromptSubmit")[0]["hooks"][0]["command"],
+        hook_command(&exe, "prompt")
+    );
+}
+
+#[test]
+fn connect_codex_takes_an_empty_codex_home_as_unset() {
+    let h = Home::new();
+    let exe = install(&h);
+    let stub = stub("codex");
+    let home = tempfile::tempdir().unwrap();
+    let out = h
+        .brain()
+        .env("PATH", stub.path())
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("CODEX_HOME", "")
+        .args(["connect", "codex"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let file = fs::read_to_string(home.path().join(".codex/hooks.json")).unwrap();
+    assert_eq!(
+        entries(&file, "SessionStart")[0]["hooks"][0]["command"],
+        hook_command(&exe, "session-start")
+    );
+}
+
+#[test]
+fn connect_codex_fills_a_blank_hooks_file_and_adds_hooks_beside_a_key_of_the_persons() {
+    let h = Home::new();
+    let exe = install(&h);
+    let blank = tempfile::tempdir().unwrap();
+    fs::write(blank.path().join("hooks.json"), "  \n\n").unwrap();
+    let (out, file) = connect_codex_hooks(&h, blank.path());
+    assert!(out.status.success(), "{}", stderr(&out));
+    let file = file.unwrap();
+    assert_eq!(entries(&file, "SessionStart").len(), 1, "{file}");
+    assert_eq!(
+        entries(&file, "UserPromptSubmit")[0]["hooks"][0]["command"],
+        hook_command(&exe, "prompt")
+    );
+
+    let other = tempfile::tempdir().unwrap();
+    fs::write(other.path().join("hooks.json"), r#"{"other": 1}"#).unwrap();
+    let (out, file) = connect_codex_hooks(&h, other.path());
+    assert!(out.status.success(), "{}", stderr(&out));
+    let file = file.unwrap();
+    let root: Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(root["other"], 1, "{file}");
+    assert_eq!(entries(&file, "SessionStart").len(), 1, "{file}");
+}
+
+#[cfg(unix)]
+#[test]
+fn connect_codex_leaves_a_linked_hooks_file_alone() {
+    let h = Home::new();
+    install(&h);
+    let codex = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let target = elsewhere.path().join("real.json");
+    fs::write(&target, "{}").unwrap();
+    std::os::unix::fs::symlink(&target, codex.path().join("hooks.json")).unwrap();
+    let (out, _) = connect_codex_hooks(&h, codex.path());
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "{}");
+    let link = codex.path().join("hooks.json");
+    assert!(stderr(&out).contains(&format!("{} is a link", link.display())));
+}
+
+#[test]
+fn connect_codex_stops_before_hooks_when_the_installed_brain_has_none() {
+    let h = Home::new();
+    let exe = h.home.path().join("data/bin/brain-current/brain");
+    script(&exe, "exit 2");
+    let codex = tempfile::tempdir().unwrap();
+    let (out, file) = connect_codex_hooks(&h, codex.path());
+    assert!(!out.status.success());
+    let said = stderr(&out);
+    assert!(said.contains("hooks are not connected"), "{said}");
+    assert!(said.contains("cause that follows"), "{said}");
+    assert!(said.contains("brain update first"), "{said}");
+    assert!(file.is_none());
+    // The instructions need no hooks of the installed brain, so they are there all the same.
+    let block = fs::read_to_string(codex.path().join("AGENTS.md")).unwrap();
+    assert!(block.starts_with("<!-- brain:begin -->\n"), "{block}");
+}
+
 #[test]
 fn connect_registers_the_installed_brain_for_codex() {
     let h = Home::new();
@@ -984,18 +1342,21 @@ fn connect_gemini_says_what_went_wrong() {
 }
 
 #[test]
-fn connect_codex_writes_only_the_block_in_agents_md() {
+fn connect_codex_writes_only_the_block_and_the_hooks_file() {
     let h = Home::new();
     install(&h);
     let tool = stub("codex");
     let home = tempfile::tempdir().unwrap();
     let out = connect_to(&h, tool.path(), home.path(), "codex", &[]);
     assert!(out.status.success(), "{}", stderr(&out));
-    let names: Vec<_> = fs::read_dir(home.path().join(".codex"))
+    let mut names: Vec<_> = fs::read_dir(home.path().join(".codex"))
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
-    assert_eq!(names, ["AGENTS.md"]);
+    names.sort();
+    assert_eq!(names, ["AGENTS.md", "hooks.json"]);
+    let made: Vec<_> = fs::read_dir(home.path()).unwrap().flatten().collect();
+    assert_eq!(made.len(), 1, "{made:?}");
     let text = fs::read_to_string(home.path().join(".codex/AGENTS.md")).unwrap();
     assert!(text.starts_with("<!-- brain:begin -->\n"), "{text}");
     assert!(text.contains("search brain first"), "{text}");
@@ -1043,6 +1404,8 @@ fn connect_codex_remove_takes_out_only_the_block() {
     assert!(run(&[]).status.success());
     let calls = tool.path().join("calls");
     let before = fs::read_to_string(&calls).unwrap();
+    let hooks = home.path().join(".codex/hooks.json");
+    let added = fs::read_to_string(&hooks).unwrap();
     // The person adds a line of their own after brain's block.
     fs::write(
         &file,
@@ -1052,6 +1415,7 @@ fn connect_codex_remove_takes_out_only_the_block() {
     let out = run(&["--remove"]);
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(fs::read_to_string(&file).unwrap(), "Mine.\n");
+    assert_eq!(fs::read_to_string(&hooks).unwrap(), added);
     assert_eq!(
         fs::read_to_string(&calls).unwrap(),
         before,
@@ -1124,6 +1488,8 @@ fn connect_codex_names_the_file_when_the_block_cannot_be_added_and_remove_refuse
     fs::write(&file, broken).unwrap();
     let out = connect_to(&h, tool.path(), home.path(), "codex", &[]);
     assert!(!out.status.success());
+    // The hooks need nothing from AGENTS.md, so they are added all the same.
+    assert!(home.path().join(".codex/hooks.json").is_file());
     assert!(
         stderr(&out).contains("instructions are not added"),
         "{}",
@@ -1157,6 +1523,36 @@ fn connect_codex_leaves_an_agents_md_with_broken_markers_alone() {
         fs::read_to_string(&file).unwrap(),
         "<!-- brain:begin -->\nhalf a block\n"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn connect_codex_says_both_when_neither_the_block_nor_the_hooks_can_be_added() {
+    let h = Home::new();
+    // A folder name that would colour the terminal, so the path in the second message is escaped.
+    let brain_home = h.home.path().join("\u{1b}[31mred");
+    script(&brain_home.join("data/bin/brain-current/brain"), "exit 2");
+    let codex = tempfile::tempdir().unwrap();
+    fs::write(codex.path().join("AGENTS.md"), "<!-- brain:begin -->\n").unwrap();
+    let tool = stub("codex");
+    let out = h
+        .brain()
+        .env("PATH", tool.path())
+        .env("BRAIN_HOME", &brain_home)
+        .env("CODEX_HOME", codex.path())
+        .args(["connect", "codex"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = stderr(&out);
+    assert_eq!(
+        said.matches("instructions are not added").count(),
+        1,
+        "{said}"
+    );
+    assert_eq!(said.matches("hooks are not connected").count(), 1, "{said}");
+    assert!(said.contains("brain update first"), "{said}");
+    assert!(!said.contains('\u{1b}'), "{said:?}");
 }
 
 /// A real `codex mcp remove` says there was no such server on a first connect.
@@ -1436,4 +1832,14 @@ fn connect_antigravity_remove_takes_brain_out_and_other_tools_refuse_it() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("supported only for antigravity"));
+}
+
+#[test]
+fn a_confined_brain_never_sees_the_runners_codex_folder() {
+    let user = tempfile::tempdir().unwrap();
+    let c = super::confined(Path::new("brain"), user.path());
+    assert!(
+        c.get_envs()
+            .any(|(key, value)| key == "CODEX_HOME" && value.is_none())
+    );
 }

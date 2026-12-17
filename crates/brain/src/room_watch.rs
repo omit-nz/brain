@@ -43,9 +43,17 @@ const DRAIN_MAX: usize = 1024;
 /// The fewest seconds between two arms that an error event asked for.
 const REARM_GAP: Duration = Duration::from_secs(1);
 
-/// A slip is written as `brain`, and is nobody's own, even a reader of that name.
+/// A slip is written as `brain`, and is nobody's own, even a reader of that name. A post that
+/// names a session is the reader's own only from the reader's session, and a reader in a session
+/// does not take one that names none as its own; a reader in no session is judged by the name alone.
 fn own(p: &Post, reader: &str) -> bool {
-    matches!(&p.read, Ok(m) if m.slip_of.is_none() && m.author == reader)
+    matches!(&p.read, Ok(m) if m.slip_of.is_none()
+    && m.author == reader
+    && match (&m.session, crate::push::session()) {
+        (Some(post), Some(mine)) => *post == mine,
+        (None, Some(_)) => false,
+        (_, None) => true,
+    })
 }
 
 /// What a watch takes from the unseen posts: one it cannot read, so it is named; its reader's
@@ -544,6 +552,7 @@ pub(crate) fn hear(
     let mut errored = false;
     let mut printed = false;
     let mut said_ready = false;
+    let started_under = brain_platform::process::parent();
     // The posts a peek has given, which no seen set on disk records.
     let mut peeked: std::collections::HashSet<PathBuf> = Default::default();
     loop {
@@ -759,6 +768,10 @@ pub(crate) fn hear(
             settle_at.or(Some(Instant::now() + reread.min(SETTLE)))
         };
         loop {
+            // A session that ended leaves its `--once` watch to launchd, waiting for ever.
+            if once && brain_platform::process::orphaned(started_under) {
+                return Ok(());
+            }
             // What is due by the clock comes first, so events that never stop hold nothing off.
             let now = Instant::now();
             if now >= next_reread {
@@ -1082,7 +1095,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         for (s, t) in [(0, "For ana: one"), (1, "For ana: two")] {
             let at = jiff::Timestamp::from_second(1_800_000_000 + s).unwrap();
-            room::write(&vault, "r", "w", at, t, None, &[]).unwrap();
+            room::write(&vault, &Default::default(), "r", "w", at, t, None, &[]).unwrap();
         }
         crate::usage::make(data.path());
         watch_one_line(&vault, data.path(), "ana");
@@ -1097,7 +1110,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         for (s, t) in [(0, "one"), (1, "two"), (2, "three")] {
             let at = jiff::Timestamp::from_second(1_800_000_000 + s).unwrap();
-            room::write(&vault, "r", "w", at, t, None, &[]).unwrap();
+            room::write(&vault, &Default::default(), "r", "w", at, t, None, &[]).unwrap();
         }
         watch_one_line(&vault, data.path(), "me");
         let left = room::read_new(
