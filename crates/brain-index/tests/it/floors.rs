@@ -195,6 +195,22 @@ fn an_unaccepted_floor_with_no_id_cannot_borrow_an_accepted_one_on_a_later_pass(
 }
 
 #[test]
+fn a_borrowed_id_leaves_no_record_on_the_folder() {
+    let f = Fixture::new();
+    let mut idx = vault_with_retainers(&f);
+    idx.accept_floor(&f.vault(), "retainers").unwrap();
+    let file = "suppliers/.brain-floor.toml";
+    f.put(file, "id = \"s1\"\nmin_tier = \"owner\"\n");
+    f.pass(&mut idx);
+    f.put(file, "id = \"f1\"\nmin_tier = \"consumer\"\n");
+    f.pass(&mut idx);
+    // The folder's own floor, accepted, holds nothing of the record it tried to borrow.
+    f.put(file, "id = \"s1\"\nmin_tier = \"consumer\"\n");
+    idx.accept_floor(&f.vault(), "suppliers").unwrap();
+    assert_eq!(tier_of(&idx, "suppliers"), Some(Tier::Consumer));
+}
+
+#[test]
 fn a_never_accepted_floor_file_that_is_deleted_leaves_the_folder_open() {
     let f = Fixture::new();
     let mut idx = vault_with_retainers(&f);
