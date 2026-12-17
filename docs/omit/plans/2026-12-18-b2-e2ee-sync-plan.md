@@ -113,7 +113,7 @@ Spec: none in the repository, so the question is asked here. Could something bra
 - More than 200 devices in a team: `AddDevice` refuses the next one, which keeps every roster entry under the relay's entry limit.
 - Post-quantum relay credentials: access keys, requests, entry framing and tickets stay Ed25519. They admit a request and hide nothing, and forging one needs a quantum computer working at that time.
 - ML-KEM-1024 and ML-DSA-87: this version is X-Wing (ML-KEM-768) and ML-DSA-65. CNSA 2.0, the NSA profile for US national security systems, asks for the larger sets, so this version does not claim it.
-- Argon2: the recovery kit is 256 random bits, so nothing is stretched. The kit is the ported base32 groups, not words and a QR code.
+- Argon2: the recovery kit is 256 random bits, so nothing is stretched. The kit is the ported base32 groups, not words and a QR code. The rule for later: a key derived from a passphrase or password uses Argon2id, never HKDF, which is only for inputs that are already uniformly random.
 - Offline sub-delegation tokens (`biscuit-auth`): the design puts them in its second version.
 - A server-side AI connector over encrypted folders: it would need the keys. AI access stays on each person's computer.
 - Windows and Linux key stores: keys are an owner-only file there, and `docs/limits.md` says so.
@@ -122,7 +122,7 @@ Spec: none in the repository, so the question is asked here. Could something bra
 
 - Task 6: a write that fails halfway inside `storage().transaction` leaves no row on a deployed Durable Object.
 - Task 6: an R2 `put` with a wrong `sha256` is refused by a deployed bucket, and the same bytes put twice succeed.
-- Task 9: the Keychain stores and returns the device seed from the signed release binary, and after an update, with no prompt.
+- Task 9: the Keychain stores and returns the device seed from the signed release binary, and after an update, with no prompt, and while the screen is locked. The item is not synchronisable and never appears in iCloud Keychain.
 - Task 11: in a real session, asking to share a folder with a teammate reaches `team_sync`, and the create, invite and approve windows work on a real screen.
 - Task 13: two computers share a folder through the staging relay, and the Cloudflare dashboard (R2 objects, Durable Object tables, logs) shows nothing readable.
 
@@ -475,7 +475,9 @@ Tables: `log(epoch, access_version, head_seq, head_hash)`, `entries(seq primary 
 
 - [ ] **Step 1: Write the failing tests** `a_secret_comes_back_and_is_forgotten` and `two_data_folders_never_share_a_secret`, `the_fallback_file_is_owner_only` (Unix mode under `cfg(unix)`, the Windows fact under `cfg(windows)`).
 - [ ] **Step 2:** They fail.
-- [ ] **Step 3:** Implement with `security_framework::passwords`, non synchronised.
+- [ ] **Step 3:** Implement with `security_framework::passwords`: `PasswordOptions::use_protected_keychain`, access control `ProtectionMode::AccessibleAfterFirstUnlockThisDeviceOnly` and `set_access_synchronized(Some(false))`. After first unlock, not when unlocked, because the daemon syncs while the screen is locked; this device only, so the seed is left out of migrations and restores onto another computer.
+- [ ] **Step 3b, before Step 3 is trusted:** macOS honours an accessibility class only in the data protection keychain, and `scripts/sign-macos.sh` signs `brain` as a bare binary with no entitlements, so the call is expected to be refused (`errSecMissingEntitlement`; not yet tried). Probe it from a signed build. If refused, stop and ask the maintainer: either ship the binary inside a signed app bundle with a provisioning profile (not priced), or use the login keychain, which has no accessibility class, is never synced to iCloud, and does travel with a migration or backup.
+- [ ] **Step 3c:** Live check the seed never reaches iCloud Keychain: the stored item reads back as not synchronisable, and it does not appear in Passwords on a second device signed into the same Apple account with iCloud Keychain on.
 - [ ] **Step 4:** Tests pass.
 - [ ] **Step 5:** Commit `feat: the sync device key stays in the Keychain`.
 
