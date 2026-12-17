@@ -405,6 +405,39 @@ fn release_builds_without_a_compile_cache() {
     assert_eq!(missed, Vec::<String>::new());
 }
 
+/// The build and test caps are for a developer's machine, where many sessions share the cores.
+/// A runner has a few of its own and uses them all.
+#[test]
+fn the_local_caps_stop_at_the_runner() {
+    let cargo = toml_at(&root().join(".cargo/config.toml"));
+    assert_eq!(cargo["build"]["jobs"].as_integer(), Some(6));
+    let nextest = toml_at(&root().join(".config/nextest.toml"));
+    assert_eq!(
+        nextest["profile"]["default"]["test-threads"].as_integer(),
+        Some(6)
+    );
+    let manifest = toml_at(&root().join("Cargo.toml"));
+    assert_eq!(
+        manifest["profile"]["dev"]["package"]["libsqlite3-sys"]["opt-level"].as_integer(),
+        Some(2)
+    );
+    for name in ["ci.yml", "release.yml"] {
+        let workflow = fs::read_to_string(root().join(".github/workflows").join(name)).unwrap();
+        let docs = YamlLoader::load_from_str(&workflow).unwrap();
+        assert_eq!(
+            docs[0]["env"]["CARGO_BUILD_JOBS"].as_str(),
+            Some("default"),
+            "{name}"
+        );
+        if name == "ci.yml" {
+            assert_eq!(
+                docs[0]["jobs"]["test"]["env"]["NEXTEST_TEST_THREADS"].as_str(),
+                Some("num-cpus")
+            );
+        }
+    }
+}
+
 /// Whether any value under `node` reads the `secrets` context.
 fn reads_a_secret(node: &Yaml) -> bool {
     match node {
