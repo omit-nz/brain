@@ -175,3 +175,21 @@ fn a_stamped_note_deleted_and_made_again_at_its_name_stays_stamped() {
         rows(&f)
     );
 }
+
+#[test]
+fn a_stamp_is_raised_by_every_higher_tier_and_by_no_lower_one() {
+    let f = Fixture::new();
+    drop(f.index());
+    let store = Store::open(f.data.path()).unwrap();
+    let tiers = [Tier::Consumer, Tier::Commercial, Tier::Owner];
+    for (i, low) in tiers.into_iter().enumerate() {
+        for high in tiers.into_iter().skip(i + 1) {
+            let key = format!("{}-{}.md", low.as_str(), high.as_str());
+            for tier in [low, high, low] {
+                store.stamp(&key, Keyed::Path, tier).unwrap();
+            }
+            let want = row(&key, "path", high.as_str());
+            assert!(rows(&f).contains(&want), "{:?}", rows(&f));
+        }
+    }
+}

@@ -19,13 +19,11 @@ pub enum Tier {
 }
 
 impl Tier {
+    /// Every tier, lowest first.
+    pub const ALL: [Tier; 3] = [Tier::Consumer, Tier::Commercial, Tier::Owner];
+
     pub fn parse(word: &str) -> Option<Tier> {
-        match word {
-            "consumer" => Some(Tier::Consumer),
-            "commercial" => Some(Tier::Commercial),
-            "owner" => Some(Tier::Owner),
-            _ => None,
-        }
+        Tier::ALL.into_iter().find(|t| t.as_str() == word)
     }
 
     pub fn as_str(self) -> &'static str {

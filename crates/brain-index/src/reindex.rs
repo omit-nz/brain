@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::embed::{RECIPE, input};
 use crate::identity::{Held, Seen, Step, claim, hashed_path};
-use crate::stamps::{NEW_RANK, RANK};
+use crate::stamps::keep_higher;
 use crate::vaults::Recognised;
 use crate::{Index, store, vaults};
 
@@ -612,9 +612,8 @@ impl Index {
                 &format!(
                     "INSERT INTO store.stamps(key, kind, tier)
                      SELECT {to}, s.tier FROM store.stamps s
-                     JOIN main.notes n ON {from} = s.key WHERE true
-                     ON CONFLICT(key) DO UPDATE SET tier = excluded.tier
-                     WHERE {NEW_RANK} > {RANK}"
+                     JOIN main.notes n ON {from} = s.key WHERE true {}",
+                    keep_higher()
                 ),
                 [],
             )?;

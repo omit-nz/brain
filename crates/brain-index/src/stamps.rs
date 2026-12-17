@@ -54,11 +54,22 @@ impl Keyed {
     }
 }
 
-/// A tier as a number, in SQL: the stamp that is higher is the one that stays.
-pub(crate) const RANK: &str =
-    "CASE tier WHEN 'consumer' THEN 0 WHEN 'commercial' THEN 1 ELSE 2 END";
-pub(crate) const NEW_RANK: &str =
-    "CASE excluded.tier WHEN 'consumer' THEN 0 WHEN 'commercial' THEN 1 ELSE 2 END";
+/// What an insert of a stamp does where one is there already: the higher tier stays, ranked as
+/// `Tier` orders them.
+pub(crate) fn keep_higher() -> String {
+    let rank = |column: &str| {
+        let arms: String = Tier::ALL
+            .iter()
+            .map(|t| format!(" WHEN '{}' THEN {}", t.as_str(), *t as u8))
+            .collect();
+        format!("CASE {column}{arms} END")
+    };
+    format!(
+        "ON CONFLICT(key) DO UPDATE SET tier = excluded.tier WHERE {} > {}",
+        rank("excluded.tier"),
+        rank("tier")
+    )
+}
 
 impl Store {
     /// Raises the stamp at `key` to at least `tier`, making it when there is none: a stamp is never
@@ -71,9 +82,8 @@ impl Store {
             .is_none();
         tx.execute(
             &format!(
-                "INSERT INTO stamps(key, kind, tier) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(key) DO UPDATE SET tier = excluded.tier
-                 WHERE {NEW_RANK} > {RANK}"
+                "INSERT INTO stamps(key, kind, tier) VALUES (?1, ?2, ?3) {}",
+                keep_higher()
             ),
             rusqlite::params![key, kind.as_str(), tier.as_str()],
         )?;
@@ -112,9 +122,8 @@ impl Index {
                     &format!(
                         "INSERT INTO store.stamps(key, kind, tier)
                          SELECT ?2, 'path', tier FROM store.callers
-                         WHERE id = ?1 AND tier <> 'consumer'
-                         ON CONFLICT(key) DO UPDATE SET tier = excluded.tier
-                         WHERE {NEW_RANK} > {RANK}"
+                         WHERE id = ?1 AND tier <> 'consumer' {}",
+                        keep_higher()
                     ),
                     params![caller, path],
                 )?;
