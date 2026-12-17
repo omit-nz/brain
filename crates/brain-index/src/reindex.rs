@@ -596,7 +596,7 @@ impl Index {
 
         out.gone = self.gone(source)?;
         self.spread_stamps()?;
-        self.refresh_floors(vault)?;
+        self.refresh_floors(vault, now)?;
         Ok(out)
     }
 

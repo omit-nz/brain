@@ -222,7 +222,7 @@ fn an_unaccepted_folder_that_leaves_the_walk_is_owner_only_until_the_pass() {
 /// What `work` answers while `folder` of the vault has `mode`, which is put back before the
 /// answer is judged.
 #[cfg(unix)]
-fn locked<T>(f: &Fixture, folder: &str, mode: u32, work: impl FnOnce() -> T) -> T {
+pub(super) fn locked<T>(f: &Fixture, folder: &str, mode: u32, work: impl FnOnce() -> T) -> T {
     use std::os::unix::fs::PermissionsExt;
     let at = f.vault.path().join(folder);
     let set = |mode| fs::set_permissions(&at, fs::Permissions::from_mode(mode)).unwrap();

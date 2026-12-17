@@ -1,6 +1,8 @@
 use brain_index::floors::Drift;
 use brain_note::floor::{Floor, Tier};
 
+#[cfg(unix)]
+use super::floor_view::locked;
 use super::*;
 
 const COMMERCIAL: &str = "id = \"f1\"\nmin_tier = \"commercial\"\n";
@@ -666,4 +668,236 @@ fn a_file_never_accepted_and_removed_is_nothing_to_tell() {
     );
     std::fs::remove_file(f.vault.path().join("retainers/.brain-floor.toml")).unwrap();
     assert!(idx.floor_drift().unwrap().is_empty());
+}
+
+/// A pass whose walk a read may trust: everything it walks had stopped moving when it began.
+fn settled_pass(f: &Fixture, idx: &mut Index) {
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    f.pass(idx);
+    let unsure: i64 = f
+        .store()
+        .query_row(
+            "SELECT count(*) FROM floor_walk WHERE stamp IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        unsure, 0,
+        "the walk is not trusted, so nothing is shown here"
+    );
+}
+
+#[test]
+fn a_floor_file_new_in_a_folder_the_last_pass_walked_is_owner_only() {
+    let f = Fixture::new();
+    f.put("suppliers/roses.md", "# Roses\n");
+    let mut idx = vault_with_retainers(&f);
+    settled_pass(&f, &mut idx);
+    f.put("suppliers/.brain-floor.toml", "min_tier = \"consumer\"\n");
+    assert_eq!(tier_of(&idx, "suppliers"), Some(Tier::Owner));
+}
+
+/// A folder walked again stands for what is under it, not for one whose name only begins with
+/// its own.
+#[test]
+fn a_folder_named_like_a_moved_one_is_still_looked_at() {
+    let f = Fixture::new();
+    f.put("supply/note.md", "# Note\n");
+    f.put("supply-terms/note.md", "# Note\n");
+    let mut idx = vault_with_retainers(&f);
+    settled_pass(&f, &mut idx);
+    f.put("supply/second.md", "# Second\n");
+    f.put(
+        "supply-terms/.brain-floor.toml",
+        "min_tier = \"consumer\"\n",
+    );
+    assert_eq!(tier_of(&idx, "supply-terms"), Some(Tier::Owner));
+}
+
+#[test]
+fn a_floor_file_in_folders_made_since_the_pass_is_owner_only() {
+    let f = Fixture::new();
+    let mut idx = vault_with_retainers(&f);
+    settled_pass(&f, &mut idx);
+    let owner_only = "min_tier = \"consumer\"\n";
+    // Under a folder the pass walked, and under the vault itself.
+    f.put("notes/old/2025/.brain-floor.toml", owner_only);
+    assert_eq!(tier_of(&idx, "notes/old/2025"), Some(Tier::Owner));
+    f.put("ledgers/2025/.brain-floor.toml", owner_only);
+    assert_eq!(tier_of(&idx, "ledgers/2025"), Some(Tier::Owner));
+}
+
+#[test]
+fn a_floor_file_new_in_an_empty_folder_is_owner_only() {
+    let f = Fixture::new();
+    std::fs::create_dir_all(f.vault.path().join("empty/deeper")).unwrap();
+    let mut idx = vault_with_retainers(&f);
+    settled_pass(&f, &mut idx);
+    f.put(
+        "empty/deeper/.brain-floor.toml",
+        "min_tier = \"consumer\"\n",
+    );
+    assert_eq!(tier_of(&idx, "empty/deeper"), Some(Tier::Owner));
+}
+
+#[test]
+fn a_floor_file_rewritten_at_once_with_its_old_time_and_length_is_owner_only() {
+    let f = Fixture::new();
+    let mut idx = vault_with_retainers(&f);
+    accept(&idx, &f.vault(), "retainers").unwrap();
+    settled_pass(&f, &mut idx);
+    let file = f.vault.path().join("retainers/.brain-floor.toml");
+    let was = std::fs::metadata(&file).unwrap().modified().unwrap();
+    let looser = "id = \"f1\"\nmin_tier = \"consumer\"  \n";
+    assert_eq!(looser.len(), COMMERCIAL.len());
+    std::fs::write(&file, looser).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(was)
+        .unwrap();
+    assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Owner));
+}
+
+/// `cp -p`, `rsync -a` and `tar` keep old times: only the change time says a folder moved.
+#[cfg(unix)]
+#[test]
+fn a_folder_given_back_its_old_time_is_still_walked_again() {
+    let f = Fixture::new();
+    f.put("suppliers/roses.md", "# Roses\n");
+    let mut idx = vault_with_retainers(&f);
+    settled_pass(&f, &mut idx);
+    let folder = f.vault.path().join("suppliers");
+    let was = std::fs::metadata(&folder).unwrap().modified().unwrap();
+    f.put("suppliers/.brain-floor.toml", "min_tier = \"consumer\"\n");
+    std::fs::File::open(&folder)
+        .unwrap()
+        .set_modified(was)
+        .unwrap();
+    assert_eq!(std::fs::metadata(&folder).unwrap().modified().unwrap(), was);
+    assert_eq!(tier_of(&idx, "suppliers"), Some(Tier::Owner));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_shut_since_the_pass_is_owner_only() {
+    let f = Fixture::new();
+    f.put("suppliers/roses.md", "# Roses\n");
+    let mut idx = vault_with_retainers(&f);
+    settled_pass(&f, &mut idx);
+    let tier = locked(&f, "suppliers", 0o000, || tier_of(&idx, "suppliers"));
+    assert_eq!(tier, Some(Tier::Owner));
+}
+
+/// Nothing moves a folder that stays shut, so the record must not stand for one.
+#[cfg(unix)]
+#[test]
+fn a_folder_the_pass_could_not_read_is_owner_only_until_one_can() {
+    // Listed but not entered, and entered but not listed.
+    for mode in [0o444, 0o111] {
+        let f = Fixture::new();
+        f.put("sealed/inner/note.md", "# Note\n");
+        let mut idx = vault_with_retainers(&f);
+        let tier = locked(&f, "sealed", mode, || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            f.pass(&mut idx);
+            tier_of(&idx, "sealed")
+        });
+        assert_eq!(tier, Some(Tier::Owner), "{mode:o}");
+    }
+}
+
+/// A link is never followed: the folder it took the place of is judged as gone, as a walk of
+/// the whole vault judges it.
+#[cfg(unix)]
+#[test]
+fn a_recorded_folder_swapped_for_a_link_is_not_read_through_it() {
+    let f = Fixture::new();
+    let mut idx = vault_with_retainers(&f);
+    accept(&idx, &f.vault(), "retainers").unwrap();
+    settled_pass(&f, &mut idx);
+    let away = tempfile::tempdir().unwrap();
+    let elsewhere = away.path().join("elsewhere");
+    std::fs::rename(f.vault.path().join("retainers"), &elsewhere).unwrap();
+    std::fs::write(
+        elsewhere.join(".brain-floor.toml"),
+        "id = \"f1\"\nmin_tier = \"consumer\"\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&elsewhere, f.vault.path().join("retainers")).unwrap();
+    assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Commercial));
+}
+
+/// A change in the same step of the disk's clock as the walk would not show, so what moved as
+/// late as the pass began is walked at every read.
+#[test]
+fn a_folder_changed_as_late_as_the_pass_is_recorded_with_no_times() {
+    let f = Fixture::new();
+    f.put("suppliers/roses.md", "# Roses\n");
+    let mut idx = vault_with_retainers(&f);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let began = now();
+    f.put("suppliers/lilies.md", "# Lilies\n");
+    idx.reindex(&f.vault(), began).unwrap();
+    let unsure = |folder: &str| -> bool {
+        f.store()
+            .query_row(
+                "SELECT stamp IS NULL FROM floor_walk WHERE folder = ?1",
+                [folder],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert!(unsure("suppliers"));
+    assert!(!unsure("retainers"));
+}
+
+/// A store brought up from before the walk was recorded holds no walk until its next pass.
+#[test]
+fn with_no_walk_recorded_a_read_walks_the_vault() {
+    let f = Fixture::new();
+    let idx = vault_with_retainers(&f);
+    f.store().execute("DELETE FROM floor_walk", []).unwrap();
+    f.put("suppliers/.brain-floor.toml", "min_tier = \"consumer\"\n");
+    assert_eq!(tier_of(&idx, "suppliers"), Some(Tier::Owner));
+}
+
+#[test]
+fn a_folder_that_is_gone_leaves_the_record_of_the_walk() {
+    let f = Fixture::new();
+    f.put("suppliers/roses.md", "# Roses\n");
+    let mut idx = vault_with_retainers(&f);
+    std::fs::remove_dir_all(f.vault.path().join("suppliers")).unwrap();
+    f.pass(&mut idx);
+    let held: i64 = f
+        .store()
+        .query_row(
+            "SELECT count(*) FROM floor_walk WHERE folder = 'suppliers'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(held, 0);
+}
+
+/// The record spells folders in text. One whose name is not text is walked from its parent.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_floor_file_in_a_folder_whose_name_is_not_text_is_found_between_passes() {
+    use std::os::unix::ffi::OsStrExt;
+    let f = Fixture::new();
+    let odd = f.vault.path().join(std::ffi::OsStr::from_bytes(b"od\xff"));
+    std::fs::create_dir(&odd).unwrap();
+    let mut idx = vault_with_retainers(&f);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    f.pass(&mut idx);
+    std::fs::write(odd.join(".brain-floor.toml"), "min_tier = \"consumer\"\n").unwrap();
+    let held = idx.floors_in_force().unwrap();
+    assert!(
+        held.iter()
+            .any(|i| i.floor.tier == Some(Tier::Owner) && i.folder.starts_with("od")),
+        "{held:?}"
+    );
 }

@@ -17,6 +17,8 @@ use anyhow::Context;
 use brain_note::Vault;
 use brain_note::floor::{self, FILE, Floor, Tier};
 use brain_note::norm::{normalise, within};
+use brain_platform::fs::{Changed, changed, keeps_times};
+use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -139,62 +141,126 @@ pub(crate) fn floor_of(
     }
 }
 
-/// What a walk of the vault found of floor files, by key.
+/// A folder as a walk found it, by its place under the root as the disk spells it.
+struct Walked {
+    rel: String,
+    /// Its times, taken before anything in it was read; none where the walk could not read it
+    /// through.
+    seen: Option<Changed>,
+    /// Whether it holds a floor file.
+    holds: bool,
+}
+
+/// What a walk found of floor files, by key.
 #[derive(Default)]
 struct Found {
     /// The folders holding a floor file.
     folders: BTreeMap<String, Vec<PathBuf>>,
     /// The places the walk could not read, for any reason but that nothing is there.
     unread: BTreeSet<String>,
+    walked: Vec<Walked>,
 }
 
-/// The floor files under `root`. The walk skips what the vault walk skips: dot folders and
-/// underscore folders.
-fn find_floors(root: &Path) -> Found {
-    fn walk(dir: &Path, rel: &str, out: &mut Found) {
-        match fs::symlink_metadata(dir.join(FILE)) {
-            Ok(_) => {
-                let at = out.folders.entry(key(rel)).or_default();
-                at.push(dir.to_path_buf());
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => {
-                out.unread.insert(key(rel));
+/// A walk of `dir`, at `rel` under the root, adding what it finds to `out`. It skips what the
+/// vault walk skips, dot folders and underscore folders, and enters no link.
+fn walk(dir: &Path, rel: &str, out: &mut Found) {
+    // Before anything in it is read, so a change made meanwhile moves it.
+    let mut seen = changed(dir).ok();
+    let holds = match fs::symlink_metadata(dir.join(FILE)) {
+        Ok(_) => {
+            let at = out.folders.entry(key(rel)).or_default();
+            at.push(dir.to_path_buf());
+            true
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(_) => {
+            out.unread.insert(key(rel));
+            seen = None;
+            false
+        }
+    };
+    let listed = fs::read_dir(dir).map(|entries| {
+        entries
+            .map(|entry| {
+                let entry = entry?;
+                Ok((entry.file_name(), entry.file_type()?.is_dir(), entry.path()))
+            })
+            .collect::<io::Result<Vec<_>>>()
+    });
+    match listed {
+        Ok(Ok(entries)) => {
+            for (name, is_dir, path) in entries {
+                let text = name.to_string_lossy();
+                if !is_dir || text.starts_with('.') || text.starts_with('_') {
+                    continue;
+                }
+                // The record cannot spell this name, so this folder is walked at every read.
+                if name.to_str().is_none() {
+                    seen = None;
+                }
+                let rel = if rel.is_empty() {
+                    text.into_owned()
+                } else {
+                    format!("{rel}/{text}")
+                };
+                walk(&path, &rel, out);
             }
         }
-        let listed = fs::read_dir(dir).map(|entries| {
-            entries
-                .map(|entry| {
-                    let entry = entry?;
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    Ok((name, entry.file_type()?.is_dir(), entry.path()))
-                })
-                .collect::<io::Result<Vec<_>>>()
-        });
-        let entries = match listed {
-            Ok(Ok(entries)) => entries,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
-            // Not opened, or not read through.
-            _ => {
-                out.unread.insert(key(rel));
-                return;
-            }
-        };
-        for (name, is_dir, path) in entries {
-            if !is_dir || name.starts_with('.') || name.starts_with('_') {
-                continue;
-            }
-            let rel = if rel.is_empty() {
-                name
-            } else {
-                format!("{rel}/{name}")
-            };
-            walk(&path, &rel, out);
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+        // Not opened, or not read through.
+        _ => {
+            out.unread.insert(key(rel));
+            seen = None;
         }
     }
+    out.walked.push(Walked {
+        rel: rel.to_string(),
+        seen,
+        holds,
+    });
+}
+
+/// The floor files under `root`.
+fn find_floors(root: &Path) -> Found {
     let mut out = Found::default();
     walk(root, "", &mut out);
     out
+}
+
+/// The folder at `rel` under `root`, part by part: a path Windows gives whole takes no `/`.
+fn below(root: &Path, rel: &str) -> PathBuf {
+    let parts = rel.split('/').filter(|p| !p.is_empty());
+    parts.fold(root.to_path_buf(), |at, part| at.join(part))
+}
+
+/// A folder's times as one word, to be compared with what they were.
+fn stamp(seen: Changed) -> String {
+    format!("{}:{}", seen.modified_ns, seen.changed_ns)
+}
+
+/// Writes down each folder a walk begun at `at_ns` saw, for the reads until the next pass. A
+/// folder whose times cannot be trusted is recorded with none, and walked at every read: one
+/// changed as late as the walk began, or on a disk that does not keep them.
+fn record_walk(
+    conn: &Connection,
+    vault: &str,
+    root: &Path,
+    walked: &[Walked],
+    at_ns: i128,
+) -> anyhow::Result<()> {
+    conn.execute("DELETE FROM store.floor_walk WHERE vault = ?1", [vault])?;
+    // Two folders whose names are not text may be spelled alike; their parent has no stamp.
+    let mut st = conn.prepare(
+        "INSERT OR REPLACE INTO store.floor_walk(vault, folder, stamp, holds)
+         VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for folder in walked {
+        let trusted = folder.seen.filter(|seen| {
+            seen.settled(at_ns) && keeps_times(&below(root, &folder.rel)).unwrap_or(false)
+        });
+        st.execute(params![vault, folder.rel, trusted.map(stamp), folder.holds])?;
+    }
+    Ok(())
 }
 
 /// Every folder the store holds a floor file or a record for in `vault`, by key.
@@ -340,7 +406,7 @@ impl Index {
 
     /// Records the floor files the vault holds now, and for each one an accepted record names the
     /// folder it is at. A file no longer there is forgotten; the accepted record is not.
-    pub fn refresh_floors(&self, vault: &Vault) -> anyhow::Result<()> {
+    pub fn refresh_floors(&self, vault: &Vault, at: Timestamp) -> anyhow::Result<()> {
         let Some((id, _)) = self.vault_here()? else {
             return Ok(());
         };
@@ -367,6 +433,7 @@ impl Index {
                 params![id, folder],
             )?;
         }
+        record_walk(&tx, &id, &vault.root, &found.walked, at.as_nanosecond())?;
         tx.commit()?;
         self.load_floored()
     }
@@ -551,6 +618,7 @@ impl Index {
         let Found {
             folders: disk,
             unread,
+            ..
         } = find_floors(&root);
         let mut folders = recorded(&self.conn, &vault)?;
         folders.extend(disk.keys().chain(&unread).cloned());
@@ -609,13 +677,49 @@ impl Store {
     }
 }
 
+/// What a walk would find now. A folder the last pass recorded, and which has not moved since,
+/// is taken from that record: adding, removing or renaming anything in a folder moves its
+/// times, and what a floor file says is read at every call either way. Any other folder is
+/// walked again, with everything under it.
+fn floors_now(conn: &Connection, vault: &str, root: &Path) -> anyhow::Result<Found> {
+    let mut st = conn
+        .prepare("SELECT folder, stamp, holds FROM floor_walk WHERE vault = ?1 ORDER BY folder")?;
+    let rows = st
+        .query_map([vault], |r| {
+            let folder = r.get::<_, String>(0)?;
+            Ok((folder, r.get::<_, Option<String>>(1)?, r.get::<_, bool>(2)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    if rows.is_empty() {
+        return Ok(find_floors(root));
+    }
+    let mut found = Found::default();
+    // What is under a folder walked afresh begins with it, and sorts after it.
+    let mut walked: Vec<String> = Vec::new();
+    for (rel, recorded, holds) in rows {
+        if walked.iter().any(|w| rel.starts_with(w)) {
+            continue;
+        }
+        let dir = below(root, &rel);
+        let unmoved = recorded.is_some_and(|r| changed(&dir).is_ok_and(|now| stamp(now) == r));
+        if !unmoved {
+            walk(&dir, &rel, &mut found);
+            walked.push(if rel.is_empty() { rel } else { rel + "/" });
+        } else if holds {
+            found.folders.entry(key(&rel)).or_default().push(dir);
+        }
+    }
+    Ok(found)
+}
+
 /// The floors in force in the vault `id` at `root`, read on `conn`, which has the store's tables
 /// in reach.
 fn in_force(conn: &Connection, id: &str, root: &Path) -> anyhow::Result<Vec<InForce>> {
     let Found {
         folders: disk,
         unread,
-    } = find_floors(root);
+        ..
+    } = floors_now(conn, id, root)?;
     let mut folders = recorded(conn, id)?;
     folders.extend(disk.keys().chain(&unread).cloned());
     let mut out = Vec::new();

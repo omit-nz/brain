@@ -610,6 +610,93 @@ pub fn file_stamp(path: &Path) -> io::Result<FileStamp> {
     })
 }
 
+/// When what is at a path last changed, never following a link there: its modification and
+/// change times in ns since 1970. The change time moves with every write, rename and permission
+/// change, and no program can set it back, so a file copied with its old modification time still
+/// reads as changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Changed {
+    pub modified_ns: i128,
+    pub changed_ns: i128,
+}
+
+impl Changed {
+    /// Whether any change made after `at_ns` shows. A disk's clock steps in coarse units, so a
+    /// change made in the same step as the last one leaves the times as they are. A time in whole
+    /// seconds is taken for a disk that keeps no finer one.
+    pub fn settled(&self, at_ns: i128) -> bool {
+        let step = if self.changed_ns % 1_000_000_000 == 0 {
+            2_000_000_000
+        } else {
+            20_000_000
+        };
+        self.changed_ns + step < at_ns
+    }
+}
+
+/// The times of what is at `path`.
+pub fn changed(path: &Path) -> io::Result<Changed> {
+    let meta = fs::symlink_metadata(path)?;
+    let (modified_ns, changed_ns) = times_ns(path, &meta)?;
+    Ok(Changed {
+        modified_ns,
+        changed_ns,
+    })
+}
+
+/// Whether the disk holding the folder `dir` keeps times brain can compare between two looks:
+/// not FAT, exFAT or a network share, the disks whose ids `stable_ids` refuses.
+pub fn keeps_times(dir: &Path) -> io::Result<bool> {
+    Ok(stable_ids(&file_system_of(dir)?))
+}
+
+#[cfg(unix)]
+fn times_ns(_: &Path, meta: &fs::Metadata) -> io::Result<(i128, i128)> {
+    use std::os::unix::fs::MetadataExt;
+    let ns = |secs: i64, nanos: i64| i128::from(secs) * 1_000_000_000 + i128::from(nanos);
+    Ok((
+        ns(meta.mtime(), meta.mtime_nsec()),
+        ns(meta.ctime(), meta.ctime_nsec()),
+    ))
+}
+
+#[cfg(windows)]
+fn times_ns(path: &Path, _: &fs::Metadata) -> io::Result<(i128, i128)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
+    };
+    let file = attributes_of(path)?;
+    let mut info = FILE_BASIC_INFO::default();
+    // SAFETY: the handle is open for the life of `file`, and `info` is a FILE_BASIC_INFO of the
+    // size given, as FileBasicInfo requires.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // 100 ns units since 1601.
+    let ns = |t: i64| (i128::from(t) - 116_444_736_000_000_000) * 100;
+    Ok((ns(info.LastWriteTime), ns(info.ChangeTime)))
+}
+
+#[cfg(unix)]
+fn file_system_of(dir: &Path) -> io::Result<String> {
+    Ok(file_system_name(&rustix::fs::statfs(dir)?))
+}
+
+#[cfg(windows)]
+fn file_system_of(dir: &Path) -> io::Result<String> {
+    let (_, _, file_system) = volume_and_file(dir, &fs::symlink_metadata(dir)?)?;
+    Ok(file_system)
+}
+
 /// A folder's identity, which follows it through a rename on its volume. Its text is only ever
 /// compared with another of this machine's, or read back to find the folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -773,6 +860,19 @@ fn birth_ns(_: &fs::Metadata) -> Option<i128> {
     Some(0)
 }
 
+/// `path` opened for its attributes only, a link as itself.
+#[cfg(windows)]
+fn attributes_of(path: &Path) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+}
+
 /// The volume id, the file's id on it, and the file system's name. The volume calls follow
 /// links, so they ask about the parent folder, which the walk has checked is no link.
 #[cfg(unix)]
@@ -815,17 +915,12 @@ fn file_system_name(stat: &rustix::fs::StatFs) -> String {
 
 #[cfg(windows)]
 fn volume_and_file(path: &Path, _: &fs::Metadata) -> io::Result<(u64, u128, String)> {
-    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_128, FILE_ID_INFO,
-        FileIdInfo, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
+        FILE_ID_128, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+        GetVolumeInformationByHandleW,
     };
-    // Attributes only, and a link read as itself.
-    let file = fs::OpenOptions::new()
-        .access_mode(0)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)?;
+    let file = attributes_of(path)?;
     let handle = file.as_raw_handle();
     let mut info = FILE_ID_INFO {
         VolumeSerialNumber: 0,
@@ -963,5 +1058,21 @@ mod tests {
             .unwrap_err();
             assert_eq!(err.kind(), ErrorKind::InvalidInput);
         }
+    }
+
+    /// A time is settled once the disk's clock has certainly moved past it.
+    #[test]
+    fn a_time_is_settled_one_clock_step_after_it() {
+        let at = |changed_ns| Changed {
+            modified_ns: 0,
+            changed_ns,
+        };
+        let fine = 1_000_000_005;
+        assert!(!at(fine).settled(fine + 20_000_000));
+        assert!(at(fine).settled(fine + 20_000_001));
+        // Whole seconds: a disk that may keep nothing finer, FAT's two the coarsest.
+        let whole = 3_000_000_000;
+        assert!(!at(whole).settled(whole + 2_000_000_000));
+        assert!(at(whole).settled(whole + 2_000_000_001));
     }
 }

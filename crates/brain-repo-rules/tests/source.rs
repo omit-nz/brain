@@ -1124,6 +1124,7 @@ const RELEASED: &[(&str, &[&str])] = &[
             "0006_callers_tool",
             "0007_watch_tokens",
             "0008_no_ai",
+            "0009_floor_walk",
         ],
     ),
     ("sessions", &["0001_sessions_truth"]),

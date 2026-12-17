@@ -130,6 +130,10 @@ pub const MIGRATIONS: &db::Migrations = &db::Migrations {
             "0008_no_ai",
             include_str!("../migrations/store/0008_no_ai.sql"),
         ),
+        (
+            "0009_floor_walk",
+            include_str!("../migrations/store/0009_floor_walk.sql"),
+        ),
     ],
 };
 

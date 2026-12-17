@@ -404,6 +404,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("store", "0006_callers_tool"),
             ("store", "0007_watch_tokens"),
             ("store", "0008_no_ai"),
+            ("store", "0009_floor_walk"),
         ])
     );
     assert_eq!(
@@ -430,6 +431,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             "confirmed_words",
             "floor_paths",
             "floor_seen",
+            "floor_walk",
             "floors_accepted",
             "gaps",
             "history",
