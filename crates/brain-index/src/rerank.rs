@@ -249,7 +249,6 @@ pub struct LocalReranker {
 impl LocalReranker {
     /// Loads `workers` sessions, each on a thread of its own. Needs ONNX Runtime.
     pub fn load(workers: usize) -> anyhow::Result<LocalReranker> {
-        ll_core::dylib::ensure_dylib()?;
         // Refuses a library ort would wait on for ever, and gives the process its shared pool
         // before this first model can, so the embedder has it whichever of the two loads first.
         embed::runtime()?;
