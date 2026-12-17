@@ -161,13 +161,10 @@ impl Index {
                     |r| r.get(0),
                 )
                 .optional()?;
-            let may_bind = match &before {
-                None => true,
-                Some(prior) => *prior == floor.id,
-            };
-            // The row keeps the id the folder was first seen under, so the next pass reads the
-            // same edit the same way.
-            let held = before.flatten().filter(|_| !may_bind).or(floor.id.clone());
+            // The row keeps the id the folder was first seen under, no id included, so every
+            // later pass reads the same edit the same way.
+            let held = before.unwrap_or_else(|| floor.id.clone());
+            let may_bind = held == floor.id;
             tx.execute(
                 "INSERT INTO store.floor_seen(vault, folder, hash, id, tier, providers, people)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
