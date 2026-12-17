@@ -1109,10 +1109,14 @@ fn status_lists_a_tool_connected_before_callers_as_unpinned() {
     );
     seat(&h, "consumer", config_folder("seat-o").path());
     let status = h.run(&["status"]);
-    // Pinned seats are not unpinned; the old folder still is, until it is replaced.
-    assert!(status.contains("unpinned"), "{status}");
-    // Antigravity's shared folder, and a Codex hook that names no caller, are listed the same way.
-    fs::create_dir_all(h.home.path().join("data/agy-plugin/brain")).unwrap();
+    // A Claude Code connected again says so, though the old folder stays for any other.
+    assert!(!status.contains("unpinned"), "{status}");
+    // The hooks Antigravity installed, and a Codex hook that names no caller, are listed too.
+    in_home(
+        &h,
+        ".gemini/config/plugins/brain/hooks.json",
+        r#"{"command": "'/opt/brain' hook --door antigravity prompt"}"#,
+    );
     let codex = tempfile::tempdir().unwrap();
     let hooks = |command: &str| {
         json!({"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": command}]}]}})
@@ -1142,6 +1146,19 @@ fn status_lists_a_tool_connected_before_callers_as_unpinned() {
     // The person's own hooks are not brain's.
     let theirs = status_with(&hooks("/usr/local/bin/other --notify"));
     assert!(!theirs.contains("Codex is unpinned"), "{theirs}");
+    // A hooks file brain cannot read is said, never taken for a pinned tool.
+    let broken = status_with("{ \"brain\": broken");
+    assert!(
+        broken.contains("cannot read") && broken.contains("hooks.json"),
+        "{broken}"
+    );
+    in_home(
+        &h,
+        ".gemini/config/plugins/brain/hooks.json",
+        r#"{"command": "'/opt/brain' hook --door antigravity --caller ab prompt"}"#,
+    );
+    let status = h.run(&["status"]);
+    assert!(!status.contains("Antigravity is unpinned"), "{status}");
 }
 
 #[test]
@@ -1408,17 +1425,12 @@ fn the_floor_and_callers_commands_and_the_seat_flags_are_hidden_and_refuse_while
     for flag in ["--tier", "--provider", "--person", "--sessions"] {
         assert!(!connect.contains(flag), "{flag}: {connect}");
     }
-    let out = off.brain().arg("callers").output().unwrap();
-    assert!(!out.status.success());
-    assert!(
-        said(&out).contains("floors are not switched on in this build"),
-        "{}",
-        said(&out)
-    );
     // With the gate on the same help shows them.
     let on = Home::with_floors();
     on.init();
-    assert!(lists(&help(&on, &[]), "callers"));
+    for word in ["floor", "callers"] {
+        assert!(lists(&help(&on, &[]), word), "{word}");
+    }
     let connect = help(&on, &["connect"]);
     for flag in ["--tier", "--provider", "--person", "--sessions"] {
         assert!(connect.contains(flag), "{flag}: {connect}");
@@ -1494,40 +1506,35 @@ fn a_refresh_leaves_a_callers_folder_alone_while_floors_are_off() {
     assert_eq!(fs::read_to_string(hooks_of(&own)).unwrap(), "{}");
 }
 
-/// A floor is the person's to set, and no release holds one: the command refuses before it reads
-/// the folder, writes a file or asks anything.
+/// No release holds a floor, so it has no `floor` or `callers` command at all: each is the unknown
+/// word it was before, with no near name offered for a slip of the finger.
 #[test]
-fn floor_set_and_accept_refuse_while_floors_are_off() {
+fn floor_and_callers_are_unknown_commands_while_floors_are_off() {
     let h = Home::new();
     h.init();
-    h.put(
-        "retainers/fees.md",
-        "---\nowner: riley\n---\n# Fees\n\nMonthly.\n",
-    );
-    let mut set = h.command();
-    set.args(["floor", "set", "retainers", "--min-tier", "commercial"]);
-    let out = typed(set, "yes retainers\n");
-    assert!(!out.status.success(), "{}", said(&out));
-    assert!(
-        said(&out).contains("floors are not switched on in this build"),
-        "{}",
-        said(&out)
-    );
-    assert!(!h.vault.path().join("retainers/.brain-floor.toml").exists());
-    // A floor file put there by hand is not accepted either.
-    h.put(
-        "retainers/.brain-floor.toml",
-        "id = \"0194f3a0-0000-7000-8000-000000000002\"\nmin_tier = \"commercial\"\n",
-    );
-    let mut accept = h.command();
-    accept.args(["floor", "accept", "retainers"]);
-    let out = typed(accept, "yes retainers\n");
-    assert!(!out.status.success(), "{}", said(&out));
-    assert!(
-        said(&out).contains("floors are not switched on in this build"),
-        "{}",
-        said(&out)
-    );
+    for args in [
+        &["floor"][..],
+        &["floor", "set", "retainers", "--min-tier", "commercial"],
+        &["floor", "accept", "retainers"],
+        &["callers"],
+    ] {
+        let out = h.brain().args(args).output().unwrap();
+        assert!(!out.status.success(), "{args:?}");
+        assert!(
+            said(&out).contains("unrecognized subcommand"),
+            "{args:?}: {}",
+            said(&out)
+        );
+    }
+    for slip in ["flor", "caller"] {
+        let out = h.brain().arg(slip).output().unwrap();
+        assert!(
+            !said(&out).contains("floor") && !said(&out).contains("callers"),
+            "{}",
+            said(&out)
+        );
+    }
+    assert!(!h.vault.path().join("retainers").exists());
 }
 
 /// No release switches floors on, so taking brain out of Antigravity never opens the store: a
@@ -1559,8 +1566,13 @@ fn status_names_no_unpinned_tool_while_floors_are_off() {
     h.init();
     fs::create_dir_all(h.home.path().join("data/claude-plugin/brain")).unwrap();
     fs::create_dir_all(h.home.path().join("data/agy-plugin/brain")).unwrap();
+    h.put("retainers/.brain-floor.toml", "min_tier = \"gold\"\n");
+    h.run(&["index"]);
     let status = h.run(&["status"]);
-    assert!(!status.contains("unpinned"), "{status}");
+    assert!(
+        !status.contains("unpinned") && !status.contains("floor"),
+        "{status}"
+    );
 }
 
 /// A config folder is one seat however its path is spelled, so a trailing slash still finds the
@@ -1726,4 +1738,553 @@ fn codex_hooks_are_matched_as_before_while_floors_are_off() {
     for command in theirs {
         assert!(hooks.contains(command), "{command}: {hooks}");
     }
+}
+
+/// `brain floor` with `args`, the person at a terminal typing `typed_in`.
+fn floor(h: &Home, args: &[&str], typed_in: &str) -> Output {
+    let mut c = h.command();
+    c.arg("floor").args(args);
+    typed(c, typed_in)
+}
+
+fn floor_file(h: &Home, folder: &str) -> PathBuf {
+    h.vault.path().join(folder).join(".brain-floor.toml")
+}
+
+fn floor_id(h: &Home, folder: &str) -> String {
+    let text = fs::read_to_string(floor_file(h, folder)).unwrap();
+    let table: toml::Table = text.parse().unwrap();
+    table["id"].as_str().unwrap().to_string()
+}
+
+const HAND_ID: &str = "0194f3a0-0000-7000-8000-000000000003";
+
+/// The prompt waits as long as the person takes, and any tool may write a vault file meanwhile:
+/// what is recorded is what was on the screen.
+#[test]
+fn accepting_records_the_floor_shown_not_one_written_while_the_person_answered() {
+    let h = firm();
+    let written = |tier: &str| format!("id = \"{HAND_ID}\"\nmin_tier = \"{tier}\"\n");
+    h.put("suppliers/.brain-floor.toml", &written("owner"));
+    h.run(&["index"]);
+    let config = config_folder("seat-shown");
+    let id = seat(&h, "consumer", config.path());
+    let mut child = h
+        .command()
+        .env("BRAIN_TEST_TERMINAL", "1")
+        .args(["floor", "accept", "suppliers"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut shown = Vec::new();
+    while !String::from_utf8_lossy(&shown).contains("yes suppliers") {
+        let mut chunk = [0u8; 256];
+        let n = std::io::Read::read(&mut stdout, &mut chunk).unwrap();
+        assert!(n > 0, "{}", String::from_utf8_lossy(&shown));
+        shown.extend_from_slice(&chunk[..n]);
+    }
+    h.put("suppliers/.brain-floor.toml", &written("consumer"));
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"yes suppliers\n")
+        .unwrap();
+    std::io::Read::read_to_end(&mut stdout, &mut shown).unwrap();
+    assert!(child.wait().unwrap().success());
+    h.run(&["index"]);
+    let found = searched(&h, &id, config.path(), SUPPLIER);
+    assert!(!found.contains("suppliers/roses.md"), "{found}");
+}
+
+#[test]
+fn accepting_or_setting_a_copy_never_loosens_the_folder_it_was_copied_from() {
+    let h = firm();
+    let original = floor_id(&h, "retainers");
+    h.put(
+        "scratch/.brain-floor.toml",
+        &format!("id = \"{original}\"\nmin_tier = \"consumer\"\n"),
+    );
+    h.put("scratch/memo.md", "# Memo\n\nThe wrenmemo is a draft.\n");
+    h.run(&["index"]);
+    // A tool's shell is told to use a terminal, and learns no other folder's name.
+    let out = h
+        .brain()
+        .args(["floor", "accept", "scratch"])
+        .output()
+        .unwrap();
+    assert!(
+        said(&out).contains("terminal") && !said(&out).contains("retainers"),
+        "{}",
+        said(&out)
+    );
+    // The person is refused before they are asked: the id is another folder's.
+    let out = floor(&h, &["accept", "scratch"], "yes scratch\n");
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(
+        said(&out).contains("retainers") && !said(&out).contains("yes scratch"),
+        "{}",
+        said(&out)
+    );
+    // Setting it gives the copy an id and a floor of its own.
+    let out = floor(
+        &h,
+        &["set", "scratch", "--min-tier", "consumer"],
+        "yes scratch\n",
+    );
+    assert!(out.status.success(), "{}", said(&out));
+    assert_ne!(floor_id(&h, "scratch"), original);
+    // The original's file is lost: what was accepted for it still holds.
+    fs::remove_file(floor_file(&h, "retainers")).unwrap();
+    h.run(&["index"]);
+    let config = config_folder("seat-copy");
+    let id = seat(&h, "consumer", config.path());
+    let found = searched(&h, &id, config.path(), RETAINER);
+    assert!(!found.contains("retainers"), "{found}");
+    let memo = searched(&h, &id, config.path(), "wrenmemo");
+    assert!(memo.contains("scratch/memo.md"), "{memo}");
+}
+
+/// A floor file lost or broken leaves its record at the folder. The floor the person sets or
+/// accepts there afterwards replaces it, so what they are told is what holds.
+#[test]
+fn a_floor_set_again_after_its_file_was_lost_replaces_the_one_accepted_there() {
+    for broken in [None, Some("min_tier = \"gold\"\n")] {
+        let h = firm();
+        match broken {
+            None => fs::remove_file(floor_file(&h, "retainers")).unwrap(),
+            Some(text) => h.put("retainers/.brain-floor.toml", text),
+        }
+        h.run(&["index"]);
+        let out = floor(
+            &h,
+            &["set", "retainers", "--min-tier", "consumer"],
+            "yes retainers\n",
+        );
+        assert!(out.status.success(), "{broken:?}: {}", said(&out));
+        assert!(
+            said(&out).contains("retainers is now consumer and above"),
+            "{}",
+            said(&out)
+        );
+        let config = config_folder("seat-again");
+        let id = seat(&h, "consumer", config.path());
+        let found = searched(&h, &id, config.path(), RETAINER);
+        assert!(found.contains("retainers/fees.md"), "{broken:?}: {found}");
+    }
+}
+
+#[test]
+fn a_floor_file_with_no_id_is_refused_before_the_person_is_asked() {
+    let h = firm();
+    h.put("suppliers/.brain-floor.toml", "min_tier = \"consumer\"\n");
+    let out = floor(&h, &["accept", "suppliers"], "yes suppliers\n");
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(
+        said(&out).contains("holds no id") && !said(&out).contains("yes suppliers"),
+        "{}",
+        said(&out)
+    );
+}
+
+#[test]
+fn a_floor_file_whose_lists_could_forge_a_line_is_refused() {
+    let h = firm();
+    for key in ["providers", "people"] {
+        h.put(
+            "suppliers/.brain-floor.toml",
+            &format!(
+                "id = \"{HAND_ID}\"\nmin_tier = \"owner\"\n{key} = [\"x\\nFloor:     consumer\"]\n"
+            ),
+        );
+        let out = floor(&h, &["accept", "suppliers"], "yes suppliers\n");
+        assert!(!out.status.success(), "{}", said(&out));
+        assert!(said(&out).contains(key), "{}", said(&out));
+        assert!(!said(&out).contains("yes suppliers"), "{}", said(&out));
+        assert!(
+            !said(&out).lines().any(|l| l.starts_with("Floor:")),
+            "{}",
+            said(&out)
+        );
+    }
+}
+
+/// brain indexes nothing through a link, and writes or accepts no floor through one.
+#[test]
+fn a_floor_is_never_written_through_a_linked_folder() {
+    let h = firm();
+    let outside = tempfile::tempdir().unwrap();
+    fs::create_dir_all(outside.path().join("sub")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), h.vault.path().join("out")).unwrap();
+    for folder in ["out", "out/sub"] {
+        let typed_in = format!("yes {folder}\n");
+        let out = floor(&h, &["set", folder, "--min-tier", "owner"], &typed_in);
+        assert!(!out.status.success(), "{folder}: {}", said(&out));
+        assert!(said(&out).contains("not a folder"), "{}", said(&out));
+    }
+    assert!(!outside.path().join(".brain-floor.toml").exists());
+    assert!(!outside.path().join("sub/.brain-floor.toml").exists());
+}
+
+/// A disk that reads `SUPPLIERS` as `suppliers` must not have the floor recorded under a spelling
+/// the walk never gives; one that does not has no such folder.
+#[test]
+fn a_folder_typed_in_another_case_is_kept_as_the_disk_spells_it() {
+    let h = firm();
+    let folds = h.vault.path().join("SUPPLIERS").is_dir();
+    let out = floor(
+        &h,
+        &["set", "SUPPLIERS", "--min-tier", "consumer"],
+        "yes suppliers\n",
+    );
+    if folds {
+        assert!(out.status.success(), "{}", said(&out));
+        assert!(
+            said(&out).contains("Folder:    suppliers"),
+            "{}",
+            said(&out)
+        );
+    } else {
+        assert!(said(&out).contains("not a folder"), "{}", said(&out));
+    }
+}
+
+#[test]
+fn floor_on_the_whole_vault_is_set_and_accepted_with_a_dot() {
+    let h = firm();
+    let out = floor(&h, &["set", ".", "--min-tier", "consumer"], "yes .\n");
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(h.vault.path().join(".brain-floor.toml").is_file());
+    let none = h.run(&["search", SUPPLIER, "--json"]);
+    assert!(!none.contains("suppliers/roses.md"), "{none}");
+    let id = floor_id(&h, "");
+    h.put(
+        ".brain-floor.toml",
+        &format!("id = \"{id}\"\nmin_tier = \"owner\"\n"),
+    );
+    let out = floor(&h, &["accept", "."], "yes .\n");
+    assert!(out.status.success(), "{}", said(&out));
+    let config = config_folder("seat-dot");
+    let seat_id = seat(&h, "consumer", config.path());
+    let found = searched(&h, &seat_id, config.path(), SUPPLIER);
+    assert!(!found.contains("suppliers/roses.md"), "{found}");
+}
+
+#[test]
+fn a_floor_looser_than_one_above_it_says_what_is_in_force() {
+    let h = firm();
+    h.put("retainers/drafts/note.md", "# Draft\n\nwords\n");
+    let out = floor(
+        &h,
+        &["set", "retainers/drafts", "--min-tier", "consumer"],
+        "yes retainers/drafts\n",
+    );
+    assert!(out.status.success(), "{}", said(&out));
+    let text = said(&out);
+    assert!(!text.contains("is now consumer"), "{text}");
+    assert!(
+        text.contains("commercial and above") && text.contains("in force"),
+        "{text}"
+    );
+}
+
+/// The person sees what they accepted last time, so a loosening reads as one.
+#[test]
+fn the_accept_prompt_shows_the_floor_accepted_now() {
+    let h = firm();
+    let id = floor_id(&h, "retainers");
+    h.put(
+        "retainers/.brain-floor.toml",
+        &format!("id = \"{id}\"\nmin_tier = \"consumer\"\n"),
+    );
+    let out = floor(&h, &["accept", "retainers"], "no\n");
+    let text = said(&out);
+    assert!(text.contains("Accepted:  commercial and above"), "{text}");
+    assert!(text.contains("Floor:     consumer"), "{text}");
+    h.put(
+        "suppliers/.brain-floor.toml",
+        &format!("id = \"{HAND_ID}\"\nmin_tier = \"consumer\"\n"),
+    );
+    let out = floor(&h, &["accept", "suppliers"], "no\n");
+    assert!(said(&out).contains("Accepted:  none yet"), "{}", said(&out));
+}
+
+/// An index that answers for another folder cannot keep the floor, so no file is left behind
+/// that would read as owner only.
+#[test]
+fn floor_set_writes_nothing_when_the_index_cannot_keep_it() {
+    let h = firm();
+    let other = tempfile::tempdir().unwrap();
+    fs::create_dir_all(other.path().join("notes")).unwrap();
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let mut table: toml::Table = config.parse().unwrap();
+    table.insert("vault".into(), other.path().to_str().unwrap().into());
+    fs::write(&path, toml::to_string(&table).unwrap()).unwrap();
+    let out = floor(&h, &["set", "notes", "--min-tier", "owner"], "yes notes\n");
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(!other.path().join("notes/.brain-floor.toml").exists());
+}
+
+/// What `brain status` says to the person at a terminal.
+fn status_at_terminal(h: &Home) -> String {
+    let mut c = h.command();
+    c.arg("status");
+    let out = typed(c, "");
+    assert!(out.status.success(), "{}", said(&out));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn status_names_a_floor_that_differs_from_the_accepted_one_or_cannot_be_read() {
+    let h = firm();
+    let clean = status_at_terminal(&h);
+    assert!(!clean.contains("floor of"), "{clean}");
+    let status_json = || -> Value {
+        let mut c = h.command();
+        c.args(["status", "--json"]);
+        serde_json::from_slice(&typed(c, "").stdout).unwrap()
+    };
+    assert!(status_json().get("floors").is_none());
+    let id = floor_id(&h, "retainers");
+    let file = floor_file(&h, "retainers");
+    h.put(
+        "retainers/.brain-floor.toml",
+        &format!("id = \"{id}\"\nmin_tier = \"consumer\"\n"),
+    );
+    let text = status_at_terminal(&h);
+    assert!(
+        text.contains("floor of retainers differs from the one you accepted")
+            && text.contains("`brain floor accept retainers`"),
+        "{text}"
+    );
+    // A tool's shell is told how many, never which.
+    let out = h.brain().arg("status").output().unwrap();
+    let told = said(&out);
+    assert!(
+        !told.contains("retainers") && told.contains("at your terminal"),
+        "{told}"
+    );
+    let json = status_json();
+    assert!(
+        json["floors"].to_string().contains("retainers"),
+        "{}",
+        json["floors"]
+    );
+    let unreadable = "retainers/.brain-floor.toml cannot be read";
+    h.put("retainers/.brain-floor.toml", "min_tier = \"gold\"\n");
+    let text = status_at_terminal(&h);
+    assert!(text.contains(unreadable), "{text}");
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(h.vault.path().join("suppliers/roses.md"), &file).unwrap();
+    let text = status_at_terminal(&h);
+    assert!(text.contains(unreadable), "{text}");
+    fs::remove_file(&file).unwrap();
+    let text = status_at_terminal(&h);
+    assert!(
+        text.contains("floor of retainers differs") && text.contains("`brain floor set retainers"),
+        "{text}"
+    );
+    h.put(
+        "suppliers/.brain-floor.toml",
+        &format!("id = \"{HAND_ID}\"\nmin_tier = \"consumer\"\n"),
+    );
+    let text = status_at_terminal(&h);
+    assert!(
+        text.contains("floor of suppliers is not one you accepted")
+            && text.contains("`brain floor accept suppliers`"),
+        "{text}"
+    );
+    fs::remove_dir_all(h.vault.path().join("retainers")).unwrap();
+    let text = status_at_terminal(&h);
+    assert!(
+        text.contains("floor of retainers") && text.contains("the folder is gone"),
+        "{text}"
+    );
+}
+
+/// A command a floor line names is one a person may paste, so a folder's name is quoted where a
+/// shell would read it as more than a name.
+#[test]
+fn a_folder_name_a_shell_would_read_is_quoted_in_the_command_status_names() {
+    let h = firm();
+    h.put(
+        "old files; x/.brain-floor.toml",
+        &format!("id = \"{HAND_ID}\"\nmin_tier = \"consumer\"\n"),
+    );
+    let text = status_at_terminal(&h);
+    assert!(
+        text.contains("`brain floor accept 'old files; x'`"),
+        "{text}"
+    );
+    // A quote in the name stays in its word, and a line break never starts a line of its own.
+    for folder in ["o'brien", "x\nfloor of yours is open"] {
+        h.put(
+            &format!("{folder}/.brain-floor.toml"),
+            &format!("id = \"{HAND_ID}\"\nmin_tier = \"consumer\"\n"),
+        );
+    }
+    let text = status_at_terminal(&h);
+    assert!(
+        text.contains(r"`brain floor accept 'o'\''brien'`"),
+        "{text}"
+    );
+    assert!(
+        !text.lines().any(|l| l.starts_with("floor of yours")),
+        "{text}"
+    );
+    let out = floor(
+        &h,
+        &["set", "x\nfloor of yours is open", "--min-tier", "owner"],
+        "",
+    );
+    assert!(said(&out).contains("not a folder"), "{}", said(&out));
+}
+
+/// Writes `text` at `rel` in the home the tools of this test run in.
+fn in_home(h: &Home, rel: &str, text: &str) {
+    let path = h.user.path().join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+/// Claude Code's record that its `brain` plugin comes from `folder`.
+fn marketplace(h: &Home, folder: &Path) {
+    let record = json!({"brain": {
+        "source": {"source": "directory", "path": folder},
+        "installLocation": folder,
+    }});
+    in_home(
+        h,
+        ".claude/plugins/known_marketplaces.json",
+        &record.to_string(),
+    );
+}
+
+/// The shared folder stays for every Claude Code folder still on it, so what says a folder is
+/// unpinned is what that folder has installed.
+#[test]
+fn claude_code_is_unpinned_while_a_folder_brain_knows_has_the_old_plugin_installed() {
+    let h = firm();
+    let shared = h.home.path().join("data/claude-plugin");
+    fs::create_dir_all(shared.join("brain")).unwrap();
+    marketplace(&h, &shared);
+    let unpinned = "Claude Code is unpinned";
+    assert!(h.run(&["status"]).contains(unpinned));
+    // Another folder is pinned: the default one still runs the old plugin.
+    let config = config_folder("seat-team-folder");
+    let id = seat(&h, "consumer", config.path());
+    let status = h.run(&["status"]);
+    assert!(
+        status.contains(unpinned) && status.contains(".claude"),
+        "{status}"
+    );
+    // Connected again, Claude Code records the caller's own folder for it.
+    marketplace(&h, &shared.join(digest(&id)));
+    let status = h.run(&["status"]);
+    assert!(!status.contains(unpinned), "{status}");
+    assert!(shared.join("brain").is_dir(), "another folder may run it");
+    // The folder `CLAUDE_CONFIG_DIR` names is one brain knows of, and its name is never a line.
+    let told = h.user.path().join("told\nof");
+    let record = json!({"brain": {"installLocation": &shared}});
+    fs::create_dir_all(told.join("plugins")).unwrap();
+    fs::write(
+        told.join("plugins/known_marketplaces.json"),
+        record.to_string(),
+    )
+    .unwrap();
+    let out = h
+        .brain()
+        .env("CLAUDE_CONFIG_DIR", &told)
+        .arg("status")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains(unpinned) && text.contains("told of"),
+        "{text}"
+    );
+    // A record brain cannot read is said, not taken for a pinned tool.
+    in_home(
+        &h,
+        ".claude/plugins/known_marketplaces.json",
+        "{ \"brain\": broken",
+    );
+    let status = h.run(&["status"]);
+    assert!(
+        status.contains("cannot read") && status.contains("known_marketplaces.json"),
+        "{status}"
+    );
+}
+
+#[test]
+fn gemini_and_claude_desktop_with_no_caller_are_listed() {
+    let h = firm();
+    let none = h.run(&["status"]);
+    assert!(!none.contains("unpinned"), "{none}");
+    let server = |args: &[&str]| {
+        json!({"mcpServers": {"brain": {"command": "/b/brain", "args": args}}}).to_string()
+    };
+    in_home(
+        &h,
+        ".gemini/settings.json",
+        &server(&["mcp", "--door", "other"]),
+    );
+    in_home(
+        &h,
+        "Library/Application Support/Claude/Claude Extensions/local.mcpb.omit.brain/manifest.json",
+        r#"{"name": "brain", "author": {"name": "omit"}}"#,
+    );
+    let status = h.run(&["status"]);
+    assert!(
+        status.contains("Gemini CLI is unpinned") && status.contains("brain connect gemini"),
+        "{status}"
+    );
+    assert!(status.contains("Claude Desktop is unpinned"), "{status}");
+    in_home(
+        &h,
+        ".gemini/settings.json",
+        &server(&["mcp", "--door", "other", "--caller", "ab"]),
+    );
+    let status = h.run(&["status"]);
+    assert!(!status.contains("Gemini CLI"), "{status}");
+    in_home(&h, ".gemini/settings.json", "{ \"brain\": broken");
+    let status = h.run(&["status"]);
+    assert!(
+        status.contains("cannot read") && status.contains("settings.json"),
+        "{status}"
+    );
+    // A broken file that names no brain is the person's own affair.
+    in_home(&h, ".gemini/settings.json", "{ broken");
+    let status = h.run(&["status"]);
+    assert!(!status.contains("Gemini CLI"), "{status}");
+    // One that cannot be read at all is said, whatever it holds.
+    let settings = h.user.path().join(".gemini/settings.json");
+    fs::remove_file(&settings).unwrap();
+    fs::create_dir(&settings).unwrap();
+    let status = h.run(&["status"]);
+    assert!(
+        status.contains("cannot read") && status.contains("settings.json"),
+        "{status}"
+    );
+    // Another maker's extension called brain is not this brain.
+    let extensions = "Library/Application Support/Claude/Claude Extensions";
+    fs::remove_dir_all(h.user.path().join(extensions)).unwrap();
+    in_home(
+        &h,
+        &format!("{extensions}/local.mcpb.other.brain/manifest.json"),
+        r#"{"name": "brain", "author": {"name": "someone"}}"#,
+    );
+    let status = h.run(&["status"]);
+    assert!(!status.contains("Claude Desktop"), "{status}");
+    fs::remove_dir_all(h.user.path().join(extensions)).unwrap();
+    in_home(&h, extensions, "not a folder");
+    let status = h.run(&["status"]);
+    assert!(
+        status.contains("cannot read") && status.contains("Claude Desktop"),
+        "{status}"
+    );
 }

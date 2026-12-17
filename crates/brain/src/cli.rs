@@ -15,7 +15,7 @@ use brain_platform::fs::Lock;
 use brain_platform::service::{self, Launchctl};
 use brain_report::{Door, Event};
 use clap::builder::NonEmptyStringValueParser;
-use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, ArgMatches, Args, FromArgMatches, Parser, Subcommand, ValueEnum};
 use jiff::ToSpan;
 use serde_json::json;
 
@@ -227,18 +227,8 @@ enum Command {
         #[arg(long, hide = !floors_enabled())]
         sessions: Option<String>,
     },
-    /// Who may read a folder of your notes: write its floor, or accept the one its file holds.
-    #[command(hide = !floors_enabled())]
-    Floor {
-        #[command(subcommand)]
-        action: FloorAction,
-    },
-    /// The tools connected as callers, by digest; or revoke one.
-    #[command(hide = !floors_enabled())]
-    Callers {
-        #[command(subcommand)]
-        action: Option<CallersAction>,
-    },
+    #[command(flatten)]
+    Floors(Floors),
     /// Keep brain's copies of Claude Code's auto-memory in step with their sources.
     Memory {
         #[command(subcommand)]
@@ -657,6 +647,53 @@ impl From<TierArg> for brain_note::floor::Tier {
     }
 }
 
+/// The commands only floors give.
+#[derive(Subcommand)]
+enum FloorCommand {
+    /// Who may read a folder of your notes: write its floor, or accept the one its file holds.
+    Floor {
+        #[command(subcommand)]
+        action: FloorAction,
+    },
+    /// The tools connected as callers, by digest; or revoke one.
+    Callers {
+        #[command(subcommand)]
+        action: Option<CallersAction>,
+    },
+}
+
+/// `FloorCommand` where floors are on, and no command at all where they are off, as in every
+/// release build: an unknown word there is answered as it always was.
+struct Floors(FloorCommand);
+
+impl FromArgMatches for Floors {
+    fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
+        FloorCommand::from_arg_matches(matches).map(Floors)
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
+        self.0.update_from_arg_matches(matches)
+    }
+}
+
+impl Subcommand for Floors {
+    fn augment_subcommands(command: clap::Command) -> clap::Command {
+        if floors_enabled() {
+            FloorCommand::augment_subcommands(command)
+        } else {
+            command
+        }
+    }
+
+    fn augment_subcommands_for_update(command: clap::Command) -> clap::Command {
+        Floors::augment_subcommands(command)
+    }
+
+    fn has_subcommand(name: &str) -> bool {
+        FloorCommand::has_subcommand(name)
+    }
+}
+
 #[derive(Subcommand)]
 enum FloorAction {
     /// Write the folder's floor file and keep it as the floor you chose.
@@ -908,12 +945,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 ConnectTool::Antigravity => connect::antigravity(dirs, name, indexes, &seat),
             }
         }
-        Command::Floor { action } => {
-            callers::need_floors()?;
-            floor(dirs, action)
-        }
-        Command::Callers { action } => {
-            callers::need_floors()?;
+        Command::Floors(Floors(FloorCommand::Floor { action })) => floor(dirs, action),
+        Command::Floors(Floors(FloorCommand::Callers { action })) => {
             let said = match action {
                 None => callers::list(dirs)?,
                 Some(CallersAction::Revoke { digest }) => callers::revoke(dirs, &digest)?,
@@ -923,7 +956,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         }
         Command::Show { target } => show(dirs, &target, asking),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
-        Command::Status { json } => status(dirs, clock.now(), json),
+        Command::Status { json } => status(dirs, clock.now(), json, asking),
         Command::Update { check, from_dir } => match from_dir {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
             None => update(dirs, check, update::GitHub),
@@ -1851,8 +1884,8 @@ fn floor(dirs: &Dirs, action: FloorAction) -> anyhow::Result<()> {
         std::io::stdout(),
         std::io::stdin().lock(),
     );
-    for (tool, command) in connect::unpinned(dirs) {
-        println!("{tool} is unpinned: it reads only what is open; run `brain connect {command}`");
+    for line in connect::unpinned(dirs) {
+        println!("{}", terminal(&line));
     }
     match action {
         FloorAction::Set {
@@ -2041,7 +2074,12 @@ fn shared_line(root: &Path, folder: Option<&str>) -> String {
 const NOT_BUILT: &str =
     "search indexes not built; they build at the next `brain index` or when the daemon starts";
 
-fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()> {
+fn status(
+    dirs: &Dirs,
+    now: jiff::Timestamp,
+    as_json: bool,
+    asking: Option<&str>,
+) -> anyhow::Result<()> {
     let aside = offer::set_aside(&dirs.data);
     let aside_lines: Vec<String> = aside
         .iter()
@@ -2155,8 +2193,13 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         said();
         return Ok(());
     }
+    let person = matches!(
+        callers::resolve(&dirs.data, asking, callers::at_terminal()),
+        callers::Asker::Person
+    );
+    let floors = floor_cmd::status_lines(&idx, person)?;
     if as_json {
-        let v = json!({
+        let mut v = json!({
             "daemon": daemon,
             "shared_models": models,
             "runtime": runtime,
@@ -2184,6 +2227,10 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             "vault": config.vault,
             "version": version,
         });
+        // Only where there is something to say, so a brain with no floors answers as before.
+        if !floors.is_empty() {
+            v["floors"] = json!(floors);
+        }
         println!("{}", serde_json::to_string_pretty(&v)?);
         said();
         return Ok(());
@@ -2286,9 +2333,8 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 .into(),
         );
     }
-    lines.extend(connect::unpinned(dirs).into_iter().map(|(tool, command)| {
-        format!("{tool} is unpinned: it reads only what is open; run `brain connect {command}`")
-    }));
+    lines.extend(floors);
+    lines.extend(connect::unpinned(dirs));
     lines.extend(aside_lines);
     if s.notes == 0 {
         lines.push("the index is empty; run `brain index`".into());

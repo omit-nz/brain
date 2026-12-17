@@ -6,7 +6,7 @@ use std::path::Path;
 use brain_index::{Index, Query, Scope};
 use brain_note::floor::{Caller, Tier};
 
-use super::Fixture;
+use super::{Fixture, accept};
 
 fn caller(tier: Tier, provider: &str) -> Caller {
     Caller {
@@ -49,7 +49,7 @@ fn firm() -> (Fixture, Index) {
     );
     let mut idx = f.index_with_floors();
     f.pass(&mut idx);
-    idx.accept_floor(&f.vault(), "retainers").unwrap();
+    accept(&idx, &f.vault(), "retainers").unwrap();
     (f, idx)
 }
 
@@ -98,7 +98,7 @@ fn a_folder_spelled_another_way_is_still_floored() {
     );
     let mut idx = f.index_with_floors();
     f.pass(&mut idx);
-    idx.accept_floor(&f.vault(), "Retainers").unwrap();
+    accept(&idx, &f.vault(), "Retainers").unwrap();
     idx.as_caller(Some(&caller(Tier::Consumer, "google")))
         .unwrap();
     assert_eq!(paths(&idx, "quokka", Scope::Mine), ["notes/open.md"]);
@@ -111,7 +111,7 @@ fn a_floor_at_the_vault_root_hides_every_note() {
     f.put(".brain-floor.toml", "id = \"r1\"\nmin_tier = \"owner\"\n");
     let mut idx = f.index_with_floors();
     f.pass(&mut idx);
-    idx.accept_floor(&f.vault(), "").unwrap();
+    accept(&idx, &f.vault(), "").unwrap();
     idx.as_caller(Some(&caller(Tier::Commercial, "anthropic")))
         .unwrap();
     assert!(paths(&idx, "quokka", Scope::Mine).is_empty());

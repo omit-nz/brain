@@ -1,17 +1,21 @@
 //! `brain floor set` and `brain floor accept`: the only ways a folder's floor is written or
-//! accepted. Both ask the person at a terminal, who types `yes` and the folder, and neither is an
-//! MCP tool: a model that can write a vault file can write a floor file, and a file alone never
-//! opens a folder.
+//! accepted, and what `brain status` says where the two have come apart. Both commands ask the
+//! person at a terminal, who types `yes` and the folder, and neither is an MCP tool: a model that
+//! can write a vault file can write a floor file, and a file alone never opens a folder. What is
+//! recorded is the floor that was on the screen, never a file read again after the answer.
 
+use std::ffi::OsStr;
 use std::io::{BufRead, Write};
 use std::path::{Component, Path};
 
 use anyhow::{Context, bail};
 use brain_index::Index;
+use brain_index::floors::Drift;
 use brain_note::Vault;
 use brain_note::floor::{self, FILE, Floor, Tier};
+use brain_note::norm::{normalise, within};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, is_link, write_atomic};
+use brain_platform::fs::{Privacy, is_folder, is_link, write_atomic};
 
 use crate::callers::{self, name};
 use crate::config::Config;
@@ -23,45 +27,49 @@ pub struct Set {
     pub people: Option<Vec<String>>,
 }
 
-/// `folder` as the vault names it: `/` separators, empty for the vault itself. A path in the
-/// vault may be given whole.
+/// The name `part` has in `dir`: as typed where the disk spells it so, else the one it folds to,
+/// which only a disk that ignores case answers to.
+fn spelled_on_disk(dir: &Path, part: &OsStr) -> Option<String> {
+    let asked = part.to_str()?;
+    std::fs::symlink_metadata(dir.join(asked)).ok()?;
+    let names: Vec<String> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    let folded = |n: &str| normalise(Path::new(n));
+    names
+        .iter()
+        .find(|n| *n == asked)
+        .or_else(|| names.iter().find(|n| folded(n) == folded(asked)))
+        .cloned()
+}
+
+/// `folder` as the vault names it and the disk spells it: `/` separators, empty for the vault
+/// itself. A path in the vault may be given whole. No part of it is a link: brain indexes nothing
+/// through one, so it writes and accepts nothing through one.
 fn relative(vault: &Vault, folder: &str) -> anyhow::Result<String> {
     let given = Path::new(folder);
     let rel = given.strip_prefix(&vault.root).unwrap_or(given);
+    let not_one = || format!("{folder} is not a folder inside your notes");
+    let mut at = vault.root.clone();
     let mut parts = Vec::new();
     for part in rel.components() {
         match part {
-            Component::Normal(p) => parts.push(p.to_string_lossy().into_owned()),
+            Component::Normal(p) => {
+                let part = spelled_on_disk(&at, p).with_context(not_one)?;
+                at.push(&part);
+                anyhow::ensure!(
+                    is_folder(&at) && !part.contains(char::is_control),
+                    not_one()
+                );
+                parts.push(part);
+            }
             Component::CurDir => {}
             _ => bail!("{folder}: name a folder inside your notes"),
         }
     }
-    let rel = parts.join("/");
-    let at = vault.root.join(&rel);
-    anyhow::ensure!(
-        at.is_dir() && !is_link(&at),
-        "{folder} is not a folder inside your notes"
-    );
-    Ok(rel)
-}
-
-fn describe(rel: &str, floor: &Floor) -> String {
-    let list = |l: &Option<Vec<String>>| match l {
-        None => "any".to_string(),
-        Some(l) if l.is_empty() => "no one".to_string(),
-        Some(l) => l.join(", "),
-    };
-    format!(
-        "Folder:    {}\nFloor:     {}\nProviders: {}\nPeople:    {}",
-        if rel.is_empty() {
-            "(all your notes)"
-        } else {
-            rel
-        },
-        floor.tier.map_or("open", Tier::as_str),
-        list(&floor.providers),
-        list(&floor.people),
-    )
+    Ok(parts.join("/"))
 }
 
 /// The label the person types back: the folder, or `.` for the vault itself.
@@ -69,19 +77,98 @@ fn label(rel: &str) -> &str {
     if rel.is_empty() { "." } else { rel }
 }
 
-fn file_text(id: &str, wish: &Set) -> anyhow::Result<String> {
+fn list(names: &[String]) -> String {
+    if names.is_empty() {
+        "no one".to_string()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// A floor in one line: its tier, and the lists where it has them.
+fn summary(floor: &Floor) -> String {
+    let mut line = format!("{} and above", floor.tier.map_or("open", Tier::as_str));
+    for (key, names) in [("providers", &floor.providers), ("people", &floor.people)] {
+        if let Some(names) = names {
+            line.push_str(&format!("; {key} {}", list(names)));
+        }
+    }
+    line
+}
+
+/// What the person is shown before they answer: the folder, what they accepted for it before, and
+/// the floor a yes records.
+fn describe(rel: &str, accepted: Option<&Floor>, floor: &Floor) -> String {
+    let any = |names: &Option<Vec<String>>| names.as_deref().map_or("any".to_string(), list);
+    format!(
+        "Folder:    {}\nAccepted:  {}\nFloor:     {}\nProviders: {}\nPeople:    {}",
+        if rel.is_empty() {
+            "(all your notes)"
+        } else {
+            rel
+        },
+        accepted.map_or("none yet".to_string(), summary),
+        floor.tier.map_or("open", Tier::as_str),
+        any(&floor.providers),
+        any(&floor.people),
+    )
+}
+
+/// Every name in a floor's lists is a plain word: the prompt prints them, and a line break in one
+/// would pass for a line of brain's own.
+fn plain_words(floor: &Floor) -> anyhow::Result<()> {
+    for (key, names) in [("providers", &floor.providers), ("people", &floor.people)] {
+        for word in names.iter().flatten() {
+            name(key, word)?;
+        }
+    }
+    Ok(())
+}
+
+fn file_text(floor: &Floor) -> anyhow::Result<String> {
     let mut table = toml::Table::new();
-    table.insert("id".into(), id.into());
-    table.insert("min_tier".into(), wish.tier.as_str().into());
-    for (key, list) in [("providers", &wish.providers), ("people", &wish.people)] {
-        if let Some(list) = list {
-            for word in list {
-                name(key, word)?;
-            }
-            table.insert(key.into(), list.clone().into());
+    table.insert("id".into(), floor.id.clone().context("an id")?.into());
+    table.insert(
+        "min_tier".into(),
+        floor.tier.context("a tier")?.as_str().into(),
+    );
+    for (key, names) in [("providers", &floor.providers), ("people", &floor.people)] {
+        if let Some(names) = names {
+            table.insert(key.into(), names.clone().into());
         }
     }
     Ok(toml::to_string(&table)?)
+}
+
+/// The vault and the index that keeps its floors, both found before anything is asked or written.
+fn kept(dirs: &Dirs) -> anyhow::Result<(Vault, Index)> {
+    let config = Config::load(dirs)?;
+    let vault = Vault::open(&config.vault)?;
+    let index = Index::open(&dirs.data)?;
+    index.check(&config.vault)?;
+    Ok((vault, index))
+}
+
+/// Says where a folder above, or a later change to the file, holds `rel` tighter than `asked`.
+/// Returns whether it does.
+fn tighter(index: &Index, rel: &str, asked: &Floor, out: &mut impl Write) -> anyhow::Result<bool> {
+    let here = normalise(Path::new(rel)).unwrap_or_default();
+    let force = index
+        .floors_in_force()?
+        .iter()
+        .filter(|f| within(&here, &normalise(Path::new(&f.folder)).unwrap_or_default()))
+        .fold(Floor::open(), |all, f| floor::strictest(&all, &f.floor));
+    if summary(&force) == summary(asked) {
+        return Ok(false);
+    }
+    writeln!(
+        out,
+        "{} asks for {}, but {} is in force: a floor above it is stricter, or its file changed since.",
+        label(rel),
+        summary(asked),
+        summary(&force)
+    )?;
+    Ok(true)
 }
 
 /// `brain floor set <folder>`: shows the floor, asks, writes the file and accepts it, so the
@@ -94,35 +181,37 @@ pub fn set(
     input: &mut impl BufRead,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
-    let config = Config::load(dirs)?;
-    let vault = Vault::open(&config.vault)?;
+    callers::need_terminal(terminal)?;
+    let (vault, index) = kept(dirs)?;
     let rel = relative(&vault, folder)?;
-    let at = vault.root.join(&rel);
-    let id = match std::fs::read_to_string(at.join(FILE))
-        .ok()
-        .and_then(|text| floor::parse(&text).ok())
-        .and_then(|held| held.id)
-    {
-        Some(id) => id,
-        None => uuid::Uuid::now_v7().to_string(),
-    };
-    let text = file_text(&id, wish)?;
-    let wanted = Floor {
+    let accepted = index.accepted_floor(&rel)?;
+    let mut wanted = Floor {
         tier: Some(wish.tier),
         providers: wish.providers.clone(),
         people: wish.people.clone(),
-        id: None,
+        id: floor::read(&vault.root.join(&rel)).id,
     };
-    callers::confirm(terminal, input, out, &describe(&rel, &wanted), label(&rel))?;
-    write_atomic(&at, Path::new(FILE), text.as_bytes(), Privacy::Normal)
-        .with_context(|| format!("writing {}", at.join(FILE).display()))?;
-    accepted(dirs, &config, &vault, &rel)?;
-    writeln!(
+    plain_words(&wanted)?;
+    // The file's id stays, unless it has none or writing its record here would change the floor
+    // of another folder that holds it.
+    if wanted.id.is_none() || !index.held_elsewhere(&rel, &wanted)?.is_empty() {
+        wanted.id = Some(uuid::Uuid::now_v7().to_string());
+    }
+    let text = file_text(&wanted)?;
+    callers::confirm(
+        terminal,
+        input,
         out,
-        "{} is now {} and above.",
+        &describe(&rel, accepted.as_ref(), &wanted),
         label(&rel),
-        wish.tier.as_str()
     )?;
+    let file = Path::new(&rel).join(FILE);
+    write_atomic(&vault.root, &file, text.as_bytes(), Privacy::Normal)
+        .with_context(|| format!("writing {}", vault.root.join(&file).display()))?;
+    index.accept_floor(&vault, &rel, &wanted)?;
+    if !tighter(&index, &rel, &wanted, out)? {
+        writeln!(out, "{} is now {}.", label(&rel), summary(&wanted))?;
+    }
     Ok(())
 }
 
@@ -134,21 +223,79 @@ pub fn accept(
     input: &mut impl BufRead,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
-    let config = Config::load(dirs)?;
-    let vault = Vault::open(&config.vault)?;
+    callers::need_terminal(terminal)?;
+    let (vault, index) = kept(dirs)?;
     let rel = relative(&vault, folder)?;
-    let at = vault.root.join(&rel);
-    anyhow::ensure!(!is_link(&at.join(FILE)), "the floor file there is a link");
-    let text = std::fs::read_to_string(at.join(FILE)).context("no floor file there")?;
-    let held = floor::parse(&text)?;
-    callers::confirm(terminal, input, out, &describe(&rel, &held), label(&rel))?;
-    accepted(dirs, &config, &vault, &rel)?;
+    let file = vault.root.join(&rel).join(FILE);
+    anyhow::ensure!(!is_link(&file), "the floor file there is a link");
+    let shown = index.floor_file(&vault, &rel)?;
+    plain_words(&shown)?;
+    let accepted = index.accepted_floor(&rel)?;
+    // Refused before the person is asked, not after.
+    index.refuse_shared_id(&rel, &shown)?;
+    callers::confirm(
+        terminal,
+        input,
+        out,
+        &describe(&rel, accepted.as_ref(), &shown),
+        label(&rel),
+    )?;
+    index.accept_floor(&vault, &rel, &shown)?;
     writeln!(out, "the floor of {} is accepted.", label(&rel))?;
+    tighter(&index, &rel, &shown, out)?;
     Ok(())
 }
 
-fn accepted(dirs: &Dirs, config: &Config, vault: &Vault, rel: &str) -> anyhow::Result<()> {
-    let index = Index::open(&dirs.data)?;
-    index.check(&config.vault)?;
-    index.accept_floor(vault, rel)
+/// A folder as a word of a command a person may paste: quoted where a shell would read it as more
+/// than a name.
+fn word(folder: &str) -> String {
+    let plain = folder
+        .chars()
+        .all(|c| c.is_alphanumeric() || "-_./".contains(c));
+    if plain {
+        folder.to_string()
+    } else {
+        format!("'{}'", folder.replace('\'', r"'\''"))
+    }
+}
+
+/// What `brain status` says of floors that are not what the person accepted: which, and the
+/// command that settles it, to the person; to anyone else only how many.
+pub fn status_lines(index: &Index, person: bool) -> anyhow::Result<Vec<String>> {
+    let drift = index.floor_drift()?;
+    if drift.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !person {
+        return Ok(vec![format!(
+            "folder floors not as you accepted them: {}; `brain status` at your terminal names them",
+            drift.len()
+        )]);
+    }
+    Ok(drift
+        .into_iter()
+        .map(|(folder, how)| {
+            // A folder's name is a tool's to choose, so it is never a line of its own.
+            let folder = folder.replace(char::is_control, " ");
+            let (name, arg) = (label(&folder), word(label(&folder)));
+            let differs = format!("floor of {name} differs from the one you accepted");
+            let again = format!("`brain floor set {arg} --min-tier <tier>`");
+            match how {
+                Drift::Unaccepted => format!(
+                    "floor of {name} is not one you accepted, so it reads as owner only; `brain floor accept {arg}` accepts it"
+                ),
+                Drift::Changed => format!("{differs}; `brain floor accept {arg}` accepts it"),
+                Drift::Removed => format!(
+                    "{differs}: its file is gone and the accepted floor holds; {again} writes it again"
+                ),
+                Drift::Unreadable => format!(
+                    "{} cannot be read, so {name} is owner only; fix it, or run {again}",
+                    Path::new(&folder).join(FILE).display()
+                ),
+                Drift::Gone => format!(
+                    "{differs}: the folder is gone, and the floor holds for what was in it"
+                ),
+            }
+        })
+        .collect())
 }

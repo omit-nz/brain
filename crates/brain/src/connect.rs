@@ -3,6 +3,7 @@
 //! settings. The two files it writes in another app's folder are Codex's: a marked block in
 //! AGENTS.md, and brain's own entries in `hooks.json`.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
@@ -11,10 +12,12 @@ use brain::update;
 use brain_index::callers::NewCaller;
 use brain_index::store::{Store, Updating};
 use brain_note::floor::{Tier, floors_enabled};
+use brain_note::norm::normalise;
 use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, create_dir_private, is_folder, is_link, write_atomic};
 use brain_platform::{process, service};
+use serde_json::Value;
 
 use crate::callers;
 use crate::config::Config;
@@ -475,38 +478,176 @@ fn is_brains(found: &str, ours: &str, callers: bool) -> bool {
     }
 }
 
-/// The tools connected before callers existed, which still run with no caller and so read only
-/// what is open, each with the command that pins it.
-pub fn unpinned(dirs: &Dirs) -> Vec<(&'static str, &'static str)> {
-    let mut found = Vec::new();
+/// What one tool's own record says of the brain it runs.
+enum Found {
+    /// No brain there.
+    Nothing,
+    /// A brain connected with a caller.
+    Pinned,
+    /// A brain connected with no caller.
+    Uncalled,
+}
+
+/// `file` as `says` reads it: nothing where there is no file. A file brain cannot read, or cannot
+/// parse though it names brain, is an error, never taken for a pinned tool.
+fn recorded(file: &Path, says: impl FnOnce(&Value) -> Found) -> Result<Found, ()> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Found::Nothing),
+        Err(_) => return Err(()),
+    };
+    match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
+        Ok(value) => Ok(says(&value)),
+        Err(_) if text.contains("brain") => Err(()),
+        Err(_) => Ok(Found::Nothing),
+    }
+}
+
+/// The line for what `file` says of `tool`; none where it holds no brain without a caller.
+/// `command` connects the tool, where there is one that pins it.
+fn line(
+    tool: &str,
+    command: Option<&str>,
+    file: &Path,
+    says: impl FnOnce(&Value) -> Found,
+) -> Option<String> {
+    match recorded(file, says) {
+        Ok(Found::Nothing | Found::Pinned) => None,
+        Ok(Found::Uncalled) => Some(uncalled_line(tool, command)),
+        Err(()) => Some(format!(
+            "brain cannot read {}, so it cannot say whether {tool} is unpinned",
+            file.display()
+        )),
+    }
+}
+
+fn uncalled_line(tool: &str, command: Option<&str>) -> String {
+    let run = command.map_or(String::new(), |c| format!("; run `brain connect {c}`"));
+    format!("{tool} is unpinned: it reads only what is open{run}")
+}
+
+/// `found` for a tool whose record holds what it runs: with `--caller` it is pinned.
+fn carries(args: &str) -> Found {
+    if args.contains("--caller") {
+        Found::Pinned
+    } else {
+        Found::Uncalled
+    }
+}
+
+/// Claude Code is judged by what each folder brain knows of has installed, since the shared plugin
+/// an earlier release wrote stays for every folder still on it. Those are `~/.claude` and the one
+/// this process is told of. Until any Claude Code is a caller, that plugin being there also says
+/// one was connected, on whatever folder.
+fn claude_unpinned(dirs: &Dirs, home: &Path) -> Vec<String> {
+    if !plugin::legacy_written(dirs) {
+        return Vec::new();
+    }
+    let shared = normalise(&plugin::shared_folder(dirs));
+    let folders: BTreeSet<PathBuf> = [Some(home.join(".claude")), callers::claude_folder().ok()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let mut lines: Vec<String> = folders
+        .iter()
+        .filter_map(|folder| {
+            let file = folder.join("plugins/known_marketplaces.json");
+            let said = line("Claude Code", Some("claude-code"), &file, |v| {
+                match v["brain"]["installLocation"].as_str() {
+                    Some(from) if normalise(Path::new(from)) == shared => Found::Uncalled,
+                    Some(_) => Found::Pinned,
+                    None => Found::Nothing,
+                }
+            })?;
+            Some(format!("{said} (its folder: {})", folder.display()))
+        })
+        .collect();
+    let pinned = Store::open(&dirs.data)
+        .and_then(|store| store.callers())
+        .is_ok_and(|rows| rows.iter().any(|r| !r.revoked && r.tool == "claude-code"));
+    if lines.is_empty() && !pinned {
+        lines.push(uncalled_line("Claude Code", Some("claude-code")));
+    }
+    lines
+}
+
+/// Claude Desktop keeps each extension in a folder of its own, and brain's has no caller to carry
+/// yet, so brain's extension being there is an unpinned tool.
+fn desktop_unpinned(home: &Path) -> Vec<String> {
+    let folder = home.join("Library/Application Support/Claude/Claude Extensions");
+    let entries = match std::fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(_) => {
+            return vec![format!(
+                "brain cannot read {}, so it cannot say whether Claude Desktop is unpinned",
+                folder.display()
+            )];
+        }
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let manifest = entry.path().join("manifest.json");
+            line("Claude Desktop", None, &manifest, |v| {
+                if v["name"] == "brain" && v["author"]["name"] == "omit" {
+                    Found::Uncalled
+                } else {
+                    Found::Nothing
+                }
+            })
+        })
+        .collect()
+}
+
+/// What `brain status` and `brain floor` say of the tools connected with no caller, which read
+/// only what is open, each with the command that pins it.
+pub fn unpinned(dirs: &Dirs) -> Vec<String> {
     // While floors are off no tool is pinned, so none is one that was not.
     if !floors_enabled() {
-        return found;
+        return Vec::new();
     }
-    if plugin::legacy_written(dirs) {
-        found.push(("Claude Code", "claude-code"));
+    let Ok(home) = home_folder() else {
+        return Vec::new();
+    };
+    let mut lines = claude_unpinned(dirs, &home);
+    // Antigravity runs the copy it installed, not the one brain staged.
+    let installed = plugin::agy_installed(&home).join("hooks.json");
+    lines.extend(line("Antigravity", Some("antigravity"), &installed, |v| {
+        carries(&v.to_string())
+    }));
+    if let Ok(codex) = crate::codex_agents::home() {
+        lines.extend(line(
+            "Codex",
+            Some("codex"),
+            &codex.join("hooks.json"),
+            codex_hooks_say,
+        ));
     }
-    if plugin::legacy_written_antigravity(dirs) {
-        found.push(("Antigravity", "antigravity"));
-    }
-    if codex_unpinned() {
-        found.push(("Codex", "codex"));
-    }
-    found
+    let gemini = home.join(".gemini/settings.json");
+    lines.extend(line("Gemini CLI", Some("gemini"), &gemini, |v| {
+        v["mcpServers"]["brain"]["args"]
+            .as_array()
+            .map_or(Found::Nothing, |args| {
+                carries(
+                    &args
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )
+            })
+    }));
+    lines.extend(desktop_unpinned(&home));
+    // A path may hold a line break, which would pass for a line of brain's own.
+    lines
+        .into_iter()
+        .map(|line| line.replace(char::is_control, " "))
+        .collect()
 }
 
 /// Whether Codex's `hooks.json` holds a brain hook that carries no caller.
-fn codex_unpinned() -> bool {
-    let Ok(home) = crate::codex_agents::home() else {
-        return false;
-    };
-    let Ok(text) = std::fs::read_to_string(home.join("hooks.json")) else {
-        return false;
-    };
-    let Ok(root) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
-    else {
-        return false;
-    };
+fn codex_hooks_say(root: &Value) -> Found {
     root["hooks"]
         .as_object()
         .into_iter()
@@ -514,7 +655,8 @@ fn codex_unpinned() -> bool {
         .flat_map(|list| list.as_array().into_iter().flatten())
         .flat_map(|entry| entry["hooks"].as_array().into_iter().flatten())
         .filter_map(|hook| hook["command"].as_str())
-        .any(|c| c.contains(" hook --door codex") && !c.contains("--caller"))
+        .find(|c| c.contains(" hook --door codex") && !c.contains("--caller"))
+        .map_or(Found::Nothing, |_| Found::Uncalled)
 }
 
 /// `point` without a `--caller <id>`.
