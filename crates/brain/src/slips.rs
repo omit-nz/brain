@@ -585,6 +585,43 @@ mod tests {
     }
 
     #[test]
+    fn a_due_look_lists_each_room_once() {
+        let (_d, data, vault) = home();
+        post(
+            &vault,
+            data.path(),
+            "kiln",
+            "bo",
+            "2026-12-06T05:13:42Z",
+            "The export is in.",
+        );
+        room::LISTINGS.with(|n| n.set(0));
+        let since = ts("2026-12-06T04:52:36Z");
+        due_of(&vault, data.path(), ts("2026-12-06T07:14:58Z"), since).unwrap();
+        assert_eq!(room::LISTINGS.with(|n| n.get()), 1);
+    }
+
+    /// Once for the ask's own room, then once for each of the two rooms in its window.
+    #[test]
+    fn folding_a_case_lists_no_room_just_to_learn_its_name() {
+        let (_d, data, vault) = two_asks();
+        let activity = Activity::open(data.path()).unwrap();
+        let ask = room::posts_since(&vault, "lane-bo", Timestamp::MIN).unwrap();
+        let id = ask[0].read.as_ref().unwrap().id.clone();
+        let report_of = Report {
+            room: "lane-bo",
+            post: &id,
+            owes: "ana",
+            what: None,
+        };
+        let now = ts("2026-12-06T07:14:58Z");
+        report(&vault, &activity, now, "cli", &report_of).unwrap();
+        room::LISTINGS.with(|n| n.set(0));
+        assert_eq!(cases(&activity, &vault, data.path(), "").unwrap().len(), 1);
+        assert_eq!(room::LISTINGS.with(|n| n.get()), 3);
+    }
+
+    #[test]
     fn an_ask_unshown_for_two_hours_is_a_slip() {
         let (_d, data, vault) = two_asks();
         let since = ts("2026-12-06T04:52:36Z");
