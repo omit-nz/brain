@@ -124,16 +124,13 @@ fn hidden(layout: &Layout, rel: &Path, name: &str, is_dir: bool) -> bool {
     name.starts_with('.') || (is_dir && name.starts_with('_')) || rel == layout.archive
 }
 
-/// Whether `rel` is `folder` or inside it, comparing each component without case.
+/// Whether `rel` is `folder` or inside it, by the one path normaliser. A path it cannot read is
+/// taken to be inside, so a match that guards something fails closed.
 pub fn under(rel: &Path, folder: &Path) -> bool {
-    let mut parts = rel.components();
-    folder.components().all(|f| {
-        parts.next().is_some_and(|p| {
-            p.as_os_str()
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&f.as_os_str().to_string_lossy())
-        })
-    })
+    match (crate::norm::normalise(rel), crate::norm::normalise(folder)) {
+        (Some(rel), Some(folder)) => crate::norm::within(&rel, &folder),
+        _ => true,
+    }
 }
 
 pub struct Vault {

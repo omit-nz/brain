@@ -317,6 +317,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "toml",
+ "unicode-normalization",
  "uuid",
  "walkdir",
  "yaml-rust2",
