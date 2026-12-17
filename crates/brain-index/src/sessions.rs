@@ -254,6 +254,12 @@ impl Held {
 }
 
 impl Reach {
+    /// Whether this reach holds anything back.
+    fn restricts(&self) -> bool {
+        let held = self.0.read().unwrap_or_else(|e| e.into_inner());
+        !held.folders.is_empty() || held.unrooted
+    }
+
     /// Makes `session_hidden(root, cwd)` on `conn`: whether this reach holds the exchange back.
     fn attach(&self, conn: &Connection) -> rusqlite::Result<()> {
         let held = Arc::clone(&self.0);
@@ -798,7 +804,7 @@ impl Sessions {
 
     /// What `delete` would take, taking nothing.
     pub fn preview(&self, which: &Which, gone: &BTreeSet<String>) -> anyhow::Result<Deleted> {
-        Ok(matching(&self.conn, which, gone)?.1)
+        Ok(matching(&self.conn, which, gone, self.reach.restricts())?.1)
     }
 
     /// Takes what `which` names out of the store, and keeps it from being read again, whether or
@@ -810,7 +816,7 @@ impl Sessions {
         gone: &BTreeSet<String>,
         now: Timestamp,
     ) -> anyhow::Result<Deleted> {
-        let (ids, mut deleted) = matching(&self.conn, which, gone)?;
+        let (ids, mut deleted) = matching(&self.conn, which, gone, self.reach.restricts())?;
         let mut records = gone.clone();
         let mut held = self
             .conn
@@ -1645,7 +1651,7 @@ fn keep(conn: &Connection, exchange: &Exchange, root: Option<&str>) -> anyhow::R
     if replaces {
         conn.execute(
             "UPDATE session_exchanges SET session = ?2, cwd = ?3, branch = ?4, at = ?5, agent = ?6,
-                 text = ?7, until = ?8, title = ?9
+                 text = ?7, until = ?8, title = ?9, root = ?10
              WHERE id = ?1",
             params![
                 id,
@@ -1656,15 +1662,11 @@ fn keep(conn: &Connection, exchange: &Exchange, root: Option<&str>) -> anyhow::R
                 exchange.agent,
                 exchange.text,
                 exchange.until.as_millisecond(),
-                exchange.title
+                exchange.title,
+                root
             ],
         )?;
     }
-    // Where the file was last read, whether or not its words were the fuller.
-    conn.execute(
-        "UPDATE session_exchanges SET root = ?2 WHERE id = ?1",
-        params![id, root],
-    )?;
     // A copy that holds the exchange as its first cannot tell it from the prompt the session
     // was started with, so what a fuller file said of it stands.
     conn.execute(
@@ -1717,6 +1719,7 @@ fn matching(
     conn: &Connection,
     which: &Which,
     gone: &BTreeSet<String>,
+    restricted: bool,
 ) -> anyhow::Result<(Vec<i64>, Deleted)> {
     let copied = holding(conn, gone)?;
     let mut st = conn.prepare(
@@ -1761,10 +1764,16 @@ fn matching(
         if named || copied.contains(&id) {
             ids.push(id);
             sessions.insert(session);
-            // Every session it was said in, so a copy's delete names the one it copied.
-            let mut under =
-                conn.prepare_cached("SELECT session FROM session_seen WHERE exchange = ?1")?;
-            for seen in under.query_map([id], |r| r.get(0))? {
+            // Every session it was said in, so a copy's delete names the one it copied; to an
+            // asker with something held back, only one with an exchange of its own it may read:
+            // a fork's file was read under a root the exchange does not say.
+            let mut under = conn.prepare_cached(
+                "SELECT s.session FROM session_seen s WHERE s.exchange = ?1
+                 AND (NOT ?2 OR EXISTS (SELECT 1 FROM session_exchanges x
+                                        WHERE x.session = s.session
+                                          AND NOT session_hidden(x.root, x.cwd)))",
+            )?;
+            for seen in under.query_map(params![id, restricted], |r| r.get(0))? {
                 sessions.insert(seen?);
             }
             let folder = cwd.unwrap_or_else(|| "(no folder)".into());

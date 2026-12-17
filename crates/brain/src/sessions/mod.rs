@@ -452,6 +452,18 @@ pub fn command(
     action: TranscriptsAction,
     asker: &Asker,
 ) -> anyhow::Result<()> {
+    // What a caller may do is look: what it reads is held to the floors. Anything that changes what
+    // brain reads or keeps can drop, count or name what a floor guards, and is the person's.
+    let looks = match &action {
+        TranscriptsAction::Status | TranscriptsAction::Search { .. } => true,
+        TranscriptsAction::Delete(args) => !args.apply,
+        _ => false,
+    };
+    if !looks && !asker.is_person() {
+        bail!(
+            "this changes what brain reads of past sessions, or what it keeps, and is yours to do, at a terminal: run it yourself in one"
+        );
+    }
     if let TranscriptsAction::Reset = action {
         return reset(dirs, now);
     }
@@ -651,11 +663,12 @@ fn delete(
         },
         _ => bail!("name a --session, or the days with --from and --to"),
     };
-    // A delete takes a session whole, and a caller is shown only what it may read of it.
-    if args.apply && !asker.is_person() {
-        bail!("deleting what was said is yours to do, at a terminal: run it yourself in one");
-    }
-    let gone = gone(&all_sources(dirs)?, &which)?;
+    // The files hold more than the caller may read, and what they hold, and the paths that could
+    // not be read, say what is there: only the person's preview looks in them.
+    let gone = match asker.is_person() {
+        true => gone(&all_sources(dirs)?, &which)?,
+        false => Gone::default(),
+    };
     let all = match args.apply {
         true => store.delete(&which, &gone.records, now)?,
         false => store.preview(&which, &gone.records)?,
@@ -665,7 +678,7 @@ fn delete(
         plural(all.exchanges, "exchange"),
         plural(all.sessions.len(), "session")
     );
-    let mut notes = covered(args.session.as_deref(), &gone, &all);
+    let mut notes = covered(args.session.as_deref(), &gone, &all, asker.is_person());
     if args.to.is_some_and(|to| to == day_of(now)) {
         notes.push(
             "today is among them: what is said later today in what this names is not read either."
@@ -709,10 +722,16 @@ fn delete(
 }
 
 /// What a delete reaches beyond what was named, and what it cannot reach.
-fn covered(session: Option<&str>, gone: &Gone, all: &Deleted) -> Vec<String> {
+fn covered(session: Option<&str>, gone: &Gone, all: &Deleted, person: bool) -> Vec<String> {
     let mut notes = Vec::new();
     if session.is_some() {
-        if gone.files == 0 && all.exchanges == 0 {
+        if !person {
+            // Nothing of the files is looked at, so a session only a floored file holds reads as
+            // one nothing holds.
+            if all.exchanges == 0 {
+                notes.push("nothing stored has that id.".into());
+            }
+        } else if gone.files == 0 && all.exchanges == 0 {
             notes.push("no session file and nothing stored has that id.".into());
         } else if gone.files == 0 {
             notes.push(

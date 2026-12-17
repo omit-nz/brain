@@ -1068,7 +1068,12 @@ fn a_store_from_a_newer_brain_is_never_set_aside() {
     let status = h.run(&["status"]);
     assert!(status.contains("update brain"), "{status}");
     assert!(!status.contains("transcripts reset"), "{status}");
-    let out = h.brain().args(["transcripts", "reset"]).output().unwrap();
+    let out = h
+        .brain()
+        .args(["transcripts", "reset"])
+        .env("BRAIN_TEST_TERMINAL", "1")
+        .output()
+        .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("update brain"));
     assert!(store.exists());
@@ -1204,6 +1209,7 @@ fn a_delete_takes_no_day_to_come() {
             &to,
             "--apply",
         ])
+        .env("BRAIN_TEST_TERMINAL", "1")
         .output()
         .unwrap();
     assert!(!out.status.success());
@@ -1249,6 +1255,7 @@ fn a_session_kept_under_another_config_folder_is_never_read() {
     h.brain()
         .args(["transcripts", "run"])
         .env("CLAUDE_CONFIG_DIR", &other)
+        .env("BRAIN_TEST_TERMINAL", "1")
         .assert()
         .success();
     assert!(!found(&h, "celadon").contains("top shelf"));
@@ -1389,6 +1396,27 @@ fn memories(h: &Home, names: &[&str]) {
 fn takes_in(said: &str, names: &str) -> bool {
     let line = format!("also left out: the memory of {names}.");
     said.lines().any(|l| l == line)
+}
+
+/// A skip takes in the memory of a project named in another case, or with its leading dashes
+/// trimmed, as the one path normaliser reads them: it leaves out too much rather than too little.
+#[cfg(unix)]
+#[test]
+fn skipping_a_folder_takes_in_the_memory_of_a_project_named_in_another_case_or_without_its_dashes()
+{
+    let h = ready();
+    let work = tempfile::tempdir().unwrap();
+    let kiln = work.path().canonicalize().unwrap().join("kiln");
+    fs::create_dir_all(&kiln).unwrap();
+    let own = project_name(&kiln);
+    let shouted = own.to_uppercase();
+    let dashless = own.trim_start_matches('-').to_string();
+    assert!(own.starts_with('-') && shouted != own, "{own}");
+    memories(&h, &[&shouted, &dashless]);
+    let said = skipped(&h, &kiln);
+    let mut names = [shouted, dashless];
+    names.sort();
+    assert!(takes_in(&said, &names.join(", ")), "{said}");
 }
 
 #[cfg(unix)]

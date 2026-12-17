@@ -144,7 +144,7 @@ pub const DOORS: &[Door] = &[
     door(
         Command,
         "transcripts",
-        "sessions::open_as -> Sessions::as_asker: search, counts and the delete preview leave out what the asker may not read; deleting and the folders named are the person's",
+        "sessions::open_as -> Sessions::as_asker: search, counts and the delete preview leave out what the asker may not read; every other action is the person's",
     ),
     door(
         Command,

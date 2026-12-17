@@ -307,6 +307,114 @@ fn transcripts_for_a_caller_name_and_count_only_what_it_may_read() {
     );
 }
 
+/// `brain args` as the tool behind `id` runs it, whatever it answers.
+fn as_caller_raw(h: &Home, id: &str, args: &[&str]) -> std::process::Output {
+    h.command()
+        .env("BRAIN_CALLER", id)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_delete_preview_for_a_caller_names_no_unreadable_path_and_tells_a_floored_id_from_a_missing_one_by_nothing()
+ {
+    use std::os::unix::fs::PermissionsExt;
+
+    let t = team();
+    kept(&t.root, "s-team", "/work/team", TEAM_WORD);
+    kept(&projects(&t.h), "s-own", "/work/own", OPEN_WORD);
+    reading(&t.h);
+    // A folder under the floored root that cannot be read.
+    let locked = t.root.join("-quokka-private");
+    fs::create_dir_all(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let preview = |id: Option<&str>, session: &str| -> String {
+        let args = ["transcripts", "delete", "--session", session];
+        match id {
+            Some(id) => as_caller(&t.h, id, &args),
+            None => t.h.run(&args),
+        }
+    };
+    let (consumer, commercial) = (Some(t.consumer.as_str()), Some(t.commercial.as_str()));
+    let floored = preview(consumer, "s-team");
+    let missing = preview(consumer, "s-nothing");
+    let commercial_told = preview(commercial, "s-nothing");
+    let own = preview(consumer, "s-own");
+    let person_told = preview(None, "s-team");
+    let person_missing = preview(None, "s-nothing");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    // The positive control: the person is told the path it could not read, and that a session
+    // that is there differs from one that is not.
+    assert!(person_told.contains("-quokka-private"), "{person_told}");
+    assert_ne!(person_told, person_missing);
+    // A caller is told neither: no path, and the reply to an id only a floored file holds is the
+    // reply to an id nothing holds.
+    for told in [&floored, &missing, &commercial_told] {
+        assert!(
+            !told.contains("-quokka-private") && !told.contains(&t.root.display().to_string()),
+            "{told}"
+        );
+    }
+    assert_eq!(floored, missing);
+    assert!(missing.contains("nothing stored has that id"), "{missing}");
+    // What it may read it is told of, and nothing of the files it does not look in.
+    assert!(own.contains("1 exchange from 1 session"), "{own}");
+    assert!(!own.contains("file is gone"), "{own}");
+}
+
+#[test]
+fn a_caller_below_a_floor_changes_nothing_of_what_brain_reads_of_sessions_and_is_told_nothing_of_it()
+ {
+    let t = team();
+    kept(&t.root, "s-team", "/work/team", TEAM_WORD);
+    reading(&t.h);
+    let root = t.root.display().to_string();
+    let status = || t.h.run(&["transcripts", "status"]);
+    let before = status();
+    assert!(before.contains("1 exchange from 1 session"), "{before}");
+    let skipped = t.h.user.path().join("skipped-quokka");
+    let skipped = skipped.to_str().unwrap();
+    let changes: [&[&str]; 11] = [
+        &["transcripts", "skip", "/work/team"],
+        &["transcripts", "unskip", skipped],
+        &["transcripts", "agents", "off"],
+        &["transcripts", "agents", "on"],
+        &["transcripts", "on"],
+        &["transcripts", "off"],
+        &["transcripts", "pause"],
+        &["transcripts", "resume"],
+        &["transcripts", "keep", "30"],
+        &["transcripts", "run"],
+        &["transcripts", "reset"],
+    ];
+    // A caller below the floor is refused, tells no count and no root, and changes nothing.
+    for (id, name) in [(&t.consumer, "consumer"), (&t.commercial, "commercial")] {
+        for args in changes {
+            let out = as_caller_raw(&t.h, id, args);
+            let told = said(&out);
+            assert!(
+                !out.status.success() && told.contains("terminal"),
+                "{name} {args:?}: {told}"
+            );
+            assert!(
+                !told.contains(&root) && !told.contains("dropped"),
+                "{name} {args:?}: {told}"
+            );
+        }
+    }
+    assert_eq!(status(), before);
+    assert!(
+        t.h.run(&["transcripts", "search", &asked(TEAM_WORD)])
+            .contains("s-team")
+    );
+    // The person's own run of the same still works, and drops what it names.
+    let dropped = t.h.run(&["transcripts", "skip", "/work/team"]);
+    assert!(dropped.contains("1 exchange dropped"), "{dropped}");
+}
+
 fn memory_of(projects: &Path, project: &str, word: &str) {
     let file = projects.join(project).join("memory").join("fees.md");
     fs::create_dir_all(file.parent().unwrap()).unwrap();

@@ -61,6 +61,20 @@ fn a_symlinked_prefix_resolves() {
     );
 }
 
+/// The verbatim form of a network share reads as the share, on every computer: the spelled form
+/// touches no disk.
+#[test]
+fn a_verbatim_network_path_reads_as_the_share() {
+    assert_eq!(
+        spelled(Path::new(r"\\?\UNC\Shed\Kiln\Glazes")),
+        n("shed/kiln/glazes")
+    );
+    assert_eq!(
+        spelled(Path::new(r"\\?\UNC\Shed\Kiln")),
+        spelled(Path::new(r"\\shed\kiln"))
+    );
+}
+
 #[test]
 fn a_spelled_path_is_folded_but_never_resolved() {
     assert_eq!(

@@ -1919,6 +1919,26 @@ fn an_exchange_keeps_the_root_its_file_was_read_under_and_a_reread_moves_it() {
     assert_eq!(roots(&t), [Some(DEFAULT_ROOT.to_string())]);
 }
 
+/// A fork copy holding fewer records than the stored exchange changes nothing of it, where it was
+/// read included: a shorter copy under an open root does not open what a floored root held.
+#[test]
+fn a_shorter_copy_read_under_an_open_root_leaves_a_floored_exchange_floored() {
+    let mut t = Store::new();
+    let mut full = ex("u1", "s-team", 20, "glaze commercial");
+    full.records = vec!["u1".into(), "r2".into()];
+    t.under(TEAM, "team.jsonl", vec![full]);
+    t.under(
+        DEFAULT_ROOT,
+        "copy.jsonl",
+        vec![ex("u1", "s-copy", 20, "glaze short")],
+    );
+    t.floor(TEAM, Tier::Commercial);
+    let [consumer, commercial, person] = found_by(&t, "glaze");
+    assert!(consumer.is_empty(), "{consumer:?}");
+    assert_eq!(commercial, ["s-team"]);
+    assert_eq!(person, ["s-team"]);
+}
+
 #[test]
 fn an_exchange_under_a_floored_root_is_not_returned_or_counted_for_a_caller_below_it() {
     let mut t = Store::new();
@@ -2086,6 +2106,30 @@ fn a_delete_preview_for_a_caller_names_and_counts_only_what_it_may_read() {
             .exchanges,
         2
     );
+}
+
+/// A fork read under a floored root shares an exchange with an open session: the preview of the
+/// open session names the fork to the person, and to no caller below the floor.
+#[test]
+fn a_delete_preview_for_a_caller_names_no_fork_it_may_not_read() {
+    let mut t = Store::new();
+    let mut full = ex("u1", "s-open", 20, "glaze shared");
+    full.records = vec!["u1".into(), "r2".into()];
+    t.take("open.jsonl", vec![full]);
+    t.under(
+        TEAM,
+        "fork.jsonl",
+        vec![ex("u1", "s-fork", 20, "glaze shared")],
+    );
+    t.floor(TEAM, Tier::Commercial);
+    let open = Which::Session("s-open".into());
+    t.answers(&Asker::Person);
+    let named = t.s.preview(&open, &Default::default()).unwrap();
+    assert_eq!(named.sessions, ["s-fork", "s-open"]);
+    t.answers(&tool(Tier::Consumer));
+    let named = t.s.preview(&open, &Default::default()).unwrap();
+    assert_eq!(named.exchanges, 1);
+    assert_eq!(named.sessions, ["s-open"]);
 }
 
 /// The words as the release before roots were kept stored them.
