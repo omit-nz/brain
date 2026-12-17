@@ -372,10 +372,11 @@ fn quote(text: &str) -> String {
 pub fn fence_post(p: &Post) -> String {
     match &p.read {
         Ok(m) => format!(
-            "<post id=\"{}\" room=\"{}\" author=\"{}\" posted=\"{}\" title=\"{}\">{}</post>",
+            "<post id=\"{}\" room=\"{}\" author=\"{}\" session=\"{}\" posted=\"{}\" title=\"{}\">{}</post>",
             short(&m.id),
             short(&m.room),
             short(&m.author),
+            short(&m.session_mark()),
             short(&m.posted),
             short(&m.title),
             // The attributes at their longest leave this much of a reply.

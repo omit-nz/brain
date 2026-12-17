@@ -1,6 +1,7 @@
 //! `brain connect`: registers the installed brain as an AI tool's MCP server, and for Claude Code
 //! its hooks as a plugin, through that tool's own commands, so brain never edits another app's
-//! settings or instructions.
+//! settings. The two files it writes in another app's folder are Codex's: a marked block in
+//! AGENTS.md, and brain's own entries in `hooks.json`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -8,7 +9,8 @@ use std::process::{Command, ExitStatus, Stdio};
 use anyhow::Context;
 use brain::update;
 use brain_platform::dirs::Dirs;
-use brain_platform::service;
+use brain_platform::fs::{Privacy, create_dir_private, is_folder, is_link, write_atomic};
+use brain_platform::{process, service};
 
 use crate::config::Config;
 use crate::plugin;
@@ -45,8 +47,9 @@ pub fn claude_code(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyh
     Ok(())
 }
 
-/// `brain connect codex`: the MCP server only. Codex runs no session start hook, so its first
-/// call of the server is given what a session starts with.
+/// `brain connect codex`: the MCP server, brain's block in Codex's AGENTS.md and brain's two hooks
+/// in its `hooks.json`. Until the person trusts the hooks in `/hooks`, Codex skips them, so the
+/// first call of the server is still given what a session starts with.
 pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Result<()> {
     let exe = prepare(dirs, name, indexes)?;
     let status = register("codex", &[], |add| {
@@ -62,8 +65,152 @@ pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Re
         status.success(),
         "codex mcp add failed ({status}); brain is not connected to Codex now, so run brain connect codex again"
     );
+    // Neither needs the other, so one that cannot be added does not cost the person the other.
+    let instructions = crate::codex_agents::connect().context(
+        "Codex can search your brain, but its instructions are not added; once the cause that follows is put right, run brain connect codex again",
+    );
+    let hooks = codex_hooks(&exe).context(
+        "Codex can search your brain, but the hooks are not connected; once the cause that follows is put right, run brain connect codex again",
+    );
+    match (instructions, hooks) {
+        // The returned error is the only one printed for the caller, so the other is said here.
+        (Err(first), Err(second)) => {
+            eprintln!("{}", crate::out::terminal(&format!("brain: {second:#}")));
+            return Err(first);
+        }
+        (instructions, hooks) => instructions.and(hooks)?,
+    }
     println!("Codex can now search your brain; start a new session.");
     Ok(())
+}
+
+/// Brain's hooks in `$CODEX_HOME/hooks.json`, the rest of the file as it was. Codex has no command
+/// to add one, and skips a hook until the person trusts it in `/hooks`. A file brain cannot read
+/// as Codex's hooks is left alone, and said.
+fn codex_hooks(exe: &Path) -> anyhow::Result<()> {
+    let command = |point: &str| -> anyhow::Result<String> {
+        let path = plugin::quotable(exe)?;
+        Ok(hook_command(
+            path,
+            point,
+            std::env::consts::FAMILY == "windows",
+        ))
+    };
+    let (start, prompt) = (command("session-start")?, command("prompt")?);
+    knows_hooks(exe)?;
+    let home = crate::codex_agents::home()?;
+    let file = home.join("hooks.json");
+    let alone = |what: &Path, why: &str| {
+        eprintln!(
+            "{} {why}, so brain left it alone and Codex runs none of brain's hooks.",
+            what.display()
+        );
+        Ok(())
+    };
+    for link in [&home, &file] {
+        if is_link(link) {
+            return alone(link, "is a link");
+        }
+    }
+    let kept = match std::fs::read_to_string(&file) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return alone(&file, "cannot be read as text"),
+    };
+    let Some(merged) = merge_codex_hooks(kept.as_deref(), &start, &prompt) else {
+        return alone(&file, "is not a hooks file brain can read");
+    };
+    if !is_folder(&home) {
+        create_dir_private(&home)?;
+    }
+    write_atomic(
+        &home,
+        Path::new("hooks.json"),
+        merged.as_bytes(),
+        Privacy::Normal,
+    )
+    .with_context(|| format!("writing {}", file.display()))?;
+    println!("Open /hooks in Codex once and trust brain's two hooks; until then Codex skips them.");
+    Ok(())
+}
+
+/// The command Codex runs for one point. On Windows Codex runs it in PowerShell, where a quoted
+/// path alone is a string and runs nothing, so the call operator goes first, and single quotes
+/// keep PowerShell from expanding a `$` or backtick in the path.
+fn hook_command(path: &str, point: &str, windows: bool) -> String {
+    if windows {
+        format!("& '{path}' hook --door codex {point}")
+    } else {
+        format!("'{path}' hook --door codex {point} || true")
+    }
+}
+
+/// `existing` with brain's entry for each of its two events replaced by one running `start` or
+/// `prompt`, and every other hook as it was; `None` when it is not a hooks file brain can add to.
+fn merge_codex_hooks(existing: Option<&str>, start: &str, prompt: &str) -> Option<String> {
+    use serde_json::{Value, json};
+    let mut root: Value = match existing
+        .map(|t| t.trim_start_matches('\u{feff}'))
+        .filter(|t| !t.trim().is_empty())
+    {
+        Some(text) => serde_json::from_str(text).ok()?,
+        None => json!({}),
+    };
+    let hooks = root
+        .as_object_mut()?
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()?;
+    let events = [
+        ("SessionStart", start, Some("startup|resume")),
+        ("UserPromptSubmit", prompt, None),
+    ];
+    for (event, command, matcher) in events {
+        let list = hooks.entry(event).or_insert_with(|| json!([]));
+        let list = list.as_array_mut()?;
+        // A hook of the person's that shares an entry with brain's stays in it; an entry brain
+        // emptied goes, one that was empty already stays.
+        list.retain_mut(|entry| {
+            let Some(inner) = entry.get_mut("hooks").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            let before = inner.len();
+            inner.retain(|h| {
+                !h.get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| is_brains(c, command))
+            });
+            inner.len() == before || !inner.is_empty()
+        });
+        let mut ours = json!({"hooks": [{"type": "command", "command": command, "timeout": 5}]});
+        if let Some(matcher) = matcher {
+            ours["matcher"] = json!(matcher);
+        }
+        list.push(ours);
+    }
+    serde_json::to_string_pretty(&root).ok().map(|t| t + "\n")
+}
+
+/// Whether `found` runs brain's `hook` for the same point as `ours`, brain being a program named
+/// `brain` (or `brain.exe`) wherever it was installed.
+fn is_brains(found: &str, ours: &str) -> bool {
+    fn split(c: &str) -> Option<(&str, &str)> {
+        let c = c.trim();
+        c.strip_suffix("|| true")
+            .unwrap_or(c)
+            .trim_end()
+            .rsplit_once(" hook ")
+            .map(|(program, point)| (program.trim_end_matches(['\'', '"']), point))
+    }
+    match (split(found), split(ours)) {
+        (Some((program, a)), Some((_, b))) if a == b => {
+            matches!(
+                program.rsplit(['/', '\\', ' ', '\'', '"']).next(),
+                Some("brain" | "brain.exe")
+            )
+        }
+        _ => false,
+    }
 }
 
 /// `brain connect gemini`: as for Codex, in `gemini mcp add`'s own shape. Its scope is the
@@ -207,7 +354,7 @@ fn register(
     entry: impl FnOnce(&mut Command),
 ) -> std::io::Result<ExitStatus> {
     let mcp = |verb| {
-        let mut command = Command::new(program.as_ref());
+        let mut command = process::tool(program.as_ref());
         command.args(["mcp", verb]).args(scope);
         command
     };
@@ -245,7 +392,20 @@ fn show_at_start(dirs: &Dirs, indexes: &[PathBuf]) -> anyhow::Result<()> {
 /// The plugin, through Claude Code's own `plugin` command, replacing one added before.
 fn hooks(dirs: &Dirs, exe: &Path) -> anyhow::Result<()> {
     plugin::quotable(exe)?;
-    // An installed brain from before `hook` exits 2 on it, which blocks every prompt.
+    knows_hooks(exe)?;
+    let folder = plugin::write(dirs, exe)?;
+    let _ = process::tool("claude")
+        .args(["plugin", "marketplace", "remove", "brain"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let add = ["plugin", "marketplace", "add"];
+    claude(process::tool("claude").args(add).arg(folder))?;
+    claude(process::tool("claude").args(["plugin", "install", "brain@brain"]))
+}
+
+/// An installed brain from before `hook` exits 2 on it, which blocks every prompt.
+fn knows_hooks(exe: &Path) -> anyhow::Result<()> {
     let knows = Command::new(exe)
         .args(["hook", "session-start"])
         .stdin(Stdio::null())
@@ -258,19 +418,65 @@ fn hooks(dirs: &Dirs, exe: &Path) -> anyhow::Result<()> {
         "the installed brain at {} has no hooks yet; run brain update first",
         exe.display()
     );
-    let folder = plugin::write(dirs, exe)?;
-    let _ = Command::new("claude")
-        .args(["plugin", "marketplace", "remove", "brain"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let add = ["plugin", "marketplace", "add"];
-    claude(Command::new("claude").args(add).arg(folder))?;
-    claude(Command::new("claude").args(["plugin", "install", "brain@brain"]))
+    Ok(())
 }
 
 fn claude(command: &mut Command) -> anyhow::Result<()> {
     let status = command.status().context("running claude")?;
     anyhow::ensure!(status.success(), "claude plugin failed ({status})");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hook_command, is_brains, merge_codex_hooks};
+
+    #[test]
+    fn windows_codex_runs_the_quoted_path_with_the_call_operator() {
+        assert_eq!(
+            hook_command(r"C:\Program Files\brain\brain.exe", "prompt", true),
+            r"& 'C:\Program Files\brain\brain.exe' hook --door codex prompt"
+        );
+        assert_eq!(
+            hook_command("/opt/brain", "prompt", false),
+            "'/opt/brain' hook --door codex prompt || true"
+        );
+    }
+
+    #[test]
+    fn a_command_with_the_call_operator_is_brains_only_when_it_runs_brain_for_the_same_point() {
+        let ours = hook_command(r"C:\b\brain.exe", "prompt", true);
+        for mine in [
+            r#"& "C:\old place\brain.exe" hook --door codex prompt"#,
+            r#""C:\old place\brain.exe" hook --door codex prompt"#,
+            r"& C:\old\brain.exe hook --door codex prompt",
+        ] {
+            assert!(is_brains(mine, &ours), "{mine}");
+        }
+        for theirs in [
+            r#"& "C:\tools\other.exe" hook --door codex prompt"#,
+            r#"& "C:\b\brain.exe" hook --door codex session-start"#,
+            r#"& "C:\b\brain.exe" hook --door codex prompt --verbose"#,
+            r#"& "C:\b\brain.exe" hook prompt"#,
+        ] {
+            assert!(!is_brains(theirs, &ours), "{theirs}");
+        }
+    }
+
+    #[test]
+    fn the_older_windows_form_is_replaced_by_the_new_one_and_the_persons_hook_stays() {
+        let old = r#"{"hooks": {"UserPromptSubmit": [
+            {"hooks": [{"type": "command", "command": "\"C:\\old place\\brain.exe\" hook --door codex prompt"}]},
+            {"hooks": [{"type": "command", "command": "& \"C:\\tools\\other.exe\" hook --door codex prompt"}]}]}}"#;
+        let start = hook_command(r"C:\b\brain.exe", "session-start", true);
+        let prompt = hook_command(r"C:\b\brain.exe", "prompt", true);
+        let merged = merge_codex_hooks(Some(old), &start, &prompt).unwrap();
+        assert!(!merged.contains("old place"), "{merged}");
+        assert!(merged.contains("other.exe"), "{merged}");
+        assert_eq!(
+            merged.matches("hook --door codex prompt").count(),
+            2,
+            "{merged}"
+        );
+    }
 }

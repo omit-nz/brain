@@ -24,6 +24,15 @@ use crate::slips;
 /// How long a watch sleeps with no event before it reads the room again.
 const REREAD: Duration = Duration::from_secs(60);
 
+/// The wait before a watch's `step`th timed re-read: a second, then twice as long each time up to
+/// `reread`. A post made between a watch's first read and its event stream going live has no event
+/// to wake it, and a new watch may be in that gap, so it looks again soon.
+pub(crate) fn reread_gap(step: u32, reread: Duration) -> Duration {
+    Duration::from_secs(1)
+        .saturating_mul(1u32.checked_shl(step).unwrap_or(u32::MAX))
+        .min(reread)
+}
+
 /// How long a post that does not read is left for the rest of its write before it is named as
 /// unreadable: a sync tool or a notes app may write a file in more than one go.
 const SETTLE: Duration = Duration::from_secs(2);
@@ -34,9 +43,17 @@ const DRAIN_MAX: usize = 1024;
 /// The fewest seconds between two arms that an error event asked for.
 const REARM_GAP: Duration = Duration::from_secs(1);
 
-/// A slip is written as `brain`, and is nobody's own, even a reader of that name.
+/// A slip is written as `brain`, and is nobody's own, even a reader of that name. A post that
+/// names a session is the reader's own only from the reader's session, and a reader in a session
+/// does not take one that names none as its own; a reader in no session is judged by the name alone.
 fn own(p: &Post, reader: &str) -> bool {
-    matches!(&p.read, Ok(m) if m.slip_of.is_none() && m.author == reader)
+    matches!(&p.read, Ok(m) if m.slip_of.is_none()
+    && m.author == reader
+    && match (&m.session, crate::push::session()) {
+        (Some(post), Some(mine)) => *post == mine,
+        (None, Some(_)) => false,
+        (_, None) => true,
+    })
 }
 
 /// What a watch takes from the unseen posts: one it cannot read, so it is named; its reader's
@@ -468,7 +485,8 @@ pub(crate) fn hear(
         }
     };
     let deaf = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_DEAF_WATCH").is_some();
-    let reread = test_ms("BRAIN_TEST_REREAD_MS").unwrap_or(REREAD);
+    let named_reread = test_ms("BRAIN_TEST_REREAD_MS");
+    let reread = named_reread.unwrap_or(REREAD);
     // A test makes each event cost this long, as a busy host does.
     let event_cost = test_ms("BRAIN_TEST_EVENT_MS");
     let denied = |e: &anyhow::Error| {
@@ -526,12 +544,15 @@ pub(crate) fn hear(
     // watched may have posts the watch missed. Apart from `settle_at`, so an earlier unsettled
     // post elsewhere never shortens it.
     let mut dir_due: BTreeMap<String, Instant> = BTreeMap::new();
-    let mut next_reread = Instant::now() + reread;
+    // A test that names the re-read gap gets that gap throughout.
+    let mut rereads = if named_reread.is_some() { u32::MAX } else { 0 };
+    let mut next_reread = Instant::now() + reread_gap(rereads, reread);
     // When the watch was last armed, and whether an error event asked for it again.
     let mut armed = Instant::now();
     let mut errored = false;
     let mut printed = false;
     let mut said_ready = false;
+    let started_under = brain_platform::process::parent();
     // The posts a peek has given, which no seen set on disk records.
     let mut peeked: std::collections::HashSet<PathBuf> = Default::default();
     loop {
@@ -747,10 +768,15 @@ pub(crate) fn hear(
             settle_at.or(Some(Instant::now() + reread.min(SETTLE)))
         };
         loop {
+            // A session that ended leaves its `--once` watch to launchd, waiting for ever.
+            if once && brain_platform::process::orphaned(started_under) {
+                return Ok(());
+            }
             // What is due by the clock comes first, so events that never stop hold nothing off.
             let now = Instant::now();
             if now >= next_reread {
-                next_reread = now + reread;
+                rereads = rereads.saturating_add(1);
+                next_reread = now + reread_gap(rereads, reread);
                 reload = also.is_some();
                 rearm = true;
                 // A new watch each minute replaces one that died without a word.
@@ -1018,6 +1044,18 @@ fn watch_if_there(
 mod tests {
     use super::*;
     use brain_platform::clock::SystemClock;
+
+    #[test]
+    fn a_watch_looks_again_at_once_then_less_often_up_to_the_re_read() {
+        let r = Duration::from_secs(60);
+        let gaps: Vec<u64> = (0..9).map(|n| reread_gap(n, r).as_secs()).collect();
+        assert_eq!(gaps, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+        assert_eq!(reread_gap(u32::MAX, r), r);
+        assert_eq!(
+            reread_gap(0, Duration::from_millis(500)),
+            Duration::from_millis(500)
+        );
+    }
 
     /// Takes one line, then fails, as a pipe whose reader left does.
     struct OneLine(bool);

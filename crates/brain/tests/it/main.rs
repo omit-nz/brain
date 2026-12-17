@@ -27,6 +27,7 @@ mod misses;
 mod offer;
 mod people_cli;
 mod post_write;
+mod provider_import;
 mod record;
 mod room;
 mod room_watch;
@@ -67,6 +68,8 @@ pub(crate) fn built() -> PathBuf {
 pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
     let mut c = std::process::Command::new(program);
     c.env("HOME", user)
+        // Codex's own folder wins over HOME, so a developer's would take the block a connect writes.
+        .env_remove("CODEX_HOME")
         .env("USERPROFILE", user)
         .env("BRAIN_HOME", user.join("brain-home"))
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
@@ -820,4 +823,25 @@ fn set_changed(path: &std::path::Path, at: &str) -> String {
 fn changed_at(path: &std::path::Path) -> i64 {
     let modified = std::fs::metadata(path).unwrap().modified().unwrap();
     jiff::Timestamp::try_from(modified).unwrap().as_second()
+}
+
+#[test]
+fn index_with_no_runtime_downloads_none() {
+    let h = Home::new();
+    h.init();
+    h.put("a.md", "orchard pruning schedule\n");
+    let staged = h.home.path().join("ort");
+    let out = h
+        .brain()
+        .arg("index")
+        .env("LL_ORT_DIR", &staged)
+        // A download that is tried fails here at once, so this test needs no network.
+        .env("https_proxy", "http://127.0.0.1:9")
+        .env("HTTPS_PROXY", "http://127.0.0.1:9")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(!said.contains("Downloading"), "{said}");
+    assert!(!staged.exists(), "it made a folder for a runtime: {said}");
 }

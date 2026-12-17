@@ -65,6 +65,9 @@ jobs:
           mkdir -p "$dir/lib"
           cp "target/release/$EXE" "$dir/"
           scripts/fetch-ort.sh "$TARGET" "$dir/lib" >/dev/null
+          if [ "$TARGET" = x86_64-pc-windows-msvc ]; then
+            python3 -I scripts/windows-runtime.py "$dir"
+          fi
           mkdir -p dist
           tar -czf "dist/brain-$VERSION-$TARGET.tar.gz" -C "$RUNNER_TEMP/pack" "brain-$VERSION"
       # The macOS archive is not a release asset until macos-sign has signed what it holds.

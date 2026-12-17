@@ -70,6 +70,14 @@ jobs:
           cargo tree --locked --color never -p brain -e normal,features -i rustls |
             grep -F 'rustls feature "prefer-post-quantum"' >/dev/null
       - run: cargo test --doc --workspace --locked
+      # The release's own step, against this runner's Visual Studio.
+      - if: matrix.os == 'windows-2025'
+        run: |
+          dir="$RUNNER_TEMP/runtime-check"
+          mkdir -p "$dir/lib"
+          cp target/debug/brain.exe "$dir/"
+          cp "$ORT_DYLIB_PATH" "$dir/lib/"
+          python3 -I scripts/windows-runtime.py "$dir"
 
   # brain.pkg, unsigned, built from pkg/ and installed the way a person installs it: into the
   # runner's own home, with no admin password.
@@ -93,6 +101,7 @@ jobs:
             exit 1
           fi
           installer -pkg "$RUNNER_TEMP/brain.pkg" -target CurrentUserHomeDirectory
+          grep -q 'added by brain.pkg' "$HOME/.zprofile"
           "$HOME/.local/bin/brain" --version
           test "$("$HOME/.local/bin/brain" install-dir)" = "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"
       # The release's signing script, against stub Apple tools; it needs macOS's packaging tools.
@@ -154,6 +163,13 @@ jobs:
           test "${{ github.repository }}" = "omit-nz/brain"
           test "${{ github.event.repository.private }}" = "false"
 
+  install-windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - run: pwsh scripts/install.test.ps1
+      - run: powershell -NoProfile -File scripts/install.test.ps1
+
   scripts:
     runs-on: ubuntu-24.04
     steps:
@@ -164,7 +180,9 @@ jobs:
       - run: bash scripts/release-notes.test.sh
       - run: bash scripts/release-key.test.sh
       - run: bash scripts/install.test.sh
+      - run: sh scripts/postinstall.test.sh
       - run: bash scripts/fetch-ort.test.sh
+      - run: python3 -I scripts/windows-runtime.test.py
       - run: bash scripts/ci-queue.test.sh
       - run: bash scripts/upgrade-check.test.sh
       - run: npm ci --ignore-scripts --prefix mcpb/tool

@@ -114,10 +114,74 @@ fn a_watch_hears_a_post_as_it_lands() {
     assert!(line.contains(">hello there</post>"), "{line}");
 }
 
+/// A post that borrows the reader's name is not the reader's own unless it came from the
+/// reader's session.
+#[test]
+fn a_post_signed_with_the_readers_name_from_another_session_wakes_it() {
+    let h = home();
+    let post_in = |session: &str, text: &str| {
+        let out = h
+            .command()
+            .args(["--now", T, "room", "post", text, "--as", "lead"])
+            .env("CLAUDE_CODE_SESSION_ID", session)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let w = Watch::start(
+        &h,
+        &["--as", "lead"],
+        &[("CLAUDE_CODE_SESSION_ID", "aaaaaaaa-1")],
+    );
+    post_in("aaaaaaaa-1", "a post by the reader");
+    post_in("bbbbbbbb-1", "b post from another session");
+    let line = w.next(BOUND).expect("the post never arrived");
+    assert!(
+        line.contains(">b post from another session</post>"),
+        "{line}"
+    );
+    assert!(line.contains("session=\"bbbbbbbb\""), "{line}");
+}
+
+/// A post with no session may come from anyone who unset the variable or wrote the file, so a
+/// reader in a session is woken by it even under its own name.
+#[test]
+fn a_reader_in_a_session_is_woken_by_an_unstamped_post_that_carries_its_name() {
+    let h = home();
+    let w = Watch::start(
+        &h,
+        &["--as", "lead"],
+        &[("CLAUDE_CODE_SESSION_ID", "aaaaaaaa-1")],
+    );
+    post(&h, "lead", "a post with no session");
+    let line = w.next(BOUND).expect("the post never arrived");
+    assert!(line.contains(">a post with no session</post>"), "{line}");
+    assert!(line.contains("session=\"unstamped\""), "{line}");
+}
+
+/// With no session on either side the name alone says whose post it is, as it did before posts
+/// were stamped.
+#[test]
+fn a_reader_with_no_session_skips_a_post_that_carries_its_name() {
+    let h = home();
+    let w = Watch::start(&h, &["--as", "lead"], &[]);
+    post(&h, "lead", "a post by the reader");
+    post(&h, "writer", "b post by someone else");
+    let line = w.next(BOUND).expect("the post never arrived");
+    assert!(line.contains(">b post by someone else</post>"), "{line}");
+}
+
 #[test]
 fn a_deaf_watch_hears_nothing_until_its_reread() {
     let h = home();
-    let deaf = Watch::start(&h, &["--as", "a"], &[("BRAIN_TEST_DEAF_WATCH", "1")]);
+    let deaf = Watch::start(
+        &h,
+        &["--as", "a"],
+        &[
+            ("BRAIN_TEST_DEAF_WATCH", "1"),
+            ("BRAIN_TEST_REREAD_MS", "60000"),
+        ],
+    );
     post(&h, "writer", "one");
     assert_eq!(deaf.next(Duration::from_secs(5)), None, "it polled");
     let rereads = Watch::start(
@@ -134,6 +198,70 @@ fn a_deaf_watch_hears_nothing_until_its_reread() {
         got.push(rereads.next(BOUND).expect("the re-read never came"));
     }
     assert!(got[1].contains(">two</post>"), "{got:?}");
+}
+
+/// A post made as a watch comes up, that no event wakes it for, is read soon and not a minute on.
+#[test]
+fn a_watch_with_no_event_for_a_new_post_reads_it_within_seconds() {
+    let h = home();
+    let w = Watch::start(&h, &["--as", "a"], &[("BRAIN_TEST_DEAF_WATCH", "1")]);
+    post(&h, "writer", "just after");
+    let line = w
+        .next(Duration::from_secs(10))
+        .expect("it waited for the minute");
+    assert!(line.contains(">just after</post>"), "{line}");
+}
+
+/// A session that ends leaves its background shell to launchd, and a `--once` watch waits on
+/// for ever. With its parent gone it exits on its next tick after its first read.
+#[cfg(unix)]
+#[test]
+fn a_once_watch_exits_when_its_parent_is_gone() {
+    let h = home();
+    let watch = h.command();
+    let mut shell = std::process::Command::new("sh");
+    shell
+        .arg("-c")
+        .arg(r#""$@" >/dev/null 2>&1 & echo $!; wait"#)
+        .arg("sh")
+        .arg(watch.get_program())
+        .args(["room", "watch", "--as", "orphan", "--once"])
+        .current_dir(watch.get_current_dir().unwrap())
+        .env("BRAIN_TEST_REREAD_MS", "300")
+        .stdout(Stdio::piped());
+    for (key, value) in watch.get_envs() {
+        match value {
+            Some(v) => shell.env(key, v),
+            None => shell.env_remove(key),
+        };
+    }
+    let mut shell = shell.spawn().unwrap();
+    let mut pid = String::new();
+    BufReader::new(shell.stdout.take().unwrap())
+        .read_line(&mut pid)
+        .unwrap();
+    assert!(!pid.trim().is_empty(), "the shell named no watch");
+    let alive = || {
+        std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    // Past the first read, in the wait it never leaves.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(alive(), "the watch ended with its parent still there");
+    shell.kill().unwrap();
+    shell.wait().unwrap();
+    let end = std::time::Instant::now() + BOUND;
+    while alive() && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let outlived = alive();
+    // An orphan the old code leaves is stopped before the verdict, so a red run leaks none.
+    let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+    assert!(!outlived, "the watch outlived its parent");
 }
 
 /// A watch that cannot start is said once, and the timed re-read carries on alone.
