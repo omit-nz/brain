@@ -18,6 +18,7 @@ pub mod infer;
 mod links;
 mod matrix;
 mod outside;
+pub use outside::outside_floor_file;
 pub mod people;
 pub mod profiles;
 mod recent;

@@ -77,6 +77,14 @@ pub(crate) fn read_file(folder: &Path) -> Option<File> {
     })
 }
 
+/// The floor `file` asks for, as brain reads it: one it cannot read is none to accept.
+pub(crate) fn asked(file: File) -> anyhow::Result<Floor> {
+    file.floor.context(
+        "brain cannot read the floor file there (a link, over 64 KB, or not a floor file); \
+         `brain floor set` writes a new one",
+    )
+}
+
 /// The floor file of one key. A case sensitive disk may hold several folders of one key; files
 /// that differ are owner only, whichever is the looser.
 fn read_key(folders: &[PathBuf]) -> Option<File> {
@@ -353,21 +361,18 @@ impl Index {
     /// accept it. Folders of one name whose files differ ask for no one floor.
     pub fn floor_file(&self, vault: &Vault, folder: &str) -> anyhow::Result<Floor> {
         let found = find_floors(&vault.root);
-        let mut texts = found
+        let mut files = found
             .folders
             .get(&key(folder))
             .into_iter()
             .flatten()
-            .map(|f| fs::read_to_string(f.join(FILE)));
-        let text = texts
-            .next()
-            .context("no floor file there")?
-            .context("no floor file there")?;
+            .filter_map(|f| read_file(f));
+        let first = files.next().context("no floor file there")?;
         anyhow::ensure!(
-            texts.all(|t| t.is_ok_and(|t| t == text)),
+            files.all(|f| f.hash == first.hash),
             "{folder} names folders whose floor files differ"
         );
-        Ok(floor::parse(&text)?)
+        asked(first)
     }
 
     /// The folders other than `folder` that hold `floor`'s id at another floor. The record of an

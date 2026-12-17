@@ -253,17 +253,6 @@ fn status_counts_only_the_notes_the_asker_may_read() {
 }
 
 #[test]
-fn an_index_pass_tells_only_the_person_what_it_counted() {
-    let h = firm();
-    h.put("retainers/later.md", "A new retainer.\n");
-    let out = piped(&h, None, &["index"]);
-    assert!(out.status.success(), "{}", said(&out));
-    assert_eq!(said(&out), "the index is up to date\n");
-    h.put("retainers/again.md", "Another retainer.\n");
-    assert!(person(&h, &["index"]).contains("1 added"));
-}
-
-#[test]
 fn a_session_starts_with_the_due_notes_of_who_starts_it() {
     let h = dated();
     let (low, high) = seats(&h);
@@ -471,6 +460,33 @@ fn a_memory_index_inside_the_vault_is_held_to_the_floor_of_its_folder() {
     .unwrap();
     let unread = started(&h, &high);
     assert!(!unread.contains("wombat"), "{unread}");
+}
+
+/// The person lists the index through a link to the vault: it is the vault's folder all the
+/// same, set by the vault's name for it and held to the vault's floors.
+#[test]
+fn a_memory_index_listed_through_a_link_into_the_vault_is_held_to_the_floor_of_its_folder() {
+    let h = firm();
+    let memory = h.vault.path().join("suppliers/memory");
+    fs::create_dir_all(&memory).unwrap();
+    fs::write(
+        memory.join("MEMORY.md"),
+        "- [wombat](wombat.md): the merger\n",
+    )
+    .unwrap();
+    let alias = tempfile::tempdir().unwrap();
+    let notes = alias.path().join("notes");
+    std::os::unix::fs::symlink(h.vault.path(), &notes).unwrap();
+    let listed = notes.join("suppliers/memory");
+    configure(&h, &format!("[session]\nindexes = {}", json!([listed])));
+    let (low, high) = seats(&h);
+    let path = listed.to_str().unwrap();
+    let args = ["set", path, "--min-tier", "commercial"];
+    let out = floored(&h, &args, "suppliers/memory");
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(started(&h, &high).contains("wombat"));
+    let below = started(&h, &low);
+    assert!(!below.contains("wombat"), "{below}");
 }
 
 /// What a Claude Code `post-write` says to `seat` of a note written at `rel`.

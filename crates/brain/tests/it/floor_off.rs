@@ -41,9 +41,11 @@ fn every_door(h: &Home) -> Vec<String> {
         said(h, &["hook", "session-start"], &session),
         said(h, &["hook", "post-write"], &write),
         said(h, &["share", "retainers"], ""),
+        said(h, &["share", "retainers/fees.md"], ""),
         m.text("room_list", json!({})).0,
         m.text("due", json!({})).0,
         status["notes"].to_string(),
+        status["floors"].to_string(),
     ]
 }
 

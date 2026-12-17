@@ -207,6 +207,16 @@ fn compose(notice: Option<String>, due: &Due, indexes: &[(String, String)]) -> O
     Some(assemble(notice.as_deref(), due, indexes))
 }
 
+/// Where `folder` sits in the vault at `vault`, however either is spelled; none outside it. The
+/// one answer to whether a memory index is held by the vault's floors or by its own.
+pub fn in_vault(vault: &Path, folder: &Path) -> Option<PathBuf> {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    real(folder)
+        .strip_prefix(real(vault))
+        .ok()
+        .map(Path::to_path_buf)
+}
+
 /// Whether `caller` meets the floor of the memory index folder `folder`: the vault's where the
 /// folder is in it, else the one recorded for it. What cannot be told is not met.
 fn meets(
@@ -219,13 +229,12 @@ fn meets(
     if !floors_enabled() {
         return true;
     }
-    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    match real(folder).strip_prefix(real(vault)) {
+    match in_vault(vault, folder) {
         // The index the due notes were read from, already applied to `caller`.
-        Ok(rel) => opened.get(data).ok().flatten().is_some_and(|index| {
+        Some(rel) => opened.get(data).ok().flatten().is_some_and(|index| {
             index.check(vault).is_ok() && index.sees(&rel_key(&rel.join("MEMORY.md")))
         }),
-        Err(_) => caller_satisfies(&memory_floor(data, folder), caller),
+        None => caller_satisfies(&memory_floor(data, folder), caller),
     }
 }
 
@@ -234,7 +243,7 @@ fn meets(
 fn memory_floor(data: &Path, folder: &Path) -> Floor {
     Store::open(data)
         .and_then(|store| store.outside_floor(folder))
-        .unwrap_or_else(|_| Floor::owner_only())
+        .map_or_else(|_| Floor::owner_only(), |(floor, _)| floor)
 }
 
 /// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session or it cannot

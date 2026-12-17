@@ -1216,8 +1216,9 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock, asking: Option<&str>) -> anyhow::Resu
             tell(plural(filled, "gap") + " filled");
         }
     }
+    // Not "up to date": embedding may have stopped, and why is the person's to read.
     if !person {
-        println!("the index is up to date");
+        println!("the index pass ran");
     }
     Ok(())
 }
@@ -2233,7 +2234,13 @@ fn status(
         said();
         return Ok(());
     }
-    let floors = floor_cmd::status_lines(&idx, asker.is_person())?;
+    let floors = floor_cmd::status_lines(
+        &idx,
+        &dirs.data,
+        &config.vault,
+        &config.session.indexes,
+        asker.is_person(),
+    )?;
     if as_json {
         let mut v = json!({
             "daemon": daemon,

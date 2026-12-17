@@ -87,6 +87,11 @@ impl Sight {
             Sight::Index(index) => index.sees(&rel_key(rel)),
         }
     }
+
+    /// Whether brain can say the note at `rel` is kept from the asker.
+    pub fn hides(&self, rel: &Path) -> bool {
+        matches!(self, Sight::Index(index) if !index.sees(&rel_key(rel)))
+    }
 }
 
 /// Whether a person is at this process's terminal: stdin and stdout both. A test types into a pipe

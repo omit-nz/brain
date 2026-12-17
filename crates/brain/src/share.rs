@@ -56,6 +56,17 @@ pub struct Request {
 /// `/`-separated; the empty string is the whole vault. Refused when it is not a folder of the
 /// vault reached without a link, or one that is never shared: `save` is the save folder.
 pub fn resolve(vault: &Vault, save: &Path, typed: &str) -> anyhow::Result<String> {
+    resolve_seen(vault, save, typed, &|_| true)
+}
+
+/// `resolve` for one who reads only what `sees` says: anything else is a name the disk does not
+/// hold, whatever is there.
+fn resolve_seen(
+    vault: &Vault,
+    save: &Path,
+    typed: &str,
+    sees: &dyn Fn(&str) -> bool,
+) -> anyhow::Result<String> {
     let outside = || format!("{typed:?} is not inside your notes folder");
     ensure!(
         is_folder(&vault.root),
@@ -74,7 +85,16 @@ pub fn resolve(vault: &Vault, save: &Path, typed: &str) -> anyhow::Result<String
     } else {
         given
     };
+    let not_a_folder = || format!("{typed:?} is not a folder in your notes");
+    // In the words and with the cause of a name that is not there.
+    let seen = |rel: &Path| -> anyhow::Result<()> {
+        if sees(&brain_note::rel_key(rel)) {
+            return Ok(());
+        }
+        Err(io::Error::from_raw_os_error(2)).with_context(not_a_folder)
+    };
     let (mut at, mut spelled) = (root, PathBuf::new());
+    seen(&spelled)?;
     for part in rel.components() {
         let name = match part {
             Component::CurDir => continue,
@@ -82,7 +102,8 @@ pub fn resolve(vault: &Vault, save: &Path, typed: &str) -> anyhow::Result<String
             _ => bail!(outside()),
         };
         let next = at.join(name);
-        let not_a_folder = || format!("{typed:?} is not a folder in your notes");
+        // Before the disk is asked about it, so nothing it could answer is told.
+        seen(&spelled.join(name))?;
         let meta = fs::symlink_metadata(&next).with_context(not_a_folder)?;
         if is_link(&next) {
             bail!("{typed:?} is reached through a link, which brain never follows");
@@ -105,6 +126,8 @@ pub fn resolve(vault: &Vault, save: &Path, typed: &str) -> anyhow::Result<String
         };
         spelled.push(&held);
         at.push(held);
+        // Again as the disk spells it, which may fold more than the floor's comparison does.
+        seen(&spelled)?;
     }
     // Both read a path as a note's, so the folder is asked about as the holder of one.
     let note = spelled.join("note.md");
@@ -117,27 +140,12 @@ pub fn resolve(vault: &Vault, save: &Path, typed: &str) -> anyhow::Result<String
     Ok(brain_note::rel_key(&spelled))
 }
 
-/// A folder under a floor is never shared, and to one below the floor it is a folder that is not
-/// there.
-fn refuse_floored(
-    dirs: &Dirs,
-    vault: &Vault,
-    folder: &str,
-    typed: &str,
-    asker: &Asker,
-) -> anyhow::Result<()> {
+/// The index, answering as `asker`, which says what is floored.
+fn floors_for(dirs: &Dirs, vault: &Vault, asker: &Asker) -> anyhow::Result<Index> {
     let index = Index::open(&dirs.data)?;
     index.check(&vault.root)?;
     asker.apply(&index)?;
-    if !index.is_floored(folder) {
-        return Ok(());
-    }
-    if !index.sees(folder) {
-        // The words and the cause `resolve` gives for a name the disk does not hold.
-        return Err(io::Error::from_raw_os_error(2))
-            .with_context(|| format!("{typed:?} is not a folder in your notes"));
-    }
-    bail!("{typed:?} is under a floor, which is never shared")
+    Ok(index)
 }
 
 /// Leaves a request for the daemon to ask the person about, replacing any older one. With no
@@ -155,9 +163,14 @@ pub fn ask(
         Some(id) => store.save_folder(&id)?,
         None => vault.layout.inbox.clone(),
     };
-    let folder = resolve(vault, &save, typed)?;
-    if floors_enabled() {
-        refuse_floored(dirs, vault, &folder, typed, asker)?;
+    let index = floors_enabled()
+        .then(|| floors_for(dirs, vault, asker))
+        .transpose()?;
+    let folder = resolve_seen(vault, &save, typed, &|rel| {
+        index.as_ref().is_none_or(|index| index.sees(rel))
+    })?;
+    if index.is_some_and(|index| index.is_floored(&folder)) {
+        bail!("{typed:?} is under a floor, which is never shared");
     }
     ensure!(
         dialog::supported(),

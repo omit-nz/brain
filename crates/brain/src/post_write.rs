@@ -492,7 +492,8 @@ pub fn stage_antigravity(dirs: &Dirs, payload: &str, asker: &Asker) -> anyhow::R
     let Some(rel) = note_at(&vault, Path::new(&unquote(&path))) else {
         return Ok(());
     };
-    if !Sight::of(&dirs.data, asker, &vault.root).sees(&rel) {
+    // Kept while brain cannot tell, as what is kept holds no text and the next step judges it.
+    if Sight::of(&dirs.data, asker, &vault.root).hides(&rel) {
         return Ok(());
     }
     let Ok(text) = vault.read(&rel) else {
@@ -594,6 +595,11 @@ pub fn drain_staged(
         return Ok((None, Vec::new()));
     }
     let vault = Vault::open(&config.vault)?;
+    let sight = Sight::of(&dirs.data, asker, &vault.root);
+    // Nothing can be judged now, so everything staged waits for a step that can.
+    if matches!(sight, Sight::Nothing) {
+        return Ok((None, Vec::new()));
+    }
     let mut notes: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for entry in vault.walk() {
         if let Entry::Note { rel, .. } = entry
@@ -603,7 +609,6 @@ pub fn drain_staged(
         }
     }
     let today = SystemClock.today();
-    let sight = Sight::of(&dirs.data, asker, &vault.root);
     let (mut said, mut size) = (Vec::new(), 0);
     let mut gone = Vec::new();
     for (hash, file) in files {

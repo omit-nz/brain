@@ -11,7 +11,7 @@ use brain_note::norm::normalise;
 use rusqlite::{OptionalExtension, params};
 
 use crate::Index;
-use crate::floors::{floor_of, read_file, record};
+use crate::floors::{Drift, asked, floor_of, read_file, record};
 use crate::store::Store;
 
 /// The vault column of a record about a folder outside every vault.
@@ -20,6 +20,12 @@ const OUTSIDE: &str = "";
 fn key(folder: &Path) -> anyhow::Result<String> {
     normalise(folder)
         .with_context(|| format!("{}: brain cannot compare that path", folder.display()))
+}
+
+/// The floor `folder`'s file asks for, outside the vault, read as `outside_floor` reads it: what
+/// the person is shown before they accept it.
+pub fn outside_floor_file(folder: &Path) -> anyhow::Result<Floor> {
+    asked(read_file(folder).context("no floor file there")?)
 }
 
 impl Index {
@@ -61,15 +67,22 @@ impl Store {
             .optional()?)
     }
 
-    /// The floor in force for `folder`, outside the vault. A folder with no record and no floor
-    /// file is open.
-    pub fn outside_floor(&self, folder: &Path) -> anyhow::Result<Floor> {
+    /// The floor in force for `folder`, outside the vault, and how its file has come apart from
+    /// what the person accepted, where it has. A folder with no record and no floor file is open.
+    pub fn outside_floor(&self, folder: &Path) -> anyhow::Result<(Floor, Option<Drift>)> {
         let accepted = self.accepted_outside_floor(folder)?;
-        Ok(match read_file(folder) {
-            None => accepted.unwrap_or_else(Floor::open),
-            Some(file) => accepted
-                .filter(|floor| file.floor.as_ref() == Some(floor))
-                .unwrap_or_else(Floor::owner_only),
-        })
+        let drift = match read_file(folder).map(|file| file.floor) {
+            None => accepted.as_ref().map(|_| Drift::Removed),
+            Some(None) => Some(Drift::Unreadable),
+            Some(Some(file)) => match &accepted {
+                None => Some(Drift::Unaccepted),
+                Some(floor) => (file != *floor).then_some(Drift::Changed),
+            },
+        };
+        let floor = match drift {
+            None | Some(Drift::Removed) => accepted.unwrap_or_else(Floor::open),
+            Some(_) => Floor::owner_only(),
+        };
+        Ok((floor, drift))
     }
 }

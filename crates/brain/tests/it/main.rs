@@ -13,6 +13,7 @@ mod due;
 // Extensions in the tests are shell scripts.
 #[cfg(unix)]
 mod extension;
+mod floor_closed;
 #[cfg(unix)]
 mod floor_doors;
 mod floor_off;
@@ -110,7 +111,6 @@ impl Home {
     }
 
     /// A home whose brains run with the floors gate on, which only a debug build allows.
-    #[cfg(unix)]
     fn with_floors() -> Home {
         Home {
             floors: true,

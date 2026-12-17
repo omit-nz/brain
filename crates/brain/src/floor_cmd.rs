@@ -10,11 +10,12 @@ use std::io::{BufRead, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
-use brain_index::Index;
+use brain::brief::in_vault;
 use brain_index::floors::Drift;
 use brain_index::store::Store;
+use brain_index::{Index, outside_floor_file};
 use brain_note::Vault;
-use brain_note::floor::{self, FILE, Floor, Tier};
+use brain_note::floor::{self, FILE, Floor, Tier, floors_enabled};
 use brain_note::norm::{normalise, within};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, is_folder, is_link, write_atomic};
@@ -82,18 +83,20 @@ enum Place {
 }
 
 impl Place {
-    /// `folder` as the person typed it: a folder of the vault, else one of the memory index
-    /// folders they named, given whole.
+    /// `folder` as the person typed it: one of the memory index folders they named, given whole,
+    /// else a folder of the vault. A memory index inside the vault is the vault's folder.
     fn of(vault: &Vault, indexes: &[PathBuf], folder: &str) -> anyhow::Result<Place> {
-        relative(vault, folder)
-            .map(Place::Vault)
-            .or_else(|not_one| {
-                indexes
-                    .iter()
-                    .find(|i| i.as_path() == Path::new(folder) && is_folder(i))
-                    .map(|i| Place::Memory(i.clone()))
-                    .ok_or(not_one)
-            })
+        let listed = indexes
+            .iter()
+            .find(|i| i.as_path() == Path::new(folder) && is_folder(i));
+        let inside = match listed {
+            Some(index) => match in_vault(&vault.root, index) {
+                Some(rel) => vault.root.join(rel),
+                None => return Ok(Place::Memory(index.clone())),
+            },
+            None => PathBuf::from(folder),
+        };
+        relative(vault, &inside.to_string_lossy()).map(Place::Vault)
     }
 
     fn dir(&self, vault: &Vault) -> PathBuf {
@@ -360,9 +363,7 @@ pub fn accept(
     anyhow::ensure!(!is_link(&file), "the floor file there is a link");
     let shown = match &place {
         Place::Vault(rel) => index.floor_file(&vault, rel)?,
-        Place::Memory(_) => {
-            floor::parse(&std::fs::read_to_string(&file).context("no floor file there")?)?
-        }
+        Place::Memory(folder) => outside_floor_file(folder)?,
     };
     plain_words(&shown)?;
     if let Some(id) = &shown.id {
@@ -410,10 +411,49 @@ fn word(folder: &str) -> String {
     }
 }
 
+/// Each folder whose floor is not the one the person accepted, in the vault or a memory index
+/// outside it: its name, how it differs, and whether `accept` would take its file, which it does
+/// not for one with no id of its own.
+fn drifted(
+    index: &Index,
+    data: &Path,
+    vault: &Path,
+    indexes: &[PathBuf],
+) -> anyhow::Result<Vec<(String, Drift, bool)>> {
+    let differs = |how: &Drift| matches!(how, Drift::Unaccepted | Drift::Changed);
+    let mut out = Vec::new();
+    for (folder, how) in index.floor_drift()? {
+        let takes = differs(&how) && index.accept_takes(&folder)?;
+        out.push((folder, how, takes));
+    }
+    if !floors_enabled() {
+        return Ok(out);
+    }
+    let store = Store::open(data)?;
+    // One that is not there, or is a link, is not shown to a model, so it closes nothing.
+    let outside = |f: &&PathBuf| is_folder(f) && in_vault(vault, f).is_none();
+    for folder in indexes.iter().filter(outside) {
+        let Some(how) = store.outside_floor(folder)?.1 else {
+            continue;
+        };
+        let takes = differs(&how)
+            && outside_floor_file(folder)
+                .is_ok_and(|floor| index.refuse_shared_id_outside(folder, &floor).is_ok());
+        out.push((folder.display().to_string(), how, takes));
+    }
+    Ok(out)
+}
+
 /// What `brain status` says of floors that are not what the person accepted: which, and the
 /// command that settles it, to the person; to anyone else only how many.
-pub fn status_lines(index: &Index, person: bool) -> anyhow::Result<Vec<String>> {
-    let drift = index.floor_drift()?;
+pub fn status_lines(
+    index: &Index,
+    data: &Path,
+    vault: &Path,
+    indexes: &[PathBuf],
+    person: bool,
+) -> anyhow::Result<Vec<String>> {
+    let drift = drifted(index, data, vault, indexes)?;
     if drift.is_empty() {
         return Ok(Vec::new());
     }
@@ -423,14 +463,9 @@ pub fn status_lines(index: &Index, person: bool) -> anyhow::Result<Vec<String>> 
             drift.len()
         )]);
     }
-    drift
+    Ok(drift
         .into_iter()
-        .map(|(folder, how)| {
-            // `accept` refuses a file with no id of its own, so `set` is offered for one.
-            let takes = match how {
-                Drift::Unaccepted | Drift::Changed => index.accept_takes(&folder)?,
-                _ => false,
-            };
+        .map(|(folder, how, takes)| {
             // A folder's name is a tool's to choose, so it is never a line of its own.
             let folder = folder.replace(char::is_control, " ");
             let (name, arg) = (label(&folder), word(label(&folder)));
@@ -439,7 +474,7 @@ pub fn status_lines(index: &Index, person: bool) -> anyhow::Result<Vec<String>> 
                 format!("floor of {name} is not one you accepted, so it reads as owner only");
             let accept = format!("`brain floor accept {arg}`");
             let again = format!("`brain floor set {arg} --min-tier <tier>`");
-            Ok(match how {
+            match how {
                 Drift::Unaccepted if takes => format!("{unaccepted}; {accept} accepts it"),
                 Drift::Unaccepted => format!("{unaccepted}; {again} sets one"),
                 Drift::Changed if takes => format!("{differs}; {accept} accepts it"),
@@ -454,7 +489,7 @@ pub fn status_lines(index: &Index, person: bool) -> anyhow::Result<Vec<String>> 
                 Drift::Gone => format!(
                     "{differs}: the folder is gone, and the floor holds for what was in it; {accept} forgets it"
                 ),
-            })
+            }
         })
-        .collect()
+        .collect())
 }
