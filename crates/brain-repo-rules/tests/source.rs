@@ -1096,20 +1096,43 @@ fn no_model_endpoint_in_sources() {
 
 /// The version `RELEASED` was taken at, which must be the workspace's: the pull request that sets
 /// a new version adds every step the release ships.
-const RELEASED_IN: &str = "0.9.0";
+const RELEASED_IN: &str = "0.12.0";
 
 /// The steps of each namespace as brain `RELEASED_IN` ships them. A file from before names is
 /// given the first of these by its count, and a named file holds them, so each stays among the
 /// first steps of its namespace, in this order, under this id. A namespace no release has shipped
 /// yet has no steps here, so it is still declared once.
 const RELEASED: &[(&str, &[&str])] = &[
-    ("index", &["0001_index", "0002_drop_unscoped_view"]),
-    ("store", &["0001_store", "0002_shown", "0003_people"]),
-    ("sessions", &[]),
-    ("activity", &[]),
-    ("hours", &[]),
-    ("sessions_cache", &[]),
-    ("verdicts", &[]),
+    (
+        "index",
+        &[
+            "0001_index",
+            "0002_drop_unscoped_view",
+            "0003_pending",
+            "0004_stems",
+            "0005_no_ai",
+        ],
+    ),
+    (
+        "store",
+        &[
+            "0001_store",
+            "0002_shown",
+            "0003_people",
+            "0004_narrow_indexes",
+            "0005_floors_callers_stamps",
+            "0006_watch_tokens",
+            "0007_no_ai",
+        ],
+    ),
+    ("sessions", &["0001_sessions_truth"]),
+    ("activity", &["0001_activity_truth", "0002_row_callers"]),
+    ("hours", &["0001_hours_truth"]),
+    (
+        "sessions_cache",
+        &["0001_sessions_cache", "0002_exchange_root"],
+    ),
+    ("verdicts", &["0001_verdicts_cache"]),
 ];
 
 /// The steps of the files brain 0.9.0 kept apart, which `LEGACY_*` constants keep to bring such a
@@ -1490,7 +1513,7 @@ fn the_shipped_scan_catches_a_step_not_released() {
                 (\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\")), \
                 (\"0002_more\", include_str!(\"../migrations/0002_more.sql\"))] };\n\
                 Migrations {\n namespace: \"hours\", steps: &[\
-                (\"0001_hours_truth\", include_str!(\"../migrations/0001_hours_truth.sql\"))] };\n\
+                (\"0001_hours\", include_str!(\"../migrations/0001_hours.sql\"))] };\n\
                 Migrations {\n namespace: \"new\", steps: &[\
                 (\"0001_new\", include_str!(\"../migrations/0001_new.sql\"))] };";
     let found = unreleased_steps(&[src("a", "crates/a/src/a.rs", text)]);
@@ -1498,7 +1521,7 @@ fn the_shipped_scan_catches_a_step_not_released() {
         found,
         [
             "hours: 0002_more ships and is not in LEGACY_RELEASED",
-            "hours: 0001_hours_truth ships and is not in RELEASED",
+            "hours: 0001_hours ships and is not in RELEASED",
             "new: 0001_new ships and is not in RELEASED"
         ]
     );
