@@ -179,3 +179,24 @@ fn with_the_surface_off_the_side_stores_answer_a_shell_in_full() {
         assert_eq!(request.get("by"), None, "{request}");
     }
 }
+
+/// Floors off, the client list and the hours are read with no config at all, and a `floors` entry
+/// in one is nothing brain reads.
+#[test]
+fn with_the_surface_off_the_clients_and_hours_read_no_floor() {
+    let h = Home::new();
+    h.run(&["clients"]);
+    h.run(&["hours"]);
+    h.init();
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("floors = 1\n{config}")).unwrap();
+    h.run(&["clients"]);
+    h.run(&["hours"]);
+    let mut m = Mcp::through(&h, "other", &[], &[]);
+    let (reply, err) = m.text("clients", json!({"action": "list"}));
+    assert!(!err, "{reply}");
+    // A save of the config keeps it, and reads back.
+    h.run(&["memory", "unfollow"]);
+    h.run(&["clients"]);
+}

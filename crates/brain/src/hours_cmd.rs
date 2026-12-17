@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 use crate::config::Config;
 use crate::{hours_bridge, sessions};
 
+/// What a caller below the floor of the hours is told.
+pub const CLOSED: &str = "the hours are not open to this tool";
 const TITLE: &str = "brain";
 const QUESTION: &str = "Let brain keep track of which client you are working on, from the apps and sites in front of you, so your hours fill in themselves?";
 const SESSIONS_OFF: &str = "Reading your Claude Code sessions is off, so terminal work is placed only from your decisions in rooms.";
@@ -379,6 +381,7 @@ mod tests {
                 rooms: Default::default(),
                 hours: Default::default(),
                 rerank: Default::default(),
+                floors: None,
                 guard: Default::default(),
             })
         })

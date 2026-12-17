@@ -697,3 +697,16 @@ fn a_seat_counts_and_shows_what_its_floors_let_it_read() {
         assert_eq!(status.contains("retainers"), meets, "{status}");
     }
 }
+
+#[test]
+fn a_seat_that_meets_the_floor_of_the_client_list_reads_it() {
+    let h = firm();
+    configure(&h, "[floors.clients]\nmin_tier = \"commercial\"");
+    let (low, high) = seats(&h);
+    for (seat, meets) in [(&low, false), (&high, true)] {
+        let (reply, err) = seat.served(&h).text("clients", json!({"action": "list"}));
+        assert_eq!(!err, meets, "{reply}");
+        let out = piped(&h, Some(seat), &["clients"]);
+        assert_eq!(out.status.success(), meets, "{}", said(&out));
+    }
+}

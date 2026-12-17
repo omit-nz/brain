@@ -1020,3 +1020,53 @@ fn a_tick_raises_nothing_into_a_vault_the_index_does_not_hold() {
     assert!(!out.status.success(), "{}", said(&out));
     assert!(!other.join("rooms").exists(), "{}", said(&out));
 }
+
+/// The client list and the hours take their floors from the config: open unless written, and the
+/// person's alone where what is written cannot be read.
+#[test]
+fn the_client_list_and_the_hours_take_their_floors_from_the_config() {
+    let h = firm();
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let written = |tables: &str| fs::write(&path, format!("{config}\n{tables}\n")).unwrap();
+    let mut m = unplaced(&h);
+    let mut doors = || {
+        let clients = m.text("clients", json!({"action": "list"}));
+        let hours = m.text("hours", json!({"action": "week"}));
+        [
+            (piped(&h, &["clients"]).status.success(), clients),
+            (piped(&h, &["hours"]).status.success(), hours),
+        ]
+    };
+    let open = |doors: [(bool, (String, bool)); 2]| {
+        doors.map(|(shell, (reply, err))| {
+            assert_eq!(shell, !err, "{reply}");
+            assert!(!err || reply.contains("not open to this tool"), "{reply}");
+            !err
+        })
+    };
+    assert_eq!(open(doors()), [true, true]);
+    written("[floors.clients]\nmin_tier = \"consumer\"");
+    assert_eq!(open(doors()), [false, true]);
+    written("[floors.hours]\nmin_tier = \"owner\"");
+    assert_eq!(open(doors()), [true, false]);
+    // A table that is no floor, or a name brain does not floor, closes what it may have meant.
+    written("[floors.hours]\nmin_tier = \"gold\"");
+    assert_eq!(open(doors()), [true, false]);
+    written("[floors.client]\nmin_tier = \"commercial\"");
+    assert_eq!(open(doors()), [false, false]);
+    for args in [&["clients"][..], &["hours"]] {
+        let out = person(&h, args, "");
+        assert!(out.status.success(), "{args:?}: {}", said(&out));
+    }
+    let refused = said(&piped(&h, &["clients"]));
+    assert!(
+        refused.contains("the client list is not open to this tool"),
+        "{refused}"
+    );
+    let refused = said(&piped(&h, &["hours", "off"]));
+    assert!(
+        refused.contains("the hours are not open to this tool"),
+        "{refused}"
+    );
+}

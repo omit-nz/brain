@@ -1762,7 +1762,8 @@ impl Server {
     )]
     async fn clients(&self, Parameters(a): Parameters<ClientsArgs>) -> Result<String, String> {
         self.blocking("clients", a, |s, a| {
-            use crate::clients_cmd::Action;
+            use crate::clients_cmd::{Action, CLOSED};
+            Config::admit(&s.dirs, &s.asker(), "clients", CLOSED)?;
             let need = |v: Option<String>, what: &str| {
                 v.with_context(|| format!("{} needs {what}", a.action))
             };
@@ -1809,6 +1810,7 @@ impl Server {
     async fn hours(&self, Parameters(a): Parameters<HoursArgs>) -> Result<String, String> {
         self.blocking("hours", a, |s, a| {
             use crate::hours_cmd;
+            Config::admit(&s.dirs, &s.asker(), "hours", hours_cmd::CLOSED)?;
             let now = s.clock.now();
             let need = |v: &Option<String>, what: &str| {
                 v.clone().with_context(|| format!("move needs {what}"))
