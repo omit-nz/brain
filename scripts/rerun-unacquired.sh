@@ -28,6 +28,8 @@ of=$(gh api "$repo/actions/runs/$run" -q '"\(.event) \(.head_branch) \(.head_rep
 read -r event branch from <<OF
 $of
 OF
+# The queue drops an entry within a minute of losing a required job, before a rerun could land.
+[ "$event" != merge_group ] || { echo "a merge queue run: no rerun"; exit 0; }
 newest=$(gh api -X GET "$repo/actions/workflows/ci.yml/runs" -f event="$event" -f branch="$branch" -f per_page=100 \
   -q "[.workflow_runs[] | select(.head_repository.full_name == \"$from\")][0].id")
 [ "$newest" = "$run" ] || { echo "run $newest is newer on $branch: no rerun"; exit 0; }

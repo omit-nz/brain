@@ -13,18 +13,23 @@ cat >"$work/gh" <<'STUB'
 #!/bin/sh
 here=$(dirname "$0")
 [ "$1" = api ] || { echo "$*" >>"$here/reran"; exit 0; }
-path='' filter=''
+path='' filter='' asked=''
 while [ $# -gt 0 ]; do
   case $1 in
     repos/*) path=$1 ;;
     -q) filter=$2; shift ;;
+    *) asked="$asked $1" ;;
   esac
   shift
 done
 case $path in
   */jobs*) reply=$here/jobs.json ;;
   */annotations*) id=${path%/annotations}; reply=$here/said.${id##*/} ;;
-  */workflows/ci.yml/runs) reply=$here/runs.json ;;
+  */workflows/ci.yml/runs)
+    for want in "-X GET" "-f event=pull_request" "-f branch=b"; do
+      case $asked in *"$want"*) ;; *) exit 1 ;; esac
+    done
+    reply=$here/runs.json ;;
   */actions/runs/77) reply=$here/run.json ;;
   *) exit 1 ;;
 esac
@@ -88,12 +93,15 @@ check "a newer run of the branch, which a rerun would cancel" 1 leave 1
 newest 90 fork/r 77 o/r
 check "a fork's newer run on a branch of the same name" 1 rerun 1
 newest 77 o/r
+rm "$work/jobs.json"
+rm -f "$work/reran"
+PATH="$work:$PATH" GITHUB_REPOSITORY=o/r sh "$here/rerun-unacquired.sh" 77 1 >/dev/null 2>&1 || true
+[ ! -f "$work/reran" ] || { echo "FAIL: a job list that cannot be read"; failed=1; }
+# The queue drops the entry before a rerun could land, so its runs are left to it.
+echo '{"event":"merge_group","head_branch":"b","head_repository":{"full_name":"o/r"}}' >"$work/run.json"
+check "a merge queue run" 1 leave 1
 rm "$work/run.json"
 check "a run that cannot be read" 1 leave 1
-
-# The queue drops the entry before a rerun could land, so its runs are left to it.
-grep -qF "github.event.workflow_run.event != 'merge_group'" "$here/../.github/workflows/rerun-unacquired.yml" ||
-  { echo "FAIL: the workflow reruns merge queue runs"; failed=1; }
 
 [ "$failed" = 0 ] || exit 1
 echo ok
