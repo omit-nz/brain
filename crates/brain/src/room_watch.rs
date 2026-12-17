@@ -579,7 +579,7 @@ pub(crate) fn hear(
     let started_under = brain_platform::process::parent();
     // The posts a peek has given, which no seen set on disk records.
     let mut peeked: std::collections::HashSet<PathBuf> = Default::default();
-    loop {
+    'wake: loop {
         if reload {
             current = load(&mut said)?;
             last_stamp.retain(|(room, reader), _| {
@@ -758,6 +758,18 @@ pub(crate) fn hear(
                         break;
                     }
                 };
+                // A post made after a revoke or a tighter floor is read after it, so a page is
+                // printed only for a reader still who and where it was once the page is in hand.
+                // Anyone else reads everything again as they are now.
+                if lines.iter().any(|(_, line, _)| line.is_some())
+                    && (who()? != asker
+                        || !Rooms::new(vault, data, &asker)
+                            .place(&f.room)
+                            .is_ok_and(|p| p.key() == place.key()))
+                {
+                    pending = Pending::All;
+                    continue 'wake;
+                }
                 // Said once the last follow's first read is done and before its lines, so a
                 // post made after it is never half-read by that read, and a caller that waits
                 // for it before draining is never left behind a full pipe by this room.

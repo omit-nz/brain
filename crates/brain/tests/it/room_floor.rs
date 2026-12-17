@@ -1807,6 +1807,117 @@ fn revoke(h: &Home, id: &str) {
     assert!(out.status.success(), "{}", said(&out));
 }
 
+/// A post of the person's in `room`, as they write it at a terminal.
+fn person_posts(h: &Home, room: &str, text: &str) {
+    h.run(&["room", "post", text, "--room", room, "--as", "riley-lane"]);
+}
+
+/// Holds `ana`'s turn to read `room`, then posts in it: a watch wakes, is let in, and waits to
+/// read until the turn is dropped.
+fn hold_a_read(h: &Home, room: &str) -> brain_platform::fs::Lock {
+    let turn = brain_platform::fs::Lock::acquire(
+        &h.home
+            .path()
+            .join("data/room-readers")
+            .join(format!("{}.lock", reader_name(room, "ana"))),
+    )
+    .unwrap();
+    person_posts(h, room, "Said while the read waits.");
+    // Nothing says a watch has reached the lock: long enough for it to wake and ask who it is.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    turn
+}
+
+/// A read let in before a revoke reads posts made after it.
+#[test]
+fn a_read_under_way_at_a_revoke_prints_nothing_posted_after_it() {
+    let h = matter();
+    let (id, mut com) = commercial(&h);
+    let (joined, _) = com.text("room_join", json!({"room": FLOORED, "as": "ana"}));
+    let token = format!("--follow={}", token_in(&joined));
+    let mut watch = Watching::start(&h, &watch_args(FLOORED, "ana", &[&token]));
+    let turn = hold_a_read(&h, FLOORED);
+    revoke(&h, &id);
+    person_posts(&h, FLOORED, "Said after the revoke.");
+    drop(turn);
+    assert!(watch.ended(20), "the watch went on");
+    assert!(!watch.hears("after the revoke", 1));
+    assert!(
+        watch.said().contains("no longer connected"),
+        "{}",
+        watch.said()
+    );
+}
+
+/// The same when the floor is made tighter while the read is under way.
+#[test]
+fn a_read_under_way_as_a_floor_tightens_prints_nothing_posted_after_it() {
+    let h = matter();
+    let (id, mut com) = commercial(&h);
+    let watch = Watching::start(
+        &h,
+        &[
+            "--caller", &id, "room", "watch", "--room", FLOORED, "--as", "ana",
+        ],
+    );
+    let turn = hold_a_read(&h, FLOORED);
+    floor_room_at(&h, FLOORED, "owner");
+    person_posts(&h, FLOORED, "Said under the new floor.");
+    drop(turn);
+    com.text(
+        "room_post",
+        json!({"room": FLOORED, "as": "pat", "text": "Said in the shadow."}),
+    );
+    let heard = watch
+        .heard_until("Said in the shadow.", 20)
+        .unwrap_or_else(|| panic!("the watch heard nothing: {}", watch.said()));
+    assert!(
+        heard.iter().all(|l| !l.contains("under the new floor")),
+        "{heard:?}"
+    );
+}
+
+/// A revoked caller of a watch named by flag reads on as no one: the room it was in may be open
+/// to no one, and a post in it stamped above them is not theirs to read.
+#[test]
+fn a_read_under_way_at_a_revoke_prints_no_later_stamped_post() {
+    let h = matter();
+    let (_, mut com) = commercial(&h);
+    com.text(
+        "room_post",
+        json!({"room": "open-matters", "as": "pat", "text": "Opened on the paid seat."}),
+    );
+    let id = seat(&h, "commercial", config_folder("room-com-2").path());
+    let watch = Watching::start(
+        &h,
+        &[
+            "--caller",
+            &id,
+            "room",
+            "watch",
+            "--room",
+            "open-matters",
+            "--as",
+            "ana",
+        ],
+    );
+    let turn = hold_a_read(&h, "open-matters");
+    revoke(&h, &id);
+    com.text(
+        "room_post",
+        json!({"room": "open-matters", "as": "pat", "text": "Paid for, after the revoke."}),
+    );
+    drop(turn);
+    person_posts(&h, "open-matters", "Said for everyone.");
+    let heard = watch
+        .heard_until("Said for everyone.", 20)
+        .unwrap_or_else(|| panic!("the watch heard nothing: {}", watch.said()));
+    assert!(
+        heard.iter().all(|l| !l.contains("after the revoke")),
+        "{heard:?}"
+    );
+}
+
 #[test]
 fn a_running_watch_and_listen_stop_at_the_next_wake_after_revocation_or_a_tighter_floor() {
     use super::listen::Listener;
