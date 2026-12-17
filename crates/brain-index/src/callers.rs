@@ -2,7 +2,10 @@
 //! The id is a bearer handle the tool's registration carries; it is kept whole because the hooks
 //! staged for a tool are re-emitted from it. A revoked row stays, so its id is never minted again.
 
+use std::path::Path;
+
 use brain_note::floor::Tier;
+use brain_note::norm::normalise;
 use rusqlite::{OptionalExtension, params};
 
 use crate::store::Store;
@@ -14,10 +17,17 @@ pub struct NewCaller<'a> {
     pub tool: &'a str,
     pub tier: Tier,
     pub person: Option<&'a str>,
-    /// The folder the tool keeps its own config in; an id presented from another is refused.
+    /// The folder the tool keeps its own config in, as the person wrote it; an id presented from
+    /// another is refused.
     pub config_dir: Option<&'a str>,
     /// Where the tool's sessions are kept when it was given a root of its own; `none` for none.
     pub sessions_root: Option<&'a str>,
+}
+
+/// `config` as seats are compared: one form for every way of writing the folder. It is not a
+/// path to show anyone.
+pub fn seat_key(config: &Path) -> String {
+    normalise(config).unwrap_or_else(|| config.display().to_string())
 }
 
 /// A caller row.
@@ -32,6 +42,14 @@ pub struct CallerRow {
     pub sessions_root: Option<String>,
     pub created: String,
     pub revoked: bool,
+}
+
+impl CallerRow {
+    /// Whether this seat was connected on the config folder `config`, however it is spelled.
+    pub fn sits_on(&self, config: &Path) -> bool {
+        let held = self.config_dir.as_deref();
+        held.is_some_and(|held| seat_key(Path::new(held)) == seat_key(config))
+    }
 }
 
 const COLUMNS: &str =
@@ -67,10 +85,18 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         let replaced: Vec<String> = match new.config_dir {
             Some(dir) => {
-                let mut st =
-                    tx.prepare("SELECT id FROM callers WHERE config_dir = ?1 AND revoked = 0")?;
-                st.query_map([dir], |r| r.get(0))?
-                    .collect::<Result<_, _>>()?
+                let key = seat_key(Path::new(dir));
+                let mut st = tx.prepare(
+                    "SELECT id, config_dir FROM callers
+                     WHERE config_dir IS NOT NULL AND revoked = 0",
+                )?;
+                let live = st
+                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                live.into_iter()
+                    .filter(|(_, held)| seat_key(Path::new(held)) == key)
+                    .map(|(id, _)| id)
+                    .collect()
             }
             None => Vec::new(),
         };

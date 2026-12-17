@@ -27,7 +27,6 @@ CREATE TABLE floor_seen (
 CREATE TABLE callers (
     id TEXT PRIMARY KEY,
     provider TEXT NOT NULL,
-    tool TEXT NOT NULL,
     tier TEXT NOT NULL CHECK (tier IN ('consumer', 'commercial', 'owner')),
     person TEXT,
     config_dir TEXT,

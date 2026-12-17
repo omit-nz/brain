@@ -4,6 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use brain_index::callers::NewCaller;
 use brain_index::db::{self, Durability, Migrations};
 use brain_index::people::{
     Name, Scope, Source, Verdict, acknowledge_loss, may_record, note_decline,
@@ -12,6 +13,7 @@ use brain_index::sessions::{Sessions, Switch, Which};
 use brain_index::store::{self, Door, MIGRATIONS, Store, Updating};
 use brain_index::{Index, activity, files, sessions, upgrade};
 use brain_note::Vault;
+use brain_note::floor::Tier;
 use brain_platform::fs::FileId;
 use rusqlite::Connection;
 use rusqlite::types::Value;
@@ -304,6 +306,32 @@ fn every_released_store_upgrades_with_what_it_was_told() {
     assert!(!kept, "a migration that clears owners is caught");
 }
 
+/// A store the slice before this one made has a `callers` table with no `tool` in it.
+#[test]
+fn a_store_made_before_a_caller_named_its_tool_takes_one_once_opened() {
+    let data = tempfile::tempdir().unwrap();
+    let before = Migrations {
+        namespace: MIGRATIONS.namespace,
+        steps: &MIGRATIONS.steps[..5],
+    };
+    let path = data.path().join(files::BRAIN);
+    drop(db::open(&path, &before, Durability::Full).unwrap());
+    fs::write(data.path().join(files::BRAIN_MADE), "").unwrap();
+    let store = Store::open(data.path()).unwrap();
+    let new = NewCaller {
+        provider: "openai",
+        tool: "codex",
+        tier: Tier::Consumer,
+        person: None,
+        config_dir: None,
+        sessions_root: None,
+    };
+    store
+        .mint_caller("a", &new, "2026-12-18T00:00:00Z")
+        .unwrap();
+    assert_eq!(store.caller("a").unwrap().unwrap().tool, "codex");
+}
+
 #[test]
 fn the_store_refuses_to_open_when_missing() {
     let data = tempfile::tempdir().unwrap();
@@ -372,6 +400,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("store", "0003_people"),
             ("store", "0004_narrow_indexes"),
             ("store", "0005_floors_callers_stamps"),
+            ("store", "0006_callers_tool"),
         ])
     );
     assert_eq!(
