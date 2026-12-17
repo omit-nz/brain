@@ -27,7 +27,7 @@ names_lists = ["/path/to/clients/*/names.txt"]
 
 - Both keys are needed. `guarded` holds room names, each exact or ending in `*` for every room that starts so.
 - `names_lists` holds full paths to lists of one name a line. One whole part of a path may be `*`, and then every folder there must hold the file. On Windows write each path in single quotes.
-- A name matches in any case, as a whole word, with spaces, underscores, dashes, full stops, slashes, plus signs and apostrophes inside it interchangeable and optional. Two single letters need one of these between them. Accents and look-alike forms of a letter are compared in one form, and characters that do not show are ignored.
+- A name matches in any case, as a whole word, with spaces, underscores, dashes, full stops, slashes, plus signs and apostrophes inside it interchangeable and optional. A name that is two single letters, such as `I.T.`, needs one of these between them. Accents and look-alike forms of a letter are compared in one form, and characters that do not show are ignored.
 
 A post into a guarded room is refused when its room, author, title, text or file name matches, with `refused: names a client in <list>`, the entry of `names_lists` as written, never the name and never a folder a `*` stands for. The same holds for the copy made for an addressee, which is then named as not copied, and for the unread ask brain posts itself. A missing, empty or unreadable list refuses every post into a guarded room, and a guard file brain cannot use refuses every post. `brain status` names the guarded rooms, each list it cannot use and why a guard file cannot be used.
 

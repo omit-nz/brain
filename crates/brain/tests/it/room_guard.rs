@@ -338,3 +338,12 @@ fn a_guard_file_missing_a_key_is_not_blamed_on_a_line() {
     assert!(said.contains("guarded and names_lists"), "{said}");
     assert!(!said.contains("line "), "{said}");
 }
+
+#[test]
+fn a_status_line_of_the_guard_holds_no_control_character() {
+    let h = home();
+    let odd = h.home.path().join("zor\tblat").join("*").join("names.txt");
+    guard(&h, &["bot-inbox"], &[&odd]);
+    let status = h.run(&["status"]);
+    assert!(status.contains("zor blat"), "{status}");
+}
