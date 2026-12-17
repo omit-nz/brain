@@ -425,6 +425,33 @@ fn skipped_files_are_reported_and_recorded() {
     assert!(!why.is_empty());
 }
 
+/// A post written again from another, as a copy to its addressee's room or a reminder of an ask,
+/// is its original's words twice: only the original is searched, and only in a room.
+#[test]
+fn room_posts_written_again_are_not_indexed() {
+    let f = Fixture::new();
+    f.put("rooms/a/one.md", "id: x\n");
+    f.put("rooms/a/ask.md", "---\nid: ask\n---\nwho owns the rota\n");
+    f.put(
+        "rooms/b/copy.md",
+        "---\nid: c\ncopy_of: ask\n---\nwho owns the rota\n",
+    );
+    f.put(
+        "rooms/b/slip.md",
+        "---\nid: s\nslip_of: ask\nowes: bo\n---\nno one answered who owns the rota\n",
+    );
+    f.put(
+        "kept.md",
+        "---\nid: k\nslip_of: ask\n---\na note that names a slip\n",
+    );
+    let mut idx = f.index();
+    let r = f.pass(&mut idx);
+    let mut skipped: Vec<_> = r.skipped.iter().map(|(p, _)| p.as_str()).collect();
+    skipped.sort_unstable();
+    assert_eq!(skipped, ["rooms/b/copy.md", "rooms/b/slip.md"]);
+    assert_eq!(idx.note_count().unwrap(), 3);
+}
+
 fn rows(c: &Connection) -> Vec<Vec<String>> {
     let mut st = c
         .prepare(
