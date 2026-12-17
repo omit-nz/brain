@@ -214,9 +214,11 @@ enum Command {
         /// The account's provider, as a floor names it; the tool's own unless given.
         #[arg(long)]
         provider: Option<String>,
-        /// What kind of account the tool runs on. Above consumer you are asked at a terminal.
-        #[arg(long, value_enum, default_value = "consumer")]
-        tier: TierArg,
+        /// What kind of account the tool runs on; consumer unless the folder already has a seat,
+        /// which is kept when no tier, provider or person is named. Above consumer you are asked
+        /// at a terminal.
+        #[arg(long, value_enum)]
+        tier: Option<TierArg>,
         /// The person the tool's account belongs to, as a floor's `people` names them.
         #[arg(long)]
         person: Option<String>,
@@ -898,7 +900,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let (name, indexes) = (name.as_deref(), &indexes[..]);
             let seat = connect::Seat {
                 provider,
-                tier: tier.into(),
+                tier: tier.map(Into::into),
                 person,
                 sessions,
             };

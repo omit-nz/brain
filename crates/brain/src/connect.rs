@@ -22,24 +22,16 @@ use crate::plugin;
 
 /// What the person said of the seat they are connecting: the tool is a caller of this kind from
 /// then on, whatever it or its model says of itself.
+#[derive(Default)]
 pub struct Seat {
     /// The account's provider; the tool's own when not given.
     pub provider: Option<String>,
-    pub tier: Tier,
+    /// What the person asked for; none, with no provider or person either, keeps the seat the
+    /// config folder already has.
+    pub tier: Option<Tier>,
     pub person: Option<String>,
     /// The folder the seat's sessions are kept in, or `none`.
     pub sessions: Option<String>,
-}
-
-impl Default for Seat {
-    fn default() -> Seat {
-        Seat {
-            provider: None,
-            tier: Tier::Consumer,
-            person: None,
-            sessions: None,
-        }
-    }
 }
 
 /// Where a tool keeps itself, which the id it is given is tied to.
@@ -58,6 +50,8 @@ fn home_folder() -> anyhow::Result<PathBuf> {
 struct Pinned {
     id: Option<String>,
     replaced: Vec<String>,
+    /// The tier of the live seat this connect kept as it was, when the person named none.
+    kept: Option<Tier>,
 }
 
 impl Pinned {
@@ -82,6 +76,9 @@ impl Pinned {
             store.revoke_caller(old)?;
             plugin::unstage(dirs, old);
         }
+        if let Some(tier) = self.kept.filter(|_| registered) {
+            println!("kept the {} seat on this folder", tier.as_str());
+        }
         Ok(())
     }
 }
@@ -90,53 +87,86 @@ impl Pinned {
 /// is registered as no one in particular, and that is said. Above `consumer` there is nothing to
 /// fall back to, so it is refused.
 fn pin(dirs: &Dirs, tool: &Tool, seat: &Seat, how: &str) -> anyhow::Result<Pinned> {
-    let provider = seat.provider.as_deref().unwrap_or(tool.provider);
-    callers::name("provider", provider)?;
+    if let Some(provider) = &seat.provider {
+        callers::name("provider", provider)?;
+    }
     if let Some(person) = &seat.person {
         callers::name("person", person)?;
     }
-    let home = home_folder()?;
-    callers::check_sessions(
-        seat.tier,
-        seat.sessions.as_deref(),
-        tool.sessions.as_deref(),
-        &home,
-    )?;
+    let config = tool.config.as_ref().map(|c| c.display().to_string());
     let store = match Store::open(&dirs.data) {
-        Ok(store) => store,
-        Err(e) if e.is::<Updating>() && seat.tier == Tier::Consumer => {
-            eprintln!(
-                "brain is not set up yet, so this tool is not pinned to a caller and reads only what is open; run `{how}` again once it is."
-            );
-            return Ok(Pinned {
-                id: None,
-                replaced: Vec::new(),
-            });
-        }
-        Err(e) if e.is::<Updating>() => {
-            anyhow::bail!("brain is not set up yet; set it up, then connect this tool again")
-        }
+        Ok(store) => Some(store),
+        Err(e) if e.is::<Updating>() => None,
         Err(e) => return Err(e),
     };
-    let config = tool.config.as_ref().map(|c| c.display().to_string());
+    // With no tier, provider or person named, a connect on a folder that has a live seat is a
+    // refresh of it: the seat is what it was, and nothing is raised.
+    let held = match (&store, &config) {
+        (Some(store), Some(config))
+            if seat.tier.is_none() && seat.provider.is_none() && seat.person.is_none() =>
+        {
+            store
+                .callers()?
+                .into_iter()
+                .rev()
+                .find(|row| !row.revoked && row.config_dir.as_deref() == Some(config))
+        }
+        _ => None,
+    };
+    let (tier, provider, person, sessions) = match &held {
+        Some(row) => (
+            row.tier,
+            row.provider.as_str(),
+            row.person.as_deref(),
+            seat.sessions.as_deref().or(row.sessions_root.as_deref()),
+        ),
+        None => (
+            seat.tier.unwrap_or(Tier::Consumer),
+            seat.provider.as_deref().unwrap_or(tool.provider),
+            seat.person.as_deref(),
+            seat.sessions.as_deref(),
+        ),
+    };
+    callers::name("provider", provider)?;
+    let home = home_folder()?;
+    callers::check_sessions(tier, sessions, tool.sessions.as_deref(), &home)?;
+    let Some(store) = store else {
+        // Above `consumer` there is nothing to fall back to, so it is refused.
+        anyhow::ensure!(
+            tier == Tier::Consumer,
+            "brain is not set up yet; set it up, then connect this tool again"
+        );
+        eprintln!(
+            "brain is not set up yet, so this tool is not pinned to a caller and reads only what is open; run `{how}` again once it is."
+        );
+        return Ok(Pinned {
+            id: None,
+            replaced: Vec::new(),
+            kept: None,
+        });
+    };
     let new = NewCaller {
         provider,
-        tier: seat.tier,
-        person: seat.person.as_deref(),
+        tier,
+        person,
         config_dir: config.as_deref(),
-        sessions_root: seat.sessions.as_deref(),
+        sessions_root: sessions,
     };
     // A person or another provider's name is a claim a floor's lists meet, so it raises trust as
-    // a tier does; a provider that is the tool's own claims nothing more than the default.
-    if seat.tier > Tier::Consumer || seat.person.is_some() || provider != tool.provider {
+    // a tier does; a provider that is the tool's own claims nothing more than the default. A seat
+    // kept as it was claims nothing new, unless the person names another session root for it.
+    let unchanged = held
+        .as_ref()
+        .is_some_and(|row| sessions == row.sessions_root.as_deref());
+    if !unchanged && (tier > Tier::Consumer || person.is_some() || provider != tool.provider) {
         let shows = format!(
             "Connecting {how} as a caller that may read what is floored at {tier} and below, for the provider and person named.\nProvider: {provider}\nTier:     {tier}\nPerson:   {person}\nConfig:   {config}\nSessions: {sessions}",
-            tier = seat.tier.as_str(),
-            person = seat.person.as_deref().unwrap_or("any"),
+            tier = tier.as_str(),
+            person = person.unwrap_or("any"),
             config = config.as_deref().unwrap_or("-"),
-            sessions = seat.sessions.as_deref().unwrap_or("-"),
+            sessions = sessions.unwrap_or("-"),
         );
-        let label = format!("{provider}/{}", seat.tier.as_str());
+        let label = format!("{provider}/{}", tier.as_str());
         callers::confirm(
             callers::at_terminal(),
             &mut std::io::stdin().lock(),
@@ -150,6 +180,7 @@ fn pin(dirs: &Dirs, tool: &Tool, seat: &Seat, how: &str) -> anyhow::Result<Pinne
     Ok(Pinned {
         id: Some(id),
         replaced,
+        kept: held.map(|row| row.tier),
     })
 }
 

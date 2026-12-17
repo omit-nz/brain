@@ -656,6 +656,118 @@ fn a_reconnect_that_fails_leaves_the_seat_it_would_have_replaced_in_force() {
     assert_eq!(h.run(&["callers"]).lines().count(), 2);
 }
 
+/// `brain connect claude-code` with `args` on `config`, a person at a terminal typing `typed_in`:
+/// what it said, and the id the tool was given.
+fn reconnect(h: &Home, config: &Path, args: &[&str], typed_in: &str) -> (String, String) {
+    let (out, stub) = connect_claude(h, config, args, typed_in);
+    assert!(out.status.success(), "{}", said(&out));
+    (said(&out), registered(&stub.path().join("calls")))
+}
+
+const KEPT: &str = "kept the commercial seat on this folder";
+
+#[test]
+fn a_reconnect_with_no_flags_keeps_the_seat_that_was_pinned() {
+    let h = firm();
+    let config = config_folder("seat-k");
+    let (first, before) = reconnect(
+        &h,
+        config.path(),
+        &[
+            "--tier",
+            "commercial",
+            "--person",
+            "riley",
+            "--sessions",
+            "none",
+        ],
+        "yes anthropic/commercial\n",
+    );
+    assert!(!first.contains("kept the"), "{first}");
+    // No flags, no terminal: nothing is asked and nothing is raised, yet the seat stays what it was.
+    let (told, after) = reconnect(&h, config.path(), &[], "");
+    assert!(told.contains(KEPT), "{told}");
+    assert_ne!(before, after);
+    let now = live(&h);
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert!(
+        now[0].contains("anthropic  commercial  person riley"),
+        "{now:?}"
+    );
+    // The kept seat floors what it did before: the retainers are its to read.
+    let mut kept = Mcp::spawn(&h, &[], &["--caller", &after]);
+    assert!(search(&mut kept, RETAINER).contains("retainers/fees.md"));
+    let mut old = Mcp::spawn(&h, &[], &["--caller", &before]);
+    assert!(!search(&mut old, RETAINER).contains("retainers"));
+}
+
+#[test]
+fn an_explicit_tier_on_a_reconnect_lowers_the_seat_and_says_nothing_of_keeping() {
+    let h = firm();
+    let config = config_folder("seat-l");
+    seat(&h, "commercial", config.path());
+    let (told, after) = reconnect(&h, config.path(), &["--tier", "consumer"], "");
+    assert!(!told.contains("kept the"), "{told}");
+    let now = live(&h);
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert!(now[0].contains("anthropic  consumer"), "{now:?}");
+    let mut low = Mcp::spawn(&h, &[], &["--caller", &after]);
+    assert!(!search(&mut low, RETAINER).contains("retainers"));
+}
+
+#[test]
+fn a_reconnect_with_no_flags_and_no_terminal_raises_nothing() {
+    let h = firm();
+    let config = config_folder("seat-m");
+    reconnect(&h, config.path(), &[], "");
+    let (told, _) = reconnect(&h, config.path(), &[], "");
+    assert!(!told.contains("kept the commercial"), "{told}");
+    // Asking for more without a terminal is refused, and the seat is as it was.
+    let home = tempfile::tempdir().unwrap();
+    let stub = stub("claude");
+    let out = h
+        .command()
+        .env("PATH", stub.path())
+        .env("HOME", home.path())
+        .env("CLAUDE_CONFIG_DIR", config.path())
+        .args([
+            "connect",
+            "claude-code",
+            "--tier",
+            "commercial",
+            "--sessions",
+            "none",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", said(&out));
+    let now = live(&h);
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert!(now[0].contains("anthropic  consumer"), "{now:?}");
+}
+
+#[test]
+fn a_reconnect_with_no_flags_on_a_revoked_or_absent_seat_is_a_fresh_consumer_seat() {
+    let h = firm();
+    let config = config_folder("seat-n");
+    let (told, id) = reconnect(&h, config.path(), &[], "");
+    assert!(!told.contains("kept the"), "absent: {told}");
+    assert!(live(&h)[0].contains("anthropic  consumer"));
+    let other = config_folder("seat-o");
+    let strong = seat(&h, "commercial", other.path());
+    h.run(&["callers", "revoke", &digest(&strong)]);
+    let (told, _) = reconnect(&h, other.path(), &[], "");
+    assert!(!told.contains("kept the"), "revoked: {told}");
+    let now = live(&h);
+    assert_eq!(now.len(), 2, "{now:?}");
+    assert!(
+        now.iter().all(|l| l.contains("anthropic  consumer")),
+        "{now:?}"
+    );
+    assert!(!id.is_empty());
+}
+
 #[test]
 fn antigravity_remove_revokes_the_caller_it_pinned() {
     let h = Home::new();
