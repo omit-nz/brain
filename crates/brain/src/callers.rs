@@ -5,7 +5,7 @@
 //! floor) takes the person at a terminal, who types `yes` and the label of what they allow.
 
 use std::io::{BufRead, IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
 pub use brain_index::Asker;
@@ -53,10 +53,30 @@ impl Sight {
         }
     }
 
+    /// Whether the file at `rel` under `root`, named by hand, may be read out: seen, and spelled
+    /// as the disk lists it, since a disk may fold more than the floors' comparison does.
+    pub fn shows(&self, root: &Path, rel: &Path) -> bool {
+        matches!(self, Sight::All) || (self.sees(rel) && listed(root, rel))
+    }
+
     /// Whether brain can say the note at `rel` is kept from the asker.
     pub fn hides(&self, rel: &Path) -> bool {
         matches!(self, Sight::Index(index) if !index.sees(&rel_key(rel)))
     }
+}
+
+/// Whether every part of `rel` is a name its folder lists, byte for byte.
+fn listed(root: &Path, rel: &Path) -> bool {
+    let mut at = root.to_path_buf();
+    rel.components().all(|part| {
+        let Component::Normal(name) = part else {
+            return false;
+        };
+        let held = std::fs::read_dir(&at)
+            .is_ok_and(|mut entries| entries.any(|e| e.is_ok_and(|e| e.file_name() == name)));
+        at.push(name);
+        held
+    })
 }
 
 /// Whether a person is at this process's terminal: stdin and stdout both. A test types into a pipe

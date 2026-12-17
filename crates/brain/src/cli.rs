@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use brain_index::activity::{Activity, Reported};
+use brain_index::activity::{Activity, Reported, readable};
 use brain_index::infer::{self, InferBusy, InferClient};
 use brain_index::rerank::{self, Reranker};
 use brain_index::store::{self, Updating};
@@ -22,7 +22,7 @@ use serde_json::json;
 
 use brain::update;
 
-use crate::callers;
+use crate::callers::{self, Sight};
 use crate::calls;
 use crate::capture::{self, Capture};
 use crate::clients_cmd;
@@ -807,8 +807,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Hook { .. } => anyhow::bail!("`brain hook` takes no option before it"),
         Command::Daemon { from_dir } => daemon::run(dirs, clock.into(), from_dir.as_deref()),
         Command::Search { text, s } => search(dirs, &*clock, &text.join(" "), s, asking),
-        Command::Gaps { json } => list_gaps(dirs, &*clock, json),
-        Command::Calls { last, json } => list_calls(dirs, last, json),
+        Command::Gaps { json } => list_gaps(dirs, &*clock, json, &asker()),
+        Command::Calls { last, json } => list_calls(dirs, last, json, &asker()),
         Command::Misses { json, action } => misses_cmd(dirs, &*clock, json, action, asking),
         Command::Meetings { action } => {
             let config = Config::load(dirs)?;
@@ -1006,13 +1006,14 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         } => clear_review_dates(dirs, clock.today(), args),
         Command::Inbox { action } => {
             let vault = Vault::open(&Config::load(dirs)?.vault)?;
+            let sight = Sight::of(&dirs.data, &asker(), &vault.root);
             let (result, event) = match action {
-                None => return inbox::list(&vault),
+                None => return inbox::list(&vault, &sight),
                 Some(InboxAction::Keep { target, to }) => {
-                    (inbox::keep(&vault, &target, to), Event::CaptureKept)
+                    (inbox::keep(&vault, &sight, &target, to), Event::CaptureKept)
                 }
                 Some(InboxAction::Skip { target }) => {
-                    (inbox::skip(&vault, &target), Event::CaptureSkipped)
+                    (inbox::skip(&vault, &sight, &target), Event::CaptureSkipped)
                 }
             };
             result?;
@@ -1237,9 +1238,21 @@ fn misses_cmd(
 ) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let a = activity(dirs)?;
+    let by = callers::resolve(&dirs.data, asking, callers::at_terminal());
     match action {
         None => {
-            let misses = a.misses()?;
+            let mut misses = a.misses()?;
+            misses.retain(|m| readable(m.by.as_ref(), &by));
+            // A miss may quote a note: only the person reads the words, others a count.
+            if !by.is_person() {
+                let n = misses.len();
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&json!({ "misses": n }))?);
+                } else {
+                    println!("{} reported", miss_count(n));
+                }
+                return Ok(());
+            }
             if as_json {
                 let rows: Vec<_> = misses
                     .iter()
@@ -1288,12 +1301,21 @@ fn misses_cmd(
                 source: &source,
                 shown: shown.as_deref(),
             };
-            let by = callers::resolve(&dirs.data, asking, callers::at_terminal());
             println!("miss {}", a.report_miss(clock.now(), Door::Cli, &r, &by)?);
         }
         Some(MissesAction::Cases { into }) => {
             let vault = Vault::open(&config.vault)?;
             let index = reader(dirs, &config, asking)?;
+            if !by.is_person() {
+                let mut misses = a.misses()?;
+                misses.retain(|m| readable(m.by.as_ref(), &by));
+                println!(
+                    "{} reported; the cases hold what was asked, which is for the person at a \
+                     terminal",
+                    miss_count(misses.len())
+                );
+                return Ok(());
+            }
             let held = match &into {
                 Some(path) => match std::fs::read_to_string(path) {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -1316,6 +1338,10 @@ fn misses_cmd(
         }
     }
     Ok(())
+}
+
+fn miss_count(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "miss" } else { "misses" })
 }
 
 fn slips_cmd(
@@ -1406,14 +1432,28 @@ fn slips_cmd(
     Ok(())
 }
 
-fn list_gaps(dirs: &Dirs, clock: &dyn Clock, as_json: bool) -> anyhow::Result<()> {
+fn list_gaps(
+    dirs: &Dirs,
+    clock: &dyn Clock,
+    as_json: bool,
+    asker: &callers::Asker,
+) -> anyhow::Result<()> {
     Config::load(dirs)?;
     let a = activity(dirs)?;
-    let open = a.open_gaps(usize::MAX)?;
-    let filled = a.filled_since(
-        clock.now() - jiff::SignedDuration::from_hours(30 * 24),
-        &brain_index::Asker::Person,
-    )?;
+    let mut open = a.open_gaps(usize::MAX)?;
+    open.retain(|g| readable(g.by.as_ref(), asker));
+    let month = clock.now() - jiff::SignedDuration::from_hours(30 * 24);
+    let filled = a.filled_since(month, asker)?;
+    // A question may name a folder or a client: only the person reads the words, others a count.
+    if !asker.is_person() {
+        if as_json {
+            let v = json!({ "open": open.len(), "filled_last_30_days": filled });
+            println!("{}", serde_json::to_string_pretty(&v)?);
+        } else {
+            println!("{} open; {filled} filled in the last 30 days", open.len());
+        }
+        return Ok(());
+    }
     if as_json {
         let rows: Vec<_> = open
             .iter()
@@ -1782,8 +1822,31 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
     Ok(())
 }
 
-fn list_calls(dirs: &Dirs, last: u32, as_json: bool) -> anyhow::Result<()> {
-    let calls = calls::last(dirs, usize::try_from(last)?)?;
+fn list_calls(dirs: &Dirs, last: u32, as_json: bool, asker: &callers::Asker) -> anyhow::Result<()> {
+    let calls = calls::last(dirs, usize::try_from(last)?, asker)?;
+    // What was asked and which notes came back are the person's: others get how many, per tool.
+    if !asker.is_person() {
+        let mut per_tool = BTreeMap::new();
+        for call in &calls {
+            *per_tool
+                .entry(call["tool"].as_str().unwrap_or_default())
+                .or_insert(0usize) += 1;
+        }
+        if as_json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({ "calls": per_tool }))?
+            );
+            return Ok(());
+        }
+        if per_tool.is_empty() {
+            println!("no calls recorded");
+        }
+        for (tool, n) in per_tool {
+            println!("{}", terminal(&format!("{tool}: {n}")));
+        }
+        return Ok(());
+    }
     if as_json {
         println!("{}", serde_json::to_string_pretty(&calls)?);
         return Ok(());
@@ -1906,6 +1969,13 @@ fn show(dirs: &Dirs, target: &str, asking: Option<&str>) -> anyhow::Result<()> {
             .with_context(|| format!("no indexed note has id {id}; run `brain index`"))?,
         Err(_) => target.to_string(),
     };
+    // What the asker may not read answers as a file that is not there.
+    let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    let sight = Sight::of(&dirs.data, &asker, &config.vault);
+    anyhow::ensure!(
+        sight.shows(&vault.root, Path::new(&path)),
+        "cannot show {path}: no note there that this tool may read"
+    );
     let text = vault
         .read(Path::new(&path))
         .map_err(|why| anyhow::anyhow!("cannot show {path}: {why:?}"))?;
@@ -2084,10 +2154,10 @@ fn share_folder(
         println!("{}", share::OFF);
         return Ok(());
     }
-    if let Some(failed) = share::last_failure(dirs)? {
+    let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    if let Some(failed) = share::last_failure(dirs, &asker)? {
         println!("{}", terminal(&failed));
     }
-    let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
     share::ask(
         dirs,
         &Vault::open(&config.vault)?,
@@ -2150,7 +2220,7 @@ fn status(
     let s = idx.stats()?;
     let lost = idx.lost_told(now)?;
     let mark = idx.mark_problem(&config.vault)?;
-    let folder = idx.shared_folder()?;
+    let folder = idx.shared_folder()?.filter(|f| f.is_empty() || idx.sees(f));
     let unsaid = idx.notices(store::Door::Status)?;
     let notices: Vec<&String> = unsaid.iter().map(|(_, text)| text).collect();
     let aside_stores = store::set_aside(&dirs.data);
@@ -2187,7 +2257,10 @@ fn status(
     let models = infer::status(&dirs.data);
     // `None` for a count its records cannot say.
     let (mut behind, mut archived, mut unread) = (Some(0), Some(0), Vec::new());
-    if let Ok(vault) = Vault::open(&config.vault) {
+    // These counts take in copies under every floor, so only the person is told them.
+    if !asker.is_person() {
+        (behind, archived) = (None, None);
+    } else if let Ok(vault) = Vault::open(&config.vault) {
         match VaultId::of(dirs, &vault) {
             Ok(of) => {
                 match Ledger::load(dirs) {
@@ -2316,7 +2389,7 @@ fn status(
     lines.extend(notices.iter().map(|n| n.to_string()));
     lines.extend(aside_store_lines);
     // A store that cannot be read is named further down.
-    lines.extend(share::last_failure(dirs).ok().flatten());
+    lines.extend(share::last_failure(dirs, &asker).ok().flatten());
     lines.extend(mark);
     for (reason, n) in &s.skipped {
         lines.push(format!("skipped, {reason}: {n}"));
@@ -2368,8 +2441,11 @@ fn status(
         Ok(held) => lines.extend(held.lines()),
         Err(e) => lines.push(sessions::unreadable(e)),
     }
-    lines.extend(config.out_of_bounds());
-    lines.extend(config.guard.status());
+    // Both name folders, rooms and lists as they are configured.
+    if asker.is_person() {
+        lines.extend(config.out_of_bounds());
+        lines.extend(config.guard.status());
+    }
     // Only what `connect` wrote can be seen, not whether Claude Code still runs it.
     if !plugin::any_written(dirs) {
         lines.push(

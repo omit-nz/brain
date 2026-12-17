@@ -1161,17 +1161,13 @@ impl Server {
             if !set_up {
                 return out;
             }
-            let (reply, failed) = match &out {
-                Ok(text) => (text, false),
-                Err(text) => (text, true),
-            };
             state.records.record(
                 &state.dirs.data,
                 state.door.as_str(),
                 tool,
                 args,
-                reply,
-                failed,
+                &out,
+                &state.asker(),
             );
             // After the record, which counts what the tool itself said.
             match state.brief() {
@@ -1681,8 +1677,9 @@ impl Server {
     async fn share(&self, Parameters(a): Parameters<ShareArgs>) -> Result<String, String> {
         self.blocking("share", a, |s, a| {
             let vault = Vault::open(&Config::load(&s.dirs)?.vault)?;
-            let said = share::last_failure(&s.dirs)?.map(|failed| cut(&failed, ERROR_BYTES) + "\n");
             let asker = s.asker();
+            let said = share::last_failure(&s.dirs, &asker)?
+                .map(|failed| cut(&failed, ERROR_BYTES) + "\n");
             share::ask(&s.dirs, &vault, &a.folder, s.clock.now(), &asker, || {
                 left_stopped(&s.dirs, NO_WINDOW)
             })?;

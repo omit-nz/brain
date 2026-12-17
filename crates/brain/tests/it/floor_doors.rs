@@ -637,3 +637,63 @@ fn a_write_into_a_vault_the_index_does_not_hold_is_not_quoted() {
     });
     assert_eq!(hooked(&h, Some(&low), &["post-write"], &payload), "");
 }
+
+/// The lists a command reads out, as a seat below a floor and one that meets it get them: each
+/// counts and shows what was asked at its own tier or below.
+#[test]
+fn a_seat_counts_and_shows_what_its_floors_let_it_read() {
+    let h = firm();
+    h.put("0-inbox/clients/draft.md", "quokkadraft\n");
+    h.run(&["index"]);
+    let mut set = h.command();
+    set.args([
+        "floor",
+        "set",
+        "0-inbox/clients",
+        "--min-tier",
+        "commercial",
+    ]);
+    let out = typed(set, "yes 0-inbox/clients\n");
+    assert!(out.status.success(), "{}", said(&out));
+    h.share(Some("retainers"));
+    let (low, high) = seats(&h);
+    let (mut low_m, mut high_m) = (low.served(&h), high.served(&h));
+    search(&mut low_m, "zebrafinch");
+    search(&mut high_m, "alpacawidget");
+    let (reply, err) = high_m.text(
+        "report_miss",
+        json!({"kind": "missing", "query": "the fee", "expected": "the fee",
+               "truth": "monthly", "source": "retainers/fees.md"}),
+    );
+    assert!(!err, "{reply}");
+    let read = |seat: &Seat, args: &[&str]| said(&piped(&h, Some(seat), args));
+    let counted =
+        |seat: &Seat, args: &[&str]| -> Value { serde_json::from_str(&read(seat, args)).unwrap() };
+    // The newest calls it may read, however many newer ones it may not.
+    assert_eq!(
+        counted(&low, &["calls", "--last", "1", "--json"]),
+        json!({"calls": {"search_my_brain": 1}})
+    );
+    assert_eq!(counted(&low, &["gaps", "--json"])["open"], 1);
+    assert_eq!(counted(&high, &["gaps", "--json"])["open"], 2);
+    assert_eq!(read(&low, &["misses"]), "0 misses reported\n");
+    assert_eq!(read(&high, &["misses"]), "1 miss reported\n");
+    h.put(
+        "suppliers/words.md",
+        "The zebrafinch and the alpacawidget.\n",
+    );
+    h.run(&["index"]);
+    assert_eq!(counted(&low, &["gaps", "--json"])["filled_last_30_days"], 1);
+    assert_eq!(
+        counted(&high, &["gaps", "--json"])["filled_last_30_days"],
+        2
+    );
+    for (seat, meets) in [(&low, false), (&high, true)] {
+        let shown = read(seat, &["show", "retainers/fees.md"]);
+        assert_eq!(shown.contains(RETAINER), meets, "{shown}");
+        let inbox = read(seat, &["inbox"]);
+        assert_eq!(inbox.contains("draft.md"), meets, "{inbox}");
+        let status = read(seat, &["status"]);
+        assert_eq!(status.contains("retainers"), meets, "{status}");
+    }
+}

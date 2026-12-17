@@ -140,8 +140,8 @@ pub struct Slip {
     pub by: Option<Asker>,
 }
 
-/// An asker as a row keeps it: tier word, provider, person.
-fn kept(by: &Asker) -> (&'static str, Option<&str>, Option<&str>) {
+/// An asker as a record keeps it: tier word, provider, person.
+pub fn kept(by: &Asker) -> (&'static str, Option<&str>, Option<&str>) {
     match by {
         Asker::Person => (Tier::Owner.as_str(), None, None),
         Asker::Unknown => ("unknown", None, None),
@@ -149,23 +149,30 @@ fn kept(by: &Asker) -> (&'static str, Option<&str>, Option<&str>) {
     }
 }
 
-/// The asker a row kept from its column `at` on, none for a row from before askers were recorded
-/// or one that reads as no asker.
-fn asked(row: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<Asker>> {
-    let tier: Option<String> = row.get(at)?;
-    let provider: Option<String> = row.get(at + 1)?;
-    Ok(match (tier.as_deref(), provider) {
-        (Some("unknown"), _) => Some(Asker::Unknown),
-        (Some("owner"), None) => Some(Asker::Person),
-        (Some(tier), Some(provider)) => Tier::parse(tier).map(|tier| {
-            Asker::Tool(Caller {
-                tier,
-                provider,
-                person: row.get(at + 2).ok().flatten(),
-            })
-        }),
+/// The asker `kept` words say, none for a record from before askers were kept or one that reads
+/// as no asker.
+pub fn asked(tier: Option<&str>, provider: Option<&str>, person: Option<&str>) -> Option<Asker> {
+    match (tier?, provider) {
+        ("unknown", _) => Some(Asker::Unknown),
+        ("owner", None) => Some(Asker::Person),
+        (tier, Some(provider)) => Some(Asker::Tool(Caller {
+            tier: Tier::parse(tier)?,
+            provider: provider.into(),
+            person: person.map(Into::into),
+        })),
         _ => None,
-    })
+    }
+}
+
+/// The asker a row kept, from its column `at` on.
+fn row_asker(row: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<Asker>> {
+    let word = |i: usize| row.get::<_, Option<String>>(at + i);
+    let (tier, provider, person) = (word(0)?, word(1)?, word(2)?);
+    Ok(asked(
+        tier.as_deref(),
+        provider.as_deref(),
+        person.as_deref(),
+    ))
 }
 
 /// How far an asker reaches: an unknown caller below every tier, the person at the top.
@@ -426,7 +433,7 @@ impl Activity {
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, Option<String>>(4)?,
-                asked(r, 5)?,
+                row_asker(r, 5)?,
             ))
         })?;
         let mut out = Vec::new();
@@ -504,7 +511,7 @@ impl Activity {
                 truth: r.get(6)?,
                 source: r.get(7)?,
                 shown: r.get(8)?,
-                by: asked(r, 9)?,
+                by: row_asker(r, 9)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -651,7 +658,7 @@ impl Activity {
                         })
                     })
                     .transpose()?,
-                by: asked(r, 14)?,
+                by: row_asker(r, 14)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -677,7 +684,7 @@ impl Activity {
             .conn
             .prepare("SELECT by_tier, by_provider, by_person FROM gaps WHERE filled_at >= ?1")?;
         let mut n = 0;
-        for by in st.query_map([since.to_string()], |r| asked(r, 0))? {
+        for by in st.query_map([since.to_string()], |r| row_asker(r, 0))? {
             n += usize::from(readable(by?.as_ref(), reader));
         }
         Ok(n)

@@ -11,7 +11,9 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use brain_index::Index;
+use brain_index::activity::{self, readable};
+use brain_index::{Asker, Index};
+use brain_note::floor::floors_enabled;
 use brain_platform::dirs::Dirs;
 use brain_reflex::TRACES;
 use brain_reflex::trace::{Call, Error, Kind, Reply, Store};
@@ -96,9 +98,13 @@ impl Records {
         door: &'static str,
         tool: &'static str,
         mut args: Value,
-        reply: &str,
-        failed: bool,
+        out: &Result<String, String>,
+        by: &Asker,
     ) {
+        let (reply, failed) = match out {
+            Ok(reply) => (reply, false),
+            Err(said) => (said, true),
+        };
         for (key, value) in args.as_object_mut().into_iter().flatten() {
             // A refused room or name may be anything, a note's words among them.
             let refused = failed && matches!(key.as_str(), "room" | "as" | "owes");
@@ -109,7 +115,11 @@ impl Records {
             }
         }
         let data = data.to_path_buf();
-        let request = json!({ "door": door, "args": args });
+        let mut request = json!({ "door": door, "args": args });
+        if floors_enabled() {
+            let (tier, provider, person) = activity::kept(by);
+            request["by"] = json!({ "tier": tier, "provider": provider, "person": person });
+        }
         let response = json!({ "bytes": reply.len(), "error": failed });
         let sources = named(reply);
         let unwritten = Arc::clone(&self.unwritten);
@@ -165,8 +175,9 @@ fn named(reply: &str) -> Vec<String> {
     notes.chain(sessions).collect()
 }
 
-/// The last `n` tool calls recorded, newest first, each saying which of its notes are archived.
-pub fn last(dirs: &Dirs, n: usize) -> anyhow::Result<Vec<Value>> {
+/// The last `n` tool calls recorded of those `reader` may read, newest first, each saying which of
+/// its notes are archived.
+pub fn last(dirs: &Dirs, n: usize, reader: &Asker) -> anyhow::Result<Vec<Value>> {
     let path = dirs.data.join(TRACES);
     // Opening would make the file.
     if !path.exists() {
@@ -196,6 +207,11 @@ pub fn last(dirs: &Dirs, n: usize) -> anyhow::Result<Vec<Value>> {
         // One call to a run; a run cut short before it holds none.
         for span in spans {
             let request = span.request.unwrap_or_default();
+            let word = |key: &str| request["by"][key].as_str();
+            let by = activity::asked(word("tier"), word("provider"), word("person"));
+            if !readable(by.as_ref(), reader) {
+                continue;
+            }
             let response = span.response.unwrap_or_default();
             let notes: Vec<&str> = span
                 .sources

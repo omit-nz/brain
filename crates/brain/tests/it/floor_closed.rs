@@ -592,3 +592,260 @@ fn a_gap_with_no_asker_is_rechecked_as_the_person() {
     let gaps: Value = serde_json::from_slice(&gaps.stdout).unwrap();
     assert_eq!(gaps["filled_last_30_days"], 1, "{gaps}");
 }
+
+/// What `brain <args>` prints with no terminal, where it must succeed.
+fn shell(h: &Home, args: &[&str]) -> String {
+    let out = piped(h, args);
+    assert!(out.status.success(), "{args:?}: {}", said(&out));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// What `brain <args>` prints for the person at a terminal, where it must succeed.
+fn owner(h: &Home, args: &[&str]) -> String {
+    let out = person(h, args, "");
+    assert!(out.status.success(), "{args:?}: {}", said(&out));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// A question, a miss and calls name folders and clients: a caller below the person reads how many
+/// and not one word of them.
+#[test]
+fn a_caller_below_reads_counts_of_gaps_misses_and_calls_and_no_word_of_them() {
+    let h = firm();
+    let mut m = unplaced(&h);
+    owner(&h, &["search", "llamawidget"]);
+    m.text("search_my_brain", json!({"query": "zebrafinch"}));
+    let (reply, err) = m.text(
+        "report_miss",
+        json!({"kind": "missing", "query": "quokkaclientquery", "expected": "the fee",
+               "truth": "monthly", "source": "retainers/fees.md"}),
+    );
+    assert!(!err, "{reply}");
+    assert_eq!(
+        shell(&h, &["gaps"]),
+        "1 open; 0 filled in the last 30 days\n"
+    );
+    let gaps: Value = serde_json::from_str(&shell(&h, &["gaps", "--json"])).unwrap();
+    assert_eq!(gaps, json!({"open": 1, "filled_last_30_days": 0}));
+    assert_eq!(shell(&h, &["misses"]), "1 miss reported\n");
+    let misses: Value = serde_json::from_str(&shell(&h, &["misses", "--json"])).unwrap();
+    assert_eq!(misses, json!({"misses": 1}));
+    assert_eq!(
+        shell(&h, &["misses", "cases"]),
+        "1 miss reported; the cases hold what was asked, which is for the person at a terminal\n"
+    );
+    assert_eq!(
+        shell(&h, &["calls"]),
+        "report_miss: 1\nroom_list: 1\nsearch_my_brain: 1\n"
+    );
+    let calls: Value = serde_json::from_str(&shell(&h, &["calls", "--json"])).unwrap();
+    assert_eq!(
+        calls,
+        json!({"calls": {"report_miss": 1, "room_list": 1, "search_my_brain": 1}})
+    );
+    // The person reads the words.
+    let gaps = owner(&h, &["gaps"]);
+    assert!(
+        gaps.contains("zebrafinch") && gaps.contains("llamawidget"),
+        "{gaps}"
+    );
+    let misses = owner(&h, &["misses"]);
+    assert!(misses.contains("quokkaclientquery"), "{misses}");
+    let calls = owner(&h, &["calls"]);
+    assert!(calls.contains("zebrafinch"), "{calls}");
+    // Who made a call is how it is filtered, and no part of what is listed.
+    let calls: Value = serde_json::from_str(&owner(&h, &["calls", "--json"])).unwrap();
+    assert_eq!(calls[0].get("by"), None, "{calls}");
+    assert_eq!(calls[0]["tool"], "report_miss", "{calls}");
+}
+
+/// A call from before askers were kept was the person's to read.
+#[test]
+fn a_call_with_no_asker_is_the_persons_alone() {
+    let mut h = firm();
+    h.floors = false;
+    let mut before = unplaced(&h);
+    before.text("search_my_brain", json!({"query": "zebrafinch"}));
+    drop(before);
+    h.floors = true;
+    assert_eq!(shell(&h, &["calls"]), "no calls recorded\n");
+    assert!(owner(&h, &["calls"]).contains("zebrafinch"));
+}
+
+/// `status` names no shared folder, window failure, count or guarded name a caller below may not
+/// read.
+#[test]
+fn status_names_nothing_under_a_floor_to_a_caller_below_it() {
+    let h = firm();
+    let config = h.home.path().join("config");
+    configure(&h, "[guards]\nrequire_in = [\"../retainers-gone\"]");
+    fs::write(
+        config.join("rooms-guard.toml"),
+        "guarded = [\"retainers-room\"]\nnames_lists = ['retainers-names.txt']\n",
+    )
+    .unwrap();
+    // Shared and then floored: the grant stands in the record.
+    h.share(Some("retainers"));
+    brain_index::store::Store::open(&h.home.path().join("data"))
+        .unwrap()
+        .set_meta("share.result", "failed: retainers is gone")
+        .unwrap();
+    fs::write(h.home.path().join("data/import-ledger.json"), "not json").unwrap();
+    for args in [&["status"][..], &["status", "--json"]] {
+        let below = shell(&h, args);
+        assert!(!below.contains("retainers"), "{args:?}: {below}");
+        assert!(!below.contains("ledger"), "{args:?}: {below}");
+        let all = owner(&h, args);
+        assert!(all.contains("retainers"), "{args:?}: {all}");
+    }
+    let below = shell(&h, &["status"]);
+    assert!(
+        below.contains("the last window did not work; `brain status` at your terminal says why"),
+        "{below}"
+    );
+    let below: Value = serde_json::from_str(&shell(&h, &["status", "--json"])).unwrap();
+    assert_eq!(below["behind_source"], Value::Null, "{below}");
+    assert_eq!(below["memories_archived"], Value::Null, "{below}");
+    assert_eq!(below["shared_folder"], Value::Null, "{below}");
+    let all = owner(&h, &["status"]);
+    assert!(all.contains("shared folder: retainers"), "{all}");
+    assert!(
+        all.contains("retainers is gone") && all.contains("ledger"),
+        "{all}"
+    );
+    // `share` says the same of the last window before it asks anything.
+    let below = said(&piped(&h, &["share", "suppliers"]));
+    assert!(
+        below.contains("did not work;") && !below.contains("retainers"),
+        "{below}"
+    );
+}
+
+/// What `share` answers over MCP starts with the last window's failure, which may name a folder.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_share_tool_says_no_name_from_the_last_window_to_a_caller_below() {
+    let h = firm();
+    brain_index::store::Store::open(&h.home.path().join("data"))
+        .unwrap()
+        .set_meta("share.result", "failed: retainers is gone")
+        .unwrap();
+    let _daemon = brain_platform::fs::Lock::acquire(
+        &h.home
+            .path()
+            .join("data")
+            .join(brain_index::files::DAEMON_LOCK),
+    )
+    .unwrap();
+    let mut m = unplaced(&h);
+    let (reply, err) = m.text("share", json!({"folder": "suppliers"}));
+    assert!(!err, "{reply}");
+    assert!(
+        reply.contains("did not work;") && !reply.contains("retainers"),
+        "{reply}"
+    );
+}
+
+/// `show` of a path under a floor answers as `show` of one that holds nothing, however the path
+/// is spelled.
+#[test]
+fn show_of_a_path_under_a_floor_answers_as_a_missing_one() {
+    let h = firm();
+    h.put("suppliers/straße/rates.md", "quokkarate\n");
+    h.run(&["index"]);
+    set(&h, "suppliers/straße");
+    let asked = |path: &str| {
+        let out = piped(&h, &["show", path]);
+        assert!(!out.status.success(), "{path}");
+        said(&out).replace(path, "PATH")
+    };
+    let missing = asked("retainers/none.md");
+    for path in [
+        "retainers/fees.md",
+        "retainers",
+        // A disk that folds more than brain's comparison does, as APFS folds `ß` to `ss`.
+        "suppliers/STRASSE/rates.md",
+        "suppliers/../retainers/fees.md",
+    ] {
+        assert_eq!(asked(path), missing, "{path}");
+    }
+    assert_eq!(
+        shell(&h, &["show", "suppliers/roses.md"]).lines().last(),
+        Some("Mondays.")
+    );
+    assert!(owner(&h, &["show", "retainers/fees.md"]).contains("Paid monthly."));
+    assert!(owner(&h, &["show", "suppliers/straße/rates.md"]).contains("quokkarate"));
+}
+
+#[test]
+fn the_inbox_shows_and_moves_nothing_under_a_floor_for_a_caller_below_it() {
+    let h = firm();
+    h.put("0-inbox/clients/draft.md", "quokkadraft\n");
+    h.put("0-inbox/idea.md", "peonyidea\n");
+    h.put("0-inbox/other.md", "peonyother\n");
+    h.run(&["index"]);
+    set(&h, "0-inbox/clients");
+    let listed = shell(&h, &["inbox"]);
+    assert!(
+        listed.contains("idea.md") && !listed.contains("draft.md"),
+        "{listed}"
+    );
+    assert!(owner(&h, &["inbox"]).contains("draft.md"));
+    let asked = |verb: &str, target: &str| {
+        let mut args = vec!["inbox", verb, target];
+        if verb == "keep" {
+            args.extend(["--to", "fleeting"]);
+        }
+        let out = piped(&h, &args);
+        assert!(!out.status.success(), "{args:?}");
+        said(&out).replace(target, "TARGET")
+    };
+    for verb in ["keep", "skip"] {
+        assert_eq!(
+            asked(verb, "0-inbox/clients/draft.md"),
+            asked(verb, "0-inbox/none.md")
+        );
+    }
+    // Nor is an open note moved into a floored folder, whatever is there by that name.
+    h.put("1-fleeting/kept.md", "a retainer\n");
+    set(&h, "1-fleeting");
+    let fresh = asked("keep", "0-inbox/idea.md");
+    h.put("1-fleeting/idea.md", "the same name\n");
+    assert_eq!(asked("keep", "0-inbox/idea.md"), fresh);
+    assert!(h.vault.path().join("0-inbox/idea.md").is_file());
+    h.put("_archive/kept.md", "a retainer\n");
+    set(&h, "_archive");
+    asked("skip", "0-inbox/idea.md");
+    assert!(h.vault.path().join("0-inbox/idea.md").is_file());
+    // The person moves it, and a caller moves what lands in the open.
+    assert!(owner(&h, &["inbox", "skip", "0-inbox/idea.md"]).contains("archived"));
+    let moved = shell(
+        &h,
+        &["inbox", "keep", "0-inbox/other.md", "--to", "permanent"],
+    );
+    assert_eq!(moved, "kept: 3-permanent/other.md\n");
+}
+
+#[test]
+fn the_tutorial_counts_and_names_nothing_under_a_floor_for_a_caller_below_it() {
+    let h = firm();
+    h.put("0-inbox/clients/draft.md", "quokkadraft\n");
+    h.run(&["index"]);
+    let mut m = unplaced(&h);
+    let (open, _) = m.text("tutorial", json!({"step": 4}));
+    assert!(open.contains("In the inbox: 1."), "{open}");
+    set(&h, "0-inbox/clients");
+    let (floored, _) = m.text("tutorial", json!({"step": 4}));
+    assert!(floored.contains("In the inbox: 0."), "{floored}");
+    // With every note under a floor and a writer at work, a caller below is not told brain is
+    // still reading them.
+    fs::remove_file(h.vault.path().join("suppliers/roses.md")).unwrap();
+    h.run(&["index"]);
+    let _writing =
+        brain_platform::fs::Lock::acquire(&h.home.path().join("data/writer.lock")).unwrap();
+    let (none, _) = m.text("tutorial", json!({"step": 1}));
+    assert!(none.contains("holds no notes yet"), "{none}");
+    h.put("suppliers/new.md", "Tuesdays.\n");
+    let (reading, _) = m.text("tutorial", json!({"step": 1}));
+    assert!(reading.contains("still reading"), "{reading}");
+}
