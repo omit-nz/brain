@@ -97,11 +97,6 @@ fn running_on(tool: &str) -> Option<PathBuf> {
     }
 }
 
-/// `config` as a seat is kept and found by: one spelling for every way of writing the folder.
-pub fn seat_key(config: &Path) -> String {
-    normalise(config).unwrap_or_else(|| config.display().to_string())
-}
-
 /// Who `id` is, for a process that carries it. No id at a terminal is the person; with no id and
 /// no terminal, or an id the store does not hold live, or one presented from another seat's config
 /// folder, it is no one in particular.
@@ -340,9 +335,8 @@ pub fn revoke_seat(dirs: &Dirs, config: &Path) -> anyhow::Result<()> {
         Err(e) if e.is::<Updating>() => return Ok(()),
         Err(e) => return Err(e),
     };
-    let config = seat_key(config);
     for row in store.callers()? {
-        if !row.revoked && row.config_dir.as_deref() == Some(config.as_str()) {
+        if !row.revoked && row.sits_on(config) {
             store.revoke_caller(&row.id)?;
             crate::plugin::unstage(dirs, &row.id);
         }

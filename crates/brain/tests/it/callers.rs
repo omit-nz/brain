@@ -1335,20 +1335,44 @@ fn refresh_still_brings_the_shared_folder_an_earlier_release_wrote_up_to_date() 
     assert!(!hooks.contains("--caller"), "{hooks}");
 }
 
-/// A config folder is one seat however its path is spelled, so a trailing slash still finds the
-/// seat to lower, and leaves no second live row behind it.
+/// A config folder is one seat however its path is spelled: another case and a trailing slash
+/// still find the seat to keep or to lower, and leave no second live row behind them.
 #[test]
-fn a_config_folder_spelled_with_a_slash_is_the_same_seat() {
+fn a_config_folder_spelled_another_way_is_the_same_seat() {
     let h = firm();
     let config = config_folder("seat-slash");
     let before = seat(&h, "commercial", config.path());
-    let slashed = PathBuf::from(format!("{}/", config.path().display()));
-    let (_, after) = reconnect(&h, &slashed, &["--tier", "consumer"], "");
+    let spelled = PathBuf::from(format!("{}/", other_case(config.path()).display()));
+    let (kept, _) = reconnect(&h, &spelled, &[], "");
+    assert!(kept.contains(KEPT), "{kept}");
+    assert_eq!(live(&h).len(), 1, "{:?}", live(&h));
+    let (_, after) = reconnect(&h, config.path(), &["--tier", "consumer"], "");
     let now = live(&h);
     assert_eq!(now.len(), 1, "{now:?}");
     assert!(now[0].starts_with(&digest(&after)), "{now:?}");
     let mut old = seated(&h, &before, config.path());
     assert!(!search(&mut old, RETAINER).contains("retainers"));
+}
+
+/// `folder` with its last part in capitals: the same folder to brain, and to most disks.
+fn other_case(folder: &Path) -> PathBuf {
+    let name = folder.file_name().unwrap().to_str().unwrap();
+    folder.with_file_name(name.to_uppercase())
+}
+
+/// `brain callers` names a folder as the person wrote it: the form seats are compared by is not a
+/// path they would know.
+#[test]
+fn brain_callers_names_a_config_folder_as_it_was_written() {
+    let h = firm();
+    let config = config_folder("Seat-Team");
+    let written = config.path().display().to_string();
+    seat(&h, "commercial", Path::new(&format!("{written}/")));
+    let now = live(&h);
+    assert!(
+        now[0].contains(&format!("config {written}  sessions")),
+        "{now:?}"
+    );
 }
 
 /// The folder an id is presented from is the tool's, whatever provider the person named for its
@@ -1422,15 +1446,23 @@ fn taking_brain_out_of_codex_or_gemini_revokes_the_seat_it_pinned() {
     let h = firm();
     let home = tempfile::tempdir().unwrap();
     let codex_home = config_folder("seat-codex-out");
+    // Codex is connected by one spelling of its folder and taken out by another.
+    let connected = other_case(codex_home.path());
+    fs::create_dir_all(&connected).unwrap();
     for tool in ["codex", "gemini"] {
         let stub = stub(tool);
         let run = |more: &[&str]| {
+            let folder = if more.is_empty() {
+                connected.as_path()
+            } else {
+                codex_home.path()
+            };
             let out = h
                 .command()
                 .env("PATH", stub.path())
                 .env("HOME", home.path())
                 .env("USERPROFILE", home.path())
-                .env("CODEX_HOME", codex_home.path())
+                .env("CODEX_HOME", folder)
                 .args(["connect", tool])
                 .args(more)
                 .stdin(Stdio::null())

@@ -164,23 +164,15 @@ CREATE TABLE callers (
     sessions_root TEXT,
     created TEXT NOT NULL,
     revoked INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1))
-);
+, tool TEXT NOT NULL DEFAULT '');
 CREATE TABLE stamps (
     key TEXT PRIMARY KEY,
     kind TEXT NOT NULL CHECK (kind IN ('note', 'path')),
     tier TEXT NOT NULL CHECK (tier IN ('consumer', 'commercial', 'owner'))
 );
-CREATE TABLE watch_tokens (
-    hash TEXT PRIMARY KEY,
-    caller TEXT,
-    room TEXT NOT NULL,
-    reader TEXT NOT NULL,
-    expires INTEGER NOT NULL
-);
 INSERT INTO floors_accepted VALUES('f1','commercial','["anthropic"]',NULL);
 INSERT INTO floor_paths VALUES('0194f000-0000-7000-8000-000000000001','f1','retainers');
 INSERT INTO floor_seen VALUES('0194f000-0000-7000-8000-000000000001','retainers',x'00','f1','commercial','["anthropic"]',NULL);
-INSERT INTO callers VALUES('00112233445566778899aabbccddeeff','anthropic','commercial',NULL,NULL,NULL,'2026-12-17T00:00:00Z',0);
+INSERT INTO callers VALUES('00112233445566778899aabbccddeeff','anthropic','commercial',NULL,NULL,NULL,'2026-12-17T00:00:00Z',0,'claude-code');
 INSERT INTO stamps VALUES('notes/derived.md','path','commercial');
-INSERT INTO watch_tokens VALUES('5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8','00112233445566778899aabbccddeeff','matter-x','ana',1798000000);
 COMMIT;
