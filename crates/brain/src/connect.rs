@@ -566,8 +566,9 @@ fn remove_codex_hooks() -> anyhow::Result<()> {
 }
 
 /// Whether `found` runs brain's `hook` for the same point as `ours`, brain being a program named
-/// `brain` (or `brain.exe`) wherever it was installed. With `callers` (floors on) it is the same
-/// point whichever caller either carries: a connect again replaces the entry of an earlier one.
+/// `brain` (or `brain.exe`) wherever it was installed. With `callers` it is the same point
+/// whichever caller either carries: a connect with floors on replaces the entry of an earlier one,
+/// and a remove takes it either way.
 fn is_brains(found: &str, ours: &str, callers: bool) -> bool {
     let split = |c: &str| -> Option<(String, String)> {
         let c = c.trim();
