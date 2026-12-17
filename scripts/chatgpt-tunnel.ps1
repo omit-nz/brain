@@ -23,32 +23,39 @@ function Find-Program($Names, $Missing) {
 
 # tunnel-client splits the command the way a Unix shell does, where a bare backslash is dropped.
 function Get-McpCommand($Brain) {
-    ([regex]::Replace($Brain, '[\\\s''"]', '\$0')) + ' mcp --door other'
+    ([regex]::Replace($Brain, '[\\\s'']', '\$0')) + ' mcp --door other'
 }
 
+# A new list of one rule, so nothing anyone else was granted stays.
 function Lock-File($File) {
-    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    & "$env:SystemRoot\System32\icacls.exe" $File /inheritance:r /grant:r "*${me}:F" | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "could not make $File readable by you only" }
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl = New-Object Security.AccessControl.FileSecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($me, 'FullControl', 'Allow')))
+    Set-Acl -LiteralPath $File -AclObject $acl
 }
 
-# The file is locked while it is still empty, so the key is never in a file others can read.
+# A saved key is read before it is used, since a key saved by hand may be a stray paste or in
+# UTF-16. The file is then made again, locked while still empty, so the key is never in a file
+# others can read.
 function Save-Key($File) {
-    if ((Test-Path -LiteralPath $File) -and (Get-Item -LiteralPath $File -Force).Length) {
-        Lock-File $File
+    $good = '^sk-[A-Za-z0-9_-]{20,}\z'
+    $key = if (Test-Path -LiteralPath $File) { [IO.File]::ReadAllText($File).Trim() }
+    if ($key -cmatch $good) {
         Write-Host "Using the key saved in $File. Delete that file to enter another."
-        return
+    } else {
+        Write-Host 'Copy your API key, right click in this window to paste it, then press return. It shows as stars.'
+        $secure = Read-Host -AsSecureString 'API key'
+        $key = (New-Object Net.NetworkCredential('', $secure)).Password.Trim()
+        if ($key -cnotmatch $good) {
+            throw 'that was not an API key, so nothing was saved. Copy the key again and right click to paste it.'
+        }
     }
-    Write-Host "Copy your API key, right click in this window to paste it, then press return. Nothing shows."
-    $secure = Read-Host -AsSecureString 'API key'
-    $key = (New-Object Net.NetworkCredential('', $secure)).Password.Trim()
-    if ($key -notmatch '^sk-[A-Za-z0-9_-]{20,}\z') {
-        throw 'that was not an API key, so nothing was saved. Copy the key again and right click to paste it.'
-    }
-    New-Item -ItemType File -Path $File -Force | Out-Null
+    if (Test-Path -LiteralPath $File) { Remove-Item -LiteralPath $File -Force }
+    New-Item -ItemType File -Path $File | Out-Null
     Lock-File $File
     [IO.File]::WriteAllText($File, $key)
-    Write-Host "Saved the key in $File, which only you can read."
+    Write-Host "The key is in $File, which only you can read."
 }
 
 function Start-Tunnel($Id, $Client) {
