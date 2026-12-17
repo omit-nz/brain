@@ -230,12 +230,6 @@ pub fn tick(data: &Path, vault: &Vault, config: &Config, now: Timestamp) -> anyh
     let rooms = Rooms::person(vault, data);
     // Every stamp read once a tick, however many asks look and slips post.
     let readers = asks::Readers::load(&rooms)?;
-    // The floors a slip is held to; an index no writer has made records none.
-    let floors = match Index::open(data) {
-        Ok(index) => Some(index),
-        Err(e) if e.is::<Updating>() => None,
-        Err(e) => return Err(e),
-    };
     let kept = || activity.shown();
     let (due, shown) = due(&rooms, &readers, &config.me, now, since, kept)?;
     activity.keep_shown(&shown, now - WINDOW)?;
@@ -266,21 +260,20 @@ pub fn tick(data: &Path, vault: &Vault, config: &Config, now: Timestamp) -> anyh
         due.iter()
             .any(|d| d.kind == UNSHOWN && d.ask == s.ask && d.owes == s.owes)
     };
+    // Nothing is quoted with no floor, stamp or tag to hold it to: while the index is being made
+    // or brought up to date, the slips are kept and a later tick posts them.
+    let index = match Index::open(data) {
+        Ok(index) => index,
+        Err(e) if e.is::<Updating>() => return Ok(0),
+        Err(e) => return Err(e),
+    };
     let mut posted = 0;
     for slip in activity.unposted_slips()?.into_iter().filter(still) {
         // The cap is on what is posted: one that fails takes no other's place.
         if posted == MOST_POSTED {
             break;
         }
-        match post(
-            &rooms,
-            &readers,
-            config,
-            &activity,
-            now,
-            &slip,
-            floors.as_ref(),
-        ) {
+        match post(&rooms, &readers, config, &activity, now, &slip, &index) {
             // Held back, it is not posted: the next tick looks again, in case a floor moved.
             Ok(Posted::Held) => {}
             Ok(posted_now) => {
@@ -314,7 +307,7 @@ fn post(
     activity: &Activity,
     now: Timestamp,
     slip: &Slip,
-    floors: Option<&Index>,
+    index: &Index,
 ) -> anyhow::Result<Posted> {
     let (vault, data) = (rooms.vault, rooms.data);
     let key = Some((slip.ask.clone(), slip.owes.clone()));
@@ -340,27 +333,23 @@ fn post(
     // A slip names the asker, the addressee and the room and quotes the title, so it is written
     // only where no one reads who could not read the post, by its folder or by its stamp: nowhere
     // else, and nothing in its place. It carries the post's stamp, as a copy does.
-    let mut hold = None;
-    if let Some(index) = floors {
-        // A post no model may read is quoted into no room.
-        if index.no_ai_at(&slip.rel)? {
-            return Ok(Posted::Held);
-        }
-        let stamp = index.stamp_at(&slip.rel)?;
-        let mut held = index.floor_of(&slip.rel)?;
-        if let Some(tier) = stamp {
-            let floor = Floor {
-                tier: Some(tier),
-                ..Floor::default()
-            };
-            held = strictest(&held, &floor);
-        }
-        let there = rooms.floor(&to)?;
-        if !no_lower(&there, &held) {
-            return Ok(Posted::Held);
-        }
-        hold = stamp.map(|tier| Hold::at(data, tier)).transpose()?;
+    // A post no model may read is quoted into no room.
+    if index.no_ai_at(&slip.rel)? {
+        return Ok(Posted::Held);
     }
+    let stamp = index.stamp_at(&slip.rel)?;
+    let mut held = index.floor_of(&slip.rel)?;
+    if let Some(tier) = stamp {
+        let floor = Floor {
+            tier: Some(tier),
+            ..Floor::default()
+        };
+        held = strictest(&held, &floor);
+    }
+    if !no_lower(&rooms.floor(&to)?, &held) {
+        return Ok(Posted::Held);
+    }
+    let hold = stamp.map(|tier| Hold::at(data, tier)).transpose()?;
     activity.mark_slip_posting(slip.id, Some(&to))?;
     let text = format!(
         "Unread ask: {} asked {} in {} at {}, and {} has not seen it yet. {}. Post: {}",
@@ -609,8 +598,10 @@ mod tests {
 
     fn home() -> (tempfile::TempDir, tempfile::TempDir, Vault) {
         let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        crate::usage::make(data.path());
         let vault = Vault::open(dir.path()).unwrap();
+        // An index, as the daemon has made one before its first tick.
+        brain_index::upgrade::ready(data.path(), &vault, ts("2026-12-06T04:00:00Z")).unwrap();
+        crate::usage::make(data.path());
         (dir, data, vault)
     }
 
@@ -1058,6 +1049,23 @@ mod tests {
         // One stamp, read by the prune and once by the tick.
         assert_eq!(stamps(data.path()), 1);
         assert_eq!(asks::STAMP_READS.with(|n| n.get()), 2);
+    }
+
+    /// The daemon's tick can meet an index being made again, with no floor, stamp or tag to
+    /// hold a quote to.
+    #[test]
+    fn a_tick_posts_nothing_while_the_index_is_being_made() {
+        let (dir, data, vault) = two_asks();
+        let config = Config::new(dir.path().to_path_buf(), "me".into());
+        tick(data.path(), &vault, &config, ts("2026-12-06T04:52:36Z")).unwrap();
+        let cache = Path::new(brain_index::files::CACHE);
+        let away = Path::new("cache.away");
+        rename_within(data.path(), cache, away).unwrap();
+        let now = ts("2026-12-06T07:24:36Z");
+        assert_eq!(tick(data.path(), &vault, &config, now).unwrap(), 0);
+        // What was due is kept, and the next tick with an index posts it.
+        rename_within(data.path(), away, cache).unwrap();
+        assert_eq!(tick(data.path(), &vault, &config, now).unwrap(), 2);
     }
 
     #[test]
