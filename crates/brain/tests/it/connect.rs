@@ -1524,6 +1524,8 @@ fn connect_codex_remove_names_a_linked_hooks_file_or_folder() {
     assert!(!out.status.success());
     let linked = format!("{} is a link", codex.join("hooks.json").display());
     assert!(stderr(&out).contains(&linked), "{}", stderr(&out));
+    // Not the refusal of the write itself, which names the link too.
+    assert!(stderr(&out).contains("by hand"), "{}", stderr(&out));
     fs::remove_file(codex.join("hooks.json")).unwrap();
     fs::rename(&real, codex.join("hooks.json")).unwrap();
     let dotfiles = home.path().join("dotfiles");
