@@ -16,6 +16,10 @@ function Fetch($Url, $Out) {
     Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Out
 }
 
+function Get-Size($Url) {
+    [long]@((Invoke-WebRequest -UseBasicParsing -Method Head -Uri $Url).Headers['Content-Length'])[0]
+}
+
 # A version goes into URLs and file names, so it is checked before anything is fetched.
 function Get-Version($Version) {
     $Version = "$Version" -replace '^v', ''
@@ -33,8 +37,13 @@ function Install-Brain([string]$Version) {
     New-Item -ItemType Directory -Path $work | Out-Null
     $stage = $null
     try {
+        # The size only tells the person how long to wait, so an install goes on without it.
+        $size = try { Get-Size "$base/$name" } catch { 0 }
+        $mb = if ($size) { " ($([math]::Ceiling($size / 1MB)) MB)" }
+        Write-Host "Downloading brain $Version$mb. This can take a few minutes..."
         Fetch "$base/$name" "$work\$name"
         Fetch "$base/SHA256SUMS" "$work\SHA256SUMS"
+        Write-Host "Checking the download..."
         $lines = @(Get-Content "$work\SHA256SUMS" | Where-Object { ($_.Trim() -split '\s+', 2)[1] -in @($name, "*$name") })
         if ($lines.Count -eq 0) { throw "SHA256SUMS does not list $name" }
         if ($lines.Count -gt 1) { throw "SHA256SUMS lists $name more than once" }
@@ -56,6 +65,7 @@ function Install-Brain([string]$Version) {
         $dest = (& "$new\brain.exe" install-dir | Out-String).Trim()
         if ($LASTEXITCODE -ne 0 -or -not $dest) { throw "the brain in $name did not say where to install" }
         $parent = Split-Path $dest
+        Write-Host "Installing into $dest..."
         New-Item -ItemType Directory -Force -Path $parent | Out-Null
         $stage = Join-Path $parent (".brain-new-" + [guid]::NewGuid())
         New-Item -ItemType Directory -Path $stage | Out-Null
@@ -82,7 +92,7 @@ function Install-Brain([string]$Version) {
         Add-UserPath $dest
         & "$dest\brain.exe" --version
         if ($LASTEXITCODE -ne 0) { throw "the installed brain does not run" }
-        Write-Host "Open a new PowerShell window to use brain."
+        Write-Host "brain $Version is installed. Open a new PowerShell window to use it."
     } finally {
         Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
         if ($stage) { Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue }
