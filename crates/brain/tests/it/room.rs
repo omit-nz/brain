@@ -558,17 +558,32 @@ fn one_unreadable_room_is_named_and_the_rest_listed() {
     room(&h, T, &["post", "b", "--room", "ops"]);
     let ops = h.vault.path().join("rooms/ops");
     fs::set_permissions(&ops, fs::Permissions::from_mode(0o000)).unwrap();
-    let out = h.brain().args(["room", "list"]).output().unwrap();
+    let list = |terminal: &str| {
+        let mut c = h.brain();
+        if !terminal.is_empty() {
+            c.env("BRAIN_TEST_TERMINAL", terminal);
+        }
+        c.args(["room", "list"]).output().unwrap()
+    };
+    let (person, tool) = (list("1"), list(""));
     fs::set_permissions(&ops, fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let out = String::from_utf8(out.stdout).unwrap();
+    let said = |out: std::process::Output| {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let out = said(person);
     let lines: Vec<&str> = out.lines().collect();
     assert!(lines[0].starts_with("ops  unreadable: "), "{out}");
     assert_eq!(lines[1], "squads  1 post  newest 2026-11-26T08:00:00Z");
+    // A folder brain cannot read may hold any floor, so a tool is not told of it.
+    assert_eq!(
+        said(tool).trim(),
+        "squads  1 post  newest 2026-11-26T08:00:00Z"
+    );
 }
 
 /// The seen set file for the one reader the test used.
