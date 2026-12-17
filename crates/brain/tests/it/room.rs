@@ -1314,10 +1314,40 @@ fn a_copy_carries_the_session_of_the_post_it_copies() {
         &["post", "--room", "lane-bo", "--as", "bo [c4e2a9]", ASK],
     );
     assert!(out.status.success(), "{out:?}");
+    // Both are written by the one call, so the copy cannot take another session than its
+    // original's; the test pins that they agree and that neither goes unstamped.
+    let stamp = format!("\nsession: {SESSION}\n");
+    let original = read(&h, &format!("rooms/lane-bo/{}", in_room(&h, "lane-bo")[0]));
+    assert!(original.contains(&stamp), "{original}");
     let copy = &in_room(&h, "lane-ana")[1];
     let text = read(&h, &format!("rooms/lane-ana/{copy}"));
     assert!(text.contains("copy_of: "), "{text}");
-    assert!(text.contains(&format!("\nsession: {SESSION}\n")), "{text}");
+    assert!(text.contains(&stamp), "{text}");
+}
+
+#[test]
+fn a_session_cannot_post_as_the_owner_through_mcp() {
+    let h = home();
+    let mut lane = super::mcp::Mcp::spawn(&h, &[("CLAUDE_CODE_SESSION_ID", SESSION)], &[]);
+    for args in [
+        serde_json::json!({"text": "hi"}),
+        serde_json::json!({"text": "hi", "author": "Riley"}),
+    ] {
+        let (text, err) = lane.text("room_post", args);
+        assert!(
+            err && text.contains("a session cannot post as riley"),
+            "{text}"
+        );
+    }
+    assert!(in_room(&h, "squads").is_empty());
+}
+
+#[test]
+fn a_name_with_a_zero_width_character_is_refused() {
+    let h = home();
+    let why = refused(&h, &["post", "hi", "--as", "ri\u{200b}ley"]);
+    assert!(why.contains("a name is 1 to 60 characters"), "{why}");
+    assert!(in_room(&h, "squads").is_empty());
 }
 
 #[test]

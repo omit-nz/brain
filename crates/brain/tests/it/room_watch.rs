@@ -133,11 +133,26 @@ fn a_post_signed_with_the_readers_name_from_another_session_wakes_it() {
         &["--as", "lead"],
         &[("CLAUDE_CODE_SESSION_ID", "aaaaaaaa-1")],
     );
-    post_in("aaaaaaaa-1", "from the reader itself");
-    post_in("bbbbbbbb-1", "from another session");
+    post_in("aaaaaaaa-1", "a post by the reader");
+    post_in("bbbbbbbb-1", "b post from another session");
     let line = w.next(BOUND).expect("the post never arrived");
-    assert!(line.contains(">from another session</post>"), "{line}");
+    assert!(
+        line.contains(">b post from another session</post>"),
+        "{line}"
+    );
     assert!(line.contains("session=\"bbbbbbbb\""), "{line}");
+}
+
+/// With no session on either side the name alone says whose post it is, as it did before posts
+/// were stamped.
+#[test]
+fn a_reader_with_no_session_skips_a_post_that_carries_its_name() {
+    let h = home();
+    let w = Watch::start(&h, &["--as", "lead"], &[]);
+    post(&h, "lead", "a post by the reader");
+    post(&h, "writer", "b post by someone else");
+    let line = w.next(BOUND).expect("the post never arrived");
+    assert!(line.contains(">b post by someone else</post>"), "{line}");
 }
 
 #[test]

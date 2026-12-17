@@ -83,11 +83,14 @@ pub fn check_room(name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A reader's or author's name: 1 to 60 characters on one line.
+/// A reader's or author's name: 1 to 60 characters on one line, with no control or zero-width
+/// character, which would make a name look like another.
 pub fn check_name(name: &str) -> anyhow::Result<()> {
     let n = name.chars().count();
     anyhow::ensure!(
-        (1..=60).contains(&n) && !name.chars().any(char::is_control),
+        (1..=60).contains(&n)
+            && !name.chars().any(|c| c.is_control()
+                || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}')),
         "a name is 1 to 60 characters on one line"
     );
     Ok(())
