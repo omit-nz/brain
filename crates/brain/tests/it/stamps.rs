@@ -10,6 +10,7 @@ use serde_json::json;
 
 use super::Home;
 use super::callers::{SUPPLIER, config_folder, firm, said, search, seat, typed};
+use super::daemon::until;
 use super::mcp::Mcp;
 use super::room_floor::{agy_prompt, follows, hold};
 use super::slips::slips_room;
@@ -841,4 +842,31 @@ fn a_commercial_save_in_the_memory_folder_is_stamped() {
         assert!(!search(&mut consumer, word).contains(path), "{path}");
         assert!(finds(&mut commercial, word, path), "{path}");
     }
+}
+
+#[test]
+fn a_lost_race_for_a_name_keeps_the_stamp() {
+    let t = seats();
+    let gate = t.h.home.path().join("gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let writing =
+        t.h.command()
+            .env("BRAIN_CALLER", &t.commercial)
+            .env("BRAIN_TEST_STAMPED_GATE", &gate)
+            .args(["add", "The second writer's words.", "--title", "Fee memo"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+    until("the stamped write", || waiting.exists(), String::new);
+    // It has stamped the name and not yet made the file: another writer of its kind, which found
+    // the stamp there, makes the file first.
+    t.h.put("0-inbox/fee-memo.md", "The first writer's words.\n");
+    fs::remove_file(&waiting).unwrap();
+    let out = writing.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    let names: Vec<_> = stamps(&t.h).into_iter().map(|(key, _, _)| key).collect();
+    assert_eq!(names, ["0-inbox/fee-memo-1.md", "0-inbox/fee-memo.md"]);
 }

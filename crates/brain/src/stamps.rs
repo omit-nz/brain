@@ -14,7 +14,7 @@ use brain_index::{Asker, Index};
 use brain_note::floor::Tier;
 use brain_note::rel_key;
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, create_new};
+use brain_platform::fs::{Privacy, create_new, wait_at_gate};
 
 /// The tier a write by `asker` is stamped with: none for a consumer, the person and a caller brain
 /// cannot place.
@@ -56,8 +56,8 @@ impl Hold {
 }
 
 /// `create_new`, for a file written for the caller `hold` is of: the stamp is taken first, and
-/// taken back when no file was made. A name that is already taken is `AlreadyExists` without a
-/// stamp, so the stamp of another file at that path is never raised.
+/// taken back when the write failed and left no file. A name seen to be taken is `AlreadyExists`
+/// without a stamp, so the stamp of another file at that path is never raised.
 pub fn create(
     hold: Option<&Hold>,
     root: &Path,
@@ -73,8 +73,15 @@ pub fn create(
     }
     let key = rel_key(rel);
     let made = intend(&hold.store, &key, hold.tier).map_err(io::Error::other)?;
+    // A test takes the name here, as another writer can.
+    wait_at_gate("BRAIN_TEST_STAMPED_GATE");
     let result = create_new(root, rel, bytes, privacy);
-    if result.is_err() && made {
+    // A name taken since the look holds another writer's file, which may be read as this stamp
+    // too: the stamp stays.
+    let failed = result
+        .as_ref()
+        .is_err_and(|e| e.kind() != io::ErrorKind::AlreadyExists);
+    if failed && made {
         hold.store.unstamp(&key).map_err(io::Error::other)?;
     }
     result
