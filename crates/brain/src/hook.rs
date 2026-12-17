@@ -19,7 +19,7 @@ use brain_reflex::{Env, Point, REGISTRY, Standing, TRACE_WAIT, fire, fire_said};
 use serde_json::{Value, json};
 
 use crate::brief;
-use crate::callers::{self, Asker};
+use crate::callers::{self, Asker, Sight};
 use crate::config::Config;
 use crate::daemon::test_ms;
 use crate::offer;
@@ -117,7 +117,9 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
             let point = Point::parse(w).expect("a point");
             within(w, format, move || antigravity(point, caller.as_deref()))
         }
-        (Format::Antigravity, Some("stop")) => within("stop", format, antigravity_stop),
+        (Format::Antigravity, Some("stop")) => {
+            within("stop", format, move || antigravity_stop(caller.as_deref()))
+        }
         (Format::Antigravity, Some("post-write")) => within("post-write", format, move || {
             let dirs = Dirs::resolve()?;
             let asker = asking(&dirs, caller.as_deref());
@@ -254,7 +256,7 @@ fn antigravity(point: Point, caller: Option<&str>) -> anyhow::Result<Said> {
 /// An Antigravity turn about to end: a post that came meanwhile in a room the conversation follows
 /// gives it another turn, once, since a turn that was itself a continuation, or ended for any
 /// other cause, is left to end.
-fn antigravity_stop() -> anyhow::Result<Said> {
+fn antigravity_stop(caller: Option<&str>) -> anyhow::Result<Said> {
     let dirs = Dirs::resolve()?;
     let payload: Value = serde_json::from_str(&payload()?).context("the payload is not JSON")?;
     let Some(config) = Config::find(&dirs)? else {
@@ -266,8 +268,13 @@ fn antigravity_stop() -> anyhow::Result<Said> {
     if !push::valid_session_id(id) {
         return Ok((None, None));
     }
-    // What a write put wrong and no step said is let go whatever ended the turn.
-    let left = Some(unlink(&dirs, id, post_write::staged_now(&dirs, id)));
+    // What a write put wrong and no step said is let go whatever ended the turn, but for what
+    // waits because brain cannot tell what is floored.
+    let files = match Sight::of(&dirs.data, &asking(&dirs, caller), &config.vault) {
+        Sight::Nothing => Vec::new(),
+        Sight::All | Sight::Index(_) => post_write::staged_now(&dirs, id),
+    };
+    let left = Some(unlink(&dirs, id, files));
     if !ends {
         return Ok((None, left));
     }

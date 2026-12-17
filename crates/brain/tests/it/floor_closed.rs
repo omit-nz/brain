@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::Home;
 use super::brief::Claude;
-use super::hook::{plugin_on, step};
+use super::hook::{plugin_on, step, stop};
 use super::mcp::Mcp;
 
 /// `brain args` as the person at a terminal, who types `typed`.
@@ -170,6 +170,30 @@ fn share_of_a_floored_name_that_is_no_folder_answers_as_a_missing_path() {
     let mut m = unplaced(&h);
     let apart = told_apart(&h, &mut m, "suppliers/prices", "suppliers/costs", &[""]);
     assert!(apart.is_empty(), "{}", apart.join("\n\n"));
+    // A spelling only the disk folds is judged before the file or the link there is told of.
+    folder(&h, "suppliers/straße");
+    set(&h, "suppliers/straße");
+    fs::remove_dir_all(h.vault.path().join("suppliers/straße")).unwrap();
+    h.put("suppliers/straße", "not a folder\n");
+    #[allow(unused_mut)]
+    let mut names = vec![("suppliers/STRASSE", "suppliers/GASSE")];
+    // Making a link needs a privilege on Windows.
+    #[cfg(unix)]
+    {
+        folder(&h, "suppliers/maß");
+        set(&h, "suppliers/maß");
+        fs::remove_dir_all(h.vault.path().join("suppliers/maß")).unwrap();
+        std::os::unix::fs::symlink(
+            h.vault.path().join("suppliers"),
+            h.vault.path().join("suppliers/maß"),
+        )
+        .unwrap();
+        names.push(("suppliers/MASS", "suppliers/GALT"));
+    }
+    for (folded, absent) in names {
+        let apart = told_apart(&h, &mut m, folded, absent, &[""]);
+        assert!(apart.is_empty(), "{}", apart.join("\n\n"));
+    }
 }
 
 /// A disk that folds more than brain's comparison does, as APFS folds `ß` to `ss`, answers for a
@@ -236,7 +260,8 @@ fn indexing(folders: &[&Path]) -> Home {
 #[test]
 fn status_names_a_memory_floor_that_is_not_the_one_accepted() {
     let claude = Claude::new();
-    let synced = claude.memory("-synced", "- [wombat](wombat.md): the merger\n");
+    // Named with a space, so the command for it is quoted on every platform.
+    let synced = claude.memory("-synced desk", "- [wombat](wombat.md): the merger\n");
     let h = indexing(&[&synced]);
     let path = synced.to_str().unwrap();
     assert_eq!(floors_said(&h, true), "");
@@ -250,7 +275,15 @@ fn status_names_a_memory_floor_that_is_not_the_one_accepted() {
         assert!(other.contains("not as you accepted them: 1;"), "{other}");
         assert!(!other.contains("-synced"), "{other}");
     };
-    told("is not one you accepted", "`brain floor accept ");
+    // cmd.exe reads only double quotes.
+    let typed = match cfg!(windows) {
+        true => format!("\"{path}\""),
+        false => format!("'{path}'"),
+    };
+    told(
+        "is not one you accepted",
+        &format!("`brain floor accept {typed}`"),
+    );
     let out = floored(&h, &["accept", path], path);
     assert!(out.status.success(), "{}", said(&out));
     assert_eq!(floors_said(&h, true), "");
@@ -384,6 +417,28 @@ fn a_finding_staged_before_an_update_is_said_after_it() {
     let after = antigravity(&h, "prompt", &step("conv-a", 1));
     assert!(after.contains("suppliers/memo.md"), "{after}");
     assert!(after.contains("suppliers/later.md"), "{after}");
+}
+
+/// A turn can end with brain still unable to say what is floored: what it held back then is not
+/// let go unsaid.
+#[test]
+fn a_finding_outlives_a_turn_that_ends_during_an_update() {
+    let h = firm();
+    configure(&h, "[guards]\ndashes = true");
+    plugin_on(&h);
+    let made = h
+        .home
+        .path()
+        .join("data")
+        .join(brain_index::files::BRAIN_MADE);
+    let aside = made.with_extension("aside");
+    written(&h, "suppliers/memo.md");
+    fs::rename(&made, &aside).unwrap();
+    assert_eq!(antigravity(&h, "prompt", &step("conv-a", 1)), "{}\n");
+    assert_eq!(antigravity(&h, "stop", &stop("conv-a", json!({}))), "{}\n");
+    fs::rename(&aside, &made).unwrap();
+    let after = antigravity(&h, "prompt", &step("conv-a", 1));
+    assert!(after.contains("suppliers/memo.md"), "{after}");
 }
 
 #[test]

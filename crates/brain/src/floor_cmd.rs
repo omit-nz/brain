@@ -22,6 +22,7 @@ use brain_platform::fs::{Privacy, is_folder, is_link, write_atomic};
 
 use crate::callers::{self, name};
 use crate::config::Config;
+use crate::mcp::quote;
 
 /// What the person asked of a floor.
 pub struct Set {
@@ -399,15 +400,28 @@ pub fn accept(
 }
 
 /// A folder as a word of a command a person may paste: quoted where a shell would read it as more
-/// than a name.
-fn word(folder: &str) -> String {
+/// than a name. cmd.exe passes single quotes through, so Windows gets double ones, but for a name
+/// PowerShell would expand or end inside them: that one keeps PowerShell's literal single quotes.
+fn word(folder: &str, windows: bool) -> String {
     let plain = folder
         .chars()
         .all(|c| c.is_alphanumeric() || "-_./".contains(c));
     if plain {
         folder.to_string()
+    } else if !windows {
+        quote(folder)
+    } else if folder.contains(['$', '`', '"', '\u{201C}', '\u{201D}', '\u{201E}']) {
+        // Doubled, as PowerShell takes a single quote, typographic ones included.
+        let doubled = |c| matches!(c, '\'' | '\u{2018}'..='\u{201B}');
+        let held: String = folder
+            .chars()
+            .flat_map(|c| std::iter::repeat_n(c, if doubled(c) { 2 } else { 1 }))
+            .collect();
+        format!("'{held}'")
     } else {
-        format!("'{}'", folder.replace('\'', r"'\''"))
+        // A backslash before the closing quote would make the quote part of the word.
+        let trailing = folder.len() - folder.trim_end_matches('\\').len();
+        format!("\"{folder}{}\"", "\\".repeat(trailing))
     }
 }
 
@@ -463,12 +477,13 @@ pub fn status_lines(
             drift.len()
         )]);
     }
+    let windows = std::env::consts::FAMILY == "windows";
     Ok(drift
         .into_iter()
         .map(|(folder, how, takes)| {
             // A folder's name is a tool's to choose, so it is never a line of its own.
             let folder = folder.replace(char::is_control, " ");
-            let (name, arg) = (label(&folder), word(label(&folder)));
+            let (name, arg) = (label(&folder), word(label(&folder), windows));
             let differs = format!("floor of {name} differs from the one you accepted");
             let unaccepted =
                 format!("floor of {name} is not one you accepted, so it reads as owner only");
@@ -492,4 +507,41 @@ pub fn status_lines(
             }
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::word;
+
+    #[test]
+    fn the_offered_memory_command_is_quoted_for_the_shell() {
+        for windows in [false, true] {
+            assert_eq!(
+                word("suppliers/memory-2", windows),
+                "suppliers/memory-2",
+                "{windows}"
+            );
+        }
+        // cmd.exe passes single quotes through, so Windows gets double ones.
+        for (folder, windows) in [
+            (
+                r"C:\Users\Riley Poe\memory",
+                r#""C:\Users\Riley Poe\memory""#,
+            ),
+            (r"C:\O'Brien & co\memory", r#""C:\O'Brien & co\memory""#),
+            // A backslash before the closing quote would make the quote part of the path.
+            (r"C:\memory\", r#""C:\memory\\""#),
+            // PowerShell expands these inside double quotes, so they keep the single ones.
+            (r"C:\a$(calc)\memory", r"'C:\a$(calc)\memory'"),
+            ("a`b", "'a`b'"),
+            ("a\u{201C};calc", "'a\u{201C};calc'"),
+            ("a\u{201D};calc", "'a\u{201D};calc'"),
+            ("a\u{201E};calc", "'a\u{201E};calc'"),
+            ("a\";calc", "'a\";calc'"),
+            ("o'$x\u{2019}", "'o''$x\u{2019}\u{2019}'"),
+        ] {
+            assert_eq!(word(folder, true), windows);
+        }
+        assert_eq!(word("o'brien & co", false), r"'o'\''brien & co'");
+    }
 }

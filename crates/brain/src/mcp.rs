@@ -373,7 +373,7 @@ fn undeleted(exe: PathBuf) -> PathBuf {
 }
 
 /// `text` as one word for a POSIX shell: in single quotes, each `'` closed, escaped and reopened.
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 

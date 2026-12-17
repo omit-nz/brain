@@ -2,6 +2,7 @@
 //! them in a window, and only their yes does.
 
 use brain_platform::fs::is_folder;
+use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 
@@ -105,29 +106,21 @@ fn resolve_seen(
         // Before the disk is asked about it, so nothing it could answer is told.
         seen(&spelled.join(name))?;
         let meta = fs::symlink_metadata(&next).with_context(not_a_folder)?;
+        let held = held_name(&at, name, &next);
+        // Again as the disk spells it, which may fold more than the floor's comparison does, and
+        // before anything of what is there is told.
+        if let Ok(Some(held)) = &held {
+            seen(&spelled.join(held))?;
+        }
         if is_link(&next) {
             bail!("{typed:?} is reached through a link, which brain never follows");
         }
         if !meta.is_dir() {
             bail!(not_a_folder());
         }
-        // A disk that folds case or normalizes names answers for a spelling it does not hold.
-        let mut entries = fs::read_dir(&at)?.filter_map(|e| Some(e.ok()?.file_name()));
-        let held = match entries.find(|held| held == name) {
-            Some(held) => held,
-            None => {
-                let wanted = file_id(&next)?.with_context(not_a_folder)?;
-                fs::read_dir(&at)?
-                    .filter_map(Result::ok)
-                    .find(|e| file_id(&e.path()).ok().flatten() == Some(wanted))
-                    .with_context(not_a_folder)?
-                    .file_name()
-            }
-        };
+        let held = held?.with_context(not_a_folder)?;
         spelled.push(&held);
         at.push(held);
-        // Again as the disk spells it, which may fold more than the floor's comparison does.
-        seen(&spelled)?;
     }
     // Both read a path as a note's, so the folder is asked about as the holder of one.
     let note = spelled.join("note.md");
@@ -138,6 +131,22 @@ fn resolve_seen(
         bail!("{typed:?} is where brain saves what your AI writes, which is never shared");
     }
     Ok(brain_note::rel_key(&spelled))
+}
+
+/// The name `at` holds `next` under: a disk that folds case or normalizes names answers for a
+/// spelling it does not hold, so `name` may not be it.
+fn held_name(at: &Path, name: &OsStr, next: &Path) -> io::Result<Option<OsString>> {
+    let mut names = fs::read_dir(at)?.filter_map(|e| Some(e.ok()?.file_name()));
+    if let Some(held) = names.find(|held| held == name) {
+        return Ok(Some(held));
+    }
+    let Some(wanted) = file_id(next)? else {
+        return Ok(None);
+    };
+    Ok(fs::read_dir(at)?
+        .filter_map(Result::ok)
+        .find(|e| file_id(&e.path()).ok().flatten() == Some(wanted))
+        .map(|e| e.file_name()))
 }
 
 /// The index, answering as `asker`, which says what is floored.
