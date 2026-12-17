@@ -6,11 +6,11 @@
 use std::path::Path;
 
 use anyhow::Context;
-use brain_note::floor::{self, FILE, Floor};
+use brain_note::floor::{self, Floor};
 use brain_note::norm::{normalise, spelled};
 use rusqlite::{OptionalExtension, params};
 
-use crate::floors::{File, floor_of, list, read_file};
+use crate::floors::{File, floor_of, floor_records, held_elsewhere, list, read_file, refuse_held};
 use crate::store::Store;
 
 /// The vault column of a record about a folder outside every vault.
@@ -22,20 +22,36 @@ fn key(folder: &Path) -> anyhow::Result<String> {
 }
 
 impl Store {
-    /// The person accepts the floor file in `folder`, outside the vault, as it stands: its id names
-    /// the record, which holds this floor from now on whatever becomes of the file.
-    pub fn accept_outside_floor(&self, folder: &Path) -> anyhow::Result<()> {
+    /// The floor accepted for `folder`, outside the vault, if any, whatever its file says now.
+    pub fn outside_record(&self, folder: &Path) -> anyhow::Result<Option<Floor>> {
+        let records = floor_records(&self.conn, OUTSIDE, &key(folder)?)?;
+        Ok(records.into_iter().reduce(|a, b| floor::strictest(&a, &b)))
+    }
+
+    /// The folders other than `folder`, outside the vault, that hold `floor`'s id at another floor.
+    pub fn outside_held_elsewhere(
+        &self,
+        folder: &Path,
+        floor: &Floor,
+    ) -> anyhow::Result<Vec<String>> {
+        held_elsewhere(&self.conn, OUTSIDE, &key(folder)?, floor)
+    }
+
+    /// Refuses a floor for `folder`, outside the vault, with no id or with another folder's.
+    pub fn refuse_outside_shared_id(&self, folder: &Path, floor: &Floor) -> anyhow::Result<()> {
+        refuse_held(floor, || self.outside_held_elsewhere(folder, floor))
+    }
+
+    /// The person accepts `shown`, the floor they were shown for `folder`, outside the vault: its
+    /// id names the record, which holds this floor from now on whatever becomes of the file, and
+    /// takes the place of what was accepted for `folder` before. The file counts as seen only if
+    /// it still asks for what was shown; otherwise the folder reads as owner only.
+    pub fn accept_outside_floor(&self, folder: &Path, shown: &Floor) -> anyhow::Result<()> {
         let key = key(folder)?;
-        let Some(File { hash, .. }) = read_file(folder) else {
-            anyhow::bail!("no floor file there");
-        };
-        let text = std::fs::read_to_string(folder.join(FILE)).context("no floor file there")?;
-        let parsed = floor::parse(&text)?;
-        let id = parsed
-            .id
-            .clone()
-            .context("the floor file holds no id; use brain floor set")?;
-        let tier = parsed.tier.context("the floor file holds no tier")?;
+        self.refuse_outside_shared_id(folder, shown)?;
+        let id = shown.id.as_deref().context("the floor holds no id")?;
+        let tier = shown.tier.context("the floor holds no tier")?;
+        let seen = read_file(folder).filter(|file| file.floor.as_ref() == Some(shown));
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO floors_accepted(id, tier, providers, people) VALUES (?1, ?2, ?3, ?4)
@@ -44,29 +60,37 @@ impl Store {
             params![
                 id,
                 tier.as_str(),
-                list(&parsed.providers),
-                list(&parsed.people)
+                list(&shown.providers),
+                list(&shown.people)
             ],
+        )?;
+        tx.execute(
+            "DELETE FROM floor_paths WHERE vault = ?1 AND folder = ?2 AND id != ?3",
+            params![OUTSIDE, key, id],
         )?;
         tx.execute(
             "INSERT OR IGNORE INTO floor_paths(vault, id, folder) VALUES (?1, ?2, ?3)",
             params![OUTSIDE, id, key],
         )?;
         tx.execute(
-            "INSERT INTO floor_seen(vault, folder, hash, id, tier, providers, people)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(vault, folder) DO UPDATE SET hash = excluded.hash, id = excluded.id,
-                 tier = excluded.tier, providers = excluded.providers, people = excluded.people",
-            params![
-                OUTSIDE,
-                key,
-                hash,
-                id,
-                tier.as_str(),
-                list(&parsed.providers),
-                list(&parsed.people)
-            ],
+            "DELETE FROM floor_seen WHERE vault = ?1 AND folder = ?2",
+            params![OUTSIDE, key],
         )?;
+        if let Some(File { hash, .. }) = seen {
+            tx.execute(
+                "INSERT INTO floor_seen(vault, folder, hash, id, tier, providers, people)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    OUTSIDE,
+                    key,
+                    hash,
+                    id,
+                    tier.as_str(),
+                    list(&shown.providers),
+                    list(&shown.people)
+                ],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }

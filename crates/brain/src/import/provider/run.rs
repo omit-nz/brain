@@ -143,7 +143,7 @@ pub fn run(
     // The floor is in place before the first note, so no note of the history is ever open.
     let folder = format!("ai-history/{}", provider.slug());
     let floor = if made.notes.is_empty() {
-        false
+        None
     } else {
         let wish = Set {
             tier: Tier::Consumer,
@@ -163,10 +163,10 @@ pub fn run(
         }
         None => println!("brain's daemon will index them"),
     }
-    if floor {
+    if let Some(written) = floor {
         // Stricter than the open folder it was, so it asks nothing of the person. Until it is
         // accepted the folder reads as the person's alone.
-        accepted(dirs, &config, &vault, &folder).with_context(|| {
+        accepted(dirs, &config, &vault, &folder, &written).with_context(|| {
             format!(
                 "the notes are written, but their floor is not accepted yet, so {folder} reads as yours alone until you run `brain floor accept {folder}`"
             )

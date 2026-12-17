@@ -98,8 +98,8 @@ fn hold_one(dirs: &Dirs, vault: &Vault, name: &str, wanted: &Floor) -> anyhow::R
     };
     // A floor file already there is the person's and is left as it is; only one brain wrote is
     // accepted here, never one a model may have.
-    if floor_cmd::give(vault, &rel, &wish)? {
-        floor_cmd::accepted(dirs, &config, vault, &rel)?;
+    if let Some(written) = floor_cmd::give(vault, &rel, &wish)? {
+        floor_cmd::accepted(dirs, &config, vault, &rel, &written)?;
     }
     let index = Index::open(&dirs.data)?;
     index.check(&config.vault)?;

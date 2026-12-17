@@ -2,7 +2,9 @@
 //! person named, fenced as data, traced, and purged with the notes they came from.
 
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
 
 use brain_reflex::{Env, Point, TRACES, decide};
@@ -651,6 +653,93 @@ fn deleting_or_loosening_the_floor_file_of_a_memory_index_does_not_open_it() {
     // Or writes a looser one: it reads as changed, which is the person's alone until accepted.
     fs::write(&file, text.replace("commercial", "consumer")).unwrap();
     assert!(!door.sees(&door.low) && !door.sees(&door.high));
+}
+
+/// Writes `tier` into the floor file of `folder`, under `id`.
+fn write_floor(folder: &Path, id: &str, tier: &str) {
+    let text = format!("id = \"{id}\"\nmin_tier = \"{tier}\"\n");
+    fs::write(folder.join(".brain-floor.toml"), text).unwrap();
+}
+
+/// The id in the floor file of `folder`.
+fn id_of(folder: &Path) -> String {
+    let text = fs::read_to_string(folder.join(".brain-floor.toml")).unwrap();
+    let table: toml::Table = text.parse().unwrap();
+    table["id"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn accepting_a_memory_floor_records_the_one_shown_not_one_written_while_answering() {
+    let (door, shut) = MemoryDoor::new();
+    write_floor(&shut, "m1", "commercial");
+    let mut child = door
+        .h
+        .command()
+        .env("BRAIN_TEST_TERMINAL", "1")
+        .args(["floor", "accept"])
+        .arg(&shut)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let asked = format!("yes {}", shut.display());
+    let mut stdout = child.stdout.take().unwrap();
+    let mut shown = Vec::new();
+    while !String::from_utf8_lossy(&shown).contains(&asked) {
+        let mut chunk = [0u8; 256];
+        let n = std::io::Read::read(&mut stdout, &mut chunk).unwrap();
+        assert!(n > 0, "{}", String::from_utf8_lossy(&shown));
+        shown.extend_from_slice(&chunk[..n]);
+    }
+    write_floor(&shut, "m1", "consumer");
+    let mut answer = child.stdin.take().unwrap();
+    answer.write_all(format!("{asked}\n").as_bytes()).unwrap();
+    drop(answer);
+    std::io::Read::read_to_end(&mut stdout, &mut shown).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(!door.sees(&door.low) && !door.sees(&door.high));
+}
+
+#[test]
+fn accepting_or_setting_a_copied_memory_floor_never_loosens_the_folder_it_came_from() {
+    let (door, shut) = MemoryDoor::new();
+    door.set_floor(&shut, "commercial");
+    let open = shut
+        .parent()
+        .unwrap()
+        .with_file_name("-open")
+        .join("memory");
+    write_floor(&open, &id_of(&shut), "consumer");
+    let mut accept = door.h.command();
+    accept.args(["floor", "accept"]).arg(&open);
+    let out = super::callers::typed(accept, &format!("yes {}\n", open.display()));
+    assert!(!out.status.success(), "{}", super::callers::said(&out));
+    // Refused before the person is asked, not after.
+    let asked = format!("yes {}", open.display());
+    assert!(
+        !super::callers::said(&out).contains(&asked),
+        "{}",
+        super::callers::said(&out)
+    );
+    // The copy nobody accepted is closed; the folder it came from is as it was.
+    let (low, high) = (door.started_by(&door.low), door.started_by(&door.high));
+    assert!(!low.contains("quokkaterms"), "{low}");
+    assert!(high.contains("quokkaterms"), "{high}");
+    // Setting it gives the copy a floor of its own.
+    door.set_floor(&open, "consumer");
+    assert_ne!(id_of(&open), id_of(&shut));
+    let low = door.started_by(&door.low);
+    assert!(!low.contains("quokkaterms"), "{low}");
+}
+
+#[test]
+fn a_memory_floor_set_again_after_its_file_was_lost_replaces_the_one_there() {
+    let (door, shut) = MemoryDoor::new();
+    door.set_floor(&shut, "commercial");
+    fs::remove_file(shut.join(".brain-floor.toml")).unwrap();
+    door.set_floor(&shut, "consumer");
+    assert!(door.sees(&door.low));
 }
 
 #[test]

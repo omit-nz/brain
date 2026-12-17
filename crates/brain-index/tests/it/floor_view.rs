@@ -6,7 +6,7 @@ use std::path::Path;
 use brain_index::{Asker, Index, Query, Scope};
 use brain_note::floor::{Caller, Tier};
 
-use super::Fixture;
+use super::{Fixture, accept};
 
 fn caller(tier: Tier, provider: &str) -> Caller {
     Caller {
@@ -49,7 +49,7 @@ fn firm() -> (Fixture, Index) {
     );
     let mut idx = f.index();
     f.pass(&mut idx);
-    idx.accept_floor(&f.vault(), "retainers").unwrap();
+    accept(&idx, &f.vault(), "retainers").unwrap();
     (f, idx)
 }
 
@@ -98,7 +98,7 @@ fn a_folder_spelled_another_way_is_still_floored() {
     );
     let mut idx = f.index();
     f.pass(&mut idx);
-    idx.accept_floor(&f.vault(), "Retainers").unwrap();
+    accept(&idx, &f.vault(), "Retainers").unwrap();
     idx.as_caller(Some(&caller(Tier::Consumer, "google")))
         .unwrap();
     assert_eq!(paths(&idx, "quokka", Scope::Mine), ["notes/open.md"]);
@@ -111,7 +111,7 @@ fn a_floor_at_the_vault_root_hides_every_note() {
     f.put(".brain-floor.toml", "id = \"r1\"\nmin_tier = \"owner\"\n");
     let mut idx = f.index();
     f.pass(&mut idx);
-    idx.accept_floor(&f.vault(), "").unwrap();
+    accept(&idx, &f.vault(), "").unwrap();
     idx.as_caller(Some(&caller(Tier::Commercial, "anthropic")))
         .unwrap();
     assert!(paths(&idx, "quokka", Scope::Mine).is_empty());
@@ -278,7 +278,7 @@ fn an_unread_folder_is_owner_only_whatever_a_pass_saw_in_it() {
     f.put(file, "id = \"f1\"\nmin_tier = \"commercial\"\n");
     let mut idx = f.index();
     f.pass(&mut idx);
-    idx.accept_floor(&f.vault(), "b/retainers").unwrap();
+    accept(&idx, &f.vault(), "b/retainers").unwrap();
     f.put(file, "id = \"f1\"\nmin_tier = \"owner\"\n");
     f.put("a/suppliers/.brain-floor.toml", "min_tier = \"owner\"\n");
     let commercial = caller(Tier::Commercial, "anthropic");
@@ -413,7 +413,7 @@ fn a_deleted_floored_note_is_not_told_to_a_consumer() {
     );
     let mut idx = f.index();
     f.pass(&mut idx);
-    idx.accept_floor(&f.vault(), "retainers").unwrap();
+    accept(&idx, &f.vault(), "retainers").unwrap();
     for rel in ["notes/open.md", "retainers/case.md"] {
         fs::remove_file(f.vault.path().join(rel)).unwrap();
     }
@@ -469,7 +469,7 @@ fn the_floor_of_a_path_is_the_strictest_of_its_folders() {
     );
     let mut idx = idx;
     f.pass(&mut idx);
-    idx.accept_floor(&f.vault(), "retainers/vip").unwrap();
+    accept(&idx, &f.vault(), "retainers/vip").unwrap();
     use brain_note::floor::Tier as T;
     assert_eq!(idx.floor_of("notes/open.md").unwrap().tier, None);
     assert_eq!(

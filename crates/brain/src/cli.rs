@@ -1990,8 +1990,8 @@ fn floor(dirs: &Dirs, action: FloorAction) -> anyhow::Result<()> {
         std::io::stdout(),
         std::io::stdin().lock(),
     );
-    for (tool, command) in connect::unpinned(dirs) {
-        println!("{tool} is unpinned: it reads only what is open; run `brain connect {command}`");
+    for line in connect::unpinned(dirs) {
+        println!("{}", terminal(&line));
     }
     match action {
         FloorAction::Set {
@@ -2317,8 +2317,9 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool, asker: &Asker) -> an
         said();
         return Ok(());
     }
+    let floors = floor_cmd::status_lines(&idx, asker.is_person())?;
     if as_json {
-        let v = json!({
+        let mut v = json!({
             "daemon": daemon,
             "shared_models": models,
             "runtime": runtime,
@@ -2346,6 +2347,10 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool, asker: &Asker) -> an
             "vault": config.vault,
             "version": version,
         });
+        // Only where there is something to say, so a brain with no floors answers as before.
+        if !floors.is_empty() {
+            v["floors"] = json!(floors);
+        }
         println!("{}", serde_json::to_string_pretty(&v)?);
         said();
         return Ok(());
@@ -2448,9 +2453,8 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool, asker: &Asker) -> an
                 .into(),
         );
     }
-    lines.extend(connect::unpinned(dirs).into_iter().map(|(tool, command)| {
-        format!("{tool} is unpinned: it reads only what is open; run `brain connect {command}`")
-    }));
+    lines.extend(floors);
+    lines.extend(connect::unpinned(dirs));
     lines.extend(aside_lines);
     if s.notes == 0 {
         lines.push("the index is empty; run `brain index`".into());
