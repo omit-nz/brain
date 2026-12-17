@@ -1326,7 +1326,8 @@ fn per_call_index_open_reads_no_note_and_writes_nothing() {
 }
 
 /// Overwrites the first page of every table and index but the two an open reads to know the
-/// file is current, so reading anything else fails.
+/// file is current and the ones it reads for the floors in force (the vault's row and the floors
+/// seen and accepted), so reading anything else fails.
 fn damage(db: &Path) {
     let c = rusqlite::Connection::open(db).unwrap();
     c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
@@ -1334,7 +1335,8 @@ fn damage(db: &Path) {
     let roots: Vec<i64> = c
         .prepare(
             "SELECT rootpage FROM sqlite_master
-             WHERE rootpage > 0 AND tbl_name NOT IN ('meta', 'schema_migrations')",
+             WHERE rootpage > 0 AND tbl_name NOT IN
+                 ('meta', 'schema_migrations', 'vaults', 'floor_seen', 'floor_paths', 'floors_accepted')",
         )
         .unwrap()
         .query_map([], |r| r.get(0))
@@ -3343,6 +3345,22 @@ fn an_upgraded_antigravity_server_is_started_with_the_antigravity_door() {
     install_stand_in(&bin, &v2, &[]);
     assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
     assert_eq!(read(&v2, "child.args"), "mcp --door antigravity --no-brief");
+}
+
+/// A newer brain is started as the caller that asked, so an update never turns a seat into no one.
+#[cfg(unix)]
+#[test]
+fn an_upgraded_server_is_started_with_the_callers_id() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let id = "5a".repeat(16);
+    let (mut m, bin) = installed_server(&h, &[], &["--caller", &id, "--as", "lane-a"]);
+    let v2 = h.home.path().join("v2");
+    install_stand_in(&bin, &v2, &[]);
+    assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
+    assert_eq!(
+        read(&v2, "child.args"),
+        format!("mcp --door other --caller {id} --as=lane-a")
+    );
 }
 
 #[cfg(unix)]

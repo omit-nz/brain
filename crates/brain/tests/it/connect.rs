@@ -28,7 +28,7 @@ fn script(path: &Path, body: &str) {
 }
 
 /// The install's `brain`, which here only writes its arguments to `argv` beside it.
-fn install(h: &Home) -> PathBuf {
+pub(super) fn install(h: &Home) -> PathBuf {
     let exe = h.home.path().join("data/bin/brain-current/brain");
     let argv = h.home.path().join("argv");
     script(&exe, &format!("echo \"$@\" > '{}'", argv.display()));
@@ -36,7 +36,7 @@ fn install(h: &Home) -> PathBuf {
 }
 
 /// A folder holding a stub of `program` that appends each call's arguments to `calls` beside it.
-fn stub(program: &str) -> tempfile::TempDir {
+pub(super) fn stub(program: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let calls = dir.path().join("calls");
     script(
@@ -101,8 +101,20 @@ fn connect_registers_the_installed_brain_for_claude_code() {
     );
 }
 
+/// The plugin `connect` staged: the shared folder of a brain not yet set up, else the one folder
+/// of the caller it pinned.
 fn plugin(h: &Home) -> PathBuf {
-    h.home.path().join("data/claude-plugin")
+    let root = h.home.path().join("data/claude-plugin");
+    if root.join(".claude-plugin").is_dir() {
+        return root;
+    }
+    let mut own: Vec<PathBuf> = fs::read_dir(&root)
+        .into_iter()
+        .flatten()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert!(own.len() <= 1, "{own:?}");
+    own.pop().unwrap_or(root)
 }
 
 fn json(path: PathBuf) -> serde_json::Value {
@@ -1606,8 +1618,19 @@ fn calls(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The Antigravity plugin `connect` staged, as `plugin` does for Claude Code's.
 fn staged(h: &Home) -> PathBuf {
-    h.home.path().join("data/agy-plugin/brain")
+    let root = h.home.path().join("data/agy-plugin");
+    if root.join("brain").is_dir() {
+        return root.join("brain");
+    }
+    let mut own: Vec<PathBuf> = fs::read_dir(&root)
+        .into_iter()
+        .flatten()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert!(own.len() <= 1, "{own:?}");
+    own.pop().unwrap_or(root).join("brain")
 }
 
 fn connect_agy(h: &Home, agy: &Path, more: &[&str]) -> std::process::Output {
@@ -1842,4 +1865,93 @@ fn a_confined_brain_never_sees_the_runners_codex_folder() {
         c.get_envs()
             .any(|(key, value)| key == "CODEX_HOME" && value.is_none())
     );
+}
+
+/// A connect to Codex and one to Antigravity on a set up brain pin a caller each: the registration
+/// and every hook carry it.
+#[test]
+fn codex_and_antigravity_carry_the_caller_they_were_pinned_as() {
+    let h = Home::new();
+    h.init();
+    let exe = install_antigravity_ready(&h);
+    // Codex: the registration, and the hooks Codex runs.
+    let tool = stub("codex");
+    let codex_home = tempfile::tempdir().unwrap();
+    let out = h
+        .brain()
+        .env("PATH", tool.path())
+        .env("CODEX_HOME", codex_home.path())
+        .args(["connect", "codex"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let said = fs::read_to_string(tool.path().join("calls")).unwrap();
+    let id = said
+        .split("--caller ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .unwrap()
+        .to_string();
+    assert_eq!(id.len(), 32, "{said}");
+    let hooks = fs::read_to_string(codex_home.path().join("hooks.json")).unwrap();
+    assert_eq!(
+        hooks
+            .matches(&format!("hook --door codex --caller {id}"))
+            .count(),
+        2,
+        "{hooks}"
+    );
+    // A connect again replaces both entries rather than adding a pair.
+    assert!(
+        h.brain()
+            .env("PATH", tool.path())
+            .env("CODEX_HOME", codex_home.path())
+            .args(["connect", "codex"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let again = fs::read_to_string(codex_home.path().join("hooks.json")).unwrap();
+    assert_eq!(again.matches("hook --door codex").count(), 2, "{again}");
+    assert!(!again.contains(&id), "{again}");
+    // Antigravity.
+    let dir = tempfile::tempdir().unwrap();
+    let agy = agy(dir.path(), "[]");
+    assert!(connect_agy(&h, &agy, &[]).status.success());
+    let call = calls(dir.path());
+    let add = call.iter().find(|l| l.starts_with("mcp add")).unwrap();
+    assert!(add.contains("mcp --door antigravity --caller "), "{add}");
+    let id = add.rsplit(' ').next().unwrap();
+    let hooks = json(staged(&h).join("hooks.json"));
+    let command = hooks["brain"]["PreInvocation"][0]["command"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        command,
+        format!(
+            "'{}' hook --door antigravity --caller {id} prompt",
+            exe.display()
+        )
+    );
+    // Both are pinned now, so neither is listed as unpinned.
+    assert!(!h.run(&["status"]).contains("unpinned"));
+}
+
+/// A refresh brings the Antigravity plugin a pinned connect staged up to date as the same caller.
+#[test]
+fn a_refresh_writes_a_pinned_antigravity_plugin_again_with_its_caller() {
+    let h = Home::new();
+    h.init();
+    let exe = install_antigravity_ready(&h);
+    let dir = tempfile::tempdir().unwrap();
+    let agy = agy(dir.path(), "[]");
+    assert!(connect_agy(&h, &agy, &[]).status.success());
+    let hooks = staged(&h).join("hooks.json");
+    let before = fs::read_to_string(&hooks).unwrap();
+    assert!(before.contains("--caller "), "{before}");
+    fs::write(&hooks, "{}").unwrap();
+    assert!(refresh(&h, &agy, "5000").status.success());
+    assert_eq!(fs::read_to_string(&hooks).unwrap(), before);
+    assert!(before.contains(&exe.display().to_string()));
 }

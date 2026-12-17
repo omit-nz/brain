@@ -1,0 +1,388 @@
+//! Who is calling. A tool is a caller from the day the person connects it: `brain connect` mints a
+//! random id into the store and bakes it into that tool's registration, hooks and listener. The id
+//! is a bearer handle, as strong as the wall round the tool's own files; brain reads the row afresh
+//! at each call, so a revoke holds on the next one. Raising trust (a tier above `consumer`, a
+//! floor) takes the person at a terminal, who types `yes` and the label of what they allow.
+
+use std::io::{BufRead, IsTerminal, Write};
+use std::path::Path;
+
+use anyhow::{Context, bail};
+use brain_index::Index;
+use brain_index::callers::{CallerRow, NewCaller};
+use brain_index::store::Store;
+use brain_note::floor::{Caller, Tier};
+use brain_note::norm::{normalise, within};
+use brain_platform::dirs::Dirs;
+use sha2::{Digest, Sha256};
+
+use crate::out::terminal as plain;
+use crate::sessions::DEFAULT_ROOTS;
+
+/// Who is asking, as a door sees it.
+pub enum Asker {
+    /// The person at a terminal, who reads everything.
+    Person,
+    /// A tool the person connected.
+    Tool(Caller),
+    /// No id, a revoked one or one brain never minted: meets only the open floor.
+    Unknown,
+}
+
+impl Asker {
+    /// Has `index` answer as this asker: the one call every door makes before it reads.
+    pub fn apply(&self, index: &Index) -> anyhow::Result<()> {
+        match self {
+            Asker::Person => Ok(()),
+            Asker::Tool(caller) => index.as_caller(Some(caller)),
+            Asker::Unknown => index.as_caller(None),
+        }
+    }
+}
+
+/// Whether a person is at this process's terminal: stdin and stdout both. A test types into a pipe
+/// in a debug build.
+pub fn at_terminal() -> bool {
+    let faked = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_TERMINAL").is_some();
+    faked || (std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
+}
+
+/// `id` as the first sixteen hex digits of its hash: what names a caller's staged folder and what
+/// `brain callers` shows, since the id itself is the handle.
+pub fn digest(id: &str) -> String {
+    Sha256::digest(id.as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The folder the tool this provider runs in was started from, where its environment says.
+fn seen_seat(provider: &str) -> Option<std::path::PathBuf> {
+    let var = match provider {
+        "anthropic" => "CLAUDE_CONFIG_DIR",
+        "openai" => "CODEX_HOME",
+        _ => return None,
+    };
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(Into::into)
+}
+
+/// Who `id` is, for a process that carries it. No id at a terminal is the person; with no id and
+/// no terminal, or an id the store does not hold live, or one presented from another seat's config
+/// folder, it is no one in particular.
+pub fn resolve(data: &Path, id: Option<&str>, terminal: bool) -> Asker {
+    let Some(id) = id.filter(|id| !id.is_empty()) else {
+        return if terminal {
+            Asker::Person
+        } else {
+            Asker::Unknown
+        };
+    };
+    let row = Store::open(data)
+        .and_then(|store| store.caller(id))
+        .ok()
+        .flatten();
+    judge(row, seen_seat)
+}
+
+/// `row` as a caller, unless it is revoked or presented from a config folder other than the one
+/// it was connected on, where `seen` can tell.
+fn judge(row: Option<CallerRow>, seen: impl Fn(&str) -> Option<std::path::PathBuf>) -> Asker {
+    let Some(row) = row.filter(|row| !row.revoked) else {
+        return Asker::Unknown;
+    };
+    if let (Some(recorded), Some(now)) = (&row.config_dir, seen(&row.provider)) {
+        let same = match (normalise(Path::new(recorded)), normalise(&now)) {
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        };
+        if !same {
+            return Asker::Unknown;
+        }
+    }
+    Asker::Tool(Caller {
+        tier: row.tier,
+        provider: row.provider,
+        person: row.person,
+    })
+}
+
+/// Says on stderr when `id`, the caller a staged hook or listener carries, names no one live
+/// (revoked, or never minted here): what it does reads as no one in particular. Silent with no id.
+pub fn say_if_unknown(data: &Path, id: Option<&str>, what: &str) {
+    let Some(id) = id.filter(|id| !id.is_empty()) else {
+        return;
+    };
+    if matches!(resolve(data, Some(id), false), Asker::Unknown) {
+        eprintln!(
+            "brain: the caller this {what} was staged with is not a caller brain knows, so it reads only what is open; run `brain connect` for this tool again"
+        );
+    }
+}
+
+/// A word a provider or a person can be named by: it ends up in floor files and folder names.
+pub fn name(what: &str, word: &str) -> anyhow::Result<()> {
+    let ok = (1..=64).contains(&word.len())
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    anyhow::ensure!(
+        ok,
+        "{what} {word:?} is not a word of letters, digits, `-`, `_` and `.` up to 64 long"
+    );
+    Ok(())
+}
+
+/// What the person is asked to allow, and how the prompt reads what they type back.
+pub fn confirm(
+    terminal: bool,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+    shows: &str,
+    label: &str,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        terminal,
+        "this changes who may read your notes, so it asks you at a terminal: run it yourself in one"
+    );
+    writeln!(out, "{}", plain(shows))?;
+    write!(
+        out,
+        "Type `yes {label}` to allow it; anything else cancels: "
+    )?;
+    out.flush()?;
+    let mut line = String::new();
+    if input.read_line(&mut line).context("reading the answer")? == 0 {
+        bail!("no answer, so nothing was changed");
+    }
+    anyhow::ensure!(
+        line.trim() == format!("yes {label}"),
+        "not confirmed, so nothing was changed"
+    );
+    Ok(())
+}
+
+/// The three folders every tool's sessions are read from by default, under `home`.
+fn default_roots(home: &Path) -> Vec<String> {
+    DEFAULT_ROOTS
+        .iter()
+        .filter_map(|rel| normalise(&home.join(rel)))
+        .collect()
+}
+
+/// A seat above `consumer` keeps its words out of the places a consumer tool reads: it is connected
+/// with a session root of its own, or `none` when it keeps none, and never on a default one.
+/// `tool_sessions` is where the tool itself keeps sessions, which is the default root for a tool
+/// run in its home.
+pub fn check_sessions(
+    tier: Tier,
+    sessions: Option<&str>,
+    tool_sessions: Option<&Path>,
+    home: &Path,
+) -> anyhow::Result<()> {
+    if tier == Tier::Consumer {
+        return Ok(());
+    }
+    let Some(sessions) = sessions else {
+        bail!(
+            "a seat above consumer is connected with a session root of its own: add --sessions <folder>, or --sessions none when it keeps none"
+        );
+    };
+    if sessions == "none" {
+        return Ok(());
+    }
+    let defaults = default_roots(home);
+    let root = normalise(Path::new(sessions))
+        .with_context(|| format!("--sessions {sessions}: not a folder brain can compare"))?;
+    for default in &defaults {
+        anyhow::ensure!(
+            !within(&root, default) && !within(default, &root),
+            "--sessions {sessions} is one of the default places every tool's sessions are read from; give the seat a root of its own"
+        );
+    }
+    if let Some(own) = tool_sessions.and_then(normalise) {
+        anyhow::ensure!(
+            !defaults.contains(&own),
+            "this tool keeps its sessions in {own}, one of the default places every tool's sessions are read from; connect it on a config folder of its own"
+        );
+    }
+    Ok(())
+}
+
+/// Mints a caller into `store` and returns its id, with the ids it replaced: a connect on a
+/// config folder again is the same seat.
+pub fn mint(
+    store: &Store,
+    new: &NewCaller<'_>,
+    now: &str,
+) -> anyhow::Result<(String, Vec<String>)> {
+    name("provider", new.provider)?;
+    if let Some(person) = new.person {
+        name("person", person)?;
+    }
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no randomness for an id: {e}"))?;
+    let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let replaced = store.mint_caller(&id, new, now)?;
+    Ok((id, replaced))
+}
+
+/// `brain callers`: every caller, by digest, never by id.
+pub fn list(dirs: &Dirs) -> anyhow::Result<String> {
+    let store = Store::open(&dirs.data)?;
+    let rows = store.callers()?;
+    if rows.is_empty() {
+        return Ok("no tool is connected as a caller".into());
+    }
+    let lines: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            format!(
+                "{}  {}  {}  person {}  config {}  sessions {}  {}{}",
+                digest(&r.id),
+                r.provider,
+                r.tier.as_str(),
+                r.person.as_deref().unwrap_or("any"),
+                r.config_dir.as_deref().unwrap_or("-"),
+                r.sessions_root.as_deref().unwrap_or("-"),
+                r.created.get(..10).unwrap_or(&r.created),
+                if r.revoked { "  revoked" } else { "" },
+            )
+        })
+        .collect();
+    Ok(lines.join("\n"))
+}
+
+/// `brain callers revoke <digest>`: the caller whose digest starts with `which`. Lowering trust
+/// asks nothing.
+pub fn revoke(dirs: &Dirs, which: &str) -> anyhow::Result<String> {
+    anyhow::ensure!(
+        which.len() >= 6,
+        "name a caller by at least six digits of its digest"
+    );
+    let store = Store::open(&dirs.data)?;
+    let found: Vec<CallerRow> = store
+        .callers()?
+        .into_iter()
+        .filter(|r| digest(&r.id).starts_with(which))
+        .collect();
+    match found.as_slice() {
+        [] => bail!("no caller has a digest starting {which}; `brain callers` lists them"),
+        [row] if row.revoked => Ok(format!("{} was revoked already", digest(&row.id))),
+        [row] => {
+            store.revoke_caller(&row.id)?;
+            Ok(format!(
+                "revoked {}; its hooks and listener are no one's from the next call",
+                digest(&row.id)
+            ))
+        }
+        _ => bail!("more than one caller starts {which}; give more of the digest"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn row(config: Option<&str>, revoked: bool) -> CallerRow {
+        CallerRow {
+            id: "x".into(),
+            provider: "anthropic".into(),
+            tier: Tier::Commercial,
+            person: None,
+            config_dir: config.map(String::from),
+            sessions_root: None,
+            created: "2026-12-17T00:00:00Z".into(),
+            revoked,
+        }
+    }
+
+    #[test]
+    fn a_revoked_or_missing_row_is_no_one() {
+        assert!(matches!(judge(None, |_| None), Asker::Unknown));
+        assert!(matches!(
+            judge(Some(row(None, true)), |_| None),
+            Asker::Unknown
+        ));
+        assert!(matches!(
+            judge(Some(row(None, false)), |_| None),
+            Asker::Tool(_)
+        ));
+    }
+
+    #[test]
+    fn a_config_folder_that_is_not_the_recorded_one_is_refused_where_it_can_be_seen() {
+        let at = |seen: Option<&str>| {
+            judge(Some(row(Some("/seats/a"), false)), |_| {
+                seen.map(PathBuf::from)
+            })
+        };
+        assert!(matches!(at(Some("/seats/a")), Asker::Tool(_)));
+        assert!(matches!(at(Some("/seats/b")), Asker::Unknown));
+        // Where the tool says nothing of its folder, brain cannot tell.
+        assert!(matches!(at(None), Asker::Tool(_)));
+    }
+
+    #[test]
+    fn the_prompt_takes_yes_and_the_label_together_and_only_at_a_terminal() {
+        let ask = |terminal: bool, typed: &str| {
+            confirm(
+                terminal,
+                &mut Cursor::new(typed),
+                &mut Vec::new(),
+                "shows",
+                "retainers",
+            )
+        };
+        assert!(ask(true, "yes retainers\n").is_ok());
+        assert!(ask(true, "  yes retainers  \n").is_ok());
+        for wrong in [
+            "yes\n",
+            "y\n",
+            "yes retainer\n",
+            "YES retainers\n",
+            "yes  retainers x\n",
+            "",
+        ] {
+            assert!(ask(true, wrong).is_err(), "{wrong:?}");
+        }
+        assert!(ask(false, "yes retainers\n").is_err());
+    }
+
+    #[test]
+    fn a_seat_above_consumer_needs_its_own_session_root() {
+        let home = Path::new("/home/riley");
+        let own = Path::new("/home/riley/.claude-team/projects");
+        let check = |tier, sessions, tool| check_sessions(tier, sessions, tool, home);
+        assert!(check(Tier::Consumer, None, None).is_ok());
+        assert!(check(Tier::Commercial, None, None).is_err());
+        assert!(check(Tier::Commercial, Some("none"), None).is_ok());
+        assert!(check(Tier::Commercial, Some("/work/seat"), Some(own)).is_ok());
+        for default in [
+            "/home/riley/.claude/projects",
+            "/home/riley/.codex/sessions",
+        ] {
+            assert!(
+                check(Tier::Commercial, Some(default), None).is_err(),
+                "{default}"
+            );
+            assert!(check(Tier::Owner, Some("/work/seat"), Some(Path::new(default))).is_err());
+        }
+        // A folder holding a default root takes it in too.
+        assert!(check(Tier::Commercial, Some("/home/riley/.claude"), None).is_err());
+    }
+
+    #[test]
+    fn a_name_is_a_plain_word() {
+        assert!(name("provider", "anthropic").is_ok());
+        assert!(name("person", "a-name_2.b").is_ok());
+        for bad in ["", "a b", "a/b", "\"x", &"x".repeat(65)] {
+            assert!(name("provider", bad).is_err(), "{bad:?}");
+        }
+    }
+}

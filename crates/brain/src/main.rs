@@ -1,6 +1,7 @@
 //! `brain`: exit 0 when it worked, 1 on an error, 2 on a usage mistake.
 
 mod asks;
+mod callers;
 mod calls;
 mod capture;
 mod cli;
@@ -10,6 +11,7 @@ mod config;
 mod connect;
 mod daemon;
 mod extension;
+mod floor_cmd;
 mod gaps;
 mod held_watch;
 mod hook;

@@ -8,12 +8,110 @@ use std::process::{Command, ExitStatus, Stdio};
 
 use anyhow::Context;
 use brain::update;
+use brain_index::callers::NewCaller;
+use brain_index::store::{Store, Updating};
+use brain_note::floor::Tier;
+use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, create_dir_private, is_folder, is_link, write_atomic};
 use brain_platform::{process, service};
 
+use crate::callers;
 use crate::config::Config;
 use crate::plugin;
+
+/// What the person said of the seat they are connecting: the tool is a caller of this kind from
+/// then on, whatever it or its model says of itself.
+pub struct Seat {
+    /// The account's provider; the tool's own when not given.
+    pub provider: Option<String>,
+    pub tier: Tier,
+    pub person: Option<String>,
+    /// The folder the seat's sessions are kept in, or `none`.
+    pub sessions: Option<String>,
+}
+
+impl Default for Seat {
+    fn default() -> Seat {
+        Seat {
+            provider: None,
+            tier: Tier::Consumer,
+            person: None,
+            sessions: None,
+        }
+    }
+}
+
+/// Where a tool keeps itself, which the id it is given is tied to.
+struct Tool {
+    provider: &'static str,
+    config: Option<PathBuf>,
+    /// Where it keeps its sessions.
+    sessions: Option<PathBuf>,
+}
+
+fn home_folder() -> anyhow::Result<PathBuf> {
+    std::env::home_dir().context("this computer names no home folder")
+}
+
+/// Pins the seat as a caller and returns its id. A connect before brain is set up has no store to
+/// mint into: the tool is registered as no one in particular, and that is said. Above `consumer`
+/// there is nothing to fall back to, so it is refused.
+fn pin(dirs: &Dirs, tool: &Tool, seat: &Seat, how: &str) -> anyhow::Result<Option<String>> {
+    let provider = seat.provider.as_deref().unwrap_or(tool.provider);
+    callers::name("provider", provider)?;
+    let home = home_folder()?;
+    callers::check_sessions(
+        seat.tier,
+        seat.sessions.as_deref(),
+        tool.sessions.as_deref(),
+        &home,
+    )?;
+    let store = match Store::open(&dirs.data) {
+        Ok(store) => store,
+        Err(e) if e.is::<Updating>() && seat.tier == Tier::Consumer => {
+            eprintln!(
+                "brain is not set up yet, so this tool is not pinned to a caller and reads only what is open; run `{how}` again once it is."
+            );
+            return Ok(None);
+        }
+        Err(e) if e.is::<Updating>() => {
+            anyhow::bail!("brain is not set up yet; set it up, then connect this tool again")
+        }
+        Err(e) => return Err(e),
+    };
+    let config = tool.config.as_ref().map(|c| c.display().to_string());
+    let new = NewCaller {
+        provider,
+        tier: seat.tier,
+        person: seat.person.as_deref(),
+        config_dir: config.as_deref(),
+        sessions_root: seat.sessions.as_deref(),
+    };
+    if seat.tier > Tier::Consumer {
+        let shows = format!(
+            "Connecting {how} as a caller that may read what is floored at {tier} and below.\nProvider: {provider}\nTier:     {tier}\nPerson:   {person}\nConfig:   {config}\nSessions: {sessions}",
+            tier = seat.tier.as_str(),
+            person = seat.person.as_deref().unwrap_or("any"),
+            config = config.as_deref().unwrap_or("-"),
+            sessions = seat.sessions.as_deref().unwrap_or("-"),
+        );
+        let label = format!("{provider}/{}", seat.tier.as_str());
+        callers::confirm(
+            callers::at_terminal(),
+            &mut std::io::stdin().lock(),
+            &mut std::io::stdout(),
+            &shows,
+            &label,
+        )?;
+    }
+    let now = SystemClock.now().to_string();
+    let (id, replaced) = callers::mint(&store, &new, &now)?;
+    for old in replaced {
+        plugin::unstage(dirs, &old);
+    }
+    Ok(Some(id))
+}
 
 /// The installed brain, which every door runs, so an update reaches every door at once.
 pub fn installed(dirs: &Dirs) -> anyhow::Result<PathBuf> {
@@ -28,11 +126,28 @@ pub fn installed(dirs: &Dirs) -> anyhow::Result<PathBuf> {
 }
 
 /// `brain connect claude-code`: `claude mcp add` at user scope, and the plugin.
-pub fn claude_code(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Result<()> {
+pub fn claude_code(
+    dirs: &Dirs,
+    name: Option<&str>,
+    indexes: &[PathBuf],
+    seat: &Seat,
+) -> anyhow::Result<()> {
     let exe = prepare(dirs, name, indexes)?;
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|c| !c.is_empty())
+        .map_or_else(
+            || home_folder().map(|h| h.join(".claude")),
+            |c| Ok(c.into()),
+        )?;
+    let tool = Tool {
+        provider: "anthropic",
+        sessions: Some(config.join("projects")),
+        config: Some(config),
+    };
+    let caller = pin(dirs, &tool, seat, "brain connect claude-code")?;
     let status = register("claude", &["--scope", "user"], |add| {
         add.args(["brain", "--"]).arg(&exe);
-        serve(add, "claude-code", name);
+        serve(add, "claude-code", name, caller.as_deref());
     })
     .context("running claude; is Claude Code installed and on your PATH?")?;
     // The remove above has already run, so a brain connected before is gone too.
@@ -40,7 +155,7 @@ pub fn claude_code(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyh
         status.success(),
         "claude mcp add failed ({status}); brain is not connected to Claude Code now, so run brain connect claude-code again"
     );
-    hooks(dirs, &exe).context(
+    hooks(dirs, &exe, caller.as_deref()).context(
         "Claude Code can search your brain, but the hooks are not connected; run brain connect claude-code again",
     )?;
     println!("Claude Code can now search your brain; start a new session.");
@@ -50,15 +165,27 @@ pub fn claude_code(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyh
 /// `brain connect codex`: the MCP server, brain's block in Codex's AGENTS.md and brain's two hooks
 /// in its `hooks.json`. Until the person trusts the hooks in `/hooks`, Codex skips them, so the
 /// first call of the server is still given what a session starts with.
-pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Result<()> {
+pub fn codex(
+    dirs: &Dirs,
+    name: Option<&str>,
+    indexes: &[PathBuf],
+    seat: &Seat,
+) -> anyhow::Result<()> {
     let exe = prepare(dirs, name, indexes)?;
+    let home = crate::codex_agents::home()?;
+    let tool = Tool {
+        provider: "openai",
+        sessions: Some(home.join("sessions")),
+        config: Some(home),
+    };
+    let caller = pin(dirs, &tool, seat, "brain connect codex")?;
     let status = register("codex", &[], |add| {
         add.arg("brain");
         for place in places() {
             add.args(["--env", &place]);
         }
         add.arg("--").arg(&exe);
-        serve(add, "other", name);
+        serve(add, "other", name, caller.as_deref());
     })
     .context("running codex; is Codex installed and on your PATH?")?;
     anyhow::ensure!(
@@ -69,7 +196,7 @@ pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Re
     let instructions = crate::codex_agents::connect().context(
         "Codex can search your brain, but its instructions are not added; once the cause that follows is put right, run brain connect codex again",
     );
-    let hooks = codex_hooks(&exe).context(
+    let hooks = codex_hooks(&exe, caller.as_deref()).context(
         "Codex can search your brain, but the hooks are not connected; once the cause that follows is put right, run brain connect codex again",
     );
     match (instructions, hooks) {
@@ -87,13 +214,14 @@ pub fn codex(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Re
 /// Brain's hooks in `$CODEX_HOME/hooks.json`, the rest of the file as it was. Codex has no command
 /// to add one, and skips a hook until the person trusts it in `/hooks`. A file brain cannot read
 /// as Codex's hooks is left alone, and said.
-fn codex_hooks(exe: &Path) -> anyhow::Result<()> {
+fn codex_hooks(exe: &Path, caller: Option<&str>) -> anyhow::Result<()> {
     let command = |point: &str| -> anyhow::Result<String> {
         let path = plugin::quotable(exe)?;
         Ok(hook_command(
             path,
             point,
             std::env::consts::FAMILY == "windows",
+            caller,
         ))
     };
     let (start, prompt) = (command("session-start")?, command("prompt")?);
@@ -137,11 +265,14 @@ fn codex_hooks(exe: &Path) -> anyhow::Result<()> {
 /// The command Codex runs for one point. On Windows Codex runs it in PowerShell, where a quoted
 /// path alone is a string and runs nothing, so the call operator goes first, and single quotes
 /// keep PowerShell from expanding a `$` or backtick in the path.
-fn hook_command(path: &str, point: &str, windows: bool) -> String {
+fn hook_command(path: &str, point: &str, windows: bool, caller: Option<&str>) -> String {
+    let caller = caller
+        .map(|id| format!(" --caller {id}"))
+        .unwrap_or_default();
     if windows {
-        format!("& '{path}' hook --door codex {point}")
+        format!("& '{path}' hook --door codex{caller} {point}")
     } else {
-        format!("'{path}' hook --door codex {point} || true")
+        format!("'{path}' hook --door codex{caller} {point} || true")
     }
 }
 
@@ -192,15 +323,16 @@ fn merge_codex_hooks(existing: Option<&str>, start: &str, prompt: &str) -> Optio
 }
 
 /// Whether `found` runs brain's `hook` for the same point as `ours`, brain being a program named
-/// `brain` (or `brain.exe`) wherever it was installed.
+/// `brain` (or `brain.exe`) wherever it was installed, and whichever caller either carries: a
+/// connect again replaces the entry of an earlier one.
 fn is_brains(found: &str, ours: &str) -> bool {
-    fn split(c: &str) -> Option<(&str, &str)> {
+    fn split(c: &str) -> Option<(&str, String)> {
         let c = c.trim();
         c.strip_suffix("|| true")
             .unwrap_or(c)
             .trim_end()
             .rsplit_once(" hook ")
-            .map(|(program, point)| (program.trim_end_matches(['\'', '"']), point))
+            .map(|(program, point)| (program.trim_end_matches(['\'', '"']), uncalled(point)))
     }
     match (split(found), split(ours)) {
         (Some((program, a)), Some((_, b))) if a == b => {
@@ -213,16 +345,79 @@ fn is_brains(found: &str, ours: &str) -> bool {
     }
 }
 
+/// The tools connected before callers existed, which still run with no caller and so read only
+/// what is open, each with the command that pins it.
+pub fn unpinned(dirs: &Dirs) -> Vec<(&'static str, &'static str)> {
+    let mut found = Vec::new();
+    if plugin::legacy_written(dirs) {
+        found.push(("Claude Code", "claude-code"));
+    }
+    if plugin::legacy_written_antigravity(dirs) {
+        found.push(("Antigravity", "antigravity"));
+    }
+    if codex_unpinned() {
+        found.push(("Codex", "codex"));
+    }
+    found
+}
+
+/// Whether Codex's `hooks.json` holds a brain hook that carries no caller.
+fn codex_unpinned() -> bool {
+    let Ok(home) = crate::codex_agents::home() else {
+        return false;
+    };
+    let Ok(text) = std::fs::read_to_string(home.join("hooks.json")) else {
+        return false;
+    };
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
+    else {
+        return false;
+    };
+    root["hooks"]
+        .as_object()
+        .into_iter()
+        .flat_map(|events| events.values())
+        .flat_map(|list| list.as_array().into_iter().flatten())
+        .flat_map(|entry| entry["hooks"].as_array().into_iter().flatten())
+        .filter_map(|hook| hook["command"].as_str())
+        .any(|c| c.contains(" hook --door codex") && !c.contains("--caller"))
+}
+
+/// `point` without a `--caller <id>`.
+fn uncalled(point: &str) -> String {
+    let mut words = point.split_whitespace();
+    let mut kept = Vec::new();
+    while let Some(word) = words.next() {
+        if word == "--caller" {
+            words.next();
+        } else {
+            kept.push(word);
+        }
+    }
+    kept.join(" ")
+}
+
 /// `brain connect gemini`: as for Codex, in `gemini mcp add`'s own shape. Its scope is the
 /// project unless said, its `-e` goes before the name, and it takes no `--`.
-pub fn gemini(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Result<()> {
+pub fn gemini(
+    dirs: &Dirs,
+    name: Option<&str>,
+    indexes: &[PathBuf],
+    seat: &Seat,
+) -> anyhow::Result<()> {
     let exe = prepare(dirs, name, indexes)?;
+    let tool = Tool {
+        provider: "google",
+        config: Some(home_folder()?.join(".gemini")),
+        sessions: None,
+    };
+    let caller = pin(dirs, &tool, seat, "brain connect gemini")?;
     let status = register("gemini", &["--scope", "user"], |add| {
         for place in places() {
             add.args(["-e", &place]);
         }
         add.arg("brain").arg(&exe);
-        serve(add, "other", name);
+        serve(add, "other", name, caller.as_deref());
     })
     .context("running gemini; is Gemini CLI installed and on your PATH?")?;
     anyhow::ensure!(
@@ -235,7 +430,12 @@ pub fn gemini(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::R
 
 /// `brain connect antigravity`: the MCP server through `agy mcp add`, and a plugin of hooks and
 /// a skill through `agy plugin install`.
-pub fn antigravity(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyhow::Result<()> {
+pub fn antigravity(
+    dirs: &Dirs,
+    name: Option<&str>,
+    indexes: &[PathBuf],
+    seat: &Seat,
+) -> anyhow::Result<()> {
     let exe = prepare(dirs, name, indexes)?;
     let home = std::env::home_dir();
     let agy = find_agy(home.as_deref())
@@ -253,13 +453,19 @@ pub fn antigravity(dirs: &Dirs, name: Option<&str>, indexes: &[PathBuf]) -> anyh
         "the installed brain at {} has no Antigravity hooks yet; run brain update first",
         exe.display()
     );
-    let folder = plugin::write_antigravity(dirs, &exe)?;
+    let tool = Tool {
+        provider: "google",
+        config: Some(home_folder()?.join(".gemini/antigravity-cli")),
+        sessions: Some(home_folder()?.join(".gemini/antigravity-cli/brain")),
+    };
+    let caller = pin(dirs, &tool, seat, "brain connect antigravity")?;
+    let folder = plugin::write_antigravity(dirs, &exe, caller.as_deref())?;
     let status = register(&agy, &[], |add| {
         for place in places() {
             add.args(["-e", &place]);
         }
         add.args(["brain", "--"]).arg(&exe);
-        serve(add, "antigravity", name);
+        serve(add, "antigravity", name, caller.as_deref());
     })
     .context("running agy")?;
     anyhow::ensure!(
@@ -369,9 +575,12 @@ fn register(
 }
 
 /// The arguments the installed brain serves with.
-fn serve(command: &mut Command, door: &str, name: Option<&str>) {
+fn serve(command: &mut Command, door: &str, name: Option<&str>, caller: Option<&str>) {
+    command.args(["mcp", "--door", door]);
+    if let Some(id) = caller {
+        command.args(["--caller", id]);
+    }
     command
-        .args(["mcp", "--door", door])
         // One word, so a name starting with `-` is never read as a flag.
         .args(name.map(|n| format!("--as={n}")));
 }
@@ -390,10 +599,10 @@ fn show_at_start(dirs: &Dirs, indexes: &[PathBuf]) -> anyhow::Result<()> {
 }
 
 /// The plugin, through Claude Code's own `plugin` command, replacing one added before.
-fn hooks(dirs: &Dirs, exe: &Path) -> anyhow::Result<()> {
+fn hooks(dirs: &Dirs, exe: &Path, caller: Option<&str>) -> anyhow::Result<()> {
     plugin::quotable(exe)?;
     knows_hooks(exe)?;
-    let folder = plugin::write(dirs, exe)?;
+    let folder = plugin::write(dirs, exe, caller)?;
     let _ = process::tool("claude")
         .args(["plugin", "marketplace", "remove", "brain"])
         .stdout(Stdio::null())
@@ -434,18 +643,18 @@ mod tests {
     #[test]
     fn windows_codex_runs_the_quoted_path_with_the_call_operator() {
         assert_eq!(
-            hook_command(r"C:\Program Files\brain\brain.exe", "prompt", true),
+            hook_command(r"C:\Program Files\brain\brain.exe", "prompt", true, None),
             r"& 'C:\Program Files\brain\brain.exe' hook --door codex prompt"
         );
         assert_eq!(
-            hook_command("/opt/brain", "prompt", false),
+            hook_command("/opt/brain", "prompt", false, None),
             "'/opt/brain' hook --door codex prompt || true"
         );
     }
 
     #[test]
     fn a_command_with_the_call_operator_is_brains_only_when_it_runs_brain_for_the_same_point() {
-        let ours = hook_command(r"C:\b\brain.exe", "prompt", true);
+        let ours = hook_command(r"C:\b\brain.exe", "prompt", true, None);
         for mine in [
             r#"& "C:\old place\brain.exe" hook --door codex prompt"#,
             r#""C:\old place\brain.exe" hook --door codex prompt"#,
@@ -464,12 +673,34 @@ mod tests {
     }
 
     #[test]
+    fn a_hook_for_one_caller_is_replaced_by_the_same_point_for_another_or_for_none() {
+        let id = |c: char| c.to_string().repeat(32);
+        let mine = |caller: Option<&str>| hook_command("/opt/brain", "prompt", false, caller);
+        let start = hook_command("/opt/brain", "session-start", false, None);
+        let (first, second) = (id('a'), id('b'));
+        // An unpinned entry, then the same point pinned, then pinned to another.
+        let mut file = merge_codex_hooks(None, &start, &mine(None)).unwrap();
+        file = merge_codex_hooks(Some(&file), &start, &mine(Some(&first))).unwrap();
+        // Two entries, session start and prompt: the pinned prompt took the unpinned one's place.
+        assert_eq!(file.matches("hook --door codex").count(), 2, "{file}");
+        assert!(
+            !file.contains("codex prompt"),
+            "the unpinned entry stayed: {file}"
+        );
+        file = merge_codex_hooks(Some(&file), &start, &mine(Some(&second))).unwrap();
+        assert!(file.contains(&second) && !file.contains(&first), "{file}");
+        assert_eq!(file.matches("codex --caller").count(), 1, "{file}");
+        assert!(is_brains(&mine(Some(&first)), &mine(None)));
+        assert!(!is_brains(&mine(Some(&first)), &start));
+    }
+
+    #[test]
     fn the_older_windows_form_is_replaced_by_the_new_one_and_the_persons_hook_stays() {
         let old = r#"{"hooks": {"UserPromptSubmit": [
             {"hooks": [{"type": "command", "command": "\"C:\\old place\\brain.exe\" hook --door codex prompt"}]},
             {"hooks": [{"type": "command", "command": "& \"C:\\tools\\other.exe\" hook --door codex prompt"}]}]}}"#;
-        let start = hook_command(r"C:\b\brain.exe", "session-start", true);
-        let prompt = hook_command(r"C:\b\brain.exe", "prompt", true);
+        let start = hook_command(r"C:\b\brain.exe", "session-start", true, None);
+        let prompt = hook_command(r"C:\b\brain.exe", "prompt", true, None);
         let merged = merge_codex_hooks(Some(old), &start, &prompt).unwrap();
         assert!(!merged.contains("old place"), "{merged}");
         assert!(merged.contains("other.exe"), "{merged}");

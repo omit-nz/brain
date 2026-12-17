@@ -1,4 +1,6 @@
 mod brief;
+#[cfg(unix)]
+mod callers;
 mod calls;
 mod capture;
 mod clients;
@@ -70,6 +72,8 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
     c.env("HOME", user)
         // Codex's own folder wins over HOME, so a developer's would take the block a connect writes.
         .env_remove("CODEX_HOME")
+        // Nor the seat of a Claude Code that is running the tests: an id is tied to its folder.
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("USERPROFILE", user)
         .env("BRAIN_HOME", user.join("brain-home"))
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
