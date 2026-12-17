@@ -12,8 +12,14 @@ grep -qx '  merge_group:' "$ci" || { echo "ci.yml does not run on merge_group" >
 # shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
 grep -qF 'group: ci-${{ github.event_name }}-${{ github.ref }}' "$ci" || { echo "the ci concurrency group does not name the event" >&2; exit 1; }
 
-# Job-level conditions sit at four spaces; step-level ones (the title check) are deeper.
-if grep -n '^    if:' "$ci"; then
+# Job-level conditions sit at four spaces; step-level ones (the title check) are deeper. meet alone has
+# one, being no required check, and it skips only on a plain "false": no answer, or a failed
+# meet-changed, builds meet.
+# shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
+meet_if="    if: \${{ !cancelled() && needs.meet-changed.outputs.meet != 'false' }}"
+awk '/^  meet:$/{on=1;next} /^  [a-z-]+:$/{on=0} on' "$ci" | grep -qxF "$meet_if" \
+  || { echo "meet does not skip on an explicit false alone" >&2; exit 1; }
+if grep '^    if:' "$ci" | grep -vxF "$meet_if" || [ "$(grep -c '^    if:' "$ci")" != 1 ]; then
   echo "a ci job has a job-level condition: skipped on merge_group, its check never reports" >&2
   exit 1
 fi
