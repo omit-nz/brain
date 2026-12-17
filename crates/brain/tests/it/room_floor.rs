@@ -309,6 +309,40 @@ fn a_floored_room_is_not_listed_or_read_by_a_caller_below_it_until_it_posts_ther
 }
 
 #[test]
+fn a_room_holding_only_posts_above_the_caller_is_not_listed() {
+    let h = matter();
+    let (_, mut com) = commercial(&h);
+    let (reply, failed) = com.text(
+        "room_post",
+        json!({"room": NEW, "as": "ana", "text": "A commercial line."}),
+    );
+    assert!(!failed, "{reply}");
+    let (low_id, mut low) = consumer(&h);
+    // A room nobody has posted in keeps nothing from anyone, and is listed as it was.
+    h.put("rooms/matter-bare/readme.txt", "x\n");
+    let (list, _) = low.text("room_list", json!({}));
+    assert!(!list.contains(NEW), "{list}");
+    assert!(list.contains("matter-bare: 0 posts"), "{list}");
+    let cli = as_tool(&h, &low_id, &["room", "list"]);
+    assert!(!said(&cli).contains(NEW), "{}", said(&cli));
+    // The positive control: the caller that meets the stamp is told of it.
+    let (list, _) = com.text("room_list", json!({}));
+    assert!(list.contains(&format!("{NEW}: 1 post")), "{list}");
+    // A post the consumer may read brings the room back, counted without the other.
+    h.run(&[
+        "room",
+        "post",
+        "An open line.",
+        "--room",
+        NEW,
+        "--as",
+        "riley-lane",
+    ]);
+    let (list, _) = low.text("room_list", json!({}));
+    assert!(list.contains(&format!("{NEW}: 1 post")), "{list}");
+}
+
+#[test]
 fn a_report_slip_on_a_floored_room_equals_one_on_a_room_that_is_not_there() {
     let h = matter();
     let (_, mut low) = consumer(&h);

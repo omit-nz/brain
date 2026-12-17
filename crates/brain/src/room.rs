@@ -1159,7 +1159,9 @@ fn named(vault: &Vault) -> anyhow::Result<Vec<(String, PathBuf)>> {
     Ok(names)
 }
 
-/// Every room the caller reaches, by name; a folder whose name is not a room name is not a room.
+/// Every room the caller reaches, by name; a folder whose name is not a room name is not a room,
+/// and a room whose every post is kept from the caller is as one nobody made: its name alone
+/// would tell of them.
 pub fn list(rooms: &Rooms) -> anyhow::Result<Vec<RoomInfo>> {
     let listed: Vec<_> = rooms
         .places()?
@@ -1172,17 +1174,21 @@ pub fn list(rooms: &Rooms) -> anyhow::Result<Vec<RoomInfo>> {
     // One screen for every room, taken once all are listed.
     let screen = rooms.screen()?;
     let info = |(place, names): (Place, anyhow::Result<Vec<String>>)| {
+        let held = names.as_ref().map_or(0, Vec::len);
         let posts = names
             .and_then(|names| screen.shown(&place, names))
             .map(|names| (names.len(), names.last().and_then(|n| time_of(n))))
             .map_err(|e| format!("{e:#}"));
-        RoomInfo {
+        if held > 0 && matches!(posts, Ok((0, _))) {
+            return None;
+        }
+        Some(RoomInfo {
             name: place.name().to_string(),
             key: place.key(),
             posts,
-        }
+        })
     };
-    Ok(listed.into_iter().map(info).collect())
+    Ok(listed.into_iter().filter_map(info).collect())
 }
 
 #[cfg(test)]
