@@ -637,6 +637,19 @@ fn room_doors(t: &Seats, m: &mut Mcp, id: &str, round: &str) -> Vec<(&'static st
                 "--once",
             ]),
         ),
+        (
+            "room watch --peek",
+            command(&[
+                "room",
+                "watch",
+                "--room",
+                "squads",
+                "--as",
+                &reader("peek"),
+                "--peek",
+                "--once",
+            ]),
+        ),
         ("prompt hook", agy_prompt(&t.h, id, &conversation)),
     ]
 }
@@ -922,4 +935,40 @@ fn a_save_made_while_the_store_cannot_be_asked_is_stamped_by_the_next_pass() {
         .map(|e| e.unwrap().path())
         .collect();
     assert_eq!(left, [under_way]);
+}
+
+#[test]
+fn a_consumers_answer_is_not_copied_to_an_asker_whose_ask_it_may_not_read() {
+    let t = seats();
+    for lane in ["bo", "cy"] {
+        let room = format!("lane-{lane}");
+        t.h.run(&["room", "post", "Hello.", "--room", &room, "--as", lane]);
+    }
+    // cy asks ana in the open; bo asks through the commercial seat, so its ask is stamped.
+    t.h.run(&[
+        "room",
+        "post",
+        "For ana: the order is open.",
+        "--room",
+        "lane-ana",
+        "--as",
+        "cy",
+    ]);
+    let post = |m: &mut Mcp, who: &str, text: &str| {
+        let args = json!({"room": "lane-ana", "as": who, "text": text});
+        let (told, err) = m.text("room_post", args);
+        assert!(!err, "{told}");
+        told
+    };
+    post(
+        &mut serving(&t.h, &t.commercial),
+        "bo",
+        "For ana: the fee is due.",
+    );
+    // An answer that names nobody goes to whoever asked: only those the consumer can see asked.
+    let told = post(&mut serving(&t.h, &t.consumer), "ana", "Noted.");
+    assert!(
+        told.contains("Copied to lane-cy") && !told.contains("lane-bo"),
+        "{told}"
+    );
 }
