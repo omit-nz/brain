@@ -398,10 +398,18 @@ pub(crate) fn refuse_link(vault: &Vault, rel: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Room folders listed on this thread, so a test can count them.
+    pub(crate) static LISTINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The post file names in `room`, in posting order: plain `.md` files not starting with `.`, so
 /// a writer's temporary file is never read half written, and holding no control character, so
 /// each is one line of a seen set. A missing room holds none.
 fn post_names(vault: &Vault, room: &str) -> anyhow::Result<Vec<String>> {
+    #[cfg(test)]
+    LISTINGS.with(|n| n.set(n.get() + 1));
     refuse_link(vault, Path::new(ROOMS))?;
     let dir = folder(room);
     refuse_link(vault, &dir)?;
@@ -844,14 +852,19 @@ fn named(vault: &Vault) -> anyhow::Result<Vec<(String, PathBuf)>> {
 
 /// Every room, by name; a folder whose name is not a room name is not a room.
 pub fn list(vault: &Vault) -> anyhow::Result<Vec<RoomInfo>> {
-    let rooms = named(vault)?.into_iter().filter(|(_, at)| is_folder(at));
-    let info = |(name, _): (String, PathBuf)| {
+    let info = |name: String| {
         let posts = post_names(vault, &name)
             .map(|names| (names.len(), names.last().and_then(|n| time_of(n))))
             .map_err(|e| format!("{e:#}"));
         RoomInfo { name, posts }
     };
-    Ok(rooms.map(info).collect())
+    Ok(room_names(vault)?.into_iter().map(info).collect())
+}
+
+/// Every room's name, without listing what any room holds.
+pub fn room_names(vault: &Vault) -> anyhow::Result<Vec<String>> {
+    let rooms = named(vault)?.into_iter().filter(|(_, at)| is_folder(at));
+    Ok(rooms.map(|(name, _)| name).collect())
 }
 
 #[cfg(test)]
