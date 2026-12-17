@@ -110,8 +110,9 @@ pub(crate) struct Matrix {
     ceiling: usize,
     rows: RwLock<Option<Rows>>,
     building: AtomicBool,
-    /// The table's tail when a build of it failed: it is not read again until that moves.
-    failed: Mutex<Option<Tail>>,
+    /// The model, length and table tail of a build that failed: it is not tried again until one
+    /// of them is another.
+    failed: Mutex<Option<(String, usize, Tail)>>,
     #[cfg(test)]
     builds: std::sync::atomic::AtomicUsize,
 }
@@ -196,12 +197,13 @@ impl Matrix {
     }
 
     fn build(self: &Arc<Self>, model: &str, dim: usize, newest: Tail) {
+        let asked = (model.to_string(), dim, newest);
         if self
             .failed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            == Some(&newest)
+            == Some(&asked)
             || self.building.swap(true, Ordering::SeqCst)
         {
             return;
@@ -226,7 +228,7 @@ impl Matrix {
                 };
                 if let Err(e) = load() {
                     eprintln!("searches scan the vectors: {e:#}");
-                    *matrix.failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(newest);
+                    *matrix.failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(asked);
                 }
                 matrix.building.store(false, Ordering::SeqCst);
             });
@@ -315,6 +317,23 @@ mod tests {
         matrix.nearest("m", RECIPE, &QV, 5).unwrap();
         settle(&matrix);
         assert_eq!(matrix.builds.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_question_of_another_length_is_built_for_and_fails_for_itself_alone() {
+        let data = tempfile::tempdir().unwrap();
+        let (path, conn) = table(&data);
+        insert(&conn, 1, 4);
+        let matrix = Arc::new(Matrix::new(path, CEILING));
+        // Its build finds vectors of another length, and fails.
+        assert!(matrix.nearest("m", RECIPE, &QV[..3], 5).unwrap().is_none());
+        settle(&matrix);
+        matrix.nearest("m", RECIPE, &QV, 5).unwrap();
+        settle(&matrix);
+        assert_eq!(matrix.held(), 1);
+        assert!(matrix.nearest("m", RECIPE, &QV, 5).unwrap().is_some());
+        // The rows held are not read as rows of another length.
+        assert!(matrix.nearest("m", RECIPE, &QV[..3], 5).unwrap().is_none());
     }
 
     #[test]
