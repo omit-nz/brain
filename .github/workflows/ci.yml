@@ -81,7 +81,11 @@ jobs:
 
   # brain.pkg, unsigned, built from pkg/ and installed the way a person installs it: into the
   # runner's own home, with no admin password.
+  # A required check, so it skips on a pull request alone: the queue's run always builds it, which is
+  # also where a change to brain's own code that breaks the install shows.
   pkg:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -107,12 +111,13 @@ jobs:
       # The release's signing script, against stub Apple tools; it needs macOS's packaging tools.
       - run: bash scripts/sign-macos.test.sh
 
-  # Whether the meet job has anything to do. GitHub's macOS 26 runners are scarce, and a pull
-  # request that leaves meet alone should not wait for one.
-  meet-changed:
+  # Whether the meet and pkg jobs have anything to do. GitHub's macOS runners are scarce, and a pull
+  # request that leaves those alone should not wait for one.
+  changes:
     runs-on: ubuntu-24.04
     outputs:
       meet: ${{ steps.diff.outputs.meet }}
+      pkg: ${{ steps.diff.outputs.pkg }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -120,13 +125,19 @@ jobs:
       - id: diff
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-        run: echo "meet=$(sh scripts/meet-changed.sh "$BASE")" >>"$GITHUB_OUTPUT"
+        run: |
+          always=".github/workflows/ci.yml scripts/changed.sh"
+          {
+            echo "meet=$(sh scripts/changed.sh "$BASE" $always plugins/meet)"
+            echo "pkg=$(sh scripts/changed.sh "$BASE" $always pkg scripts/build-pkg.sh scripts/sign-macos.sh \
+              scripts/sign-macos.test.sh crates/brain/src/keys/team_id Cargo.lock ':(glob)**/Cargo.toml' rust-toolchain.toml)"
+          } >>"$GITHUB_OUTPUT"
 
   # brain-meet, the Swift extension. This builds it and tests its logic only: the microphone, the
   # system audio tap, the transcriber and the speaker splitter on real audio are never run here.
   meet:
-    needs: meet-changed
-    if: ${{ !cancelled() && needs.meet-changed.outputs.meet != 'false' }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.meet != 'false' }}
     runs-on: macos-26
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -201,7 +212,7 @@ jobs:
       - run: bash scripts/fetch-ort.test.sh
       - run: python3 -I scripts/windows-runtime.test.py
       - run: bash scripts/ci-queue.test.sh
-      - run: sh scripts/meet-changed.test.sh
+      - run: sh scripts/changed.test.sh
       - run: bash scripts/upgrade-check.test.sh
       - run: npm ci --ignore-scripts --prefix mcpb/tool
       - run: bash scripts/verify-mcpb.test.sh

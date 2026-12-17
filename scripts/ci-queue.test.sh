@@ -3,7 +3,7 @@
 # merge_group, and no required job may be skipped there or it never reports and the queue hangs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-ci=.github/workflows/ci.yml
+ci=${CI_YML:-.github/workflows/ci.yml}
 
 grep -qx '  pull_request:' "$ci" || { echo "ci.yml does not run on pull_request" >&2; exit 1; }
 grep -qx '  merge_group:' "$ci" || { echo "ci.yml does not run on merge_group" >&2; exit 1; }
@@ -12,14 +12,21 @@ grep -qx '  merge_group:' "$ci" || { echo "ci.yml does not run on merge_group" >
 # shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
 grep -qF 'group: ci-${{ github.event_name }}-${{ github.ref }}' "$ci" || { echo "the ci concurrency group does not name the event" >&2; exit 1; }
 
-# Job-level conditions sit at four spaces; step-level ones (the title check) are deeper. meet alone has
-# one, being no required check, and it skips only on a plain "false": no answer, or a failed
-# meet-changed, builds meet.
+# Job-level conditions sit at four spaces; step-level ones (the title check) are deeper. Two jobs may
+# have one. meet is no required check and skips on a plain "false". pkg is one, so it can skip on a pull
+# request alone and always runs for the queue. Both run when the changes job fails or gives no answer.
 # shellcheck disable=SC2016  # the ${{ }} is the workflow's, not the shell's
-meet_if="    if: \${{ !cancelled() && needs.meet-changed.outputs.meet != 'false' }}"
-awk '/^  meet:$/{on=1;next} /^  [a-z-]+:$/{on=0} on' "$ci" | grep -qxF "$meet_if" \
-  || { echo "meet does not skip on an explicit false alone" >&2; exit 1; }
-if grep '^    if:' "$ci" | grep -vxF "$meet_if" || [ "$(grep -c '^    if:' "$ci")" != 1 ]; then
+meet_if="    if: \${{ !cancelled() && needs.changes.outputs.meet != 'false' }}"
+# shellcheck disable=SC2016
+pkg_if="    if: \${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}"
+# holds <job> <line>: the job carries exactly that condition.
+holds() {
+  awk -v job="  $1:" '$0 == job {on=1;next} /^  [a-z-]+:$/{on=0} on' "$ci" | grep -qxF "$2" \
+    || { echo "$1 does not skip the one way it may" >&2; exit 1; }
+}
+holds meet "$meet_if"
+holds pkg "$pkg_if"
+if [ "$(grep -c '^    if:' "$ci")" != 2 ]; then
   echo "a ci job has a job-level condition: skipped on merge_group, its check never reports" >&2
   exit 1
 fi
@@ -36,4 +43,18 @@ grep -q "if: github.event_name == 'pull_request'" "$ci" || { echo "the title che
 # and for the queue's own branch; the pull_request and merge_group runs already cover them.
 awk '/^on:/{on=1;next} /^[a-z]/{on=0} on' "$ci" | grep -A1 -x '  push:' | grep -qx '    branches: \[main\]' \
   || { echo "ci.yml runs on push to any branch, not main alone" >&2; exit 1; }
+# The rule itself: a pkg condition that could skip on merge_group is refused.
+if [ -z "${CI_YML:-}" ]; then
+  planted=$(mktemp)
+  trap 'rm -f "$planted"' EXIT
+  for skips in "s/(github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false')/needs.changes.outputs.pkg == 'true'/" \
+    "s/github.event_name != 'pull_request'/github.event_name == 'push'/"; do
+    sed "$skips" "$ci" >"$planted"
+    ! cmp -s "$ci" "$planted" || { echo "nothing to plant on: $skips" >&2; exit 1; }
+    if CI_YML="$planted" bash scripts/ci-queue.test.sh >/dev/null 2>&1; then
+      echo "a pkg skip on merge_group passes: $skips" >&2
+      exit 1
+    fi
+  done
+fi
 echo ok
