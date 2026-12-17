@@ -65,7 +65,7 @@ pub fn say(dirs: &Dirs, payload: &str, asker: &Asker) -> anyhow::Result<Option<S
     };
     // Whatever it found, the save is stamped: a commercial caller's words are its tier's.
     stamps::saved(dirs, asker, &rel)?;
-    if !Sight::of(dirs, asker).sees(&rel) {
+    if !checked(&vault, dirs, asker, &rel) {
         return Ok(None);
     }
     let Ok(text) = vault.read(&rel) else {
@@ -90,7 +90,13 @@ pub fn say(dirs: &Dirs, payload: &str, asker: &Asker) -> anyhow::Result<Option<S
     }))
 }
 
-/// Where `path` is in the vault, when it is a note the walk would read and no memory copy.
+/// Whether what a write put in `rel` is said to `asker`: not for a memory copy, which is not the
+/// person's note to mend, nor for a note the caller may not read.
+fn checked(vault: &Vault, dirs: &Dirs, asker: &Asker, rel: &Path) -> bool {
+    !vault.layout.is_memory(rel) && Sight::of(dirs, asker).sees(rel)
+}
+
+/// Where `path` is in the vault, when it is a note the walk would read.
 fn note_at(vault: &Vault, path: &Path) -> Option<PathBuf> {
     if is_link(path) {
         return None;
@@ -101,7 +107,7 @@ fn note_at(vault: &Vault, path: &Path) -> Option<PathBuf> {
         .strip_prefix(&vault.root)
         .ok()?
         .to_path_buf();
-    (vault.walks(&rel) && !vault.layout.is_memory(&rel)).then_some(rel)
+    vault.walks(&rel).then_some(rel)
 }
 
 fn message(rel: &Path, found: &[Finding], today: Date, edit_tool: &str) -> String {
@@ -498,7 +504,7 @@ pub fn stage_antigravity(dirs: &Dirs, payload: &str, asker: &Asker) -> anyhow::R
         return Ok(());
     };
     stamps::saved(dirs, asker, &rel)?;
-    if !Sight::of(dirs, asker).sees(&rel) {
+    if !checked(&vault, dirs, asker, &rel) {
         return Ok(());
     }
     let Ok(text) = vault.read(&rel) else {

@@ -814,3 +814,31 @@ fn a_commercial_save_at_the_name_of_a_moved_note_is_not_found_by_the_consumer() 
     let mut commercial = serving(&t.h, &t.commercial);
     assert!(finds(&mut commercial, HOOKED, "suppliers/swap.md"));
 }
+
+#[test]
+fn a_commercial_save_in_the_memory_folder_is_stamped() {
+    let t = seats();
+    let body = |word: &str| format!("---\nowner: riley\n---\n# Probe\n\nThe {word} fee.\n");
+    let vault = t.h.vault.path();
+    let (claude, agy) = ("working-memory/proj/probe.md", "working-memory/proj/agy.md");
+    t.h.put(claude, &body("quokkaclaude"));
+    t.h.put(agy, &body("quokkaagy"));
+    hook(&t.h, &t.commercial, &written(&vault.join(claude)));
+    let out =
+        t.h.brain()
+            .args(["hook", "--door", "antigravity", "--caller", &t.commercial])
+            .arg("post-write")
+            .write_stdin(agy_written(&vault.join(agy)))
+            .output()
+            .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let want = |path: &str| (path.to_string(), "path".into(), "commercial".into());
+    assert_eq!(stamps(&t.h), [want(agy), want(claude)]);
+    t.h.run(&["index"]);
+    let mut consumer = serving(&t.h, &t.consumer);
+    let mut commercial = serving(&t.h, &t.commercial);
+    for (word, path) in [("quokkaclaude", claude), ("quokkaagy", agy)] {
+        assert!(!search(&mut consumer, word).contains(path), "{path}");
+        assert!(finds(&mut commercial, word, path), "{path}");
+    }
+}
