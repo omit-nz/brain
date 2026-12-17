@@ -83,17 +83,42 @@ pub fn check_room(name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A reader's or author's name: 1 to 60 characters on one line, with no control or zero-width
-/// character, which would make a name look like another.
+/// A mark that shows nothing or reorders what does, so a name holding it looks like another.
+/// The joiners U+200C and U+200D are not among them: some scripts need them in a person's name.
+fn invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{34f}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}'
+    )
+}
+
+/// A name as `asks::name` reads it, less the joiners and variation selectors that may stand in a
+/// name without showing.
+fn seen_as(name: &str) -> String {
+    asks::name(&name.replace(
+        |c| matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'),
+        "",
+    ))
+}
+
+/// A reader's or author's name: 1 to 60 characters on one line, with no control or invisible
+/// character.
 pub fn check_name(name: &str) -> anyhow::Result<()> {
     let n = name.chars().count();
     anyhow::ensure!(
-        (1..=60).contains(&n)
-            && !name.chars().any(|c| c.is_control()
-                || matches!(
-                    c,
-                    '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2060}' | '\u{feff}'
-                )),
+        (1..=60).contains(&n) && !name.chars().any(|c| c.is_control() || invisible(c)),
         "a name is 1 to 60 characters on one line"
     );
     Ok(())
@@ -151,7 +176,7 @@ pub fn post(
     check_name(author)?;
     // A session that signs as its owner is how one command forges the owner.
     anyhow::ensure!(
-        crate::push::session().is_none() || asks::name(author) != asks::name(me),
+        crate::push::session().is_none() || seen_as(author) != seen_as(me),
         "a session cannot post as {me}; pass --as <lane name>"
     );
     let mut homes: Vec<String> = Vec::new();
@@ -322,9 +347,10 @@ pub(crate) fn write(
         ("visibility", "private".to_string()),
     ]
     .into_iter()
-    // From the environment alone: no flag or argument of a caller can set who a post is from.
-    .chain(crate::push::session().map(|s| (SESSION, s)))
     .chain(extra.iter().map(|(k, v)| (*k, v.to_string())))
+    // From the environment alone, and set last: no flag, argument or `extra` key of a caller
+    // can set who a post is from.
+    .chain(crate::push::session().map(|s| (SESSION, s)))
     {
         fm.set(key, &value)
             .map_err(|_| anyhow::anyhow!("{key} cannot hold a line break"))?;

@@ -143,6 +143,22 @@ fn a_post_signed_with_the_readers_name_from_another_session_wakes_it() {
     assert!(line.contains("session=\"bbbbbbbb\""), "{line}");
 }
 
+/// A post with no session may come from anyone who unset the variable or wrote the file, so a
+/// reader in a session is woken by it even under its own name.
+#[test]
+fn a_reader_in_a_session_is_woken_by_an_unstamped_post_that_carries_its_name() {
+    let h = home();
+    let w = Watch::start(
+        &h,
+        &["--as", "lead"],
+        &[("CLAUDE_CODE_SESSION_ID", "aaaaaaaa-1")],
+    );
+    post(&h, "lead", "a post with no session");
+    let line = w.next(BOUND).expect("the post never arrived");
+    assert!(line.contains(">a post with no session</post>"), "{line}");
+    assert!(line.contains("session=\"unstamped\""), "{line}");
+}
+
 /// With no session on either side the name alone says whose post it is, as it did before posts
 /// were stamped.
 #[test]

@@ -44,14 +44,15 @@ const DRAIN_MAX: usize = 1024;
 const REARM_GAP: Duration = Duration::from_secs(1);
 
 /// A slip is written as `brain`, and is nobody's own, even a reader of that name. A post that
-/// names a session is the reader's own only from the reader's session; one that names none, or a
-/// reader in no session, is judged by the name alone.
+/// names a session is the reader's own only from the reader's session, and a reader in a session
+/// does not take one that names none as its own; a reader in no session is judged by the name alone.
 fn own(p: &Post, reader: &str) -> bool {
     matches!(&p.read, Ok(m) if m.slip_of.is_none()
     && m.author == reader
     && match (&m.session, crate::push::session()) {
         (Some(post), Some(mine)) => *post == mine,
-        _ => true,
+        (None, Some(_)) => false,
+        (_, None) => true,
     })
 }
 

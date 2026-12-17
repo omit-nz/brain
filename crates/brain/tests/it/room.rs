@@ -1289,6 +1289,9 @@ fn a_session_cannot_post_as_the_owner() {
         &["post", "hi", "--as", "riley"],
         &["post", "hi", "--as", "RILEY"],
         &["post", "hi", "--as", " Riley "],
+        &["post", "hi", "--as", "ri\u{200c}ley"],
+        &["post", "hi", "--as", "riley\u{200d}"],
+        &["post", "hi", "--as", "ri\u{fe0f}ley"],
     ] {
         let out = room_in(&h, SESSION, T, args);
         assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
@@ -1343,10 +1346,22 @@ fn a_session_cannot_post_as_the_owner_through_mcp() {
 }
 
 #[test]
-fn a_name_with_a_zero_width_character_is_refused() {
+fn a_name_with_an_invisible_character_is_refused() {
     let h = home();
-    let why = refused(&h, &["post", "hi", "--as", "ri\u{200b}ley"]);
-    assert!(why.contains("a name is 1 to 60 characters"), "{why}");
+    for mark in [
+        '\u{200b}',
+        '\u{ad}',
+        '\u{202e}',
+        '\u{2066}',
+        '\u{2062}',
+        '\u{e0041}',
+    ] {
+        let why = refused(&h, &["post", "hi", "--as", &format!("ri{mark}ley")]);
+        assert!(
+            why.contains("a name is 1 to 60 characters"),
+            "{mark:?}: {why}"
+        );
+    }
     assert!(in_room(&h, "squads").is_empty());
     // A joiner some scripts need in a person's name stays allowed.
     room(&h, T, &["post", "hi", "--as", "my\u{200c}name"]);
