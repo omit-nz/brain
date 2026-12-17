@@ -1826,3 +1826,16 @@ fn a_session_the_words_and_its_folder_both_answer_is_listed_once() {
     let sessions: Vec<&str> = hits.iter().map(|h| h.session.as_str()).collect();
     assert_eq!(sessions, ["s1"]);
 }
+
+#[test]
+fn a_session_folder_is_under_a_floor_whatever_its_case() {
+    use std::path::Path;
+    assert!(brain_index::sessions::under(
+        "/Work/Clients/acme",
+        Path::new("/work/clients")
+    ));
+    assert!(!brain_index::sessions::under(
+        "/work/clients-old",
+        Path::new("/work/clients")
+    ));
+}

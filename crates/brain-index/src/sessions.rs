@@ -1246,7 +1246,7 @@ fn key(path: &Path) -> String {
 
 /// Whether a session's folder is `folder` or under it.
 pub fn under(cwd: &str, folder: &Path) -> bool {
-    !cwd.is_empty() && Path::new(cwd).starts_with(folder)
+    !cwd.is_empty() && brain_note::under(Path::new(cwd), folder)
 }
 
 /// The name Claude Code gives the project folder of a working folder, as far as it can be known:

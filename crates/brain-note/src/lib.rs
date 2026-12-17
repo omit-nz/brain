@@ -10,6 +10,7 @@ mod links;
 pub mod mark;
 pub mod memory_trim;
 mod no_ai;
+pub mod norm;
 mod note;
 mod prose;
 pub mod sharing;
