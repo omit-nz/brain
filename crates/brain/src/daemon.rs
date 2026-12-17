@@ -164,16 +164,18 @@ fn share_turn(
 
 /// Keeps what came of a request for the person to be told, with no window waiting any more.
 fn keep(dirs: &Dirs, outcome: anyhow::Result<&str>, now: jiff::Timestamp) {
-    let outcome = outcome.map_or_else(
-        |e| {
-            eprintln!("{}", terminal(&format!("share: {e:#}")));
-            share::failed(&e)
-        },
-        str::to_string,
-    );
+    let (outcome, why) = match outcome {
+        Ok(outcome) => (outcome.to_string(), None),
+        Err(e) => (share::failed(&e), Some(format!("share: {e:#}"))),
+    };
     // One commit: a stop between the two would be told next serve as a window left unanswered.
     let result = share::result(&outcome, now);
     let kept = Store::open(&dirs.data).and_then(|s| s.set_metas(&share::closed(&result)));
+    // Kept before it is said, so whoever reads the line finds it.
+    if let Some(why) = why {
+        eprintln!("{}", terminal(&why));
+        wait_at_gate("BRAIN_TEST_SHARE_SAID_GATE");
+    }
     if let Err(e) = kept {
         eprintln!("{}", terminal(&format!("share: {e:#}")));
     }

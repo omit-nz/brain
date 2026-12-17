@@ -744,6 +744,27 @@ fn a_request_taken_and_open_when_brain_stopped_is_said_lost_once() {
 
 #[cfg(unix)]
 #[test]
+fn what_came_of_a_request_is_on_record_before_it_is_said() {
+    let h = two();
+    fs::create_dir_all(requests(&h)).unwrap();
+    fs::write(requests(&h).join("share.taking"), "{}").unwrap();
+    let gate = h.home.path().join("said-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let d = asking(
+        &h,
+        &window(&h, "exit 1"),
+        &[("BRAIN_TEST_SHARE_SAID_GATE", gate.to_str().unwrap())],
+    );
+    // Held just after the line is said.
+    until("the held line", || waiting.exists(), || d.stderr());
+    wait_said(&d, "was lost when brain stopped");
+    assert!(result(&h).starts_with("failed: "), "{}", result(&h));
+    fs::remove_file(&waiting).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
 fn a_dropped_request_says_why_even_when_it_cannot_be_cleared_away() {
     use std::os::unix::fs::PermissionsExt;
     let h = two();
