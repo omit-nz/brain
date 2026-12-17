@@ -9,7 +9,9 @@ use std::process::{Output, Stdio};
 use serde_json::{Value, json};
 
 use super::Home;
-use super::callers::{RETAINER, SUPPLIER, config_folder, firm, said, search, seat, typed};
+use super::callers::{
+    RETAINER, SUPPLIER, config_folder, firm, folder_of, said, search, seat, server_of, typed,
+};
 use brain_platform::fs::Lock;
 
 use super::mcp::Mcp;
@@ -47,18 +49,23 @@ fn piped(h: &Home, args: &[&str]) -> Output {
 fn piped_as(h: &Home, id: &str, args: &[&str]) -> Output {
     let mut all = vec!["--caller", id];
     all.extend_from_slice(args);
-    piped(h, &all)
+    h.brain()
+        .env("CLAUDE_CONFIG_DIR", folder_of(h, id))
+        .args(all)
+        .write_stdin("")
+        .output()
+        .unwrap()
 }
 
 fn commercial(h: &Home) -> (String, Mcp) {
     let id = seat(h, "commercial", config_folder("doors-com").path());
-    let m = Mcp::spawn(h, &[], &["--caller", &id]);
+    let m = server_of(h, &id);
     (id, m)
 }
 
 fn consumer(h: &Home) -> (String, Mcp) {
     let id = seat(h, "consumer", config_folder("doors-con").path());
-    let m = Mcp::spawn(h, &[], &["--caller", &id]);
+    let m = server_of(h, &id);
     (id, m)
 }
 
@@ -124,6 +131,7 @@ fn a_floored_id_answers_like_a_random_uuid_for_show_correct_confirm_and_report_m
     for id in [&floored, &random] {
         let out = h
             .brain()
+            .env("CLAUDE_CONFIG_DIR", folder_of(&h, &low_id))
             .args(["--caller", &low_id, "show", id])
             .output()
             .unwrap();
@@ -169,6 +177,7 @@ fn share_of_a_floored_folder_equals_share_of_a_missing_one() {
     let ask = |folder: &str| {
         said(
             &h.brain()
+                .env("CLAUDE_CONFIG_DIR", folder_of(&h, &low_id))
                 .args(["--caller", &low_id, "share", folder])
                 .output()
                 .unwrap(),
@@ -429,7 +438,7 @@ fn calls_gaps_misses_and_status_print_no_floored_name_to_a_consumer() {
     assert!(!err, "{text}");
     // A consumer's own question and miss are rows it may read, and still only counted to it.
     let low_id = seat(&h, "consumer", config_folder("doors-sc").path());
-    let mut low = Mcp::spawn(&h, &[], &["--caller", &low_id]);
+    let mut low = server_of(&h, &low_id);
     let own = "zebrafinchquery";
     search(&mut low, own);
     let (text, err) = low.text(
@@ -466,7 +475,14 @@ fn calls_gaps_misses_and_status_print_no_floored_name_to_a_consumer() {
             .collect::<Vec<_>>();
         shown.push(&with);
         for run in shown {
-            let out = piped(&h, run);
+            // The seat's folder says nothing for a run that names no caller.
+            let out = h
+                .brain()
+                .env("CLAUDE_CONFIG_DIR", folder_of(&h, &low))
+                .args(run)
+                .write_stdin("")
+                .output()
+                .unwrap();
             let all = said(&out);
             for word in [query, own, "retainers", "fees", "old.md", RETAINER] {
                 assert!(!all.contains(word), "{run:?} printed {word}: {all}");
@@ -488,8 +504,13 @@ fn a_gap_recorded_for_a_consumer_is_not_filled_from_floored_notes() {
     let h = firm();
     let low = seat(&h, "consumer", config_folder("doors-gl").path());
     let high = seat(&h, "commercial", config_folder("doors-gh").path());
-    h.run(&["--caller", &low, "search", "alpacawidget"]);
-    h.run(&["--caller", &high, "search", "llamawidget"]);
+    for (id, word) in [(&low, "alpacawidget"), (&high, "llamawidget")] {
+        let mut c = h.command();
+        c.env("CLAUDE_CONFIG_DIR", folder_of(&h, id));
+        c.args(["--caller", id, "search", word]);
+        let out = typed(c, "");
+        assert!(out.status.success(), "{}", said(&out));
+    }
     // The answer arrives under the floor, and the daemon's recheck runs as each asker.
     h.put(
         "retainers/new.md",
@@ -547,6 +568,7 @@ fn post_write_quotes_only_what_its_caller_meets() {
         .to_string();
         let mut child = h
             .command()
+            .env("CLAUDE_CONFIG_DIR", folder_of(&h, id))
             .args(["hook", "--caller", id, "post-write"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -590,7 +612,13 @@ fn a_commercial_server_survives_a_live_upgrade_and_its_watch_command_carries_no_
     fs::create_dir_all(&current).unwrap();
     let exe = current.join(brain::update::exe_name());
     fs::copy(crate::built(), &exe).unwrap();
-    let mut m = Mcp::from_exe(&exe, &h, "other", &[], &["--caller", &id, "--as", "lane-a"]);
+    let mut m = Mcp::from_exe(
+        &exe,
+        &h,
+        "other",
+        &[("CLAUDE_CONFIG_DIR", &folder_of(&h, &id))],
+        &["--caller", &id, "--as", "lane-a"],
+    );
     assert!(search(&mut m, RETAINER).contains("retainers/fees.md"));
     // What a session is told to run to hear a room carries no id.
     let (joined, err) = m.text("room_join", json!({"room": "squads"}));

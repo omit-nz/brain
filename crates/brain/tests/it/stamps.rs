@@ -9,7 +9,9 @@ use std::process::{Output, Stdio};
 use serde_json::json;
 
 use super::Home;
-use super::callers::{SUPPLIER, config_folder, firm, said, search, seat, typed};
+use super::callers::{
+    SUPPLIER, config_folder, firm, folder_of, said, search, seat, server_of, typed,
+};
 use super::daemon::until;
 use super::mcp::Mcp;
 use super::room_floor::{agy_prompt, follows, hold};
@@ -41,7 +43,7 @@ fn seats() -> Seats {
 }
 
 fn serving(h: &Home, id: &str) -> Mcp {
-    Mcp::spawn(h, &[], &["--caller", id])
+    server_of(h, id)
 }
 
 /// The stamps kept by a note's identity.
@@ -94,6 +96,7 @@ fn only_file(h: &Home, folder: &str) -> String {
 fn as_caller(h: &Home, id: &str, args: &[&str]) -> Output {
     h.command()
         .env("BRAIN_CALLER", id)
+        .env("CLAUDE_CONFIG_DIR", folder_of(h, id))
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -363,6 +366,7 @@ fn written(path: &Path) -> String {
 fn hook(h: &Home, id: &str, payload: &str) {
     let out = h
         .brain()
+        .env("CLAUDE_CONFIG_DIR", folder_of(h, id))
         .args(["hook", "post-write", "--caller", id])
         .write_stdin(payload.to_string())
         .output()
@@ -558,6 +562,7 @@ fn an_antigravity_save_by_a_commercial_seat_is_stamped_too() {
     ] {
         let out =
             t.h.brain()
+                .env("CLAUDE_CONFIG_DIR", folder_of(&t.h, id))
                 .args([
                     "hook",
                     "--door",
@@ -848,6 +853,7 @@ fn a_commercial_save_in_the_memory_folder_is_stamped() {
     hook(&t.h, &t.commercial, &written(&vault.join(claude)));
     let out =
         t.h.brain()
+            .env("CLAUDE_CONFIG_DIR", folder_of(&t.h, &t.commercial))
             .args(["hook", "--door", "antigravity", "--caller", &t.commercial])
             .arg("post-write")
             .write_stdin(agy_written(&vault.join(agy)))
@@ -874,6 +880,7 @@ fn a_lost_race_for_a_name_keeps_the_stamp() {
     let writing =
         t.h.command()
             .env("BRAIN_CALLER", &t.commercial)
+            .env("CLAUDE_CONFIG_DIR", folder_of(&t.h, &t.commercial))
             .env("BRAIN_TEST_STAMPED_GATE", &gate)
             .args(["add", "The second writer's words.", "--title", "Fee memo"])
             .stdin(Stdio::null())
@@ -909,6 +916,7 @@ fn a_save_made_while_the_store_cannot_be_asked_is_stamped_by_the_next_pass() {
     hook(&t.h, &t.consumer, &written(&vault.join(lo)));
     let out =
         t.h.brain()
+            .env("CLAUDE_CONFIG_DIR", folder_of(&t.h, &t.commercial))
             .args(["hook", "--door", "antigravity", "--caller", &t.commercial])
             .arg("post-write")
             .write_stdin(agy_written(&vault.join(agy)))

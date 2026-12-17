@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use super::Home;
-use super::callers::{config_folder, firm, said, seat, typed};
+use super::callers::{config_folder, firm, folder_of, said, seat, server_of, typed};
 use super::mcp::Mcp;
 
 /// A word that is only in the floored room.
@@ -50,13 +51,13 @@ fn floor_room_at(h: &Home, room: &str, tier: &str) {
 
 fn consumer(h: &Home) -> (String, Mcp) {
     let id = seat(h, "consumer", config_folder("room-con").path());
-    let m = Mcp::spawn(h, &[], &["--caller", &id]);
+    let m = server_of(h, &id);
     (id, m)
 }
 
 fn commercial(h: &Home) -> (String, Mcp) {
     let id = seat(h, "commercial", config_folder("room-com").path());
-    let m = Mcp::spawn(h, &[], &["--caller", &id]);
+    let m = server_of(h, &id);
     (id, m)
 }
 
@@ -64,7 +65,12 @@ fn commercial(h: &Home) -> (String, Mcp) {
 fn as_tool(h: &Home, id: &str, args: &[&str]) -> Output {
     let mut all = vec!["--caller", id];
     all.extend_from_slice(args);
-    h.brain().args(&all).write_stdin("").output().unwrap()
+    h.brain()
+        .env("CLAUDE_CONFIG_DIR", folder_of(h, id))
+        .args(&all)
+        .write_stdin("")
+        .output()
+        .unwrap()
 }
 
 /// Every file under `dir`, as paths relative to it.
@@ -266,7 +272,6 @@ fn stamps(h: &Home) -> Vec<(String, String)> {
 /// The name brain's reader files for `key` and `reader` have, worked out as the spec says: a hash
 /// of the two, so a real room keeps the name it had before rooms were held.
 fn reader_name(key: &str, reader: &str) -> String {
-    use sha2::{Digest, Sha256};
     Sha256::digest(format!("{key}\0{reader}").as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -636,6 +641,7 @@ fn follow(h: &Home, session: &str, reader: &str, caller: &str) {
 fn agy_prompt_run(h: &Home, caller: &str, conversation: &str) -> Output {
     let out = h
         .brain()
+        .env("CLAUDE_CONFIG_DIR", folder_of(h, caller))
         .args([
             "hook",
             "--door",
@@ -1018,6 +1024,7 @@ fn a_running_watch_hears_a_post_in_its_shadow_by_the_event_and_not_by_the_reread
     // A re-read a minute apart, so only the event can have woken it in time.
     let mut watch = h
         .command()
+        .env("CLAUDE_CONFIG_DIR", folder_of(&h, &low_id))
         .args([
             "--caller", &low_id, "room", "watch", "--room", FLOORED, "--as", "ana",
         ])
@@ -1327,6 +1334,30 @@ fn watch_args<'a>(room: &'a str, reader: &'a str, extra: &[&'a str]) -> Vec<&'a 
     args
 }
 
+/// The config folder of whoever a watch is let in as: the caller its `--caller` names, or the one
+/// its `--follow` token was printed for. Empty, as unset, for neither.
+fn folder_behind(h: &Home, args: &[&str]) -> String {
+    if let Some(at) = args.iter().position(|a| *a == "--caller") {
+        return folder_of(h, args[at + 1]);
+    }
+    let Some(token) = args.iter().find_map(|a| a.strip_prefix("--follow=")) else {
+        return String::new();
+    };
+    let hash: String = Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let caller: Option<String> = rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .query_row(
+            "SELECT caller FROM watch_tokens WHERE hash = ?1",
+            [hash],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    caller.map_or_else(String::new, |id| folder_of(h, &id))
+}
+
 /// A watch left running: what it prints, line by line, and what it says on stderr.
 struct Watching {
     child: std::process::Child,
@@ -1340,6 +1371,7 @@ impl Watching {
         use std::process::Stdio;
         let mut child = h
             .command()
+            .env("CLAUDE_CONFIG_DIR", folder_behind(h, args))
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1436,7 +1468,13 @@ impl Drop for Watching {
 
 /// What a watch run to its end printed and said, and whether it succeeded.
 fn watch_out(h: &Home, args: &[&str]) -> (bool, String, String) {
-    let out = h.brain().args(args).write_stdin("").output().unwrap();
+    let out = h
+        .brain()
+        .env("CLAUDE_CONFIG_DIR", folder_behind(h, args))
+        .args(args)
+        .write_stdin("")
+        .output()
+        .unwrap();
     (
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -1635,7 +1673,11 @@ fn room_leave_by_a_session_id_removes_only_the_follow_the_caller_joined() {
     let (low_id, _) = consumer(&h);
     let com_id = seat(&h, "commercial", config_folder("room-com-leave").path());
     follow(&h, "conv-a", "ana", &com_id);
-    let as_agy = |id: &str| Mcp::through(&h, "antigravity", &[], &["--caller", id]);
+    let as_agy = |id: &str| {
+        let folder = folder_of(&h, id);
+        let env = [("CLAUDE_CONFIG_DIR", folder.as_str())];
+        Mcp::through(&h, "antigravity", &env, &["--caller", id])
+    };
     let leave = |m: &mut Mcp| {
         m.text(
             "room_leave",
@@ -1668,7 +1710,11 @@ fn a_token_idle_for_24_hours_expires_and_each_read_pass_slides_it() {
     let h = matter();
     let id = seat(&h, "commercial", config_folder("room-com-slide").path());
     let join = |reader: &str| {
-        let mut m = Mcp::spawn(&h, &[], &["--now", "2026-12-17T08:00:00Z", "--caller", &id]);
+        let mut m = Mcp::spawn(
+            &h,
+            &[("CLAUDE_CONFIG_DIR", &folder_of(&h, &id))],
+            &["--now", "2026-12-17T08:00:00Z", "--caller", &id],
+        );
         token_in(
             &m.text("room_join", json!({"room": FLOORED, "as": reader}))
                 .0,
@@ -1714,7 +1760,11 @@ fn a_token_idle_for_24_hours_expires_and_each_read_pass_slides_it() {
 fn a_token_tried_for_another_reader_does_not_start_its_day_again() {
     let h = matter();
     let id = seat(&h, "commercial", config_folder("room-com-tried").path());
-    let mut m = Mcp::spawn(&h, &[], &["--now", "2026-12-17T08:00:00Z", "--caller", &id]);
+    let mut m = Mcp::spawn(
+        &h,
+        &[("CLAUDE_CONFIG_DIR", &folder_of(&h, &id))],
+        &["--now", "2026-12-17T08:00:00Z", "--caller", &id],
+    );
     let (joined, _) = m.text("room_join", json!({"room": FLOORED, "as": "ana"}));
     let follow = format!("--follow={}", token_in(&joined));
     h.run(&[
@@ -1757,7 +1807,10 @@ fn two_callers_joining_one_floored_room_keep_separate_reader_files() {
     let join = |session: &str, id: &str| {
         let mut m = Mcp::spawn(
             &h,
-            &[("CLAUDE_CODE_SESSION_ID", session)],
+            &[
+                ("CLAUDE_CODE_SESSION_ID", session),
+                ("CLAUDE_CONFIG_DIR", &folder_of(&h, id)),
+            ],
             &["--caller", id, "--as", "lane"],
         );
         m.text("room_join", json!({"room": FLOORED})).0

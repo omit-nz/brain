@@ -284,7 +284,7 @@ fn histories() -> (Home, std::collections::BTreeMap<&'static str, String>) {
 /// What a server run as `id` (or as no one) answers to a search for `word`.
 fn found_by(h: &Home, id: Option<&str>, word: &str) -> String {
     let mut m = match id {
-        Some(id) => super::mcp::Mcp::spawn(h, &[], &["--caller", id]),
+        Some(id) => super::callers::server_of(h, id),
         None => super::mcp::Mcp::start(h),
     };
     super::callers::search(&mut m, word)

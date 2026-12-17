@@ -7,7 +7,7 @@ use std::process::{Output, Stdio};
 use serde_json::json;
 
 use super::Home;
-use super::callers::{config_folder, firm, said, search, seat, typed};
+use super::callers::{config_folder, firm, folder_of, said, search, seat, server_of, typed};
 use super::mcp::Mcp;
 use super::room_floor::{agy_prompt, follows, hold};
 use super::slips::{ANA_READ, FIRST, SECOND, START, ask, reads, slips_in, slips_room, tick};
@@ -42,7 +42,8 @@ fn noted() -> Home {
 fn piped(h: &Home, caller: Option<&str>, args: &[&str]) -> Output {
     let mut c = h.command();
     if let Some(id) = caller {
-        c.env("BRAIN_CALLER", id);
+        c.env("BRAIN_CALLER", id)
+            .env("CLAUDE_CONFIG_DIR", folder_of(h, id));
     }
     c.args(args).stdin(Stdio::null()).output().unwrap()
 }
@@ -58,18 +59,20 @@ fn person(h: &Home, args: &[&str]) -> String {
 
 fn serving(h: &Home, caller: Option<&str>) -> Mcp {
     match caller {
-        Some(id) => Mcp::spawn(h, &[], &["--caller", id]),
+        Some(id) => server_of(h, id),
         None => Mcp::spawn(h, &[], &[]),
     }
 }
 
 fn session_start(h: &Home, caller: Option<&str>) -> String {
     let mut args = vec!["hook", "session-start"];
+    let folder = caller.map(|id| folder_of(h, id)).unwrap_or_default();
     if let Some(id) = caller {
         args.extend_from_slice(&["--caller", id]);
     }
     let out = h
         .brain()
+        .env("CLAUDE_CONFIG_DIR", folder)
         .args(args)
         .write_stdin(r#"{"source":"startup"}"#)
         .output()

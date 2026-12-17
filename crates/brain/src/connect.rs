@@ -36,6 +36,7 @@ pub struct Seat {
 
 /// Where a tool keeps itself, which the id it is given is tied to.
 struct Tool {
+    name: &'static str,
     provider: &'static str,
     config: Option<PathBuf>,
     /// Where it keeps its sessions.
@@ -93,7 +94,7 @@ fn pin(dirs: &Dirs, tool: &Tool, seat: &Seat, how: &str) -> anyhow::Result<Pinne
     if let Some(person) = &seat.person {
         callers::name("person", person)?;
     }
-    let config = tool.config.as_ref().map(|c| c.display().to_string());
+    let config = tool.config.as_deref().map(callers::seat_key);
     let store = match Store::open(&dirs.data) {
         Ok(store) => Some(store),
         Err(e) if e.is::<Updating>() => None,
@@ -129,7 +130,8 @@ fn pin(dirs: &Dirs, tool: &Tool, seat: &Seat, how: &str) -> anyhow::Result<Pinne
     };
     callers::name("provider", provider)?;
     let home = home_folder()?;
-    callers::check_sessions(tier, sessions, tool.sessions.as_deref(), &home)?;
+    let sessions = callers::check_sessions(tier, sessions, tool.sessions.as_deref(), &home)?;
+    let sessions = sessions.as_deref();
     let Some(store) = store else {
         // Above `consumer` there is nothing to fall back to, so it is refused.
         anyhow::ensure!(
@@ -148,6 +150,7 @@ fn pin(dirs: &Dirs, tool: &Tool, seat: &Seat, how: &str) -> anyhow::Result<Pinne
     callers::check_root_floor(&store, tier, sessions)?;
     let new = NewCaller {
         provider,
+        tool: tool.name,
         tier,
         person,
         config_dir: config.as_deref(),
@@ -205,13 +208,9 @@ pub fn claude_code(
     seat: &Seat,
 ) -> anyhow::Result<()> {
     let exe = prepare(dirs, name, indexes)?;
-    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .filter(|c| !c.is_empty())
-        .map_or_else(
-            || home_folder().map(|h| h.join(".claude")),
-            |c| Ok(c.into()),
-        )?;
+    let config = callers::claude_folder()?;
     let tool = Tool {
+        name: "claude-code",
         provider: "anthropic",
         sessions: Some(config.join("projects")),
         config: Some(config),
@@ -251,6 +250,7 @@ pub fn codex(
     let exe = prepare(dirs, name, indexes)?;
     let home = crate::codex_agents::home()?;
     let tool = Tool {
+        name: "codex",
         provider: "openai",
         sessions: Some(home.join("sessions")),
         config: Some(home),
@@ -260,6 +260,13 @@ pub fn codex(
         add.arg("brain");
         for place in places() {
             add.args(["--env", &place]);
+        }
+        // Codex starts a server with few of its variables, and an id is good only on the folder
+        // the server is told it runs on.
+        if let Some(home) = caller.id().and(std::env::var("CODEX_HOME").ok())
+            && !home.is_empty()
+        {
+            add.args(["--env", &format!("CODEX_HOME={home}")]);
         }
         add.arg("--").arg(&exe);
         serve(add, "other", name, caller.id());
@@ -489,8 +496,9 @@ pub fn gemini(
 ) -> anyhow::Result<()> {
     let exe = prepare(dirs, name, indexes)?;
     let tool = Tool {
+        name: "gemini",
         provider: "google",
-        config: Some(home_folder()?.join(".gemini")),
+        config: Some(gemini_config()?),
         sessions: None,
     };
     let caller = pin(dirs, &tool, seat, "brain connect gemini")?;
@@ -513,6 +521,29 @@ pub fn gemini(
     registered?;
     println!("Gemini CLI can now search your brain; start a new session.");
     Ok(())
+}
+
+fn gemini_config() -> anyhow::Result<PathBuf> {
+    Ok(home_folder()?.join(".gemini"))
+}
+
+/// `brain connect gemini --remove`: the server out of Gemini CLI, and its seat revoked.
+pub fn disconnect_gemini(dirs: &Dirs) -> anyhow::Result<()> {
+    let _ = process::tool("gemini")
+        .args(["mcp", "remove", "--scope", "user", "brain"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    callers::revoke_seat(dirs, &gemini_config()?)?;
+    println!("Gemini CLI no longer runs brain.");
+    Ok(())
+}
+
+/// `brain connect codex --remove`: the seat revoked, and brain's block out of AGENTS.md. The
+/// revoke goes first: it only lowers trust, so a block brain cannot take out leaves none behind.
+pub fn disconnect_codex(dirs: &Dirs) -> anyhow::Result<()> {
+    callers::revoke_seat(dirs, &crate::codex_agents::home()?)?;
+    crate::codex_agents::disconnect()
 }
 
 fn antigravity_config() -> anyhow::Result<PathBuf> {
@@ -545,6 +576,7 @@ pub fn antigravity(
         exe.display()
     );
     let tool = Tool {
+        name: "antigravity",
         provider: "google",
         config: Some(antigravity_config()?),
         sessions: Some(home_folder()?.join(".gemini/antigravity-cli/brain")),
@@ -594,7 +626,7 @@ pub fn disconnect_antigravity(dirs: &Dirs) -> anyhow::Result<()> {
         }
     }
     brain_platform::fs::remove_any(&dirs.data.join(plugin::AGY_FOLDER))?;
-    callers::revoke_seat(dirs, &antigravity_config()?.display().to_string())?;
+    callers::revoke_seat(dirs, &antigravity_config()?)?;
     println!("Antigravity no longer runs brain.");
     Ok(())
 }

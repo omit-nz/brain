@@ -89,7 +89,9 @@ impl Listener {
 
     /// `start` as the tool connected under `caller` runs it.
     pub(crate) fn start_as(h: &Home, session: &str, caller: &str) -> Listener {
-        Listener::launch(h, Some(session), &[], &["--caller", caller])
+        let folder = super::callers::folder_of(h, caller);
+        let env = [("CLAUDE_CONFIG_DIR", folder.as_str())];
+        Listener::launch(h, Some(session), &env, &["--caller", caller])
     }
 
     fn launch(h: &Home, session: Option<&str>, env: &[(&str, &str)], flags: &[&str]) -> Listener {

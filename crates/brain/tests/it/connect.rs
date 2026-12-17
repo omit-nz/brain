@@ -1850,7 +1850,7 @@ fn connect_antigravity_remove_takes_brain_out_and_other_tools_refuse_it() {
     assert!(!h.home.path().join("data/agy-plugin").exists());
     let out = h
         .brain()
-        .args(["connect", "gemini", "--remove"])
+        .args(["connect", "claude-code", "--remove"])
         .output()
         .unwrap();
     assert!(!out.status.success());

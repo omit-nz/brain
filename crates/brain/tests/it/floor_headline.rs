@@ -17,7 +17,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::Home;
-use super::callers::{config_folder, said, seat, seat_of, typed};
+use super::callers::{config_folder, folder_of, said, seat, seat_of, typed};
 use super::connect::install;
 use super::hook::{step, stop};
 use super::listen::Listener;
@@ -307,7 +307,12 @@ fn written_by_the_commercial_seat(w: &World, ids: &Ids) {
 }
 
 fn serving(w: &World, id: &str) -> Mcp {
-    Mcp::spawn(&w.h, &[("ORT_DYLIB_PATH", &w.ort)], &["--caller", id])
+    let folder = folder_of(&w.h, id);
+    let env = [
+        ("ORT_DYLIB_PATH", w.ort.as_str()),
+        ("CLAUDE_CONFIG_DIR", &folder),
+    ];
+    Mcp::spawn(&w.h, &env, &["--caller", id])
 }
 
 /// `brain args` with no terminal, as `caller` where one is given: whether it succeeded, and all
@@ -315,7 +320,8 @@ fn serving(w: &World, id: &str) -> Mcp {
 fn as_tool(w: &World, caller: Option<&str>, args: &[&str]) -> (bool, String) {
     let mut c = w.h.command();
     if let Some(id) = caller {
-        c.env("BRAIN_CALLER", id);
+        c.env("BRAIN_CALLER", id)
+            .env("CLAUDE_CONFIG_DIR", folder_of(&w.h, id));
     }
     let out = c.args(args).stdin(Stdio::null()).output().unwrap();
     (out.status.success(), said(&out))
@@ -325,6 +331,7 @@ fn as_tool(w: &World, caller: Option<&str>, args: &[&str]) -> (bool, String) {
 fn hooked(w: &World, id: &str, args: &[&str], payload: &str) -> String {
     let mut c =
         w.h.command()
+            .env("CLAUDE_CONFIG_DIR", folder_of(&w.h, id))
             .args(["hook", "--caller", id])
             .args(args)
             .stdin(Stdio::piped())

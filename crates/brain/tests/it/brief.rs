@@ -588,6 +588,7 @@ impl MemoryDoor {
         let out = self
             .h
             .brain()
+            .env("CLAUDE_CONFIG_DIR", super::callers::folder_of(&self.h, id))
             .args(["hook", "--caller", id, "session-start"])
             .write_stdin(payload.to_string())
             .output()

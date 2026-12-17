@@ -9,7 +9,10 @@ use std::process::Stdio;
 use serde_json::json;
 
 use super::Home;
-use super::callers::{config_folder, connect_claude, digest, firm, registered, said, seat, typed};
+use super::callers::{
+    config_folder, connect_claude, digest, firm, folder_of, registered, said, seat, server_of,
+    typed,
+};
 use super::daemon::{Daemon, until};
 use super::mcp::Mcp;
 use super::sessions::{ago, projects, turn};
@@ -97,7 +100,12 @@ fn reading(h: &Home) {
 fn serving(h: &Home, id: &str) -> Mcp {
     let ort = std::env::var("ORT_DYLIB_PATH")
         .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
-    Mcp::spawn(h, &[("ORT_DYLIB_PATH", &ort)], &["--caller", id])
+    let folder = folder_of(h, id);
+    let env = [
+        ("ORT_DYLIB_PATH", ort.as_str()),
+        ("CLAUDE_CONFIG_DIR", &folder),
+    ];
+    Mcp::spawn(h, &env, &["--caller", id])
 }
 
 fn search(m: &mut Mcp, query: &str) -> String {
@@ -111,6 +119,7 @@ fn as_caller(h: &Home, id: &str, args: &[&str]) -> String {
     let out = h
         .command()
         .env("BRAIN_CALLER", id)
+        .env("CLAUDE_CONFIG_DIR", folder_of(h, id))
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -302,6 +311,7 @@ fn transcripts_for_a_caller_name_and_count_only_what_it_may_read() {
     let out =
         t.h.command()
             .env("BRAIN_CALLER", &t.commercial)
+            .env("CLAUDE_CONFIG_DIR", folder_of(&t.h, &t.commercial))
             .args(args(true))
             .stdin(Stdio::null())
             .output()
@@ -332,6 +342,7 @@ fn transcripts_for_a_caller_name_and_count_only_what_it_may_read() {
 fn as_caller_raw(h: &Home, id: &str, args: &[&str]) -> std::process::Output {
     h.command()
         .env("BRAIN_CALLER", id)
+        .env("CLAUDE_CONFIG_DIR", folder_of(h, id))
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -471,8 +482,8 @@ fn a_floored_projects_memory_import_lands_under_the_same_floor() {
     assert!(!open.join(".brain-floor.toml").exists());
     let consumer = seat(&h, "consumer", config_folder("mem-con").path());
     let commercial = seat(&h, "commercial", config_folder("mem-com").path());
-    let mut consumer = Mcp::spawn(&h, &[], &["--caller", &consumer]);
-    let mut commercial = Mcp::spawn(&h, &[], &["--caller", &commercial]);
+    let mut consumer = server_of(&h, &consumer);
+    let mut commercial = server_of(&h, &commercial);
     assert!(search(&mut consumer, "peonymemory").contains("peonymemory"));
     assert!(!search(&mut consumer, "quokkamemory").contains("quokkamemory"));
     assert!(search(&mut commercial, "quokkamemory").contains("quokkamemory"));
@@ -657,7 +668,7 @@ fn a_floor_file_nobody_accepted_in_the_copys_folder_is_not_accepted_by_the_impor
     h.run(&["index"]);
     // Nobody accepted it, so it reads as the person's alone: no seat finds the copy.
     let commercial = seat(&h, "commercial", config_folder("loose-com").path());
-    let mut commercial = Mcp::spawn(&h, &[], &["--caller", &commercial]);
+    let mut commercial = server_of(&h, &commercial);
     assert!(!search(&mut commercial, "quokkamemory").contains("quokkamemory"));
     assert!(h.run(&["search", "quokkamemory"]).contains("quokkamemory"));
 }

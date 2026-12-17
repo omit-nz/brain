@@ -675,6 +675,7 @@ mod antigravity {
         });
         let out = h
             .brain()
+            .env("CLAUDE_CONFIG_DIR", crate::callers::folder_of(h, id))
             .args([
                 "hook",
                 "--door",
@@ -692,6 +693,7 @@ mod antigravity {
     fn next_for(h: &Home, id: &str) -> String {
         let out = h
             .brain()
+            .env("CLAUDE_CONFIG_DIR", crate::callers::folder_of(h, id))
             .args(["hook", "--door", "antigravity", "--caller", id, "prompt"])
             .write_stdin(step(CONV, 1))
             .output()

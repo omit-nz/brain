@@ -158,6 +158,7 @@ CREATE TABLE floor_seen (
 CREATE TABLE callers (
     id TEXT PRIMARY KEY,
     provider TEXT NOT NULL,
+    tool TEXT NOT NULL,
     tier TEXT NOT NULL CHECK (tier IN ('consumer', 'commercial', 'owner')),
     person TEXT,
     config_dir TEXT,
@@ -173,6 +174,6 @@ CREATE TABLE stamps (
 INSERT INTO floors_accepted VALUES('f1','commercial','["anthropic"]',NULL);
 INSERT INTO floor_paths VALUES('0194f000-0000-7000-8000-000000000001','f1','retainers');
 INSERT INTO floor_seen VALUES('0194f000-0000-7000-8000-000000000001','retainers',x'00','f1','commercial','["anthropic"]',NULL);
-INSERT INTO callers VALUES('00112233445566778899aabbccddeeff','anthropic','commercial',NULL,NULL,NULL,'2026-12-17T00:00:00Z',0);
+INSERT INTO callers VALUES('00112233445566778899aabbccddeeff','anthropic','claude-code','commercial',NULL,NULL,NULL,'2026-12-17T00:00:00Z',0);
 INSERT INTO stamps VALUES('notes/derived.md','path','commercial');
 COMMIT;
