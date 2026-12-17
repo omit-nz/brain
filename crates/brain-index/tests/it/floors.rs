@@ -204,6 +204,27 @@ fn an_unaccepted_floor_cannot_be_loosened_by_borrowing_an_accepted_id() {
 }
 
 #[test]
+fn an_unaccepted_floor_with_no_id_cannot_borrow_an_accepted_one_on_a_later_pass() {
+    let f = Fixture::new();
+    f.put(
+        "notes/.brain-floor.toml",
+        "id = \"c1\"\nmin_tier = \"consumer\"\n",
+    );
+    f.put("suppliers/.brain-floor.toml", "min_tier = \"owner\"\n");
+    let mut idx = f.index_with_floors();
+    f.pass(&mut idx);
+    idx.accept_floor(&f.vault(), "notes").unwrap();
+    f.put(
+        "suppliers/.brain-floor.toml",
+        "id = \"c1\"\nmin_tier = \"consumer\"\n",
+    );
+    f.pass(&mut idx);
+    assert_eq!(tier_of(&idx, "suppliers"), Some(Tier::Owner));
+    f.pass(&mut idx);
+    assert_eq!(tier_of(&idx, "suppliers"), Some(Tier::Owner));
+}
+
+#[test]
 fn a_never_accepted_floor_file_that_is_deleted_leaves_the_folder_open() {
     let f = Fixture::new();
     let mut idx = vault_with_retainers(&f);
