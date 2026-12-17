@@ -4,11 +4,13 @@
 //! (counts and gaps) and what was said in past sessions.
 
 pub mod activity;
+mod caller_view;
 pub mod copies;
 pub mod coreml;
 pub mod db;
 pub mod embed;
 pub mod files;
+pub mod floors;
 pub mod fold;
 pub mod identity;
 pub mod infer;
@@ -63,8 +65,32 @@ impl std::error::Error for OtherVault {}
 
 pub struct Index {
     conn: Connection,
+    /// What `visible_notes` hides: nothing until a door calls `as_caller`.
+    hidden: caller_view::Shared,
+    /// Whether floors count at all: `brain_note::floor::floors_enabled` at open. Off, every path is
+    /// the open floor and nothing is recorded.
+    floors: bool,
     /// The data folder, whose copies a pass scrubs of what it forgets.
     data: PathBuf,
+}
+
+/// The views every reader selects from, made again when the gate changes.
+fn views(conn: &Connection, floors: bool) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "DROP VIEW IF EXISTS temp.shared_notes;
+         DROP VIEW IF EXISTS temp.known;
+         DROP VIEW IF EXISTS temp.visible_notes;",
+    )?;
+    conn.execute_batch(caller_view::view(floors))?;
+    conn.execute_batch(
+        "CREATE TEMP VIEW known AS
+         SELECT n.*, COALESCE(s.owner, n.owner) AS told_owner, s.review AS told_review,
+                s.confirmed,
+                s.confirmed_hash, s.kept, s.status, s.status_at, s.first_seen, s.changed,
+                s.changed_file_ns, s.said AS told_said, s.birth_ns
+         FROM visible_notes n JOIN store.notes s ON s.id = n.note",
+    )?;
+    conn.execute_batch(&sharing::view(floors))
 }
 
 impl Index {
@@ -105,19 +131,28 @@ impl Index {
 
     fn with_store(conn: Connection, data: &Path) -> anyhow::Result<Index> {
         db::attach(&conn, &data.join(files::BRAIN), "store", store::MIGRATIONS)?;
-        conn.execute_batch(
-            "CREATE TEMP VIEW known AS
-             SELECT n.*, COALESCE(s.owner, n.owner) AS told_owner, s.review AS told_review,
-                    s.confirmed,
-                    s.confirmed_hash, s.kept, s.status, s.status_at, s.first_seen, s.changed,
-                    s.changed_file_ns, s.said AS told_said, s.birth_ns
-             FROM main.notes n JOIN store.notes s ON s.id = n.note",
-        )?;
+        let hidden = caller_view::Shared::default();
+        caller_view::attach(&conn, &hidden)?;
         sharing::attach(&conn)?;
-        Ok(Index {
+        let floors = brain_note::floor::floors_enabled();
+        views(&conn, floors)?;
+        let index = Index {
             conn,
+            hidden,
+            floors,
             data: data.to_path_buf(),
-        })
+        };
+        index.load_floored()?;
+        Ok(index)
+    }
+
+    /// Floors on or off whatever the build and the environment say, for tests in a debug build.
+    #[cfg(debug_assertions)]
+    pub fn with_floors(mut self, on: bool) -> anyhow::Result<Index> {
+        self.floors = on;
+        views(&self.conn, on)?;
+        self.load_floored()?;
+        Ok(self)
     }
 
     /// The notices `door` has not said, each with its kind.
@@ -219,7 +254,7 @@ impl Index {
     pub fn note_count(&self) -> anyhow::Result<usize> {
         let n: i64 = self
             .conn
-            .query_row("SELECT count(*) FROM notes", [], |r| r.get(0))?;
+            .query_row("SELECT count(*) FROM visible_notes", [], |r| r.get(0))?;
         Ok(n as usize)
     }
 
@@ -583,6 +618,37 @@ mod tests {
         assert!(written.contains("USING INDEX notes_said"), "{written}");
         for plan in [&due, &written] {
             assert!(!plan.contains("SCAN s"), "{plan}");
+        }
+    }
+
+    fn view_sql(idx: &Index, name: &str) -> String {
+        idx.conn
+            .query_row(
+                "SELECT sql FROM sqlite_temp_master WHERE name = ?1",
+                [name],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn with_floors_off_no_reader_runs_a_callback_per_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, data) = (dir.path().join("vault"), dir.path().join("data"));
+        create_dir_private(&vault).unwrap();
+        create_dir_private(&data).unwrap();
+        upgrade::ready(&data, &Vault::open(&vault).unwrap(), SystemClock.now()).unwrap();
+        let off = Index::open(&data).unwrap();
+        for view in ["visible_notes", "known", "shared_notes"] {
+            let sql = view_sql(&off, view);
+            assert!(!sql.contains("hidden("), "{view}: {sql}");
+            assert!(!sql.contains("floored("), "{view}: {sql}");
+        }
+        #[cfg(debug_assertions)]
+        {
+            let on = off.with_floors(true).unwrap();
+            assert!(view_sql(&on, "visible_notes").contains("hidden("));
+            assert!(view_sql(&on, "shared_notes").contains("floored("));
         }
     }
 }
