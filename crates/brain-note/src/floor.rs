@@ -12,12 +12,15 @@ pub const FILE: &str = ".brain-floor.toml";
 
 /// The master gate over floors: false in every release build, so a build that carries the floor
 /// code behaves as it did without it. A debug build turns it on with `BRAIN_FLOORS_ON=1`, for
-/// tests; a release build ignores the variable.
+/// tests; a release build ignores the variable. Read once, as the folder matches ask it often.
 pub fn floors_enabled() -> bool {
-    floors_enabled_with(
-        std::env::var("BRAIN_FLOORS_ON").ok().as_deref(),
-        cfg!(debug_assertions),
-    )
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        floors_enabled_with(
+            std::env::var("BRAIN_FLOORS_ON").ok().as_deref(),
+            cfg!(debug_assertions),
+        )
+    })
 }
 
 /// `floors_enabled` over its two inputs, so both builds can be tried in one.

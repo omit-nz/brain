@@ -1345,6 +1345,11 @@ fn report(done: anyhow::Result<()>) {
 /// or removal, which can bring or take a folder of notes (Windows reports a folder moved in as
 /// one creation); nothing inside a hidden folder does.
 fn matters(root: &Path, result: &DebounceEventResult) -> bool {
+    matters_with(brain_note::floor::floors_enabled(), root, result)
+}
+
+/// `matters` with the gate given: a floor file's edit counts only while floors are on.
+fn matters_with(floors: bool, root: &Path, result: &DebounceEventResult) -> bool {
     let Ok(events) = result else {
         return true;
     };
@@ -1355,7 +1360,7 @@ fn matters(root: &Path, result: &DebounceEventResult) -> bool {
                     return true;
                 };
                 // A folder's floor file is the one hidden name that counts: it changes who may read.
-                let floor = p.file_name().is_some_and(|n| n == brain_note::floor::FILE);
+                let floor = floors && p.file_name().is_some_and(|n| n == brain_note::floor::FILE);
                 let shown = if floor {
                     rel.parent().unwrap_or(rel)
                 } else {
@@ -1392,12 +1397,25 @@ mod tests {
     }
 
     #[test]
-    fn a_floor_file_edit_matters_and_another_hidden_file_does_not() {
+    fn a_floor_file_edit_matters_as_the_gate_says() {
+        assert_eq!(
+            matters(Path::new("/v"), &saved("retainers/.brain-floor.toml")),
+            brain_note::floor::floors_enabled()
+        );
+    }
+
+    #[test]
+    fn a_floor_file_edit_matters_only_with_floors_on_and_another_hidden_file_never_does() {
         let root = Path::new("/v");
-        assert!(matters(root, &saved("retainers/.brain-floor.toml")));
-        assert!(matters(root, &saved(".brain-floor.toml")));
-        assert!(!matters(root, &saved(".hidden/.brain-floor.toml")));
-        assert!(!matters(root, &saved("retainers/.other")));
+        for on in [true, false] {
+            assert_eq!(
+                matters_with(on, root, &saved("retainers/.brain-floor.toml")),
+                on
+            );
+            assert_eq!(matters_with(on, root, &saved(".brain-floor.toml")), on);
+            assert!(!matters_with(on, root, &saved(".hidden/.brain-floor.toml")));
+            assert!(!matters_with(on, root, &saved("retainers/.other")));
+        }
     }
 
     #[test]

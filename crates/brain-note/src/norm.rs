@@ -1,5 +1,6 @@
-//! The one way a path is compared with a folder: every floor match, `vault::under` and
-//! `sessions::under` go through it, so no door compares a spelling the others read another way.
+//! The one way a path is compared with a folder: every floor match, and `vault::under` and
+//! `sessions::under` while floors are on, go through it, so no door compares a spelling the
+//! others read another way.
 
 use std::path::Path;
 

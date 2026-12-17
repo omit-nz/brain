@@ -1828,14 +1828,32 @@ fn a_session_the_words_and_its_folder_both_answer_is_listed_once() {
 }
 
 #[test]
-fn a_session_folder_is_under_a_floor_whatever_its_case() {
+fn with_floors_off_a_session_folder_is_under_another_by_components_as_it_always_was() {
+    use brain_index::sessions::under_with;
     use std::path::Path;
-    assert!(brain_index::sessions::under(
-        "/Work/Clients/acme",
-        Path::new("/work/clients")
-    ));
-    assert!(!brain_index::sessions::under(
-        "/work/clients-old",
-        Path::new("/work/clients")
-    ));
+    let under = |cwd, folder| under_with(false, cwd, Path::new(folder));
+    assert!(under("/work/clients/acme", "/work/clients"));
+    assert!(!under("/Work/Clients/acme", "/work/clients"));
+    assert!(!under("/work/clients-old", "/work/clients"));
+    assert!(!under("/a/../work/clients", "/work/clients"));
+    assert!(!under("", "/work/clients"));
+}
+
+#[test]
+fn with_floors_on_a_session_folder_is_under_a_floor_whatever_its_case() {
+    use brain_index::sessions::under_with;
+    use std::path::Path;
+    let under = |cwd, folder| under_with(true, cwd, Path::new(folder));
+    assert!(under("/Work/Clients/acme", "/work/clients"));
+    assert!(!under("/work/clients-old", "/work/clients"));
+    assert!(under("/a/../work/clients", "/work/clients"));
+    assert!(!under("", "/work/clients"));
+}
+
+#[test]
+fn the_session_folder_match_follows_the_gate() {
+    assert_eq!(
+        brain_index::sessions::under("/Work/Clients/acme", std::path::Path::new("/work/clients")),
+        brain_note::floor::floors_enabled()
+    );
 }

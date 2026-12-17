@@ -1246,7 +1246,18 @@ fn key(path: &Path) -> String {
 
 /// Whether a session's folder is `folder` or under it.
 pub fn under(cwd: &str, folder: &Path) -> bool {
-    !cwd.is_empty() && brain_note::under(Path::new(cwd), folder)
+    under_with(brain_note::floor::floors_enabled(), cwd, folder)
+}
+
+/// `under` with the gate given: while floors are on, by the one path normaliser; without, by
+/// path components as it always was.
+pub fn under_with(floors: bool, cwd: &str, folder: &Path) -> bool {
+    !cwd.is_empty()
+        && if floors {
+            brain_note::under_with(true, Path::new(cwd), folder)
+        } else {
+            Path::new(cwd).starts_with(folder)
+        }
 }
 
 /// The name Claude Code gives the project folder of a working folder, as far as it can be known:
