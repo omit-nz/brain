@@ -420,10 +420,10 @@ fn drifted(
     vault: &Path,
     indexes: &[PathBuf],
 ) -> anyhow::Result<Vec<(String, Drift, bool)>> {
-    let differs = |how: &Drift| matches!(how, Drift::Unaccepted | Drift::Changed);
     let mut out = Vec::new();
     for (folder, how) in index.floor_drift()? {
-        let takes = differs(&how) && index.accept_takes(&folder)?;
+        let takes =
+            matches!(how, Drift::Unaccepted | Drift::Changed) && index.accept_takes(&folder)?;
         out.push((folder, how, takes));
     }
     if !floors_enabled() {
@@ -436,9 +436,9 @@ fn drifted(
         let Some(how) = store.outside_floor(folder)?.1 else {
             continue;
         };
-        let takes = differs(&how)
-            && outside_floor_file(folder)
-                .is_ok_and(|floor| index.refuse_shared_id_outside(folder, &floor).is_ok());
+        // Only a file brain reads is one `accept` takes, and it refuses what this refuses.
+        let takes = outside_floor_file(folder)
+            .is_ok_and(|floor| index.refuse_shared_id_outside(folder, &floor).is_ok());
         out.push((folder.display().to_string(), how, takes));
     }
     Ok(out)

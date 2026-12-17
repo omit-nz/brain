@@ -332,6 +332,10 @@ fn a_memory_floor_deleted_or_loosened_opens_nothing_until_the_person_accepts_it(
     let was = fs::read_to_string(&file).unwrap();
     fs::remove_file(&file).unwrap();
     assert!(!started(&h, &low).contains("wombat"), "deleted");
+    assert!(
+        started(&h, &high).contains("wombat"),
+        "deleted, the record holds"
+    );
     fs::write(&file, was.replace("commercial", "consumer")).unwrap();
     assert!(!started(&h, &low).contains("wombat"), "loosened");
     // Changed and not accepted, the file reads as the person's alone, and no hook is the person.
