@@ -74,7 +74,7 @@ pub fn floor_among(floors: &[crate::floors::InForce], rel: &str) -> Floor {
     floor
 }
 
-/// The notes, by record id, and the paths that a set of stamps is on.
+/// The notes, by record id, and the normalised paths that a set of stamps is on.
 #[derive(Default)]
 struct Stamped {
     notes: HashSet<String>,
@@ -82,8 +82,12 @@ struct Stamped {
 }
 
 impl Stamped {
+    /// Every spelling of a stamped path is that path, and a path no normal form can be made of
+    /// is held once anything is.
     fn holds(&self, path: &str, note: &str) -> bool {
-        self.notes.contains(note) || self.paths.contains(path)
+        self.notes.contains(note)
+            || !self.paths.is_empty()
+                && normalise(Path::new(path)).is_none_or(|p| self.paths.contains(&p))
     }
 }
 
@@ -170,7 +174,10 @@ impl Index {
                 if kind == "note" {
                     s.notes.insert(key.clone());
                 } else {
-                    s.paths.insert(key.clone());
+                    // An entry with no normal form stays in the set as one that matches
+                    // nothing, so the paths are still judged and its note fails closed.
+                    s.paths
+                        .insert(normalise(Path::new(&key)).unwrap_or_default());
                 }
             };
             set(&mut all);
@@ -229,14 +236,25 @@ impl Index {
     /// The highest stamp on what is at `rel`, on the path or on the note indexed there, whoever
     /// asks: what quotes it is read as at least that tier.
     pub fn stamp_at(&self, rel: &str) -> anyhow::Result<Option<Tier>> {
-        let mut st = self.conn.prepare_cached(
-            "SELECT tier FROM store.stamps
-             WHERE key = ?1 OR key = (SELECT note FROM main.notes WHERE path = ?1)",
-        )?;
-        let tiers = st
-            .query_map([rel], |r| r.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(tiers.iter().filter_map(|t| Tier::parse(t)).max())
+        let note = self.note_at(rel)?;
+        let path = normalise(Path::new(rel));
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT key, kind, tier FROM store.stamps")?;
+        let mut rows = st.query([])?;
+        let mut highest = None;
+        while let Some(row) = rows.next()? {
+            let (key, kind): (String, String) = (row.get(0)?, row.get(1)?);
+            let on_it = match kind.as_str() {
+                "note" => note.as_deref() == Some(key.as_str()),
+                // A path with no normal form meets the strictest stamp there is.
+                _ => path.is_none() || normalise(Path::new(&key)) == path,
+            };
+            if on_it {
+                highest = highest.max(Tier::parse(&row.get::<_, String>(2)?));
+            }
+        }
+        Ok(highest)
     }
 
     /// `may_see_path`, with a path the index cannot judge as one the caller may not read.

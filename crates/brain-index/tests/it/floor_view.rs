@@ -150,6 +150,56 @@ fn a_note_stamped_above_the_caller_is_hidden_by_record_or_by_path() {
     assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 3);
 }
 
+#[test]
+fn a_stamp_spelled_another_way_still_hides_its_note() {
+    let f = Fixture::new();
+    f.put("Notes/Upper.md", "quokka upper\n");
+    f.put("notes/lower.md", "quokka lower\n");
+    f.put("notes/caf\u{e9}.md", "quokka composed\n");
+    f.put("notes/slashed.md", "quokka slashed\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.store()
+        .execute(
+            "INSERT INTO stamps(key, kind, tier) VALUES
+                 ('notes/upper.md', 'path', 'commercial'),
+                 ('NOTES/Lower.md', 'path', 'commercial'),
+                 ('notes/cafe\u{301}.md', 'path', 'commercial'),
+                 ('notes\\slashed.md', 'path', 'commercial')",
+            [],
+        )
+        .unwrap();
+    idx.as_caller(Some(&caller(Tier::Consumer, "google")))
+        .unwrap();
+    assert_eq!(paths(&idx, "quokka", Scope::Mine), [""; 0]);
+    idx.as_caller(Some(&caller(Tier::Commercial, "anthropic")))
+        .unwrap();
+    assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 4);
+}
+
+/// `odd\\..` is one folder name on unix that the normaliser reads as `odd/..`, so a note in it has
+/// no normal form.
+#[cfg(unix)]
+#[test]
+fn a_note_and_a_stamp_with_no_normal_form_are_hidden_only_once_something_is() {
+    let f = Fixture::new();
+    f.put("notes/open.md", "quokka open\n");
+    f.put("odd\\../case.md", "quokka odd\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let consumer = caller(Tier::Consumer, "google");
+    idx.as_caller(Some(&consumer)).unwrap();
+    assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 2);
+    f.store()
+        .execute(
+            "INSERT INTO stamps(key, kind, tier) VALUES ('odd\\../case.md', 'path', 'commercial')",
+            [],
+        )
+        .unwrap();
+    idx.as_caller(Some(&consumer)).unwrap();
+    assert_eq!(paths(&idx, "quokka", Scope::Mine), ["notes/open.md"]);
+}
+
 /// Whether a source file's string literals hold SQL that names the `notes` table: `names_notes_table`
 /// over each literal that also holds a SQL statement word, so prose and comments do not count.
 fn reads_notes_table(source: &str) -> bool {

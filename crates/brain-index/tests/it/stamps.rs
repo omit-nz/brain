@@ -193,3 +193,34 @@ fn a_stamp_is_raised_by_every_higher_tier_and_by_no_lower_one() {
         }
     }
 }
+
+#[test]
+fn a_stamp_spelled_another_way_is_met_by_a_quote_and_a_room_read() {
+    let f = Fixture::new();
+    f.put("rooms/kiln/post.md", "quokka post\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    f.store()
+        .execute(
+            "INSERT INTO stamps(key, kind, tier) VALUES ('Rooms/Kiln/Post.md', 'path', 'commercial')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        idx.stamp_at("rooms/kiln/post.md").unwrap(),
+        Some(Tier::Commercial)
+    );
+    // A path no normal form can be made of is read as the strictest stamp there is.
+    assert_eq!(
+        idx.stamp_at("rooms/../post.md").unwrap(),
+        Some(Tier::Commercial)
+    );
+    idx.as_caller(Some(&Caller {
+        tier: Tier::Consumer,
+        provider: "google".into(),
+        person: None,
+    }))
+    .unwrap();
+    assert!(idx.stamp_hides("rooms/kiln/post.md").unwrap());
+    assert!(!idx.stamp_hides("rooms/kiln/other.md").unwrap());
+}
