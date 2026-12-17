@@ -7,6 +7,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use brain_note::{COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Vault, rel_key, text_of};
@@ -554,6 +555,29 @@ pub(crate) fn reader_file(room: &str, reader: &str, kind: &str) -> PathBuf {
 
 fn lock_file(room: &str, reader: &str) -> PathBuf {
     reader_file(room, reader, "lock")
+}
+
+/// How long one `room new` waits for another by the same reader to finish printing.
+const PRINT_WAIT: Duration = Duration::from_secs(5);
+
+/// Held by `room new` from its read to its mark, so two at once under one name show each post
+/// once. Nothing else takes it.
+pub(crate) fn printing(data: &Path, room: &str, reader: &str) -> anyhow::Result<Lock> {
+    check_room(room)?;
+    check_name(reader)?;
+    create_dir_private(data)?;
+    let at = data.join(reader_file(room, reader, "new"));
+    let deadline = Instant::now() + PRINT_WAIT;
+    loop {
+        if let Some(lock) = Lock::try_acquire(&at)? {
+            return Ok(lock);
+        }
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "another brain room new for {reader} in {room} is still printing; run it again"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Every post, for a reader that wants them all.

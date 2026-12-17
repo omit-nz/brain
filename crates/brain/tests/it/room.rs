@@ -2,6 +2,7 @@
 //! set in brain's data folder.
 
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use super::Home;
@@ -331,6 +332,65 @@ fn new_shows_each_post_once_per_reader() {
         room(&h, T, &["new", "--room", "ops", "--as", "manager"]).trim(),
         "nothing new in ops"
     );
+}
+
+#[test]
+fn new_leaves_a_post_unseen_when_it_could_not_be_printed() {
+    let h = home();
+    room(&h, T, &["post", "a", "--title", "A"]);
+    let (reader, closed) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = h
+        .command()
+        .args(["--now", T, "room", "new", "--as", "manager"])
+        .stdout(closed)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(titles(&room(&h, T, &["new", "--as", "manager"])), ["A"]);
+}
+
+#[test]
+fn a_new_nobody_drains_holds_up_no_watch_and_no_new_for_ever() {
+    let h = home();
+    // More than a pipe holds, so the first `new` blocks in its write.
+    // Written as files: a Windows command line holds no argument this long.
+    for (i, title) in ["A", "B", "C"].iter().enumerate() {
+        let name = format!("20261126T08000{i}Z-p.md");
+        put_post(&h, &name, title);
+        let at = h.vault.path().join("rooms/squads").join(name);
+        let text = fs::read_to_string(&at).unwrap() + &"x".repeat(100_000);
+        fs::write(at, text).unwrap();
+    }
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let mut stuck = h
+        .command()
+        .args(["--now", T, "room", "new", "--as", "manager"])
+        .stdout(writer)
+        .spawn()
+        .unwrap();
+    reader.read_exact(&mut [0]).unwrap();
+    let bounded = |args: &[&str]| {
+        h.brain()
+            .args(["--now", T, "room"])
+            .args(args)
+            .args(["--as", "manager"])
+            .timeout(std::time::Duration::from_secs(20))
+            .output()
+            .unwrap()
+    };
+    // A second `new` gives up rather than show a post twice or wait for ever.
+    let second = bounded(&["new"]);
+    // A watch takes no part in that wait.
+    let watch = bounded(&["watch", "--once"]);
+    stuck.kill().unwrap();
+    stuck.wait().unwrap();
+    assert_eq!(second.status.code(), Some(1), "{:?}", second.status);
+    let err = String::from_utf8_lossy(&second.stderr);
+    assert!(err.contains("still printing"), "{err}");
+    assert!(second.stdout.is_empty());
+    assert!(watch.status.success(), "{:?}", watch.status);
+    assert!(!watch.stdout.is_empty());
 }
 
 #[test]
