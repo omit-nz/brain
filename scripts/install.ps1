@@ -23,6 +23,15 @@ function Get-Version($Version) {
     $Version
 }
 
+# Why release-verify failed. 0xC0000135 is Windows refusing to start brain.exe for want of a library,
+# which says nothing about the signature.
+function Get-VerifyFailure($Name, $Code) {
+    if ($Code -eq -1073741515) {
+        return "Windows could not start the brain in $Name because the Microsoft Visual C++ runtime is missing; install it from https://aka.ms/vs/17/release/vc_redist.x64.exe, then run this again; nothing installed"
+    }
+    "$Name is not signed by the brain release key (exit code $Code); nothing installed"
+}
+
 function Install-Brain([string]$Version) {
     $Version = Get-Version $Version
     $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
@@ -49,7 +58,7 @@ function Install-Brain([string]$Version) {
         $new = "$work\unpacked\brain-$Version"
         if (-not (Test-Path "$new\brain.exe")) { throw "$name holds no brain-$Version\brain.exe" }
         & "$new\brain.exe" release-verify "$work\$name" | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "$name is not signed by the brain release key; nothing installed" }
+        if ($LASTEXITCODE -ne 0) { throw (Get-VerifyFailure $name $LASTEXITCODE) }
 
         # The new release is copied in beside the install first, so the swap is two renames on one
         # volume, and a failed swap puts the old install back.
