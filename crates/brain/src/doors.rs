@@ -30,7 +30,7 @@ const VIEW: &str = "Call::index_of -> Index::as_caller: every read goes through 
 const CLI_VIEW: &str = "cli::reader -> Index::as_caller: every read goes through visible_notes";
 const PATH: &str = "callers::Sight: the index's may_see_path for the path it reads";
 const ROW: &str = "activity rows record the asker; readable() and counts for anyone but the person";
-const ROOM: &str = "room::Rooms::place: the real room only for a caller that meets its floor, else the caller's own shadow";
+const ROOM: &str = "room::Rooms::place: the real room only for a caller that meets its floor, else the caller's own shadow; room::Rooms::posts leaves out a post stamped above the caller";
 const CORRECT: &str = "Call::index_of finds the target; stamps::Hold stamps the correction with the caller's tier before the file is made";
 
 use Kind::{Command, Hook, Tool};
@@ -135,7 +135,7 @@ pub const DOORS: &[Door] = &[
     door(
         Command,
         "room",
-        "room::Rooms::place for the asker; a watch given --follow is the caller its token names, asked again at every read pass",
+        "room::Rooms::place for the asker, and room::Rooms::posts leaves out a post stamped above it; a watch given --follow is the caller its token names, asked again at every read pass",
     ),
     door(
         Command,

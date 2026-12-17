@@ -300,6 +300,25 @@ impl<'a> Rooms<'a> {
         }
     }
 
+    /// The posts of `place` the caller is shown, by file name, in posting order: every read of a
+    /// room for a caller lists them through here.
+    pub(crate) fn posts(&self, place: &Place) -> anyhow::Result<Vec<String>> {
+        let names = post_names(self.vault, place)?;
+        self.screen()?.shown(place, names)
+    }
+
+    /// What leaves out of a listing each post stamped above the caller. Taken once the folder is
+    /// listed: a stamp is recorded before its file is made, so no file listed can be waiting for
+    /// its one. The person is shown every post, and needs no index for it.
+    fn screen(&self) -> anyhow::Result<Screen> {
+        if self.asker.is_person() {
+            return Ok(Screen(None));
+        }
+        let index = Index::open(self.data)?;
+        self.asker.apply(&index)?;
+        Ok(Screen(Some(index)))
+    }
+
     /// The names of the folders in `dir` under the vault that are room names.
     fn folders_in(&self, dir: &Path) -> anyhow::Result<Vec<String>> {
         let entries = match fs::read_dir(self.vault.root.join(dir)) {
@@ -349,6 +368,24 @@ impl<'a> Rooms<'a> {
             }
         }
         Ok(out)
+    }
+}
+
+struct Screen(Option<Index>);
+
+impl Screen {
+    fn shown(&self, place: &Place, names: Vec<String>) -> anyhow::Result<Vec<String>> {
+        let Some(index) = &self.0 else {
+            return Ok(names);
+        };
+        let dir = place.dir();
+        let mut shown = Vec::new();
+        for name in names {
+            if !index.stamp_hides(&rel_key(&dir.join(&name)))? {
+                shown.push(name);
+            }
+        }
+        Ok(shown)
     }
 }
 
@@ -894,12 +931,21 @@ pub(crate) fn read_new_stamped<T>(
         );
     }
     let seen = seen_by(data, &key, reader)?;
-    let names = post_names(vault, &here)?;
+    let names = rooms.posts(&here)?;
     let page = page_of(vault, &here, &names, |n| seen.contains(n), keep);
     let (out, shown) = render(&page);
     let shown = &page.posts[..shown];
     let files: BTreeSet<&String> = shown.iter().map(|p| &p.file).collect();
-    save_seen(data, &key, reader, &names, &seen, &files)?;
+    // The seen set is kept to the names in the room, those this caller is not shown included:
+    // another may read under the same name.
+    save_seen(
+        data,
+        &key,
+        reader,
+        &post_names(vault, &here)?,
+        &seen,
+        &files,
+    )?;
     slips::read_by(data, reader, shown);
     Ok(out)
 }
@@ -916,7 +962,7 @@ pub(crate) fn peek_new(
     check_name(reader)?;
     let here = rooms.place(room)?;
     let seen = seen_by(rooms.data, &here.key(), reader)?;
-    let names = post_names(rooms.vault, &here)?;
+    let names = rooms.posts(&here)?;
     let skip = |n: &str| seen.contains(n) || passed(n);
     Ok(page_of(rooms.vault, &here, &names, skip, keep))
 }
@@ -1018,7 +1064,8 @@ fn save_seen(
 pub(crate) fn posts_since(rooms: &Rooms, room: &str, from: Timestamp) -> anyhow::Result<Vec<Post>> {
     let from = from.strftime("%Y%m%dT%H%M%SZ").to_string();
     let here = rooms.place(room)?;
-    Ok(post_names(rooms.vault, &here)?
+    Ok(rooms
+        .posts(&here)?
         .into_iter()
         .filter(|n| n.get(..16).is_some_and(|t| t >= from.as_str()))
         .map(|file| post_of(rooms.vault, &here, &file))
@@ -1033,7 +1080,7 @@ pub fn read_last(rooms: &Rooms, room: &str, last: usize) -> anyhow::Result<Page>
         "last is a number of posts, 1 to {PAGE}"
     );
     let here = rooms.place(room)?;
-    let names = post_names(rooms.vault, &here)?;
+    let names = rooms.posts(&here)?;
     let more = names.len().saturating_sub(last);
     let posts = names
         .iter()
@@ -1127,8 +1174,19 @@ fn named(vault: &Vault) -> anyhow::Result<Vec<(String, PathBuf)>> {
 
 /// Every room the caller reaches, by name; a folder whose name is not a room name is not a room.
 pub fn list(rooms: &Rooms) -> anyhow::Result<Vec<RoomInfo>> {
-    let info = |place: Place| {
-        let posts = post_names(rooms.vault, &place)
+    let listed: Vec<_> = rooms
+        .places()?
+        .into_iter()
+        .map(|place| {
+            let names = post_names(rooms.vault, &place);
+            (place, names)
+        })
+        .collect();
+    // One screen for every room, taken once all are listed.
+    let screen = rooms.screen()?;
+    let info = |(place, names): (Place, anyhow::Result<Vec<String>>)| {
+        let posts = names
+            .and_then(|names| screen.shown(&place, names))
             .map(|names| (names.len(), names.last().and_then(|n| time_of(n))))
             .map_err(|e| format!("{e:#}"));
         RoomInfo {
@@ -1137,7 +1195,7 @@ pub fn list(rooms: &Rooms) -> anyhow::Result<Vec<RoomInfo>> {
             posts,
         }
     };
-    Ok(rooms.places()?.into_iter().map(info).collect())
+    Ok(listed.into_iter().map(info).collect())
 }
 
 #[cfg(test)]

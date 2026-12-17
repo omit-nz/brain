@@ -191,6 +191,18 @@ impl Index {
             .optional()?)
     }
 
+    /// Whether a stamp keeps the caller from what is at `rel`, one on the path or on the note
+    /// indexed there, whatever floor its folders have: a room's floor is its resolver's to judge.
+    pub fn stamp_hides(&self, rel: &str) -> anyhow::Result<bool> {
+        let note: Option<String> = self
+            .conn
+            .prepare_cached("SELECT note FROM main.notes WHERE path = ?1")?
+            .query_row([rel], |r| r.get(0))
+            .optional()?;
+        let h = self.hidden.read().unwrap_or_else(|e| e.into_inner());
+        Ok(h.stamped_paths.contains(rel) || note.is_some_and(|id| h.stamped_notes.contains(&id)))
+    }
+
     /// `may_see_path`, with a path the index cannot judge as one the caller may not read.
     pub fn sees(&self, rel: &str) -> bool {
         self.may_see_path(rel).unwrap_or(false)

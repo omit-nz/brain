@@ -558,7 +558,7 @@ fn shadow_key(h: &Home, room: &str) -> String {
 }
 
 /// Makes `holder` the one hearing `room` as `reader` in the room keyed `key`, as a join does.
-fn hold(h: &Home, key: &str, reader: &str, holder: &str) {
+pub(super) fn hold(h: &Home, key: &str, reader: &str, holder: &str) {
     let at = h
         .home
         .path()
@@ -588,7 +588,7 @@ fn follows_by(h: &Home, session: &str, all: &[(Option<&str>, &str, &str)]) {
 }
 
 /// What `session` follows for one caller: each a room and the name it is read under.
-fn follows(h: &Home, session: &str, caller: Option<&str>, rooms: &[(&str, &str)]) {
+pub(super) fn follows(h: &Home, session: &str, caller: Option<&str>, rooms: &[(&str, &str)]) {
     let all: Vec<_> = rooms.iter().map(|(r, n)| (caller, *r, *n)).collect();
     follows_by(h, session, &all);
 }
@@ -618,7 +618,7 @@ fn agy_prompt_run(h: &Home, caller: &str, conversation: &str) -> Output {
 }
 
 /// The lines an Antigravity `prompt` hook says for `conversation`.
-fn agy_prompt(h: &Home, caller: &str, conversation: &str) -> String {
+pub(super) fn agy_prompt(h: &Home, caller: &str, conversation: &str) -> String {
     String::from_utf8_lossy(&agy_prompt_run(h, caller, conversation).stdout).into_owned()
 }
 

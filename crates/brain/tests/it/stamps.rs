@@ -11,6 +11,7 @@ use serde_json::json;
 use super::Home;
 use super::callers::{SUPPLIER, config_folder, firm, said, search, seat, typed};
 use super::mcp::Mcp;
+use super::room_floor::{agy_prompt, follows, hold};
 
 const MEMO: &str = "quokkamemo";
 const POST: &str = "quokkapost";
@@ -575,4 +576,142 @@ fn an_antigravity_save_by_a_commercial_seat_is_stamped_too() {
             "commercial".into()
         )]
     );
+}
+
+/// What every room door says to the seat `id`, each through a reader of its own, so none takes a
+/// post from another: the MCP read, new, list and join, the command's read, new, list and watch,
+/// and the Antigravity prompt hook of a conversation that follows the room.
+fn room_doors(t: &Seats, m: &mut Mcp, id: &str, round: &str) -> Vec<(&'static str, String)> {
+    let reader = |door: &str| format!("{door}-{round}");
+    let tool = |m: &mut Mcp, name: &str, args: serde_json::Value| {
+        let (text, err) = m.text(name, args);
+        assert!(!err, "{name}: {text}");
+        text
+    };
+    let command = |args: &[&str]| {
+        let out = as_caller(&t.h, id, args);
+        assert!(out.status.success(), "{args:?}: {}", said(&out));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let conversation = format!("conv-{round}");
+    let name = reader("hook");
+    follows(&t.h, &conversation, Some(id), &[("squads", &name)]);
+    hold(&t.h, "squads", &name, &conversation);
+    vec![
+        ("room_read", tool(m, "room_read", json!({"room": "squads"}))),
+        (
+            "room_new",
+            tool(
+                m,
+                "room_new",
+                json!({"room": "squads", "as": reader("new")}),
+            ),
+        ),
+        ("room_list", tool(m, "room_list", json!({}))),
+        (
+            "room_join",
+            tool(
+                m,
+                "room_join",
+                json!({"room": "squads", "as": reader("join")}),
+            ),
+        ),
+        ("room read", command(&["room", "read", "--room", "squads"])),
+        (
+            "room new",
+            command(&["room", "new", "--room", "squads", "--as", &reader("cli")]),
+        ),
+        ("room list", command(&["room", "list"])),
+        (
+            "room watch",
+            command(&[
+                "room",
+                "watch",
+                "--room",
+                "squads",
+                "--as",
+                &reader("watch"),
+                "--once",
+            ]),
+        ),
+        ("prompt hook", agy_prompt(&t.h, id, &conversation)),
+    ]
+}
+
+#[test]
+fn a_commercial_post_is_in_no_room_read_of_the_consumer() {
+    let t = seats();
+    // An older open post, so every door has something it may say and a newest time to get wrong.
+    t.h.run(&[
+        "--now",
+        "2026-12-01T00:00:00Z",
+        "room",
+        "post",
+        "Nothing to report.",
+    ]);
+    let mut commercial = serving(&t.h, &t.commercial);
+    let mut consumer = serving(&t.h, &t.consumer);
+    let (told, err) = commercial.text("room_post", json!({"text": format!("The {POST} fee.")}));
+    assert!(!err, "{told}");
+    // By the path stamp before any pass, by what the pass made of it after, and by the note's
+    // identity alone.
+    for round in ["unindexed", "indexed", "identity"] {
+        if round == "indexed" {
+            t.h.run(&["index"]);
+        }
+        if round == "identity" {
+            rusqlite::Connection::open(t.h.store_db())
+                .unwrap()
+                .execute("DELETE FROM stamps WHERE kind = 'path'", [])
+                .unwrap();
+        }
+        for (door, told) in room_doors(&t, &mut consumer, &t.consumer, &format!("lo-{round}")) {
+            assert!(!told.contains(POST), "{round} {door}: {told}");
+            if door.ends_with("list") {
+                assert!(
+                    told.contains("2026-12-01T00:00:00Z") && !told.contains("2 posts"),
+                    "{round} {door}: {told}"
+                );
+            } else {
+                assert!(
+                    told.contains("Nothing to report."),
+                    "{round} {door}: {told}"
+                );
+            }
+        }
+        for (door, told) in room_doors(&t, &mut commercial, &t.commercial, &format!("hi-{round}")) {
+            if door.ends_with("list") {
+                assert!(told.contains('2'), "{round} {door}: {told}");
+                assert!(
+                    !told.contains("2026-12-01T00:00:00Z"),
+                    "{round} {door}: {told}"
+                );
+            } else {
+                assert!(told.contains(POST), "{round} {door}: {told}");
+            }
+        }
+    }
+    // Nor is it a post the consumer can name.
+    let id = stamped_post_id(&t.h);
+    let (told, err) = consumer.text(
+        "report_slip",
+        json!({"room": "squads", "post": id, "owes": "ana"}),
+    );
+    assert!(err && told.contains("no post"), "{told}");
+    let (told, err) = commercial.text(
+        "report_slip",
+        json!({"room": "squads", "post": id, "owes": "ana"}),
+    );
+    assert!(!err, "{told}");
+}
+
+/// The id of the post in squads that holds the commercial words.
+fn stamped_post_id(h: &Home) -> String {
+    let text = md_files(&h.vault.path().join("rooms/squads"))
+        .iter()
+        .map(|p| fs::read_to_string(p).unwrap())
+        .find(|t| t.contains(POST))
+        .unwrap();
+    let line = text.lines().find_map(|l| l.strip_prefix("id: ")).unwrap();
+    line.trim_matches('"').to_string()
 }
