@@ -27,6 +27,15 @@ try {
     # Asked of the real release, before the stand-in below takes its place.
     $size = try { Get-Size "$base/$name" } catch { 0 }
 
+    # A server that takes the request and never answers. Asked in a job, so a size request with no
+    # limit of its own fails the check and does not hang the run.
+    $stall = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $stall.Start()
+    $job = Start-Job { param($script, $url) . $script; Get-Size $url } -ArgumentList "$PSScriptRoot\install.ps1", "http://127.0.0.1:$($stall.LocalEndpoint.Port)/x"
+    $gaveUp = [bool](Wait-Job $job -Timeout 45) -and $stall.Pending()
+    Remove-Job $job -Force
+    $stall.Stop()
+
     # Serves the folder named in $script:serve instead of GitHub.
     function Served($Url) { Join-Path $script:serve (Split-Path $Url -Leaf) }
     function Fetch($Url, $Out) { Write-Host "[fetch] $(Split-Path $Url -Leaf)"; Copy-Item (Served $Url) $Out }
@@ -61,6 +70,7 @@ try {
     $dest = Split-Path (Brains $home1)[0].FullName
     Check 'a good release installs' ($null -eq $err)
     Check 'the real release says its size' ($size -eq (Get-Item "$box\$name").Length)
+    Check 'a size request that gets no answer gives up' $gaveUp
     $stages = '(?s)Downloading brain .*\([0-9]+ MB\).*\[fetch\] brain-.*Checking the download.*Installing into .*is installed'
     Check 'each stage is said before it starts, the download with its size' ($said -match $stages)
     Check 'the installed brain runs' ((& "$dest\brain.exe" --version) -match [regex]::Escape($version))
