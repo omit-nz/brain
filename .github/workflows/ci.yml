@@ -124,16 +124,14 @@ jobs:
 
   # brain-meet, the Swift extension. This builds it and tests its logic only: the microphone, the
   # system audio tap, the transcriber and the speaker splitter on real audio are never run here.
-  # With nothing of meet's changed, the job still reports, from a runner that is there to be had.
   meet:
     needs: meet-changed
-    runs-on: ${{ needs.meet-changed.outputs.meet == 'true' && 'macos-26' || 'ubuntu-24.04' }}
+    if: ${{ !cancelled() && needs.meet-changed.outputs.meet != 'false' }}
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - if: needs.meet-changed.outputs.meet == 'true'
-        run: swift test --package-path plugins/meet --scratch-path target/meet
-      - if: needs.meet-changed.outputs.meet == 'true'
-        run: swift build -c release --package-path plugins/meet --scratch-path target/meet
+      - run: swift test --package-path plugins/meet --scratch-path target/meet
+      - run: swift build -c release --package-path plugins/meet --scratch-path target/meet
 
   wasm:
     runs-on: ubuntu-24.04
