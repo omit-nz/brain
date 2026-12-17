@@ -1292,6 +1292,8 @@ fn a_session_cannot_post_as_the_owner() {
         &["post", "hi", "--as", "ri\u{200c}ley"],
         &["post", "hi", "--as", "riley\u{200d}"],
         &["post", "hi", "--as", "ri\u{fe0f}ley"],
+        &["post", "hi", "--as", "ri\u{e0100}ley"],
+        &["post", "hi", "--as", "ri\u{180b}ley"],
     ] {
         let out = room_in(&h, SESSION, T, args);
         assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
@@ -1349,11 +1351,21 @@ fn a_session_cannot_post_as_the_owner_through_mcp() {
 fn a_name_with_an_invisible_character_is_refused() {
     let h = home();
     for mark in [
-        '\u{200b}',
         '\u{ad}',
+        '\u{34f}',
+        '\u{61c}',
+        '\u{115f}',
+        '\u{180e}',
+        '\u{200b}',
+        '\u{200e}',
+        '\u{200f}',
         '\u{202e}',
-        '\u{2066}',
         '\u{2062}',
+        '\u{2066}',
+        '\u{206a}',
+        '\u{3164}',
+        '\u{feff}',
+        '\u{fff9}',
         '\u{e0041}',
     ] {
         let why = refused(&h, &["post", "hi", "--as", &format!("ri{mark}ley")]);

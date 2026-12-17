@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use anyhow::Context;
 use brain_note::{COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Vault, rel_key, text_of};
@@ -15,6 +16,7 @@ use brain_platform::fs::{
 };
 use clap::ValueEnum;
 use jiff::Timestamp;
+use regex::Regex;
 use sha2::{Digest, Sha256};
 
 use crate::asks;
@@ -83,34 +85,24 @@ pub fn check_room(name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A mark that shows nothing or reorders what does, so a name holding it looks like another.
-/// The joiners U+200C and U+200D are not among them: some scripts need them in a person's name.
-fn invisible(c: char) -> bool {
-    matches!(
-        c,
-        '\u{ad}'
-            | '\u{34f}'
-            | '\u{61c}'
-            | '\u{180e}'
-            | '\u{200b}'
-            | '\u{200e}'
-            | '\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}'
-            | '\u{e0000}'..='\u{e007f}'
-    )
-}
+/// What shows nothing or reorders what does, by Unicode's own property and the three
+/// interlinear annotation marks it leaves out.
+static UNSEEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[\p{Default_Ignorable_Code_Point}\x{fff9}-\x{fffb}]").expect("a fixed pattern")
+});
 
-/// A name as `asks::name` reads it, less the joiners and variation selectors that may stand in a
-/// name without showing.
+/// Those no name may hold: all but the joiners and variation selectors, which some scripts need
+/// in a person's name.
+static REFUSED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"[[\p{Default_Ignorable_Code_Point}\x{fff9}-\x{fffb}]--[\x{200c}\x{200d}\p{Variation_Selector}]]",
+    )
+    .expect("a fixed pattern")
+});
+
+/// A name as `asks::name` reads it, less whatever in it does not show.
 fn seen_as(name: &str) -> String {
-    asks::name(&name.replace(
-        |c| matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'),
-        "",
-    ))
+    asks::name(&UNSEEN.replace_all(name, ""))
 }
 
 /// A reader's or author's name: 1 to 60 characters on one line, with no control or invisible
@@ -118,7 +110,7 @@ fn seen_as(name: &str) -> String {
 pub fn check_name(name: &str) -> anyhow::Result<()> {
     let n = name.chars().count();
     anyhow::ensure!(
-        (1..=60).contains(&n) && !name.chars().any(|c| c.is_control() || invisible(c)),
+        (1..=60).contains(&n) && !name.chars().any(char::is_control) && !REFUSED.is_match(name),
         "a name is 1 to 60 characters on one line"
     );
     Ok(())
@@ -348,8 +340,8 @@ pub(crate) fn write(
     ]
     .into_iter()
     .chain(extra.iter().map(|(k, v)| (*k, v.to_string())))
-    // From the environment alone, and set last: no flag, argument or `extra` key of a caller
-    // can set who a post is from.
+    // From the environment alone: no flag or argument of a caller can set who a post is from,
+    // and it is set last so an `extra` key cannot replace it.
     .chain(crate::push::session().map(|s| (SESSION, s)))
     {
         fm.set(key, &value)

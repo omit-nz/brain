@@ -248,6 +248,7 @@ dependencies = [
  "notify",
  "notify-debouncer-full",
  "omit-agent-trace",
+ "regex",
  "reqwest",
  "rmcp",
  "rusqlite",
