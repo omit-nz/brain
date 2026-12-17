@@ -1,5 +1,5 @@
 use brain_note::floor::{
-    Caller, Floor, Tier, caller_satisfies, floors_enabled_with, parse, read, strictest,
+    Caller, Floor, Tier, caller_satisfies, floors_enabled_with, no_lower, parse, read, strictest,
 };
 
 fn caller(tier: Tier, provider: &str, person: Option<&str>) -> Caller {
@@ -120,4 +120,35 @@ fn the_floors_gate_opens_only_in_a_debug_build_with_the_variable_set() {
     for value in [None, Some("1"), Some("0")] {
         assert!(!floors_enabled_with(value, false), "{value:?}");
     }
+}
+
+/// What is written where `dest` holds is read by no one who could not read what `post` holds.
+#[test]
+fn a_floor_is_no_lower_only_with_the_tier_and_both_lists_as_narrow() {
+    let with = |tier: &str, providers: Option<&[&str]>, people: Option<&[&str]>| {
+        let own = |l: &[&str]| l.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
+        Floor {
+            providers: providers.map(own),
+            people: people.map(own),
+            ..floor(tier)
+        }
+    };
+    let post = with("commercial", Some(&["anthropic", "google"]), Some(&["ana"]));
+    let same = post.clone();
+    assert!(no_lower(&same, &post));
+    let narrower = with("owner", Some(&["google"]), Some(&["ana"]));
+    assert!(no_lower(&narrower, &post));
+    let lower_tier = with("consumer", Some(&["anthropic"]), Some(&["ana"]));
+    assert!(!no_lower(&lower_tier, &post));
+    let any_provider = with("commercial", None, Some(&["ana"]));
+    assert!(!no_lower(&any_provider, &post));
+    let one_more_provider = with("commercial", Some(&["anthropic", "openai"]), Some(&["ana"]));
+    assert!(!no_lower(&one_more_provider, &post));
+    let any_person = with("commercial", Some(&["anthropic"]), None);
+    assert!(!no_lower(&any_person, &post));
+    let another_person = with("commercial", Some(&["anthropic"]), Some(&["bo"]));
+    assert!(!no_lower(&another_person, &post));
+    // Nothing is lower than an open post, and an open destination is lower than any floor.
+    assert!(no_lower(&Floor::open(), &Floor::open()));
+    assert!(!no_lower(&Floor::open(), &floor("consumer")));
 }

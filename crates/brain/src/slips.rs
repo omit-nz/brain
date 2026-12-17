@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::Context;
+use brain_index::Asker;
 use brain_index::activity::{Activity, NewSlip, Slip};
 use brain_note::Vault;
 use brain_platform::fs::Lock;
@@ -241,6 +242,7 @@ pub fn tick(data: &Path, vault: &Vault, config: &Config, now: Timestamp) -> anyh
                 title: &d.title,
                 rel: &d.rel,
                 what: None,
+                by: &Asker::Unknown,
             },
         )?;
     }
@@ -334,6 +336,7 @@ pub struct Report<'a> {
     pub post: &'a str,
     pub owes: &'a str,
     pub what: Option<&'a str>,
+    pub by: &'a Asker,
 }
 
 /// Keeps a slip a session reported, from `source`, its door; returns its number, the one it was
@@ -396,6 +399,7 @@ pub fn report(
         title: &m.title,
         rel: &rel,
         what: r.what,
+        by: r.by,
     };
     if let Some(n) = activity.record_slip(now, &slip)? {
         return Ok(n);
@@ -636,6 +640,7 @@ mod tests {
             post: &id,
             owes: "ana",
             what: None,
+            by: &Asker::Person,
         };
         let now = ts("2026-12-06T07:14:58Z");
         report(&vault, &activity, now, "cli", &report_of).unwrap();

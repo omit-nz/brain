@@ -10,12 +10,54 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
-use brain_note::floor::{Caller, Tier, caller_satisfies};
+use brain_note::floor::{Caller, Floor, Tier, caller_satisfies, strictest};
 use brain_note::norm::{normalise, within};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::Index;
+
+/// Who is asking, as a door sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asker {
+    /// The person at a terminal, who reads everything.
+    Person,
+    /// A tool the person connected.
+    Tool(Caller),
+    /// No id, a revoked one or one brain never minted: meets only the open floor.
+    Unknown,
+}
+
+impl Asker {
+    pub fn is_person(&self) -> bool {
+        matches!(self, Asker::Person)
+    }
+
+    /// The connected tool asking; none for the person, or for one brain cannot place.
+    pub fn caller(&self) -> Option<&Caller> {
+        match self {
+            Asker::Tool(caller) => Some(caller),
+            _ => None,
+        }
+    }
+
+    /// Whether this asker meets `floor`: the person always does.
+    pub fn meets(&self, floor: &Floor) -> bool {
+        self.is_person() || caller_satisfies(floor, self.caller())
+    }
+
+    /// Has `index` answer as this asker: the one call every door makes before it reads.
+    pub fn apply(&self, index: &Index) -> anyhow::Result<()> {
+        match self {
+            Asker::Person => {
+                index.as_person();
+                Ok(())
+            }
+            Asker::Tool(caller) => index.as_caller(Some(caller)),
+            Asker::Unknown => index.as_caller(None),
+        }
+    }
+}
 
 /// What the registered scalars judge by, replaced by `as_caller` and `as_person`.
 #[derive(Default)]
@@ -130,6 +172,22 @@ impl Index {
             })
             .optional();
         note.is_ok_and(|note| !self.hides(rel, &note.unwrap_or_default()))
+    }
+
+    /// The floor in force at `rel`: the strictest of every folder's floor it is in, the open
+    /// floor where there is none, and owner only for a path no normal form can be made of.
+    pub fn floor_of(&self, rel: &str) -> anyhow::Result<Floor> {
+        let floors = self.floors_in_force()?;
+        if floors.is_empty() {
+            return Ok(Floor::open());
+        }
+        let Some(path) = normalise(Path::new(rel)) else {
+            return Ok(Floor::owner_only());
+        };
+        Ok(floors
+            .iter()
+            .filter(|f| within(&path, &f.folder))
+            .fold(Floor::open(), |floor, f| strictest(&floor, &f.floor)))
     }
 
     /// Whether the vault folder `rel` is under a floor, whoever asks.

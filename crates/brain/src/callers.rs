@@ -8,6 +8,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+pub use brain_index::Asker;
 use brain_index::Index;
 use brain_index::callers::{CallerRow, NewCaller};
 use brain_index::store::{Store, Updating};
@@ -19,42 +20,6 @@ use sha2::{Digest, Sha256};
 
 use crate::out::terminal as plain;
 use crate::sessions::DEFAULT_ROOTS;
-
-/// Who is asking, as a door sees it.
-pub enum Asker {
-    /// The person at a terminal, who reads everything.
-    Person,
-    /// A tool the person connected.
-    Tool(Caller),
-    /// No id, a revoked one or one brain never minted: meets only the open floor.
-    Unknown,
-}
-
-impl Asker {
-    pub fn is_person(&self) -> bool {
-        matches!(self, Asker::Person)
-    }
-
-    /// The connected tool asking; none for the person, or for one brain cannot place.
-    pub fn caller(&self) -> Option<&Caller> {
-        match self {
-            Asker::Tool(caller) => Some(caller),
-            _ => None,
-        }
-    }
-
-    /// Has `index` answer as this asker: the one call every door makes before it reads.
-    pub fn apply(&self, index: &Index) -> anyhow::Result<()> {
-        match self {
-            Asker::Person => {
-                index.as_person();
-                Ok(())
-            }
-            Asker::Tool(caller) => index.as_caller(Some(caller)),
-            Asker::Unknown => index.as_caller(None),
-        }
-    }
-}
 
 /// What a hook may quote of the vault: all of it, none of it while brain cannot say what is
 /// floored, or what the index applied to its asker sees.

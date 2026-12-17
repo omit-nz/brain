@@ -800,6 +800,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     let flag = cli.caller;
     let asking = flag.clone().or_else(|| std::env::var("BRAIN_CALLER").ok());
     let asking = asking.as_deref();
+    let asker = || callers::resolve(&dirs.data, asking, callers::at_terminal());
     match cli.command {
         Command::Init { me, vault } => init(dirs, me, vault),
         Command::Index => reindex(dirs, &*clock, asking),
@@ -851,7 +852,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             flag.as_deref(),
             &mut std::io::stdout().lock(),
         ),
-        Command::UnreadAsks { json, action } => slips_cmd(dirs, &*clock, json, action),
+        Command::UnreadAsks { json, action } => slips_cmd(dirs, &*clock, json, action, &asker()),
         Command::Clients { action } => {
             let hours = brain_hours::Hours::open(&dirs.data)?;
             let action = clients_action(action.unwrap_or(ClientsAction::List));
@@ -1204,7 +1205,7 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock, asking: Option<&str>) -> anyhow::Resu
         // No daemon runs, which is why this holds the writer lock: the models load here.
         let reranker = rerank::local().ok().map(|r| r as &dyn Reranker);
         let filled = gaps::recheck(
-            &idx,
+            idx,
             &activity(dirs)?,
             provider.as_deref(),
             reranker,
@@ -1287,7 +1288,8 @@ fn misses_cmd(
                 source: &source,
                 shown: shown.as_deref(),
             };
-            println!("miss {}", a.report_miss(clock.now(), Door::Cli, &r)?);
+            let by = callers::resolve(&dirs.data, asking, callers::at_terminal());
+            println!("miss {}", a.report_miss(clock.now(), Door::Cli, &r, &by)?);
         }
         Some(MissesAction::Cases { into }) => {
             let vault = Vault::open(&config.vault)?;
@@ -1321,6 +1323,7 @@ fn slips_cmd(
     clock: &dyn Clock,
     as_json: bool,
     action: Option<SlipsAction>,
+    asker: &callers::Asker,
 ) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
@@ -1369,6 +1372,7 @@ fn slips_cmd(
                 post: &post,
                 owes: &owes,
                 what: what.as_deref(),
+                by: asker,
             };
             let n = slips::report(&vault, &a, clock.now(), source, &r)?;
             println!("unread ask {n}");
@@ -1406,7 +1410,10 @@ fn list_gaps(dirs: &Dirs, clock: &dyn Clock, as_json: bool) -> anyhow::Result<()
     Config::load(dirs)?;
     let a = activity(dirs)?;
     let open = a.open_gaps(usize::MAX)?;
-    let filled = a.filled_since(clock.now() - jiff::SignedDuration::from_hours(30 * 24))?;
+    let filled = a.filled_since(
+        clock.now() - jiff::SignedDuration::from_hours(30 * 24),
+        &brain_index::Asker::Person,
+    )?;
     if as_json {
         let rows: Vec<_> = open
             .iter()
@@ -1499,7 +1506,8 @@ fn search(
         found => found?,
     };
     let ms = started.elapsed().as_millis();
-    usage::searched(&dirs.data, clock, Door::Cli, text, &found, ms);
+    let by = callers::resolve(&dirs.data, asking, callers::at_terminal());
+    usage::searched(&dirs.data, clock, Door::Cli, text, &found, ms, &by);
     let gap = is_gap(&found);
     let answers = found.hits.len();
     let hits: Vec<_> = found.hits.into_iter().chain(found.near).collect();

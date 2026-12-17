@@ -468,6 +468,11 @@ impl State {
         usage::let_go(&mut self.gaps(), &judged, &kept);
     }
 
+    /// Who this server answers, read afresh at each call, so a revoke holds on the next one.
+    fn asker(&self) -> callers::Asker {
+        callers::resolve(&self.data, self.caller.as_deref(), false)
+    }
+
     /// Whether this server answers Antigravity, whose calls are counted as another tool's.
     fn antigravity(&self) -> bool {
         self.door_name == "antigravity"
@@ -483,7 +488,7 @@ impl State {
         if hooked || self.brief_sent.swap(true, Ordering::Relaxed) {
             return None;
         }
-        let asker = callers::resolve(&self.data, self.caller.as_deref(), false);
+        let asker = self.asker();
         let made = Config::load(&self.dirs).and_then(|config| {
             brief::first_call(
                 &self.data,
@@ -936,7 +941,7 @@ impl Call<'_> {
             None => Index::open(&self.data)?,
         };
         index.check(&vault.root)?;
-        callers::resolve(&self.data, self.caller.as_deref(), false).apply(&index)?;
+        self.asker().apply(&index)?;
         Ok(index)
     }
 
@@ -1012,7 +1017,16 @@ impl Call<'_> {
             )?
         };
         let ms = started.elapsed().as_millis();
-        let gap = usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
+        let by = self.asker();
+        let gap = usage::searched(
+            &self.activity,
+            &*self.clock,
+            self.door,
+            query,
+            &found,
+            ms,
+            &by,
+        );
         // A save lands in the inbox, which a shared-only search may never read.
         if let (Scope::Mine, Some(gap)) = (scope, gap) {
             gap.hold(&mut self.gaps());
@@ -1331,7 +1345,8 @@ impl Server {
                 source: &a.source,
                 shown: a.shown.as_deref(),
             };
-            let n = Activity::open(&s.activity)?.report_miss(s.clock.now(), s.door, &r)?;
+            let n =
+                Activity::open(&s.activity)?.report_miss(s.clock.now(), s.door, &r, &s.asker())?;
             let mut said = format!("Recorded as miss {n}; it joins brain's search test set.");
             // The report is kept whatever this finds; a failure here only leaves out the advice.
             let advice = || -> anyhow::Result<(bool, bool)> {
@@ -1434,6 +1449,7 @@ impl Server {
                 post: &a.post,
                 owes: &a.owes,
                 what: a.what.as_deref(),
+                by: &s.asker(),
             };
             let activity = Activity::open(&s.activity)?;
             let n = slips::report(&vault, &activity, s.clock.now(), s.door.as_str(), &r)?;
@@ -1666,7 +1682,7 @@ impl Server {
         self.blocking("share", a, |s, a| {
             let vault = Vault::open(&Config::load(&s.dirs)?.vault)?;
             let said = share::last_failure(&s.dirs)?.map(|failed| cut(&failed, ERROR_BYTES) + "\n");
-            let asker = callers::resolve(&s.dirs.data, s.caller.as_deref(), false);
+            let asker = s.asker();
             share::ask(&s.dirs, &vault, &a.folder, s.clock.now(), &asker, || {
                 left_stopped(&s.dirs, NO_WINDOW)
             })?;

@@ -150,6 +150,21 @@ pub fn strictest(a: &Floor, b: &Floor) -> Floor {
     }
 }
 
+/// Whether every caller that meets `dest` meets `post` too, so what is written at `dest` is read by
+/// no one who could not read `post`: a tier no lower and lists no wider.
+pub fn no_lower(dest: &Floor, post: &Floor) -> bool {
+    fn narrower(dest: &Option<Vec<String>>, post: &Option<Vec<String>>) -> bool {
+        match (dest, post) {
+            (_, None) => true,
+            (None, Some(_)) => false,
+            (Some(dest), Some(post)) => dest.iter().all(|x| post.contains(x)),
+        }
+    }
+    dest.tier >= post.tier
+        && narrower(&dest.providers, &post.providers)
+        && narrower(&dest.people, &post.people)
+}
+
 /// Whether `caller` may read what `floor` guards. `None` is a caller brain cannot place, which
 /// meets only the open floor.
 pub fn caller_satisfies(floor: &Floor, caller: Option<&Caller>) -> bool {

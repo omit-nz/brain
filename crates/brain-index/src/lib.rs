@@ -40,6 +40,7 @@ use std::time::Duration;
 use brain_note::Kind;
 use rusqlite::{Connection, OptionalExtension};
 
+pub use caller_view::Asker;
 pub use embed::{Embedded, HashEmbedder, TokenCount};
 pub use reindex::Reindexed;
 pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, Scores, answers, is_gap};
@@ -302,6 +303,10 @@ impl Index {
         let credential = brain_note::Skip::Credential.describe();
         for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (path, why) = row?;
+            // Nothing of a file under a floor is counted or named to a caller below it.
+            if self.hides(&path, "") {
+                continue;
+            }
             let reason = why.split(':').next().unwrap_or_default().to_string();
             *skipped.entry(reason).or_insert(0) += 1;
             if why == credential {

@@ -453,3 +453,142 @@ fn an_index_pass_tells_only_the_person_what_it_counted() {
     let out = person(&h, &["index"], "");
     assert!(said(&out).contains("1 added"), "{}", said(&out));
 }
+
+/// Who each row of the activity store says asked it, as `table: tier`.
+fn askers(h: &Home) -> Vec<String> {
+    let db = rusqlite::Connection::open(h.store_db()).unwrap();
+    let mut st = db
+        .prepare(
+            "SELECT 'gap ' || query || ': ' || by_tier FROM gaps
+             UNION ALL SELECT 'miss ' || query || ': ' || by_tier FROM misses
+             UNION ALL SELECT 'slip ' || source || ': ' || by_tier FROM slips",
+        )
+        .unwrap();
+    let mut rows: Vec<String> = st
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    rows.sort();
+    rows
+}
+
+#[test]
+fn every_row_a_door_keeps_says_who_asked_it() {
+    let h = firm();
+    let mut m = unplaced(&h);
+    assert!(piped(&h, &["search", "alpacawidget"]).status.success());
+    assert!(person(&h, &["search", "llamawidget"], "").status.success());
+    let (found, err) = m.text("search_my_brain", json!({"query": "zebrafinch"}));
+    assert!(!err, "{found}");
+    let miss = |query: &str| {
+        [
+            "misses",
+            "report",
+            "--kind",
+            "missing",
+            "--query",
+            query,
+            "--expected",
+            "x",
+            "--truth",
+            "y",
+            "--source",
+            "none.md",
+        ]
+        .map(String::from)
+    };
+    let shell = miss("shellmiss");
+    assert!(
+        piped(&h, &shell.each_ref().map(String::as_str))
+            .status
+            .success()
+    );
+    let (said_miss, err) = m.text(
+        "report_miss",
+        json!({"kind": "missing", "query": "toolmiss", "expected": "x", "truth": "y",
+               "source": "none.md"}),
+    );
+    assert!(!err, "{said_miss}");
+    h.run(&[
+        "room",
+        "post",
+        "--room",
+        "lane-bo",
+        "--as",
+        "bo",
+        "For ana, from bo: the export is in.",
+    ]);
+    let post = fs::read_dir(h.vault.path().join("rooms/lane-bo"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .find(|name| name.ends_with(".md"))
+        .unwrap();
+    let post = format!("rooms/lane-bo/{post}");
+    let slip = [
+        "unread-asks",
+        "report",
+        "--room",
+        "lane-bo",
+        "--post",
+        &post,
+        "--owes",
+    ];
+    let out = piped(&h, &[&slip[..], &["ana"]].concat());
+    assert!(out.status.success(), "{}", said(&out));
+    let (kept, err) = m.text(
+        "report_slip",
+        json!({"room": "lane-bo", "post": post, "owes": "cy"}),
+    );
+    assert!(!err, "{kept}");
+    assert_eq!(
+        askers(&h),
+        [
+            "gap alpacawidget: unknown",
+            "gap llamawidget: owner",
+            "gap zebrafinch: unknown",
+            "miss shellmiss: unknown",
+            "miss toolmiss: unknown",
+            "slip cli: unknown",
+            "slip other: unknown",
+        ]
+    );
+}
+
+/// The recheck searches each gap as the one that asked, so a gap a caller below a floor logged is
+/// not answered from what is under it.
+#[test]
+fn a_gap_is_rechecked_as_the_one_who_asked_it() {
+    let h = firm();
+    assert!(piped(&h, &["search", "alpacawidget"]).status.success());
+    assert!(person(&h, &["search", "llamawidget"], "").status.success());
+    h.put(
+        "retainers/new.md",
+        "The alpacawidget and the llamawidget are in the retainer.\n",
+    );
+    h.run(&["index"]);
+    let gaps = person(&h, &["gaps", "--json"], "");
+    let gaps: Value = serde_json::from_slice(&gaps.stdout).unwrap();
+    assert_eq!(gaps["open"][0]["query"], "alpacawidget", "{gaps}");
+    assert_eq!(gaps["open"].as_array().unwrap().len(), 1, "{gaps}");
+    assert_eq!(gaps["filled_last_30_days"], 1, "{gaps}");
+}
+
+/// A gap from before askers were recorded was the person's to ask: it is looked for as theirs.
+#[test]
+fn a_gap_with_no_asker_is_rechecked_as_the_person() {
+    let h = firm();
+    assert!(piped(&h, &["search", "alpacawidget"]).status.success());
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute(
+            "UPDATE gaps SET by_tier = NULL, by_provider = NULL, by_person = NULL",
+            [],
+        )
+        .unwrap();
+    h.put("retainers/new.md", "The alpacawidget is in the retainer.\n");
+    h.run(&["index"]);
+    let gaps = person(&h, &["gaps", "--json"], "");
+    let gaps: Value = serde_json::from_slice(&gaps.stdout).unwrap();
+    assert_eq!(gaps["filled_last_30_days"], 1, "{gaps}");
+}

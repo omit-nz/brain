@@ -1187,7 +1187,7 @@ fn recheck(
                     .is_some_and(|w| w.load(Ordering::Relaxed) > 0)
             };
             gaps::recheck(
-                &idx,
+                idx,
                 &activity,
                 provider.as_deref(),
                 reranker.as_deref(),
