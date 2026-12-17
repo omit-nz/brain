@@ -218,6 +218,92 @@ fn an_unaccepted_folder_that_leaves_the_walk_is_owner_only_until_the_pass() {
     assert_eq!(paths(&idx, "quokka", Scope::Mine), ["notes/open.md"]);
 }
 
+/// What `work` answers while `folder` of the vault has `mode`, which is put back before the
+/// answer is judged.
+#[cfg(unix)]
+fn locked<T>(f: &Fixture, folder: &str, mode: u32, work: impl FnOnce() -> T) -> T {
+    use std::os::unix::fs::PermissionsExt;
+    let at = f.vault.path().join(folder);
+    let set = |mode| fs::set_permissions(&at, fs::Permissions::from_mode(mode)).unwrap();
+    set(mode);
+    let answer = work();
+    set(0o755);
+    answer
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_brain_cannot_read_is_owner_only_and_a_pass_forgets_nothing() {
+    for (folder, mode) in [
+        ("a", 0o000),
+        ("a", 0o111),
+        ("a", 0o444),
+        ("a/suppliers", 0o000),
+        ("a/suppliers", 0o444),
+    ] {
+        let f = Fixture::new();
+        f.put("notes/open.md", "quokka open\n");
+        f.put("a/suppliers/price.md", "quokka price\n");
+        f.put("a/suppliers/.brain-floor.toml", "min_tier = \"owner\"\n");
+        let mut idx = f.index_with_floors();
+        f.pass(&mut idx);
+        let (shown, rows) = locked(&f, folder, mode, || {
+            f.pass(&mut idx);
+            idx.as_caller(Some(&caller(Tier::Consumer, "google")))
+                .unwrap();
+            let rows: i64 = f
+                .store()
+                .query_row(
+                    "SELECT count(*) FROM floor_seen WHERE folder = 'a/suppliers'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            (paths(&idx, "quokka", Scope::Mine), rows)
+        });
+        assert_eq!(shown, ["notes/open.md"], "{folder} {mode:o}");
+        assert_eq!(rows, 1, "{folder} {mode:o}");
+    }
+}
+
+/// No row says enough here: the pass saw a looser file than the one there now, or none at all.
+#[cfg(unix)]
+#[test]
+fn an_unread_folder_is_owner_only_whatever_a_pass_saw_in_it() {
+    let f = Fixture::new();
+    f.put("notes/open.md", "quokka open\n");
+    f.put("a/suppliers/price.md", "quokka price\n");
+    f.put("b/retainers/case.md", "quokka retainer\n");
+    let file = "b/retainers/.brain-floor.toml";
+    f.put(file, "id = \"f1\"\nmin_tier = \"commercial\"\n");
+    let mut idx = f.index_with_floors();
+    f.pass(&mut idx);
+    idx.accept_floor(&f.vault(), "b/retainers").unwrap();
+    f.put(file, "id = \"f1\"\nmin_tier = \"owner\"\n");
+    f.put("a/suppliers/.brain-floor.toml", "min_tier = \"owner\"\n");
+    let commercial = caller(Tier::Commercial, "anthropic");
+    for (folder, hidden) in [("b", "b/retainers/case.md"), ("a", "a/suppliers/price.md")] {
+        let shown = locked(&f, folder, 0o111, || {
+            idx.as_caller(Some(&commercial)).unwrap();
+            paths(&idx, "quokka", Scope::Mine)
+        });
+        assert!(!shown.iter().any(|p| p == hidden), "{folder}: {shown:?}");
+    }
+}
+
+#[test]
+fn a_folder_that_is_not_there_is_not_one_brain_cannot_read() {
+    let f = Fixture::new();
+    f.put("notes/open.md", "quokka open\n");
+    let mut idx = f.index_with_floors();
+    f.pass(&mut idx);
+    let away = f.data.path().join("away");
+    fs::rename(f.vault.path(), &away).unwrap();
+    let floors = idx.floors_in_force();
+    fs::rename(&away, f.vault.path()).unwrap();
+    assert!(floors.unwrap().is_empty());
+}
+
 /// Whether a source file's string literals hold SQL that names the `notes` table: `names_notes_table`
 /// over each literal that also holds a SQL statement word, so prose and comments do not count.
 fn reads_notes_table(source: &str) -> bool {
