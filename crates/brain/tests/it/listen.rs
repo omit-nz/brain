@@ -30,6 +30,18 @@ fn post_in(h: &Home, room: &str, author: &str, text: &str) {
     ]);
 }
 
+/// As `post_in`, made inside `session`, as a listener's own posts are.
+fn post_from(h: &Home, session: &str, room: &str, author: &str, text: &str) {
+    let out = h
+        .command()
+        .args(["--now", T, "room", "post", text, "--room", room])
+        .args(["--as", author])
+        .env("CLAUDE_CODE_SESSION_ID", session)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
 fn data(h: &Home) -> std::path::PathBuf {
     h.home.path().join("data")
 }
@@ -206,7 +218,7 @@ fn own_posts_are_not_pushed() {
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
-    post_in(&h, "squads", "lane", "my own");
+    post_from(&h, "s1", "squads", "lane", "my own");
     // The listener prints a read's posts before it marks them, and reads one batch at a time:
     // once a later batch is printed, the batch that held the reader's own post is marked.
     for after in ["one", "two"] {
@@ -262,7 +274,7 @@ fn two_follows_under_two_names_each_keep_their_own_rules() {
     hold(&h, "front-desk", "office manager", "s1");
     hold(&h, "squads", "om", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
-    post_in(&h, "squads", "om", "own in squads");
+    post_from(&h, "s1", "squads", "om", "own in squads");
     post_in(&h, "front-desk", "om", "to the manager");
     let line = l.next(BOUND).expect("the front-desk post");
     assert!(line.contains("to the manager"), "{line}");

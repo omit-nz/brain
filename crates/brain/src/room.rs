@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use anyhow::Context;
 use brain_note::{COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Vault, rel_key, text_of};
@@ -15,6 +16,7 @@ use brain_platform::fs::{
 };
 use clap::ValueEnum;
 use jiff::Timestamp;
+use regex::Regex;
 use sha2::{Digest, Sha256};
 
 use crate::asks;
@@ -33,6 +35,7 @@ pub const PAGE: usize = 50;
 /// The frontmatter keys of a slip brain posts: the ask's id, and who was not shown it.
 /// For a copy: the room its original was posted in.
 pub(crate) const POSTED_IN: &str = "posted_in";
+pub(crate) const SESSION: &str = "session";
 pub(crate) const SLIP_OF: &str = "slip_of";
 pub(crate) const OWES: &str = "owes";
 
@@ -82,11 +85,33 @@ pub fn check_room(name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A reader's or author's name: 1 to 60 characters on one line.
+/// What shows nothing or reorders what does, by Unicode's own property and the three
+/// interlinear annotation marks it leaves out: the inside of a regex class.
+const UNSEEN_CLASS: &str = r"\p{Default_Ignorable_Code_Point}\x{fff9}-\x{fffb}";
+
+static UNSEEN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("[{UNSEEN_CLASS}]")).expect("a fixed pattern"));
+
+/// Those no name may hold: all but the joiners and variation selectors, which some scripts need
+/// in a person's name.
+static REFUSED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"[[{UNSEEN_CLASS}]--[\x{{200c}}\x{{200d}}\p{{Variation_Selector}}]]"
+    ))
+    .expect("a fixed pattern")
+});
+
+/// A name as `asks::name` reads it, less whatever in it does not show.
+fn seen_as(name: &str) -> String {
+    asks::name(&UNSEEN.replace_all(name, ""))
+}
+
+/// A reader's or author's name: 1 to 60 characters on one line, with no control or invisible
+/// character.
 pub fn check_name(name: &str) -> anyhow::Result<()> {
     let n = name.chars().count();
     anyhow::ensure!(
-        (1..=60).contains(&n) && !name.chars().any(char::is_control),
+        (1..=60).contains(&n) && !name.chars().any(char::is_control) && !REFUSED.is_match(name),
         "a name is 1 to 60 characters on one line"
     );
     Ok(())
@@ -142,6 +167,11 @@ pub fn post(
     // A post that could never be written is refused as such, before anyone is looked up.
     check_room(room)?;
     check_name(author)?;
+    // A session that signs as its owner is how one command forges the owner.
+    anyhow::ensure!(
+        crate::push::session().is_none() || seen_as(author) != seen_as(me),
+        "a session cannot post as {me}; pass --as <lane name>"
+    );
     let mut homes: Vec<String> = Vec::new();
     let names = asks::addressees(text, me);
     let askers = open_askers(vault, room, author, me, now);
@@ -311,6 +341,9 @@ pub(crate) fn write(
     ]
     .into_iter()
     .chain(extra.iter().map(|(k, v)| (*k, v.to_string())))
+    // From the environment alone: no flag or argument of a caller can set who a post is from,
+    // and it is set last so an `extra` key cannot replace it.
+    .chain(crate::push::session().map(|s| (SESSION, s)))
     {
         fm.set(key, &value)
             .map_err(|_| anyhow::anyhow!("{key} cannot hold a line break"))?;
@@ -416,6 +449,9 @@ pub struct Message {
     pub id: String,
     pub room: String,
     pub author: String,
+    /// The session the post was made in, which only the machine's own environment can say; none
+    /// for a post written before posts were stamped or by hand.
+    pub session: Option<String>,
     pub posted: String,
     pub title: String,
     pub body: String,
@@ -430,6 +466,15 @@ pub struct Message {
 }
 
 impl Message {
+    /// What shows beside the author: the first eight characters of the session the post was made
+    /// in, or `unstamped`.
+    pub fn session_mark(&self) -> String {
+        match &self.session {
+            Some(s) => s.chars().take(8).collect(),
+            None => "unstamped".to_string(),
+        }
+    }
+
     /// The kind a watch judges the post by: a missing or unknown one is an ask.
     pub fn effective_kind(&self) -> Kind {
         self.kind.unwrap_or(Kind::Ask)
@@ -472,6 +517,7 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
         id: get("id"),
         room: room.to_string(),
         author: get("author"),
+        session: Some(get(SESSION)).filter(|s| !s.is_empty()),
         posted: match get(POSTED) {
             t if t.is_empty() => time_of(file).unwrap_or_default(),
             t => t,

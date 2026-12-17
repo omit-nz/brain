@@ -1430,7 +1430,13 @@ fn post_lines(page: &room::Page) -> Vec<String> {
                 let kind = m
                     .kind
                     .map_or(String::new(), |k| format!("[{}]  ", k.name()));
-                lines.push(format!("{}  {}  {kind}{}", m.posted, m.author, m.title));
+                lines.push(format!(
+                    "{}  {} [{}]  {kind}{}",
+                    m.posted,
+                    m.author,
+                    m.session_mark(),
+                    m.title
+                ));
                 lines.extend(m.body.trim_end().lines().map(|l| format!("    {l}")));
             }
             Err(why) => lines.push(format!("{}  (cannot be read: {why})", p.file)),

@@ -114,6 +114,63 @@ fn a_watch_hears_a_post_as_it_lands() {
     assert!(line.contains(">hello there</post>"), "{line}");
 }
 
+/// A post that borrows the reader's name is not the reader's own unless it came from the
+/// reader's session.
+#[test]
+fn a_post_signed_with_the_readers_name_from_another_session_wakes_it() {
+    let h = home();
+    let post_in = |session: &str, text: &str| {
+        let out = h
+            .command()
+            .args(["--now", T, "room", "post", text, "--as", "lead"])
+            .env("CLAUDE_CODE_SESSION_ID", session)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let w = Watch::start(
+        &h,
+        &["--as", "lead"],
+        &[("CLAUDE_CODE_SESSION_ID", "aaaaaaaa-1")],
+    );
+    post_in("aaaaaaaa-1", "a post by the reader");
+    post_in("bbbbbbbb-1", "b post from another session");
+    let line = w.next(BOUND).expect("the post never arrived");
+    assert!(
+        line.contains(">b post from another session</post>"),
+        "{line}"
+    );
+    assert!(line.contains("session=\"bbbbbbbb\""), "{line}");
+}
+
+/// A post with no session may come from anyone who unset the variable or wrote the file, so a
+/// reader in a session is woken by it even under its own name.
+#[test]
+fn a_reader_in_a_session_is_woken_by_an_unstamped_post_that_carries_its_name() {
+    let h = home();
+    let w = Watch::start(
+        &h,
+        &["--as", "lead"],
+        &[("CLAUDE_CODE_SESSION_ID", "aaaaaaaa-1")],
+    );
+    post(&h, "lead", "a post with no session");
+    let line = w.next(BOUND).expect("the post never arrived");
+    assert!(line.contains(">a post with no session</post>"), "{line}");
+    assert!(line.contains("session=\"unstamped\""), "{line}");
+}
+
+/// With no session on either side the name alone says whose post it is, as it did before posts
+/// were stamped.
+#[test]
+fn a_reader_with_no_session_skips_a_post_that_carries_its_name() {
+    let h = home();
+    let w = Watch::start(&h, &["--as", "lead"], &[]);
+    post(&h, "lead", "a post by the reader");
+    post(&h, "writer", "b post by someone else");
+    let line = w.next(BOUND).expect("the post never arrived");
+    assert!(line.contains(">b post by someone else</post>"), "{line}");
+}
+
 #[test]
 fn a_deaf_watch_hears_nothing_until_its_reread() {
     let h = home();
