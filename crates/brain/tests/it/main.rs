@@ -1,4 +1,6 @@
 mod brief;
+#[cfg(unix)]
+mod callers;
 mod calls;
 mod capture;
 mod clients;
@@ -70,6 +72,8 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
     c.env("HOME", user)
         // Codex's own folder wins over HOME, so a developer's would take the block a connect writes.
         .env_remove("CODEX_HOME")
+        // Nor the seat of a Claude Code that is running the tests: an id is tied to its folder.
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("USERPROFILE", user)
         .env("BRAIN_HOME", user.join("brain-home"))
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
@@ -87,6 +91,8 @@ struct Home {
     vault: tempfile::TempDir,
     /// The person's home folder, empty.
     user: tempfile::TempDir,
+    /// Whether the brains this home runs have the master floors gate on, as no release does.
+    floors: bool,
 }
 
 impl Home {
@@ -95,6 +101,15 @@ impl Home {
             home: tempfile::tempdir().unwrap(),
             vault: tempfile::tempdir().unwrap(),
             user: tempfile::tempdir().unwrap(),
+            floors: false,
+        }
+    }
+
+    /// A home whose brains run with the floors gate on, which only a debug build allows.
+    fn with_floors() -> Home {
+        Home {
+            floors: true,
+            ..Home::new()
         }
     }
 
@@ -128,6 +143,9 @@ impl Home {
             .env_remove("ORT_DYLIB_PATH")
             .env_remove("LL_MODELS_DIR")
             .current_dir(self.vault.path());
+        if self.floors {
+            c.env("BRAIN_FLOORS_ON", "1");
+        }
         c
     }
 

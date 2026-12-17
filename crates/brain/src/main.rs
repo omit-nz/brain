@@ -1,6 +1,7 @@
 //! `brain`: exit 0 when it worked, 1 on an error, 2 on a usage mistake.
 
 mod asks;
+mod callers;
 mod calls;
 mod capture;
 mod cli;
