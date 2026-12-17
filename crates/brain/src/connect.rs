@@ -291,11 +291,12 @@ fn remove_codex_hooks() -> anyhow::Result<()> {
     let Some(left) = unmerge_codex_hooks(&text).with_context(unread)? else {
         return Ok(());
     };
-    anyhow::ensure!(
-        !is_link(&home) && !is_link(&file),
-        "{} is a link, so brain left it alone; take brain's hooks out of it by hand",
-        file.display()
-    );
+    if let Some(link) = [&home, &file].into_iter().find(|path| is_link(path)) {
+        anyhow::bail!(
+            "{} is a link, so brain left it alone; take brain's hooks out of hooks.json by hand",
+            link.display()
+        );
+    }
     write_atomic(
         &home,
         Path::new("hooks.json"),

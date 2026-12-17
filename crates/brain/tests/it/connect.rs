@@ -1470,6 +1470,8 @@ fn connect_codex_remove_says_an_unreadable_hooks_file() {
         person_edit.as_bytes(),
         event_not_a_list.as_bytes(),
         b"\xff\xfe",
+        b"[]",
+        br#"{"hooks": []}"#,
     ] {
         fs::write(&hooks, broken).unwrap();
         let out = run(&["--remove"]);
@@ -1498,12 +1500,54 @@ fn connect_codex_remove_leaves_a_linked_hooks_file() {
     assert!(!String::from_utf8_lossy(&out.stdout).contains("no longer runs brain"));
     assert_eq!(fs::read_to_string(real.join("hooks.json")).unwrap(), before);
     // A linked file with none of brain's hooks needs no edit, so nothing is asked of the person.
-    for clean in [r#"{"hooks": {}}"#, ""] {
+    for clean in [r#"{"hooks": {}}"#, "{}", ""] {
         fs::write(real.join("hooks.json"), clean).unwrap();
         let out = run(&["--remove"]);
         assert!(out.status.success(), "{}", stderr(&out));
         assert!(!stderr(&out).contains("hooks.json"), "{}", stderr(&out));
     }
+}
+
+#[test]
+fn connect_codex_remove_names_a_linked_hooks_file_or_folder() {
+    let h = Home::new();
+    install(&h);
+    let tool = stub("codex");
+    let home = tempfile::tempdir().unwrap();
+    let codex = home.path().join(".codex");
+    let run = |more: &[&str]| connect_to(&h, tool.path(), home.path(), "codex", more);
+    assert!(run(&[]).status.success());
+    let real = home.path().join("kept-hooks.json");
+    fs::rename(codex.join("hooks.json"), &real).unwrap();
+    std::os::unix::fs::symlink(&real, codex.join("hooks.json")).unwrap();
+    let out = run(&["--remove"]);
+    assert!(!out.status.success());
+    let linked = format!("{} is a link", codex.join("hooks.json").display());
+    assert!(stderr(&out).contains(&linked), "{}", stderr(&out));
+    fs::remove_file(codex.join("hooks.json")).unwrap();
+    fs::rename(&real, codex.join("hooks.json")).unwrap();
+    let dotfiles = home.path().join("dotfiles");
+    fs::rename(&codex, &dotfiles).unwrap();
+    std::os::unix::fs::symlink(&dotfiles, &codex).unwrap();
+    let out = run(&["--remove"]);
+    let linked = format!("{} is a link", codex.display());
+    assert!(stderr(&out).contains(&linked), "{}", stderr(&out));
+}
+
+#[test]
+fn connect_codex_remove_succeeds_with_no_hooks_file() {
+    let h = Home::new();
+    install(&h);
+    let tool = stub("codex");
+    let home = tempfile::tempdir().unwrap();
+    let hooks = home.path().join(".codex/hooks.json");
+    let run = |more: &[&str]| connect_to(&h, tool.path(), home.path(), "codex", more);
+    assert!(run(&[]).status.success());
+    fs::remove_file(&hooks).unwrap();
+    let out = run(&["--remove"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("no longer runs brain"));
+    assert!(!hooks.exists());
 }
 
 #[test]
