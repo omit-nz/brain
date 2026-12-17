@@ -1395,7 +1395,7 @@ fn connect_codex_keeps_the_persons_instructions_and_a_second_connect_adds_nothin
 }
 
 #[test]
-fn connect_codex_remove_takes_out_only_the_block() {
+fn connect_codex_remove_takes_out_the_server_the_block_and_brains_hooks() {
     let h = Home::new();
     install(&h);
     let tool = stub("codex");
@@ -1406,7 +1406,15 @@ fn connect_codex_remove_takes_out_only_the_block() {
     let calls = tool.path().join("calls");
     let before = fs::read_to_string(&calls).unwrap();
     let hooks = home.path().join(".codex/hooks.json");
-    let added = fs::read_to_string(&hooks).unwrap();
+    // The person has a hook of their own beside brain's.
+    let mut added: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&hooks).unwrap()).unwrap();
+    let mine = serde_json::json!({"hooks": [{"type": "command", "command": "echo mine"}]});
+    added["hooks"]["UserPromptSubmit"]
+        .as_array_mut()
+        .unwrap()
+        .push(mine.clone());
+    fs::write(&hooks, added.to_string()).unwrap();
     // The person adds a line of their own after brain's block.
     fs::write(
         &file,
@@ -1416,12 +1424,25 @@ fn connect_codex_remove_takes_out_only_the_block() {
     let out = run(&["--remove"]);
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(fs::read_to_string(&file).unwrap(), "Mine.\n");
-    assert_eq!(fs::read_to_string(&hooks).unwrap(), added);
+    let left: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&hooks).unwrap()).unwrap();
+    assert_eq!(
+        left["hooks"],
+        serde_json::json!({"UserPromptSubmit": [mine]})
+    );
     assert_eq!(
         fs::read_to_string(&calls).unwrap(),
-        before,
-        "codex was not run"
+        format!("{before}mcp remove brain\n")
     );
+    // With no `codex` to run, the rest still goes and the server that may be left is said.
+    let none = tempfile::tempdir().unwrap();
+    fs::write(&file, "").unwrap();
+    assert!(run(&[]).status.success());
+    let out = connect_to(&h, none.path(), home.path(), "codex", &["--remove"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("codex mcp list"), "{}", stderr(&out));
+    assert!(!file.exists());
+    assert!(!fs::read_to_string(&hooks).unwrap().contains("--door codex"));
     // A file that held only the block goes with it.
     fs::write(&file, "").unwrap();
     assert!(run(&[]).status.success());

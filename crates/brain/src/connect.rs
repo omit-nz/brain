@@ -168,20 +168,7 @@ fn merge_codex_hooks(existing: Option<&str>, start: &str, prompt: &str) -> Optio
     for (event, command, matcher) in events {
         let list = hooks.entry(event).or_insert_with(|| json!([]));
         let list = list.as_array_mut()?;
-        // A hook of the person's that shares an entry with brain's stays in it; an entry brain
-        // emptied goes, one that was empty already stays.
-        list.retain_mut(|entry| {
-            let Some(inner) = entry.get_mut("hooks").and_then(Value::as_array_mut) else {
-                return true;
-            };
-            let before = inner.len();
-            inner.retain(|h| {
-                !h.get("command")
-                    .and_then(Value::as_str)
-                    .is_some_and(|c| is_brains(c, command))
-            });
-            inner.len() == before || !inner.is_empty()
-        });
+        drop_brains(list, command);
         let mut ours = json!({"hooks": [{"type": "command", "command": command, "timeout": 5}]});
         if let Some(matcher) = matcher {
             ours["matcher"] = json!(matcher);
@@ -189,6 +176,96 @@ fn merge_codex_hooks(existing: Option<&str>, start: &str, prompt: &str) -> Optio
         list.push(ours);
     }
     serde_json::to_string_pretty(&root).ok().map(|t| t + "\n")
+}
+
+/// `list` without brain's hook for the point `command` runs. A hook of the person's that shares
+/// an entry with brain's stays in it; an entry brain emptied goes, one that was empty already stays.
+fn drop_brains(list: &mut Vec<serde_json::Value>, command: &str) {
+    use serde_json::Value;
+    list.retain_mut(|entry| {
+        let Some(inner) = entry.get_mut("hooks").and_then(Value::as_array_mut) else {
+            return true;
+        };
+        let before = inner.len();
+        inner.retain(|h| {
+            !h.get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|c| is_brains(c, command))
+        });
+        inner.len() == before || !inner.is_empty()
+    });
+}
+
+/// `existing` without brain's two hooks, an event they leave empty going too; `None` when there
+/// are none to take out, or it is not a hooks file brain can read.
+fn unmerge_codex_hooks(existing: &str) -> Option<String> {
+    let mut root: serde_json::Value =
+        serde_json::from_str(existing.trim_start_matches('\u{feff}')).ok()?;
+    let hooks = root.get_mut("hooks")?.as_object_mut()?;
+    let before = hooks.clone();
+    for (event, point) in [
+        ("SessionStart", "session-start"),
+        ("UserPromptSubmit", "prompt"),
+    ] {
+        let Some(list) = hooks.get_mut(event).and_then(|l| l.as_array_mut()) else {
+            continue;
+        };
+        let held = list.len();
+        drop_brains(list, &hook_command("brain", point, false));
+        if list.is_empty() && held > 0 {
+            hooks.remove(event);
+        }
+    }
+    if *hooks == before {
+        return None;
+    }
+    serde_json::to_string_pretty(&root).ok().map(|t| t + "\n")
+}
+
+/// `brain connect codex --remove`: brain's block out of AGENTS.md, its two hooks out of
+/// `hooks.json` and its server out of Codex.
+pub fn disconnect_codex() -> anyhow::Result<()> {
+    let block = crate::codex_agents::disconnect();
+    let hooks = remove_codex_hooks();
+    let server = process::tool("codex")
+        .args(["mcp", "remove", "brain"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    block.and(hooks)?;
+    anyhow::ensure!(
+        server.is_ok_and(|status| status.success()),
+        "codex mcp remove brain did not run, so Codex may still start brain; check codex mcp list"
+    );
+    println!("Codex no longer runs brain.");
+    Ok(())
+}
+
+/// Takes brain's hooks out of `$CODEX_HOME/hooks.json`. A link or a file brain cannot read as
+/// Codex's hooks is left as it is.
+fn remove_codex_hooks() -> anyhow::Result<()> {
+    let home = crate::codex_agents::home()?;
+    let file = home.join("hooks.json");
+    if is_link(&home) || is_link(&file) {
+        eprintln!(
+            "{} is a link, so brain left it alone; take brain's hooks out of it by hand.",
+            file.display()
+        );
+        return Ok(());
+    }
+    let Some(left) = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| unmerge_codex_hooks(&text))
+    else {
+        return Ok(());
+    };
+    write_atomic(
+        &home,
+        Path::new("hooks.json"),
+        left.as_bytes(),
+        Privacy::Normal,
+    )
+    .with_context(|| format!("writing {}", file.display()))
 }
 
 /// Whether `found` runs brain's `hook` for the same point as `ours`, brain being a program named

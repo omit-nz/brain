@@ -200,7 +200,7 @@ enum Command {
         /// named before are replaced, and kept when none is named.
         #[arg(long = "index")]
         indexes: Vec<PathBuf>,
-        /// Take brain out of the tool again (Antigravity, or Codex's AGENTS.md block only).
+        /// Take brain out of the tool again (Antigravity or Codex).
         #[arg(long)]
         remove: bool,
     },
@@ -791,7 +791,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             if remove {
                 return match tool {
                     ConnectTool::Antigravity => connect::disconnect_antigravity(dirs),
-                    ConnectTool::Codex => crate::codex_agents::disconnect(),
+                    ConnectTool::Codex => connect::disconnect_codex(),
                     _ => anyhow::bail!("--remove is supported only for antigravity and codex"),
                 };
             }
