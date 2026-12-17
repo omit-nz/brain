@@ -1,0 +1,96 @@
+//! What a commercial caller writes is read as at least its tier. A write through brain's own tools
+//! records its stamp before the file is made, keyed by the file's path, so the file is never there
+//! unstamped; a file a tool writes itself is stamped by the tool's hook after the save. Editing a
+//! note changes no stamp, and the index pass moves a path stamp to the note's identity, so a rename
+//! keeps it. A consumer's writes, the person's and those of a caller brain cannot place carry none.
+
+use std::io;
+use std::path::Path;
+
+use anyhow::Context;
+use brain_index::stamps::Keyed;
+use brain_index::store::Store;
+use brain_index::{Asker, Index};
+use brain_note::floor::Tier;
+use brain_note::rel_key;
+use brain_platform::dirs::Dirs;
+use brain_platform::fs::{Privacy, create_new};
+
+/// The tier a write by `asker` is stamped with: none for a consumer, the person and a caller brain
+/// cannot place.
+pub fn tier_of(asker: &Asker) -> Option<Tier> {
+    match asker {
+        Asker::Tool(caller) if caller.tier > Tier::Consumer => Some(caller.tier),
+        _ => None,
+    }
+}
+
+/// Records that the file to be made at `key`, a path in the vault, is read as at least `tier`.
+/// Whether this made the stamp.
+pub fn intend(store: &Store, key: &str, tier: Tier) -> anyhow::Result<bool> {
+    store.stamp(key, Keyed::Path, tier)
+}
+
+/// What a write by one caller stamps its files with.
+pub struct Hold {
+    store: Store,
+    tier: Tier,
+}
+
+impl Hold {
+    /// The stamp for a write by `asker`, none when its writes carry none. A store that cannot be
+    /// opened refuses the write: no file is made unstamped.
+    pub fn of(data: &Path, asker: &Asker) -> anyhow::Result<Option<Hold>> {
+        let Some(tier) = tier_of(asker) else {
+            return Ok(None);
+        };
+        let store = Store::open(data).context("recording what this caller writes")?;
+        Ok(Some(Hold { store, tier }))
+    }
+
+    pub fn tier(&self) -> Tier {
+        self.tier
+    }
+}
+
+/// `create_new`, for a file written for the caller `hold` is of: the stamp is taken first, and
+/// taken back when no file was made. A name that is already taken is `AlreadyExists` without a
+/// stamp, so the stamp of another file at that path is never raised.
+pub fn create(
+    hold: Option<&Hold>,
+    root: &Path,
+    rel: &Path,
+    bytes: &[u8],
+    privacy: Privacy,
+) -> io::Result<()> {
+    let Some(hold) = hold else {
+        return create_new(root, rel, bytes, privacy);
+    };
+    if root.join(rel).exists() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    let key = rel_key(rel);
+    let made = intend(&hold.store, &key, hold.tier).map_err(io::Error::other)?;
+    let result = create_new(root, rel, bytes, privacy);
+    if result.is_err() && made {
+        hold.store.unstamp(&key).map_err(io::Error::other)?;
+    }
+    result
+}
+
+/// Stamps the file a tool of `asker` saved at `rel`, a note of the vault: by the note's identity
+/// when the index knows it, by its path when not yet. A stamp is only ever raised.
+pub fn saved(dirs: &Dirs, asker: &Asker, rel: &Path) -> anyhow::Result<()> {
+    let Some(hold) = Hold::of(&dirs.data, asker)? else {
+        return Ok(());
+    };
+    let key = rel_key(rel);
+    let note = Index::open(&dirs.data)
+        .ok()
+        .and_then(|index| index.note_at(&key).ok().flatten());
+    match note {
+        Some(id) => hold.store.stamp(&id, Keyed::Note, hold.tier)?,
+        None => intend(&hold.store, &key, hold.tier)?,
+    };
+    Ok(())
+}

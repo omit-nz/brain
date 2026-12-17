@@ -20,27 +20,10 @@ pub struct Door {
     pub name: &'static str,
     /// The call that holds the caller to what it may read here.
     pub by: &'static str,
-    /// What of this door is held back until a later part of the build, and which; none when the
-    /// door is whole.
-    pub pending: Option<&'static str>,
 }
 
 const fn door(kind: Kind, name: &'static str, by: &'static str) -> Door {
-    Door {
-        kind,
-        name,
-        by,
-        pending: None,
-    }
-}
-
-const fn partly(kind: Kind, name: &'static str, by: &'static str, pending: &'static str) -> Door {
-    Door {
-        kind,
-        name,
-        by,
-        pending: Some(pending),
-    }
+    Door { kind, name, by }
 }
 
 const VIEW: &str = "Call::index_of -> Index::as_caller: every read goes through visible_notes";
@@ -48,7 +31,7 @@ const CLI_VIEW: &str = "cli::reader -> Index::as_caller: every read goes through
 const PATH: &str = "callers::Sight: the index's may_see_path for the path it reads";
 const ROW: &str = "activity rows record the asker; readable() and counts for anyone but the person";
 const ROOM: &str = "room::Rooms::place: the real room only for a caller that meets its floor, else the caller's own shadow";
-const CORRECT: &str = "task 8: a commercial caller's correction is stamped with its tier";
+const CORRECT: &str = "Call::index_of finds the target; stamps::Hold stamps the correction with the caller's tier before the file is made";
 
 use Kind::{Command, Hook, Tool};
 
@@ -63,13 +46,12 @@ pub const DOORS: &[Door] = &[
         "search_company",
         "Call::index_of; shared_notes leaves out every floored folder",
     ),
-    partly(
+    door(
         Tool,
         "capture",
-        "writes a new note and shows no other",
-        "task 8: a commercial caller's note is stamped with its tier",
+        "stamps::Hold: a commercial caller's note is stamped with its tier before the file is made; shows no other note",
     ),
-    partly(Tool, "correct", VIEW, CORRECT),
+    door(Tool, "correct", CORRECT),
     door(Tool, "confirm", VIEW),
     door(
         Tool,
@@ -93,7 +75,11 @@ pub const DOORS: &[Door] = &[
     door(Tool, "setup", "shows no vault text"),
     door(Tool, "clients", "[floors] clients, judged by Asker::meets"),
     door(Tool, "hours", "[floors] hours, judged by Asker::meets"),
-    door(Tool, "room_post", ROOM),
+    door(
+        Tool,
+        "room_post",
+        "room::Rooms::place for the real room or the shadow; stamps::Hold stamps what a commercial caller posts, and a copy goes only to a room no lower than the stamp",
+    ),
     door(Tool, "room_new", ROOM),
     door(
         Tool,
@@ -109,7 +95,7 @@ pub const DOORS: &[Door] = &[
     door(Tool, "room_list", ROOM),
     door(Command, "search", CLI_VIEW),
     door(Command, "due", CLI_VIEW),
-    partly(Command, "correct", CLI_VIEW, CORRECT),
+    door(Command, "correct", CORRECT),
     door(Command, "show", "cli::reader for an id, Sight for a path"),
     door(Command, "inbox", PATH),
     door(Command, "share", "share::ask, as the share tool"),
@@ -170,7 +156,7 @@ pub const DOORS: &[Door] = &[
     door(
         Hook,
         "post-write",
-        "callers::Sight: a note is quoted back only to a caller that may read it",
+        "callers::Sight: a note is quoted back only to a caller that may read it; stamps::saved stamps what a commercial caller saved",
     ),
     door(
         Hook,
@@ -288,23 +274,15 @@ mod tests {
     }
 
     #[test]
-    fn what_is_held_back_is_named_by_the_task_that_holds_it() {
+    fn every_door_names_its_call_and_none_is_held_back() {
         for d in DOORS {
             assert!(!d.by.is_empty(), "{} names no call", d.name);
-            // Tasks 6 to 9 are the ones left in the plan that hold a door back.
-            if let Some(task) = d.pending {
-                let owners: Vec<_> = task.split("task ").skip(1).collect();
-                assert!(!owners.is_empty(), "{}: {task}", d.name);
-                for owner in owners {
-                    let number: u32 = owner
-                        .chars()
-                        .take_while(char::is_ascii_digit)
-                        .collect::<String>()
-                        .parse()
-                        .unwrap_or(0);
-                    assert!((6..=9).contains(&number), "{}: {task}", d.name);
-                }
-            }
+            assert!(
+                !d.by.starts_with("task "),
+                "{} is held back for a later task: {}",
+                d.name,
+                d.by
+            );
         }
     }
 }

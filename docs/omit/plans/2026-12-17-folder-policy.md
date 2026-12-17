@@ -210,7 +210,7 @@ Migration numbers below are the next free `NNNN` on the executing branch, named 
 ### Task 8: A commercial caller's writes carry its tier
 
 **Files:**
-- Modify: `crates/brain/src/capture.rs`, `room.rs` post, `post_write.rs` (stamps from the hook's caller), `crates/brain-index/src/reindex.rs` (path stamp moves to identity, a stamp adds the note to `denied_notes` for callers below it), store `stamps`
+- Modify: `crates/brain/src/capture.rs`, `room.rs` post, `post_write.rs` (stamps from the hook's caller, Claude Code's and Antigravity's), `crates/brain-index/src/reindex.rs` (path stamp moves to identity; `caller_view` already hides a stamp above the caller), new `crates/brain/src/stamps.rs` and `crates/brain-index/src/stamps.rs`, `sharing.rs` (a stamped note is never shared), `doors.rs` (no door is pending any more)
 - Test: `crates/brain/tests/it/stamps.rs`
 
 **Interfaces:**
@@ -247,7 +247,7 @@ Migration numbers below are the next free `NNNN` on the executing branch, named 
 **Files:**
 - Modify: `docs/visibility.md` (the section, naming the same-user limit, no lane or code words), `README.md` command list, workspace version in `Cargo.toml` and `Cargo.lock` per `scripts/semver.sh`
 
-- [ ] **Step 1:** run `cargo nextest run -p brain readme` expecting FAIL until the commands are listed (`floor`, `callers`), then edit.
+- [ ] **Step 1:** run `cargo nextest run -p brain readme` expecting FAIL until the commands are listed (`floor`, `callers`), then edit. `docs/visibility.md` also says what a floor cannot hold: a session file with no `cwd` under a default root is held by neither field (Task 7 review M2), and a commercial file a tool saves is open until its hook runs (spec, stamps).
 - [ ] **Step 2:** `bash scripts/semver.sh pr "<title>" origin/main`; bump to the minor it asks for; `cargo update -w --offline` if the lock needs it.
 - [ ] **Step 3: Commit** `docs: say who may read a folder, and bump the version`.
 

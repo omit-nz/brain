@@ -20,6 +20,7 @@ mod rerank;
 mod search;
 mod sessions;
 mod sharing;
+mod stamps;
 mod stems;
 mod store;
 mod upgrade;

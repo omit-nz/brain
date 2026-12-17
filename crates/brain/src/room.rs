@@ -12,11 +12,10 @@ use std::sync::LazyLock;
 use anyhow::Context;
 use brain_index::floors::InForce;
 use brain_index::{Asker, Index, floor_among};
-use brain_note::floor::{Floor, no_lower};
+use brain_note::floor::{Floor, no_lower, strictest};
 use brain_note::{COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Vault, rel_key, text_of};
 use brain_platform::fs::{
-    Lock, Privacy, create_dir_private, create_new, is_folder, is_link, write_atomic,
-    write_atomic_unsynced,
+    Lock, Privacy, create_dir_private, is_folder, is_link, write_atomic, write_atomic_unsynced,
 };
 use clap::ValueEnum;
 use jiff::Timestamp;
@@ -26,6 +25,7 @@ use sha2::{Digest, Sha256};
 use crate::asks;
 use crate::capture::slug;
 use crate::slips;
+use crate::stamps::{self, Hold};
 
 pub const DEFAULT_ROOM: &str = "squads";
 pub(crate) const ROOMS: &str = "rooms";
@@ -461,11 +461,32 @@ pub fn post(
         }
     }
     let own: Vec<(&str, &str)> = kind.map(|k| (Kind::KEY, k.name())).into_iter().collect();
-    let mut posted = write(rooms.vault, &here, author, now, text, title, &own)?;
+    let hold = Hold::of(rooms.data, rooms.asker())?;
+    let mut posted = write_held(
+        rooms.vault,
+        &here,
+        author,
+        now,
+        text,
+        title,
+        &own,
+        hold.as_ref(),
+    )?;
     let id = posted.id.to_string();
     // What the room is closed to is what a copy of the post may not reach. The shadow of a room
     // is closed to what the real one is.
+    // A post a stamped caller wrote is read as at least its tier wherever it lands.
     let closed = rooms.floor(room)?;
+    let closed = match &hold {
+        Some(hold) => strictest(
+            &closed,
+            &Floor {
+                tier: Some(hold.tier()),
+                ..Floor::default()
+            },
+        ),
+        None => closed,
+    };
     for home in homes {
         let reach = home.is_held() || no_lower(&rooms.floor(home.name())?, &closed);
         if !reach {
@@ -473,7 +494,7 @@ pub fn post(
         }
         // A room someone removed stays removed.
         let made = if is_folder(&rooms.vault.root.join(home.dir())) {
-            write(
+            write_held(
                 rooms.vault,
                 &home,
                 author,
@@ -481,6 +502,7 @@ pub fn post(
                 text,
                 Some(&posted.title),
                 &[own.as_slice(), &[(COPY_OF, &id), (POSTED_IN, room)]].concat(),
+                hold.as_ref(),
             )
             .map(|_| ())
             .map_err(|e| format!("{e:#}"))
@@ -560,6 +582,22 @@ pub(crate) fn write(
     title: Option<&str>,
     extra: &[(&str, &str)],
 ) -> anyhow::Result<Posted> {
+    write_held(vault, room, author, now, text, title, extra, None)
+}
+
+/// `write`, for a caller whose writes carry the stamp `hold` is of: it is recorded before the file
+/// is made.
+#[allow(clippy::too_many_arguments)]
+fn write_held(
+    vault: &Vault,
+    room: &Place,
+    author: &str,
+    now: Timestamp,
+    text: &str,
+    title: Option<&str>,
+    extra: &[(&str, &str)],
+    hold: Option<&Hold>,
+) -> anyhow::Result<Posted> {
     check_room(room.name())?;
     check_name(author)?;
     anyhow::ensure!(!text.trim().is_empty(), "a post is empty");
@@ -612,7 +650,7 @@ pub(crate) fn write(
             n => format!("{base}-{n}.md"),
         };
         let rel = dir.join(&name);
-        match create_new(&vault.root, &rel, note.as_bytes(), Privacy::Normal) {
+        match stamps::create(hold, &vault.root, &rel, note.as_bytes(), Privacy::Normal) {
             Ok(()) => {
                 return Ok(Posted {
                     // What a reply says is where the room would be, never where it is kept.
@@ -1104,6 +1142,8 @@ pub fn list(rooms: &Rooms) -> anyhow::Result<Vec<RoomInfo>> {
 
 #[cfg(test)]
 mod tests {
+    use brain_platform::fs::create_new;
+
     use super::*;
 
     fn vault() -> (tempfile::TempDir, Vault) {

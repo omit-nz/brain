@@ -46,6 +46,7 @@ use crate::sessions::{self, TranscriptsAction};
 use crate::setup::{self, SetupArgs};
 use crate::share;
 use crate::slips;
+use crate::stamps::Hold;
 use crate::usage;
 
 #[derive(Parser)]
@@ -793,7 +794,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 corrects: None,
             };
             let days = config.review_days();
-            let w = capture::write(&vault, &config.me, clock.today(), days, &c)?;
+            let hold = Hold::of(&dirs.data, &asker)?;
+            let w = capture::write(&vault, &config.me, clock.today(), days, &c, hold.as_ref())?;
             println!("{}", terminal(&w.rel));
             let cli = Some(Door::Cli);
             usage::count(&dirs.data, clock.today(), Event::CaptureWritten, cli);
@@ -805,7 +807,17 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let today = clock.today();
             let idx = reader(dirs, &config, &asker)?;
             let days = config.review_days();
-            let (w, _) = capture::correct(&vault, &idx, &config.me, today, days, &target, &text)?;
+            let hold = Hold::of(&dirs.data, &asker)?;
+            let (w, _) = capture::correct(
+                &vault,
+                &idx,
+                &config.me,
+                today,
+                days,
+                &target,
+                &text,
+                hold.as_ref(),
+            )?;
             println!("{}", terminal(&w.rel));
             usage::count(&dirs.data, today, Event::Correction, Some(Door::Cli));
             Ok(())

@@ -21,6 +21,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::callers::{Asker, Sight};
 use crate::config::Config;
 use crate::push;
+use crate::stamps;
 
 /// The most lines a reply or a hook lists before it counts the rest.
 const LISTED: usize = 10;
@@ -62,6 +63,8 @@ pub fn say(dirs: &Dirs, payload: &str, asker: &Asker) -> anyhow::Result<Option<S
     let Some(rel) = note_at(&vault, &payload.tool_input.file_path) else {
         return Ok(None);
     };
+    // Whatever it found, the save is stamped: a commercial caller's words are its tier's.
+    stamps::saved(dirs, asker, &rel)?;
     if !Sight::of(dirs, asker).sees(&rel) {
         return Ok(None);
     }
@@ -494,6 +497,7 @@ pub fn stage_antigravity(dirs: &Dirs, payload: &str, asker: &Asker) -> anyhow::R
     let Some(rel) = note_at(&vault, Path::new(&unquote(&path))) else {
         return Ok(());
     };
+    stamps::saved(dirs, asker, &rel)?;
     if !Sight::of(dirs, asker).sees(&rel) {
         return Ok(());
     }

@@ -1326,8 +1326,9 @@ fn per_call_index_open_reads_no_note_and_writes_nothing() {
 }
 
 /// Overwrites the first page of every table and index but the two an open reads to know the
-/// file is current and the ones it reads for the floors in force (the vault's row and the floors
-/// seen and accepted), so reading anything else fails.
+/// file is current and the ones it reads for the floors in force and for what is never shared
+/// (the vault's row, the floors seen and accepted, and the stamps), so reading anything else
+/// fails.
 fn damage(db: &Path) {
     let c = rusqlite::Connection::open(db).unwrap();
     c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
@@ -1336,7 +1337,7 @@ fn damage(db: &Path) {
         .prepare(
             "SELECT rootpage FROM sqlite_master
              WHERE rootpage > 0 AND tbl_name NOT IN
-                 ('meta', 'schema_migrations', 'vaults', 'floor_seen', 'floor_paths', 'floors_accepted')",
+                 ('meta', 'schema_migrations', 'vaults', 'floor_seen', 'floor_paths', 'floors_accepted', 'stamps')",
         )
         .unwrap()
         .query_map([], |r| r.get(0))

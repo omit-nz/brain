@@ -43,6 +43,7 @@ mod sessions;
 mod setup;
 mod share;
 mod slips;
+mod stamps;
 mod tls;
 mod tutorial;
 mod update;

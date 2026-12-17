@@ -26,6 +26,7 @@ pub mod scrub;
 mod search;
 pub mod sessions;
 mod sharing;
+pub mod stamps;
 pub mod store;
 pub mod upgrade;
 pub mod vaults;

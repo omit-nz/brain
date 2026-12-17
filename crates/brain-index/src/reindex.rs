@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 use crate::embed::{RECIPE, input};
 use crate::identity::{Held, Seen, Step, claim, hashed_path};
+use crate::stamps::{NEW_RANK, RANK};
 use crate::vaults::Recognised;
 use crate::{Index, store, vaults};
 
@@ -592,8 +593,32 @@ impl Index {
         tx.commit()?;
 
         out.gone = self.gone(source)?;
+        self.move_stamps()?;
         self.refresh_floors(vault)?;
         Ok(out)
+    }
+
+    /// Moves each stamp kept by path to the note now at that path, keeping the higher where the
+    /// note has one already. A path with no note yet keeps its stamp.
+    fn move_stamps(&self) -> anyhow::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            &format!(
+                "INSERT INTO store.stamps(key, kind, tier)
+                 SELECT n.note, 'note', s.tier FROM store.stamps s
+                 JOIN main.notes n ON n.path = s.key WHERE s.kind = 'path'
+                 ON CONFLICT(key) DO UPDATE SET tier = excluded.tier
+                 WHERE {NEW_RANK} > {RANK}"
+            ),
+            [],
+        )?;
+        tx.execute(
+            "DELETE FROM store.stamps
+             WHERE kind = 'path' AND key IN (SELECT path FROM main.notes)",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// The store's id of the vault at `root` and its home source, made the first time (P2). A

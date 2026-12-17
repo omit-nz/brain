@@ -9,12 +9,13 @@ use anyhow::{Context, ensure};
 use brain_index::{Index, Noted};
 use brain_note::{Frontmatter, Kind, MAX_NOTE_BYTES, Note, Place, Split, Vault, owner, rel_key};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Lock, Privacy, create_new, set_modified};
+use brain_platform::fs::{Lock, Privacy, set_modified};
 use jiff::ToSpan;
 use jiff::civil::Date;
 
 use crate::import;
 use crate::room;
+use crate::stamps::{self, Hold};
 
 pub struct Capture<'a> {
     pub text: &'a str,
@@ -53,13 +54,14 @@ pub struct Written {
 
 /// Writes `c` as a new inbox note owned by `me`. Its name is the slug of its title (or text),
 /// then `-1`, `-2` and on, taking the first name no file holds, so two captures at one moment
-/// never overwrite each other.
+/// never overwrite each other. A caller whose writes carry a stamp has it recorded first.
 pub fn write(
     vault: &Vault,
     me: &str,
     today: Date,
     days: i64,
     c: &Capture<'_>,
+    hold: Option<&Hold>,
 ) -> anyhow::Result<Written> {
     let review = today.checked_add(days.days())?;
     let id = uuid::Uuid::now_v7();
@@ -107,7 +109,7 @@ pub fn write(
             n => format!("{base}-{n}.md"),
         };
         let rel = inbox.join(name);
-        match create_new(&vault.root, &rel, note.as_bytes(), Privacy::Normal) {
+        match stamps::create(hold, &vault.root, &rel, note.as_bytes(), Privacy::Normal) {
             Ok(()) => {
                 let title = Note::parse(&rel, &note, Place::Inbox).title;
                 return Ok(Written {
@@ -125,7 +127,9 @@ pub fn write(
 }
 
 /// Writes a note correcting the indexed note `target` (an id or a vault path) with `text`;
-/// the target itself is never edited.
+/// the target itself is never edited. The correction carries the target's title, so a caller whose
+/// writes carry a stamp has the correction stamped too.
+#[allow(clippy::too_many_arguments)]
 pub fn correct(
     vault: &Vault,
     index: &Index,
@@ -134,6 +138,7 @@ pub fn correct(
     days: i64,
     target: &str,
     text: &str,
+    hold: Option<&Hold>,
 ) -> anyhow::Result<(Written, Noted)> {
     let noted = index
         .lookup(target)?
@@ -158,6 +163,7 @@ pub fn correct(
             kind: Some(noted.kind),
             corrects: Some(&corrects),
         },
+        hold,
     )?;
     Ok((written, noted))
 }

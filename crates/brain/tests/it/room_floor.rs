@@ -210,18 +210,25 @@ fn a_post_copied_toward_an_open_addressee_is_not_copied_and_names_no_floored_roo
         json!({"room": FLOORED, "as": "ana", "text": "For bo: the files are ready."}),
     );
     assert!(!failed, "{reply}");
-    // The positive control: the same ask in an open room is copied to where bo reads.
-    let (open, _) = com.text(
+    // The positive control: the same ask in an open room by a caller whose posts carry no stamp is
+    // copied to where bo reads.
+    let (_, mut low) = consumer(&h);
+    let (open, _) = low.text(
+        "room_post",
+        json!({"room": "squads", "as": "pat", "text": "For bo: the files are ready."}),
+    );
+    assert!(open.contains("Copied to lane-bo"), "{open}");
+    // A commercial caller's post is read as at least its tier, so no open room gets a copy of it.
+    let (stamped, _) = com.text(
         "room_post",
         json!({"room": "squads", "as": "ana", "text": "For bo: the files are ready."}),
     );
-    assert!(open.contains("Copied to lane-bo"), "{open}");
+    assert!(!stamped.contains("lane-bo"), "{stamped}");
     // Written in the floored room, and copied nowhere that is open.
     assert!(!reply.contains("lane-bo"), "{reply}");
     let lane = files(&rooms_dir(&h).join("lane-bo"));
     assert_eq!(lane.len(), 2, "{lane:?}");
     // A consumer asking the same of the same room names nothing of it either.
-    let (_, mut low) = consumer(&h);
     let (shadowed, _) = low.text(
         "room_post",
         json!({"room": FLOORED, "as": "pat", "text": "For bo: please read this."}),

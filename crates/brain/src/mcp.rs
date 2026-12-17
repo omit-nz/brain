@@ -68,6 +68,7 @@ use crate::post_write::{capped, quoted};
 use crate::room::{self, Post, Rooms};
 use crate::share;
 use crate::slips;
+use crate::stamps::Hold;
 use crate::tutorial;
 use crate::usage;
 
@@ -1248,7 +1249,15 @@ impl Server {
                 kind,
                 corrects: None,
             };
-            let w = capture::write(&vault, &me, s.clock.today(), config.review_days(), &c)?;
+            let hold = Hold::of(&s.data, &s.asker)?;
+            let w = capture::write(
+                &vault,
+                &me,
+                s.clock.today(),
+                config.review_days(),
+                &c,
+                hold.as_ref(),
+            )?;
             s.withdraw(&w);
             usage::count(
                 &s.activity,
@@ -1272,6 +1281,7 @@ impl Server {
             let (vault, me) = s.current()?;
             let config = Config::load(&s.dirs)?;
             let (correction, told) = kept_to_dash_rule(&config, a.correction);
+            let hold = Hold::of(&s.data, &s.asker)?;
             let (w, wrong) = capture::correct(
                 &vault,
                 &s.index_of(&vault)?,
@@ -1280,6 +1290,7 @@ impl Server {
                 config.review_days(),
                 &a.target,
                 &correction,
+                hold.as_ref(),
             )?;
             s.withdraw(&w);
             usage::count(

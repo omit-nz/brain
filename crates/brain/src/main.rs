@@ -39,6 +39,7 @@ mod sessions;
 mod setup;
 mod share;
 mod slips;
+mod stamps;
 mod tutorial;
 mod usage;
 mod watch_token;
