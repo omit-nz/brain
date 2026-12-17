@@ -85,6 +85,7 @@ pub enum Request {
     Nearest {
         proto: u32,
         model: String,
+        recipe: i64,
         vector: Vec<f32>,
         k: usize,
     },
@@ -389,13 +390,14 @@ impl Shared {
             Request::Nearest {
                 proto,
                 model,
+                recipe,
                 vector,
                 k,
             } => {
                 self.check(proto, None)?;
                 let near = self
                     .matrix
-                    .nearest(&model, &vector, k)
+                    .nearest(&model, recipe, &vector, k)
                     .map_err(|e| InferErr::Failed(format!("{e:#}")))?;
                 Ok(Response::Nearest(near.map(|near| {
                     near.into_iter()
@@ -746,6 +748,7 @@ pub(crate) fn nearest(
     let request = serde_json::to_vec(&Request::Nearest {
         proto: PROTO_VERSION,
         model: model.to_string(),
+        recipe: embed::RECIPE,
         vector: vector.to_vec(),
         k,
     })
@@ -867,6 +870,21 @@ mod tests {
         fn fingerprint(&self) -> &str {
             RERANK_MODEL_FINGERPRINT
         }
+    }
+
+    /// A host from before the request refuses it, and the caller scans.
+    #[test]
+    fn a_host_that_refuses_nearest_leaves_the_caller_to_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::bind(dir.path()).unwrap();
+        let host = thread::spawn(move || {
+            let mut stream = server.accept().unwrap();
+            ipc::read_frame(&mut stream).unwrap();
+            let refused = Response::Err(InferErr::InvalidInput("not a request".into()));
+            ipc::write_frame(&mut stream, &serde_json::to_vec(&refused).unwrap()).unwrap();
+        });
+        assert_eq!(nearest(dir.path(), "m", &[1.0], 5), None);
+        host.join().unwrap();
     }
 
     /// A request that comes in after the scorer has gone is refused, not queued for no one.

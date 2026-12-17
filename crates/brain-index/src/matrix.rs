@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread;
 
 use anyhow::ensure;
@@ -24,6 +24,16 @@ pub(crate) type TextHash = [u8; 32];
 /// same model's vector of the same text, so while the last row seen is still there, only rows
 /// past it are new. A rebuilt file has another row there.
 type Tail = (i64, Vec<u8>);
+
+/// Appends a vector as `vectors` stores it.
+pub(crate) fn extend_f32(v: &mut Vec<f32>, data: &[u8]) {
+    v.extend(
+        data.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b)),
+    );
+}
 
 struct Rows {
     model: String,
@@ -71,12 +81,7 @@ impl Rows {
             let data = r.get_ref(1)?.as_blob()?;
             ensure!(data.len() == self.dim * 4, "a vector of another length");
             self.hashes.push(hash);
-            self.data.extend(
-                data.as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|b| f32::from_le_bytes(*b)),
-            );
+            extend_f32(&mut self.data, data);
         }
         self.tail = tail;
         Ok(())
@@ -105,6 +110,10 @@ pub(crate) struct Matrix {
     ceiling: usize,
     rows: RwLock<Option<Rows>>,
     building: AtomicBool,
+    /// The table's tail when a build of it failed: it is not read again until that moves.
+    failed: Mutex<Option<Tail>>,
+    #[cfg(test)]
+    builds: std::sync::atomic::AtomicUsize,
 }
 
 impl Matrix {
@@ -114,6 +123,9 @@ impl Matrix {
             ceiling,
             rows: RwLock::default(),
             building: AtomicBool::new(false),
+            failed: Mutex::default(),
+            #[cfg(test)]
+            builds: Default::default(),
         }
     }
 
@@ -128,29 +140,33 @@ impl Matrix {
     }
 
     /// The nearest texts, or `None` for a caller to scan: nothing is held yet, so it is being
-    /// built on its own thread, or the table is past the ceiling.
+    /// built on its own thread, the table is past the ceiling, or the caller's vectors are not
+    /// of this build's recipe.
     pub(crate) fn nearest(
         self: &Arc<Self>,
         model: &str,
+        recipe: i64,
         qv: &[f32],
         k: usize,
     ) -> anyhow::Result<Option<Vec<(TextHash, f32)>>> {
+        if recipe != RECIPE || qv.is_empty() {
+            return Ok(None);
+        }
         let Some(conn) = db::open_read_only(&self.path)? else {
             return Ok(None);
         };
-        let read = conn.unchecked_transaction()?;
-        let Some(tail) = tail(&read)? else {
+        let Some(newest) = tail(&conn)? else {
             return Ok(None);
         };
         // Rows of every model are counted, which only errs towards scanning.
-        if (tail.0 as usize).saturating_mul(qv.len() * 4 + size_of::<TextHash>()) > self.ceiling {
+        if (newest.0 as usize).saturating_mul(qv.len() * 4 + size_of::<TextHash>()) > self.ceiling {
             *self.rows.write().unwrap_or_else(PoisonError::into_inner) = None;
             return Ok(None);
         }
         {
             let rows = self.rows.read().unwrap_or_else(PoisonError::into_inner);
             if let Some(rows) = rows.as_ref()
-                && rows.tail == tail
+                && rows.tail == newest
                 && rows.model == model
                 && rows.dim == qv.len()
             {
@@ -158,10 +174,16 @@ impl Matrix {
             }
         }
         let mut slot = self.rows.write().unwrap_or_else(PoisonError::into_inner);
+        // Read under the lock: a table read before it may be older than the rows now held, which
+        // would then look like another file's.
+        let read = conn.unchecked_transaction()?;
+        let Some(newest) = tail(&read)? else {
+            return Ok(None);
+        };
         if let Some(rows) = slot.as_mut()
             && rows.holds(&read, model, qv.len())?
         {
-            if let Err(e) = rows.catch_up(&read, tail) {
+            if let Err(e) = rows.catch_up(&read, newest) {
                 *slot = None;
                 return Err(e);
             }
@@ -169,14 +191,23 @@ impl Matrix {
         }
         *slot = None;
         drop(slot);
-        self.build(model, qv.len());
+        self.build(model, qv.len(), newest);
         Ok(None)
     }
 
-    fn build(self: &Arc<Self>, model: &str, dim: usize) {
-        if self.building.swap(true, Ordering::SeqCst) {
+    fn build(self: &Arc<Self>, model: &str, dim: usize, newest: Tail) {
+        if self
+            .failed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            == Some(&newest)
+            || self.building.swap(true, Ordering::SeqCst)
+        {
             return;
         }
+        #[cfg(test)]
+        self.builds.fetch_add(1, Ordering::SeqCst);
         let matrix = Arc::clone(self);
         let mut rows = Rows::new(model, dim);
         let built = thread::Builder::new()
@@ -195,6 +226,7 @@ impl Matrix {
                 };
                 if let Err(e) = load() {
                     eprintln!("searches scan the vectors: {e:#}");
+                    *matrix.failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(newest);
                 }
                 matrix.building.store(false, Ordering::SeqCst);
             });
@@ -217,6 +249,116 @@ fn tail(conn: &Connection) -> anyhow::Result<Option<Tail>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    const QV: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
+
+    fn table(data: &tempfile::TempDir) -> (PathBuf, Connection) {
+        let path = data.path().join("cache.db");
+        let conn = db::open(&path, db::INDEX_MIGRATIONS, db::Durability::Normal).unwrap();
+        (path, conn)
+    }
+
+    /// A row of `floats` numbers, the first one: of length one, as a model's vectors are.
+    fn insert(conn: &Connection, rowid: i64, floats: usize) {
+        let data: Vec<u8> = (0..floats)
+            .flat_map(|i| f32::from(u8::from(i == 0)).to_le_bytes())
+            .collect();
+        conn.execute(
+            "INSERT INTO vectors(rowid, model, recipe, text_hash, data, used)
+             VALUES (?1, 'm', ?2, ?3, ?4, '')",
+            params![rowid, RECIPE, [rowid as u8; 32], data],
+        )
+        .unwrap();
+    }
+
+    fn settle(matrix: &Matrix) {
+        while matrix.building.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_search_that_waits_behind_a_catch_up_keeps_the_rows() {
+        let data = tempfile::tempdir().unwrap();
+        let (path, conn) = table(&data);
+        insert(&conn, 1, 4);
+        let matrix = Arc::new(Matrix::new(path.clone(), CEILING));
+        assert!(matrix.nearest("m", RECIPE, &QV, 5).unwrap().is_none());
+        settle(&matrix);
+        let mut slot = matrix.rows.write().unwrap();
+        let asking = Arc::clone(&matrix);
+        let waiting = thread::spawn(move || asking.nearest("m", RECIPE, &QV, 5).unwrap());
+        // It has read the table as it is and waits for the rows.
+        thread::sleep(Duration::from_millis(200));
+        insert(&conn, 2, 4);
+        let now = db::open_read_only(&path).unwrap().unwrap();
+        let newest = tail(&now).unwrap().unwrap();
+        slot.as_mut().unwrap().catch_up(&now, newest).unwrap();
+        drop(slot);
+        assert_eq!(waiting.join().unwrap().map(|near| near.len()), Some(2));
+        assert_eq!(matrix.held(), 2);
+    }
+
+    #[test]
+    fn a_build_that_failed_is_not_tried_again_until_the_table_moves() {
+        let data = tempfile::tempdir().unwrap();
+        let (path, conn) = table(&data);
+        insert(&conn, 1, 3);
+        let matrix = Arc::new(Matrix::new(path, CEILING));
+        for _ in 0..3 {
+            assert!(matrix.nearest("m", RECIPE, &QV, 5).unwrap().is_none());
+            settle(&matrix);
+        }
+        assert_eq!(matrix.builds.load(Ordering::SeqCst), 1);
+        insert(&conn, 2, 3);
+        matrix.nearest("m", RECIPE, &QV, 5).unwrap();
+        settle(&matrix);
+        assert_eq!(matrix.builds.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn another_recipe_is_not_answered() {
+        let data = tempfile::tempdir().unwrap();
+        let (path, conn) = table(&data);
+        insert(&conn, 1, 4);
+        let matrix = Arc::new(Matrix::new(path, CEILING));
+        matrix.nearest("m", RECIPE, &QV, 5).unwrap();
+        settle(&matrix);
+        assert!(matrix.nearest("m", RECIPE, &QV, 5).unwrap().is_some());
+        assert!(matrix.nearest("m", RECIPE + 1, &QV, 5).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_empty_vector_is_refused() {
+        let data = tempfile::tempdir().unwrap();
+        let (path, conn) = table(&data);
+        insert(&conn, 1, 4);
+        let matrix = Arc::new(Matrix::new(path, CEILING));
+        for _ in 0..2 {
+            assert!(matrix.nearest("other", RECIPE, &[], 5).unwrap().is_none());
+            settle(&matrix);
+        }
+    }
+
+    #[test]
+    fn a_held_matrix_is_dropped_past_the_ceiling_and_another_model_is_built_afresh() {
+        let data = tempfile::tempdir().unwrap();
+        let (path, conn) = table(&data);
+        insert(&conn, 1, 4);
+        let matrix = Arc::new(Matrix::new(path, 100 * (16 + 32)));
+        matrix.nearest("m", RECIPE, &QV, 5).unwrap();
+        settle(&matrix);
+        assert_eq!(matrix.held(), 1);
+        assert!(matrix.nearest("other", RECIPE, &QV, 5).unwrap().is_none());
+        settle(&matrix);
+        assert_eq!(matrix.held(), 0);
+        matrix.nearest("m", RECIPE, &QV, 5).unwrap();
+        settle(&matrix);
+        insert(&conn, 101, 4);
+        assert!(matrix.nearest("m", RECIPE, &QV, 5).unwrap().is_none());
+        assert_eq!(matrix.held(), 0);
+    }
 
     /// Past the ceiling nothing is held or built, so every search scans.
     #[test]
@@ -231,12 +373,7 @@ mod tests {
         )
         .unwrap();
         let matrix = Arc::new(Matrix::new(path, 10 * (16 + 32) - 1));
-        assert!(
-            matrix
-                .nearest("m", &[1.0, 0.0, 0.0, 0.0], 5)
-                .unwrap()
-                .is_none()
-        );
+        assert!(matrix.nearest("m", RECIPE, &QV, 5).unwrap().is_none());
         assert!(!matrix.building.load(Ordering::SeqCst));
     }
 }

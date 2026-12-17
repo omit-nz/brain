@@ -19,6 +19,7 @@ use rusqlite::{OptionalExtension, params};
 use crate::Index;
 use crate::embed::{RECIPE, read_part};
 use crate::links::Links;
+use crate::matrix::extend_f32;
 use crate::recent::{self, Named};
 use crate::reindex::sha256;
 use anyhow::Context;
@@ -422,8 +423,8 @@ impl Stages {
 const POOL: usize = 200;
 /// Vectors from which the model host's held ones are asked: below, a scan costs little.
 const HELD_FROM: i64 = 10_000;
-/// The most texts asked of the host: an answer past it would not fit a message, so the scan runs.
-const HELD_MOST: usize = 51_200;
+/// The most texts asked of the host: past it the scan costs less than the answer.
+const HELD_MOST: usize = 3200;
 /// How many of the top the cross-encoder reorders.
 const RERANK_TOP: usize = 30;
 const SEEDS: usize = 5;
@@ -576,6 +577,10 @@ impl Index {
             "SELECT n.path, lower(hex(n.text_hash)) FROM {items} n
              WHERE n.text_hash IN (SELECT unhex(value) FROM json_each(?1))"
         ))?;
+        // Notes are read as they are now, before the host is asked: it can only know of as much
+        // or more, so a note edited meanwhile is still found by the text read here.
+        let read = self.conn.unchecked_transaction()?;
+        read.query_row("SELECT max(rowid) FROM vectors", [], |_| Ok(()))?;
         let mut k = POOL;
         while k <= HELD_MOST {
             let Some(texts) = crate::infer::nearest(&self.data, model, qv, k) else {
@@ -594,6 +599,10 @@ impl Index {
                 near.sort();
                 near.truncate(POOL);
                 return Ok(Some(near.into_iter().map(|n| (n.1, n.0)).collect()));
+            }
+            // Even the most asked for would not fill the view at the share of these it holds.
+            if near.len() * (HELD_MOST / k) < POOL {
+                break;
             }
             k *= 4;
         }
@@ -617,13 +626,7 @@ impl Index {
         let mut v: Vec<f32> = Vec::with_capacity(qv.len());
         while let Some(r) = rows.next()? {
             v.clear();
-            let data = r.get_ref(1)?.as_blob()?;
-            v.extend(
-                data.as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|b| f32::from_le_bytes(*b)),
-            );
+            extend_f32(&mut v, r.get_ref(1)?.as_blob()?);
             let score = dot_product(qv, &v);
             let path = r.get_ref(0)?.as_str()?;
             if pool.len() == POOL {
@@ -1268,9 +1271,71 @@ mod tests {
     #[test]
     fn a_view_that_leaves_out_the_nearest_texts_is_still_filled() {
         let data = tempfile::tempdir().unwrap();
-        let idx = filled(&data, 1400, 1, 900);
+        let idx = filled(&data, 1400, 1, 170);
         let _host = hosted(&data);
         same_in_every_view(&idx);
+    }
+
+    /// A view with next to none of the nearest texts would have the host send most of the table.
+    #[test]
+    fn a_view_holding_few_of_the_nearest_texts_is_scanned() {
+        let data = tempfile::tempdir().unwrap();
+        let idx = filled(&data, 1400, 1, 900);
+        let _host = hosted(&data);
+        held(&idx, MINE_AND_ROOMS.items_table, &ASKED[0]);
+        let items = MINE.items_table;
+        assert_eq!(idx.held_nearest(items, "m", &ASKED[0]).unwrap(), None);
+        let want = scanned(&idx, items, &ASKED[0]);
+        assert_eq!(idx.nearest(items, "m", &ASKED[0]).unwrap(), want);
+    }
+
+    /// Two texts can share a vector, so a tie at the cut can be between rows of the matrix.
+    #[test]
+    fn texts_that_tie_at_the_cut_are_all_returned() {
+        let data = tempfile::tempdir().unwrap();
+        let idx = filled(&data, 0, 1, 0);
+        for i in 0..199 {
+            add(&idx, i, i, false, false);
+        }
+        for i in (199..205).rev() {
+            add(&idx, i, 500 + i, false, false);
+        }
+        idx.conn
+            .execute_batch(
+                "UPDATE vectors SET data = (SELECT data FROM vectors ORDER BY rowid DESC LIMIT 1)
+                 WHERE rowid > 199",
+            )
+            .unwrap();
+        let _host = hosted(&data);
+        let want = scanned(&idx, MINE.items_table, &ASKED[0]);
+        assert_eq!(want[199].0, "n000199.md");
+        assert_eq!(held(&idx, MINE.items_table, &ASKED[0]), want);
+    }
+
+    /// A note edited while the host answers is still found by the text it held when asked.
+    #[test]
+    fn a_note_edited_while_the_host_answers_keeps_its_place() {
+        let data = tempfile::tempdir().unwrap();
+        let idx = filled(&data, 10, 1, 0);
+        let server = brain_platform::ipc::Server::bind(data.path()).unwrap();
+        let cache = data.path().join(crate::files::CACHE);
+        let host = std::thread::spawn(move || {
+            let mut stream = server.accept().unwrap();
+            brain_platform::ipc::read_frame(&mut stream).unwrap();
+            crate::db::open_copy(&cache)
+                .unwrap()
+                .execute("UPDATE notes SET text_hash = zeroblob(31) WHERE id = 1", [])
+                .unwrap();
+            let first = "0".repeat(64);
+            let near = crate::infer::Response::Nearest(Some(vec![(first, 1.0)]));
+            let bytes = serde_json::to_vec(&near).unwrap();
+            brain_platform::ipc::write_frame(&mut stream, &bytes).unwrap();
+        });
+        let got = idx
+            .held_nearest(MINE_AND_ROOMS.items_table, "m", &ASKED[0])
+            .unwrap();
+        host.join().unwrap();
+        assert_eq!(got, Some(vec![("rooms/n000000.md".to_string(), 1.0)]));
     }
 
     #[test]
@@ -1288,17 +1353,22 @@ mod tests {
                 [HELD_FROM],
             )
             .unwrap();
-        held(&idx, MINE.items_table, &ASKED[0]);
-        assert_eq!(host.held_vectors(), 300);
+        let began = Instant::now();
+        while host.held_vectors() != 300 {
+            assert!(began.elapsed().as_secs() < 60, "the host was never asked");
+            idx.nearest(MINE.items_table, "m", &ASKED[0]).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
-    /// The sizes brain is to search. Run in a release build with `--ignored`.
+    /// Vaults of the sizes brain is to search. Run in a release build with `--ignored`.
     #[test]
     #[ignore = "minutes in a debug build"]
     fn the_held_vectors_match_the_scan_on_a_large_vault() {
-        for notes in [150_000, 312_000] {
+        // A text a note at the first, and six to a text at the second.
+        for (notes, per_text) in [(150_000, 1), (312_000, 6)] {
             let data = tempfile::tempdir().unwrap();
-            let idx = filled(&data, notes, 6, 0);
+            let idx = filled(&data, notes, per_text, 0);
             let _host = hosted(&data);
             same_in_every_view(&idx);
         }
