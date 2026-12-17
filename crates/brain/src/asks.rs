@@ -495,6 +495,7 @@ mod tests {
                 "up",
                 None,
                 &[],
+                None,
             )
             .unwrap();
         }
@@ -571,6 +572,7 @@ mod tests {
             "hi",
             None,
             &[],
+            None,
         )
         .unwrap();
         // What a 0.8.0 reader leaves: its lock, no stamp.
@@ -605,6 +607,7 @@ mod tests {
                 "hi",
                 None,
                 &[],
+                None,
             )
             .unwrap();
         }

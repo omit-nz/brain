@@ -203,6 +203,19 @@ impl Index {
         Ok(h.stamped_paths.contains(rel) || note.is_some_and(|id| h.stamped_notes.contains(&id)))
     }
 
+    /// The highest stamp on what is at `rel`, on the path or on the note indexed there, whoever
+    /// asks: what quotes it is read as at least that tier.
+    pub fn stamp_at(&self, rel: &str) -> anyhow::Result<Option<Tier>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT tier FROM store.stamps
+             WHERE key = ?1 OR key = (SELECT note FROM main.notes WHERE path = ?1)",
+        )?;
+        let tiers = st
+            .query_map([rel], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(tiers.iter().filter_map(|t| Tier::parse(t)).max())
+    }
+
     /// `may_see_path`, with a path the index cannot judge as one the caller may not read.
     pub fn sees(&self, rel: &str) -> bool {
         self.may_see_path(rel).unwrap_or(false)

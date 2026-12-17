@@ -499,7 +499,7 @@ pub fn post(
     }
     let own: Vec<(&str, &str)> = kind.map(|k| (Kind::KEY, k.name())).into_iter().collect();
     let hold = Hold::of(rooms.data, rooms.asker())?;
-    let mut posted = write_held(
+    let mut posted = write(
         rooms.vault,
         &here,
         author,
@@ -531,7 +531,7 @@ pub fn post(
         }
         // A room someone removed stays removed.
         let made = if is_folder(&rooms.vault.root.join(home.dir())) {
-            write_held(
+            write(
                 rooms.vault,
                 &home,
                 author,
@@ -609,23 +609,10 @@ fn open_askers(
 
 /// Writes one post file, named `<UTC time as YYYYMMDDTHHMMSSZ>-<slug of the title>.md`, then
 /// `-1`, `-2` and on, taking the first name no file holds, so two writers in one second never
-/// overwrite each other. `extra` adds frontmatter after the post's own keys.
-pub(crate) fn write(
-    vault: &Vault,
-    room: &Place,
-    author: &str,
-    now: Timestamp,
-    text: &str,
-    title: Option<&str>,
-    extra: &[(&str, &str)],
-) -> anyhow::Result<Posted> {
-    write_held(vault, room, author, now, text, title, extra, None)
-}
-
-/// `write`, for a caller whose writes carry the stamp `hold` is of: it is recorded before the file
-/// is made.
+/// overwrite each other. `extra` adds frontmatter after the post's own keys. The stamp `hold` is
+/// of, for a file that carries one, is recorded before the file is made.
 #[allow(clippy::too_many_arguments)]
-fn write_held(
+pub(crate) fn write(
     vault: &Vault,
     room: &Place,
     author: &str,
@@ -1232,6 +1219,7 @@ mod tests {
             body,
             None,
             &[],
+            None,
         )
         .unwrap();
     }
@@ -1285,6 +1273,7 @@ mod tests {
             "For bo: yes, ship it.",
             None,
             &of,
+            None,
         )
         .unwrap();
         let all = all_posts(&vault).unwrap();
@@ -1305,6 +1294,7 @@ mod tests {
             "Slip: ana asked bo.",
             None,
             &of,
+            None,
         )
         .unwrap();
         let all = all_posts(&vault).unwrap();
@@ -1341,6 +1331,7 @@ mod tests {
             text,
             None,
             &[],
+            None,
         )
         .unwrap();
     }

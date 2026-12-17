@@ -41,11 +41,13 @@ impl Hold {
     /// The stamp for a write by `asker`, none when its writes carry none. A store that cannot be
     /// opened refuses the write: no file is made unstamped.
     pub fn of(data: &Path, asker: &Asker) -> anyhow::Result<Option<Hold>> {
-        let Some(tier) = tier_of(asker) else {
-            return Ok(None);
-        };
-        let store = Store::open(data).context("recording what this caller writes")?;
-        Ok(Some(Hold { store, tier }))
+        tier_of(asker).map(|tier| Hold::at(data, tier)).transpose()
+    }
+
+    /// The stamp for a file that carries `tier`: what a caller of it writes, or what quotes it.
+    pub fn at(data: &Path, tier: Tier) -> anyhow::Result<Hold> {
+        let store = Store::open(data).context("recording what this file is read as")?;
+        Ok(Hold { store, tier })
     }
 
     pub fn tier(&self) -> Tier {

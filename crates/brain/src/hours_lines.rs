@@ -155,6 +155,7 @@ mod tests {
                 text,
                 None,
                 &[],
+                None,
             )
             .unwrap();
         }

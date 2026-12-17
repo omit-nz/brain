@@ -12,6 +12,7 @@ use super::Home;
 use super::callers::{SUPPLIER, config_folder, firm, said, search, seat, typed};
 use super::mcp::Mcp;
 use super::room_floor::{agy_prompt, follows, hold};
+use super::slips::slips_room;
 
 const MEMO: &str = "quokkamemo";
 const POST: &str = "quokkapost";
@@ -714,4 +715,74 @@ fn stamped_post_id(h: &Home) -> String {
         .unwrap();
     let line = text.lines().find_map(|l| l.strip_prefix("id: ")).unwrap();
     line.trim_matches('"').to_string()
+}
+
+/// Every post under `rooms/`, as text.
+fn room_texts(h: &Home) -> Vec<String> {
+    md_files(&h.vault.path().join("rooms"))
+        .iter()
+        .map(|p| fs::read_to_string(p).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_slip_about_a_stamped_post_writes_nothing_into_an_open_room() {
+    let t = seats();
+    let title = "quokkatitle";
+    slips_room(&t.h, "slips-inbox");
+    let at = |now: &str, args: &[&str]| t.h.run(&[["--now", now].as_slice(), args].concat());
+    let tick = |now: &str| at(now, &["unread-asks", "tick"]).trim().to_string();
+    tick("2026-12-06T04:00:00Z");
+    // ana reads lane-ana, and the commercial seat asks her in lane-bo, which she does not read.
+    at(
+        "2026-12-06T04:30:00Z",
+        &["room", "post", "up", "--room", "lane-ana", "--as", "ana"],
+    );
+    at(
+        "2026-12-06T04:31:00Z",
+        &["room", "new", "--room", "lane-ana", "--as", "ana"],
+    );
+    let out = as_caller(
+        &t.h,
+        &t.commercial,
+        &[
+            "--now",
+            "2026-12-06T05:00:00Z",
+            "room",
+            "post",
+            &format!("For ana: the {title} retainer is due."),
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo",
+        ],
+    );
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(tick("2026-12-06T18:00:00Z"), "0 unread asks posted");
+    let holding = |h: &Home| room_texts(h).iter().filter(|p| p.contains(title)).count();
+    assert_eq!(holding(&t.h), 1, "{:?}", room_texts(&t.h));
+    // Held, not dropped: once the slips room is one the post's tier reads, it is written there,
+    // and it is read as the post is, since it quotes it.
+    at(
+        "2026-12-06T18:01:00Z",
+        &["room", "post", "up", "--room", "slips-inbox"],
+    );
+    let mut set = t.h.command();
+    set.args([
+        "floor",
+        "set",
+        "rooms/slips-inbox",
+        "--min-tier",
+        "commercial",
+    ]);
+    let out = typed(set, "yes rooms/slips-inbox\n");
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(tick("2026-12-06T18:10:00Z"), "1 unread ask posted");
+    assert_eq!(holding(&t.h), 2, "{:?}", room_texts(&t.h));
+    let slips: Vec<_> = stamps(&t.h)
+        .into_iter()
+        .filter(|(key, _, _)| key.starts_with("rooms/slips-inbox/"))
+        .collect();
+    assert_eq!(slips.len(), 1, "{:?}", stamps(&t.h));
+    assert_eq!(slips[0].2, "commercial");
 }

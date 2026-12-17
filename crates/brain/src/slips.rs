@@ -9,7 +9,7 @@ use brain_index::activity::{Activity, NewSlip, Slip, readable};
 use brain_index::store::Updating;
 use brain_index::{Asker, Index};
 use brain_note::Vault;
-use brain_note::floor::no_lower;
+use brain_note::floor::{Floor, no_lower, strictest};
 use brain_platform::fs::Lock;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use crate::asks;
 use crate::config::Config;
 use crate::room::{self, Rooms};
+use crate::stamps::Hold;
 
 /// How long an ask may go unshown before it is a slip.
 pub const SLIP_AFTER: SignedDuration = SignedDuration::from_hours(2);
@@ -336,14 +337,25 @@ fn post(
             })
             .unwrap_or_else(|| slip.room.clone()),
     };
-    // A slip names the asker, the addressee and the room, so it is written only where no one reads
-    // who could not read the post: nowhere else, and nothing in its place.
+    // A slip names the asker, the addressee and the room and quotes the title, so it is written
+    // only where no one reads who could not read the post, by its folder or by its stamp: nowhere
+    // else, and nothing in its place. It carries the post's stamp, as a copy does.
+    let mut hold = None;
     if let Some(index) = floors {
-        let held = index.floor_of(&slip.rel)?;
+        let stamp = index.stamp_at(&slip.rel)?;
+        let mut held = index.floor_of(&slip.rel)?;
+        if let Some(tier) = stamp {
+            let floor = Floor {
+                tier: Some(tier),
+                ..Floor::default()
+            };
+            held = strictest(&held, &floor);
+        }
         let there = rooms.floor(&to)?;
         if !no_lower(&there, &held) {
             return Ok(Posted::Held);
         }
+        hold = stamp.map(|tier| Hold::at(data, tier)).transpose()?;
     }
     activity.mark_slip_posting(slip.id, Some(&to))?;
     let text = format!(
@@ -364,6 +376,7 @@ fn post(
         &text,
         None,
         &[(room::SLIP_OF, &slip.ask), (room::OWES, &slip.owes)],
+        hold.as_ref(),
     );
     if written.is_err() {
         // Nothing is there, so the next tick looks nowhere and picks its room afresh.
@@ -606,6 +619,7 @@ mod tests {
             "up",
             None,
             &[],
+            None,
         )
         .unwrap();
         room::read_new(
@@ -807,6 +821,7 @@ mod tests {
             "on it",
             None,
             &[],
+            None,
         )
         .unwrap();
         let none = due_of(
@@ -876,6 +891,7 @@ mod tests {
             "Unread ask: ana asked cy in lane-ana, and cy has not seen it yet.",
             None,
             &[(room::SLIP_OF, "another-ask"), (room::OWES, "cy")],
+            None,
         )
         .unwrap();
         let shadow = due_of(
