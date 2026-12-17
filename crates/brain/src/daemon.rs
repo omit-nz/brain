@@ -1398,6 +1398,8 @@ mod tests {
 
     #[test]
     fn a_floor_file_edit_matters_as_the_gate_says() {
+        // Whatever the gate says, a note's edit wakes the daemon.
+        assert!(matters(Path::new("/v"), &saved("retainers/case.md")));
         assert_eq!(
             matters(Path::new("/v"), &saved("retainers/.brain-floor.toml")),
             brain_note::floor::floors_enabled()

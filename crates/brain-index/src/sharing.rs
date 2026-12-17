@@ -26,7 +26,7 @@ pub(crate) fn join_vault() -> String {
     format!("LEFT JOIN store.vaults v ON v.id = {THIS_VAULT}")
 }
 
-/// Registers the scalar every shared reader judges by and makes the view of what is shared.
+/// Registers the scalar every shared reader judges by.
 pub(crate) fn attach(conn: &Connection) -> rusqlite::Result<()> {
     conn.create_scalar_function(
         "effective_disclosure",
@@ -45,11 +45,21 @@ pub(crate) fn attach(conn: &Connection) -> rusqlite::Result<()> {
                 .as_str())
         },
     )?;
-    conn.execute_batch(&format!(
+    Ok(())
+}
+
+/// The view of what is shared; a floored note is never in it, and with floors off none is.
+pub(crate) fn view(floors: bool) -> String {
+    let floored = if floors {
+        " AND NOT floored(n.path)"
+    } else {
+        ""
+    };
+    format!(
         "CREATE TEMP VIEW shared_notes AS
          SELECT n.* FROM visible_notes n JOIN store.vaults v ON v.id = {THIS_VAULT}
-         WHERE {EFFECTIVE} = 'shared' AND NOT floored(n.path)"
-    ))
+         WHERE {EFFECTIVE} = 'shared'{floored}"
+    )
 }
 
 impl Index {
