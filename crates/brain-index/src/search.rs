@@ -1106,9 +1106,11 @@ impl Index {
         let mut st = self
             .conn
             .prepare_cached("SELECT path FROM notes WHERE id = ?1")?;
+        // A note removed since the graph was read has no path left to give.
         reached
             .into_iter()
-            .map(|at| Ok(st.query_row([ids[at]], |r| r.get(0))?))
+            .filter_map(|at| st.query_row([ids[at]], |r| r.get(0)).optional().transpose())
+            .map(|path| Ok(path?))
             .collect()
     }
 }
@@ -1165,6 +1167,24 @@ mod tests {
             let (notes, words) = (at("INTEGER PRIMARY KEY"), at("notes_fts"));
             assert!(notes.is_some() && notes < words, "{plan}");
         }
+    }
+
+    /// The walk reads each path after the graph, so another process can remove the note between.
+    #[test]
+    fn a_note_removed_after_the_graph_was_read_is_left_out_of_the_walk() {
+        let data = tempfile::tempdir().unwrap();
+        let idx = empty(&data);
+        // Ids the graph holds and `notes` no longer does.
+        idx.conn
+            .execute_batch(
+                "CREATE TEMP TABLE held(id INTEGER, path TEXT, stem TEXT);
+                 INSERT INTO held VALUES (1, 'from.md', 'from'), (2, 'gone.md', 'gone');
+                 CREATE TEMP TABLE links(source_id INTEGER, target TEXT);
+                 INSERT INTO links VALUES (1, 'gone');",
+            )
+            .unwrap();
+        let reached = idx.walked("held", &["from.md".into()]).unwrap();
+        assert_eq!(reached, Vec::<String>::new());
     }
 
     /// What a search of a vault of any size reads to mark what a note overtakes: the declaring
