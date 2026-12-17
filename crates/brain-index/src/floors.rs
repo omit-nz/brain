@@ -1,19 +1,22 @@
 //! The floors a vault's folders declare, as the store records them. A floor file is only a
 //! request: the floor in force is the stricter of the file and what the person accepted, a file
 //! changed since a pass last saw it reads as owner only until the next pass, and a floor file no
-//! accepted record names is owner only until accepted. Nothing here writes a floor file.
+//! accepted record names is owner only until accepted. A file gone since the pass is judged as
+//! the pass saw it, until the next one. A place brain cannot read may hold any floor: it is owner
+//! only, and a pass forgets nothing under it. Nothing here writes a floor file.
 //!
 //! The store knows a folder by its key, the form `brain_note::norm` compares, so every spelling
 //! of it is one record; the disk is read through the folders as the walk finds them.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::Context;
 use brain_note::Vault;
 use brain_note::floor::{self, FILE, Floor, Tier};
-use brain_note::norm::normalise;
+use brain_note::norm::{normalise, within};
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -45,7 +48,8 @@ pub enum Drift {
     Changed,
     /// The file is gone; the record holds.
     Removed,
-    /// A link, too large, not a floor file, or folders of one name whose files differ.
+    /// A link, too large, not a floor file, folders of one name whose files differ, or in a
+    /// place brain cannot read.
     Unreadable,
     /// The folder is gone; the record holds for what was in it.
     Gone,
@@ -134,19 +138,48 @@ fn floor_of(
     }
 }
 
-/// Every folder under `root` that holds a floor file, by key. The walk skips what the vault walk
-/// skips: dot folders and underscore folders.
-fn floor_folders(root: &Path) -> BTreeMap<String, Vec<PathBuf>> {
-    fn walk(dir: &Path, rel: &str, out: &mut BTreeMap<String, Vec<PathBuf>>) {
-        if fs::symlink_metadata(dir.join(FILE)).is_ok() {
-            out.entry(key(rel)).or_default().push(dir.to_path_buf());
+/// What a walk of the vault found of floor files, by key.
+#[derive(Default)]
+struct Found {
+    /// The folders holding a floor file.
+    folders: BTreeMap<String, Vec<PathBuf>>,
+    /// The places the walk could not read, for any reason but that nothing is there.
+    unread: BTreeSet<String>,
+}
+
+/// The floor files under `root`. The walk skips what the vault walk skips: dot folders and
+/// underscore folders.
+fn find_floors(root: &Path) -> Found {
+    fn walk(dir: &Path, rel: &str, out: &mut Found) {
+        match fs::symlink_metadata(dir.join(FILE)) {
+            Ok(_) => {
+                let at = out.folders.entry(key(rel)).or_default();
+                at.push(dir.to_path_buf());
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => {
+                out.unread.insert(key(rel));
+            }
         }
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
+        let listed = fs::read_dir(dir).map(|entries| {
+            entries
+                .map(|entry| {
+                    let entry = entry?;
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    Ok((name, entry.file_type()?.is_dir(), entry.path()))
+                })
+                .collect::<io::Result<Vec<_>>>()
+        });
+        let entries = match listed {
+            Ok(Ok(entries)) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+            // Not opened, or not read through.
+            _ => {
+                out.unread.insert(key(rel));
+                return;
+            }
         };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        for (name, is_dir, path) in entries {
             if !is_dir || name.starts_with('.') || name.starts_with('_') {
                 continue;
             }
@@ -155,10 +188,10 @@ fn floor_folders(root: &Path) -> BTreeMap<String, Vec<PathBuf>> {
             } else {
                 format!("{rel}/{name}")
             };
-            walk(&entry.path(), &rel, out);
+            walk(&path, &rel, out);
         }
     }
-    let mut out = BTreeMap::new();
+    let mut out = Found::default();
     walk(root, "", &mut out);
     out
 }
@@ -187,10 +220,10 @@ impl Index {
         let Some((id, _)) = self.vault_here()? else {
             return Ok(());
         };
-        let found = floor_folders(&vault.root);
+        let found = find_floors(&vault.root);
         let tx = self.conn.unchecked_transaction()?;
         let mut kept = HashSet::new();
-        for (folder, disk) in &found {
+        for (folder, disk) in &found.folders {
             let Some(File { hash, floor }) = read_key(disk) else {
                 continue;
             };
@@ -238,7 +271,9 @@ impl Index {
             st.query_map([&id], |r| r.get(0))?
                 .collect::<Result<Vec<String>, _>>()?
         };
-        for folder in stale.into_iter().filter(|f| !kept.contains(f)) {
+        // What could not be read has not gone, so its row stays.
+        let gone = |f: &String| !kept.contains(f) && !found.unread.iter().any(|u| within(f, u));
+        for folder in stale.into_iter().filter(gone) {
             tx.execute(
                 "DELETE FROM store.floor_seen WHERE vault = ?1 AND folder = ?2",
                 params![id, folder],
@@ -277,8 +312,9 @@ impl Index {
     /// The floor `folder`'s file asks for as it stands: what the person is shown before they
     /// accept it. Folders of one name whose files differ ask for no one floor.
     pub fn floor_file(&self, vault: &Vault, folder: &str) -> anyhow::Result<Floor> {
-        let found = floor_folders(&vault.root);
+        let found = find_floors(&vault.root);
         let mut texts = found
+            .folders
             .get(&key(folder))
             .into_iter()
             .flatten()
@@ -416,15 +452,20 @@ impl Index {
         let Some((vault, root)) = self.vault_here()? else {
             return Ok(Vec::new());
         };
-        let disk = floor_folders(&root);
+        let Found {
+            folders: disk,
+            unread,
+        } = find_floors(&root);
         let mut folders = self.recorded(&vault)?;
-        folders.extend(disk.keys().cloned());
+        folders.extend(disk.keys().chain(&unread).cloned());
         let mut out = Vec::new();
         for folder in folders {
             let records = self.floor_records(&vault, &folder)?;
             let there = on_disk(&root, &folder);
             let at = disk.get(&folder).map(Vec::as_slice).unwrap_or_default();
             let how = match read_key(at) {
+                // What is under a place brain cannot read is not gone: it cannot be seen.
+                _ if unread.iter().any(|u| within(&folder, u)) => Some(Drift::Unreadable),
                 None if records.is_empty() => None,
                 None if there.is_some() => Some(Drift::Removed),
                 None => Some(Drift::Gone),
@@ -441,7 +482,8 @@ impl Index {
 
     /// The floors in force, one per folder that has any: the stricter of an accepted record for
     /// the folder and its file; a file changed since a pass saw it, or no record names, is owner
-    /// only. Empty before a pass has named the vault, and while floors are off.
+    /// only, gone or not, and so is a place that cannot be read. Empty before a pass has named
+    /// the vault, and while floors are off.
     pub fn floors_in_force(&self) -> anyhow::Result<Vec<InForce>> {
         if !self.floors {
             return Ok(Vec::new());
@@ -449,35 +491,52 @@ impl Index {
         let Some((id, root)) = self.vault_here()? else {
             return Ok(Vec::new());
         };
-        let disk = floor_folders(&root);
+        let Found {
+            folders: disk,
+            unread,
+        } = find_floors(&root);
         let mut folders = self.recorded(&id)?;
-        folders.extend(disk.keys().cloned());
+        folders.extend(disk.keys().chain(&unread).cloned());
         let mut out = Vec::new();
         for folder in folders {
             let mut floor = self
                 .floor_records(&id, &folder)?
                 .iter()
                 .fold(Floor::open(), |all, record| floor::strictest(&all, record));
-            // A file on disk counts only as a pass saw it and under an id accepted for this
-            // folder: unseen, changed since or unaccepted, it is owner only. A file gone
-            // leaves the record alone to hold.
-            let at = disk.get(&folder).map(Vec::as_slice).unwrap_or_default();
-            if let Some(now) = read_key(at) {
-                let named = self
-                    .conn
-                    .query_row(
-                        "SELECT s.tier, s.providers, s.people, s.id FROM store.floor_seen s
-                         WHERE s.vault = ?1 AND s.folder = ?2 AND s.hash = ?3
-                           AND EXISTS (SELECT 1 FROM store.floor_paths p
-                                       JOIN store.floors_accepted a ON a.id = p.id
-                                       WHERE p.vault = s.vault AND p.folder = s.folder
-                                         AND p.id = s.id)",
-                        params![id, folder, now.hash],
-                        |r| Ok(floor_of(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                    )
-                    .optional()?;
-                floor = floor::strictest(&floor, &named.unwrap_or_else(Floor::owner_only));
-            }
+            let now = read_key(disk.get(&folder).map(Vec::as_slice).unwrap_or_default());
+            let seen = self
+                .conn
+                .query_row(
+                    "SELECT s.hash, s.tier, s.providers, s.people, s.id,
+                            EXISTS (SELECT 1 FROM store.floor_paths p
+                                    JOIN store.floors_accepted a ON a.id = p.id
+                                    WHERE p.vault = s.vault AND p.folder = s.folder
+                                      AND p.id = s.id)
+                     FROM store.floor_seen s WHERE s.vault = ?1 AND s.folder = ?2",
+                    params![id, folder],
+                    |r| {
+                        Ok((
+                            r.get::<_, Vec<u8>>(0)?,
+                            floor_of(r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?),
+                            r.get::<_, bool>(5)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let judged = match (seen, now) {
+                _ if unread.contains(&folder) => Floor::owner_only(),
+                // Seen under an id accepted for this folder, and since unchanged or gone:
+                // what the pass saw holds.
+                (Some((hash, saw, true)), now) if now.as_ref().is_none_or(|f| f.hash == hash) => {
+                    saw
+                }
+                // No file and no pass saw one: the record alone holds.
+                (None, None) => Floor::open(),
+                // Unseen, changed or unaccepted, a file gone since the pass included: the
+                // index may still hold the notes it guarded.
+                _ => Floor::owner_only(),
+            };
+            floor = floor::strictest(&floor, &judged);
             out.push(InForce { folder, floor });
         }
         Ok(out)
