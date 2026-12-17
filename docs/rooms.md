@@ -15,3 +15,20 @@ A post whose first line opens "For <name>" (up to the first `:`, `. ` or " from 
 - A reply finds its asker. When a session posts in its own room (`lane-` and its name, spaces as dashes), brain also copies the post into the lane room of each session that asked it something there in the last two hours: a post that names nobody goes to every such asker, and a post that names sessions goes to those of them that asked. The asker need not have read the room since, and an ask whose first line opens with a time, such as `19:21 For ana, from bo: ...`, counts. It never refuses the post, and a session it names that did not ask is handled by the rules above, a refusal included.
 
 Then brain checks every ten minutes, from its daemon, that each ask of the last week was shown to its session, in its room or as the copy. A handoff a session posts for its own name is delivered like any other ask and never raised as an unread ask, since brain cannot tell the successor's read from the author's. One not shown two hours after it was posted is an unread ask, posted once as author `brain` to `[rooms] unread_asks` in `config.toml` (from the next release; the key is `slips` until then and keeps working), or else to the room the asker reads last. Asks from before the first check are never raised, and at most ten unread asks are posted a check. An ask shown and given no word from its session in any room for twelve hours is kept as a shadow unread ask, never posted. `brain unread-asks` (from the next release; `brain slips` until then, and after) lists every unread ask, and an AI session that finds an ask went unread may say so with `report_slip`; brain raises its own either way. An ask counts as shown to a name when `room_new`, `brain room new`, `room_join`, a watch or a session's listener under that name gives it, and when `room_read` or `brain room read` that names its reader (the tool's `as`, the command's `--as`, or a server started with `--as`) prints it. A read with no name counts for nobody.
+
+## Rooms that must not see a name
+
+From the next release you can keep client names out of rooms that some model must not read. Put `rooms-guard.toml` beside `config.toml`:
+
+```toml
+guarded = ["bot-inbox", "lane-bot*"]
+names_lists = ["/path/to/clients/*/names.txt"]
+```
+
+- Both keys are needed. `guarded` holds room names, each exact or ending in `*` for every room that starts so.
+- `names_lists` holds full paths to lists of one name a line. One whole part of a path may be `*`, and then every folder there must hold the file. On Windows write each path in single quotes.
+- A name matches in any case, as a whole word, with spaces, underscores, dashes, full stops, slashes, plus signs and apostrophes inside it interchangeable and optional. A name that is two single letters, such as `I.T.`, needs one of these between them. Accents and look-alike forms of a letter are compared in one form, and characters that do not show are ignored.
+
+A post into a guarded room is refused when its room, author, title, text or file name matches, with `refused: names a client in <list>`, the entry of `names_lists` as written, never the name and never a folder a `*` stands for. The same holds for the copy made for an addressee, which is then named as not copied, and for the unread ask brain posts itself. A missing, empty or unreadable list refuses every post into a guarded room, and a guard file brain cannot use refuses every post. `brain status` names the guarded rooms, each list it cannot use and why a guard file cannot be used.
+
+It checks what brain writes as a post: a program that writes into the rooms folder itself, or edits a post later, is not checked, and nothing stops a session reading an open room. A room name typed wrong in `guarded` guards nothing, and `lane-bot*` also covers a room such as `lane-bottle`. A release from before this one posts with no guard, so it holds once every brain process on the computer is up to date.

@@ -1095,7 +1095,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         for (s, t) in [(0, "For ana: one"), (1, "For ana: two")] {
             let at = jiff::Timestamp::from_second(1_800_000_000 + s).unwrap();
-            room::write(&vault, "r", "w", at, t, None, &[]).unwrap();
+            room::write(&vault, &Default::default(), "r", "w", at, t, None, &[]).unwrap();
         }
         crate::usage::make(data.path());
         watch_one_line(&vault, data.path(), "ana");
@@ -1110,7 +1110,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         for (s, t) in [(0, "one"), (1, "two"), (2, "three")] {
             let at = jiff::Timestamp::from_second(1_800_000_000 + s).unwrap();
-            room::write(&vault, "r", "w", at, t, None, &[]).unwrap();
+            room::write(&vault, &Default::default(), "r", "w", at, t, None, &[]).unwrap();
         }
         watch_one_line(&vault, data.path(), "me");
         let left = room::read_new(

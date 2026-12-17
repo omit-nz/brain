@@ -447,6 +447,7 @@ mod tests {
         room::post(
             &vault,
             data.path(),
+            &Default::default(),
             "inbox",
             "cy",
             "",
@@ -466,6 +467,7 @@ mod tests {
         for room in ["lane-ana", "lane-bo"] {
             crate::room::write(
                 &vault,
+                &Default::default(),
                 room,
                 "x",
                 ts("2026-11-06T04:00:00Z"),
@@ -542,6 +544,7 @@ mod tests {
         let vault = Vault::open(dir.path()).unwrap();
         crate::room::write(
             &vault,
+            &Default::default(),
             "lane-bo",
             "x",
             ts("2026-12-06T03:52:36Z"),
@@ -572,6 +575,7 @@ mod tests {
         for room in ["a-room", "b-room"] {
             crate::room::write(
                 &vault,
+                &Default::default(),
                 room,
                 "x",
                 ts("2026-12-06T03:52:36Z"),

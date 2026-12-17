@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 
 use crate::asks;
 use crate::capture::slug;
+use crate::room_guard::Guard;
 use crate::slips;
 
 pub const DEFAULT_ROOM: &str = "squads";
@@ -90,7 +91,7 @@ pub fn check_room(name: &str) -> anyhow::Result<()> {
 /// interlinear annotation marks it leaves out: the inside of a regex class.
 const UNSEEN_CLASS: &str = r"\p{Default_Ignorable_Code_Point}\x{fff9}-\x{fffb}";
 
-static UNSEEN: LazyLock<Regex> =
+pub(crate) static UNSEEN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("[{UNSEEN_CLASS}]")).expect("a fixed pattern"));
 
 /// Those no name may hold: all but the joiners and variation selectors, which some scripts need
@@ -157,6 +158,7 @@ fn first_line(text: &str) -> String {
 pub fn post(
     vault: &Vault,
     data: &Path,
+    guard: &Guard,
     room: &str,
     author: &str,
     me: &str,
@@ -223,13 +225,14 @@ pub fn post(
         }
     }
     let own: Vec<(&str, &str)> = kind.map(|k| (Kind::KEY, k.name())).into_iter().collect();
-    let mut posted = write(vault, room, author, now, text, title, &own)?;
+    let mut posted = write(vault, guard, room, author, now, text, title, &own)?;
     let id = posted.id.to_string();
     for home in homes {
         // A room someone removed stays removed.
         let made = if vault.root.join(folder(&home)).is_dir() {
             write(
                 vault,
+                guard,
                 &home,
                 author,
                 now,
@@ -306,9 +309,12 @@ fn open_askers(
 
 /// Writes one post file, named `<UTC time as YYYYMMDDTHHMMSSZ>-<slug of the title>.md`, then
 /// `-1`, `-2` and on, taking the first name no file holds, so two writers in one second never
-/// overwrite each other. `extra` adds frontmatter after the post's own keys.
+/// overwrite each other. `extra` adds frontmatter after the post's own keys. Every post brain
+/// makes is written here, so this is where `guard` is asked.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn write(
     vault: &Vault,
+    guard: &Guard,
     room: &str,
     author: &str,
     now: Timestamp,
@@ -361,6 +367,12 @@ pub(crate) fn write(
         "a post is at most 2 MiB"
     );
     let base = format!("{}-{}", now.strftime("%Y%m%dT%H%M%SZ"), slug(&title));
+    // All a caller chose that the post holds or is named by.
+    let said: Vec<&str> = [room, author, &title, text, &base]
+        .into_iter()
+        .chain(extra.iter().map(|(_, v)| *v))
+        .collect();
+    guard.check(room, &said)?;
     let dir = folder(room);
     for n in 0.. {
         let name = match n {
@@ -915,7 +927,17 @@ mod tests {
     }
 
     fn say_in(vault: &Vault, room: &str, time: &str, body: &str) {
-        write(vault, room, "ana", time.parse().unwrap(), body, None, &[]).unwrap();
+        write(
+            vault,
+            &Default::default(),
+            room,
+            "ana",
+            time.parse().unwrap(),
+            body,
+            None,
+            &[],
+        )
+        .unwrap();
     }
 
     /// A file under the rooms folder, written as another program would.
@@ -955,7 +977,17 @@ mod tests {
         say_in(&vault, "kiln", EIGHT, "For bo: yes, ship it.");
         let at = EIGHT.parse().unwrap();
         let of = [(COPY_OF, "an id"), (POSTED_IN, "kiln")];
-        write(&vault, "bo", "ana", at, "For bo: yes, ship it.", None, &of).unwrap();
+        write(
+            &vault,
+            &Default::default(),
+            "bo",
+            "ana",
+            at,
+            "For bo: yes, ship it.",
+            None,
+            &of,
+        )
+        .unwrap();
         let all = all_posts(&vault).unwrap();
         assert_eq!(bodies(&all), [said("kiln", EIGHT, "For bo: yes, ship it.")]);
         assert_eq!(all.unreadable, 0);
@@ -968,6 +1000,7 @@ mod tests {
         let of = [(SLIP_OF, "an id"), (OWES, "bo")];
         write(
             &vault,
+            &Default::default(),
             "kiln",
             "brain",
             at,
@@ -1002,7 +1035,17 @@ mod tests {
     const AT: &str = "2026-11-26T08:00:00Z";
 
     fn say(vault: &Vault, author: &str, text: &str) {
-        write(vault, "r", author, AT.parse().unwrap(), text, None, &[]).unwrap();
+        write(
+            vault,
+            &Default::default(),
+            "r",
+            author,
+            AT.parse().unwrap(),
+            text,
+            None,
+            &[],
+        )
+        .unwrap();
     }
 
     /// The authors of what one `new` shows `reader`, and how many more wait.
