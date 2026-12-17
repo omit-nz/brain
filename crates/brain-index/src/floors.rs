@@ -17,10 +17,11 @@ use anyhow::Context;
 use brain_note::Vault;
 use brain_note::floor::{self, FILE, Floor, Tier};
 use brain_note::norm::{normalise, within};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 use crate::Index;
+use crate::store::Store;
 
 /// A floor file larger than this is not read: it is owner only.
 const MAX_FILE: u64 = 64 * 1024;
@@ -317,72 +318,96 @@ impl Index {
     /// only, gone or not, and so is a place that cannot be read. Empty before a pass has named
     /// the vault.
     pub fn floors_in_force(&self) -> anyhow::Result<Vec<InForce>> {
-        let Some((id, root)) = self.vault_here()? else {
-            return Ok(Vec::new());
-        };
-        let Found {
-            folders: disk,
-            unread,
-        } = find_floors(&root);
-        let mut folders: BTreeSet<String> = disk.keys().chain(&unread).cloned().collect();
-        let mut st = self.conn.prepare(
-            "SELECT folder FROM store.floor_seen WHERE vault = ?1
-             UNION SELECT folder FROM store.floor_paths WHERE vault = ?1",
-        )?;
-        for f in st.query_map([&id], |r| r.get::<_, String>(0))? {
-            folders.insert(f?);
+        match self.vault_here()? {
+            Some((id, root)) => in_force(&self.conn, &id, &root),
+            None => Ok(Vec::new()),
         }
+    }
+}
+
+impl Store {
+    /// `floors_in_force` of every vault the store knows, each folder as the one path normaliser
+    /// names it whole: what a floor on a vault folder holds back of the sessions held in it.
+    pub fn vault_floors(&self) -> anyhow::Result<Vec<(String, Floor)>> {
+        let mut st = self.conn.prepare("SELECT id, path FROM vaults")?;
+        let vaults = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
         let mut out = Vec::new();
-        for folder in folders {
-            let mut floor = Floor::open();
-            let mut st = self.conn.prepare(
-                "SELECT a.tier, a.providers, a.people, a.id FROM store.floor_paths p
-                 JOIN store.floors_accepted a ON a.id = p.id
-                 WHERE p.vault = ?1 AND p.folder = ?2",
-            )?;
-            let rows = st.query_map(params![id, folder], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })?;
-            for row in rows {
-                let (tier, providers, people, rid) = row?;
-                floor = floor::strictest(&floor, &floor_of(tier, providers, people, rid));
+        for (id, root) in vaults {
+            let root = PathBuf::from(root);
+            for f in in_force(&self.conn, &id, &root)? {
+                let folder = normalise(&root.join(&f.folder))
+                    .context("a floored folder has no normal form")?;
+                out.push((folder, f.floor));
             }
-            let now = read_key(disk.get(&folder).map(Vec::as_slice).unwrap_or_default());
-            let seen = self
-                .conn
-                .query_row(
-                    "SELECT s.hash, s.tier, s.providers, s.people, s.id,
-                            EXISTS (SELECT 1 FROM store.floor_paths p
-                                    JOIN store.floors_accepted a ON a.id = p.id
-                                    WHERE p.vault = s.vault AND p.folder = s.folder
-                                      AND p.id = s.id)
-                     FROM store.floor_seen s WHERE s.vault = ?1 AND s.folder = ?2",
-                    params![id, folder],
-                    |r| {
-                        Ok((
-                            r.get::<_, Vec<u8>>(0)?,
-                            floor_of(r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?),
-                            r.get::<_, bool>(5)?,
-                        ))
-                    },
-                )
-                .optional()?;
-            let judged = match (seen, now) {
-                _ if unread.contains(&folder) => Floor::owner_only(),
-                // Seen under an id accepted for this folder, and since unchanged or gone:
-                // what the pass saw holds.
-                (Some((hash, saw, true)), now) if now.as_ref().is_none_or(|f| f.hash == hash) => {
-                    saw
-                }
-                // No file and no pass saw one: the record alone holds.
-                (None, None) => Floor::open(),
-                // Unseen, changed or unaccepted, a file gone since the pass included: the
-                // index may still hold the notes it guarded.
-                _ => Floor::owner_only(),
-            };
-            floor = floor::strictest(&floor, &judged);
-            out.push(InForce { folder, floor });
         }
         Ok(out)
     }
+}
+
+/// The floors in force in the vault `id` at `root`, read on `conn`, which has the store's tables
+/// in reach.
+fn in_force(conn: &Connection, id: &str, root: &Path) -> anyhow::Result<Vec<InForce>> {
+    let Found {
+        folders: disk,
+        unread,
+    } = find_floors(root);
+    let mut folders: BTreeSet<String> = disk.keys().chain(&unread).cloned().collect();
+    let mut st = conn.prepare(
+        "SELECT folder FROM floor_seen WHERE vault = ?1
+         UNION SELECT folder FROM floor_paths WHERE vault = ?1",
+    )?;
+    for f in st.query_map([id], |r| r.get::<_, String>(0))? {
+        folders.insert(f?);
+    }
+    let mut out = Vec::new();
+    for folder in folders {
+        let mut floor = Floor::open();
+        let mut st = conn.prepare(
+            "SELECT a.tier, a.providers, a.people, a.id FROM floor_paths p
+             JOIN floors_accepted a ON a.id = p.id
+             WHERE p.vault = ?1 AND p.folder = ?2",
+        )?;
+        let rows = st.query_map(params![id, folder], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?;
+        for row in rows {
+            let (tier, providers, people, rid) = row?;
+            floor = floor::strictest(&floor, &floor_of(tier, providers, people, rid));
+        }
+        let now = read_key(disk.get(&folder).map(Vec::as_slice).unwrap_or_default());
+        let seen = conn
+            .query_row(
+                "SELECT s.hash, s.tier, s.providers, s.people, s.id,
+                        EXISTS (SELECT 1 FROM floor_paths p
+                                JOIN floors_accepted a ON a.id = p.id
+                                WHERE p.vault = s.vault AND p.folder = s.folder
+                                  AND p.id = s.id)
+                 FROM floor_seen s WHERE s.vault = ?1 AND s.folder = ?2",
+                params![id, folder],
+                |r| {
+                    Ok((
+                        r.get::<_, Vec<u8>>(0)?,
+                        floor_of(r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?),
+                        r.get::<_, bool>(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let judged = match (seen, now) {
+            _ if unread.contains(&folder) => Floor::owner_only(),
+            // Seen under an id accepted for this folder, and since unchanged or gone:
+            // what the pass saw holds.
+            (Some((hash, saw, true)), now) if now.as_ref().is_none_or(|f| f.hash == hash) => saw,
+            // No file and no pass saw one: the record alone holds.
+            (None, None) => Floor::open(),
+            // Unseen, changed or unaccepted, a file gone since the pass included: the
+            // index may still hold the notes it guarded.
+            _ => Floor::owner_only(),
+        };
+        floor = floor::strictest(&floor, &judged);
+        out.push(InForce { folder, floor });
+    }
+    Ok(out)
 }

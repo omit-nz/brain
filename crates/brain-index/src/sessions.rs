@@ -636,7 +636,11 @@ impl Sessions {
     /// store that cannot say what the floors are is an error, never an open one.
     pub fn as_asker(&self, asker: &Asker, defaults: &[PathBuf]) -> anyhow::Result<()> {
         let mut held = Held::default();
-        for (folder, floor) in Store::open(&self.data)?.outside_accepted()? {
+        let store = Store::open(&self.data)?;
+        // The floors of folders outside a vault and of a vault's own folders: a session held in
+        // either is about what the floor guards.
+        let floors = store.outside_accepted()?.into_iter();
+        for (folder, floor) in floors.chain(store.vault_floors()?) {
             if !asker.meets(&floor) {
                 held.folders.push(folder);
             }

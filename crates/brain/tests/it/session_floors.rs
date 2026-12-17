@@ -182,6 +182,27 @@ fn a_floored_cwd_is_held_back_the_same_way() {
 }
 
 #[test]
+fn a_session_held_in_a_floored_vault_folder_is_held_back() {
+    let h = firm();
+    let held = h.vault.path().join("retainers");
+    kept(&projects(&h), "s-held", held.to_str().unwrap(), TEAM_WORD);
+    kept(&projects(&h), "s-own", "/work/own", OPEN_WORD);
+    reading(&h);
+    let low = seat(&h, "consumer", config_folder("vf-con").path());
+    let high = seat(&h, "commercial", config_folder("vf-com").path());
+    // The positive controls, then the consumer: no hit and no count.
+    assert!(as_caller(&h, &high, &["transcripts", "search", &asked(TEAM_WORD)]).contains("s-held"));
+    assert!(as_caller(&h, &low, &["transcripts", "search", &asked(OPEN_WORD)]).contains("s-own"));
+    let found = as_caller(&h, &low, &["transcripts", "search", &asked(TEAM_WORD)]);
+    assert!(
+        !found.contains("s-held") && !found.contains(TEAM_WORD),
+        "{found}"
+    );
+    let counted = as_caller(&h, &low, &["transcripts", "status"]);
+    assert!(counted.contains("1 exchange from 1 session"), "{counted}");
+}
+
+#[test]
 fn a_profile_root_with_no_floor_stated_is_refused() {
     let h = firm();
     let config = config_folder("team-bare");
