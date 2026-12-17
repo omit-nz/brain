@@ -17,7 +17,7 @@ Then brain checks every ten minutes, from its daemon, that each ask of the last 
 
 ## Rooms that must not see a name
 
-From the next release you can keep client names out of rooms that some model must not read. Put `rooms-guard.toml` beside `config.toml`:
+From v0.12.0 you can keep client names out of rooms that some model must not read. Put `rooms-guard.toml` beside `config.toml`:
 
 ```toml
 guarded = ["bot-inbox", "lane-bot*"]
