@@ -629,6 +629,7 @@ fn status_reads_a_running_host_and_nothing_without_one() {
     assert_eq!(said.rerank_calls, 0);
     drop(host);
     assert!(brain_index::infer::status(dir.path()).is_none());
+    assert_eq!(InferClient::new(dir.path()).backend(), "unknown");
 }
 
 /// Scores as `Scorer` does and says it runs on the GPU.
@@ -662,7 +663,13 @@ fn a_reranker_swapped_in_under_a_host_is_the_one_that_scores_and_shows() {
     let _host = InferHost::start(dir.path(), embedder(), slot.clone(), 2, calm()).unwrap();
     let client = client_that_never_loads(dir.path());
     client.score("q", &["a".into()]).unwrap();
+    assert_eq!(client.backend(), "cpu");
     slot.swap(Arc::new(OnGpu(gpu.clone())));
+    assert_eq!(
+        client.backend(),
+        "coreml-gpu(b1)",
+        "a client says what its host scores on"
+    );
     client.score("q", &["a".into(), "b".into()]).unwrap();
     assert_eq!((cpu.calls(), gpu.calls()), (vec![1], vec![2]));
     let said = brain_index::infer::status(dir.path()).unwrap();

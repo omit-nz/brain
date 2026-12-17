@@ -30,10 +30,12 @@ pub fn runtime_loaded() -> bool {
 /// The process's one thread pool is given here, before any model loads, so a caller that checks
 /// the runtime first has it.
 pub fn runtime() -> anyhow::Result<PathBuf> {
-    let ort = PathBuf::from(
-        std::env::var_os("ORT_DYLIB_PATH")
-            .context("ORT_DYLIB_PATH is not set, so there is no ONNX Runtime")?,
-    );
+    runtime_at(PathBuf::from(std::env::var_os("ORT_DYLIB_PATH").context(
+        "ORT_DYLIB_PATH is not set, so there is no ONNX Runtime",
+    )?))
+}
+
+fn runtime_at(ort: PathBuf) -> anyhow::Result<PathBuf> {
     if !ort.is_file() {
         bail!(
             "ORT_DYLIB_PATH names {}, which is not a file",
@@ -79,6 +81,19 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
     share_threads()?;
     RUNTIME_LOADED.store(true, Ordering::Relaxed);
     Ok(ort)
+}
+
+/// Loads for good the DirectML.dll staged beside `ort`. ONNX Runtime loads that name only when the
+/// DirectML provider is first used, and Windows would answer it from System32, never from the
+/// runtime's own folder, unless a library of that name is loaded already. An error is a reason not
+/// to use the provider, and nothing more: the runtime runs on the CPU without it.
+pub(crate) fn load_directml(ort: &Path) -> anyhow::Result<()> {
+    let staged = ort.with_file_name("DirectML.dll");
+    // SAFETY: the library brain ships for ONNX Runtime to load; this only loads it first.
+    let lib = unsafe { libloading::Library::new(&staged) }
+        .with_context(|| format!("{} cannot be loaded", staged.display()))?;
+    std::mem::forget(lib);
+    Ok(())
 }
 
 /// The model that embeds, and the bytes ll-core pins for it.
@@ -467,5 +482,40 @@ impl Index {
             self.conn
                 .query_row(PENDING_COUNT_SQL, [], |r| r.get::<_, i64>(0))? as usize;
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod directml_tests {
+    use std::path::Path;
+
+    use brain_platform::fs::{Privacy, write_atomic};
+
+    /// DirectML is optional: a DLL that will not load costs the GPU and nothing else, so only the
+    /// DirectML load asks for it and `runtime`, which every model goes through, never does.
+    #[test]
+    fn only_the_directml_load_needs_the_staged_directml() {
+        let dir = tempfile::tempdir().unwrap();
+        let ort = dir.path().join("onnxruntime.dll");
+        let absent = super::load_directml(&ort).unwrap_err();
+        assert!(format!("{absent:#}").contains("DirectML.dll"), "{absent:#}");
+        write_atomic(
+            dir.path(),
+            Path::new("DirectML.dll"),
+            b"not a library",
+            Privacy::Normal,
+        )
+        .unwrap();
+        let broken = super::load_directml(&ort).unwrap_err();
+        assert!(format!("{broken:#}").contains("DirectML.dll"), "{broken:#}");
+        let real = std::env::var_os("ORT_DYLIB_PATH").expect("ORT_DYLIB_PATH names ONNX Runtime");
+        write_atomic(
+            dir.path(),
+            Path::new("onnxruntime.dll"),
+            &std::fs::read(real).unwrap(),
+            Privacy::Normal,
+        )
+        .unwrap();
+        super::runtime_at(ort).unwrap();
     }
 }

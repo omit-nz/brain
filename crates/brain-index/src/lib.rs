@@ -5,11 +5,11 @@
 
 pub mod activity;
 pub mod copies;
-pub mod coreml;
 pub mod db;
 pub mod embed;
 pub mod files;
 pub mod fold;
+pub mod gpu;
 pub mod identity;
 pub mod infer;
 mod links;
