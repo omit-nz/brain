@@ -362,13 +362,7 @@ impl Config {
         let slips = slips.map(|r| {
             format!("[rooms] unread_asks = \"{r}\" is no room name; brain posts no unread ask until it is one")
         });
-        let guard = self.guard.broken();
-        let guard = guard.map(|why| format!("brain posts in no room: {why}"));
-        days.into_iter()
-            .chain(folders)
-            .chain(slips)
-            .chain(guard)
-            .collect()
+        days.into_iter().chain(folders).chain(slips).collect()
     }
 
     /// The config, or `None` when there is none yet; one that cannot be read is an error.

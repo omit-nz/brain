@@ -86,17 +86,15 @@ fn refused(h: &Home, room: &str, args: &[&str]) -> String {
 
 #[test]
 fn a_guarded_room_refuses_a_listed_name_and_never_says_it() {
-    let (h, list) = guarded();
+    let (h, _) = guarded();
     for args in [
         &[NAMED, "--as", "bo"][..],
         &["a job", "--title", "zorblat widgets", "--as", "bo"],
         &["a job", "--as", "zorblat widgets"],
     ] {
         let said = refused(&h, "bot-inbox", args);
-        assert!(
-            said.contains(&format!("names a client in {}", list.display())),
-            "{said}"
-        );
+        assert!(said.contains("names a client in "), "{said}");
+        assert!(said.contains("names.txt"), "{said}");
         assert!(!said.to_lowercase().contains("zorblat"), "{said}");
     }
     let (ok, said) = post(&h, "squads", &[NAMED]);
@@ -259,4 +257,62 @@ fn an_unread_ask_that_names_a_client_stays_out_of_a_guarded_room() {
     let ticked = at("2026-12-06T07:00:00Z", &["unread-asks", "tick"]);
     assert_eq!(ticked.trim(), "1 unread ask posted", "{ticked}");
     assert_eq!(held(&h, "bot-inbox"), 1);
+}
+
+#[test]
+fn a_refusal_names_the_list_as_written_never_a_client_folder() {
+    let h = home();
+    client(&h, "zorblat-widgets", "Quillon\n");
+    let all = clients(&h).join("*").join("names.txt");
+    guard(&h, &["bot-inbox"], &[&all]);
+    let matched = refused(&h, "bot-inbox", &["quillon called"]);
+    // A folder with no list yet: the post names nobody, so the refusal must not either.
+    fs::create_dir(clients(&h).join("vantablue")).unwrap();
+    let unlisted = refused(&h, "bot-inbox", &["all quiet"]);
+    for said in [matched, unlisted] {
+        assert!(said.contains(&all.display().to_string()), "{said}");
+        assert!(!said.contains("zorblat"), "{said}");
+        assert!(!said.contains("vantablue"), "{said}");
+    }
+    let status = h.run(&["status"]);
+    let missing = clients(&h).join("vantablue").join("names.txt");
+    assert!(status.contains(&missing.display().to_string()), "{status}");
+}
+
+#[test]
+fn a_folder_of_lists_holding_no_folder_refuses() {
+    let h = home();
+    fs::create_dir(clients(&h)).unwrap();
+    fs::write(clients(&h).join("notes.md"), "x").unwrap();
+    guard(
+        &h,
+        &["bot-inbox"],
+        &[&clients(&h).join("*").join("names.txt")],
+    );
+    let said = refused(&h, "bot-inbox", &["a job"]);
+    assert!(said.contains("matches no folder"), "{said}");
+}
+
+#[test]
+fn status_says_which_rooms_are_guarded() {
+    let (h, _) = guarded();
+    let status = h.run(&["status"]);
+    assert!(
+        status.contains("brain refuses listed names in: bot-inbox, lane-bot*"),
+        "{status}"
+    );
+}
+
+#[test]
+fn a_guard_file_that_is_not_toml_is_named_by_its_line() {
+    let h = home();
+    // A Windows path in double quotes is an escape TOML does not know.
+    guard_file(
+        &h,
+        "guarded = ['bot-inbox']\nnames_lists = [\"C:\\Users\\x\"]\n",
+    );
+    let said = refused(&h, "squads", &["a job"]);
+    assert!(said.contains("line 2"), "{said}");
+    assert!(said.contains("single quotes"), "{said}");
+    assert!(!said.contains("Users"), "{said}");
 }
