@@ -1,6 +1,7 @@
 #!/bin/sh
-# Drives rerun-unacquired.sh against a stand-in gh: a run is rerun only when every job that is not green
-# never got a runner, and only twice.
+# Drives rerun-unacquired.sh against a stand-in gh that answers from JSON through the script's own -q
+# filters: a run is rerun only when every job that is not green never got a runner, only while it is
+# its branch's newest, and only twice.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -8,54 +9,91 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failed=0
 
-# The stub: $work/jobs lists the ids of the jobs that are not green, $work/said.<id> what each one says.
 cat >"$work/gh" <<'STUB'
 #!/bin/sh
 here=$(dirname "$0")
-case "$*" in
-  "api "*/jobs*) [ ! -f "$here/broken" ] || exit 1; cat "$here/jobs" ;;
-  "api "*/annotations*) id=${2%/annotations}; cat "$here/said.${id##*/}" ;;
-  "run rerun "*) echo "$*" >>"$here/reran" ;;
-  *) echo "stub: $*" >&2; exit 1 ;;
+[ "$1" = api ] || { echo "$*" >>"$here/reran"; exit 0; }
+path='' filter=''
+while [ $# -gt 0 ]; do
+  case $1 in
+    repos/*) path=$1 ;;
+    -q) filter=$2; shift ;;
+  esac
+  shift
+done
+case $path in
+  */jobs*) reply=$here/jobs.json ;;
+  */annotations*) id=${path%/annotations}; reply=$here/said.${id##*/} ;;
+  */workflows/ci.yml/runs) reply=$here/runs.json ;;
+  */actions/runs/77) reply=$here/run.json ;;
+  *) exit 1 ;;
 esac
+jq -r "$filter" "$reply"
 STUB
 chmod +x "$work/gh"
 
 lost='The job was not acquired by Runner of type hosted even after multiple attempts'
-printf '%s\n' "$lost" >"$work/said.1"
-printf '%s\n' 'Due to capacity constraints, jobs may experience longer queue times.' "$lost" >"$work/said.2"
-echo 'Process completed with exit code 101.' >"$work/said.3"
-: >"$work/said.4"
+printf '[{"message":"%s"}]' "$lost" >"$work/said.1"
+printf '[{"message":"Due to capacity constraints, expect longer queues."},{"message":"%s"}]' "$lost" >"$work/said.2"
+echo '[{"message":"Process completed with exit code 101."}]' >"$work/said.3"
+echo '[]' >"$work/said.4"
+printf '[{"message":"%s"}]' "$lost" >"$work/said.5"
 
-# check <name> <attempt> <rerun|leave> <job id...>
+# 1 and 2 lost their runner, 3 failed, 4 was cancelled unexplained, 5 ran and quotes the lost words.
+job() {
+  case $1 in
+    1 | 2) echo "{\"id\":$1,\"conclusion\":\"cancelled\",\"runner_name\":\"\"}" ;;
+    3) echo '{"id":3,"conclusion":"failure","runner_name":"r"}' ;;
+    4) echo '{"id":4,"conclusion":"cancelled","runner_name":""}' ;;
+    5) echo '{"id":5,"conclusion":"failure","runner_name":"r"}' ;;
+  esac
+}
+echo '{"event":"pull_request","head_branch":"b","head_repository":{"full_name":"o/r"}}' >"$work/run.json"
+# newest <id> <repo>...: the branch's runs, newest first.
+newest() {
+  list=''
+  while [ $# -gt 0 ]; do
+    list="$list${list:+,}{\"id\":$1,\"head_repository\":{\"full_name\":\"$2\"}}"
+    shift 2
+  done
+  echo "{\"workflow_runs\":[$list]}" >"$work/runs.json"
+}
+
+# check <name> <attempt> <rerun|leave> <job id...>: the jobs beside one green and one skipped.
 check() {
   name=$1 attempt=$2 want=$3
   shift 3
-  : >"$work/jobs"
-  [ $# -eq 0 ] || printf '%s\n' "$@" >"$work/jobs"
+  list='{"id":8,"conclusion":"success","runner_name":"r"},{"id":9,"conclusion":"skipped","runner_name":""}'
+  for id in "$@"; do list="$list,$(job "$id")"; done
+  echo "{\"jobs\":[$list]}" >"$work/jobs.json"
   rm -f "$work/reran"
   PATH="$work:$PATH" GITHUB_REPOSITORY=o/r sh "$here/rerun-unacquired.sh" 77 "$attempt" >/dev/null 2>&1 || true
   got=leave
-  [ ! -f "$work/reran" ] || got=rerun
+  [ ! -f "$work/reran" ] || got=$(cat "$work/reran")
+  [ "$want" = leave ] || want='run rerun 77 --failed -R o/r'
   [ "$got" = "$want" ] || { echo "FAIL: $name: expected $want, got $got"; failed=1; }
 }
 
+newest 77 o/r 70 o/r
 check "every lost job lost its runner" 1 rerun 1 2
 check "the second attempt still reruns" 2 rerun 1
 check "the third attempt is the last" 3 leave 1
 check "a real failure beside a lost job" 1 leave 1 3
 check "a real failure first" 1 leave 3 1
 check "a job cancelled with nothing said" 1 leave 1 4
+check "a job that ran and quotes the lost words" 1 leave 5
 check "a green run" 1 leave
-touch "$work/broken"
-check "a job list that cannot be read" 1 leave 1
+newest 90 o/r 77 o/r
+check "a newer run of the branch, which a rerun would cancel" 1 leave 1
+newest 90 fork/r 77 o/r
+check "a fork's newer run on a branch of the same name" 1 rerun 1
+newest 77 o/r
+rm "$work/run.json"
+check "a run that cannot be read" 1 leave 1
 
-rm "$work/broken"
-: >"$work/jobs"
-printf '1\n' >"$work/jobs"
-PATH="$work:$PATH" GITHUB_REPOSITORY=o/r sh "$here/rerun-unacquired.sh" 77 1 >/dev/null
-[ "$(cat "$work/reran")" = "run rerun 77 --failed -R o/r" ] ||
-  { echo "FAIL: it reruns the failed jobs of that run: $(cat "$work/reran")"; failed=1; }
+# The queue drops the entry before a rerun could land, so its runs are left to it.
+grep -qF "github.event.workflow_run.event != 'merge_group'" "$here/../.github/workflows/rerun-unacquired.yml" ||
+  { echo "FAIL: the workflow reruns merge queue runs"; failed=1; }
 
 [ "$failed" = 0 ] || exit 1
 echo ok

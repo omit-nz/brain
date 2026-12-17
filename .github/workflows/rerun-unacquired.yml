@@ -14,7 +14,11 @@ permissions:
 
 jobs:
   rerun:
-    if: github.event.workflow_run.conclusion != 'success'
+    # Not the merge queue's runs: it drops an entry within a minute of losing a required job, before a
+    # rerun could land.
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.event != 'merge_group'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
