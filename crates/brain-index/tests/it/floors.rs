@@ -674,17 +674,15 @@ fn a_file_never_accepted_and_removed_is_nothing_to_tell() {
 fn settled_pass(f: &Fixture, idx: &mut Index) {
     std::thread::sleep(std::time::Duration::from_millis(50));
     f.pass(idx);
-    let unsure: i64 = f
+    let (folders, trusted): (i64, i64) = f
         .store()
-        .query_row(
-            "SELECT count(*) FROM floor_walk WHERE stamp IS NULL",
-            [],
-            |r| r.get(0),
-        )
+        .query_row("SELECT count(*), count(stamp) FROM floor_walk", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
         .unwrap();
-    assert_eq!(
-        unsure, 0,
-        "the walk is not trusted, so nothing is shown here"
+    assert!(
+        folders > 0 && trusted == folders,
+        "{trusted} of {folders} folders are trusted, so nothing is shown here"
     );
 }
 
