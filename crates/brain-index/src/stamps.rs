@@ -2,7 +2,8 @@
 //! note yet, to the tier of the caller that wrote it. The store keeps it, never the file, so editing
 //! the note changes nothing; a reader meets it through `visible_notes` (`caller_view`). A write
 //! through brain's own tools records the stamp before the file is made, keyed by its path; the
-//! pass that gives the file an identity moves the stamp to it, so a rename keeps it.
+//! pass that gives the file an identity copies the stamp to it, so a rename keeps it, and keeps
+//! one on the path the note is at, so a note that loses its identity there does not lose it.
 
 use brain_note::floor::Tier;
 use rusqlite::OptionalExtension;

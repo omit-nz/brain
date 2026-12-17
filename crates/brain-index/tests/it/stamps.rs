@@ -50,7 +50,7 @@ fn a_stamp_is_only_ever_raised_and_a_write_that_made_none_takes_none_back() {
 }
 
 #[test]
-fn the_pass_moves_a_path_stamp_to_the_note_and_keeps_the_higher() {
+fn the_pass_puts_a_stamp_on_both_the_note_and_its_path_and_keeps_the_higher() {
     let f = Fixture::new();
     f.put("notes/a.md", "quokka a\n");
     f.put("notes/b.md", "quokka b\n");
@@ -68,7 +68,9 @@ fn the_pass_moves_a_path_stamp_to_the_note_and_keeps_the_higher() {
     f.pass(&mut idx);
     let mut want = vec![
         row(&a, "note", "commercial"),
+        row("notes/a.md", "path", "commercial"),
         row(&b, "note", "owner"),
+        row("notes/b.md", "path", "owner"),
         // No note is there yet: the stamp waits for one.
         row("notes/ghost.md", "path", "commercial"),
     ];
@@ -79,7 +81,6 @@ fn the_pass_moves_a_path_stamp_to_the_note_and_keeps_the_higher() {
     f.pass(&mut idx);
     let ghost = f.record_of("notes/ghost.md").unwrap();
     assert!(rows(&f).contains(&row(&ghost, "note", "commercial")));
-    assert!(!rows(&f).iter().any(|(_, kind, _)| kind == "path"));
 }
 
 #[test]
@@ -142,4 +143,35 @@ fn a_stamped_note_is_never_shared_whoever_asks() {
         assert!(shared(&idx).is_empty(), "{asker:?}: {:?}", shared(&idx));
         assert_eq!(idx.shared_count("").unwrap(), 0);
     }
+}
+
+#[test]
+fn a_stamped_note_deleted_and_made_again_at_its_name_stays_stamped() {
+    let f = Fixture::new();
+    f.put("notes/a.md", "quokka first\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let store = Store::open(f.data.path()).unwrap();
+    let a = f.record_of("notes/a.md").unwrap();
+    store.stamp(&a, Keyed::Note, Tier::Commercial).unwrap();
+    // Renamed and seen there, then deleted: the last name it had is the one that is remembered.
+    std::fs::rename(
+        f.vault.path().join("notes/a.md"),
+        f.vault.path().join("notes/b.md"),
+    )
+    .unwrap();
+    f.pass(&mut idx);
+    std::fs::remove_file(f.vault.path().join("notes/b.md")).unwrap();
+    f.pass(&mut idx);
+    f.pass(&mut idx);
+    // Put back with other words, as a sync or an undo does, with no hook to say who wrote them.
+    f.put("notes/b.md", "quokka other\n");
+    f.pass(&mut idx);
+    let again = f.record_of("notes/b.md").unwrap();
+    assert_ne!(again, a, "a new identity");
+    assert!(
+        rows(&f).contains(&row(&again, "note", "commercial")),
+        "{:?}",
+        rows(&f)
+    );
 }

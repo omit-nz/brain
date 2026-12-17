@@ -43,6 +43,14 @@ fn serving(h: &Home, id: &str) -> Mcp {
     Mcp::spawn(h, &[], &["--caller", id])
 }
 
+/// The stamps kept by a note's identity.
+fn by_note(rows: &[(String, String, String)]) -> Vec<(String, String, String)> {
+    rows.iter()
+        .filter(|(_, kind, _)| kind == "note")
+        .cloned()
+        .collect()
+}
+
 /// Whether a tool that finds `word` names `path` among the notes.
 fn finds(m: &mut Mcp, word: &str, path: &str) -> bool {
     search(m, word).contains(path)
@@ -139,14 +147,11 @@ fn a_note_and_a_post_written_by_the_commercial_caller_are_not_found_by_the_consu
     }
     // The open note still answers it, so the filter is the stamp's and not a broken search.
     assert!(finds(&mut consumer, SUPPLIER, "suppliers/roses.md"));
-    // The pass gave each note an identity, and the stamp moved to it.
+    // The pass gave each note an identity, and the stamp is on it, and still on its path.
     let rows = stamps(&t.h);
-    assert_eq!(rows.len(), 2, "{rows:?}");
-    assert!(
-        rows.iter()
-            .all(|(key, kind, tier)| kind == "note" && tier == "commercial" && !key.contains('/')),
-        "{rows:?}"
-    );
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert_eq!(by_note(&rows).len(), 2, "{rows:?}");
+    assert!(rows.iter().all(|(_, _, tier)| tier == "commercial"));
 }
 
 #[test]
@@ -191,7 +196,7 @@ fn editing_the_note_changes_no_stamp() {
     t.h.run(&["index"]);
     let note = only_file(&t.h, "0-inbox");
     let before = stamps(&t.h);
-    assert_eq!(before.len(), 1, "{before:?}");
+    assert_eq!(by_note(&before).len(), 1, "{before:?}");
     // The person edits it, with another word and no mention of any tier.
     let path = t.h.vault.path().join(&note);
     let text = fs::read_to_string(&path).unwrap();
@@ -214,7 +219,7 @@ fn a_rename_keeps_the_stamp() {
     );
     t.h.run(&["index"]);
     let note = only_file(&t.h, "0-inbox");
-    let before = stamps(&t.h);
+    let before = by_note(&stamps(&t.h));
     let mut consumer = serving(&t.h, &t.consumer);
     // Moved into an open folder and then into the floored one: the stamp goes with the note.
     let mut at = note;
@@ -222,7 +227,7 @@ fn a_rename_keeps_the_stamp() {
         fs::rename(t.h.vault.path().join(&at), t.h.vault.path().join(to)).unwrap();
         at = to.to_string();
         t.h.run(&["index"]);
-        assert_eq!(stamps(&t.h), before, "after a move to {to}");
+        assert_eq!(by_note(&stamps(&t.h)), before, "after a move to {to}");
         assert!(!search(&mut consumer, MEMO).contains("moved.md"), "{to}");
         assert!(finds(&mut commercial, MEMO, to), "{to}");
         assert!(t.h.run(&["search", MEMO, "--json"]).contains(to), "{to}");
@@ -426,8 +431,7 @@ fn a_file_a_commercial_tool_saves_is_stamped_by_its_hook_after_the_save_and_only
     .to_string();
     hook(&t.h, &t.commercial, &edit);
     let rows = stamps(&t.h);
-    let by_note: Vec<_> = rows.iter().filter(|(_, kind, _)| kind == "note").collect();
-    assert_eq!(by_note.len(), 2, "{rows:?}");
+    assert_eq!(by_note(&rows).len(), 2, "{rows:?}");
     assert!(!search(&mut consumer, "quokkaedit").contains("roses.md"));
 }
 
@@ -455,11 +459,8 @@ fn a_correction_of_a_floored_note_by_a_commercial_caller_is_not_found_by_the_con
     assert!(out.status.success(), "{}", said(&out));
     t.h.run(&["index"]);
     let rows = stamps(&t.h);
-    assert_eq!(rows.len(), 2, "{rows:?}");
-    assert!(
-        rows.iter()
-            .all(|(_, kind, tier)| kind == "note" && tier == "commercial")
-    );
+    assert_eq!(by_note(&rows).len(), 2, "{rows:?}");
+    assert!(rows.iter().all(|(_, _, tier)| tier == "commercial"));
     // The commercial caller and the person find them; the consumer finds neither the words nor
     // the title the floored note gave them.
     for word in ["quokkafirst", "quokkasecond"] {
@@ -479,7 +480,7 @@ fn a_correction_of_a_floored_note_by_a_commercial_caller_is_not_found_by_the_con
         "retainers/fees.md",
         "The quokkathird fee is waived.",
     ]);
-    assert_eq!(stamps(&t.h).len(), 2);
+    assert_eq!(by_note(&stamps(&t.h)).len(), 2);
 }
 
 #[test]
@@ -785,4 +786,31 @@ fn a_slip_about_a_stamped_post_writes_nothing_into_an_open_room() {
         .collect();
     assert_eq!(slips.len(), 1, "{:?}", stamps(&t.h));
     assert_eq!(slips[0].2, "commercial");
+}
+
+#[test]
+fn a_commercial_save_at_the_name_of_a_moved_note_is_not_found_by_the_consumer() {
+    let t = seats();
+    let note = |word: &str| format!("---\nowner: riley\n---\n# Swap\n\nThe {word} order.\n");
+    let vault = t.h.vault.path();
+    t.h.put("suppliers/swap.md", &note("quokkaold"));
+    t.h.run(&["index"]);
+    // The person renames it and, before any pass, a commercial tool saves a new file at the name.
+    fs::rename(
+        vault.join("suppliers/swap.md"),
+        vault.join("suppliers/swap-old.md"),
+    )
+    .unwrap();
+    t.h.put("suppliers/swap.md", &note(HOOKED));
+    hook(
+        &t.h,
+        &t.commercial,
+        &written(&vault.join("suppliers/swap.md")),
+    );
+    let mut consumer = serving(&t.h, &t.consumer);
+    assert!(!search(&mut consumer, "quokkaold").contains("suppliers/swap.md"));
+    t.h.run(&["index"]);
+    assert!(!search(&mut consumer, HOOKED).contains("suppliers/swap.md"));
+    let mut commercial = serving(&t.h, &t.commercial);
+    assert!(finds(&mut commercial, HOOKED, "suppliers/swap.md"));
 }

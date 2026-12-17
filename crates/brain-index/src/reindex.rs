@@ -593,30 +593,30 @@ impl Index {
         tx.commit()?;
 
         out.gone = self.gone(source)?;
-        self.move_stamps()?;
+        self.spread_stamps()?;
         self.refresh_floors(vault)?;
         Ok(out)
     }
 
-    /// Moves each stamp kept by path to the note now at that path, keeping the higher where the
-    /// note has one already. A path with no note yet keeps its stamp.
-    fn move_stamps(&self) -> anyhow::Result<()> {
+    /// Puts each stamp on both the note and the name it is at: a path's stamp is copied to the
+    /// note now there, and a note's to its path, the higher staying where one is there already.
+    /// Neither is taken away, so a file made, restored or synced again at the name of a stamped
+    /// note is read as that note was, and a row that no longer says what is at a path can only
+    /// raise a stamp.
+    fn spread_stamps(&self) -> anyhow::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        tx.execute(
-            &format!(
-                "INSERT INTO store.stamps(key, kind, tier)
-                 SELECT n.note, 'note', s.tier FROM store.stamps s
-                 JOIN main.notes n ON n.path = s.key WHERE s.kind = 'path'
-                 ON CONFLICT(key) DO UPDATE SET tier = excluded.tier
-                 WHERE {NEW_RANK} > {RANK}"
-            ),
-            [],
-        )?;
-        tx.execute(
-            "DELETE FROM store.stamps
-             WHERE kind = 'path' AND key IN (SELECT path FROM main.notes)",
-            [],
-        )?;
+        for (to, from) in [("n.note, 'note'", "n.path"), ("n.path, 'path'", "n.note")] {
+            tx.execute(
+                &format!(
+                    "INSERT INTO store.stamps(key, kind, tier)
+                     SELECT {to}, s.tier FROM store.stamps s
+                     JOIN main.notes n ON {from} = s.key WHERE true
+                     ON CONFLICT(key) DO UPDATE SET tier = excluded.tier
+                     WHERE {NEW_RANK} > {RANK}"
+                ),
+                [],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }

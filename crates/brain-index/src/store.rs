@@ -547,6 +547,11 @@ impl Store {
                 .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<Result<_, _>>()?;
             for (row, old, new) in paths {
+                // A stamp kept under a name the note had would name it still; each such name
+                // is one it was moved or gone from.
+                if let Some(old) = &old {
+                    tx.execute("DELETE FROM stamps WHERE key = ?1", [old])?;
+                }
                 tx.execute(
                     "UPDATE history SET old_path = ?1, new_path = ?2 WHERE id = ?3",
                     params![old.as_deref().map(hashed), new.as_deref().map(hashed), row],

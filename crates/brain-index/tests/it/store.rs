@@ -2527,6 +2527,55 @@ fn a_hashed_path_is_in_no_file_of_the_data_folder() {
     drop(idx);
 }
 
+/// Nor does a stamp keep it: each name a stamped note had goes with the record's paths.
+#[test]
+fn a_hashed_path_leaves_no_stamp_naming_it() {
+    let f = Fixture::new();
+    let (first, last) = ("zqxvold", "zqxvnew");
+    f.put(&format!("{first}.md"), "the stamped words\n");
+    f.put("b.md", "the spare key\n");
+    let mut idx = f.index();
+    Store::open(f.data.path())
+        .unwrap()
+        .stamp(
+            &format!("{first}.md"),
+            brain_index::stamps::Keyed::Path,
+            brain_note::floor::Tier::Commercial,
+        )
+        .unwrap();
+    f.pass(&mut idx);
+    let id: uuid::Uuid = f
+        .record_of(&format!("{first}.md"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    fs::rename(
+        f.vault.path().join(format!("{first}.md")),
+        f.vault.path().join(format!("{last}.md")),
+    )
+    .unwrap();
+    f.pass(&mut idx);
+    fs::remove_file(f.vault.path().join(format!("{last}.md"))).unwrap();
+    f.pass(&mut idx);
+    f.pass(&mut idx);
+    let store = Store::open(f.data.path()).unwrap();
+    store.mark_purged(&[id]).unwrap();
+    assert_eq!(
+        store
+            .hash_gone_paths(
+                &[id],
+                crate::now() + jiff::SignedDuration::from_hours(24 * 8)
+            )
+            .unwrap(),
+        1
+    );
+    for name in [first, last] {
+        let held = holding(&f, name);
+        assert!(held.is_empty(), "{name} is still in {held:?}");
+    }
+    drop(idx);
+}
+
 /// Hashing takes the write before it reads, so it waits its turn behind another writer and never
 /// fails on a record that writer changed.
 #[test]

@@ -1,8 +1,8 @@
 //! What a commercial caller writes is read as at least its tier. A write through brain's own tools
 //! records its stamp before the file is made, keyed by the file's path, so the file is never there
 //! unstamped; a file a tool writes itself is stamped by the tool's hook after the save. Editing a
-//! note changes no stamp, and the index pass moves a path stamp to the note's identity, so a rename
-//! keeps it. A consumer's writes, the person's and those of a caller brain cannot place carry none.
+//! note changes no stamp, and the index pass puts a path stamp on the note's identity too, so a
+//! rename keeps it. A consumer's writes, the person's and those of a caller brain cannot place carry none.
 
 use std::io;
 use std::path::Path;
@@ -80,19 +80,20 @@ pub fn create(
     result
 }
 
-/// Stamps the file a tool of `asker` saved at `rel`, a note of the vault: by the note's identity
-/// when the index knows it, by its path when not yet. A stamp is only ever raised.
+/// Stamps the file a tool of `asker` saved at `rel`, a note of the vault: by its path, and by the
+/// identity of the note the index has there, if any. The index may not have seen what is at the
+/// path yet, so the path is stamped whatever it says. A stamp is only ever raised.
 pub fn saved(dirs: &Dirs, asker: &Asker, rel: &Path) -> anyhow::Result<()> {
     let Some(hold) = Hold::of(&dirs.data, asker)? else {
         return Ok(());
     };
     let key = rel_key(rel);
+    intend(&hold.store, &key, hold.tier)?;
     let note = Index::open(&dirs.data)
         .ok()
         .and_then(|index| index.note_at(&key).ok().flatten());
-    match note {
-        Some(id) => hold.store.stamp(&id, Keyed::Note, hold.tier)?,
-        None => intend(&hold.store, &key, hold.tier)?,
-    };
+    if let Some(id) = note {
+        hold.store.stamp(&id, Keyed::Note, hold.tier)?;
+    }
     Ok(())
 }
