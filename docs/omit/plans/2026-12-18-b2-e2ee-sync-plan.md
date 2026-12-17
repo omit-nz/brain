@@ -43,7 +43,7 @@ What a team member sees of a folder they were not granted: nothing. Not that it 
 - **A folder log starts only with a current owner.** Its first commit also carries a signature by the creator's team key, and the relay takes it only if that key is Admin on the team log now.
 - **Changes are pushed, never polled.** The team log's object is the team's object: each computer keeps one hibernating WebSocket to it. A log object tells it its head and which keys may read it. A computer proves each access key it holds by signing the socket's challenge, is told `(log, head)` for every log that lists a proven key, and afterwards is pushed only those. That one exchange is also how a computer coming back catches up. A push is only a hint: nothing is believed until the pulled entries verify.
 - **Work goes in batches.** One entry carries up to 200 changes under one signature, and blobs go up and come down many to a request.
-- **Conflicts** keep a stable file id and a base version. A conflict becomes a visible copy; a conservative merge comes in Task 15.
+- **Conflicts** keep a stable file id and a base version. A conflict becomes a visible copy; appends merge in Task 15.
 
 Differences from the 17 December design, each for the maintainer to accept or refuse (see Calls):
 
@@ -54,7 +54,7 @@ Differences from the 17 December design, each for the maintainer to accept or re
 5. No streaming AEAD, snapshots or presigned upload URLs: this version syncs Markdown, one AEAD call per file, with a suite byte for later.
 6. The design has one signed Org Roster. Here each folder's membership is in that folder's log, so a member learns nothing about other folders.
 7. The design puts the 72 hour vetoable delay on passkey recovery. Here it is on the recovery kit, and passkeys are left out (Calls 3).
-8. The design has no engine crate. Here all cryptography is in `brain-seal`, which depends on no other part of brain and is meant to be published after the outside review.
+8. The design has no engine crate. Here all cryptography is in `brain-seal`, which depends on no other part of brain and is meant to be published after the review in Task 19.
 
 ## Container check
 
@@ -63,10 +63,10 @@ Spec: none in the repository, so the question is asked here. Could something bra
 ## Global Constraints
 
 - The relay never links a decryptor: `brain-relay` has no normal, build or dev dependency, direct or transitive, on `brain-seal`, `brain-sync`, `brain-note`, `brain-index`, `hpke`, `chacha20poly1305`, `chacha20`, `aes`, `aes-gcm`, `aead`, `x25519-dalek`, `ml-kem`, `x-wing`, `crypto_box`, `crypto_secretbox`, `dryoc`, `libsodium-sys`, `openssl`, `age` or `ring`. Guard: test: `the_relay_never_links_a_decryptor` (Task 4).
-- All cryptography is in `brain-seal`: sealing, wraps, identity signatures, padding, the membership rules and the join and recovery codes. It does no input or output, opens no database and depends on no `brain` crate; its ids are plain byte arrays. It has its own `README.md`, `DESIGN.md`, published vectors and fuzz targets, says it is not yet audited, and is `publish = false` until the outside review is recorded. Guard: test: `brain_seal_depends_on_no_brain_crate` (Task 2).
+- All cryptography is in `brain-seal`: sealing, wraps, identity signatures, padding, the membership rules and the join and recovery codes. It does no input or output, opens no database and depends on no `brain` crate; its ids are plain byte arrays. It has its own `README.md`, `DESIGN.md`, published vectors and fuzz targets, and is `publish = false` until the Task 19 review is recorded. It is labelled not independently audited, and nothing says it was audited unless a paid audit exists. Guard: test: `brain_seal_depends_on_no_brain_crate` (Task 2), test: `nothing_claims_an_audit` (Task 20).
 - Nothing a relay stores or names holds a file name, path, folder name, note text, plaintext hash, person or computer name, or client time. The design's words: "zero plaintext paths/names/mtimes or convergent hashes on server". Guard: test: `nothing_the_relay_holds_is_readable` (Task 12).
 - A member learns nothing about a folder it was not granted: not that it exists, not when it is written, not how many there are. Guard: test: `a_socket_is_told_only_of_logs_its_proven_keys_may_read` (Task 5), test: `a_member_learns_nothing_of_an_ungranted_folder` (Task 11).
-- No release carries team sync before the outside review: the tool, the commands, the daemon thread and the crate link sit behind the `team-sync` cargo feature of `brain`, off by default until Task 20. Guard: test: `the_default_build_has_no_team_sync` (Task 7).
+- No release carries team sync before the review in Task 19: the tool, the commands, the daemon thread and the crate link sit behind the `team-sync` cargo feature of `brain`, off by default until Task 20. Guard: test: `the_default_build_has_no_team_sync` (Task 7).
 - Every blob and the sealed part of every payload is padded with Padmé and a 4096 byte floor: the padded size is the stored length less the fixed envelope. Guard: test: `a_one_byte_note_and_a_four_thousand_byte_note_store_the_same_size` (Task 2), and Task 12's proof asserts it of every stored blob and sealed part.
 - Every public key encryption uses the hybrid KEM. No wrap or join message is ever sealed to X25519 alone, and an unknown suite byte is refused. Guard: test: `an_x_wing_wrap_matches_the_published_vector` (Task 2), test: `an_unknown_wrap_suite_is_refused` (Task 2).
 - No secret prints through `Debug` and every key type zeroes on drop. Guard: test: `secrets_do_not_print` (Task 2), test: `join_secrets_do_not_print` (Task 10).
@@ -158,7 +158,7 @@ All five must hold in Task 13 for the demo to pass.
 - Maintainer: the staging deploy in Task 6 needs a Cloudflare account yes, a route, an R2 bucket and a ticket signing key held outside the repository.
 - Maintainer: tickets for real teams come from an account service that is not in this repository (Task 18). Until it exists a ticket is minted by hand.
 - Maintainer: two computers for Task 13, and the answer if Task 9's Keychain probe is refused.
-- Maintainer: book and pay for the outside cryptography review (Task 19). No release carries team sync before it is done. Booking has a lead time, so it starts when the canary demo passes.
+- Maintainer: ask people outside the project to read the cryptography (Task 19). No release carries team sync before that is recorded. A paid audit is not a condition of release.
 
 ## Library contract
 
@@ -179,7 +179,7 @@ All five must hold in Task 13 for the demo to pass.
 | Does HPKE's one shot seal need our randomness? | No; it panics if the system source fails | hpke-0.15.3/src/single_shot.rs:106 |
 | Does `ml-dsa` zero its keys by default? | No: it needs the `zeroize` feature, which this plan turns on. Read in 0.1.2; 0.1.3 is to be read when it is added | ml-dsa-0.1.2/Cargo.toml |
 | What does a refused request mean to the client? | 413 halves the batch and, at one change, leaves that file out and names it; 429 arms one retry; the same refusal 5 times stops and shows in status | this plan, Task 7 |
-| Does `diffy` refuse edits on touching lines? | Not read. Task 15's tests pin it | Task 15 |
+| Do ML-DSA or X-Wing have a paid audit? | No, and this plan claims none | rows above |
 | Which store reaches the macOS data protection keychain? | `apple-native-keyring-store` with `protected`, which calls `use_protected_keychain` and takes the access policy as a modifier | apple-native-keyring-store-1.0.3/src/protected.rs |
 | Does a Windows credential stay on its machine by default? | No: the default persistence is `Enterprise` | windows-native-keyring-store-1.1.0/src/store.rs:121 |
 
@@ -203,7 +203,7 @@ All five must hold in Task 13 for the demo to pass.
 10. Decided: the daemon's one second wake is the slowest it may answer. Sync adds no timer of its own.
 
 11. Open, and it blocks the freeze in Task 1: should the team's object own one access table for all logs, with keys grouped by computer, and a removal be one relay operation that also delivers the notice? It makes a removal one step in place of one per log. The relay already learns the grouping (Calls 1), so the privacy cost is small. Recommended: yes.
-12. Task 17 (partner access) has no way for a partner to join and is not buildable as written. Rewrite it as its own plan after the demo, on folder logs: a partner is a computer granted in a folder log and absent from the team log. Yes?
+12. Decided: partner access stays in this version, as an end date on a grant to one folder (Task 17).
 
 Task 1 cannot be frozen before 11 is answered; Tasks 3 onward assume yes to 1 and 6.
 
@@ -218,7 +218,7 @@ ESTIMATE, with a weak basis: the old branch's 7,700 lines were written in about 
 | Freeze | one | 1, 2, 2b | 4 | 32 |
 | Fan out | relay | 5, 6, 4 | 3.75 | 30 |
 | | members | 3 | 2 | 16 |
-| | folders | 8, then 15 | 1.5 + 0.75 | 18 |
+| | folders | 8, then 15 | 1.5 + 0.4 | 15 |
 | | key stores and windows | 9, 9b | 2.75 | 22 |
 | | join | 10 | 1.5 | 12 |
 | | client sync | 7 | 1.75 | 14 |
@@ -228,11 +228,11 @@ ESTIMATE, with a weak basis: the old branch's 7,700 lines were written in about 
 | Join up | one | the `brain` tests that need client and relay together | 1 | 8 |
 | Live | one | 13 | 1.25 | 10 |
 
-The critical path to the demo is freeze (32), daemon (24), removal (20), join up (8) and the live proof (10): **94 hours**. All demo work is 25.75 lane days; Tasks 15 to 20 add 5.75, so 31.5 in all.
+The critical path to the demo is freeze (32), daemon (24), removal (20), join up (8) and the live proof (10): **94 hours**. All demo work is 25.75 lane days; Tasks 15 to 20 add 5.4, so about 31 in all.
 
 **Proposed: demo by Wed 23 December, with little room.** On a yes by Fri 18 December in the evening, 94 hours ends on Tue 22 December in the afternoon. One day of margin is all there is. It needs, from the maintainer: the answer to Calls 11 before the freeze can finish, `Brain.app` by Sun 20 December, the staging yes by the same day and two computers on Tue 22 December. The Windows and Linux windows are off the critical path; if they slip, the demo on two Macs still holds.
 
-**Done by Wed 30 December is blocked for release, not for code.** Tasks 15 and 16 fit. Release (Task 20) needs the outside cryptography review (Task 19), which is not ours to schedule and falls over the holiday closure. Task 18 needs the account service's contract, which is not written. Task 17 needs its rewrite (Calls 12). So on 30 December the honest target is the demo plus merge and recovery, behind the feature, unreleased.
+**Done by Wed 30 December is possible, on two conditions.** After the demo, Tasks 15, 16, 17, 19 and 20 are about 4.7 lane days. It needs the outside readers' findings back by Mon 28 December, and release without Task 18 (tickets minted by hand until the account service's contract is written).
 
 The demo shows both proofs, two computers syncing, a folder a member cannot learn of, and a removal: the removed computer is refused, deletes the copies it received and reports it. The deletion is best effort: a computer that never connects, or runs other software, keeps what it had. Do not promise a client more than that.
 
@@ -258,7 +258,7 @@ Ports the branch's `brain-log` framing, signing, strict verification, signed req
   - `struct Ticket { org: Id, not_after_ms: u64 }` with `Ticket::sign(&SigningKey) -> String`, `Ticket::verify(&str, &VerifyingKey, now_ms) -> Result<Ticket, Refused>` and `Ticket::org_unverified(&str) -> Result<Id, Refused>` for a client, which holds no ticket key.
   - `enum Refused` with `fn status(&self) -> u16`.
   - `enum Right { Read, Write, Admin, Recover, Removed { until_seq: u64 } }`, `const FRESH_MS: u64 = 60000`, and the body of every refusal, `enum Code { Clock, Ticket, Unlisted, Conflict, TooLarge, Rate, Bad }`, so a client can tell them apart.
-  - In `body.rs`, one type and one encoding for every body: `struct Listed { key: [u8; 32], right: Right, not_after: Option<u64> }`; `struct AccessWrite { replaces: u64, epoch: u32, keys: Vec<Listed> }`; `struct Commit { entries: Vec<Entry>, access: Option<AccessWrite> }`; `struct AccessState { version: u64, epoch: u32, keys: Vec<Listed> }`; `struct Page { entries: Vec<Entry>, more: bool }`; `struct Conflicted { head: Head, version: u64 }` (the 409 body); `struct Blobs { blobs: Vec<Vec<u8>> }`; `struct Want { hashes: Vec<[u8; 32]> }`; `struct Got { blobs: Vec<Vec<u8>>, omitted: Vec<[u8; 32]> }`; `enum ServerMsg { Challenge([u8; 32]), Heads(Vec<(Id, Head, [u8; 32])>), Head(Id, Head, [u8; 32]) }`, where the last field is the proven key that the log lists, so a computer knows which of its 64 keys opens it; `struct Prove { keys: Vec<([u8; 32], [u8; 64])> }`; `struct Report { log: Id, head: Head, access_version: u64, readers: Vec<Listed> }` (between objects); `struct ReceiptBody { sealed: Vec<u8> }` (at most 8192 bytes). `struct Stored { hashes: Vec<[u8; 32]> }` (the reply to `POST /b`); `struct Receipts { receipts: Vec<(u64, ReceiptBody)> }` (the reply to `GET /removed`); and the five join messages of Task 10 (request, challenge, reveal, welcome, done), sealed parts opaque here, each with a vector.
+  - In `body.rs`, one type and one encoding for every body: `struct Listed { key: [u8; 32], right: Right, not_after: Option<u64> }`; `struct AccessWrite { replaces: u64, epoch: u32, keys: Vec<Listed> }`; `struct Commit { entries: Vec<Entry>, access: Option<AccessWrite> }`; `struct AccessState { version: u64, epoch: u32, keys: Vec<Listed> }`; `struct Page { entries: Vec<Entry>, more: bool }`; `struct Conflicted { head: Head, version: u64 }` (the 409 body); `struct Blobs { blobs: Vec<Vec<u8>> }`; `struct Want { hashes: Vec<[u8; 32]> }`; `struct Got { blobs: Vec<Vec<u8>>, omitted: Vec<[u8; 32]> }`; `enum ServerMsg { Challenge([u8; 32]), Heads(Vec<(Id, Head, [u8; 32])>), Head(Id, Head, [u8; 32]) }`, where the last field is the proven key that the log lists, so a computer knows which of its 64 keys opens it; `struct Prove { keys: Vec<([u8; 32], [u8; 64])> }`; `struct Report { log: Id, head: Head, access_version: u64, readers: Vec<Listed> }` (between objects); `struct ReceiptBody { sealed: Vec<u8> }` (at most 8192 bytes). `struct Stored { hashes: Vec<[u8; 32]> }` (the reply to `POST /b`); `struct Receipts { receipts: Vec<(u64, ReceiptBody)>, first_refused: Vec<([u8; 32], u64)> }` (the reply to `GET /removed`); and the five join messages of Task 10 (request, challenge, reveal, welcome, done), sealed parts opaque here, each with a vector.
 
 - [ ] **Step 1: Write the failing tests**
   - `an_entry_round_trips_and_verifies`: `from_bytes(to_bytes(e)) == e`; flipping any one byte fails `verify` or `from_bytes`.
@@ -287,7 +287,7 @@ Ports only `random()` from the branch's `crypto.rs`. Nothing else from that file
 - Consumes: nothing from brain.
 - Produces:
   - `struct IdentitySignature { suite: u8, ed25519: [u8; 64], ml_dsa: Box<[u8; 3309]> }` (3374 bytes encoded) and `struct IdentityPublic { ed25519: [u8; 32], ml_dsa: Box<[u8; 1952]> }` (1984 bytes), with their one encoding. Each half signs the same domain and message: Ed25519 over the domain's length, the domain and the message; ML-DSA-65 over the message with the domain as its FIPS 204 context string.
-  - `struct DeviceSeed([u8; 32])`; `DeviceSeed::identity(org) -> IdentityKey` (an Ed25519 key and an ML-DSA-65 key, from distinct HKDF outputs; `ml-dsa` with its `zeroize` feature), with `IdentityKey::sign(domain, msg) -> IdentitySignature` and `fn verify_identity(&IdentityPublic, domain, msg, &IdentitySignature) -> Result<()>`; `DeviceSeed::access(org, slot: u8) -> SigningKey` for slots 0 to 63; `DeviceSeed::wrap_key(org) -> (WrapSecret, WrapPublic)` (all derived with HKDF over the org id and distinct info strings; `WrapSecret` is the 32 byte X-Wing seed, `WrapPublic` its 1216 byte public key, so the stored device seed does not grow).
+  - `struct DeviceSeed([u8; 32])`; `DeviceSeed::identity(org) -> IdentityKey` (an Ed25519 key and an ML-DSA-65 key, from distinct HKDF outputs; `ml-dsa` with its `zeroize` feature), with `IdentityKey::sign(domain, msg) -> IdentitySignature` and `fn verify_identity(&IdentityPublic, domain, msg, &IdentitySignature) -> Result<()>`; `DeviceSeed::access(org, slot: u16) -> SigningKey` for slots 0 to 63; `DeviceSeed::wrap_key(org) -> (WrapSecret, WrapPublic)` (all derived with HKDF over the org id and distinct info strings; `WrapSecret` is the 32 byte X-Wing seed, `WrapPublic` its 1216 byte public key, so the stored device seed does not grow).
   - `struct EpochKey([u8; 32])`, `EpochKey::random()`.
   - `fn wrap(to: &WrapPublic, ctx: &WrapCtx { kind: WrapKind, org: Id, log: Id, epoch: u32 }, secret: &[u8]) -> Result<Vec<u8>>` with `enum WrapKind { LogKey, Welcome, Reveal }` and `fn unwrap(&WrapSecret, &WrapCtx, &[u8]) -> Result<Zeroizing<Vec<u8>>>`. Layout: suite byte `1` (X-Wing), 1120 byte encapsulated key, ciphertext with its tag; the suite byte and context are bound into the HPKE info.
   - `fn seal_back_link(new: &EpochKey, ctx, old: &EpochKey) -> Vec<u8>` and `open_back_link`, symmetric.
@@ -351,7 +351,7 @@ Ports the rules of the branch's `Members::apply`, `check` and `check_removal` (a
 - Produces:
   - `enum Role { Owner, Member }`, `enum Held { Write, Admin, Recover, Removed { until_seq: u64 } }` (`brain-sync` maps it to the wire `Right`), `enum ActorKind { Agent, Unrecorded }`, and ids as `[u8; 16]`.
   - Team log: `struct Device { id: Id, computer: String, identity: IdentityPublic, wrap: WrapPublic, access: Vec<[u8; 32]> }` (64 access keys, by slot) and `enum TeamOp { Genesis { person: Id, name: String, recovery: Device, first: Device }, AddDevice { person: Id, name: String, device: Device }, RemoveDevice { device: Id }, SetRole { person: Id, role: Role }, ReplaceRecovery { device: Device }, NewEpoch { epoch: u32 } }`.
-  - Folder log: `struct Member { device: Id, computer: String, identity: IdentityPublic, wrap: WrapPublic, access: [u8; 32], right: Held }` and `enum FolderOp { Create { name: String, slot: u8, members: Vec<Member> }, Grant { member: Member }, Revoke { device: Id }, NewEpoch { epoch: u32 } }`. Wraps and back links are in the entry's clear part, in both kinds of log. A new folder is at epoch 1, and `Create` lists every owner computer and the recovery kit.
+  - Folder log: `struct Member { device: Id, computer: String, identity: IdentityPublic, wrap: WrapPublic, access: [u8; 32], right: Held, not_after: Option<u64> }` and `enum FolderOp { Create { name: String, slot: u16, members: Vec<Member> }, Grant { member: Member }, Revoke { device: Id }, NewEpoch { epoch: u32 } }`. Wraps and back links are in the entry's clear part, in both kinds of log. A new folder is at epoch 1, and `Create` lists every owner computer and the recovery kit.
   - `struct Clear { wraps: Vec<Vec<u8>>, back: Option<Vec<u8>> }`; `struct Payload { clear: Clear, sealed: Vec<u8> }`, where the sealed part opens to a `SignedOp` or a signed batch of changes (Task 7); `fn log_keys(entries, &DeviceSeed, ..) -> Result<Vec<EpochKey>>` replays in order: a key found in a clear wrap or back link is a candidate until it opens that entry's `SignedOp` and the operation verifies and is authorised, and only then counts.
   - `Op`, `SignedOp` and `Payload` have one canonical encoding, length prefixed fields in declaration order with a tag byte per variant and the domain strings `brain op v1` and `brain payload v1`, written in Task 2b and published in Task 4's document.
   - `struct Position { org: Id, log: Id, seq: u64, prev: [u8; 32] }`; `struct SignedOp { op: Op, by: Id, signature: IdentitySignature }` with `enum Op { Team(TeamOp), Folder(FolderOp) }` and `SignedOp::new(op, by, &IdentityKey, &Position, &Clear)`; the signature covers the clear part.
@@ -708,7 +708,7 @@ The wipe records in `sync.db` that it has started, then for each folder deletes 
 
 What the wipe does not reach is named in `docs/limits.md`, each with its test: words brain kept from a confirmed note in `brain.db` and its daily copies, words from past sessions, archived copies of notes a teammate deleted, copies of `sync.db` made before a migration, and anything copied by hand.
 
-The receipt is signed by the removed computer and sealed under the last log key it held, so the relay reads nothing from it, and it is at most 8192 bytes. It is that computer's own report, not proof. Owners see it in `status`: every removal with the report's counts or `no report`.
+The receipt is signed by the removed computer and sealed under the last log key it held, so the relay reads nothing from it, and it is at most 8192 bytes. It is that computer's own report, not proof. Owners see it in `status`: every removal with the report's counts or `no report`, and, from the relay's own clock, when it first refused a request from that computer after the removal (`first_refused_ms`, kept beside the key and returned in `Receipts`). That second record does not depend on the removed computer's software.
 
 - [ ] **Step 1: Write the failing tests**
   - `a_second_owner_who_has_not_seen_a_removal_cannot_put_the_device_back`: its commit gets 409.
@@ -726,6 +726,7 @@ The receipt is signed by the removed computer and sealed under the last log key 
   - `a_removal_cut_short_finishes_on_the_next_pass`, cut after each commit; it is reported done only when every log answered.
   - `the_auditor_stops_writes_when_a_revoke_has_no_new_epoch`, and the next `NewEpoch` lets them go on.
   - `a_removed_computer_can_read_its_own_removal`.
+  - `the_first_refused_request_after_removal_is_recorded_once`.
   - `a_wipe_waits_for_a_missing_folder`.
   - `a_moved_original_is_never_wiped`, two files with one body included.
   - `no_wiped_text_is_left_in_sync_db_or_its_wal`, on the file bytes.
@@ -734,26 +735,27 @@ The receipt is signed by the removed computer and sealed under the last log key 
 - [ ] **Step 4:** Tests pass.
 - [ ] **Step 5:** Commit `feat: removing a person rotates the keys and wipes their copies`.
 
-### Task 15: Merge and multiplayer append
+### Task 15: Multiplayer append
 
 **Files:**
 - Create: `crates/brain-sync/src/merge.rs`
-- Modify: `crates/brain-sync/src/folder.rs`, `crates/brain-sync/Cargo.toml` (`diffy` 0.5)
+- Modify: `crates/brain-sync/src/folder.rs`
 - Create: `crates/brain-sync/tests/it/merge.rs`
 
+This version merges one case: both sides only added at the end. Anything else is a conflict copy. A three way merge waits for the maintainer's research.
+
 **Interfaces:**
-- Produces: `fn merge(base: &str, first: &str, second: &str) -> Option<String>`, `first` being the version the log took first.
+- Produces: `fn merge(base: &str, first: &str, second: &str) -> Option<String>`, `first` being the version the log took first; `Some` only when both start with `base`.
 
 - [ ] **Step 1: Write the failing tests**
-  - `two_appends_to_one_note_both_land_in_log_order`: both sides only added at the end.
-  - `edits_apart_by_an_unchanged_unique_line_merge`; `edits_on_touching_lines_do_not`.
-  - `frontmatter_tables_and_fences_never_merge`.
+  - `two_appends_to_one_note_both_land_in_log_order`.
+  - `an_edit_that_is_not_an_append_is_a_conflict_copy`, on either side.
   - `many_agents_appending_leave_no_conflict_copy`: five writers, twenty appends each, one note, every line once.
   - `a_merge_is_the_same_on_every_computer`.
 - [ ] **Step 2:** They fail.
 - [ ] **Step 3:** Implement; a merge is pushed as a `Put` on the first version, by the computer whose push got the 409 and no other.
 - [ ] **Step 4:** Tests pass.
-- [ ] **Step 5:** Commit `feat: clean edits and appends merge`.
+- [ ] **Step 5:** Commit `feat: appends to one note merge`.
 
 ### Task 16: Second owner and recovery
 
@@ -773,7 +775,21 @@ The receipt is signed by the removed computer and sealed under the last log key 
 
 ### Task 17: Partner access that ends
 
-**Not buildable as written; do not start it.** It waits for Calls 12 and a plan of its own. What that plan starts from, on folder logs: a partner is a computer granted in a folder log, with `not_after`, and absent from the team log, so it reads no member or other folder name. It still needs a join route that does not pass through the team log, a socket that does not tell it of team logs, and an epoch staged to take over at `not_after` with no owner online. The rule that carries over, with a test that counts clear wraps: a partner computer is in no wrap of the team log.
+A partner is a computer granted in one folder log with an end date, and absent from the team log, so it learns of no member, computer or other folder beyond the folder's own members. Expiry is a field on a grant, not a second membership system.
+
+**Files:**
+- Modify: `crates/brain-seal/src/roster.rs`, `crates/brain-seal/src/join.rs`, `crates/brain-relay/src/handle.rs`, `crates/brain-relay/src/join.rs`, `crates/brain-sync/src/join.rs`, `crates/brain/src/sync.rs`, `crates/brain/src/mcp.rs`, `docs/team-sync-design.md`, `docs/limits.md`
+- Create: `crates/brain/tests/it/sync_partner.rs`
+
+**Interfaces:**
+- Consumes: `Listed.not_after`, which the relay already refuses at; Task 10's codes; Task 14's `Revoke` and wipe.
+- Produces: `Member.not_after: Option<u64>` (in the Task 2b encoding from the start); the join messages of Task 10 taken on a folder log as well as the team log; a socket that any listed key may open with a ticket, told only of logs that list a proven key; `team_sync` action `grant { folder, not_after }`. The partner's invite pins the folder's first entry, since it cannot read the team log. The daemon treats an end date as something that falls due, through the same mechanism `due` reads, generalised so a feature can register a dated item: when it does, an owner's daemon commits `Revoke` and `NewEpoch`.
+
+- [ ] **Step 1: Write the failing tests**: `a_partner_reads_one_folder_and_learns_of_no_other`, `a_partner_is_in_no_wrap_of_the_team_log` (counting clear wraps), `at_not_after_the_relay_refuses_with_no_owner_online`, `the_epoch_rotates_when_an_owner_daemon_next_runs_after_the_date`, `an_expired_partner_wipes_once_revoked`, `members_and_partner_accept_each_others_writes`.
+- [ ] **Step 2:** They fail.
+- [ ] **Step 3:** Implement. Between the date and an owner's daemon running, writers still seal under the old key and only the relay's refusal keeps the partner out: `docs/limits.md` says so.
+- [ ] **Step 4:** Tests pass.
+- [ ] **Step 5:** Commit `feat: partner access to one folder, with an end date`.
 
 ### Task 18: Tickets from an account
 
@@ -792,27 +808,27 @@ Ports the branch's RFC 8628 device flow (`Account::start` and the poll) and its 
 - [ ] **Step 4:** Tests pass.
 - [ ] **Step 5:** Commit `feat: sign in once for team sync`.
 
-### Task 19: Outside cryptography review
+### Task 19: Review by people outside the project
 
 **Files:**
 - Create: `docs/team-sync-review.md`
-- Modify: `docs/team-sync-design.md`
+- Modify: `crates/brain-seal/DESIGN.md`
 
-`x-wing`, `ml-kem`, `ml-dsa` and `hpke` have had no independent audit, and the protocol around them is new. A cold review by a model is not this review.
+`x-wing`, `ml-kem`, `ml-dsa` and `hpke` have had no independent audit, and the protocol around them is new. This task is not an audit and nothing calls it one: it is people the maintainer asks, plus our own adversarial passes. A paid audit can follow a release.
 
-- [ ] **Step 1:** Write `docs/team-sync-review.md`, the brief for the reviewer: the commit to review; the design document; the threat it must hold against (a relay and its operator, a removed member, a recording read by a later quantum computer); and the scope: the wrap, file and payload formats, how X-Wing is used through `hpke`, how the two signatures are combined, the `x-wing`, `ml-kem`, `ml-dsa` and `hpke` versions in the lockfile, the membership rules of both kinds of log, join and recovery, the relay's access checks and the padding.
-- [ ] **Step 2:** The maintainer books a reviewer outside the project (Handoffs).
-- [ ] **Step 3:** Record in the brief who reviewed which commit, and each finding with its severity and what was done. A change to the reviewed code after that commit is listed there too.
-- [ ] **Step 4:** Commit `docs: the outside review of team sync`.
+- [ ] **Step 1:** Write `docs/team-sync-review.md`, the brief: the commit to review; the design documents; the threat it must hold against (a relay and its operator, a removed member, a recording read by a later quantum computer); and the scope: the wrap, file and payload formats, how X-Wing is used through `hpke`, how the two signatures are combined, the crate versions in the lockfile, the membership rules of both kinds of log, join and recovery, the relay's access checks and the padding.
+- [ ] **Step 2:** The maintainer asks readers outside the project. In parallel, adversarial passes by models over `brain-seal` and the relay checks, with the fuzz targets run for hours.
+- [ ] **Step 3:** Record who read which commit, and each finding with its severity and what was done. `brain-seal` may be published once this passes, labelled not independently audited.
+- [ ] **Step 4:** Commit `docs: the review of team sync`.
 
 ### Task 20: Review and release
 
-This task does not start until Task 19's findings are recorded.
+This task does not start until Task 19's findings are recorded. Task 18 is not a condition: tickets are minted by hand until the account service exists.
 
 **Files:**
 - Modify: `docs/team-sync-design.md`, `docs/features.md`, `docs/planned.md`, `Cargo.toml`, `README.md`, `SECURITY.md`, `crates/brain-repo-rules/tests/rules.rs`, `crates/brain-repo-rules/tests/source.rs`
 
-- [ ] **Step 1:** Fold the outside review from Task 19: each finding a failing test first.
+- [ ] **Step 1:** Fold the Task 19 findings: each a failing test first. Add `nothing_claims_an_audit` to `brain-repo-rules`: no page says audited without the word not before it.
 - [ ] **Step 2:** A random input test of `Entry::from_bytes`, `open_file`, `safe_path`, `Team::apply` and `Folder::apply`: no panic, nothing accepted that was not made by the code.
 - [ ] **Step 3:** Add `team-sync` to `brain`'s default features, delete `the_default_build_has_no_team_sync`, and rewrite the three `mcp.rs` tests Task 11 compiled out.
 - [ ] **Step 4:** `README.md` and `SECURITY.md` say brain never sends note text or paths: rewrite both to except a folder the person shared. The README check that keeps the words sync and relay inside the planned section changes with them, and `RELEASED` and `RELEASED_IN` gain the `sync` steps.
