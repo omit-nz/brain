@@ -1,0 +1,121 @@
+use brain_note::floor::{Floor, Tier};
+
+use super::*;
+
+const COMMERCIAL: &str = "id = \"f1\"\nmin_tier = \"commercial\"\n";
+
+fn vault_with_retainers(f: &Fixture) -> Index {
+    f.put("notes/open.md", "# Open\n\nsupplier prices\n");
+    f.put("retainers/case.md", "# Case\n\nretainer terms\n");
+    f.put("retainers/.brain-floor.toml", COMMERCIAL);
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    idx
+}
+
+fn tier_of(idx: &Index, folder: &str) -> Option<Tier> {
+    idx.floors_in_force()
+        .unwrap()
+        .into_iter()
+        .find(|i| i.folder == folder)
+        .and_then(|i| i.floor.tier)
+}
+
+#[test]
+fn an_index_with_no_floor_files_reads_every_row_as_open() {
+    let f = Fixture::new();
+    f.put("notes/open.md", "# Open\n\nwords\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    assert!(idx.floors_in_force().unwrap().is_empty());
+}
+
+#[test]
+fn a_floor_file_no_record_names_is_owner_only_until_accepted() {
+    let f = Fixture::new();
+    let idx = vault_with_retainers(&f);
+    assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Owner));
+    idx.accept_floor(&f.vault(), "retainers").unwrap();
+    assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Commercial));
+}
+
+#[test]
+fn an_edit_looser_changes_nothing_once_accepted() {
+    let f = Fixture::new();
+    let mut idx = vault_with_retainers(&f);
+    idx.accept_floor(&f.vault(), "retainers").unwrap();
+    f.put(
+        "retainers/.brain-floor.toml",
+        "id = \"f1\"\nmin_tier = \"consumer\"\n",
+    );
+    // Until the pass has seen it the folder is unresolved, which is owner only.
+    assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Owner));
+    f.pass(&mut idx);
+    assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Commercial));
+}
+
+#[test]
+fn an_edit_stricter_holds_after_the_pass() {
+    let f = Fixture::new();
+    let mut idx = vault_with_retainers(&f);
+    idx.accept_floor(&f.vault(), "retainers").unwrap();
+    f.put(
+        "retainers/.brain-floor.toml",
+        "id = \"f1\"\nmin_tier = \"owner\"\n",
+    );
+    f.pass(&mut idx);
+    assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Owner));
+}
+
+#[test]
+fn a_changed_floor_file_is_unresolved_until_the_pass() {
+    let f = Fixture::new();
+    let idx = vault_with_retainers(&f);
+    idx.accept_floor(&f.vault(), "retainers").unwrap();
+    f.put(
+        "retainers/.brain-floor.toml",
+        "id = \"f1\"\nmin_tier = \"commercial\"\n# edited\n",
+    );
+    assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Owner));
+}
+
+#[test]
+fn a_deleted_floor_file_changes_nothing() {
+    let f = Fixture::new();
+    let mut idx = vault_with_retainers(&f);
+    idx.accept_floor(&f.vault(), "retainers").unwrap();
+    std::fs::remove_file(f.vault.path().join("retainers/.brain-floor.toml")).unwrap();
+    assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Commercial));
+    f.pass(&mut idx);
+    assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Commercial));
+}
+
+#[test]
+fn a_copied_folder_keeps_its_floor_and_deleting_the_original_keeps_both() {
+    let f = Fixture::new();
+    let mut idx = vault_with_retainers(&f);
+    idx.accept_floor(&f.vault(), "retainers").unwrap();
+    f.put("copy/case.md", "# Case\n\nretainer terms\n");
+    f.put("copy/.brain-floor.toml", COMMERCIAL);
+    f.pass(&mut idx);
+    assert_eq!(tier_of(&idx, "copy"), Some(Tier::Commercial));
+    std::fs::remove_dir_all(f.vault.path().join("retainers")).unwrap();
+    f.pass(&mut idx);
+    assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Commercial));
+    assert_eq!(tier_of(&idx, "copy"), Some(Tier::Commercial));
+}
+
+#[test]
+fn a_floor_file_that_does_not_parse_is_owner_only_and_cannot_be_accepted() {
+    let f = Fixture::new();
+    f.put("notes/open.md", "# Open\n\nwords\n");
+    f.put("retainers/.brain-floor.toml", "min_tier = \"gold\"\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    assert_eq!(tier_of(&idx, "retainers"), Some(Tier::Owner));
+    assert!(idx.accept_floor(&f.vault(), "retainers").is_err());
+    assert_eq!(
+        idx.floors_in_force().unwrap()[0].floor.tier,
+        Floor::owner_only().tier
+    );
+}

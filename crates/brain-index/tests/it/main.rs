@@ -3,6 +3,7 @@ mod coreml;
 mod due_perf_timing;
 mod edges;
 mod embed;
+mod floors;
 mod fold;
 mod identity;
 mod infer;

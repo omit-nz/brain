@@ -1354,11 +1354,19 @@ fn matters(root: &Path, result: &DebounceEventResult) -> bool {
                 let Ok(rel) = p.strip_prefix(root) else {
                     return true;
                 };
-                let hidden = rel.components().any(
+                // A folder's floor file is the one hidden name that counts: it changes who may read.
+                let floor = p.file_name().is_some_and(|n| n == brain_note::floor::FILE);
+                let shown = if floor {
+                    rel.parent().unwrap_or(rel)
+                } else {
+                    rel
+                };
+                let hidden = shown.components().any(
                     |c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')),
                 );
                 !hidden
-                    && (p.extension().is_some_and(|x| x == "md")
+                    && (floor
+                        || p.extension().is_some_and(|x| x == "md")
                         || matches!(
                             e.kind,
                             EventKind::Create(_)
@@ -1372,6 +1380,25 @@ fn matters(root: &Path, result: &DebounceEventResult) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn saved(path: &str) -> DebounceEventResult {
+        use notify::event::{DataChange, ModifyKind};
+        let event = notify::Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)))
+            .add_path(Path::new("/v").join(path));
+        Ok(vec![notify_debouncer_full::DebouncedEvent::new(
+            event,
+            std::time::Instant::now(),
+        )])
+    }
+
+    #[test]
+    fn a_floor_file_edit_matters_and_another_hidden_file_does_not() {
+        let root = Path::new("/v");
+        assert!(matters(root, &saved("retainers/.brain-floor.toml")));
+        assert!(matters(root, &saved(".brain-floor.toml")));
+        assert!(!matters(root, &saved(".hidden/.brain-floor.toml")));
+        assert!(!matters(root, &saved("retainers/.other")));
+    }
 
     #[test]
     fn the_core_ml_thread_is_told_to_stop_when_the_loop_ends() {

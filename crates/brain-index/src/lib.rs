@@ -9,6 +9,7 @@ pub mod coreml;
 pub mod db;
 pub mod embed;
 pub mod files;
+pub mod floors;
 pub mod fold;
 pub mod identity;
 pub mod infer;
