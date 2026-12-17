@@ -150,11 +150,52 @@ fn a_note_stamped_above_the_caller_is_hidden_by_record_or_by_path() {
     assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 3);
 }
 
+/// Whether a source file's string literals hold SQL that names the `notes` table: `names_notes_table`
+/// over each literal that also holds a SQL statement word, so prose and comments do not count.
+fn reads_notes_table(source: &str) -> bool {
+    source
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_lowercase)
+        .filter(|lit| {
+            ["select", "insert", "update", "delete"]
+                .iter()
+                .any(|w| lit.contains(w))
+        })
+        .any(|lit| names_notes_table(&lit))
+}
+
+/// Whether `text` names the `notes` table after one of `verbs`, whatever the case and spacing:
+/// `FROM\n  notes`, `join main.notes`, `INTO notes(`. A longer name (`notes_fts`) is another table.
+fn names_notes_table(text: &str) -> bool {
+    let flat = text
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if flat.contains("main.notes") {
+        return true;
+    }
+    ["from notes", "join notes", "into notes", "update notes"]
+        .iter()
+        .any(|verb| {
+            flat.match_indices(verb).any(|(at, _)| {
+                !flat[at + verb.len()..]
+                    .starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.')
+            })
+        })
+}
+
+/// The named files that read or write the `notes` table directly: the pass that writes it, the
+/// embedder that fills vectors for its rows, the upgrade that rebuilds it, the store's own
+/// connection, the view that filters it and the search that builds its full-text index. Any other
+/// source file in a crate that names the table is a reader that would skip the caller's floors.
+/// It reads the spellings of the table name in string literals that hold SQL; a query built from
+/// pieces is not caught.
 #[test]
-fn no_raw_notes_read_outside_the_allow_list() {
-    // Writers and the store's own connection read the table; every reader goes through
-    // `visible_notes`, which is the one place the caller's floors are applied.
-    const ALLOWED: &[&str] = &[
+fn no_source_file_names_the_notes_table_outside_the_files_that_own_it() {
+    const OWNERS: &[&str] = &[
         "brain-index/src/reindex.rs",
         "brain-index/src/embed.rs",
         "brain-index/src/upgrade.rs",
@@ -163,13 +204,6 @@ fn no_raw_notes_read_outside_the_allow_list() {
         "brain-index/src/search.rs",
     ];
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let raw = regex_lite(&[
-        "main.notes",
-        "FROM notes ",
-        "JOIN notes ",
-        "INTO notes",
-        "UPDATE notes ",
-    ]);
     let mut stray = Vec::new();
     for entry in fs::read_dir(&crates).unwrap().flatten() {
         let mut stack = vec![entry.path().join("src")];
@@ -188,7 +222,7 @@ fn no_raw_notes_read_outside_the_allow_list() {
                         .to_string_lossy()
                         .replace('\\', "/");
                     let text = fs::read_to_string(&p).unwrap();
-                    if !ALLOWED.contains(&rel.as_str()) && raw.iter().any(|w| text.contains(w)) {
+                    if !OWNERS.contains(&rel.as_str()) && reads_notes_table(&text) {
                         stray.push(rel);
                     }
                 }
@@ -197,12 +231,20 @@ fn no_raw_notes_read_outside_the_allow_list() {
     }
     assert!(
         stray.is_empty(),
-        "raw reads of notes outside the allow list: {stray:?}"
+        "the notes table is named outside the files that own it: {stray:?}"
     );
 }
 
-fn regex_lite(words: &[&str]) -> Vec<String> {
-    words.iter().map(|w| (*w).to_string()).collect()
+#[test]
+fn the_notes_table_finder_reads_every_spelling_and_not_another_table() {
+    assert!(names_notes_table("SELECT 1 FROM\n    notes WHERE x"));
+    assert!(names_notes_table("select * from main.notes"));
+    assert!(names_notes_table("INSERT INTO notes(id) VALUES (1)"));
+    assert!(names_notes_table("UPDATE   Notes SET x = 1"));
+    assert!(names_notes_table("join notes;"));
+    assert!(!names_notes_table("FROM notes_fts WHERE x"));
+    assert!(!names_notes_table("FROM store.notes s"));
+    assert!(!names_notes_table("FROM visible_notes n"));
 }
 
 fn vault_of_two(f: &Fixture) {
@@ -287,4 +329,20 @@ fn with_the_gate_off_floors_an_earlier_build_recorded_hide_nothing() {
         idx.as_caller(who).unwrap();
         assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 2, "{who:?}");
     }
+}
+
+#[test]
+fn a_floor_file_written_after_the_pass_hides_its_folder_from_a_consumer_at_once() {
+    let f = Fixture::new();
+    f.put("notes/open.md", "quokka open\n");
+    f.put("retainers/case.md", "quokka retainer\n");
+    let mut idx = f.index_with_floors();
+    f.pass(&mut idx);
+    f.put("retainers/.brain-floor.toml", "min_tier = \"consumer\"\n");
+    idx.as_caller(Some(&caller(Tier::Consumer, "google")))
+        .unwrap();
+    assert_eq!(paths(&idx, "quokka", Scope::Mine), ["notes/open.md"]);
+    idx.as_caller(Some(&caller(Tier::Owner, "anthropic")))
+        .unwrap();
+    assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 2);
 }

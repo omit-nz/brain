@@ -60,3 +60,11 @@ fn a_symlinked_prefix_resolves() {
         normalise(&real.join("notes/x.md"))
     );
 }
+
+/// Simple lower case is the fold, so a spelling only a full case fold equates is a different
+/// folder here: the gap is known and the choice is pinned.
+#[test]
+fn the_fold_is_simple_lower_case_not_the_full_case_fold() {
+    assert_ne!(n("Straße"), n("STRASSE"));
+    assert_eq!(n("STRAßE"), n("straße"));
+}

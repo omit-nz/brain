@@ -1852,6 +1852,11 @@ fn with_floors_on_a_session_folder_is_under_a_floor_whatever_its_case() {
 
 #[test]
 fn the_session_folder_match_follows_the_gate() {
+    // Whatever the gate says, a session in a folder is under it.
+    assert!(brain_index::sessions::under(
+        "/work/clients/acme",
+        std::path::Path::new("/work/clients")
+    ));
     assert_eq!(
         brain_index::sessions::under("/Work/Clients/acme", std::path::Path::new("/work/clients")),
         brain_note::floor::floors_enabled()

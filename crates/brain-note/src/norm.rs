@@ -9,6 +9,12 @@ use unicode_normalization::UnicodeNormalization;
 /// `path` as one comparable string: Windows verbatim prefixes stripped, an existing prefix
 /// resolved through links, `/` separators, `.` dropped, each part in NFC and lower case. A path
 /// with `..` in it has no such form, and a caller meets the strictest floor for it.
+///
+/// The fold is simple lower case, not the full case fold: a disk that folds `ss` and `ß` together
+/// reaches a folder through a spelling this does not equate, and Windows trailing dots, spaces and
+/// short names are not mapped unless the prefix exists to canonicalise. No crate in the lockfile
+/// does the full fold. A note's path comes from the vault walk, so this matters for a session's
+/// working folder, which a tool states.
 pub fn normalise(path: &Path) -> Option<String> {
     let raw = path.to_string_lossy();
     let raw = match raw.strip_prefix(r"\\?\UNC\") {

@@ -312,6 +312,11 @@ fn with_floors_on_the_folder_match_folds_what_the_normaliser_folds() {
 
 #[test]
 fn the_folder_match_follows_the_gate() {
+    // Whatever the gate says, a note under its folder is under it.
+    assert!(brain_note::under(
+        Path::new("clients/acme.md"),
+        Path::new("clients")
+    ));
     let spelled = Path::new("a/../clients/acme.md");
     assert_eq!(
         brain_note::under(spelled, Path::new("clients")),
