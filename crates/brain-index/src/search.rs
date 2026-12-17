@@ -310,16 +310,16 @@ impl Scores {
     }
 }
 
-/// The query that reads the notes at a JSON array of paths as hits, in the array's order.
-/// `CROSS JOIN` keeps the paths the outer loop, so each note is looked up by its own.
+/// The query that reads the notes at a JSON array of paths as hits, each with its place in the
+/// array. `CROSS JOIN` keeps the paths the outer loop, so each note is looked up by its own.
+/// The caller puts them in order: `ORDER BY` here would sort every body with them.
 fn hydrate_select(items: &str) -> String {
     format!(
         "SELECT n.note, n.title, n.kind, {}, c.body, n.place, k.first_seen,
                 k.changed, k.told_said, j.key
          FROM json_each(?1) j CROSS JOIN {items} n ON n.path = j.value
          JOIN known k ON k.id = n.id JOIN notes_content c ON c.id = n.id
-         {}
-         ORDER BY j.key",
+         {}",
         sharing::EFFECTIVE,
         sharing::join_vault()
     )
@@ -810,17 +810,18 @@ impl Index {
         let paths = serde_json::to_string(&asked.iter().map(|(p, _)| p).collect::<Vec<_>>())?;
         let mut st = self.conn.prepare_cached(&hydrate_select(items))?;
         let mut rows = st.query([paths])?;
-        let mut hits = Vec::new();
+        let mut hits: Vec<Option<Hit>> = asked.iter().map(|_| None).collect();
         while let Some(r) = rows.next()? {
             let kind = Kind::parse(&r.get::<_, String>(2)?);
             if q.kinds.is_some_and(|ks| !ks.contains(&kind)) {
                 continue;
             }
-            let (path, score) = &asked[r.get::<_, i64>(9)? as usize];
+            let at = r.get::<_, i64>(9)? as usize;
+            let (path, score) = &asked[at];
             let body: String = r.get(4)?;
             let changed: Option<String> = r.get(7)?;
             let dates: Option<String> = r.get(8)?;
-            hits.push(Hit {
+            hits[at] = Some(Hit {
                 note: crate::record_id(r, 0)?,
                 path: path.clone(),
                 title: r.get(1)?,
@@ -838,7 +839,7 @@ impl Index {
                 added: false,
             });
         }
-        Ok(hits)
+        Ok(hits.into_iter().flatten().collect())
     }
 
     /// Every note as far as a declaration can name it, `seen` when `view` holds it.
@@ -1037,7 +1038,8 @@ mod tests {
         }
     }
 
-    /// A pool is looked up path by path, whatever the size of the vault, in every view.
+    /// A pool is looked up path by path, whatever the size of the vault, in every view, and no
+    /// note's text is sorted: a sorter that outgrows its memory writes it to a temporary file.
     #[test]
     fn a_pool_is_hydrated_by_looking_up_not_scanning() {
         let data = tempfile::tempdir().unwrap();
@@ -1053,6 +1055,7 @@ mod tests {
                 .join("\n");
             let walked = |l: &&str| l.contains("SCAN") && !l.contains("VIRTUAL TABLE");
             assert!(plan.lines().find(walked).is_none(), "{plan}");
+            assert!(!plan.contains("TEMP B-TREE"), "{plan}");
         }
     }
 
@@ -1200,7 +1203,8 @@ mod tests {
             .unwrap();
         let mut asked = Vec::new();
         for i in 0..60u32 {
-            let path = format!("{}n{i:02}.md", if i % 5 == 0 { "rooms/" } else { "" });
+            let odd = ["", " \"q\"", " \\b", " é 名 𝒳", " a\u{0}b"][i as usize % 7 % 5];
+            let path = format!("{}n{i:02}{odd}.md", if i % 5 == 0 { "rooms/" } else { "" });
             let note = format!("00000000-0000-0000-0000-{i:012}");
             let kind = if i % 4 == 0 { "rule" } else { "knowledge" };
             let shared = if i % 3 == 0 { "private" } else { "shared" };
@@ -1221,8 +1225,9 @@ mod tests {
             idx.conn
                 .execute(
                     "INSERT INTO store.notes (id, source, path, size, mtime_ns, file_hash,
-                         words_hash, here, first_seen)
-                     VALUES (?1, 1, ?2, 0, 0, x'00', x'00', 1, '2026-01-01')",
+                         words_hash, here, first_seen, changed, said)
+                     VALUES (?1, 1, ?2, 0, 0, x'00', x'00', 1, '2026-01-01', '2026-02-02',
+                         '2026-03-03')",
                     params![note, path],
                 )
                 .unwrap();
