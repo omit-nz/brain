@@ -777,8 +777,8 @@ fn no_source_reaches_ll_cores_reranker() {
     assert_eq!(ll_reranks(&planted(fine)), Vec::<String>::new());
 }
 
-/// brain never downloads ONNX Runtime, so no source reaches the two ways into ll-core's download:
-/// its `dylib` module and the bge-small `load` that calls it.
+/// brain never downloads ONNX Runtime, so no source reaches ll-core's `dylib` module or the
+/// bge-small `load` that calls it. Its reranker, the other way in, is held out by `ll_reranks`.
 fn ll_runtime_fetches(sources: &[Source]) -> Vec<String> {
     let in_a_group = |text: &str, path: &str, name: &str| {
         text.split(path)
