@@ -859,7 +859,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             if remove {
                 return match tool {
                     ConnectTool::Antigravity => connect::disconnect_antigravity(dirs),
-                    ConnectTool::Codex => crate::codex_agents::disconnect(),
+                    ConnectTool::Codex => connect::disconnect_codex(dirs),
+                    ConnectTool::Gemini if floors_enabled() => connect::disconnect_gemini(dirs),
                     _ => anyhow::bail!("--remove is supported only for antigravity and codex"),
                 };
             }

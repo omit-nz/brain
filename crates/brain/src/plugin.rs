@@ -170,14 +170,24 @@ pub fn unstage(dirs: &Dirs, caller: &str) {
 }
 
 /// Whether an earlier release's shared Claude Code plugin is still the one in use: hooks that
-/// carry no caller.
+/// carry no caller. While floors are off no caller has a folder of its own, so the plugin's
+/// folder says it, and one only partly staged is put right.
 pub fn legacy_written(dirs: &Dirs) -> bool {
-    dirs.data.join(FOLDER).join("brain").is_dir()
+    shared(dirs, FOLDER)
 }
 
 /// Whether an earlier release's shared Antigravity plugin is still the one in use.
 pub fn legacy_written_antigravity(dirs: &Dirs) -> bool {
-    dirs.data.join(AGY_FOLDER).join("brain").is_dir()
+    shared(dirs, AGY_FOLDER)
+}
+
+fn shared(dirs: &Dirs, base: &str) -> bool {
+    let folder = dirs.data.join(base);
+    if floors_enabled() {
+        folder.join("brain").is_dir()
+    } else {
+        folder.is_dir()
+    }
 }
 
 /// Whether `brain connect antigravity` has staged the plugin.
