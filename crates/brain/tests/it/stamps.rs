@@ -776,6 +776,14 @@ fn a_slip_about_a_stamped_post_writes_nothing_into_an_open_room() {
     assert_eq!(tick("2026-12-06T18:00:00Z"), "0 unread asks posted");
     let holding = |h: &Home| room_texts(h).iter().filter(|p| p.contains(title)).count();
     assert_eq!(holding(&t.h), 1, "{:?}", room_texts(&t.h));
+    // Held by the note's identity too, once the index knows it and no stamp names its path.
+    t.h.run(&["index"]);
+    rusqlite::Connection::open(t.h.store_db())
+        .unwrap()
+        .execute("DELETE FROM stamps WHERE kind = 'path'", [])
+        .unwrap();
+    assert_eq!(tick("2026-12-06T18:00:30Z"), "0 unread asks posted");
+    assert_eq!(holding(&t.h), 1, "{:?}", room_texts(&t.h));
     // Held, not dropped: once the slips room is one the post's tier reads, it is written there,
     // and it is read as the post is, since it quotes it.
     at(
@@ -913,6 +921,9 @@ fn a_save_made_while_the_store_cannot_be_asked_is_stamped_by_the_next_pass() {
     let under_way = data.join("stamps-owed/.brain-under-way");
     fs::create_dir_all(data.join("stamps-owed")).unwrap();
     fs::write(&under_way, "half").unwrap();
+    // One that cannot be read stops no pass.
+    let unreadable = data.join("stamps-owed/unreadable");
+    fs::create_dir(&unreadable).unwrap();
     t.h.run(&["index"]);
     let mut consumer = serving(&t.h, &t.consumer);
     let mut commercial = serving(&t.h, &t.commercial);
@@ -929,12 +940,13 @@ fn a_save_made_while_the_store_cannot_be_asked_is_stamped_by_the_next_pass() {
         paths.iter().all(|(key, _, _)| key == hi || key == agy),
         "{rows:?}"
     );
-    // Settled once, and only what was whole.
-    let left: Vec<_> = fs::read_dir(data.join("stamps-owed"))
+    // Settled once, and only what was whole and could be read.
+    let mut left: Vec<_> = fs::read_dir(data.join("stamps-owed"))
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();
-    assert_eq!(left, [under_way]);
+    left.sort();
+    assert_eq!(left, [under_way, unreadable]);
 }
 
 #[test]
