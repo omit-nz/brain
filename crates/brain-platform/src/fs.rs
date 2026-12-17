@@ -725,6 +725,9 @@ fn volume_and_file(path: &Path, _: &fs::Metadata) -> io::Result<(u64, u128, Stri
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::cell::Cell;
+
     #[test]
     fn entries_but_files_keeps_folders_and_every_link() {
         let root = tempfile::tempdir().unwrap();
@@ -748,9 +751,6 @@ mod tests {
         #[cfg(windows)]
         assert_eq!(found, ["folder"]);
     }
-
-    use super::*;
-    use std::cell::Cell;
 
     thread_local! {
         pub(super) static DENIALS: Cell<u32> = const { Cell::new(0) };

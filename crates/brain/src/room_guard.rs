@@ -18,7 +18,7 @@ use crate::room::{UNSEEN, check_room};
 pub(crate) const FILE: &str = "rooms-guard.toml";
 
 /// What may stand between the parts of a name, any number of times.
-const SEPARATOR: &str = r"[\s_\p{Pd}\p{Cc}\x{2212}./'\x{2019}]";
+const SEPARATOR: &str = r"[\s_\p{Pd}\p{Cc}\x{2212}./+'\x{2019}]";
 /// What may stand against either end of one: nothing that carries a word on.
 const EDGE: &str = r"[^\p{L}\p{N}\p{M}]";
 /// Room for a compiled list of some thousands of names.
@@ -72,15 +72,23 @@ impl Guard {
         let Ok(text) = fs::read_to_string(&path) else {
             return broken("it cannot be read");
         };
-        // The parser's own words quote the file, so only the line is passed on.
+        // The parser's own words quote the file, so only the line is passed on. A missing key is
+        // the whole file's fault and has no line.
         let rules = match toml::from_str::<Rules>(&text) {
             Ok(rules) => rules,
             Err(e) => {
-                let at = e.span().map_or(0, |s| s.start);
-                let line = 1 + text[..at].matches('\n').count();
+                let at = e
+                    .span()
+                    .filter(|_| !e.message().starts_with("missing field"));
+                let at = at.map_or(String::new(), |s| {
+                    format!(
+                        "line {} is not read: ",
+                        1 + text[..s.start].matches('\n').count()
+                    )
+                });
                 return broken(&format!(
-                    "line {line} is not read: it holds guarded and names_lists, each a list, \
-                     and nothing else, and a Windows path goes in single quotes"
+                    "{at}it holds guarded and names_lists, each a list, and nothing else, and a \
+                     Windows path goes in single quotes"
                 ));
             }
         };
@@ -119,6 +127,9 @@ impl Guard {
             }
         }
         lines
+            .iter()
+            .map(|l| l.replace(char::is_control, " "))
+            .collect()
     }
 
     /// Refuses a post into `room` when anything in `said` names a listed client, or when the room
@@ -132,14 +143,14 @@ impl Guard {
             State::Rules(rules) if !rules.guards(room) => return Ok(()),
             State::Rules(rules) => rules,
         };
-        let said: Vec<String> = said.iter().map(|s| seen(s)).collect();
+        let said: Vec<String> = said.iter().flat_map(|s| seen(s)).collect();
         for pattern in &rules.names_lists {
             let shown = pattern.display();
             for list in lists(pattern)? {
                 let names = match names(&list) {
                     Ok(names) => names,
                     Err(why) => {
-                        bail!("refused: a list of {shown} {why}; brain status says which")
+                        bail!("refused: a list of {shown} {why}")
                     }
                 };
                 if said.iter().any(|s| names.is_match(s)) {
@@ -157,10 +168,12 @@ fn names(list: &Path) -> Result<Regex, &'static str> {
     matcher(&fs::read_to_string(list).map_err(|_| UNREAD)?)
 }
 
-/// `text` as a reader sees it: without what does not show, then with accents and look-alike
-/// forms of a letter in one form.
-fn seen(text: &str) -> String {
-    UNSEEN.replace_all(text, "").nfkc().collect()
+/// `text` as a reader sees it, without what does not show, in both normal forms: the composed
+/// one, and the one that also turns look-alike letters into plain ones. Neither is enough alone,
+/// since a sign such as a trade mark turns into letters that run on from the name.
+fn seen(text: &str) -> [String; 2] {
+    let shown = UNSEEN.replace_all(text, "");
+    [shown.nfc().collect(), shown.nfkc().collect()]
 }
 
 /// The files `pattern` names: itself, or with a `*` part, one for each entry there that is not a
@@ -187,21 +200,36 @@ fn lists(pattern: &Path) -> anyhow::Result<Vec<PathBuf>> {
     Ok(found.into_iter().map(|at| at.join(&after)).collect())
 }
 
-/// Every name of one list as one pattern. A name matches as a whole word in any case, its parts
-/// joined by any separators or by nothing.
+/// One name as a pattern, its parts joined by any separators or by nothing. Two single letters
+/// need one between them, or "I.T." would be the word "it". None for a line of separators alone.
+fn pattern_of(line: &str) -> Option<String> {
+    let mut pattern = String::new();
+    let mut before = 0;
+    for part in SEPARATORS.split(line).filter(|p| !p.is_empty()) {
+        let letters = part.chars().count();
+        if before > 0 {
+            pattern.push_str(SEPARATOR);
+            pattern.push(if before == 1 && letters == 1 {
+                '+'
+            } else {
+                '*'
+            });
+        }
+        pattern.push_str(&regex::escape(part));
+        before = letters;
+    }
+    (before > 0).then_some(pattern)
+}
+
+/// Every name of one list as one pattern. A name matches as a whole word in any case.
 fn matcher(list: &str) -> Result<Regex, &'static str> {
-    let names: Vec<String> = list
+    let mut names: Vec<String> = list
         .lines()
-        .filter_map(|line| {
-            let line = seen(line);
-            let parts: Vec<String> = SEPARATORS
-                .split(&line)
-                .filter(|p| !p.is_empty())
-                .map(regex::escape)
-                .collect();
-            (!parts.is_empty()).then(|| parts.join(&format!("{SEPARATOR}*")))
-        })
+        .flat_map(seen)
+        .filter_map(|line| pattern_of(&line))
         .collect();
+    names.sort();
+    names.dedup();
     if names.is_empty() {
         return Err("is missing, empty or unreadable");
     }
@@ -227,7 +255,8 @@ mod tests {
     }
 
     fn hits(list: &str, text: &str) -> bool {
-        matcher(list).unwrap().is_match(&seen(text))
+        let names = matcher(list).unwrap();
+        seen(text).iter().any(|s| names.is_match(s))
     }
 
     #[test]
@@ -263,6 +292,19 @@ mod tests {
         ] {
             assert!(hits(list, text), "should match {text:?}");
         }
+        assert!(hits("acme widgets", "acme+widgets"));
+        // A sign that turns into letters in one normal form does not carry the name's word on.
+        for text in [
+            "Zorblat\u{2122} order",
+            "Zorblat\u{2120}",
+            "\u{b4}Zorblat\u{b4}",
+            "\u{a8}zorblat",
+        ] {
+            assert!(hits("Zorblat", text), "should match {text:?}");
+        }
+        // Single letters are one name only with something between them, or "I.T." is "it".
+        assert!(hits("I.T.", "ask I.T today"));
+        assert!(!hits("I.T.", "leave it there"));
         assert!(hits("Acme Co.", "for acme co today"));
         assert!(hits("O'Brien", "O\u{2019}Brien rang"));
         assert!(hits("O'Brien", "obrien.md"));

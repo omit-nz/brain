@@ -23,7 +23,7 @@ names_lists = ["/path/to/clients/*/names.txt"]
 - `guarded` is room names, each exact or ending in `*` for every room that starts so.
 - `names_lists` is absolute paths. One whole part of a path may be `*`, and then every entry there that is not a plain file, a link included, must hold the file.
 - A list is one name a line; blank lines are skipped.
-- A name matches in any case, as a whole word, with spaces, underscores, dashes of any kind, control characters, full stops, slashes and apostrophes inside it interchangeable and optional. Characters that do not show are dropped, and then accents and look-alike forms of a letter are compared in one form (NFKC). Each list is matched on its own.
+- A name matches in any case, as a whole word, with spaces, underscores, dashes of any kind, control characters, full stops, slashes, plus signs and apostrophes inside it interchangeable and optional. Two single letters need one of these between them. Characters that do not show are dropped, and the text is matched both composed (NFC) and with look-alike forms of a letter made plain (NFKC). Each list is matched on its own.
 
 A post into a guarded room is refused when its room, author, title, text, file name or any other word brain would write in it matches. The refusal reads `refused: names a client in <list>`, the entry as the guard file writes it, and never holds the name or a folder a `*` stands for. It holds for every writer of a post: `room_post`, `brain room post`, the copy made for an addressee, and the unread ask brain posts itself. A refused copy leaves the original posted and is named as not copied, with the refusal.
 
