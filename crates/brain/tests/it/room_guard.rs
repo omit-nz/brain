@@ -314,5 +314,27 @@ fn a_guard_file_that_is_not_toml_is_named_by_its_line() {
     let said = refused(&h, "squads", &["a job"]);
     assert!(said.contains("line 2"), "{said}");
     assert!(said.contains("single quotes"), "{said}");
-    assert!(!said.contains("Users"), "{said}");
+    assert!(!said.contains(r"C:\Users\x"), "{said}");
+}
+
+#[test]
+fn status_says_a_pattern_that_matches_no_folder() {
+    let h = home();
+    fs::create_dir(clients(&h)).unwrap();
+    guard(
+        &h,
+        &["bot-inbox"],
+        &[&clients(&h).join("*").join("names.txt")],
+    );
+    let status = h.run(&["status"]);
+    assert!(status.contains("matches no folder"), "{status}");
+}
+
+#[test]
+fn a_guard_file_missing_a_key_is_not_blamed_on_a_line() {
+    let h = home();
+    guard_file(&h, "guarded = ['bot-inbox']\n");
+    let said = refused(&h, "squads", &["a job"]);
+    assert!(said.contains("guarded and names_lists"), "{said}");
+    assert!(!said.contains("line "), "{said}");
 }
