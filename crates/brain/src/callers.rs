@@ -5,7 +5,7 @@
 //! floor) takes the person at a terminal, who types `yes` and the label of what they allow.
 
 use std::io::{BufRead, IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use brain_index::Index;
@@ -57,16 +57,29 @@ pub fn digest(id: &str) -> String {
         .collect()
 }
 
-/// The folder the tool this provider runs in was started from, where its environment says.
-fn seen_seat(provider: &str) -> Option<std::path::PathBuf> {
-    let var = match provider {
-        "anthropic" => "CLAUDE_CONFIG_DIR",
-        "openai" => "CODEX_HOME",
-        _ => return None,
-    };
-    std::env::var_os(var)
-        .filter(|v| !v.is_empty())
-        .map(Into::into)
+/// Claude Code's folder: `CLAUDE_CONFIG_DIR`, else `~/.claude`.
+pub fn claude_folder() -> anyhow::Result<PathBuf> {
+    match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|c| !c.is_empty()) {
+        Some(folder) => Ok(PathBuf::from(folder)),
+        None => Ok(std::env::home_dir()
+            .context("this computer names no home folder")?
+            .join(".claude")),
+    }
+}
+
+/// The config folder `tool` runs on for this process: the one its variable names, else its
+/// default. None for a tool no variable moves, whose seats brain cannot tell apart.
+fn running_on(tool: &str) -> Option<PathBuf> {
+    match tool {
+        "claude-code" => claude_folder().ok(),
+        "codex" => crate::codex_agents::home().ok(),
+        _ => None,
+    }
+}
+
+/// `config` as a seat is kept and found by: one spelling for every way of writing the folder.
+pub fn seat_key(config: &Path) -> String {
+    normalise(config).unwrap_or_else(|| config.display().to_string())
 }
 
 /// The refusal of what only floors give while the master gate keeps them off, as it does in every
@@ -95,16 +108,16 @@ pub fn resolve(data: &Path, id: Option<&str>, terminal: bool) -> Asker {
         .and_then(|store| store.caller(id))
         .ok()
         .flatten();
-    judge(row, seen_seat)
+    judge(row, running_on)
 }
 
 /// `row` as a caller, unless it is revoked or presented from a config folder other than the one
 /// it was connected on, where `seen` can tell.
-fn judge(row: Option<CallerRow>, seen: impl Fn(&str) -> Option<std::path::PathBuf>) -> Asker {
+fn judge(row: Option<CallerRow>, seen: impl Fn(&str) -> Option<PathBuf>) -> Asker {
     let Some(row) = row.filter(|row| !row.revoked) else {
         return Asker::Unknown;
     };
-    if let (Some(recorded), Some(now)) = (&row.config_dir, seen(&row.provider)) {
+    if let (Some(recorded), Some(now)) = (&row.config_dir, seen(&row.tool)) {
         let same = match (normalise(Path::new(recorded)), normalise(&now)) {
             (Some(a), Some(b)) => a == b,
             _ => false,
@@ -183,34 +196,50 @@ fn default_roots(home: &Path) -> Vec<String> {
         .collect()
 }
 
+/// `--sessions` as brain keeps it: the folder it names from here, or `none`. A `~` brain would
+/// have to guess at is refused.
+fn stated_root(sessions: &str) -> anyhow::Result<String> {
+    if sessions == "none" {
+        return Ok(sessions.to_string());
+    }
+    anyhow::ensure!(
+        !sessions.starts_with('~'),
+        "--sessions {sessions}: a ~ the shell did not expand names no folder; write the path out"
+    );
+    let root = std::path::absolute(sessions)
+        .with_context(|| format!("--sessions {sessions}: not a folder brain can compare"))?;
+    Ok(root.display().to_string())
+}
+
 /// A seat above `consumer` keeps its words out of the places a consumer tool reads: it is connected
 /// with a session root of its own, or `none` when it keeps none, and never on a default one.
 /// `tool_sessions` is where the tool itself keeps sessions, which is the default root for a tool
-/// run in its home.
+/// run in its home. Returns the root to keep for the seat.
 pub fn check_sessions(
     tier: Tier,
     sessions: Option<&str>,
     tool_sessions: Option<&Path>,
     home: &Path,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<String>> {
+    let sessions = sessions.map(stated_root).transpose()?;
     if tier == Tier::Consumer {
-        return Ok(());
+        return Ok(sessions);
     }
-    let Some(sessions) = sessions else {
+    let Some(stated) = sessions.as_deref() else {
         bail!(
             "a seat above consumer is connected with a session root of its own: add --sessions <folder>, or --sessions none when it keeps none"
         );
     };
-    if sessions == "none" {
-        return Ok(());
+    if stated == "none" {
+        return Ok(sessions);
     }
     let defaults = default_roots(home);
-    let root = normalise(Path::new(sessions))
-        .with_context(|| format!("--sessions {sessions}: not a folder brain can compare"))?;
+    let root = normalise(Path::new(stated))
+        .with_context(|| format!("--sessions {stated}: not a folder brain can compare"))?;
     for default in &defaults {
         anyhow::ensure!(
             !within(&root, default) && !within(default, &root),
-            "--sessions {sessions} is one of the default places every tool's sessions are read from; give the seat a root of its own"
+            "--sessions {stated} is one of the default places every tool's sessions are read from; give the seat a root of its own"
         );
     }
     if let Some(own) = tool_sessions.and_then(normalise) {
@@ -219,7 +248,7 @@ pub fn check_sessions(
             "this tool keeps its sessions in {own}, one of the default places every tool's sessions are read from; connect it on a config folder of its own"
         );
     }
-    Ok(())
+    Ok(sessions)
 }
 
 /// Mints a caller into `store` and returns its id, with the live ids it will replace: a connect on
@@ -268,14 +297,18 @@ pub fn list(dirs: &Dirs) -> anyhow::Result<String> {
 
 /// Revokes the live callers pinned on the config folder `config`, and takes their staged folders
 /// away: the tool it was for is no longer connected. A brain not set up has none.
-pub fn revoke_seat(dirs: &Dirs, config: &str) -> anyhow::Result<()> {
+pub fn revoke_seat(dirs: &Dirs, config: &Path) -> anyhow::Result<()> {
+    if !floors_enabled() {
+        return Ok(());
+    }
     let store = match Store::open(&dirs.data) {
         Ok(store) => store,
         Err(e) if e.is::<Updating>() => return Ok(()),
         Err(e) => return Err(e),
     };
+    let config = seat_key(config);
     for row in store.callers()? {
-        if !row.revoked && row.config_dir.as_deref() == Some(config) {
+        if !row.revoked && row.config_dir.as_deref() == Some(config.as_str()) {
             store.revoke_caller(&row.id)?;
             crate::plugin::unstage(dirs, &row.id);
         }
@@ -313,7 +346,6 @@ pub fn revoke(dirs: &Dirs, which: &str) -> anyhow::Result<String> {
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
-    use std::path::PathBuf;
 
     use super::*;
 
@@ -321,6 +353,7 @@ mod tests {
         CallerRow {
             id: "x".into(),
             provider: "anthropic".into(),
+            tool: "claude-code".into(),
             tier: Tier::Commercial,
             person: None,
             config_dir: config.map(String::from),
@@ -384,22 +417,26 @@ mod tests {
 
     #[test]
     fn a_seat_above_consumer_needs_its_own_session_root() {
-        let home = Path::new("/home/riley");
-        let own = Path::new("/home/riley/.claude-team/projects");
-        let check = |tier, sessions, tool| check_sessions(tier, sessions, tool, home);
+        // Absolute as this system writes it, which on Windows takes a drive letter.
+        let abs = |path: &str| std::path::absolute(path).unwrap();
+        let home = abs("/home/riley");
+        let own = abs("/home/riley/.claude-team/projects");
+        let check = |tier, sessions, tool| check_sessions(tier, sessions, tool, &home);
         assert!(check(Tier::Consumer, None, None).is_ok());
         assert!(check(Tier::Commercial, None, None).is_err());
         assert!(check(Tier::Commercial, Some("none"), None).is_ok());
-        assert!(check(Tier::Commercial, Some("/work/seat"), Some(own)).is_ok());
-        for default in [
+        assert!(check(Tier::Commercial, Some("/work/seat"), Some(&own)).is_ok());
+        let defaults = [
             "/home/riley/.claude/projects",
             "/home/riley/.codex/sessions",
-        ] {
+        ]
+        .map(|d| (d, abs(d)));
+        for (default, own) in &defaults {
             assert!(
                 check(Tier::Commercial, Some(default), None).is_err(),
                 "{default}"
             );
-            assert!(check(Tier::Owner, Some("/work/seat"), Some(Path::new(default))).is_err());
+            assert!(check(Tier::Owner, Some("/work/seat"), Some(own)).is_err());
         }
         // A folder holding a default root takes it in too.
         assert!(check(Tier::Commercial, Some("/home/riley/.claude"), None).is_err());

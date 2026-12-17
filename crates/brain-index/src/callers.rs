@@ -10,6 +10,8 @@ use crate::store::Store;
 /// What connecting a tool declares of it.
 pub struct NewCaller<'a> {
     pub provider: &'a str,
+    /// Which tool it is, which says where its config folder is while it runs.
+    pub tool: &'a str,
     pub tier: Tier,
     pub person: Option<&'a str>,
     /// The folder the tool keeps its own config in; an id presented from another is refused.
@@ -23,6 +25,7 @@ pub struct NewCaller<'a> {
 pub struct CallerRow {
     pub id: String,
     pub provider: String,
+    pub tool: String,
     pub tier: Tier,
     pub person: Option<String>,
     pub config_dir: Option<String>,
@@ -31,7 +34,8 @@ pub struct CallerRow {
     pub revoked: bool,
 }
 
-const COLUMNS: &str = "id, provider, tier, person, config_dir, sessions_root, created, revoked";
+const COLUMNS: &str =
+    "id, provider, tier, person, config_dir, sessions_root, created, revoked, tool";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CallerRow> {
     let tier: String = r.get(2)?;
@@ -46,6 +50,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CallerRow> {
         sessions_root: r.get(5)?,
         created: r.get(6)?,
         revoked: r.get(7)?,
+        tool: r.get(8)?,
     })
 }
 
@@ -70,8 +75,8 @@ impl Store {
             None => Vec::new(),
         };
         tx.execute(
-            "INSERT INTO callers(id, provider, tier, person, config_dir, sessions_root, created)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO callers(id, provider, tier, person, config_dir, sessions_root, created, tool)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 id,
                 new.provider,
@@ -79,7 +84,8 @@ impl Store {
                 new.person,
                 new.config_dir,
                 new.sessions_root,
-                created
+                created,
+                new.tool
             ],
         )?;
         tx.commit()?;

@@ -46,6 +46,7 @@ impl Seat {
 
 /// Where a tool keeps itself, which the id it is given is tied to.
 struct Tool {
+    name: &'static str,
     provider: &'static str,
     config: Option<PathBuf>,
     /// Where it keeps its sessions.
@@ -122,7 +123,7 @@ fn pin(
     if let Some(person) = &seat.person {
         callers::name("person", person)?;
     }
-    let config = tool.config.as_ref().map(|c| c.display().to_string());
+    let config = tool.config.as_deref().map(callers::seat_key);
     let store = match Store::open(&dirs.data) {
         Ok(store) => Some(store),
         Err(e) if e.is::<Updating>() => None,
@@ -158,7 +159,8 @@ fn pin(
     };
     callers::name("provider", provider)?;
     let home = home_folder()?;
-    callers::check_sessions(tier, sessions, tool.sessions.as_deref(), &home)?;
+    let sessions = callers::check_sessions(tier, sessions, tool.sessions.as_deref(), &home)?;
+    let sessions = sessions.as_deref();
     let Some(store) = store else {
         // Above `consumer` there is nothing to fall back to, so it is refused.
         anyhow::ensure!(
@@ -172,6 +174,7 @@ fn pin(
     };
     let new = NewCaller {
         provider,
+        tool: tool.name,
         tier,
         person,
         config_dir: config.as_deref(),
@@ -230,13 +233,9 @@ pub fn claude_code(
 ) -> anyhow::Result<()> {
     let exe = prepare(dirs, name, indexes)?;
     let tool = || {
-        let config = std::env::var_os("CLAUDE_CONFIG_DIR")
-            .filter(|c| !c.is_empty())
-            .map_or_else(
-                || home_folder().map(|h| h.join(".claude")),
-                |c| Ok(c.into()),
-            )?;
+        let config = callers::claude_folder()?;
         Ok(Tool {
+            name: "claude-code",
             provider: "anthropic",
             sessions: Some(config.join("projects")),
             config: Some(config),
@@ -278,6 +277,7 @@ pub fn codex(
     let tool = || {
         let home = crate::codex_agents::home()?;
         Ok(Tool {
+            name: "codex",
             provider: "openai",
             sessions: Some(home.join("sessions")),
             config: Some(home),
@@ -288,6 +288,13 @@ pub fn codex(
         add.arg("brain");
         for place in places() {
             add.args(["--env", &place]);
+        }
+        // Codex starts a server with few of its variables, and an id is good only on the folder
+        // the server is told it runs on.
+        if let Some(home) = caller.id().and(std::env::var("CODEX_HOME").ok())
+            && !home.is_empty()
+        {
+            add.args(["--env", &format!("CODEX_HOME={home}")]);
         }
         add.arg("--").arg(&exe);
         serve(add, "other", name, caller.id());
@@ -355,7 +362,7 @@ fn codex_hooks(exe: &Path, caller: Option<&str>) -> anyhow::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => return alone(&file, "cannot be read as text"),
     };
-    let Some(merged) = merge_codex_hooks(kept.as_deref(), &start, &prompt) else {
+    let Some(merged) = merge_codex_hooks(kept.as_deref(), &start, &prompt, floors_enabled()) else {
         return alone(&file, "is not a hooks file brain can read");
     };
     if !is_folder(&home) {
@@ -388,7 +395,12 @@ fn hook_command(path: &str, point: &str, windows: bool, caller: Option<&str>) ->
 
 /// `existing` with brain's entry for each of its two events replaced by one running `start` or
 /// `prompt`, and every other hook as it was; `None` when it is not a hooks file brain can add to.
-fn merge_codex_hooks(existing: Option<&str>, start: &str, prompt: &str) -> Option<String> {
+fn merge_codex_hooks(
+    existing: Option<&str>,
+    start: &str,
+    prompt: &str,
+    callers: bool,
+) -> Option<String> {
     use serde_json::{Value, json};
     let mut root: Value = match existing
         .map(|t| t.trim_start_matches('\u{feff}'))
@@ -419,7 +431,7 @@ fn merge_codex_hooks(existing: Option<&str>, start: &str, prompt: &str) -> Optio
             inner.retain(|h| {
                 !h.get("command")
                     .and_then(Value::as_str)
-                    .is_some_and(|c| is_brains(c, command))
+                    .is_some_and(|c| is_brains(c, command, callers))
             });
             inner.len() == before || !inner.is_empty()
         });
@@ -433,17 +445,25 @@ fn merge_codex_hooks(existing: Option<&str>, start: &str, prompt: &str) -> Optio
 }
 
 /// Whether `found` runs brain's `hook` for the same point as `ours`, brain being a program named
-/// `brain` (or `brain.exe`) wherever it was installed, and whichever caller either carries: a
-/// connect again replaces the entry of an earlier one.
-fn is_brains(found: &str, ours: &str) -> bool {
-    fn split(c: &str) -> Option<(&str, String)> {
+/// `brain` (or `brain.exe`) wherever it was installed. With `callers` (floors on) it is the same
+/// point whichever caller either carries: a connect again replaces the entry of an earlier one.
+fn is_brains(found: &str, ours: &str, callers: bool) -> bool {
+    let split = |c: &str| -> Option<(String, String)> {
         let c = c.trim();
         c.strip_suffix("|| true")
             .unwrap_or(c)
             .trim_end()
             .rsplit_once(" hook ")
-            .map(|(program, point)| (program.trim_end_matches(['\'', '"']), uncalled(point)))
-    }
+            .map(|(program, point)| {
+                let program = program.trim_end_matches(['\'', '"']).to_string();
+                let point = if callers {
+                    uncalled(point)
+                } else {
+                    point.to_string()
+                };
+                (program, point)
+            })
+    };
     match (split(found), split(ours)) {
         (Some((program, a)), Some((_, b))) if a == b => {
             matches!(
@@ -522,8 +542,9 @@ pub fn gemini(
     let exe = prepare(dirs, name, indexes)?;
     let tool = || {
         Ok(Tool {
+            name: "gemini",
             provider: "google",
-            config: Some(home_folder()?.join(".gemini")),
+            config: Some(gemini_config()?),
             sessions: None,
         })
     };
@@ -547,6 +568,30 @@ pub fn gemini(
     registered?;
     println!("Gemini CLI can now search your brain; start a new session.");
     Ok(())
+}
+
+fn gemini_config() -> anyhow::Result<PathBuf> {
+    Ok(home_folder()?.join(".gemini"))
+}
+
+/// `brain connect gemini --remove`, offered with floors on: the server out of Gemini CLI, and
+/// its seat revoked.
+pub fn disconnect_gemini(dirs: &Dirs) -> anyhow::Result<()> {
+    let _ = process::tool("gemini")
+        .args(["mcp", "remove", "--scope", "user", "brain"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    callers::revoke_seat(dirs, &gemini_config()?)?;
+    println!("Gemini CLI no longer runs brain.");
+    Ok(())
+}
+
+/// `brain connect codex --remove`: the seat revoked, and brain's block out of AGENTS.md. The
+/// revoke goes first: it only lowers trust, so a block brain cannot take out leaves none behind.
+pub fn disconnect_codex(dirs: &Dirs) -> anyhow::Result<()> {
+    callers::revoke_seat(dirs, &crate::codex_agents::home()?)?;
+    crate::codex_agents::disconnect()
 }
 
 fn antigravity_config() -> anyhow::Result<PathBuf> {
@@ -580,6 +625,7 @@ pub fn antigravity(
     );
     let tool = || {
         Ok(Tool {
+            name: "antigravity",
             provider: "google",
             config: Some(antigravity_config()?),
             sessions: Some(home_folder()?.join(".gemini/antigravity-cli/brain")),
@@ -630,7 +676,7 @@ pub fn disconnect_antigravity(dirs: &Dirs) -> anyhow::Result<()> {
         }
     }
     brain_platform::fs::remove_any(&dirs.data.join(plugin::AGY_FOLDER))?;
-    callers::revoke_seat(dirs, &antigravity_config()?.display().to_string())?;
+    callers::revoke_seat(dirs, &antigravity_config()?)?;
     println!("Antigravity no longer runs brain.");
     Ok(())
 }
@@ -808,7 +854,7 @@ mod tests {
             r#""C:\old place\brain.exe" hook --door codex prompt"#,
             r"& C:\old\brain.exe hook --door codex prompt",
         ] {
-            assert!(is_brains(mine, &ours), "{mine}");
+            assert!(is_brains(mine, &ours, true), "{mine}");
         }
         for theirs in [
             r#"& "C:\tools\other.exe" hook --door codex prompt"#,
@@ -816,7 +862,7 @@ mod tests {
             r#"& "C:\b\brain.exe" hook --door codex prompt --verbose"#,
             r#"& "C:\b\brain.exe" hook prompt"#,
         ] {
-            assert!(!is_brains(theirs, &ours), "{theirs}");
+            assert!(!is_brains(theirs, &ours, true), "{theirs}");
         }
     }
 
@@ -827,19 +873,19 @@ mod tests {
         let start = hook_command("/opt/brain", "session-start", false, None);
         let (first, second) = (id('a'), id('b'));
         // An unpinned entry, then the same point pinned, then pinned to another.
-        let mut file = merge_codex_hooks(None, &start, &mine(None)).unwrap();
-        file = merge_codex_hooks(Some(&file), &start, &mine(Some(&first))).unwrap();
+        let mut file = merge_codex_hooks(None, &start, &mine(None), true).unwrap();
+        file = merge_codex_hooks(Some(&file), &start, &mine(Some(&first)), true).unwrap();
         // Two entries, session start and prompt: the pinned prompt took the unpinned one's place.
         assert_eq!(file.matches("hook --door codex").count(), 2, "{file}");
         assert!(
             !file.contains("codex prompt"),
             "the unpinned entry stayed: {file}"
         );
-        file = merge_codex_hooks(Some(&file), &start, &mine(Some(&second))).unwrap();
+        file = merge_codex_hooks(Some(&file), &start, &mine(Some(&second)), true).unwrap();
         assert!(file.contains(&second) && !file.contains(&first), "{file}");
         assert_eq!(file.matches("codex --caller").count(), 1, "{file}");
-        assert!(is_brains(&mine(Some(&first)), &mine(None)));
-        assert!(!is_brains(&mine(Some(&first)), &start));
+        assert!(is_brains(&mine(Some(&first)), &mine(None), true));
+        assert!(!is_brains(&mine(Some(&first)), &start, true));
     }
 
     #[test]
@@ -849,7 +895,7 @@ mod tests {
             {"hooks": [{"type": "command", "command": "& \"C:\\tools\\other.exe\" hook --door codex prompt"}]}]}}"#;
         let start = hook_command(r"C:\b\brain.exe", "session-start", true, None);
         let prompt = hook_command(r"C:\b\brain.exe", "prompt", true, None);
-        let merged = merge_codex_hooks(Some(old), &start, &prompt).unwrap();
+        let merged = merge_codex_hooks(Some(old), &start, &prompt, true).unwrap();
         assert!(!merged.contains("old place"), "{merged}");
         assert!(merged.contains("other.exe"), "{merged}");
         assert_eq!(
