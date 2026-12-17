@@ -5,11 +5,10 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::Context;
-use brain_note::Vault;
 use brain_platform::fs::Lock;
 use jiff::{SignedDuration, Timestamp};
 
-use crate::room;
+use crate::room::{self, Rooms};
 
 /// A reader's, author's or addressee's name as brain compares them: lowercased, without a
 /// leading "the", a trailing " lane", or anything a session adds after its name (a bracketed or
@@ -101,8 +100,8 @@ pub fn addressees(body: &str, me: &str) -> Vec<String> {
 /// How long since its last read a reader still counts as there.
 pub const LIVE: SignedDuration = SignedDuration::from_hours(2);
 
-/// One room a reader reads: its name as it read, and when it last read there, unknown for a
-/// reader on a brain that kept no stamp.
+/// One room a reader reads: the key its files go by (a room's name, or the path of a caller's
+/// shadow of it) and when it last read there, unknown for a reader on a brain that kept no stamp.
 #[derive(Debug)]
 pub struct Reading {
     pub room: String,
@@ -110,9 +109,15 @@ pub struct Reading {
     pub last: Option<Timestamp>,
 }
 
-/// Every room a reader named `name` (as `name` compares) reads, the most recently read first.
-pub fn readers(vault: &Vault, data: &Path, name: &str) -> anyhow::Result<Vec<Reading>> {
-    Ok(Readers::load(vault, data)?.of(data, name))
+/// The name of the room a reading's key is for, never the path of a shadow.
+pub fn logical(key: &str) -> &str {
+    key.rsplit('/').next().unwrap_or(key)
+}
+
+/// Every room a reader named `name` (as `name` compares) reads and the caller reaches, the most
+/// recently read first.
+pub fn readers(rooms: &Rooms, name: &str) -> anyhow::Result<Vec<Reading>> {
+    Ok(Readers::load(rooms)?.of(rooms.data, name))
 }
 
 /// Every reader's stamps and the rooms there are, read once, for whoever looks up many names: a
@@ -128,40 +133,50 @@ thread_local! {
     pub(crate) static STAMP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-impl Readers {
-    /// Stamps are found by one listing of the readers' folder.
-    pub fn load(vault: &Vault, data: &Path) -> anyhow::Result<Readers> {
-        let dir = data.join(room::READERS);
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(e) => e.collect::<Result<Vec<_>, _>>()?,
-            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
-        };
-        let mut stamps = Vec::new();
-        for e in entries {
-            if e.path().extension().is_none_or(|x| x != "read") {
-                continue;
-            }
-            #[cfg(test)]
-            STAMP_READS.with(|n| n.set(n.get() + 1));
-            // A stamp half written or damaged only loses this reader one room.
-            let Ok(text) = std::fs::read_to_string(e.path()) else {
-                continue;
-            };
-            let mut lines = text.lines();
-            let (Some(at), Some(room), Some(reader)) = (lines.next(), lines.next(), lines.next())
-            else {
-                continue;
-            };
-            if let Ok(at) = at.parse() {
-                stamps.push(Reading {
-                    room: room.to_string(),
-                    reader: reader.to_string(),
-                    last: Some(at),
-                });
-            }
+/// Every stamp a reader of any room has left, read by one listing of the readers' folder.
+fn stamps(data: &Path) -> anyhow::Result<Vec<Reading>> {
+    let dir = data.join(room::READERS);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(e) => e.collect::<Result<Vec<_>, _>>()?,
+        Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
+    };
+    let mut stamps = Vec::new();
+    for e in entries {
+        if e.path().extension().is_none_or(|x| x != "read") {
+            continue;
         }
-        let rooms = room::list(vault)?.into_iter().map(|r| r.name).collect();
+        #[cfg(test)]
+        STAMP_READS.with(|n| n.set(n.get() + 1));
+        // A stamp half written or damaged only loses this reader one room.
+        let Ok(text) = std::fs::read_to_string(e.path()) else {
+            continue;
+        };
+        let mut lines = text.lines();
+        let (Some(at), Some(room), Some(reader)) = (lines.next(), lines.next(), lines.next())
+        else {
+            continue;
+        };
+        if let Ok(at) = at.parse() {
+            stamps.push(Reading {
+                room: room.to_string(),
+                reader: reader.to_string(),
+                last: Some(at),
+            });
+        }
+    }
+    Ok(stamps)
+}
+
+impl Readers {
+    /// The stamps of the rooms the caller reaches: a room it is held out of, and a shadow another
+    /// kind of caller was given, are rooms it does not know of.
+    pub fn load(rooms: &Rooms) -> anyhow::Result<Readers> {
+        let stamps = stamps(rooms.data)?
+            .into_iter()
+            .filter(|r| rooms.place_of_key(&r.room).is_some())
+            .collect();
+        let rooms = room::list(rooms)?.into_iter().map(|r| r.key).collect();
         Ok(Readers { stamps, rooms })
     }
 
@@ -206,17 +221,17 @@ impl Readers {
 /// Drops the stamps last written before `before`, keeping each name's newest, so a name that
 /// stopped reading can still be told gone: stamps grow by one a room a session suffix reads, and
 /// every addressed post reads them all. Returns how many it dropped.
-pub fn prune(vault: &Vault, data: &Path, before: Timestamp) -> anyhow::Result<usize> {
-    let readers = Readers::load(vault, data)?;
+pub fn prune(data: &Path, before: Timestamp) -> anyhow::Result<usize> {
+    let stamps = stamps(data)?;
     let mut newest: std::collections::HashMap<String, Timestamp> = Default::default();
-    for r in &readers.stamps {
+    for r in &stamps {
         let at = newest
             .entry(self::name(&r.reader))
             .or_insert(Timestamp::MIN);
         *at = (*at).max(r.last.unwrap_or(Timestamp::MIN));
     }
     let mut dropped = 0;
-    for r in &readers.stamps {
+    for r in &stamps {
         let last = r.last.unwrap_or(Timestamp::MIN);
         if last >= before || newest.get(&self::name(&r.reader)) == Some(&last) {
             continue;
@@ -262,6 +277,7 @@ pub fn reads(readings: &[Reading], room: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brain_note::Vault;
     use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
 
     #[test]
@@ -350,8 +366,7 @@ mod tests {
 
     fn read(vault: &Vault, data: &Path, room: &str, reader: &str, at: &str) {
         crate::room::read_new(
-            vault,
-            data,
+            &Rooms::person(vault, data),
             room,
             reader,
             ts(at),
@@ -386,7 +401,7 @@ mod tests {
             "other",
             "2026-12-06T05:52:36Z",
         );
-        let found = readers(&vault, data.path(), "bo").unwrap();
+        let found = readers(&Rooms::person(&vault, data.path()), "bo").unwrap();
         let got: Vec<(&str, &str, Option<Timestamp>)> = found
             .iter()
             .map(|r| (r.room.as_str(), r.reader.as_str(), r.last))
@@ -420,18 +435,12 @@ mod tests {
         }
         let now = ts("2026-12-06T04:30:00Z");
         assert_eq!(
-            prune(
-                &vault,
-                data.path(),
-                now - SignedDuration::from_hours(7 * 24)
-            )
-            .unwrap(),
+            prune(data.path(), now - SignedDuration::from_hours(7 * 24)).unwrap(),
             10
         );
         STAMP_READS.with(|n| n.set(0));
         room::post(
-            &vault,
-            data.path(),
+            &Rooms::person(&vault, data.path()),
             "inbox",
             "cy",
             "",
@@ -445,13 +454,42 @@ mod tests {
     }
 
     #[test]
+    fn a_prune_drops_the_old_stamp_of_a_shadow_the_asker_does_not_reach() {
+        let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let vault = Vault::open(dir.path()).unwrap();
+        let shadow = ".held/0011223344556677/matter-x";
+        let rel = room::reader_file(shadow, "bo [c4e2a9]", "read");
+        let path = data.path().join(&rel);
+        write_atomic(
+            data.path(),
+            &rel,
+            format!("2026-11-22T04:00:00Z\n{shadow}\nbo [c4e2a9]\n").as_bytes(),
+            Privacy::Normal,
+        )
+        .unwrap();
+        read(
+            &vault,
+            data.path(),
+            "lane-bo",
+            "bo [d00d00]",
+            "2026-12-06T04:00:00Z",
+        );
+        let week = SignedDuration::from_hours(7 * 24);
+        assert_eq!(
+            prune(data.path(), ts("2026-12-06T04:30:00Z") - week).unwrap(),
+            1
+        );
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn a_room_whose_stamp_was_pruned_is_no_longer_read() {
         let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let vault = Vault::open(dir.path()).unwrap();
         for room in ["lane-ana", "lane-bo"] {
             crate::room::write(
                 &vault,
-                room,
+                &crate::room::Place::real(room),
                 "x",
                 ts("2026-11-06T04:00:00Z"),
                 "up",
@@ -476,10 +514,10 @@ mod tests {
         );
         let week = SignedDuration::from_hours(7 * 24);
         assert_eq!(
-            prune(&vault, data.path(), ts("2026-12-06T04:30:00Z") - week).unwrap(),
+            prune(data.path(), ts("2026-12-06T04:30:00Z") - week).unwrap(),
             1
         );
-        let rooms: Vec<String> = readers(&vault, data.path(), "ana")
+        let rooms: Vec<String> = readers(&Rooms::person(&vault, data.path()), "ana")
             .unwrap()
             .into_iter()
             .map(|r| r.room)
@@ -511,7 +549,7 @@ mod tests {
         let _reading = Lock::acquire(&lock).unwrap();
         let week = SignedDuration::from_hours(7 * 24);
         assert_eq!(
-            prune(&vault, data.path(), ts("2026-12-06T04:30:00Z") - week).unwrap(),
+            prune(data.path(), ts("2026-12-06T04:30:00Z") - week).unwrap(),
             0
         );
         assert!(
@@ -527,7 +565,7 @@ mod tests {
         let vault = Vault::open(dir.path()).unwrap();
         crate::room::write(
             &vault,
-            "lane-bo",
+            &crate::room::Place::real("lane-bo"),
             "x",
             ts("2026-12-06T03:52:36Z"),
             "hi",
@@ -543,11 +581,15 @@ mod tests {
             Privacy::Private,
         )
         .unwrap();
-        let found = readers(&vault, data.path(), "bo").unwrap();
+        let found = readers(&Rooms::person(&vault, data.path()), "bo").unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].room.as_str(), found[0].last), ("lane-bo", None));
         assert_eq!(last_read(&found), None);
-        assert!(readers(&vault, data.path(), "nobody").unwrap().is_empty());
+        assert!(
+            readers(&Rooms::person(&vault, data.path()), "nobody")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -557,7 +599,7 @@ mod tests {
         for room in ["a-room", "b-room"] {
             crate::room::write(
                 &vault,
-                room,
+                &crate::room::Place::real(room),
                 "x",
                 ts("2026-12-06T03:52:36Z"),
                 "hi",
@@ -576,7 +618,7 @@ mod tests {
             )
             .unwrap();
         }
-        let rooms: Vec<String> = readers(&vault, data.path(), "bo")
+        let rooms: Vec<String> = readers(&Rooms::person(&vault, data.path()), "bo")
             .unwrap()
             .into_iter()
             .map(|r| r.room)
@@ -615,7 +657,7 @@ mod tests {
             Privacy::Private,
         )
         .unwrap();
-        let found = readers(&vault, data.path(), "bo").unwrap();
+        let found = readers(&Rooms::person(&vault, data.path()), "bo").unwrap();
         let rooms: Vec<&str> = found.iter().map(|r| r.room.as_str()).collect();
         assert_eq!(rooms, ["other"]);
     }

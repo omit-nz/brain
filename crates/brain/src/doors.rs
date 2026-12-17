@@ -48,6 +48,7 @@ const CLI_VIEW: &str = "cli::reader -> Index::as_caller: every read goes through
 const PATH: &str = "callers::Sight: the index's may_see_path for the path it reads";
 const ROW: &str = "activity rows record the asker; readable() and counts for anyone but the person";
 const ROOMS: &str = "task 6: the room resolver and its shadow";
+const ROOM: &str = "room::Rooms::place: the real room only for a caller that meets its floor, else the caller's own shadow";
 const CORRECT: &str = "task 8: a commercial caller's correction is stamped with its tier";
 const SESSIONS: &str = "task 7: sessions follow the floor of their root and folder";
 
@@ -57,8 +58,8 @@ pub const DOORS: &[Door] = &[
     partly(
         Tool,
         "search_my_brain",
-        VIEW,
-        "task 7: past sessions (an_exchange_under_a_floored_root_is_not_returned_or_counted_for_a_consumer...); task 6: posts from rooms (a_search_finds_a_floored_rooms_post_only_for_a_caller_that_meets_the_floor)",
+        "Call::index_of -> Index::as_caller: every read goes through visible_notes; a room's posts are notes under rooms/<name>, held to its floor",
+        "task 7: past sessions (an_exchange_under_a_floored_root_is_not_returned_or_counted_for_a_consumer...)",
     ),
     door(
         Tool,
@@ -95,12 +96,12 @@ pub const DOORS: &[Door] = &[
     door(Tool, "setup", "shows no vault text"),
     door(Tool, "clients", "[floors] clients, judged by Asker::meets"),
     door(Tool, "hours", "[floors] hours, judged by Asker::meets"),
-    partly(Tool, "room_post", "none yet", ROOMS),
-    partly(Tool, "room_new", "none yet", ROOMS),
+    door(Tool, "room_post", ROOM),
+    door(Tool, "room_new", ROOM),
     partly(Tool, "room_join", "none yet", ROOMS),
     partly(Tool, "room_leave", "none yet", ROOMS),
-    partly(Tool, "room_read", "none yet", ROOMS),
-    partly(Tool, "room_list", "none yet", ROOMS),
+    door(Tool, "room_read", ROOM),
+    door(Tool, "room_list", ROOM),
     door(Command, "search", CLI_VIEW),
     door(Command, "due", CLI_VIEW),
     partly(Command, "correct", CLI_VIEW, CORRECT),
@@ -155,11 +156,10 @@ pub const DOORS: &[Door] = &[
         "post-write",
         "callers::Sight: a note is quoted back only to a caller that may read it",
     ),
-    partly(
+    door(
         Hook,
         "stop",
-        "post-write findings are held to Sight",
-        "task 6: a post in a room the session follows",
+        "post-write findings are held to Sight; hook::rooms_for reads only the follows its own caller joined, through room::Rooms",
     ),
 ];
 

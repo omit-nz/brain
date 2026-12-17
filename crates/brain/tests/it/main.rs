@@ -16,12 +16,12 @@ mod due;
 mod extension;
 mod follow;
 mod gaps;
-mod hook;
+pub(crate) mod hook;
 mod hours;
 mod hours_bridge;
 mod import;
 mod infer_host;
-mod listen;
+pub(crate) mod listen;
 mod mcp;
 #[cfg(unix)]
 mod meetings;
@@ -33,6 +33,8 @@ mod post_write;
 mod provider_import;
 mod record;
 mod room;
+#[cfg(unix)]
+mod room_floor;
 mod room_watch;
 mod service;
 mod sessions;

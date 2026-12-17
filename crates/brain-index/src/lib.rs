@@ -38,7 +38,7 @@ use std::time::Duration;
 use brain_note::Kind;
 use rusqlite::{Connection, OptionalExtension};
 
-pub use caller_view::Asker;
+pub use caller_view::{Asker, floor_among};
 pub use embed::{Embedded, HashEmbedder, TokenCount};
 pub use reindex::Reindexed;
 pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, Scores, answers, is_gap};

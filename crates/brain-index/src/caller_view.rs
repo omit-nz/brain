@@ -59,6 +59,22 @@ impl Asker {
     }
 }
 
+/// The floor `floors` put on `rel`: the strictest of every folder it is in, the open floor where
+/// there is none. For a reader that asks about many paths of one set of floors.
+pub fn floor_among(floors: &[crate::floors::InForce], rel: &str) -> Floor {
+    let Some(path) = normalise(Path::new(rel)) else {
+        return Floor::owner_only();
+    };
+    let mut floor = Floor::open();
+    for f in floors {
+        let folder = normalise(Path::new(&f.folder)).unwrap_or_default();
+        if within(&path, &folder) {
+            floor = strictest(&floor, &f.floor);
+        }
+    }
+    floor
+}
+
 /// What the registered scalars judge by, replaced whole by `as_caller`.
 #[derive(Default)]
 pub(crate) struct Hidden {
@@ -162,17 +178,7 @@ impl Index {
     /// The floor in force at `rel`: the strictest of every folder's floor it is in, the open
     /// floor where there is none.
     pub fn floor_of(&self, rel: &str) -> anyhow::Result<Floor> {
-        let Some(path) = normalise(Path::new(rel)) else {
-            return Ok(Floor::owner_only());
-        };
-        let mut floor = Floor::open();
-        for f in self.floors_in_force()? {
-            let folder = normalise(Path::new(&f.folder)).unwrap_or_default();
-            if within(&path, &folder) {
-                floor = strictest(&floor, &f.floor);
-            }
-        }
-        Ok(floor)
+        Ok(floor_among(&self.floors_in_force()?, rel))
     }
 
     /// From now on this index answers as `caller`: `None` is a caller brain cannot place, which

@@ -34,6 +34,11 @@ pub(crate) enum Follow {
         #[serde(rename = "as")]
         reader: String,
         named: bool,
+        /// The id of the caller that joined, none for a caller brain could not place. Only that
+        /// caller's hooks and listener hear it, so a session that supplies another's id gains
+        /// nothing for the follow it writes there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller: Option<String>,
     },
 }
 
@@ -47,6 +52,12 @@ impl Follow {
             },
         ) = (self, other);
         room == r && reader == n
+    }
+
+    /// The caller that joined: a null safe match, so none matches only none.
+    pub(crate) fn is_of(&self, who: Option<&str>) -> bool {
+        let Follow::Room { caller, .. } = self;
+        caller.as_deref() == who
     }
 }
 
@@ -197,16 +208,24 @@ fn change(data: &Path, session: &str, edit: impl FnOnce(&mut Vec<Follow>)) -> an
     Ok(())
 }
 
-/// Follows `f`, in place of any follow of the same room under the same name.
+/// Follows `f`, in place of any follow of the same room under the same name by the same caller.
 pub(crate) fn add(data: &Path, session: &str, f: Follow) -> anyhow::Result<()> {
     change(data, session, |all| {
-        all.retain(|g| !g.same_room(&f));
+        let Follow::Room { caller, .. } = &f;
+        all.retain(|g| !(g.same_room(&f) && g.is_of(caller.as_deref())));
         all.push(f);
     })
 }
 
-/// Stops following `room` under `reader`, and says whether it was followed.
-pub(crate) fn remove(data: &Path, session: &str, room: &str, reader: &str) -> anyhow::Result<bool> {
+/// Stops `caller` following `room` under `reader`, and says whether it was followed. A follow of
+/// another caller, in a session this one names, is not this one's to stop, and is not told of.
+pub(crate) fn remove(
+    data: &Path,
+    session: &str,
+    room: &str,
+    reader: &str,
+    caller: Option<&str>,
+) -> anyhow::Result<bool> {
     // A session that follows nothing has no file to change, and a name that is no session's must
     // not make one.
     if !data.join(follows_file(session)).is_file() {
@@ -215,11 +234,12 @@ pub(crate) fn remove(data: &Path, session: &str, room: &str, reader: &str) -> an
     let mut was = false;
     change(data, session, |all| {
         let before = all.len();
-        all.retain(
-            |Follow::Room {
-                 room: r, reader: n, ..
-             }| !(r == room && n == reader),
-        );
+        all.retain(|f| {
+            let Follow::Room {
+                room: r, reader: n, ..
+            } = f;
+            !(r == room && n == reader && f.is_of(caller))
+        });
         was = all.len() != before;
     })?;
     Ok(was)
@@ -304,15 +324,19 @@ pub fn listen(
         .join(follows_file(&session).file_name().expect("a file name"));
     let mark = mark(&session);
     let mut broken = false;
+    // Only what this listener's own caller joined: a follow written under another's id is not
+    // heard here.
     let mut follows = || match parse(data, &session) {
         Some(all) => {
             broken = false;
             all.into_iter()
+                .filter(|f| f.is_of(caller.filter(|id| !id.is_empty())))
                 .map(
                     |Follow::Room {
                          room,
                          reader,
                          named,
+                         ..
                      }| room_watch::Follow {
                         room,
                         reader,
@@ -333,10 +357,13 @@ pub fn listen(
             Vec::new()
         }
     };
+    // Asked again at every wake, so a revoke holds on the next one.
+    let mut who = || crate::callers::resolve(data, caller, false);
     room_watch::hear(
         &vault,
         data,
         &mut follows,
+        &mut who,
         Some(&also),
         Lost::Skip,
         false,
@@ -428,5 +455,47 @@ mod tests {
         assert!(data.join(staged).exists());
         sweep(data, now + LEFT_FOR + HOUR);
         assert!(!data.join(staged).exists() && !data.join(live_file("s1")).exists());
+    }
+
+    fn room(caller: Option<&str>) -> Follow {
+        Follow::Room {
+            room: "matter-x".into(),
+            reader: "ana".into(),
+            named: false,
+            caller: caller.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn a_follow_is_heard_by_the_caller_that_joined_and_by_none_when_none_joined() {
+        assert!(room(Some("c1")).is_of(Some("c1")));
+        assert!(!room(Some("c1")).is_of(Some("c2")));
+        assert!(!room(Some("c1")).is_of(None));
+        assert!(!room(None).is_of(Some("c1")));
+        assert!(room(None).is_of(None));
+    }
+
+    #[test]
+    fn two_callers_following_one_room_under_one_name_keep_a_follow_each() {
+        let data = tempfile::tempdir().unwrap();
+        let data = data.path();
+        add(data, "s1", room(Some("c1"))).unwrap();
+        add(data, "s1", room(Some("c2"))).unwrap();
+        add(data, "s1", room(Some("c2"))).unwrap();
+        assert_eq!(read(data, "s1"), [room(Some("c1")), room(Some("c2"))]);
+    }
+
+    #[test]
+    fn a_caller_stops_only_its_own_follow_and_is_told_of_none_other() {
+        let data = tempfile::tempdir().unwrap();
+        let data = data.path();
+        add(data, "s1", room(Some("c1"))).unwrap();
+        add(data, "s1", room(None)).unwrap();
+        assert!(!remove(data, "s1", "matter-x", "ana", Some("c2")).unwrap());
+        assert_eq!(read(data, "s1").len(), 2);
+        assert!(remove(data, "s1", "matter-x", "ana", Some("c1")).unwrap());
+        assert_eq!(read(data, "s1"), [room(None)]);
+        assert!(!remove(data, "s1", "matter-x", "ana", Some("c1")).unwrap());
+        assert!(remove(data, "s1", "matter-x", "ana", None).unwrap());
     }
 }

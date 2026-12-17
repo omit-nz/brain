@@ -10,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use brain_index::Asker;
 use brain_note::Vault;
 use brain_platform::clock::Clock;
 use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
@@ -18,7 +19,7 @@ use notify::{EventKindMask, RecursiveMode, Watcher};
 use crate::daemon::test_ms;
 use crate::held_watch::Held;
 use crate::mcp::fence_post;
-use crate::room::{self, Post};
+use crate::room::{self, Place, Post, Rooms};
 use crate::slips;
 
 /// How long a watch sleeps with no event before it reads the room again.
@@ -83,7 +84,7 @@ pub(crate) fn keep(p: &Post, reader: &str, named: bool) -> bool {
 /// with no time, or one dated ahead, has nothing to wait for.
 fn settled(vault: &Vault, p: &Post) -> bool {
     p.read.is_ok()
-        || fs::metadata(vault.root.join(&p.rel))
+        || fs::metadata(vault.root.join(&p.at))
             .and_then(|m| m.modified())
             .map_or(true, |t| t.elapsed().map_or(true, |age| age >= SETTLE))
 }
@@ -139,15 +140,18 @@ pub(crate) enum Dispatch {
     },
 }
 
-/// The positions in `follows` of each room's follows, by room name in lower case, as a room's
-/// folder is matched without regard to case.
-pub(crate) fn index_follows(follows: &[Follow]) -> HashMap<String, Vec<usize>> {
+/// The positions in `follows` of each room's follows, by the key of the room the caller reaches
+/// (`Place::key`) in lower case, as a room's folder is matched without regard to case. A follow
+/// whose room is not reached has no place and is read by no one.
+pub(crate) fn index_follows(places: &[Option<Place>]) -> HashMap<String, Vec<usize>> {
     let mut by_room: HashMap<String, Vec<usize>> = HashMap::new();
-    for (i, f) in follows.iter().enumerate() {
-        by_room
-            .entry(f.room.to_ascii_lowercase())
-            .or_default()
-            .push(i);
+    for (i, place) in places.iter().enumerate() {
+        if let Some(place) = place {
+            by_room
+                .entry(place.key().to_ascii_lowercase())
+                .or_default()
+                .push(i);
+        }
     }
     by_room
 }
@@ -198,23 +202,34 @@ pub(crate) fn classify_event(
         if rel.as_os_str().is_empty() {
             return Dispatch::RescanAll;
         }
-        let mut parts = rel.components();
-        let Some(Component::Normal(first)) = parts.next() else {
-            continue;
-        };
-        let room = first.to_string_lossy().to_ascii_lowercase();
-        let mut rest = parts.peekable();
-        if rest
-            .clone()
-            .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
-        {
+        if !matches!(rel.components().next(), Some(Component::Normal(_))) {
             continue;
         }
-        if by_room.contains_key(&room) {
-            if rest.peek().is_none() {
-                dir_changed.insert(room.clone());
+        let parts: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+            .collect();
+        // A caller's shadow of a room is `.held/<digest>/<name>`: those three are its key.
+        let depth = if parts[0] == room::HELD { 3 } else { 1 };
+        if parts.len() < depth {
+            // A folder above shadows changing changes each shadow below it.
+            let above = format!("{}/", parts.join("/"));
+            for key in by_room.keys().filter(|k| k.starts_with(&above)) {
+                matched.insert(key.clone());
+                dir_changed.insert(key.clone());
             }
-            matched.insert(room);
+            continue;
+        }
+        let (key, rest) = parts.split_at(depth);
+        if rest.iter().any(|c| c.starts_with('.')) {
+            continue;
+        }
+        let key = key.join("/");
+        if by_room.contains_key(&key) {
+            if rest.is_empty() {
+                dir_changed.insert(key.clone());
+            }
+            matched.insert(key);
         }
     }
     if matched.is_empty() {
@@ -375,29 +390,35 @@ pub struct Watching<'a> {
 /// room's folder, until the reader goes, a newer watch under the same name takes over, or, with
 /// `once`, a line was written. A post is marked seen only once its line is written, or it is one
 /// to ignore, and the lines are written outside the reader's lock, so a reader that stops
-/// draining holds up no newer watch under its name.
+/// draining holds up no newer watch under its name. `who` is asked who is watching before each
+/// read, so a caller revoked or a floor made stricter holds from the next wake.
 pub fn watch(
     vault: &Vault,
     data: &Path,
     w: &Watching,
+    who: &mut dyn FnMut() -> Asker,
     clock: &dyn Clock,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
     room::check_name(w.reader)?;
+    let first = who();
+    let rooms = Rooms::new(vault, data, &first);
     // Every room is checked before any is taken.
+    let mut places = Vec::new();
     for name in w.rooms {
-        room::check_room(name)?;
-        refuse_links(vault, name)?;
+        let place = rooms.place(name)?;
+        place.refuse_links(vault)?;
+        places.push(place);
     }
     // The newest watch under a name wins: each read and each line first checks the mark is still
     // its own.
     let mark = (!w.peek).then(|| uuid::Uuid::now_v7().to_string());
     if let Some(mark) = &mark {
         create_dir_private(data)?;
-        for name in w.rooms {
+        for place in &places {
             write_atomic(
                 data,
-                &room::reader_file(name, w.reader, "watch"),
+                &room::reader_file(&place.key(), w.reader, "watch"),
                 mark.as_bytes(),
                 Privacy::Private,
             )?;
@@ -417,6 +438,7 @@ pub fn watch(
         vault,
         data,
         &mut || follows.clone(),
+        who,
         None,
         Lost::Stop,
         w.once,
@@ -439,6 +461,7 @@ pub(crate) fn hear(
     vault: &Vault,
     data: &Path,
     follows: &mut dyn FnMut() -> Vec<Follow>,
+    who: &mut dyn FnMut() -> Asker,
     also: Option<&Path>,
     lost: Lost,
     once: bool,
@@ -520,9 +543,7 @@ pub(crate) fn hear(
      -> anyhow::Result<Vec<Follow>> {
         let mut kept = Vec::new();
         for f in follows() {
-            let fine = room::check_room(&f.room)
-                .and_then(|()| room::check_name(&f.reader))
-                .and_then(|()| refuse_links(vault, &f.room));
+            let fine = room::check_room(&f.room).and_then(|()| room::check_name(&f.reader));
             match fine {
                 Ok(()) => kept.push(f),
                 Err(e) => cannot(said, &f, e)?,
@@ -534,7 +555,10 @@ pub(crate) fn hear(
     let mut rearm = true;
     // The first pass reads every follow, and stamps each as none has been stamped, before `ready` is said.
     let mut pending = Pending::All;
-    let mut by_room: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut by_room: HashMap<String, Vec<usize>>;
+    // The room each follow was last reached at, so a watch that is held out of a room it was in
+    // takes its mark again where it now reads, and says so.
+    let mut reached: HashMap<(String, String), String> = HashMap::new();
     let mut last_stamp: HashMap<(String, String), Instant> = HashMap::new();
     // The rooms, by lower case name, with a post left for the rest of its write, and when they are
     // read again: once it has had time to settle rather than at the next re-read.
@@ -558,16 +582,40 @@ pub(crate) fn hear(
     loop {
         if reload {
             current = load(&mut said)?;
-            by_room = index_follows(&current);
             last_stamp.retain(|(room, reader), _| {
                 current
                     .iter()
                     .any(|f| &f.room == room && &f.reader == reader)
             });
-            dir_due.retain(|room, _| by_room.contains_key(room));
-            unsettled_rooms.retain(|room| by_room.contains_key(room));
             reload = false;
         }
+        // Who is watching and which rooms that is let into are asked at every wake, not once at
+        // the start: a caller revoked, or a floor made stricter, holds from this read on.
+        let asker = who();
+        let rooms_now = Rooms::new(vault, data, &asker);
+        let places: Vec<Option<Place>> = current
+            .iter()
+            .map(|f| {
+                let place = rooms_now.place(&f.room).and_then(|p| {
+                    p.refuse_links(vault)?;
+                    Ok(p)
+                });
+                match place {
+                    Ok(p) => Some(p),
+                    // A room that cannot be placed is not read this wake, and is placed again at
+                    // the next.
+                    Err(e) => {
+                        if said.insert((f.room.clone(), f.reader.clone(), "bad")) {
+                            let _ = writeln!(io::stderr(), "not hearing {}: {e:#}", f.room);
+                        }
+                        None
+                    }
+                }
+            })
+            .collect();
+        by_room = index_follows(&places);
+        dir_due.retain(|room, _| by_room.contains_key(room));
+        unsettled_rooms.retain(|room| by_room.contains_key(room));
         if rearm {
             std::thread::sleep(rearm_wait(armed, Instant::now(), errored));
             arm(&mut watcher);
@@ -575,18 +623,23 @@ pub(crate) fn hear(
             errored = false;
             rearm = false;
         }
-        let indices = to_read(
+        let indices: Vec<usize> = to_read(
             std::mem::replace(&mut pending, Pending::Rooms(BTreeSet::new())),
             &by_room,
             current.len(),
-        );
+        )
+        .into_iter()
+        .filter(|i| places[*i].is_some())
+        .collect();
         // Follows whose first read is still to come on this pass.
         let mut to_read = indices.len();
         let mut scanned_rooms: BTreeSet<String> = BTreeSet::new();
         let mut still_unsettled: BTreeSet<String> = BTreeSet::new();
         for idx in indices {
             let f = &current[idx];
-            scanned_rooms.insert(f.room.to_ascii_lowercase());
+            let Some(place) = &places[idx] else { continue };
+            let held_key = place.key().to_ascii_lowercase();
+            scanned_rooms.insert(held_key.clone());
             // Set when a post was left for the rest of its write.
             let unsettled = Cell::new(false);
             let key = (f.room.clone(), f.reader.clone());
@@ -594,7 +647,23 @@ pub(crate) fn hear(
             let mut want_stamp = f.mark.is_some()
                 && should_stamp(last_stamp.get(&key).copied(), Instant::now(), reread);
             let mut first = true;
-            let marked = room::reader_file(&f.room, &f.reader, "watch");
+            let marked = room::reader_file(&place.key(), &f.reader, "watch");
+            // A follow reached elsewhere than it was takes its mark where it reads now, since the
+            // mark it wrote is for a room it no longer reaches.
+            if let Some(mark) = &f.mark
+                && reached
+                    .insert(key.clone(), place.key())
+                    .is_some_and(|was| was != place.key())
+            {
+                let claimed = write_atomic(data, &marked, mark.as_bytes(), Privacy::Private);
+                if claimed.is_ok() {
+                    let _ = writeln!(
+                        io::stderr(),
+                        "{} is not open to this reader any more; hearing what it holds now",
+                        f.room
+                    );
+                }
+            }
             let ours = || {
                 f.mark.as_ref().is_none_or(|mark| {
                     fs::read(data.join(&marked)).ok().as_deref() == Some(mark.as_bytes())
@@ -645,8 +714,7 @@ pub(crate) fn hear(
                 };
                 let read = match f.mark {
                     Some(_) => room::read_new_stamped(
-                        vault,
-                        data,
+                        &rooms_now,
                         &f.room,
                         &f.reader,
                         clock.now(),
@@ -655,11 +723,10 @@ pub(crate) fn hear(
                         |page| (lines(page), 0),
                     ),
                     None => room::peek_new(
-                        vault,
-                        data,
+                        &rooms_now,
                         &f.room,
                         &f.reader,
-                        |file| peeked.contains(&room::folder(&f.room).join(file)),
+                        |file| peeked.contains(&place.dir().join(file)),
                         wanted,
                     )
                     .map(|page| lines(&page)),
@@ -721,9 +788,9 @@ pub(crate) fn hear(
                 let marked = if f.mark.is_some() {
                     slips::keep_asked(data, asked.into_iter());
                     let files: Vec<_> = written.iter().collect();
-                    room::mark_seen(vault, data, &f.room, &f.reader, &files)
+                    room::mark_seen(&rooms_now, &f.room, &f.reader, &files)
                 } else {
-                    let folder = room::folder(&f.room);
+                    let folder = place.dir();
                     peeked.extend(written.iter().map(|file| folder.join(file)));
                     Ok(())
                 };
@@ -748,7 +815,7 @@ pub(crate) fn hear(
                 }
             }
             if unsettled.get() {
-                still_unsettled.insert(f.room.to_ascii_lowercase());
+                still_unsettled.insert(held_key);
             }
         }
         // With nothing to follow, or a follow passed over before its read, there was no last read
@@ -892,12 +959,6 @@ fn new_watcher(
     )
 }
 
-/// Refuses a room reached through a link, or whose rooms folder is one.
-pub(crate) fn refuse_links(vault: &Vault, name: &str) -> anyhow::Result<()> {
-    room::refuse_link(vault, Path::new(room::ROOMS))?;
-    room::refuse_link(vault, &room::folder(name))
-}
-
 /// The most bytes of room posts a hook hands a session at once.
 pub(crate) const HOOK_ROOM_BYTES: usize = 8_000;
 
@@ -917,25 +978,30 @@ pub(crate) struct Heard {
 /// written only when the last one is `STAMP_EVERY` old, which keeps a step that follows rooms
 /// from writing to disk at every step.
 pub(crate) fn poll_follows(
-    vault: &Vault,
-    data: &Path,
+    rooms: &Rooms,
     clock: &dyn Clock,
     follows: &[crate::push::Follow],
     holder: &str,
     max_bytes: usize,
 ) -> (Vec<String>, Vec<Heard>) {
+    let (vault, data) = (rooms.vault, rooms.data);
     let (mut said, mut heard, mut bytes) = (Vec::new(), Vec::new(), 0);
     for crate::push::Follow::Room {
         room: name,
         reader,
         named,
+        ..
     } in follows
     {
-        let ours = fs::read(data.join(room::reader_file(name, reader, "watch"))).ok();
+        // A room the caller is held out of is read where it is its own, never the real one.
+        let Ok(place) = rooms.place(name) else {
+            continue;
+        };
+        let ours = fs::read(data.join(room::reader_file(&place.key(), reader, "watch"))).ok();
         if ours.as_deref() != Some(holder.as_bytes()) {
             continue;
         }
-        let stamp = fs::metadata(data.join(room::reader_file(name, reader, "read")))
+        let stamp = fs::metadata(data.join(room::reader_file(&place.key(), reader, "read")))
             .and_then(|m| m.modified())
             .ok()
             .and_then(|at| {
@@ -965,7 +1031,7 @@ pub(crate) fn poll_follows(
             (posts, page.more)
         };
         let mut read =
-            room::read_new_stamped(vault, data, name, reader, clock.now(), stamp, wanted, |p| {
+            room::read_new_stamped(rooms, name, reader, clock.now(), stamp, wanted, |p| {
                 (page(p), 0)
             });
         loop {
@@ -988,7 +1054,7 @@ pub(crate) fn poll_follows(
             }
             // More than a page of posts: the rest are peeked at, apart from those taken so far.
             let taken: std::collections::HashSet<_> = now.files.iter().cloned().collect();
-            read = room::peek_new(vault, data, name, reader, |f| taken.contains(f), wanted)
+            read = room::peek_new(rooms, name, reader, |f| taken.contains(f), wanted)
                 .map(|p| page(&p));
         }
         heard.push(now);
@@ -997,12 +1063,12 @@ pub(crate) fn poll_follows(
 }
 
 /// Marks what `poll_follows` gave as seen, now that its lines are out.
-pub(crate) fn commit_marks(vault: &Vault, data: &Path, heard: Vec<Heard>) {
+pub(crate) fn commit_marks(rooms: &Rooms, heard: Vec<Heard>) {
     for h in heard {
-        slips::keep_asked(data, h.asked.into_iter());
+        slips::keep_asked(rooms.data, h.asked.into_iter());
         let files: Vec<_> = h.files.iter().collect();
         // A mark that cannot be written only has its posts said again.
-        let _ = room::mark_seen(vault, data, &h.room, &h.reader, &files);
+        let _ = room::mark_seen(rooms, &h.room, &h.reader, &files);
     }
 }
 
@@ -1084,7 +1150,15 @@ mod tests {
             ignore: &[],
             kinds: &[],
         };
-        watch(vault, data, &watching, &SystemClock, &mut OneLine(false)).unwrap();
+        watch(
+            vault,
+            data,
+            &watching,
+            &mut || Asker::Person,
+            &SystemClock,
+            &mut OneLine(false),
+        )
+        .unwrap();
     }
 
     /// An ask a watch could not write was not shown, and is still to be raised.
@@ -1095,7 +1169,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         for (s, t) in [(0, "For ana: one"), (1, "For ana: two")] {
             let at = jiff::Timestamp::from_second(1_800_000_000 + s).unwrap();
-            room::write(&vault, "r", "w", at, t, None, &[]).unwrap();
+            room::write(&vault, &Place::real("r"), "w", at, t, None, &[]).unwrap();
         }
         crate::usage::make(data.path());
         watch_one_line(&vault, data.path(), "ana");
@@ -1110,12 +1184,11 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         for (s, t) in [(0, "one"), (1, "two"), (2, "three")] {
             let at = jiff::Timestamp::from_second(1_800_000_000 + s).unwrap();
-            room::write(&vault, "r", "w", at, t, None, &[]).unwrap();
+            room::write(&vault, &Place::real("r"), "w", at, t, None, &[]).unwrap();
         }
         watch_one_line(&vault, data.path(), "me");
         let left = room::read_new(
-            &vault,
-            data.path(),
+            &Rooms::person(&vault, data.path()),
             "r",
             "me",
             SystemClock.now(),
@@ -1133,6 +1206,12 @@ mod tests {
         assert_eq!(left, ["two", "three"]);
     }
 
+    /// The follows indexed as a watch of the real rooms does.
+    fn by_room_of(follows: &[Follow]) -> HashMap<String, Vec<usize>> {
+        let places: Vec<_> = follows.iter().map(|f| Some(Place::real(&f.room))).collect();
+        index_follows(&places)
+    }
+
     fn follow_for(room: &str, reader: &str) -> Follow {
         Follow {
             room: room.to_string(),
@@ -1148,6 +1227,85 @@ mod tests {
             ev.paths.push(p.to_path_buf());
         }
         ev
+    }
+
+    /// The follows of a watch held out of `room`, as the caller whose shadow is `digest`.
+    fn shadow_index(room: &str, digest: &str) -> HashMap<String, Vec<usize>> {
+        HashMap::from([(format!(".held/{digest}/{room}"), vec![0])])
+    }
+
+    #[test]
+    fn classify_event_maps_the_shadow_prefix_so_a_shadow_watch_is_not_left_to_the_60s_reread() {
+        let rooms = Path::new("/vault/rooms");
+        let by_room = shadow_index("matter-x", "ab12cd34ef56ab12");
+        let key = ".held/ab12cd34ef56ab12/matter-x".to_string();
+        let create = |path: &str| {
+            event_with(
+                notify::EventKind::Create(notify::event::CreateKind::File),
+                &[Path::new(path)],
+            )
+        };
+        // A post in the shadow wakes the watch that follows it.
+        assert_eq!(
+            classify_event(
+                &create("/vault/rooms/.held/ab12cd34ef56ab12/matter-x/20261211T000000Z-hi.md"),
+                rooms,
+                None,
+                &by_room
+            ),
+            Dispatch::Rooms {
+                rooms: BTreeSet::from([key.clone()]),
+                dir_changed: BTreeSet::new(),
+            }
+        );
+        // The shadow's own folder made is the room's folder changing.
+        let folder = event_with(
+            notify::EventKind::Create(notify::event::CreateKind::Folder),
+            &[Path::new("/vault/rooms/.held/ab12cd34ef56ab12/matter-x")],
+        );
+        assert_eq!(
+            classify_event(&folder, rooms, None, &by_room),
+            Dispatch::Rooms {
+                rooms: BTreeSet::from([key.clone()]),
+                dir_changed: BTreeSet::from([key.clone()]),
+            }
+        );
+        // So are the folders above it, which are made before it is.
+        for above in ["/vault/rooms/.held", "/vault/rooms/.held/ab12cd34ef56ab12"] {
+            let made = event_with(
+                notify::EventKind::Create(notify::event::CreateKind::Folder),
+                &[Path::new(above)],
+            );
+            assert_eq!(
+                classify_event(&made, rooms, None, &by_room),
+                Dispatch::Rooms {
+                    rooms: BTreeSet::from([key.clone()]),
+                    dir_changed: BTreeSet::from([key.clone()]),
+                },
+                "{above}"
+            );
+        }
+        // Another caller's shadow, and the real room of the same name, are not this watch's.
+        for other in [
+            "/vault/rooms/.held/0000000000000000/matter-x/20261211T000000Z-hi.md",
+            "/vault/rooms/matter-x/20261211T000000Z-hi.md",
+        ] {
+            assert_eq!(
+                classify_event(&create(other), rooms, None, &by_room),
+                Dispatch::Ignore,
+                "{other}"
+            );
+        }
+        // A writer's scratch file in the shadow is passed over as in any room.
+        assert_eq!(
+            classify_event(
+                &create("/vault/rooms/.held/ab12cd34ef56ab12/matter-x/.tmp-1"),
+                rooms,
+                None,
+                &by_room
+            ),
+            Dispatch::Ignore
+        );
     }
 
     #[test]
@@ -1168,7 +1326,7 @@ mod tests {
     fn classify_event_routes_only_followed_room_posts() {
         let rooms = Path::new("/vault/rooms");
         let follows = vec![follow_for("alpha", "r"), follow_for("beta", "r")];
-        let by_room = index_follows(&follows);
+        let by_room = by_room_of(&follows);
 
         let ev_alpha = event_with(
             notify::EventKind::Create(notify::event::CreateKind::File),
@@ -1234,7 +1392,7 @@ mod tests {
     fn classify_event_ignores_dotfiles_and_dotdirs_inside_room() {
         let rooms = Path::new("/vault/rooms");
         let follows = vec![follow_for("alpha", "r")];
-        let by_room = index_follows(&follows);
+        let by_room = by_room_of(&follows);
 
         for p in [
             "/vault/rooms/alpha/.brain-tmp123",
@@ -1258,7 +1416,7 @@ mod tests {
         let rooms = Path::new("/vault/rooms");
         let also = Path::new("/data/push/s1.json");
         let follows = vec![follow_for("alpha", "r")];
-        let by_room = index_follows(&follows);
+        let by_room = by_room_of(&follows);
 
         let ev_root = event_with(
             notify::EventKind::Create(notify::event::CreateKind::Folder),
@@ -1317,7 +1475,7 @@ mod tests {
         let rooms = Path::new("/vault/rooms");
         let also = Path::new("/data/push/s1.json");
         let follows = vec![follow_for("alpha", "r")];
-        let by_room = index_follows(&follows);
+        let by_room = by_room_of(&follows);
 
         for (p, expect_dir) in [
             ("/vault/rooms/Alpha/20261211T000000Z-hi.md", false),
@@ -1360,7 +1518,7 @@ mod tests {
             follow_for("board", "alpha"),
             follow_for("squads", "beta"),
         ];
-        let by_room = index_follows(&follows);
+        let by_room = by_room_of(&follows);
         assert_eq!(by_room.get("squads"), Some(&vec![0, 2]));
         assert_eq!(by_room.get("board"), Some(&vec![1]));
     }
@@ -1369,7 +1527,7 @@ mod tests {
     fn a_follow_of_a_mixed_case_room_hears_events_under_its_folded_name() {
         let rooms = Path::new("/vault/rooms");
         let follows = vec![follow_for("Alpha", "r")];
-        let by_room = index_follows(&follows);
+        let by_room = by_room_of(&follows);
         assert_eq!(by_room.get("alpha"), Some(&vec![0]));
         let ev = event_with(
             notify::EventKind::Create(notify::event::CreateKind::File),

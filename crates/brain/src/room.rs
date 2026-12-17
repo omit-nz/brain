@@ -2,6 +2,7 @@
 //! its UTC second and title so the folder lists in posting order. Each reader keeps the set of
 //! posts it has been shown in brain's data folder, never in the vault, so it never syncs.
 
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
@@ -9,6 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::Context;
+use brain_index::floors::InForce;
+use brain_index::{Asker, Index, floor_among};
+use brain_note::floor::{Floor, no_lower};
 use brain_note::{COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Vault, rel_key, text_of};
 use brain_platform::fs::{
     Lock, Privacy, create_dir_private, create_new, is_folder, is_link, write_atomic,
@@ -117,6 +121,230 @@ pub fn check_name(name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Where a room a caller may not read is kept for it: one folder of rooms for each kind of
+/// caller, which reads there as it would in a room nobody has posted in.
+pub(crate) const HELD: &str = ".held";
+
+/// One room as one caller reaches it: the real folder `rooms/<name>` when the caller meets the
+/// room's floor, else the caller's own shadow `rooms/.held/<digest>/<name>`. Every reply names the
+/// room, never where it is kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Place {
+    name: String,
+    /// The digest of the caller a shadow is kept for; none for the real room.
+    held: Option<String>,
+}
+
+impl Place {
+    pub(crate) fn real(name: &str) -> Place {
+        Place {
+            name: name.to_string(),
+            held: None,
+        }
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// The path under `rooms/` a reader's files are keyed by: the name for a real room, so a seen
+    /// set written before shadows still holds, and the shadow's path for a shadow, so the two
+    /// never share a file.
+    pub(crate) fn key(&self) -> String {
+        match &self.held {
+            Some(d) => format!("{HELD}/{d}/{}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
+    /// Where its posts are, in the vault.
+    pub(crate) fn dir(&self) -> PathBuf {
+        Path::new(ROOMS).join(self.key())
+    }
+
+    /// Where its posts would be were it the real room: what a reply says of a post's path.
+    fn logical(&self) -> PathBuf {
+        Path::new(ROOMS).join(&self.name)
+    }
+
+    /// Refuses a room reached through a link, or whose rooms folder or shadow folders are one,
+    /// naming the room and never the shadow.
+    pub(crate) fn refuse_links(&self, vault: &Vault) -> anyhow::Result<()> {
+        let dir = self.dir();
+        for rel in dir.ancestors().filter(|a| a.starts_with(ROOMS)) {
+            let named = if rel.starts_with(Path::new(ROOMS).join(HELD)) {
+                self.logical()
+            } else {
+                rel.to_path_buf()
+            };
+            anyhow::ensure!(
+                !is_link(&vault.root.join(rel)),
+                "{} is a link; brain reads rooms only where they live",
+                rel_key(&named)
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The digest a caller's shadow rooms are kept under: its tier, provider and person, so a free
+/// string a tool gives as its provider is never a path.
+fn digest_of(asker: &Asker) -> String {
+    let text = match asker.caller() {
+        Some(c) => format!(
+            "{}\0{}\0{}",
+            c.tier.as_str(),
+            c.provider,
+            c.person.as_deref().unwrap_or_default()
+        ),
+        None => "unknown".to_string(),
+    };
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The person at a terminal, who reaches every room as it is.
+static PERSON: Asker = Asker::Person;
+
+/// The one resolver of rooms: every room path is built here, for the caller asking. A room is a
+/// folder of the vault, so the floor of `rooms/<name>` is the floor any folder has, read once from
+/// the index the first time a caller that is not the person needs it.
+pub struct Rooms<'a> {
+    pub(crate) vault: &'a Vault,
+    pub(crate) data: &'a Path,
+    asker: &'a Asker,
+    floors: OnceCell<Vec<InForce>>,
+}
+
+impl<'a> Rooms<'a> {
+    pub fn new(vault: &'a Vault, data: &'a Path, asker: &'a Asker) -> Rooms<'a> {
+        Rooms {
+            vault,
+            data,
+            asker,
+            floors: OnceCell::new(),
+        }
+    }
+
+    /// The rooms as the person at a terminal, or the daemon, sees them.
+    pub fn person(vault: &'a Vault, data: &'a Path) -> Rooms<'a> {
+        Rooms::new(vault, data, &PERSON)
+    }
+
+    pub(crate) fn asker(&self) -> &Asker {
+        self.asker
+    }
+
+    /// The floors in force. A caller that cannot be told them cannot be told a room.
+    fn floors(&self) -> anyhow::Result<&[InForce]> {
+        if self.floors.get().is_none() {
+            let in_force = Index::open(self.data)?.floors_in_force()?;
+            let _ = self.floors.set(in_force);
+        }
+        Ok(self.floors.get().map_or(&[], Vec::as_slice))
+    }
+
+    /// The floor of the room `name`, where it is: the open floor for the person before any index
+    /// has recorded one.
+    pub(crate) fn floor(&self, name: &str) -> anyhow::Result<Floor> {
+        let rel = rel_key(&Place::real(name).dir());
+        match self.floors() {
+            Ok(floors) => Ok(floor_among(floors, &rel)),
+            Err(_) if self.asker.is_person() => Ok(Floor::open()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Where the caller reaches the room `name`: the real room when it meets the room's floor,
+    /// else its own shadow of it.
+    pub(crate) fn place(&self, name: &str) -> anyhow::Result<Place> {
+        check_room(name)?;
+        if self.asker.is_person() || self.asker.meets(&self.floor(name)?) {
+            return Ok(Place::real(name));
+        }
+        Ok(Place {
+            name: name.to_string(),
+            held: Some(digest_of(self.asker)),
+        })
+    }
+
+    /// The room a reader's files are keyed by, when the caller reaches it: a real room it meets
+    /// the floor of, or a shadow of its own.
+    pub(crate) fn place_of_key(&self, key: &str) -> Option<Place> {
+        match key.strip_prefix(HELD) {
+            Some(rest) => {
+                let (digest, name) = rest.strip_prefix('/')?.split_once('/')?;
+                (!self.asker.is_person()
+                    && digest == digest_of(self.asker)
+                    && check_room(name).is_ok())
+                .then(|| Place {
+                    name: name.to_string(),
+                    held: Some(digest.to_string()),
+                })
+            }
+            None => self.place(key).ok().filter(|p| !p.is_held()),
+        }
+    }
+
+    /// The names of the folders in `dir` under the vault that are room names.
+    fn folders_in(&self, dir: &Path) -> anyhow::Result<Vec<String>> {
+        let entries = match fs::read_dir(self.vault.root.join(dir)) {
+            Ok(e) => e,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", rel_key(dir))),
+        };
+        let mut names = Vec::new();
+        for e in entries {
+            let e = e?;
+            if let Ok(name) = e.file_name().into_string()
+                && check_room(&name).is_ok()
+                && is_folder(&e.path())
+            {
+                names.push(name);
+            }
+        }
+        Ok(names)
+    }
+
+    /// Every room the caller reaches that is there, once, by name: the real rooms it meets the
+    /// floor of, and its own shadows of those it does not.
+    fn places(&self) -> anyhow::Result<Vec<Place>> {
+        refuse_link(self.vault, Path::new(ROOMS))?;
+        let mut names = self.folders_in(Path::new(ROOMS))?;
+        if !self.asker.is_person() {
+            let held = Path::new(ROOMS).join(HELD).join(digest_of(self.asker));
+            // A caller's own folder of shadows is as much a room's folder as the rooms one.
+            for dir in held
+                .ancestors()
+                .filter(|a| a.starts_with(Path::new(ROOMS).join(HELD)))
+            {
+                anyhow::ensure!(
+                    !is_link(&self.vault.root.join(dir)),
+                    "{ROOMS} is a link; brain reads rooms only where they live"
+                );
+            }
+            names.extend(self.folders_in(&held)?);
+        }
+        names.sort();
+        names.dedup();
+        let mut out = Vec::new();
+        for name in names {
+            let place = self.place(&name)?;
+            if is_folder(&self.vault.root.join(place.dir())) {
+                out.push(place);
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// A post just written: its vault path, id and title, the rooms a copy went to for an addressee
 /// who reads elsewhere, and each copy that could not be made, with why.
 pub struct Posted {
@@ -151,11 +379,11 @@ fn first_line(text: &str) -> String {
 /// addressee reads when that is not `room` (see `asks`). An addressee that has read nothing for
 /// `asks::LIVE` refuses the whole post before anything is written: nobody would see it. A copy
 /// that cannot be made leaves the post posted and is named in `failed`, so a retry never posts
-/// twice.
+/// twice. A post goes where the caller reaches the room; a copy goes only to a room whose floor is
+/// no lower than the room's own, so a post never reaches a reader the room was closed to.
 #[allow(clippy::too_many_arguments)]
 pub fn post(
-    vault: &Vault,
-    data: &Path,
+    rooms: &Rooms,
     room: &str,
     author: &str,
     me: &str,
@@ -172,12 +400,13 @@ pub fn post(
         crate::push::session().is_none() || seen_as(author) != seen_as(me),
         "a session cannot post as {me}; pass --as <lane name>"
     );
-    let mut homes: Vec<String> = Vec::new();
+    let here = rooms.place(room)?;
+    let mut homes: Vec<Place> = Vec::new();
     let names = asks::addressees(text, me);
-    let askers = open_askers(vault, room, author, me, now);
+    let askers = open_askers(rooms, &here, author, me, now);
     // Read once a post, not once an addressee; a post with none reads nothing.
     let readers = (!names.is_empty())
-        .then(|| asks::Readers::load(vault, data))
+        .then(|| asks::Readers::load(rooms))
         .transpose()?;
     for name in &names {
         // An open asker hears the answer in its own lane room, and is never refused.
@@ -189,28 +418,31 @@ pub fn post(
         }
         let readings = readers
             .as_ref()
-            .map(|r| r.of(data, name))
+            .map(|r| r.of(rooms.data, name))
             .unwrap_or_default();
-        if readings.is_empty() || asks::reads(&readings, room) {
+        if readings.is_empty() || asks::reads(&readings, &here.key()) {
             continue;
         }
         if let Some(last) = asks::last_read(&readings)
             && now.duration_since(last) > asks::LIVE
         {
-            let mut rooms: Vec<&str> = Vec::new();
+            let mut seen: Vec<&str> = Vec::new();
             for r in &readings {
-                if asks::reads(&readings, &r.room) && !rooms.contains(&r.room.as_str()) {
-                    rooms.push(&r.room);
+                let name = asks::logical(&r.room);
+                if asks::reads(&readings, &r.room) && !seen.contains(&name) {
+                    seen.push(name);
                 }
             }
             anyhow::bail!(
                 "{name} has read nothing since {} (it reads {}); nobody would see this",
                 last.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                rooms.join(", ")
+                seen.join(", ")
             );
         }
-        if !homes.contains(&readings[0].room) {
-            homes.push(readings[0].room.clone());
+        if let Some(home) = rooms.place_of_key(&readings[0].room)
+            && !homes.contains(&home)
+        {
+            homes.push(home);
         }
     }
     // A post that names nobody still answers whoever asked its author, in its author's own room.
@@ -222,13 +454,20 @@ pub fn post(
         }
     }
     let own: Vec<(&str, &str)> = kind.map(|k| (Kind::KEY, k.name())).into_iter().collect();
-    let mut posted = write(vault, room, author, now, text, title, &own)?;
+    let mut posted = write(rooms.vault, &here, author, now, text, title, &own)?;
     let id = posted.id.to_string();
+    // What the room is closed to is what a copy of the post may not reach. The shadow of a room
+    // is closed to what the real one is.
+    let closed = rooms.floor(room)?;
     for home in homes {
+        let reach = home.is_held() || no_lower(&rooms.floor(home.name())?, &closed);
+        if !reach {
+            continue;
+        }
         // A room someone removed stays removed.
-        let made = if vault.root.join(folder(&home)).is_dir() {
+        let made = if is_folder(&rooms.vault.root.join(home.dir())) {
             write(
-                vault,
+                rooms.vault,
                 &home,
                 author,
                 now,
@@ -242,8 +481,8 @@ pub fn post(
             Err("its room is gone".to_string())
         };
         match made {
-            Ok(()) => posted.copies.push(home),
-            Err(why) => posted.failed.push((home, why)),
+            Ok(()) => posted.copies.push(home.name().to_string()),
+            Err(why) => posted.failed.push((home.name().to_string(), why)),
         }
     }
     Ok(posted)
@@ -256,24 +495,24 @@ fn lane_room(name: &str) -> String {
 
 /// Who asked `author` something in the last `asks::LIVE`, when `room` is `author`'s own lane room:
 /// each other author of an original post there whose first line, after an optional `H:MM` or
-/// `HH:MM`, is an ask for `author`; with that asker's own lane room, when it exists. A reply goes
-/// there whether or not the asker has read this room since, and with no answered state to track a
-/// later post by `author` goes there too.
+/// `HH:MM`, is an ask for `author`; with that asker's own lane room, when it exists for this
+/// caller. A reply goes there whether or not the asker has read this room since, and with no
+/// answered state to track a later post by `author` goes there too.
 fn open_askers(
-    vault: &Vault,
-    room: &str,
+    rooms: &Rooms,
+    room: &Place,
     author: &str,
     me: &str,
     now: Timestamp,
-) -> Vec<(String, String)> {
+) -> Vec<(String, Place)> {
     let author = asks::name(author);
-    if room != lane_room(&author) {
+    if room.name() != lane_room(&author) {
         return Vec::new();
     }
-    let Ok(posts) = posts_since(vault, room, now - asks::LIVE) else {
+    let Ok(posts) = posts_since(rooms, room.name(), now - asks::LIVE) else {
         return Vec::new();
     };
-    let mut askers: Vec<(String, String)> = Vec::new();
+    let mut askers: Vec<(String, Place)> = Vec::new();
     for message in posts.into_iter().filter_map(|p| p.read.ok()) {
         let asker = asks::name(&message.author);
         let line = asks::first_line(&message.body).unwrap_or_default();
@@ -290,12 +529,12 @@ fn open_askers(
         if message.copy_of.is_none()
             && message.slip_of.is_none()
             && asker != author
-            && home != room
-            && check_room(&home).is_ok()
-            && refuse_link(vault, &folder(&home)).is_ok()
-            && asks::addressees(ask, me).contains(&author)
-            && vault.root.join(folder(&home)).is_dir()
+            && home != room.name()
             && !askers.iter().any(|(a, _)| *a == asker)
+            && asks::addressees(ask, me).contains(&author)
+            && let Ok(home) = rooms.place(&home)
+            && home.refuse_links(rooms.vault).is_ok()
+            && is_folder(&rooms.vault.root.join(home.dir()))
         {
             askers.push((asker, home));
         }
@@ -308,14 +547,14 @@ fn open_askers(
 /// overwrite each other. `extra` adds frontmatter after the post's own keys.
 pub(crate) fn write(
     vault: &Vault,
-    room: &str,
+    room: &Place,
     author: &str,
     now: Timestamp,
     text: &str,
     title: Option<&str>,
     extra: &[(&str, &str)],
 ) -> anyhow::Result<Posted> {
-    check_room(room)?;
+    check_room(room.name())?;
     check_name(author)?;
     anyhow::ensure!(!text.trim().is_empty(), "a post is empty");
     let title = match title {
@@ -332,7 +571,7 @@ pub(crate) fn write(
     let mut fm =
         Frontmatter::new_with("id", &id.to_string(), "\n").map_err(|e| anyhow::anyhow!("{e:?}"))?;
     for (key, value) in [
-        ("room", room.to_string()),
+        ("room", room.name().to_string()),
         ("author", author.to_string()),
         (POSTED, now.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()),
         ("title", title.clone()),
@@ -360,17 +599,18 @@ pub(crate) fn write(
         "a post is at most 2 MiB"
     );
     let base = format!("{}-{}", now.strftime("%Y%m%dT%H%M%SZ"), slug(&title));
-    let dir = folder(room);
+    let dir = room.dir();
     for n in 0.. {
         let name = match n {
             0 => format!("{base}.md"),
             n => format!("{base}-{n}.md"),
         };
-        let rel = dir.join(name);
+        let rel = dir.join(&name);
         match create_new(&vault.root, &rel, note.as_bytes(), Privacy::Normal) {
             Ok(()) => {
                 return Ok(Posted {
-                    rel: rel_key(&rel),
+                    // What a reply says is where the room would be, never where it is kept.
+                    rel: rel_key(&room.logical().join(&name)),
                     id,
                     title,
                     copies: Vec::new(),
@@ -378,14 +618,13 @@ pub(crate) fn write(
                 });
             }
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e).with_context(|| format!("writing {}", rel_key(&rel))),
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("writing {}", rel_key(&room.logical().join(&name))));
+            }
         }
     }
     unreachable!("a name is always free")
-}
-
-pub(crate) fn folder(room: &str) -> PathBuf {
-    Path::new(ROOMS).join(room)
 }
 
 pub(crate) fn refuse_link(vault: &Vault, rel: &Path) -> anyhow::Result<()> {
@@ -401,11 +640,10 @@ pub(crate) fn refuse_link(vault: &Vault, rel: &Path) -> anyhow::Result<()> {
 /// The post file names in `room`, in posting order: plain `.md` files not starting with `.`, so
 /// a writer's temporary file is never read half written, and holding no control character, so
 /// each is one line of a seen set. A missing room holds none.
-fn post_names(vault: &Vault, room: &str) -> anyhow::Result<Vec<String>> {
-    refuse_link(vault, Path::new(ROOMS))?;
-    let dir = folder(room);
-    refuse_link(vault, &dir)?;
-    let entries = match fs::read_dir(vault.root.join(&dir)) {
+fn post_names(vault: &Vault, room: &Place) -> anyhow::Result<Vec<String>> {
+    room.refuse_links(vault)?;
+    let dir = room.logical();
+    let entries = match fs::read_dir(vault.root.join(room.dir())) {
         Ok(e) => e,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e).with_context(|| format!("reading {}", rel_key(&dir))),
@@ -483,7 +721,10 @@ impl Message {
 
 pub struct Post {
     pub file: String,
+    /// Where the post is in its room, as a reply names it.
     pub rel: String,
+    /// Where the file is in the vault: the room's shadow for a caller held out of the room.
+    pub(crate) at: PathBuf,
     /// The post, or why it could not be read.
     pub read: Result<Message, String>,
 }
@@ -500,9 +741,9 @@ pub const READ_DEFAULT: usize = 10;
 
 /// A post as its frontmatter says; one written without frontmatter (by hand, in a notes app) is
 /// its text, its time read from its file name and its title its first line.
-fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
+fn read_post(vault: &Vault, room: &Place, file: &str) -> Result<Message, String> {
     let text = vault
-        .read(&folder(room).join(file))
+        .read(&room.dir().join(file))
         .map_err(|why| why.describe())?;
     let split = Split::parse(&text);
     let get = |k: &str| match &split.fm {
@@ -515,7 +756,7 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
     let title = get("title");
     Ok(Message {
         id: get("id"),
-        room: room.to_string(),
+        room: room.name().to_string(),
         author: get("author"),
         session: Some(get(SESSION)).filter(|s| !s.is_empty()),
         posted: match get(POSTED) {
@@ -535,25 +776,25 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
     })
 }
 
-/// Where `reader`'s seen set for `room` lives, under brain's data folder: named by a hash, so
-/// any name is a safe file name and two pairs never share a file.
-pub(crate) fn seen_file(room: &str, reader: &str) -> PathBuf {
-    Path::new(ROOMS).join(reader_key(room, reader))
+/// Where `reader`'s seen set for the room keyed `key` (`Place::key`) lives, under brain's data
+/// folder: named by a hash, so any name is a safe file name and two pairs never share a file.
+pub(crate) fn seen_file(key: &str, reader: &str) -> PathBuf {
+    Path::new(ROOMS).join(reader_key(key, reader))
 }
 
-fn reader_key(room: &str, reader: &str) -> String {
-    let hash = Sha256::digest(format!("{room}\0{reader}").as_bytes());
+fn reader_key(key: &str, reader: &str) -> String {
+    let hash = Sha256::digest(format!("{key}\0{reader}").as_bytes());
     hash.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// A file of one reader of one room's own, under brain's data folder, apart from its seen set
 /// so a seen set that cannot be written never stops a reader taking its lock.
-pub(crate) fn reader_file(room: &str, reader: &str, kind: &str) -> PathBuf {
-    Path::new(READERS).join(format!("{}.{kind}", reader_key(room, reader)))
+pub(crate) fn reader_file(key: &str, reader: &str, kind: &str) -> PathBuf {
+    Path::new(READERS).join(format!("{}.{kind}", reader_key(key, reader)))
 }
 
-fn lock_file(room: &str, reader: &str) -> PathBuf {
-    reader_file(room, reader, "lock")
+fn lock_file(key: &str, reader: &str) -> PathBuf {
+    reader_file(key, reader, "lock")
 }
 
 /// Every post, for a reader that wants them all.
@@ -571,23 +812,20 @@ pub fn keep_all(_: &Post) -> bool {
 /// Each read stamps the reader with `now`, so an addressed post can tell a reader still there,
 /// a watch included, from one long gone.
 pub fn read_new<T>(
-    vault: &Vault,
-    data: &Path,
+    rooms: &Rooms,
     room: &str,
     reader: &str,
     now: Timestamp,
     keep: impl Fn(&Post) -> bool,
     render: impl FnOnce(&Page) -> (T, usize),
 ) -> anyhow::Result<T> {
-    read_new_stamped(vault, data, room, reader, now, true, keep, render)
+    read_new_stamped(rooms, room, reader, now, true, keep, render)
 }
 
 /// `read_new`, stamping the reader only when `stamp` is true, for a caller that stamps the reader
 /// some other way. The stamp is a soft liveness mark, so it is replaced without a flush to disk.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn read_new_stamped<T>(
-    vault: &Vault,
-    data: &Path,
+    rooms: &Rooms,
     room: &str,
     reader: &str,
     now: Timestamp,
@@ -595,27 +833,29 @@ pub(crate) fn read_new_stamped<T>(
     keep: impl Fn(&Post) -> bool,
     render: impl FnOnce(&Page) -> (T, usize),
 ) -> anyhow::Result<T> {
-    check_room(room)?;
     check_name(reader)?;
+    let (vault, data) = (rooms.vault, rooms.data);
+    let here = rooms.place(room)?;
+    let key = here.key();
     create_dir_private(data)?;
-    let _one_reader = Lock::acquire(&data.join(lock_file(room, reader)))?;
+    let _one_reader = Lock::acquire(&data.join(lock_file(&key, reader)))?;
     if stamp {
-        let text = format!("{}\n{room}\n{reader}\n", now.strftime("%Y-%m-%dT%H:%M:%SZ"));
+        let text = format!("{}\n{key}\n{reader}\n", now.strftime("%Y-%m-%dT%H:%M:%SZ"));
         // A stamp that cannot be written costs only how live this reader looks, never its read.
         let _ = write_atomic_unsynced(
             data,
-            &reader_file(room, reader, "read"),
+            &reader_file(&key, reader, "read"),
             text.as_bytes(),
             Privacy::Private,
         );
     }
-    let seen = seen_by(data, room, reader)?;
-    let names = post_names(vault, room)?;
-    let page = page_of(vault, room, &names, |n| seen.contains(n), keep);
+    let seen = seen_by(data, &key, reader)?;
+    let names = post_names(vault, &here)?;
+    let page = page_of(vault, &here, &names, |n| seen.contains(n), keep);
     let (out, shown) = render(&page);
     let shown = &page.posts[..shown];
     let files: BTreeSet<&String> = shown.iter().map(|p| &p.file).collect();
-    save_seen(data, room, reader, &names, &seen, &files)?;
+    save_seen(data, &key, reader, &names, &seen, &files)?;
     slips::read_by(data, reader, shown);
     Ok(out)
 }
@@ -623,26 +863,25 @@ pub(crate) fn read_new_stamped<T>(
 /// The page `read_new` would give `reader`, less the files `passed` names, read without a trace:
 /// no lock, no stamp, nothing marked seen and no ask counted as shown.
 pub(crate) fn peek_new(
-    vault: &Vault,
-    data: &Path,
+    rooms: &Rooms,
     room: &str,
     reader: &str,
     passed: impl Fn(&str) -> bool,
     keep: impl Fn(&Post) -> bool,
 ) -> anyhow::Result<Page> {
-    check_room(room)?;
     check_name(reader)?;
-    let seen = seen_by(data, room, reader)?;
-    let names = post_names(vault, room)?;
+    let here = rooms.place(room)?;
+    let seen = seen_by(rooms.data, &here.key(), reader)?;
+    let names = post_names(rooms.vault, &here)?;
     let skip = |n: &str| seen.contains(n) || passed(n);
-    Ok(page_of(vault, room, &names, skip, keep))
+    Ok(page_of(rooms.vault, &here, &names, skip, keep))
 }
 
 /// The posts among `names` that `skip` does not name and `keep` wants, oldest first, at most
 /// `PAGE`.
 fn page_of(
     vault: &Vault,
-    room: &str,
+    room: &Place,
     names: &[String],
     skip: impl Fn(&str) -> bool,
     keep: impl Fn(&Post) -> bool,
@@ -650,11 +889,7 @@ fn page_of(
     let mut posts: Vec<Post> = names
         .iter()
         .filter(|n| !skip(n))
-        .map(|file| Post {
-            read: read_post(vault, room, file),
-            rel: rel_key(&folder(room).join(file)),
-            file: file.clone(),
-        })
+        .map(|file| post_of(vault, room, file))
         .filter(|p| keep(p))
         .collect();
     let more = posts.len().saturating_sub(PAGE);
@@ -662,24 +897,30 @@ fn page_of(
     Page { posts, more }
 }
 
+fn post_of(vault: &Vault, room: &Place, file: &str) -> Post {
+    Post {
+        read: read_post(vault, room, file),
+        rel: rel_key(&room.logical().join(file)),
+        at: room.dir().join(file),
+        file: file.to_string(),
+    }
+}
+
 /// Adds `files` to `reader`'s seen set for `room`, for a reader that renders a page outside the
 /// lock: a watch writing to a reader that stops draining must hold up no newer reader.
-pub fn mark_seen(
-    vault: &Vault,
-    data: &Path,
-    room: &str,
-    reader: &str,
-    files: &[&String],
-) -> anyhow::Result<()> {
+pub fn mark_seen(rooms: &Rooms, room: &str, reader: &str, files: &[&String]) -> anyhow::Result<()> {
     if files.is_empty() {
         return Ok(());
     }
-    let _one_reader = Lock::acquire(&data.join(lock_file(room, reader)))?;
-    let seen = seen_by(data, room, reader)?;
-    let names = post_names(vault, room)?;
+    let (vault, data) = (rooms.vault, rooms.data);
+    let here = rooms.place(room)?;
+    let key = here.key();
+    let _one_reader = Lock::acquire(&data.join(lock_file(&key, reader)))?;
+    let seen = seen_by(data, &key, reader)?;
+    let names = post_names(vault, &here)?;
     save_seen(
         data,
-        room,
+        &key,
         reader,
         &names,
         &seen,
@@ -687,8 +928,8 @@ pub fn mark_seen(
     )
 }
 
-pub(crate) fn seen_by(data: &Path, room: &str, reader: &str) -> anyhow::Result<BTreeSet<String>> {
-    let at = data.join(seen_file(room, reader));
+pub(crate) fn seen_by(data: &Path, key: &str, reader: &str) -> anyhow::Result<BTreeSet<String>> {
+    let at = data.join(seen_file(key, reader));
     // Read as far as it goes: a damaged line only means its post is shown again.
     match fs::read(&at) {
         Ok(b) => Ok(String::from_utf8_lossy(&b)
@@ -704,7 +945,7 @@ pub(crate) fn seen_by(data: &Path, room: &str, reader: &str) -> anyhow::Result<B
 
 fn save_seen(
     data: &Path,
-    room: &str,
+    key: &str,
     reader: &str,
     names: &[String],
     seen: &BTreeSet<String>,
@@ -713,7 +954,7 @@ fn save_seen(
     if shown.is_empty() {
         return Ok(());
     }
-    let rel = seen_file(room, reader);
+    let rel = seen_file(key, reader);
     // Only names still in the room, so the set never outgrows it.
     let text: String = names
         .iter()
@@ -730,43 +971,38 @@ fn save_seen(
 
 /// Every post in `room` whose file name dates it at or after `from`, in posting order, read: a
 /// window of a busy room without reading its older posts.
-pub(crate) fn posts_since(vault: &Vault, room: &str, from: Timestamp) -> anyhow::Result<Vec<Post>> {
+pub(crate) fn posts_since(rooms: &Rooms, room: &str, from: Timestamp) -> anyhow::Result<Vec<Post>> {
     let from = from.strftime("%Y%m%dT%H%M%SZ").to_string();
-    Ok(post_names(vault, room)?
+    let here = rooms.place(room)?;
+    Ok(post_names(rooms.vault, &here)?
         .into_iter()
         .filter(|n| n.get(..16).is_some_and(|t| t >= from.as_str()))
-        .map(|file| Post {
-            read: read_post(vault, room, &file),
-            rel: rel_key(&folder(room).join(&file)),
-            file,
-        })
+        .map(|file| post_of(rooms.vault, &here, &file))
         .collect())
 }
 
 /// The last `last` posts in `room`, oldest of them first, whoever has been shown them: no
 /// reader's seen set is read or written, so a read takes nothing from `new`.
-pub fn read_last(vault: &Vault, room: &str, last: usize) -> anyhow::Result<Page> {
-    check_room(room)?;
+pub fn read_last(rooms: &Rooms, room: &str, last: usize) -> anyhow::Result<Page> {
     anyhow::ensure!(
         (1..=PAGE).contains(&last),
         "last is a number of posts, 1 to {PAGE}"
     );
-    let names = post_names(vault, room)?;
+    let here = rooms.place(room)?;
+    let names = post_names(rooms.vault, &here)?;
     let more = names.len().saturating_sub(last);
     let posts = names
         .iter()
         .skip(more)
-        .map(|file| Post {
-            read: read_post(vault, room, file),
-            rel: rel_key(&folder(room).join(file)),
-            file: file.clone(),
-        })
+        .map(|file| post_of(rooms.vault, &here, file))
         .collect();
     Ok(Page { posts, more })
 }
 
 pub struct RoomInfo {
     pub name: String,
+    /// What a reader's files for it are keyed by (`Place::key`).
+    pub key: String,
     /// How many posts it holds and the newest one's time (RFC 3339, read from its file name),
     /// or why its folder cannot be read.
     pub posts: Result<(usize, Option<String>), String>,
@@ -798,6 +1034,8 @@ pub struct AllPosts {
     pub unreadable: usize,
 }
 
+/// Every post of every real room, for the daemon: it works for the person, who is held out of no
+/// room.
 pub fn all_posts(vault: &Vault) -> anyhow::Result<AllPosts> {
     let mut out = AllPosts::default();
     for (room, at) in named(vault)? {
@@ -808,6 +1046,7 @@ pub fn all_posts(vault: &Vault) -> anyhow::Result<AllPosts> {
         if !is_folder(&at) {
             continue;
         }
+        let room = Place::real(&room);
         for file in post_names(vault, &room)? {
             match (posted_at(&file), read_post(vault, &room, &file)) {
                 // A copy is its original again, as search leaves it out, and a slip quotes one.
@@ -842,16 +1081,19 @@ fn named(vault: &Vault) -> anyhow::Result<Vec<(String, PathBuf)>> {
     Ok(names)
 }
 
-/// Every room, by name; a folder whose name is not a room name is not a room.
-pub fn list(vault: &Vault) -> anyhow::Result<Vec<RoomInfo>> {
-    let rooms = named(vault)?.into_iter().filter(|(_, at)| is_folder(at));
-    let info = |(name, _): (String, PathBuf)| {
-        let posts = post_names(vault, &name)
+/// Every room the caller reaches, by name; a folder whose name is not a room name is not a room.
+pub fn list(rooms: &Rooms) -> anyhow::Result<Vec<RoomInfo>> {
+    let info = |place: Place| {
+        let posts = post_names(rooms.vault, &place)
             .map(|names| (names.len(), names.last().and_then(|n| time_of(n))))
             .map_err(|e| format!("{e:#}"));
-        RoomInfo { name, posts }
+        RoomInfo {
+            name: place.name().to_string(),
+            key: place.key(),
+            posts,
+        }
     };
-    Ok(rooms.map(info).collect())
+    Ok(rooms.places()?.into_iter().map(info).collect())
 }
 
 #[cfg(test)]
@@ -878,7 +1120,16 @@ mod tests {
     }
 
     fn say_in(vault: &Vault, room: &str, time: &str, body: &str) {
-        write(vault, room, "ana", time.parse().unwrap(), body, None, &[]).unwrap();
+        write(
+            vault,
+            &Place::real(room),
+            "ana",
+            time.parse().unwrap(),
+            body,
+            None,
+            &[],
+        )
+        .unwrap();
     }
 
     /// A file under the rooms folder, written as another program would.
@@ -898,7 +1149,11 @@ mod tests {
         say_in(&vault, "glaze", "2026-11-27T10:00:00Z", "third");
         // A file where a room would be is not a room.
         put(&vault, "stray", b"words");
-        let listed: Vec<String> = list(&vault).unwrap().into_iter().map(|r| r.name).collect();
+        let listed: Vec<String> = list(&Rooms::person(&vault, Path::new(".")))
+            .unwrap()
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
         assert_eq!(listed, ["glaze", "kiln"]);
         let all = all_posts(&vault).unwrap();
         assert_eq!(
@@ -918,7 +1173,16 @@ mod tests {
         say_in(&vault, "kiln", EIGHT, "For bo: yes, ship it.");
         let at = EIGHT.parse().unwrap();
         let of = [(COPY_OF, "an id"), (POSTED_IN, "kiln")];
-        write(&vault, "bo", "ana", at, "For bo: yes, ship it.", None, &of).unwrap();
+        write(
+            &vault,
+            &Place::real("bo"),
+            "ana",
+            at,
+            "For bo: yes, ship it.",
+            None,
+            &of,
+        )
+        .unwrap();
         let all = all_posts(&vault).unwrap();
         assert_eq!(bodies(&all), [said("kiln", EIGHT, "For bo: yes, ship it.")]);
         assert_eq!(all.unreadable, 0);
@@ -931,7 +1195,7 @@ mod tests {
         let of = [(SLIP_OF, "an id"), (OWES, "bo")];
         write(
             &vault,
-            "kiln",
+            &Place::real("kiln"),
             "brain",
             at,
             "Slip: ana asked bo.",
@@ -965,7 +1229,16 @@ mod tests {
     const AT: &str = "2026-11-26T08:00:00Z";
 
     fn say(vault: &Vault, author: &str, text: &str) {
-        write(vault, "r", author, AT.parse().unwrap(), text, None, &[]).unwrap();
+        write(
+            vault,
+            &Place::real("r"),
+            author,
+            AT.parse().unwrap(),
+            text,
+            None,
+            &[],
+        )
+        .unwrap();
     }
 
     /// The authors of what one `new` shows `reader`, and how many more wait.
@@ -976,8 +1249,7 @@ mod tests {
         keep: impl Fn(&Post) -> bool,
     ) -> (Vec<String>, usize) {
         read_new(
-            vault,
-            data,
+            &Rooms::person(vault, data),
             "r",
             reader,
             AT.parse().unwrap(),
@@ -1034,10 +1306,16 @@ mod tests {
     fn a_tenth_post_in_one_second_sorts_after_the_second() {
         let (_d, v) = vault();
         for name in ["T-x-10.md", "T-x.md", "T-x-2.md"] {
-            create_new(&v.root, &folder("r").join(name), b"a", Privacy::Normal).unwrap();
+            create_new(
+                &v.root,
+                &Place::real("r").dir().join(name),
+                b"a",
+                Privacy::Normal,
+            )
+            .unwrap();
         }
         assert_eq!(
-            post_names(&v, "r").unwrap(),
+            post_names(&v, &Place::real("r")).unwrap(),
             ["T-x.md", "T-x-2.md", "T-x-10.md"]
         );
     }
@@ -1053,11 +1331,18 @@ mod tests {
         let (root, d) = (v.root.clone(), data.path().to_path_buf());
         let one = std::thread::spawn(move || {
             let v = Vault::open(&root).unwrap();
-            read_new(&v, &d, "r", "one", AT.parse().unwrap(), keep_all, |page| {
-                inside.send(()).unwrap();
-                released.recv().unwrap();
-                ((), page.posts.len())
-            })
+            read_new(
+                &Rooms::person(&v, &d),
+                "r",
+                "one",
+                AT.parse().unwrap(),
+                keep_all,
+                |page| {
+                    inside.send(()).unwrap();
+                    released.recv().unwrap();
+                    ((), page.posts.len())
+                },
+            )
             .unwrap();
         });
         is_inside.recv().unwrap();
@@ -1078,7 +1363,7 @@ mod tests {
     #[test]
     fn a_room_removed_while_it_is_listed_holds_no_posts() {
         let (_dir, vault) = vault();
-        let room = vault.root.join(folder("r"));
+        let room = vault.root.join(Place::real("r").dir());
         brain_platform::fs::create_dir_private(room.parent().unwrap()).unwrap();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let churn: Vec<_> = (0..8)
@@ -1102,7 +1387,7 @@ mod tests {
         };
         let mut listed = Ok(Vec::new());
         while std::time::Instant::now() < end {
-            listed = post_names(&vault, "r");
+            listed = post_names(&vault, &Place::real("r"));
             if listed.as_ref().is_err_and(|e| !going(e)) {
                 break;
             }
@@ -1121,8 +1406,7 @@ mod tests {
         say(&v, "a", "hello");
         let stamp_path = data.path().join(reader_file("r", "me", "read"));
         let got = read_new_stamped(
-            &v,
-            data.path(),
+            &Rooms::person(&v, data.path()),
             "r",
             "me",
             AT.parse().unwrap(),
@@ -1137,8 +1421,7 @@ mod tests {
 
         // Calling with stamp = true writes the exact 3-line stamp format.
         let again = read_new_stamped(
-            &v,
-            data.path(),
+            &Rooms::person(&v, data.path()),
             "r",
             "me",
             AT.parse().unwrap(),
@@ -1162,8 +1445,7 @@ mod tests {
         let syncs = |stamp: bool| {
             let before = brain_platform::fs::syncs_on_this_thread();
             read_new_stamped(
-                &v,
-                data.path(),
+                &Rooms::person(&v, data.path()),
                 "r",
                 "me",
                 AT.parse().unwrap(),
@@ -1185,5 +1467,77 @@ mod tests {
             with, 0,
             "a read that shows nothing and stamps must not sync"
         );
+    }
+
+    fn tool(tier: brain_note::floor::Tier, provider: &str, person: Option<&str>) -> Asker {
+        Asker::Tool(brain_note::floor::Caller {
+            tier,
+            provider: provider.into(),
+            person: person.map(str::to_string),
+        })
+    }
+
+    #[test]
+    fn a_shadow_is_kept_apart_from_its_room_and_from_every_other_kind_of_caller() {
+        use brain_note::floor::Tier::{Commercial, Consumer};
+        let digests: Vec<String> = [
+            tool(Consumer, "codex", None),
+            tool(Commercial, "codex", None),
+            tool(Consumer, "claude", None),
+            tool(Consumer, "codex", Some("pat")),
+            Asker::Unknown,
+        ]
+        .iter()
+        .map(digest_of)
+        .collect();
+        for (n, a) in digests.iter().enumerate() {
+            assert_eq!(a.len(), 16, "{a}");
+            for b in &digests[n + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        let shadow = Place {
+            name: "matter-x".into(),
+            held: Some(digests[0].clone()),
+        };
+        let real = Place::real("matter-x");
+        assert_eq!(real.key(), "matter-x");
+        assert_eq!(shadow.key(), format!(".held/{}/matter-x", digests[0]));
+        assert_ne!(
+            reader_file(&real.key(), "ana", "read"),
+            reader_file(&shadow.key(), "ana", "read")
+        );
+        assert_eq!(shadow.logical(), real.dir());
+    }
+
+    #[test]
+    fn a_key_of_another_callers_shadow_is_no_place_for_this_one() {
+        use brain_note::floor::Tier::Consumer;
+        let (dir, vault) = vault();
+        let data = tempfile::tempdir().unwrap();
+        let (me, other) = (
+            tool(Consumer, "codex", None),
+            tool(Consumer, "claude", None),
+        );
+        let mine = format!(".held/{}/matter-x", digest_of(&me));
+        let rooms = Rooms::new(&vault, data.path(), &me);
+        assert_eq!(rooms.place_of_key(&mine).unwrap().key(), mine);
+        assert!(
+            Rooms::new(&vault, data.path(), &other)
+                .place_of_key(&mine)
+                .is_none()
+        );
+        assert!(
+            Rooms::person(&vault, data.path())
+                .place_of_key(&mine)
+                .is_none()
+        );
+        // A key that is not a room name is none either way.
+        assert!(
+            rooms
+                .place_of_key(&format!(".held/{}/../x", digest_of(&me)))
+                .is_none()
+        );
+        drop(dir);
     }
 }

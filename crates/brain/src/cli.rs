@@ -802,7 +802,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             usage::count(&dirs.data, today, Event::Correction, Some(Door::Cli));
             Ok(())
         }
-        Command::Room { action } => room_cmd(dirs, &*clock, action),
+        Command::Room { action } => {
+            // Asked again at each wake of a watch, so a revoke holds on the next one.
+            let terminal = callers::at_terminal();
+            let mut who = || callers::resolve(&dirs.data, asking.as_deref(), terminal);
+            room_cmd(dirs, &*clock, action, &asker, &mut who)
+        }
         Command::Listen => crate::push::listen(
             dirs,
             &*clock,
@@ -1363,7 +1368,8 @@ fn slips_cmd(
                 owes: &owes,
                 what: what.as_deref(),
             };
-            let n = slips::report(&vault, &index, &a, clock.now(), source, &r, asker)?;
+            let rooms = room::Rooms::new(&vault, &dirs.data, asker);
+            let n = slips::report(&rooms, &index, &a, clock.now(), source, &r)?;
             println!("unread ask {n}");
         }
         Some(SlipsAction::Cases { into }) => {
@@ -1374,7 +1380,8 @@ fn slips_cmd(
                 },
                 None => String::new(),
             };
-            let cases = slips::cases(&a, &vault, &dirs.data, &held, &may_read)?;
+            let rooms = room::Rooms::new(&vault, &dirs.data, asker);
+            let cases = slips::cases(&a, &rooms, &held, &may_read)?;
             match into {
                 Some(path) => {
                     misses::append(&path, &held, &cases)?;
@@ -1650,9 +1657,16 @@ fn clients_action(action: ClientsAction) -> clients_cmd::Action {
     }
 }
 
-fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Result<()> {
+fn room_cmd(
+    dirs: &Dirs,
+    clock: &dyn Clock,
+    action: RoomAction,
+    asker: &Asker,
+    who: &mut dyn FnMut() -> Asker,
+) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
+    let rooms = room::Rooms::new(&vault, &dirs.data, asker);
     match action {
         RoomAction::Post {
             text,
@@ -1663,8 +1677,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
         } => {
             let author = author.unwrap_or_else(|| config.me.clone());
             let p = room::post(
-                &vault,
-                &dirs.data,
+                &rooms,
                 &name,
                 &author,
                 &config.me,
@@ -1684,8 +1697,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
         RoomAction::New { room: name, reader } => {
             let reader = reader.unwrap_or(config.me);
             let text = room::read_new(
-                &vault,
-                &dirs.data,
+                &rooms,
                 &name,
                 &reader,
                 clock.now(),
@@ -1712,7 +1724,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             reader,
         } => {
             reader.as_deref().map(room::check_name).transpose()?;
-            let page = room::read_last(&vault, &name, last)?;
+            let page = room::read_last(&rooms, &name, last)?;
             let mut lines = post_lines(&page);
             if page.posts.is_empty() {
                 lines.push(format!("nothing in {name}"));
@@ -1726,11 +1738,11 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             }
         }
         RoomAction::List => {
-            let rooms = room::list(&vault)?;
-            if rooms.is_empty() {
+            let listed = room::list(&rooms)?;
+            if listed.is_empty() {
                 println!("no rooms yet");
             }
-            for r in &rooms {
+            for r in &listed {
                 let line = match &r.posts {
                     Ok((n, Some(t))) => format!("{}  {}  newest {t}", r.name, plural(*n, "post")),
                     Ok((n, None)) => format!("{}  {}", r.name, plural(*n, "post")),
@@ -1761,6 +1773,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 &vault,
                 &dirs.data,
                 &watching,
+                who,
                 clock,
                 &mut std::io::stdout().lock(),
             )?;

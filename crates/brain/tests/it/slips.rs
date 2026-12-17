@@ -89,18 +89,31 @@ pub(super) fn slips_in(h: &Home, room: &str) -> Vec<String> {
         .collect()
 }
 
-/// The case: ana reads lane-ana, and bo asks ana twice in lane-bo, each copied to lane-ana.
-pub(super) fn two_asks(h: &Home) {
+/// The case: ana reads lane-ana, and bo asks ana twice in lane-bo. What each ask printed.
+fn asked_twice(h: &Home) -> (String, String) {
     tick(h, START);
     reads(h, "lane-ana", "ana", ANA_READ);
     let first = ask(h, FIRST, "For ana, from bo: the export is in.");
-    assert!(first.contains("copied to lane-ana"), "{first}");
     let second = ask(
         h,
         SECOND,
         "For ana, from bo: next job, the spring catalogue laid out for print.",
     );
+    (first, second)
+}
+
+/// The case, each ask copied to lane-ana.
+pub(super) fn two_asks(h: &Home) {
+    let (first, second) = asked_twice(h);
+    assert!(first.contains("copied to lane-ana"), "{first}");
     assert!(second.contains("copied to lane-ana"), "{second}");
+}
+
+/// The case in a lane-bo whose floor is above lane-ana's: neither ask is copied.
+pub(super) fn two_asks_not_copied(h: &Home) {
+    let (first, second) = asked_twice(h);
+    assert!(!first.contains("copied"), "{first}");
+    assert!(!second.contains("copied"), "{second}");
 }
 
 #[test]

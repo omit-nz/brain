@@ -26,6 +26,7 @@ use crate::offer;
 use crate::out::terminal;
 use crate::post_write;
 use crate::push;
+use crate::room::Rooms;
 use crate::room_watch;
 
 /// What a hook may add to a prompt.
@@ -117,7 +118,9 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
             let point = Point::parse(w).expect("a point");
             within(w, format, move || antigravity(point, caller.as_deref()))
         }
-        (Format::Antigravity, Some("stop")) => within("stop", format, antigravity_stop),
+        (Format::Antigravity, Some("stop")) => {
+            within("stop", format, move || antigravity_stop(caller.as_deref()))
+        }
         (Format::Antigravity, Some("post-write")) => within("post-write", format, move || {
             let dirs = Dirs::resolve()?;
             let asker = asker_of(&dirs, caller.as_deref());
@@ -247,7 +250,7 @@ fn antigravity(point: Point, caller: Option<&str>) -> anyhow::Result<Said> {
     if known && point == Point::Prompt {
         let (written, files) = post_write::drain_staged(&dirs, &config, id, &asker)?;
         said.extend(written);
-        let (rooms, marks) = rooms_for(&dirs, &config, id)?;
+        let (rooms, marks) = rooms_for(&dirs, &config, id, caller, &asker)?;
         said.extend(rooms);
         after = both(Some(unlink(&dirs, id, files)), marks);
     }
@@ -260,8 +263,9 @@ fn antigravity(point: Point, caller: Option<&str>) -> anyhow::Result<Said> {
 /// An Antigravity turn about to end: a post that came meanwhile in a room the conversation follows
 /// gives it another turn, once, since a turn that was itself a continuation, or ended for any
 /// other cause, is left to end.
-fn antigravity_stop() -> anyhow::Result<Said> {
+fn antigravity_stop(caller: Option<&str>) -> anyhow::Result<Said> {
     let dirs = Dirs::resolve()?;
+    let asker = asker_of(&dirs, caller);
     let payload: Value = serde_json::from_str(&payload()?).context("the payload is not JSON")?;
     let Some(config) = Config::find(&dirs)? else {
         return Ok((None, None));
@@ -277,7 +281,7 @@ fn antigravity_stop() -> anyhow::Result<Said> {
     if !ends {
         return Ok((None, left));
     }
-    let (rooms, after) = rooms_for(&dirs, &config, id)?;
+    let (rooms, after) = rooms_for(&dirs, &config, id, caller, &asker)?;
     let said = (!rooms.is_empty())
         .then(|| json!({"decision": "continue", "reason": rooms.join("\n")}).to_string());
     Ok((said, both(left, after)))
@@ -300,27 +304,37 @@ fn both(first: Option<After>, then: Option<After>) -> Option<After> {
     }
 }
 
-/// The lines of what `id` follows that are new, and what marks them seen once they are said.
+/// The lines of what `id` follows that are new and `caller` joined, read as `asker`, and what
+/// marks them seen once they are said. A follow written under another caller's id is not this
+/// hook's to say.
 fn rooms_for(
     dirs: &Dirs,
     config: &Config,
     id: &str,
+    caller: Option<&str>,
+    asker: &Asker,
 ) -> anyhow::Result<(Vec<String>, Option<After>)> {
-    let follows = push::read(&dirs.data, id);
+    let follows: Vec<_> = push::read(&dirs.data, id)
+        .into_iter()
+        .filter(|f| f.is_of(caller))
+        .collect();
     if follows.is_empty() {
         return Ok((Vec::new(), None));
     }
     let vault = Vault::open(&config.vault)?;
+    let rooms = Rooms::new(&vault, &dirs.data, asker);
     let (lines, heard) = room_watch::poll_follows(
-        &vault,
-        &dirs.data,
+        &rooms,
         &SystemClock,
         &follows,
         &push::mark(id),
         room_watch::HOOK_ROOM_BYTES,
     );
-    let data = dirs.data.clone();
-    let after: After = Box::new(move || room_watch::commit_marks(&vault, &data, heard));
+    let (data, asker) = (dirs.data.clone(), asker.clone());
+    let after: After = Box::new(move || {
+        let rooms = Rooms::new(&vault, &data, &asker);
+        room_watch::commit_marks(&rooms, heard)
+    });
     Ok((lines, Some(after)))
 }
 

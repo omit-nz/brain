@@ -65,7 +65,7 @@ use crate::open::{self, Open};
 use crate::out::terminal;
 use crate::plugin;
 use crate::post_write::{capped, quoted};
-use crate::room::{self, Post};
+use crate::room::{self, Post, Rooms};
 use crate::share;
 use crate::slips;
 use crate::tutorial;
@@ -1409,9 +1409,9 @@ impl Server {
                 .author
                 .as_deref()
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
+            let rooms = Rooms::new(&vault, &s.data, &s.asker);
             let p = room::post(
-                &vault,
-                &s.data,
+                &rooms,
                 name,
                 author,
                 &me,
@@ -1452,14 +1452,14 @@ impl Server {
             };
             let activity = Activity::open(&s.activity)?;
             let index = s.index_of(&vault)?;
+            let rooms = Rooms::new(&vault, &s.data, &s.asker);
             let n = slips::report(
-                &vault,
+                &rooms,
                 &index,
                 &activity,
                 s.clock.now(),
                 s.door.as_str(),
                 &r,
-                &s.asker,
             )?;
             Ok(format!("Recorded as unread ask {n}."))
         })
@@ -1475,9 +1475,9 @@ impl Server {
                 .reader
                 .as_deref()
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
+            let rooms = Rooms::new(&vault, &s.data, &s.asker);
             room::read_new(
-                &vault,
-                &s.data,
+                &rooms,
                 name,
                 reader,
                 s.clock.now(),
@@ -1517,25 +1517,27 @@ impl Server {
                 room: name.to_string(),
                 reader: reader.to_string(),
                 named,
+                caller: s.caller.clone(),
             };
+            let rooms = Rooms::new(&vault, &s.data, &s.asker);
+            let here = rooms.place(name)?;
             let mut took = None;
             if let Some(id) = &listening {
-                room::check_room(name)?;
                 room::check_name(reader)?;
-                crate::room_watch::refuse_links(&vault, name)?;
+                here.refuse_links(&vault)?;
                 crate::push::sweep(&s.data, s.clock.now().into());
                 crate::push::add(&s.data, id, follow.clone())?;
-                let marked = s.data.join(room::reader_file(name, reader, "watch"));
+                let marked = s.data.join(room::reader_file(&here.key(), reader, "watch"));
                 took = std::fs::read_to_string(&marked).ok();
                 create_dir_private(&s.data)?;
                 write_atomic(
                     &s.data,
-                    &room::reader_file(name, reader, "watch"),
+                    &room::reader_file(&here.key(), reader, "watch"),
                     crate::push::mark(id).as_bytes(),
                     Privacy::Private,
                 )?;
             }
-            let new = room::read_new(&vault, &s.data, name, reader, s.clock.now(), keep, |page| {
+            let new = room::read_new(&rooms, name, reader, s.clock.now(), keep, |page| {
                 new_reply(name, page, REPLY_BYTES - JOIN_BYTES)
             })?;
             if let Some(id) = &listening {
@@ -1601,7 +1603,7 @@ impl Server {
                     .filter(|id| s.antigravity() && crate::push::valid_session_id(id))
             });
             let left = match id {
-                Some(id) => crate::push::remove(&s.data, &id, name, reader)?,
+                Some(id) => crate::push::remove(&s.data, &id, name, reader, s.caller.as_deref())?,
                 None => false,
             };
             Ok(if left {
@@ -1624,7 +1626,8 @@ impl Server {
             // Only a read that names its reader says who was shown: no name is guessed.
             let reader = a.reader.as_deref().or(s.name.as_deref());
             reader.map(room::check_name).transpose()?;
-            let page = room::read_last(&vault, name, last)?;
+            let rooms = Rooms::new(&vault, &s.data, &s.asker);
+            let page = room::read_last(&rooms, name, last)?;
             if page.posts.is_empty() {
                 return Ok(format!("Nothing in {}.", escape(name)));
             }
@@ -1852,7 +1855,7 @@ impl Server {
     async fn room_list(&self, Parameters(a): Parameters<RoomListArgs>) -> Result<String, String> {
         self.blocking("room_list", a, |s, _| {
             let (vault, _) = s.current()?;
-            let rooms = room::list(&vault)?;
+            let rooms = room::list(&Rooms::new(&vault, &s.data, &s.asker))?;
             if rooms.is_empty() {
                 return Ok("No rooms yet; room_post makes one.".into());
             }

@@ -13,7 +13,7 @@ use super::callers::{RETAINER, SUPPLIER, config_folder, firm, said, search, seat
 use brain_platform::fs::Lock;
 
 use super::mcp::Mcp;
-use super::slips::{slips_in, slips_room, tick, two_asks};
+use super::slips::{slips_in, slips_room, tick, two_asks, two_asks_not_copied};
 
 /// The id of the first note a reply fences.
 fn id_in(reply: &str) -> String {
@@ -319,7 +319,7 @@ fn a_slip_about_a_floored_post_writes_nothing_into_an_open_room() {
     h.put("rooms/lane-bo/readme.txt", "x\n");
     h.run(&["index"]);
     floor(&h, "rooms/lane-bo");
-    two_asks(&h);
+    two_asks_not_copied(&h);
     // Two hours on neither ask was shown to ana: two slips are due, and the open room gets none.
     assert_eq!(
         tick(&h, "2026-12-06T07:24:36Z").trim(),

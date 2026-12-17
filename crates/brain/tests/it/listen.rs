@@ -84,8 +84,18 @@ pub(crate) struct Listener {
 impl Listener {
     /// `brain listen` for `session`, once it says on stderr what it is doing.
     pub(crate) fn start(h: &Home, session: Option<&str>, env: &[(&str, &str)]) -> Listener {
+        Listener::launch(h, session, env, &[])
+    }
+
+    /// `start` as the tool connected under `caller` runs it.
+    pub(crate) fn start_as(h: &Home, session: &str, caller: &str) -> Listener {
+        Listener::launch(h, Some(session), &[], &["--caller", caller])
+    }
+
+    fn launch(h: &Home, session: Option<&str>, env: &[(&str, &str)], flags: &[&str]) -> Listener {
         let mut cmd = h.command();
-        cmd.arg("listen")
+        cmd.args(flags)
+            .arg("listen")
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .envs(env.iter().copied())
             .stdout(Stdio::piped())
