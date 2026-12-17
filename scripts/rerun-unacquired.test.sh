@@ -26,7 +26,7 @@ case $path in
   */jobs*) reply=$here/jobs.json ;;
   */annotations*) id=${path%/annotations}; reply=$here/said.${id##*/} ;;
   */workflows/ci.yml/runs)
-    for want in "-X GET" "-f event=pull_request" "-f branch=b"; do
+    for want in "-X GET" "-f event=$(jq -r .event "$here/run.json")" "-f branch=b"; do
       case $asked in *"$want"*) ;; *) exit 1 ;; esac
     done
     reply=$here/runs.json ;;
