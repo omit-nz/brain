@@ -6,9 +6,11 @@ isolated temporary BRAIN_HOME and HOME directories. Never touches the caller's
 live brain, live daemon, or personal notes.
 
 Subcommands:
-  run       Execute a benchmark profile (quick, full, phase0, large) and emit JSON/Markdown.
-            `large` is run by hand only, never in CI: hours and gigabytes at its top scales,
-            all of them or the one `--scale` names.
+  run       Execute a benchmark profile (quick, full, phase0, large, floors) and emit
+            JSON/Markdown. `large` is run by hand only, never in CI: hours and gigabytes at its
+            top scales, all of them or the one `--scale` names. `floors` times search and due on
+            a vault where a tenth of the notes are under a floor, for a caller that meets it and
+            one that does not, against `--baseline-bin`, a release from before floors.
   compare   Compare candidate JSON against baseline JSON with load-aware gating.
   generate  Materialise a deterministic synthetic vault at a chosen directory.
 """
@@ -55,6 +57,13 @@ LARGE_SEARCH_MODE = (
     "word search only: no ONNX Runtime and no model, so no vector search and no rerank, "
     "and search_my_brain reads no past exchanges"
 )
+
+# The `floors` profile: its note scales, the calls timed per arm, and how far over the binary
+# from before floors a p95 may be.
+FLOOR_SCALES = (1_000, 10_000)
+FLOOR_ITERS = 100
+FLOOR_BOUND = 0.10
+FLOOR_FOLDER = "floored"
 
 TOPICS = (
     "billing", "onboarding", "deployment", "postgres", "sqlite", "auth",
@@ -599,10 +608,10 @@ def index_vault(brain_bin: str, env: dict[str, str], init_ms: float, note_count:
 
 
 class McpClient:
-    def __init__(self, brain_bin: str, env: dict[str, str]):
+    def __init__(self, brain_bin: str, env: dict[str, str], extra: tuple[str, ...] = ()):
         self.t_spawn = time.perf_counter_ns()
         self.proc = subprocess.Popen(
-            [brain_bin, "mcp", "--door", "other", "--as", "bench-agent"],
+            [brain_bin, "mcp", "--door", "other", "--as", "bench-agent", *extra],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -1306,6 +1315,130 @@ def run_large(brain_bin: Path, seed: int, scales: tuple[int, ...]) -> dict[str, 
     return out
 
 
+def run_typed(args: list[str], env: dict[str, str], typed: str) -> None:
+    """Run a command as a person at a terminal, who types `typed`: brain takes a floor or a
+    seat from no one else."""
+    master, slave = os.openpty()
+    try:
+        proc = subprocess.Popen(args, stdin=slave, stdout=slave, stderr=slave, env=env)
+    finally:
+        os.close(slave)
+    said: list[bytes] = []
+
+    def _drain() -> None:
+        try:
+            while chunk := os.read(master, 4096):
+                said.append(chunk)
+        except OSError:  # The far end closed.
+            pass
+
+    drain = threading.Thread(target=_drain, daemon=True)
+    drain.start()
+    try:
+        os.write(master, typed.encode())
+        rc = proc.wait(timeout=60)
+        drain.join(timeout=5)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        os.close(master)
+    if rc != 0:
+        raise RuntimeError(f"{args[1]} failed ({rc}): {b''.join(said).decode(errors='replace')}")
+
+
+def move_a_tenth(vault: Path) -> int:
+    """Move every tenth note into the folder to be floored, and add one only its words find."""
+    held = sorted(vault.glob("*/note-*.md"), key=lambda p: p.name)[::10]
+    (vault / FLOOR_FOLDER).mkdir()
+    for note in held:
+        note.rename(vault / FLOOR_FOLDER / note.name)
+    (vault / FLOOR_FOLDER / "marker.md").write_text(
+        "---\nowner: bench\n---\n# Marker\n\nThe floored marker is mandarinquince.\n", encoding="utf-8"
+    )
+    return len(held)
+
+
+def pin_commercial_caller(brain_bin: str, tmp: Path, env: dict[str, str]) -> str:
+    """Connect a seat that meets the floor, with Claude Code stubbed, and return its id."""
+    installed = Path(env["BRAIN_HOME"]) / "data" / "bin" / "brain-current"
+    installed.mkdir(parents=True, exist_ok=True)
+    (installed / "brain").symlink_to(Path(brain_bin).resolve())
+    stub = tmp / "stub"
+    stub.mkdir()
+    calls = stub / "calls"
+    (stub / "claude").write_text(f"#!/bin/sh\necho \"$@\" >> '{calls}'\n", encoding="utf-8")
+    (stub / "claude").chmod(0o755)
+    run_typed(
+        [brain_bin, "connect", "claude-code", "--tier", "commercial", "--sessions", "none"],
+        {**env, "PATH": f"{stub}{os.pathsep}{env['PATH']}"},
+        "yes anthropic/commercial\n",
+    )
+    words = calls.read_text(encoding="utf-8").split()
+    return words[words.index("--caller") + 1]
+
+
+def bench_floors_scale(brain_bin: str, baseline_bin: str, notes: int, seed: int) -> dict[str, Any]:
+    """Search and due over MCP, one call of each arm in turn so that all meet the same load."""
+    workspaces: list[Path] = []
+    clients: dict[str, McpClient] = {}
+    try:
+        vaults = {}
+        for name, binary in (("today", baseline_bin), ("floors", brain_bin)):
+            tmp, vault, bhome, fhome, env = isolated_workspace(f"brain-perf-floors-{notes}-")
+            workspaces.append(tmp)
+            init_ms = init_empty_vault(binary, vault, env)
+            generate_synthetic_vault(vault, num_notes=notes, num_rooms=10, posts_per_room=3, seed=seed)
+            floored = move_a_tenth(vault)
+            index_vault(binary, env, init_ms, notes)
+            vaults[name] = (tmp, env)
+
+        clients["today"] = McpClient(baseline_bin, vaults["today"][1])
+        tmp, env = vaults["floors"]
+        run_typed([brain_bin, "floor", "set", FLOOR_FOLDER, "--min-tier", "commercial"], env, f"yes {FLOOR_FOLDER}\n")
+        index_vault(brain_bin, env, 0.0, notes)
+        caller = pin_commercial_caller(brain_bin, tmp, env)
+        clients["passing"] = McpClient(brain_bin, env, ("--caller", caller))
+        clients["failing"] = McpClient(brain_bin, env)
+
+        for name, client in clients.items():
+            client.initialize()
+            # An arm that is not who it says measures something else.
+            _, reply = client.call_tool("search_my_brain", {"query": "mandarinquince marker", "limit": 5})
+            found = f"{FLOOR_FOLDER}/marker.md" in json.dumps(reply)
+            if name != "today" and found != (name == "passing"):
+                raise RuntimeError(f"the {name} caller {'finds' if found else 'does not find'} the floored note")
+            for q in SEARCH_QUERIES[:2]:
+                client.call_tool("search_my_brain", {"query": q, "limit": 5})
+                client.call_tool("due", {})
+
+        samples: dict[str, dict[str, list[float]]] = {n: {"search": [], "due": []} for n in clients}
+        names = list(clients)
+        for i in range(FLOOR_ITERS):
+            # Each arm takes each place in the turn as often as the others.
+            for name in names[i % len(names):] + names[: i % len(names)]:
+                q = SEARCH_QUERIES[i % len(SEARCH_QUERIES)]
+                samples[name]["search"].append(clients[name].call_tool("search_my_brain", {"query": q, "limit": 5})[0])
+                samples[name]["due"].append(clients[name].call_tool("due", {})[0])
+    finally:
+        for client in clients.values():
+            client.close()
+        for tmp in workspaces:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    arms = {n: {op: summarize_ms(v) for op, v in ops.items()} for n, ops in samples.items()}
+    over = {
+        n: {op: round(arms[n][op]["p95_ms"] / arms["today"][op]["p95_ms"] - 1.0, 3) for op in ("search", "due")}
+        for n in ("passing", "failing")
+    }
+    return {
+        "floored_notes": floored,
+        "arms": arms,
+        "over_today": over,
+        "holds": all(r <= FLOOR_BOUND for ops in over.values() for r in ops.values()),
+    }
+
+
 def close_meta(meta: dict[str, Any], noisy_reasons: list[str], max_load_ratio: float) -> None:
     load_end = host_load()
     if is_noisy_load(load_end, max_load_ratio):
@@ -1321,6 +1454,7 @@ def run_benchmark(
     seed: int,
     max_load_ratio: float,
     scale: int | None = None,
+    baseline_bin: Path | None = None,
 ) -> dict[str, Any]:
     load_start = host_load()
     noisy_reasons: list[str] = []
@@ -1352,6 +1486,18 @@ def run_benchmark(
         meta["search_mode"] = LARGE_SEARCH_MODE
         close_meta(meta, noisy_reasons, max_load_ratio)
         return {"meta": meta, "large": large}
+
+    if profile == "floors":
+        assert baseline_bin is not None
+        meta["baseline_version"] = subprocess.check_output(
+            [str(baseline_bin), "--version"], text=True, env=ver_env
+        ).strip()
+        meta["baseline_sha256"] = sha256_file(baseline_bin)
+        floors = {
+            str(n): bench_floors_scale(str(brain_bin), str(baseline_bin), n, seed) for n in FLOOR_SCALES
+        }
+        close_meta(meta, noisy_reasons, max_load_ratio)
+        return {"meta": meta, "floors": floors}
 
     if profile == "smoke":
         note_scales = (20,)
@@ -1609,8 +1755,9 @@ def compare_reports(
 ) -> dict[str, Any]:
     b_profile = baseline.get("meta", {}).get("profile")
     c_profile = candidate.get("meta", {}).get("profile")
-    if "large" in (b_profile, c_profile):
-        raise ValueError("large reports are read, not compared")
+    for read_only in ("large", "floors"):
+        if read_only in (b_profile, c_profile):
+            raise ValueError(f"{read_only} reports are read, not compared")
     if b_profile and c_profile and b_profile != c_profile:
         raise ValueError(
             f"cannot compare different benchmark profiles: baseline={b_profile!r}, candidate={c_profile!r}"
@@ -1748,10 +1895,40 @@ def render_large_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def render_floors_markdown(report: dict[str, Any]) -> str:
+    meta = report["meta"]
+    lines = [
+        "## Brain Performance Run (floors)",
+        "",
+        f"- Binary: `{meta['binary_version']}` (`{meta['binary_sha256'][:12]}`), today: "
+        f"`{meta['baseline_version']}` (`{meta['baseline_sha256'][:12]}`), ORT={meta['ort_enabled']}",
+        f"- Host: `{meta['platform']}`, {meta['ncpu']} CPUs, "
+        f"load_1m {meta['host_load_start']['load_1m']} -> {meta['host_load_end']['load_1m']} "
+        f"(noisy={str(meta['noisy']).lower()})",
+        f"- A p95 holds within {FLOOR_BOUND:.0%} of today's.",
+    ]
+    for notes, s in report["floors"].items():
+        lines += [
+            "",
+            f"### {notes} notes, {s['floored_notes']} under a floor: {'holds' if s['holds'] else 'over'}",
+            "",
+            "| Arm | Call | p50 ms | p95 ms | p95 over today |",
+            "| --- | --- | ---: | ---: | ---: |",
+        ]
+        for arm, ops in s["arms"].items():
+            for op, stats in ops.items():
+                over = s["over_today"].get(arm, {}).get(op)
+                shown = "-" if over is None else f"{over:+.1%}"
+                lines.append(f"| {arm} | {op} | {stats['p50_ms']} | {stats['p95_ms']} | {shown} |")
+    return "\n".join(lines) + "\n"
+
+
 def render_run_markdown(report: dict[str, Any]) -> str:
     meta = report["meta"]
     if meta["profile"] == "large":
         return render_large_markdown(report)
+    if meta["profile"] == "floors":
+        return render_floors_markdown(report)
     lines = [
         f"## Brain Performance Run ({meta['profile']})",
         "",
@@ -1780,7 +1957,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p_run = sub.add_parser("run", help="Run benchmark profile against a pinned brain binary.")
     p_run.add_argument("--bin", required=True, type=Path, help="Path to release brain binary.")
-    p_run.add_argument("--profile", choices=("smoke", "quick", "full", "phase0", "large"), default="quick")
+    p_run.add_argument("--profile", choices=("smoke", "quick", "full", "phase0", "large", "floors"), default="quick")
+    p_run.add_argument("--baseline-bin", type=Path, help="The release binary `floors` compares with.")
     p_run.add_argument("--scale", type=int, choices=tuple(LARGE_SCALES), help="Run one `large` note scale.")
     p_run.add_argument("--seed", type=int, default=DEFAULT_SEED)
     p_run.add_argument("--max-load-ratio", type=float, default=DEFAULT_MAX_LOAD_RATIO)
@@ -1821,8 +1999,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "run":
         if args.scale and args.profile != "large":
             p_run.error("--scale goes with --profile large")
+        if (args.profile == "floors") != bool(args.baseline_bin):
+            p_run.error("--profile floors and --baseline-bin go together")
         check_binary_release(args.bin, allow_debug=args.allow_debug)
-        report = run_benchmark(args.bin, args.profile, args.seed, args.max_load_ratio, args.scale)
+        if args.baseline_bin:
+            check_binary_release(args.baseline_bin, allow_debug=args.allow_debug)
+        report = run_benchmark(
+            args.bin, args.profile, args.seed, args.max_load_ratio, args.scale, args.baseline_bin
+        )
         if args.out:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -1832,7 +2016,8 @@ def main(argv: list[str] | None = None) -> int:
             args.markdown.write_text(md, encoding="utf-8")
         print(md)
         short = any(k in s for s in report.get("large", {}).values() for k in UNFINISHED)
-        return 1 if short else 0
+        over = not report["meta"]["noisy"] and not all(s["holds"] for s in report.get("floors", {}).values())
+        return 1 if short or over else 0
 
     if args.cmd == "compare":
         baseline = json.loads(args.baseline.read_text(encoding="utf-8"))

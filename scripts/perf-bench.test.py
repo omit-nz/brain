@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -33,7 +34,7 @@ PB = load_module()
 
 # Lightweight stand-in brain binary for end-to-end harness verification.
 STANDIN_BRAIN = """#!/usr/bin/env python3
-import json, os, pathlib, sqlite3, sys, time
+import json, os, pathlib, sqlite3, subprocess, sys, time
 
 args = sys.argv[1:]
 if not args:
@@ -51,6 +52,22 @@ if "brain-perf-" not in str(home) or "brain-perf-" not in str(proc_home):
     sys.exit(f"non-isolated env: HOME={proc_home} BRAIN_HOME={home}")
 data = home / "data"
 cfg = home / "config" / "config.toml"
+with pathlib.Path(__file__).with_name("argv.log").open("a", encoding="utf-8") as log:
+    log.write(" ".join(args) + "\\n")
+
+if cmd in ("floor", "connect"):
+    # Both are the person's: they read the answer typed at a terminal.
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        sys.exit("no terminal")
+    typed = sys.stdin.readline().strip()
+    if cmd == "floor" and typed == f"yes {args[2]}":
+        vault = pathlib.Path(cfg.read_text(encoding="utf-8").split('"')[1])
+        (vault / args[2] / ".brain-floor.toml").write_text('min_tier = "commercial"\\n', encoding="utf-8")
+        sys.exit(0)
+    if cmd == "connect" and typed == "yes anthropic/commercial":
+        subprocess.run(["claude", "mcp", "add", "brain", "--", "brain", "mcp", "--caller", "f00d"], check=True)
+        sys.exit(0)
+    sys.exit("not confirmed")
 
 if cmd == "init":
     vault = pathlib.Path(args[args.index("--vault") + 1])
@@ -176,7 +193,10 @@ if cmd == "mcp":
             resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": [{"name": "search_my_brain"}]}}
             print(json.dumps(resp), flush=True)
         elif method == "tools/call":
-            resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": "ok"}]}}
+            text = "ok"
+            if "--caller" in args and "marker" in str(msg["params"]["arguments"]):
+                text = "floored/marker.md"
+            resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": text}]}}
             print(json.dumps(resp), flush=True)
     sys.exit(0)
 
@@ -780,6 +800,72 @@ class PerfBenchTests(unittest.TestCase):
         hook = SCRIPT.parent.parent / "crates" / "brain" / "src" / "hook.rs"
         self.assertIn(f"BUDGET: Duration = Duration::from_millis({PB.HOOK_BUDGET_MS});", hook.read_text(encoding="utf-8"))
 
+
+    def floors_run(self, root: pathlib.Path, release: str, ratio: str = "1000000") -> tuple[int, dict]:
+        """`run --profile floors` over 20 notes: today's stand-in against `release`."""
+        for name, text in (("today", STANDIN_BRAIN), ("release", release)):
+            stub = root / name / "brain"
+            stub.parent.mkdir(parents=True, exist_ok=True)
+            stub.write_text(text, encoding="utf-8")
+            stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+        out = root / "floors.json"
+        with mock.patch.object(PB, "FLOOR_SCALES", (20,)), mock.patch.object(PB, "FLOOR_ITERS", 6):
+            rc = PB.main([
+                "run", "--profile", "floors", "--max-load-ratio", ratio,
+                "--bin", str(root / "release" / "brain"),
+                "--baseline-bin", str(root / "today" / "brain"),
+                "--out", str(out), "--markdown", str(root / "floors.md"),
+            ])
+        return rc, json.loads(out.read_text(encoding="utf-8"))
+
+    def test_floors_profile_times_both_callers_against_the_binary_from_before(self) -> None:
+        slow = STANDIN_BRAIN.replace(
+            'elif method == "tools/call":', 'elif method == "tools/call":\n            time.sleep(0.05)'
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            rc, rep = self.floors_run(root, slow)
+            s = rep["floors"]["20"]
+            self.assertEqual(s["floored_notes"], 2)
+            for arm in ("today", "passing", "failing"):
+                for op in ("search", "due"):
+                    self.assertEqual(s["arms"][arm][op]["n"], 6, (arm, op))
+            self.assertEqual(sorted(s["over_today"]), ["failing", "passing"])
+            self.assertGreater(s["over_today"]["failing"]["search"], 0.10)
+            self.assertFalse(s["holds"])
+            self.assertEqual(rc, 1, "a p95 over the bound fails a quiet run")
+            ran = (root / "release" / "argv.log").read_text(encoding="utf-8").splitlines()
+            self.assertIn("floor set floored --min-tier commercial", ran)
+            servers = [line for line in ran if line.startswith("mcp ")]
+            self.assertEqual(len([line for line in servers if "--caller" in line]), 1, servers)
+            self.assertEqual(len(servers), 2, servers)
+            before = (root / "today" / "argv.log").read_text(encoding="utf-8")
+            self.assertNotIn("floor set", before)
+            self.assertNotIn("connect", before)
+            md = (root / "floors.md").read_text(encoding="utf-8")
+            for word in ("passing", "failing", "today", "over today", "load_1m"):
+                self.assertIn(word, md)
+            with self.assertRaises(ValueError):
+                PB.compare_reports(rep, rep)
+            # A loaded machine reports the same figures and fails nothing.
+            rc, rep = self.floors_run(root, slow, ratio="0.0")
+            self.assertEqual((rc, rep["meta"]["noisy"], rep["floors"]["20"]["holds"]), (0, True, False))
+
+    def test_floors_profile_refuses_a_caller_that_does_not_meet_the_floor(self) -> None:
+        blind = STANDIN_BRAIN.replace('text = "floored/marker.md"', 'text = "ok"')
+        with tempfile.TemporaryDirectory() as td, self.assertRaisesRegex(RuntimeError, "passing caller"):
+            self.floors_run(pathlib.Path(td), blind)
+
+    def test_floors_profile_needs_the_binary_from_before(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            stub = pathlib.Path(td) / "release" / "brain"
+            stub.parent.mkdir(parents=True)
+            stub.write_text(STANDIN_BRAIN, encoding="utf-8")
+            stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+            said = io.StringIO()
+            with mock.patch.object(sys, "stderr", said), self.assertRaises(SystemExit):
+                PB.main(["run", "--profile", "floors", "--bin", str(stub)])
+            self.assertIn("--baseline-bin", said.getvalue())
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
