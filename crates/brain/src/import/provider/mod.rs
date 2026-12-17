@@ -37,6 +37,16 @@ impl Provider {
         }
     }
 
+    /// What a connected tool of this provider is as a caller, which the floor of its history
+    /// names.
+    pub fn caller(self) -> &'static str {
+        match self {
+            Provider::ChatGpt => "openai",
+            Provider::Claude => "anthropic",
+            Provider::Gemini => "google",
+        }
+    }
+
     /// What the provider calls its assistant, as a note names who spoke.
     pub fn assistant(self) -> &'static str {
         match self {
