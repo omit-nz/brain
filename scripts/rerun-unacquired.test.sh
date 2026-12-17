@@ -12,7 +12,13 @@ failed=0
 cat >"$work/gh" <<'STUB'
 #!/bin/sh
 here=$(dirname "$0")
-[ "$1" = api ] || { echo "$*" >>"$here/reran"; exit 0; }
+# A rerun fails while the refusals file counts down; a run named in "later" appears on the first one.
+if [ "$1" != api ]; then
+  echo "$*" >>"$here/reran"
+  [ ! -f "$here/later" ] || mv "$here/later" "$here/runs.json"
+  [ "$(wc -l <"$here/reran")" -gt "$(cat "$here/refusals" 2>/dev/null || echo 0)" ]
+  exit
+fi
 path='' filter='' asked=''
 while [ $# -gt 0 ]; do
   case $1 in
@@ -35,7 +41,8 @@ case $path in
 esac
 jq -r "$filter" "$reply"
 STUB
-chmod +x "$work/gh"
+printf '#!/bin/sh\n' >"$work/sleep"
+chmod +x "$work/gh" "$work/sleep"
 
 lost='The job was not acquired by Runner of type hosted even after multiple attempts'
 printf '[{"message":"%s"}]' "$lost" >"$work/said.1"
@@ -102,6 +109,25 @@ echo '{"event":"merge_group","head_branch":"b","head_repository":{"full_name":"o
 check "a merge queue run" 1 leave 1
 rm "$work/run.json"
 check "a run that cannot be read" 1 leave 1
+
+# GitHub answers a rerun with a 500 for minutes at a time.
+echo '{"event":"pull_request","head_branch":"b","head_repository":{"full_name":"o/r"}}' >"$work/run.json"
+echo '{"jobs":[{"id":1,"conclusion":"cancelled","runner_name":""}]}' >"$work/jobs.json"
+# refused <name> <refusals> <calls> <exit>
+refused() {
+  echo "$2" >"$work/refusals"
+  rm -f "$work/reran"
+  status=0
+  PATH="$work:$PATH" GITHUB_REPOSITORY=o/r sh "$here/rerun-unacquired.sh" 77 1 >/dev/null 2>&1 || status=$?
+  calls=$(($(wc -l <"$work/reran")))
+  [ "$calls $status" = "$3 $4" ] || { echo "FAIL: $1: expected $3 calls and exit $4, got $calls and $status"; failed=1; }
+}
+refused "a rerun refused twice is asked again" 2 3 0
+refused "a rerun always refused gives up and goes red" 99 5 1
+newest 90 o/r 77 o/r
+mv "$work/runs.json" "$work/later"
+newest 77 o/r
+refused "a newer run that arrived between tries" 99 1 0
 
 [ "$failed" = 0 ] || exit 1
 echo ok
