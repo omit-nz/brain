@@ -1,7 +1,7 @@
 [
   {
     "name": "brain",
-    "command": "'{{brain}}' listen",
+    "command": "'{{brain}}' listen{{caller}}",
     "description": "brain: posts in rooms this session follows"
   }
 ]

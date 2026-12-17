@@ -295,6 +295,7 @@ fn the_daemon_catches_up_after_a_burst_an_atomic_save_and_a_folder_rename() {
         home: tempfile::tempdir().unwrap(),
         vault: tempfile::tempdir().unwrap(),
         user: tempfile::tempdir().unwrap(),
+        floors: false,
     };
     fresh.run(&[
         "init",
