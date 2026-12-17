@@ -52,7 +52,7 @@ pub struct Config {
     pub rerank: RerankConfig,
 }
 
-/// Where the cross-encoder runs: `auto` moves it onto the Mac's GPU when it can, `cpu` keeps it on
+/// Where the cross-encoder runs: `auto` moves it onto the GPU when it can, `cpu` keeps it on
 /// the processor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

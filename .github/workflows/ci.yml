@@ -61,6 +61,21 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo nextest run --workspace --locked
+      # What the models run on, on a runner of each kind: Core ML binds the reranker on the Mac, and
+      # on Windows, which has no GPU here, DirectML is refused and both models stay on the CPU.
+      - name: The models bind the GPU where there is one and stay on the CPU where not
+        if: runner.os != 'Linux'
+        env:
+          BRAIN_TEST_GPU_EXPECT: ${{ runner.os == 'macOS' && 'coreml-gpu(b1)' || 'cpu' }}
+        run: |
+          model="$RUNNER_TEMP/reranker-fp32.onnx"
+          curl --retry 5 --retry-all-errors --proto '=https' -fsSL -o "$model" \
+            https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/resolve/a09144355adeed5f58c8ed011d209bf8ee5a1fec/onnx/model.onnx
+          python3 -c 'import hashlib, sys; got = hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest(); sys.exit(got != sys.argv[2] and f"model SHA-256 {got}")' \
+            "$model" c623d0bcb99f4622beb413eaef00cfbe5db20df9f1dd982da4b4f26022881870
+          [ "$RUNNER_OS" = Windows ] && model=$(cygpath -w "$model")
+          BRAIN_GPU_MODEL_PATH="$model" cargo nextest run -p brain-index --locked --no-capture \
+            -E 'test(this_computer_reranks_on_what_is_expected_of_it) or test(this_computer_embeds_on_what_is_expected_of_it)'
       # The dropped-asks proof needs the brain nextest just built, so it runs here, not in scripts.
       - if: matrix.os != 'windows-2025'
         run: python3 -I scripts/slips-replay.test.py target/debug/brain
