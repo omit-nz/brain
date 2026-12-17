@@ -109,7 +109,7 @@ if cmd == "status" and "--json" in args:
 
 if cmd in ("search", "due", "status"):
     print("ok")
-    if cmd == "status":
+    if cmd == "status" and (data / "ready").is_file():
         print("Shared models: ready (stub)")
     sys.exit(0)
 
@@ -165,6 +165,7 @@ if cmd == "daemon":
     vault = pathlib.Path(cfg.read_text(encoding="utf-8").split('"')[1])
     db_path = data / "cache.db"
     print("pass 1: 0 added, 0 changed, 0 moved, 0 removed, 0 skipped", file=sys.stderr, flush=True)
+    (data / "ready").touch()
     seen = set()
     while True:
         notes_dir = vault / "notes"
@@ -730,6 +731,12 @@ class PerfBenchTests(unittest.TestCase):
 
         for why, stub in (
             ("not every search was embedded", broken('ran.write(msg["params"]', 'ran.write("" and msg["params"]')),
+            ("not every search was embedded", broken(
+                'calls = len(set(scored.read_text(encoding="utf-8").splitlines()))',
+                'calls = min(len(set(scored.read_text(encoding="utf-8").splitlines())), 40)')),
+            ("not every search was embedded", broken('"rerank_calls": calls', '"rerank_calls": 0')),
+            ("brain status failed", broken("    models = {", "    sys.exit(1)\n    models = {")),
+            ("not holding the models", broken('"shared_models": models', '"shared_models": None')),
             ("search_my_brain failed", broken('"text": "ok"}]}}', '"text": "ok"}], "isError": True}}')),
             ("without a vector", broken("10 embedded, 0 failed, 0 pending", "9 embedded, 1 failed, 0 pending")),
             ("without a vector", broken("10 embedded, 0 failed, 0 pending", "9 embedded, 0 failed, 1 pending")),

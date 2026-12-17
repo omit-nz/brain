@@ -57,8 +57,6 @@ UNFINISHED = ("refused", "stopped", "failed")
 HOOK_BUDGET_MS = 250
 # How long a daemon asked to stop has before `small` kills it.
 DAEMON_STOP_S = 60
-# How long a daemon asked to stop has before `small` kills it.
-DAEMON_STOP_S = 60
 LARGE_SEARCH_MODE = (
     "word search only: no ONNX Runtime and no model, so no vector search and no rerank, "
     "and search_my_brain reads no past exchanges"
@@ -1189,15 +1187,18 @@ class ScaleTimeout(BaseException):
     """A scale passed its wall-clock limit. Not an Exception, so no broad handler swallows it."""
 
 
+WARM_UPS = 2
+
+
 def time_searches(client: McpClient, queries: list[str]) -> list[float]:
-    """The wall time of each search, after two to warm up. A search brain failed is no figure."""
+    """The wall time of each search, after `WARM_UPS`. A search brain failed is no figure."""
     def one(query: str) -> float:
         ms, reply = client.call_tool("search_my_brain", {"query": query, "limit": 5})
         if reply.get("result", {}).get("isError"):
             raise RuntimeError(f"search_my_brain failed: {reply['result'].get('content')}")
         return ms
 
-    for query in SEARCH_QUERIES[:2]:
+    for query in SEARCH_QUERIES[:WARM_UPS]:
         one(query)
     return [one(query) for query in queries]
 
@@ -1252,7 +1253,7 @@ def bench_small_scale(brain_bin: str, notes: int, seed: int, models: Path) -> di
         search_ms = time_searches(client, queries)
         after = model_calls(brain_bin, env)
         # MCP answers by words alone when a model fails, and says so only on stderr.
-        if any(now - then < len(queries) for then, now in zip(before, after)):
+        if any(now - then < WARM_UPS + len(queries) for then, now in zip(before, after)):
             raise RuntimeError(
                 f"not every search was embedded and reranked: model calls went from {before} to {after}"
             )
