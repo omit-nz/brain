@@ -10,6 +10,8 @@ mod codex_agents;
 mod config;
 mod connect;
 mod daemon;
+#[cfg(test)]
+mod doors;
 mod extension;
 mod floor_cmd;
 mod gaps;

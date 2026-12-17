@@ -695,6 +695,15 @@ impl Subcommand for Floors {
     }
 }
 
+/// The name of every command this build knows, those only floors give among them.
+#[cfg(test)]
+pub(crate) fn command_names() -> Vec<String> {
+    FloorCommand::augment_subcommands(<Cli as clap::CommandFactory>::command())
+        .get_subcommands()
+        .map(|c| c.get_name().to_string())
+        .collect()
+}
+
 #[derive(Subcommand)]
 enum FloorAction {
     /// Write the folder's floor file and keep it as the floor you chose.

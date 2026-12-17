@@ -1,0 +1,312 @@
+//! Every way brain shows a model a note, a post or a session, and the call that holds each to the
+//! floor of the one asking. A door not named here fails `every_door_is_in_the_doors_list`, so a new
+//! tool, command or hook is decided about before it ships: it is a door with an enforcing call, or
+//! it is named in `NOT_DOORS` with the reason it shows no vault text. A door a later task of the
+//! plan holds says which in `pending`, and claims no more than it does today.
+
+/// What kind of entry point a door is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// An MCP tool.
+    Tool,
+    /// A `brain` command.
+    Command,
+    /// A hook point, as `brain hook` takes it.
+    Hook,
+}
+
+/// One door.
+pub struct Door {
+    pub kind: Kind,
+    pub name: &'static str,
+    /// The call that holds the caller to what it may read here.
+    pub by: &'static str,
+    /// What of this door is not held yet, and the task that holds it.
+    pub pending: Option<&'static str>,
+}
+
+const fn door(kind: Kind, name: &'static str, by: &'static str) -> Door {
+    Door {
+        kind,
+        name,
+        by,
+        pending: None,
+    }
+}
+
+const fn partly(kind: Kind, name: &'static str, by: &'static str, pending: &'static str) -> Door {
+    Door {
+        kind,
+        name,
+        by,
+        pending: Some(pending),
+    }
+}
+
+/// What a door nothing holds yet is held by.
+const NONE: &str = "none yet";
+const VIEW: &str = "Call::index_of -> Index::as_caller: every read goes through visible_notes";
+const CLI_VIEW: &str = "cli::reader -> Index::as_caller: every read goes through visible_notes";
+const ROW: &str = "activity rows record the asker; readable() and counts for anyone but the person";
+const ADMIT: &str = "Config::admit: the floor the config puts on it";
+const SILENT: &str = "shows no vault text";
+const ROOMS: &str = "task 6: the room resolver and its shadow";
+const POSTS: &str = "task 6: posts in rooms the conversation follows";
+
+use Kind::{Command, Hook, Tool};
+
+pub const DOORS: &[Door] = &[
+    partly(
+        Tool,
+        "search_my_brain",
+        VIEW,
+        "task 6: posts from rooms; task 7: past sessions",
+    ),
+    door(
+        Tool,
+        "search_company",
+        "Call::index_of; shared_notes leaves out every floored folder",
+    ),
+    partly(
+        Tool,
+        "capture",
+        "writes a new note and shows no other",
+        "task 8: a commercial caller's note carries its tier",
+    ),
+    partly(
+        Tool,
+        "correct",
+        VIEW,
+        "task 8: a commercial caller's correction carries its tier",
+    ),
+    door(Tool, "confirm", VIEW),
+    door(
+        Tool,
+        "report_miss",
+        "Call::index_of: a floored id is as one that does not exist; the row records the asker",
+    ),
+    door(
+        Tool,
+        "report_slip",
+        "slips::report: a post the asker may not read is not there; the row records the asker",
+    ),
+    door(Tool, "due", VIEW),
+    door(Tool, "tutorial", VIEW),
+    door(
+        Tool,
+        "share",
+        "share::ask: a floored folder is refused, as a missing one to a caller below the floor",
+    ),
+    door(Tool, "share_off", SILENT),
+    door(Tool, "turn_updating_on", SILENT),
+    door(Tool, "setup", SILENT),
+    door(Tool, "clients", ADMIT),
+    door(Tool, "hours", ADMIT),
+    partly(Tool, "room_post", NONE, ROOMS),
+    partly(Tool, "room_new", NONE, ROOMS),
+    partly(Tool, "room_join", NONE, ROOMS),
+    partly(Tool, "room_leave", NONE, ROOMS),
+    partly(Tool, "room_read", NONE, ROOMS),
+    partly(Tool, "room_list", NONE, ROOMS),
+    door(Command, "search", CLI_VIEW),
+    door(Command, "due", CLI_VIEW),
+    partly(
+        Command,
+        "correct",
+        CLI_VIEW,
+        "task 8: a commercial caller's correction carries its tier",
+    ),
+    door(
+        Command,
+        "show",
+        "cli::reader for an id, Sight::shows for a path",
+    ),
+    door(
+        Command,
+        "inbox",
+        "callers::Sight: lists and moves only what the asker sees",
+    ),
+    door(Command, "share", "share::ask, as the share tool"),
+    door(Command, "gaps", ROW),
+    door(Command, "misses", ROW),
+    door(
+        Command,
+        "calls",
+        "counts per tool for anyone but the person",
+    ),
+    door(
+        Command,
+        "unread-asks",
+        "slips::may_read: the row's asker and the floor of its post",
+    ),
+    partly(
+        Command,
+        "status",
+        "the index as the asker: skipped, withheld, lost and the shared folder leave out what it may not read",
+        "task 7: the counts of past sessions",
+    ),
+    door(Command, "clients", ADMIT),
+    door(Command, "hours", ADMIT),
+    partly(
+        Command,
+        "memory",
+        "import::memory::hold copies a floored memory only into a folder that holds its floor; a pass is told to the person alone",
+        "task 7: a project whose code folder carries a floor",
+    ),
+    partly(
+        Command,
+        "transcripts",
+        NONE,
+        "task 7: sessions follow the floor of their root and folder",
+    ),
+    partly(Command, "room", NONE, ROOMS),
+    partly(Command, "listen", NONE, ROOMS),
+    door(
+        Hook,
+        "session-start",
+        "brief: the due notes through the index as the caller; a memory index through the floor accepted for its folder",
+    ),
+    partly(
+        Hook,
+        "prompt",
+        "callers::Sight: what post-write staged is quoted only to a caller that may read it",
+        POSTS,
+    ),
+    partly(Hook, "stop", "quotes no note", POSTS),
+    door(
+        Hook,
+        "session-end",
+        "records the session's end and says nothing",
+    ),
+    partly(
+        Hook,
+        "post-write",
+        "callers::Sight: a note is quoted back only to a caller that may read it",
+        "task 8: a commercial caller's save carries its tier",
+    ),
+];
+
+/// Commands that print no note, post or session text, each with why.
+pub const NOT_DOORS: &[(&str, &str)] = &[
+    ("init", "names the vault and the person"),
+    ("index", "says what a pass counted to the person alone"),
+    ("daemon", "runs the pass"),
+    ("meetings", "holds no vault text"),
+    ("add", "writes a note and prints its path"),
+    ("usage", "counts by day, kind and door"),
+    ("setup", "sets brain up"),
+    ("mcp", "the server whose tools are the doors above"),
+    ("connect", "registers a tool"),
+    ("floor", "asks the person at a terminal"),
+    ("callers", "lists digests, never an id"),
+    (
+        "import",
+        "reads files the caller names and speaks of their copies",
+    ),
+    ("update", "brain's own version"),
+    ("start", "the daemon"),
+    ("stop", "the daemon"),
+    ("hook", "the hook points above"),
+    ("release-verify", "a release archive"),
+    ("install-dir", "a folder"),
+    ("plugin-refresh", "stages brain's own plugin"),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(kind: Kind) -> Vec<&'static str> {
+        DOORS
+            .iter()
+            .filter(|d| d.kind == kind)
+            .map(|d| d.name)
+            .collect()
+    }
+
+    /// The point each hook command in a plugin template runs.
+    fn points(template: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for command in template.split("\"command\":").skip(1) {
+            let command = command.split('"').nth(1).unwrap_or_default();
+            let command = command.split("||").next().unwrap_or_default().trim();
+            out.extend(command.split_whitespace().last().map(str::to_string));
+        }
+        out
+    }
+
+    #[test]
+    fn every_door_is_in_the_doors_list() {
+        let tools = crate::mcp::tool_names();
+        let unlisted: Vec<_> = tools
+            .iter()
+            .filter(|t| !named(Kind::Tool).contains(&t.as_str()))
+            .collect();
+        assert!(unlisted.is_empty(), "tools that are no door: {unlisted:?}");
+        let gone: Vec<_> = named(Kind::Tool)
+            .into_iter()
+            .filter(|t| !tools.iter().any(|n| n == t))
+            .collect();
+        assert!(gone.is_empty(), "doors for no tool: {gone:?}");
+
+        let commands = crate::cli::command_names();
+        for c in &commands {
+            let door = named(Kind::Command).contains(&c.as_str());
+            let not = NOT_DOORS.iter().any(|(n, _)| n == c);
+            assert!(
+                door ^ not,
+                "command {c} must be a door or not one, not both or neither"
+            );
+        }
+        for name in named(Kind::Command)
+            .into_iter()
+            .chain(NOT_DOORS.iter().map(|(n, _)| *n))
+        {
+            assert!(
+                commands.iter().any(|c| c == name),
+                "listed, and no command: {name}"
+            );
+        }
+
+        // Every hook a plugin template runs, Claude Code's and Antigravity's, and the listener.
+        let mut hooks = points(include_str!("../../../plugin/hooks.json"));
+        hooks.extend(points(include_str!("../../../plugin-agy/hooks.json")));
+        for h in &hooks {
+            assert!(
+                named(Kind::Hook).contains(&h.as_str()),
+                "a hook that is no door: {h}"
+            );
+        }
+        let monitors = include_str!("../../../plugin/monitors.json");
+        assert!(
+            monitors.contains("listen"),
+            "the listener moved: name its door"
+        );
+        assert!(named(Kind::Command).contains(&"listen"));
+    }
+
+    #[test]
+    fn what_is_held_back_is_named_by_the_task_that_holds_it() {
+        let plan = include_str!("../../../docs/omit/plans/2026-12-17-folder-policy.md");
+        for d in DOORS {
+            assert!(!d.by.is_empty(), "{} names no call", d.name);
+            assert!(
+                d.by != NONE || d.pending.is_some(),
+                "{} is held by nothing and waits on no task",
+                d.name
+            );
+            for task in d.pending.iter().flat_map(|p| p.split(';')) {
+                let number = task
+                    .trim()
+                    .strip_prefix("task ")
+                    .and_then(|t| t.split_once(':'))
+                    .map(|(n, _)| n);
+                assert!(
+                    number.is_some_and(|n| plan.contains(&format!("### Task {n}:"))),
+                    "{}: {task} names no task of the plan",
+                    d.name
+                );
+            }
+        }
+    }
+}

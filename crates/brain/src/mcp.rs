@@ -1183,6 +1183,16 @@ impl Server {
     }
 }
 
+/// The name of every tool this server offers.
+#[cfg(test)]
+pub(crate) fn tool_names() -> Vec<String> {
+    Server::tool_router()
+        .list_all()
+        .iter()
+        .map(|t| t.name.to_string())
+        .collect()
+}
+
 #[tool_router]
 impl Server {
     #[tool(
