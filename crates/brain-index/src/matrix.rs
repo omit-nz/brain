@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockWriteGuard};
 use std::thread;
 
 use anyhow::ensure;
@@ -188,24 +188,30 @@ impl Matrix {
                 *slot = None;
                 return Err(e);
             }
-            return Ok(Some(rows.nearest(qv, k)));
+            // Others read while this one scores.
+            let slot = RwLockWriteGuard::downgrade(slot);
+            return Ok(slot.as_ref().map(|rows| rows.nearest(qv, k)));
         }
-        *slot = None;
+        // Rows that serve other questions stay when this one is already known to fail.
+        if !self.has_failed(&(model.to_string(), qv.len(), newest.clone())) {
+            *slot = None;
+        }
         drop(slot);
         self.build(model, qv.len(), newest);
         Ok(None)
     }
 
-    fn build(self: &Arc<Self>, model: &str, dim: usize, newest: Tail) {
-        let asked = (model.to_string(), dim, newest);
-        if self
-            .failed
+    fn has_failed(&self, asked: &(String, usize, Tail)) -> bool {
+        self.failed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            == Some(&asked)
-            || self.building.swap(true, Ordering::SeqCst)
-        {
+            == Some(asked)
+    }
+
+    fn build(self: &Arc<Self>, model: &str, dim: usize, newest: Tail) {
+        let asked = (model.to_string(), dim, newest);
+        if self.has_failed(&asked) || self.building.swap(true, Ordering::SeqCst) {
             return;
         }
         #[cfg(test)]
@@ -334,6 +340,8 @@ mod tests {
         assert!(matrix.nearest("m", RECIPE, &QV, 5).unwrap().is_some());
         // The rows held are not read as rows of another length.
         assert!(matrix.nearest("m", RECIPE, &QV[..3], 5).unwrap().is_none());
+        // Nor dropped for a question already known to fail.
+        assert_eq!(matrix.held(), 1);
     }
 
     #[test]
