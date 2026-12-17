@@ -24,16 +24,16 @@ Branch `feat/sync-core` at a4e03f0d, and `origin/main` at f7ca772a. Checked by r
 
 ## Design
 
-What the relay sees: random organisation, log and file blob ids, random per-log public keys with a right and an expiry, so how many devices each log and the organisation have and which keys are Admin, when access changes, epoch numbers, entry counts and sequence numbers, padded sizes, request times and addresses. What it never sees: names, paths, folder names, contents, plaintext hashes, client clocks, who a key belongs to, or any key that decrypts.
+What the relay sees: random organisation, log and file blob ids, random per-log public keys with a right and an expiry, so how many devices each log and the organisation have and which keys are Admin, when access changes, epoch numbers, entry counts and sequence numbers, padded sizes, the number of key wraps in each roster entry, request times and addresses. What it never sees: names, paths, folder names, contents, plaintext hashes, client clocks, who a key belongs to, or any key that decrypts.
 
 - **One log, one Durable Object class.** Every log is a hash chain of signed entries. The organisation's roster is the log whose id is the organisation id; each shared folder is another log.
 - **The roster is encrypted and signed.** It holds people, devices, roles, folder names, grants and epoch changes. Each roster operation is also signed by the acting device's identity key, and every client checks it. The relay cannot add a device or a key, because no client accepts one the roster does not justify.
-- **The relay checks access by pseudonym, and a device makes its own keys.** A device derives 64 Ed25519 access keys from its seed, one per slot, and its roster entry lists the 64 public keys. Each log has a slot (the roster is slot 0), so an owner can grant any device at once and no private key ever leaves its device. A team has at most 63 folders. The relay holds only `(public key, right, not_after)`. Nothing stored links one device's keys across logs; a relay that watches addresses, timing and an owner's writes can still link them.
+- **The relay checks access by pseudonym, and a device makes its own keys.** A device derives 64 Ed25519 access keys from its seed, one per slot, and its roster entry lists the 64 public keys. Each log has a slot (the roster is slot 0), so an owner can grant any device at once and no private key ever leaves its device. A team has at most 63 folders. The relay holds only `(public key, right, not_after)`. Every key is derived with the organisation id, so one computer in two teams shows nothing in common. Nothing stored links one device's keys across logs; a relay that watches addresses, timing and an owner's writes can still link them.
 - **Only owners write the roster** and hold Admin on every log. Members hold Read on the roster and Write on their folders. A member's new computer is approved by an owner.
 - **Every signature is tied to its place.** Roster operations and file payloads are signed over the organisation, log, sequence and previous hash of the entry that carries them, so none can be replayed.
-- **A bad entry is skipped, not fatal.** An entry that does not open or is not authorised applies nothing and is named in status. `Forked` means only that the server changed a history already seen.
-- **Roster keys rotate as roster operations.** The rotation entry is the signed operation, with the new key HPKE wrapped to each device and to the recovery key, sealed under the outgoing roster key. A joiner is handed every earlier roster key; those keys give no authority, since it replays the chain from the genesis its invite pins.
-- **Every key wrap is post-quantum hybrid from the first version.** The KEM is X-Wing (X25519 and ML-KEM-768, KEM id 0x647a), as `XWingRejectNonContrib`, for folder keys, roster keys, the welcome and the join reply. There is no X25519-only wrap and no code path that reads one. A recording made today and read by a later quantum computer is the risk this answers. Folder and roster wraps sit inside entries sealed under the roster key; the join messages are sealed to a public key alone, and the welcome carries every earlier roster key.
+- **A bad entry is skipped; a late one is waited for.** A bad signature or an author the roster refuses applies nothing and is named in status. An entry that needs a newer epoch, a newer roster or a blob that did not arrive stops the reader there until it can be read. `Forked` means only that the server changed a history already seen.
+- **A roster entry is a clear part and a sealed part.** The clear part holds anonymous key wraps of the roster key, one for each new recipient, and on a rotation the previous roster key sealed under the new one. It names no one. The sealed part is the signed operation, and the signature covers both. The first entry wraps to the first device and the recovery kit, adding a device wraps to it, and a rotation wraps to every remaining device and the kit. So any of them rebuilds every roster key from the log and its own seed; a rebuilt key gives no authority, since the chain is replayed from the genesis the invite or the kit pins.
+- **Every key wrap is post-quantum hybrid from the first version.** The KEM is X-Wing (X25519 and ML-KEM-768, KEM id 0x647a), as `XWingRejectNonContrib`, for folder keys, roster keys, the welcome and the join messages. There is no X25519-only wrap and no code path that reads one. A recording made today and read by a later quantum computer is the risk this answers. Folder wraps sit inside the sealed part of roster entries; roster wraps and join messages are protected by the public key encryption alone.
 - **Folder keys are numbered epochs**, each wrapped per device and to the organisation recovery key, with the previous key sealed under the new one. Every wrap lives in a roster operation.
 - **Each file version is a fresh key, a 32 byte key commitment and a padded blob** in R2 under `b/<sha256 of the ciphertext>`. Paths, times, the operation, and whether a human or an agent wrote it are inside the entry's sealed payload.
 - **Conflicts** keep a stable file id and a base version. A conflict becomes a visible copy; a conservative merge comes in Task 15.
@@ -42,7 +42,7 @@ Differences from the 17 December design, each for the maintainer to accept or re
 
 1. The design has the server verify a signed roster. Here the server cannot read the roster, because membership must not be in plaintext on the server.
 2. The design lets a member's own device add that member's next device. Here an owner does.
-3. The design has two Durable Object classes and nine routes. Here there is one class, and the revoke fan-out route is gone: the admin's client writes each log's access list itself, so the relay never learns which keys belong to one device.
+3. The design has two Durable Object classes and nine routes. Here there is one class, and the revoke fan-out route is gone: the admin's client writes each log's access list itself, so the relay is never told which keys belong to one device.
 4. Blobs are keyed flat, not under a folder prefix.
 5. No streaming AEAD, snapshots or presigned upload URLs: this version syncs Markdown, one AEAD call per file, with a suite byte for later.
 
@@ -52,9 +52,10 @@ Spec: none in the repository, so the question is asked here. Could something bra
 
 ## Global Constraints
 
-- The relay never links a decryptor: `brain-relay` has no normal, build or dev dependency, direct or transitive, on `brain-sync`, `brain-note`, `brain-index`, `hpke`, `chacha20poly1305`, `chacha20`, `aes`, `aes-gcm`, `aead`, `x25519-dalek`, `ml-kem`, `x-wing`, `crypto_box`, `crypto_secretbox`, `dryoc`, `libsodium-sys`, `openssl`, `age` or `ring`. Guard: test: `the_relay_never_links_a_decryptor` (Task 4). The design's own words, which each constraint here serves: "zero plaintext paths/names/mtimes or convergent hashes on server".
-- Nothing a relay stores or names holds a file name, path, folder name, note text, plaintext hash, person or computer name, or client time. Guard: test: `nothing_the_relay_holds_is_readable` (Task 12).
-- Every blob and every sealed payload is padded with Padmé and a 4096 byte floor. Guard: test: `a_one_byte_note_and_a_four_thousand_byte_note_store_the_same_size` (Task 2), and Task 12's proof asserts every stored payload, wrap entry and blob is a padded size.
+- The relay never links a decryptor: `brain-relay` has no normal, build or dev dependency, direct or transitive, on `brain-sync`, `brain-note`, `brain-index`, `hpke`, `chacha20poly1305`, `chacha20`, `aes`, `aes-gcm`, `aead`, `x25519-dalek`, `ml-kem`, `x-wing`, `crypto_box`, `crypto_secretbox`, `dryoc`, `libsodium-sys`, `openssl`, `age` or `ring`. Guard: test: `the_relay_never_links_a_decryptor` (Task 4).
+- Nothing a relay stores or names holds a file name, path, folder name, note text, plaintext hash, person or computer name, or client time. The design's words: "zero plaintext paths/names/mtimes or convergent hashes on server". Guard: test: `nothing_the_relay_holds_is_readable` (Task 12).
+- No release carries team sync before the outside review: the tool, the commands, the daemon thread and the crate link sit behind the `team-sync` cargo feature of `brain`, off by default until Task 20. Guard: test: `the_default_build_has_no_team_sync` (Task 7).
+- Every blob and the sealed part of every payload is padded with Padmé and a 4096 byte floor. Guard: test: `a_one_byte_note_and_a_four_thousand_byte_note_store_the_same_size` (Task 2), and Task 12's proof asserts every stored blob and sealed part is a padded size.
 - Every public key encryption uses the hybrid KEM. No wrap or join message is ever sealed to X25519 alone, and an unknown suite byte is refused. Guard: test: `an_x_wing_wrap_matches_the_published_vector` (Task 2), test: `an_unknown_wrap_suite_is_refused` (Task 2).
 - No secret prints through `Debug` and every key type zeroes on drop. Guard: test: `secrets_do_not_print` (Task 2), test: `join_secrets_do_not_print` (Task 10).
 - A client accepts a key, a member or a grant only from a roster operation signed by a device the roster authorises for it; a missing, unknown or unsigned input is refused, never defaulted. Guard: test: `an_operation_the_roster_does_not_authorise_is_refused` (Task 3).
@@ -64,7 +65,7 @@ Spec: none in the repository, so the question is asked here. Could something bra
 - A release before this one keeps working on the same data folder: sync state lives in a new file, `sync.db`, and `config.toml` gains no key. Guard: test: `sync_state_is_a_file_of_its_own` (Task 7).
 - The recovery kit and join codes never enter a model conversation: they are shown and typed in system windows, so team create and join are macOS only in this version. Guard: test: `no_tool_reply_holds_a_code_or_the_kit` (Task 11).
 - A relay ticket is not authority: a removed device may still hold one, and only the access list admits a request. Guard: test: `an_unsigned_or_unlisted_request_reads_nothing` (Task 5).
-- Each task is its own pull request of under 800 changed lines, split further if it grows. New behaviour goes in new modules; `mcp.rs`, `cli.rs` and `daemon.rs` gain only the call into them. Guard: a ruling at each task review, since no repository check measures it.
+- Each task is its own pull request of under 800 changed lines, split further if it grows. New behaviour goes in new modules; `mcp.rs`, `cli.rs` and `daemon.rs` gain only the call into them. Guard: `git diff --shortstat` read at each task review.
 - No key, ticket key or token is committed. Test fixtures build secrets at run time. Guard: the repository's gitleaks scan.
 
 ### Codebase care
@@ -98,9 +99,11 @@ Spec: none in the repository, so the question is asked here. Could something bra
 
 ## Not Built
 
-- Passkey unlock: the design calls it a convenience; the recovery kit and a second owner cover recovery. Needs the maintainer's yes (Calls).
+- Passkey unlock: the design calls it a convenience; the recovery kit and a second owner cover recovery. Needs the maintainer's yes (Calls 3).
 - Streaming AEAD, attachments, presigned upload URLs, folder snapshots: this version syncs Markdown up to 1 MiB a file; a larger file is left out and named in status.
 - MLS, Keyhive, CRDTs: the design says skip them.
+- An inbox workflow: appends by several writers to one note merge (Task 15); there is no separate inbox note or queue (Calls 8).
+- More than 200 devices in a team: `AddDevice` refuses the next one, which keeps every roster entry under the relay's entry limit.
 - Post-quantum signatures: roster operations, file payloads, requests and tickets stay Ed25519 in this version. See the dated slice under After the first version.
 - ML-KEM-1024: X-Wing is ML-KEM-768. CNSA 2.0, the NSA profile for US national security systems, asks for ML-KEM-1024, so this version does not claim it. `hpke` ships `MlKem1024P384` if a customer needs that; it would be a new suite byte.
 - Argon2: the recovery kit is 256 random bits, so nothing is stretched. The kit is the ported base32 groups, not words and a QR code.
@@ -148,22 +151,25 @@ Spec: none in the repository, so the question is asked here. Could something bra
 | Is the X-Wing code audited? | No. `x-wing` 0.1.1 and `ml-kem` 0.3 say they were never independently audited; `hpke` has had no paid audit. No advisory is listed for the three on osv.dev (18 December 2026) | x-wing-0.1.1/README.md:30-34; ml-kem-0.3.4/README.md:44-48 |
 | Is there a published vector for our exact suite? | Yes: base mode, KEM 0x647a, KDF 1, AEAD 3 | rust-hpke repository, test-vectors/pq-6433c8f.json (not in the crate package) |
 | Does HPKE's one shot seal need our randomness? | No; it panics if the system source fails | hpke-0.15.3/src/single_shot.rs:106 |
+| What does a refused request mean to the client? | 413 names the file, which is left out; 429 waits for the next pass; the same refusal 5 times stops and shows in status | this plan, Task 7 |
+| Does `diffy` refuse edits on touching lines? | Not read: the crate is not yet a dependency. Task 15's tests pin it | crates.io, Task 15 |
 | Keychain calls | `set_generic_password`, `get_generic_password`, `delete_generic_password` | security-framework-3.7.0/src/passwords.rs:26-63 |
 
 `hpke` brings `x25519-dalek` 3, `sha2` 0.11, `x-wing`, `ml-kem` and the SHA-3 crates. All keys are used through `hpke`'s own types, so no second direct dependency is added. X-Wing follows IETF drafts that are not yet an RFC: the version stays pinned in the lockfile, the vector test fails if the bytes change, and a change ships as a new suite byte.
 
-**What the larger keys cost.** A wrap is 1169 bytes (suite byte, 1120 byte encapsulated key, 32 byte key, 16 byte tag), where X25519 alone was 81. So each device costs 1169 bytes per folder per epoch, plus its 16 byte id, and one more wrap for each roster key rotation. A device record in the roster grows by 1184 bytes to about 3.3 KB. Ten devices and five folders write about 77 KB of wraps on a removal, against about 5 KB. One `NewEpoch` entry holds about 440 devices under the 524288 byte entry limit. Entries are padded to at least 4096 bytes, so a team of two or three often stores no more than before. File blobs do not change.
+**What the larger keys cost.** A wrap is 1169 bytes (suite byte, 1120 byte encapsulated key, 32 byte key, 16 byte tag), where X25519 alone was 81. So each device costs 1169 bytes per folder per epoch, plus its 16 byte id, and one more wrap for each roster key rotation. A device record in the roster grows by 1184 bytes to about 3.3 KB. Ten devices and five folders write about 77 KB of wraps on a removal, against about 5 KB. A team is capped at 200 devices, well under the roughly 435 one `NewEpoch` entry holds within the 524288 byte entry limit. Entries are padded to at least 4096 bytes, so a team of two or three often stores no more than before. File blobs do not change.
 
 ## Calls for the maintainer
 
 1. Accept the pseudonym design (differences 1 to 3 above)? Without it, membership is plaintext on the server.
-2. A relay that colludes with a removed device and hides every newer entry can keep one member sealing under the old key. No client-only fix exists. A signed roster checkpoint that expires (say 7 days) would bound it, at the price that writing stops when no owner has been online. Default in this plan: no expiry, publish the limit.
-3. Passkey unlock left out of this version. Yes?
+2. A relay that colludes with a removed device and hides every newer entry can keep one member sealing under the old key. A removed owner with the relay could also add devices and rotate keys for that member, and a removed writer could put files into that member's folder. No client-only fix exists. A signed roster checkpoint that expires (say 7 days) would bound it, at the price that writing stops when no owner has been online. Default in this plan: no expiry, publish the limit.
+3. Passkey unlock, streaming encryption and `argon2`, all named in the design, left out of this version. Yes?
 4. Files holding a secret are not synced to teammates. Yes?
 5. A write is labelled `Agent` when a brain hook or `capture` recorded it, and `Unrecorded` otherwise; brain cannot prove a person typed something. Enough for the multiplayer requirement?
 6. Only owners add devices (difference 2). Yes?
 
 7. The relay's access table shows, in plain view, one random public key per device per folder with its right and expiry, so the dashboard shows how many devices and admins each log has, though no name. Acceptable against proof (b)? Default yes, and Task 13 records what the table shows.
+8. Appends merging into one note, with no separate inbox queue: enough for the design's inbox workflow? Default yes.
 
 Tasks 3 onward assume yes to 1 and 6. Answer them before Task 3 starts.
 
@@ -175,28 +181,28 @@ One lane's build days, review rounds included. ESTIMATE, with a weak basis: the 
 |---|---|---|
 | 1 wire | 0.75 | |
 | 2 sealing | 1.25 | 1 |
-| 3 roster | 1 | 1, 2 |
+| 3 roster | 1.25 | 1, 2 |
 | 4 published design and guard | 0.5 | 2 |
 | 5 relay core | 1 | 1 |
 | 6 Worker and staging probes | 0.75 | 5 |
-| 7 client log sync | 1 | 3, 5 |
+| 7 client log sync | 1.25 | 3, 5 |
 | 8 folder apply | 1 | 7 |
 | 9 key storage | 0.5 | 2 |
-| 10 join | 1 | 3, 5, 9 |
-| 11 create, share, daemon, windows (2 or 3 PRs) | 2 | 8, 10 |
+| 10 join | 1.25 | 3, 5, 9 |
+| 11 create, share, accept, daemon, windows (3 PRs) | 2.5 | 8, 10 |
 | 12 verify and plaintext proof | 0.75 | 11 |
 | 13 two computers on staging | 0.5 | 6, 12 |
-| **Canary demo slice (1 to 13)** | **12** | |
+| **Canary demo slice (1 to 13)** | **13.25** | |
 | 14 removal and rotation | 1.25 | 11 |
 | 15 merge and multiplayer append | 0.75 | 8 |
-| 16 second owner and recovery | 1 | 14 |
-| 17 partner grants | 1.25 | 14 |
+| 16 second owner and recovery | 1.25 | 14 |
+| 17 partner grants | 1.5 | 14 |
 | 18 account tickets | 0.75 | 11 |
 | 19 outside cryptography review (brief; the wait is not counted) | 0.5 | 17 |
 | 20 review fold and release | 1 | 19 |
-| **Done (1 to 20)** | **18.5** | |
+| **Done (1 to 20)** | **20.25** | |
 
-With two lanes, 4, 6 and 9 run beside the main line, and the demo slice is about 9 working days. Waiting on a deploy yes or on the external review is not in these figures.
+With two lanes, 4, 6 and 9 run beside the main line, and the demo slice is about 10 working days. Waiting on a deploy yes or on the external review is not in these figures.
 
 The demo slice shows both proofs and two computers syncing. It does not show removal (Task 14). Do not promise a client revocation before Task 14 lands.
 
@@ -245,11 +251,12 @@ Ports only `random()` from the branch's `crypto.rs`. Nothing else from that file
 **Interfaces:**
 - Consumes: `brain_wire::{Id, Entry}`.
 - Produces:
-  - `struct DeviceSeed([u8; 32])`; `DeviceSeed::identity() -> SigningKey`; `DeviceSeed::access(slot: u8) -> SigningKey` for slots 0 to 63; `DeviceSeed::wrap_key() -> (WrapSecret, WrapPublic)` (both derived with HKDF, distinct info strings; `WrapSecret` is the 32 byte X-Wing seed, `WrapPublic` its 1216 byte public key, so the stored device seed does not grow).
+  - `struct DeviceSeed([u8; 32])`; `DeviceSeed::identity(org) -> SigningKey`; `DeviceSeed::access(org, slot: u8) -> SigningKey` for slots 0 to 63; `DeviceSeed::wrap_key(org) -> (WrapSecret, WrapPublic)` (all derived with HKDF over the org id and distinct info strings; `WrapSecret` is the 32 byte X-Wing seed, `WrapPublic` its 1216 byte public key, so the stored device seed does not grow).
   - `struct EpochKey([u8; 32])`, `EpochKey::random()`.
-  - `fn wrap(to: &WrapPublic, ctx: &WrapCtx { kind: WrapKind, org: Id, log: Id, epoch: u32 }, secret: &[u8]) -> Result<Vec<u8>>` with `enum WrapKind { FolderKey, RosterRotation, Welcome, BackLink }` and `fn unwrap(&WrapSecret, &WrapCtx, &[u8]) -> Result<Zeroizing<Vec<u8>>>`. Layout: suite byte `1` (X-Wing), 1120 byte encapsulated key, ciphertext with its tag; the suite byte and context are bound into the HPKE info.
-  - `fn seal_file(&EpochKey, &FileCtx { org, log, epoch, file_id: Id }, plain: &[u8]) -> Vec<u8>` and `fn open_file(..) -> Result<Vec<u8>>`. Layout: suite byte `1`, 32 byte file nonce, 32 byte commitment, ciphertext. File key and AEAD nonce are HKDF of the epoch key over the file nonce and context; the commitment is checked before decrypting; the header and context are associated data. No id is stored in the blob.
-  - `fn seal_payload(&EpochKey, header: &[u8], plain: &[u8]) -> Vec<u8>` and `fn open_payload(..)`.
+  - `fn wrap(to: &WrapPublic, ctx: &WrapCtx { kind: WrapKind, org: Id, log: Id, epoch: u32 }, secret: &[u8]) -> Result<Vec<u8>>` with `enum WrapKind { FolderKey, RosterKey, Welcome, Reveal }` and `fn unwrap(&WrapSecret, &WrapCtx, &[u8]) -> Result<Zeroizing<Vec<u8>>>`. Layout: suite byte `1` (X-Wing), 1120 byte encapsulated key, ciphertext with its tag; the suite byte and context are bound into the HPKE info.
+  - `fn seal_back_link(new: &EpochKey, ctx, old: &EpochKey) -> Vec<u8>` and `open_back_link`, symmetric.
+  - `fn seal_file(&EpochKey, &FileCtx { org, log, epoch, file_id: Id }, plain: &[u8]) -> Vec<u8>` and `fn open_file(.., expected: [u8; 32]) -> Result<Vec<u8>>`, which checks the blob's SHA-256 against the hash in the signed payload before anything else. Layout: suite byte `1`, 32 byte file nonce, 32 byte commitment, ciphertext. File key and AEAD nonce are HKDF of the epoch key over the file nonce and context; the commitment is checked before decrypting; the header and context are associated data. No id is stored in the blob.
+  - `fn seal_payload(&EpochKey, header: &[u8], plain: &[u8]) -> Vec<u8>` and `fn open_payload(..)`; a fresh random 24 byte nonce is stored in front of every payload, never derived from the header.
   - `fn padded_len(n: u64) -> u64`; `fn pad(&[u8]) -> Vec<u8>` (length prefixed); `fn unpad(&[u8]) -> Result<Vec<u8>>`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -260,7 +267,10 @@ Ports only `random()` from the branch's `crypto.rs`. Nothing else from that file
   - `a_wrap_opens_only_for_its_device_and_context`.
   - `a_wrapped_key_is_1169_bytes`.
   - `an_unknown_wrap_suite_is_refused`: suite byte 0 or 2 is `Err`.
-  - `a_wrap_whose_x25519_part_is_a_low_order_point_is_refused`: the last 32 bytes of the encapsulated key replaced.
+  - `a_wrap_whose_x25519_part_is_a_low_order_point_is_refused`: the last 32 bytes of the encapsulated key replaced; the error asserted is the decapsulation one, so plain `XWing` fails this test.
+  - `a_relay_that_serves_another_version_is_refused`: an earlier blob of the same file does not open against the newer hash.
+  - `one_payload_sealed_twice_under_one_header_differs`.
+  - `two_organisations_share_no_public_key`.
   - `keys_zero_on_drop`: each key type is `ZeroizeOnDrop`, asserted at compile time by a generic bound.
   - `secrets_do_not_print`: `format!("{:?}", ..)` of `DeviceSeed`, `EpochKey` and `WrapSecret` holds none of their bytes in hex or decimal.
   - `the_published_vectors_open`: fixed key, nonce and plaintext give the exact bytes written in the design document (Task 4).
@@ -284,13 +294,17 @@ Ports the rules of the branch's `Members::apply`, `check` and `check_removal` (a
 - Produces:
   - `enum Role { Owner, Member }`, `brain_wire::Right`, `enum ActorKind { Agent, Unrecorded }`.
   - `struct Device { id: Id, identity: [u8; 32], wrap: WrapPublic, access: Vec<[u8; 32]> }` (`WrapPublic` is the 1216 byte X-Wing public key; 64 access keys, by slot).
-  - `enum Op { Genesis { recovery: Device, first: Device }, AddDevice { person: Id, name: String, device: Device }, RemoveDevice { device: Id, heads: Vec<(Id, Head)> }, SetRole { person: Id, role: Role }, AddFolder { log: Id, slot: u8, name: String }, Grant { log: Id, device: Id, right: Right, wrap: Vec<u8> }, Revoke { log: Id, device: Id, head: Head }, ReplaceRecovery { device: Device }, NewEpoch { log: Id, epoch: u32, wraps: Vec<(Id, Vec<u8>)>, back: Option<Vec<u8>> } }`. `Grant.wrap` is the folder's current epoch key for that device. A roster `NewEpoch` has `log == org` and no back link, and like every operation is sealed, under the outgoing roster key, so its `(Id, wrap)` pairs are never readable by the relay.
+  - `enum Op { Genesis { person: Id, name: String, recovery: Device, first: Device }, AddDevice { person: Id, name: String, device: Device }, RemoveDevice { device: Id, heads: Vec<(Id, Head)> }, SetRole { person: Id, role: Role }, AddFolder { log: Id, slot: u8, name: String, wraps: Vec<(Id, Vec<u8>)> }, Grant { log: Id, device: Id, right: Right, wrap: Vec<u8> }, Revoke { log: Id, device: Id, head: Head }, ReplaceRecovery { device: Device }, NewEpoch { log: Id, epoch: u32, wraps: Vec<(Id, Vec<u8>)>, back: Option<Vec<u8>> } }`. `Grant.wrap` is the folder's current epoch key for that device. A new folder is at epoch 1, and `AddFolder.wraps` holds it for every owner device and the recovery kit, which count as granted. A roster `NewEpoch` has `log == org` and carries no wraps or back link inside the operation: they are in the entry's clear part.
+  - `struct RosterPayload { clear: Clear { wraps: Vec<Vec<u8>>, back: Option<Vec<u8>> }, sealed: Vec<u8> }`; `fn roster_keys(entries, &DeviceSeed) -> Result<Vec<EpochKey>>` tries each anonymous wrap and walks the back links.
   - `Op`, `SignedOp` and `Payload` have one canonical encoding, length prefixed fields in declaration order with a tag byte per variant and the domain strings `brain op v1` and `brain payload v1`, written in this task and published in Task 4's document.
-  - `struct Position { org: Id, log: Id, seq: u64, prev: [u8; 32] }`; `struct SignedOp { op: Op, by: Id, signature: [u8; 64] }` with `SignedOp::new(op, by, &SigningKey, &Position)`.
-  - `struct Roster`; `Roster::from_genesis(&SignedOp, &Position) -> Result<Roster>`; `apply(&mut self, &SignedOp, &Position) -> Result<(), Refused>`; `access_list(log) -> Vec<([u8; 32], Right)>` (owners and the recovery key included); `devices_for(log) -> Vec<&Device>`; `epoch(log) -> u32`.
+  - `struct Position { org: Id, log: Id, seq: u64, prev: [u8; 32] }`; `struct SignedOp { op: Op, by: Id, signature: [u8; 64] }` with `SignedOp::new(op, by, &SigningKey, &Position, &Clear)`; the signature covers the clear part.
+  - `struct Roster`; `Roster::from_genesis(&SignedOp, &Position) -> Result<Roster>`; `apply(&mut self, &SignedOp, &Position) -> Result<(), Refused>`; `access_list(log) -> Vec<([u8; 32], Right, Option<u64>)>` (the last is `not_after`) (owners and the recovery key included); `devices_for(log) -> Vec<&Device>`; `epoch(log) -> u32`.
 
 - [ ] **Step 1: Write the failing tests**
   - `an_operation_the_roster_does_not_authorise_is_refused`, one case per row: a member writes any operation; an operation signed for another position; an unlisted signer; a removed device signs; a wrong signature; a second genesis; removing the recovery key; a member or a removed device replacing the recovery key; re-adding a removed device id; an epoch that is not the next one; an epoch whose wraps leave out a granted device or the recovery key; an epoch with a wrap for a device with no grant; a device listing other than 64 access keys; a slot already taken or slot 0; a demoted owner's earlier `SetRole` replayed.
+  - `the_kit_alone_reads_a_team_never_rotated_and_one_rotated_twice`.
+  - `a_wrap_that_disagrees_with_the_operation_is_refused`: a missing, extra or substituted clear wrap.
+  - `the_two_hundred_and_first_device_is_refused`.
   - `a_removal_pins_every_head_it_could_write_to`: `RemoveDevice` without a head for a log the device could write is refused.
   - `an_entry_past_a_removed_devices_pinned_head_is_refused`.
   - `an_epoch_cannot_overflow`: epoch `u32::MAX` has no next epoch and errors.
@@ -307,14 +321,14 @@ Ports the rules of the branch's `Members::apply`, `check` and `check_removal` (a
 
 - [ ] **Step 1: Write the failing test** `the_relay_never_links_a_decryptor`: run `cargo tree -p brain-relay -e normal,build,dev --target all` and fail on any name in the Global Constraint's ban list, which also holds `poly1305`, `aws-lc-rs`, `sodiumoxide`, `orion` and `hpke-rs`. A second case scans the source of `brain-wire` and `brain-relay` for `decrypt` and fails on a match. Plant cases: a direct dependency, a transitive one, a dev dependency.
 - [ ] **Step 2:** It fails because `brain-relay` does not exist. Create the empty crate `crates/brain-relay/Cargo.toml` and `crates/brain-relay/src/lib.rs` depending on `brain-wire` only.
-- [ ] **Step 3:** Write `docs/team-sync-design.md`: the byte layouts of the entry, blob, payload and wrap with the Task 2 vectors; the table of what the relay sees and never sees from the Design section; how to check it yourself; and the limits, stated plainly: key wraps are post-quantum hybrid and signatures are not yet; the post-quantum crates have had no independent audit, and the X25519 half is what remains if ML-KEM is broken; removed people keep what they synced; a malicious client update reads everything; a relay can withhold or delete; the withheld removal case in Calls 2; counts, padded sizes, times and addresses are visible, and so is which keys act together; every member sees every folder name; the 72 hour recovery delay is enforced by the relay alone. Every line says planned until a release ships it.
+- [ ] **Step 3:** Write `docs/team-sync-design.md`: the byte layouts of the entry, blob, payload and wrap with the Task 2 vectors; the table of what the relay sees and never sees from the Design section; how to check it yourself; and the limits, stated plainly: key wraps are post-quantum hybrid and signatures are not yet; the post-quantum crates have had no independent audit, and the X25519 half is what remains if ML-KEM is broken; removed people keep what they synced; a removed member's ticket stays valid until it expires and can fill join requests and make new logs and blobs; a malicious client update reads everything; a relay can withhold or delete; the withheld removal case in Calls 2; counts, padded sizes, times and addresses are visible, and so is which keys act together; every member sees every folder name; the 72 hour recovery delay is enforced by the relay alone. Every line says planned until a release ships it.
 - [ ] **Step 4:** `scripts/test.sh -p brain-repo-rules` and `sh scripts/no-dashes.sh` pass.
 - [ ] **Step 5:** Commit `docs: team sync design, and a guard that the relay cannot decrypt`.
 
 ### Task 5: The relay core
 
 **Files:**
-- Create: `crates/brain-relay/src/sql.rs`, `crates/brain-relay/src/handle.rs`, `crates/brain-relay/src/testing.rs` (rusqlite `Sql` and an in memory blob map, behind the `testing` feature, used by `brain`'s tests)
+- Create: `crates/brain-relay/src/sql.rs`, `crates/brain-relay/src/handle.rs`, `crates/brain-relay/src/testing.rs` (a rusqlite `Sql` over a connection the caller passes in, and an in memory blob map, behind the `testing` feature, used by `brain`'s tests)
 - Modify: `crates/brain-relay/src/lib.rs` (made in Task 4), `crates/brain-relay/Cargo.toml` (`rusqlite` behind a `testing` feature)
 - Create: `crates/brain-relay/tests/it/main.rs`
 
@@ -326,25 +340,26 @@ Ports the branch's `Sql` trait over native SQLite, and from its `post_entries` t
   - `trait Sql { fn exec(&self, sql: &str, args: &[Value]) -> Result<Vec<Row>>; }`
   - `fn route(&Request) -> Result<Route, Refused>` with `struct Route { org: Id, log: Id, what: What }`.
   - `fn object_name(org: Id, log: Id) -> String` (hex of SHA-256 over both).
-  - `fn handle(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Outcome` where `enum Outcome { Reply(Response), PutBlob { key: String, sha256: [u8; 32], body: Vec<u8> }, GetBlob { key: String } }`.
+  - `fn handle(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Result<Outcome, StoreError>` where `enum Outcome { Reply(Response), PutBlob { key: String, sha256: [u8; 32], body: Vec<u8> }, GetBlob { key: String } }`.
   - Paths, all under `/v1/o/{org}/l/{log}`: `PUT /access`, `POST /entries`, `GET /entries?after={seq}`, `PUT /b/{sha256}`, `GET /b/{sha256}`.
 
-Rights are `brain_wire::Right`; a `Recover` key may call nothing until Task 16. An `Entry.epoch` other than the log's current one is refused, older or newer. `PUT /access` carries the whole list, built from `Roster::access_list`, and the new epoch if any; it replaces what was there, so no key outlives a write that leaves it out. The freshness window is one constant in `brain-wire`, and nonces are kept for twice it.
+Rights are `brain_wire::Right`; a `Recover` key may call nothing until Task 16. An `Entry.epoch` other than the log's current one is refused, older or newer. `PUT /access` carries the whole list, built from `Roster::access_list`, the list version it replaces and the epoch; it replaces what was there, so no key outlives a write that leaves it out. A stale version gets 409, and repeating the current epoch is accepted. A client reads the version, then pulls the roster, then builds the list. The freshness window is one constant in `brain-wire`, and nonces are kept for twice it.
 
-Tables: `log(epoch, head_seq, head_hash)`, `entries(seq primary key, bytes)`, `access(key primary key, rights, not_after)`, `blobs(id primary key)`, `nonces(nonce primary key, at)`.
+Tables: `log(epoch, access_version, head_seq, head_hash)`, `entries(seq primary key, bytes)`, `access(key primary key, rights, not_after)`, `blobs(id primary key)`, `nonces(nonce primary key, at)`.
 
 - [ ] **Step 1: Write the failing tests** over an in memory SQLite:
   - `an_unsigned_or_unlisted_request_reads_nothing`: every route answers 401 or 403 and no table gains a row.
   - `the_first_access_write_makes_the_log_and_its_signer_the_admin`; `only_an_admin_changes_access`; `a_recover_key_reads_nothing`; `the_last_admin_cannot_be_removed`.
   - `an_entry_on_a_stale_head_gets_409_with_the_head`; `a_batch_with_one_bad_entry_writes_nothing`; `the_same_bytes_again_are_accepted`.
   - `an_entry_under_an_old_epoch_is_refused`.
+  - `a_stale_access_write_gets_409`; `a_failed_second_write_leaves_no_row`, with an `Sql` that fails on the second write.
   - `a_replayed_nonce_is_refused`; nonces older than 120000 ms are cleared.
   - `an_access_write_replaces_the_whole_list`: a key left out of the write, whoever added it, is refused at once.
   - `an_expired_or_removed_key_is_refused_at_once`: `not_after == now` is already expired.
   - `a_blob_is_read_only_through_a_log_that_holds_it`.
   - `an_entry_over_524288_bytes_or_a_blob_over_2097152_is_413`.
 - [ ] **Step 2:** `scripts/test.sh -p brain-relay` fails.
-- [ ] **Step 3:** Implement. The author of an entry must be a listed key with write. The access route also sets the log's epoch, only upward by one.
+- [ ] **Step 3:** Implement. The author of an entry must be a listed key with write. The access route also sets the log's epoch, unchanged or upward by one.
 - [ ] **Step 4:** Tests pass.
 - [ ] **Step 5:** Commit `feat: the team sync relay core`.
 
@@ -359,8 +374,8 @@ Tables: `log(epoch, head_seq, head_hash)`, `entries(seq primary key, bytes)`, `a
 - Produces: class `Log`, bindings `LOG` (Durable Object) and `BLOBS` (R2), variable `TICKET_KEY`.
 
 - [ ] **Step 1:** Front Worker order: rate limit by address, verify the ticket header against `TICKET_KEY` and that its org equals the path's, then `id_from_name(object_name(..))`. No object is created for a request that fails any of these.
-- [ ] **Step 2:** Bind `transactionSync` with a `wasm_bindgen` extern over `storage().as_raw()`, run `handle` inside it and throw on a storage error so the write rolls back, then performs `PutBlob` (`put(key, body).sha256(..)`, then record the blob row) or `GetBlob`.
-- [ ] **Step 3:** `wrangler.toml`: `[observability] enabled = false`, `workers_dev = false`, `preview_urls = false`, no route, `new_sqlite_classes = ["Log"]`.
+- [ ] **Step 2:** Bind `transactionSync` with a `wasm_bindgen` extern over `storage().as_raw()`, run `handle` inside it and throw on a `StoreError` so the write rolls back, then performs `PutBlob` (`put(key, body).sha256(..)`, then record the blob row) or `GetBlob`.
+- [ ] **Step 3:** `wrangler.toml`: the R2 bucket binding, the rate limit binding, `TICKET_KEY` set as a secret and never in the file, `[observability] enabled = false`, `workers_dev = false`, `preview_urls = false`, no route, `new_sqlite_classes = ["Log"]`.
 - [ ] **Step 4:** Add `cargo clippy -p brain-relay --target wasm32-unknown-unknown --locked -- -D warnings` and a `worker-build --release` of the crate to the `wasm` job. Run both locally.
 - [ ] **Step 5:** Commit `feat: the team sync relay Worker`.
 - [ ] **Step 6:** After the staging yes (Handoffs): deploy and run the two Task 6 Live check items with a throwaway route that is removed in the same session. Ledger both.
@@ -369,7 +384,7 @@ Tables: `log(epoch, head_seq, head_hash)`, `entries(seq primary key, bytes)`, `a
 
 **Files:**
 - Create: `crates/brain-sync/src/log.rs`, `crates/brain-sync/src/state.rs`, `crates/brain-sync/migrations/0001_sync.sql`
-- Modify: `crates/brain-index/src/files.rs` (`pub const SYNC: &str = "sync.db";`), `crates/brain/Cargo.toml` (`brain-sync`, and `brain-relay` with `testing` as a dev dependency), `crates/brain/tests/it/main.rs`, `crates/brain-sync/Cargo.toml`. Every later task that adds a test file to `brain` also adds its `mod` line there
+- Modify: `crates/brain-index/src/files.rs` (`pub const SYNC: &str = "sync.db";`), `crates/brain/Cargo.toml` (`brain-sync` behind the new `team-sync` feature, off by default, and `brain-relay` with `testing` as a dev dependency), `.github/workflows/ci.yml` (the tests also run with `--features team-sync`), `crates/brain-repo-rules/tests/rules.rs`, `crates/brain/tests/it/main.rs`, `crates/brain-sync/Cargo.toml`. Every later task that adds a test file to `brain` also adds its `mod` line there
 - Create: `crates/brain-sync/tests/it/log.rs`, `crates/brain/tests/it/sync_log.rs`
 
 **Interfaces:**
@@ -379,15 +394,18 @@ Tables: `log(epoch, head_seq, head_hash)`, `entries(seq primary key, bytes)`, `a
   - `struct Payload { actor: ActorKind, device: Id, at_ms: u64, roster_head: Head, change: Change, signature: [u8; 64] }`, `enum Change { Put { file: Id, base: Option<u64>, blob: [u8; 32], path: String }, Move { file: Id, base: u64, path: String }, Delete { file: Id, base: u64 }, Canary { blob: [u8; 32] } }`. The signature is the device identity's over the payload and its `Position`.
   - `struct Local { file: Id, base: Option<u64>, path: String, body: Option<Vec<u8>>, moved: bool, actor: ActorKind }`: what the folder says, in plaintext. `push` seals each body under the log's current epoch, uploads the blob, then appends; on a 409 or a new epoch it seals and signs again.
   - `struct Applied { seq: u64, device: Id, actor: ActorKind, change: Change, body: Option<Vec<u8>> }` (the opened file); `struct Access { signing: SigningKey, ticket: String }`; `struct Offline;`.
-  - `struct State` over `sync.db` (`Durability::Full`): high-water `Head` per log, roster entries, file records `(log, file, path, version, body_hash, body)`.
-  - `fn pull(&State, &dyn Transport, &Access, log: Id) -> Result<Vec<Applied>, SyncError>`; `fn push(.., changes: &[Local]) -> Result<Vec<u64>, SyncError>` (on 409: pull, rebase, retry, at most 5 times).
-  - `enum SyncError { Offline, ClockWrong, TicketExpired, Forked, Removed, Refused(u16) }`.
+  - `struct State` over `sync.db` (`Durability::Full`): high-water `Head` and applied cursor per log, roster entries, file records `(log, file, path, version, body_hash, body)`.
+  - `struct Keys { seed: DeviceSeed, org: Id }`; `fn pull(&State, &dyn Transport, &Access, &Keys, log: Id) -> Result<Vec<Applied>, SyncError>` returns everything after the applied cursor and does not move it; `fn push(.., &Keys, changes: &[Local]) -> Result<Vec<u64>, SyncError>` returns `Conflict` on 409, and the caller pulls, applies, recomputes its changes and tries again, at most 5 times.
+  - `enum SyncError { Conflict, Offline, ClockWrong, TicketExpired, Forked, Removed, Refused(u16) }`.
 
 - [ ] **Step 1: Write the failing tests**, with a `Transport` that calls `brain_relay::handle` in process (dev dependency of `brain`, so these tests live in the sync_log test of `brain`; pure chain cases stay in `brain-sync`):
   - `two_clients_converge_and_a_race_is_rebased`.
   - `an_older_head_or_a_changed_entry_at_a_seen_sequence_is_forked_and_writes_nothing`.
   - `an_entry_whose_roster_head_the_reader_has_not_seen_makes_it_pull_the_roster_first`; one naming a different entry at a seen roster sequence is `Forked`.
-  - `an_entry_that_does_not_open_or_is_not_authorised_applies_nothing_and_later_entries_still_apply`: junk from a writer, an unlisted signer, a payload replayed at a new position.
+  - `an_entry_that_does_not_open_or_is_not_authorised_applies_nothing_and_later_entries_still_apply`: junk from a writer, an unlisted signer, a payload replayed at a new position, an `Entry.author` that is not the payload device's access key for that log.
+  - `an_entry_that_is_early_stops_the_reader_and_applies_on_a_later_pass`: a newer epoch, a signer behind a newer roster head, a failed blob fetch.
+  - `a_death_between_pull_and_apply_loses_nothing`; `a_push_that_got_409_ends_with_the_teammates_entry_on_disk`.
+  - `the_default_build_has_no_team_sync`, in `brain-repo-rules`: the feature is not among `brain`'s default features.
   - `a_clock_two_minutes_off_says_clock_wrong`.
   - `sync_state_is_a_file_of_its_own`: after a sync, `brain.db` and `cache.db` gain no table and `config.toml` no key.
 - [ ] **Step 2:** They fail.
@@ -405,16 +423,17 @@ Tables: `log(epoch, head_seq, head_hash)`, `entries(seq primary key, bytes)`, `a
 - Consumes: `State`, `Change`, `Applied`; `brain_note::vault::Vault`; `brain_platform::fs::{replace_unchanged, archive, rename_within}`.
 - Produces:
   - `fn local_changes(&State, &Vault, folder: &Path) -> Result<Vec<Local>, FolderError>`; `FolderError::Away` when the folder is not there.
-  - `fn apply(&State, &Vault, folder: &Path, &[Applied]) -> Result<Vec<Conflict>>`. `sync.db` holds a plaintext merge base of each synced note: it follows the derived copy rule in `CODING_STANDARDS.md`, and after a loss files are matched to the log by path and body before anything counts as new.
+  - `fn apply(&State, &Vault, folder: &Path, log: Id, &[Applied]) -> Result<Vec<Conflict>>`, which records the file rows and moves the applied cursor in one transaction. `sync.db` holds a plaintext merge base of each synced note: it follows the derived copy rule in `CODING_STANDARDS.md`, and after a loss files are matched to the log by path and body before anything counts as new.
   - `fn safe_path(&str) -> Result<PathBuf, Refused>`: relative, normal components only, no hidden component, ends `.md`, no control characters.
 
 - [ ] **Step 1: Write the failing tests**
   - `excluded_files_are_never_sealed`: hidden, link, private, memory, archive, a secret, a file over 1 MiB, a file outside the folder.
   - `a_path_from_a_teammate_cannot_leave_the_folder`: a parent step, a root path, a path under .git, a hidden file in a folder, a parent that is a link.
   - `a_missing_folder_is_away_and_sends_no_delete`.
+  - `a_synced_note_that_becomes_excluded_sends_nothing`: it gains a secret, passes 1 MiB, becomes a link or cannot be read; no `Delete` leaves and status names it.
   - `a_teammates_delete_archives`.
   - `a_rename_is_one_move`: same body gone and appeared gives `Move`.
-  - `two_edits_of_one_version_keep_both`: the accepted one keeps the name, the other becomes `Note (conflict, <device name>, <YYYY-MM-DD HHMM>).md`, and the same name results on both computers.
+  - `two_edits_of_one_version_keep_both`: the accepted one keeps the name, the other becomes `Note (conflict, <device name>, <YYYY-MM-DD HHMM>).md`, the time taken from the payload's `at_ms` in UTC, and the same name results on both computers.
   - `names_that_fold_together_both_survive`: `Plan.md` and `plan.md`, and composed against decomposed forms (compare on NFC and case folded; the second gets ` (2)`).
   - `a_death_between_the_write_and_the_record_changes_nothing_on_the_next_pass`.
   - `a_lost_sync_db_overwrites_nothing`: a fresh pull over an existing folder keeps every differing file as a conflict copy and sends no delete.
@@ -454,10 +473,11 @@ Ports the branch's `join.rs` message store (five open requests, expiry; the 4 Ki
 **Interfaces:**
 - Produces:
   - `struct Invite { relay: String, org: Id, ticket: String, inviter: [u8; 32], genesis: [u8; 32] }` as one pasted string.
-  - `Joining::{start(invite, seed, name), poll, finish(code)}`, `Approving::{open, challenge, approve(code)}`, ending in `struct Welcome { roster_keys: Vec<EpochKey>, roster_head: Head }` sealed to the joiner, after the owner has written `AddDevice` and listed the joiner's slot 0 key on the relay. The joiner's reveal carries its `Device`.
-  - Relay routes `POST /join`, `GET /join`, `POST /join/{n}` on the roster log; `POST /join` needs only the ticket.
+  - `Joining::{start(invite, seed, name), poll, finish(code)}`, `Approving::{open, challenge, approve(code)}`, ending in `struct Welcome { roster_head: Head }`, signed by the inviter and sealed to the joiner, after the owner has written `AddDevice` and listed the joiner's slot 0 key on the relay. The joiner's reveal carries its `Device`.
+  - Relay routes on the roster log: `POST /join` needs a ticket and a signature by the joiner's key; `GET /join/{n}` and the reveal are allowed only to the key that opened request n; listing, the challenge and the welcome need Admin.
+  - Every `join` makes a new seed, so a removed computer or a returning person comes back with new keys.
 
-The branch's X25519 reply key and recovery wrapping key are not ported: the approver's ephemeral reply key is an X-Wing pair, the reveal is sealed to it with the same HPKE suite, and the joiner's and the recovery key's `wrap` are `WrapPublic`. The reveal is then about 4.5 KB, over the old cap. A welcome is about 1.2 KB plus 32 bytes per earlier roster key, so 16384 bytes holds about 470 rotations.
+The branch's X25519 reply key and recovery wrapping key are not ported: the approver's ephemeral reply key is an X-Wing pair, the reveal is sealed to it with the same HPKE suite, and the joiner's and the recovery key's `wrap` are `WrapPublic`. The reveal is then about 4.5 KB, over the old cap. The welcome carries no key: the joiner unwraps the roster key from the entry that added it.
 
 Edits against the branch: the challenge is signed by the inviter's identity key and the joiner reveals nothing unless it verifies against the invite; the old person name is inside the commitment; no `Debug` on `RecoveryCode`, `JoinCode` or the approval states; the finish step checks expiry; the relay records the challenger's key.
 
@@ -468,7 +488,11 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
   - `nothing_is_pulled_before_the_finish_code`: the transport log holds only join calls, and `sync.db` holds no roster.
   - `join_secrets_do_not_print`.
   - `the_sixth_open_request_is_refused`.
-  - `a_reveal_and_a_welcome_with_200_roster_keys_fit_the_message_cap`, sent through the in memory relay; 16385 bytes is refused.
+  - `a_reveal_fits_the_message_cap`, sent through the in memory relay; 16385 bytes is refused.
+  - `another_ticket_holder_reads_no_join_request`.
+  - `every_join_message_is_sealed_with_x_wing`: the reveal and the welcome each carry a 1120 byte encapsulated key.
+  - `a_welcome_the_inviter_did_not_sign_is_refused`.
+  - `a_removed_computer_joins_again_with_new_keys`.
 - [ ] **Step 2:** They fail.
 - [ ] **Step 3:** Implement. Do not port the two branch tests that asserted the wrong thing.
 - [ ] **Step 4:** Tests pass.
@@ -479,24 +503,30 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
 **Files:**
 - Create: `crates/brain/src/sync.rs`, `crates/brain/src/sync_http.rs`, `crates/brain-wire/examples/mint_ticket.rs`
 - Create: `crates/brain/src/sync_actor.rs`
-- Modify: `crates/brain/src/cli.rs`, `crates/brain/src/daemon.rs`, `crates/brain/src/mcp.rs`, `crates/brain/src/post_write.rs`, `crates/brain/src/capture.rs`, `crates/brain-platform/src/dialog.rs`, `crates/brain-repo-rules/tests/source.rs`, `crates/brain/Cargo.toml`, `docs/commands.md`, `docs/features.md`
+- Modify: `crates/brain/src/cli.rs`, `crates/brain/src/daemon.rs`, `crates/brain/src/mcp.rs`, `crates/brain/src/post_write.rs`, `crates/brain/src/capture.rs`, `crates/brain-platform/src/dialog.rs`, `crates/brain-repo-rules/tests/source.rs`, `crates/brain/Cargo.toml`, `crates/brain/tests/it/mcp.rs`, `docs/commands.md`, `docs/features.md`
 - Create: `crates/brain/tests/it/sync.rs`
 
 **Interfaces:**
 - Consumes: Tasks 7 to 10; `brain_platform::dialog::ask`.
 - Produces:
   - `struct Https` implementing `Transport` over `reqwest`: `https` only (loopback `http` in debug), no redirects, a 30 s timeout.
-  - MCP tool `team_sync { action: create | invite | join | approve | share | off | status, folder?, invite? }`. Every action that sends or writes leaves a request the daemon asks about in a window. No code or kit is an argument or a reply.
+  - MCP tool `team_sync { action: create | invite | join | approve | share | accept | ticket | reset | off | status, folder?, people? }`, built only with the `team-sync` feature, as are the commands and the daemon thread. Every action that sends or writes leaves a request the daemon asks about in a window. No code, kit, invite or ticket is an argument or a reply: the invite and a new ticket are pasted into a window.
+  - `share` names the people and grants every device of theirs; approving another computer of a person grants it that person's folders.
+  - A granted folder waits until `accept`: a window names the folder and the local path, by default a new empty folder. The name from a teammate must be one safe component and not a private, memory or archive folder.
+  - `ticket` stores a new ticket over an expired one. `reset` is the way out of `Forked`: a window shows both heads and, on yes, sets the folder aside and pulls it afresh.
+  - `mcp.rs` tests: `the_server_lists_the_twenty_one_tools`, `no_instruction_says_a_team_can_read_notes` and `no_help_or_tool_speaks_of_a_team` keep guarding the default build and are compiled out under the feature. Task 20 rewrites them.
   - `brain_platform::dialog` gains `Ask::Show` (words to copy down) and `Ask::Type` (returns what was typed); the test stand-in answers on standard output.
-  - `create` takes a relay address and a ticket, typed in a window. Order: make the roster log on the relay, then write the genesis. A new folder's log is made on the relay before `AddFolder` names it, so no other ticket holder can claim it. A hand minted ticket lasts a year; an expired one says `TicketExpired` in status.
+  - `create` takes a relay address and a ticket, typed in a window, and the org id from the ticket. Order: make the roster log on the relay, then write the genesis. A new folder's log is made on the relay before `AddFolder` names it, so no other ticket holder can claim it. A hand minted ticket lasts a year; an expired one says `TicketExpired` in status.
   - `record_agent_write(path, hash)` called by `post_write` and `capture`; the sync pass labels a matching file `Agent`, else `Unrecorded`.
   - The rule that refuses `reqwest` outside `usage.rs` (`model_doors`) also allows `sync_http.rs`, with a planted case for a third file.
   - `brain sync status` and the same actions as CLI commands.
   - The daemon syncs on its own thread, after a save and every 30 s, never on the loop's thread.
 
 - [ ] **Step 1: Write the failing tests**
-  - `no_request_is_sent_before_the_yes`, for every action that sends (create, invite, join, approve, share; Tasks 14, 16 and 17 add a row for each action they add): a refused window leaves the transport log empty.
-  - `creating_a_team_shows_the_recovery_kit_once_and_waits_for_three_words_back`: no share is possible before; the kit is in no file afterwards.
+  - `no_request_is_sent_before_the_yes`, for every action that sends (create, invite, join, approve, share, accept, ticket, reset; Tasks 14, 16 and 17 add a row for each action they add): a refused window leaves the transport log empty.
+  - `creating_a_team_shows_the_recovery_kit_once_and_waits_for_three_of_its_groups_back`: no share is possible before; the kit is in no file afterwards.
+  - `a_received_folder_never_takes_in_notes_already_there`; `a_folder_name_with_a_parent_step_or_named_private_is_refused`.
+  - `an_expired_ticket_is_replaced_from_a_window`; `a_forked_folder_is_set_aside_and_pulled_afresh`.
   - `two_homes_share_a_folder_end_to_end`: a note saved in one appears in the other; an agent's write through `capture` or the post-write hook carries `ActorKind::Agent`, a bare edit of the file `Unrecorded`.
   - `no_tool_reply_holds_a_code_or_the_kit`.
   - `a_save_is_not_held_by_a_slow_relay`.
@@ -510,13 +540,13 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
 
 **Files:**
 - Create: `crates/brain/src/sync_verify.rs`, `crates/brain/tests/it/sync_proof.rs`
-- Modify: `crates/brain/src/cli.rs`, `docs/team-sync-design.md`
+- Modify: `crates/brain/src/cli.rs`, `docs/team-sync-design.md`, `docs/commands.md` (marked planned)
 
 **Interfaces:**
 - Produces: `brain sync verify --canary [--out DIR]`.
 
 - [ ] **Step 1: Write the failing tests**
-  - `nothing_the_relay_holds_is_readable`: a team with a named folder, people and devices syncs a note with a random marker in its name, folder, text and frontmatter; dump every column of every relay table, every blob and every request path, and assert none holds the marker, a name, the folder name, the note's SHA-256 the byte string of any epoch key, a device id or a device identity key, in raw, hex or base64.
+  - `nothing_the_relay_holds_is_readable`: a team with a named folder, people and devices syncs a note with a random marker in its name, folder, text and frontmatter; dump every column of every relay table, every blob and every request path, and assert none holds the marker, a name, the folder name, the note's SHA-256 the byte string of any epoch key, a device id, a device identity key, a wrap public key or the payload's client time, in raw, hex or base64.
   - The same test fails when `seal_payload` is replaced by identity (run once by mutation, result in the ledger).
   - `verify_reports_what_left_and_that_it_opens`: the command seals a canary text as `Change::Canary`, which no computer writes to disk, syncs it, fetches the stored blob and entry, prints blob key, stored size and sequence, writes the exact uploaded bytes to `--out`, confirms the marker is not in them and that they decrypt to the text; it also fetches every roster entry and checks none holds a person, device or folder name; exit 1 if any check fails.
 - [ ] **Step 2:** They fail.
@@ -529,7 +559,7 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
 **Files:**
 - Modify: `docs/team-sync-design.md`
 
-- [ ] **Step 1:** Run this build under a scratch `BRAIN_HOME` on two computers with `brain daemon` by hand (never `brain start`, never a live data folder).
+- [ ] **Step 1:** Run this build, with `--features team-sync`, under a scratch `BRAIN_HOME` on two computers with `brain daemon` by hand (never `brain start`, never a live data folder).
 - [ ] **Step 2:** Create, invite, join, share; save on each; break the network and edit on both.
 - [ ] **Step 3:** Run `brain sync verify --canary` and walk the dashboard: R2 object list and one object, the `Log` object's tables, logs off. Record what the access table shows (Calls 7).
 - [ ] **Step 4:** Ledger each Live check item with what was seen, and write any surprise as a failing test before fixing it.
@@ -539,15 +569,16 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
 
 **Files:**
 - Create: `crates/brain-sync/src/remove.rs`
-- Modify: `crates/brain-sync/src/log.rs`, `crates/brain/src/sync.rs`, `crates/brain/src/mcp.rs`
+- Modify: `crates/brain-sync/src/log.rs`, `crates/brain/src/sync.rs`, `crates/brain/src/mcp.rs`, `crates/brain/src/cli.rs`, `docs/commands.md`
 - Create: `crates/brain/tests/it/sync_remove.rs`
 
 **Interfaces:**
 - Produces: `fn remove_device(.., device: Id, folder: Option<Id>) -> Result<Removal>` (one folder or the whole team; a `Role` change downwards runs the same access step) where `struct Removal { done: Vec<Id>, waiting: Vec<Id> }`; `team_sync` action `remove`; `fn audit(&Roster, logs) -> Vec<Finding>`.
 
-Order, each step safe to repeat: replace each log's access list without the device's keys and raise its epoch in that one write (refusal is immediate, and no old epoch entry is taken after it); write `RemoveDevice` with the heads; write a `NewEpoch` per folder; rotate the roster key with a signed `NewEpoch` for the roster, wrapped to each remaining device and the recovery key, as an entry sealed under the outgoing roster key so no device id is readable; give nothing to the removed device's 64 keys again.
+Order, each step safe to repeat: (1) write `RemoveDevice` with the heads, at the roster log's current epoch, so the intent is in the roster before anything else changes; (2) for each log, read the list version, pull the roster, replace the access list without the device's keys and raise a folder log's epoch in that one write (refusal is immediate, and no old epoch entry is taken after it); (3) write a `NewEpoch` per folder; (4) rotate the roster key with a `NewEpoch` for the roster whose clear part wraps the new key to each remaining device and the recovery kit, still at the old epoch; (5) raise the roster log's epoch. Any owner finishes a removal cut short, from what the roster and relay show. Give nothing to the removed device's 64 keys again.
 
 - [ ] **Step 1: Write the failing tests**
+  - `a_second_owner_who_has_not_seen_a_removal_cannot_put_the_device_back`: its access write gets 409 or is built from a roster that already holds the removal.
   - `a_removed_computer_is_refused_on_its_next_request`, including when it had approved joins and made grants as an owner: no key it holds is listed anywhere.
   - `a_device_joining_after_a_removal_reads_the_whole_roster`.
   - `one_folder_can_be_taken_from_one_device`.
@@ -578,7 +609,7 @@ Order, each step safe to repeat: replace each log's access list without the devi
   - `many_agents_appending_leave_no_conflict_copy`: five writers, twenty appends each, one note, every line once.
   - `a_merge_is_the_same_on_every_computer`.
 - [ ] **Step 2:** They fail.
-- [ ] **Step 3:** Implement; a merge is pushed as a `Put` on the first version.
+- [ ] **Step 3:** Implement; a merge is pushed as a `Put` on the first version, by the computer whose push got the 409 and no other.
 - [ ] **Step 4:** Tests pass.
 - [ ] **Step 5:** Commit `feat: clean edits and appends merge`.
 
@@ -586,13 +617,13 @@ Order, each step safe to repeat: replace each log's access list without the devi
 
 **Files:**
 - Create: `crates/brain-sync/src/recovery.rs`, `crates/brain-relay/src/recovery.rs`
-- Modify: `crates/brain/src/sync.rs`, `crates/brain-relay/src/handle.rs`, `crates/brain-relay/src/lib.rs`, `crates/brain-sync/src/roster.rs`, `docs/team-sync-design.md`
+- Modify: `crates/brain/src/sync.rs`, `crates/brain-relay/src/handle.rs`, `crates/brain-relay/src/lib.rs`, `crates/brain-sync/src/roster.rs`, `crates/brain/src/cli.rs`, `docs/commands.md`, `docs/team-sync-design.md`
 - Create: `crates/brain/tests/it/sync_recovery.rs`
 
 **Interfaces:**
-- Produces: `team_sync` actions `second_owner`, `recover`, `veto`; relay route `POST /recovery`, the same on every log and run by the client over each: `started`, `veto`, `release`, with a 259200000 ms delay on the relay's clock. The kit is a `Device` in the genesis and is listed on every log with `Right::Recover`, which may only call this route; release turns it into Admin. The delay is relay policy: secrecy rests on the kit itself, and the design document says so.
+- Produces: `team_sync` actions `second_owner`, `recover`, `veto`; relay routes `POST /recovery` (`started`, `veto`, `release`) and `GET /recovery` (Read), the same on every log and run by the client over each, with a 259200000 ms delay on the relay's clock. The kit is a `Device` in the genesis and is listed on every log with `Right::Recover`, which may call these routes and read the roster log, so one start covers every log under one delay; release turns it into Admin. The kit printed for the person carries the seed, the org id, the genesis hash and the relay address. Task 5's `a_recover_key_reads_nothing` becomes `a_recover_key_reads_only_the_roster`. While a team has one owner, `create` and `status` say to add a second. The delay is relay policy: secrecy rests on the kit itself, and the design document says so.
 
-- [ ] **Step 1: Write the failing tests**: `release_before_72_hours_is_refused`, `one_owner_veto_ends_it`, `every_member_is_told_while_it_waits`, `after_recovery_a_new_kit_replaces_the_old_and_the_lost_computer_is_removed`, `a_second_owner_adds_a_replacement_with_no_wait`.
+- [ ] **Step 1: Write the failing tests**: `release_before_72_hours_is_refused`, `one_owner_veto_ends_it`, `every_member_is_told_while_it_waits`, `after_recovery_a_new_kit_replaces_the_old_and_the_lost_computer_is_removed`, `a_second_owner_adds_a_replacement_with_no_wait`, `a_team_with_one_owner_is_told_to_add_a_second`.
 - [ ] **Step 2:** They fail.
 - [ ] **Step 3:** Implement over Task 10's codes and Task 14's removal. The new kit is put in place with `Op::ReplaceRecovery`, then every log's access list and epoch are rewritten.
 - [ ] **Step 4:** Tests pass.
@@ -602,15 +633,15 @@ Order, each step safe to repeat: replace each log's access list without the devi
 
 **Files:**
 - Create: `crates/brain-sync/src/partner.rs`
-- Modify: `crates/brain-sync/src/roster.rs`, `crates/brain-relay/src/handle.rs`, `crates/brain/src/sync.rs`, `crates/brain-sync/tests/it/roster.rs` (refusal rows for a partner), `docs/team-sync-design.md` (the encoding change)
+- Modify: `crates/brain-sync/src/roster.rs`, `crates/brain-relay/src/handle.rs`, `crates/brain-sync/src/log.rs`, `crates/brain-sync/src/folder.rs`, `crates/brain/src/sync.rs`, `crates/brain-sync/tests/it/roster.rs` (refusal rows for a partner), `docs/team-sync-design.md` (the encoding change)
 - Create: `crates/brain/tests/it/sync_partner.rs`
 
-A partner has `Role::Partner`, may write no roster operation and never reads the team roster. Partner logs take slots from the same 63 as folders. An owner adds the partner's devices to the team roster as partner devices, so members accept what they write. Each partner also has a log of its own in the roster's format, read by the partner and the owners, holding its grants and the identity keys (no names) of those who write its folders. A grant starts a new epoch with no back link to earlier ones.
+A partner has `Role::Partner`, may write no roster operation and never reads the team roster. Partner logs take slots from the same 63 as folders. An owner adds the partner's devices to the team roster as partner devices, so members accept what they write. Each partner also has a log of its own in the roster's format, read by the partner and the owners, holding its grants and the identity keys (no names) of those who write its folders. A grant starts a new epoch. The team roster keeps its back link to earlier folder keys and the partner's log carries none. A payload names the roster log and head its writer used, and a reader checks it only if it reads that log. Any removal discards a staged epoch and stages a new one.
 
 **Interfaces:**
 - Produces: `team_sync` action `grant { partner, folder, right, not_after }`; `Op::NewEpoch` gains `activates_at: Option<u64>`; the access route takes a staged epoch the relay switches to at `activates_at`.
 
-- [ ] **Step 1: Write the failing tests**: `a_partner_cannot_open_anything_written_before_the_grant`, `a_partner_learns_no_member_or_other_folder_name`, `at_not_after_the_relay_refuses_and_writers_use_the_staged_epoch_with_no_owner_online`, `a_member_added_after_staging_has_the_staged_key`, `members_and_partner_accept_each_others_writes`.
+- [ ] **Step 1: Write the failing tests**: `a_partner_cannot_open_anything_written_before_the_grant`, `a_partner_learns_no_member_or_other_folder_name`, `at_not_after_the_relay_refuses_and_writers_use_the_staged_epoch_with_no_owner_online`, `a_member_added_after_staging_has_the_staged_key`, `members_and_partner_accept_each_others_writes`, `a_member_added_after_a_grant_reads_the_earlier_history`, `a_device_removed_after_staging_does_not_hold_the_key_that_takes_over`.
 - [ ] **Step 2:** They fail.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Tests pass.
@@ -655,7 +686,8 @@ This task does not start until Task 19's findings are recorded.
 
 - [ ] **Step 1:** Fold the outside review from Task 19: each finding a failing test first.
 - [ ] **Step 2:** A random input test of `Entry::from_bytes`, `open_file`, `safe_path` and `Roster::apply`: no panic, nothing accepted that was not made by the code.
-- [ ] **Step 3:** `README.md` and `SECURITY.md` say brain never sends note text or paths: rewrite both to except a folder the person shared. The README check that keeps the words sync and relay inside the planned section changes with them, and `RELEASED` and `RELEASED_IN` gain the `sync` steps.
-- [ ] **Step 4:** Move the lines a release now ships from planned to fact; set the next minor version with `scripts/semver.sh`.
-- [ ] **Step 5:** `scripts/test.sh` and `sh scripts/upgrade-check.sh` pass as `docs/release.md` describes.
-- [ ] **Step 6:** Commit `feat: release team sync`.
+- [ ] **Step 3:** Add `team-sync` to `brain`'s default features, delete `the_default_build_has_no_team_sync`, and rewrite the three `mcp.rs` tests Task 11 compiled out.
+- [ ] **Step 4:** `README.md` and `SECURITY.md` say brain never sends note text or paths: rewrite both to except a folder the person shared. The README check that keeps the words sync and relay inside the planned section changes with them, and `RELEASED` and `RELEASED_IN` gain the `sync` steps.
+- [ ] **Step 5:** Move the lines a release now ships from planned to fact; set the next minor version with `scripts/semver.sh`.
+- [ ] **Step 6:** `scripts/test.sh` and `sh scripts/upgrade-check.sh` pass as `docs/release.md` describes.
+- [ ] **Step 7:** Commit `feat: release team sync`.
