@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -7,6 +8,7 @@ use brain_index::infer::{self, InferBusy, InferClient};
 use brain_index::rerank::{self, Reranker};
 use brain_index::store::{self, Updating};
 use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, embed, is_gap};
+use brain_note::floor::floors_enabled;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
@@ -20,6 +22,7 @@ use serde_json::json;
 
 use brain::update;
 
+use crate::callers;
 use crate::calls;
 use crate::capture::{self, Capture};
 use crate::clients_cmd;
@@ -56,6 +59,12 @@ pub struct Cli {
     /// Read the clock at this instant instead of the system's (for tests).
     #[arg(long, global = true, hide = true)]
     now: Option<jiff::Timestamp>,
+    /// Answer as the tool connected under this id (a launcher may set `BRAIN_CALLER` instead). A
+    /// command with neither is no one in particular unless a person is at the terminal. With no
+    /// value, as Claude Desktop may leave an unset setting, it names no one and never takes the
+    /// next flag as its value.
+    #[arg(long, global = true, hide = true, num_args = 0..=1, default_missing_value = "")]
+    caller: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -203,6 +212,26 @@ enum Command {
         /// Take brain out of the tool again (Antigravity or Codex).
         #[arg(long)]
         remove: bool,
+        /// The account's provider, as a floor names it; the tool's own unless given.
+        #[arg(long, hide = !floors_enabled())]
+        provider: Option<String>,
+        /// What kind of account the tool runs on; consumer unless the folder already has a seat,
+        /// which is kept when no tier, provider or person is named. Above consumer you are asked
+        /// at a terminal.
+        #[arg(long, value_enum, hide = !floors_enabled())]
+        tier: Option<TierArg>,
+        /// The person the tool's account belongs to, as a floor's `people` names them.
+        #[arg(long, hide = !floors_enabled())]
+        person: Option<String>,
+        /// Where the seat keeps its sessions, or `none`; a seat above consumer states one.
+        #[arg(long, hide = !floors_enabled())]
+        sessions: Option<String>,
+    },
+    /// The tools connected as callers, by digest; or revoke one.
+    #[command(hide = !floors_enabled())]
+    Callers {
+        #[command(subcommand)]
+        action: Option<CallersAction>,
     },
     /// Keep brain's copies of Claude Code's auto-memory in step with their sources.
     Memory {
@@ -606,6 +635,29 @@ enum ConnectTool {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum TierArg {
+    Consumer,
+    Commercial,
+    Owner,
+}
+
+impl From<TierArg> for brain_note::floor::Tier {
+    fn from(t: TierArg) -> Self {
+        match t {
+            TierArg::Consumer => Self::Consumer,
+            TierArg::Commercial => Self::Commercial,
+            TierArg::Owner => Self::Owner,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum CallersAction {
+    /// Stop a tool being this caller, from its next call. Take the digest from `brain callers`.
+    Revoke { digest: String },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum DoorArg {
     ClaudeCode,
     ClaudeDesktop,
@@ -645,10 +697,12 @@ fn index(dirs: &Dirs) -> anyhow::Result<Index> {
     Index::open(&dirs.data)
 }
 
-/// The index, to answer from: refused while it holds another vault's notes.
-fn reader(dirs: &Dirs, config: &Config) -> anyhow::Result<Index> {
+/// The index, to answer `asking` from: refused while it holds another vault's notes. With no id a
+/// person at a terminal is read as themselves, and a pipe as no one in particular.
+fn reader(dirs: &Dirs, config: &Config, asking: Option<&str>) -> anyhow::Result<Index> {
     let idx = index(dirs)?;
     idx.check(&config.vault)?;
+    callers::resolve(&dirs.data, asking, callers::at_terminal()).apply(&idx)?;
     Ok(idx)
 }
 
@@ -677,15 +731,19 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Some(t) => Box::new(FixedClock(t)),
         None => Box::new(SystemClock),
     };
+    // A launcher's variable names the caller of a command; a server or listener takes only its flag.
+    let flag = cli.caller;
+    let asking = flag.clone().or_else(|| std::env::var("BRAIN_CALLER").ok());
+    let asking = asking.as_deref();
     match cli.command {
         Command::Init { me, vault } => init(dirs, me, vault),
         Command::Index => reindex(dirs, &*clock),
         Command::Hook { .. } => anyhow::bail!("`brain hook` takes no option before it"),
         Command::Daemon { from_dir } => daemon::run(dirs, clock.into(), from_dir.as_deref()),
-        Command::Search { text, s } => search(dirs, &*clock, &text.join(" "), s),
+        Command::Search { text, s } => search(dirs, &*clock, &text.join(" "), s, asking),
         Command::Gaps { json } => list_gaps(dirs, &*clock, json),
         Command::Calls { last, json } => list_calls(dirs, last, json),
-        Command::Misses { json, action } => misses_cmd(dirs, &*clock, json, action),
+        Command::Misses { json, action } => misses_cmd(dirs, &*clock, json, action, asking),
         Command::Meetings { action } => {
             let config = Config::load(dirs)?;
             match action {
@@ -714,7 +772,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let config = Config::load(dirs)?;
             let vault = Vault::open(&config.vault)?;
             let today = clock.today();
-            let idx = reader(dirs, &config)?;
+            let idx = reader(dirs, &config, asking)?;
             let days = config.review_days();
             let (w, _) = capture::correct(&vault, &idx, &config.me, today, days, &target, &text)?;
             println!("{}", terminal(&w.rel));
@@ -722,7 +780,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
-        Command::Listen => crate::push::listen(dirs, &*clock, &mut std::io::stdout().lock()),
+        Command::Listen => crate::push::listen(
+            dirs,
+            &*clock,
+            flag.as_deref(),
+            &mut std::io::stdout().lock(),
+        ),
         Command::UnreadAsks { json, action } => slips_cmd(dirs, &*clock, json, action),
         Command::Clients { action } => {
             let hours = brain_hours::Hours::open(&dirs.data)?;
@@ -765,7 +828,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         },
         Command::Memory { action } => memory_cmd(dirs, &*clock, action),
         Command::Transcripts { action } => sessions::command(dirs, clock.now(), action),
-        Command::Due { all, within, json } => due(dirs, &*clock, within, all, json),
+        Command::Due { all, within, json } => due(dirs, &*clock, within, all, json, asking),
         Command::Mcp {
             door,
             hand_over,
@@ -777,33 +840,58 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 .expect("every door has a name")
                 .get_name()
                 .to_string();
+            // A setting left empty reaches brain as an empty word: no caller.
+            let caller = flag.filter(|id| !id.is_empty());
             if hand_over {
-                mcp::hand_over(dirs, &door_name, name.as_deref())?;
+                mcp::hand_over(dirs, &door_name, name.as_deref(), caller.as_deref())?;
             }
-            mcp::run(dirs, clock, door.into(), door_name, name, no_brief)
+            mcp::run(dirs, clock, door.into(), door_name, name, no_brief, caller)
         }
         Command::Connect {
             tool,
             name,
             indexes,
             remove,
+            provider,
+            tier,
+            person,
+            sessions,
         } => {
             if remove {
                 return match tool {
                     ConnectTool::Antigravity => connect::disconnect_antigravity(dirs),
-                    ConnectTool::Codex => connect::disconnect_codex(),
+                    ConnectTool::Codex => connect::disconnect_codex(dirs),
+                    ConnectTool::Gemini if floors_enabled() => connect::disconnect_gemini(dirs),
                     _ => anyhow::bail!("--remove is supported only for antigravity and codex"),
                 };
             }
             let (name, indexes) = (name.as_deref(), &indexes[..]);
+            let seat = connect::Seat {
+                provider,
+                tier: tier.map(Into::into),
+                person,
+                sessions,
+            };
+            if seat.named() {
+                callers::need_floors()?;
+            }
             match tool {
-                ConnectTool::ClaudeCode => connect::claude_code(dirs, name, indexes),
-                ConnectTool::Codex => connect::codex(dirs, name, indexes),
-                ConnectTool::Gemini => connect::gemini(dirs, name, indexes),
-                ConnectTool::Antigravity => connect::antigravity(dirs, name, indexes),
+                ConnectTool::ClaudeCode => connect::claude_code(dirs, name, indexes, &seat),
+                ConnectTool::Codex => connect::codex(dirs, name, indexes, &seat),
+                ConnectTool::Gemini => connect::gemini(dirs, name, indexes, &seat),
+                ConnectTool::Antigravity => connect::antigravity(dirs, name, indexes, &seat),
             }
         }
-        Command::Show { target } => show(dirs, &target),
+        Command::Callers { action } => {
+            callers::need_floors()?;
+            let said = match action {
+                None => callers::list(dirs)?,
+                Some(CallersAction::Revoke { digest }) => callers::revoke(dirs, &digest)?,
+            };
+            println!("{}", terminal(&said));
+            Ok(())
+        }
+        Command::Show { target } => show(dirs, &target, asking),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
         Command::Status { json } => status(dirs, clock.now(), json),
         Command::Update { check, from_dir } => match from_dir {
@@ -1068,6 +1156,7 @@ fn misses_cmd(
     clock: &dyn Clock,
     as_json: bool,
     action: Option<MissesAction>,
+    asking: Option<&str>,
 ) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let a = activity(dirs)?;
@@ -1126,7 +1215,7 @@ fn misses_cmd(
         }
         Some(MissesAction::Cases { into }) => {
             let vault = Vault::open(&config.vault)?;
-            let index = reader(dirs, &config)?;
+            let index = reader(dirs, &config, asking)?;
             let held = match &into {
                 Some(path) => match std::fs::read_to_string(path) {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -1278,9 +1367,15 @@ fn list_gaps(dirs: &Dirs, clock: &dyn Clock, as_json: bool) -> anyhow::Result<()
     Ok(())
 }
 
-fn search(dirs: &Dirs, clock: &dyn Clock, text: &str, s: SearchArgs) -> anyhow::Result<()> {
+fn search(
+    dirs: &Dirs,
+    clock: &dyn Clock,
+    text: &str,
+    s: SearchArgs,
+    asking: Option<&str>,
+) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
-    let idx = reader(dirs, &config)?;
+    let idx = reader(dirs, &config, asking)?;
     if s.shared_only && idx.shared_folder()?.is_none() {
         let said = if s.json {
             serde_json::to_string_pretty(
@@ -1430,7 +1525,13 @@ fn post_lines(page: &room::Page) -> Vec<String> {
                 let kind = m
                     .kind
                     .map_or(String::new(), |k| format!("[{}]  ", k.name()));
-                lines.push(format!("{}  {}  {kind}{}", m.posted, m.author, m.title));
+                lines.push(format!(
+                    "{}  {} [{}]  {kind}{}",
+                    m.posted,
+                    m.author,
+                    m.session_mark(),
+                    m.title
+                ));
                 lines.extend(m.body.trim_end().lines().map(|l| format!("    {l}")));
             }
             Err(why) => lines.push(format!("{}  (cannot be read: {why})", p.file)),
@@ -1478,6 +1579,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             let p = room::post(
                 &vault,
                 &dirs.data,
+                &config.guard,
                 &name,
                 &author,
                 &config.me,
@@ -1496,7 +1598,11 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
         }
         RoomAction::New { room: name, reader } => {
             let reader = reader.unwrap_or(config.me);
-            let text = room::read_new(
+            // Read, print, then mark, as a watch does, so a write that fails leaves the page
+            // unseen. The print is outside the reader's lock: one that stops draining holds up
+            // only another `new`, which so cannot show the same posts.
+            let _printing = room::printing(&dirs.data, &name, &reader)?;
+            let (text, files, asked) = room::read_new(
                 &vault,
                 &dirs.data,
                 &name,
@@ -1514,10 +1620,20 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                             page.more
                         ));
                     }
-                    (lines.join("\n"), page.posts.len())
+                    let files: Vec<_> = page.posts.iter().map(|p| p.file.clone()).collect();
+                    let asked: Vec<_> = page
+                        .posts
+                        .iter()
+                        .filter_map(|p| slips::asked_of(p, &reader))
+                        .collect();
+                    ((lines.join("\n"), files, asked), 0)
                 },
             )?;
-            println!("{}", terminal(&text));
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "{}", terminal(&text)).and_then(|()| out.flush())?;
+            slips::keep_asked(&dirs.data, asked.into_iter());
+            let files: Vec<_> = files.iter().collect();
+            room::mark_seen(&vault, &dirs.data, &name, &reader, &files)?;
         }
         RoomAction::Read {
             room: name,
@@ -1619,11 +1735,12 @@ fn due(
     within: i64,
     all: bool,
     as_json: bool,
+    asking: Option<&str>,
 ) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let today = clock.today();
     let by = today.checked_add(within.days())?;
-    let index = reader(dirs, &config)?;
+    let index = reader(dirs, &config, asking)?;
     let due = index.due(&config.me, by)?;
     let open = open::notes(&index, &Vault::open(&config.vault)?, &config.me, today)?;
     let lost = index.lost_told(clock.now())?;
@@ -1696,11 +1813,11 @@ fn due(
     Ok(())
 }
 
-fn show(dirs: &Dirs, target: &str) -> anyhow::Result<()> {
+fn show(dirs: &Dirs, target: &str, asking: Option<&str>) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
     let path = match uuid::Uuid::parse_str(target) {
-        Ok(id) => reader(dirs, &config)?
+        Ok(id) => reader(dirs, &config, asking)?
             .path_of(&id)?
             .with_context(|| format!("no indexed note has id {id}; run `brain index`"))?,
         Err(_) => target.to_string(),
@@ -2099,6 +2216,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         Err(e) => lines.push(sessions::unreadable(e)),
     }
     lines.extend(config.out_of_bounds());
+    lines.extend(config.guard.status());
     // Only what `connect` wrote can be seen, not whether Claude Code still runs it.
     if !plugin::any_written(dirs) {
         lines.push(

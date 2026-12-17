@@ -292,7 +292,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         match connect_agy {
             Some(true) => {
                 // Setup is done by now, so a tool that is not there only costs this line.
-                if let Err(e) = connect::antigravity(dirs, None, &[]) {
+                if let Err(e) = connect::antigravity(dirs, None, &[], &connect::Seat::default()) {
                     eprintln!(
                         "{}",
                         terminal(&format!("Antigravity was not connected: {e:#}"))

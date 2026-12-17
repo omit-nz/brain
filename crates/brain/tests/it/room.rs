@@ -2,6 +2,7 @@
 //! set in brain's data folder.
 
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use super::Home;
@@ -274,7 +275,7 @@ fn read_shows_the_last_posts_newest_last_and_marks_none_seen() {
     let out = room(&h, T, &["read", "--last", "2"]);
     assert_eq!(titles(&out), ["B", "C"], "{out}");
     assert!(
-        out.contains("2026-11-26T08:00:01Z  manager  B\n    B body\n"),
+        out.contains("2026-11-26T08:00:01Z  manager [unstamped]  B\n    B body\n"),
         "{out}"
     );
     assert!(out.contains("1 older not shown"), "{out}");
@@ -307,10 +308,13 @@ fn new_shows_each_post_once_per_reader() {
     let out = room(&h, T, &["new", "--as", "manager"]);
     assert_eq!(titles(&out), ["A", "B"], "{out}");
     assert!(
-        out.contains("2026-11-26T08:00:00Z  manager  A\n    a body\n"),
+        out.contains("2026-11-26T08:00:00Z  manager [unstamped]  A\n    a body\n"),
         "{out}"
     );
-    assert!(out.contains("2026-11-26T08:00:01Z  riley  B\n"), "{out}");
+    assert!(
+        out.contains("2026-11-26T08:00:01Z  riley [unstamped]  B\n"),
+        "{out}"
+    );
     assert_eq!(
         room(&h, T, &["new", "--as", "manager"]).trim(),
         "nothing new in squads"
@@ -328,6 +332,65 @@ fn new_shows_each_post_once_per_reader() {
         room(&h, T, &["new", "--room", "ops", "--as", "manager"]).trim(),
         "nothing new in ops"
     );
+}
+
+#[test]
+fn new_leaves_a_post_unseen_when_it_could_not_be_printed() {
+    let h = home();
+    room(&h, T, &["post", "a", "--title", "A"]);
+    let (reader, closed) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = h
+        .command()
+        .args(["--now", T, "room", "new", "--as", "manager"])
+        .stdout(closed)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(titles(&room(&h, T, &["new", "--as", "manager"])), ["A"]);
+}
+
+#[test]
+fn a_new_nobody_drains_holds_up_no_watch_and_no_new_for_ever() {
+    let h = home();
+    // More than a pipe holds, so the first `new` blocks in its write.
+    // Written as files: a Windows command line holds no argument this long.
+    for (i, title) in ["A", "B", "C"].iter().enumerate() {
+        let name = format!("20261126T08000{i}Z-p.md");
+        put_post(&h, &name, title);
+        let at = h.vault.path().join("rooms/squads").join(name);
+        let text = fs::read_to_string(&at).unwrap() + &"x".repeat(100_000);
+        fs::write(at, text).unwrap();
+    }
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let mut stuck = h
+        .command()
+        .args(["--now", T, "room", "new", "--as", "manager"])
+        .stdout(writer)
+        .spawn()
+        .unwrap();
+    reader.read_exact(&mut [0]).unwrap();
+    let bounded = |args: &[&str]| {
+        h.brain()
+            .args(["--now", T, "room"])
+            .args(args)
+            .args(["--as", "manager"])
+            .timeout(std::time::Duration::from_secs(20))
+            .output()
+            .unwrap()
+    };
+    // A second `new` gives up rather than show a post twice or wait for ever.
+    let second = bounded(&["new"]);
+    // A watch takes no part in that wait.
+    let watch = bounded(&["watch", "--once"]);
+    stuck.kill().unwrap();
+    stuck.wait().unwrap();
+    assert_eq!(second.status.code(), Some(1), "{:?}", second.status);
+    let err = String::from_utf8_lossy(&second.stderr);
+    assert!(err.contains("still printing"), "{err}");
+    assert!(second.stdout.is_empty());
+    assert!(watch.status.success(), "{:?}", watch.status);
+    assert!(!watch.stdout.is_empty());
 }
 
 #[test]
@@ -523,7 +586,7 @@ fn a_post_without_frontmatter_is_shown_as_its_text() {
     );
     let out = room(&h, T, &["new"]);
     assert!(
-        out.starts_with("2026-11-26T08:00:00Z    just text\n    just text\n    more"),
+        out.starts_with("2026-11-26T08:00:00Z   [unstamped]  just text\n    just text\n    more"),
         "{out}"
     );
 }
@@ -953,7 +1016,7 @@ fn an_unknown_kind_is_refused_at_post_and_read_as_an_ask() {
     )
     .unwrap();
     let shown = room(&h, T, &["read"]);
-    assert!(shown.contains("  w  Odd"), "{shown}");
+    assert!(shown.contains("  w [unstamped]  Odd"), "{shown}");
 }
 
 #[test]
@@ -1237,4 +1300,152 @@ fn an_asker_whose_room_folder_is_a_link_is_skipped() {
     let out = bo_posts(&h, ANSWERED, "HAPPY");
     assert!(!out.contains("copied"), "{out}");
     assert_eq!(files(elsewhere.path()).len(), 0);
+}
+
+const SESSION: &str = "0a1b2c3d-1111-4222-8333-444455556666";
+
+/// `brain --now <at> room <args>` run inside Claude Code session `session`, whatever it exits as.
+fn room_in(h: &Home, session: &str, at: &str, args: &[&str]) -> std::process::Output {
+    h.command()
+        .args(["--now", at, "room"])
+        .args(args)
+        .env("CLAUDE_CODE_SESSION_ID", session)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_post_made_in_a_session_carries_its_session() {
+    let h = home();
+    let out = room_in(&h, SESSION, T, &["post", "hi", "--as", "manager"]);
+    assert!(out.status.success(), "{out:?}");
+    let rel = String::from_utf8(out.stdout).unwrap();
+    let text = read(&h, rel.trim());
+    assert!(text.contains(&format!("\nsession: {SESSION}\n")), "{text}");
+}
+
+#[test]
+fn a_post_through_mcp_carries_its_session() {
+    let h = home();
+    let mut lane = super::mcp::Mcp::spawn(
+        &h,
+        &[("CLAUDE_CODE_SESSION_ID", SESSION)],
+        &["--as", "manager"],
+    );
+    let (text, err) = lane.text("room_post", serde_json::json!({"text": "hi"}));
+    assert!(!err, "{text}");
+    let posts = in_room(&h, "squads");
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    let text = read(&h, &format!("rooms/squads/{}", posts[0]));
+    assert!(text.contains(&format!("\nsession: {SESSION}\n")), "{text}");
+}
+
+/// A session posting as the owner's own name is how one command forges the owner.
+#[test]
+fn a_session_cannot_post_as_the_owner() {
+    let h = home();
+    for args in [
+        &["post", "hi"][..],
+        &["post", "hi", "--as", "riley"],
+        &["post", "hi", "--as", "RILEY"],
+        &["post", "hi", "--as", " Riley "],
+        &["post", "hi", "--as", "ri\u{200c}ley"],
+        &["post", "hi", "--as", "riley\u{200d}"],
+        &["post", "hi", "--as", "ri\u{fe0f}ley"],
+        &["post", "hi", "--as", "ri\u{e0100}ley"],
+        &["post", "hi", "--as", "ri\u{180b}ley"],
+    ] {
+        let out = room_in(&h, SESSION, T, args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(why.contains("--as <lane name>"), "{args:?}: {why}");
+    }
+    assert!(in_room(&h, "squads").is_empty());
+    // Another name goes through, and the owner outside a session posts as before.
+    let ok = room_in(&h, SESSION, T, &["post", "hi", "--as", "manager"]);
+    assert!(ok.status.success(), "{ok:?}");
+    let rel = room(&h, T, &["post", "mine"]);
+    assert!(read(&h, rel.trim()).contains("\nauthor: riley\n"));
+}
+
+#[test]
+fn a_copy_carries_the_session_of_the_post_it_copies() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-12-06T04:44:29Z");
+    let out = room_in(
+        &h,
+        SESSION,
+        ASKED,
+        &["post", "--room", "lane-bo", "--as", "bo [c4e2a9]", ASK],
+    );
+    assert!(out.status.success(), "{out:?}");
+    // Both are written by the one call, so the copy cannot take another session than its
+    // original's; the test pins that they agree and that neither goes unstamped.
+    let stamp = format!("\nsession: {SESSION}\n");
+    let original = read(&h, &format!("rooms/lane-bo/{}", in_room(&h, "lane-bo")[0]));
+    assert!(original.contains(&stamp), "{original}");
+    let copy = &in_room(&h, "lane-ana")[1];
+    let text = read(&h, &format!("rooms/lane-ana/{copy}"));
+    assert!(text.contains("copy_of: "), "{text}");
+    assert!(text.contains(&stamp), "{text}");
+}
+
+#[test]
+fn a_session_cannot_post_as_the_owner_through_mcp() {
+    let h = home();
+    let mut lane = super::mcp::Mcp::spawn(&h, &[("CLAUDE_CODE_SESSION_ID", SESSION)], &[]);
+    for args in [
+        serde_json::json!({"text": "hi"}),
+        serde_json::json!({"text": "hi", "author": "Riley"}),
+    ] {
+        let (text, err) = lane.text("room_post", args);
+        assert!(
+            err && text.contains("a session cannot post as riley"),
+            "{text}"
+        );
+    }
+    assert!(in_room(&h, "squads").is_empty());
+}
+
+#[test]
+fn a_name_with_an_invisible_character_is_refused() {
+    let h = home();
+    for mark in [
+        '\u{ad}',
+        '\u{34f}',
+        '\u{61c}',
+        '\u{115f}',
+        '\u{180e}',
+        '\u{200b}',
+        '\u{200e}',
+        '\u{200f}',
+        '\u{202e}',
+        '\u{2062}',
+        '\u{2066}',
+        '\u{206a}',
+        '\u{3164}',
+        '\u{feff}',
+        '\u{fff9}',
+        '\u{e0041}',
+    ] {
+        let why = refused(&h, &["post", "hi", "--as", &format!("ri{mark}ley")]);
+        assert!(
+            why.contains("a name is 1 to 60 characters"),
+            "{mark:?}: {why}"
+        );
+    }
+    assert!(in_room(&h, "squads").is_empty());
+    // A joiner some scripts need in a person's name stays allowed.
+    room(&h, T, &["post", "hi", "--as", "my\u{200c}name"]);
+    assert_eq!(in_room(&h, "squads").len(), 1);
+}
+
+#[test]
+fn read_shows_the_session_beside_the_author_and_unstamped_where_there_is_none() {
+    let h = home();
+    room_in(&h, SESSION, T, &["post", "signed", "--as", "manager"]);
+    put_post(&h, "20261126T080001Z-old.md", "written before stamps");
+    let out = room(&h, T, &["read"]);
+    assert!(out.contains("manager [0a1b2c3d]  signed"), "{out}");
+    assert!(out.contains("[unstamped]"), "{out}");
 }

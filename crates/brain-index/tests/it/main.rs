@@ -3,6 +3,10 @@ mod coreml;
 mod due_perf_timing;
 mod edges;
 mod embed;
+#[cfg(debug_assertions)]
+mod floor_view;
+#[cfg(debug_assertions)]
+mod floors;
 mod fold;
 mod identity;
 mod infer;
@@ -100,6 +104,14 @@ impl Fixture {
     fn index(&self) -> Index {
         make(self.data.path());
         Index::open(self.data.path()).unwrap()
+    }
+
+    /// `index`, with floors counting: the gate is off in a build that does not ask for it, and an
+    /// index each test sets for itself leaves no test depending on another's environment. Debug
+    /// builds only, like `with_floors`; a release test build does not compile the floor tests.
+    #[cfg(debug_assertions)]
+    fn index_with_floors(&self) -> Index {
+        self.index().with_floors(true).unwrap()
     }
 
     fn pass(&self, idx: &mut Index) -> Reindexed {
@@ -410,6 +422,33 @@ fn skipped_files_are_reported_and_recorded() {
         })
         .unwrap();
     assert!(!why.is_empty());
+}
+
+/// A post written again from another, as a copy to its addressee's room or a reminder of an ask,
+/// is its original's words twice: only the original is searched, and only in a room.
+#[test]
+fn room_posts_written_again_are_not_indexed() {
+    let f = Fixture::new();
+    f.put("rooms/a/one.md", "id: x\n");
+    f.put("rooms/a/ask.md", "---\nid: ask\n---\nwho owns the rota\n");
+    f.put(
+        "rooms/b/copy.md",
+        "---\nid: c\ncopy_of: ask\n---\nwho owns the rota\n",
+    );
+    f.put(
+        "rooms/b/slip.md",
+        "---\nid: s\nslip_of: ask\nowes: bo\n---\nno one answered who owns the rota\n",
+    );
+    f.put(
+        "kept.md",
+        "---\nid: k\nslip_of: ask\n---\na note that names a slip\n",
+    );
+    let mut idx = f.index();
+    let r = f.pass(&mut idx);
+    let mut skipped: Vec<_> = r.skipped.iter().map(|(p, _)| p.as_str()).collect();
+    skipped.sort_unstable();
+    assert_eq!(skipped, ["rooms/b/copy.md", "rooms/b/slip.md"]);
+    assert_eq!(idx.note_count().unwrap(), 3);
 }
 
 fn rows(c: &Connection) -> Vec<Vec<String>> {

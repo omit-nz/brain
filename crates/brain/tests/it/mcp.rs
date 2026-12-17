@@ -89,6 +89,7 @@ impl Mcp {
             .env_remove("ORT_DYLIB_PATH")
             .env_remove("LL_MODELS_DIR")
             .envs(env.iter().copied())
+            .envs(h.floors.then_some(("BRAIN_FLOORS_ON", "1")))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(fs::File::create(h.home.path().join(err)).unwrap())
@@ -1662,7 +1663,7 @@ fn a_room_post_reaches_another_reader_once() {
     assert!(!err, "{text}");
     assert_eq!(text.matches("<post ").count(), 1, "{text}");
     assert!(
-        text.contains(" room=\"squads\" author=\"manager\" posted=\""),
+        text.contains(" room=\"squads\" author=\"manager\" session=\"unstamped\" posted=\""),
         "{text}"
     );
     assert!(
@@ -3343,6 +3344,22 @@ fn an_upgraded_antigravity_server_is_started_with_the_antigravity_door() {
     install_stand_in(&bin, &v2, &[]);
     assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
     assert_eq!(read(&v2, "child.args"), "mcp --door antigravity --no-brief");
+}
+
+/// A newer brain is started as the caller that asked, so an update never turns a seat into no one.
+#[cfg(unix)]
+#[test]
+fn an_upgraded_server_is_started_with_the_callers_id() {
+    let h = indexed(&[("a.md", "mailbox\n")]);
+    let id = "5a".repeat(16);
+    let (mut m, bin) = installed_server(&h, &[], &["--caller", &id, "--as", "lane-a"]);
+    let v2 = h.home.path().join("v2");
+    install_stand_in(&bin, &v2, &[]);
+    assert_eq!(m.text("room_own", json!({})).0, "stand-in ok");
+    assert_eq!(
+        read(&v2, "child.args"),
+        format!("mcp --door other --caller {id} --as=lane-a")
+    );
 }
 
 #[cfg(unix)]

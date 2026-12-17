@@ -430,7 +430,8 @@ fn thick_agy_door(files: &[(PathBuf, String)]) -> Vec<String> {
                 ),
             ),
         ] {
-            let command = format!("'{{{{brain}}}}' hook --door antigravity {point}");
+            // `{{caller}}` is where the staged copy of a connected tool names its caller.
+            let command = format!("'{{{{brain}}}}' hook --door antigravity{{{{caller}}}} {point}");
             let timeout = |v: &serde_json::Value| v["timeout"].as_u64().is_some_and(|t| t <= 10);
             let found = &events.get(event).and_then(|e| e.get(0));
             let hook = match (matcher, found) {
@@ -493,7 +494,7 @@ fn thick_door(files: &[(PathBuf, String)]) -> Vec<String> {
         }
         for (event, point, matcher) in expected {
             // `|| true`: a hook that exits 2 blocks the prompt, whatever binary answers it.
-            let command = format!("'{{{{brain}}}}' hook {point} || true");
+            let command = format!("'{{{{brain}}}}' hook{{{{caller}}}} {point} || true");
             let mut all = serde_json::json!([{ "hooks": [
                 { "type": "command", "command": command, "timeout": 5 }
             ] }]);
@@ -1445,7 +1446,7 @@ fn the_help_command_text_names_at_most_one_command() {
 
 /// The key rule as of `RULES`: what `rule_pin` read when the two were last looked at together.
 const RULE_PIN: (u32, &str) = (
-    14,
+    15,
     "0fd5c27308e2680db1ed68523962877043b3bf70215647c396b903766cc76ec8",
 );
 
