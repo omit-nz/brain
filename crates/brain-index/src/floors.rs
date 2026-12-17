@@ -238,9 +238,21 @@ fn stamp(seen: Changed) -> String {
     format!("{}:{}", seen.modified_ns, seen.changed_ns)
 }
 
-/// Writes down each folder a walk begun at `at_ns` saw, for the reads until the next pass. A
-/// folder whose times cannot be trusted is recorded with none, and walked at every read: one
-/// changed as late as the walk began, or on a disk that does not keep them.
+/// A folder's row of the last walk: its stamp, and whether it holds a floor file.
+type Recorded = (Option<String>, bool);
+
+/// The walk recorded for `vault`, by folder as the disk spells it, a parent before what is under
+/// it.
+fn last_walk(conn: &Connection, vault: &str) -> anyhow::Result<BTreeMap<String, Recorded>> {
+    let mut st = conn.prepare("SELECT folder, stamp, holds FROM floor_walk WHERE vault = ?1")?;
+    let rows = st.query_map([vault], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Writes down each folder a walk begun at `at_ns` saw, for the reads until the next pass, where
+/// that differs from what is recorded. A folder whose times cannot be trusted is recorded with
+/// none, and walked at every read: one changed as late as the walk began, or on a disk that does
+/// not keep them.
 fn record_walk(
     conn: &Connection,
     vault: &str,
@@ -248,17 +260,24 @@ fn record_walk(
     walked: &[Walked],
     at_ns: i128,
 ) -> anyhow::Result<()> {
+    let seen: BTreeMap<String, Recorded> = walked
+        .iter()
+        .map(|folder| {
+            let trusted = folder.seen.filter(|seen| {
+                seen.settled(at_ns) && keeps_times(&below(root, &folder.rel)).unwrap_or(false)
+            });
+            (folder.rel.clone(), (trusted.map(stamp), folder.holds))
+        })
+        .collect();
+    if seen == last_walk(conn, vault)? {
+        return Ok(());
+    }
     conn.execute("DELETE FROM store.floor_walk WHERE vault = ?1", [vault])?;
-    // Two folders whose names are not text may be spelled alike; their parent has no stamp.
     let mut st = conn.prepare(
-        "INSERT OR REPLACE INTO store.floor_walk(vault, folder, stamp, holds)
-         VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO store.floor_walk(vault, folder, stamp, holds) VALUES (?1, ?2, ?3, ?4)",
     )?;
-    for folder in walked {
-        let trusted = folder.seen.filter(|seen| {
-            seen.settled(at_ns) && keeps_times(&below(root, &folder.rel)).unwrap_or(false)
-        });
-        st.execute(params![vault, folder.rel, trusted.map(stamp), folder.holds])?;
+    for (folder, (stamp, holds)) in seen {
+        st.execute(params![vault, folder, stamp, holds])?;
     }
     Ok(())
 }
@@ -682,21 +701,14 @@ impl Store {
 /// times, and what a floor file says is read at every call either way. Any other folder is
 /// walked again, with everything under it.
 fn floors_now(conn: &Connection, vault: &str, root: &Path) -> anyhow::Result<Found> {
-    let mut st = conn
-        .prepare("SELECT folder, stamp, holds FROM floor_walk WHERE vault = ?1 ORDER BY folder")?;
-    let rows = st
-        .query_map([vault], |r| {
-            let folder = r.get::<_, String>(0)?;
-            Ok((folder, r.get::<_, Option<String>>(1)?, r.get::<_, bool>(2)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+    let rows = last_walk(conn, vault)?;
     if rows.is_empty() {
         return Ok(find_floors(root));
     }
     let mut found = Found::default();
     // What is under a folder walked afresh begins with it, and sorts after it.
     let mut walked: Vec<String> = Vec::new();
-    for (rel, recorded, holds) in rows {
+    for (rel, (recorded, holds)) in rows {
         if walked.iter().any(|w| rel.starts_with(w)) {
             continue;
         }

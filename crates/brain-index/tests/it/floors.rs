@@ -880,6 +880,24 @@ fn a_folder_that_is_gone_leaves_the_record_of_the_walk() {
     assert_eq!(held, 0);
 }
 
+/// The record is in the person's own store, written with full sync: a pass writes it only when
+/// a folder has moved.
+#[test]
+fn a_pass_that_finds_every_folder_as_it_was_writes_nothing_to_the_store() {
+    let f = Fixture::new();
+    let mut idx = vault_with_retainers(&f);
+    settled_pass(&f, &mut idx);
+    let store = f.store();
+    let version = || -> i64 {
+        store
+            .query_row("PRAGMA data_version", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = version();
+    f.pass(&mut idx);
+    assert_eq!(version(), before);
+}
+
 /// The record spells folders in text. One whose name is not text is walked from its parent.
 #[cfg(target_os = "linux")]
 #[test]
