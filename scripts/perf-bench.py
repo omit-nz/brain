@@ -1656,8 +1656,10 @@ def extract_key_metrics(report: dict[str, Any]) -> dict[str, float]:
     return flat
 
 
-def budget_for_key(key: str) -> float | None:
-    if "." not in key:
+def budget_for_key(profile: str, key: str) -> float | None:
+    # The small profile is a floor against a baseline. Its figures share names with the other
+    # profiles' and are not what their budgets were set for.
+    if profile == "small" or "." not in key:
         return None
     bucket, metric = key.split(".", 1)
     return BUDGETS.get(bucket, {}).get(metric)
@@ -1696,7 +1698,7 @@ def compare_reports(
     for key in all_keys:
         bv = b_metrics.get(key)
         cv = c_metrics.get(key)
-        budget = budget_for_key(key)
+        budget = budget_for_key(c_profile, key)
         delta = (cv - bv) if (bv is not None and cv is not None) else None
         pct_delta = ((delta / bv) * 100.0) if (delta is not None and bv and bv > 0) else None
 
@@ -1831,7 +1833,7 @@ def render_run_markdown(report: dict[str, Any]) -> str:
     flat = extract_key_metrics(report)
     for k in sorted(flat):
         v = flat[k]
-        budget = budget_for_key(k)
+        budget = budget_for_key(meta["profile"], k)
         status = "OVER_BUDGET" if (budget is not None and v > budget) else "PASS"
         b_s = f"{budget:.1f}" if budget is not None else "-"
         lines.append(f"| `{k}` | {v:.2f} | {b_s} | {status} |")

@@ -717,6 +717,9 @@ class PerfBenchTests(unittest.TestCase):
         self.assertEqual(PB.compare_reports(report(70.0), report(72.0))["regressed_count"], 0)
         with self.assertRaisesRegex(ValueError, "quiet"):
             PB.compare_reports(report(70.0), report(100.0, noisy=True))
+        # An embedded search is judged against its baseline, not the budgets of a search by words.
+        same = PB.compare_reports(report(70.0), report(70.0))
+        self.assertEqual({r["status"] for r in same["rows"]}, {"PASS"})
 
     def test_large_profile_reports_every_figure_and_labels_word_search(self) -> None:
         with tempfile.TemporaryDirectory() as td:
