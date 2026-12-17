@@ -57,7 +57,6 @@ fn connect_to(
         .env("PATH", path)
         .env("HOME", home)
         .env("USERPROFILE", home)
-        .env_remove("CODEX_HOME")
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .args(["connect", tool])
@@ -1833,4 +1832,14 @@ fn connect_antigravity_remove_takes_brain_out_and_other_tools_refuse_it() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("supported only for antigravity"));
+}
+
+#[test]
+fn a_confined_brain_never_sees_the_runners_codex_folder() {
+    let user = tempfile::tempdir().unwrap();
+    let c = super::confined(Path::new("brain"), user.path());
+    assert!(
+        c.get_envs()
+            .any(|(key, value)| key == "CODEX_HOME" && value.is_none())
+    );
 }
