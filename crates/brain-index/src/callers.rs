@@ -50,8 +50,9 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CallerRow> {
 }
 
 impl Store {
-    /// Records a caller under `id`, and revokes the callers before it that were pinned on the same
-    /// config folder: a connect again replaces the seat. Returns the ids it revoked.
+    /// Records a caller under `id`. Returns the live callers before it on the same config folder:
+    /// a connect again replaces the seat, but only once the tool carries the new id, so these are
+    /// revoked by the caller of this, not here.
     pub fn mint_caller(
         &self,
         id: &str,
@@ -68,9 +69,6 @@ impl Store {
             }
             None => Vec::new(),
         };
-        for old in &replaced {
-            tx.execute("UPDATE callers SET revoked = 1 WHERE id = ?1", [old])?;
-        }
         tx.execute(
             "INSERT INTO callers(id, provider, tier, person, config_dir, sessions_root, created)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",

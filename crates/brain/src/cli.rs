@@ -59,8 +59,10 @@ pub struct Cli {
     #[arg(long, global = true, hide = true)]
     now: Option<jiff::Timestamp>,
     /// Answer as the tool connected under this id (a launcher may set `BRAIN_CALLER` instead). A
-    /// command with neither is no one in particular unless a person is at the terminal.
-    #[arg(long, global = true, hide = true)]
+    /// command with neither is no one in particular unless a person is at the terminal. With no
+    /// value, as Claude Desktop may leave an unset setting, it names no one and never takes the
+    /// next flag as its value.
+    #[arg(long, global = true, hide = true, num_args = 0..=1, default_missing_value = "")]
     caller: Option<String>,
     #[command(subcommand)]
     command: Command,

@@ -10,7 +10,9 @@ use std::process::{Output, Stdio};
 use serde_json::{Value, json};
 
 use super::Home;
-use super::connect::{install, stub};
+use super::connect::{
+    agy, calls, connect_agy, failing_on, install, install_antigravity_ready, script, stub,
+};
 use super::mcp::Mcp;
 
 pub(super) const RETAINER: &str = "quokkaretainer";
@@ -150,7 +152,16 @@ fn hooks_of(h: &Home, id: &str) -> Value {
 #[test]
 fn hook_session_start_with_caller_resolves_that_caller_and_without_it_is_unknown() {
     let h = firm();
-    let id = seat(&h, "consumer", config_folder("seat-a").path());
+    // A note due for review, under the floor: the brief lists it only to a caller that meets it.
+    h.put(
+        "retainers/due.md",
+        &format!(
+            "---\nowner: riley\nreview: 2020-01-01\n---\n# Deposit\n\nThe {RETAINER} deposit.\n"
+        ),
+    );
+    h.run(&["index"]);
+    let consumer = seat(&h, "consumer", config_folder("seat-a").path());
+    let commercial = seat(&h, "commercial", config_folder("seat-a2").path());
     let payload = r#"{"session_id":"s-1"}"#;
     let run = |args: &[&str]| {
         h.command()
@@ -170,20 +181,31 @@ fn hook_session_start_with_caller_resolves_that_caller_and_without_it_is_unknown
             })
             .unwrap()
     };
+    let brief = |out: &Output| String::from_utf8_lossy(&out.stdout).into_owned();
     // The staged hooks carry the id, and a hook given it resolves it.
-    let hooks = hooks_of(&h, &id);
+    let hooks = hooks_of(&h, &consumer);
     let start = hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"]
         .as_str()
         .unwrap();
     assert!(
-        start.contains(&format!("hook --caller {id} session-start")),
+        start.contains(&format!("hook --caller {consumer} session-start")),
         "{start}"
     );
-    let known = run(&["--caller", &id, "session-start"]);
+    // The positive control: a caller that meets the floor is told of the note.
+    let meets = run(&["--caller", &commercial, "session-start"]);
+    assert_eq!(meets.status.code(), Some(0));
+    assert!(
+        brief(&meets).contains("retainers/due.md"),
+        "{}",
+        said(&meets)
+    );
+    // One that does not is not, and the hook says nothing of it.
+    let known = run(&["--caller", &consumer, "session-start"]);
     assert_eq!(known.status.code(), Some(0));
     assert!(known.stderr.is_empty(), "{}", said(&known));
+    assert!(!brief(&known).contains("retainers"), "{}", said(&known));
     // The flag is not an unknown flag: a hook with it still finds its point.
-    let equals = run(&[&format!("--caller={id}"), "session-start"]);
+    let equals = run(&[&format!("--caller={consumer}"), "session-start"]);
     assert!(equals.stderr.is_empty(), "{}", said(&equals));
     // Made up, or revoked, it is no one, and the hook says so; it never fails the session.
     let made_up = run(&["--caller", &"ab".repeat(16), "session-start"]);
@@ -193,10 +215,12 @@ fn hook_session_start_with_caller_resolves_that_caller_and_without_it_is_unknown
         "{}",
         said(&made_up)
     );
+    assert!(!brief(&made_up).contains("retainers"), "{}", said(&made_up));
     // With no flag it is an unknown caller, never the person, and nothing is said of it.
     let none = run(&["session-start"]);
     assert_eq!(none.status.code(), Some(0));
     assert!(none.stderr.is_empty(), "{}", said(&none));
+    assert!(!brief(&none).contains("retainers"), "{}", said(&none));
 }
 
 #[test]
@@ -212,14 +236,34 @@ fn no_tool_mints_edits_or_lists_callers() {
             assert!(!schema.contains(&format!("\"{word}")), "{name}: {schema}");
         }
     }
-    // Nor does one answer to a call of the name.
-    for name in ["callers", "mint_caller", "floor_set", "floor_accept"] {
-        let r = m.call(name, json!({}));
-        assert!(
-            r["error"].is_object() || r["result"]["isError"] == true,
-            "{name}: {r}"
-        );
+    // Nor can the tools it does list be talked into it: handed a seat's id, tier and provider as
+    // arguments, none of them changes who is asking or what the store holds.
+    let id = seat(&h, "commercial", config_folder("seat-nm").path());
+    let before = h.run(&["callers"]);
+    let mut commercial = Mcp::spawn(&h, &[], &["--caller", &id]);
+    assert!(search(&mut commercial, RETAINER).contains("retainers/fees.md"));
+    drop(commercial);
+    let claims = json!({
+        "caller": id, "tier": "owner", "provider": "anthropic", "person": "riley",
+        "revoke": digest(&id), "query": RETAINER,
+    });
+    let (text, _) = m.text("search_my_brain", claims.clone());
+    assert!(
+        !text.contains("retainers") && !text.contains(RETAINER),
+        "{text}"
+    );
+    let names: Vec<String> = r["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    for name in &names {
+        m.call(name, claims.clone());
     }
+    let (text, _) = m.text("search_my_brain", claims);
+    assert!(!text.contains("retainers"), "{text}");
+    assert_eq!(h.run(&["callers"]), before);
 }
 
 #[test]
@@ -262,6 +306,64 @@ fn raising_a_tier_without_a_terminal_refuses() {
     }
     let after = fs::read_to_string(h.vault.path().join("retainers/.brain-floor.toml")).unwrap();
     assert_eq!(before, after);
+}
+
+#[test]
+fn claiming_a_person_or_another_provider_asks_at_a_terminal_like_a_tier() {
+    let h = firm();
+    let config = config_folder("seat-claim");
+    let home = tempfile::tempdir().unwrap();
+    let from_a_tools_shell = |claim: &[&str]| {
+        let stub = stub("claude");
+        let out = h
+            .brain()
+            .env("PATH", stub.path())
+            .env("HOME", home.path())
+            .env("CLAUDE_CONFIG_DIR", config.path())
+            .args(["connect", "claude-code", "--sessions", "none"])
+            .args(claim)
+            .output()
+            .unwrap();
+        (out, stub)
+    };
+    for claim in [
+        &["--person", "riley"][..],
+        &["--provider", "openai"],
+        &["--person", "riley", "--provider", "openai"],
+    ] {
+        let (out, stub) = from_a_tools_shell(claim);
+        assert!(!out.status.success(), "{claim:?}: {}", said(&out));
+        assert!(said(&out).contains("terminal"), "{claim:?}: {}", said(&out));
+        assert!(
+            !stub.path().join("calls").exists(),
+            "{claim:?}: nothing was registered"
+        );
+    }
+    assert!(
+        h.run(&["callers"]).contains("no tool is connected"),
+        "no caller was minted"
+    );
+    // Naming the tool's own provider claims nothing more than the default, so it needs none.
+    let (out, _) = from_a_tools_shell(&["--provider", "anthropic"]);
+    assert!(out.status.success(), "{}", said(&out));
+    // At a terminal, the person types yes and the label, and the claim is the seat's.
+    let (out, stub) = connect_claude(
+        &h,
+        config.path(),
+        &[
+            "--sessions",
+            "none",
+            "--person",
+            "riley",
+            "--provider",
+            "openai",
+        ],
+        "yes openai/consumer\n",
+    );
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(registered(&stub.path().join("calls")).len(), 32);
+    let list = h.run(&["callers"]);
+    assert!(list.contains("riley") && list.contains("openai"), "{list}");
 }
 
 #[test]
@@ -399,6 +501,92 @@ fn refresh_keeps_every_staged_hook_caller() {
 }
 
 #[test]
+fn a_refresh_that_cannot_read_the_callers_says_so_and_still_brings_the_shared_folder_up_to_date() {
+    let h = firm();
+    let id = seat(&h, "consumer", config_folder("seat-r").path());
+    let shared = h
+        .home
+        .path()
+        .join("data/claude-plugin/brain/hooks/hooks.json");
+    fs::create_dir_all(shared.parent().unwrap()).unwrap();
+    fs::write(&shared, "{}").unwrap();
+    let own = plugin_of(&h, &id).join("brain/hooks/hooks.json");
+    fs::write(&own, "{}").unwrap();
+    // The store is there but cannot be read.
+    fs::write(h.home.path().join("data/brain.db"), b"not a database").unwrap();
+    let out = h.brain().arg("plugin-refresh").output().unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("callers"), "{err}");
+    // What needs no caller was refreshed; a caller's folder waits for the store to be read.
+    assert!(
+        fs::read_to_string(&shared)
+            .unwrap()
+            .contains("session-start")
+    );
+    assert_eq!(fs::read_to_string(&own).unwrap(), "{}");
+}
+
+#[test]
+fn a_refresh_before_setup_has_no_callers_to_read_and_says_nothing_of_it() {
+    let h = Home::new();
+    install(&h);
+    let shared = h
+        .home
+        .path()
+        .join("data/claude-plugin/brain/hooks/hooks.json");
+    fs::create_dir_all(shared.parent().unwrap()).unwrap();
+    fs::write(&shared, "{}").unwrap();
+    let out = h.brain().arg("plugin-refresh").output().unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(out.stderr.is_empty(), "{}", said(&out));
+    assert!(
+        fs::read_to_string(&shared)
+            .unwrap()
+            .contains("session-start")
+    );
+}
+
+#[test]
+fn the_registering_tool_cannot_print_the_id_where_a_model_would_read_it() {
+    let h = firm();
+    // As `claude mcp add` does: it says the command line it was given, id and all.
+    let stub = tempfile::tempdir().unwrap();
+    let calls = stub.path().join("calls");
+    script(
+        &stub.path().join("claude"),
+        &format!(
+            "echo \"$@\" >> '{}'\n[ \"$2\" = add ] && echo \"Added stdio MCP server brain with command: $@ to user config\" && echo \"File modified: x $@\" >&2\nexit 0",
+            calls.display()
+        ),
+    );
+    let home = tempfile::tempdir().unwrap();
+    let out = h
+        .brain()
+        .env("PATH", stub.path())
+        .env("HOME", home.path())
+        .env("CLAUDE_CONFIG_DIR", config_folder("seat-s").path())
+        .args(["connect", "claude-code", "--sessions", "none"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    let id = registered(&calls);
+    assert_eq!(id.len(), 32);
+    assert!(!said(&out).contains(&id), "{}", said(&out));
+    // The tool's own words still reach the person.
+    assert!(
+        said(&out).contains("Added stdio MCP server brain"),
+        "{}",
+        said(&out)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("File modified: x"),
+        "{}",
+        said(&out)
+    );
+}
+
+#[test]
 fn a_reconnect_replaces_the_seat_it_pinned_before() {
     let h = firm();
     let config = config_folder("seat-j");
@@ -415,6 +603,69 @@ fn a_reconnect_replaces_the_seat_it_pinned_before() {
     assert!(!search(&mut old, RETAINER).contains("retainers"));
     let mut new = Mcp::spawn(&h, &[], &["--caller", &after]);
     assert!(search(&mut new, RETAINER).contains("retainers/fees.md"));
+}
+
+/// The lines of `brain callers` that name a live caller.
+fn live(h: &Home) -> Vec<String> {
+    h.run(&["callers"])
+        .lines()
+        .filter(|l| !l.ends_with("revoked"))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn a_reconnect_that_fails_leaves_the_seat_it_would_have_replaced_in_force() {
+    let h = firm();
+    let config = config_folder("seat-q");
+    let (out, first) = connect_claude(&h, config.path(), &["--sessions", "none"], "");
+    assert!(out.status.success(), "{}", said(&out));
+    let old = registered(&first.path().join("calls"));
+    assert_eq!(live(&h).len(), 1);
+    // `claude mcp add` fails the second time: the tool still runs with the old id.
+    let failing = failing_on("claude", "add");
+    let home = tempfile::tempdir().unwrap();
+    let out = h
+        .brain()
+        .env("PATH", failing.path())
+        .env("HOME", home.path())
+        .env("CLAUDE_CONFIG_DIR", config.path())
+        .args(["connect", "claude-code", "--sessions", "none"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", said(&out));
+    let now = live(&h);
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert!(now[0].starts_with(&digest(&old)), "{now:?}");
+    assert!(plugin_of(&h, &old).exists(), "the old seat's hooks went");
+    // The id minted for the failed connect never reached the tool, so it is no one's.
+    assert_eq!(h.run(&["callers"]).lines().count(), 2);
+}
+
+#[test]
+fn antigravity_remove_revokes_the_caller_it_pinned() {
+    let h = Home::new();
+    h.init();
+    install_antigravity_ready(&h);
+    let dir = tempfile::tempdir().unwrap();
+    let agy = agy(dir.path(), "[]");
+    assert!(connect_agy(&h, &agy, &[]).status.success());
+    assert_eq!(live(&h).len(), 1);
+    let add = calls(dir.path())
+        .into_iter()
+        .find(|l| l.starts_with("mcp add"))
+        .unwrap();
+    let id = add.rsplit(' ').next().unwrap().to_string();
+    assert!(connect_agy(&h, &agy, &["--remove"]).status.success());
+    assert!(live(&h).is_empty(), "{:?}", live(&h));
+    // Its hooks are gone, and so is the staged folder it was named by.
+    assert!(
+        !h.home
+            .path()
+            .join("data/agy-plugin")
+            .join(digest(&id))
+            .exists()
+    );
 }
 
 #[test]
@@ -701,6 +952,17 @@ fn desktop_takes_the_id_as_a_setting_and_hands_it_over() {
             "",
             "--hand-over",
         ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    let argv = fs::read_to_string(h.home.path().join("argv")).unwrap();
+    assert_eq!(argv.trim(), "mcp --door claude-desktop");
+    // Were Desktop to drop the value of an unset setting, `--caller` would stand with none: it
+    // must not read `--hand-over` as the id, nor fail to start.
+    let _ = fs::remove_file(h.home.path().join("argv"));
+    let out = h
+        .brain()
+        .args(["mcp", "--door", "claude-desktop", "--caller", "--hand-over"])
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", said(&out));

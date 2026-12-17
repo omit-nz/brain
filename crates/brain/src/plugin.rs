@@ -221,9 +221,22 @@ pub fn refresh(dirs: &Dirs) -> anyhow::Result<()> {
         return Ok(());
     }
     let exe = connect::installed(dirs)?;
-    let live: Vec<String> = brain_index::store::Store::open(&dirs.data)
+    // A store not made yet holds no callers; one that cannot be read leaves their folders as they
+    // were, which is said, since their hooks stay as they were too.
+    let rows = brain_index::store::Store::open(&dirs.data)
         .and_then(|store| store.callers())
-        .unwrap_or_default()
+        .unwrap_or_else(|e| {
+            if !e.is::<brain_index::store::Updating>() {
+                eprintln!(
+                    "{}",
+                    crate::out::terminal(&format!(
+                        "brain: could not read the connected callers, so their plugin folders were not refreshed: {e:#}"
+                    ))
+                );
+            }
+            Vec::new()
+        });
+    let live: Vec<String> = rows
         .into_iter()
         .filter(|row| !row.revoked)
         .map(|row| row.id)

@@ -221,8 +221,8 @@ pub fn check_sessions(
     Ok(())
 }
 
-/// Mints a caller into `store` and returns its id, with the ids it replaced: a connect on a
-/// config folder again is the same seat.
+/// Mints a caller into `store` and returns its id, with the live ids it will replace: a connect on
+/// a config folder again is the same seat, and they are revoked once the tool carries the new id.
 pub fn mint(
     store: &Store,
     new: &NewCaller<'_>,
@@ -263,6 +263,23 @@ pub fn list(dirs: &Dirs) -> anyhow::Result<String> {
         })
         .collect();
     Ok(lines.join("\n"))
+}
+
+/// Revokes the live callers pinned on the config folder `config`, and takes their staged folders
+/// away: the tool it was for is no longer connected. A brain not set up has none.
+pub fn revoke_seat(dirs: &Dirs, config: &str) -> anyhow::Result<()> {
+    let store = match Store::open(&dirs.data) {
+        Ok(store) => store,
+        Err(e) if e.is::<Updating>() => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for row in store.callers()? {
+        if !row.revoked && row.config_dir.as_deref() == Some(config) {
+            store.revoke_caller(&row.id)?;
+            crate::plugin::unstage(dirs, &row.id);
+        }
+    }
+    Ok(())
 }
 
 /// `brain callers revoke <digest>`: the caller whose digest starts with `which`. Lowering trust

@@ -21,7 +21,7 @@ const HOW_TO_INSTALL: &str = if cfg!(target_os = "macos") {
 };
 
 /// An executable shell script at `path`.
-fn script(path: &Path, body: &str) {
+pub(super) fn script(path: &Path, body: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -341,7 +341,7 @@ fn the_mcpb_manifest_names_the_hand_over() {
 
 /// A stub of `program` that writes each argument on its own line to `calls`, and exits 1 when
 /// its second argument is `fail` (`add` or `remove`).
-fn failing_on(program: &str, fail: &str) -> tempfile::TempDir {
+pub(super) fn failing_on(program: &str, fail: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let calls = dir.path().join("calls");
     script(
@@ -1590,14 +1590,14 @@ fn connect_codex_says_nothing_of_the_remove() {
 }
 
 /// An installed `brain` that answers Antigravity's session start probe as this release does.
-fn install_antigravity_ready(h: &Home) -> PathBuf {
+pub(super) fn install_antigravity_ready(h: &Home) -> PathBuf {
     let exe = h.home.path().join("data/bin/brain-current/brain");
     script(&exe, "echo '{}'");
     exe
 }
 
 /// An `agy` that logs its arguments to `calls` and lists `listed` as its plugins.
-fn agy(dir: &Path, listed: &str) -> PathBuf {
+pub(super) fn agy(dir: &Path, listed: &str) -> PathBuf {
     let calls = dir.join("calls");
     let agy = dir.join("agy");
     script(
@@ -1610,7 +1610,7 @@ fn agy(dir: &Path, listed: &str) -> PathBuf {
     agy
 }
 
-fn calls(dir: &Path) -> Vec<String> {
+pub(super) fn calls(dir: &Path) -> Vec<String> {
     fs::read_to_string(dir.join("calls"))
         .unwrap_or_default()
         .lines()
@@ -1633,7 +1633,7 @@ fn staged(h: &Home) -> PathBuf {
     own.pop().unwrap_or(root).join("brain")
 }
 
-fn connect_agy(h: &Home, agy: &Path, more: &[&str]) -> std::process::Output {
+pub(super) fn connect_agy(h: &Home, agy: &Path, more: &[&str]) -> std::process::Output {
     h.brain()
         .env("BRAIN_AGY", agy)
         .env_remove("XDG_DATA_HOME")
