@@ -4,7 +4,7 @@ One release carries one version for every part of brain, signed once. This page 
 
 ## What a release holds
 
-A release is the GitHub release for tag `v<version>` on `omit-nz/brain`. For each target (`aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`) it holds `brain-<version>-<target>.tar.gz`, with one folder inside, `brain-<version>/`, holding `brain` (or `brain.exe`) and `lib/` with ONNX Runtime 1.24.2 from NuGet (`scripts/fetch-ort.sh`). Each archive carries its zipsign signature inside it, made with the archive's file name as the signing context, so a signed archive renamed to another version or target no longer verifies.
+A release is the GitHub release for tag `v<version>` on `omit-nz/brain`. For each target (`aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`) it holds `brain-<version>-<target>.tar.gz`, with one folder inside, `brain-<version>/`, holding `brain` (or `brain.exe`) and `lib/` with ONNX Runtime 1.24.2 from NuGet (`scripts/fetch-ort.sh`); from 0.11.1 the Windows archive also holds the Visual C++ runtime DLLs beside `brain.exe`. Each archive carries its zipsign signature inside it, made with the archive's file name as the signing context, so a signed archive renamed to another version or target no longer verifies.
 
 In the macOS archive, `brain` (identifier `nz.omit.brain`, hardened runtime) and `lib/libonnxruntime.dylib` are signed with a Developer ID and notarised. Every signature on a Mac names Robin Lange (team 5BCNYRT23U), the Apple developer account omit releases under; below, "omit's Developer ID" means that one.
 
@@ -60,7 +60,7 @@ Before 1.0, a feature (`feat`) or a breaking change bumps the minor and anything
 
 Every commit subject and PR title reads `type: summary` or `type(scope): summary`, with type one of `feat`, `fix`, `test`, `refactor`, `docs`, `style`, `perf`, `chore`, `ci`, `build`, `revert`, `spec` or `plan`. CI's `semver` job refuses a PR with any other, or with a title that asks for a smaller bump than its commits. A subject with no type that is already on `main` counts as a feature. The same job refuses a `Cargo.toml` version that is not yet tagged and is not the next one, and `release.yml` asks again of the tag.
 
-v0.11.0 was cut from a branch off v0.10.0, not from main, so it holds only the connect fixes and not the other changes on main. Main's next release is 0.12.0 or later: `scripts/semver.sh` counts the commits main holds that v0.11.0 does not, and asks for 0.12.0.
+v0.11.0 was cut from a branch off v0.10.0, not from main, so it holds only the connect fixes and not the other changes on main. v0.11.1 is v0.11.0 plus the Visual C++ runtime in the Windows archive. Main's next release is 0.12.0 or later: `scripts/semver.sh` counts the commits main holds that v0.11.1 does not, and asks for 0.12.0.
 
 ## Checking a brain release yourself
 
