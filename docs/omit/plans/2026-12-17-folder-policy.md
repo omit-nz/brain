@@ -54,8 +54,8 @@ none (all tests run locally on the MacBook with `cargo nextest`).
 
 ## Live check
 
-- `[after merge: Robin]` Gemini through agy asks `search_my_brain` for a word that exists only in a floored client folder and gets nothing, while a Team seat session asking the same finds it (spec:Done when).
-- `[after merge: Robin]` Robin's hand step on the omit vault: connect each seat with tier and session root, `brain status` shows no unpinned tool, then `brain floor set`.
+- `[after merge: owner]` A consumer-tier tool asks `search_my_brain` for a word that exists only in a floored retainers folder and gets nothing, while a commercial-tier session asking the same finds it (spec:Done when).
+- `[after merge: owner]` The owner's hand step on a real vault: connect each tool with tier and session root, `brain status` shows no unpinned tool, then `brain floor set`.
 
 ## Handoffs
 
@@ -123,7 +123,7 @@ Migration numbers below are the next free `NNNN` on the executing branch, named 
 
 **Interfaces:**
 - Consumes: Task 2 columns and `Caller`.
-- Produces: `Index::as_caller(&mut self, caller: Option<&Caller>) -> Result<()>` registering a deterministic scalar `hidden(path, note)` that `visible_notes` filters by, which calls `brain_note::norm::normalise` against the caller's list of normalised denied prefixes (empty list short-circuits; matches the vault root, an exact folder or prefix plus `/`; never SQL `LIKE`, which fails open on NFD, non-ASCII case, the root and `%`/`_` in names) and against the caller's denied stamps (identity-keyed and unpromoted path-keyed) and the `no_ai` column; `Index::open` leaves it empty (unfiltered) so the daemon, reindex and the person at a terminal are unchanged; a second TEMP table `floored(folder)` holds every folder with a floor in force and `shared_notes`, `shared_count` and `share` exclude it for every caller; `mark_overtaken` and the `overtaken_by`, `older_than`, `corrects` and link lanes resolve through the view.
+- Produces: `Index::as_caller(&mut self, caller: Option<&Caller>) -> Result<()>` registering a deterministic scalar `hidden(path, note)` that `visible_notes` filters by, which calls `brain_note::norm::normalise` against the caller's list of normalised denied prefixes (empty list short-circuits; matches the vault root, an exact folder or prefix plus `/`; never SQL `LIKE`, which fails open on NFD, non-ASCII case, the root and `%`/`_` in names) and against the caller's denied stamps (identity-keyed and unpromoted path-keyed) and the `no_ai` column; `Index::open` leaves it empty (unfiltered) so the daemon, reindex and the person at a terminal are unchanged; a second TEMP table `floored(folder)` holds every folder with a floor in force and `shared_notes`, `shared_count` and `share` exclude it for every caller; `mark_overtaken` and the `overtaken_by`, `older_than`, `corrects` and link readers resolve through the view.
 
 - [ ] **Step 1: Write failing tests**: `a_consumer_view_hides_floored_notes_from_search_due_lookup_and_counts`; `an_overtaker_the_caller_cannot_see_sets_no_attribute`; `no_raw_notes_read_outside_the_allow_list` (greps `crates/*/src` for `FROM notes`, `main.notes`, `JOIN notes` against a named allow list: reindex, embed, upgrade, floors, caller_view); `a_floored_note_is_never_shared`.
 - [ ] **Step 2: Run** and expect FAIL.
@@ -167,7 +167,7 @@ Migration numbers below are the next free `NNNN` on the executing branch, named 
 ### Task 6: Rooms: one resolver, a shadow for a failing caller
 
 **Files:**
-- Modify: `crates/brain/src/room.rs` (`folder()` becomes private; `room_dir(name, caller)` the only path builder; `list`, `post` copies, "has read nothing" error filtered), `room_watch.rs` (lists `rooms/` through it), `push.rs`, `mcp.rs` room tools, `hook.rs` (agy room polling), `asks.rs`
+- Modify: `crates/brain/src/room.rs` (`folder()` becomes private; `room_dir(name, caller)` the only path builder; `list`, `post` copies, "has read nothing" error filtered), `room_watch.rs` (lists `rooms/` through it), `push.rs`, `mcp.rs` room tools, `hook.rs` (Antigravity room polling), `asks.rs`
 - Test: `crates/brain/tests/it/room_floor.rs`
 
 **Interfaces:**
@@ -229,7 +229,7 @@ Migration numbers below are the next free `NNNN` on the executing branch, named 
 ### Task 11: Docs and the version
 
 **Files:**
-- Modify: `docs/visibility.md` (the section, naming the same-user limit, no lane or code words), `README.md` command list, workspace version in `Cargo.toml` and `Cargo.lock` per `scripts/semver.sh`
+- Modify: `docs/visibility.md` (the section, naming the same-user limit, no internal or code words), `README.md` command list, workspace version in `Cargo.toml` and `Cargo.lock` per `scripts/semver.sh`
 
 - [ ] **Step 1:** run `cargo nextest run -p brain readme` expecting FAIL until the commands are listed (`floor`, `callers`), then edit.
 - [ ] **Step 2:** `bash scripts/semver.sh pr "<title>" origin/main`; bump to the minor it asks for; `cargo update -w --offline` if the lock needs it.
