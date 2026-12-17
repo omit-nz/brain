@@ -6,7 +6,7 @@ use std::path::Path;
 #[cfg(unix)]
 use brain_index::floors::Drift;
 use brain_index::{Index, Query, Scope};
-use brain_note::floor::{Caller, Tier};
+use brain_note::floor::{Caller, Floor, Tier};
 
 use super::{Fixture, accept};
 
@@ -87,6 +87,139 @@ fn the_view_follows_the_caller_on_the_next_call() {
     idx.as_caller(Some(&caller(Tier::Consumer, "anthropic")))
         .unwrap();
     assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 1);
+}
+
+/// A door that has not said who asks reads as a caller brain cannot place, never as the person.
+#[test]
+fn a_reader_meets_only_the_open_floor_until_a_door_says_who_asks() {
+    let (f, on) = firm();
+    drop(on);
+    let idx = Index::open(f.data.path())
+        .unwrap()
+        .with_floors(true)
+        .unwrap();
+    assert_eq!(paths(&idx, "quokka", Scope::Mine), ["notes/open.md"]);
+    assert!(idx.lookup("retainers/case.md").unwrap().is_none());
+    assert_eq!(idx.note_count().unwrap(), 1);
+}
+
+#[test]
+fn the_owner_reads_everything_and_the_person_applied_after_a_caller_does_again() {
+    let (f, on) = firm();
+    drop(on);
+    let idx = Index::open_as_owner(f.data.path())
+        .unwrap()
+        .with_floors(true)
+        .unwrap();
+    assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 2);
+    idx.as_caller(None).unwrap();
+    assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 1);
+    idx.as_person();
+    assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 2);
+}
+
+#[test]
+fn a_deleted_floored_note_is_not_told_to_a_consumer() {
+    let f = Fixture::new();
+    let told = "---\nconfirmed: 2026-11-01\nreview: 2027-01-01\n---\nthe gate code\n";
+    f.put("notes/open.md", told);
+    f.put("retainers/case.md", told);
+    f.put(
+        "retainers/.brain-floor.toml",
+        "id = \"f1\"\nmin_tier = \"commercial\"\n",
+    );
+    let mut idx = f.index_with_floors();
+    f.pass(&mut idx);
+    accept(&idx, &f.vault(), "retainers").unwrap();
+    for rel in ["notes/open.md", "retainers/case.md"] {
+        fs::remove_file(f.vault.path().join(rel)).unwrap();
+    }
+    f.pass(&mut idx);
+    f.pass(&mut idx);
+    let told_paths = |idx: &Index| -> Vec<String> {
+        let mut p: Vec<String> = idx
+            .lost_told(super::now())
+            .unwrap()
+            .into_iter()
+            .map(|l| l.path)
+            .collect();
+        p.sort();
+        p
+    };
+    // The positive control: the person, and a caller that meets the floor, are told both.
+    assert_eq!(told_paths(&idx), ["notes/open.md", "retainers/case.md"]);
+    idx.as_caller(Some(&caller(Tier::Commercial, "anthropic")))
+        .unwrap();
+    assert_eq!(told_paths(&idx).len(), 2);
+    idx.as_caller(Some(&caller(Tier::Consumer, "google")))
+        .unwrap();
+    assert_eq!(told_paths(&idx), ["notes/open.md"]);
+}
+
+#[test]
+fn a_path_is_seen_by_the_floor_of_its_folder_indexed_or_not() {
+    let (f, idx) = firm();
+    // A file no pass has indexed yet is judged by the folders it is in.
+    f.put("retainers/new.md", "not indexed\n");
+    f.put("notes/new.md", "not indexed\n");
+    idx.as_caller(Some(&caller(Tier::Consumer, "google")))
+        .unwrap();
+    assert!(idx.sees("notes/open.md"));
+    assert!(idx.sees("notes/new.md"));
+    assert!(!idx.sees("retainers/case.md"));
+    assert!(!idx.sees("retainers/new.md"));
+    assert!(idx.is_floored("retainers/new.md"));
+    assert!(!idx.is_floored("notes/new.md"));
+    idx.as_person();
+    assert!(idx.sees("retainers/case.md"));
+    // Floored for everyone, seen by none of those below it.
+    assert!(idx.is_floored("retainers"));
+}
+
+#[test]
+fn a_path_whose_note_is_stamped_above_the_caller_is_not_seen() {
+    let (f, idx) = firm();
+    let record = f.record_of("notes/open.md").unwrap();
+    f.store()
+        .execute(
+            "INSERT INTO stamps(key, kind, tier) VALUES (?1, 'note', 'commercial')",
+            [&record],
+        )
+        .unwrap();
+    idx.as_caller(Some(&caller(Tier::Consumer, "google")))
+        .unwrap();
+    assert!(!idx.sees("notes/open.md"));
+    idx.as_caller(Some(&caller(Tier::Commercial, "anthropic")))
+        .unwrap();
+    assert!(idx.sees("notes/open.md"));
+}
+
+#[test]
+fn an_index_that_cannot_say_who_holds_a_path_does_not_see_it() {
+    let (f, idx) = firm();
+    idx.as_person();
+    assert!(idx.sees("notes/open.md"));
+    rusqlite::Connection::open(f.data.path().join(brain_index::files::CACHE))
+        .unwrap()
+        .execute_batch("DROP TABLE notes")
+        .unwrap();
+    assert!(!idx.sees("notes/open.md"));
+}
+
+#[test]
+fn a_folder_outside_the_vault_takes_no_id_another_folder_holds_at_another_floor() {
+    let (_f, idx) = firm();
+    let outside = tempfile::tempdir().unwrap();
+    let shown = |tier| Floor {
+        tier: Some(tier),
+        providers: None,
+        people: None,
+        id: Some("f1".into()),
+    };
+    let refused = idx.accept_outside_floor(outside.path(), &shown(Tier::Consumer));
+    assert!(refused.unwrap_err().to_string().contains("holds the id of"));
+    idx.accept_outside_floor(outside.path(), &shown(Tier::Commercial))
+        .unwrap();
 }
 
 #[test]

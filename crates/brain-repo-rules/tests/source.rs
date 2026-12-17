@@ -335,6 +335,50 @@ fn one_connection_opener() {
     assert_eq!(connection_openers(&home), Vec::<String>::new());
 }
 
+/// The files whose doors answer someone, and so take the index that hides until they are told who
+/// asks. `lib.rs` opens it only in its own tests.
+const READERS: &[&str] = &[
+    "crates/brain-index/src/lib.rs",
+    "crates/brain/src/brief.rs",
+    "crates/brain/src/callers.rs",
+    "crates/brain/src/cli.rs",
+    "crates/brain/src/mcp.rs",
+    "crates/brain/src/share.rs",
+];
+
+/// `Index::open` answers as no one until a door says who asks, so a writer or a duty of brain's
+/// own that took it would act as though floored notes were gone: a purge would take their traces.
+/// Those take `Index::open_as_owner`.
+fn reader_opens(sources: &[Source]) -> Vec<String> {
+    sources
+        .iter()
+        .filter(|s| !READERS.contains(&s.path.as_str()) && s.text.contains("Index::open("))
+        .map(|s| {
+            format!(
+                "{}: Index::open answers as no one; take open_as_owner",
+                s.path
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn only_a_door_opens_the_index_as_no_one() {
+    assert_eq!(reader_opens(&repo_sources()), Vec::<String>::new());
+    let purge = [src(
+        "brain",
+        "crates/brain/src/import/archived.rs",
+        "let index = Index::open(&dirs.data)?;",
+    )];
+    assert_eq!(reader_opens(&purge).len(), 1);
+    let writer = [src(
+        "brain",
+        "crates/brain/src/daemon.rs",
+        "Index::open_as_owner(&dirs.data)",
+    )];
+    assert_eq!(reader_opens(&writer), Vec::<String>::new());
+}
+
 const FILES_RS: &str = "crates/brain-index/src/files.rs";
 
 /// The data files are named once, in `files.rs`: a second spelling opens a file the writer no

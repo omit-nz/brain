@@ -95,7 +95,7 @@ pub fn build(
     }
     let vault = Vault::open(&notes)?;
     upgrade::ready(&data, &vault, now)?;
-    let mut index = Index::open(&data)?;
+    let mut index = Index::open_as_owner(&data)?;
     for (n, (p, headline)) in passages.iter().zip(&headlines).enumerate() {
         let file = format!("---\ntitle: {}\n---\n{}", quoted(headline), p.text);
         write_atomic(

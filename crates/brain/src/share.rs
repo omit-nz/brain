@@ -6,7 +6,9 @@ use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 
 use anyhow::{Context, bail, ensure};
+use brain_index::Index;
 use brain_index::store::Store;
+use brain_note::floor::floors_enabled;
 use brain_note::sharing::named_private;
 use brain_note::{Vault, under};
 use brain_platform::dialog;
@@ -17,6 +19,7 @@ use brain_platform::fs::{
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
+use crate::callers::Asker;
 use crate::daemon;
 use crate::import::wait_at_gate;
 
@@ -114,6 +117,29 @@ pub fn resolve(vault: &Vault, save: &Path, typed: &str) -> anyhow::Result<String
     Ok(brain_note::rel_key(&spelled))
 }
 
+/// A folder under a floor is never shared, and to one below the floor it is a folder that is not
+/// there.
+fn refuse_floored(
+    dirs: &Dirs,
+    vault: &Vault,
+    folder: &str,
+    typed: &str,
+    asker: &Asker,
+) -> anyhow::Result<()> {
+    let index = Index::open(&dirs.data)?;
+    index.check(&vault.root)?;
+    asker.apply(&index)?;
+    if !index.is_floored(folder) {
+        return Ok(());
+    }
+    if !index.sees(folder) {
+        // The words and the cause `resolve` gives for a name the disk does not hold.
+        return Err(io::Error::from_raw_os_error(2))
+            .with_context(|| format!("{typed:?} is not a folder in your notes"));
+    }
+    bail!("{typed:?} is under a floor, which is never shared")
+}
+
 /// Leaves a request for the daemon to ask the person about, replacing any older one. With no
 /// daemon to show the window it fails with `no_daemon`, which is worded for whoever asked.
 pub fn ask(
@@ -121,6 +147,7 @@ pub fn ask(
     vault: &Vault,
     typed: &str,
     now: Timestamp,
+    asker: &Asker,
     no_daemon: impl FnOnce() -> String,
 ) -> anyhow::Result<()> {
     let store = Store::open(&dirs.data)?;
@@ -129,6 +156,9 @@ pub fn ask(
         None => vault.layout.inbox.clone(),
     };
     let folder = resolve(vault, &save, typed)?;
+    if floors_enabled() {
+        refuse_floored(dirs, vault, &folder, typed, asker)?;
+    }
     ensure!(
         dialog::supported(),
         "windows are macOS only at first, so nothing can be shared here yet"

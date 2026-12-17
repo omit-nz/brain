@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 anyhow.workspace = true
 brain-index = { path = "../brain-index" }
+brain-note = { path = "../brain-note" }
 brain-platform = { path = "../brain-platform" }
 jiff.workspace = true
 omit-agent-trace.workspace = true

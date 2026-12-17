@@ -2,15 +2,17 @@
 //! accepted or forgotten, and what `brain status` says where the two have come apart. Both commands ask the
 //! person at a terminal, who types `yes` and the folder, and neither is an MCP tool: a model that
 //! can write a vault file can write a floor file, and a file alone never opens a folder. What is
-//! recorded is the floor that was on the screen, never a file read again after the answer.
+//! recorded is the floor that was on the screen, never a file read again after the answer. Each
+//! takes a memory index folder the person named too, which is outside the vault.
 
 use std::ffi::OsStr;
 use std::io::{BufRead, Write};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
 use brain_index::Index;
 use brain_index::floors::Drift;
+use brain_index::store::Store;
 use brain_note::Vault;
 use brain_note::floor::{self, FILE, Floor, Tier};
 use brain_note::norm::{normalise, within};
@@ -70,6 +72,44 @@ fn relative(vault: &Vault, folder: &str) -> anyhow::Result<String> {
         }
     }
     Ok(parts.join("/"))
+}
+
+/// A folder a floor is set on: one of the vault, by the name the vault gives it, or a memory
+/// index folder outside it, whose text brain shows a model.
+enum Place {
+    Vault(String),
+    Memory(PathBuf),
+}
+
+impl Place {
+    /// `folder` as the person typed it: a folder of the vault, else one of the memory index
+    /// folders they named, given whole.
+    fn of(vault: &Vault, indexes: &[PathBuf], folder: &str) -> anyhow::Result<Place> {
+        relative(vault, folder)
+            .map(Place::Vault)
+            .or_else(|not_one| {
+                indexes
+                    .iter()
+                    .find(|i| i.as_path() == Path::new(folder) && is_folder(i))
+                    .map(|i| Place::Memory(i.clone()))
+                    .ok_or(not_one)
+            })
+    }
+
+    fn dir(&self, vault: &Vault) -> PathBuf {
+        match self {
+            Place::Vault(rel) => vault.root.join(rel),
+            Place::Memory(folder) => folder.clone(),
+        }
+    }
+
+    /// The folder as `describe` shows it: empty for the vault itself.
+    fn name(&self) -> String {
+        match self {
+            Place::Vault(rel) => rel.clone(),
+            Place::Memory(folder) => folder.display().to_string(),
+        }
+    }
 }
 
 /// The label the person types back: the folder, or `.` for the vault itself.
@@ -182,13 +222,14 @@ fn file_text(floor: &Floor) -> anyhow::Result<String> {
     Ok(toml::to_string(&table)?)
 }
 
-/// The vault and the index that keeps its floors, both found before anything is asked or written.
-fn kept(dirs: &Dirs) -> anyhow::Result<(Vault, Index)> {
+/// The vault, the index that keeps its floors and the memory index folders, all found before
+/// anything is asked or written.
+fn kept(dirs: &Dirs) -> anyhow::Result<(Vault, Index, Vec<PathBuf>)> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
-    let index = Index::open(&dirs.data)?;
+    let index = Index::open_as_owner(&dirs.data)?;
     index.check(&config.vault)?;
-    Ok((vault, index))
+    Ok((vault, index, config.session.indexes))
 }
 
 /// Says where a folder above, or a later change to the file, holds `rel` tighter than `asked`.
@@ -224,14 +265,18 @@ pub fn set(
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
     callers::need_terminal(terminal)?;
-    let (vault, index) = kept(dirs)?;
-    let rel = relative(&vault, folder)?;
-    let accepted = index.accepted_floor(&rel)?;
+    let (vault, index, indexes) = kept(dirs)?;
+    let place = Place::of(&vault, &indexes, folder)?;
+    let rel = place.name();
+    let accepted = match &place {
+        Place::Vault(rel) => index.accepted_floor(rel)?,
+        Place::Memory(folder) => Store::open(&dirs.data)?.accepted_outside_floor(folder)?,
+    };
     let mut wanted = Floor {
         tier: Some(wish.tier),
         providers: wish.providers.clone(),
         people: wish.people.clone(),
-        id: floor::read(&vault.root.join(&rel)).id,
+        id: floor::read(&place.dir(&vault)).id,
     };
     plain_words(&wanted)?;
     // The id this folder's floor was known by, which a copy of the folder holds too.
@@ -245,7 +290,10 @@ pub fn set(
     if let Some(id) = &known.id {
         index.see_copies(&vault, id)?;
     }
-    let copies = index.held_elsewhere(&rel, &known)?;
+    let copies = match &place {
+        Place::Vault(rel) => index.held_elsewhere(rel, &known)?,
+        Place::Memory(folder) => index.held_elsewhere_outside(folder, &known)?,
+    };
     // The file's id stays, unless it has none or writing its record here would change the floor
     // of another folder that holds it.
     if wanted.id.is_none() || !copies.is_empty() {
@@ -259,11 +307,23 @@ pub fn set(
         &describe(&rel, accepted.as_ref(), Some(&wanted)),
         label(&rel),
     )?;
-    let file = Path::new(&rel).join(FILE);
-    write_atomic(&vault.root, &file, text.as_bytes(), Privacy::Normal)
-        .with_context(|| format!("writing {}", vault.root.join(&file).display()))?;
-    index.accept_floor(&vault, &rel, &wanted)?;
-    if !tighter(&index, &rel, &wanted, out)? {
+    let (root, file) = match &place {
+        Place::Vault(rel) => (vault.root.as_path(), Path::new(rel).join(FILE)),
+        Place::Memory(folder) => (folder.as_path(), PathBuf::from(FILE)),
+    };
+    write_atomic(root, &file, text.as_bytes(), Privacy::Normal)
+        .with_context(|| format!("writing {}", root.join(&file).display()))?;
+    let above = match &place {
+        Place::Vault(rel) => {
+            index.accept_floor(&vault, rel, &wanted)?;
+            tighter(&index, rel, &wanted, out)?
+        }
+        Place::Memory(folder) => {
+            index.accept_outside_floor(folder, &wanted)?;
+            false
+        }
+    };
+    if !above {
         writeln!(out, "{} is now {}.", label(&rel), summary(&wanted))?;
     }
     if !copies.is_empty() {
@@ -290,21 +350,35 @@ pub fn accept(
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
     callers::need_terminal(terminal)?;
-    let (vault, index) = kept(dirs)?;
+    let (vault, index, indexes) = kept(dirs)?;
     if let Some(rel) = gone(&index, &vault, folder)? {
         return forget(&index, &rel, terminal, input, out);
     }
-    let rel = relative(&vault, folder)?;
-    let file = vault.root.join(&rel).join(FILE);
+    let place = Place::of(&vault, &indexes, folder)?;
+    let rel = place.name();
+    let file = place.dir(&vault).join(FILE);
     anyhow::ensure!(!is_link(&file), "the floor file there is a link");
-    let shown = index.floor_file(&vault, &rel)?;
+    let shown = match &place {
+        Place::Vault(rel) => index.floor_file(&vault, rel)?,
+        Place::Memory(_) => {
+            floor::parse(&std::fs::read_to_string(&file).context("no floor file there")?)?
+        }
+    };
     plain_words(&shown)?;
     if let Some(id) = &shown.id {
         index.see_copies(&vault, id)?;
     }
-    let accepted = index.accepted_floor(&rel)?;
-    // Refused before the person is asked, not after.
-    index.refuse_shared_id(&rel, &shown)?;
+    let accepted = match &place {
+        Place::Vault(rel) => {
+            // Refused before the person is asked, not after.
+            index.refuse_shared_id(rel, &shown)?;
+            index.accepted_floor(rel)?
+        }
+        Place::Memory(folder) => {
+            index.refuse_shared_id_outside(folder, &shown)?;
+            Store::open(&dirs.data)?.accepted_outside_floor(folder)?
+        }
+    };
     callers::confirm(
         terminal,
         input,
@@ -312,9 +386,14 @@ pub fn accept(
         &describe(&rel, accepted.as_ref(), Some(&shown)),
         label(&rel),
     )?;
-    index.accept_floor(&vault, &rel, &shown)?;
+    match &place {
+        Place::Vault(rel) => index.accept_floor(&vault, rel, &shown)?,
+        Place::Memory(folder) => index.accept_outside_floor(folder, &shown)?,
+    }
     writeln!(out, "the floor of {} is accepted.", label(&rel))?;
-    tighter(&index, &rel, &shown, out)?;
+    if let Place::Vault(rel) = &place {
+        tighter(&index, rel, &shown, out)?;
+    }
     Ok(())
 }
 

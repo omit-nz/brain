@@ -34,9 +34,9 @@ pub struct InForce {
 
 /// What a floor file says as it stands on disk; no floor for one brain cannot read, which is
 /// owner only.
-struct File {
+pub(crate) struct File {
     hash: Vec<u8>,
-    floor: Option<Floor>,
+    pub(crate) floor: Option<Floor>,
 }
 
 /// How a folder's floor file has come apart from what the person accepted for it.
@@ -55,7 +55,7 @@ pub enum Drift {
     Gone,
 }
 
-fn read_file(folder: &Path) -> Option<File> {
+pub(crate) fn read_file(folder: &Path) -> Option<File> {
     let file = folder.join(FILE);
     let meta = fs::symlink_metadata(&file).ok()?;
     if meta.file_type().is_symlink() || meta.len() > MAX_FILE {
@@ -121,7 +121,7 @@ fn unlist(text: Option<String>) -> Option<Vec<String>> {
     text.and_then(|t| serde_json::from_str(&t).ok())
 }
 
-fn floor_of(
+pub(crate) fn floor_of(
     tier: Option<String>,
     providers: Option<String>,
     people: Option<String>,
@@ -194,6 +194,39 @@ fn find_floors(root: &Path) -> Found {
     let mut out = Found::default();
     walk(root, "", &mut out);
     out
+}
+
+/// Records `floor` as what the person accepted for the folder `key` of `vault`, in the place of
+/// what was accepted for it before.
+pub(crate) fn record(
+    conn: &Connection,
+    vault: &str,
+    key: &str,
+    floor: &Floor,
+) -> anyhow::Result<()> {
+    let id = floor.id.as_deref().context("the floor holds no id")?;
+    let tier = floor.tier.context("the floor holds no tier")?;
+    conn.execute(
+        "INSERT INTO store.floors_accepted(id, tier, providers, people)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(id) DO UPDATE SET tier = excluded.tier, providers = excluded.providers,
+                                       people = excluded.people",
+        params![
+            id,
+            tier.as_str(),
+            list(&floor.providers),
+            list(&floor.people)
+        ],
+    )?;
+    conn.execute(
+        "DELETE FROM store.floor_paths WHERE vault = ?1 AND folder = ?2 AND id != ?3",
+        params![vault, key, id],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO store.floor_paths(vault, id, folder) VALUES (?1, ?2, ?3)",
+        params![vault, id, key],
+    )?;
+    Ok(())
 }
 
 /// Writes down `file` as the floor file of the folder `key`, as a pass does.
@@ -341,6 +374,16 @@ impl Index {
     /// id is one floor, so writing this one from `folder` would change theirs.
     pub fn held_elsewhere(&self, folder: &str, floor: &Floor) -> anyhow::Result<Vec<String>> {
         let (vault, _) = self.here()?;
+        self.held_by_others(&vault, &key(folder), floor)
+    }
+
+    /// `held_elsewhere` for the folder `key` of `vault`.
+    pub(crate) fn held_by_others(
+        &self,
+        vault: &str,
+        key: &str,
+        floor: &Floor,
+    ) -> anyhow::Result<Vec<String>> {
         let Some(id) = &floor.id else {
             return Ok(Vec::new());
         };
@@ -365,18 +408,29 @@ impl Index {
             "SELECT DISTINCT folder FROM store.floor_paths
              WHERE id = ?1 AND NOT (vault = ?2 AND folder = ?3) ORDER BY folder",
         )?;
-        let rows = st.query_map(params![id, vault, key(folder)], |r| r.get(0))?;
+        let rows = st.query_map(params![id, vault, key], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Refuses a floor for `folder` with no id, or whose record other folders hold at another
     /// floor: what the person says of one folder changes no other.
     pub fn refuse_shared_id(&self, folder: &str, floor: &Floor) -> anyhow::Result<()> {
+        let (vault, _) = self.here()?;
+        self.refuse_others(&vault, &key(folder), floor)
+    }
+
+    /// `refuse_shared_id` for the folder `key` of `vault`.
+    pub(crate) fn refuse_others(
+        &self,
+        vault: &str,
+        key: &str,
+        floor: &Floor,
+    ) -> anyhow::Result<()> {
         anyhow::ensure!(
             floor.id.is_some(),
             "the floor file holds no id; use brain floor set"
         );
-        let others = self.held_elsewhere(folder, floor)?;
+        let others = self.held_by_others(vault, key, floor)?;
         let named = |f: &String| match f.as_str() {
             "" => ".".to_string(),
             f => f.replace(char::is_control, " "),
@@ -480,31 +534,10 @@ impl Index {
             self.see_copies(vault, id)?;
         }
         self.refuse_shared_id(folder, shown)?;
-        let id = shown.id.as_deref().context("the floor holds no id")?;
-        let tier = shown.tier.context("the floor holds no tier")?;
         let (vault_id, _) = self.here()?;
         let key = key(folder);
         let tx = self.conn.unchecked_transaction()?;
-        tx.execute(
-            "INSERT INTO store.floors_accepted(id, tier, providers, people)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(id) DO UPDATE SET tier = excluded.tier, providers = excluded.providers,
-                                           people = excluded.people",
-            params![
-                id,
-                tier.as_str(),
-                list(&shown.providers),
-                list(&shown.people)
-            ],
-        )?;
-        tx.execute(
-            "DELETE FROM store.floor_paths WHERE vault = ?1 AND folder = ?2 AND id != ?3",
-            params![vault_id, key, id],
-        )?;
-        tx.execute(
-            "INSERT OR IGNORE INTO store.floor_paths(vault, id, folder) VALUES (?1, ?2, ?3)",
-            params![vault_id, id, key],
-        )?;
+        record(&tx, &vault_id, &key, shown)?;
         // What the person accepts is read afresh, whatever id the folder was held under. Only
         // this folder is: a pass over the others would forget what the index may still hold.
         tx.execute(

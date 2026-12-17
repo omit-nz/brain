@@ -483,6 +483,7 @@ impl State {
         if hooked || self.brief_sent.swap(true, Ordering::Relaxed) {
             return None;
         }
+        let asker = callers::resolve(&self.data, self.caller.as_deref(), false);
         let made = Config::load(&self.dirs).and_then(|config| {
             brief::first_call(
                 &self.data,
@@ -490,6 +491,7 @@ impl State {
                 &config.me,
                 self.clock.today(),
                 &config.session.indexes,
+                asker.caller(),
             )
         });
         made.unwrap_or_else(|e| {
@@ -1662,7 +1664,8 @@ impl Server {
         self.blocking("share", a, |s, a| {
             let vault = Vault::open(&Config::load(&s.dirs)?.vault)?;
             let said = share::last_failure(&s.dirs)?.map(|failed| cut(&failed, ERROR_BYTES) + "\n");
-            share::ask(&s.dirs, &vault, &a.folder, s.clock.now(), || {
+            let asker = callers::resolve(&s.dirs.data, s.caller.as_deref(), false);
+            share::ask(&s.dirs, &vault, &a.folder, s.clock.now(), &asker, || {
                 left_stopped(&s.dirs, NO_WINDOW)
             })?;
             Ok(said.unwrap_or_default() + share::ASKED)

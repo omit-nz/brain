@@ -88,6 +88,7 @@ fn a_hook_records_a_run_that_replays() {
     assert_eq!(runs[0].name, "hook prompt");
     assert!(runs[0].ended_ns.is_some());
     let env = brain_reflex::Env {
+        caller: None,
         data: h.home.path().join("data"),
         vault: h.vault.path().into(),
         me: "riley".into(),

@@ -364,7 +364,7 @@ pub fn writer_index(dirs: &Dirs, vault: &Vault, now: jiff::Timestamp) -> anyhow:
             u.records, u.ids_kept, u.vectors_kept
         );
     }
-    Index::open(&dirs.data)
+    Index::open_as_owner(&dirs.data)
 }
 
 /// `Index::reindex`, held back while `missed` is recent. Events wait in the channel meanwhile.
@@ -1179,7 +1179,7 @@ fn recheck(
         // across one, so a recheck that panics loses the memory and no more.
         let mut told = scores.lock().unwrap().take();
         let before = told.pairs_scored();
-        let filled = Index::open(&data).and_then(|idx| {
+        let filled = Index::open_as_owner(&data).and_then(|idx| {
             let activity = Activity::open(&data)?;
             let interactive = || {
                 waiting
