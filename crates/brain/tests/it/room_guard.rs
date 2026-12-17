@@ -226,21 +226,17 @@ fn room_post_refuses_a_listed_name_in_a_guarded_room() {
 }
 
 #[test]
-fn an_unread_ask_that_names_a_client_stays_out_of_a_guarded_room() {
+fn a_slip_that_names_a_client_stays_out_of_a_guarded_room() {
     let (h, _) = guarded();
     let config = h.home.path().join("config/config.toml");
     let text = fs::read_to_string(&config).unwrap();
-    fs::write(
-        &config,
-        format!("{text}\n[rooms]\nunread_asks = \"bot-inbox\"\n"),
-    )
-    .unwrap();
+    fs::write(&config, format!("{text}\n[rooms]\nslips = \"bot-inbox\"\n")).unwrap();
     let at = |now: &str, args: &[&str]| {
         let mut all = vec!["--now", now];
         all.extend_from_slice(args);
         h.run(&all)
     };
-    at(T, &["unread-asks", "tick"]);
+    at(T, &["slips", "tick"]);
     reads(&h, "lane-ana", "ana");
     for (now, ask) in [
         ("2026-12-06T04:01:00Z", format!("For ana: {NAMED}")),
@@ -254,8 +250,8 @@ fn an_unread_ask_that_names_a_client_stays_out_of_a_guarded_room() {
             &["room", "post", "--room", "lane-bo", "--as", "bo", &ask],
         );
     }
-    let ticked = at("2026-12-06T07:00:00Z", &["unread-asks", "tick"]);
-    assert_eq!(ticked.trim(), "1 unread ask posted", "{ticked}");
+    let ticked = at("2026-12-06T07:00:00Z", &["slips", "tick"]);
+    assert_eq!(ticked.trim(), "1 slip posted", "{ticked}");
     assert_eq!(held(&h, "bot-inbox"), 1);
 }
 
