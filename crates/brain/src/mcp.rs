@@ -1371,7 +1371,8 @@ impl Server {
     )]
     async fn room_post(&self, Parameters(a): Parameters<RoomPostArgs>) -> Result<String, String> {
         self.blocking("room_post", a, |s, a| {
-            let (vault, me) = s.current()?;
+            let config = Config::load(&s.dirs)?;
+            let (vault, me, guard) = (Vault::open(&config.vault)?, config.me, config.guard);
             let name = a.room.as_deref().unwrap_or(room::DEFAULT_ROOM);
             let author = a
                 .author
@@ -1380,6 +1381,7 @@ impl Server {
             let p = room::post(
                 &vault,
                 &s.data,
+                &guard,
                 name,
                 author,
                 &me,

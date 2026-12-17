@@ -20,7 +20,8 @@ pub enum Skip {
     Unreadable(String),
     /// A memory copy that looks like it holds a credential, or the note standing in for one.
     Credential,
-    /// A room post brain copied to the room its addressee reads: its original is searched.
+    /// A room post brain copied to the room its addressee reads, or a reminder of an ask: the
+    /// original is searched.
     RoomCopy,
     /// The memory of a project under a folder the person left out.
     LeftOut(PathBuf),
@@ -28,6 +29,9 @@ pub enum Skip {
 
 /// The frontmatter key naming the post a room copy was made of.
 pub const COPY_OF: &str = "copy_of";
+
+/// The frontmatter key naming the ask a room reminder was written for.
+pub const SLIP_OF: &str = "slip_of";
 
 /// The frontmatter key holding the moment a post was posted.
 pub const POSTED: &str = "posted";
@@ -37,10 +41,12 @@ pub fn is_post(rel: &Path) -> bool {
     rel.starts_with("rooms")
 }
 
-/// Whether the file at `rel` is a room post brain copied from another room.
+/// Whether the file at `rel` is a room post brain wrote again from another: a copy to the room
+/// its addressee reads, or a reminder of an ask nobody has answered.
 pub fn is_room_copy(rel: &Path, raw: &str) -> bool {
     is_post(rel)
-        && matches!(&crate::Split::parse(raw).fm, Ok(Some(fm)) if fm.get(COPY_OF).is_some())
+        && matches!(&crate::Split::parse(raw).fm,
+            Ok(Some(fm)) if fm.get(COPY_OF).is_some() || fm.get(SLIP_OF).is_some())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,7 +78,7 @@ impl Skip {
                 "credential: looks like it holds a key or password, so it is not searched".into()
             }
             Skip::RoomCopy => {
-                "room copy: a post copied to its addressee's room; the original is searched".into()
+                "room copy: a post copied to its addressee's room, or a reminder of an ask; the original is searched".into()
             }
             Skip::LeftOut(folder) => format!("left out: {}", folder.display()),
         }

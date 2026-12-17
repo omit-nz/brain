@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -1484,6 +1485,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             let p = room::post(
                 &vault,
                 &dirs.data,
+                &config.guard,
                 &name,
                 &author,
                 &config.me,
@@ -1502,7 +1504,11 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
         }
         RoomAction::New { room: name, reader } => {
             let reader = reader.unwrap_or(config.me);
-            let text = room::read_new(
+            // Read, print, then mark, as a watch does, so a write that fails leaves the page
+            // unseen. The print is outside the reader's lock: one that stops draining holds up
+            // only another `new`, which so cannot show the same posts.
+            let _printing = room::printing(&dirs.data, &name, &reader)?;
+            let (text, files, asked) = room::read_new(
                 &vault,
                 &dirs.data,
                 &name,
@@ -1520,10 +1526,20 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                             page.more
                         ));
                     }
-                    (lines.join("\n"), page.posts.len())
+                    let files: Vec<_> = page.posts.iter().map(|p| p.file.clone()).collect();
+                    let asked: Vec<_> = page
+                        .posts
+                        .iter()
+                        .filter_map(|p| slips::asked_of(p, &reader))
+                        .collect();
+                    ((lines.join("\n"), files, asked), 0)
                 },
             )?;
-            println!("{}", terminal(&text));
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "{}", terminal(&text)).and_then(|()| out.flush())?;
+            slips::keep_asked(&dirs.data, asked.into_iter());
+            let files: Vec<_> = files.iter().collect();
+            room::mark_seen(&vault, &dirs.data, &name, &reader, &files)?;
         }
         RoomAction::Read {
             room: name,
@@ -2105,6 +2121,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
         Err(e) => lines.push(sessions::unreadable(e)),
     }
     lines.extend(config.out_of_bounds());
+    lines.extend(config.guard.status());
     // Only what `connect` wrote can be seen, not whether Claude Code still runs it.
     if !plugin::any_written(dirs) {
         lines.push(

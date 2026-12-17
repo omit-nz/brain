@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
+import io
+import itertools
 import json
 import os
 import pathlib
@@ -63,12 +66,16 @@ if cmd == "init":
 
 if cmd == "index":
     data.mkdir(parents=True, exist_ok=True)
+    held = data / "models"
+    if held.is_dir() and ((held / "coreml").exists() or any(p.is_symlink() for p in held.rglob("*"))):
+        sys.exit("models must be copies, without Core ML's")
     db_path = data / "cache.db"
     conn = sqlite3.connect(db_path)
     conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(title, body)")
     conn.commit()
     conn.close()
     print("10 added, 0 changed, 0 moved, 0 removed, 0 skipped")
+    print("10 embedded, 0 failed, 0 pending")
     sys.exit(0)
 
 if cmd == "transcripts":
@@ -87,15 +94,23 @@ if cmd == "transcripts":
     conn.close()
     sys.exit(0)
 
+# The searches the models ran: like brain, a repeated query is not scored again.
+scored = data / "scored"
+
 if cmd == "status" and "--json" in args:
     conn = sqlite3.connect(data / "cache.db")
-    held = conn.execute("SELECT count(*) FROM session_exchanges").fetchone()[0]
+    tabled = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'session_exchanges'").fetchone()
+    held = conn.execute("SELECT count(*) FROM session_exchanges").fetchone()[0] if tabled else 0
     conn.close()
-    print(json.dumps({"sessions": {"exchanges": held}}))
+    calls = len(set(scored.read_text(encoding="utf-8").splitlines())) if scored.is_file() else 0
+    models = {"embed_calls": calls, "rerank_calls": calls}
+    print(json.dumps({"sessions": {"exchanges": held}, "shared_models": models}))
     sys.exit(0)
 
 if cmd in ("search", "due", "status"):
     print("ok")
+    if cmd == "status" and (data / "ready").is_file():
+        print("Shared models: ready (stub)")
     sys.exit(0)
 
 if cmd == "hook":
@@ -145,9 +160,12 @@ if cmd == "listen":
         time.sleep(0.01)
 
 if cmd == "daemon":
+    if (data / "models").is_dir() and os.environ.get("BRAIN_RERANK_BACKEND") != "cpu":
+        sys.exit("a small run holds one rerank backend")
     vault = pathlib.Path(cfg.read_text(encoding="utf-8").split('"')[1])
     db_path = data / "cache.db"
     print("pass 1: 0 added, 0 changed, 0 moved, 0 removed, 0 skipped", file=sys.stderr, flush=True)
+    (data / "ready").touch()
     seen = set()
     while True:
         notes_dir = vault / "notes"
@@ -176,6 +194,8 @@ if cmd == "mcp":
             resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": [{"name": "search_my_brain"}]}}
             print(json.dumps(resp), flush=True)
         elif method == "tools/call":
+            with scored.open("a", encoding="utf-8") as ran:
+                ran.write(msg["params"]["arguments"]["query"] + "\\n")
             resp = {"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": "ok"}]}}
             print(json.dumps(resp), flush=True)
     sys.exit(0)
@@ -665,6 +685,134 @@ class PerfBenchTests(unittest.TestCase):
         self.assertEqual(list(scratch.iterdir()), [], "a scratch home was left behind")
         return rc, json.loads(out.read_text(encoding="utf-8"))
 
+    def small_run(
+        self, root: pathlib.Path, argv: list[str], env: dict[str, str], stub_text: str = STANDIN_BRAIN
+    ) -> int:
+        stub = root / "release" / "brain"
+        stub.parent.mkdir(parents=True, exist_ok=True)
+        stub.write_text(stub_text, encoding="utf-8")
+        stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+        scratch = root / "scratch"
+        scratch.mkdir(exist_ok=True)
+        with (
+            mock.patch.object(PB, "SMALL_SCALES", (20, 40)),
+            mock.patch.object(tempfile, "tempdir", str(scratch)),
+            mock.patch.dict(os.environ, env),
+        ):
+            rc = PB.main(["run", "--bin", str(stub), "--profile", "small", "--out", str(root / "small.json"),
+                          "--markdown", str(root / "small.md"), *argv])
+        self.assertEqual(list(scratch.iterdir()), [], "a scratch home was left behind")
+        return rc
+
+    def test_small_profile_times_searches_with_the_models_in_reach(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            models = root / "models"
+            (models / "embed").mkdir(parents=True)
+            (models / "embed" / "model.onnx").write_bytes(b"weights")
+            (models / "coreml").mkdir()
+            rc = self.small_run(root, ["--models", str(models)], {"ORT_DYLIB_PATH": str(root / "ort")})
+            self.assertEqual(rc, 0)
+            rep = json.loads((root / "small.json").read_text(encoding="utf-8"))
+            self.assertEqual(list(rep["scales"]), ["20", "40"])
+            self.assertEqual(rep["scales"]["40"]["mcp_search"]["n"], 40)
+            self.assertIn("mcp_search", (root / "small.md").read_text(encoding="utf-8"))
+
+    def test_small_profile_refuses_to_time_searches_without_the_embedding(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            with self.assertRaisesRegex(SystemExit, "embed"):
+                self.small_run(root, [], {"ORT_DYLIB_PATH": str(root / "ort")})
+
+    def test_small_profile_refuses_a_run_that_measured_something_else(self) -> None:
+        def broken(old: str, new: str) -> str:
+            self.assertIn(old, STANDIN_BRAIN)
+            return STANDIN_BRAIN.replace(old, new)
+
+        for why, stub in (
+            ("not every search was embedded", broken('ran.write(msg["params"]', 'ran.write("" and msg["params"]')),
+            ("not every search was embedded", broken(
+                'calls = len(set(scored.read_text(encoding="utf-8").splitlines()))',
+                'calls = min(len(set(scored.read_text(encoding="utf-8").splitlines())), 40)')),
+            ("not every search was embedded", broken('"rerank_calls": calls', '"rerank_calls": 0')),
+            ("brain status failed", broken("    models = {", "    sys.exit(1)\n    models = {")),
+            ("not holding the models", broken('"shared_models": models', '"shared_models": None')),
+            ("search_my_brain failed", broken('"text": "ok"}]}}', '"text": "ok"}], "isError": True}}')),
+            ("without a vector", broken("10 embedded, 0 failed, 0 pending", "9 embedded, 1 failed, 0 pending")),
+            ("without a vector", broken("10 embedded, 0 failed, 0 pending", "9 embedded, 0 failed, 1 pending")),
+            ("never held the models", broken("Shared models: ready (stub)", "Shared models: off")
+                .replace('if cmd == "daemon":\n', 'if cmd == "daemon":\n    sys.exit(1)\n')),
+        ):
+            with self.subTest(why=why), tempfile.TemporaryDirectory() as td:
+                root = pathlib.Path(td)
+                (root / "models").mkdir()
+                with self.assertRaisesRegex(RuntimeError, why):
+                    self.small_run(root, ["--models", str(root / "models")], {"ORT_DYLIB_PATH": "/ort"}, stub)
+
+    def test_small_profile_needs_a_runtime_and_a_models_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "models").mkdir()
+            (root / "file").write_bytes(b"")
+            with self.assertRaisesRegex(SystemExit, "embed"):
+                self.small_run(root, ["--models", str(root / "models")], {"ORT_DYLIB_PATH": ""})
+            with self.assertRaisesRegex(SystemExit, "embed"):
+                self.small_run(root, ["--models", str(root / "file")], {"ORT_DYLIB_PATH": "/ort"})
+            with self.assertRaises(SystemExit) as usage, contextlib.redirect_stderr(io.StringIO()) as said:
+                PB.main(["run", "--bin", str(root / "file"), "--models", str(root / "models")])
+            self.assertEqual(usage.exception.code, 2)
+            self.assertIn("--models goes with --profile small", said.getvalue())
+
+    def test_small_profile_kills_a_daemon_that_will_not_stop(self) -> None:
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(PB, "DAEMON_STOP_S", 0.2):
+            root = pathlib.Path(td)
+            (root / "models").mkdir()
+            pidfile = root / "daemon.pid"
+            stub = STANDIN_BRAIN.replace(
+                'if cmd == "daemon":\n',
+                'if cmd == "daemon":\n    import signal\n    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+                f'    pathlib.Path({str(pidfile)!r}).write_text(str(os.getpid()))\n',
+            )
+            self.assertEqual(
+                self.small_run(root, ["--models", str(root / "models")], {"ORT_DYLIB_PATH": "/ort"}, stub), 0
+            )
+            self.assert_dead(pidfile)
+
+    def test_small_compare_needs_two_like_runs(self) -> None:
+        def report(scales: tuple[str, ...] = ("1000", "5000"), **meta: object) -> dict:
+            search = {"p50_ms": 70.0, "p95_ms": 80.0}
+            return {"meta": {"profile": "small", "seed": 1, "ncpu": 8, "machine": "arm64", **meta},
+                    "scales": {n: {"mcp_search": search} for n in scales}}
+
+        PB.compare_reports(report(), report())
+        unprofiled = report()
+        del unprofiled["meta"]["profile"]
+        for other in (unprofiled, report(seed=2), report(ncpu=4), report(machine="x86_64"),
+                      report(ort_enabled=False), report(("1000",))):
+            with self.assertRaisesRegex(ValueError, "one seed"):
+                PB.compare_reports(report(), other)
+            with self.assertRaisesRegex(ValueError, "one seed"):
+                PB.compare_reports(other, report())
+        with self.assertRaisesRegex(ValueError, "quiet"):
+            PB.compare_reports(report(noisy=True), unprofiled)
+
+    def test_a_slower_small_search_is_a_regression_and_a_noisy_run_is_no_floor(self) -> None:
+        def report(p50: float, noisy: bool = False) -> dict:
+            search = {"p50_ms": p50, "p95_ms": p50 * 1.2, "n": 40}
+            return {"meta": {"profile": "small", "noisy": noisy},
+                    "scales": {"1000": {"mcp_search": search}, "5000": {"mcp_search": search}}}
+
+        slower = PB.compare_reports(report(70.0), report(100.0))
+        regressed = {r["metric"] for r in slower["rows"] if r["status"] == "REGRESSED"}
+        self.assertIn("1k.mcp_search_p50_ms", regressed)
+        self.assertIn("5k.mcp_search_p95_ms", regressed)
+        self.assertEqual(PB.compare_reports(report(70.0), report(72.0))["regressed_count"], 0)
+        with self.assertRaisesRegex(ValueError, "quiet"):
+            PB.compare_reports(report(70.0), report(100.0, noisy=True))
+        # An embedded search is judged against its baseline, not the budgets of a search by words.
+        same = PB.compare_reports(report(70.0), report(70.0))
+        self.assertEqual({r["status"] for r in same["rows"]}, {"PASS"})
+
     def test_large_profile_reports_every_figure_and_labels_word_search(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
@@ -724,9 +872,9 @@ class PerfBenchTests(unittest.TestCase):
             self.assertEqual(rep["large"]["20"], {"stopped": "passed its 10 s limit"})
             self.assert_dead(pidfile)
 
-    def test_large_profile_cleans_up_and_reports_when_signalled(self) -> None:
-        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            with self.subTest(sig=sig.name), tempfile.TemporaryDirectory() as td:
+    def test_a_signalled_run_cleans_up(self) -> None:
+        for profile, sig in itertools.product(("large", "small"), (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)):
+            with self.subTest(profile=profile, sig=sig.name), tempfile.TemporaryDirectory() as td:
                 root = pathlib.Path(td)
                 pidfile = root / "daemon.pid"
                 stub = root / "release" / "brain"
@@ -736,19 +884,23 @@ class PerfBenchTests(unittest.TestCase):
                 scratch = root / "scratch"
                 scratch.mkdir()
                 out = root / "large.json"
+                extra = ["--profile", profile]
+                if profile == "small":
+                    (root / "models").mkdir()
+                    extra += ["--models", str(root / "models")]
                 # A background shell hands SIGINT down ignored, so the child takes it back.
                 code = (
                     "import importlib.util, signal, sys; "
                     "signal.signal(signal.SIGINT, signal.default_int_handler); "
                     f"spec = importlib.util.spec_from_file_location('pb', {str(SCRIPT)!r}); "
                     "pb = importlib.util.module_from_spec(spec); spec.loader.exec_module(pb); "
-                    "pb.LARGE_SCALES = {20: 60}; pb.LARGE_DISK_FLOOR = pb.LARGE_MEMORY_FLOOR = 0; "
-                    f"sys.exit(pb.main(['run', '--bin', {str(stub)!r}, '--profile', 'large', "
+                    "pb.LARGE_SCALES = {20: 60}; pb.SMALL_SCALES = (20,); pb.LARGE_DISK_FLOOR = pb.LARGE_MEMORY_FLOOR = 0; "
+                    f"sys.exit(pb.main(['run', '--bin', {str(stub)!r}, *{extra!r}, "
                     f"'--out', {str(out)!r}]))"
                 )
                 proc = subprocess.Popen(
                     [sys.executable, "-I", "-B", "-c", code],
-                    env={**os.environ, "TMPDIR": str(scratch)},
+                    env={**os.environ, "TMPDIR": str(scratch), "ORT_DYLIB_PATH": "/ort"},
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
@@ -760,15 +912,17 @@ class PerfBenchTests(unittest.TestCase):
                     self.assertTrue(pidfile.is_file(), "the run never started its daemon")
                     # To the harness alone, as `kill <pid>` would.
                     os.kill(proc.pid, sig)
-                    self.assertEqual(proc.wait(timeout=20), 1)
+                    # `large` reports the scale it was stopped in; `small` has one figure or none.
+                    self.assertEqual(proc.wait(timeout=20), 1 if profile == "large" else -signal.SIGINT)
                 finally:
                     if proc.poll() is None:
                         os.killpg(proc.pid, signal.SIGKILL)
                         proc.wait()
                 self.assert_dead(pidfile)
                 self.assertEqual(list(scratch.iterdir()), [])
-                rep = json.loads(out.read_text(encoding="utf-8"))
-                self.assertEqual(rep["large"]["20"], {"stopped": "interrupted"})
+                if profile == "large":
+                    rep = json.loads(out.read_text(encoding="utf-8"))
+                    self.assertEqual(rep["large"]["20"], {"stopped": "interrupted"})
 
     def test_large_profile_fails_a_scale_whose_past_exchanges_brain_does_not_hold(self) -> None:
         with tempfile.TemporaryDirectory() as td, mock.patch.object(PB, "generate_exchanges", lambda *a: None):
