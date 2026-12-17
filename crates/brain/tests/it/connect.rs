@@ -1936,6 +1936,8 @@ fn codex_and_antigravity_carry_the_caller_they_were_pinned_as() {
             exe.display()
         )
     );
+    // Both are pinned now, so neither is listed as unpinned.
+    assert!(!h.run(&["status"]).contains("unpinned"));
 }
 
 /// A refresh brings the Antigravity plugin a pinned connect staged up to date as the same caller.
