@@ -115,6 +115,9 @@ pub(crate) struct Matrix {
     failed: Mutex<Option<(String, usize, Tail)>>,
     #[cfg(test)]
     builds: std::sync::atomic::AtomicUsize,
+    /// Met twice by a catch-up about to score, for a test to look at the lock between.
+    #[cfg(test)]
+    pause: Mutex<Option<Arc<std::sync::Barrier>>>,
 }
 
 impl Matrix {
@@ -127,6 +130,8 @@ impl Matrix {
             failed: Mutex::default(),
             #[cfg(test)]
             builds: Default::default(),
+            #[cfg(test)]
+            pause: Mutex::default(),
         }
     }
 
@@ -190,6 +195,11 @@ impl Matrix {
             }
             // Others read while this one scores.
             let slot = RwLockWriteGuard::downgrade(slot);
+            #[cfg(test)]
+            if let Some(pause) = self.pause.lock().unwrap().take() {
+                pause.wait();
+                pause.wait();
+            }
             return Ok(slot.as_ref().map(|rows| rows.nearest(qv, k)));
         }
         // Rows that serve other questions stay when this one is already known to fail.
@@ -306,6 +316,41 @@ mod tests {
         drop(slot);
         assert_eq!(waiting.join().unwrap().map(|near| near.len()), Some(2));
         assert_eq!(matrix.held(), 2);
+    }
+
+    #[test]
+    fn a_catch_up_scores_under_a_read_lock() {
+        let data = tempfile::tempdir().unwrap();
+        let (path, conn) = table(&data);
+        insert(&conn, 1, 4);
+        let matrix = Arc::new(Matrix::new(path, CEILING));
+        matrix.nearest("m", RECIPE, &QV, 5).unwrap();
+        settle(&matrix);
+        insert(&conn, 2, 4);
+        let pause = Arc::new(std::sync::Barrier::new(2));
+        *matrix.pause.lock().unwrap() = Some(Arc::clone(&pause));
+        let asking = Arc::clone(&matrix);
+        let asked = thread::spawn(move || asking.nearest("m", RECIPE, &QV, 5).unwrap());
+        pause.wait();
+        let readable = matrix.rows.try_read().is_ok();
+        pause.wait();
+        assert_eq!(asked.join().unwrap().map(|near| near.len()), Some(2));
+        assert!(readable);
+    }
+
+    /// Old rows and new are never held at once, which would be twice the ceiling.
+    #[test]
+    fn rows_that_do_not_serve_a_question_are_let_go_before_its_build() {
+        let data = tempfile::tempdir().unwrap();
+        let (path, conn) = table(&data);
+        insert(&conn, 1, 4);
+        let matrix = Arc::new(Matrix::new(path, CEILING));
+        matrix.nearest("m", RECIPE, &QV, 5).unwrap();
+        settle(&matrix);
+        // As if a build were running, so this question starts none.
+        matrix.building.store(true, Ordering::SeqCst);
+        assert!(matrix.nearest("other", RECIPE, &QV, 5).unwrap().is_none());
+        assert_eq!(matrix.held(), 0);
     }
 
     #[test]
