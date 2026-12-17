@@ -67,8 +67,7 @@ pub fn floor_among(floors: &[crate::floors::InForce], rel: &str) -> Floor {
     };
     let mut floor = Floor::open();
     for f in floors {
-        let folder = normalise(Path::new(&f.folder)).unwrap_or_default();
-        if within(&path, &folder) {
+        if within(&path, &f.folder) {
             floor = strictest(&floor, &f.floor);
         }
     }
@@ -141,7 +140,7 @@ impl Index {
         let folders = self
             .floors_in_force()?
             .into_iter()
-            .map(|f| normalise(Path::new(&f.folder)).unwrap_or_default())
+            .map(|f| f.folder)
             .collect();
         let (all, _) = self.stamps(None)?;
         let mut h = self.hidden.write().unwrap_or_else(|e| e.into_inner());
@@ -271,7 +270,7 @@ impl Index {
             .floors_in_force()?
             .into_iter()
             .filter(|f| !caller_satisfies(&f.floor, caller))
-            .map(|f| normalise(Path::new(&f.folder)).unwrap_or_default())
+            .map(|f| f.folder)
             .collect();
         let (all, above) = self.stamps(caller.map(|c| c.tier))?;
         let mut h = self.hidden.write().unwrap_or_else(|e| e.into_inner());

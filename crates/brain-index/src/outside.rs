@@ -26,7 +26,7 @@ impl Store {
     /// the record, which holds this floor from now on whatever becomes of the file.
     pub fn accept_outside_floor(&self, folder: &Path) -> anyhow::Result<()> {
         let key = key(folder)?;
-        let File::Present { hash, .. } = read_file(folder) else {
+        let Some(File { hash, .. }) = read_file(folder) else {
             anyhow::bail!("no floor file there");
         };
         let text = std::fs::read_to_string(folder.join(FILE)).context("no floor file there")?;
@@ -153,9 +153,9 @@ impl Store {
             )
             .optional()?;
         match (read_file(folder), seen) {
-            (File::Missing, _) => {}
-            (File::Present { hash, .. }, Some(seen)) if hash == seen => {}
-            (File::Present { .. }, _) => {
+            (None, _) => {}
+            (Some(File { hash, .. }), Some(seen)) if hash == seen => {}
+            (Some(_), _) => {
                 floor = floor::strictest(&floor, &Floor::owner_only());
             }
         }
