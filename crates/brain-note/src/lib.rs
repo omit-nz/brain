@@ -2,6 +2,7 @@
 
 mod dates;
 mod disclosure;
+pub mod floor;
 mod frontmatter;
 pub mod gate;
 pub mod guard;
@@ -9,6 +10,7 @@ mod links;
 pub mod mark;
 pub mod memory_trim;
 mod no_ai;
+pub mod norm;
 mod note;
 mod prose;
 pub mod sharing;
@@ -26,5 +28,5 @@ pub use note::{Kind, Lines, Note, owner, rel_key};
 pub use prose::{prose, prose_lines};
 pub use vault::{
     COPY_OF, Entry, INBOX, Layout, MAX_NOTE_BYTES, POSTED, SLIP_OF, Skip, Vault, Walk, is_post,
-    is_room_copy, under,
+    is_room_copy, under, under_with,
 };

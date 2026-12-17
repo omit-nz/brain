@@ -371,6 +371,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("store", "0002_shown"),
             ("store", "0003_people"),
             ("store", "0004_narrow_indexes"),
+            ("store", "0005_floors_callers_stamps"),
         ])
     );
     assert_eq!(
@@ -391,7 +392,11 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             "activity_counts",
             "activity_meta",
             "activity_sends",
+            "callers",
             "confirmed_words",
+            "floor_paths",
+            "floor_seen",
+            "floors_accepted",
             "gaps",
             "history",
             "ids",
@@ -409,6 +414,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             "session_tombstones",
             "slips",
             "sources",
+            "stamps",
             "supersessions",
             "vaults",
         ]
