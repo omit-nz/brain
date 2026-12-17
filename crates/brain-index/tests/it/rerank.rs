@@ -1,7 +1,5 @@
 //! brain's own cross-encoder, held to ll-core's, which it took the place of.
 
-use std::fs;
-
 use brain_index::embed;
 use brain_index::rerank::{self, Reranker, best_first};
 
@@ -72,27 +70,21 @@ fn brain_scores_each_pair_as_ll_core_does() {
     }
 }
 
-/// The runtime is found as ll-core finds it: with none named, ll-core's own pinned copy is looked
-/// for, and a file that is not that copy is refused, never loaded.
+/// brain never downloads a runtime: with none named there is none, and ll-core's folder for its
+/// own copy is never made.
 #[test]
-fn the_runtime_is_found_as_ll_core_finds_it() {
+fn the_runtime_is_only_ever_the_one_named() {
     let named = std::env::var_os("ORT_DYLIB_PATH").expect("set ORT_DYLIB_PATH; CI does");
     let dir = tempfile::tempdir().unwrap();
-    // Its name on macOS, Linux and Windows.
-    for name in [
-        "libonnxruntime.1.24.2.dylib",
-        "libonnxruntime.so.1.24.2",
-        "onnxruntime.dll",
-    ] {
-        fs::write(dir.path().join(name), "not a runtime").unwrap();
-    }
+    let staged = dir.path().join("ort");
     // SAFETY: nextest runs each test in its own process, so no other thread reads the env.
     unsafe {
         std::env::remove_var("ORT_DYLIB_PATH");
-        std::env::set_var("LL_ORT_DIR", dir.path());
+        std::env::set_var("LL_ORT_DIR", &staged);
     }
     let err = format!("{:#}", rerank::local().err().unwrap());
-    assert!(err.contains("SHA-256"), "{err}");
+    assert!(err.contains("ORT_DYLIB_PATH is not set"), "{err}");
+    assert!(!staged.exists());
     // A failed load is not kept: with the runtime back, the next call loads.
     // SAFETY: as above, no other thread of this test reads the env now.
     unsafe { std::env::set_var("ORT_DYLIB_PATH", named) };
