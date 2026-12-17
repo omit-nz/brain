@@ -777,6 +777,46 @@ fn no_source_reaches_ll_cores_reranker() {
     assert_eq!(ll_reranks(&planted(fine)), Vec::<String>::new());
 }
 
+/// brain never downloads ONNX Runtime, so no source reaches the two ways into ll-core's download:
+/// its `dylib` module and the bge-small `load` that calls it.
+fn ll_runtime_fetches(sources: &[Source]) -> Vec<String> {
+    let in_a_group = |text: &str, path: &str, name: &str| {
+        text.split(path)
+            .skip(1)
+            .any(|rest| rest.split(';').next().is_some_and(|g| names(g, name)))
+    };
+    sources
+        .iter()
+        .filter(|s| {
+            s.text.contains("ll_core::dylib")
+                || s.text.contains("bge_small::load")
+                || in_a_group(&s.text, "ll_core::{", "dylib")
+                || in_a_group(&s.text, "bge_small::{", "load")
+        })
+        .map(|s| s.path.clone())
+        .collect()
+}
+
+#[test]
+fn no_source_reaches_ll_cores_runtime_download() {
+    assert_eq!(ll_runtime_fetches(&repo_sources()), Vec::<String>::new());
+    let planted = |text| [src("brain-index", "crates/brain-index/src/a.rs", text)];
+    for reaching in [
+        "ll_core::dylib::ensure_dylib()?;",
+        "use ll_core::{\n    embed::EmbeddingProvider,\n    dylib,\n};",
+        "let p = ll_core::models::bge_small::load()?;",
+        "use ll_core::models::bge_small::{ensure_model, load};",
+    ] {
+        assert_eq!(
+            ll_runtime_fetches(&planted(reaching)).len(),
+            1,
+            "{reaching}"
+        );
+    }
+    let fine = "use ll_core::models::bge_small::{BgeSmallProvider, ensure_model};";
+    assert_eq!(ll_runtime_fetches(&planted(fine)), Vec::<String>::new());
+}
+
 const EMBED_RS: &str = "crates/brain-index/src/embed.rs";
 const RERANK_RS: &str = "crates/brain-index/src/rerank.rs";
 const DAEMON_RS: &str = "crates/brain/src/daemon.rs";
