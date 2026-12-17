@@ -185,7 +185,7 @@ impl Index {
             )?;
         }
         tx.commit()?;
-        Ok(())
+        self.load_floored()
     }
 
     /// The person accepts the floor file in `folder` as it stands: its id names the record, which

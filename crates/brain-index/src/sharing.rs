@@ -47,8 +47,8 @@ pub(crate) fn attach(conn: &Connection) -> rusqlite::Result<()> {
     )?;
     conn.execute_batch(&format!(
         "CREATE TEMP VIEW shared_notes AS
-         SELECT n.* FROM main.notes n JOIN store.vaults v ON v.id = {THIS_VAULT}
-         WHERE {EFFECTIVE} = 'shared'"
+         SELECT n.* FROM visible_notes n JOIN store.vaults v ON v.id = {THIS_VAULT}
+         WHERE {EFFECTIVE} = 'shared' AND NOT floored(n.path)"
     ))
 }
 
@@ -94,8 +94,9 @@ impl Index {
     pub fn shared_count(&self, folder: &str) -> anyhow::Result<usize> {
         let n: i64 = self.conn.query_row(
             &format!(
-                "SELECT count(*) FROM main.notes n JOIN store.vaults v ON v.id = {THIS_VAULT}
-                 WHERE effective_disclosure(n.path, n.disclosure, ?1, v.save_folder) = 'shared'"
+                "SELECT count(*) FROM visible_notes n JOIN store.vaults v ON v.id = {THIS_VAULT}
+                 WHERE effective_disclosure(n.path, n.disclosure, ?1, v.save_folder) = 'shared'
+                   AND NOT floored(n.path)"
             ),
             params![folder],
             |r| r.get(0),
