@@ -69,6 +69,7 @@ if cmd == "index":
     conn.commit()
     conn.close()
     print("10 added, 0 changed, 0 moved, 0 removed, 0 skipped")
+    print("10 embedded, 0 failed, 0 pending")
     sys.exit(0)
 
 if cmd == "transcripts":
@@ -96,6 +97,8 @@ if cmd == "status" and "--json" in args:
 
 if cmd in ("search", "due", "status"):
     print("ok")
+    if cmd == "status":
+        print("Shared models: ready (stub)")
     sys.exit(0)
 
 if cmd == "hook":
@@ -664,6 +667,56 @@ class PerfBenchTests(unittest.TestCase):
                           "--markdown", str(root / "large.md")])
         self.assertEqual(list(scratch.iterdir()), [], "a scratch home was left behind")
         return rc, json.loads(out.read_text(encoding="utf-8"))
+
+    def small_run(self, root: pathlib.Path, argv: list[str], env: dict[str, str]) -> int:
+        stub = root / "release" / "brain"
+        stub.parent.mkdir(parents=True, exist_ok=True)
+        stub.write_text(STANDIN_BRAIN, encoding="utf-8")
+        stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+        scratch = root / "scratch"
+        scratch.mkdir(exist_ok=True)
+        with (
+            mock.patch.object(PB, "SMALL_SCALES", (20, 40)),
+            mock.patch.object(tempfile, "tempdir", str(scratch)),
+            mock.patch.dict(os.environ, env),
+        ):
+            rc = PB.main(["run", "--bin", str(stub), "--profile", "small", "--out", str(root / "small.json"),
+                          "--markdown", str(root / "small.md"), *argv])
+        self.assertEqual(list(scratch.iterdir()), [], "a scratch home was left behind")
+        return rc
+
+    def test_small_profile_times_searches_with_the_models_in_reach(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            models = root / "models"
+            (models / "embed").mkdir(parents=True)
+            (models / "coreml").mkdir()
+            rc = self.small_run(root, ["--models", str(models)], {"ORT_DYLIB_PATH": str(root / "ort")})
+            self.assertEqual(rc, 0)
+            rep = json.loads((root / "small.json").read_text(encoding="utf-8"))
+            self.assertEqual(list(rep["scales"]), ["20", "40"])
+            self.assertEqual(rep["scales"]["40"]["mcp_search"]["n"], 40)
+            self.assertIn("mcp_search", (root / "small.md").read_text(encoding="utf-8"))
+
+    def test_small_profile_refuses_to_time_searches_without_the_embedding(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            with self.assertRaisesRegex(SystemExit, "embed"):
+                self.small_run(root, [], {"ORT_DYLIB_PATH": str(root / "ort")})
+
+    def test_a_slower_small_search_is_a_regression_and_a_noisy_run_is_no_floor(self) -> None:
+        def report(p50: float, noisy: bool = False) -> dict:
+            search = {"p50_ms": p50, "p95_ms": p50 * 1.2, "n": 40}
+            return {"meta": {"profile": "small", "noisy": noisy},
+                    "scales": {"1000": {"mcp_search": search}, "5000": {"mcp_search": search}}}
+
+        slower = PB.compare_reports(report(70.0), report(100.0))
+        regressed = {r["metric"] for r in slower["rows"] if r["status"] == "REGRESSED"}
+        self.assertIn("1k.mcp_search_p50_ms", regressed)
+        self.assertIn("5k.mcp_search_p95_ms", regressed)
+        self.assertEqual(PB.compare_reports(report(70.0), report(72.0))["regressed_count"], 0)
+        with self.assertRaisesRegex(ValueError, "quiet"):
+            PB.compare_reports(report(70.0), report(100.0, noisy=True))
 
     def test_large_profile_reports_every_figure_and_labels_word_search(self) -> None:
         with tempfile.TemporaryDirectory() as td:
