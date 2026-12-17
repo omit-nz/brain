@@ -20,7 +20,7 @@ The maintainer's calls, recommendation first; the spec is written as if each is 
 
 ## Container check
 
-Kept: the port's store, capture loop, gates, scrub and `Probe` trait; the menu bar spec's menu, deletes, 90 day expiry, one capturer, read guard and canary; `hours.db` and its rules; `brain_platform::fs::Lock` (`crates/brain-platform/src/fs.rs:514-516`) for the indicator's liveness; `brain_platform::dialog` for the one window. New, each for a named gap: the app bundle (a bare binary cannot carry a profile or a stable identity for permissions), `brain-tray` (brain has no indicator anywhere), and a dialog and login start on Windows and Linux (`dialog.rs:47-49` and `service.rs:13` are macOS only). No new store: segments go where the port put them.
+Kept: the port's store, capture loop, gates, scrub and `Probe` trait (the port has the trait and a fake only; the macOS probe is new code from the port's source); the menu bar spec's menu, deletes, 90 day expiry, one capturer, read guard and canary; brain hours and its rules; `brain_platform::fs::Lock` (`crates/brain-platform/src/fs.rs:514-516`) for the indicator's liveness; `brain_platform::dialog` for the one window. New, each for a named gap: the app bundle (a bare binary cannot carry a profile or a stable identity for permissions), `brain-tray` (brain has no indicator anywhere), and a dialog and login start on Windows and Linux (`dialog.rs:47-49` and `service.rs:13` are macOS only). No new store: segments go where the port put them.
 
 ## Done means
 
@@ -68,12 +68,12 @@ Applied before any text is read; each gates the whole window, which then keeps a
 - a private window, or one whose privacy cannot be told; on Windows and Linux, until the probe spike finds a signal for a browser, its windows are gated;
 - an uncatalogued app showing web content, and a browser whose address cannot be read;
 - the never list; the catalogue's sensitive apps and sites (password managers, banks and payments, health, mail and webmail, personal chat), off unless turned on;
-- a client marked no-ai, by its domains in the address or its name or a contact in the title (an editor's or terminal's title carries its folder; no OS gives brain a window's folder otherwise); and, once text is read, by the same names in the text, which clears the text before anything else sees it (the port's source applied this rule only when an agent read; here it runs first);
+- a client the person said never to read (brain's client directory carries no no-ai mark since 8 December, so this is a `client` kind in the port's `never` table, holding a client id the directory names): by its domains in the address or its name or a contact in the title (an editor's or terminal's title carries its folder; no OS gives brain a window's folder otherwise); and, once text is read, by the same names in the text, which clears the text before anything else sees it (the port's source applied this rule only when an agent read; here it runs first);
 - a site the person marked private, or a folder they marked private named in the title;
 - an unreadable directory, never list or catalogue, until it reads again;
 - a window that changed while it was read: that sample is dropped.
 
-The hours spec's filter list (its section 5) becomes this list, so there is one.
+The hours spec's model-stage filter (its section 5) was never built; this list is the one a model stage reads (part 2).
 
 ### 4. Each OS
 
@@ -97,7 +97,7 @@ All of it in `brain-platform`, one module per OS, behind the port's `Probe`.
 
 ### 5. The tray, the mark and the shortcut
 
-- `brain-tray` (the `tray-icon` crate) holds `tray.lock` in the data folder (`brain_platform::fs::Lock`, freed by the OS when it dies). The daemon checks it before every sample; quitting or crashing the tray stops capture until it is back. It talks to the daemon only through `brain screen` commands, so every action has one implementation.
+- `brain-tray` is a binary crate with no platform code of its own: the tray and the shortcut live in `brain-platform` behind a `gui` feature that only `brain-tray` turns on, and releases build `brain` and `brain-tray` in separate cargo runs, so `brain` links no GUI library and the rule that platform code lives in one crate (`crates/brain-repo-rules/tests/source.rs:436`) holds. It holds `tray.lock` in the data folder (`brain_platform::fs::Lock`, freed by the OS when it dies). The daemon checks it before every sample; quitting or crashing the tray stops capture until it is back. It talks to the daemon only through `brain screen` commands, so every action has one implementation.
 - **Menu:** the menu bar spec's ("The menu bar item"): state line, pause for an hour, until tomorrow, resume, the three deletes, "Don't record" and "Not recorded", "Turn off screen context...", plus **Mark this moment**. The Swift app of the menu bar spec, `nz.omit.brain.menu`, is not built.
 - **Mark this moment** and **the shortcut** (the `global-hotkey` crate; Control Option Command K on macOS, Control Alt Shift K elsewhere; none on Wayland, where the tray item is the way) set the current stretch's mark: "the person said this matters". Part 2 keeps a marked stretch. A mark on a gated window marks nothing, and the icon shows that once. A tag is added later by asking the agent, so no text box is needed.
 - **Not in the tray:** the menu bar spec's "Client hours this week" is the `hours` agent tool, which exists; "Record a call..." stays `brain meet` in a terminal until its own spec.
