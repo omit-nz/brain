@@ -200,25 +200,15 @@ fn lists(pattern: &Path) -> anyhow::Result<Vec<PathBuf>> {
     Ok(found.into_iter().map(|at| at.join(&after)).collect())
 }
 
-/// One name as a pattern, its parts joined by any separators or by nothing. Two single letters
-/// need one between them, or "I.T." would be the word "it". None for a line of separators alone.
+/// One name as a pattern, its parts joined by any separators or by nothing. A name of two single
+/// letters needs one between them, or "I.T." would be the word "it". None for a line of
+/// separators alone.
 fn pattern_of(line: &str) -> Option<String> {
-    let mut pattern = String::new();
-    let mut before = 0;
-    for part in SEPARATORS.split(line).filter(|p| !p.is_empty()) {
-        let letters = part.chars().count();
-        if before > 0 {
-            pattern.push_str(SEPARATOR);
-            pattern.push(if before == 1 && letters == 1 {
-                '+'
-            } else {
-                '*'
-            });
-        }
-        pattern.push_str(&regex::escape(part));
-        before = letters;
-    }
-    (before > 0).then_some(pattern)
+    let parts: Vec<&str> = SEPARATORS.split(line).filter(|p| !p.is_empty()).collect();
+    let initials = parts.len() == 2 && parts.iter().all(|p| p.chars().count() == 1);
+    let join = format!("{SEPARATOR}{}", if initials { "+" } else { "*" });
+    let parts: Vec<String> = parts.iter().map(|p| regex::escape(p)).collect();
+    (!parts.is_empty()).then(|| parts.join(&join))
 }
 
 /// Every name of one list as one pattern. A name matches as a whole word in any case.
@@ -305,6 +295,8 @@ mod tests {
         // Single letters are one name only with something between them, or "I.T." is "it".
         assert!(hits("I.T.", "ask I.T today"));
         assert!(!hits("I.T.", "leave it there"));
+        assert!(hits("J.S. Holdings", "for JS Holdings"));
+        assert!(hits("I.B.M.", "IBM rang"));
         assert!(hits("Acme Co.", "for acme co today"));
         assert!(hits("O'Brien", "O\u{2019}Brien rang"));
         assert!(hits("O'Brien", "obrien.md"));
