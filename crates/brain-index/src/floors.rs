@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use anyhow::Context;
 use brain_note::Vault;
@@ -149,6 +149,22 @@ impl Index {
                 continue;
             };
             kept.insert(folder.clone());
+            // A file's id binds the folder to the record only where the folder was not held
+            // under another id: a hand edit cannot borrow a looser accepted record.
+            let before: Option<Option<String>> = tx
+                .query_row(
+                    "SELECT id FROM store.floor_seen WHERE vault = ?1 AND folder = ?2",
+                    params![id, folder],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let may_bind = match &before {
+                None => true,
+                Some(prior) => *prior == floor.id,
+            };
+            // The row keeps the id the folder was first seen under, so the next pass reads the
+            // same edit the same way.
+            let held = before.flatten().filter(|_| !may_bind).or(floor.id.clone());
             tx.execute(
                 "INSERT INTO store.floor_seen(vault, folder, hash, id, tier, providers, people)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -159,13 +175,13 @@ impl Index {
                     id,
                     folder,
                     hash,
-                    floor.id,
+                    held,
                     floor.tier.map(Tier::as_str),
                     list(&floor.providers),
                     list(&floor.people),
                 ],
             )?;
-            if let Some(fid) = &floor.id {
+            if let (Some(fid), true) = (&floor.id, may_bind) {
                 tx.execute(
                     "INSERT OR IGNORE INTO store.floor_paths(vault, id, folder)
                      SELECT ?1, id, ?3 FROM store.floors_accepted WHERE id = ?2",
@@ -192,6 +208,12 @@ impl Index {
     /// holds this floor from now on and every folder the id is seen at. A file with no id, or
     /// one that does not parse, is refused.
     pub fn accept_floor(&self, vault: &Vault, folder: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            Path::new(folder)
+                .components()
+                .all(|c| matches!(c, Component::Normal(_))),
+            "{folder} is not a folder of the vault"
+        );
         let at = if folder.is_empty() {
             vault.root.clone()
         } else {
@@ -224,6 +246,11 @@ impl Index {
             "INSERT OR IGNORE INTO store.floor_paths(vault, id, folder) VALUES (?1, ?2, ?3)",
             params![vault_id, id, folder],
         )?;
+        // What the person accepts is read afresh, whatever id the folder was held under.
+        tx.execute(
+            "DELETE FROM store.floor_seen WHERE vault = ?1 AND folder = ?2",
+            params![vault_id, folder],
+        )?;
         tx.commit()?;
         self.refresh_floors(vault)
     }
@@ -253,6 +280,12 @@ impl Index {
         for f in st.query_map([&id], |r| r.get::<_, String>(0))? {
             note(f?);
         }
+        // A floor file the store has not seen yet is unresolved, which is owner only.
+        let unseen: HashSet<String> = folders_with_floor(&root)
+            .into_iter()
+            .filter(|f| !folders.contains(f))
+            .collect();
+        folders.extend(unseen.iter().cloned());
         let mut out = Vec::new();
         for folder in folders {
             let mut floor = Floor::open();
@@ -268,11 +301,17 @@ impl Index {
                 let (tier, providers, people, rid) = row?;
                 floor = floor::strictest(&floor, &floor_of(tier, providers, people, rid));
             }
+            if unseen.contains(&folder) {
+                floor = floor::strictest(&floor, &Floor::owner_only());
+            }
             let seen = self
                 .conn
                 .query_row(
                     "SELECT s.hash, s.id, s.tier, s.providers, s.people,
-                            EXISTS (SELECT 1 FROM store.floors_accepted WHERE id = s.id)
+                            EXISTS (SELECT 1 FROM store.floor_paths p
+                                    JOIN store.floors_accepted a ON a.id = p.id
+                                    WHERE p.vault = s.vault AND p.folder = s.folder
+                                      AND p.id = s.id)
                      FROM store.floor_seen s WHERE s.vault = ?1 AND s.folder = ?2",
                     params![id, folder],
                     |r| {

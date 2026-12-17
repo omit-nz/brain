@@ -104,10 +104,13 @@ pub(crate) struct Hidden {
 pub(crate) type Shared = Arc<RwLock<Hidden>>;
 
 fn under_any(folders: &[String], path: &str) -> bool {
+    if folders.is_empty() {
+        return false;
+    }
     match normalise(Path::new(path)) {
         Some(path) => folders.iter().any(|f| within(&path, f)),
         // A path no normal form can be made of meets the strictest floor.
-        None => !folders.is_empty(),
+        None => true,
     }
 }
 
