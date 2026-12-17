@@ -80,3 +80,4 @@ Your notes, the search and the index.
 None of it exists yet, and the plans can change: [docs/planned.md](docs/planned.md).
 
 Built by [omit](https://omit.nz).
+
