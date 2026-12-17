@@ -12,6 +12,7 @@ use super::Home;
 use super::brief::Claude;
 use super::hook::{plugin_on, step, stop};
 use super::mcp::Mcp;
+use super::slips::{slips_in, slips_room, tick, two_asks};
 
 /// `brain args` as the person at a terminal, who types `typed`.
 fn person(h: &Home, args: &[&str], typed: &str) -> Output {
@@ -848,4 +849,174 @@ fn the_tutorial_counts_and_names_nothing_under_a_floor_for_a_caller_below_it() {
     h.put("suppliers/new.md", "Tuesdays.\n");
     let (reading, _) = m.text("tutorial", json!({"step": 1}));
     assert!(reading.contains("still reading"), "{reading}");
+}
+
+/// The id and vault path of the first post in `room` that holds `words`.
+fn post(h: &Home, room: &str, words: &str) -> (String, String) {
+    let dir = h.vault.path().join("rooms").join(room);
+    let mut posts: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    posts.sort();
+    let (file, text) = posts
+        .iter()
+        .map(|p| (p, fs::read_to_string(p).unwrap_or_default()))
+        .find(|(_, text)| text.contains(words))
+        .unwrap();
+    let id = text.lines().find_map(|l| l.strip_prefix("id: ")).unwrap();
+    let file = file.file_name().unwrap().to_str().unwrap();
+    (id.trim().into(), format!("rooms/{room}/{file}"))
+}
+
+fn report<'a>(room: &'a str, post: &'a str, owes: &'a str) -> [&'a str; 8] {
+    [
+        "unread-asks",
+        "report",
+        "--room",
+        room,
+        "--post",
+        post,
+        "--owes",
+        owes,
+    ]
+}
+
+/// An unread ask about a post under a floor answers as one about a post that is not there, its
+/// copy in an open room included.
+#[test]
+fn a_report_of_a_floored_post_answers_as_one_of_no_post() {
+    let h = firm();
+    two_asks(&h);
+    let (floored, rel) = post(&h, "lane-bo", "the export is in");
+    let (copy, _) = post(&h, "lane-ana", "copy_of: ");
+    set(&h, "rooms/lane-bo");
+    let random = uuid::Uuid::new_v4().to_string();
+    let mut m = unplaced(&h);
+    let mut told = |room: &str, id: &str| {
+        let shell = said(&piped(&h, &report(room, id, "ana")));
+        let (tool, err) = m.text(
+            "report_slip",
+            json!({"room": room, "post": id, "owes": "ana"}),
+        );
+        let alike = |s: String| s.replace(id, "ID").replace(room, "ROOM");
+        (alike(shell), alike(tool), err)
+    };
+    let none = told("lane-bo", &random);
+    assert!(none.2 && none.1.contains("no post ID in ROOM"), "{none:?}");
+    assert_eq!(told("lane-bo", &floored), none);
+    assert_eq!(told("lane-bo", &rel), none);
+    assert_eq!(told("lane-ana", &copy), none);
+    assert_eq!(told("lane-zz", &random), none);
+    // The person's report of the same post is kept.
+    assert!(owner(&h, &report("lane-ana", &copy, "ana")).starts_with("unread ask "));
+}
+
+#[test]
+fn a_caller_below_lists_only_the_unread_asks_of_posts_and_reports_it_may_read() {
+    let h = firm();
+    let ask = |room: &str, text: &str| {
+        h.run(&["room", "post", "--room", room, "--as", "bo", text]);
+    };
+    ask("lane-cy", "For ana: the spring catalogue.");
+    ask("lane-bo", "For ana: the export is in.");
+    let (open, _) = post(&h, "lane-cy", "spring");
+    let (floored, _) = post(&h, "lane-bo", "export");
+    shell(&h, &report("lane-cy", &open, "ana"));
+    shell(&h, &report("lane-bo", &floored, "ana"));
+    owner(&h, &report("lane-cy", &open, "dee"));
+    set(&h, "rooms/lane-bo");
+    let listed = shell(&h, &["unread-asks"]);
+    assert!(listed.contains("asked ana in lane-cy"), "{listed}");
+    assert_eq!(listed.lines().count(), 1, "{listed}");
+    let listed: Value = serde_json::from_str(&shell(&h, &["unread-asks", "--json"])).unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(
+        shell(&h, &["unread-asks", "cases"]),
+        "1 unread ask; the cases hold what was asked, which is for the person at a terminal\n"
+    );
+    assert_eq!(owner(&h, &["unread-asks"]).lines().count(), 3);
+    assert_eq!(owner(&h, &["unread-asks", "cases"]).lines().count(), 3);
+}
+
+/// A slip names a post's room and title, so it is written only where no one reads who could not
+/// read the post.
+#[test]
+fn a_tick_writes_no_slip_about_a_floored_post_into_a_lower_room() {
+    let h = firm();
+    slips_room(&h, "slips-inbox");
+    h.put("rooms/lane-bo/readme.txt", "x\n");
+    h.put("rooms/slips-inbox/readme.txt", "x\n");
+    set(&h, "rooms/lane-bo");
+    two_asks(&h);
+    assert_eq!(
+        owner(
+            &h,
+            &["--now", "2026-12-06T07:24:36Z", "unread-asks", "tick"]
+        ),
+        "0 unread asks posted\n"
+    );
+    assert!(slips_in(&h, "slips-inbox").is_empty());
+    // Held back, not lost: a room floored as the post's is takes them.
+    set(&h, "rooms/slips-inbox");
+    assert_eq!(
+        tick(&h, "2026-12-06T07:34:36Z"),
+        "the unread asks due now were raised\n"
+    );
+    assert_eq!(slips_in(&h, "slips-inbox").len(), 2);
+}
+
+/// With no index there are no floors to hold a slip to, so it waits; floors off, none is looked
+/// for.
+#[test]
+fn a_tick_posts_nothing_while_the_index_is_being_made() {
+    for floors in [true, false] {
+        let mut h = firm();
+        h.floors = floors;
+        slips_room(&h, "slips-inbox");
+        two_asks(&h);
+        let cache = h.home.path().join("data").join(brain_index::files::CACHE);
+        let away = cache.with_extension("away");
+        fs::rename(&cache, &away).unwrap();
+        owner(
+            &h,
+            &["--now", "2026-12-06T07:24:36Z", "unread-asks", "tick"],
+        );
+        let posted = slips_in(&h, "slips-inbox").len();
+        assert_eq!(posted, if floors { 0 } else { 2 }, "floors {floors}");
+        fs::rename(&away, &cache).unwrap();
+        owner(
+            &h,
+            &["--now", "2026-12-06T07:34:36Z", "unread-asks", "tick"],
+        );
+        assert_eq!(slips_in(&h, "slips-inbox").len(), 2, "floors {floors}");
+    }
+}
+
+/// An index of another notes folder holds that folder's floors, so a tick trusts none of them.
+#[test]
+fn a_tick_raises_nothing_into_a_vault_the_index_does_not_hold() {
+    let h = firm();
+    slips_room(&h, "slips-inbox");
+    two_asks(&h);
+    let other = tempfile::tempdir().unwrap();
+    let other = other.path().canonicalize().unwrap();
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let kept: Vec<&str> = config
+        .lines()
+        .filter(|line| !line.starts_with("vault = "))
+        .collect();
+    fs::write(
+        &path,
+        format!("vault = {}\n{}", json!(other), kept.join("\n")),
+    )
+    .unwrap();
+    let out = person(
+        &h,
+        &["--now", "2026-12-06T07:24:36Z", "unread-asks", "tick"],
+        "",
+    );
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(!other.join("rooms").exists(), "{}", said(&out));
 }

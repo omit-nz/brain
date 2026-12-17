@@ -1354,9 +1354,13 @@ fn slips_cmd(
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
     let a = activity(dirs)?;
+    // What a caller reads of a slip is judged by its post, as of any note.
+    let sight = Sight::of(&dirs.data, asker, &vault.root);
+    let may_read = |s: &brain_index::activity::Slip| slips::may_read(&sight, asker, s);
     match action {
         None => {
-            let slips = a.slips()?;
+            let mut slips = a.slips()?;
+            slips.retain(|s| may_read(s));
             if as_json {
                 let rows: Vec<_> = slips.iter().map(slips::row).collect();
                 println!("{}", serde_json::to_string_pretty(&rows)?);
@@ -1400,10 +1404,18 @@ fn slips_cmd(
                 what: what.as_deref(),
                 by: asker,
             };
-            let n = slips::report(&vault, &a, clock.now(), source, &r)?;
+            let n = slips::report(&vault, &a, clock.now(), source, &r, &sight)?;
             println!("unread ask {n}");
         }
         Some(SlipsAction::Cases { into }) => {
+            if !asker.is_person() {
+                let n = a.slips()?.iter().filter(|s| may_read(s)).count();
+                println!(
+                    "{}; the cases hold what was asked, which is for the person at a terminal",
+                    plural(n, "unread ask")
+                );
+                return Ok(());
+            }
             let held = match &into {
                 Some(path) => match std::fs::read_to_string(path) {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -1426,7 +1438,12 @@ fn slips_cmd(
         }
         Some(SlipsAction::Tick) => {
             let n = slips::tick(&dirs.data, &vault, &config, clock.now())?;
-            println!("{} posted", plural(n, "unread ask"));
+            // How many were due is counted over every floor, so only the person is told.
+            if asker.is_person() {
+                println!("{} posted", plural(n, "unread ask"));
+            } else {
+                println!("the unread asks due now were raised");
+            }
         }
     }
     Ok(())

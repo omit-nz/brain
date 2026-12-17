@@ -53,7 +53,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::callers;
+use crate::callers::{self, Sight};
 use crate::calls;
 use crate::capture::{self, Capture};
 use crate::config::Config;
@@ -1440,15 +1440,24 @@ impl Server {
     ) -> Result<String, String> {
         self.blocking("report_slip", a, |s, a| {
             let (vault, _) = s.current()?;
+            let by = s.asker();
             let r = slips::Report {
                 room: &a.room,
                 post: &a.post,
                 owes: &a.owes,
                 what: a.what.as_deref(),
-                by: &s.asker(),
+                by: &by,
             };
+            let sight = Sight::of(&s.data, &by, &vault.root);
             let activity = Activity::open(&s.activity)?;
-            let n = slips::report(&vault, &activity, s.clock.now(), s.door.as_str(), &r)?;
+            let n = slips::report(
+                &vault,
+                &activity,
+                s.clock.now(),
+                s.door.as_str(),
+                &r,
+                &sight,
+            )?;
             Ok(format!("Recorded as unread ask {n}."))
         })
         .await

@@ -6,12 +6,16 @@ use std::path::Path;
 
 use anyhow::Context;
 use brain_index::Asker;
-use brain_index::activity::{Activity, NewSlip, Slip};
+use brain_index::Index;
+use brain_index::activity::{Activity, NewSlip, Slip, readable};
+use brain_index::store::Updating;
 use brain_note::Vault;
+use brain_note::floor::{floors_enabled, no_lower};
 use brain_platform::fs::Lock;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 
+use crate::callers::Sight;
 use crate::config::Config;
 use crate::{asks, room};
 
@@ -250,6 +254,19 @@ pub fn tick(data: &Path, vault: &Vault, config: &Config, now: Timestamp) -> anyh
     if (config.rooms.unread_asks.as_deref()).is_some_and(|r| room::check_room(r).is_err()) {
         return Ok(0);
     }
+    // The floors a slip is held to. While the index is being made or brought up to date there are
+    // none to hold it to, so the slips are kept and a later tick posts them.
+    let floors = match floors_enabled()
+        .then(|| Index::open_as_owner(data))
+        .transpose()
+    {
+        Ok(index) => index,
+        Err(e) if e.is::<Updating>() => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    if let Some(index) = &floors {
+        index.check(&vault.root)?;
+    }
     // Only a slip still due: one held back by the cap or a failed post may have been shown since.
     let still = |s: &Slip| {
         due.iter()
@@ -261,10 +278,21 @@ pub fn tick(data: &Path, vault: &Vault, config: &Config, now: Timestamp) -> anyh
         if posted == MOST_POSTED {
             break;
         }
-        match post(vault, data, &readers, config, &activity, now, &slip) {
-            Ok(wrote) => {
+        match post(
+            vault,
+            data,
+            &readers,
+            config,
+            &activity,
+            now,
+            &slip,
+            floors.as_ref(),
+        ) {
+            // Held back, it is not posted: the next tick looks again, in case a floor moved.
+            Ok(Posted::Held) => {}
+            Ok(done) => {
                 activity.mark_slip_posted(slip.id, now)?;
-                posted += usize::from(wrote);
+                posted += usize::from(done == Posted::Wrote);
             }
             Err(e) => eprintln!("unread ask {} not posted: {e:#}", slip.id),
         }
@@ -272,9 +300,20 @@ pub fn tick(data: &Path, vault: &Vault, config: &Config, now: Timestamp) -> anyh
     Ok(posted)
 }
 
+/// What came of posting a slip.
+#[derive(PartialEq)]
+enum Posted {
+    Wrote,
+    /// The room an earlier tick was posting it to holds it already.
+    There,
+    /// The room it would go to is read by some who may not read its post.
+    Held,
+}
+
 /// Posts `slip` to the slips room, unless the room an earlier tick was posting it to holds it
-/// already: true when it wrote. The room is kept before the write, so a crash between posting and
-/// marking never posts it twice, and a room that cannot be looked in holds the slip back.
+/// already. The room is kept before the write, so a crash between posting and marking never posts
+/// it twice, and a room that cannot be looked in holds the slip back.
+#[allow(clippy::too_many_arguments)]
 fn post(
     vault: &Vault,
     data: &Path,
@@ -283,12 +322,13 @@ fn post(
     activity: &Activity,
     now: Timestamp,
     slip: &Slip,
-) -> anyhow::Result<bool> {
+    floors: Option<&Index>,
+) -> anyhow::Result<Posted> {
     let key = Some((slip.ask.clone(), slip.owes.clone()));
     if let Some(r) = &slip.posting {
         for p in room::posts_since(vault, r, slip.asked_at)? {
             if p.read.is_ok_and(|m| m.slip_of == key) {
-                return Ok(false);
+                return Ok(Posted::There);
             }
         }
     }
@@ -300,6 +340,14 @@ fn post(
             .find(|r| vault.root.join(room::folder(r)).is_dir())
             .unwrap_or_else(|| slip.room.clone()),
     };
+    // A slip names the asker, the addressee and the room and quotes the title, so it is written
+    // only where no one reads who could not read the post: nowhere else, and nothing in its place.
+    if let Some(index) = floors {
+        let there = index.floor_of(&brain_note::rel_key(&room::folder(&to)))?;
+        if !no_lower(&there, &index.floor_of(&slip.rel)?) {
+            return Ok(Posted::Held);
+        }
+    }
     activity.mark_slip_posting(slip.id, Some(&to))?;
     let text = format!(
         "Unread ask: {} asked {} in {} at {}, and {} has not seen it yet. {}. Post: {}",
@@ -325,7 +373,7 @@ fn post(
         // Nothing is there, so the next tick looks nowhere and picks its room afresh.
         activity.mark_slip_posting(slip.id, None)?;
     }
-    written.map(|_| true)
+    written.map(|_| Posted::Wrote)
 }
 
 /// An ask a session says slipped.
@@ -347,23 +395,27 @@ pub fn report(
     now: Timestamp,
     source: &str,
     r: &Report,
+    sight: &Sight,
 ) -> anyhow::Result<i64> {
     room::check_room(r.room)?;
+    // A post the asker may not read is a post that is not there.
     let find = |room: &str, from: Timestamp, hit: &dyn Fn(&str, &room::Message) -> bool| {
         anyhow::Ok(
             room::posts_since(vault, room, from)?
                 .into_iter()
                 .find_map(|p| {
                     let m = p.read.ok()?;
-                    hit(&p.rel, &m).then(|| (room.to_string(), p.file, p.rel, m))
+                    let found = sight.sees(Path::new(&p.rel)) && hit(&p.rel, &m);
+                    found.then(|| (room.to_string(), p.file, p.rel, m))
                 }),
         )
     };
     let found = find(r.room, Timestamp::MIN, &|rel, m| {
         rel == r.post || (!m.id.is_empty() && m.id == r.post)
     })?;
+    let none = || format!("no post {} in {}", r.post, r.room);
     let Some(mut found) = found else {
-        anyhow::bail!("no post {} in {}", r.post, r.room);
+        anyhow::bail!(none());
     };
     // A post with no id (written by hand) cannot be told apart from another: no ask, as in `due`.
     anyhow::ensure!(
@@ -377,11 +429,16 @@ pub fn report(
         let asked_in = found.3.posted_in.clone().unwrap_or_default();
         room::check_room(&asked_in)?;
         let at = room::posted_at(&found.1).unwrap_or(Timestamp::MIN);
+        // Whoever may not read the original is told neither where it was nor that it is one.
         found = find(&asked_in, at, &|_, m| m.id == of)?.with_context(|| {
-            format!(
-                "{} is a copy of {of}, which {asked_in} no longer holds",
-                r.post
-            )
+            if r.by.is_person() {
+                format!(
+                    "{} is a copy of {of}, which {asked_in} no longer holds",
+                    r.post
+                )
+            } else {
+                none()
+            }
         })?;
     }
     let (asked_in, file, rel, m) = found;
@@ -409,6 +466,12 @@ pub fn report(
         .into_iter()
         .find(|s| s.kind == REPORTED && s.ask == m.id && s.owes == owes);
     Ok(kept.map(|s| s.id).unwrap_or_default())
+}
+
+/// Whether `asker` may read `slip`: the person reads every one, anyone else the rows no stricter
+/// than itself, about a post it may read.
+pub fn may_read(sight: &Sight, asker: &Asker, slip: &Slip) -> bool {
+    asker.is_person() || (readable(slip.by.as_ref(), asker) && sight.sees(Path::new(&slip.rel)))
 }
 
 /// A slip as `brain slips --json` lists it.
@@ -643,7 +706,7 @@ mod tests {
             by: &Asker::Person,
         };
         let now = ts("2026-12-06T07:14:58Z");
-        report(&vault, &activity, now, "cli", &report_of).unwrap();
+        report(&vault, &activity, now, "cli", &report_of, &Sight::All).unwrap();
         room::LISTINGS.with(|n| n.set(0));
         assert_eq!(cases(&activity, &vault, data.path(), "").unwrap().len(), 1);
         assert_eq!(room::LISTINGS.with(|n| n.get()), 3);
