@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::Path;
 
+use brain_index::floors::Drift;
 use brain_index::{Asker, Index, Query, Scope};
 use brain_note::floor::{Caller, Tier};
 
@@ -302,6 +303,34 @@ fn a_folder_that_is_not_there_is_not_one_brain_cannot_read() {
     let floors = idx.floors_in_force();
     fs::rename(&away, f.vault.path()).unwrap();
     assert!(floors.unwrap().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn drift_names_a_place_brain_cannot_read_as_unreadable() {
+    let f = Fixture::new();
+    f.put("a/suppliers/price.md", "quokka price\n");
+    f.put(
+        "a/suppliers/.brain-floor.toml",
+        "id = \"f1\"\nmin_tier = \"owner\"\n",
+    );
+    f.put("b/open.md", "quokka open\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    accept(&idx, &f.vault(), "a/suppliers").unwrap();
+    assert_eq!(idx.floor_drift().unwrap(), []);
+    let unread = |folder: &str| (folder.to_string(), Drift::Unreadable);
+    for (folder, mode, want) in [
+        // Nothing is recorded there.
+        ("b", 0o000, vec![unread("b")]),
+        ("a/suppliers", 0o000, vec![unread("a/suppliers")]),
+        ("a/suppliers", 0o111, vec![unread("a/suppliers")]),
+        // What is recorded under it has not gone.
+        ("a", 0o000, vec![unread("a"), unread("a/suppliers")]),
+    ] {
+        let drift = locked(&f, folder, mode, || idx.floor_drift().unwrap());
+        assert_eq!(drift, want, "{folder} {mode:o}");
+    }
 }
 
 /// Whether a source file's string literals hold SQL that names the `notes` table: `names_notes_table`

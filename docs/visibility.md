@@ -74,6 +74,8 @@ From the next release. Sharing, above, decides what other people may be shown. A
 
 A file you write or edit by hand is not taken at its word, since an AI tool can write files too. A tighter floor holds once brain has read it. A looser one changes nothing until you run `brain floor accept <folder>`. Until brain has read a new or changed file, when it cannot make sense of one, when the file is a link, or when you have not accepted it, only you and a tool you connected as `owner` can read the folder. The same holds for a folder brain cannot read, floor file or not.
 
+A folder you delete or rename keeps its floor at the old path, and `brain status` says so. Once brain has read your notes again, `brain floor accept <folder>` with the old name forgets it after a typed yes. Names of notes deleted with the folder may then be shown again.
+
 ### What a tool is
 
 `brain connect` records what kind of account a tool runs on. `--tier` is `consumer` unless you say otherwise, `--provider` is the tool's own, and `--person` names whose account it is. Anything above `consumer`, another provider or a person is confirmed at your terminal. A tool above `consumer` also says where it keeps its sessions, with `--sessions <folder>` or `--sessions none`, and that folder needs a floor at least as high.
