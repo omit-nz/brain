@@ -7,8 +7,10 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
+pub(crate) use brain_note::SLIP_OF;
 use brain_note::{COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Vault, rel_key, text_of};
 use brain_platform::fs::{
     Lock, Privacy, create_dir_private, create_new, is_folder, is_link, write_atomic,
@@ -21,6 +23,7 @@ use sha2::{Digest, Sha256};
 
 use crate::asks;
 use crate::capture::slug;
+use crate::room_guard::Guard;
 use crate::slips;
 
 pub const DEFAULT_ROOM: &str = "squads";
@@ -36,7 +39,6 @@ pub const PAGE: usize = 50;
 /// For a copy: the room its original was posted in.
 pub(crate) const POSTED_IN: &str = "posted_in";
 pub(crate) const SESSION: &str = "session";
-pub(crate) const SLIP_OF: &str = "slip_of";
 pub(crate) const OWES: &str = "owes";
 
 /// What a post is for, so a watch can pass over the routine ones. A post with none, or one this
@@ -89,7 +91,7 @@ pub fn check_room(name: &str) -> anyhow::Result<()> {
 /// interlinear annotation marks it leaves out: the inside of a regex class.
 const UNSEEN_CLASS: &str = r"\p{Default_Ignorable_Code_Point}\x{fff9}-\x{fffb}";
 
-static UNSEEN: LazyLock<Regex> =
+pub(crate) static UNSEEN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("[{UNSEEN_CLASS}]")).expect("a fixed pattern"));
 
 /// Those no name may hold: all but the joiners and variation selectors, which some scripts need
@@ -156,6 +158,7 @@ fn first_line(text: &str) -> String {
 pub fn post(
     vault: &Vault,
     data: &Path,
+    guard: &Guard,
     room: &str,
     author: &str,
     me: &str,
@@ -222,13 +225,14 @@ pub fn post(
         }
     }
     let own: Vec<(&str, &str)> = kind.map(|k| (Kind::KEY, k.name())).into_iter().collect();
-    let mut posted = write(vault, room, author, now, text, title, &own)?;
+    let mut posted = write(vault, guard, room, author, now, text, title, &own)?;
     let id = posted.id.to_string();
     for home in homes {
         // A room someone removed stays removed.
         let made = if vault.root.join(folder(&home)).is_dir() {
             write(
                 vault,
+                guard,
                 &home,
                 author,
                 now,
@@ -305,9 +309,12 @@ fn open_askers(
 
 /// Writes one post file, named `<UTC time as YYYYMMDDTHHMMSSZ>-<slug of the title>.md`, then
 /// `-1`, `-2` and on, taking the first name no file holds, so two writers in one second never
-/// overwrite each other. `extra` adds frontmatter after the post's own keys.
+/// overwrite each other. `extra` adds frontmatter after the post's own keys. Every post brain
+/// makes is written here, so this is where `guard` is asked.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn write(
     vault: &Vault,
+    guard: &Guard,
     room: &str,
     author: &str,
     now: Timestamp,
@@ -360,6 +367,12 @@ pub(crate) fn write(
         "a post is at most 2 MiB"
     );
     let base = format!("{}-{}", now.strftime("%Y%m%dT%H%M%SZ"), slug(&title));
+    // All a caller chose that the post holds or is named by.
+    let said: Vec<&str> = [room, author, &title, text, &base]
+        .into_iter()
+        .chain(extra.iter().map(|(_, v)| *v))
+        .collect();
+    guard.check(room, &said)?;
     let dir = folder(room);
     for n in 0.. {
         let name = match n {
@@ -398,10 +411,18 @@ pub(crate) fn refuse_link(vault: &Vault, rel: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Room folders listed on this thread, so a test can count them.
+    pub(crate) static LISTINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The post file names in `room`, in posting order: plain `.md` files not starting with `.`, so
 /// a writer's temporary file is never read half written, and holding no control character, so
 /// each is one line of a seen set. A missing room holds none.
 fn post_names(vault: &Vault, room: &str) -> anyhow::Result<Vec<String>> {
+    #[cfg(test)]
+    LISTINGS.with(|n| n.set(n.get() + 1));
     refuse_link(vault, Path::new(ROOMS))?;
     let dir = folder(room);
     refuse_link(vault, &dir)?;
@@ -554,6 +575,29 @@ pub(crate) fn reader_file(room: &str, reader: &str, kind: &str) -> PathBuf {
 
 fn lock_file(room: &str, reader: &str) -> PathBuf {
     reader_file(room, reader, "lock")
+}
+
+/// How long one `room new` waits for another by the same reader to finish printing.
+const PRINT_WAIT: Duration = Duration::from_secs(5);
+
+/// Held by `room new` from its read to its mark, so two at once under one name show each post
+/// once. Nothing else takes it.
+pub(crate) fn printing(data: &Path, room: &str, reader: &str) -> anyhow::Result<Lock> {
+    check_room(room)?;
+    check_name(reader)?;
+    create_dir_private(data)?;
+    let at = data.join(reader_file(room, reader, "new"));
+    let deadline = Instant::now() + PRINT_WAIT;
+    loop {
+        if let Some(lock) = Lock::try_acquire(&at)? {
+            return Ok(lock);
+        }
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "another brain room new for {reader} in {room} is still printing; run it again"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Every post, for a reader that wants them all.
@@ -844,14 +888,19 @@ fn named(vault: &Vault) -> anyhow::Result<Vec<(String, PathBuf)>> {
 
 /// Every room, by name; a folder whose name is not a room name is not a room.
 pub fn list(vault: &Vault) -> anyhow::Result<Vec<RoomInfo>> {
-    let rooms = named(vault)?.into_iter().filter(|(_, at)| is_folder(at));
-    let info = |(name, _): (String, PathBuf)| {
+    let info = |name: String| {
         let posts = post_names(vault, &name)
             .map(|names| (names.len(), names.last().and_then(|n| time_of(n))))
             .map_err(|e| format!("{e:#}"));
         RoomInfo { name, posts }
     };
-    Ok(rooms.map(info).collect())
+    Ok(room_names(vault)?.into_iter().map(info).collect())
+}
+
+/// Every room's name, without listing what any room holds.
+pub fn room_names(vault: &Vault) -> anyhow::Result<Vec<String>> {
+    let rooms = named(vault)?.into_iter().filter(|(_, at)| is_folder(at));
+    Ok(rooms.map(|(name, _)| name).collect())
 }
 
 #[cfg(test)]
@@ -878,7 +927,17 @@ mod tests {
     }
 
     fn say_in(vault: &Vault, room: &str, time: &str, body: &str) {
-        write(vault, room, "ana", time.parse().unwrap(), body, None, &[]).unwrap();
+        write(
+            vault,
+            &Default::default(),
+            room,
+            "ana",
+            time.parse().unwrap(),
+            body,
+            None,
+            &[],
+        )
+        .unwrap();
     }
 
     /// A file under the rooms folder, written as another program would.
@@ -918,7 +977,17 @@ mod tests {
         say_in(&vault, "kiln", EIGHT, "For bo: yes, ship it.");
         let at = EIGHT.parse().unwrap();
         let of = [(COPY_OF, "an id"), (POSTED_IN, "kiln")];
-        write(&vault, "bo", "ana", at, "For bo: yes, ship it.", None, &of).unwrap();
+        write(
+            &vault,
+            &Default::default(),
+            "bo",
+            "ana",
+            at,
+            "For bo: yes, ship it.",
+            None,
+            &of,
+        )
+        .unwrap();
         let all = all_posts(&vault).unwrap();
         assert_eq!(bodies(&all), [said("kiln", EIGHT, "For bo: yes, ship it.")]);
         assert_eq!(all.unreadable, 0);
@@ -931,6 +1000,7 @@ mod tests {
         let of = [(SLIP_OF, "an id"), (OWES, "bo")];
         write(
             &vault,
+            &Default::default(),
             "kiln",
             "brain",
             at,
@@ -965,7 +1035,17 @@ mod tests {
     const AT: &str = "2026-11-26T08:00:00Z";
 
     fn say(vault: &Vault, author: &str, text: &str) {
-        write(vault, "r", author, AT.parse().unwrap(), text, None, &[]).unwrap();
+        write(
+            vault,
+            &Default::default(),
+            "r",
+            author,
+            AT.parse().unwrap(),
+            text,
+            None,
+            &[],
+        )
+        .unwrap();
     }
 
     /// The authors of what one `new` shows `reader`, and how many more wait.
