@@ -52,6 +52,14 @@ ChatGPT runs on OpenAI's servers, so it reaches brain through OpenAI's [Secure M
 
    Keep the last line and the brackets: they put that page on a file only your user can connect to. Without it the page sits on port 8080, where any program or user on the computer can read it and change the log level.
 
+   On Windows, in PowerShell, one script does this step: it asks for the key without showing it, saves it in a file only you can read, and starts the tunnel. Give it your tunnel id, and after that the path to `tunnel-client.exe` if it is not on your PATH:
+
+   ```powershell
+   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/omit-nz/brain/main/scripts/chatgpt-tunnel.ps1))) tunnel_...
+   ```
+
+   Run the same line to start it again; it uses the saved key. On Windows the status page is on a port picked at each start, which other users of the same computer can still find. The script has been tested against a stand-in for `tunnel-client`, not against OpenAI's.
+
 4. In ChatGPT, under Plugins, add a custom MCP server. Choose Tunnel, pick yours, set authentication to none, and leave it unpublished.
 5. Under Settings, Personalization, Custom instructions, add this below anything already there:
 
