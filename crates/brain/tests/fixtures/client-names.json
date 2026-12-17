@@ -1,0 +1,27 @@
+{
+  "names": ["Acme Widgets", "Zorblat", "Caf\u00e9 Qu\u00f6ll", "globex-nine"],
+  "match": [
+    "\ufeffAcme Widgets",
+    "for acme widgets today",
+    "ACME-WIDGETS",
+    "acme_widgets.md",
+    "the acmewidgets job",
+    "acme   widgets",
+    "(zorblat)",
+    "Zorblat's order",
+    "cafe\u0301 quo\u0308ll called",
+    "CAF\u00c9 QU\u00d6LL",
+    "globex nine",
+    "globexnine"
+  ],
+  "miss": [
+    "acme",
+    "widgets acme",
+    "zorblats",
+    "1zorblat",
+    "megazorblat",
+    "acmewidgetsco",
+    "cafe quoll",
+    "globex ten"
+  ]
+}

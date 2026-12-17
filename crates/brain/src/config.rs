@@ -9,6 +9,7 @@ use brain_platform::fs::{Lock, Privacy, write_atomic};
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
+use crate::room_guard::Guard;
 use crate::setup::resolved;
 
 /// Days from a note's creation, or a person's "still true", to its next review, unless set.
@@ -50,6 +51,9 @@ pub struct Config {
     pub hours: HoursConfig,
     #[serde(default, skip_serializing_if = "RerankConfig::is_default")]
     pub rerank: RerankConfig,
+    /// Read from its own file beside this one, never written by brain.
+    #[serde(skip)]
+    pub guard: Guard,
 }
 
 /// Where the cross-encoder runs: `auto` moves it onto the Mac's GPU when it can, `cpu` keeps it on
@@ -316,6 +320,7 @@ impl Config {
             rooms: RoomsConfig::default(),
             hours: HoursConfig::default(),
             rerank: RerankConfig::default(),
+            guard: Guard::default(),
         }
     }
 
@@ -357,7 +362,13 @@ impl Config {
         let slips = slips.map(|r| {
             format!("[rooms] unread_asks = \"{r}\" is no room name; brain posts no unread ask until it is one")
         });
-        days.into_iter().chain(folders).chain(slips).collect()
+        let guard = self.guard.broken();
+        let guard = guard.map(|why| format!("brain posts in no room: {why}"));
+        days.into_iter()
+            .chain(folders)
+            .chain(slips)
+            .chain(guard)
+            .collect()
     }
 
     /// The config, or `None` when there is none yet; one that cannot be read is an error.
@@ -368,9 +379,10 @@ impl Config {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
-        toml::from_str(&text)
-            .map(Some)
-            .with_context(|| format!("reading {}", path.display()))
+        let mut config: Config =
+            toml::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
+        config.guard = Guard::load(&dirs.config);
+        Ok(Some(config))
     }
 
     pub fn load(dirs: &Dirs) -> anyhow::Result<Config> {
