@@ -72,10 +72,11 @@ fn brain_scores_each_pair_as_ll_core_does() {
     }
 }
 
-/// The runtime is found as ll-core finds it: with none named, ll-core's own pinned copy is looked
-/// for, and a file that is not that copy is refused, never loaded.
+/// With no runtime named there is no reranker, and none is looked for or downloaded: ll-core's
+/// own search for one fetches it from GitHub, with no time limit. `LL_ORT_DIR` holds files that
+/// search would refuse by hash, so a brain that asked it says so and reaches no network.
 #[test]
-fn the_runtime_is_found_as_ll_core_finds_it() {
+fn with_no_runtime_named_none_is_looked_for_or_downloaded() {
     let named = std::env::var_os("ORT_DYLIB_PATH").expect("set ORT_DYLIB_PATH; CI does");
     let dir = tempfile::tempdir().unwrap();
     // Its name on macOS, Linux and Windows.
@@ -92,7 +93,7 @@ fn the_runtime_is_found_as_ll_core_finds_it() {
         std::env::set_var("LL_ORT_DIR", dir.path());
     }
     let err = format!("{:#}", rerank::local().err().unwrap());
-    assert!(err.contains("SHA-256"), "{err}");
+    assert!(err.contains("ORT_DYLIB_PATH is not set"), "{err}");
     // A failed load is not kept: with the runtime back, the next call loads.
     // SAFETY: as above, no other thread of this test reads the env now.
     unsafe { std::env::set_var("ORT_DYLIB_PATH", named) };
