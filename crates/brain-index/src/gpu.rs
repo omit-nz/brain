@@ -175,7 +175,10 @@ impl EmbeddingProvider for SwappableEmbedder {
         };
         if let Ok(vectors) = gpu.embed_batch(texts)
             && vectors.len() == texts.len()
-            && vectors.iter().flatten().all(|x| x.is_finite())
+            && vectors.iter().all(|v| {
+                let norm: f32 = v.iter().map(|x| x * x).sum();
+                v.len() == self.cpu.config().dim && norm.is_finite() && norm > 0.0
+            })
         {
             return Ok(vectors);
         }
@@ -226,14 +229,17 @@ pub fn upgrade_embedder(
     let next = panic::catch_unwind(AssertUnwindSafe(|| {
         let (next, backend) = load()?;
         let texts = warm_texts();
-        let (ours, theirs) = (slot.cpu.embed_batch(&texts)?, next.embed_batch(&texts)?);
-        ensure!(
-            ours.len() == theirs.len()
-                && ours.iter().zip(&theirs).all(|(ours, theirs)| {
-                    ours.len() == theirs.len() && cosine(ours, theirs) >= SAME_VECTOR
-                }),
-            "{backend} does not make the vectors the CPU makes"
-        );
+        // All in one run, as notes are embedded, and one alone, as a search's query is.
+        for run in [&texts[..], &texts[texts.len() - 1..]] {
+            let (ours, theirs) = (slot.cpu.embed_batch(run)?, next.embed_batch(run)?);
+            ensure!(
+                ours.len() == theirs.len()
+                    && ours.iter().zip(&theirs).all(|(ours, theirs)| {
+                        ours.len() == theirs.len() && cosine(ours, theirs) >= SAME_VECTOR
+                    }),
+                "{backend} does not make the vectors the CPU makes"
+            );
+        }
         Ok((next, backend))
     }))
     .map_err(|_| anyhow!("loading panicked"))??;
@@ -301,6 +307,8 @@ mod embedder_tests {
             None,
             Some(&[f32::NAN, 0.0][..]),
             Some(&[f32::INFINITY, 0.0][..]),
+            Some(&[0.0, 0.0][..]),
+            Some(&[1.0][..]),
         ] {
             let (cpu, gpu) = (says(Some(&[1.0, 0.0])), says(bad));
             let slot = with_gpu(&cpu, &gpu);
@@ -309,6 +317,45 @@ mod embedder_tests {
             ask(&slot).unwrap();
             assert_eq!(gpu.calls.load(Ordering::SeqCst), 1, "{bad:?}");
         }
+    }
+
+    /// Answers as `Says` does, one vector short, or with another vector for a text on its own.
+    struct Odd(Arc<Says>, fn(&mut Vec<Vec<f32>>));
+
+    impl EmbeddingProvider for Odd {
+        fn embed_batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
+            let mut vectors = self.0.embed_batch(texts)?;
+            (self.1)(&mut vectors);
+            Ok(vectors)
+        }
+
+        fn config(&self) -> &ModelConfig {
+            self.0.config()
+        }
+    }
+
+    #[test]
+    fn a_reply_a_vector_short_is_the_cpus_to_answer() {
+        let slot = SwappableEmbedder::new(says(Some(&[1.0, 0.0])));
+        let short = Odd(says(Some(&[0.0, 1.0])), |v| {
+            v.pop();
+        });
+        *slot.gpu.write().unwrap() = Some((Arc::new(short), "gpu"));
+        assert_eq!(ask(&slot).unwrap(), [[1.0, 0.0], [1.0, 0.0]]);
+        assert_eq!(slot.backend(), "cpu");
+    }
+
+    #[test]
+    fn an_embedder_wrong_only_for_a_text_on_its_own_is_not_swapped_in() {
+        // A search query is one short text, a shape of its own to a GPU.
+        let slot = SwappableEmbedder::new(says(Some(&[1.0, 0.0])));
+        let odd = Odd(says(Some(&[1.0, 0.0])), |v| {
+            if v.len() == 1 {
+                v[0] = vec![0.0, 1.0];
+            }
+        });
+        assert!(upgrade_embedder(&slot, || Ok((Arc::new(odd), "gpu"))).is_err());
+        assert_eq!(slot.backend(), "cpu");
     }
 
     #[test]
