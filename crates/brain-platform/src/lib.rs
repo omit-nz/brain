@@ -12,6 +12,15 @@ pub mod process;
 pub mod screen;
 pub mod service;
 
+/// A string the OS takes and Unicode does not, for tests of what brain does with one.
+#[doc(hidden)]
+pub fn not_unicode() -> std::ffi::OsString {
+    #[cfg(unix)]
+    return std::os::unix::ffi::OsStringExt::from_vec(vec![0xff]);
+    #[cfg(windows)]
+    return std::os::windows::ffi::OsStringExt::from_wide(&[0xd800]);
+}
+
 /// A way ONNX Runtime reaches a computer's GPU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gpu {

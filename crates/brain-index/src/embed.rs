@@ -651,11 +651,7 @@ mod directml_tests {
 
     #[test]
     fn a_runtime_path_ort_would_read_as_unset_is_refused() {
-        // A lone surrogate on Windows and invalid UTF-8 on Unix, so it is not Unicode on either.
-        // SAFETY: these bytes are valid OsString encoding on both.
-        let ort =
-            unsafe { std::ffi::OsString::from_encoded_bytes_unchecked(vec![0xed, 0xa0, 0x80]) };
-        let refused = super::runtime_at(ort.into()).unwrap_err();
+        let refused = super::runtime_at(brain_platform::not_unicode().into()).unwrap_err();
         assert!(
             format!("{refused:#}").contains("not Unicode"),
             "{refused:#}"
