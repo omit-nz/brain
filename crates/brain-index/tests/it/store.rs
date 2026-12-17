@@ -4003,6 +4003,15 @@ fn the_due_indexes_leave_the_stores_schema_for_a_release_that_has_it_as_it_was()
 
 const IDLE: i64 = 24 * 3600;
 
+/// A read pass with the token `hash`: whether it is good, and a day more from `now` once it is.
+fn touch_watch_token(store: &Store, hash: &str, now: i64) -> bool {
+    let good = store.watch_token(hash, now).unwrap().is_some();
+    if good {
+        store.slide_watch_token(hash, now, IDLE).unwrap();
+    }
+    good
+}
+
 /// A store made the way setup makes one: the vault pass is what makes it.
 fn made_store(f: &Fixture) -> Store {
     f.put("a.md", "a note\n");
@@ -4017,10 +4026,7 @@ fn a_watch_token_names_its_caller_room_and_reader_until_it_is_idle_a_day() {
     store
         .add_watch_token("h1", Some("c1"), "matter-x", "ana", 1_000, IDLE)
         .unwrap();
-    let row = store
-        .touch_watch_token("h1", 1_000 + IDLE - 1, IDLE)
-        .unwrap()
-        .unwrap();
+    let row = store.watch_token("h1", 1_000 + IDLE - 1).unwrap().unwrap();
     assert_eq!(
         (
             row.caller.as_deref(),
@@ -4029,32 +4035,28 @@ fn a_watch_token_names_its_caller_room_and_reader_until_it_is_idle_a_day() {
         ),
         (Some("c1"), "matter-x", "ana")
     );
+    // A look slid nothing: a day and more from the join it is gone, and a read before that is
+    // what keeps it.
+    assert!(touch_watch_token(&store, "h1", 1_000 + IDLE - 1));
     // Reading slid it: a day on from the read, not from the join.
-    assert!(
-        store
-            .touch_watch_token("h1", 1_000 + 2 * IDLE - 2, IDLE)
-            .unwrap()
-            .is_some()
-    );
+    assert!(touch_watch_token(&store, "h1", 1_000 + 2 * IDLE - 2));
     // A day with no read, and it is gone, for this read and every later one.
-    assert!(
-        store
-            .touch_watch_token("h1", 1_000 + 3 * IDLE, IDLE)
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        store
-            .touch_watch_token("h1", 1_000 + 2 * IDLE - 2, IDLE)
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        store
-            .touch_watch_token("nothing", 1_000, IDLE)
-            .unwrap()
-            .is_none()
-    );
+    assert!(!touch_watch_token(&store, "h1", 1_000 + 3 * IDLE));
+    assert!(!touch_watch_token(&store, "h1", 1_000 + 2 * IDLE - 2));
+    assert!(!touch_watch_token(&store, "nothing", 1_000));
+}
+
+#[test]
+fn a_look_at_a_watch_token_slides_nothing() {
+    let f = Fixture::new();
+    let store = made_store(&f);
+    store
+        .add_watch_token("h1", Some("c1"), "matter-x", "ana", 1_000, IDLE)
+        .unwrap();
+    // Looked at near the end of its day and again past it: the look at the end did not start the
+    // day again.
+    assert!(store.watch_token("h1", 1_000 + IDLE - 1).unwrap().is_some());
+    assert!(store.watch_token("h1", 1_000 + IDLE).unwrap().is_none());
 }
 
 #[test]
@@ -4092,7 +4094,7 @@ fn a_caller_deletes_only_its_own_tokens_and_none_matches_only_none() {
             .unwrap(),
         1
     );
-    let alive = |hash: &str| store.touch_watch_token(hash, 1, IDLE).unwrap().is_some();
+    let alive = |hash: &str| touch_watch_token(&store, hash, 1);
     assert!(alive("h-c2") && alive("h-other") && alive("h-room"));
     assert!(!alive("h-c1") && !alive("h-none"));
 }

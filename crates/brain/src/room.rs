@@ -136,11 +136,18 @@ pub(crate) struct Place {
 }
 
 impl Place {
-    pub(crate) fn real(name: &str) -> Place {
+    /// The real room, whatever the caller. Only the resolver and the person's own scan of every
+    /// room build one; a test makes one with `real`.
+    fn open(name: &str) -> Place {
         Place {
             name: name.to_string(),
             held: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn real(name: &str) -> Place {
+        Place::open(name)
     }
 
     pub(crate) fn name(&self) -> &str {
@@ -254,7 +261,7 @@ impl<'a> Rooms<'a> {
     /// The floor of the room `name`, where it is: the open floor for the person before any index
     /// has recorded one.
     pub(crate) fn floor(&self, name: &str) -> anyhow::Result<Floor> {
-        let rel = rel_key(&Place::real(name).dir());
+        let rel = rel_key(&Place::open(name).dir());
         match self.floors() {
             Ok(floors) => Ok(floor_among(floors, &rel)),
             Err(_) if self.asker.is_person() => Ok(Floor::open()),
@@ -267,7 +274,7 @@ impl<'a> Rooms<'a> {
     pub(crate) fn place(&self, name: &str) -> anyhow::Result<Place> {
         check_room(name)?;
         if self.asker.is_person() || self.asker.meets(&self.floor(name)?) {
-            return Ok(Place::real(name));
+            return Ok(Place::open(name));
         }
         Ok(Place {
             name: name.to_string(),
@@ -533,7 +540,6 @@ fn open_askers(
             && !askers.iter().any(|(a, _)| *a == asker)
             && asks::addressees(ask, me).contains(&author)
             && let Ok(home) = rooms.place(&home)
-            && home.refuse_links(rooms.vault).is_ok()
             && is_folder(&rooms.vault.root.join(home.dir()))
         {
             askers.push((asker, home));
@@ -1046,7 +1052,7 @@ pub fn all_posts(vault: &Vault) -> anyhow::Result<AllPosts> {
         if !is_folder(&at) {
             continue;
         }
-        let room = Place::real(&room);
+        let room = Place::open(&room);
         for file in post_names(vault, &room)? {
             match (posted_at(&file), read_post(vault, &room, &file)) {
                 // A copy is its original again, as search leaves it out, and a slip quotes one.

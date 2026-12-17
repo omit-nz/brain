@@ -304,9 +304,9 @@ fn both(first: Option<After>, then: Option<After>) -> Option<After> {
     }
 }
 
-/// The lines of what `id` follows that are new and `caller` joined, read as `asker`, and what
-/// marks them seen once they are said. A follow written under another caller's id is not this
-/// hook's to say.
+/// The lines of what `id` follows that are new and `caller` joined (or none did), read as
+/// `asker`, and what marks them seen once they are said. A follow written under another caller's
+/// id is not this hook's to say.
 fn rooms_for(
     dirs: &Dirs,
     config: &Config,
@@ -316,7 +316,7 @@ fn rooms_for(
 ) -> anyhow::Result<(Vec<String>, Option<After>)> {
     let follows: Vec<_> = push::read(&dirs.data, id)
         .into_iter()
-        .filter(|f| f.is_of(caller))
+        .filter(|f| f.heard_by(caller))
         .collect();
     if follows.is_empty() {
         return Ok((Vec::new(), None));

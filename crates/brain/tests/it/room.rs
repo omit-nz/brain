@@ -1152,7 +1152,8 @@ fn an_asker_with_no_room_folder_is_skipped_and_the_post_still_lands() {
         &["post", "--room", "lane-bo", "--as", "ana", TIMED_ASK],
     );
     let out = bo_posts(&h, ANSWERED, "HAPPY");
-    assert!(!out.contains("copied"), "{out}");
+    // Not an open asker at all, so the answer neither copies nor reports a copy it could not make.
+    assert!(!out.contains("lane-ana"), "{out}");
     assert!(in_room(&h, "lane-ana").is_empty());
 }
 

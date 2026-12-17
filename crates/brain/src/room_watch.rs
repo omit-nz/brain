@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use brain_index::Asker;
 use brain_note::Vault;
 use brain_platform::clock::Clock;
-use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
+use brain_platform::fs::{Privacy, create_dir_private, create_new, write_atomic};
 use notify::{EventKindMask, RecursiveMode, Watcher};
 
 use crate::daemon::test_ms;
@@ -601,7 +601,11 @@ pub(crate) fn hear(
                     Ok(p)
                 });
                 match place {
-                    Ok(p) => Some(p),
+                    Ok(p) => {
+                        // Placed again, so a later failure is said again.
+                        said.remove(&(f.room.clone(), f.reader.clone(), "bad"));
+                        Some(p)
+                    }
                     // A room that cannot be placed is not read this wake, and is placed again at
                     // the next.
                     Err(e) => {
@@ -650,18 +654,19 @@ pub(crate) fn hear(
             let marked = room::reader_file(&place.key(), &f.reader, "watch");
             // A follow reached elsewhere than it was takes its mark where it reads now, since the
             // mark it wrote is for a room it no longer reaches.
-            if let Some(mark) = &f.mark
-                && reached
-                    .insert(key.clone(), place.key())
-                    .is_some_and(|was| was != place.key())
-            {
-                let claimed = write_atomic(data, &marked, mark.as_bytes(), Privacy::Private);
-                if claimed.is_ok() {
-                    let _ = writeln!(
-                        io::stderr(),
-                        "{} is not open to this reader any more; hearing what it holds now",
-                        f.room
-                    );
+            if let Some(mark) = &f.mark {
+                match reached.insert(key.clone(), place.key()) {
+                    Some(was) if was != place.key() => {
+                        if write_atomic(data, &marked, mark.as_bytes(), Privacy::Private).is_ok() {
+                            said_held_out(&f.room);
+                        }
+                    }
+                    // A first read: the join may have marked the room as it was before a floor
+                    // rose.
+                    None => {
+                        claim_shadow(data, place, &f.reader, mark);
+                    }
+                    Some(_) => {}
                 }
             }
             let ours = || {
@@ -971,6 +976,27 @@ pub(crate) struct Heard {
     asked: Vec<((String, String), jiff::Timestamp)>,
 }
 
+/// What a follow says when a floor has moved it out of the room it joined.
+fn said_held_out(room: &str) {
+    let _ = writeln!(
+        io::stderr(),
+        "{room} is not open to this reader any more; hearing what it holds now"
+    );
+}
+
+/// Takes the watch mark of a shadow no watch has marked, for a follow that a floor made stricter
+/// since its join moved there: the join marked the room as it was. A mark already there is
+/// another watch's, and stays. Whether it was taken.
+fn claim_shadow(data: &Path, place: &Place, reader: &str, holder: &str) -> bool {
+    let at = room::reader_file(&place.key(), reader, "watch");
+    let claimed =
+        place.is_held() && create_new(data, &at, holder.as_bytes(), Privacy::Private).is_ok();
+    if claimed {
+        said_held_out(place.name());
+    }
+    claimed
+}
+
 /// The new posts of the rooms `follows` names that `holder` still holds, as the lines a watch
 /// would print, and the marks to make once they are out. Never more than `max_bytes` of lines
 /// (the first is said however long): a post left out stays unseen for the next hook. A reader's
@@ -998,7 +1024,8 @@ pub(crate) fn poll_follows(
             continue;
         };
         let ours = fs::read(data.join(room::reader_file(&place.key(), reader, "watch"))).ok();
-        if ours.as_deref() != Some(holder.as_bytes()) {
+        if ours.as_deref() != Some(holder.as_bytes()) && !claim_shadow(data, &place, reader, holder)
+        {
             continue;
         }
         let stamp = fs::metadata(data.join(room::reader_file(&place.key(), reader, "read")))

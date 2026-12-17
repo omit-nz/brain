@@ -58,14 +58,15 @@ pub fn asker(
     reader: &str,
     now: Timestamp,
 ) -> anyhow::Result<Asker> {
-    let held = Store::open(data)?.touch_watch_token(&hash(token), now.as_second(), IDLE)?;
-    let Some(held) = held else {
+    let (store, hash) = (Store::open(data)?, hash(token));
+    let Some(held) = store.watch_token(&hash, now.as_second())? else {
         anyhow::bail!("this watch's follow token is unknown or has expired; join the room again");
     };
     anyhow::ensure!(
         rooms == [held.room.as_str()] && reader == held.reader,
         "this follow token is not for that room and reader"
     );
+    store.slide_watch_token(&hash, now.as_second(), IDLE)?;
     let Some(id) = held.caller else {
         return Ok(Asker::Unknown);
     };

@@ -511,7 +511,8 @@ fn a_grep_finds_no_room_path_built_outside_the_resolver() {
                 || line.contains("room::HELD")
                 || line.contains("\".held")
                 || line.contains("join(\"rooms\")")
-                || line.contains("Path::new(\"rooms\")");
+                || line.contains("Path::new(\"rooms\")")
+                || line.contains("Place::real(");
             // The watch of the whole rooms folder and the key a watch event names are the two
             // places that look at where rooms are without choosing a room's path.
             let allowed = name == "room_watch.rs" && line.contains("room::HELD");
@@ -560,13 +561,58 @@ fn hold(h: &Home, key: &str, reader: &str, holder: &str) {
     fs::write(at, format!("session:{holder}")).unwrap();
 }
 
-/// What `session` follows, as its MCP server writes it for `caller`.
-fn follow(h: &Home, session: &str, reader: &str, caller: &str) {
+/// What `session` follows, each as a caller, a room and the name it is read under: as its MCP
+/// server writes it for the caller, or as the release before a follow named a caller wrote it,
+/// for none.
+fn follows_by(h: &Home, session: &str, all: &[(Option<&str>, &str, &str)]) {
     let dir = h.home.path().join("data/push");
     fs::create_dir_all(&dir).unwrap();
-    let all =
-        json!([{"kind": "room", "room": FLOORED, "as": reader, "named": false, "caller": caller}]);
-    fs::write(dir.join(format!("{session}.json")), all.to_string()).unwrap();
+    let all: Vec<_> = all
+        .iter()
+        .map(|(caller, room, reader)| {
+            let mut f = json!({"kind": "room", "room": room, "as": reader, "named": false});
+            if let Some(caller) = caller {
+                f["caller"] = json!(caller);
+            }
+            f
+        })
+        .collect();
+    fs::write(dir.join(format!("{session}.json")), json!(all).to_string()).unwrap();
+}
+
+/// What `session` follows for one caller: each a room and the name it is read under.
+fn follows(h: &Home, session: &str, caller: Option<&str>, rooms: &[(&str, &str)]) {
+    let all: Vec<_> = rooms.iter().map(|(r, n)| (caller, *r, *n)).collect();
+    follows_by(h, session, &all);
+}
+
+/// `session` follows the floored room under `reader`, as its MCP server writes it for `caller`.
+fn follow(h: &Home, session: &str, reader: &str, caller: &str) {
+    follows(h, session, Some(caller), &[(FLOORED, reader)]);
+}
+
+/// What an Antigravity `prompt` hook did for `conversation`, as the tool `caller` runs it.
+fn agy_prompt_run(h: &Home, caller: &str, conversation: &str) -> Output {
+    let out = h
+        .brain()
+        .args([
+            "hook",
+            "--door",
+            "antigravity",
+            "--caller",
+            caller,
+            "prompt",
+        ])
+        .write_stdin(super::hook::step(conversation, 1))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    out
+}
+
+/// The lines an Antigravity `prompt` hook says for `conversation`.
+fn agy_prompt(h: &Home, caller: &str, conversation: &str) -> String {
+    String::from_utf8_lossy(&agy_prompt_run(h, caller, conversation).stdout).into_owned()
 }
 
 #[test]
@@ -621,7 +667,7 @@ fn a_listener_hears_a_floored_room_only_as_the_caller_that_joined() {
         line.contains("First shadow line.") && !line.contains("Fresh words"),
         "{line}"
     );
-    assert!(heard_low.next(Duration::from_secs(2)).is_none());
+    // The next line the shadow's listener hears is its own caller's, never the person's.
     low.text(
         "room_post",
         json!({"room": FLOORED, "as": "pat", "text": "Second shadow line."}),
@@ -630,12 +676,27 @@ fn a_listener_hears_a_floored_room_only_as_the_caller_that_joined() {
         .next(Duration::from_secs(20))
         .expect("its own shadow, as it is posted");
     assert!(line.contains("Second shadow line."), "{line}");
-    assert!(heard_com.next(Duration::from_secs(2)).is_none());
+    // The commercial listener is still reading: it hears the person again, and no shadow line
+    // before it.
+    h.run(&[
+        "room",
+        "post",
+        "Closing words.",
+        "--room",
+        FLOORED,
+        "--as",
+        "riley-lane",
+    ]);
+    let lines = listener_until(&heard_com, "Closing words.", 20)
+        .expect("the commercial listener went on reading");
+    assert!(
+        lines.iter().all(|l| !l.contains("shadow line")),
+        "{lines:?}"
+    );
 }
 
 #[test]
 fn an_antigravity_hook_reads_a_followed_floored_room_only_as_the_caller_that_joined() {
-    use super::hook::step;
     let h = matter();
     let (low_id, mut low) = consumer(&h);
     let com_id = seat(&h, "commercial", config_folder("room-com-hook").path());
@@ -659,23 +720,7 @@ fn an_antigravity_hook_reads_a_followed_floored_room_only_as_the_caller_that_joi
         "--as",
         "riley-lane",
     ]);
-    let hook = |caller: &str, conversation: &str| -> String {
-        let out = h
-            .brain()
-            .args([
-                "hook",
-                "--door",
-                "antigravity",
-                "--caller",
-                caller,
-                "prompt",
-            ])
-            .write_stdin(step(conversation, 1))
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(0), "{out:?}");
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    };
+    let hook = |caller: &str, conversation: &str| agy_prompt(&h, caller, conversation);
     let com = hook(&com_id, "conv-com");
     assert!(com.contains("Fresh words for the matter."), "{com}");
     // The caller below the floor is given its own room, as it would a new one.
@@ -804,13 +849,71 @@ fn an_answer_is_not_copied_into_an_askers_room_that_is_a_link() {
         "room_post",
         json!({"room": "lane-ana", "as": "ana", "text": "Yes, I will take it."}),
     );
-    assert!(!told.contains("Copied"), "{told}");
+    // Not an open asker, so nothing is copied and no failed copy is reported.
+    assert!(!told.contains("lane-bo"), "{told}");
     assert_eq!(
         files(&away).iter().filter(|f| f.ends_with(".md")).count(),
         1,
         "{:?}",
         files(&away)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_room_that_fails_recovers_and_fails_again_is_said_each_time_it_fails() {
+    let h = matter();
+    h.run(&[
+        "room",
+        "post",
+        "Opening line.",
+        "--room",
+        NEW,
+        "--as",
+        "riley-lane",
+    ]);
+    let watch = Watching::start(&h, &watch_args(NEW, "ana", &["--peek"]));
+    let (room, away) = (rooms_dir(&h).join(NEW), h.vault.path().join("elsewhere"));
+    let said_times = |w: &Watching| w.said().matches("not hearing matter-new").count();
+    let until = |w: &Watching, n: usize| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while said_times(w) < n {
+            assert!(
+                std::time::Instant::now() < end,
+                "said {} of {n}: {}",
+                said_times(w),
+                w.said()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    // The room becomes a link, and is said not to be heard.
+    fs::rename(&room, &away).unwrap();
+    std::os::unix::fs::symlink(&away, &room).unwrap();
+    fs::write(away.join("kick-1"), "").unwrap();
+    until(&watch, 1);
+    // It is a room again, and heard.
+    fs::remove_file(&room).unwrap();
+    fs::rename(&away, &room).unwrap();
+    h.run(&[
+        "room",
+        "post",
+        "Back again.",
+        "--room",
+        NEW,
+        "--as",
+        "riley-lane",
+    ]);
+    assert!(
+        watch.heard_until("Back again.", 20).is_some(),
+        "{}",
+        watch.said()
+    );
+    // And fails again: said again.
+    fs::rename(&room, &away).unwrap();
+    std::os::unix::fs::symlink(&away, &room).unwrap();
+    fs::write(away.join("kick-2"), "").unwrap();
+    until(&watch, 2);
 }
 
 #[cfg(unix)]
@@ -916,10 +1019,153 @@ fn a_running_watch_hears_a_post_in_its_shadow_by_the_event_and_not_by_the_reread
 }
 
 #[test]
-fn a_follow_one_caller_joined_is_not_heard_by_a_listener_or_hook_of_another() {
-    use super::hook::step;
+fn a_follow_written_before_the_upgrade_is_read_through_the_asker_of_the_listener_and_hook_that_hears_it()
+ {
     use super::listen::Listener;
     use std::time::Duration;
+    let h = matter();
+    let (low_id, mut low) = consumer(&h);
+    let com_id = seat(&h, "commercial", config_folder("room-com-old").path());
+    low.text(
+        "room_post",
+        json!({"room": FLOORED, "as": "pat", "text": "First shadow line."}),
+    );
+    let shadow = shadow_key(&h, FLOORED);
+    // The release before wrote a follow with no caller: both sessions' follows are of that kind.
+    for (reader, session) in [("ana-low", "s-low"), ("ana-com", "s-com")] {
+        follows(&h, session, None, &[(FLOORED, reader)]);
+        hold(&h, FLOORED, reader, session);
+        hold(&h, &shadow, reader, session);
+    }
+    h.run(&[
+        "room",
+        "post",
+        "Fresh words for the matter.",
+        "--room",
+        FLOORED,
+        "--as",
+        "riley-lane",
+    ]);
+    // A hook hears it through its own asker: the room as the person left it for a seat that
+    // meets the floor, the seat's shadow for one that does not.
+    for (reader, conv) in [("hook-com", "conv-com"), ("hook-low", "conv-low")] {
+        follows(&h, conv, None, &[(FLOORED, reader)]);
+        hold(&h, FLOORED, reader, conv);
+        hold(&h, &shadow, reader, conv);
+    }
+    let com = agy_prompt(&h, &com_id, "conv-com");
+    assert!(com.contains("Fresh words for the matter."), "{com}");
+    let low_said = agy_prompt(&h, &low_id, "conv-low");
+    assert!(
+        low_said.contains("First shadow line.") && !low_said.contains("Fresh words"),
+        "{low_said}"
+    );
+    let com_ear = Listener::start_as(&h, "s-com", &com_id);
+    let low_ear = Listener::start_as(&h, "s-low", &low_id);
+    let mut heard = Vec::new();
+    while !heard.iter().any(|l: &String| l.contains("Fresh words")) {
+        heard.push(
+            com_ear
+                .next(Duration::from_secs(20))
+                .expect("the commercial listener hears its pre-upgrade follow"),
+        );
+    }
+    let line = low_ear
+        .next(Duration::from_secs(20))
+        .expect("the shadow's first line");
+    assert!(
+        line.contains("First shadow line.") && !line.contains("Fresh words"),
+        "{line}"
+    );
+    low.text(
+        "room_post",
+        json!({"room": FLOORED, "as": "pat", "text": "Second shadow line."}),
+    );
+    let line = low_ear
+        .next(Duration::from_secs(20))
+        .expect("its own shadow, as it is posted");
+    assert!(
+        line.contains("Second shadow line.") && !line.contains(MATTER),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_follow_whose_floor_tightened_between_the_join_and_the_start_hears_the_shadow_and_says_so() {
+    use super::listen::Listener;
+    let h = matter();
+    let (com_id, mut com) = commercial(&h);
+    // The join marked the room as it was then, and the floor has risen since.
+    follows(&h, "s-com", Some(&com_id), &[(FLOORED, "ana")]);
+    follows(&h, "conv-com", Some(&com_id), &[(FLOORED, "hook")]);
+    hold(&h, FLOORED, "ana", "s-com");
+    hold(&h, FLOORED, "hook", "conv-com");
+    floor_room_at(&h, FLOORED, "owner");
+    com.text(
+        "room_post",
+        json!({"room": FLOORED, "as": "pat", "text": "Own shadow line."}),
+    );
+    let out = agy_prompt_run(&h, &com_id, "conv-com");
+    let (said, err) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        said.contains("Own shadow line.") && !said.contains(MATTER),
+        "{said}"
+    );
+    assert!(err.contains("is not open to this reader any more"), "{err}");
+    let ear = Listener::start_as(&h, "s-com", &com_id);
+    assert!(
+        ear.said().contains("is not open to this reader any more"),
+        "{}",
+        ear.said()
+    );
+    assert!(!ear.said().contains("took over"), "{}", ear.said());
+    let lines = listener_until(&ear, "Own shadow line.", 20).expect("the shadow, heard");
+    assert!(lines.iter().all(|l| !l.contains(MATTER)), "{lines:?}");
+}
+
+#[test]
+fn a_hook_takes_no_mark_in_an_open_room_a_follow_never_joined() {
+    let h = matter();
+    let (com_id, _) = commercial(&h);
+    // `matter-new` was never joined, so nothing marked it for this conversation; `open-lane` was.
+    follows(
+        &h,
+        "conv-com",
+        Some(&com_id),
+        &[(NEW, "ana"), ("open-lane", "ana")],
+    );
+    hold(&h, "open-lane", "ana", "conv-com");
+    for room in [NEW, "open-lane"] {
+        h.run(&[
+            "room",
+            "post",
+            &format!("A line in {room}."),
+            "--room",
+            room,
+            "--as",
+            "riley-lane",
+        ]);
+    }
+    let said = agy_prompt(&h, &com_id, "conv-com");
+    assert!(said.contains("A line in open-lane."), "{said}");
+    assert!(!said.contains("A line in matter-new."), "{said}");
+    let mark = h
+        .home
+        .path()
+        .join("data/room-readers")
+        .join(format!("{}.watch", reader_name(NEW, "ana")));
+    assert!(
+        !mark.exists(),
+        "the hook took a mark in a room it never joined"
+    );
+}
+
+#[test]
+fn a_follow_one_caller_joined_is_not_heard_by_a_listener_or_hook_of_another() {
+    use super::listen::Listener;
     let h = matter();
     let (low_id, mut low) = consumer(&h);
     let com_id = seat(&h, "commercial", config_folder("room-com-cross").path());
@@ -929,37 +1175,71 @@ fn a_follow_one_caller_joined_is_not_heard_by_a_listener_or_hook_of_another() {
     );
     let shadow = shadow_key(&h, FLOORED);
     // Each session carries a follow that the other caller joined, and no read cursor.
-    follow(&h, "s-com", "zed", &com_id);
-    follow(&h, "s-low", "zoe", &low_id);
+    // Each also follows, as the caller that runs its listener or hook, an open room that shows
+    // the listener or hook read what it was given.
+    follows_by(
+        &h,
+        "s-com",
+        &[
+            (Some(&com_id), FLOORED, "zed"),
+            (Some(&low_id), NEW, "zed-open"),
+        ],
+    );
+    follows_by(
+        &h,
+        "s-low",
+        &[
+            (Some(&low_id), FLOORED, "zoe"),
+            (Some(&com_id), NEW, "zoe-open"),
+        ],
+    );
     for (reader, session) in [("zed", "s-com"), ("zoe", "s-low")] {
         hold(&h, FLOORED, reader, session);
         hold(&h, &shadow, reader, session);
     }
-    let hook = |caller: &str, conversation: &str| -> String {
-        let out = h
-            .brain()
-            .args([
-                "hook",
-                "--door",
-                "antigravity",
-                "--caller",
-                caller,
-                "prompt",
-            ])
-            .write_stdin(step(conversation, 1))
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(0), "{out:?}");
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    };
+    hold(&h, NEW, "zed-open", "s-com");
+    hold(&h, NEW, "zoe-open", "s-low");
+    h.run(&[
+        "room",
+        "post",
+        "An open line.",
+        "--room",
+        NEW,
+        "--as",
+        "riley-lane",
+    ]);
+    let hook = |caller: &str, conversation: &str| agy_prompt(&h, caller, conversation);
+    // Each hook says what its own caller joined, the open line, and nothing of the other's room.
     let below = hook(&low_id, "s-com");
-    assert!(!below.contains("shadow line"), "{below}");
+    assert!(
+        below.contains("An open line.") && !below.contains("shadow line"),
+        "{below}"
+    );
     let above = hook(&com_id, "s-low");
-    assert!(!above.contains(MATTER), "{above}");
+    assert!(
+        above.contains("An open line.") && !above.contains(MATTER),
+        "{above}"
+    );
     let low_ear = Listener::start_as(&h, "s-com", &low_id);
     let com_ear = Listener::start_as(&h, "s-low", &com_id);
-    assert!(low_ear.next(Duration::from_secs(3)).is_none());
-    assert!(com_ear.next(Duration::from_secs(3)).is_none());
+    h.run(&[
+        "room",
+        "post",
+        "A second open line.",
+        "--room",
+        NEW,
+        "--as",
+        "riley-lane",
+    ]);
+    for ear in [&low_ear, &com_ear] {
+        let lines = listener_until(ear, "A second open line.", 20).expect("the listener reads");
+        assert!(
+            lines
+                .iter()
+                .all(|l| !l.contains("shadow line") && !l.contains(MATTER)),
+            "{lines:?}"
+        );
+    }
 }
 
 #[test]
@@ -1077,10 +1357,20 @@ impl Watching {
         false
     }
 
-    fn next(&self, secs: u64) -> Option<String> {
-        self.lines
-            .recv_timeout(std::time::Duration::from_secs(secs))
-            .ok()
+    /// Every line printed up to and including the first that holds `text`, once it comes within
+    /// `secs`; none if it does not.
+    fn heard_until(&self, text: &str, secs: u64) -> Option<Vec<String>> {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        let mut heard = Vec::new();
+        while let Some(left) = end.checked_duration_since(std::time::Instant::now()) {
+            let line = self.lines.recv_timeout(left).ok()?;
+            let found = line.contains(text);
+            heard.push(line);
+            if found {
+                return Some(heard);
+            }
+        }
+        None
     }
 
     /// Whether it ended within `secs`.
@@ -1143,7 +1433,17 @@ fn a_commercial_caller_on_the_unhooked_path_watches_its_real_room_through_the_to
     // Without it the same watch is no one in particular, and `--as` picks no one: it is given the
     // shadow, which holds nothing, and never the real room.
     let bare = Watching::start(&h, &watch_args(FLOORED, "ana", &["--peek"]));
-    assert!(bare.next(3).is_none(), "{:?}", bare.said());
+    // It is reading: a post in the shadow of a caller brain cannot place is heard, and nothing of
+    // the real room is among the lines it comes after.
+    let mut nobody = Mcp::spawn(&h, &[], &[]);
+    nobody.text(
+        "room_post",
+        json!({"room": FLOORED, "as": "pat", "text": "A line in no one's shadow."}),
+    );
+    let heard = bare
+        .heard_until("A line in no one's shadow.", 20)
+        .unwrap_or_else(|| panic!("the bare watch heard nothing: {:?}", bare.said()));
+    assert!(heard.iter().all(|l| !l.contains(MATTER)), "{heard:?}");
 }
 
 #[test]
@@ -1370,6 +1670,38 @@ fn a_token_idle_for_24_hours_expires_and_each_read_pass_slides_it() {
 }
 
 #[test]
+fn a_token_tried_for_another_reader_does_not_start_its_day_again() {
+    let h = matter();
+    let id = seat(&h, "commercial", config_folder("room-com-tried").path());
+    let mut m = Mcp::spawn(&h, &[], &["--now", "2026-12-17T08:00:00Z", "--caller", &id]);
+    let (joined, _) = m.text("room_join", json!({"room": FLOORED, "as": "ana"}));
+    let follow = format!("--follow={}", token_in(&joined));
+    h.run(&[
+        "room",
+        "post",
+        "Sixth quokkamatter line.",
+        "--room",
+        FLOORED,
+        "--as",
+        "riley-lane",
+    ]);
+    let at = |now: &str, reader: &str| {
+        let mut args = vec!["--now", now];
+        args.extend(watch_args(FLOORED, reader, &[&follow, "--once", "--peek"]));
+        watch_out(&h, &args)
+    };
+    // Tried for another reader 23 hours on, and refused.
+    let (ok, _, err) = at("2026-12-18T07:00:00Z", "bo");
+    assert!(!ok && err.contains("not for that room and reader"), "{err}");
+    // The refusal used none of it: a day and more after the join it has lapsed.
+    let (ok, said, err) = at("2026-12-18T09:00:00Z", "ana");
+    assert!(
+        !ok && said.is_empty() && err.contains("unknown or has expired"),
+        "{said} {err}"
+    );
+}
+
+#[test]
 fn two_callers_joining_one_floored_room_keep_separate_reader_files() {
     use super::listen::Listener;
     let h = matter();
@@ -1409,17 +1741,20 @@ fn two_callers_joining_one_floored_room_keep_separate_reader_files() {
     assert_eq!(fs::read_to_string(marks(&shadow)).unwrap(), "session:s-low");
 }
 
-/// Whether the listener gives a line holding `text` within `secs`.
-fn listener_hears(l: &super::listen::Listener, text: &str, secs: u64) -> bool {
+/// Every line the listener gives up to and including the first that holds `text`, once it comes
+/// within `secs`; none if it does not.
+fn listener_until(l: &super::listen::Listener, text: &str, secs: u64) -> Option<Vec<String>> {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    let mut heard = Vec::new();
     while let Some(left) = end.checked_duration_since(std::time::Instant::now()) {
-        match l.next(left) {
-            Some(line) if line.contains(text) => return true,
-            Some(_) => {}
-            None => return false,
+        let line = l.next(left)?;
+        let found = line.contains(text);
+        heard.push(line);
+        if found {
+            return Some(heard);
         }
     }
-    false
+    None
 }
 
 fn revoke(h: &Home, id: &str) {
@@ -1465,7 +1800,7 @@ fn a_running_watch_and_listen_stop_at_the_next_wake_after_revocation_or_a_tighte
 
     // A watch of a caller named by flag is the shadow's once its floor is tighter, and says so.
     let h = matter();
-    let (com_id, _) = commercial(&h);
+    let (com_id, mut com_mcp) = commercial(&h);
     let flagged = [
         "--caller", &com_id, "room", "watch", "--room", FLOORED, "--as", "ana",
     ];
@@ -1474,10 +1809,18 @@ fn a_running_watch_and_listen_stop_at_the_next_wake_after_revocation_or_a_tighte
     assert!(watch.hears("Said under the old floor.", 20));
     floor_room_at(&h, FLOORED, "owner");
     person_says(&h, "Said under the new floor.");
+    // The watch is reading, and in the caller's shadow now: what the caller itself puts there is
+    // heard, and the real room's new line is not among what it comes after.
+    com_mcp.text(
+        "room_post",
+        json!({"room": FLOORED, "as": "pat", "text": "Said in the shadow."}),
+    );
+    let heard = watch
+        .heard_until("Said in the shadow.", 20)
+        .unwrap_or_else(|| panic!("the watch heard nothing: {}", watch.said()));
     assert!(
-        !watch.hears("Said under the new floor.", 3),
-        "{}",
-        watch.said()
+        heard.iter().all(|l| !l.contains("under the new floor")),
+        "{heard:?}"
     );
     assert!(
         watch.said().contains("is not open to this reader any more"),
@@ -1485,25 +1828,32 @@ fn a_running_watch_and_listen_stop_at_the_next_wake_after_revocation_or_a_tighte
         watch.said()
     );
 
-    // A listener of a followed room: a revoke and a tighter floor each end what it hears.
+    // A listener of a followed room: a revoke and a tighter floor each end what it hears. It
+    // follows an open room too, whose lines show it is still reading.
     for tighter in [false, true] {
         let h = matter();
         let (id, _) = commercial(&h);
-        follow(&h, "s-com", "ana", &id);
+        follows(&h, "s-com", Some(&id), &[(FLOORED, "ana"), (NEW, "ana")]);
         hold(&h, FLOORED, "ana", "s-com");
+        hold(&h, NEW, "ana", "s-com");
         let heard = Listener::start_as(&h, "s-com", &id);
         person_says(&h, "Said while it could hear.");
-        assert!(listener_hears(&heard, "Said while it could hear.", 20));
+        assert!(listener_until(&heard, "Said while it could hear.", 20).is_some());
         if tighter {
             floor_room_at(&h, FLOORED, "owner");
         } else {
             revoke(&h, &id);
         }
         person_says(&h, "Said once it could not.");
-        assert!(
-            !listener_hears(&heard, "Said once it could not.", 3),
-            "tighter {tighter}"
-        );
+        for line in ["First open line.", "Second open line."] {
+            h.run(&["room", "post", line, "--room", NEW, "--as", "riley-lane"]);
+            let lines = listener_until(&heard, line, 20)
+                .unwrap_or_else(|| panic!("tighter {tighter}: it stopped reading"));
+            assert!(
+                lines.iter().all(|l| !l.contains("Said once it could not.")),
+                "tighter {tighter}: {lines:?}"
+            );
+        }
     }
 }
 
@@ -1525,7 +1875,15 @@ fn a_caller_brain_could_not_place_watches_as_no_one_through_its_token() {
     ]);
     // The token names no caller, so the watch is the shadow's, which holds nothing of the room.
     let watch = Watching::start(&h, &watch_args(FLOORED, "ana", &[&follow, "--peek"]));
-    assert!(!watch.hears("quokkamatter", 3), "{}", watch.said());
+    // It is reading: a post in that shadow is heard, and nothing of the real room before it.
+    nobody.text(
+        "room_post",
+        json!({"room": FLOORED, "as": "pat", "text": "Its own shadow line."}),
+    );
+    let heard = watch
+        .heard_until("Its own shadow line.", 20)
+        .unwrap_or_else(|| panic!("the watch heard nothing: {}", watch.said()));
+    assert!(heard.iter().all(|l| !l.contains(MATTER)), "{heard:?}");
     // Leaving as the same unplaced caller takes the token with it.
     let (left, _) = nobody.text("room_leave", json!({"room": FLOORED, "as": "ana"}));
     assert_eq!(left, format!("Left {FLOORED}."));

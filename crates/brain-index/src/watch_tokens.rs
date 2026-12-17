@@ -36,14 +36,9 @@ impl Store {
         Ok(())
     }
 
-    /// What the token `hash` stands for, and it is good for `idle` more seconds from `now`; none
-    /// for one that is unknown or has lapsed, which is dropped.
-    pub fn touch_watch_token(
-        &self,
-        hash: &str,
-        now: i64,
-        idle: i64,
-    ) -> anyhow::Result<Option<WatchToken>> {
+    /// What the token `hash` stands for; none for one that is unknown or has lapsed, which is
+    /// dropped. A look slides nothing: a token tried for the wrong room is no use of it.
+    pub fn watch_token(&self, hash: &str, now: i64) -> anyhow::Result<Option<WatchToken>> {
         let row = self
             .conn
             .query_row(
@@ -69,11 +64,16 @@ impl Store {
                 .execute("DELETE FROM watch_tokens WHERE hash = ?1", [hash])?;
             return Ok(None);
         }
+        Ok(Some(token))
+    }
+
+    /// Makes the token `hash` good for `idle` more seconds from `now`: a read pass was made with it.
+    pub fn slide_watch_token(&self, hash: &str, now: i64, idle: i64) -> anyhow::Result<()> {
         self.conn.execute(
             "UPDATE watch_tokens SET expires = ?2 WHERE hash = ?1",
             params![hash, now + idle],
         )?;
-        Ok(Some(token))
+        Ok(())
     }
 
     /// Deletes the tokens `caller` holds for `reader` in `room`, and says how many. The match on

@@ -129,6 +129,11 @@ impl Listener {
         Listener { child, lines, said }
     }
 
+    /// What it said on stderr up to its ready line.
+    pub(crate) fn said(&self) -> &str {
+        &self.said
+    }
+
     pub(crate) fn next(&self, within: Duration) -> Option<String> {
         self.lines.recv_timeout(within).ok()
     }
