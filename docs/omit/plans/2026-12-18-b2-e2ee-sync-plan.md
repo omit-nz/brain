@@ -37,6 +37,8 @@ What the relay sees: random organisation, log and file blob ids, random per-log 
 - **Every key wrap is post-quantum hybrid from the first version.** The KEM is X-Wing (X25519 and ML-KEM-768, KEM id 0x647a), as `XWingRejectNonContrib`, for folder keys, roster keys, the welcome and the join messages. There is no X25519-only wrap and no code path that reads one. A recording made today and read by a later quantum computer is the risk this answers. Folder wraps sit inside the sealed part of roster entries; roster wraps and join messages are protected by the public key encryption alone.
 - **Folder keys are numbered epochs**, each wrapped per device and to the organisation recovery key, with the previous key sealed under the new one. Every wrap lives in a roster operation.
 - **Each file version is a fresh key, a 32 byte key commitment and a padded blob** in R2 under `b/<sha256 of the ciphertext>`. Paths, times, the operation, and whether a human or an agent wrote it are inside the entry's sealed payload.
+- **Changes are pushed, never polled.** The roster log's object is the team's object: each device keeps one hibernating WebSocket to it. A folder object that has taken entries tells it the log and head sequence, and replies 200 only once that is acknowledged, so a failed call is retried by the writer resending the same bytes. The team object sends `(log, head)` to the connected devices, which pull at once. It keeps every head, so a device coming back learns what changed in one request. A push is only a hint: nothing is believed until the pulled entries verify. A member therefore sees when a folder they were not granted is written to.
+- **Work goes in batches.** One entry carries up to 200 changes under one signature, and blobs go up and come down many to a request.
 - **Conflicts** keep a stable file id and a base version. A conflict becomes a visible copy; a conservative merge comes in Task 15.
 
 Differences from the 17 December design, each for the maintainer to accept or refuse (see Calls):
@@ -59,6 +61,9 @@ Spec: none in the repository, so the question is asked here. Could something bra
 - Every blob and the sealed part of every payload is padded with Padmé and a 4096 byte floor. Guard: test: `a_one_byte_note_and_a_four_thousand_byte_note_store_the_same_size` (Task 2), and Task 12's proof asserts every stored blob and sealed part is a padded size.
 - Every public key encryption uses the hybrid KEM. No wrap or join message is ever sealed to X25519 alone, and an unknown suite byte is refused. Guard: test: `an_x_wing_wrap_matches_the_published_vector` (Task 2), test: `an_unknown_wrap_suite_is_refused` (Task 2).
 - No secret prints through `Debug` and every key type zeroes on drop. Guard: test: `secrets_do_not_print` (Task 2), test: `join_secrets_do_not_print` (Task 10).
+- After setup brain opens no window the person did not ask for: a newly shared folder and every sync problem show in `brain status`. Guard: test: `nothing_opens_a_window_unasked` (Task 11).
+- Idle sync costs nothing: with no change anywhere it makes no request and its threads wake on no timer. Guard: test: `an_idle_sync_makes_no_request_and_no_timer_wakeup` (Task 11), which fails the build.
+- Sealing, signing and opening run on the sync threads, never on the daemon's loop or a tool call. Guard: test: `a_save_is_not_held_by_a_slow_relay` (Task 11).
 - Every identity signature verifies only if its Ed25519 and ML-DSA-65 parts both verify, and an unknown suite byte is refused. Guard: test: `a_signature_with_either_half_broken_is_refused` (Task 2).
 - A client accepts a key, a member or a grant only from a roster operation signed by a device the roster authorises for it; a missing, unknown or unsigned input is refused, never defaulted. Guard: test: `an_operation_the_roster_does_not_authorise_is_refused` (Task 3).
 - Nothing leaves the computer until the person says yes in a window that names the folder. Guard: test: `no_request_is_sent_before_the_yes` (Task 11).
@@ -121,6 +126,16 @@ Spec: none in the repository, so the question is asked here. Could something bra
 - Task 11: in a real session, asking to share a folder with a teammate reaches `team_sync`, and the create, invite and approve windows work on a real screen.
 - Task 13: two computers share a folder through the staging relay, and the Cloudflare dashboard (R2 objects, Durable Object tables, logs) shows nothing readable.
 
+## Demo pass criteria
+
+All five must hold in Task 13 for the demo to pass.
+
+1. A write wakes the other devices, which pull at once; a device back online learns what changed in one request.
+2. An edit on one Mac shows on another within 2 s at the 95th percentile on ordinary broadband.
+3. A first sync of 10,000 notes takes under 60 s.
+4. Idle, sync uses near no CPU and wakes on no timer; a CI test fails the build if it does. The daemon's own timers are Calls 10.
+5. No window after setup unless asked for, conflict copies only on edits that truly overlap in time, status in `brain status`, cryptography off the daemon's loop.
+
 ## Handoffs
 
 - Maintainer: the staging deploy in Task 6 needs a Cloudflare account yes, a route, an R2 bucket and a ticket signing key held outside the repository.
@@ -165,6 +180,7 @@ Spec: none in the repository, so the question is asked here. Could something bra
 8. Appends merging into one note, with no separate inbox queue: enough for the design's inbox workflow? Default yes.
 
 9. Wipe on removal deletes only files that still match what sync last wrote or sent; a file changed or added on that computer since is left and counted in the receipt. Yes, or delete everything in the folder? Default: leave them.
+10. The daemon already wakes once a second for requests and once a minute for sessions, sync or not. This plan holds sync to no timer of its own; making the whole daemon wake on nothing is separate work and is not priced here. Enough for criterion 4?
 
 Tasks 3 onward assume yes to 1 and 6. Answer them before Task 3 starts.
 
@@ -178,26 +194,26 @@ One lane's build days, review rounds included. ESTIMATE, with a weak basis: the 
 | 2 sealing and signing | 1.5 | 1 |
 | 3 roster | 1.25 | 1, 2 |
 | 4 published design and guard | 0.5 | 2 |
-| 5 relay core | 1 | 1 |
-| 6 Worker and staging probes | 0.75 | 5 |
-| 7 client log sync | 1.25 | 3, 5 |
+| 5 relay core | 1.25 | 1 |
+| 6 Worker and staging probes | 1 | 5 |
+| 7 client log sync | 1.5 | 3, 5 |
 | 8 folder apply | 1 | 7 |
 | 9 key storage | 0.5 | 2 |
 | 10 join | 1.25 | 3, 5, 9 |
-| 11 create, share, accept, daemon, windows (3 PRs) | 2.5 | 8, 10 |
+| 11 create, share, accept, daemon, push, windows (3 PRs) | 2.75 | 8, 10 |
 | 12 verify and plaintext proof | 0.75 | 11 |
 | 14 removal, rotation and wipe | 2 | 11 |
-| 13 two computers on staging, with a removal | 0.5 | 6, 12, 14 |
-| **Canary demo slice (1 to 14)** | **15.5** | |
+| 13 two computers on staging, with a removal and measurements | 0.75 | 6, 12, 14 |
+| **Canary demo slice (1 to 14)** | **16.75** | |
 | 15 merge and multiplayer append | 0.75 | 8 |
 | 16 second owner and recovery | 1.25 | 14 |
 | 17 partner grants | 1.5 | 14 |
 | 18 account tickets | 0.75 | 11 |
 | 19 outside cryptography review (brief; the wait is not counted) | 0.5 | 17 |
 | 20 review fold and release | 1 | 19 |
-| **Done (1 to 20)** | **21.25** | |
+| **Done (1 to 20)** | **22.5** | |
 
-The longest chain to the demo is 1, 2, 3, 7, 8, 11, 14, 13: about 10 build days, so two or three lanes finish the demo slice in about 11 and more lanes mostly speed reviews. 4, 6, 9, 5 and 10 run beside the chain. Waiting on a deploy yes or on the outside review is not in these figures.
+The longest chain to the demo is 1, 2, 3, 7, 8, 11, 14, 13: about 11.5 build days, so two or three lanes finish the demo slice in about 12 and more lanes mostly speed reviews. 4, 6, 9, 5 and 10 run beside the chain. Waiting on a deploy yes or on the outside review is not in these figures.
 
 The demo slice shows both proofs, two computers syncing, and a removal: the removed computer is refused, deletes its synced copies and reports it. The deletion is best effort: a computer that never connects, or runs other software, keeps what it had. Do not promise a client more than that.
 
@@ -339,8 +355,8 @@ Ports the branch's `Sql` trait over native SQLite, and from its `post_entries` t
   - `trait Sql { fn exec(&self, sql: &str, args: &[Value]) -> Result<Vec<Row>>; }`
   - `fn route(&Request) -> Result<Route, Refused>` with `struct Route { org: Id, log: Id, what: What }`.
   - `fn object_name(org: Id, log: Id) -> String` (hex of SHA-256 over both).
-  - `fn handle(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Result<Outcome, StoreError>` where `enum Outcome { Reply(Response), PutBlob { key: String, sha256: [u8; 32], body: Vec<u8> }, GetBlob { key: String } }`.
-  - Paths, all under `/v1/o/{org}/l/{log}`: `PUT /access`, `POST /entries`, `GET /entries?after={seq}`, `PUT /b/{sha256}`, `GET /b/{sha256}`.
+  - `fn handle(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Result<Outcome, StoreError>` where `enum Outcome { Reply(Response), PutBlobs(Vec<Blob>), GetBlobs(Vec<String>), Tell { log: Id, head: u64 } }`.
+  - Paths, all under `/v1/o/{org}/l/{log}`: `PUT /access`, `POST /entries`, `GET /entries?after={seq}`, `POST /b` (put a batch of blobs), `POST /b/get` (fetch a list of hashes), each at most 500 blobs and 2097152 bytes; on the roster log also `GET /socket` (WebSocket upgrade, Read) and `GET /heads` (Read), and, between objects only, a head report.
 
 Rights are `brain_wire::Right`; a `Recover` key may call nothing until Task 16. An `Entry.epoch` other than the log's current one is refused, older or newer. `PUT /access` carries the whole list, built from `Roster::access_list`, the list version it replaces and the epoch; it replaces what was there, so no key outlives a write that leaves it out. A stale version gets 409, and repeating the current epoch is accepted. A client reads the version, then pulls the roster, then builds the list. The freshness window is one constant in `brain-wire`, and nonces are kept for twice it.
 
@@ -356,7 +372,8 @@ Tables: `log(epoch, access_version, head_seq, head_hash)`, `entries(seq primary 
   - `an_access_write_replaces_the_whole_list`: a key left out of the write, whoever added it, is refused at once.
   - `an_expired_or_removed_key_is_refused_at_once`: `not_after == now` is already expired.
   - `a_blob_is_read_only_through_a_log_that_holds_it`.
-  - `an_entry_over_524288_bytes_or_a_blob_over_2097152_is_413`.
+  - `an_entry_over_524288_bytes_or_a_batch_over_2097152_is_413`.
+  - `an_append_names_the_head_to_tell_the_team_object`; `heads_lists_every_log_that_reported`; `an_access_write_that_drops_a_key_closes_its_socket`.
 - [ ] **Step 2:** `scripts/test.sh -p brain-relay` fails.
 - [ ] **Step 3:** Implement. The author of an entry must be a listed key with write. The access route also sets the log's epoch, unchanged or upward by one.
 - [ ] **Step 4:** Tests pass.
@@ -373,7 +390,7 @@ Tables: `log(epoch, access_version, head_seq, head_hash)`, `entries(seq primary 
 - Produces: class `Log`, bindings `LOG` (Durable Object) and `BLOBS` (R2), variable `TICKET_KEY`.
 
 - [ ] **Step 1:** Front Worker order: rate limit by address, verify the ticket header against `TICKET_KEY` and that its org equals the path's, then `id_from_name(object_name(..))`. No object is created for a request that fails any of these.
-- [ ] **Step 2:** Bind `transactionSync` with a `wasm_bindgen` extern over `storage().as_raw()`, run `handle` inside it and throw on a `StoreError` so the write rolls back, then performs `PutBlob` (`put(key, body).sha256(..)`, then record the blob row) or `GetBlob`.
+- [ ] **Step 2:** Bind `transactionSync` with a `wasm_bindgen` extern over `storage().as_raw()`, run `handle` inside it and throw on a `StoreError` so the write rolls back, then performs `PutBlobs` (`put(key, body).sha256(..)` for each, six at a time, then record the rows), `GetBlobs` or `Tell`. Sockets are taken with `accept_web_socket`, so the object hibernates, and pings are answered by `set_websocket_auto_response` without waking it. A head report is accepted only from the Worker's own objects. The address rate limit leaves room for a first sync of 10,000 notes.
 - [ ] **Step 3:** `wrangler.toml`: the R2 bucket binding, the rate limit binding, `TICKET_KEY` set as a secret and never in the file, `[observability] enabled = false`, `workers_dev = false`, `preview_urls = false`, no route, `new_sqlite_classes = ["Log"]`.
 - [ ] **Step 4:** Add `cargo clippy -p brain-relay --target wasm32-unknown-unknown --locked -- -D warnings` and a `worker-build --release` of the crate to the `wasm` job. Run both locally.
 - [ ] **Step 5:** Commit `feat: the team sync relay Worker`.
@@ -390,15 +407,16 @@ Tables: `log(epoch, access_version, head_seq, head_hash)`, `entries(seq primary 
 - Consumes: Tasks 1, 2, 3, 5.
 - Produces:
   - `trait Transport { fn send(&self, req: Request) -> Result<Response, Offline>; }`
-  - `struct Payload { actor: ActorKind, device: Id, at_ms: u64, roster_head: Head, change: Change, signature: IdentitySignature }`, `enum Change { Put { file: Id, base: Option<u64>, blob: [u8; 32], path: String }, Move { file: Id, base: u64, path: String }, Delete { file: Id, base: u64 }, Canary { blob: [u8; 32] } }`. The signature is the device identity's over the payload and its `Position`.
-  - `struct Local { file: Id, base: Option<u64>, path: String, body: Option<Vec<u8>>, moved: bool, actor: ActorKind }`: what the folder says, in plaintext. `push` seals each body under the log's current epoch, uploads the blob, then appends; on a 409 or a new epoch it seals and signs again.
-  - `struct Applied { seq: u64, device: Id, actor: ActorKind, change: Change, body: Option<Vec<u8>> }` (the opened file); `struct Access { signing: SigningKey, ticket: String }`; `struct Offline;`.
+  - `struct Payload { actor: ActorKind, device: Id, at_ms: u64, roster_head: Head, changes: Vec<Change>, signature: IdentitySignature }`, `enum Change { Put { file: Id, base: Option<u64>, blob: [u8; 32], path: String }, Move { file: Id, base: u64, path: String }, Delete { file: Id, base: u64 }, Canary { blob: [u8; 32] } }`. The signature is the device identity's over the payload and its `Position`.
+  - `struct Local { file: Id, base: Option<u64>, path: String, body: Option<Vec<u8>>, moved: bool, actor: ActorKind }`: what the folder says, in plaintext. `push` seals each body under the log's current epoch, uploads the blobs in batches on eight parallel requests, then appends entries of up to 200 changes; on a 409 or a new epoch it seals and signs again.
+  - `changes` holds 1 to 200. `struct Applied { seq: u64, device: Id, actor: ActorKind, change: Change, body: Option<Vec<u8>> }` (the opened file); `struct Access { signing: SigningKey, ticket: String }`; `struct Offline;`.
   - `struct State` over `sync.db` (`Durability::Full`): high-water `Head` and applied cursor per log, roster entries, file records `(log, file, path, version, body_hash, body)`.
   - `struct Keys { seed: DeviceSeed, org: Id }`; `fn pull(&State, &dyn Transport, &Access, &Keys, log: Id) -> Result<Vec<Applied>, SyncError>` returns everything after the applied cursor and does not move it; `fn push(.., &Keys, changes: &[Local]) -> Result<Vec<u64>, SyncError>` returns `Conflict` on 409, and the caller pulls, applies, recomputes its changes and tries again, at most 5 times.
   - `enum SyncError { Conflict, Offline, ClockWrong, TicketExpired, Forked, Removed, Refused(u16) }`.
 
 - [ ] **Step 1: Write the failing tests**, with a `Transport` that calls `brain_relay::handle` in process (dev dependency of `brain`, so these tests live in the sync_log test of `brain`; pure chain cases stay in `brain-sync`):
   - `two_clients_converge_and_a_race_is_rebased`.
+  - `ten_thousand_changes_go_in_at_most_two_hundred_requests`.
   - `an_older_head_or_a_changed_entry_at_a_seen_sequence_is_forked_and_writes_nothing`.
   - `an_entry_whose_roster_head_the_reader_has_not_seen_makes_it_pull_the_roster_first`; one naming a different entry at a seen roster sequence is `Forked`.
   - `an_entry_that_does_not_open_or_is_not_authorised_applies_nothing_and_later_entries_still_apply`: junk from a writer, an unlisted signer, a payload replayed at a new position, an `Entry.author` that is not the payload device's access key for that log.
@@ -429,6 +447,7 @@ Tables: `log(epoch, access_version, head_seq, head_hash)`, `entries(seq primary 
   - `excluded_files_are_never_sealed`: hidden, link, private, memory, archive, a secret, a file over 1 MiB, a file outside the folder.
   - `a_path_from_a_teammate_cannot_leave_the_folder`: a parent step, a root path, a path under .git, a hidden file in a folder, a parent that is a link.
   - `a_missing_folder_is_away_and_sends_no_delete`.
+  - `edits_made_one_after_the_other_never_leave_a_conflict_copy`, the writer's own change pushed back to it included.
   - `a_synced_note_that_becomes_excluded_sends_nothing`: it gains a secret, passes 1 MiB, becomes a link or cannot be read; no `Delete` leaves and status names it.
   - `a_teammates_delete_archives`.
   - `a_rename_is_one_move`: same body gone and appeared gives `Move`.
@@ -518,8 +537,8 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
   - `create` takes a relay address and a ticket, typed in a window, and the org id from the ticket. Order: make the roster log on the relay, then write the genesis. A new folder's log is made on the relay before `AddFolder` names it, so no other ticket holder can claim it. A hand minted ticket lasts a year; an expired one says `TicketExpired` in status.
   - `record_agent_write(path, hash)` called by `post_write` and `capture`; the sync pass labels a matching file `Agent`, else `Unrecorded`.
   - The rule that refuses `reqwest` outside `usage.rs` (`model_doors`) also allows `sync_http.rs`, with a planted case for a third file.
-  - `brain sync status` and the same actions as CLI commands.
-  - The daemon syncs on its own thread, after a save and every 30 s, never on the loop's thread.
+  - Sync state is lines in `brain status`, the surface brain already has; the same actions exist as CLI commands.
+  - The daemon syncs on its own threads, never on the loop's thread: after a save, and when the team object's socket says a head moved. There is no polling timer. The socket is in `sync_http.rs` (`tungstenite`, new; kernel TCP keepalive through `socket2`, so a quiet socket wakes no thread). When it drops it reconnects with a backoff that stops growing at 5 minutes, then asks `GET /heads` once and pulls what moved.
 
 - [ ] **Step 1: Write the failing tests**
   - `no_request_is_sent_before_the_yes`, for every action that sends (create, invite, join, approve, share, accept, ticket, reset; Tasks 14, 16 and 17 add a row for each action they add): a refused window leaves the transport log empty.
@@ -528,7 +547,10 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
   - `an_expired_ticket_is_replaced_from_a_window`; `a_forked_folder_is_set_aside_and_pulled_afresh`.
   - `two_homes_share_a_folder_end_to_end`: a note saved in one appears in the other; an agent's write through `capture` or the post-write hook carries `ActorKind::Agent`, a bare edit of the file `Unrecorded`.
   - `no_tool_reply_holds_a_code_or_the_kit`.
-  - `a_save_is_not_held_by_a_slow_relay`.
+  - `a_save_is_not_held_by_a_slow_relay`, a first sync of 10,000 notes running.
+  - `a_pushed_head_is_pulled_at_once`; `a_dropped_socket_reconnects_and_catches_up`.
+  - `an_idle_sync_makes_no_request_and_no_timer_wakeup`.
+  - `nothing_opens_a_window_unasked`: a new grant, an expired ticket, a fork and a removal only change `status`.
   - `turning_sync_off_keeps_every_file`.
 - [ ] **Step 2:** They fail.
 - [ ] **Step 3:** Implement. The tool description is tied to the existing sharing wording; the server instructions gain no line (they are at their limit). `mint_ticket` reads the signing key from standard input and prints a ticket.
@@ -560,6 +582,7 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
 
 - [ ] **Step 1:** Run this build, with `--features team-sync`, under a scratch `BRAIN_HOME` on two computers with `brain daemon` by hand (never `brain start`, never a live data folder).
 - [ ] **Step 2:** Create, invite, join, share; save on each; break the network and edit on both; remove the second computer and see it refused, wiped and reported.
+- [ ] **Step 2b:** Measure the demo pass criteria and ledger the numbers: 100 edits, each timed from save on one Mac to file on the other; a first sync of 10,000 generated notes, upload and download each timed; ten idle minutes with the sync threads' wake count and CPU time.
 - [ ] **Step 3:** Run `brain sync verify --canary` and walk the dashboard: R2 object list and one object, the `Log` object's tables, logs off. Record what the access table shows (Calls 7).
 - [ ] **Step 4:** Ledger each Live check item with what was seen, and write any surprise as a failing test before fixing it.
 - [ ] **Step 5:** Commit `docs: what the team sync proof showed on staging`.
@@ -650,6 +673,8 @@ Order, each step safe to repeat: (1) write `RemoveDevice` with the heads, at the
 - Create: `crates/brain/tests/it/sync_partner.rs`
 
 A partner has `Role::Partner`, may write no roster operation and never reads the team roster. Partner logs take slots from the same 63 as folders. An owner adds the partner's devices to the team roster as partner devices, so members accept what they write. Each partner also has a log of its own in the roster's format, read by the partner and the owners, holding its grants and the identity keys (no names) of those who write its folders. A grant starts a new epoch. The team roster keeps its back link to earlier folder keys and the partner's log carries none. A payload names the roster log and head its writer used, and a reader checks it only if it reads that log. Any removal discards a staged epoch and stages a new one.
+
+A partner cannot open the team object's socket; its socket is on its partner log's object, and `PUT /access` on a folder names the partner logs to tell.
 
 **Interfaces:**
 - Produces: `team_sync` action `grant { partner, folder, right, not_after }`; `Op::NewEpoch` gains `activates_at: Option<u64>`; the access route takes a staged epoch the relay switches to at `activates_at`.
