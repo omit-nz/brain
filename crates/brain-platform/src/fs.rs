@@ -29,6 +29,19 @@ pub fn is_folder(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
+/// Every entry of `dir` that is not a plain file: a folder, a link whatever it leads to, or
+/// anything else. A caller that needs a file in each folder misses none this way.
+pub fn entries_but_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
+}
+
 /// Refuses a relative path that leaves `root` or passes through a link on the way, so a vault
 /// another app can write cannot redirect a write elsewhere.
 fn checked(root: &Path, rel: &Path) -> io::Result<PathBuf> {
@@ -712,6 +725,30 @@ fn volume_and_file(path: &Path, _: &fs::Metadata) -> io::Result<(u64, u128, Stri
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn entries_but_files_keeps_folders_and_every_link() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("folder")).unwrap();
+        fs::write(root.path().join("file"), "x").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.path().join("gone"), root.path().join("dangling"))
+                .unwrap();
+            std::os::unix::fs::symlink(root.path().join("file"), root.path().join("to-file"))
+                .unwrap();
+        }
+        let mut found: Vec<String> = super::entries_but_files(root.path())
+            .unwrap()
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        #[cfg(unix)]
+        assert_eq!(found, ["dangling", "folder", "to-file"]);
+        #[cfg(windows)]
+        assert_eq!(found, ["folder"]);
+    }
+
     use super::*;
     use std::cell::Cell;
 

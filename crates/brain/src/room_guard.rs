@@ -8,7 +8,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::{Context, bail};
-use regex::Regex;
+use brain_platform::fs::entries_but_files;
+use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 use unicode_normalization::UnicodeNormalization;
 
@@ -17,7 +18,11 @@ use crate::room::{UNSEEN, check_room};
 pub(crate) const FILE: &str = "rooms-guard.toml";
 
 /// What may stand between the parts of a name, any number of times.
-const SEPARATOR: &str = r"[\s_\p{Pd}\p{Cc}\x{2212}]";
+const SEPARATOR: &str = r"[\s_\p{Pd}\p{Cc}\x{2212}./'\x{2019}]";
+/// What may stand against either end of one: nothing that carries a word on.
+const EDGE: &str = r"[^\p{L}\p{N}\p{M}]";
+/// Room for a compiled list of some thousands of names.
+const PATTERN_BYTES: usize = 1 << 28;
 
 static SEPARATORS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!("{SEPARATOR}+")).expect("a fixed pattern"));
@@ -67,9 +72,17 @@ impl Guard {
         let Ok(text) = fs::read_to_string(&path) else {
             return broken("it cannot be read");
         };
-        // The parser's own words quote the file, so they are not passed on.
-        let Ok(rules) = toml::from_str::<Rules>(&text) else {
-            return broken("it needs guarded and names_lists, and nothing else, as lists");
+        // The parser's own words quote the file, so only the line is passed on.
+        let rules = match toml::from_str::<Rules>(&text) {
+            Ok(rules) => rules,
+            Err(e) => {
+                let at = e.span().map_or(0, |s| s.start);
+                let line = 1 + text[..at].matches('\n').count();
+                return broken(&format!(
+                    "line {line} is not read: it holds guarded and names_lists, each a list, \
+                     and nothing else, and a Windows path goes in single quotes"
+                ));
+            }
         };
         if rules.guarded.is_empty() || rules.names_lists.is_empty() {
             return broken("guarded and names_lists each need an entry");
@@ -84,16 +97,34 @@ impl Guard {
         Guard(State::Rules(rules.into()))
     }
 
-    /// Why no post can be judged, when the file cannot be used.
-    pub fn broken(&self) -> Option<&str> {
-        match &self.0 {
-            State::Broken(why) => Some(why),
-            _ => None,
+    /// What `brain status` says of the guard: which rooms it holds, each list it cannot use, by
+    /// its full path, or why it holds every room. Nothing without a guard file.
+    pub fn status(&self) -> Vec<String> {
+        let rules = match &self.0 {
+            State::Open => return Vec::new(),
+            State::Broken(why) => return vec![format!("brain posts in no room: {why}")],
+            State::Rules(rules) => rules,
+        };
+        let mut lines = vec![format!(
+            "brain refuses listed names in: {}",
+            rules.guarded.join(", ")
+        )];
+        for pattern in &rules.names_lists {
+            match lists(pattern) {
+                Err(e) => lines.push(e.to_string()),
+                Ok(found) => lines.extend(found.iter().filter_map(|list| {
+                    let why = names(list).err()?;
+                    Some(format!("no post goes into them: {} {why}", list.display()))
+                })),
+            }
         }
+        lines
     }
 
     /// Refuses a post into `room` when anything in `said` names a listed client, or when the room
-    /// is guarded and that cannot be told. The refusal names the list, never the word.
+    /// is guarded and that cannot be told. The refusal names the list as the guard file writes
+    /// it, never the word and never a folder a `*` stands for: the poster may be the very reader
+    /// the room is kept from.
     pub fn check(&self, room: &str, said: &[&str]) -> anyhow::Result<()> {
         let rules = match &self.0 {
             State::Open => return Ok(()),
@@ -103,17 +134,16 @@ impl Guard {
         };
         let said: Vec<String> = said.iter().map(|s| seen(s)).collect();
         for pattern in &rules.names_lists {
+            let shown = pattern.display();
             for list in lists(pattern)? {
-                let unusable = || {
-                    format!(
-                        "refused: {} is missing, empty or unreadable",
-                        list.display()
-                    )
+                let names = match names(&list) {
+                    Ok(names) => names,
+                    Err(why) => {
+                        bail!("refused: a list of {shown} {why}; brain status says which")
+                    }
                 };
-                let text = fs::read_to_string(&list).ok().with_context(unusable)?;
-                let names = matcher(&text).with_context(unusable)?;
                 if said.iter().any(|s| names.is_match(s)) {
-                    bail!("refused: names a client in {}", list.display());
+                    bail!("refused: names a client in {shown}");
                 }
             }
         }
@@ -121,9 +151,16 @@ impl Guard {
     }
 }
 
-/// `text` as a reader sees it: without what does not show, then with accents in one form.
+/// The pattern of the list at `list`, or why it has none.
+fn names(list: &Path) -> Result<Regex, &'static str> {
+    const UNREAD: &str = "is missing, empty or unreadable";
+    matcher(&fs::read_to_string(list).map_err(|_| UNREAD)?)
+}
+
+/// `text` as a reader sees it: without what does not show, then with accents and look-alike
+/// forms of a letter in one form.
 fn seen(text: &str) -> String {
-    UNSEEN.replace_all(text, "").nfc().collect()
+    UNSEEN.replace_all(text, "").nfkc().collect()
 }
 
 /// The files `pattern` names: itself, or with a `*` part, one for each entry there that is not a
@@ -140,25 +177,19 @@ fn lists(pattern: &Path) -> anyhow::Result<Vec<PathBuf>> {
     };
     let before: PathBuf = parts[..star].iter().collect();
     let after: PathBuf = parts[star + 1..].iter().collect();
-    let unread = || format!("refused: {shown} cannot be listed, so no name is known");
-    let mut found = Vec::new();
-    for entry in fs::read_dir(&before).with_context(unread)? {
-        let entry = entry.with_context(unread)?;
-        if !entry.file_type().with_context(unread)?.is_file() {
-            found.push(entry.path().join(&after));
-        }
-    }
+    let mut found = entries_but_files(&before)
+        .with_context(|| format!("refused: {shown} cannot be listed, so no name is known"))?;
     anyhow::ensure!(
         !found.is_empty(),
         "refused: {shown} matches no folder, so no name is known"
     );
     found.sort();
-    Ok(found)
+    Ok(found.into_iter().map(|at| at.join(&after)).collect())
 }
 
-/// Every name of one list as one pattern; none when the list holds no name. A name matches as a
-/// whole word in any case, its parts joined by any separators or by nothing.
-fn matcher(list: &str) -> Option<Regex> {
+/// Every name of one list as one pattern. A name matches as a whole word in any case, its parts
+/// joined by any separators or by nothing.
+fn matcher(list: &str) -> Result<Regex, &'static str> {
     let names: Vec<String> = list
         .lines()
         .filter_map(|line| {
@@ -172,14 +203,15 @@ fn matcher(list: &str) -> Option<Regex> {
         })
         .collect();
     if names.is_empty() {
-        return None;
+        return Err("is missing, empty or unreadable");
     }
-    let edge = r"[^\p{L}\p{N}]";
-    Regex::new(&format!(
-        r"(?i)(?:\A|{edge})(?:{})(?:\z|{edge})",
+    RegexBuilder::new(&format!(
+        r"(?i)(?:\A|{EDGE})(?:{})(?:\z|{EDGE})",
         names.join("|")
     ))
-    .ok()
+    .size_limit(PATTERN_BYTES)
+    .build()
+    .map_err(|_| "holds more names than brain can match")
 }
 
 #[cfg(test)]
@@ -199,7 +231,7 @@ mod tests {
     }
 
     #[test]
-    fn the_matcher_agrees_with_the_shared_fixture() {
+    fn the_matcher_gives_the_fixtures_answers() {
         let f: Fixture =
             serde_json::from_str(include_str!("../tests/fixtures/client-names.json")).unwrap();
         let list = f.names.join("\r\n");
@@ -224,8 +256,31 @@ mod tests {
         ] {
             assert!(hits(list, text), "should match {text:?}");
         }
+        for text in [
+            "acme.widgets",
+            "acme/widgets",
+            "\u{ff21}\u{ff43}\u{ff4d}\u{ff45} widgets",
+        ] {
+            assert!(hits(list, text), "should match {text:?}");
+        }
+        assert!(hits("Acme Co.", "for acme co today"));
+        assert!(hits("O'Brien", "O\u{2019}Brien rang"));
+        assert!(hits("O'Brien", "obrien.md"));
+        // A vowel sign belongs to its word, so the name is not whole inside a longer one.
+        assert!(!hits(
+            "\u{0930}\u{093e}\u{092e}",
+            "\u{0930}\u{093e}\u{092e}\u{0940}"
+        ));
         // A line of punctuation alone is no name.
         assert!(!hits(list, "a rule\n---\nand more"));
-        assert!(matcher("---\n \n").is_none());
+        assert!(matcher("---\n \n").is_err());
+    }
+
+    #[test]
+    fn a_long_list_is_still_matched() {
+        let list: String = (0..3000)
+            .map(|n| format!("alpha{n} beta{n} gamma{n} delta{n}\n"))
+            .collect();
+        assert!(hits(&list, "alpha2999 beta2999 gamma2999 delta2999"));
     }
 }

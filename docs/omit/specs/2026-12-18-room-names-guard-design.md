@@ -23,11 +23,11 @@ names_lists = ["/path/to/clients/*/names.txt"]
 - `guarded` is room names, each exact or ending in `*` for every room that starts so.
 - `names_lists` is absolute paths. One whole part of a path may be `*`, and then every entry there that is not a plain file, a link included, must hold the file.
 - A list is one name a line; blank lines are skipped.
-- A name matches in any case, as a whole word, with spaces, underscores, dashes of any kind and control characters inside it interchangeable and optional. Characters that do not show are dropped, and then accents are compared in one form. Each list is matched on its own.
+- A name matches in any case, as a whole word, with spaces, underscores, dashes of any kind, control characters, full stops, slashes and apostrophes inside it interchangeable and optional. Characters that do not show are dropped, and then accents and look-alike forms of a letter are compared in one form (NFKC). Each list is matched on its own.
 
-A post into a guarded room is refused when its room, author, title, text, file name or any other word brain would write in it matches. The refusal reads `refused: names a client in <list file>` and never holds the name. It holds for every writer of a post: `room_post`, `brain room post`, the copy made for an addressee, and the unread ask brain posts itself. A refused copy leaves the original posted and is named as not copied, with the refusal.
+A post into a guarded room is refused when its room, author, title, text, file name or any other word brain would write in it matches. The refusal reads `refused: names a client in <list>`, the entry as the guard file writes it, and never holds the name or a folder a `*` stands for. It holds for every writer of a post: `room_post`, `brain room post`, the copy made for an addressee, and the unread ask brain posts itself. A refused copy leaves the original posted and is named as not copied, with the refusal.
 
-It fails closed. With a guarded room, a post into it is refused when there is no list, a path is relative, a list is missing, empty or unreadable, or a `*` matches no folder. A guard file that cannot be read or parsed refuses every post, since it cannot say which rooms it guards. With no guard file nothing changes. `brain status` says when the guard file cannot be used.
+It fails closed. With a guarded room, a post into it is refused when there is no list, a path is relative, a list is missing, empty or unreadable, or a `*` matches no folder. A guard file that cannot be read or parsed refuses every post, since it cannot say which rooms it guards. With no guard file nothing changes. `brain status` names the guarded rooms, each list that cannot be used by its full path, and why a guard file cannot be used.
 
 The file is its own, not a table in `config.toml`: a release already out drops keys it does not know when it saves the config, which would switch the guard off without a word. That release never writes this file. It also posts with no guard, so the guard holds only once every brain process on the machine is this one or later.
 
@@ -42,7 +42,7 @@ Running the guarded model under its own vault would need no code. It is rejected
 - A name not on a list, a nickname included, passes.
 - A guarded room's name typed wrong guards nothing, and nothing says so.
 - An unread ask refused for a name is tried again each time and only the daemon's log says why.
-- A list's path is in the refusal, so a folder named for its client says which client to whoever posted the name.
+- A list written without a `*` is named in the refusal as written, so a path holding a client's name says it.
 
 ## Done means
 
