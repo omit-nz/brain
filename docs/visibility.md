@@ -106,6 +106,8 @@ A note, a correction or a room post it writes is read as at least its tier where
 
 A floor holds through brain's own doors. It is not a wall against software running as you. Such a program can read the files themselves, open a terminal of its own and pass for you, or copy another tool's registration and be taken for it. To keep a tool from reading a file at all, your computer's own permissions or a sandbox have to do it.
 
+That registration is not secret from your own user. A program running as you can already read the id of a connected tool from your disk: in brain's store (`brain.db`, mode 0600, `callers.id`) and in the hooks brain writes for that tool (`claude-plugin/<digest>/brain/hooks/hooks.json`, mode 0644 inside brain's data folder, mode 0700, which carries `--caller <id>`). So connecting a tool again on the same config folder, which keeps its seat without a prompt at a terminal, gives such a program nothing more. The modes are those of macOS and Linux.
+
 There are also gaps inside brain:
 
 - What a tool has read, it can repeat in a later session or note.
