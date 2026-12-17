@@ -77,7 +77,7 @@ impl Index {
         let folders = self
             .floors_in_force()?
             .into_iter()
-            .map(|f| normalise(Path::new(&f.folder)).unwrap_or_default())
+            .map(|f| f.folder)
             .collect();
         self.hidden
             .write()
@@ -97,7 +97,7 @@ impl Index {
             .floors_in_force()?
             .into_iter()
             .filter(|f| !caller_satisfies(&f.floor, caller))
-            .map(|f| normalise(Path::new(&f.folder)).unwrap_or_default())
+            .map(|f| f.folder)
             .collect();
         let rank = |tier: &str| Tier::parse(tier).map(|t| t as i32).unwrap_or(i32::MAX);
         let mine = caller.map_or(-1, |c| c.tier as i32);
