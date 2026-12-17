@@ -24,8 +24,13 @@ try {
 
     . "$PSScriptRoot\install.ps1"
 
+    # Asked of the real release, before the stand-in below takes its place.
+    $size = try { Get-Size "$base/$name" } catch { 0 }
+
     # Serves the folder named in $script:serve instead of GitHub.
-    function Fetch($Url, $Out) { Copy-Item (Join-Path $script:serve (Split-Path $Url -Leaf)) $Out }
+    function Served($Url) { Join-Path $script:serve (Split-Path $Url -Leaf) }
+    function Fetch($Url, $Out) { Write-Host "[fetch] $(Split-Path $Url -Leaf)"; Copy-Item (Served $Url) $Out }
+    function Get-Size($Url) { (Get-Item (Served $Url)).Length }
 
     function Check($Label, $Ok) {
         if ($Ok) { Write-Host "ok   $Label" } else { Write-Host "FAIL $Label"; $script:failed++ }
@@ -36,7 +41,8 @@ try {
     function Run($Serve, $Dir = (Join-Path $box ("home-" + [guid]::NewGuid()))) {
         $script:serve = $Serve
         $env:BRAIN_HOME = $Dir
-        try { Install-Brain $version | Out-Null; $null } catch { "$_" }
+        $script:said = ''
+        try { Install-Brain $version 6>&1 | ForEach-Object { $script:said += "$_`n" }; $null } catch { "$_" }
     }
 
     function Brains($Dir) { @(Get-ChildItem $Dir -Recurse -Filter brain.exe -ErrorAction SilentlyContinue) }
@@ -54,6 +60,9 @@ try {
     $home1 = $env:BRAIN_HOME
     $dest = Split-Path (Brains $home1)[0].FullName
     Check 'a good release installs' ($null -eq $err)
+    Check 'the real release says its size' ($size -eq (Get-Item "$box\$name").Length)
+    $stages = '(?s)Downloading brain .*\([0-9]+ MB\).*\[fetch\] brain-.*Checking the download.*Installing into .*is installed'
+    Check 'each stage is said before it starts, the download with its size' ($said -match $stages)
     Check 'the installed brain runs' ((& "$dest\brain.exe" --version) -match [regex]::Escape($version))
     Check 'the folder is on the user PATH' (((Get-UserPath) -split ';') -contains $dest)
 
