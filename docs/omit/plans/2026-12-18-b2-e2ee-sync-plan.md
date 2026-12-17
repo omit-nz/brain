@@ -31,6 +31,7 @@ What a team member sees of a folder they were not granted: nothing. Not that it 
 - **One log format, two kinds of log.** Every log is a hash chain of signed entries. The team log (its id is the organisation id) holds people, computers, roles and removals, and every team computer reads it. Each shared folder is a log of its own holding its name, its grants, its key epochs and its files. Nothing about a folder is ever written to the team log.
 - **Each log carries its own membership, signed and encrypted.** A control entry is one operation signed by the acting computer's identity key. A folder log starts with `Create`, signed by a team owner's computer, and every later entry is judged by that folder log's own state up to that entry, in log order. A grant carries the whole computer record (name, identity key, wrap key, access key), so a folder log verifies on its own. No entry names a position in another log, so no reader ever waits for one log to catch up with another. The relay cannot add a computer or a key, because no client accepts one a log does not justify.
 - **The relay checks access by pseudonym, and a computer makes its own keys.** A computer derives 64 Ed25519 access keys from its seed, one per slot, and its team log record lists the 64 public keys, so an owner can grant it at once and no private key ever leaves it. The team log is slot 0. A new folder takes a random free slot from 1 to 63, so a slot number says nothing about how many folders there are. The relay holds only `(public key, right, not_after)` per log. Every key is derived with the organisation id, so one computer in two teams shows nothing in common.
+- **A partner is a grant with an end date** in one folder log and no entry in the team log (Task 17).
 - **Only owners write control entries** and hold Admin on every log. Members hold Read on the team log and Write on their folders. An owner who is added or promoted, and a member's new computer, get a grant in each of their folder logs in the same pass.
 - **Every signature is tied to its place.** Control operations and file payloads are signed over the organisation, log, sequence and previous hash of the entry that carries them, so none can be replayed.
 - **Every identity signature is hybrid from the first commit.** Ed25519 and ML-DSA-65 both sign, and both must verify, behind a suite byte: control operations, file payloads, the join challenge and welcome, and removal receipts, each under its own domain string. The relay's access keys, requests, entry framing and tickets stay Ed25519. There is no code to upgrade, rotate or migrate a suite: no team exists yet.
@@ -89,7 +90,7 @@ Spec: none in the repository, so the question is asked here. Could something bra
 
 ### Codebase care
 
-- **Layering:** `ARCHITECTURE.md`, section Layers. New order in `crates/brain-repo-rules/tests/source.rs` `LAYERS`: `brain-report`, `brain-wire`, `brain-platform`, `brain-note`, `brain-index`, `brain-hours`, `brain-release`, `brain-serve`, `brain-reflex`, `brain-sync`, `brain-relay`, `brain`, `brain-usage`.
+- **Layering:** `ARCHITECTURE.md`, section Layers. New order in `crates/brain-repo-rules/tests/source.rs` `LAYERS`: `brain-report`, `brain-seal`, `brain-wire`, `brain-platform`, `brain-note`, `brain-index`, `brain-hours`, `brain-release`, `brain-serve`, `brain-reflex`, `brain-sync`, `brain-relay`, `brain`, `brain-usage`.
 - **Patterns to follow:**
   - A Worker is a natively tested library plus a `wasm32` shell: `crates/brain-usage/src/lib.rs`, `crates/brain-usage/src/shell.rs`, `crates/brain-usage/wrangler.toml` (observability off).
   - Only `brain-platform` writes files (`write_atomic`, `replace_unchanged`, `archive`), reads the clock and branches on the operating system.
@@ -318,7 +319,7 @@ Ports only `random()` from the branch's `crypto.rs`. Nothing else from that file
   - `an_identity_signature_has_one_encoding`: it round trips at 3374 bytes; a short, long or suite 0 form is refused.
   - `a_payload_or_back_link_opens_under_one_key_only`: a changed commitment or suite byte is refused.
   - `brain_seal_depends_on_no_brain_crate`, in `brain-repo-rules`.
-- [ ] **Step 2:** `scripts/test.sh -p brain-sync` fails to compile.
+- [ ] **Step 2:** `scripts/test.sh -p brain-seal` fails to compile.
 - [ ] **Step 3:** Implement with `chacha20poly1305::XChaCha20Poly1305`, `hpke::single_shot_seal::<ChaCha20Poly1305, HkdfSha256, XWingRejectNonContrib>` in base mode, `hpke` features `alloc`, `x25519`, `mlkem`, `chacha`, `getrandom`, default features off. Info strings `brain/v1/wrap`, `brain/v1/file`, `brain/v1/commit`, `brain/v1/meta`. `crates/brain-seal/DESIGN.md` records the layouts and the signature rule above as they are written.
 - [ ] **Step 4:** Tests pass.
 - [ ] **Step 5:** Commit `feat: sealing for team sync`.
@@ -356,7 +357,7 @@ Ports the rules of the branch's `Members::apply`, `check` and `check_removal` (a
   - `Op`, `SignedOp` and `Payload` have one canonical encoding, length prefixed fields in declaration order with a tag byte per variant and the domain strings `brain op v1` and `brain payload v1`, written in Task 2b and published in Task 4's document.
   - `struct Position { org: Id, log: Id, seq: u64, prev: [u8; 32] }`; `struct SignedOp { op: Op, by: Id, signature: IdentitySignature }` with `enum Op { Team(TeamOp), Folder(FolderOp) }` and `SignedOp::new(op, by, &IdentityKey, &Position, &Clear)`; the signature covers the clear part.
   - `struct Team`; `Team::from_genesis(&SignedOp, &Position, &Clear) -> Result<Team>`; `apply(&mut self, &SignedOp, &Position, &Clear) -> Result<(), Refused>`; `access_list()`; `epoch() -> u32`.
-  - `struct Folder`; `Folder::create(&SignedOp, &Position, &Clear, &Team) -> Result<Folder>`, whose signer is an owner's computer now, or one since removed whose `Revoke` by a current owner is in the same log; an unknown signer is `NotYet`, not refused; `apply(..)`, where `Grant` from an admin replaces the right of a listed computer and may follow a `Revoke` of it, and only a computer removed from the team is never granted again, `access_list()`, `epoch()`, `members()`.
+  - `struct Folder`; `enum Anchor<'a> { Team(&'a Team), Pinned([u8; 32]) }`, the second for a partner, which holds no team log and trusts the folder's first entry by its hash (Task 17); `Folder::create(&SignedOp, &Position, &Clear, &Anchor) -> Result<Folder>`, whose signer, under `Anchor::Team`, is an owner's computer now, or one since removed whose `Revoke` by a current owner is in the same log; an unknown signer is `NotYet`, not refused; `apply(..)`, where `Grant` from an admin replaces the right of a listed computer and may follow a `Revoke` of it, and only a computer removed from the team is never granted again, `access_list()`, `epoch()`, `members()`.
 
 - [ ] **Step 1: Write the failing tests**
   - `an_operation_the_roster_does_not_authorise_is_refused`, one case per row: a member writes any operation; an operation signed for another position; an unlisted signer; a removed or revoked computer signs; a wrong signature; each half of the signature broken; a second genesis or second `Create`; a `Create` by a computer that was never an owner's; a team operation in a folder log and the reverse; removing the recovery key; a member or a removed computer replacing the recovery key; re-adding a removed id; adding to the team an id or a key already listed; granting a computer removed from the team; an epoch that is not the next one; an epoch whose wraps are fewer or more than its recipients; a device listing other than 64 access keys; slot 0 or past 63; a demoted owner's earlier `SetRole` replayed.
@@ -368,7 +369,7 @@ Ports the rules of the branch's `Members::apply`, `check` and `check_removal` (a
   - `a_writers_junk_wrap_or_back_link_changes_no_key`.
   - `a_computer_revoked_from_a_folder_can_be_granted_again`; `a_grant_raises_and_lowers_a_right`.
   - `a_create_by_a_removed_owner_is_refused`; `an_unknown_signer_holds_the_log_until_the_team_is_read`.
-- [ ] **Step 2:** `scripts/test.sh -p brain-sync roster` fails.
+- [ ] **Step 2:** `scripts/test.sh -p brain-seal roster` fails.
 - [ ] **Step 3:** Implement as one `match` over `Op` with one authorisation function in front of it: owners may do everything, members nothing, the recovery key may add an owner computer.
 - [ ] **Step 4:** Tests pass.
 - [ ] **Step 5:** Commit `feat: signed membership of a log`.
@@ -376,8 +377,8 @@ Ports the rules of the branch's `Members::apply`, `check` and `check_removal` (a
 ### Task 4: The published design and the decryptor guard
 
 **Files:**
-- Create: `docs/team-sync-design.md`, `crates/brain-repo-rules/tests/relay.rs`, `crates/brain-relay/Cargo.toml`, `crates/brain-relay/src/lib.rs`
-- Modify: `SECURITY.md`, `docs/limits.md`, `docs/planned.md`
+- Create: `docs/team-sync-design.md`, `crates/brain-repo-rules/tests/relay.rs`
+- Modify: `crates/brain-relay/Cargo.toml`, `crates/brain-relay/src/lib.rs`, `SECURITY.md`, `docs/limits.md`, `docs/planned.md`
 
 - [ ] **Step 1: Write the failing test** `the_relay_never_links_a_decryptor`: run `cargo tree -p brain-relay -e normal,build,dev --target all --all-features` and fail on any name in the Global Constraint's ban list, which also holds `poly1305`, `aws-lc-rs`, `sodiumoxide`, `orion` and `hpke-rs`. A second case scans the source of `brain-wire` and `brain-relay` for `decrypt` and fails on a match. Plant cases: a direct dependency, a transitive one, a dev dependency, an optional one.
 - [ ] **Step 2:** The planted cases fail it. `brain-relay`, made in Task 2b, depends on `brain-wire` only.
@@ -389,7 +390,7 @@ Ports the rules of the branch's `Members::apply`, `check` and `check_removal` (a
 
 **Files:**
 - Create: `crates/brain-relay/src/sql.rs`, `crates/brain-relay/src/handle.rs`, `crates/brain-relay/src/testing.rs` (a rusqlite `Sql` over a connection the caller passes in, and an in memory blob map, behind the `testing` feature, used by `brain`'s tests)
-- Modify: `crates/brain-relay/src/lib.rs` (made in Task 4), `crates/brain-relay/Cargo.toml` (`rusqlite` behind a `testing` feature)
+- Modify: `crates/brain-relay/src/lib.rs` (made in Task 2b), `crates/brain-relay/Cargo.toml` (`rusqlite` behind a `testing` feature)
 - Create: `crates/brain-relay/tests/it/main.rs`
 
 Ports the branch's `Sql` trait over native SQLite, and from its `post_entries` the pattern only: check the whole batch, then write; a byte identical resend is accepted. Not its schema.
@@ -404,9 +405,9 @@ Ports the branch's `Sql` trait over native SQLite, and from its `post_entries` t
   - `fn prove(challenge: [u8; 32], &Prove) -> Vec<[u8; 32]>`, `fn take_report(db, &Report)` and `fn visible(db, now_ms: u64, proven: &[[u8; 32]]) -> Vec<(Id, Head, [u8; 32])>`, the team object's side of the socket.
   - Paths, all under `/v1/o/{org}/l/{log}`: `POST /entries` (a `Commit`), `GET /entries?after={seq}` (a `Page`), `GET /access` (Admin), `POST /b` and `POST /b/get`, each at most 500 blobs and 2097152 bytes, with a reply that names what it left out; `POST /removed` and `GET /removed` (Task 14); on the team log also `GET /socket` (WebSocket upgrade, Read).
 
-Rights are `brain_wire::Right`; a `Recover` key may call nothing until Task 16. An `Entry.epoch` other than the log's current one is refused, older or newer; the entries of a commit that raises the epoch carry the new one. A commit's entries and its access write are one transaction, and so is the report it owes the team object. Entries ahead of the `NewEpoch` carry the outgoing epoch and the rest the new one, never descending. Blobs are kept under `o/{org}/b/{sha}`. A first commit is taken only with a creator proof by a key that is Admin on the team log now. A `Recover` key may open the socket and is told the logs that list it. The access write carries the whole list, built from the log's `access_list`, and the list version it replaces; it replaces what was there, so no key outlives a write that leaves it out. A stale version gets 409, and repeating the current epoch is accepted. The first commit to a log makes it, and its signer must be listed as Admin in it. An entry is taken only if the log holds every blob its header lists. The freshness window is one constant in `brain-wire`, and nonces are kept for twice it.
+Rights are `brain_wire::Right`; a `Recover` key may call nothing but the socket until Task 16. An `Entry.epoch` other than the log's current one is refused, older or newer; the entries of a commit that raises the epoch carry the new one. A commit's entries and its access write are one transaction, and so is the report it owes the team object. Entries ahead of the `NewEpoch` carry the outgoing epoch and the rest the new one, never descending. Blobs are kept under `o/{org}/b/{sha}`. A first commit is taken only with a creator proof by a key that is Admin on the team log now. A `Recover` key may open the socket and is told the logs that list it. The access write carries the whole list, built from the log's `access_list`, and the list version it replaces; it replaces what was there, so no key outlives a write that leaves it out. A stale version gets 409, and repeating the current epoch is accepted. The first commit to a log makes it, and its signer must be listed as Admin in it. An entry is taken only if the log holds every blob its header lists. The freshness window is one constant in `brain-wire`, and nonces are kept for twice it.
 
-Tables: `log(epoch, access_version, head_seq, head_hash)`, `entries(seq primary key, bytes)`, `access(key primary key, rights, not_after)`, `blobs(id primary key)`, `nonces(nonce primary key, at)`, and on the team object `seen(log, head_seq, head_hash, access_version)` and `readers(log, key, right, not_after)`.
+Tables: `log(epoch, access_version, head_seq, head_hash)`, `entries(seq primary key, bytes)`, `access(key primary key, rights, not_after)`, `blobs(id primary key)`, `nonces(nonce primary key, at)`, `refused(key primary key, at)` (Task 14; no access write touches it), and on the team object `seen(log, head_seq, head_hash, access_version)` and `readers(log, key, right, not_after)`.
 
 - [ ] **Step 1: Write the failing tests** over an in memory SQLite:
   - `an_unsigned_or_unlisted_request_reads_nothing`: every route answers 401 or 403 and no table gains a row.
@@ -451,8 +452,8 @@ Tables: `log(epoch, access_version, head_seq, head_hash)`, `entries(seq primary 
 ### Task 7: The client's log sync
 
 **Files:**
-- Create: `crates/brain-sync/src/log.rs`, `crates/brain-sync/src/state.rs`, `crates/brain-sync/migrations/0001_sync.sql`
-- Modify: `crates/brain-index/src/files.rs` (`pub const SYNC: &str = "sync.db";`), `crates/brain-repo-rules/tests/rules.rs`, `crates/brain/tests/it/main.rs`, `crates/brain-sync/Cargo.toml`. Every later task that adds a test file to `brain` also adds its `mod` line there
+- Create: `crates/brain-sync/src/log.rs`
+- Modify: `crates/brain-sync/src/state.rs` and `crates/brain-sync/migrations/0001_sync.sql` (written in Task 2b), `crates/brain-index/src/files.rs` (`pub const SYNC: &str = "sync.db";`), `crates/brain-repo-rules/tests/rules.rs`, `crates/brain/tests/it/main.rs`, `crates/brain-sync/Cargo.toml`. Every later task that adds a test file to `brain` also adds its `mod` line there
 - Create: `crates/brain-sync/tests/it/log.rs`, `crates/brain/tests/it/sync_log.rs`
 
 **Interfaces:**
@@ -461,9 +462,9 @@ Tables: `log(epoch, access_version, head_seq, head_hash)`, `entries(seq primary 
   - `trait Transport { fn send(&self, req: Request) -> Result<Response, Offline>; }`
   - `struct Changes { device: Id, at_ms: u64, changes: Vec<Change> }`, each `Change` carrying its own `actor: ActorKind`, `enum Change { Put { file: Id, base: Option<u64>, blob: [u8; 32], path: String }, Move { file: Id, base: u64, path: String }, Delete { file: Id, base: u64 }, Canary { file: Id, blob: [u8; 32] } }`, signed by the computer's identity over the body and its `Position`.
   - `struct Local { file: Id, base: Option<u64>, path: String, body: Option<Vec<u8>>, moved: bool, actor: ActorKind }`: what the folder says, in plaintext. `push` seals each body under the log's current epoch, uploads the blobs in batches on eight parallel requests, then commits entries of up to 200 changes.
-  - `changes` holds 1 to 200. `struct Applied { seq: u64, device: Id, actor: ActorKind, change: Change, body: Option<Vec<u8>> }` (the opened file); `struct Access { team: SigningKey, log: SigningKey, ticket: String }`; `struct Offline;`.
+  - `changes` holds 1 to 200. `struct Applied { seq: u64, device: Id, actor: ActorKind, change: Change, body: Option<Vec<u8>> }` (the opened file); `struct Access { team: Option<SigningKey>, log: SigningKey, ticket: String }` (no team key for a partner); `struct Offline;`.
   - `struct State` over `sync.db` (`Durability::Full`): high-water `Head` and applied cursor per log, control entries, `folders(log, path, slot)`, file records `(log, file, path, version, body_hash, body, origin)` where `origin` is `Local` or `Received`, and the agent write marks of Task 11.
-  - `struct Keys { seed: DeviceSeed, org: Id, genesis: [u8; 32], relay: String, machine: [u8; 32] }`, kept together in the secret store (Task 9), so losing `sync.db` loses no trust anchor; `fn pull(&State, &dyn Transport, &Access, &Keys, log: Id) -> Result<Vec<Applied>, SyncError>` returns everything after the applied cursor, page by page, and does not move it; `fn push(.., &Keys, changes: &[Local]) -> Result<Vec<u64>, SyncError>` returns `Conflict` on 409 or a new epoch, never resealing by itself, and the caller pulls, applies, recomputes its changes and tries again, at most 5 times.
+  - `struct Keys { seed: DeviceSeed, org: Id, genesis: [u8; 32], relay: String, machine: [u8; 32] }` (for a partner, `genesis` is the hash of its folder's first entry), kept together in the secret store (Task 9), so losing `sync.db` loses no trust anchor; `fn pull(&State, &dyn Transport, &Access, &Keys, log: Id) -> Result<Vec<Applied>, SyncError>` returns everything after the applied cursor, page by page, and does not move it; `fn push(.., &Keys, changes: &[Local]) -> Result<Vec<u64>, SyncError>` returns `Conflict` on 409 or a new epoch, never resealing by itself, and the caller pulls, applies, recomputes its changes and tries again, at most 5 times.
   - `enum SyncError { Conflict, Offline, ClockWrong, TicketExpired, Forked, Removed, Refused(u16) }`.
 
 - [ ] **Step 1: Write the failing tests**, with a `Transport` that calls `brain_relay::handle` in process (dev dependency of `brain`, so these tests live in the sync_log test of `brain`; pure chain cases stay in `brain-sync`):
@@ -479,7 +480,7 @@ Tables: `log(epoch, access_version, head_seq, head_hash)`, `entries(seq primary 
   - `a_clock_two_minutes_off_says_clock_wrong`.
   - `sync_state_is_a_file_of_its_own`: after a sync, `brain.db` and `cache.db` gain no table and `config.toml` no key.
 - [ ] **Step 2:** They fail.
-- [ ] **Step 3:** Implement. Pull reads the team log before any folder log.
+- [ ] **Step 3:** Implement. Pull reads the team log, where the computer has one, before any folder log.
 - [ ] **Step 4:** Tests pass.
 - [ ] **Step 5:** Commit `feat: client side of the team sync log`.
 
@@ -708,7 +709,7 @@ The wipe records in `sync.db` that it has started, then for each folder deletes 
 
 What the wipe does not reach is named in `docs/limits.md`, each with its test: words brain kept from a confirmed note in `brain.db` and its daily copies, words from past sessions, archived copies of notes a teammate deleted, copies of `sync.db` made before a migration, and anything copied by hand.
 
-The receipt is signed by the removed computer and sealed under the last log key it held, so the relay reads nothing from it, and it is at most 8192 bytes. It is that computer's own report, not proof. Owners see it in `status`: every removal with the report's counts or `no report`, and, from the relay's own clock, when it first refused a request from that computer after the removal (`first_refused_ms`, kept beside the key and returned in `Receipts`). That second record does not depend on the removed computer's software.
+The receipt is signed by the removed computer and sealed under the last log key it held, so the relay reads nothing from it, and it is at most 8192 bytes. It is that computer's own report, not proof. Owners see it in `status`: every removal with the report's counts or `no report`, and, from the relay's own clock, when it first refused a request from that computer after the removal (`first_refused_ms`, kept in `refused`, apart from the access list each write replaces, and returned in `Receipts`). That second record does not depend on the removed computer's software.
 
 - [ ] **Step 1: Write the failing tests**
   - `a_second_owner_who_has_not_seen_a_removal_cannot_put_the_device_back`: its commit gets 409.
@@ -726,7 +727,7 @@ The receipt is signed by the removed computer and sealed under the last log key 
   - `a_removal_cut_short_finishes_on_the_next_pass`, cut after each commit; it is reported done only when every log answered.
   - `the_auditor_stops_writes_when_a_revoke_has_no_new_epoch`, and the next `NewEpoch` lets them go on.
   - `a_removed_computer_can_read_its_own_removal`.
-  - `the_first_refused_request_after_removal_is_recorded_once`.
+  - `the_first_refused_request_after_removal_is_recorded_once`, and a later access write keeps it.
   - `a_wipe_waits_for_a_missing_folder`.
   - `a_moved_original_is_never_wiped`, two files with one body included.
   - `no_wiped_text_is_left_in_sync_db_or_its_wal`, on the file bytes.
@@ -765,7 +766,7 @@ This version merges one case: both sides only added at the end. Anything else is
 - Create: `crates/brain/tests/it/sync_recovery.rs`
 
 **Interfaces:**
-- Produces: `team_sync` actions `second_owner`, `recover`, `veto`; relay routes `POST /recovery` (`started`, `veto`, `release`) and `GET /recovery` (Read), the same on every log and run by the client over each, with a 259200000 ms delay on the relay's clock. The kit is a `Device` in the genesis and is listed on every log with `Right::Recover`, which may call these routes and read the roster log, so one start covers every log under one delay; release turns it into Admin. The kit is the one Task 11 prints. Task 5's `a_recover_key_reads_nothing` becomes `a_recover_key_reads_only_the_team_log`. While a team has one owner, `create` and `status` say to add a second. The delay is relay policy: secrecy rests on the kit itself, and the design document says so.
+- Produces: `team_sync` actions `second_owner`, `recover`, `veto`; relay routes `POST /recovery` (`started`, `veto`, `release`) and `GET /recovery` (Read), the same on every log and run by the client over each, with a 259200000 ms delay on the relay's clock. The kit is a `Device` in the genesis and is listed on every log with `Right::Recover`, which may call these routes and read the team log, so one start covers every log under one delay; release turns it into Admin. The kit is the one Task 11 prints. Task 5's `a_recover_key_reads_nothing` becomes `a_recover_key_reads_only_the_team_log`. While a team has one owner, `create` and `status` say to add a second. The delay is relay policy: secrecy rests on the kit itself, and the design document says so.
 
 - [ ] **Step 1: Write the failing tests**: `release_before_72_hours_is_refused`, `one_owner_veto_ends_it`, `every_member_is_told_while_it_waits`, `after_recovery_a_new_kit_replaces_the_old_and_the_lost_computer_is_removed`, `a_second_owner_adds_a_replacement_with_no_wait`, `a_team_with_one_owner_is_told_to_add_a_second`, `every_added_or_promoted_owner_reads_every_folder`.
 - [ ] **Step 2:** They fail.
@@ -783,7 +784,7 @@ A partner is a computer granted in one folder log with an end date, and absent f
 
 **Interfaces:**
 - Consumes: `Listed.not_after`, which the relay already refuses at; Task 10's codes; Task 14's `Revoke` and wipe.
-- Produces: `Member.not_after: Option<u64>` (in the Task 2b encoding from the start); the join messages of Task 10 taken on a folder log as well as the team log; a socket that any listed key may open with a ticket, told only of logs that list a proven key; `team_sync` action `grant { folder, not_after }`. The partner's invite pins the folder's first entry, since it cannot read the team log. The daemon treats an end date as something that falls due, through the same mechanism `due` reads, generalised so a feature can register a dated item: when it does, an owner's daemon commits `Revoke` and `NewEpoch`.
+- Produces: `Member.not_after: Option<u64>` (in the Task 2b encoding from the start); the join messages of Task 10 taken on a folder log as well as the team log; a socket that any listed key may open with a ticket, told only of logs that list a proven key; `team_sync` action `grant { folder, not_after }`. The partner's invite pins the folder's first entry, since it cannot read the team log. The daemon treats an end date as something that falls due, through the same mechanism `due` reads, generalised so a feature can register a dated item: when it does, an owner's daemon commits `Revoke` and `NewEpoch`, and lists the key `Removed` with no `not_after`: the relay refuses an expired key, so a kept date would stop the partner reading its own removal and it would never wipe.
 
 - [ ] **Step 1: Write the failing tests**: `a_partner_reads_one_folder_and_learns_of_no_other`, `a_partner_is_in_no_wrap_of_the_team_log` (counting clear wraps), `at_not_after_the_relay_refuses_with_no_owner_online`, `the_epoch_rotates_when_an_owner_daemon_next_runs_after_the_date`, `an_expired_partner_wipes_once_revoked`, `members_and_partner_accept_each_others_writes`.
 - [ ] **Step 2:** They fail.
