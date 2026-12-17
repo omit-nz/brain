@@ -53,7 +53,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::callers;
+use crate::callers::{self, Asker};
 use crate::calls;
 use crate::capture::{self, Capture};
 use crate::config::Config;
@@ -490,6 +490,7 @@ impl State {
                 &config.me,
                 self.clock.today(),
                 &config.session.indexes,
+                callers::resolve(&self.data, self.caller.as_deref(), false).caller(),
             )
         });
         made.unwrap_or_else(|e| {
@@ -906,6 +907,8 @@ struct TurnUpdatingOnArgs {
 struct Call<'a> {
     state: &'a State,
     index: Cell<Option<Index>>,
+    /// Who this call is for, read afresh so a revoke holds on the next call.
+    asker: Asker,
 }
 
 impl std::ops::Deref for Call<'_> {
@@ -934,7 +937,7 @@ impl Call<'_> {
             None => Index::open(&self.data)?,
         };
         index.check(&vault.root)?;
-        callers::resolve(&self.data, self.caller.as_deref(), false).apply(&index)?;
+        self.asker.apply(&index)?;
         Ok(index)
     }
 
@@ -1010,7 +1013,15 @@ impl Call<'_> {
             )?
         };
         let ms = started.elapsed().as_millis();
-        let gap = usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
+        let gap = usage::searched(
+            &self.activity,
+            &*self.clock,
+            self.door,
+            query,
+            &found,
+            ms,
+            &self.asker,
+        );
         // A save lands in the inbox, which a shared-only search may never read.
         if let (Scope::Mine, Some(gap)) = (scope, gap) {
             gap.hold(&mut self.gaps());
@@ -1122,6 +1133,7 @@ impl Server {
             let call = |index| Call {
                 state: &state,
                 index: Cell::new(index),
+                asker: callers::resolve(&state.data, state.caller.as_deref(), false),
             };
             let out = match opened {
                 // Turning updating on is how a record that needs updating gets made. A report
@@ -1169,6 +1181,16 @@ impl Server {
         .await
         .unwrap_or_else(|e| Err(format!("brain failed: {e}")))
     }
+}
+
+/// The name of every tool this server offers.
+#[cfg(test)]
+pub(crate) fn tool_names() -> Vec<String> {
+    Server::tool_router()
+        .list_all()
+        .iter()
+        .map(|t| t.name.to_string())
+        .collect()
 }
 
 #[tool_router]
@@ -1329,7 +1351,8 @@ impl Server {
                 source: &a.source,
                 shown: a.shown.as_deref(),
             };
-            let n = Activity::open(&s.activity)?.report_miss(s.clock.now(), s.door, &r)?;
+            let n =
+                Activity::open(&s.activity)?.report_miss(s.clock.now(), s.door, &r, &s.asker)?;
             let mut said = format!("Recorded as miss {n}; it joins brain's search test set.");
             // The report is kept whatever this finds; a failure here only leaves out the advice.
             let advice = || -> anyhow::Result<(bool, bool)> {
@@ -1432,7 +1455,16 @@ impl Server {
                 what: a.what.as_deref(),
             };
             let activity = Activity::open(&s.activity)?;
-            let n = slips::report(&vault, &activity, s.clock.now(), s.door.as_str(), &r)?;
+            let index = s.index_of(&vault)?;
+            let n = slips::report(
+                &vault,
+                &index,
+                &activity,
+                s.clock.now(),
+                s.door.as_str(),
+                &r,
+                &s.asker,
+            )?;
             Ok(format!("Recorded as unread ask {n}."))
         })
         .await
@@ -1662,7 +1694,8 @@ impl Server {
         self.blocking("share", a, |s, a| {
             let vault = Vault::open(&Config::load(&s.dirs)?.vault)?;
             let said = share::last_failure(&s.dirs)?.map(|failed| cut(&failed, ERROR_BYTES) + "\n");
-            share::ask(&s.dirs, &vault, &a.folder, s.clock.now(), || {
+            let index = s.index_of(&vault)?;
+            share::ask(&s.dirs, &vault, &a.folder, s.clock.now(), &index, || {
                 left_stopped(&s.dirs, NO_WINDOW)
             })?;
             Ok(said.unwrap_or_default() + share::ASKED)
@@ -1735,7 +1768,12 @@ impl Server {
     )]
     async fn clients(&self, Parameters(a): Parameters<ClientsArgs>) -> Result<String, String> {
         self.blocking("clients", a, |s, a| {
-            use crate::clients_cmd::Action;
+            use crate::clients_cmd::{self, Action};
+            anyhow::ensure!(
+                s.asker.meets(&Config::load(&s.dirs)?.floors.clients()),
+                "{}",
+                clients_cmd::CLOSED
+            );
             let need = |v: Option<String>, what: &str| {
                 v.with_context(|| format!("{} needs {what}", a.action))
             };
@@ -1782,6 +1820,11 @@ impl Server {
     async fn hours(&self, Parameters(a): Parameters<HoursArgs>) -> Result<String, String> {
         self.blocking("hours", a, |s, a| {
             use crate::hours_cmd;
+            anyhow::ensure!(
+                s.asker.meets(&Config::load(&s.dirs)?.floors.hours()),
+                "{}",
+                hours_cmd::CLOSED
+            );
             let now = s.clock.now();
             let need = |v: &Option<String>, what: &str| {
                 v.clone().with_context(|| format!("move needs {what}"))

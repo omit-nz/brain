@@ -20,6 +20,9 @@ pub struct Env {
     /// The memory folders whose indexes a session starts with.
     pub indexes: Vec<PathBuf>,
     pub clock: Arc<dyn Clock>,
+    /// The caller whose session this is, as its hook was staged with: none is a caller brain
+    /// cannot place, which meets only the open floor.
+    pub caller: Option<brain_note::floor::Caller>,
     /// How long to wait for the trace store before running untraced; `TRACE_WAIT` in a hook.
     pub trace_wait: Duration,
 }

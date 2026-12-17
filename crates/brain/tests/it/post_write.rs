@@ -627,6 +627,71 @@ mod antigravity {
         assert_eq!(next(&h), "");
     }
 
+    /// A write by `id`, as its tool's hook reports it, to a note holding a dash.
+    fn written_by(h: &Home, id: &str, rel: &str) {
+        h.put(rel, &format!("{NOTE}zeppelin {EM} b\n"));
+        let payload = json!({
+            "conversationId": CONV,
+            "hookEventName": "PostToolUse",
+            "error": "",
+            "toolCall": {"name": "write_file",
+                "args": {"Path": h.vault.path().join(rel), "Content": "x", "Append": false}},
+        });
+        let out = h
+            .brain()
+            .args([
+                "hook",
+                "--door",
+                "antigravity",
+                "--caller",
+                id,
+                "post-write",
+            ])
+            .write_stdin(payload.to_string())
+            .output()
+            .unwrap();
+        assert_eq!(out.stdout, b"{}\n", "{out:?}");
+    }
+
+    fn next_for(h: &Home, id: &str) -> String {
+        let out = h
+            .brain()
+            .args(["hook", "--door", "antigravity", "--caller", id, "prompt"])
+            .write_stdin(step(CONV, 1))
+            .output()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["injectSteps"][0]["systemMessage"]["systemMessage"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    #[test]
+    fn a_floored_write_is_kept_and_said_only_for_a_caller_that_meets_the_floor() {
+        use crate::callers::{config_folder, firm, seat};
+        let h = firm();
+        let path = h.home.path().join("config/config.toml");
+        let config = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("{config}\n[guards]\ndashes = true\n")).unwrap();
+        plugin_on(&h);
+        let low = seat(&h, "consumer", config_folder("agy-lo").path());
+        let high = seat(&h, "commercial", config_folder("agy-hi").path());
+        // Staged: a consumer's write to a floored note keeps nothing, and its write to an open one does.
+        written_by(&h, &low, "retainers/memo.md");
+        assert!(staged(&h).is_empty(), "{:?}", staged(&h));
+        written_by(&h, &low, "suppliers/memo.md");
+        assert_eq!(staged(&h).len(), 1);
+        assert!(next_for(&h, &low).contains("suppliers/memo.md"));
+        assert!(staged(&h).is_empty());
+        // Said: what a commercial write staged is not said to the consumer that drains next.
+        written_by(&h, &high, "retainers/memo.md");
+        assert_eq!(staged(&h).len(), 1);
+        assert_eq!(next_for(&h, &low), "");
+        written_by(&h, &high, "retainers/memo.md");
+        assert!(next_for(&h, &high).contains("retainers/memo.md"));
+    }
+
     #[test]
     fn a_clean_write_a_failed_one_and_a_file_that_is_no_note_stage_nothing() {
         let h = agy("dashes = true");

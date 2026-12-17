@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use brain_index::Index;
 use brain_index::sessions::project_name;
 use brain_index::store::{Door, Updating};
+use brain_note::floor::{Caller, Tier, caller_satisfies};
 use brain_platform::fs::is_link;
 use brain_reflex::{Cx, Point, Standing};
 use jiff::civil::Date;
@@ -82,8 +83,28 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
         Ok((env.clock.today().to_string(), Vec::new()))
     })?;
     let mut opened = Opened::No;
+    // Read through the trace like the day, so a replay is judged as the caller it was run for.
+    let who: Option<(String, String, Option<String>)> = cx.read("caller", &Value::Null, |env| {
+        let held = env.caller.clone();
+        let held = held.map(|c| (c.tier.as_str().to_string(), c.provider, c.person));
+        Ok((held, Vec::new()))
+    })?;
+    let who = who.and_then(|(tier, provider, person)| {
+        Some(Caller {
+            tier: Tier::parse(&tier)?,
+            provider,
+            person,
+        })
+    });
     let due: Due = cx.read("due", &json!({ "by": today }), |env| {
-        let due = due_notes(&mut opened, &env.data, &env.vault, &env.me, today.parse()?)?;
+        let due = due_notes(
+            &mut opened,
+            &env.data,
+            &env.vault,
+            &env.me,
+            today.parse()?,
+            who.as_ref(),
+        )?;
         let sources = due.shown.iter().map(|d| format!("note:{}", d.id)).collect();
         Ok((due, sources))
     })?;
@@ -105,7 +126,7 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
         });
         let file = Path::new(&folder).join("MEMORY.md");
         let text: Option<String> = cx.read("index", &request, |_| {
-            let text = index_of(Path::new(&folder), hook);
+            let text = index_of(Path::new(&folder), hook, who.as_ref());
             let sources = text
                 .iter()
                 .map(|_| format!("file:{}", file.display()))
@@ -129,13 +150,14 @@ pub fn first_call(
     me: &str,
     today: Date,
     indexes: &[PathBuf],
+    caller: Option<&Caller>,
 ) -> anyhow::Result<Option<String>> {
     let mut opened = Opened::No;
-    let due = due_notes(&mut opened, data, vault, me, today)?;
+    let due = due_notes(&mut opened, data, vault, me, today, caller)?;
     let indexes: Vec<(String, String)> = indexes
         .iter()
         .filter_map(|folder| {
-            let text = index_of(folder, &Value::Null)?;
+            let text = index_of(folder, &Value::Null, caller)?;
             Some((folder.join("MEMORY.md").display().to_string(), text))
         })
         .collect();
@@ -148,6 +170,7 @@ fn due_notes(
     vault: &Path,
     me: &str,
     by: Date,
+    caller: Option<&Caller>,
 ) -> anyhow::Result<Due> {
     // Until a writer has made brain's record there is nothing due, and a hook makes none.
     let Some(index) = opened.get(data)? else {
@@ -158,6 +181,7 @@ fn due_notes(
         eprintln!("{}", crate::out::terminal(&format!("brain: {e}")));
         return Ok(Due::default());
     }
+    index.as_caller(caller)?;
     let due = index.due(me, by)?;
     let all = due.len();
     // Only what is shown is read into the trace: thousands can be due at once.
@@ -196,10 +220,10 @@ fn compose(notice: Option<String>, due: &Due, indexes: &[(String, String)]) -> O
     Some(assemble(notice.as_deref(), due, indexes))
 }
 
-/// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session or it cannot
-/// be read, which is said on stderr.
-fn index_of(folder: &Path, hook: &Value) -> Option<String> {
-    if loaded_already(folder, hook) {
+/// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session, `caller` is
+/// below the floor the folder holds, or it cannot be read, which is said on stderr.
+fn index_of(folder: &Path, hook: &Value, caller: Option<&Caller>) -> Option<String> {
+    if loaded_already(folder, hook) || !caller_satisfies(&brain_note::floor::read(folder), caller) {
         return None;
     }
     let skipped = |why: &str| {
@@ -370,7 +394,7 @@ mod tests {
         // Not yet made: the open says it is updating, and asking for the notice does not open it again.
         assert_eq!(
             opens(|| assert!(
-                first_call(&data, &vault, "riley", today, &[])
+                first_call(&data, &vault, "riley", today, &[], None)
                     .unwrap()
                     .is_none()
             )),
@@ -385,13 +409,13 @@ mod tests {
             .unwrap();
         assert_eq!(
             opens(|| {
-                let said = first_call(&data, &other, "riley", today, &[]).unwrap();
+                let said = first_call(&data, &other, "riley", today, &[], None).unwrap();
                 assert_eq!(said.as_deref(), Some("doubt notice"));
             }),
             1
         );
         assert!(
-            first_call(&data, &other, "riley", today, &[])
+            first_call(&data, &other, "riley", today, &[], None)
                 .unwrap()
                 .is_none()
         );

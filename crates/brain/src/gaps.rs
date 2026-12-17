@@ -4,7 +4,7 @@
 use crate::daemon::test_ms;
 use brain_index::activity::Activity;
 use brain_index::rerank::Reranker;
-use brain_index::{Hit, Index, Query, Scope, Scores, is_gap};
+use brain_index::{Asker, Hit, Index, Query, Scope, Scores, is_gap};
 use brain_platform::clock::Clock;
 use brain_report::Event;
 use ll_core::embed::EmbeddingProvider;
@@ -44,6 +44,9 @@ pub fn recheck(
     scores.keep_asked();
     let mut filled = 0;
     for gap in activity.open_gaps(RECHECK)? {
+        // Looked for as the one that asked: a gap a caller below a floor logged is not answered
+        // from what is under it, and a row from before callers were recorded is the person's.
+        gap.by.as_ref().unwrap_or(&Asker::Person).apply(index)?;
         pause();
         // A person's search is waited on and a recheck is not.
         while interactive() {
@@ -66,6 +69,7 @@ pub fn recheck(
             }
         }
     }
+    index.as_person();
     Ok(filled)
 }
 
@@ -84,7 +88,13 @@ mod tests {
         let activity = Activity::open(dir.path()).unwrap();
         let at = "2026-12-05T03:00:00Z".parse().unwrap();
         activity
-            .log_gap(at, Door::Cli, "what colour is the kiln door", None)
+            .log_gap(
+                at,
+                Door::Cli,
+                "what colour is the kiln door",
+                None,
+                &brain_index::Asker::Person,
+            )
             .unwrap();
         let index = Index::building(dir.path()).unwrap();
         let waiting = Cell::new(5u32);

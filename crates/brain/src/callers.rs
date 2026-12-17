@@ -10,7 +10,7 @@ use std::path::Path;
 use anyhow::{Context, bail};
 use brain_index::Index;
 use brain_index::callers::{CallerRow, NewCaller};
-use brain_index::store::Store;
+use brain_index::store::{Store, Updating};
 use brain_note::floor::{Caller, Tier};
 use brain_note::norm::{normalise, within};
 use brain_platform::dirs::Dirs;
@@ -19,23 +19,33 @@ use sha2::{Digest, Sha256};
 use crate::out::terminal as plain;
 use crate::sessions::DEFAULT_ROOTS;
 
-/// Who is asking, as a door sees it.
-pub enum Asker {
-    /// The person at a terminal, who reads everything.
-    Person,
-    /// A tool the person connected.
-    Tool(Caller),
-    /// No id, a revoked one or one brain never minted: meets only the open floor.
-    Unknown,
-}
+pub use brain_index::Asker;
 
-impl Asker {
-    /// Has `index` answer as this asker: the one call every door makes before it reads.
-    pub fn apply(&self, index: &Index) -> anyhow::Result<()> {
-        match self {
-            Asker::Person => Ok(()),
-            Asker::Tool(caller) => index.as_caller(Some(caller)),
-            Asker::Unknown => index.as_caller(None),
+/// What `asker` may read of the vault, as the index says: a note a write put wrong is quoted only to
+/// a caller that meets its floor; the person is held back by none. With no index made yet no floor has been recorded, so nothing is
+/// held back; an index that cannot be read holds everything back.
+pub struct Sight(Option<Index>, bool);
+
+impl Sight {
+    pub fn of(dirs: &Dirs, asker: &Asker) -> Sight {
+        if asker.is_person() {
+            return Sight(None, true);
+        }
+        match Index::open(&dirs.data) {
+            Ok(index) => match asker.apply(&index) {
+                Ok(()) => Sight(Some(index), true),
+                Err(_) => Sight(None, false),
+            },
+            Err(e) => Sight(None, e.is::<Updating>()),
+        }
+    }
+
+    pub fn sees(&self, rel: &Path) -> bool {
+        match &self.0 {
+            Some(index) => index
+                .may_see_path(&brain_note::rel_key(rel))
+                .unwrap_or(false),
+            None => self.1,
         }
     }
 }

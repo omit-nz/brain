@@ -22,7 +22,7 @@ fn home() -> Home {
 }
 
 /// Slips go to `room` rather than the asker's home.
-fn slips_room(h: &Home, room: &str) {
+pub(super) fn slips_room(h: &Home, room: &str) {
     let path = h.home.path().join("config/config.toml");
     let config = fs::read_to_string(&path).unwrap();
     fs::write(
@@ -64,7 +64,7 @@ fn ask(h: &Home, now: &str, text: &str) -> String {
     )
 }
 
-fn tick(h: &Home, now: &str) -> String {
+pub(super) fn tick(h: &Home, now: &str) -> String {
     at(h, now, &["unread-asks", "tick"])
 }
 
@@ -82,7 +82,7 @@ fn posts(h: &Home, room: &str) -> Vec<String> {
         .collect()
 }
 
-fn slips_in(h: &Home, room: &str) -> Vec<String> {
+pub(super) fn slips_in(h: &Home, room: &str) -> Vec<String> {
     posts(h, room)
         .into_iter()
         .filter(|p| p.contains("slip_of: "))
@@ -90,7 +90,7 @@ fn slips_in(h: &Home, room: &str) -> Vec<String> {
 }
 
 /// The case: ana reads lane-ana, and bo asks ana twice in lane-bo, each copied to lane-ana.
-fn two_asks(h: &Home) {
+pub(super) fn two_asks(h: &Home) {
     tick(h, START);
     reads(h, "lane-ana", "ana", ANA_READ);
     let first = ask(h, FIRST, "For ana, from bo: the export is in.");

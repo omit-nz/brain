@@ -9,6 +9,7 @@ use brain_note::{Entry, Note, Place, Split, Value, Vault, rel_key};
 use brain_platform::fs::{archive, rename_within};
 use clap::ValueEnum;
 
+use crate::callers::Sight;
 use crate::out::terminal;
 
 /// learning-loop's folders a kept note moves to.
@@ -40,8 +41,8 @@ struct Item {
     broken: bool,
 }
 
-/// Inbox notes, oldest `date` first, then by path.
-fn items(vault: &Vault) -> Vec<Item> {
+/// Inbox notes `sight` may read, oldest `date` first, then by path.
+fn items(vault: &Vault, sight: &Sight) -> Vec<Item> {
     let mut out: Vec<Item> = vault
         .walk()
         .filter_map(|e| match e {
@@ -51,6 +52,7 @@ fn items(vault: &Vault) -> Vec<Item> {
             } => Some(rel),
             _ => None,
         })
+        .filter(|rel| sight.sees(rel))
         .filter_map(|rel| {
             let raw = vault.read(&rel).ok()?;
             let split = Split::parse(&raw);
@@ -75,9 +77,9 @@ fn items(vault: &Vault) -> Vec<Item> {
 }
 
 /// The inbox note `target` names, by id or by its path in the vault.
-fn find(vault: &Vault, target: &str) -> anyhow::Result<Item> {
+fn find(vault: &Vault, sight: &Sight, target: &str) -> anyhow::Result<Item> {
     let id = uuid::Uuid::parse_str(target).ok();
-    items(vault)
+    items(vault, sight)
         .into_iter()
         .find(|i| match id {
             Some(id) => i.id == Some(id),
@@ -86,8 +88,8 @@ fn find(vault: &Vault, target: &str) -> anyhow::Result<Item> {
         .with_context(|| format!("no note in the inbox is {target}"))
 }
 
-pub fn list(vault: &Vault) -> anyhow::Result<()> {
-    let items = items(vault);
+pub fn list(vault: &Vault, sight: &Sight) -> anyhow::Result<()> {
+    let items = items(vault, sight);
     if items.is_empty() {
         println!("the inbox is empty");
     }
@@ -129,8 +131,8 @@ pub fn list(vault: &Vault) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn keep(vault: &Vault, target: &str, to: Dest) -> anyhow::Result<()> {
-    let item = find(vault, target)?;
+pub fn keep(vault: &Vault, sight: &Sight, target: &str, to: Dest) -> anyhow::Result<()> {
+    let item = find(vault, sight, target)?;
     let Some(name) = item.rel.file_name() else {
         bail!("{} has no file name", rel_key(&item.rel));
     };
@@ -141,8 +143,8 @@ pub fn keep(vault: &Vault, target: &str, to: Dest) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn skip(vault: &Vault, target: &str) -> anyhow::Result<()> {
-    let item = find(vault, target)?;
+pub fn skip(vault: &Vault, sight: &Sight, target: &str) -> anyhow::Result<()> {
+    let item = find(vault, sight, target)?;
     let moved = archive(&vault.root, &item.rel, &vault.layout.archive)?;
     println!("{}", terminal(&format!("archived: {}", rel_key(&moved))));
     Ok(())

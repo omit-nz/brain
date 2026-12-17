@@ -5,8 +5,11 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::Context;
-use brain_index::activity::{Activity, NewSlip, Slip};
+use brain_index::activity::{Activity, NewSlip, Slip, readable};
+use brain_index::store::Updating;
+use brain_index::{Asker, Index};
 use brain_note::Vault;
+use brain_note::floor::no_lower;
 use brain_platform::fs::Lock;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
@@ -224,6 +227,12 @@ pub fn tick(data: &Path, vault: &Vault, config: &Config, now: Timestamp) -> anyh
     }
     // Every stamp read once a tick, however many asks look and slips post.
     let readers = asks::Readers::load(vault, data)?;
+    // The floors a slip is held to; an index no writer has made records none.
+    let floors = match Index::open(data) {
+        Ok(index) => Some(index),
+        Err(e) if e.is::<Updating>() => None,
+        Err(e) => return Err(e),
+    };
     let kept = || activity.shown();
     let (due, shown) = due(vault, data, &readers, &config.me, now, since, kept)?;
     activity.keep_shown(&shown, now - WINDOW)?;
@@ -241,6 +250,7 @@ pub fn tick(data: &Path, vault: &Vault, config: &Config, now: Timestamp) -> anyh
                 title: &d.title,
                 rel: &d.rel,
                 what: None,
+                by: &Asker::Unknown,
             },
         )?;
     }
@@ -259,10 +269,21 @@ pub fn tick(data: &Path, vault: &Vault, config: &Config, now: Timestamp) -> anyh
         if posted == MOST_POSTED {
             break;
         }
-        match post(vault, data, &readers, config, &activity, now, &slip) {
-            Ok(wrote) => {
+        match post(
+            vault,
+            data,
+            &readers,
+            config,
+            &activity,
+            now,
+            &slip,
+            floors.as_ref(),
+        ) {
+            // Held back, it is not posted: the next tick looks again, in case a floor moved.
+            Ok(Posted::Held) => {}
+            Ok(posted_now) => {
                 activity.mark_slip_posted(slip.id, now)?;
-                posted += usize::from(wrote);
+                posted += usize::from(posted_now == Posted::Wrote);
             }
             Err(e) => eprintln!("unread ask {} not posted: {e:#}", slip.id),
         }
@@ -270,9 +291,20 @@ pub fn tick(data: &Path, vault: &Vault, config: &Config, now: Timestamp) -> anyh
     Ok(posted)
 }
 
+/// What came of posting a slip.
+#[derive(PartialEq)]
+enum Posted {
+    Wrote,
+    /// The room an earlier tick was posting it to holds it already.
+    There,
+    /// No room it may be written to: nothing is written in its place.
+    Held,
+}
+
 /// Posts `slip` to the slips room, unless the room an earlier tick was posting it to holds it
 /// already: true when it wrote. The room is kept before the write, so a crash between posting and
 /// marking never posts it twice, and a room that cannot be looked in holds the slip back.
+#[allow(clippy::too_many_arguments)]
 fn post(
     vault: &Vault,
     data: &Path,
@@ -281,12 +313,13 @@ fn post(
     activity: &Activity,
     now: Timestamp,
     slip: &Slip,
-) -> anyhow::Result<bool> {
+    floors: Option<&Index>,
+) -> anyhow::Result<Posted> {
     let key = Some((slip.ask.clone(), slip.owes.clone()));
     if let Some(r) = &slip.posting {
         for p in room::posts_since(vault, r, slip.asked_at)? {
             if p.read.is_ok_and(|m| m.slip_of == key) {
-                return Ok(false);
+                return Ok(Posted::There);
             }
         }
     }
@@ -298,6 +331,15 @@ fn post(
             .find(|r| vault.root.join(room::folder(r)).is_dir())
             .unwrap_or_else(|| slip.room.clone()),
     };
+    // A slip names the asker, the addressee and the room, so it is written only where no one reads
+    // who could not read the post: nowhere else, and nothing in its place.
+    if let Some(index) = floors {
+        let held = index.floor_of(&slip.rel)?;
+        let there = index.floor_of(&brain_note::rel_key(&room::folder(&to)))?;
+        if !no_lower(&there, &held) {
+            return Ok(Posted::Held);
+        }
+    }
     activity.mark_slip_posting(slip.id, Some(&to))?;
     let text = format!(
         "Unread ask: {} asked {} in {} at {}, and {} has not seen it yet. {}. Post: {}",
@@ -322,7 +364,7 @@ fn post(
         // Nothing is there, so the next tick looks nowhere and picks its room afresh.
         activity.mark_slip_posting(slip.id, None)?;
     }
-    written.map(|_| true)
+    written.map(|_| Posted::Wrote)
 }
 
 /// An ask a session says slipped.
@@ -339,19 +381,23 @@ pub struct Report<'a> {
 /// kept under already when it was reported before. It never stops the daemon raising its own.
 pub fn report(
     vault: &Vault,
+    index: &Index,
     activity: &Activity,
     now: Timestamp,
     source: &str,
     r: &Report,
+    by: &Asker,
 ) -> anyhow::Result<i64> {
     room::check_room(r.room)?;
+    // A post the asker may not read is a post that is not there.
     let find = |room: &str, from: Timestamp, hit: &dyn Fn(&str, &room::Message) -> bool| {
         anyhow::Ok(
             room::posts_since(vault, room, from)?
                 .into_iter()
                 .find_map(|p| {
                     let m = p.read.ok()?;
-                    hit(&p.rel, &m).then(|| (room.to_string(), p.file, p.rel, m))
+                    let seen = index.may_see_path(&p.rel).unwrap_or(false);
+                    (seen && hit(&p.rel, &m)).then(|| (room.to_string(), p.file, p.rel, m))
                 }),
         )
     };
@@ -395,6 +441,7 @@ pub fn report(
         title: &m.title,
         rel: &rel,
         what: r.what,
+        by,
     };
     if let Some(n) = activity.record_slip(now, &slip)? {
         return Ok(n);
@@ -404,6 +451,13 @@ pub fn report(
         .into_iter()
         .find(|s| s.kind == REPORTED && s.ask == m.id && s.owes == owes);
     Ok(kept.map(|s| s.id).unwrap_or_default())
+}
+
+/// Whether `asker` may read `slip`: the person reads every one, anyone else the rows no stricter
+/// than itself, about a post it may read.
+pub fn may_read(index: &Index, asker: &Asker, slip: &Slip) -> bool {
+    asker.is_person()
+        || (readable(slip.by.as_ref(), asker) && index.may_see_path(&slip.rel).unwrap_or(false))
 }
 
 /// A slip as `brain slips --json` lists it.
@@ -433,6 +487,7 @@ pub fn cases(
     vault: &Vault,
     data: &Path,
     held: &str,
+    may_read: &dyn Fn(&Slip) -> bool,
 ) -> anyhow::Result<Vec<Value>> {
     let store = activity.store_id()?;
     let old: Vec<Value> = held
@@ -442,7 +497,7 @@ pub fn cases(
         .collect::<Result<_, _>>()?;
     let folded: Vec<&str> = old.iter().filter_map(|c| c["slip"].as_str()).collect();
     let mut out = Vec::new();
-    for s in activity.slips()?.iter().rev() {
+    for s in activity.slips()?.iter().rev().filter(|s| may_read(s)) {
         let key = format!("{store}/{}", s.id);
         if folded.contains(&key.as_str()) {
             continue;

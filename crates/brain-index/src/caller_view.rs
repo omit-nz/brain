@@ -9,12 +9,55 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
-use brain_note::floor::{Caller, Tier, caller_satisfies};
+use brain_note::floor::{Caller, Floor, Tier, caller_satisfies, strictest};
 use brain_note::norm::{normalise, within};
-use rusqlite::Connection;
 use rusqlite::functions::FunctionFlags;
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::Index;
+
+/// Who is asking, as a door sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asker {
+    /// The person at a terminal, who reads everything.
+    Person,
+    /// A tool the person connected.
+    Tool(Caller),
+    /// No id, a revoked one or one brain never minted: meets only the open floor.
+    Unknown,
+}
+
+impl Asker {
+    /// Has `index` answer as this asker: the one call every door makes before it reads.
+    pub fn apply(&self, index: &Index) -> anyhow::Result<()> {
+        match self {
+            Asker::Person => {
+                index.as_person();
+                Ok(())
+            }
+            Asker::Tool(caller) => index.as_caller(Some(caller)),
+            Asker::Unknown => index.as_caller(None),
+        }
+    }
+
+    /// Whether this asker meets `floor`: the person always does.
+    pub fn meets(&self, floor: &Floor) -> bool {
+        self.is_person() || caller_satisfies(floor, self.caller())
+    }
+
+    pub fn is_person(&self) -> bool {
+        matches!(self, Asker::Person)
+    }
+
+    /// The caller a floor judges: none for an unknown asker, and for the person, who is judged by
+    /// no floor, too.
+    pub fn caller(&self) -> Option<&Caller> {
+        match self {
+            Asker::Tool(caller) => Some(caller),
+            _ => None,
+        }
+    }
+}
 
 /// What the registered scalars judge by, replaced whole by `as_caller`.
 #[derive(Default)]
@@ -73,6 +116,58 @@ impl Index {
             .unwrap_or_else(|e| e.into_inner())
             .floored = folders;
         Ok(())
+    }
+
+    /// From now on this index hides nothing, as a fresh one: the person at a terminal, or the
+    /// daemon, is judged by no floor.
+    pub fn as_person(&self) {
+        let mut h = self.hidden.write().unwrap_or_else(|e| e.into_inner());
+        *h = Hidden {
+            floored: std::mem::take(&mut h.floored),
+            ..Hidden::default()
+        };
+    }
+
+    /// Whether the caller this index answers as may read what is at `rel`, a path in the vault:
+    /// the note indexed there, or a file that is no note yet, judged by the folders it is in.
+    pub fn may_see_path(&self, rel: &str) -> anyhow::Result<bool> {
+        let note: Option<String> = self
+            .conn
+            .query_row("SELECT note FROM main.notes WHERE path = ?1", [rel], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(!self.hides(rel, note.as_deref().unwrap_or_default()))
+    }
+
+    /// Whether the caller this index answers as is kept from the note `id` at `path`.
+    pub(crate) fn hides(&self, path: &str, id: &str) -> bool {
+        let h = self.hidden.read().unwrap_or_else(|e| e.into_inner());
+        h.stamped_notes.contains(id)
+            || h.stamped_paths.contains(path)
+            || under_any(&h.folders, path)
+    }
+
+    /// Whether `rel` is a folder or a path a floor guards, for whoever asks.
+    pub fn is_floored(&self, rel: &str) -> bool {
+        let h = self.hidden.read().unwrap_or_else(|e| e.into_inner());
+        under_any(&h.floored, rel)
+    }
+
+    /// The floor in force at `rel`: the strictest of every folder's floor it is in, the open
+    /// floor where there is none.
+    pub fn floor_of(&self, rel: &str) -> anyhow::Result<Floor> {
+        let Some(path) = normalise(Path::new(rel)) else {
+            return Ok(Floor::owner_only());
+        };
+        let mut floor = Floor::open();
+        for f in self.floors_in_force()? {
+            let folder = normalise(Path::new(&f.folder)).unwrap_or_default();
+            if within(&path, &folder) {
+                floor = strictest(&floor, &f.floor);
+            }
+        }
+        Ok(floor)
     }
 
     /// From now on this index answers as `caller`: `None` is a caller brain cannot place, which

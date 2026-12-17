@@ -37,6 +37,7 @@ use std::time::Duration;
 use brain_note::Kind;
 use rusqlite::{Connection, OptionalExtension};
 
+pub use caller_view::Asker;
 pub use embed::{Embedded, HashEmbedder, TokenCount};
 pub use reindex::Reindexed;
 pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, Scores, answers, is_gap};
@@ -246,7 +247,7 @@ impl Index {
         let mut withheld = Vec::new();
         let mut st = self
             .conn
-            .prepare("SELECT path, why FROM skipped ORDER BY path")?;
+            .prepare("SELECT path, why FROM skipped WHERE NOT hidden(path, '') ORDER BY path")?;
         let credential = brain_note::Skip::Credential.describe();
         for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (path, why) = row?;
@@ -326,6 +327,8 @@ impl Index {
             .into_iter()
             .filter(|g| g.named(now))
             .map(|g| g.lost)
+            // A deleted note keeps the floor of the folder it was in.
+            .filter(|l| !self.hides(&l.path, &l.id.to_string()))
             .collect())
     }
 

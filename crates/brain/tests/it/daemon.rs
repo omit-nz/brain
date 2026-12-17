@@ -1177,7 +1177,13 @@ fn a_save_during_a_gap_recheck_is_indexed_without_waiting_for_it() {
     for n in 0..60 {
         let query = format!("zeppelin hangar {n}");
         activity
-            .log_gap(SystemClock.now(), Door::Cli, &query, None)
+            .log_gap(
+                SystemClock.now(),
+                Door::Cli,
+                &query,
+                None,
+                &brain_index::Asker::Person,
+            )
             .unwrap();
     }
     // 60 gaps a second each: far longer than the wait below.
@@ -1313,7 +1319,13 @@ fn a_gap_recheck_waits_for_the_pending_embeddings() {
     }
     Activity::open(&h.home.path().join("data"))
         .unwrap()
-        .log_gap(SystemClock.now(), Door::Cli, "zeppelin hangar", None)
+        .log_gap(
+            SystemClock.now(),
+            Door::Cli,
+            "zeppelin hangar",
+            None,
+            &brain_index::Asker::Person,
+        )
         .unwrap();
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
     until_stalled(

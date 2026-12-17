@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 
 use anyhow::{Context, bail, ensure};
+use brain_index::Index;
 use brain_index::store::Store;
 use brain_note::sharing::named_private;
 use brain_note::{Vault, under};
@@ -121,6 +122,7 @@ pub fn ask(
     vault: &Vault,
     typed: &str,
     now: Timestamp,
+    index: &Index,
     no_daemon: impl FnOnce() -> String,
 ) -> anyhow::Result<()> {
     let store = Store::open(&dirs.data)?;
@@ -129,6 +131,15 @@ pub fn ask(
         None => vault.layout.inbox.clone(),
     };
     let folder = resolve(vault, &save, typed)?;
+    // A folder under a floor is never shared. To a caller below the floor it is also not there, in
+    // the words a folder that is not there is answered in.
+    if index.is_floored(&folder) {
+        if !index.may_see_path(&folder)? {
+            return Err(io::Error::from_raw_os_error(2))
+                .with_context(|| format!("{typed:?} is not a folder in your notes"));
+        }
+        bail!("{typed:?} is under a floor, which is never shared");
+    }
     ensure!(
         dialog::supported(),
         "windows are macOS only at first, so nothing can be shared here yet"

@@ -19,7 +19,7 @@ use brain_reflex::{Env, Point, REGISTRY, Standing, TRACE_WAIT, fire, fire_said};
 use serde_json::{Value, json};
 
 use crate::brief;
-use crate::callers;
+use crate::callers::{self, Asker};
 use crate::config::Config;
 use crate::daemon::test_ms;
 use crate::offer;
@@ -115,21 +115,25 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
     match (format, word.as_deref()) {
         (Format::Antigravity, Some(w @ ("session-start" | "prompt"))) => {
             let point = Point::parse(w).expect("a point");
-            within(w, format, move || antigravity(point))
+            within(w, format, move || antigravity(point, caller.as_deref()))
         }
         (Format::Antigravity, Some("stop")) => within("stop", format, antigravity_stop),
-        (Format::Antigravity, Some("post-write")) => within("post-write", format, || {
-            post_write::stage_antigravity(&Dirs::resolve()?, &payload()?)?;
+        (Format::Antigravity, Some("post-write")) => within("post-write", format, move || {
+            let dirs = Dirs::resolve()?;
+            let asker = asker_of(&dirs, caller.as_deref());
+            post_write::stage_antigravity(&dirs, &payload()?, &asker)?;
             Ok((None, None))
         }),
         // Nothing here records anything yet, and a hook that did not speak is no failure.
         (Format::Antigravity, _) => within("unknown", format, || Ok((None, None))),
         // Not a point of the reflex engine: it records nothing.
-        (Format::ClaudeCode, Some("post-write")) => {
-            within("post-write", format, || Ok((post_write()?, None)))
-        }
+        (Format::ClaudeCode, Some("post-write")) => within("post-write", format, move || {
+            Ok((post_write(caller.as_deref())?, None))
+        }),
         (Format::ClaudeCode, word) => match word.and_then(Point::parse) {
-            Some(point) => within(point.as_str(), format, move || Ok((run(point)?, None))),
+            Some(point) => within(point.as_str(), format, move || {
+                Ok((run(point, caller.as_deref())?, None))
+            }),
             None => ExitCode::SUCCESS,
         },
     }
@@ -182,12 +186,18 @@ fn payload() -> std::io::Result<String> {
     Ok(payload)
 }
 
-fn post_write() -> anyhow::Result<Option<String>> {
-    let dirs = Dirs::resolve()?;
-    post_write::say(&dirs, &payload()?)
+/// Who a hook speaks to: the caller its plugin was staged for, or no one brain can place. A hook
+/// has no terminal, so it is never the person.
+fn asker_of(dirs: &Dirs, id: Option<&str>) -> Asker {
+    callers::resolve(&dirs.data, id, false)
 }
 
-fn run(point: Point) -> anyhow::Result<Option<String>> {
+fn post_write(caller: Option<&str>) -> anyhow::Result<Option<String>> {
+    let dirs = Dirs::resolve()?;
+    post_write::say(&dirs, &payload()?, &asker_of(&dirs, caller))
+}
+
+fn run(point: Point, caller: Option<&str>) -> anyhow::Result<Option<String>> {
     let dirs = Dirs::resolve()?;
     // Read first: `brain connect` probes with no payload, and that must write nothing.
     let payload = serde_json::from_str(&payload()?).context("the payload is not JSON")?;
@@ -195,14 +205,16 @@ fn run(point: Point) -> anyhow::Result<Option<String>> {
         return offer::before_setup(&dirs.data, &SystemClock, point);
     };
     let standing = standing(&config);
-    fire(point, payload, &standing, REGISTRY, &env(&dirs, &config))
+    let env = env(&dirs, &config, &asker_of(&dirs, caller));
+    fire(point, payload, &standing, REGISTRY, &env)
 }
 
 /// An Antigravity session start or step: the same reflexes, in the JSON Antigravity parses, a
 /// mark that the session is running, and the new posts of the rooms it follows. Before setup it
 /// makes the offer and writes nothing.
-fn antigravity(point: Point) -> anyhow::Result<Said> {
+fn antigravity(point: Point, caller: Option<&str>) -> anyhow::Result<Said> {
     let dirs = Dirs::resolve()?;
+    let asker = asker_of(&dirs, caller);
     let payload: Value = serde_json::from_str(&payload()?).context("the payload is not JSON")?;
     let Some(config) = Config::find(&dirs)? else {
         let offer = offer::before_setup_text(&dirs.data, &SystemClock, point)?;
@@ -223,11 +235,17 @@ fn antigravity(point: Point) -> anyhow::Result<Said> {
             "prompt": payload["lastUserInput"],
         });
         let standing = standing(&config);
-        said = fire_said(point, hook, &standing, REGISTRY, &env(&dirs, &config))?;
+        said = fire_said(
+            point,
+            hook,
+            &standing,
+            REGISTRY,
+            &env(&dirs, &config, &asker),
+        )?;
     }
     let mut after = None;
     if known && point == Point::Prompt {
-        let (written, files) = post_write::drain_staged(&dirs, &config, id)?;
+        let (written, files) = post_write::drain_staged(&dirs, &config, id, &asker)?;
         said.extend(written);
         let (rooms, marks) = rooms_for(&dirs, &config, id)?;
         said.extend(rooms);
@@ -320,13 +338,14 @@ fn standing(config: &Config) -> Vec<Standing> {
     standing
 }
 
-fn env(dirs: &Dirs, config: &Config) -> Env {
+fn env(dirs: &Dirs, config: &Config, asker: &Asker) -> Env {
     Env {
         data: dirs.data.clone(),
         vault: config.vault.clone(),
         me: config.me.clone(),
         indexes: config.session.indexes.clone(),
         clock: Arc::new(SystemClock),
+        caller: asker.caller().cloned(),
         trace_wait: widened().unwrap_or(TRACE_WAIT),
     }
 }

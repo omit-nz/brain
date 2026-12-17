@@ -43,6 +43,9 @@ pub enum Action {
 }
 
 /// The longest name, id or value kept: a client list is read back whole by an agent.
+/// What a caller below the clients' floor is told.
+pub const CLOSED: &str = "the client list is not open to this tool";
+
 const TEXT_CHARS: usize = 200;
 
 /// What `list` prints at most, so a long list never floods a session.

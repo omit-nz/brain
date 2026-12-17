@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
+use crate::callers::{Asker, Sight};
 use crate::config::Config;
 use crate::push;
 
@@ -48,9 +49,9 @@ struct Response {
     structured_patch: Vec<Hunk>,
 }
 
-/// What to add to the session, or `None` when the write brought nothing to say. A payload of
-/// another shape is nothing to say.
-pub fn say(dirs: &Dirs, payload: &str) -> anyhow::Result<Option<String>> {
+/// What to add to the session, or `None` when the write brought nothing to say, or the note is
+/// one `asker` may not read. A payload of another shape is nothing to say.
+pub fn say(dirs: &Dirs, payload: &str, asker: &Asker) -> anyhow::Result<Option<String>> {
     let Some(config) = Config::find(dirs)? else {
         return Ok(None);
     };
@@ -61,6 +62,9 @@ pub fn say(dirs: &Dirs, payload: &str) -> anyhow::Result<Option<String>> {
     let Some(rel) = note_at(&vault, &payload.tool_input.file_path) else {
         return Ok(None);
     };
+    if !Sight::of(dirs, asker).sees(&rel) {
+        return Ok(None);
+    }
     let Ok(text) = vault.read(&rel) else {
         return Ok(None);
     };
@@ -467,7 +471,7 @@ fn findings(text: &str, staged: &[&Edit], salt: &str, rules: &guard::Rules) -> V
 /// Keeps what an Antigravity write put wrong in a note, for the next step to say. A payload of
 /// another shape, a write that failed, a path that is no note, or a write with nothing wrong
 /// keeps nothing, and a write after a wrong one never takes it back.
-pub fn stage_antigravity(dirs: &Dirs, payload: &str) -> anyhow::Result<()> {
+pub fn stage_antigravity(dirs: &Dirs, payload: &str, asker: &Asker) -> anyhow::Result<()> {
     let Ok(payload) = serde_json::from_str::<Value>(payload) else {
         return Ok(());
     };
@@ -490,6 +494,9 @@ pub fn stage_antigravity(dirs: &Dirs, payload: &str) -> anyhow::Result<()> {
     let Some(rel) = note_at(&vault, Path::new(&unquote(&path))) else {
         return Ok(());
     };
+    if !Sight::of(dirs, asker).sees(&rel) {
+        return Ok(());
+    }
     let Ok(text) = vault.read(&rel) else {
         return Ok(());
     };
@@ -582,16 +589,19 @@ pub fn drain_staged(
     dirs: &Dirs,
     config: &Config,
     session: &str,
+    asker: &Asker,
 ) -> anyhow::Result<(Option<String>, Vec<Kept>)> {
     let files = push::post_write_files(&dirs.data, session);
     if files.is_empty() {
         return Ok((None, Vec::new()));
     }
     let vault = Vault::open(&config.vault)?;
+    let sight = Sight::of(dirs, asker);
     let mut notes: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for entry in vault.walk() {
         if let Entry::Note { rel, .. } = entry
             && !vault.layout.is_memory(&rel)
+            && sight.sees(&rel)
         {
             notes.entry(rel_hash(&rel)).or_default().push(rel);
         }

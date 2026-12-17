@@ -13,11 +13,11 @@ use super::Home;
 use super::connect::{install, stub};
 use super::mcp::Mcp;
 
-const RETAINER: &str = "quokkaretainer";
-const SUPPLIER: &str = "peonysupplier";
+pub(super) const RETAINER: &str = "quokkaretainer";
+pub(super) const SUPPLIER: &str = "peonysupplier";
 
 /// `command` with a person at a terminal who types `typed`.
-fn typed(mut command: std::process::Command, typed: &str) -> Output {
+pub(super) fn typed(mut command: std::process::Command, typed: &str) -> Output {
     let mut child = command
         .env("BRAIN_TEST_TERMINAL", "1")
         .stdin(Stdio::piped())
@@ -34,7 +34,19 @@ fn typed(mut command: std::process::Command, typed: &str) -> Output {
     child.wait_with_output().unwrap()
 }
 
-fn said(out: &Output) -> String {
+/// What `brain args` prints when no one is at a terminal and no id is carried.
+pub(super) fn from_a_pipe(h: &Home, args: &[&str]) -> String {
+    let out = h
+        .command()
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+pub(super) fn said(out: &Output) -> String {
     format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -44,7 +56,7 @@ fn said(out: &Output) -> String {
 
 /// A set up home with the install's `brain` in place and the firm's two folders indexed, the
 /// retainers floored at `commercial` by the person at a terminal.
-fn firm() -> Home {
+pub(super) fn firm() -> Home {
     let h = Home::new();
     h.init();
     install(&h);
@@ -67,7 +79,7 @@ fn firm() -> Home {
 
 /// `brain connect claude-code` with `args`, a person at a terminal typing `typed_in`, Claude Code
 /// stubbed. The stub's folder, which holds its record of the calls, goes with the output.
-fn connect_claude(
+pub(super) fn connect_claude(
     h: &Home,
     config: &Path,
     args: &[&str],
@@ -86,7 +98,7 @@ fn connect_claude(
 }
 
 /// The id `claude mcp add` was given, from the stub's record of its calls.
-fn registered(calls: &Path) -> String {
+pub(super) fn registered(calls: &Path) -> String {
     let text = fs::read_to_string(calls).unwrap();
     let add = text.lines().find(|l| l.starts_with("mcp add")).unwrap();
     let mut words = add.split(' ');
@@ -95,7 +107,7 @@ fn registered(calls: &Path) -> String {
 }
 
 /// Pins a seat of `tier` on its own config folder and returns its id.
-fn seat(h: &Home, tier: &str, config: &Path) -> String {
+pub(super) fn seat(h: &Home, tier: &str, config: &Path) -> String {
     let typed_in = format!("yes anthropic/{tier}\n");
     let (out, stub) = connect_claude(
         h,
@@ -107,17 +119,17 @@ fn seat(h: &Home, tier: &str, config: &Path) -> String {
     registered(&stub.path().join("calls"))
 }
 
-fn config_folder(name: &str) -> tempfile::TempDir {
+pub(super) fn config_folder(name: &str) -> tempfile::TempDir {
     tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
-fn search(m: &mut Mcp, word: &str) -> String {
+pub(super) fn search(m: &mut Mcp, word: &str) -> String {
     let (text, err) = m.text("search_my_brain", json!({"query": word}));
     assert!(!err, "{text}");
     text
 }
 
-fn digest(id: &str) -> String {
+pub(super) fn digest(id: &str) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(id.as_bytes())
         .iter()
@@ -500,7 +512,7 @@ fn floor_set_and_accept_need_the_person_and_the_floor_holds_at_once() {
         "id = \"11111111-1111-1111-1111-111111111111\"\nmin_tier = \"consumer\"\n",
     );
     h.run(&["index"]);
-    let open = h.run(&["search", SUPPLIER, "--json"]);
+    let open = from_a_pipe(&h, &["search", SUPPLIER, "--json"]);
     assert!(!open.contains("suppliers/roses.md"), "{open}");
     let mut accept = h.command();
     accept.args(["floor", "accept", "suppliers"]);
@@ -510,7 +522,7 @@ fn floor_set_and_accept_need_the_person_and_the_floor_holds_at_once() {
     let id = seat(&h, "consumer", config_folder("seat-m").path());
     let found = h.run(&["--caller", &id, "search", SUPPLIER, "--json"]);
     assert!(found.contains("suppliers/roses.md"), "{found}");
-    let none = h.run(&["search", SUPPLIER, "--json"]);
+    let none = from_a_pipe(&h, &["search", SUPPLIER, "--json"]);
     assert!(!none.contains("suppliers/roses.md"), "{none}");
     // A wrong label cancels.
     let mut set = h.command();

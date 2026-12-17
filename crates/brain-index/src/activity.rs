@@ -7,13 +7,14 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
+use brain_note::floor::{Caller, Tier};
 use brain_report::{Door, Event};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use crate::{db, files};
+use crate::{Asker, db, files};
 
 /// The activity steps of brain 0.9.0's own file, frozen as that release shipped them.
 pub const LEGACY_ACTIVITY_MIGRATIONS: &db::Migrations = &db::Migrations {
@@ -45,10 +46,16 @@ pub const LEGACY_ACTIVITY_MIGRATIONS: &db::Migrations = &db::Migrations {
 /// The activity namespace of `files::BRAIN`.
 pub const BRAIN_ACTIVITY_MIGRATIONS: &db::Migrations = &db::Migrations {
     namespace: "activity",
-    steps: &[(
-        "0001_activity_truth",
-        include_str!("../migrations/brain_activity/0001_activity_truth.sql"),
-    )],
+    steps: &[
+        (
+            "0001_activity_truth",
+            include_str!("../migrations/brain_activity/0001_activity_truth.sql"),
+        ),
+        (
+            "0002_row_callers",
+            include_str!("../migrations/brain_activity/0002_row_callers.sql"),
+        ),
+    ],
 };
 
 pub struct Activity {
@@ -63,6 +70,8 @@ pub struct Gap {
     pub door: Door,
     pub query: String,
     pub area: Option<String>,
+    /// Who asked it; none for a row from before callers were recorded.
+    pub by: Option<Asker>,
 }
 
 /// What a session said brain missed, as it said it.
@@ -77,6 +86,7 @@ pub struct Miss {
     pub truth: String,
     pub source: String,
     pub shown: Option<String>,
+    pub by: Option<Asker>,
 }
 
 /// A miss as it is reported.
@@ -104,6 +114,9 @@ pub struct NewSlip<'a> {
     pub title: &'a str,
     pub rel: &'a str,
     pub what: Option<&'a str>,
+    /// Who raised it: the daemon is no one in particular, and a slip is shown by the floor of its
+    /// post.
+    pub by: &'a Asker,
 }
 
 /// A slip as kept, and when it was posted, if it was.
@@ -124,6 +137,45 @@ pub struct Slip {
     /// The room its post was last being written to.
     pub posting: Option<String>,
     pub posted: Option<Timestamp>,
+    pub by: Option<Asker>,
+}
+
+/// An asker as a row keeps it: tier word, provider, person.
+fn kept(by: &Asker) -> (&'static str, Option<&str>, Option<&str>) {
+    match by {
+        Asker::Person => (Tier::Owner.as_str(), None, None),
+        Asker::Unknown => ("unknown", None, None),
+        Asker::Tool(c) => (c.tier.as_str(), Some(&c.provider), c.person.as_deref()),
+    }
+}
+
+/// The asker a row kept, none for a row from before callers were recorded.
+fn asked(tier: Option<String>, provider: Option<String>, person: Option<String>) -> Option<Asker> {
+    match (tier.as_deref()?, provider) {
+        ("unknown", _) => Some(Asker::Unknown),
+        ("owner", None) => Some(Asker::Person),
+        (tier, Some(provider)) => Some(Asker::Tool(Caller {
+            tier: Tier::parse(tier)?,
+            provider,
+            person,
+        })),
+        _ => None,
+    }
+}
+
+/// How far an asker's reach is: an unknown caller below every tier, the person at the top.
+fn reach(by: &Asker) -> i32 {
+    match by {
+        Asker::Unknown => -1,
+        Asker::Tool(c) => c.tier as i32,
+        Asker::Person => Tier::Owner as i32,
+    }
+}
+
+/// Whether `reader` may read a row `by` wrote: the person reads all, even a row from before callers
+/// were recorded; anyone else reads the rows no stricter than itself.
+pub fn readable(by: Option<&Asker>, reader: &Asker) -> bool {
+    reader.is_person() || by.is_some_and(|by| reach(by) <= reach(reader))
 }
 
 /// A day's report as ledgered: the bytes sent, their signature and what came of sending them.
@@ -302,13 +354,24 @@ impl Activity {
         door: Door,
         query: &str,
         area: Option<&str>,
+        by: &Asker,
     ) -> anyhow::Result<(i64, bool)> {
+        let (tier, provider, person) = kept(by);
         // One write lock over both steps, so no fill or withdraw closes the gap between them.
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let new = tx.execute(
-            "INSERT INTO gaps(at, door, query, area) VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO gaps(at, door, query, area, by_tier, by_provider, by_person)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT DO NOTHING",
-            params![at.to_string(), door.as_str(), query, area],
+            params![
+                at.to_string(),
+                door.as_str(),
+                query,
+                area,
+                tier,
+                provider,
+                person
+            ],
         )? > 0;
         let id = if new {
             tx.last_insert_rowid()
@@ -349,8 +412,8 @@ impl Activity {
     /// Open gaps, newest first.
     pub fn open_gaps(&self, limit: usize) -> anyhow::Result<Vec<Gap>> {
         let mut st = self.conn.prepare(
-            "SELECT id, at, door, query, area FROM gaps WHERE filled_at IS NULL
-             ORDER BY at DESC, id DESC LIMIT ?1",
+            "SELECT id, at, door, query, area, by_tier, by_provider, by_person FROM gaps
+             WHERE filled_at IS NULL ORDER BY at DESC, id DESC LIMIT ?1",
         )?;
         let rows = st.query_map([limit as i64], |r| {
             Ok((
@@ -359,17 +422,19 @@ impl Activity {
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, Option<String>>(4)?,
+                asked(r.get(5)?, r.get(6)?, r.get(7)?),
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, at, door, query, area) = row?;
+            let (id, at, door, query, area, by) = row?;
             out.push(Gap {
                 id,
                 at: at.parse()?,
                 door: Door::parse(&door).unwrap_or(Door::Other),
                 query,
                 area,
+                by,
             });
         }
         Ok(out)
@@ -385,10 +450,18 @@ impl Activity {
         Ok(filled > 0)
     }
 
-    pub fn report_miss(&self, at: Timestamp, door: Door, r: &Reported) -> anyhow::Result<i64> {
+    pub fn report_miss(
+        &self,
+        at: Timestamp,
+        door: Door,
+        r: &Reported,
+        by: &Asker,
+    ) -> anyhow::Result<i64> {
+        let (tier, provider, person) = kept(by);
         self.conn.execute(
-            "INSERT INTO misses(at, door, kind, query, expected, truth, source, shown)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO misses(at, door, kind, query, expected, truth, source, shown,
+                                by_tier, by_provider, by_person)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 at.to_string(),
                 door.as_str(),
@@ -397,7 +470,10 @@ impl Activity {
                 r.expected,
                 r.truth,
                 r.source,
-                r.shown
+                r.shown,
+                tier,
+                provider,
+                person
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -406,8 +482,8 @@ impl Activity {
     /// Every reported miss, newest first.
     pub fn misses(&self) -> anyhow::Result<Vec<Miss>> {
         let mut st = self.conn.prepare(
-            "SELECT id, at, door, kind, query, expected, truth, source, shown FROM misses
-             ORDER BY at DESC, id DESC",
+            "SELECT id, at, door, kind, query, expected, truth, source, shown, by_tier, by_provider,
+                    by_person FROM misses ORDER BY at DESC, id DESC",
         )?;
         let rows = st.query_map([], |r| {
             let at: String = r.get(1)?;
@@ -423,6 +499,7 @@ impl Activity {
                 truth: r.get(6)?,
                 source: r.get(7)?,
                 shown: r.get(8)?,
+                by: asked(r.get(9)?, r.get(10)?, r.get(11)?),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -430,10 +507,11 @@ impl Activity {
 
     /// Keeps a slip, once for its ask, owner and kind: `None` when it was kept already.
     pub fn record_slip(&self, at: Timestamp, s: &NewSlip) -> anyhow::Result<Option<i64>> {
+        let (tier, provider, person) = kept(s.by);
         let n = self.conn.execute(
             "INSERT OR IGNORE INTO slips(at, source, kind, ask, room, asker, owes, asked_at, title,
-                                         rel, what)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                                         rel, what, by_tier, by_provider, by_person)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 at.to_string(),
                 s.source,
@@ -445,7 +523,10 @@ impl Activity {
                 s.asked_at.to_string(),
                 s.title,
                 s.rel,
-                s.what
+                s.what,
+                tier,
+                provider,
+                person
             ],
         )?;
         Ok((n > 0).then(|| self.conn.last_insert_rowid()))
@@ -534,7 +615,7 @@ impl Activity {
     fn slips_where(&self, only: &str) -> anyhow::Result<Vec<Slip>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT id, at, source, kind, ask, room, asker, owes, asked_at, title, rel, what, posted,
-                    posting
+                    posting, by_tier, by_provider, by_person
              FROM slips WHERE {only} ORDER BY at DESC, id DESC"
         ))?;
         let time = |r: &rusqlite::Row, i: usize| -> rusqlite::Result<Timestamp> {
@@ -557,6 +638,7 @@ impl Activity {
                 rel: r.get(10)?,
                 what: r.get(11)?,
                 posting: r.get(13)?,
+                by: asked(r.get(14)?, r.get(15)?, r.get(16)?),
                 posted: r
                     .get::<_, Option<String>>(12)?
                     .map(|t| {

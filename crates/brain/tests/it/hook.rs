@@ -93,6 +93,7 @@ fn a_hook_records_a_run_that_replays() {
         me: "riley".into(),
         clock: std::sync::Arc::new(brain_platform::clock::SystemClock),
         indexes: Vec::new(),
+        caller: None,
         trace_wait: brain_reflex::TRACE_WAIT,
     };
     let mut replay = Run::replay(&store, &runs[0].id).unwrap();

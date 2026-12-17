@@ -52,7 +52,7 @@ pub fn step(
                      with search_my_brain and name the note. Then call tutorial with step 2.",
                     refs.join("\n")
                 )
-            } else if index.stats()?.notes == 0 && still_reading(dirs, config, vault) {
+            } else if index.stats()?.notes == 0 && still_reading(dirs, config, vault, index) {
                 remember = None;
                 "Step 1 of 4: brain is still reading what is on this computer. Say so, and call \
                  tutorial with step 1 again in a few minutes."
@@ -97,9 +97,16 @@ fn named(note: &Shown) -> String {
     fence_ref(note.note, &note.path, &note.title, Some(note.kind))
 }
 
+/// Whether the asker `index` answers for may read the note at `rel`.
+fn sees(index: &Index, rel: &std::path::Path) -> bool {
+    index
+        .may_see_path(&brain_note::rel_key(rel))
+        .unwrap_or(false)
+}
+
 /// Whether the daemon has something to fill an empty index with: a note the index will take, or,
 /// with none in the vault yet, a memory to copy.
-fn still_reading(dirs: &Dirs, config: &Config, vault: &Vault) -> bool {
+fn still_reading(dirs: &Dirs, config: &Config, vault: &Vault, index: &Index) -> bool {
     if !Lock::is_held(&writer_lock(dirs)) {
         return false;
     }
@@ -109,6 +116,7 @@ fn still_reading(dirs: &Dirs, config: &Config, vault: &Vault) -> bool {
             Entry::Note { rel, .. } => Some(rel),
             _ => None,
         })
+        .filter(|rel| sees(index, rel))
         .peekable();
     if notes.peek().is_none() {
         return config
@@ -149,14 +157,12 @@ fn stands(
     };
     let inbox = vault
         .walk()
-        .filter(|e| {
-            matches!(
-                e,
-                Entry::Note {
-                    place: Place::Inbox,
-                    ..
-                }
-            )
+        .filter(|e| match e {
+            Entry::Note {
+                place: Place::Inbox,
+                rel,
+            } => sees(index, rel),
+            _ => false,
         })
         .count();
     let due = index

@@ -160,6 +160,7 @@ fn a_vault_path_is_read_from_the_vault_and_a_new_file_is_made() {
     let set = h.user.path().join("new.jsonl");
     let out = h
         .brain()
+        .env("BRAIN_TEST_TERMINAL", "1")
         .current_dir(h.vault.path().join("notes"))
         .args(["misses", "cases", "--into", set.to_str().unwrap()])
         .output()
@@ -181,6 +182,7 @@ fn a_case_is_added_on_the_local_day() {
     let h = indexed(&[("a.md", "orchard pruning plan\n")]);
     let out = h
         .brain()
+        .env("BRAIN_TEST_TERMINAL", "1")
         .env("TZ", "Pacific/Auckland")
         .args([
             "--now",
@@ -209,6 +211,7 @@ fn a_case_is_added_on_the_local_day() {
     );
     let out = h
         .brain()
+        .env("BRAIN_TEST_TERMINAL", "1")
         .env("TZ", "Pacific/Auckland")
         .args(["misses", "cases"])
         .output()
@@ -217,6 +220,7 @@ fn a_case_is_added_on_the_local_day() {
     assert_eq!(case["added"], "2026-12-07");
     let listed = h
         .brain()
+        .env("BRAIN_TEST_TERMINAL", "1")
         .env("TZ", "Pacific/Auckland")
         .arg("misses")
         .output()

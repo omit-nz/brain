@@ -308,7 +308,10 @@ fn the_brief_is_traced_with_what_it_read() {
         .filter(|s| s.parent.as_ref() == Some(&brief.id))
         .map(|s| s.name.as_str())
         .collect();
-    assert_eq!(reads, ["today", "due", "indexes", "index", "notice"]);
+    assert_eq!(
+        reads,
+        ["today", "caller", "due", "indexes", "index", "notice"]
+    );
     let sources: Vec<_> = spans.iter().flat_map(|s| s.sources.clone()).collect();
     assert!(sources.contains(&"note:0195f2e0-0000-7000-8000-000000000001".to_string()));
     let index = format!("file:{}", global.join("MEMORY.md").display());
@@ -349,6 +352,7 @@ fn a_recorded_session_start_replays_after_the_notes_are_gone() {
         vault: h.vault.path().into(),
         me: "someone else".into(),
         indexes: Vec::new(),
+        caller: None,
         clock: Arc::new(brain_platform::clock::FixedClock(
             jiff::Timestamp::UNIX_EPOCH,
         )),
@@ -544,4 +548,48 @@ fn another_vault_still_says_the_upgrade_notice_once() {
     assert!(said.contains("counted as shared"), "{said}");
     assert!(!said.contains("<brain-notes>"), "{said}");
     assert_eq!(started(&h, &claude, Path::new("/nowhere")), None);
+}
+
+#[test]
+fn a_memory_index_under_a_floor_goes_only_to_a_caller_that_meets_it() {
+    use super::callers::{config_folder, seat};
+    let claude = Claude::new();
+    let open = claude.memory("-open", "- [prices](prices.md): the day rate\n");
+    let shut = claude.memory("-clients", "- [terms](terms.md): quokkaterms\n");
+    fs::write(
+        shut.join(".brain-floor.toml"),
+        "id = \"m1\"\nmin_tier = \"commercial\"\n",
+    )
+    .unwrap();
+    let h = brain(&[&open, &shut]);
+    super::connect::install(&h);
+    let low = seat(&h, "consumer", config_folder("brief-lo").path());
+    let high = seat(&h, "commercial", config_folder("brief-hi").path());
+    let started_by = |id: &str| -> String {
+        let payload = json!({ "session_id": "s-1", "cwd": "/nowhere",
+            "transcript_path": claude.transcript() });
+        let out = h
+            .brain()
+            .args(["hook", "--caller", id, "session-start"])
+            .write_stdin(payload.to_string())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let (below, meets) = (started_by(&low), started_by(&high));
+    assert!(
+        below.contains("day rate") && !below.contains("quokkaterms"),
+        "{below}"
+    );
+    assert!(
+        meets.contains("day rate") && meets.contains("quokkaterms"),
+        "{meets}"
+    );
+    // A hook that carries no id is no one in particular, and meets only the open floor.
+    let unnamed = started(&h, &claude, Path::new("/nowhere")).unwrap();
+    assert!(
+        unnamed.contains("day rate") && !unnamed.contains("quokkaterms"),
+        "{unnamed}"
+    );
 }

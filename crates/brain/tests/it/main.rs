@@ -9,6 +9,7 @@ mod confirm;
 #[cfg(unix)]
 mod connect;
 mod daemon;
+mod doors;
 mod due;
 // Extensions in the tests are shell scripts.
 #[cfg(unix)]
@@ -162,7 +163,12 @@ impl Home {
     }
 
     fn run(&self, args: &[&str]) -> String {
-        let out = self.brain().args(args).output().unwrap();
+        let out = self
+            .brain()
+            .args(args)
+            .env("BRAIN_TEST_TERMINAL", "1")
+            .output()
+            .unwrap();
         assert!(
             out.status.success(),
             "brain {args:?} failed: {}",

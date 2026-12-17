@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use brain_index::{Index, Query, Scope};
+use brain_index::{Asker, Index, Query, Scope};
 use brain_note::floor::{Caller, Tier};
 
 use super::Fixture;
@@ -203,4 +203,115 @@ fn no_raw_notes_read_outside_the_allow_list() {
 
 fn regex_lite(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| (*w).to_string()).collect()
+}
+
+#[test]
+fn a_deleted_floored_note_is_not_told_to_a_consumer() {
+    let f = Fixture::new();
+    let told = "---\nconfirmed: 2026-11-01\nreview: 2027-01-01\n---\nthe gate code\n";
+    f.put("notes/open.md", told);
+    f.put("retainers/case.md", told);
+    f.put(
+        "retainers/.brain-floor.toml",
+        "id = \"f1\"\nmin_tier = \"commercial\"\n",
+    );
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    idx.accept_floor(&f.vault(), "retainers").unwrap();
+    for rel in ["notes/open.md", "retainers/case.md"] {
+        fs::remove_file(f.vault.path().join(rel)).unwrap();
+    }
+    f.pass(&mut idx);
+    f.pass(&mut idx);
+    let told_paths = |idx: &Index| -> Vec<String> {
+        let mut p: Vec<String> = idx
+            .lost_told(super::now())
+            .unwrap()
+            .into_iter()
+            .map(|l| l.path)
+            .collect();
+        p.sort();
+        p
+    };
+    // The positive control: the person, and a caller that meets the floor, are told both.
+    assert_eq!(told_paths(&idx), ["notes/open.md", "retainers/case.md"]);
+    idx.as_caller(Some(&caller(Tier::Commercial, "anthropic")))
+        .unwrap();
+    assert_eq!(told_paths(&idx).len(), 2);
+    idx.as_caller(Some(&caller(Tier::Consumer, "google")))
+        .unwrap();
+    assert_eq!(told_paths(&idx), ["notes/open.md"]);
+}
+
+#[test]
+fn a_path_is_seen_by_the_floor_of_its_folder_indexed_or_not() {
+    let (f, idx) = firm();
+    // A file no pass has indexed yet is judged by the folders it is in.
+    f.put("retainers/new.md", "not indexed\n");
+    f.put("notes/new.md", "not indexed\n");
+    idx.as_caller(Some(&caller(Tier::Consumer, "google")))
+        .unwrap();
+    assert!(idx.may_see_path("notes/open.md").unwrap());
+    assert!(idx.may_see_path("notes/new.md").unwrap());
+    assert!(!idx.may_see_path("retainers/case.md").unwrap());
+    assert!(!idx.may_see_path("retainers/new.md").unwrap());
+    assert!(idx.is_floored("retainers/new.md"));
+    assert!(!idx.is_floored("notes/new.md"));
+    idx.as_person();
+    assert!(idx.may_see_path("retainers/case.md").unwrap());
+    // Floored for everyone, seen by none of those below it.
+    assert!(idx.is_floored("retainers"));
+}
+
+#[test]
+fn the_floor_of_a_path_is_the_strictest_of_its_folders() {
+    let (f, idx) = firm();
+    f.put("retainers/vip/x.md", "quokka vip\n");
+    f.put(
+        "retainers/vip/.brain-floor.toml",
+        "id = \"f2\"\nmin_tier = \"owner\"\n",
+    );
+    let mut idx = idx;
+    f.pass(&mut idx);
+    idx.accept_floor(&f.vault(), "retainers/vip").unwrap();
+    use brain_note::floor::Tier as T;
+    assert_eq!(idx.floor_of("notes/open.md").unwrap().tier, None);
+    assert_eq!(
+        idx.floor_of("retainers/case.md").unwrap().tier,
+        Some(T::Commercial)
+    );
+    assert_eq!(
+        idx.floor_of("retainers/vip/x.md").unwrap().tier,
+        Some(T::Owner)
+    );
+}
+
+#[test]
+fn a_skipped_file_under_a_floor_is_not_counted_to_a_consumer() {
+    let (f, idx) = firm();
+    let c = f.sql();
+    for path in ["notes/bad.md", "retainers/bad.md"] {
+        c.execute(
+            "INSERT INTO skipped(path, why) VALUES (?1, 'not utf-8')",
+            [path],
+        )
+        .unwrap();
+    }
+    idx.as_caller(Some(&caller(Tier::Consumer, "google")))
+        .unwrap();
+    assert_eq!(idx.stats().unwrap().skipped["not utf-8"], 1);
+    idx.as_caller(Some(&caller(Tier::Commercial, "google")))
+        .unwrap();
+    assert_eq!(idx.stats().unwrap().skipped["not utf-8"], 2);
+}
+
+#[test]
+fn the_person_applied_after_a_caller_reads_everything_again() {
+    let (_f, idx) = firm();
+    Asker::Tool(caller(Tier::Consumer, "google"))
+        .apply(&idx)
+        .unwrap();
+    assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 1);
+    Asker::Person.apply(&idx).unwrap();
+    assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 2);
 }

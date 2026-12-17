@@ -105,3 +105,34 @@ fn every_bad_floor_file_reads_as_owner_only() {
         assert_eq!(read(dir.path()), Floor::owner_only());
     }
 }
+
+#[test]
+fn a_floor_is_no_lower_when_every_caller_that_meets_it_meets_the_other() {
+    use brain_note::floor::no_lower;
+    let open = Floor::open();
+    let consumer = floor("consumer");
+    let commercial = floor("commercial");
+    let anthropic = parse("min_tier = \"commercial\"\nproviders = [\"anthropic\"]").unwrap();
+    let anthropic_google =
+        parse("min_tier = \"commercial\"\nproviders = [\"anthropic\", \"google\"]").unwrap();
+    let ana = parse("min_tier = \"commercial\"\npeople = [\"ana\"]").unwrap();
+    // Anything is no lower than the open floor; the open floor is no lower than nothing else.
+    assert!(no_lower(&open, &open));
+    assert!(no_lower(&commercial, &open));
+    assert!(!no_lower(&open, &consumer));
+    // By tier.
+    assert!(no_lower(&commercial, &consumer));
+    assert!(!no_lower(&consumer, &commercial));
+    assert!(no_lower(&commercial, &commercial));
+    // A list narrows: fewer providers or people is stricter, none named is wider.
+    assert!(no_lower(&anthropic, &commercial));
+    assert!(!no_lower(&commercial, &anthropic));
+    assert!(no_lower(&anthropic, &anthropic_google));
+    assert!(!no_lower(&anthropic_google, &anthropic));
+    assert!(no_lower(&ana, &commercial));
+    assert!(!no_lower(&anthropic, &ana));
+    // No one passes an empty list, which is the strictest there is.
+    let nobody = parse("min_tier = \"commercial\"\nproviders = []").unwrap();
+    assert!(no_lower(&nobody, &anthropic));
+    assert!(!no_lower(&anthropic, &nobody));
+}

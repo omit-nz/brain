@@ -2,6 +2,7 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
+use brain_note::floor::{self, Floor};
 use brain_note::guard::Rules;
 use brain_note::under;
 use brain_platform::dirs::Dirs;
@@ -50,6 +51,42 @@ pub struct Config {
     pub hours: HoursConfig,
     #[serde(default, skip_serializing_if = "RerankConfig::is_default")]
     pub rerank: RerankConfig,
+    #[serde(default, skip_serializing_if = "FloorsConfig::is_default")]
+    pub floors: FloorsConfig,
+}
+
+/// The floors of what lives outside the vault: the client list and the hours. Each is a table of
+/// the shape a floor file has, and is open unless written.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FloorsConfig {
+    pub clients: Option<toml::Value>,
+    pub hours: Option<toml::Value>,
+}
+
+impl FloorsConfig {
+    /// A table that is no floor, an unknown tier or key among them, reads as owner only.
+    fn floor(written: &Option<toml::Value>) -> Floor {
+        match written {
+            None => Floor::open(),
+            Some(table) => toml::to_string(table)
+                .ok()
+                .and_then(|text| floor::parse(&text).ok())
+                .unwrap_or_else(Floor::owner_only),
+        }
+    }
+
+    pub fn clients(&self) -> Floor {
+        FloorsConfig::floor(&self.clients)
+    }
+
+    pub fn hours(&self) -> Floor {
+        FloorsConfig::floor(&self.hours)
+    }
+
+    fn is_default(&self) -> bool {
+        *self == FloorsConfig::default()
+    }
 }
 
 /// Where the cross-encoder runs: `auto` moves it onto the Mac's GPU when it can, `cpu` keeps it on
@@ -316,6 +353,7 @@ impl Config {
             rooms: RoomsConfig::default(),
             hours: HoursConfig::default(),
             rerank: RerankConfig::default(),
+            floors: FloorsConfig::default(),
         }
     }
 
