@@ -131,7 +131,7 @@ refused() {
 newest 77 o/r
 rm -f "$work/slept"
 refused "a rerun refused twice is asked again" 2 3 0
-[ "$(cat "$work/slept" 2>/dev/null | tr '\n' ' ')" = "60 60 " ] || { echo "FAIL: a minute between tries"; failed=1; }
+[ "$(tr '\n' ' ' <"$work/slept")" = "60 60 " ] || { echo "FAIL: a minute between tries"; failed=1; }
 touch "$work/blind"
 refused "a lookup that fails once does not end the tries" 1 2 0
 newest 77 o/r
