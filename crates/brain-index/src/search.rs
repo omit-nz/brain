@@ -420,6 +420,10 @@ impl Stages {
 
 /// How many fused candidates the kinds filter and the limit choose from.
 const POOL: usize = 200;
+/// Vectors from which the model host's held ones are asked: below, a scan costs little.
+const HELD_FROM: i64 = 10_000;
+/// The most texts asked of the host: an answer past it would not fit a message, so the scan runs.
+const HELD_MOST: usize = 51_200;
 /// How many of the top the cross-encoder reorders.
 const RERANK_TOP: usize = 30;
 const SEEDS: usize = 5;
@@ -546,8 +550,64 @@ impl Index {
     }
 
     /// The `POOL` notes of `items` whose vector lies nearest `qv`, nearest first, copies of a text
-    /// by path. A row is read in place, and a path copied only when it enters the pool.
+    /// by path. A large table is asked of the vectors the model host holds, and read here when
+    /// the host does not answer with them.
     fn nearest(&self, items: &str, model: &str, qv: &[f32]) -> anyhow::Result<Vec<(String, f32)>> {
+        let rows: Option<i64> = self
+            .conn
+            .query_row("SELECT max(rowid) FROM vectors", [], |r| r.get(0))?;
+        if rows >= Some(HELD_FROM)
+            && let Some(near) = self.held_nearest(items, model, qv)?
+        {
+            return Ok(near);
+        }
+        self.scan_nearest(items, model, qv)
+    }
+
+    /// `nearest` from the held vectors. The host knows texts alone, so which notes of `items` hold
+    /// each is looked up here, and more texts are asked for until `POOL` notes are found.
+    fn held_nearest(
+        &self,
+        items: &str,
+        model: &str,
+        qv: &[f32],
+    ) -> anyhow::Result<Option<Vec<(String, f32)>>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT n.path, lower(hex(n.text_hash)) FROM {items} n
+             WHERE n.text_hash IN (SELECT unhex(value) FROM json_each(?1))"
+        ))?;
+        let mut k = POOL;
+        while k <= HELD_MOST {
+            let Some(texts) = crate::infer::nearest(&self.data, model, qv, k) else {
+                break;
+            };
+            let all = texts.len() < k;
+            let scores: HashMap<String, f32> = texts.into_iter().collect();
+            let asked = serde_json::to_string(&scores.keys().collect::<Vec<_>>())?;
+            let mut near = st
+                .query_map([asked], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?
+                .map(|row| row.map(|(path, hash)| Nearer(scores[&hash], path)))
+                .collect::<Result<Vec<_>, _>>()?;
+            if near.len() >= POOL || all {
+                near.sort();
+                near.truncate(POOL);
+                return Ok(Some(near.into_iter().map(|n| (n.1, n.0)).collect()));
+            }
+            k *= 4;
+        }
+        Ok(None)
+    }
+
+    /// `nearest` read off disk. A row is read in place, and a path copied only when it enters the
+    /// pool.
+    fn scan_nearest(
+        &self,
+        items: &str,
+        model: &str,
+        qv: &[f32],
+    ) -> anyhow::Result<Vec<(String, f32)>> {
         let mut st = self.conn.prepare(&format!(
             "SELECT n.path, v.data FROM vectors v JOIN {items} n ON n.text_hash = v.text_hash
              WHERE v.model = ?1 AND v.recipe = ?2"
@@ -979,6 +1039,8 @@ mod tests {
     }
 
     use super::*;
+    use crate::infer::{InferHost, Limits};
+    use std::sync::Arc;
 
     fn empty(data: &tempfile::TempDir) -> Index {
         crate::db::open(
@@ -1069,56 +1131,176 @@ mod tests {
         scored
     }
 
-    /// Notes that share a text share a score, and with six to a text the groups of equal score
-    /// straddle the cut at `POOL`; the pool the heap keeps is the one the full sort kept, in the
-    /// same order, in every view.
-    #[test]
-    fn the_nearest_notes_are_those_a_full_sort_keeps_in_its_order() {
-        let data = tempfile::tempdir().unwrap();
-        let idx = empty(&data);
+    /// A vault of `notes` notes, `per_text` to a text, so the groups of equal score straddle the
+    /// cut at `POOL`. Every fifth note is a room post and every seventh is private.
+    fn filled(data: &tempfile::TempDir, notes: u32, per_text: u32, rooms: u32) -> Index {
+        let idx = empty(data);
         idx.conn
             .execute_batch(
                 "INSERT INTO meta (key, value) VALUES ('vault', 'v');
-                 INSERT INTO store.vaults VALUES ('v', '/v', NULL, 'Saved', '', 1);",
+                 INSERT INTO store.vaults VALUES ('v', '/v', NULL, 'Saved', '', 1);
+                 BEGIN;",
             )
             .unwrap();
-        for i in 0..300u32 {
-            let (group, path) = (
-                i / 6,
-                format!("{}n{i:03}.md", if i % 5 == 0 { "rooms/" } else { "" }),
-            );
-            let hash = group.to_le_bytes().to_vec();
-            idx.conn
-                .execute(
-                    "INSERT INTO notes (id, note, path, hash, size, mtime_ns, title, tags, kind,
-                         place, disclosure, text_hash) VALUES (?1, ?2, ?3, x'00', 0, 0, '', '',
-                         'knowledge', 'kept', 'shared', ?4)",
-                    params![i + 1, format!("note{i}"), path, hash],
-                )
-                .unwrap();
-            let (sin, cos) = (group as f32 * 0.07).sin_cos();
-            let v: Vec<u8> = [cos, sin, 0.0, 0.0]
-                .iter()
-                .flat_map(|x| x.to_le_bytes())
-                .collect();
-            idx.conn
-                .execute(
-                    "INSERT OR IGNORE INTO vectors VALUES ('m', ?1, ?2, ?3, '')",
-                    params![RECIPE, hash, v],
-                )
-                .unwrap();
+        for i in 0..notes {
+            let room = i < rooms || i % 5 == 0;
+            add(&idx, i, i / per_text, room, i % 7 == 3);
         }
-        for qv in [
-            [1.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.6, 0.8, 0.0, 0.0],
-        ] {
-            for config in [&MINE, &MINE_AND_ROOMS, &SHARED, &SHARED_AND_ROOMS] {
-                let want = scanned(&idx, config.items_table, &qv);
-                assert_eq!(want.len(), POOL, "{}", config.items_table);
-                let got = idx.nearest(config.items_table, "m", &qv).unwrap();
-                assert_eq!(got, want, "{}", config.items_table);
+        idx.conn.execute_batch("COMMIT").unwrap();
+        idx
+    }
+
+    /// Note `i`, holding the text `group`, whose vector turns further from the first axis the
+    /// higher the group.
+    fn add(idx: &Index, i: u32, group: u32, room: bool, private: bool) {
+        let path = format!("{}n{i:06}.md", if room { "rooms/" } else { "" });
+        let mut hash = [0u8; 32];
+        hash[..4].copy_from_slice(&group.to_le_bytes());
+        let disclosure = if private { "private" } else { "shared" };
+        idx.conn
+            .prepare_cached(
+                "INSERT INTO notes (id, note, path, hash, size, mtime_ns, title, tags, kind,
+                     place, disclosure, text_hash) VALUES (?1, ?2, ?3, x'00', 0, 0, '', '',
+                     'knowledge', 'kept', ?4, ?5)",
+            )
+            .unwrap()
+            .execute(params![i + 1, format!("note{i}"), path, disclosure, hash])
+            .unwrap();
+        let (sin, cos) = (group as f32 * 0.0007).sin_cos();
+        // Of length one, as a model's vectors are.
+        let flat = 0.9f32.sqrt();
+        let v: Vec<u8> = [cos * flat, sin * flat, 0.1, 0.3]
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect();
+        idx.conn
+            .prepare_cached("INSERT OR IGNORE INTO vectors VALUES ('m', ?1, ?2, ?3, '')")
+            .unwrap()
+            .execute(params![RECIPE, hash, v])
+            .unwrap();
+    }
+
+    const ASKED: [[f32; 4]; 3] = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.6, 0.8, 0.0, 0.0],
+    ];
+
+    fn hosted(data: &tempfile::TempDir) -> InferHost {
+        InferHost::start(
+            data.path(),
+            Arc::new(crate::HashEmbedder::new(4)),
+            Arc::new(Numbered),
+            1,
+            Limits::default(),
+        )
+        .unwrap()
+    }
+
+    /// The held vectors' answer, once they are built.
+    fn held(idx: &Index, items: &str, qv: &[f32]) -> Vec<(String, f32)> {
+        let began = Instant::now();
+        loop {
+            if let Some(near) = idx.held_nearest(items, "m", qv).unwrap() {
+                return near;
             }
+            assert!(
+                began.elapsed().as_secs() < 120,
+                "the vectors were never held"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Both paths give what a full sort keeps, in every view.
+    fn same_in_every_view(idx: &Index) {
+        for qv in ASKED {
+            for config in [&MINE, &MINE_AND_ROOMS, &SHARED, &SHARED_AND_ROOMS] {
+                let items = config.items_table;
+                let want = scanned(idx, items, &qv);
+                assert_eq!(want.len(), POOL, "{items}");
+                assert_eq!(idx.nearest(items, "m", &qv).unwrap(), want, "{items}");
+                assert_eq!(held(idx, items, &qv), want, "{items}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_nearest_notes_are_those_a_full_sort_keeps_in_its_order() {
+        let data = tempfile::tempdir().unwrap();
+        let idx = filled(&data, 300, 6, 0);
+        let _host = hosted(&data);
+        same_in_every_view(&idx);
+    }
+
+    /// A vector written after the held ones were built is in the very next answer, and a table
+    /// built again is not answered from what the old one held.
+    #[test]
+    fn held_vectors_follow_the_table() {
+        let data = tempfile::tempdir().unwrap();
+        let idx = filled(&data, 300, 1, 0);
+        let host = hosted(&data);
+        same_in_every_view(&idx);
+        assert_eq!(host.held_vectors(), 300);
+
+        // Nearer to the second query than all that came before.
+        add(&idx, 300, 2000, false, false);
+        let second = idx
+            .held_nearest(MINE.items_table, "m", &ASKED[1])
+            .unwrap()
+            .expect("new rows are read at once, not built again");
+        assert_eq!(second[0].0, "n000300.md");
+        assert_eq!(host.held_vectors(), 301);
+        same_in_every_view(&idx);
+
+        idx.conn
+            .execute_batch(
+                "DELETE FROM vectors;
+                 INSERT INTO vectors
+                 SELECT 'm', 1, text_hash, x'0000803f000000000000000000000000', ''
+                 FROM notes ORDER BY id DESC;",
+            )
+            .unwrap();
+        same_in_every_view(&idx);
+    }
+
+    /// The nearest texts may all be out of the view, so more are asked for.
+    #[test]
+    fn a_view_that_leaves_out_the_nearest_texts_is_still_filled() {
+        let data = tempfile::tempdir().unwrap();
+        let idx = filled(&data, 1400, 1, 900);
+        let _host = hosted(&data);
+        same_in_every_view(&idx);
+    }
+
+    #[test]
+    fn the_host_is_asked_only_for_a_large_table() {
+        let data = tempfile::tempdir().unwrap();
+        let idx = filled(&data, 300, 1, 0);
+        let host = hosted(&data);
+        idx.nearest(MINE.items_table, "m", &ASKED[0]).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(host.held_vectors(), 0);
+        idx.conn
+            .execute(
+                "INSERT INTO vectors(rowid, model, recipe, text_hash, data, used)
+                 VALUES (?1, 'other', 1, x'ff', x'00', '')",
+                [HELD_FROM],
+            )
+            .unwrap();
+        held(&idx, MINE.items_table, &ASKED[0]);
+        assert_eq!(host.held_vectors(), 300);
+    }
+
+    /// The sizes brain is to search. Run in a release build with `--ignored`.
+    #[test]
+    #[ignore = "minutes in a debug build"]
+    fn the_held_vectors_match_the_scan_on_a_large_vault() {
+        for notes in [150_000, 312_000] {
+            let data = tempfile::tempdir().unwrap();
+            let idx = filled(&data, notes, 6, 0);
+            let _host = hosted(&data);
+            same_in_every_view(&idx);
         }
     }
 
