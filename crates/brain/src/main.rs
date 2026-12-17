@@ -11,6 +11,7 @@ mod config;
 mod connect;
 mod daemon;
 mod extension;
+mod floor_cmd;
 mod gaps;
 mod held_watch;
 mod hook;

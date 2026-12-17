@@ -28,6 +28,7 @@ use crate::clients_cmd;
 use crate::config::Config;
 use crate::connect;
 use crate::daemon::{self, writer_lock};
+use crate::floor_cmd;
 use crate::gaps;
 use crate::hours_bridge;
 use crate::hours_cmd;
@@ -225,6 +226,12 @@ enum Command {
         /// Where the seat keeps its sessions, or `none`; a seat above consumer states one.
         #[arg(long, hide = !floors_enabled())]
         sessions: Option<String>,
+    },
+    /// Who may read a folder of your notes: write its floor, or accept the one its file holds.
+    #[command(hide = !floors_enabled())]
+    Floor {
+        #[command(subcommand)]
+        action: FloorAction,
     },
     /// The tools connected as callers, by digest; or revoke one.
     #[command(hide = !floors_enabled())]
@@ -651,6 +658,26 @@ impl From<TierArg> for brain_note::floor::Tier {
 }
 
 #[derive(Subcommand)]
+enum FloorAction {
+    /// Write the folder's floor file and keep it as the floor you chose.
+    Set {
+        /// A folder in your notes (`.` for all of them).
+        folder: String,
+        /// The lowest tier that may read it.
+        #[arg(long, value_enum)]
+        min_tier: TierArg,
+        /// Only these providers, comma separated; empty for none.
+        #[arg(long)]
+        providers: Option<String>,
+        /// Only these people, comma separated; empty for none.
+        #[arg(long)]
+        people: Option<String>,
+    },
+    /// Keep the floor the folder's file holds, as it stands.
+    Accept { folder: String },
+}
+
+#[derive(Subcommand)]
 enum CallersAction {
     /// Stop a tool being this caller, from its next call. Take the digest from `brain callers`.
     Revoke { digest: String },
@@ -879,6 +906,10 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 ConnectTool::Gemini => connect::gemini(dirs, name, indexes, &seat),
                 ConnectTool::Antigravity => connect::antigravity(dirs, name, indexes, &seat),
             }
+        }
+        Command::Floor { action } => {
+            callers::need_floors()?;
+            floor(dirs, action)
         }
         Command::Callers { action } => {
             callers::need_floors()?;
@@ -1812,6 +1843,46 @@ fn show(dirs: &Dirs, target: &str, asking: Option<&str>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `brain floor set|accept`: asks the person at this terminal.
+fn floor(dirs: &Dirs, action: FloorAction) -> anyhow::Result<()> {
+    let (terminal_now, mut out, mut input) = (
+        callers::at_terminal(),
+        std::io::stdout(),
+        std::io::stdin().lock(),
+    );
+    for (tool, command) in connect::unpinned(dirs) {
+        println!("{tool} is unpinned: it reads only what is open; run `brain connect {command}`");
+    }
+    match action {
+        FloorAction::Set {
+            folder,
+            min_tier,
+            providers,
+            people,
+        } => {
+            // An empty list is a list: no one passes it.
+            let list = |l: Option<String>| {
+                l.map(|l| {
+                    l.split(',')
+                        .map(str::trim)
+                        .filter(|w| !w.is_empty())
+                        .map(String::from)
+                        .collect::<Vec<_>>()
+                })
+            };
+            let wish = floor_cmd::Set {
+                tier: min_tier.into(),
+                providers: list(providers),
+                people: list(people),
+            };
+            floor_cmd::set(dirs, &folder, &wish, terminal_now, &mut input, &mut out)
+        }
+        FloorAction::Accept { folder } => {
+            floor_cmd::accept(dirs, &folder, terminal_now, &mut input, &mut out)
+        }
+    }
+}
+
 /// `launchctl` as `BRAIN_LAUNCHCTL` names it, so a test can hand brain a stub.
 fn launchctl() -> anyhow::Result<Launchctl> {
     Ok(Launchctl {
@@ -2214,6 +2285,9 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 .into(),
         );
     }
+    lines.extend(connect::unpinned(dirs).into_iter().map(|(tool, command)| {
+        format!("{tool} is unpinned: it reads only what is open; run `brain connect {command}`")
+    }));
     lines.extend(aside_lines);
     if s.notes == 0 {
         lines.push("the index is empty; run `brain index`".into());

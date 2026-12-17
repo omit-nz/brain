@@ -455,6 +455,48 @@ fn is_brains(found: &str, ours: &str) -> bool {
     }
 }
 
+/// The tools connected before callers existed, which still run with no caller and so read only
+/// what is open, each with the command that pins it.
+pub fn unpinned(dirs: &Dirs) -> Vec<(&'static str, &'static str)> {
+    let mut found = Vec::new();
+    // While floors are off no tool is pinned, so none is one that was not.
+    if !floors_enabled() {
+        return found;
+    }
+    if plugin::legacy_written(dirs) {
+        found.push(("Claude Code", "claude-code"));
+    }
+    if plugin::legacy_written_antigravity(dirs) {
+        found.push(("Antigravity", "antigravity"));
+    }
+    if codex_unpinned() {
+        found.push(("Codex", "codex"));
+    }
+    found
+}
+
+/// Whether Codex's `hooks.json` holds a brain hook that carries no caller.
+fn codex_unpinned() -> bool {
+    let Ok(home) = crate::codex_agents::home() else {
+        return false;
+    };
+    let Ok(text) = std::fs::read_to_string(home.join("hooks.json")) else {
+        return false;
+    };
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
+    else {
+        return false;
+    };
+    root["hooks"]
+        .as_object()
+        .into_iter()
+        .flat_map(|events| events.values())
+        .flat_map(|list| list.as_array().into_iter().flatten())
+        .flat_map(|entry| entry["hooks"].as_array().into_iter().flatten())
+        .filter_map(|hook| hook["command"].as_str())
+        .any(|c| c.contains(" hook --door codex") && !c.contains("--caller"))
+}
+
 /// `point` without a `--caller <id>`.
 fn uncalled(point: &str) -> String {
     let mut words = point.split_whitespace();
