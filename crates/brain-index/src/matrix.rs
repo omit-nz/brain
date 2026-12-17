@@ -115,10 +115,13 @@ pub(crate) struct Matrix {
     failed: Mutex<Option<(String, usize, Tail)>>,
     #[cfg(test)]
     builds: std::sync::atomic::AtomicUsize,
-    /// Met twice by a catch-up about to score, for a test to look at the lock between.
     #[cfg(test)]
-    pause: Mutex<Option<Arc<std::sync::Barrier>>>,
+    pause: Mutex<Option<Pause>>,
 }
+
+/// A catch-up about to score says so, then waits for the test to have looked at the lock.
+#[cfg(test)]
+type Pause = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
 
 impl Matrix {
     pub(crate) fn new(path: PathBuf, ceiling: usize) -> Matrix {
@@ -196,9 +199,9 @@ impl Matrix {
             // Others read while this one scores.
             let slot = RwLockWriteGuard::downgrade(slot);
             #[cfg(test)]
-            if let Some(pause) = self.pause.lock().unwrap().take() {
-                pause.wait();
-                pause.wait();
+            if let Some((reached, go)) = self.pause.lock().unwrap().take() {
+                let _ = reached.send(());
+                let _ = go.recv();
             }
             return Ok(slot.as_ref().map(|rows| rows.nearest(qv, k)));
         }
@@ -327,13 +330,14 @@ mod tests {
         matrix.nearest("m", RECIPE, &QV, 5).unwrap();
         settle(&matrix);
         insert(&conn, 2, 4);
-        let pause = Arc::new(std::sync::Barrier::new(2));
-        *matrix.pause.lock().unwrap() = Some(Arc::clone(&pause));
+        let (reached, paused) = std::sync::mpsc::channel();
+        let (go, resume) = std::sync::mpsc::channel();
+        *matrix.pause.lock().unwrap() = Some((reached, resume));
         let asking = Arc::clone(&matrix);
         let asked = thread::spawn(move || asking.nearest("m", RECIPE, &QV, 5).unwrap());
-        pause.wait();
+        paused.recv_timeout(Duration::from_secs(10)).unwrap();
         let readable = matrix.rows.try_read().is_ok();
-        pause.wait();
+        go.send(()).unwrap();
         assert_eq!(asked.join().unwrap().map(|near| near.len()), Some(2));
         assert!(readable);
     }
@@ -347,6 +351,7 @@ mod tests {
         let matrix = Arc::new(Matrix::new(path, CEILING));
         matrix.nearest("m", RECIPE, &QV, 5).unwrap();
         settle(&matrix);
+        assert_eq!(matrix.held(), 1);
         // As if a build were running, so this question starts none.
         matrix.building.store(true, Ordering::SeqCst);
         assert!(matrix.nearest("other", RECIPE, &QV, 5).unwrap().is_none());
