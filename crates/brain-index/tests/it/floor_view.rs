@@ -200,6 +200,24 @@ fn a_note_and_a_stamp_with_no_normal_form_are_hidden_only_once_something_is() {
     assert_eq!(paths(&idx, "quokka", Scope::Mine), ["notes/open.md"]);
 }
 
+/// The index still holds the note, and the walk for floor files does not follow a link.
+#[cfg(unix)]
+#[test]
+fn an_unaccepted_folder_that_leaves_the_walk_is_owner_only_until_the_pass() {
+    let f = Fixture::new();
+    f.put("notes/open.md", "quokka open\n");
+    f.put("suppliers/price.md", "quokka price\n");
+    f.put("suppliers/.brain-floor.toml", "min_tier = \"owner\"\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    let held = f.vault.path().join(".held");
+    fs::rename(f.vault.path().join("suppliers"), &held).unwrap();
+    std::os::unix::fs::symlink(&held, f.vault.path().join("suppliers")).unwrap();
+    idx.as_caller(Some(&caller(Tier::Consumer, "google")))
+        .unwrap();
+    assert_eq!(paths(&idx, "quokka", Scope::Mine), ["notes/open.md"]);
+}
+
 /// Whether a source file's string literals hold SQL that names the `notes` table: `names_notes_table`
 /// over each literal that also holds a SQL statement word, so prose and comments do not count.
 fn reads_notes_table(source: &str) -> bool {
