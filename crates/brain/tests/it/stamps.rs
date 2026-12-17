@@ -870,3 +870,56 @@ fn a_lost_race_for_a_name_keeps_the_stamp() {
     let names: Vec<_> = stamps(&t.h).into_iter().map(|(key, _, _)| key).collect();
     assert_eq!(names, ["0-inbox/fee-memo-1.md", "0-inbox/fee-memo.md"]);
 }
+
+#[test]
+fn a_save_made_while_the_store_cannot_be_asked_is_stamped_by_the_next_pass() {
+    let t = seats();
+    let body = |word: &str| format!("---\nowner: riley\n---\n# Late\n\nThe {word} fee.\n");
+    let vault = t.h.vault.path();
+    let (hi, lo) = ("suppliers/late-hi.md", "suppliers/late-lo.md");
+    t.h.put(hi, &body(HOOKED));
+    t.h.put(lo, &body("quokkalow"));
+    let agy = "suppliers/late-agy.md";
+    t.h.put(agy, &body("quokkaagy"));
+    // As while an upgrade has the store: brain cannot say who is asking, or record anything.
+    let data = t.h.home.path().join("data");
+    fs::rename(data.join("brain.made"), data.join("aside")).unwrap();
+    hook(&t.h, &t.commercial, &written(&vault.join(hi)));
+    hook(&t.h, &t.consumer, &written(&vault.join(lo)));
+    let out =
+        t.h.brain()
+            .args(["hook", "--door", "antigravity", "--caller", &t.commercial])
+            .arg("post-write")
+            .write_stdin(agy_written(&vault.join(agy)))
+            .output()
+            .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    fs::rename(data.join("aside"), data.join("brain.made")).unwrap();
+    assert!(stamps(&t.h).is_empty(), "{:?}", stamps(&t.h));
+    // Another hook's write still under way, which the pass leaves to it.
+    let under_way = data.join("stamps-owed/.brain-under-way");
+    fs::create_dir_all(data.join("stamps-owed")).unwrap();
+    fs::write(&under_way, "half").unwrap();
+    t.h.run(&["index"]);
+    let mut consumer = serving(&t.h, &t.consumer);
+    let mut commercial = serving(&t.h, &t.commercial);
+    assert!(!search(&mut consumer, HOOKED).contains(hi));
+    assert!(finds(&mut commercial, HOOKED, hi));
+    assert!(!search(&mut consumer, "quokkaagy").contains(agy));
+    // What the consumer saved is its own, and carries none.
+    assert!(finds(&mut consumer, "quokkalow", lo));
+    let rows = stamps(&t.h);
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    let paths: Vec<_> = rows.iter().filter(|(_, kind, _)| kind == "path").collect();
+    assert_eq!(paths.len(), 2, "{rows:?}");
+    assert!(
+        paths.iter().all(|(key, _, _)| key == hi || key == agy),
+        "{rows:?}"
+    );
+    // Settled once, and only what was whole.
+    let left: Vec<_> = fs::read_dir(data.join("stamps-owed"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(left, [under_way]);
+}

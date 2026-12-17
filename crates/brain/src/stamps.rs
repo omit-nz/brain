@@ -87,20 +87,33 @@ pub fn create(
     result
 }
 
-/// Stamps the file a tool of `asker` saved at `rel`, a note of the vault: by its path, and by the
-/// identity of the note the index has there, if any. The index may not have seen what is at the
-/// path yet, so the path is stamped whatever it says. A stamp is only ever raised.
-pub fn saved(dirs: &Dirs, asker: &Asker, rel: &Path) -> anyhow::Result<()> {
-    let Some(hold) = Hold::of(&dirs.data, asker)? else {
+/// Stamps the file the tool behind `caller` saved at `rel`, a note of the vault: by its path, and
+/// by the identity of the note the index has there, if any. The index may not have seen what is
+/// at the path yet, so the path is stamped whatever it says. A stamp is only ever raised. A hook's
+/// failure is heard by no one, and a store that cannot be asked places no caller, so a save it
+/// cannot stamp now is kept for the next pass.
+pub fn saved(dirs: &Dirs, caller: Option<&str>, asker: &Asker, rel: &Path) -> anyhow::Result<()> {
+    let key = rel_key(rel);
+    if stamp_saved(&dirs.data, asker, &key).is_err()
+        && let Some(caller) = caller
+    {
+        brain_index::stamps::owe(&dirs.data, caller, &key)?;
+    }
+    Ok(())
+}
+
+fn stamp_saved(data: &Path, asker: &Asker, key: &str) -> anyhow::Result<()> {
+    // Opened whoever asks: with a store that cannot be asked, the asker was never placed.
+    let store = Store::open(data)?;
+    let Some(tier) = tier_of(asker) else {
         return Ok(());
     };
-    let key = rel_key(rel);
-    intend(&hold.store, &key, hold.tier)?;
-    let note = Index::open(&dirs.data)
+    intend(&store, key, tier)?;
+    let note = Index::open(data)
         .ok()
-        .and_then(|index| index.note_at(&key).ok().flatten());
+        .and_then(|index| index.note_at(key).ok().flatten());
     if let Some(id) = note {
-        hold.store.stamp(&id, Keyed::Note, hold.tier)?;
+        store.stamp(&id, Keyed::Note, tier)?;
     }
     Ok(())
 }

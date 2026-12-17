@@ -52,7 +52,12 @@ struct Response {
 
 /// What to add to the session, or `None` when the write brought nothing to say, or the note is
 /// one `asker` may not read. A payload of another shape is nothing to say.
-pub fn say(dirs: &Dirs, payload: &str, asker: &Asker) -> anyhow::Result<Option<String>> {
+pub fn say(
+    dirs: &Dirs,
+    payload: &str,
+    caller: Option<&str>,
+    asker: &Asker,
+) -> anyhow::Result<Option<String>> {
     let Some(config) = Config::find(dirs)? else {
         return Ok(None);
     };
@@ -64,7 +69,7 @@ pub fn say(dirs: &Dirs, payload: &str, asker: &Asker) -> anyhow::Result<Option<S
         return Ok(None);
     };
     // Whatever it found, the save is stamped: a commercial caller's words are its tier's.
-    stamps::saved(dirs, asker, &rel)?;
+    stamps::saved(dirs, caller, asker, &rel)?;
     if !checked(&vault, dirs, asker, &rel) {
         return Ok(None);
     }
@@ -480,7 +485,12 @@ fn findings(text: &str, staged: &[&Edit], salt: &str, rules: &guard::Rules) -> V
 /// Keeps what an Antigravity write put wrong in a note, for the next step to say. A payload of
 /// another shape, a write that failed, a path that is no note, or a write with nothing wrong
 /// keeps nothing, and a write after a wrong one never takes it back.
-pub fn stage_antigravity(dirs: &Dirs, payload: &str, asker: &Asker) -> anyhow::Result<()> {
+pub fn stage_antigravity(
+    dirs: &Dirs,
+    payload: &str,
+    caller: Option<&str>,
+    asker: &Asker,
+) -> anyhow::Result<()> {
     let Ok(payload) = serde_json::from_str::<Value>(payload) else {
         return Ok(());
     };
@@ -503,7 +513,7 @@ pub fn stage_antigravity(dirs: &Dirs, payload: &str, asker: &Asker) -> anyhow::R
     let Some(rel) = note_at(&vault, Path::new(&unquote(&path))) else {
         return Ok(());
     };
-    stamps::saved(dirs, asker, &rel)?;
+    stamps::saved(dirs, caller, asker, &rel)?;
     if !checked(&vault, dirs, asker, &rel) {
         return Ok(());
     }

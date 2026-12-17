@@ -124,7 +124,7 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         (Format::Antigravity, Some("post-write")) => within("post-write", format, move || {
             let dirs = Dirs::resolve()?;
             let asker = asker_of(&dirs, caller.as_deref());
-            post_write::stage_antigravity(&dirs, &payload()?, &asker)?;
+            post_write::stage_antigravity(&dirs, &payload()?, caller.as_deref(), &asker)?;
             Ok((None, None))
         }),
         // Nothing here records anything yet, and a hook that did not speak is no failure.
@@ -197,7 +197,7 @@ fn asker_of(dirs: &Dirs, id: Option<&str>) -> Asker {
 
 fn post_write(caller: Option<&str>) -> anyhow::Result<Option<String>> {
     let dirs = Dirs::resolve()?;
-    post_write::say(&dirs, &payload()?, &asker_of(&dirs, caller))
+    post_write::say(&dirs, &payload()?, caller, &asker_of(&dirs, caller))
 }
 
 fn run(point: Point, caller: Option<&str>) -> anyhow::Result<Option<String>> {

@@ -164,6 +164,8 @@ impl Index {
         let (vault_id, source) = self.vault_row(&vault.root)?;
         let mark_problem = self.mark(&vault.root, &vault_id)?;
         self.belong_to(&vault_id)?;
+        // Before any row is made, so no file a hook owes a stamp is indexed without it.
+        self.settle_owed()?;
         // The folder as it was when the pass began.
         let sharing = self.sharing(&vault_id)?;
         let shown_as = |path: &str, own: Disclosure| {
