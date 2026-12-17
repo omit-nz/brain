@@ -86,17 +86,18 @@ pub fn check_room(name: &str) -> anyhow::Result<()> {
 }
 
 /// What shows nothing or reorders what does, by Unicode's own property and the three
-/// interlinear annotation marks it leaves out.
-static UNSEEN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[\p{Default_Ignorable_Code_Point}\x{fff9}-\x{fffb}]").expect("a fixed pattern")
-});
+/// interlinear annotation marks it leaves out: the inside of a regex class.
+const UNSEEN_CLASS: &str = r"\p{Default_Ignorable_Code_Point}\x{fff9}-\x{fffb}";
+
+static UNSEEN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("[{UNSEEN_CLASS}]")).expect("a fixed pattern"));
 
 /// Those no name may hold: all but the joiners and variation selectors, which some scripts need
 /// in a person's name.
 static REFUSED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"[[\p{Default_Ignorable_Code_Point}\x{fff9}-\x{fffb}]--[\x{200c}\x{200d}\p{Variation_Selector}]]",
-    )
+    Regex::new(&format!(
+        r"[[{UNSEEN_CLASS}]--[\x{{200c}}\x{{200d}}\p{{Variation_Selector}}]]"
+    ))
     .expect("a fixed pattern")
 });
 
