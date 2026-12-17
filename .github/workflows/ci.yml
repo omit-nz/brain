@@ -34,6 +34,8 @@ jobs:
     env:
       LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache
       LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models
+      # .config/nextest.toml caps a developer's machine; a runner uses all its cores.
+      NEXTEST_TEST_THREADS: num-cpus
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Toolchain
