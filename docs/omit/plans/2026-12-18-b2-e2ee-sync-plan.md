@@ -10,7 +10,7 @@
 
 **Architecture:** A pure wire crate that both sides use, a client crate that holds all the cryptography, and a relay Worker (one Durable Object class plus R2) that stores signed, padded ciphertext and checks access by pseudonymous keys. The signed roster, kept encrypted, is the root of trust: clients decide who gets a key, the relay only refuses requests.
 
-**Tech Stack:** Rust 2024, `ed25519-dalek` 2 (already in the workspace), `hpke` 0.15 (X25519, HKDF-SHA256, ChaCha20-Poly1305), `chacha20poly1305` 0.11 (XChaCha20-Poly1305), `hkdf` 0.13, `sha2` 0.11, `zeroize` 1, `security-framework` 3 (macOS Keychain), `worker` 0.9 with SQLite Durable Objects and R2.
+**Tech Stack:** Rust 2024, `ed25519-dalek` 2 (already in the workspace), `hpke` 0.15.3 (X-Wing, the X25519 and ML-KEM-768 hybrid KEM, with HKDF-SHA256 and ChaCha20-Poly1305), `chacha20poly1305` 0.11 (XChaCha20-Poly1305), `hkdf` 0.13, `sha2` 0.11, `zeroize` 1, `security-framework` 3 (macOS Keychain), `worker` 0.9 with SQLite Durable Objects and R2.
 
 **Spec:** the maintainer's team sync design of 17 December 2026, restated in the Design section below. It is not a file in this repository.
 
@@ -33,6 +33,7 @@ What the relay sees: random organisation, log and file blob ids, random per-log 
 - **Every signature is tied to its place.** Roster operations and file payloads are signed over the organisation, log, sequence and previous hash of the entry that carries them, so none can be replayed.
 - **A bad entry is skipped, not fatal.** An entry that does not open or is not authorised applies nothing and is named in status. `Forked` means only that the server changed a history already seen.
 - **Roster keys rotate as roster operations.** The rotation entry is the signed operation, with the new key HPKE wrapped to each device and to the recovery key, sealed under the outgoing roster key. A joiner is handed every earlier roster key; those keys give no authority, since it replays the chain from the genesis its invite pins.
+- **Every key wrap is post-quantum hybrid from the first version.** The KEM is X-Wing (X25519 and ML-KEM-768, KEM id 0x647a), as `XWingRejectNonContrib`, for folder keys, roster keys, the welcome and the join reply. There is no X25519-only wrap and no code path that reads one. A recording made today and read by a later quantum computer is the risk this answers. Folder and roster wraps sit inside entries sealed under the roster key; the join messages are sealed to a public key alone, and the welcome carries every earlier roster key.
 - **Folder keys are numbered epochs**, each wrapped per device and to the organisation recovery key, with the previous key sealed under the new one. Every wrap lives in a roster operation.
 - **Each file version is a fresh key, a 32 byte key commitment and a padded blob** in R2 under `b/<sha256 of the ciphertext>`. Paths, times, the operation, and whether a human or an agent wrote it are inside the entry's sealed payload.
 - **Conflicts** keep a stable file id and a base version. A conflict becomes a visible copy; a conservative merge comes in Task 15.
@@ -51,9 +52,10 @@ Spec: none in the repository, so the question is asked here. Could something bra
 
 ## Global Constraints
 
-- The relay never links a decryptor: `brain-relay` has no normal, build or dev dependency, direct or transitive, on `brain-sync`, `brain-note`, `brain-index`, `hpke`, `chacha20poly1305`, `chacha20`, `aes`, `aes-gcm`, `aead`, `x25519-dalek`, `crypto_box`, `crypto_secretbox`, `dryoc`, `libsodium-sys`, `openssl`, `age` or `ring`. Guard: test: `the_relay_never_links_a_decryptor` (Task 4). The design's own words, which each constraint here serves: "zero plaintext paths/names/mtimes or convergent hashes on server".
+- The relay never links a decryptor: `brain-relay` has no normal, build or dev dependency, direct or transitive, on `brain-sync`, `brain-note`, `brain-index`, `hpke`, `chacha20poly1305`, `chacha20`, `aes`, `aes-gcm`, `aead`, `x25519-dalek`, `ml-kem`, `x-wing`, `crypto_box`, `crypto_secretbox`, `dryoc`, `libsodium-sys`, `openssl`, `age` or `ring`. Guard: test: `the_relay_never_links_a_decryptor` (Task 4). The design's own words, which each constraint here serves: "zero plaintext paths/names/mtimes or convergent hashes on server".
 - Nothing a relay stores or names holds a file name, path, folder name, note text, plaintext hash, person or computer name, or client time. Guard: test: `nothing_the_relay_holds_is_readable` (Task 12).
 - Every blob and every sealed payload is padded with Padmé and a 4096 byte floor. Guard: test: `a_one_byte_note_and_a_four_thousand_byte_note_store_the_same_size` (Task 2), and Task 12's proof asserts every stored payload, wrap entry and blob is a padded size.
+- Every public key encryption uses the hybrid KEM. No wrap or join message is ever sealed to X25519 alone, and an unknown suite byte is refused. Guard: test: `an_x_wing_wrap_matches_the_published_vector` (Task 2), test: `an_unknown_wrap_suite_is_refused` (Task 2).
 - No secret prints through `Debug` and every key type zeroes on drop. Guard: test: `secrets_do_not_print` (Task 2), test: `join_secrets_do_not_print` (Task 10).
 - A client accepts a key, a member or a grant only from a roster operation signed by a device the roster authorises for it; a missing, unknown or unsigned input is refused, never defaulted. Guard: test: `an_operation_the_roster_does_not_authorise_is_refused` (Task 3).
 - Nothing leaves the computer until the person says yes in a window that names the folder. Guard: test: `no_request_is_sent_before_the_yes` (Task 11).
@@ -99,11 +101,22 @@ Spec: none in the repository, so the question is asked here. Could something bra
 - Passkey unlock: the design calls it a convenience; the recovery kit and a second owner cover recovery. Needs the maintainer's yes (Calls).
 - Streaming AEAD, attachments, presigned upload URLs, folder snapshots: this version syncs Markdown up to 1 MiB a file; a larger file is left out and named in status.
 - MLS, Keyhive, CRDTs: the design says skip them.
-- Post-quantum wraps: the design asks for an HPKE that is ready for X-Wing. `hpke` is, and the suite byte lets it be turned on; this version uses X25519.
+- Post-quantum signatures: roster operations, file payloads, requests and tickets stay Ed25519 in this version. See the dated slice under After the first version.
+- ML-KEM-1024: X-Wing is ML-KEM-768. CNSA 2.0, the NSA profile for US national security systems, asks for ML-KEM-1024, so this version does not claim it. `hpke` ships `MlKem1024P384` if a customer needs that; it would be a new suite byte.
 - Argon2: the recovery kit is 256 random bits, so nothing is stretched. The kit is the ported base32 groups, not words and a QR code.
 - Offline sub-delegation tokens (`biscuit-auth`): the design puts them in its second version.
 - A server-side AI connector over encrypted folders: it would need the keys. AI access stays on each person's computer.
 - Windows and Linux key stores: keys are an owner-only file there, and `docs/limits.md` says so.
+
+## After the first version
+
+**Hybrid signatures, shipped by 31 December 2029.** Sign roster operations and file payloads with Ed25519 and ML-DSA together, and refuse either one failing. A forged signature needs a quantum computer that works at the time of the forgery, so this can follow the wraps, which cannot wait.
+
+- The date is ahead of CNSA 2.0's 31 December 2030 for exclusive use in software and firmware signing, the earliest signing date in the profile (web and cloud services: 2033). Dates from the NSA's FAQ 2.0 as summarised at https://postquantum.com/cnsa-2-0/complete-guide/; NSA's own page refused the fetch on 18 December 2026, and the summary says FAQ 2.1 no longer lists dates by category.
+- Parameter set: ML-DSA-65 matches X-Wing's strength; CNSA 2.0 asks for ML-DSA-87. Choose when the slice is planned.
+- Sizes (FIPS 204, ML-DSA-65): a 1952 byte public key and a 3309 byte signature beside Ed25519's 32 and 64.
+- Crate: `ml-dsa` 0.1.3, never independently audited; its known advisories are fixed in releases before 0.1.0.
+- It needs a new version of the `brain op` and `brain payload` domain strings, and a rule for how long the old ones are still accepted. The per-log access keys are decided in the same plan.
 
 ## Live check
 
@@ -129,11 +142,17 @@ Spec: none in the repository, so the question is asked here. Could something bra
 | How does SQL take values and report failure? | `exec(query, bindings)` returns `Result<SqlCursor>` | worker-0.9.0/src/sql.rs:201 |
 | Can R2 check the content against the key? | `put(..).sha256(bytes)`; no conditional put is needed because equal keys mean equal bytes | worker-0.9.0/src/r2/builder.rs:210 |
 | What does a conditional put return on a miss? | `Ok(None)`, not an error | worker-0.9.0/src/r2/builder.rs:234 |
-| Does HPKE reject an all zero shared secret? | Yes, inside the DH step | hpke-0.15.3/src/dhkex/x25519.rs:146-154 |
+| Does X-Wing reject an all zero X25519 secret? | Only as `XWingRejectNonContrib`, which this plan uses; plain `XWing` accepts it | hpke-0.15.3/src/kem/xwing.rs:297-370 |
+| Is X-Wing in the pinned `hpke`? | Yes: `XWing` and `XWingRejectNonContrib`, KEM id 0x647a, behind the `mlkem` and `x25519` features | hpke-0.15.3/src/kem/xwing.rs:153, 168, 297, 300; src/kem.rs:35 |
+| What sizes does X-Wing have? | Private key 32 bytes (a seed), public key 1216, encapsulated key 1120 | hpke-0.15.3/src/kem/xwing.rs, the `OutputSize` impls |
+| Is the X-Wing code audited? | No. `x-wing` 0.1.1 and `ml-kem` 0.3 say they were never independently audited; `hpke` has had no paid audit. No advisory is listed for the three on osv.dev (18 December 2026) | x-wing-0.1.1/README.md:30-34; ml-kem-0.3.4/README.md:44-48 |
+| Is there a published vector for our exact suite? | Yes: base mode, KEM 0x647a, KDF 1, AEAD 3 | rust-hpke repository, test-vectors/pq-6433c8f.json (not in the crate package) |
 | Does HPKE's one shot seal need our randomness? | No; it panics if the system source fails | hpke-0.15.3/src/single_shot.rs:106 |
 | Keychain calls | `set_generic_password`, `get_generic_password`, `delete_generic_password` | security-framework-3.7.0/src/passwords.rs:26-63 |
 
-`hpke` brings `x25519-dalek` 3 and `sha2` 0.11. X25519 keys are used through `hpke`'s own types, so no second direct dependency is added.
+`hpke` brings `x25519-dalek` 3, `sha2` 0.11, `x-wing`, `ml-kem` and the SHA-3 crates. All keys are used through `hpke`'s own types, so no second direct dependency is added. X-Wing follows IETF drafts that are not yet an RFC: the version stays pinned in the lockfile, the vector test fails if the bytes change, and a change ships as a new suite byte.
+
+**What the larger keys cost.** A wrap is 1169 bytes (suite byte, 1120 byte encapsulated key, 32 byte key, 16 byte tag), where X25519 alone was 81. So each device costs 1169 bytes per folder per epoch, plus its 16 byte id, and one more wrap for each roster key rotation. A device record in the roster grows by 1184 bytes to about 3.3 KB. Ten devices and five folders write about 77 KB of wraps on a removal, against about 5 KB. One `NewEpoch` entry holds about 440 devices under the 524288 byte entry limit. Entries are padded to at least 4096 bytes, so a team of two or three often stores no more than before. File blobs do not change.
 
 ## Calls for the maintainer
 
@@ -155,7 +174,7 @@ One lane's build days, review rounds included. ESTIMATE, with a weak basis: the 
 | Task | Days | Needs |
 |---|---|---|
 | 1 wire | 0.75 | |
-| 2 sealing | 1 | 1 |
+| 2 sealing | 1.25 | 1 |
 | 3 roster | 1 | 1, 2 |
 | 4 published design and guard | 0.5 | 2 |
 | 5 relay core | 1 | 1 |
@@ -225,9 +244,9 @@ Ports only `random()` from the branch's `crypto.rs`. Nothing else from that file
 **Interfaces:**
 - Consumes: `brain_wire::{Id, Entry}`.
 - Produces:
-  - `struct DeviceSeed([u8; 32])`; `DeviceSeed::identity() -> SigningKey`; `DeviceSeed::access(slot: u8) -> SigningKey` for slots 0 to 63; `DeviceSeed::wrap_key() -> (WrapSecret, WrapPublic)` (both derived with HKDF, distinct info strings).
+  - `struct DeviceSeed([u8; 32])`; `DeviceSeed::identity() -> SigningKey`; `DeviceSeed::access(slot: u8) -> SigningKey` for slots 0 to 63; `DeviceSeed::wrap_key() -> (WrapSecret, WrapPublic)` (both derived with HKDF, distinct info strings; `WrapSecret` is the 32 byte X-Wing seed, `WrapPublic` its 1216 byte public key, so the stored device seed does not grow).
   - `struct EpochKey([u8; 32])`, `EpochKey::random()`.
-  - `fn wrap(to: &WrapPublic, ctx: &WrapCtx { kind: WrapKind, org: Id, log: Id, epoch: u32 }, secret: &[u8]) -> Result<Vec<u8>>` with `enum WrapKind { FolderKey, RosterRotation, Welcome, BackLink }` and `fn unwrap(&WrapSecret, &WrapCtx, &[u8]) -> Result<Zeroizing<Vec<u8>>>`.
+  - `fn wrap(to: &WrapPublic, ctx: &WrapCtx { kind: WrapKind, org: Id, log: Id, epoch: u32 }, secret: &[u8]) -> Result<Vec<u8>>` with `enum WrapKind { FolderKey, RosterRotation, Welcome, BackLink }` and `fn unwrap(&WrapSecret, &WrapCtx, &[u8]) -> Result<Zeroizing<Vec<u8>>>`. Layout: suite byte `1` (X-Wing), 1120 byte encapsulated key, ciphertext with its tag; the suite byte and context are bound into the HPKE info.
   - `fn seal_file(&EpochKey, &FileCtx { org, log, epoch, file_id: Id }, plain: &[u8]) -> Vec<u8>` and `fn open_file(..) -> Result<Vec<u8>>`. Layout: suite byte `1`, 32 byte file nonce, 32 byte commitment, ciphertext. File key and AEAD nonce are HKDF of the epoch key over the file nonce and context; the commitment is checked before decrypting; the header and context are associated data. No id is stored in the blob.
   - `fn seal_payload(&EpochKey, header: &[u8], plain: &[u8]) -> Vec<u8>` and `fn open_payload(..)`.
   - `fn padded_len(n: u64) -> u64`; `fn pad(&[u8]) -> Vec<u8>` (length prefixed); `fn unpad(&[u8]) -> Result<Vec<u8>>`.
@@ -238,12 +257,16 @@ Ports only `random()` from the branch's `crypto.rs`. Nothing else from that file
   - `a_blob_opens_only_in_its_place`: another org, log, epoch, file id or key, or one flipped byte anywhere, is `Err`.
   - `the_same_note_sealed_twice_differs_everywhere`: the two blobs share no 16 byte run after the suite byte.
   - `a_wrap_opens_only_for_its_device_and_context`.
+  - `a_wrapped_key_is_1169_bytes`.
+  - `an_unknown_wrap_suite_is_refused`: suite byte 0 or 2 is `Err`.
+  - `a_wrap_whose_x25519_part_is_a_low_order_point_is_refused`: the last 32 bytes of the encapsulated key replaced.
   - `keys_zero_on_drop`: each key type is `ZeroizeOnDrop`, asserted at compile time by a generic bound.
   - `secrets_do_not_print`: `format!("{:?}", ..)` of `DeviceSeed`, `EpochKey` and `WrapSecret` holds none of their bytes in hex or decimal.
   - `the_published_vectors_open`: fixed key, nonce and plaintext give the exact bytes written in the design document (Task 4).
-  - `the_primitives_match_published_vectors`: the RFC 9180 base mode X25519 vector and the XChaCha20-Poly1305 vector from its CFRG draft, so the pinned bytes are not only our own output.
+  - `an_x_wing_wrap_matches_the_published_vector`: from `test-vectors/pq-6433c8f.json` of the rust-hpke repository, the base mode entry with KEM 0x647a, KDF 1, AEAD 3: the recipient key opens the encapsulated key and first ciphertext to the given plaintext. Copy that one entry into the test and cite the file.
+  - `the_primitives_match_published_vectors`: the XChaCha20-Poly1305 vector from its CFRG draft, so the pinned bytes are not only our own output.
 - [ ] **Step 2:** `scripts/test.sh -p brain-sync` fails to compile.
-- [ ] **Step 3:** Implement with `chacha20poly1305::XChaCha20Poly1305`, `hpke::single_shot_seal::<ChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>` in base mode, `hpke` features `alloc`, `x25519`, `chacha`, `getrandom`, default features off. Info strings `brain/v1/wrap`, `brain/v1/file`, `brain/v1/commit`, `brain/v1/meta`.
+- [ ] **Step 3:** Implement with `chacha20poly1305::XChaCha20Poly1305`, `hpke::single_shot_seal::<ChaCha20Poly1305, HkdfSha256, XWingRejectNonContrib>` in base mode, `hpke` features `alloc`, `x25519`, `mlkem`, `chacha`, `getrandom`, default features off. Info strings `brain/v1/wrap`, `brain/v1/file`, `brain/v1/commit`, `brain/v1/meta`.
 - [ ] **Step 4:** Tests pass.
 - [ ] **Step 5:** Commit `feat: sealing for team sync`.
 
@@ -259,7 +282,7 @@ Ports the rules of the branch's `Members::apply`, `check` and `check_removal` (a
 - Consumes: Tasks 1 and 2.
 - Produces:
   - `enum Role { Owner, Member }`, `brain_wire::Right`, `enum ActorKind { Agent, Unrecorded }`.
-  - `struct Device { id: Id, identity: [u8; 32], wrap: [u8; 32], access: Vec<[u8; 32]> }` (64 public keys, by slot).
+  - `struct Device { id: Id, identity: [u8; 32], wrap: WrapPublic, access: Vec<[u8; 32]> }` (`WrapPublic` is the 1216 byte X-Wing public key; 64 access keys, by slot).
   - `enum Op { Genesis { recovery: Device, first: Device }, AddDevice { person: Id, name: String, device: Device }, RemoveDevice { device: Id, heads: Vec<(Id, Head)> }, SetRole { person: Id, role: Role }, AddFolder { log: Id, slot: u8, name: String }, Grant { log: Id, device: Id, right: Right, wrap: Vec<u8> }, Revoke { log: Id, device: Id, head: Head }, ReplaceRecovery { device: Device }, NewEpoch { log: Id, epoch: u32, wraps: Vec<(Id, Vec<u8>)>, back: Option<Vec<u8>> } }`. `Grant.wrap` is the folder's current epoch key for that device. A roster `NewEpoch` has `log == org` and no back link, and like every operation is sealed, under the outgoing roster key, so its `(Id, wrap)` pairs are never readable by the relay.
   - `Op`, `SignedOp` and `Payload` have one canonical encoding, length prefixed fields in declaration order with a tag byte per variant and the domain strings `brain op v1` and `brain payload v1`, written in this task and published in Task 4's document.
   - `struct Position { org: Id, log: Id, seq: u64, prev: [u8; 32] }`; `struct SignedOp { op: Op, by: Id, signature: [u8; 64] }` with `SignedOp::new(op, by, &SigningKey, &Position)`.
@@ -283,7 +306,7 @@ Ports the rules of the branch's `Members::apply`, `check` and `check_removal` (a
 
 - [ ] **Step 1: Write the failing test** `the_relay_never_links_a_decryptor`: run `cargo tree -p brain-relay -e normal,build,dev --target all` and fail on any name in the Global Constraint's ban list, which also holds `poly1305`, `aws-lc-rs`, `sodiumoxide`, `orion` and `hpke-rs`. A second case scans the source of `brain-wire` and `brain-relay` for `decrypt` and fails on a match. Plant cases: a direct dependency, a transitive one, a dev dependency.
 - [ ] **Step 2:** It fails because `brain-relay` does not exist. Create the empty crate `crates/brain-relay/Cargo.toml` and `crates/brain-relay/src/lib.rs` depending on `brain-wire` only.
-- [ ] **Step 3:** Write `docs/team-sync-design.md`: the byte layouts of the entry, blob, payload and wrap with the Task 2 vectors; the table of what the relay sees and never sees from the Design section; how to check it yourself; and the limits, stated plainly: removed people keep what they synced; a malicious client update reads everything; a relay can withhold or delete; the withheld removal case in Calls 2; counts, padded sizes, times and addresses are visible, and so is which keys act together; every member sees every folder name; the 72 hour recovery delay is enforced by the relay alone. Every line says planned until a release ships it.
+- [ ] **Step 3:** Write `docs/team-sync-design.md`: the byte layouts of the entry, blob, payload and wrap with the Task 2 vectors; the table of what the relay sees and never sees from the Design section; how to check it yourself; and the limits, stated plainly: key wraps are post-quantum hybrid and signatures are not yet; the post-quantum crates have had no independent audit, and the X25519 half is what remains if ML-KEM is broken; removed people keep what they synced; a malicious client update reads everything; a relay can withhold or delete; the withheld removal case in Calls 2; counts, padded sizes, times and addresses are visible, and so is which keys act together; every member sees every folder name; the 72 hour recovery delay is enforced by the relay alone. Every line says planned until a release ships it.
 - [ ] **Step 4:** `scripts/test.sh -p brain-repo-rules` and `sh scripts/no-dashes.sh` pass.
 - [ ] **Step 5:** Commit `docs: team sync design, and a guard that the relay cannot decrypt`.
 
@@ -425,13 +448,15 @@ Tables: `log(epoch, head_seq, head_hash)`, `entries(seq primary key, bytes)`, `a
 - Create: `crates/brain-sync/src/join.rs`, `crates/brain-sync/src/codes.rs`, `crates/brain-relay/src/join.rs`
 - Create: `crates/brain-sync/tests/it/join.rs`, `crates/brain/tests/it/sync_join.rs`
 
-Ports the branch's `join.rs` message store (4 KiB, five open requests, expiry) and `approval.rs` with `codes.rs` (commit, challenge, reveal, two typed codes, the recovery code, name checks).
+Ports the branch's `join.rs` message store (five open requests, expiry; the 4 KiB message cap becomes 16384 bytes) and `approval.rs` with `codes.rs` (commit, challenge, reveal, two typed codes, the recovery code, name checks).
 
 **Interfaces:**
 - Produces:
   - `struct Invite { relay: String, org: Id, ticket: String, inviter: [u8; 32], genesis: [u8; 32] }` as one pasted string.
   - `Joining::{start(invite, seed, name), poll, finish(code)}`, `Approving::{open, challenge, approve(code)}`, ending in `struct Welcome { roster_keys: Vec<EpochKey>, roster_head: Head }` sealed to the joiner, after the owner has written `AddDevice` and listed the joiner's slot 0 key on the relay. The joiner's reveal carries its `Device`.
   - Relay routes `POST /join`, `GET /join`, `POST /join/{n}` on the roster log; `POST /join` needs only the ticket.
+
+The branch's X25519 reply key and recovery wrapping key are not ported: the approver's ephemeral reply key is an X-Wing pair, the reveal is sealed to it with the same HPKE suite, and the joiner's and the recovery key's `wrap` are `WrapPublic`. The reveal is then about 4.5 KB, over the old cap. A welcome is about 1.2 KB plus 32 bytes per earlier roster key, so 16384 bytes holds about 470 rotations.
 
 Edits against the branch: the challenge is signed by the inviter's identity key and the joiner reveals nothing unless it verifies against the invite; the old person name is inside the commitment; no `Debug` on `RecoveryCode`, `JoinCode` or the approval states; the finish step checks expiry; the relay records the challenger's key.
 
@@ -442,6 +467,7 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
   - `nothing_is_pulled_before_the_finish_code`: the transport log holds only join calls, and `sync.db` holds no roster.
   - `join_secrets_do_not_print`.
   - `the_sixth_open_request_is_refused`.
+  - `a_reveal_and_a_welcome_with_200_roster_keys_fit_the_message_cap`, sent through the in memory relay; 16385 bytes is refused.
 - [ ] **Step 2:** They fail.
 - [ ] **Step 3:** Implement. Do not port the two branch tests that asserted the wrong thing.
 - [ ] **Step 4:** Tests pass.
