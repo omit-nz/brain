@@ -63,13 +63,13 @@ pub fn due(
     let from = since.max(now - WINDOW);
     // Every post in the window: (time, room, post), oldest first.
     let mut posts = Vec::new();
-    for r in room::list(vault)? {
-        for p in posts_in(vault, &r.name, from).into_iter().flatten() {
+    for name in room::room_names(vault)? {
+        for p in posts_in(vault, &name, from).into_iter().flatten() {
             let Some(at) = room::posted_at(&p.file) else {
                 continue;
             };
             if let Ok(m) = p.read {
-                posts.push((at, r.name.clone(), p.file, p.rel, m));
+                posts.push((at, name.clone(), p.file, p.rel, m));
             }
         }
     }
@@ -458,8 +458,8 @@ pub fn cases(
         }
         // Every post from the ask to the slip, in any room.
         let mut window = Vec::new();
-        for r in room::list(vault)? {
-            for p in posts_in(vault, &r.name, s.asked_at).into_iter().flatten() {
+        for name in room::room_names(vault)? {
+            for p in posts_in(vault, &name, s.asked_at).into_iter().flatten() {
                 let at = room::posted_at(&p.file);
                 if let Ok(m) = p.read
                     && at.is_some_and(|t| t <= s.at)
