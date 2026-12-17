@@ -1,9 +1,20 @@
 #!/bin/sh
-# changed.sh <base> <path>...: prints false when none of the paths differs from <base>, so a job that
-# reads only those need not wait for a macOS runner. Prints true otherwise, and when it cannot tell.
+# changed.sh <base> meet|pkg: prints false when nothing that job reads differs from <base>, so it need
+# not wait for a macOS runner. Prints true otherwise, and when it cannot tell. A change to brain's own
+# code is not in pkg's list: the queue's run, which always builds it, is where that shows.
 base=$1
-shift
-if git diff --quiet "$base" HEAD -- "$@" 2>/dev/null; then
+case $2 in
+  meet) set -- plugins/meet ;;
+  pkg)
+    set -- pkg scripts/build-pkg.sh scripts/sign-macos.sh scripts/sign-macos.test.sh crates/brain/src/keys/team_id \
+      Cargo.lock ':(glob)**/Cargo.toml' rust-toolchain.toml rust-toolchain .cargo .gitattributes
+    ;;
+  *)
+    echo true
+    exit 0
+    ;;
+esac
+if git diff --quiet "$base" HEAD -- "$@" .github/workflows/ci.yml scripts/changed.sh 2>/dev/null; then
   echo false
 else
   echo true

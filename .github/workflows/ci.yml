@@ -126,11 +126,9 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
-          always=".github/workflows/ci.yml scripts/changed.sh"
           {
-            echo "meet=$(sh scripts/changed.sh "$BASE" $always plugins/meet)"
-            echo "pkg=$(sh scripts/changed.sh "$BASE" $always pkg scripts/build-pkg.sh scripts/sign-macos.sh \
-              scripts/sign-macos.test.sh crates/brain/src/keys/team_id Cargo.lock ':(glob)**/Cargo.toml' rust-toolchain.toml)"
+            echo "meet=$(sh scripts/changed.sh "$BASE" meet)"
+            echo "pkg=$(sh scripts/changed.sh "$BASE" pkg)"
           } >>"$GITHUB_OUTPUT"
 
   # brain-meet, the Swift extension. This builds it and tests its logic only: the microphone, the
