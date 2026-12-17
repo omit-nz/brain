@@ -17,7 +17,7 @@ function Fetch($Url, $Out) {
 }
 
 function Get-Size($Url) {
-    [long]@((Invoke-WebRequest -UseBasicParsing -Method Head -Uri $Url).Headers['Content-Length'])[0]
+    [long]@((Invoke-WebRequest -UseBasicParsing -Method Head -TimeoutSec 10 -Uri $Url).Headers['Content-Length'])[0]
 }
 
 # A version goes into URLs and file names, so it is checked before anything is fetched.

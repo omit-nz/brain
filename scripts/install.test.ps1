@@ -87,6 +87,10 @@ try {
     Check 'a failed swap keeps the old install' (Test-Path "$dest\brain.exe")
     Check 'a failed swap leaves no staging folder' (@(Get-ChildItem (Split-Path $dest) -Filter '.brain-new-*').Count -eq 0)
 
+    function Get-Size($Url) { throw 'no size' }
+    $err = Run $box
+    Check 'a size that cannot be read is left out and the install goes on' (($null -eq $err) -and ($said -match 'Downloading brain [0-9.]+\. This'))
+
     $tamper = Damaged 'tampered' { param($d) [IO.File]::AppendAllText("$d\$name", 'x') }
     $err = Run $tamper
     Check 'a changed archive is refused' ($err -match 'SHA-256')
