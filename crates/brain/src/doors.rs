@@ -48,6 +48,7 @@ const CLI_VIEW: &str = "cli::reader -> Index::as_caller: every read goes through
 const PATH: &str = "callers::Sight: the index's may_see_path for the path it reads";
 const ROW: &str = "activity rows record the asker; readable() and counts for anyone but the person";
 const ROOMS: &str = "task 6: the room resolver and its shadow";
+const CORRECT: &str = "task 8: a commercial caller's correction is stamped with its tier";
 const SESSIONS: &str = "task 7: sessions follow the floor of their root and folder";
 
 use Kind::{Command, Hook, Tool};
@@ -57,7 +58,7 @@ pub const DOORS: &[Door] = &[
         Tool,
         "search_my_brain",
         VIEW,
-        "task 7: past sessions; task 6: posts from rooms",
+        "task 7: past sessions (an_exchange_under_a_floored_root_is_not_returned_or_counted_for_a_consumer...); task 6: posts from rooms (a_search_finds_a_floored_rooms_post_only_for_a_caller_that_meets_the_floor)",
     ),
     door(
         Tool,
@@ -70,7 +71,7 @@ pub const DOORS: &[Door] = &[
         "writes a new note and shows no other",
         "task 8: a commercial caller's note is stamped with its tier",
     ),
-    door(Tool, "correct", VIEW),
+    partly(Tool, "correct", VIEW, CORRECT),
     door(Tool, "confirm", VIEW),
     door(
         Tool,
@@ -102,7 +103,7 @@ pub const DOORS: &[Door] = &[
     partly(Tool, "room_list", "none yet", ROOMS),
     door(Command, "search", CLI_VIEW),
     door(Command, "due", CLI_VIEW),
-    door(Command, "correct", CLI_VIEW),
+    partly(Command, "correct", CLI_VIEW, CORRECT),
     door(Command, "show", "cli::reader for an id, Sight for a path"),
     door(Command, "inbox", PATH),
     door(Command, "share", "share::ask, as the share tool"),
@@ -141,7 +142,7 @@ pub const DOORS: &[Door] = &[
     door(
         Hook,
         "session-start",
-        "brief: the due notes through the index as the caller; a memory index under a floor file",
+        "brief: the due notes through the index as the caller; a memory index through the floor the person accepted for its folder",
     ),
     door(Hook, "prompt", "says only brain's own setup offer"),
     door(
@@ -274,8 +275,19 @@ mod tests {
     fn what_is_held_back_is_named_by_the_task_that_holds_it() {
         for d in DOORS {
             assert!(!d.by.is_empty(), "{} names no call", d.name);
+            // Tasks 6 to 9 are the ones left in the plan that hold a door back.
             if let Some(task) = d.pending {
-                assert!(task.contains("task "), "{}: {task}", d.name);
+                let owners: Vec<_> = task.split("task ").skip(1).collect();
+                assert!(!owners.is_empty(), "{}: {task}", d.name);
+                for owner in owners {
+                    let number: u32 = owner
+                        .chars()
+                        .take_while(char::is_ascii_digit)
+                        .collect::<String>()
+                        .parse()
+                        .unwrap_or(0);
+                    assert!((6..=9).contains(&number), "{}: {task}", d.name);
+                }
             }
         }
     }

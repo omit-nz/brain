@@ -107,7 +107,8 @@ fn a_floored_id_answers_like_a_random_uuid_for_show_correct_confirm_and_report_m
             a.0
         );
     }
-    // The positive control: a caller that meets the floor is answered from the note.
+    // The positive control: a caller that meets the floor is answered from the note. What its
+    // correction writes is held back by Task 8, which stamps it; this test does not claim that.
     let (text, err) = com.text(
         "correct",
         json!({"target": floored, "correction": "the fee moved"}),
@@ -472,9 +473,14 @@ fn calls_gaps_misses_and_status_print_no_floored_name_to_a_consumer() {
             }
         }
     }
-    // Counts are still counts.
+    // Counts are still counts, of what the asker may read: a commercial caller's calls are not
+    // a consumer's to count.
     assert!(said(&piped(&h, &["gaps"])).contains("open"));
-    assert!(said(&piped(&h, &["calls"])).contains("search_my_brain: "));
+    assert!(said(&piped_as(&h, &low, &["calls"])).contains("search_my_brain: 1"));
+    let counted: Value =
+        serde_json::from_str(&said(&piped_as(&h, &low, &["calls", "--json"]))).unwrap();
+    assert_eq!(counted["calls"]["search_my_brain"], 1, "{counted}");
+    assert_eq!(counted["calls"]["report_miss"], 1, "{counted}");
 }
 
 #[test]
@@ -500,6 +506,24 @@ fn a_gap_recorded_for_a_consumer_is_not_filled_from_floored_notes() {
         .collect();
     assert_eq!(queries, ["alpacawidget"], "{open}");
     assert_eq!(open["filled_last_30_days"], 1);
+    // A caller is told how many gaps it asked were filled, not how many the others' were.
+    let told = |id: &str| -> Value {
+        serde_json::from_str(&said(&piped_as(&h, id, &["gaps", "--json"]))).unwrap()
+    };
+    assert_eq!(told(&low)["filled_last_30_days"], 0);
+    assert_eq!(told(&high)["filled_last_30_days"], 1);
+}
+
+#[test]
+fn a_pass_run_for_a_consumer_counts_nothing_of_the_notes_it_may_not_read() {
+    let h = firm();
+    h.put("retainers/later.md", "A new retainer.\n");
+    let out = piped(&h, &["index"]);
+    assert!(out.status.success(), "{}", said(&out));
+    let all = said(&out);
+    assert!(!all.contains("added") && !all.contains("changed"), "{all}");
+    h.put("retainers/again.md", "Another retainer.\n");
+    assert!(person(&h, &["index"]).contains("1 added"));
 }
 
 #[test]
@@ -648,4 +672,48 @@ fn a_slip_a_commercial_caller_reported_is_not_read_by_a_consumer() {
     assert!(read(&high).contains("reported"), "{}", read(&high));
     assert!(!read(&low).contains("reported"), "{}", read(&low));
     assert!(person(&h, &["unread-asks"]).contains("reported"));
+}
+
+#[test]
+fn before_the_first_pass_a_floored_note_is_read_by_no_one_but_the_person() {
+    let h = firm();
+    h.put(
+        "0-inbox/clients/draft.md",
+        "---\nowner: riley\n---\nThe quokkadraft is a retainer.\n",
+    );
+    h.put(
+        "0-inbox/clients/.brain-floor.toml",
+        "id = \"f1\"\nmin_tier = \"commercial\"\n",
+    );
+    // A restored or synced vault: the floors it holds are not recorded here yet.
+    fs::remove_file(
+        h.home
+            .path()
+            .join("data")
+            .join(brain_index::files::BRAIN_MADE),
+    )
+    .unwrap();
+    let a = said(&piped(&h, &["show", "retainers/fees.md"]));
+    let b = said(&piped(&h, &["show", "retainers/none.md"]));
+    assert_eq!(a.replace("fees", "X"), b.replace("none", "X"));
+    assert!(!a.contains(RETAINER), "{a}");
+    let listed = said(&piped(&h, &["inbox"]));
+    assert!(!listed.contains("draft.md"), "{listed}");
+    assert!(person(&h, &["show", "retainers/fees.md"]).contains(RETAINER));
+}
+
+#[test]
+fn status_names_no_shared_folder_a_consumer_may_not_read() {
+    let h = firm();
+    // Shared, then floored: the grant stands in the record and the folder is no longer open.
+    h.share(Some("retainers"));
+    let low = seat(&h, "consumer", config_folder("doors-ss").path());
+    let high = seat(&h, "commercial", config_folder("doors-sh").path());
+    for args in [&["status"][..], &["status", "--json"]] {
+        let below = said(&piped_as(&h, &low, args));
+        assert!(!below.contains("retainers"), "{args:?}: {below}");
+        let meets = said(&piped_as(&h, &high, args));
+        assert!(meets.contains("retainers"), "{args:?}: {meets}");
+    }
+    assert!(person(&h, &["status"]).contains("shared folder: retainers"));
 }

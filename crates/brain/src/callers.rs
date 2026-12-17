@@ -22,30 +22,31 @@ use crate::sessions::DEFAULT_ROOTS;
 pub use brain_index::Asker;
 
 /// What `asker` may read of the vault, as the index says: a note a write put wrong is quoted only to
-/// a caller that meets its floor; the person is held back by none. With no index made yet no floor has been recorded, so nothing is
-/// held back; an index that cannot be read holds everything back.
-pub struct Sight(Option<Index>, bool);
+/// a caller that meets its floor; the person is held back by none. With no index made yet no floor
+/// has been recorded, which is the strictest case, so a caller that is not the person reads
+/// nothing, and so does one whose floors cannot be read.
+pub enum Sight {
+    Everything,
+    Nothing,
+    Index(Index),
+}
 
 impl Sight {
     pub fn of(dirs: &Dirs, asker: &Asker) -> Sight {
         if asker.is_person() {
-            return Sight(None, true);
+            return Sight::Everything;
         }
         match Index::open(&dirs.data) {
-            Ok(index) => match asker.apply(&index) {
-                Ok(()) => Sight(Some(index), true),
-                Err(_) => Sight(None, false),
-            },
-            Err(e) => Sight(None, e.is::<Updating>()),
+            Ok(index) if asker.apply(&index).is_ok() => Sight::Index(index),
+            _ => Sight::Nothing,
         }
     }
 
     pub fn sees(&self, rel: &Path) -> bool {
-        match &self.0 {
-            Some(index) => index
-                .may_see_path(&brain_note::rel_key(rel))
-                .unwrap_or(false),
-            None => self.1,
+        match self {
+            Sight::Everything => true,
+            Sight::Nothing => false,
+            Sight::Index(index) => index.sees(&brain_note::rel_key(rel)),
         }
     }
 }

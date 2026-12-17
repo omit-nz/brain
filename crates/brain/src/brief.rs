@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use brain_index::Index;
 use brain_index::sessions::project_name;
-use brain_index::store::{Door, Updating};
-use brain_note::floor::{Caller, Tier, caller_satisfies};
+use brain_index::store::{Door, Store, Updating};
+use brain_note::floor::{self, Caller, Floor, Tier, caller_satisfies};
 use brain_platform::fs::is_link;
 use brain_reflex::{Cx, Point, Standing};
 use jiff::civil::Date;
@@ -125,8 +125,8 @@ fn say(cx: &mut Cx<'_>) -> anyhow::Result<Option<String>> {
             "transcript": hook["transcript_path"],
         });
         let file = Path::new(&folder).join("MEMORY.md");
-        let text: Option<String> = cx.read("index", &request, |_| {
-            let text = index_of(Path::new(&folder), hook, who.as_ref());
+        let text: Option<String> = cx.read("index", &request, |env| {
+            let text = index_of(&env.data, Path::new(&folder), hook, who.as_ref());
             let sources = text
                 .iter()
                 .map(|_| format!("file:{}", file.display()))
@@ -157,7 +157,7 @@ pub fn first_call(
     let indexes: Vec<(String, String)> = indexes
         .iter()
         .filter_map(|folder| {
-            let text = index_of(folder, &Value::Null, caller)?;
+            let text = index_of(data, folder, &Value::Null, caller)?;
             Some((folder.join("MEMORY.md").display().to_string(), text))
         })
         .collect();
@@ -220,10 +220,25 @@ fn compose(notice: Option<String>, due: &Due, indexes: &[(String, String)]) -> O
     Some(assemble(notice.as_deref(), due, indexes))
 }
 
+/// The floor of a memory index folder, which is outside the vault: the one the person accepted
+/// for it, held when its file is deleted. With no record to read, a floor file nobody can have
+/// accepted is for the person alone and a folder without one is open.
+fn memory_floor(data: &Path, folder: &Path) -> Floor {
+    match Store::open(data) {
+        Ok(store) => store
+            .outside_floor(folder)
+            .unwrap_or_else(|_| Floor::owner_only()),
+        Err(_) if std::fs::symlink_metadata(folder.join(floor::FILE)).is_ok() => {
+            Floor::owner_only()
+        }
+        Err(_) => Floor::open(),
+    }
+}
+
 /// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session, `caller` is
 /// below the floor the folder holds, or it cannot be read, which is said on stderr.
-fn index_of(folder: &Path, hook: &Value, caller: Option<&Caller>) -> Option<String> {
-    if loaded_already(folder, hook) || !caller_satisfies(&brain_note::floor::read(folder), caller) {
+fn index_of(data: &Path, folder: &Path, hook: &Value, caller: Option<&Caller>) -> Option<String> {
+    if loaded_already(folder, hook) || !caller_satisfies(&memory_floor(data, folder), caller) {
         return None;
     }
     let skipped = |why: &str| {

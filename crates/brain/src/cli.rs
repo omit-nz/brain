@@ -760,7 +760,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     let asker = callers::resolve(&dirs.data, asking.as_deref(), callers::at_terminal());
     match cli.command {
         Command::Init { me, vault } => init(dirs, me, vault),
-        Command::Index => reindex(dirs, &*clock),
+        Command::Index => reindex(dirs, &*clock, &asker),
         Command::Hook { .. } => anyhow::bail!("`brain hook` takes no option before it"),
         Command::Daemon { from_dir } => daemon::run(dirs, clock.into(), from_dir.as_deref()),
         Command::Search { text, s } => search(dirs, &*clock, &text.join(" "), s, &asker),
@@ -1120,7 +1120,7 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
+fn reindex(dirs: &Dirs, clock: &dyn Clock, asker: &Asker) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
     let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))? else {
@@ -1133,14 +1133,23 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
     let r = idx.reindex(&vault, clock.now())?;
     daemon::forget(dirs, &r, clock.now());
     import::rekey_if_free(dirs, &vault);
-    println!("{}", daemon::summary(&r));
+    // What a pass did is counted over the whole vault, floored folders included: only the person
+    // is told the numbers.
+    let counts = asker.is_person();
+    if counts {
+        println!("{}", daemon::summary(&r));
+    } else {
+        println!("the index is up to date");
+    }
     let provider = match embed::load() {
         Ok(provider) => {
             let e = idx.embed_pending(&*provider, 32, clock.today())?;
-            println!(
-                "{} embedded, {} failed, {} pending",
-                e.done, e.failed, e.pending
-            );
+            if counts {
+                println!(
+                    "{} embedded, {} failed, {} pending",
+                    e.done, e.failed, e.pending
+                );
+            }
             if let Some(why) = e.stopped {
                 println!("{}", terminal(&format!("embedding stopped: {why}")));
             }
@@ -1170,7 +1179,7 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock) -> anyhow::Result<()> {
             scores,
             &|| false,
         )?;
-        if filled > 0 {
+        if filled > 0 && counts {
             println!("{}", plural(filled, "gap") + " filled");
         }
     }
@@ -1394,7 +1403,10 @@ fn list_gaps(dirs: &Dirs, clock: &dyn Clock, as_json: bool, asker: &Asker) -> an
         .into_iter()
         .filter(|g| readable(g.by.as_ref(), asker))
         .collect();
-    let filled = a.filled_since(clock.now() - jiff::SignedDuration::from_hours(30 * 24))?;
+    let filled = a.filled_since(
+        clock.now() - jiff::SignedDuration::from_hours(30 * 24),
+        asker,
+    )?;
     // A question may name a folder or a client: only the person reads the words, others a count.
     if !asker.is_person() {
         if as_json {
@@ -1762,7 +1774,7 @@ fn list_calls(dirs: &Dirs, last: u32, as_json: bool, asker: &Asker) -> anyhow::R
     // What was asked and which notes came back are the person's: others get how many, per tool.
     if !asker.is_person() {
         let mut per_tool = std::collections::BTreeMap::new();
-        for call in &calls {
+        for call in calls.iter().filter(|c| calls::readable_by(c, asker)) {
             *per_tool
                 .entry(call["tool"].as_str().unwrap_or_default().to_string())
                 .or_insert(0usize) += 1;
@@ -2150,7 +2162,8 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool, asker: &Asker) -> an
     let s = idx.stats()?;
     let lost = idx.lost_told(now)?;
     let mark = idx.mark_problem(&config.vault)?;
-    let folder = idx.shared_folder()?;
+    // A folder shared and floored since names itself only to a caller that may read it.
+    let folder = idx.shared_folder()?.filter(|f| f.is_empty() || idx.sees(f));
     let unsaid = idx.notices(store::Door::Status)?;
     let notices: Vec<&String> = unsaid.iter().map(|(_, text)| text).collect();
     let aside_stores = store::set_aside(&dirs.data);

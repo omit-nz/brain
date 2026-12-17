@@ -97,13 +97,6 @@ fn named(note: &Shown) -> String {
     fence_ref(note.note, &note.path, &note.title, Some(note.kind))
 }
 
-/// Whether the asker `index` answers for may read the note at `rel`.
-fn sees(index: &Index, rel: &std::path::Path) -> bool {
-    index
-        .may_see_path(&brain_note::rel_key(rel))
-        .unwrap_or(false)
-}
-
 /// Whether the daemon has something to fill an empty index with: a note the index will take, or,
 /// with none in the vault yet, a memory to copy.
 fn still_reading(dirs: &Dirs, config: &Config, vault: &Vault, index: &Index) -> bool {
@@ -116,7 +109,7 @@ fn still_reading(dirs: &Dirs, config: &Config, vault: &Vault, index: &Index) -> 
             Entry::Note { rel, .. } => Some(rel),
             _ => None,
         })
-        .filter(|rel| sees(index, rel))
+        .filter(|rel| index.sees(&brain_note::rel_key(rel)))
         .peekable();
     if notes.peek().is_none() {
         return config
@@ -161,7 +154,7 @@ fn stands(
             Entry::Note {
                 place: Place::Inbox,
                 rel,
-            } => sees(index, rel),
+            } => index.sees(&brain_note::rel_key(rel)),
             _ => false,
         })
         .count();

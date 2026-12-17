@@ -141,7 +141,7 @@ pub struct Slip {
 }
 
 /// An asker as a row keeps it: tier word, provider, person.
-fn kept(by: &Asker) -> (&'static str, Option<&str>, Option<&str>) {
+pub fn kept(by: &Asker) -> (&'static str, Option<&str>, Option<&str>) {
     match by {
         Asker::Person => (Tier::Owner.as_str(), None, None),
         Asker::Unknown => ("unknown", None, None),
@@ -150,7 +150,11 @@ fn kept(by: &Asker) -> (&'static str, Option<&str>, Option<&str>) {
 }
 
 /// The asker a row kept, none for a row from before callers were recorded.
-fn asked(tier: Option<String>, provider: Option<String>, person: Option<String>) -> Option<Asker> {
+pub fn asked(
+    tier: Option<String>,
+    provider: Option<String>,
+    person: Option<String>,
+) -> Option<Asker> {
     match (tier.as_deref()?, provider) {
         ("unknown", _) => Some(Asker::Unknown),
         ("owner", None) => Some(Asker::Person),
@@ -666,13 +670,18 @@ impl Activity {
         )?)
     }
 
-    /// How many gaps were filled at or after `since`.
-    pub fn filled_since(&self, since: Timestamp) -> anyhow::Result<usize> {
-        let n: i64 = self.conn.query_row(
-            "SELECT count(*) FROM gaps WHERE filled_at >= ?1",
-            [since.to_string()],
-            |r| r.get(0),
-        )?;
-        Ok(n as usize)
+    /// How many gaps were filled at or after `since`, of those `reader` may read.
+    pub fn filled_since(&self, since: Timestamp, reader: &Asker) -> anyhow::Result<usize> {
+        let mut st = self
+            .conn
+            .prepare("SELECT by_tier, by_provider, by_person FROM gaps WHERE filled_at >= ?1")?;
+        let rows = st.query_map([since.to_string()], |r| {
+            Ok(asked(r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        let mut n = 0;
+        for by in rows {
+            n += usize::from(readable(by?.as_ref(), reader));
+        }
+        Ok(n)
     }
 }

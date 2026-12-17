@@ -27,12 +27,12 @@ pub struct InForce {
 }
 
 /// What a floor file says as it stands on disk.
-enum File {
+pub(crate) enum File {
     Missing,
     Present { hash: Vec<u8>, floor: Floor },
 }
 
-fn read_file(folder: &Path) -> File {
+pub(crate) fn read_file(folder: &Path) -> File {
     let file = folder.join(FILE);
     let Ok(meta) = fs::symlink_metadata(&file) else {
         return File::Missing;
@@ -60,7 +60,7 @@ fn read_file(folder: &Path) -> File {
     }
 }
 
-fn list(l: &Option<Vec<String>>) -> Option<String> {
+pub(crate) fn list(l: &Option<Vec<String>>) -> Option<String> {
     l.as_ref()
         .map(|l| serde_json::to_string(l).unwrap_or_default())
 }
@@ -69,7 +69,7 @@ fn unlist(text: Option<String>) -> Option<Vec<String>> {
     text.and_then(|t| serde_json::from_str(&t).ok())
 }
 
-fn floor_of(
+pub(crate) fn floor_of(
     tier: Option<String>,
     providers: Option<String>,
     people: Option<String>,

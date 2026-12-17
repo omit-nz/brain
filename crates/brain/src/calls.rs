@@ -11,7 +11,8 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use brain_index::Index;
+use brain_index::activity::{self, readable};
+use brain_index::{Asker, Index};
 use brain_platform::dirs::Dirs;
 use brain_reflex::TRACES;
 use brain_reflex::trace::{Call, Error, Kind, Reply, Store};
@@ -96,9 +97,13 @@ impl Records {
         door: &'static str,
         tool: &'static str,
         mut args: Value,
-        reply: &str,
-        failed: bool,
+        by: &Asker,
+        out: &Result<String, String>,
     ) {
+        let (reply, failed) = match out {
+            Ok(text) => (text.as_str(), false),
+            Err(text) => (text.as_str(), true),
+        };
         for (key, value) in args.as_object_mut().into_iter().flatten() {
             // A refused room or name may be anything, a note's words among them.
             let refused = failed && matches!(key.as_str(), "room" | "as" | "owes");
@@ -109,7 +114,12 @@ impl Records {
             }
         }
         let data = data.to_path_buf();
-        let request = json!({ "door": door, "args": args });
+        let (tier, provider, person) = activity::kept(by);
+        let request = json!({
+            "door": door,
+            "args": args,
+            "by": { "tier": tier, "provider": provider, "person": person },
+        });
         let response = json!({ "bytes": reply.len(), "error": failed });
         let sources = named(reply);
         let unwritten = Arc::clone(&self.unwritten);
@@ -165,6 +175,18 @@ fn named(reply: &str) -> Vec<String> {
     notes.chain(sessions).collect()
 }
 
+/// The asker `call` was made as, as `last` lists it: none for a call from before callers were
+/// recorded, which is the person's alone.
+pub fn made_by(call: &Value) -> Option<Asker> {
+    let word = |key: &str| call["by"][key].as_str().map(str::to_string);
+    activity::asked(word("tier"), word("provider"), word("person"))
+}
+
+/// Whether `reader` may count `call`.
+pub fn readable_by(call: &Value, reader: &Asker) -> bool {
+    readable(made_by(call).as_ref(), reader)
+}
+
 /// The last `n` tool calls recorded, newest first, each saying which of its notes are archived.
 pub fn last(dirs: &Dirs, n: usize) -> anyhow::Result<Vec<Value>> {
     let path = dirs.data.join(TRACES);
@@ -217,6 +239,7 @@ pub fn last(dirs: &Dirs, n: usize) -> anyhow::Result<Vec<Value>> {
                 "error": response["error"],
                 "notes": notes,
                 "archived": aside,
+                "by": request["by"],
             }));
         }
     }

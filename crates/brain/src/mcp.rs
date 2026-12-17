@@ -1157,17 +1157,13 @@ impl Server {
             if !set_up {
                 return out;
             }
-            let (reply, failed) = match &out {
-                Ok(text) => (text, false),
-                Err(text) => (text, true),
-            };
             state.records.record(
                 &state.dirs.data,
                 state.door.as_str(),
                 tool,
                 args,
-                reply,
-                failed,
+                &callers::resolve(&state.data, state.caller.as_deref(), false),
+                &out,
             );
             // After the record, which counts what the tool itself said.
             match state.brief() {

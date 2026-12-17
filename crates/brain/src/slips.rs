@@ -396,7 +396,7 @@ pub fn report(
                 .into_iter()
                 .find_map(|p| {
                     let m = p.read.ok()?;
-                    let seen = index.may_see_path(&p.rel).unwrap_or(false);
+                    let seen = index.sees(&p.rel);
                     (seen && hit(&p.rel, &m)).then(|| (room.to_string(), p.file, p.rel, m))
                 }),
         )
@@ -456,8 +456,7 @@ pub fn report(
 /// Whether `asker` may read `slip`: the person reads every one, anyone else the rows no stricter
 /// than itself, about a post it may read.
 pub fn may_read(index: &Index, asker: &Asker, slip: &Slip) -> bool {
-    asker.is_person()
-        || (readable(slip.by.as_ref(), asker) && index.may_see_path(&slip.rel).unwrap_or(false))
+    asker.is_person() || (readable(slip.by.as_ref(), asker) && index.sees(&slip.rel))
 }
 
 /// A slip as `brain slips --json` lists it.

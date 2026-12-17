@@ -550,25 +550,43 @@ fn another_vault_still_says_the_upgrade_notice_once() {
     assert_eq!(started(&h, &claude, Path::new("/nowhere")), None);
 }
 
-#[test]
-fn a_memory_index_under_a_floor_goes_only_to_a_caller_that_meets_it() {
-    use super::callers::{config_folder, seat};
-    let claude = Claude::new();
-    let open = claude.memory("-open", "- [prices](prices.md): the day rate\n");
-    let shut = claude.memory("-clients", "- [terms](terms.md): quokkaterms\n");
-    fs::write(
-        shut.join(".brain-floor.toml"),
-        "id = \"m1\"\nmin_tier = \"commercial\"\n",
-    )
-    .unwrap();
-    let h = brain(&[&open, &shut]);
-    super::connect::install(&h);
-    let low = seat(&h, "consumer", config_folder("brief-lo").path());
-    let high = seat(&h, "commercial", config_folder("brief-hi").path());
-    let started_by = |id: &str| -> String {
+/// A tool's two seats, a session start as each, and the floor the person sets on `shut`, a
+/// memory folder outside the vault.
+struct MemoryDoor {
+    h: Home,
+    low: String,
+    high: String,
+    claude: Claude,
+}
+
+impl MemoryDoor {
+    fn new() -> (MemoryDoor, PathBuf) {
+        use super::callers::{config_folder, seat};
+        let claude = Claude::new();
+        let open = claude.memory("-open", "- [prices](prices.md): the day rate\n");
+        let shut = claude.memory("-clients", "- [terms](terms.md): quokkaterms\n");
+        let h = brain(&[&open, &shut]);
+        super::connect::install(&h);
+        h.run(&["index"]);
+        let low = seat(&h, "consumer", config_folder("brief-lo").path());
+        let high = seat(&h, "commercial", config_folder("brief-hi").path());
+        (
+            MemoryDoor {
+                h,
+                low,
+                high,
+                claude,
+            },
+            shut,
+        )
+    }
+
+    /// What a session started by the tool `id` is given.
+    fn started_by(&self, id: &str) -> String {
         let payload = json!({ "session_id": "s-1", "cwd": "/nowhere",
-            "transcript_path": claude.transcript() });
-        let out = h
+            "transcript_path": self.claude.transcript() });
+        let out = self
+            .h
             .brain()
             .args(["hook", "--caller", id, "session-start"])
             .write_stdin(payload.to_string())
@@ -576,20 +594,86 @@ fn a_memory_index_under_a_floor_goes_only_to_a_caller_that_meets_it() {
             .unwrap();
         assert!(out.status.success(), "{out:?}");
         String::from_utf8_lossy(&out.stdout).into_owned()
-    };
-    let (below, meets) = (started_by(&low), started_by(&high));
-    assert!(
-        below.contains("day rate") && !below.contains("quokkaterms"),
-        "{below}"
-    );
-    assert!(
-        meets.contains("day rate") && meets.contains("quokkaterms"),
-        "{meets}"
-    );
+    }
+
+    /// Whether `id` is shown the floored folder's index.
+    fn sees(&self, id: &str) -> bool {
+        let said = self.started_by(id);
+        assert!(
+            said.contains("day rate"),
+            "the open folder is always shown: {said}"
+        );
+        said.contains("quokkaterms")
+    }
+
+    fn set_floor(&self, shut: &Path, tier: &str) {
+        let mut set = self.h.command();
+        set.args(["floor", "set"])
+            .arg(shut)
+            .args(["--min-tier", tier]);
+        let out = super::callers::typed(set, &format!("yes {}\n", shut.display()));
+        assert!(out.status.success(), "{}", super::callers::said(&out));
+    }
+}
+
+#[test]
+fn a_memory_index_under_a_floor_goes_only_to_a_caller_that_meets_it() {
+    let (door, shut) = MemoryDoor::new();
+    door.set_floor(&shut, "commercial");
+    assert!(!door.sees(&door.low) && door.sees(&door.high));
+    // Only a memory folder the person named is one a floor is set on from outside the vault.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let mut set = door.h.command();
+    set.args(["floor", "set"])
+        .arg(elsewhere.path())
+        .args(["--min-tier", "commercial"]);
+    let out = super::callers::typed(set, &format!("yes {}\n", elsewhere.path().display()));
+    assert!(!out.status.success(), "{}", super::callers::said(&out));
+    assert!(!elsewhere.path().join(".brain-floor.toml").exists());
     // A hook that carries no id is no one in particular, and meets only the open floor.
-    let unnamed = started(&h, &claude, Path::new("/nowhere")).unwrap();
+    let unnamed = started(&door.h, &door.claude, Path::new("/nowhere")).unwrap();
     assert!(
         unnamed.contains("day rate") && !unnamed.contains("quokkaterms"),
         "{unnamed}"
     );
+}
+
+#[test]
+fn deleting_or_loosening_the_floor_file_of_a_memory_index_does_not_open_it() {
+    let (door, shut) = MemoryDoor::new();
+    door.set_floor(&shut, "commercial");
+    let file = shut.join(".brain-floor.toml");
+    let text = fs::read_to_string(&file).unwrap();
+    // A model that writes to the folder deletes the file: the accepted floor still holds.
+    fs::remove_file(&file).unwrap();
+    assert!(!door.sees(&door.low) && door.sees(&door.high));
+    // Or writes a looser one: it reads as changed, which is the person's alone until accepted.
+    fs::write(&file, text.replace("commercial", "consumer")).unwrap();
+    assert!(!door.sees(&door.low) && !door.sees(&door.high));
+}
+
+#[test]
+fn a_floor_file_in_a_memory_folder_nobody_accepted_is_closed_to_every_tool() {
+    let (door, shut) = MemoryDoor::new();
+    fs::write(
+        shut.join(".brain-floor.toml"),
+        "id = \"m1\"\nmin_tier = \"consumer\"\n",
+    )
+    .unwrap();
+    assert!(!door.sees(&door.low) && !door.sees(&door.high));
+}
+
+#[test]
+fn a_floor_file_in_a_memory_folder_is_closed_to_every_tool_while_brains_record_is_not_there() {
+    let (door, shut) = MemoryDoor::new();
+    door.set_floor(&shut, "consumer");
+    let data = door.h.home.path().join("data");
+    for name in [
+        brain_index::files::BRAIN,
+        brain_index::files::BRAIN_MADE,
+        brain_index::files::CACHE,
+    ] {
+        fs::remove_file(data.join(name)).unwrap();
+    }
+    assert!(!door.sees(&door.low) && !door.sees(&door.high));
 }

@@ -260,8 +260,14 @@ fn with_the_runtime_a_gap_is_filled_only_by_an_answer() {
         .expect("set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does");
     let h = Home::new();
     h.init();
+    // The person at a terminal is told what the pass did; a pipe is told only that it ran.
     let run = |args: &[&str]| {
-        let out = h.brain_with_runtime(&ort).args(args).output().unwrap();
+        let out = h
+            .brain_with_runtime(&ort)
+            .env("BRAIN_TEST_TERMINAL", "1")
+            .args(args)
+            .output()
+            .unwrap();
         assert!(
             out.status.success(),
             "{}",

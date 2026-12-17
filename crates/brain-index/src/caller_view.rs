@@ -140,6 +140,11 @@ impl Index {
         Ok(!self.hides(rel, note.as_deref().unwrap_or_default()))
     }
 
+    /// `may_see_path`, with a path the index cannot judge as one the caller may not read.
+    pub fn sees(&self, rel: &str) -> bool {
+        self.may_see_path(rel).unwrap_or(false)
+    }
+
     /// Whether the caller this index answers as is kept from the note `id` at `path`.
     pub(crate) fn hides(&self, path: &str, id: &str) -> bool {
         let h = self.hidden.read().unwrap_or_else(|e| e.into_inner());
