@@ -107,14 +107,33 @@ jobs:
       # The release's signing script, against stub Apple tools; it needs macOS's packaging tools.
       - run: bash scripts/sign-macos.test.sh
 
-  # brain-meet, the Swift extension. This builds it and tests its logic only: the microphone, the
-  # system audio tap, the transcriber and the speaker splitter on real audio are never run here.
-  meet:
-    runs-on: macos-26
+  # Whether the meet job has anything to do. GitHub's macOS 26 runners are scarce, and a pull
+  # request that leaves meet alone should not wait for one.
+  meet-changed:
+    runs-on: ubuntu-24.04
+    outputs:
+      meet: ${{ steps.diff.outputs.meet }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - run: swift test --package-path plugins/meet --scratch-path target/meet
-      - run: swift build -c release --package-path plugins/meet --scratch-path target/meet
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: echo "meet=$(sh scripts/meet-changed.sh "$BASE")" >>"$GITHUB_OUTPUT"
+
+  # brain-meet, the Swift extension. This builds it and tests its logic only: the microphone, the
+  # system audio tap, the transcriber and the speaker splitter on real audio are never run here.
+  # With nothing of meet's changed, the job still reports, from a runner that is there to be had.
+  meet:
+    needs: meet-changed
+    runs-on: ${{ needs.meet-changed.outputs.meet == 'true' && 'macos-26' || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - if: needs.meet-changed.outputs.meet == 'true'
+        run: swift test --package-path plugins/meet --scratch-path target/meet
+      - if: needs.meet-changed.outputs.meet == 'true'
+        run: swift build -c release --package-path plugins/meet --scratch-path target/meet
 
   wasm:
     runs-on: ubuntu-24.04
@@ -184,6 +203,7 @@ jobs:
       - run: bash scripts/fetch-ort.test.sh
       - run: python3 -I scripts/windows-runtime.test.py
       - run: bash scripts/ci-queue.test.sh
+      - run: sh scripts/meet-changed.test.sh
       - run: bash scripts/upgrade-check.test.sh
       - run: npm ci --ignore-scripts --prefix mcpb/tool
       - run: bash scripts/verify-mcpb.test.sh
