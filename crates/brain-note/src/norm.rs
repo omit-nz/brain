@@ -1,7 +1,7 @@
 //! The one way a path is compared with a folder: every floor match, `vault::under` and
 //! `sessions::under` go through it, so no door compares a spelling the others read another way.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -15,9 +15,9 @@ use unicode_normalization::UnicodeNormalization;
 /// does the full fold. A note's path comes from the vault walk, so this matters for a session's
 /// working folder, which a tool states.
 pub fn normalise(path: &Path) -> Option<String> {
-    let flat = unverbatim(&path.to_string_lossy()).replace('\\', "/");
+    let flat = plain(path);
     if Path::new(&flat).is_absolute() || flat.starts_with("//") {
-        folded(&resolve_prefix(&flat))
+        folded(&resolve_prefix(&flat, |p| p.canonicalize()))
     } else {
         folded(&flat)
     }
@@ -26,7 +26,7 @@ pub fn normalise(path: &Path) -> Option<String> {
 /// `normalise`, without resolving the path through links: the folder as it was typed, which a name
 /// made from it (a project's) is made from too.
 pub fn spelled(path: &Path) -> Option<String> {
-    folded(&unverbatim(&path.to_string_lossy()).replace('\\', "/"))
+    folded(&plain(path))
 }
 
 fn folded(flat: &str) -> Option<String> {
@@ -41,24 +41,23 @@ fn folded(flat: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// `path` without a Windows verbatim prefix: `\\?\C:\a` is `C:\a`, `\\?\UNC\shed\a` is `\\shed\a`.
-fn unverbatim(path: &str) -> String {
-    match path.strip_prefix(r"\\?\UNC\") {
-        Some(rest) => format!(r"\\{rest}"),
-        None => path.strip_prefix(r"\\?\").unwrap_or(path).to_string(),
+/// `path` with `/` separators and no Windows verbatim prefix.
+fn plain(path: &Path) -> String {
+    let flat = path.to_string_lossy().replace('\\', "/");
+    match flat.strip_prefix("//?/UNC/") {
+        Some(share) => format!("//{share}"),
+        None => flat.strip_prefix("//?/").unwrap_or(&flat).to_string(),
     }
 }
 
 /// The longest existing ancestor of `flat` canonicalised, the rest kept as written.
-fn resolve_prefix(flat: &str) -> String {
+fn resolve_prefix(flat: &str, canonical: impl Fn(&Path) -> std::io::Result<PathBuf>) -> String {
     let mut head = Path::new(flat);
     let mut tail = Vec::new();
     loop {
-        if let Ok(real) = head.canonicalize() {
-            let real = real.to_string_lossy().replace('\\', "/");
-            let real = real.strip_prefix("//?/").unwrap_or(&real).to_string();
+        if let Ok(real) = canonical(head) {
             tail.reverse();
-            return std::iter::once(real)
+            return std::iter::once(plain(&real))
                 .chain(tail)
                 .collect::<Vec<_>>()
                 .join("/");
@@ -89,4 +88,21 @@ pub fn within(path: &str, folder: &str) -> bool {
         || path
             .strip_prefix(folder)
             .is_some_and(|rest| rest.starts_with('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Windows canonicalises a share to its verbatim `UNC` spelling, which no other system
+    /// returns, so the answer is given here.
+    #[test]
+    fn a_canonicalised_share_loses_its_verbatim_prefix() {
+        for (real, plain) in [
+            (r"\\?\UNC\srv\share", "//srv/share"),
+            (r"\\?\C:\Vault", "C:/Vault"),
+        ] {
+            assert_eq!(resolve_prefix("//x", |_| Ok(PathBuf::from(real))), plain);
+        }
+    }
 }
