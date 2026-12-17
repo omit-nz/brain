@@ -41,6 +41,14 @@ pub fn runtime() -> anyhow::Result<PathBuf> {
 }
 
 fn runtime_at(ort: PathBuf) -> anyhow::Result<PathBuf> {
+    // The ort crate reads the variable as a String and, when it cannot, loads by bare name, which
+    // on Windows finds System32's older runtime.
+    if ort.to_str().is_none() {
+        bail!(
+            "ORT_DYLIB_PATH names {}, which is not Unicode, so ONNX Runtime cannot be loaded from it",
+            ort.display()
+        );
+    }
     if !ort.is_file() {
         bail!(
             "ORT_DYLIB_PATH names {}, which is not a file",
@@ -640,6 +648,19 @@ mod directml_tests {
     use std::path::Path;
 
     use brain_platform::fs::{Privacy, write_atomic};
+
+    #[test]
+    fn a_runtime_path_ort_would_read_as_unset_is_refused() {
+        // A lone surrogate on Windows and invalid UTF-8 on Unix, so it is not Unicode on either.
+        // SAFETY: these bytes are valid OsString encoding on both.
+        let ort =
+            unsafe { std::ffi::OsString::from_encoded_bytes_unchecked(vec![0xed, 0xa0, 0x80]) };
+        let refused = super::runtime_at(ort.into()).unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("not Unicode"),
+            "{refused:#}"
+        );
+    }
 
     /// DirectML is optional: a DLL that will not load costs the GPU and nothing else, so only the
     /// DirectML load asks for it and `runtime`, which every model goes through, never does.
