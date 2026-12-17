@@ -146,10 +146,14 @@ pub fn set(
     dirs: &Dirs,
     folder: &str,
     wish: &Set,
+    code: bool,
     terminal: bool,
     input: &mut impl BufRead,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
+    if code {
+        return set_code(dirs, folder, wish, terminal, input, out);
+    }
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
     let place = Place::of(&config, &vault, folder)?;
@@ -181,6 +185,45 @@ pub fn set(
         .with_context(|| format!("writing {}", at.join(FILE).display()))?;
     place.accepted(dirs, &config, &vault)?;
     writeln!(out, "{shown} is now {} and above.", wish.tier.as_str())?;
+    Ok(())
+}
+
+/// `brain floor set --code <folder>`: a folder whose sessions are held to a floor, which holds no
+/// floor file of its own. It is somebody's repository, or the folder a tool keeps its sessions in,
+/// and what is held to its floor is the sessions read from it or held in it, and the memory a
+/// tool keeps for it. A folder of the notes is floored by `floor set` without `--code`, which
+/// holds its notes and not the sessions held in it.
+fn set_code(
+    dirs: &Dirs,
+    folder: &str,
+    wish: &Set,
+    terminal: bool,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+) -> anyhow::Result<()> {
+    let at = Path::new(folder);
+    anyhow::ensure!(
+        at.is_dir() && !is_link(at),
+        "{folder} is not a folder brain can set a floor on"
+    );
+    let wanted = Floor {
+        tier: Some(wish.tier),
+        providers: wish.providers.clone(),
+        people: wish.people.clone(),
+        id: None,
+    };
+    for (key, list) in [("providers", &wish.providers), ("people", &wish.people)] {
+        for word in list.iter().flatten() {
+            name(key, word)?;
+        }
+    }
+    callers::confirm(terminal, input, out, &describe(folder, &wanted), folder)?;
+    Store::open(&dirs.data)?.set_outside_floor(at, &wanted)?;
+    writeln!(
+        out,
+        "what is read from or held in {folder} is now {} and above.",
+        wish.tier.as_str()
+    )?;
     Ok(())
 }
 

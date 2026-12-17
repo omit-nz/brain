@@ -384,6 +384,7 @@ fn fresh_brain_db_and_cache_db_apply_all_namespaces_without_meta_collision() {
             ("index", "0003_pending"),
             ("index", "0004_stems"),
             ("sessions_cache", "0001_sessions_cache"),
+            ("sessions_cache", "0002_exchange_root"),
         ])
     );
 

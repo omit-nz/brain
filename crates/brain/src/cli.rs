@@ -662,8 +662,12 @@ impl From<TierArg> for brain_note::floor::Tier {
 enum FloorAction {
     /// Write the folder's floor file and keep it as the floor you chose.
     Set {
-        /// A folder in your notes (`.` for all of them).
+        /// A folder in your notes (`.` for all of them), or with --code a folder outside them.
         folder: String,
+        /// The folder holds sessions, not notes: a code folder whose sessions and memory are held
+        /// to the floor, or the folder a tool keeps its sessions in.
+        #[arg(long)]
+        code: bool,
         /// The lowest tier that may read it.
         #[arg(long, value_enum)]
         min_tier: TierArg,
@@ -869,7 +873,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             }
         },
         Command::Memory { action } => memory_cmd(dirs, &*clock, action),
-        Command::Transcripts { action } => sessions::command(dirs, clock.now(), action),
+        Command::Transcripts { action } => sessions::command(dirs, clock.now(), action, &asker),
         Command::Due { all, within, json } => due(dirs, &*clock, within, all, json, &asker),
         Command::Mcp {
             door,
@@ -1976,6 +1980,7 @@ fn floor(dirs: &Dirs, action: FloorAction) -> anyhow::Result<()> {
     match action {
         FloorAction::Set {
             folder,
+            code,
             min_tier,
             providers,
             people,
@@ -1995,7 +2000,15 @@ fn floor(dirs: &Dirs, action: FloorAction) -> anyhow::Result<()> {
                 providers: list(providers),
                 people: list(people),
             };
-            floor_cmd::set(dirs, &folder, &wish, terminal_now, &mut input, &mut out)
+            floor_cmd::set(
+                dirs,
+                &folder,
+                &wish,
+                code,
+                terminal_now,
+                &mut input,
+                &mut out,
+            )
         }
         FloorAction::Accept { folder } => {
             floor_cmd::accept(dirs, &folder, terminal_now, &mut input, &mut out)
@@ -2226,7 +2239,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool, asker: &Asker) -> an
         }
     };
     // A store that cannot be read is named, and the rest is still said.
-    let past = sessions::held(dirs, now);
+    let past = sessions::held(dirs, now, asker);
     let version = env!("CARGO_PKG_VERSION");
     let runtime = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
     let daemon = daemon::running(dirs);
@@ -2477,6 +2490,14 @@ fn import_learning_loop(
     };
     let mut ledger = Ledger::load(dirs)?;
     let left_out = sessions::left_out(dirs)?;
+    // What a project whose code folder carries a floor says is copied only into a folder that
+    // carries it: a folder that cannot is a refusal before anything is written.
+    if let (false, Some(root)) = (a.dry_run, a.memory.as_deref()) {
+        let held = import::hold_memory(dirs, &dst, &import::project_names(root))?;
+        if let Some((project, why)) = held.first() {
+            anyhow::bail!("nothing was copied: the memory of {project} is under a floor: {why:#}");
+        }
+    }
     // Held through the copy too, so a daemon started mid-import waits for it.
     let lock = if a.dry_run {
         None

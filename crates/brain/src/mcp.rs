@@ -524,18 +524,19 @@ impl State {
     /// The exchanges of past sessions that answer `query`, to go after the notes: only ones the
     /// cross-encoder judged, and none unless reading was switched on. A store that cannot be
     /// read is said, and takes nothing from the notes.
-    fn past(&self, query: &str) -> Vec<String> {
-        let found = crate::sessions::open(&self.dirs, self.clock.now()).and_then(|store| {
-            if store.settings()?.switch != Some(sessions::Switch::On) {
-                return Ok(Vec::new());
-            }
-            store.search(
-                query,
-                SESSION_HITS,
-                Some(&self.infer),
-                crate::sessions::asking().as_deref(),
-            )
-        });
+    fn past(&self, query: &str, asker: &Asker) -> Vec<String> {
+        let found =
+            crate::sessions::open_as(&self.dirs, self.clock.now(), asker).and_then(|store| {
+                if store.settings()?.switch != Some(sessions::Switch::On) {
+                    return Ok(Vec::new());
+                }
+                store.search(
+                    query,
+                    SESSION_HITS,
+                    Some(&self.infer),
+                    crate::sessions::asking().as_deref(),
+                )
+            });
         let hits = match found {
             Ok(hits) => hits,
             Err(e) => return past_failed(&e),
@@ -1006,10 +1007,11 @@ impl Call<'_> {
                 return Ok(NOTHING_SHARED.into());
             }
             let state = self.state;
+            let asker = self.asker.clone();
             run_search(
                 matches!(scope, Scope::Mine) && q.rerank,
                 || self.find(&index, &q),
-                || state.past(query),
+                || state.past(query, &asker),
             )?
         };
         let ms = started.elapsed().as_millis();

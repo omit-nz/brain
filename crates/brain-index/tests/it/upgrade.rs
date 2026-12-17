@@ -1502,6 +1502,7 @@ fn a_rebuilt_cache_keeps_the_sessions_and_nothing_deleted() {
         titles: vec![("s-kept".into(), "Glazes".into(), 2)],
         withheld: 0,
         agents: false,
+        root: None,
     };
     store
         .take_file(Path::new("a.jsonl"), (1, 1), &parsed)

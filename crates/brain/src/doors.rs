@@ -49,16 +49,14 @@ const PATH: &str = "callers::Sight: the index's may_see_path for the path it rea
 const ROW: &str = "activity rows record the asker; readable() and counts for anyone but the person";
 const ROOM: &str = "room::Rooms::place: the real room only for a caller that meets its floor, else the caller's own shadow";
 const CORRECT: &str = "task 8: a commercial caller's correction is stamped with its tier";
-const SESSIONS: &str = "task 7: sessions follow the floor of their root and folder";
 
 use Kind::{Command, Hook, Tool};
 
 pub const DOORS: &[Door] = &[
-    partly(
+    door(
         Tool,
         "search_my_brain",
-        "Call::index_of -> Index::as_caller: every read goes through visible_notes; a room's posts are notes under rooms/<name>, held to its floor",
-        "task 7: past sessions (an_exchange_under_a_floored_root_is_not_returned_or_counted_for_a_consumer...)",
+        "Call::index_of -> Index::as_caller: every read goes through visible_notes; a room's posts are notes under rooms/<name>, held to its floor; past sessions through sessions::open_as -> Sessions::as_asker",
     ),
     door(
         Tool,
@@ -138,13 +136,16 @@ pub const DOORS: &[Door] = &[
         "[floors] clients, judged by Asker::meets",
     ),
     door(Command, "hours", "[floors] hours, judged by Asker::meets"),
-    partly(
+    door(
         Command,
         "memory",
-        "a project's memory is copied into working-memory/<project>",
-        "task 7: a project whose code folder carries a floor is copied under that floor",
+        "import::memory::hold: a project whose code folder carries a floor is copied only into a folder that carries it",
     ),
-    partly(Command, "transcripts", "none yet", SESSIONS),
+    door(
+        Command,
+        "transcripts",
+        "sessions::open_as -> Sessions::as_asker: search, counts and the delete preview leave out what the asker may not read; deleting and the folders named are the person's",
+    ),
     door(
         Command,
         "room",

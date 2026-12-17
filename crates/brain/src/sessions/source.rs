@@ -139,6 +139,11 @@ pub fn listed<'a>(
 }
 
 impl SessionFile<'_> {
+    /// The folder of sessions the file was found under.
+    pub fn root(&self) -> &Path {
+        &self.source.root
+    }
+
     /// The session the file belongs to, its own file or one of its agents'.
     pub fn session(&self) -> Option<String> {
         let below = |at: usize| {

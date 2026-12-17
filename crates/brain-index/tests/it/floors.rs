@@ -119,3 +119,41 @@ fn a_floor_file_that_does_not_parse_is_owner_only_and_cannot_be_accepted() {
         Floor::owner_only().tier
     );
 }
+
+#[test]
+fn a_code_folder_outside_the_vault_holds_the_floor_the_person_set_and_setting_it_again_changes_it()
+{
+    let f = Fixture::new();
+    drop(f.index());
+    let store = brain_index::store::Store::open(f.data.path()).unwrap();
+    let code = f.data.path().join("clients").join("Quokka");
+    let floor = |tier| Floor {
+        tier: Some(tier),
+        ..Floor::default()
+    };
+    assert!(store.outside_accepted().unwrap().is_empty());
+    store
+        .set_outside_floor(&code, &floor(Tier::Commercial))
+        .unwrap();
+    // The folder resolved and as typed, one record: the name of a project is made from the second.
+    let held = store.outside_accepted().unwrap();
+    assert!(!held.is_empty());
+    assert!(held.iter().all(|(_, f)| f.tier == Some(Tier::Commercial)));
+    let id = held[0].1.id.clone();
+    assert!(held.iter().all(|(_, f)| f.id == id), "{held:?}");
+    let typed = brain_note::norm::spelled(&code).unwrap();
+    assert!(held.iter().any(|(k, _)| *k == typed), "{held:?}");
+    // The same folder, spelled in another case, is the same record.
+    let other_case = f.data.path().join("clients").join("QUOKKA");
+    store
+        .set_outside_floor(&other_case, &floor(Tier::Owner))
+        .unwrap();
+    let held = store.outside_accepted().unwrap();
+    assert!(
+        held.iter()
+            .all(|(_, f)| f.tier == Some(Tier::Owner) && f.id == id),
+        "{held:?}"
+    );
+    // The vault's own records are not these.
+    assert!(f.index().floors_in_force().unwrap().is_empty());
+}

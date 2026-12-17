@@ -9,7 +9,8 @@ use brain_index::sessions::{
     LEGACY_SESSIONS_MIGRATIONS, Parsed, Sessions, Switch, Taken, Which, project_name,
     project_under,
 };
-use brain_index::store;
+use brain_index::{Asker, store};
+use brain_note::floor::{Caller, Floor, Tier};
 use jiff::Timestamp;
 use jiff::civil::{Date, date};
 use jiff::tz::TimeZone;
@@ -24,6 +25,9 @@ fn at(day: i8) -> Timestamp {
 fn day(day: i8) -> Date {
     date(2026, 11, day)
 }
+
+/// Where a tool keeps its sessions unless the person gave a seat a folder of its own.
+const DEFAULT_ROOT: &str = "/home/ann/.claude/projects";
 
 fn ex(uuid: &str, session: &str, on: i8, text: &str) -> Exchange {
     Exchange {
@@ -109,8 +113,40 @@ impl Store {
             titles,
             withheld: 0,
             agents: false,
+            root: Some(DEFAULT_ROOT.into()),
         };
         self.s.take_file(Path::new(file), (1, 1), &read).unwrap()
+    }
+
+    /// A file read under `root`, which is not a tool's default one.
+    fn under(&mut self, root: &str, file: &str, exchanges: Vec<Exchange>) {
+        let read = Parsed {
+            exchanges,
+            root: Some(root.into()),
+            ..Parsed::default()
+        };
+        self.s.take_file(Path::new(file), (1, 1), &read).unwrap();
+    }
+
+    /// The folder `folder` takes the floor of `tier`, as the person set it.
+    fn floor(&self, folder: &str, tier: Tier) {
+        brain_index::store::Store::open(self.dir.path())
+            .unwrap()
+            .set_outside_floor(
+                Path::new(folder),
+                &Floor {
+                    tier: Some(tier),
+                    ..Floor::default()
+                },
+            )
+            .unwrap();
+    }
+
+    /// From now on the store answers `asker`, with the default roots a tool keeps sessions in.
+    fn answers(&self, asker: &Asker) {
+        self.s
+            .as_asker(asker, &[PathBuf::from(DEFAULT_ROOT)])
+            .unwrap();
     }
 
     fn find(&self, query: &str) -> Vec<Hit> {
@@ -381,6 +417,7 @@ fn off_or_paused_refuses_every_row() {
         titles: vec![("s1".into(), "Glazes".into(), 1)],
         withheld: 0,
         agents: false,
+        root: None,
     };
     // Never asked reads as off.
     assert_eq!(s.settings().unwrap().switch, None);
@@ -1838,4 +1875,295 @@ fn a_session_folder_is_under_a_floor_whatever_its_case() {
         "/work/clients-old",
         Path::new("/work/clients")
     ));
+}
+
+fn tool(tier: Tier) -> Asker {
+    Asker::Tool(Caller {
+        tier,
+        provider: "anthropic".into(),
+        person: None,
+    })
+}
+
+const TEAM: &str = "/home/ann/.claude-team/projects";
+
+/// What a tool asked for, a consumer, a commercial one and the person: what each finds of `query`.
+fn found_by(t: &Store, query: &str) -> [Vec<String>; 3] {
+    [tool(Tier::Consumer), tool(Tier::Commercial), Asker::Person].map(|asker| {
+        t.answers(&asker);
+        let mut sessions: Vec<String> = t.find(query).into_iter().map(|h| h.session).collect();
+        sessions.sort();
+        sessions
+    })
+}
+
+#[test]
+fn an_exchange_keeps_the_root_its_file_was_read_under_and_a_reread_moves_it() {
+    let mut t = Store::new();
+    t.under(TEAM, "a.jsonl", vec![ex("u1", "s1", 20, "glaze one")]);
+    let roots = |t: &Store| -> Vec<Option<String>> {
+        let conn = sql(&t.path(), files::CACHE);
+        let mut st = conn.prepare("SELECT root FROM session_exchanges").unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(roots(&t), [Some(TEAM.to_string())]);
+    // The same words read again under another folder are kept where the file was last read.
+    t.under(
+        DEFAULT_ROOT,
+        "a.jsonl",
+        vec![ex("u1", "s1", 20, "glaze one")],
+    );
+    assert_eq!(roots(&t), [Some(DEFAULT_ROOT.to_string())]);
+}
+
+#[test]
+fn an_exchange_under_a_floored_root_is_not_returned_or_counted_for_a_caller_below_it() {
+    let mut t = Store::new();
+    t.under(
+        TEAM,
+        "team.jsonl",
+        vec![ex("u1", "s-team", 20, "glaze commercial")],
+    );
+    t.take("own.jsonl", vec![ex("u2", "s-own", 21, "glaze open")]);
+    t.floor(TEAM, Tier::Commercial);
+    let [consumer, commercial, person] = found_by(&t, "glaze");
+    assert_eq!(consumer, ["s-own"]);
+    assert_eq!(commercial, ["s-own", "s-team"]);
+    assert_eq!(person, ["s-own", "s-team"]);
+    // Nor is it counted.
+    t.answers(&tool(Tier::Consumer));
+    let counts = t.s.counts().unwrap();
+    assert_eq!((counts.exchanges, counts.sessions), (1, 1));
+    t.answers(&tool(Tier::Commercial));
+    assert_eq!(t.s.counts().unwrap().exchanges, 2);
+    // A caller brain cannot place meets only the open floor.
+    t.answers(&Asker::Unknown);
+    assert_eq!(t.texts("glaze").len(), 1);
+}
+
+#[test]
+fn an_exchange_whose_folder_carries_a_floor_is_held_back_the_same_way() {
+    let mut t = Store::new();
+    let mut held = ex("u1", "s-case", 20, "glaze retainer");
+    held.cwd = Some("/work/retainers/quokka".into());
+    t.take("a.jsonl", vec![held, ex("u2", "s-own", 21, "glaze open")]);
+    t.floor("/work/retainers", Tier::Commercial);
+    let [consumer, commercial, _] = found_by(&t, "glaze");
+    assert_eq!(consumer, ["s-own"]);
+    assert_eq!(commercial, ["s-case", "s-own"]);
+    t.answers(&tool(Tier::Consumer));
+    assert_eq!(t.s.counts().unwrap().exchanges, 1);
+    // The folder is compared by the one normaliser: another case is the same folder.
+    let mut upper = ex("u3", "s-upper", 22, "glaze upper");
+    upper.cwd = Some("/Work/Retainers".into());
+    t.take("b.jsonl", vec![upper]);
+    t.answers(&tool(Tier::Consumer));
+    assert_eq!(t.texts("upper"), Vec::<String>::new());
+}
+
+#[test]
+fn a_session_stored_before_roots_were_kept_takes_the_floor_of_the_default_roots() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s-old", 20, "glaze old")]);
+    // As an earlier release left it: no root.
+    sql(&t.path(), files::CACHE)
+        .execute("UPDATE session_exchanges SET root = NULL", [])
+        .unwrap();
+    assert_eq!(found_by(&t, "glaze")[0], ["s-old"]);
+    t.floor(DEFAULT_ROOT, Tier::Commercial);
+    let [consumer, commercial, _] = found_by(&t, "glaze");
+    assert_eq!(consumer, Vec::<String>::new());
+    assert_eq!(commercial, ["s-old"]);
+}
+
+#[test]
+fn a_hit_takes_no_title_from_an_exchange_the_caller_may_not_read() {
+    let mut t = Store::new();
+    let mut retainer = ex("u1", "s1", 20, "glaze quokka");
+    retainer.cwd = Some("/work/retainers".into());
+    retainer.title = Some("Quokka fees".into());
+    let mut open = ex("u2", "s1", 21, "glaze peony");
+    open.title = None;
+    t.titled(
+        "a.jsonl",
+        vec![retainer, open],
+        vec![("s1".into(), "Quokka fees named".into(), 2)],
+    );
+    t.floor("/work/retainers", Tier::Commercial);
+    t.answers(&tool(Tier::Consumer));
+    let hits = t.find("peony");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].title, None, "{hits:?}");
+    t.answers(&tool(Tier::Commercial));
+    assert!(t.find("peony")[0].title.is_some());
+    t.answers(&Asker::Person);
+    assert_eq!(
+        t.find("peony")[0].title.as_deref(),
+        Some("Quokka fees named")
+    );
+}
+
+#[test]
+fn a_folder_named_in_a_question_brings_back_no_floored_session() {
+    assert!(
+        std::env::var_os("ORT_DYLIB_PATH").is_some(),
+        "set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does"
+    );
+    let mut t = Store::new();
+    let mut held = ex("u1", "s-case", 20, "what is billed");
+    held.cwd = Some("/work/quokka-retainers".into());
+    t.take("a.jsonl", vec![held]);
+    let worked = |t: &Store| {
+        t.s.search(
+            "who works on quokka retainers",
+            10,
+            Some(brain_index::rerank::local().unwrap()),
+            None,
+        )
+        .unwrap()
+        .len()
+    };
+    t.answers(&Asker::Person);
+    assert_eq!(worked(&t), 1);
+    t.floor("/work/quokka-retainers", Tier::Commercial);
+    t.answers(&tool(Tier::Consumer));
+    assert_eq!(worked(&t), 0);
+    t.answers(&tool(Tier::Commercial));
+    assert_eq!(worked(&t), 1);
+}
+
+#[test]
+fn a_folder_question_brings_back_no_session_held_under_a_floored_root_in_an_open_folder() {
+    assert!(
+        std::env::var_os("ORT_DYLIB_PATH").is_some(),
+        "set ORT_DYLIB_PATH (scripts/fetch-ort.sh); CI does"
+    );
+    let mut t = Store::new();
+    let mut held = ex("u1", "s-case", 20, "what is billed");
+    held.cwd = Some("/work/quokka-retainers".into());
+    t.under(TEAM, "a.jsonl", vec![held]);
+    t.floor(TEAM, Tier::Commercial);
+    let worked = |t: &Store| {
+        t.s.search(
+            "who works on quokka retainers",
+            10,
+            Some(brain_index::rerank::local().unwrap()),
+            None,
+        )
+        .unwrap()
+        .len()
+    };
+    t.answers(&tool(Tier::Consumer));
+    assert_eq!(worked(&t), 0);
+    t.answers(&tool(Tier::Commercial));
+    assert_eq!(worked(&t), 1);
+}
+
+#[test]
+fn a_delete_preview_for_a_caller_names_and_counts_only_what_it_may_read() {
+    let mut t = Store::new();
+    let mut held = ex("u1", "s-case", 20, "glaze retainer");
+    held.cwd = Some("/work/retainers".into());
+    t.take("a.jsonl", vec![held, ex("u2", "s-own", 20, "glaze open")]);
+    t.floor("/work/retainers", Tier::Commercial);
+    let every_day = Which::Days {
+        from: day(1),
+        to: day(28),
+        folders: Vec::new(),
+    };
+    t.answers(&tool(Tier::Consumer));
+    let seen = t.s.preview(&every_day, &Default::default()).unwrap();
+    assert_eq!(seen.exchanges, 1);
+    assert_eq!(seen.sessions, ["s-own"]);
+    assert!(!seen.by_folder.keys().any(|f| f.contains("retainers")));
+    t.answers(&Asker::Person);
+    assert_eq!(
+        t.s.preview(&every_day, &Default::default())
+            .unwrap()
+            .exchanges,
+        2
+    );
+}
+
+/// The words as the release before roots were kept stored them.
+const BEFORE_ROOTS: &brain_index::db::Migrations = &brain_index::db::Migrations {
+    namespace: "sessions_cache",
+    steps: &[(
+        "0001_sessions_cache",
+        include_str!("../../migrations/cache_sessions/0001_sessions_cache.sql"),
+    )],
+};
+
+#[test]
+fn a_cache_from_before_roots_keeps_its_words_and_reads_every_file_again() {
+    let dir = ready();
+    let path = dir.path().join(files::CACHE);
+    fs::remove_file(&path).unwrap();
+    let old = db::open(&path, BEFORE_ROOTS, Durability::Normal).unwrap();
+    old.execute_batch(
+        "INSERT INTO session_reads(file, size, mtime_ns, withheld) VALUES ('a.jsonl', 1, 1, 0);
+         INSERT INTO session_exchanges(uuid, session, cwd, at, until, agent, text)
+         VALUES ('u1', 's1', '/work/kiln', 1, 1, 0, 'said before roots');",
+    )
+    .unwrap();
+    drop(old);
+    let new = db::open(&path, CACHE_SESSIONS_MIGRATIONS, Durability::Normal).unwrap();
+    let rows = |sql: &str| -> i64 { new.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(rows("SELECT count(*) FROM session_reads"), 0);
+    assert_eq!(
+        rows("SELECT count(*) FROM session_exchanges WHERE root IS NULL"),
+        1
+    );
+}
+
+/// A project is named for the folder as the tool saw it, in the case it was typed; the one path
+/// normaliser reads both alike, so no spelling of a floored folder leaves its memory out of reach.
+#[test]
+fn a_project_is_under_a_folder_by_the_one_path_normaliser() {
+    // Another case is the same folder.
+    assert!(project_under("-Work-Kiln", Path::new("/work/kiln")));
+    assert!(project_under("-work-kiln-glazes", Path::new("/Work/KILN")));
+    assert!(!project_under("-Work-Kilns", Path::new("/work/kiln")));
+    // A Windows verbatim prefix names the same folder as the path without it.
+    assert!(project_under(
+        "C--work-kiln",
+        Path::new(r"\\?\C:\work\kiln")
+    ));
+    assert!(project_under(
+        "--shed-share-kiln",
+        Path::new(r"\\?\UNC\shed\share\kiln")
+    ));
+    assert!(!project_under(
+        "--shed-share-kilns",
+        Path::new(r"\\?\UNC\shed\share\kiln")
+    ));
+    // The root holds every project, and a folder never named holds none.
+    assert!(project_under("-work-kiln", Path::new("/")));
+    assert!(!project_under("-work-kiln", Path::new("")));
+    // A name is kept to what Claude Code keeps of a long one.
+    let long = format!("/work/{}", "x".repeat(300));
+    assert!(project_under(
+        &project_name(Path::new(&long)),
+        Path::new(&long)
+    ));
+    // A folder with `..` in it has no normal form and is taken to hold every project.
+    assert!(project_under("-work-other", Path::new("/work/kiln/../x")));
+    // A name from a folder reached through a link is under the folder the link points at.
+    #[cfg(unix)]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir_all(real.join("kiln")).unwrap();
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let lexical = project_name(&alias.join("kiln"));
+        let resolved = project_name(&real.canonicalize().unwrap().join("kiln"));
+        for project in [&lexical, &resolved] {
+            assert!(project_under(project, &alias.join("kiln")), "{project}");
+        }
+        assert!(project_under(&resolved, &real.join("kiln")));
+    }
 }

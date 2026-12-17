@@ -145,6 +145,7 @@ fn pin(dirs: &Dirs, tool: &Tool, seat: &Seat, how: &str) -> anyhow::Result<Pinne
             kept: None,
         });
     };
+    callers::check_root_floor(&store, tier, sessions)?;
     let new = NewCaller {
         provider,
         tier,

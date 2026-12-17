@@ -9,19 +9,23 @@ use unicode_normalization::UnicodeNormalization;
 /// resolved through links, `/` separators, `.` dropped, each part in NFC and lower case. A path
 /// with `..` in it has no such form, and a caller meets the strictest floor for it.
 pub fn normalise(path: &Path) -> Option<String> {
-    let raw = path.to_string_lossy();
-    let raw = match raw.strip_prefix(r"\\?\UNC\") {
-        Some(rest) => format!(r"\\{rest}"),
-        None => raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string(),
-    };
-    let flat = raw.replace('\\', "/");
-    let resolved = if Path::new(&flat).is_absolute() || flat.starts_with("//") {
-        resolve_prefix(&flat)
+    let flat = unverbatim(&path.to_string_lossy()).replace('\\', "/");
+    if Path::new(&flat).is_absolute() || flat.starts_with("//") {
+        folded(&resolve_prefix(&flat))
     } else {
-        flat
-    };
+        folded(&flat)
+    }
+}
+
+/// `normalise`, without resolving the path through links: the folder as it was typed, which a name
+/// made from it (a project's) is made from too.
+pub fn spelled(path: &Path) -> Option<String> {
+    folded(&unverbatim(&path.to_string_lossy()).replace('\\', "/"))
+}
+
+fn folded(flat: &str) -> Option<String> {
     let mut parts = Vec::new();
-    for part in resolved.split('/') {
+    for part in flat.split('/') {
         match part {
             "" | "." => {}
             ".." => return None,
@@ -29,6 +33,14 @@ pub fn normalise(path: &Path) -> Option<String> {
         }
     }
     Some(parts.join("/"))
+}
+
+/// `path` without a Windows verbatim prefix: `\\?\C:\a` is `C:\a`, `\\?\UNC\shed\a` is `\\shed\a`.
+fn unverbatim(path: &str) -> String {
+    match path.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => path.strip_prefix(r"\\?\").unwrap_or(path).to_string(),
+    }
 }
 
 /// The longest existing ancestor of `flat` canonicalised, the rest kept as written.

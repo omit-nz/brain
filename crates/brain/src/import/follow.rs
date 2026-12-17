@@ -5,6 +5,7 @@
 //! whose memory folder is now a link to another's was renamed, and its copies move with it.
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -19,7 +20,9 @@ use jiff::civil::Date;
 use serde_json::json;
 
 use super::review;
-use super::{Archive, Ledger, VaultId, Written, classify_sources, hash, memory, settle, write_one};
+use super::{
+    Archive, Ledger, Source, VaultId, Written, classify_sources, hash, memory, settle, write_one,
+};
 use crate::daemon;
 
 /// What one pass did, by vault path.
@@ -106,6 +109,7 @@ pub fn sync(
     let mut skipped = Vec::new();
     let folders = crate::sessions::left_out(dirs)?;
     let all = memory::sources(followed, &vault.layout.memory, &folders, &mut skipped)?;
+    let all = held_under_floors(dirs, vault, all, &mut skipped)?;
     let mut ledger = Ledger::load(dirs)?;
     let of = VaultId::of(dirs, vault)?;
     // What is left out, each a project or one memory of it.
@@ -257,6 +261,52 @@ pub fn sync(
     }
     out.lost = refusal;
     Ok(out)
+}
+
+/// `all` without the projects whose folder under the notes could not take the floor their code
+/// folder carries, each said as skipped: none of their memory is written open.
+fn held_under_floors(
+    dirs: &Dirs,
+    vault: &Vault,
+    all: Vec<Source>,
+    skipped: &mut Vec<(String, Skip)>,
+) -> anyhow::Result<Vec<Source>> {
+    let mut projects: Vec<String> = all
+        .iter()
+        .filter_map(|s| {
+            Some(
+                s.dst_rel
+                    .parent()?
+                    .file_name()?
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        })
+        .collect();
+    projects.sort();
+    projects.dedup();
+    let failed = memory::hold(dirs, vault, &projects)?;
+    if failed.is_empty() {
+        return Ok(all);
+    }
+    let (kept, held_back): (Vec<Source>, Vec<Source>) = all.into_iter().partition(|s| {
+        let project = s.dst_rel.parent().and_then(Path::file_name);
+        !failed
+            .iter()
+            .any(|(name, _)| project == Some(OsStr::new(name)))
+    });
+    for s in held_back {
+        let project = s.dst_rel.parent().and_then(Path::file_name);
+        let why = failed
+            .iter()
+            .find(|(name, _)| project == Some(OsStr::new(name)))
+            .map_or_else(String::new, |(_, e)| format!("{e:#}"));
+        skipped.push((
+            s.key,
+            Skip::Unreadable(format!("not copied, under a floor: {why}")),
+        ));
+    }
+    Ok(kept)
 }
 
 /// A memory that says when it was changed, and where its copy is.

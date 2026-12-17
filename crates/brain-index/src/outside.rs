@@ -7,7 +7,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use brain_note::floor::{self, FILE, Floor};
-use brain_note::norm::normalise;
+use brain_note::norm::{normalise, spelled};
 use rusqlite::{OptionalExtension, params};
 
 use crate::floors::{File, floor_of, list, read_file};
@@ -69,6 +69,63 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// The person sets the floor of `folder`, outside the vault, which holds no floor file: a code
+    /// folder is somebody's repository, and sessions are kept from a caller by the record alone.
+    /// The record keeps its id when the folder has one, so setting it again changes it.
+    pub fn set_outside_floor(&self, folder: &Path, floor: &Floor) -> anyhow::Result<()> {
+        let key = key(folder)?;
+        let tier = floor.tier.context("a floor to set has a tier")?;
+        let id = self
+            .conn
+            .query_row(
+                "SELECT id FROM floor_paths WHERE vault = ?1 AND folder = ?2",
+                params![OUTSIDE, key],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO floors_accepted(id, tier, providers, people) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET tier = excluded.tier, providers = excluded.providers,
+                                           people = excluded.people",
+            params![
+                id,
+                tier.as_str(),
+                list(&floor.providers),
+                list(&floor.people)
+            ],
+        )?;
+        // A project's name is made from the folder as the tool saw it, which may be a link's own
+        // spelling, so both the resolved folder and the one typed are the record's.
+        let typed = spelled(folder).unwrap_or_else(|| key.clone());
+        for folder in [&key, &typed] {
+            tx.execute(
+                "INSERT OR IGNORE INTO floor_paths(vault, id, folder) VALUES (?1, ?2, ?3)",
+                params![OUTSIDE, id, folder],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Every folder outside the vault the person accepted a floor for, as the one path normaliser
+    /// names it, with that floor. A floor file in such a folder changes nothing here: the record
+    /// is the floor.
+    pub fn outside_accepted(&self) -> anyhow::Result<Vec<(String, Floor)>> {
+        let mut st = self.conn.prepare(
+            "SELECT p.folder, a.tier, a.providers, a.people, a.id FROM floor_paths p
+             JOIN floors_accepted a ON a.id = p.id WHERE p.vault = ?1",
+        )?;
+        let rows = st.query_map([OUTSIDE], |r| {
+            Ok((
+                r.get(0)?,
+                floor_of(r.get(1)?, r.get(2)?, r.get(3)?, Some(r.get(4)?)),
+            ))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The floor in force for `folder`, outside the vault: what the person accepted for it, held

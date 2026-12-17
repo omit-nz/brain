@@ -11,7 +11,7 @@ use anyhow::{Context, bail};
 use brain_index::Index;
 use brain_index::callers::{CallerRow, NewCaller};
 use brain_index::store::{Store, Updating};
-use brain_note::floor::{Caller, Tier};
+use brain_note::floor::{Caller, Floor, Tier, strictest};
 use brain_note::norm::{normalise, within};
 use brain_platform::dirs::Dirs;
 use sha2::{Digest, Sha256};
@@ -219,6 +219,28 @@ pub fn check_sessions(
             "this tool keeps its sessions in {own}, one of the default places every tool's sessions are read from; connect it on a config folder of its own"
         );
     }
+    Ok(())
+}
+
+/// A seat's own session root keeps its words from every caller below the seat: the root has a
+/// floor, set at a terminal with `brain floor set --code`, at least the seat's tier. `none` keeps
+/// no sessions and needs none.
+pub fn check_root_floor(store: &Store, tier: Tier, sessions: Option<&str>) -> anyhow::Result<()> {
+    let Some(sessions) = sessions.filter(|s| *s != "none") else {
+        return Ok(());
+    };
+    let root = normalise(Path::new(sessions))
+        .with_context(|| format!("--sessions {sessions}: not a folder brain can compare"))?;
+    let floor = store
+        .outside_accepted()?
+        .into_iter()
+        .filter(|(folder, _)| within(&root, folder))
+        .fold(Floor::open(), |all, (_, floor)| strictest(&all, &floor));
+    anyhow::ensure!(
+        floor.tier.is_some_and(|stated| stated >= tier),
+        "--sessions {sessions} has no floor of {tier} or above, so a tool of a lower tier could read what this seat says there; run `brain floor set --code {sessions} --min-tier {tier}` first",
+        tier = tier.as_str()
+    );
     Ok(())
 }
 

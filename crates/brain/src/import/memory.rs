@@ -4,12 +4,21 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use anyhow::ensure;
+use brain_index::Index;
 use brain_index::sessions::project_under;
+use brain_index::store::{Store, Updating};
+use brain_note::floor::{Floor, Tier, no_lower, strictest};
 use brain_note::memory_trim::{Facts, Group, is_memory};
 use brain_note::{
-    Frontmatter, Kind, MAX_NOTE_BYTES, Skip, Split, Value, WITHHELD, holds_secret, text_of,
+    Frontmatter, Kind, MAX_NOTE_BYTES, Skip, Split, Value, Vault, WITHHELD, holds_secret, rel_key,
+    text_of,
 };
+use brain_platform::dirs::Dirs;
 use brain_platform::fs::is_link;
+
+use crate::config::Config;
+use crate::floor_cmd::{self, Set};
 
 use super::{Source, Written, follow::source_of};
 
@@ -36,6 +45,69 @@ pub(super) fn leads_into(from: &Path, path: &Path) -> Option<(String, PathBuf)> 
     let mut parts = target.strip_prefix(from).ok()?.components();
     let project = parts.next()?.as_os_str().to_str()?.to_string();
     (parts.next()?.as_os_str() == "memory").then(|| (project, parts.as_path().to_path_buf()))
+}
+
+/// The projects under `root` that hold a memory folder, by name.
+pub fn project_names(root: &Path) -> Vec<String> {
+    let listed = fs::read_dir(root).into_iter().flatten().flatten();
+    listed
+        .filter(|project| project.path().join("memory").is_dir())
+        .map(|project| project.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Gives the folder under the notes of each of `projects` whose code folder carries a floor
+/// (`brain floor set --code`) the same floor, written and accepted, before a copy of its memory is
+/// written: auto-memory of client work never lands in the open `working-memory/`. The projects
+/// whose folder could not hold the floor are named with why, and none of their memory is to be
+/// copied.
+pub fn hold(
+    dirs: &Dirs,
+    vault: &Vault,
+    projects: &[String],
+) -> anyhow::Result<Vec<(String, anyhow::Error)>> {
+    let code = match Store::open(&dirs.data) {
+        Ok(store) => store.outside_accepted()?,
+        // Nothing is made yet, so no floor is recorded.
+        Err(e) if e.is::<Updating>() => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut failed = Vec::new();
+    for name in projects {
+        let wanted = code
+            .iter()
+            .filter(|(folder, _)| project_under(name, Path::new(folder)))
+            .fold(Floor::open(), |all, (_, floor)| strictest(&all, floor));
+        if wanted.is_open() {
+            continue;
+        }
+        if let Err(e) = hold_one(dirs, vault, name, &wanted) {
+            failed.push((name.clone(), e));
+        }
+    }
+    Ok(failed)
+}
+
+fn hold_one(dirs: &Dirs, vault: &Vault, name: &str, wanted: &Floor) -> anyhow::Result<()> {
+    let config = Config::load(dirs)?;
+    let rel = rel_key(&vault.layout.memory.join(name));
+    let wish = Set {
+        tier: wanted.tier.unwrap_or(Tier::Owner),
+        providers: wanted.providers.clone(),
+        people: wanted.people.clone(),
+    };
+    // A floor file already there is the person's and is left as it is; only one brain wrote is
+    // accepted here, never one a model may have.
+    if floor_cmd::give(vault, &rel, &wish)? {
+        floor_cmd::accepted(dirs, &config, vault, &rel)?;
+    }
+    let index = Index::open(&dirs.data)?;
+    index.check(&config.vault)?;
+    ensure!(
+        no_lower(&index.floor_of(&rel)?, wanted),
+        "its folder {rel} holds a floor lower than its code folder's"
+    );
+    Ok(())
 }
 
 /// Every memory file to import, in a stable order. A project or memory folder that is a link is

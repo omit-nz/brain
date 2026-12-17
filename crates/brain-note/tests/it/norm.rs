@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use brain_note::norm::{normalise, within};
+use brain_note::norm::{normalise, spelled, within};
 
 fn n(p: &str) -> Option<String> {
     normalise(Path::new(p))
@@ -59,4 +59,25 @@ fn a_symlinked_prefix_resolves() {
         normalise(&link.join("notes/x.md")),
         normalise(&real.join("notes/x.md"))
     );
+}
+
+#[test]
+fn a_spelled_path_is_folded_but_never_resolved() {
+    assert_eq!(
+        spelled(Path::new(r"\\?\C:\Vault\Clients")),
+        n("c:/vault/clients")
+    );
+    assert_eq!(spelled(Path::new("Clients/./Acme")), n("clients/acme"));
+    assert_eq!(spelled(Path::new("a/../b")), None);
+    #[cfg(unix)]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        // The link keeps its own name, which a name made from the path as typed is made from.
+        assert_ne!(spelled(&link), spelled(&real));
+        assert_eq!(normalise(&link), normalise(&real));
+    }
 }

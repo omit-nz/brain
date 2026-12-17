@@ -305,7 +305,7 @@ fn answered(
 /// One batch of past sessions, and how long to wait for the next. Each failure is said once,
 /// and none stops anything else.
 fn read_sessions(dirs: &Dirs, clock: &dyn Clock, said: &mut HashSet<String>) -> Duration {
-    let passed = sessions::sources()
+    let passed = sessions::all_sources(dirs)
         .and_then(|sources| sessions::pass(dirs, &sources, clock.now(), sessions::BATCH_BYTES));
     let (news, failures, left) = match &passed {
         Ok(p) => (p.news(), p.failures().collect(), p.left),

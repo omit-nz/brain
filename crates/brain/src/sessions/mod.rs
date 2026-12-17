@@ -13,12 +13,14 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use brain::brief::project_root;
 use brain::fence::{TITLE_CHARS, escape};
+use brain_index::Asker;
 use brain_index::infer::InferClient;
 use brain_index::rerank::Reranker;
 pub use brain_index::sessions::{DAYS, Switch as Recorded, project_name, project_under};
 use brain_index::sessions::{
     Deleted, Removed, Sessions, Settings, Switch, Taken, Which, day_of, under,
 };
+use brain_index::store::Store;
 use brain_note::Vault;
 use brain_note::memory_trim::is_memory;
 use brain_platform::dirs::Dirs;
@@ -123,6 +125,44 @@ pub fn projects() -> anyhow::Result<PathBuf> {
 
 pub fn open(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Sessions> {
     Sessions::open(&dirs.data, now, env!("CARGO_PKG_VERSION")).context("opening past sessions")
+}
+
+/// The store, answering `asker`: what is read under or held in a folder whose floor the asker
+/// fails is not found, counted or named.
+pub fn open_as(dirs: &Dirs, now: Timestamp, asker: &Asker) -> anyhow::Result<Sessions> {
+    let store = open(dirs, now)?;
+    store
+        .as_asker(asker, &default_roots())
+        .context("reading the floors sessions are held to")?;
+    Ok(store)
+}
+
+/// The folders every tool keeps its sessions in unless a seat has a folder of its own.
+fn default_roots() -> Vec<PathBuf> {
+    let Some(home) = std::env::home_dir() else {
+        return Vec::new();
+    };
+    DEFAULT_ROOTS.iter().map(|rel| home.join(rel)).collect()
+}
+
+/// Every folder session files are read from: the default ones, and the folder of each live seat
+/// that keeps its sessions apart, laid out as Claude Code's are.
+pub fn all_sources(dirs: &Dirs) -> anyhow::Result<Vec<TranscriptSource>> {
+    let mut found = sources()?;
+    for row in Store::open(&dirs.data)?
+        .callers()?
+        .into_iter()
+        .filter(|row| !row.revoked)
+    {
+        let Some(root) = row.sessions_root.filter(|root| root != "none") else {
+            continue;
+        };
+        let root = PathBuf::from(root);
+        if !found.iter().any(|source| source.root == root) {
+            found.push(TranscriptSource::claude_code(root));
+        }
+    }
+    Ok(found)
 }
 
 /// The folders left out, of sessions and auto-memory alike: none before a writer has made the
@@ -241,7 +281,7 @@ pub fn pass(
             let text = BufReader::new(fs::File::open(&file.path)?);
             Ok(parse::parse(text, lines, settings.agents, file.nested)?)
         });
-        let parsed = match read {
+        let mut parsed = match read {
             Ok(parsed) => parsed,
             Err(e) => {
                 out.failed.push((file.path, format!("{e:#}")));
@@ -249,6 +289,7 @@ pub fn pass(
             }
         };
         bytes += file.state.0;
+        parsed.root = Some(file.root().to_string_lossy().into_owned());
         match store.take_file(&file.path, file.state, &parsed)? {
             Taken::Off => break,
             Taken::Read { stored, .. } => {
@@ -348,13 +389,16 @@ pub struct Held {
     to_read: usize,
 }
 
-pub fn held(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Held> {
-    let store = open(dirs, now)?;
+/// What `asker` is told of the store: the counts of what it may read. What was left out for what
+/// looks like a key, and the files still to read, are counted over every folder, so only the person
+/// is told them.
+pub fn held(dirs: &Dirs, now: Timestamp, asker: &Asker) -> anyhow::Result<Held> {
+    let store = open_as(dirs, now, asker)?;
     let settings = store.settings()?;
     let counts = store.counts()?;
     let reading = reading(&settings);
-    let to_read = if reading == "on" {
-        due(&store, &settings, &sources()?, now, &mut Vec::new())?.len()
+    let to_read = if reading == "on" && asker.is_person() {
+        due(&store, &settings, &all_sources(dirs)?, now, &mut Vec::new())?.len()
     } else {
         0
     };
@@ -362,7 +406,11 @@ pub fn held(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Held> {
         reading,
         exchanges: counts.exchanges,
         sessions: counts.sessions,
-        withheld: counts.withheld,
+        withheld: if asker.is_person() {
+            counts.withheld
+        } else {
+            0
+        },
         to_read,
     })
 }
@@ -398,19 +446,24 @@ pub fn unreadable(e: &anyhow::Error) -> String {
     format!("sessions: unreadable ({e:#})")
 }
 
-pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow::Result<()> {
+pub fn command(
+    dirs: &Dirs,
+    now: Timestamp,
+    action: TranscriptsAction,
+    asker: &Asker,
+) -> anyhow::Result<()> {
     if let TranscriptsAction::Reset = action {
         return reset(dirs, now);
     }
-    let mut store = open(dirs, now)?;
+    let mut store = open_as(dirs, now, asker)?;
     let said = match action {
-        TranscriptsAction::Status => status(dirs, &store, now)?,
+        TranscriptsAction::Status => status(dirs, &store, now, asker)?,
         TranscriptsAction::On => {
             store.set_switch(Switch::On)?;
             format!(
                 "brain reads past sessions from {}: the last {} days, newest first, while its \
                  daemon runs. {BEST_EFFORT} `brain transcripts off` stops.",
-                folders(&sources()?),
+                folders(&all_sources(dirs)?),
                 store.settings()?.days
             )
         }
@@ -470,7 +523,7 @@ pub fn command(dirs: &Dirs, now: Timestamp, action: TranscriptsAction) -> anyhow
             return run(dirs, now);
         }
         TranscriptsAction::Search { text } => search(dirs, &store, &text.join(" "))?,
-        TranscriptsAction::Delete(args) => delete(dirs, &mut store, now, args)?,
+        TranscriptsAction::Delete(args) => delete(dirs, &mut store, now, args, asker)?,
         TranscriptsAction::Reset => unreachable!("taken above, before the store is opened"),
     };
     println!("{}", terminal(&said));
@@ -579,6 +632,7 @@ fn delete(
     store: &mut Sessions,
     now: Timestamp,
     args: DeleteArgs,
+    asker: &Asker,
 ) -> anyhow::Result<String> {
     let which = match (&args.session, args.from, args.to) {
         (Some(session), _, _) => Which::Session(session.clone()),
@@ -597,7 +651,11 @@ fn delete(
         },
         _ => bail!("name a --session, or the days with --from and --to"),
     };
-    let gone = gone(&sources()?, &which)?;
+    // A delete takes a session whole, and a caller is shown only what it may read of it.
+    if args.apply && !asker.is_person() {
+        bail!("deleting what was said is yours to do, at a terminal: run it yourself in one");
+    }
+    let gone = gone(&all_sources(dirs)?, &which)?;
     let all = match args.apply {
         true => store.delete(&which, &gone.records, now)?,
         false => store.preview(&which, &gone.records)?,
@@ -864,35 +922,42 @@ fn plain(path: &str) -> Option<String> {
     }
 }
 
-fn status(dirs: &Dirs, store: &Sessions, now: Timestamp) -> anyhow::Result<String> {
+fn status(dirs: &Dirs, store: &Sessions, now: Timestamp, asker: &Asker) -> anyhow::Result<String> {
     let settings = store.settings()?;
-    let sources = sources()?;
-    let mut lines = vec![
-        format!(
+    let agents = if settings.agents {
+        "read"
+    } else {
+        "not read (`brain transcripts agents on` reads them)"
+    };
+    // Where sessions are read from, the files there and the folders left out can name a folder a
+    // floor guards: only the person is told them.
+    let mut lines = vec![];
+    if asker.is_person() {
+        let sources = all_sources(dirs)?;
+        lines.push(format!(
             "reading: {}, from {}",
             reading(&settings),
             folders(&sources)
-        ),
-        format!("kept: {} days", settings.days),
-    ];
-    lines.push(format!(
-        "agents: {}; {} there",
-        if settings.agents {
-            "read"
-        } else {
-            "not read (`brain transcripts agents on` reads them)"
-        },
-        plural(agent_files(&sources), "agent file")
-    ));
-    for folder in store.skipped()? {
-        lines.push(format!("left out: {}", folder.display()));
+        ));
+        lines.push(format!("kept: {} days", settings.days));
+        lines.push(format!(
+            "agents: {agents}; {} there",
+            plural(agent_files(&sources), "agent file")
+        ));
+        for folder in store.skipped()? {
+            lines.push(format!("left out: {}", folder.display()));
+        }
+    } else {
+        lines.push(format!("reading: {}", reading(&settings)));
+        lines.push(format!("kept: {} days", settings.days));
+        lines.push(format!("agents: {agents}"));
     }
-    lines.extend(held(dirs, now)?.lines());
+    lines.extend(held(dirs, now, asker)?.lines());
     Ok(lines.join("\n"))
 }
 
 fn run(dirs: &Dirs, now: Timestamp) -> anyhow::Result<()> {
-    let sources = sources()?;
+    let sources = all_sources(dirs)?;
     let mut total = Passed::default();
     loop {
         let passed = pass(dirs, &sources, now, BATCH_BYTES)?;

@@ -198,10 +198,10 @@ Migration numbers below are the next free `NNNN` on the executing branch, named 
 
 **Files:**
 - Modify: `crates/brain-index/src/sessions.rs` (`root` column migration; `search` and `transcripts` take the caller), `crates/brain/src/sessions/source.rs`, `mcp.rs` `past`, `connect.rs` (`--sessions <root>` refuses without a floor at least the caller's tier), `crates/brain/src/import/memory.rs` (a project whose code folder carries a floor is copied under the same floor: the import writes the floor file and its accepted record, never into open `working-memory/`), `floor_cmd.rs` and `cli.rs` (`floor set --code <folder>` accepts a code folder outside the vault, through `Store::accept_outside_floor`, which Task 5's fix wave built for memory index folders), `sessions.rs` `project_under` (uses the one normaliser, `\\?\UNC\` included)
-- Test: `crates/brain/tests/it/sessions.rs` additions
+- Test: `crates/brain/tests/it/session_floors.rs` (new) and `crates/brain-index/tests/it/sessions.rs` additions
 
 **Interfaces:**
-- Produces: `Sessions::search(query, limit, reranker, asking, caller: Option<&Caller>)`; an exchange failing the predicate is neither returned nor counted; rows from before the migration take their tool's default root.
+- Produces: `Sessions::as_asker(asker, default_roots)`, set once per connection as `Index::as_caller` is, so `search`, `worked_in`, the folder question, the counts and the delete preview keep their signatures; an exchange failing the predicate is neither returned nor counted; rows from before the migration take their tool's default root.
 
 - [ ] **Step 1: Write failing tests** (spec test 8): `an_exchange_under_a_floored_root_is_not_returned_or_counted_for_a_consumer_and_is_for_a_commercial_caller`; `a_floored_cwd_is_held_back_the_same_way`; `a_profile_root_with_no_floor_stated_is_refused`; `a_session_kept_under_another_config_folder_is_never_read` still passes. Spec 7a, moved here from Task 5 because it needs `floor set --code`: `a_floored_projects_memory_import_lands_under_the_same_floor`. The `memory` entry of `DOORS` stays pending on this task until that test passes.
 - [ ] **Steps 2-4:** run, implement, `cargo nextest run -p brain -p brain-index sessions`.

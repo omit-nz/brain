@@ -34,7 +34,7 @@ pub use archived::{Archive, archived_line};
 pub use blocklist::Blocklist;
 pub use follow::{Followed, sync};
 use hashes::Hashes;
-pub use memory::{any as any_memory, left_out_by, trim_facts};
+pub use memory::{any as any_memory, hold as hold_memory, left_out_by, project_names, trim_facts};
 pub use report::report;
 pub use review::{Left, plan as plan_clearing, rewrite_one, wait_at_gate, write_over};
 

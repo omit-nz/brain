@@ -5,14 +5,17 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use brain_note::holds_secret;
+use brain_note::norm::{normalise, within};
 use brain_platform::fs::{self, Privacy, wait_at_gate, write_atomic};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use ll_core::scoring::fts_escape_or;
+use rusqlite::functions::FunctionFlags;
 use rusqlite::types::Value;
 use rusqlite::{
     Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
@@ -24,7 +27,8 @@ use crate::reindex::abort_at;
 use crate::rerank::{Reranker, best_first};
 use crate::search::passage;
 use crate::search::{every_word, is_topic};
-use crate::{RERANK_FLOOR, db, files, scrub};
+use crate::store::Store;
+use crate::{Asker, RERANK_FLOOR, db, files, scrub};
 
 /// The session steps of brain 0.9.0's own file, frozen as that release shipped them.
 pub const LEGACY_SESSIONS_MIGRATIONS: &db::Migrations = &db::Migrations {
@@ -54,10 +58,16 @@ pub const BRAIN_SESSIONS_MIGRATIONS: &db::Migrations = &db::Migrations {
 /// keeps a session from being read.
 pub const CACHE_SESSIONS_MIGRATIONS: &db::Migrations = &db::Migrations {
     namespace: "sessions_cache",
-    steps: &[(
-        "0001_sessions_cache",
-        include_str!("../migrations/cache_sessions/0001_sessions_cache.sql"),
-    )],
+    steps: &[
+        (
+            "0001_sessions_cache",
+            include_str!("../migrations/cache_sessions/0001_sessions_cache.sql"),
+        ),
+        (
+            "0002_exchange_root",
+            include_str!("../migrations/cache_sessions/0002_exchange_root.sql"),
+        ),
+    ],
 };
 
 /// Days kept when the person has set none, and the least and most they can set.
@@ -106,6 +116,8 @@ pub struct Parsed {
     pub withheld: usize,
     /// Whether what agents said was asked for.
     pub agents: bool,
+    /// The folder of sessions the file was read under.
+    pub root: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,6 +209,65 @@ pub struct Sessions {
     conn: Connection,
     data: PathBuf,
     now: Timestamp,
+    /// What the asker this store answers may not read; nothing until `as_asker`.
+    reach: Reach,
+}
+
+/// The folders whose floor an asker fails, as the one path normaliser reads them, and whether
+/// the exchanges stored before roots were kept are held back with them. Every read of the words
+/// asks it through `session_hidden`, as a note is asked through `visible_notes`.
+#[derive(Clone, Default)]
+struct Reach(Arc<RwLock<Held>>);
+
+#[derive(Default)]
+struct Held {
+    folders: Vec<String>,
+    unrooted: bool,
+    /// What each spelling of a path was found to be, so a pass over many rows normalises each once.
+    judged: HashMap<String, bool>,
+}
+
+impl Held {
+    fn under(&mut self, path: &str) -> bool {
+        if self.folders.is_empty() || path.is_empty() {
+            return false;
+        }
+        if let Some(&judged) = self.judged.get(path) {
+            return judged;
+        }
+        let under = match normalise(Path::new(path)) {
+            Some(path) => self.folders.iter().any(|f| within(&path, f)),
+            // A path no normal form can be made of meets the strictest floor.
+            None => true,
+        };
+        self.judged.insert(path.to_string(), under);
+        under
+    }
+
+    fn hides(&mut self, root: Option<&str>, cwd: Option<&str>) -> bool {
+        let rooted = match root {
+            Some(root) => self.under(root),
+            None => self.unrooted,
+        };
+        rooted || cwd.is_some_and(|cwd| self.under(cwd))
+    }
+}
+
+impl Reach {
+    /// Makes `session_hidden(root, cwd)` on `conn`: whether this reach holds the exchange back.
+    fn attach(&self, conn: &Connection) -> rusqlite::Result<()> {
+        let held = Arc::clone(&self.0);
+        conn.create_scalar_function(
+            "session_hidden",
+            2,
+            FunctionFlags::SQLITE_UTF8,
+            move |ctx| {
+                let mut held = held.write().unwrap_or_else(|e| e.into_inner());
+                let (root, cwd): (Option<String>, Option<String>) = (ctx.get(0)?, ctx.get(1)?);
+                Ok(held.hides(root.as_deref(), cwd.as_deref()))
+            },
+        )
+    }
 }
 
 /// Ranks the top `JUDGED` exchange ids first without carrying full text through the sort, then
@@ -206,12 +277,17 @@ const SEARCH_SQL: &str = "WITH top AS MATERIALIZED (
      FROM session_exchanges_fts
      JOIN session_exchanges e ON e.id = session_exchanges_fts.rowid
      WHERE session_exchanges_fts MATCH ?1 AND e.session IS NOT ?3
+       AND NOT session_hidden(e.root, e.cwd)
      ORDER BY r, e.at DESC LIMIT ?2
  )
  SELECT e.session, e.cwd,
-        ifnull(t.title, (SELECT f.title FROM session_exchanges f
-                         WHERE f.session = e.session AND f.title IS NOT NULL
-                         ORDER BY f.at LIMIT 1)),
+        ifnull(CASE WHEN EXISTS (SELECT 1 FROM session_exchanges h
+                                 WHERE h.session = e.session AND session_hidden(h.root, h.cwd))
+                    THEN NULL ELSE t.title END,
+               (SELECT f.title FROM session_exchanges f
+                WHERE f.session = e.session AND f.title IS NOT NULL
+                  AND NOT session_hidden(f.root, f.cwd)
+                ORDER BY f.at LIMIT 1)),
         e.at, e.agent, e.text, e.id
  FROM top
  JOIN session_exchanges e ON e.id = top.id
@@ -220,13 +296,17 @@ const SEARCH_SQL: &str = "WITH top AS MATERIALIZED (
 
 /// A folder's sessions, each by its newest exchange, for a question that names the work the folder is named for.
 const FOLDER_SQL: &str = "SELECT e.session, e.cwd,
-        ifnull(t.title, (SELECT f.title FROM session_exchanges f
-                         WHERE f.session = e.session AND f.title IS NOT NULL
-                         ORDER BY f.at LIMIT 1)),
+        ifnull(CASE WHEN EXISTS (SELECT 1 FROM session_exchanges h
+                                 WHERE h.session = e.session AND session_hidden(h.root, h.cwd))
+                    THEN NULL ELSE t.title END,
+               (SELECT f.title FROM session_exchanges f
+                WHERE f.session = e.session AND f.title IS NOT NULL
+                  AND NOT session_hidden(f.root, f.cwd)
+                ORDER BY f.at LIMIT 1)),
         max(e.at), e.agent, e.text, e.id
  FROM session_exchanges e
  LEFT JOIN session_titles t ON t.session = e.session
- WHERE e.cwd = ?1 AND e.session IS NOT ?2
+ WHERE e.cwd = ?1 AND e.session IS NOT ?2 AND NOT session_hidden(e.root, e.cwd)
  GROUP BY e.session
  ORDER BY max(e.at) DESC
  LIMIT ?3";
@@ -261,11 +341,15 @@ impl Sessions {
     /// `crate::store::Updating`. Opened by another `version` of brain, whose rule may know more keys, it
     /// first drops what now looks like holding one.
     pub fn open(data: &Path, now: Timestamp, version: &str) -> anyhow::Result<Sessions> {
+        let reach = Reach::default();
+        let conn = cache(data)?;
+        reach.attach(&conn)?;
         let mut sessions = Sessions {
             truth: truth(data)?,
-            conn: cache(data)?,
+            conn,
             data: data.to_path_buf(),
             now,
+            reach,
         };
         if meta(&sessions.truth, "brain")?.as_deref() != Some(version) {
             sessions.scrub(version)?;
@@ -481,7 +565,7 @@ impl Sessions {
                     unnamed.insert(&exchange.session);
                 }
             } else {
-                keep(&tx, exchange)?;
+                keep(&tx, exchange, read.root.as_deref())?;
                 stored += 1;
             }
         }
@@ -512,7 +596,7 @@ impl Sessions {
         let (exchanges, sessions, withheld): (i64, i64, i64) = self.conn.query_row(
             "SELECT count(*), count(DISTINCT session),
                     (SELECT ifnull(sum(withheld), 0) FROM session_reads)
-             FROM session_exchanges",
+             FROM session_exchanges WHERE NOT session_hidden(root, cwd)",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
@@ -536,6 +620,23 @@ impl Sessions {
     /// of choice lets in cannot be told apart.
     pub fn forget_reads(&mut self) -> anyhow::Result<()> {
         self.conn.execute("DELETE FROM session_reads", [])?;
+        Ok(())
+    }
+
+    /// From now on this store answers `asker`: what is read under, or in, a folder whose floor
+    /// the asker fails is not found, not counted and not named, and what was stored with no root
+    /// is held back by the floors of `defaults`, the folders a tool keeps sessions in unless a
+    /// seat has one of its own. The person, and the pass that writes, meet every floor. A
+    /// store that cannot say what the floors are is an error, never an open one.
+    pub fn as_asker(&self, asker: &Asker, defaults: &[PathBuf]) -> anyhow::Result<()> {
+        let mut held = Held::default();
+        for (folder, floor) in Store::open(&self.data)?.outside_accepted()? {
+            if !asker.meets(&floor) {
+                held.folders.push(folder);
+            }
+        }
+        held.unrooted = defaults.iter().any(|d| held.under(&d.to_string_lossy()));
+        *self.reach.0.write().unwrap_or_else(|e| e.into_inner()) = held;
         Ok(())
     }
 
@@ -1259,17 +1360,30 @@ pub fn project_name(folder: &Path) -> String {
 }
 
 /// Whether a project folder is `folder`'s or one below it. The name cannot tell a separator from a
-/// dash, so a dashed sibling counts too.
+/// dash, so a dashed sibling counts too, and it keeps the case the folder was typed in and not
+/// where a link led, so the folder is read as typed and as the one path normaliser resolves it,
+/// case folded. A folder that has no normal form is taken to hold every project.
 pub fn project_under(project: &str, folder: &Path) -> bool {
-    // The root is trimmed to nothing, so every project is below it.
-    let folder = folder.to_string_lossy();
-    let mut stem = mapped(folder.trim_end_matches(std::path::is_separator));
-    // Claude Code keeps this much of a longer name and adds a suffix of its own.
-    stem.truncate(NAME_KEPT);
-    !folder.is_empty()
-        && project
-            .strip_prefix(&stem)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    let typed = folder.to_string_lossy();
+    if typed.is_empty() {
+        return false;
+    }
+    let Some(resolved) = normalise(folder) else {
+        return true;
+    };
+    let project = project.to_lowercase();
+    let project = project.trim_start_matches('-');
+    [&*typed, resolved.as_str()].into_iter().any(|spelling| {
+        // The root is trimmed to nothing, so every project is below it.
+        let mut stem = mapped(spelling.trim_end_matches(std::path::is_separator)).to_lowercase();
+        // Claude Code keeps this much of a longer name and adds a suffix of its own.
+        stem.truncate(NAME_KEPT);
+        let stem = stem.trim_start_matches('-');
+        stem.is_empty()
+            || project
+                .strip_prefix(stem)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    })
 }
 
 const NAME_KEPT: usize = 200;
@@ -1491,7 +1605,7 @@ impl Refusals {
 
 /// Stores `exchange`, or only what it was seen with when the stored one holds records it lacks:
 /// a fork may hold a shorter copy under another session id.
-fn keep(conn: &Connection, exchange: &Exchange) -> anyhow::Result<()> {
+fn keep(conn: &Connection, exchange: &Exchange, root: Option<&str>) -> anyhow::Result<()> {
     let records: BTreeSet<&str> = exchange
         .records
         .iter()
@@ -1546,6 +1660,11 @@ fn keep(conn: &Connection, exchange: &Exchange) -> anyhow::Result<()> {
             ],
         )?;
     }
+    // Where the file was last read, whether or not its words were the fuller.
+    conn.execute(
+        "UPDATE session_exchanges SET root = ?2 WHERE id = ?1",
+        params![id, root],
+    )?;
     // A copy that holds the exchange as its first cannot tell it from the prompt the session
     // was started with, so what a fuller file said of it stands.
     conn.execute(
@@ -1604,7 +1723,7 @@ fn matching(
         "SELECT id, session, cwd, at, until,
                 EXISTS (SELECT 1 FROM session_seen s
                         WHERE s.exchange = e.id AND s.session = ?1)
-         FROM session_exchanges e",
+         FROM session_exchanges e WHERE NOT session_hidden(e.root, e.cwd)",
     )?;
     let named = match which {
         Which::Session(session) => session.as_str(),
@@ -1725,6 +1844,7 @@ mod search_plan_tests {
             db::Durability::Normal,
         )
         .unwrap();
+        Reach::default().attach(&conn).unwrap();
         let search_plan = explain(
             &conn,
             SEARCH_SQL,
@@ -1756,6 +1876,7 @@ mod search_plan_tests {
             db::Durability::Normal,
         )
         .unwrap();
+        Reach::default().attach(&conn).unwrap();
         for (uuid, sess, at, text, title) in [
             ("u1", "s1", 1000, "kiln shelf note", Some("first question")),
             ("u2", "s1", 2000, "glaze recipe for kiln", Some("later")),
@@ -1824,11 +1945,14 @@ mod folder_search_tests {
             )
             .unwrap();
         }
+        let reach = Reach::default();
+        reach.attach(&conn).unwrap();
         let sessions = Sessions {
             truth: crate::db::open_memory().unwrap(),
             conn,
             data: dir.path().to_path_buf(),
             now: Timestamp::UNIX_EPOCH,
+            reach,
         };
         let before = crate::search::BUILT.with(|n| n.get());
         sessions.worked_in("who works on folder 7", None).unwrap();

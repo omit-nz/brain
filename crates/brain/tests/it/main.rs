@@ -37,6 +37,8 @@ mod room;
 mod room_floor;
 mod room_watch;
 mod service;
+#[cfg(unix)]
+mod session_floors;
 mod sessions;
 mod setup;
 mod share;

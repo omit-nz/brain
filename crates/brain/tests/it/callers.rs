@@ -837,8 +837,15 @@ fn a_commercial_connect_on_a_default_session_root_is_refused() {
         "{}",
         said(&out)
     );
-    // On its own config folder with its own root it is accepted.
+    // On its own config folder with its own root, floored at its tier, it is accepted.
     let root = own.path().join("projects");
+    fs::create_dir_all(&root).unwrap();
+    let mut floor = h.command();
+    floor
+        .args(["floor", "set", "--code", "--min-tier", "commercial"])
+        .arg(&root);
+    let out = typed(floor, &format!("yes {}\n", root.display()));
+    assert!(out.status.success(), "{}", said(&out));
     let (out, stub) = try_with(Some(own.path()), &["--sessions", root.to_str().unwrap()]);
     assert!(out.status.success(), "{}", said(&out));
     assert!(stub.path().join("calls").exists());
