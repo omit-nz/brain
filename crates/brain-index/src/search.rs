@@ -677,7 +677,7 @@ impl Index {
 
     /// Every hit for `text`, ranked, and judged by the cross-encoder when the query asks, with the
     /// paths it judged: the top of the ranking and each of `also`. A `short` search also keeps the
-    /// judged notes `holding_all` of `text`.
+    /// judged notes holding every word of `text`.
     fn judged(
         &self,
         text: &str,
