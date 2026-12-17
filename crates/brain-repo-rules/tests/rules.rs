@@ -262,6 +262,53 @@ fn self_hosted_labels_are_refused() {
     assert_eq!(hosted_only(ok), Ok(()));
 }
 
+/// Each ci job that compiles Rust restores the compile cache before it does, and only main saves
+/// it: a branch's copy would evict main's, the one every pull request and the queue can read.
+fn compiles_from_the_cache(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    for name in ["test", "pkg", "wasm"] {
+        let steps = docs[0]["jobs"][name]["steps"].as_vec().ok_or(name)?;
+        let cache = steps.iter().position(|step| {
+            step["uses"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("Swatinem/rust-cache@"))
+        });
+        let cargo = steps.iter().position(|step| {
+            step["run"]
+                .as_str()
+                .is_some_and(|r| r.contains("cargo ") && !r.contains("rustup "))
+        });
+        let at = cache.ok_or(format!("{name} has no compile cache"))?;
+        if cargo.is_some_and(|c| c < at) {
+            return Err(format!("{name} compiles before it restores the cache"));
+        }
+        if steps[at]["with"]["save-if"].as_str() != Some("${{ github.ref == 'refs/heads/main' }}") {
+            return Err(format!("{name} saves the cache from a branch"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ci_compiles_from_a_cache_only_main_writes() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(compiles_from_the_cache(&workflow), Ok(()));
+    for (from, to) in [
+        ("Swatinem/rust-cache@", "someone/else@"),
+        ("github.ref == 'refs/heads/main' }}", "true }}"),
+    ] {
+        assert!(workflow.contains(from), "nothing to plant on: {from}");
+        assert!(compiles_from_the_cache(&workflow.replace(from, to)).is_err());
+    }
+}
+
+/// A release is built from nothing: no cache a branch or an earlier run wrote reaches what ships.
+#[test]
+fn release_builds_without_a_compile_cache() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert!(!workflow.contains("rust-cache"));
+}
+
 /// Whether any value under `node` reads the `secrets` context.
 fn reads_a_secret(node: &Yaml) -> bool {
     match node {
