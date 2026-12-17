@@ -21,7 +21,7 @@ use crate::Index;
 pub(crate) struct Hidden {
     /// Normalised folders the caller does not meet the floor of; `""` is the whole vault.
     folders: Vec<String>,
-    /// Notes (by record id) and paths stamped above the caller.
+    /// Notes (by record id) and normalised paths stamped above the caller.
     stamped_notes: HashSet<String>,
     stamped_paths: HashSet<String>,
     /// Every folder that has a floor, for the caller or not: a floored note is never shared.
@@ -30,12 +30,13 @@ pub(crate) struct Hidden {
 
 pub(crate) type Shared = Arc<RwLock<Hidden>>;
 
-fn under_any(folders: &[String], path: &str) -> bool {
-    if folders.is_empty() {
+/// Whether `path` is under one of `folders` or is one of `paths`, both held in normal form.
+fn held(folders: &[String], paths: &HashSet<String>, path: &str) -> bool {
+    if folders.is_empty() && paths.is_empty() {
         return false;
     }
     match normalise(Path::new(path)) {
-        Some(path) => folders.iter().any(|f| within(&path, f)),
+        Some(path) => paths.contains(&path) || folders.iter().any(|f| within(&path, f)),
         // A path no normal form can be made of meets the strictest floor.
         None => true,
     }
@@ -47,14 +48,12 @@ pub(crate) fn attach(conn: &Connection, state: &Shared) -> rusqlite::Result<()> 
     conn.create_scalar_function("hidden", 2, FunctionFlags::SQLITE_UTF8, move |ctx| {
         let h = s.read().unwrap_or_else(|e| e.into_inner());
         let (path, note): (String, String) = (ctx.get(0)?, ctx.get(1)?);
-        Ok(h.stamped_notes.contains(&note)
-            || h.stamped_paths.contains(&path)
-            || under_any(&h.folders, &path))
+        Ok(h.stamped_notes.contains(&note) || held(&h.folders, &h.stamped_paths, &path))
     })?;
     let s = Arc::clone(state);
     conn.create_scalar_function("floored", 1, FunctionFlags::SQLITE_UTF8, move |ctx| {
         let h = s.read().unwrap_or_else(|e| e.into_inner());
-        Ok(under_any(&h.floored, &ctx.get::<String>(0)?))
+        Ok(held(&h.floored, &HashSet::new(), &ctx.get::<String>(0)?))
     })?;
     Ok(())
 }
@@ -118,7 +117,9 @@ impl Index {
                 if kind == "note" {
                     notes.insert(key)
                 } else {
-                    paths.insert(key)
+                    // An entry with no normal form stays in the set as one that matches
+                    // nothing, so the paths are still judged and its note fails closed.
+                    paths.insert(normalise(Path::new(&key)).unwrap_or_default())
                 };
             }
         }
