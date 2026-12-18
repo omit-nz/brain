@@ -20,8 +20,7 @@ fn run() -> anyhow::Result<Ended> {
             limit: LIMIT,
         });
         let mut tray = Tray::new(controller, gui::host_present, HOST_CHECK);
-        let menu = tray.menu().to_vec();
-        gui::run(&menu, &mut tray)?;
+        gui::run(&mut tray)?;
         Ok(tray.ended())
     })
 }

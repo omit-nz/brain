@@ -1,9 +1,21 @@
 //! The tray icon and its menu. A caller describes the menu as data and says what a click does;
 //! the native menu and each system's event loop stay here.
 
+mod hotkey;
+mod icons;
 mod tray;
 
+pub use hotkey::{Shortcut, claim, x11_session};
 pub use tray::{host_present, run};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Face {
+    Ring,
+    /// A mark was recorded.
+    Tick,
+    /// A mark was not.
+    Cross,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {
@@ -28,10 +40,17 @@ pub enum Entry {
 pub enum Step {
     Stay,
     Show(Vec<Entry>),
+    Face(Face),
     Quit,
 }
 
 pub trait App {
+    /// The menu to start with.
+    fn menu(&self) -> &[Entry];
+    /// Told once, before the icon shows, how asking for the shortcut went.
+    fn shortcut(&mut self, shortcut: Shortcut);
+    /// A person pressed the shortcut; must not block.
+    fn pressed(&mut self);
     /// Asked about ten times a second; must not block.
     fn tick(&mut self) -> Step;
     /// A person chose the line holding `args`; must not block.

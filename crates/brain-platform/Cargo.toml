@@ -11,7 +11,7 @@ repository.workspace = true
 # Counts the writes that flush to disk, for a test in another crate to read.
 count-syncs = []
 # The tray. Only brain-tray turns it on, so brain links no GUI library.
-gui = ["dep:tray-icon", "dep:zbus", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "windows-sys/Win32_UI_WindowsAndMessaging"]
+gui = ["dep:tray-icon", "dep:global-hotkey", "dep:zbus", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "windows-sys/Win32_UI_WindowsAndMessaging"]
 
 [dependencies]
 anyhow.workspace = true
@@ -20,6 +20,7 @@ jiff.workspace = true
 tempfile.workspace = true
 # ksni speaks StatusNotifierItem over D-Bus, so Linux needs no GTK.
 tray-icon = { version = "=0.28.0", default-features = false, features = ["ksni"], optional = true }
+global-hotkey = { version = "0.11", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["process", "fs", "event", "net"] }

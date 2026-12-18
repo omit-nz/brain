@@ -1,3 +1,5 @@
+mod shortcut;
+
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -13,6 +15,8 @@ struct Stub {
     tags: &'static str,
     never: &'static str,
     delete_too: bool,
+    /// `brain screen mark` fails, as it does on a gated window.
+    gated: bool,
     /// How long each answer takes.
     slow: Duration,
     ran: Mutex<Vec<String>>,
@@ -22,6 +26,9 @@ impl Brain for &Stub {
     fn run(&self, args: &[String]) -> Option<String> {
         std::thread::sleep(self.slow);
         let line = args.join(" ");
+        if self.gated && line.starts_with("screen mark") {
+            return None;
+        }
         let out = match line.as_str() {
             "screen state" => self.state,
             "screen tags" => self.tags,

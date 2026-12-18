@@ -11,6 +11,14 @@ enum Screen {
     Unknown,
 }
 
+/// What came of a clicked line.
+pub(crate) enum Clicked {
+    Quit,
+    /// A mark, and whether it was recorded.
+    Marked(bool),
+    Done,
+}
+
 pub struct Controller<B> {
     brain: B,
     /// The tray starts with brain, so the box begins ticked.
@@ -48,20 +56,28 @@ impl<B: Brain> Controller<B> {
 
     /// Runs a clicked line. True when the tray should quit.
     pub fn click(&mut self, args: &[String]) -> bool {
+        matches!(self.run(args), Clicked::Quit)
+    }
+
+    pub(crate) fn run(&mut self, args: &[String]) -> Clicked {
         let mut args = args.to_vec();
         if args == ["screen", "off"] && self.brain.delete_too() {
             args.push("--delete".into());
         }
-        if self.brain.run(&args).is_none() {
-            return false;
+        let ran = self.brain.run(&args).is_some();
+        if args.starts_with(&words("screen mark")) {
+            return Clicked::Marked(ran);
+        }
+        if !ran {
+            return Clicked::Done;
         }
         match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["start"] => self.login = true,
             ["stop"] => self.login = false,
-            ["tray", "off"] | ["uninstall"] => return true,
+            ["tray", "off"] | ["uninstall"] => return Clicked::Quit,
             _ => {}
         }
-        false
+        Clicked::Done
     }
 
     pub fn menu(&self) -> Vec<Entry> {
