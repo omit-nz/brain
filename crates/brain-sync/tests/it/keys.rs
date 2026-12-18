@@ -1,6 +1,6 @@
 //! What a computer keeps of its team in the system's secret store: one item, in one encoding.
 
-use brain_seal::DeviceSeed;
+use brain_seal::{DeviceSeed, Folder, Team};
 use brain_sync::Keys;
 use brain_wire::Id;
 
@@ -33,7 +33,35 @@ fn expected(relay: &[u8]) -> Vec<u8> {
 fn the_keys_are_one_item_in_the_plans_order() {
     let relay = "https://relay.example";
     assert_eq!(keys(relay).encode().as_slice(), expected(relay.as_bytes()));
-    assert_eq!(keys("").encode().as_slice(), expected(b""));
+}
+
+#[test]
+fn keys_with_no_relay_are_refused() {
+    assert!(Keys::decode(&expected(b"")).is_err());
+}
+
+#[test]
+fn a_computer_finds_its_own_device_by_its_access_key_and_stores_none() {
+    let me = keys("https://relay.example");
+    let mine = me.seed.access(me.org.0).verifying_key().to_bytes();
+    let listed = [([9; 16], [1; 32]), ([8; 16], mine), ([7; 16], [2; 32])];
+    assert_eq!(me.device_among(listed), Some([8; 16]));
+    assert_eq!(me.device_among(listed[..1].iter().copied()), None);
+    let other_team = Keys {
+        org: Id([6; 16]),
+        ..keys("r")
+    };
+    assert_eq!(
+        other_team.device_among(listed),
+        None,
+        "an access key is one team's"
+    );
+}
+
+#[test]
+fn a_device_is_found_in_a_team_or_a_folder() {
+    let _: fn(&Keys, &Team) -> Option<brain_seal::Id> = Keys::device_in_team;
+    let _: fn(&Keys, &Folder) -> Option<brain_seal::Id> = Keys::device_in_folder;
 }
 
 #[test]

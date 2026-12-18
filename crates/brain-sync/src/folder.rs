@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use brain_note::Vault;
 use brain_wire::{Id, Refused};
 
-use crate::log::{Applied, Local};
+use crate::log::{Local, Pulled};
 use crate::state::State;
 
 /// Why a folder could not be read or written.
@@ -57,16 +57,18 @@ pub fn local_changes(
     todo!("Task 8")
 }
 
-/// Writes a batch in three steps: `State::intend` records every row, `replace_unchanged_batch`
-/// writes the files, `State::written` marks them. Returns what became a conflict copy.
+/// Writes a pull in three steps: `State::intend` records every row, `replace_unchanged_batch`
+/// writes the files, `State::written` marks them and moves the cursor to `pulled.cursor` when none
+/// was refused, so a pull of control entries alone writes no file and still moves it. Returns what
+/// became a conflict copy.
 pub fn apply(
     state: &State,
     vault: &Vault,
     folder: &Path,
     log: Id,
-    applied: &[Applied],
+    pulled: &Pulled,
 ) -> Result<Vec<Conflict>, FolderError> {
-    let _ = (state, vault, folder, log, applied);
+    let _ = (state, vault, folder, log, pulled);
     todo!("Task 8")
 }
 
