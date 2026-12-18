@@ -1,0 +1,206 @@
+//! Notes listed by date or folder, as `brain notes` and the `list_notes` tool both give them.
+
+use std::path::Path;
+
+use anyhow::Context;
+use brain_index::{Index, Listed};
+use brain_note::norm::{normalise, within};
+use brain_note::{Split, Vault, kept_from_ai};
+use brain_platform::fs::on_disk;
+use jiff::ToSpan;
+use jiff::civil::Date;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+pub const NONE: &str = "No note brain indexes matches.";
+
+const DEFAULT_LIMIT: u32 = 20;
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+pub struct Ask {
+    /// The first day to list, as 2026-12-01.
+    #[arg(long)]
+    pub from: Option<String>,
+    /// The last day to list, as 2026-12-31.
+    #[arg(long)]
+    pub to: Option<String>,
+    /// One month, as 2026-12, in place of from and to.
+    #[arg(long)]
+    pub month: Option<String>,
+    /// Only notes under this folder of their notes.
+    #[arg(long)]
+    pub folder: Option<String>,
+    /// How many to name: 20 unless given; the tool names at most 100.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub limit: Option<u32>,
+}
+
+pub struct Page {
+    pub notes: Vec<Listed>,
+    /// Whether another note that could be named was left out.
+    pub more: bool,
+    /// Matches looked at whose files are not on this computer.
+    pub unchecked: usize,
+}
+
+/// The lines after the notes. More has no number: counting what is left would mean reading it,
+/// and counting it unread would count the notes tagged `no-ai`.
+pub fn after(more: bool, unchecked: usize) -> Vec<String> {
+    let more = more.then(|| {
+        "More not listed: narrow the dates or folder, or raise the limit (the tool names at most 100)."
+            .to_owned()
+    });
+    let unchecked = (unchecked > 0).then(|| {
+        format!(
+            "{unchecked} not checked: their files are not on this computer, so they are left out."
+        )
+    });
+    more.into_iter().chain(unchecked).collect()
+}
+
+fn day(text: &str) -> anyhow::Result<Date> {
+    // Only this form: the parser also takes a time, which would be dropped unsaid.
+    Some(text)
+        .filter(|t| t.len() == "2026-12-31".len())
+        .and_then(|t| t.parse().ok())
+        .with_context(|| format!("{text} is not a date: write it as 2026-12-31"))
+}
+
+/// The first and last day asked for.
+fn days(ask: &Ask) -> anyhow::Result<(Option<Date>, Option<Date>)> {
+    let from = ask.from.as_deref().map(day).transpose()?;
+    let to = ask.to.as_deref().map(day).transpose()?;
+    if let Some(month) = &ask.month {
+        anyhow::ensure!(
+            from.is_none() && to.is_none(),
+            "give a month, or from and to, not both"
+        );
+        let first: Date = Some(month)
+            .filter(|m| m.len() == "2026-12".len())
+            .and_then(|m| format!("{m}-01").parse().ok())
+            .with_context(|| format!("{month} is not a month: write it as 2026-12"))?;
+        let last = first.checked_add((first.days_in_month() - 1).days())?;
+        return Ok((Some(first), Some(last)));
+    }
+    if let (Some(from), Some(to)) = (from, to) {
+        anyhow::ensure!(from <= to, "{to} is before {from}");
+    }
+    Ok((from, to))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    Named,
+    /// Tagged `no-ai`, unreadable or gone since the index.
+    Held,
+    /// Its file is not on this computer, so whether it is tagged is not known.
+    Unchecked,
+}
+
+/// Whether a note may be named to an AI. A file that is not on disk is not opened, since opening
+/// it would fetch it; one that cannot be read cannot be judged, so it is held.
+fn seen(on_disk: impl FnOnce() -> bool, read: impl FnOnce() -> Option<String>) -> Seen {
+    if !on_disk() {
+        Seen::Unchecked
+    } else if read().is_some_and(|text| !kept_from_ai(&Split::parse(&text))) {
+        Seen::Named
+    } else {
+        Seen::Held
+    }
+}
+
+/// `on_disk`, or in a debug build no for the file a test names as evicted, which no test can
+/// make one on macOS.
+fn here(path: &Path) -> bool {
+    let faked = cfg!(debug_assertions)
+        && std::env::var_os("BRAIN_TEST_EVICTED").is_some_and(|name| path.ends_with(name));
+    !faked && on_disk(path)
+}
+
+/// The first `limit` of `rows` that may be named, whether one more may, and how many on the way
+/// could not be checked. Nothing past that one more is judged.
+fn pick<T>(rows: Vec<T>, limit: usize, mut judge: impl FnMut(&T) -> Seen) -> (Vec<T>, bool, usize) {
+    let mut named = Vec::new();
+    let mut unchecked = 0;
+    for row in rows {
+        match judge(&row) {
+            Seen::Named if named.len() == limit => return (named, true, unchecked),
+            Seen::Named => named.push(row),
+            Seen::Unchecked => unchecked += 1,
+            Seen::Held => {}
+        }
+    }
+    (named, false, unchecked)
+}
+
+/// The indexed notes `ask` matches, newest first. Only the files of the notes named are read,
+/// with those passed over on the way and the one that shows there are more.
+pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Result<Page> {
+    let (from, to) = days(ask)?;
+    let mut all = index.listed(today)?;
+    let judge = |n: &Listed| {
+        seen(
+            || here(&vault.root.join(&n.path)),
+            || vault.read(Path::new(&n.path)).ok(),
+        )
+    };
+    if let Some(asked) = &ask.folder {
+        // A rooted folder is no folder of the vault, and `/` would read as all of it.
+        let folder = Some(Path::new(asked))
+            .filter(|p| !p.has_root())
+            .and_then(normalise);
+        all.retain(|n| {
+            folder.as_deref().is_some_and(|f| {
+                normalise(Path::new(&n.path)).is_some_and(|p| p != f && within(&p, f))
+            })
+        });
+        anyhow::ensure!(
+            all.iter().any(|n| judge(n) != Seen::Held),
+            "no folder {asked} holds a note brain can list"
+        );
+    }
+    if from.is_some() || to.is_some() {
+        all.retain(|n| {
+            n.said.is_some_and(|said| {
+                from.is_none_or(|from| said >= from) && to.is_none_or(|to| said <= to)
+            })
+        });
+    }
+    let limit = ask.limit.unwrap_or(DEFAULT_LIMIT) as usize;
+    let (notes, more, unchecked) = pick(all, limit, judge);
+    Ok(Page {
+        notes,
+        more,
+        unchecked,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_is_not_on_disk_is_never_read() {
+        let seen = seen(|| false, || panic!("an evicted file was opened"));
+        assert_eq!(seen, Seen::Unchecked);
+    }
+
+    #[test]
+    fn only_the_rows_named_and_one_more_that_could_be_are_judged() {
+        use Seen::{Held, Named, Unchecked};
+        let rows = [Held, Named, Unchecked, Named, Held, Named, Named];
+        let mut judged = 0;
+        let (named, more, unchecked) = pick(rows.to_vec(), 2, |row| {
+            judged += 1;
+            *row
+        });
+        assert_eq!((named.len(), more, unchecked, judged), (2, true, 1, 6));
+    }
+
+    #[test]
+    fn rows_left_that_cannot_be_named_are_not_more() {
+        use Seen::{Held, Named, Unchecked};
+        let (named, more, unchecked) = pick(vec![Named, Held, Unchecked], 1, |row| *row);
+        assert_eq!((named.len(), more, unchecked), (1, false, 1));
+    }
+}

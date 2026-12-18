@@ -408,6 +408,26 @@ impl Index {
         Ok(out)
     }
 
+    /// Every note but room posts that this caller may see, newest said first and the undated last.
+    pub fn listed(&self, today: jiff::civil::Date) -> anyhow::Result<Vec<Listed>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT note, path, title, told_said, first_seen FROM known
+             WHERE path NOT LIKE 'rooms/%'",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(Listed {
+                note: record_id(r, 0)?,
+                path: r.get(1)?,
+                title: r.get(2)?,
+                said: recent::said(r.get::<_, Option<String>>(3)?.as_deref(), today),
+                first_seen: r.get(4)?,
+            })
+        })?;
+        let mut out = rows.collect::<Result<Vec<_>, _>>()?;
+        out.sort_by(|a, b| b.said.cmp(&a.said).then_with(|| a.path.cmp(&b.path)));
+        Ok(out)
+    }
+
     fn shown(
         &self,
         only: &str,
@@ -529,6 +549,17 @@ pub struct Noted {
     pub kind: Kind,
     /// The id its file holds, when no other note holds it too.
     pub frontmatter_id: Option<uuid::Uuid>,
+}
+
+/// A note as a list of notes names it.
+#[derive(Debug, Clone)]
+pub struct Listed {
+    pub note: uuid::Uuid,
+    pub path: String,
+    pub title: String,
+    pub said: Option<jiff::civil::Date>,
+    /// The day brain first saw the note, which is not the day it was written.
+    pub first_seen: String,
 }
 
 /// A kept note whose review has come.

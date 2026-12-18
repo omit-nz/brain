@@ -247,7 +247,7 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
 }
 
 #[test]
-fn the_server_lists_the_twenty_one_tools() {
+fn the_server_lists_the_twenty_two_tools() {
     let h = indexed(&[]);
     let mut m = Mcp::start(&h);
     let r = m.request("tools/list", json!({}));
@@ -263,6 +263,7 @@ fn the_server_lists_the_twenty_one_tools() {
             "correct",
             "due",
             "hours",
+            "list_notes",
             "report_miss",
             "report_slip",
             "room_join",
@@ -296,6 +297,7 @@ fn the_server_lists_the_twenty_one_tools() {
         read_only(tools),
         [
             "due",
+            "list_notes",
             "room_list",
             "search_company",
             "search_my_brain",
@@ -2124,6 +2126,9 @@ fn no_tool_can_flood_a_session() {
         // Only the long paths answer this one.
         ("search_my_brain", json!({"query": "numbat", "limit": 20})),
         ("due", json!({"within_days": 365})),
+        ("list_notes", json!({"limit": 1_000_000})),
+        ("list_notes", json!({"folder": huge})),
+        ("list_notes", json!({"month": huge})),
         ("room_list", json!({})),
         ("setup", json!({})),
         ("room_new", json!({})),
@@ -2215,13 +2220,14 @@ const NOT_SET_UP: &str = "brain is not set up yet. /brain:setup or `brain setup`
 const SET_UP: &str = "brain is set up. To change a choice, run `brain setup --guided`.";
 
 /// A call of each tool, with `word` wherever the tool takes words.
-fn each_tool(word: &str) -> [(&'static str, Value); 17] {
+fn each_tool(word: &str) -> [(&'static str, Value); 18] {
     [
         ("search_my_brain", json!({"query": word})),
         ("search_company", json!({"query": word})),
         ("capture", json!({"text": word})),
         ("correct", json!({"target": "a.md", "correction": word})),
         ("due", json!({})),
+        ("list_notes", json!({})),
         ("room_post", json!({"room": word, "text": word})),
         ("room_new", json!({"room": word})),
         ("room_list", json!({})),

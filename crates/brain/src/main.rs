@@ -23,6 +23,7 @@ mod mcp;
 mod meetings;
 mod memory_trim;
 mod misses;
+mod notes;
 mod offer;
 mod open;
 mod people;
