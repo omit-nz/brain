@@ -4,9 +4,9 @@ Status: designed, not built. 18 December 2026. Written against `origin/main` at 
 
 ## Open questions
 
-The maintainer's calls, recommendation first; the spec is written as if each is taken.
+The maintainer's calls, recommendation first; the spec is written as if each is taken. Each answer from the walk of 18 December is recorded on its question.
 
-1. **Keys in the data protection keychain, with a provisioning profile.** `Brain.app` carries a Developer ID profile and `keychain-access-groups`, so the screen store's key and end-to-end sync's device key are readable by brain alone, after first unlock, never in iCloud. Costs one App ID and one profile in the developer portal. Alternative: the login keychain, no profile, no accessibility class.
+1. **Keys in the data protection keychain, with a provisioning profile.** `Brain.app` carries a Developer ID profile and `keychain-access-groups`, so the screen store's key and end-to-end sync's device key are readable by brain alone, after first unlock, never in iCloud. Costs one App ID and one profile in the developer portal. Alternative: the login keychain, no profile, no accessibility class. **Walked 18 Dec: taken.**
 2. **The indicator is a helper process.** `brain-tray`, a second binary in the release, shows the tray; the daemon captures only while it holds its lock. The `brain` binary stays free of GUI libraries, which matters on headless Linux. Alternative: the menu bar spec's Swift app on macOS and nothing elsewhere.
 3. **Windows and Linux start at login too.** A per-user Task Scheduler task on Windows and a `systemd --user` unit plus an XDG autostart entry for the tray on Linux, as launchd does on macOS. Without them a person on those OSes runs `brain daemon` by hand, which is a command.
 4. **Wayland waits.** On a Wayland session capture stays off and `brain status` says so, until a Wayland desktop is in the real-screen check; X11 sessions, including XWayland apps on an X11 desktop, are covered. No CI runner or cloud session has a Wayland desktop to check against. Alternative: build the AT-SPI probe for Wayland now and check it on a desktop the maintainer runs.
