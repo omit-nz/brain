@@ -1,4 +1,5 @@
 mod ipc;
+mod screen_probe;
 
 use std::cell::RefCell;
 use std::fs;
