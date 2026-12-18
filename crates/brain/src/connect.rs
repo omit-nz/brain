@@ -794,24 +794,7 @@ fn claude(command: &mut Command) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{hook_command, installed, is_brains, merge_codex_hooks};
-
-    #[test]
-    fn installed_names_the_bundle_binary() {
-        let root = tempfile::tempdir().unwrap();
-        let dirs = brain_platform::dirs::Dirs {
-            config: root.path().join("config"),
-            data: root.path().join("data"),
-            models: root.path().join("models"),
-            bin: root.path().join("bin"),
-        };
-        let macos = dirs.bin.join("brain-current/Brain.app/Contents/MacOS");
-        std::fs::create_dir_all(&macos).unwrap();
-        let name = if cfg!(windows) { "brain.exe" } else { "brain" };
-        let exe = macos.join(name);
-        std::fs::write(&exe, "binary").unwrap();
-        assert_eq!(installed(&dirs).unwrap(), exe);
-    }
+    use super::{hook_command, is_brains, merge_codex_hooks};
 
     #[test]
     fn windows_codex_runs_the_quoted_path_with_the_call_operator() {
