@@ -1,5 +1,6 @@
 tagged! {
-    /// The body of a refusal, so a client can tell them apart.
+    /// The body of a refusal, so a client can tell them apart; a commit's 409 is the exception,
+    /// with `Conflicted`.
     pub enum Code {
         Clock = 0,
         Ticket = 1,

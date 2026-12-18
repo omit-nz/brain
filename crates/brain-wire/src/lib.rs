@@ -1,9 +1,11 @@
 //! What a computer and the team sync relay both check, and neither of them decrypts: entries of a
-//! signed log, signed requests and tickets. It links no cipher, reads no clock and makes no
-//! randomness: callers pass both.
+//! signed log, signed requests, tickets and the bodies they exchange. It links no cipher, reads no
+//! clock and makes no randomness: callers pass both.
 
 #[macro_use]
 mod codec;
+
+mod body;
 mod entry;
 mod id;
 mod refused;
@@ -12,6 +14,12 @@ mod ticket;
 
 use ed25519_dalek::{Signature, VerifyingKey};
 
+pub use body::{
+    AccessState, AccessWrite, Blobs, Challenged, Commit, Conflicted, Cut, Got, JoinChallenge,
+    JoinDone, JoinHold, JoinOpened, JoinRefuse, JoinRequest, JoinReveal, JoinState, JoinWelcome,
+    Joins, KeyAt, Listed, Page, Prove, ReceiptBody, Receipts, RecoveryAct, RecoveryState, Report,
+    ServerMsg, Stored, Want,
+};
 pub use codec::{Reader, Wire};
 pub use entry::{Entry, Head, SUITE};
 pub use id::Id;
