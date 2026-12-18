@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 /// The crates in layer order; each may depend only on crates before it.
 const LAYERS: &[&str] = &[
     "brain-report",
+    "brain-wire",
     "brain-platform",
     "brain-note",
     "brain-index",
