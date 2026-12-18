@@ -88,7 +88,9 @@ impl State {
 
     /// Marks the rows of `files` written in one transaction, and moves the applied cursor to
     /// `cursor` when given: the caller gives none when a file was refused. A file with no row marks
-    /// none of them, and the cursor does not pass a row still unwritten. A pass of control entries
+    /// none of them, and the cursor does not pass a row still unwritten. A cursor above the high
+    /// water refuses the whole call and rolls back the file marks of that call, so the pull that
+    /// read the entries raises the high water before `apply` calls this. A pass of control entries
     /// alone has no file to mark: it moves the cursor with `written(log, &[], Some(seq))`.
     pub fn written(&self, log: Id, files: &[Id], cursor: Option<u64>) -> Result<()> {
         self.write(|tx| {
