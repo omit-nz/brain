@@ -39,7 +39,7 @@ pub struct Page {
     pub notes: Vec<Listed>,
     /// Whether another note that could be named was left out.
     pub more: bool,
-    /// Matches whose files are not on this computer, met before the list was full.
+    /// Matches looked at whose files are not on this computer.
     pub unchecked: usize,
 }
 
@@ -109,6 +109,14 @@ fn seen(on_disk: impl FnOnce() -> bool, read: impl FnOnce() -> Option<String>) -
     }
 }
 
+/// `on_disk`, or in a debug build no for the file a test names as evicted, which no test can
+/// make one on macOS.
+fn here(path: &Path) -> bool {
+    let faked = cfg!(debug_assertions)
+        && std::env::var_os("BRAIN_TEST_EVICTED").is_some_and(|name| path.ends_with(name));
+    !faked && on_disk(path)
+}
+
 /// The first `limit` of `rows` that may be named, whether one more may, and how many on the way
 /// could not be checked. Nothing past that one more is judged.
 fn pick<T>(rows: Vec<T>, limit: usize, mut judge: impl FnMut(&T) -> Seen) -> (Vec<T>, bool, usize) {
@@ -132,7 +140,7 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
     let mut all = index.listed(today)?;
     let judge = |n: &Listed| {
         seen(
-            || on_disk(&vault.root.join(&n.path)),
+            || here(&vault.root.join(&n.path)),
             || vault.read(Path::new(&n.path)).ok(),
         )
     };

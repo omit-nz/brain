@@ -918,6 +918,24 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    /// Windows lets a program mark a file offline, as a sync service does; macOS keeps
+    /// `SF_DATALESS` to itself.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_marked_offline_is_not_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("note.md");
+        fs::write(&file, "x").unwrap();
+        assert!(on_disk(&file));
+        let set = std::process::Command::new("attrib")
+            .arg("+O")
+            .arg(&file)
+            .status()
+            .unwrap();
+        assert!(set.success());
+        assert!(!on_disk(&file));
+    }
+
     #[test]
     fn entries_but_files_keeps_folders_and_every_link() {
         let root = tempfile::tempdir().unwrap();
