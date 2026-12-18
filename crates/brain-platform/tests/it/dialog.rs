@@ -1,6 +1,4 @@
-#[cfg(not(target_os = "macos"))]
-use brain_platform::dialog::ask;
-use brain_platform::dialog::{Ask, can_ask, osascript_args, osascript_command, supported};
+use brain_platform::dialog::{Ask, ask, can_ask, osascript_args, osascript_command, supported};
 
 #[test]
 fn the_script_does_not_depend_on_the_text() {
@@ -67,6 +65,46 @@ fn the_words_read_from_the_file_arrive_as_they_were_written() {
         String::from_utf8_lossy(&out.stdout).trim_end_matches('\n'),
         "4|two\nlines \"quoted\" \u{e9}|last"
     );
+}
+
+/// The recovery kit and a code are never written to a file or put in an argument, and the file
+/// builder is all `ask` has, so `ask` takes neither of them: they go to a window that reads them on
+/// standard input (`osascript_window`).
+#[test]
+fn a_window_of_words_is_refused_not_given_a_file() {
+    let show = Ask::Show {
+        title: "Your kit",
+        text: "WORDS TO COPY DOWN",
+        done: "Done",
+    };
+    let take = Ask::Type {
+        title: "Your code",
+        text: "type it",
+        ok: "Continue",
+    };
+    for window in [&show, &take] {
+        let err = ask(window).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+        let err = osascript_command(window).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+    }
+}
+
+/// A stand-in program is given the window's words as arguments, so a window of words is refused
+/// before it can reach one. The variable is set for this test's process alone: nextest runs each
+/// test in its own.
+#[cfg(debug_assertions)]
+#[test]
+fn a_window_of_words_is_refused_before_a_stand_in_gets_its_arguments() {
+    // SAFETY: nothing else in this process reads or writes the environment.
+    unsafe { std::env::set_var("BRAIN_TEST_DIALOG", "/usr/bin/true") };
+    let err = ask(&Ask::Show {
+        title: "Your kit",
+        text: "WORDS TO COPY DOWN",
+        done: "Done",
+    })
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
 }
 
 #[test]
@@ -160,7 +198,7 @@ mod frozen {
     use std::io;
 
     use brain_platform::dialog::{
-        Ask, Window, powershell_window, terminal_prompt, typed, zenity_window,
+        Ask, Window, osascript_window, powershell_window, terminal_prompt, typed, zenity_window,
     };
     use zeroize::Zeroizing;
 
@@ -180,6 +218,7 @@ mod frozen {
         };
         let _: fn(&Ask<'_>) -> Typed = typed;
         let _: fn(&Ask<'_>) -> Typed = terminal_prompt;
+        let _: fn(&Ask<'_>) -> Window = osascript_window;
         let _: fn(&Ask<'_>) -> Window = powershell_window;
         let _: fn(&Ask<'_>) -> Window = zenity_window;
     }

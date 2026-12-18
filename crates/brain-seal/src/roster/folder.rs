@@ -2,7 +2,7 @@
 //! entry, in log order.
 
 use crate::roster::{Listing, Member, Team};
-use crate::{Clear, Position, Refused, SignedChanges, SignedOp};
+use crate::{Clear, Id, Position, Refused, SignedChanges, SignedOp};
 
 /// What a folder log's first entry is judged against.
 pub enum Anchor<'a> {
@@ -51,6 +51,11 @@ impl Folder {
     }
 
     pub fn epoch(&self) -> u32 {
+        todo!("Task 3")
+    }
+
+    /// The id of the folder's log, which its `Create` entry sits in.
+    pub fn log(&self) -> Id {
         todo!("Task 3")
     }
 

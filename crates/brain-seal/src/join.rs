@@ -3,8 +3,8 @@
 //! to the joiner, and the proof of a good `done`. The relay sees none of their contents.
 
 use crate::codec::{Canonical, Reader, Writer};
-use crate::codes::JoinCode;
-use crate::{Device, Id, IdentityKey, IdentityPublic, IdentitySignature, Result, verify_identity};
+use crate::codes::{JoinCode, Number};
+use crate::{Id, IdentityKey, IdentityPublic, IdentitySignature, Result, verify_identity};
 
 /// The domain of an inviter's challenge.
 pub const CHALLENGE: &[u8] = b"brain challenge v1";
@@ -17,30 +17,28 @@ pub const DONE: &[u8] = b"brain done v1";
 
 /// The approver's answer to a request: the inviter's public key, which the joiner checks against
 /// the invite, the approver's number and the inviter's signature. It travels sealed to the
-/// joiner's ephemeral key.
+/// joiner's ephemeral key. Its fields and their widths are Task 10's, so none is public yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Challenge {
-    pub inviter: IdentityPublic,
-    pub nonce: [u8; 16],
-    pub signature: IdentitySignature,
+    _layout: (),
 }
 
 /// What a joiner reveals once the challenge verifies: the `Device` it will be listed as, the name
-/// the person went by before, if any, and its number, which the commitment covers.
+/// the person went by before, if any, and its number, which the commitment covers. Its fields are
+/// Task 10's, so none is public yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reveal {
-    pub device: Device,
-    pub old_name: Option<String>,
-    pub nonce: [u8; 16],
+    _layout: (),
 }
 
-/// Where the team log stands when the inviter has added the joiner: its head, the SHA-256 of the
-/// joiner's identity and the request number, so an earlier welcome cannot be replayed. A partner's
-/// welcome has its folder's head.
+/// Where the team log stands when the inviter has added the joiner: its head, the joiner's identity
+/// (`IdentityPublic::hash`) and the request number beside it, so an earlier welcome cannot be
+/// replayed. A partner's welcome has its folder's head.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Welcome {
     pub team_seq: u64,
     pub team_hash: [u8; 32],
+    /// `IdentityPublic::hash` of the joiner's identity, which does not cover the request number.
     pub joiner: [u8; 32],
     pub request: u64,
 }
@@ -102,10 +100,10 @@ pub fn done_proof(
     key: &IdentityKey,
     org: Id,
     request: u64,
-    nonce: &[u8; 16],
+    number: &Number,
     finish: &JoinCode,
 ) -> IdentitySignature {
-    let _ = (key, org, request, nonce, finish);
+    let _ = (key, org, request, number, finish);
     todo!("Task 10")
 }
 
@@ -114,10 +112,10 @@ pub fn verify_done(
     joiner: &IdentityPublic,
     org: Id,
     request: u64,
-    nonce: &[u8; 16],
+    number: &Number,
     finish: &JoinCode,
     proof: &IdentitySignature,
 ) -> Result<()> {
-    let _ = (joiner, org, request, nonce, finish, proof);
+    let _ = (joiner, org, request, number, finish, proof);
     todo!("Task 10")
 }

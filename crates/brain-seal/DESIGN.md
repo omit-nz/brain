@@ -84,7 +84,9 @@ string and one message, and it holds only if both verify:
 
 An `IdentitySignature` is the suite byte (1), the 64 byte Ed25519 signature and the 3309 byte
 ML-DSA signature: 3374 bytes. An `IdentityPublic` is the 32 byte Ed25519 key and the 1952 byte
-ML-DSA key: 1984 bytes. Ed25519 is verified strictly, so a key of small order signs nothing. A
+ML-DSA key: 1984 bytes, and the hash of an identity, `IdentityPublic::hash`, is the SHA-256 of those
+1984 bytes alone (the vector `identity.encoded.sha256`, built by `vector-tools/gen_signed_vectors.py`
+with OpenSSL's keys). Ed25519 is verified strictly, so a key of small order signs nothing. A
 suite byte other than 1 is refused when a signature is read and when it is checked.
 
 ML-DSA-65 needs a deep stack. Measured on a thread of a set size on macOS, aarch64, the least that
@@ -230,7 +232,8 @@ Member        device (16) | computer (string) | identity (1984) | wrap (1216) | 
 Held          0 Read | 1 Write | 2 Admin | 3 Recover | 4 Removed until_seq (u64)
 ```
 
-The vectors are built by a separate program (Python), from the layouts above. The fixtures are
+The vectors are built by a separate program (Python, `vector-tools/gen_op_vectors.py`, run as
+`python3 -I gen_op_vectors.py`), from the layouts above. The fixtures are
 patterns: an id, a key or a hash is one byte repeated. A `Device` has id `51`, name `laptop`,
 identity `52` repeated 32 times and then `53` repeated 1952 times, wrap `54` and access `55`; the
 recovery `Device` of the genesis is `56`, `recovery`, `57` then `58`, `59`, `5a`. A `Member` has
@@ -238,6 +241,15 @@ device `61`, name `desk`, identity `62` then `63`, wrap `64`, access `65`, right
 and `not_after` 1000. The person is `71`, named `Ada`. `op.team` is a `Propose` of `SetRole` to
 owner and `RemoveDevice` of `51`; `op.genesis` has the recovery device and then the first;
 `op.folder` is a `Create` of `notes` with one member.
+
+An operation of every other tag pins it, so a tag that moves fails a test. `op.change` is a
+`Change` of an `AddDevice` of `Bo` for person `71` with the `laptop` device, and `op.recovery` a
+`Change` of a `ReplaceRecovery` of the recovery device. `op.role.member` is a `Change` of a
+`SetRole` of `71` to member. `op.approve` approves hashes of `81` and `82`, `op.withdraw` withdraws
+one of `83`, `op.epoch.team` and `op.epoch.folder` start epoch 7, and `op.confirm` confirms device
+`51`. `op.grant.read`, `.write`, `.admin` and `.recover` each grant the `Member` above with that
+right and no `not_after`, and `op.revoke` revokes device `61`. `Held::Removed` is in `op.folder`.
+The long ones are given as a length and a SHA-256, because their tag is deep inside them.
 
 ```text
 op.team = 0002000000020271717171717171717171717171717171000151515151515151515151515151515151
@@ -247,6 +259,25 @@ op.genesis.sha256 = d05b46e39b4c02a07541b6b615606b053d2e625b79828a72a8846e047116
 op.folder.length = 0cd9
 op.folder.start = 0100000000056e6f7465730000000161616161616161616161616161616161000000046465736b62626262626262626262626262626262626262626262626262
 op.folder.sha256 = 24145c40dccaa09bddfca5fa334fcd8ad0283ad4de86dcd70b1afb1e3910b84b
+op.change.length = 0cd3
+op.change.sha256 = cc97ec479316000a20cb893085219a503e723c9d41d00386f10c4bfd685e544e
+op.recovery.length = 0cbf
+op.recovery.sha256 = 7d26fa2720b26f45b60bbfa896c6b806f6007810cda8b254495e22c30290e238
+op.role.member = 0001027171717171717171717171717171717101
+op.approve = 00030000000281818181818181818181818181818181818181818181818181818181818181818282828282828282828282828282828282828282828282828282828282828282
+op.withdraw = 0004000000018383838383838383838383838383838383838383838383838383838383838383
+op.epoch.team = 000500000007
+op.confirm = 000651515151515151515151515151515151
+op.grant.read.length = 0cbc
+op.grant.read.sha256 = 0cdf916249bff7bc4f955eb55f4b954940414dd19caf0663e7b625d32e2df6a9
+op.grant.write.length = 0cbc
+op.grant.write.sha256 = 519b92121fcfed99c7a0d6d70ed5269602a645fe5ccf04fccb9ae9a8cc3602f5
+op.grant.admin.length = 0cbc
+op.grant.admin.sha256 = a5980c849f3f53c43c83b0d78ad94d549f778088848260a9afc81c7e7271a5b0
+op.grant.recover.length = 0cbc
+op.grant.recover.sha256 = 6e3bdd321bbd723fd25bca9d9bc9299ec22d69fc574ab3101d7d40ab03ef2a3a
+op.revoke = 010261616161616161616161616161616161
+op.epoch.folder = 010300000007
 ```
 
 ## Payloads and changes
@@ -278,7 +309,9 @@ cannot be moved to another place and the wraps cannot be swapped:
 
 Nothing signs a `Payload`: the signature is inside its sealed part, so it has no domain.
 
-The vectors are built by the same separate program. `Position` is org `22`, log `33`, seq 5, prev
+The vectors are built by a separate program (Python, `vector-tools/gen_payload_vectors.py`, run as
+`python3 -I gen_payload_vectors.py`; it needs OpenSSL 4.1 or later and checks each signature with
+OpenSSL before it prints it). `Position` is org `22`, log `33`, seq 5, prev
 `44`, epoch 7. The clear part holds the wraps `91` (8 bytes) and `92` (4 bytes) and the back link
 `93` (6 bytes). The payload's sealed part is `a1` repeated 10 times. A fake signature is the suite
 byte 1, `81` 64 times and `82` 3309 times, for the encodings that are only read: `signed_op.fake`
@@ -368,8 +401,9 @@ challenge and the proof cover, and how, is not written here yet.
 ### The welcome
 
 The welcome says where the team log stands when the inviter has added the joiner, and for whom: the
-SHA-256 of the joiner's identity and the request number, so a welcome cannot be replayed to another
-joiner or for another request. It is written as above, and the inviter signs its encoding under
+SHA-256 of the joiner's identity (`IdentityPublic::hash`: the 1984 bytes of its encoding, with
+no request number or length in front) and the request number beside it, so a welcome cannot be
+replayed to another joiner or for another request. It is written as above, and the inviter signs its encoding under
 `brain welcome v1`. The signed welcome is the welcome and then the signature. Sealing it to the
 joiner is not written here yet.
 

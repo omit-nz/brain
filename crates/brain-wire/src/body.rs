@@ -2,10 +2,7 @@
 
 use ed25519_dalek::{Signer, SigningKey};
 
-use crate::{Entry, Head, Id, Reader, Refused, Right, Wire};
-
-/// The most a removed computer's receipt may be.
-const RECEIPT_MAX: usize = 8192;
+use crate::{Entry, Head, Id, MOST_RECEIPT_BYTES, Reader, Refused, Right, Wire};
 
 const SOCKET_DOMAIN: &[u8] = b"brain socket v1";
 
@@ -191,7 +188,7 @@ record! {
     }
 }
 
-/// A removed computer's sealed receipt, at most 8192 bytes.
+/// A removed computer's sealed receipt, at most `MOST_RECEIPT_BYTES`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceiptBody {
     pub sealed: Vec<u8>,
@@ -204,7 +201,7 @@ impl Wire for ReceiptBody {
 
     fn take(r: &mut Reader<'_>) -> Result<ReceiptBody, Refused> {
         let n = u32::take(r)? as usize;
-        if n > RECEIPT_MAX {
+        if n > MOST_RECEIPT_BYTES {
             return Err(Refused::TooLarge);
         }
         let sealed = u8::take_items(r, n)?;

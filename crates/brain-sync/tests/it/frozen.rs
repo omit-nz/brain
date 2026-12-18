@@ -24,6 +24,20 @@ fn a_log_is_pulled_and_pushed_through_a_transport() {
     let _: fn(&State, &dyn Transport, &Access, Id, &Keys, &[Local]) -> Pushed = push;
 }
 
+/// The way a sync fails, by an exhaustive match on the real enum: an eighth variant does not
+/// compile here until it is placed, and a caller that handles seven learns of it then.
+fn place(error: SyncError) -> usize {
+    match error {
+        SyncError::Conflict => 0,
+        SyncError::Offline => 1,
+        SyncError::ClockWrong => 2,
+        SyncError::TicketExpired => 3,
+        SyncError::Forked => 4,
+        SyncError::Removed => 5,
+        SyncError::Refused(_) => 6,
+    }
+}
+
 #[test]
 fn every_way_a_sync_can_fail_is_one_of_seven() {
     let all = [
@@ -35,7 +49,7 @@ fn every_way_a_sync_can_fail_is_one_of_seven() {
         SyncError::Removed,
         SyncError::Refused(413),
     ];
-    assert_eq!(all.len(), 7);
+    assert_eq!(all.map(place), [0, 1, 2, 3, 4, 5, 6]);
 }
 
 #[test]

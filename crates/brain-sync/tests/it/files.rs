@@ -135,16 +135,56 @@ fn forgetting_a_file_and_clearing_its_merge_base_are_different() {
     assert_eq!(state.file(LOG, FILE_2).unwrap(), None);
 }
 
+fn holds(file: &Path, text: &[u8]) -> bool {
+    std::fs::read(file)
+        .unwrap_or_default()
+        .windows(text.len())
+        .any(|w| w == text)
+}
+
 #[test]
-fn a_cleared_merge_base_leaves_the_wal_too() {
+fn a_cleared_merge_base_leaves_no_text_in_the_file_or_the_wal() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    let mut row = intent(FILE, "a.md", 3);
+    row.body = Some(b"PLAINTEXT-MARKER-OF-A-NOTE".to_vec());
+    state.intend(LOG, &[row]).unwrap();
+    let (db, wal) = (dir.path().join("sync.db"), dir.path().join("sync.db-wal"));
+    assert!(
+        holds(&wal, b"PLAINTEXT-MARKER-OF-A-NOTE"),
+        "the marker is written"
+    );
+    state.clear_merge_base(LOG, FILE).unwrap();
+    state.forget_wal().unwrap();
+    assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+    assert!(!holds(&db, b"PLAINTEXT-MARKER-OF-A-NOTE"));
+    assert!(!holds(&wal, b"PLAINTEXT-MARKER-OF-A-NOTE"));
+}
+
+#[test]
+fn forgetting_a_log_drops_its_file_rows_and_no_other_logs() {
     let dir = tempfile::tempdir().unwrap();
     let state = open(dir.path());
     state.intend(LOG, &[intent(FILE, "a.md", 3)]).unwrap();
-    state.clear_merge_base(LOG, FILE).unwrap();
-    let wal = dir.path().join("sync.db-wal");
-    assert!(std::fs::metadata(&wal).unwrap().len() > 0);
-    state.forget_wal().unwrap();
-    assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+    state.intend(OTHER, &[intent(FILE, "a.md", 3)]).unwrap();
+    state.forget_log(LOG).unwrap();
+    assert!(state.files(LOG).unwrap().is_empty());
+    assert_eq!(state.files(OTHER).unwrap().len(), 1);
+}
+
+#[test]
+fn the_cursor_waits_for_the_file_and_a_pass_of_control_entries_moves_it_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    // Control entries only: no file, so the cursor moves by `written` with none.
+    state.written(LOG, &[], Some(2)).unwrap();
+    assert_eq!(state.cursor(LOG).unwrap(), 2);
+    state.intend(LOG, &[intent(FILE, "a.md", 3)]).unwrap();
+    assert!(state.set_cursor(LOG, 3).is_err());
+    assert!(state.written(LOG, &[], Some(4)).is_err());
+    assert_eq!(state.cursor(LOG).unwrap(), 2);
+    state.written(LOG, &[FILE], Some(3)).unwrap();
+    assert_eq!(state.cursor(LOG).unwrap(), 3);
 }
 
 #[test]
@@ -194,7 +234,21 @@ fn a_mark_is_gone_once_the_pass_that_pushed_it_forgets_it() {
     let state = open(dir.path());
     state.record_agent_write("n/a.md", [1; 32]).unwrap();
     state.record_agent_write("n/b.md", [1; 32]).unwrap();
-    state.forget_agent_write("n/a.md").unwrap();
+    state.forget_agent_write("n/a.md", [1; 32]).unwrap();
     assert!(!state.is_agent_write("n/a.md", [1; 32]).unwrap());
     assert!(state.is_agent_write("n/b.md", [1; 32]).unwrap());
+}
+
+/// The hook marks a second write of a path while the pass that pushed the first is still going;
+/// that pass forgets the version it pushed, and the second write is still an agent's.
+#[test]
+fn a_pass_forgets_the_version_it_pushed_and_not_a_later_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    state.record_agent_write("n/a.md", [1; 32]).unwrap();
+    state.record_agent_write("n/a.md", [2; 32]).unwrap();
+    state.forget_agent_write("n/a.md", [1; 32]).unwrap();
+    assert!(state.is_agent_write("n/a.md", [2; 32]).unwrap());
+    state.forget_agent_write("n/a.md", [2; 32]).unwrap();
+    assert!(!state.is_agent_write("n/a.md", [2; 32]).unwrap());
 }

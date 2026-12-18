@@ -13,7 +13,8 @@ use crate::state::State;
 
 /// Records that the wipe has started, then for each folder deletes each received file that still
 /// matches, writes counts to `sync-wipe.log` (no names), drops the rows, merge bases and mapping,
-/// and for a whole computer forgets the seed last. A folder that is away is waited for.
+/// and leaves the seed, which the caller forgets last (`Keys::forget`, on the `Secrets` it holds)
+/// once this has returned for a whole computer. A folder that is away is waited for.
 pub fn wipe(state: &State, vault: &Vault, folders: &[(Id, PathBuf)], keys: &Keys) -> Result<()> {
     let _ = (state, vault, folders, keys);
     todo!("Task 14")

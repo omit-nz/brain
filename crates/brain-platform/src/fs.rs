@@ -1,6 +1,8 @@
 //! Every file write and move brain makes, and who a file is. Nothing here deletes a note: taking
 //! one away is a move into the archive, so nothing is lost without its owner saying so. `remove`
-//! is for brain's own files: leftovers and old copies of its stores.
+//! is for brain's own files: leftovers and old copies of its stores. The one exception is
+//! `remove_unchanged`: after a verified removal from a team, it deletes a copy of a teammate's note
+//! that sync received, and only while the file still holds the bytes sync wrote.
 
 use std::fmt;
 use std::fs;

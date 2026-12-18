@@ -5,17 +5,27 @@ pub mod cut;
 pub mod entries;
 pub mod removed;
 
-use brain_wire::{Request, Response};
+use brain_wire::{Id, Request, Response};
 
 use crate::route::Route;
 use crate::sql::{Result, Sql};
 
-/// A blob to put in R2 under `key`, which must hold exactly the bytes whose SHA-256 is `sha256`.
+/// A blob to put in R2 under `key()`, which must hold exactly the bytes whose SHA-256 is `sha256`.
+/// The hash is spelled once: the key is made from it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blob {
-    pub key: String,
+    pub org: Id,
     pub sha256: [u8; 32],
     pub bytes: Vec<u8>,
+}
+
+impl Blob {
+    /// `o/{org}/b/{sha256}`, both in lowercase hex, so one organisation's blobs can be counted and
+    /// deleted by their prefix.
+    pub fn key(&self) -> String {
+        let hash: String = self.sha256.iter().map(|b| format!("{b:02x}")).collect();
+        format!("o/{}/b/{hash}", self.org.hex())
+    }
 }
 
 /// What the shell does next with a request the library has judged.
