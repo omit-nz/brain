@@ -3,14 +3,18 @@
 //! It holds no HTTP client and reads no clock: `brain` provides both.
 
 pub mod folder;
+pub mod join;
 pub mod keys;
 pub mod log;
 pub mod merge;
+pub mod recovery;
+pub mod remove;
 pub mod state;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod transport;
 mod waiter;
+pub mod wipe;
 
 pub use keys::{Access, Keys, Secrets, SystemSecrets};
 pub use log::{Applied, Local, Pulled, SkipReason, Skipped, SyncError, pull, push};
