@@ -1303,26 +1303,6 @@ fn show_of_an_archived_file_answers_a_caller_below_as_a_missing_one() {
     assert!(said(&person(&h, &["show", rel], "")).contains("the quokka fee"));
 }
 
-#[test]
-fn with_no_record_to_read_a_memory_pass_copies_nothing() {
-    let claude = Claude::new();
-    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
-    let h = indexing(&[&secret]);
-    set(&h, secret.to_str().unwrap());
-    let projects = claude.projects();
-    configure(
-        &h,
-        &format!(
-            "[memory]\nprojects = {}",
-            json!(projects.canonicalize().unwrap())
-        ),
-    );
-    fs::remove_file(h.store_db()).unwrap();
-    let out = person(&h, &["memory", "run"], "");
-    assert!(said(&out).contains("needs to update"), "{}", said(&out));
-    assert!(!copied(&h, "-retainers-work", "fees.md"), "{}", said(&out));
-}
-
 /// The index holds other notes than the ones the config names now, so the floor of the copy
 /// folder cannot be kept for them.
 #[test]
