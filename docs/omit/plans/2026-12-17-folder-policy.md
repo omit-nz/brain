@@ -235,6 +235,8 @@ Migration numbers below are the next free `NNNN` on the executing branch, named 
 - [ ] In `docs/visibility.md` say that a floor put on a memory index reaches the copies already made at the next memory pass, which with no daemon running is the next `brain memory run`.
 - [ ] **Step 2:** `bash scripts/semver.sh pr "<title>" origin/main`; bump to the minor it asks for; `cargo update -w --offline` if the lock needs it.
 - [ ] **Before the gate opens, an older brain and `[floors]`:** a released brain that saves `config.toml` drops the `[floors]` table, so `clients` and `hours` open again for every caller. Recorded on 18 Dec 2026 against the v0.11.1 and v0.12.0 release binaries: `brain usage off` in a scratch home left no `floors` line. While the gate is closed nothing reads the table. The release that opens it has to leave no older daemon running, or keep these two floors in a file no older brain writes.
+- [ ] **Before the gate opens, a floored inbox and `add` or `capture`:** a name a note already holds there is saved as `<slug>-1.md`, so a caller below the floor learns from its own reply that a title it guessed exists, against "no title" (spec line 17). No path, text or count goes with it. Read from the code on 18 Dec 2026, not run.
+- [ ] **Before the gate opens, `brain daemon` run by hand:** with no daemon running, a tool's shell that starts one reads its log: what each pass counted, the unread asks count and a file a pass failed on, by name. launchd runs it with no terminal and no caller, so the two cannot be told apart by either.
 - [ ] **Step 3: Commit** `docs: say who may read a folder, and bump the version`.
 
 ### Task 12: Whole-branch check and the PR
