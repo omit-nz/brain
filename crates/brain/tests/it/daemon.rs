@@ -983,7 +983,17 @@ fn updating_daemon(
     releases: &std::path::Path,
     hex: &str,
 ) -> Reaped {
-    let child = crate::confined(exe, h.user.path())
+    Reaped(updating(h, exe, releases, hex).spawn().unwrap())
+}
+
+fn updating(
+    h: &Home,
+    exe: &std::path::Path,
+    releases: &std::path::Path,
+    hex: &str,
+) -> std::process::Command {
+    let mut daemon = crate::confined(exe, h.user.path());
+    daemon
         .args(["daemon", "--from-dir", releases.to_str().unwrap()])
         .env("BRAIN_HOME", h.home.path())
         .env("BRAIN_TEST_RELEASE_KEY", hex)
@@ -995,10 +1005,8 @@ fn updating_daemon(
         .env("LL_ORT_DIR", ort_dir(h))
         .env_remove("ORT_DYLIB_PATH")
         .env_remove("LL_MODELS_DIR")
-        .stderr(std::fs::File::create(h.home.path().join("daemon.err")).unwrap())
-        .spawn()
-        .unwrap();
-    Reaped(child)
+        .stderr(std::fs::File::create(h.home.path().join("daemon.err")).unwrap());
+    daemon
 }
 
 /// A test that panics drops its daemon without reaching its own kill.
@@ -1147,32 +1155,94 @@ fn a_fold_that_fails_is_retried_without_exiting() {
     );
 }
 
+/// Holds the daemon's next start at the gate, and lets the one held there go.
+fn next_start(h: &Home) {
+    let gate = start_gate(h);
+    let waiting = gate.with_extension("waiting");
+    fs::remove_file(&waiting).ok();
+    fs::write(&gate, "").unwrap();
+    until("the held start", || waiting.exists(), String::new);
+}
+
+fn said(h: &Home) -> String {
+    fs::read_to_string(h.home.path().join("daemon.err")).unwrap()
+}
+
 #[test]
-fn a_failing_fold_is_said_once_and_asks_for_updates_once_a_day() {
+fn a_failing_fold_is_said_once_and_a_failed_check_is_made_again_once_the_start_goes_through() {
     let (h, exe) = installed_home();
     let obstacle = block_the_fold(&h);
     let (dir, hex) = releases(8);
     let d = updating_daemon(&h, &exe, dir.path(), &hex);
     stderr_with(&h, "update failed");
-    // Each hold is one more start, so by the fourth three have failed since the update was asked.
-    let gate = start_gate(&h);
-    let waiting = gate.with_extension("waiting");
+    // Each hold is one more start, so by the fourth three have failed since the check.
     for _ in 0..4 {
-        fs::remove_file(&waiting).ok();
-        fs::write(&gate, "").unwrap();
-        until("the held start", || waiting.exists(), String::new);
+        next_start(&h);
     }
-    let err = fs::read_to_string(h.home.path().join("daemon.err")).unwrap();
+    let err = said(&h);
     assert_eq!(err.matches(NOT_STARTED).count(), 1, "{err}");
+    assert_eq!(err.matches("update failed").count(), 1, "{err}");
 
-    // The start that goes through asks nothing again the same day.
+    // The check that failed used up no day, and the one made after this start does.
     fs::remove_file(obstacle).unwrap();
-    fs::remove_file(&waiting).unwrap();
+    fs::remove_file(start_gate(&h).with_extension("waiting")).unwrap();
     stderr_with(&h, "pass 1:");
     wake_pass(&h, 2);
-    let err = fs::read_to_string(h.home.path().join("daemon.err")).unwrap();
+    let err = said(&h);
     drop(d);
-    assert_eq!(err.matches("update failed").count(), 1, "{err}");
+    assert_eq!(err.matches("update failed").count(), 2, "{err}");
+}
+
+/// A daemon started at login before the network is up has nothing else to do but ask again.
+#[cfg(unix)]
+#[test]
+fn a_check_that_failed_is_made_again_within_the_hour_while_the_start_fails() {
+    let (h, exe) = installed_home();
+    block_the_fold(&h);
+    let (dir, hex) = releases(7);
+    let published = h.user.path().join("published");
+    let d = Reaped(
+        updating(&h, &exe, &published, &hex)
+            .env("BRAIN_TEST_CHECK_RETRY_MS", "200")
+            .spawn()
+            .unwrap(),
+    );
+    stderr_with(&h, "update failed");
+    fs::rename(dir.path(), &published).unwrap();
+    assert_runs_9_9_9(&h, d, &published);
+}
+
+#[test]
+fn a_check_that_answered_waits_the_day_while_the_start_fails() {
+    let (h, exe) = installed_home();
+    let obstacle = block_the_fold(&h);
+    let published = tempfile::tempdir().unwrap();
+    let publish = |version| {
+        super::update::archive(published.path(), version, &[super::update::key(7)]);
+    };
+    publish(env!("CARGO_PKG_VERSION"));
+    let (_, hex) = releases(7);
+    let mut d = Reaped(
+        updating(&h, &exe, published.path(), &hex)
+            .env("BRAIN_TEST_CHECK_RETRY_MS", "200")
+            .spawn()
+            .unwrap(),
+    );
+    next_start(&h);
+    next_start(&h);
+    publish("9.9.9");
+    // Longer than a failed check waits.
+    std::thread::sleep(Duration::from_millis(500));
+    next_start(&h);
+    next_start(&h);
+    fs::remove_file(obstacle).unwrap();
+    fs::remove_file(start_gate(&h).with_extension("waiting")).unwrap();
+    stderr_with(&h, "pass 1:");
+    wake_pass(&h, 2);
+    let alive = d.try_wait().unwrap().is_none();
+    let err = said(&h);
+    assert!(alive, "{err}");
+    assert!(!err.contains("Downloading"), "{err}");
 }
 
 /// A start may copy every record file, so one that fails is not tried again at once.

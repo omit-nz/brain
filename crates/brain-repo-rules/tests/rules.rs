@@ -928,6 +928,20 @@ fn the_signer_a_person_sees_is_named() {
     assert_eq!(missing, Vec::<&str>::new());
 }
 
+#[test]
+fn the_release_doc_says_what_still_ends_the_daemon() {
+    let release = fs::read_to_string(root().join("docs/release.md")).unwrap();
+    let (_, rest) = release
+        .split_once("\n## How the daemon updates itself\n")
+        .unwrap();
+    let updates = rest
+        .split_once("\n## ")
+        .map_or(rest, |(section, _)| section);
+    for said in ["a link it cannot follow", "hourly while a check fails"] {
+        assert!(updates.contains(said), "docs/release.md must say: {said}");
+    }
+}
+
 /// The README is read as what brain does. What is not built is named only under its own heading,
 /// until the part that builds it moves it out.
 #[test]
