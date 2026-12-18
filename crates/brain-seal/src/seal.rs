@@ -32,7 +32,8 @@ impl FileCtx {
     }
 }
 
-/// What one seal is under, derived from the epoch key, the seal's random bytes and its place.
+/// What one seal is under, derived from the epoch key, the seal's random bytes and its place. The
+/// HKDF info is the label, the suite byte and the place.
 struct Derived {
     key: Zeroizing<[u8; 32]>,
     nonce: [u8; 24],
@@ -43,9 +44,9 @@ fn derive(epoch: &EpochKey, salt: &[u8], label: &[u8], place: &[u8]) -> Derived 
     let hkdf = Hkdf::<Sha256>::new(Some(salt), &epoch.0);
     let mut out = Zeroizing::new([0u8; 56]);
     let mut commitment = [0u8; 32];
-    hkdf.expand_multi_info(&[label, place], &mut *out)
+    hkdf.expand_multi_info(&[label, &[SUITE], place], &mut *out)
         .expect("56 bytes is a valid length");
-    hkdf.expand_multi_info(&[COMMIT, label, place], &mut commitment)
+    hkdf.expand_multi_info(&[COMMIT, label, &[SUITE], place], &mut commitment)
         .expect("32 bytes is a valid length");
     let (key, nonce) = out.split_at(32);
     Derived {
@@ -62,11 +63,11 @@ pub fn aead_seal(key: &[u8; 32], nonce: &[u8; 24], aad: &[u8], plain: &[u8]) -> 
         .expect("sealing cannot fail")
 }
 
-/// The suite, the random bytes and the commitment, then the ciphertext. All three and the place
-/// are associated data.
+/// The suite, the random bytes and the commitment, then the ciphertext. The suite, the random bytes
+/// and the place are associated data; the commitment is checked before anything is decrypted.
 fn seal(derived: &Derived, nonce: &[u8; 24], random: &[u8], place: &[u8], plain: &[u8]) -> Vec<u8> {
+    let aad = [&[SUITE][..], random, place].concat();
     let mut out = [&[SUITE][..], random, &derived.commitment].concat();
-    let aad = [&out[..], place].concat();
     out.extend(aead_seal(&derived.key, nonce, &aad, plain));
     out
 }
@@ -75,7 +76,6 @@ fn seal(derived: &Derived, nonce: &[u8; 24], random: &[u8], place: &[u8], plain:
 struct Sealed<'a, const N: usize> {
     random: &'a [u8; N],
     commitment: &'a [u8; 32],
-    front: &'a [u8],
     ciphertext: &'a [u8],
 }
 
@@ -90,7 +90,6 @@ impl<'a, const N: usize> Sealed<'a, N> {
         Ok(Sealed {
             random,
             commitment,
-            front: &sealed[..sealed.len() - ciphertext.len()],
             ciphertext,
         })
     }
@@ -100,7 +99,7 @@ impl<'a, const N: usize> Sealed<'a, N> {
         if !bool::from(derived.commitment.ct_eq(self.commitment)) {
             return Err(Error::Commitment);
         }
-        let aad = [self.front, place].concat();
+        let aad = [&[SUITE][..], self.random, place].concat();
         let sealed = Payload {
             msg: self.ciphertext,
             aad: &aad,

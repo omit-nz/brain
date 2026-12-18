@@ -22,15 +22,16 @@ A file blob is:
 suite (1 byte, value 1) | file nonce (32) | commitment (32) | ciphertext | tag (16)
 ```
 
-The AEAD is XChaCha20-Poly1305 over the padded note. Its associated data is the suite byte, the
-file nonce, the commitment and then the place: the organisation, the log, the epoch (u32) and the
-file id, 52 bytes. The place is not stored in the blob.
+The AEAD is XChaCha20-Poly1305 over the padded note. The place is the organisation, the log, the
+epoch (u32) and the file id, 52 bytes, and is not stored in the blob. The associated data is the
+suite byte, the file nonce and then the place. The commitment is not in it: it is checked before
+anything is decrypted.
 
 Both derivations are HKDF-SHA256 with the epoch key as input and the file nonce as salt:
 
-- `info = "brain/v1/file" | place`: the first 32 bytes are the AEAD key and the next 24 its
-  nonce.
-- `info = "brain/v1/commit" | "brain/v1/file" | place`: the 32 byte commitment.
+- `info = "brain/v1/file" | suite byte | place`: the first 32 bytes are the AEAD key and the next
+  24 its nonce, 56 bytes in all.
+- `info = "brain/v1/commit" | "brain/v1/file" | suite byte | place`: the 32 byte commitment.
 
 So a stored blob is its padded length and 81 bytes.
 
@@ -63,7 +64,7 @@ SHA-256 of all of it.
 
 ```text
 file.length = 1051
-file.start = 0155555555555555555555555555555555555555555555555555555555555555554a5c332edb2303c426e3111f485b206978a771d4819c1e1c335610d3f9eb3dad
-file.tag = 2eb8e6d81e5b920312aa45323486c31e
-file.sha256 = 302f754a4f08f14ea4bdd89854f6cc683c29c9f30e3cf54919a81ae96095ecbe
+file.start = 0155555555555555555555555555555555555555555555555555555555555555555f5ac78e9f1a7013395be0d4307a8589515897f8bfe9e8ca30456941b69f7f6d
+file.tag = 3876be5431d0d593d61382aac5a52fa6
+file.sha256 = 9bc2a11e5abcbc81b646413dcacb9cf44073fa0df66b91be0f9686a0aa3409de
 ```
