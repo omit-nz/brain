@@ -365,7 +365,7 @@ fn fold(
 }
 
 /// Every name a release before `brain.db` kept a database under.
-const NAMES: [&str; 6] = [
+pub(crate) const NAMES: [&str; 6] = [
     files::STORE,
     files::HOURS,
     files::TRANSCRIPTS,
@@ -993,17 +993,17 @@ pub(crate) fn damaged(data: &Path, path: &Path) -> anyhow::Result<bool> {
     if !path.is_file() {
         return Ok(false);
     }
-    let whole = || {
-        let said = db::integrity_check(path).map(|said| said == "ok");
-        unless_faulted(said.map_err(Into::into))
-    };
     let mended = || -> anyhow::Result<bool> {
-        Ok(whole()?
-            || !copies::unreadable(path)
-                && unless_faulted(rebuild(data, path).map(|()| true))?
-                && whole()?)
+        Ok(faultless(path)? || !copies::unreadable(path) && unless_faulted(rebuild(data, path))?)
     };
     Ok(!mended().with_context(|| format!("checking {}", path.display()))?)
+}
+
+/// Whether SQLite faults nothing of the database at `path`, by a row of its check or by failing
+/// it.
+fn faultless(path: &Path) -> anyhow::Result<bool> {
+    let said = db::integrity_check(path).map(|said| said == "ok");
+    unless_faulted(said.map_err(Into::into))
 }
 
 /// `done`, or `false` when it failed by what SQLite says of the file.
@@ -1034,28 +1034,45 @@ pub(crate) fn of_the_file(e: &rusqlite::Error) -> bool {
     )
 }
 
-/// Rebuilds every index of the database at `path`, once a copy of it as it was is in the archive.
-/// A rebuild that fails changed nothing, and leaves no copy.
-fn rebuild(data: &Path, path: &Path) -> anyhow::Result<()> {
+/// Rebuilds every index of the database at `path`, and says whether SQLite then faults none of
+/// it. A copy of it as it was is in the archive first, and stays only if the rebuild mended it.
+fn rebuild(data: &Path, path: &Path) -> anyhow::Result<bool> {
     let archive = data.join(files::LEGACY_ARCHIVE);
     create_dir_private(&archive)?;
-    let name = path.file_name().context("a database path has a name")?;
-    let name = name.to_string_lossy();
-    let reindex = || db::open_copy(path).and_then(|c| c.execute_batch("REINDEX"));
+    // A daily copy goes by its folder too, which says whose record it is.
+    let name = path
+        .strip_prefix(data)
+        .context("a database of the data folder")?
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(".");
+    let reindex = || -> rusqlite::Result<()> {
+        db::open_copy(path)?.execute_batch("REINDEX")?;
+        // A test faults or holds the file here, between the rebuild and its check.
+        wait_at_gate("BRAIN_TEST_REBUILT_GATE");
+        Ok(())
+    };
     // The old index is made again from the notes and holds their text: no copy of it stays.
     if name == files::INDEX_2 {
-        return Ok(reindex()?);
+        reindex()?;
+        return faultless(path);
     }
     let kept = (1..)
         .map(|n| archive.join(format!("{name}{}{n}", files::BEFORE_REBUILD)))
         .find(|kept| !kept.exists())
         .context("a free number")?;
     db::copy_pages(path, &kept)?;
-    let rebuilt = reindex();
-    if rebuilt.is_err() {
+    if let Err(e) = reindex() {
+        db::clear(&kept)?;
+        return Err(e.into());
+    }
+    // A check that cannot finish leaves the copy: the file is rebuilt either way.
+    let mended = faultless(path)?;
+    if !mended {
         db::clear(&kept)?;
     }
-    Ok(rebuilt?)
+    Ok(mended)
 }
 
 /// Leaves the notice of each file the archive holds as it was before a rebuild; one already

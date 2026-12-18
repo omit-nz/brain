@@ -83,6 +83,12 @@ pub fn ready_with(
         tighten_private_file(&at(name))
             .with_context(|| format!("making {} owner-only", at(name).display()))?;
     }
+    // SQLite makes a log in its file's mode, so a look at a read-only file of an earlier release
+    // would leave one no later start could write. Best effort: a link is left to the open that
+    // refuses it.
+    for name in fold::NAMES {
+        let _ = tighten_private_file(&at(name));
+    }
     // U0. A store cut to nothing holds nothing, so it is lost and U1 restores it.
     if fs::metadata(at(files::BRAIN)).is_ok_and(|m| m.len() == 0) {
         db::clear(&at(files::BRAIN))?;
@@ -212,10 +218,18 @@ fn restore_legacy(data: &Path, record: &fold::Legacy<'_>, now: Timestamp) -> any
     let marked = |said: &[u8]| write_atomic(data, Path::new(&mark), said, Privacy::Private);
     if path.try_exists()? {
         let found = fs::metadata(&path)?;
+        // A release's store runs in WAL, so what it wrote last may be in its log alone.
+        let mut log = path.clone().into_os_string();
+        log.push("-wal");
+        let logged = fs::metadata(log).ok().filter(|m| m.len() > 0);
+        let written = found
+            .modified()
+            .ok()
+            .max(logged.and_then(|m| m.modified().ok()));
         // A set aside cut short can leave a file that reads, without its log: it is done again.
         // One written after the mark is not what was being set aside.
         let cut = fs::metadata(data.join(&mark))
-            .is_ok_and(|m| m.len() == 0 && m.modified().ok() >= found.modified().ok());
+            .is_ok_and(|m| m.len() == 0 && m.modified().ok() >= written);
         if !cut && found.len() > 0 && !fold::damaged(data, &path)? {
             return Ok(());
         }
