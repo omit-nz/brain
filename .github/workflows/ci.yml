@@ -61,6 +61,10 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo nextest run --workspace --locked
+      # Team sync is off by default until its review is recorded, so the feature is its own lint and
+      # test, and the default build above is the one that ships.
+      - run: cargo clippy --workspace --all-targets --locked --features team-sync -- -D warnings
+      - run: cargo nextest run -p brain --locked --features team-sync
       # The dropped-asks proof needs the brain nextest just built, so it runs here, not in scripts.
       - if: matrix.os != 'windows-2025'
         run: python3 -I scripts/slips-replay.test.py target/debug/brain
