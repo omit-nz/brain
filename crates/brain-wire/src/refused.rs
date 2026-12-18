@@ -23,7 +23,7 @@ pub enum Refused {
     BadSignature,
     #[error("the request was seen before")]
     Replayed,
-    #[error("the ticket is not one the relay signed")]
+    #[error("the ticket is not one the account service signed")]
     BadTicket,
     #[error("the ticket has expired")]
     TicketExpired,
