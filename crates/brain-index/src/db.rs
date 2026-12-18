@@ -494,6 +494,13 @@ pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Folds the log into the file behind `conn` and empties it; false when another connection kept
+/// it, and with it the pages of what was deleted. Nothing happens in rollback mode.
+pub(crate) fn clear_log(conn: &Connection) -> rusqlite::Result<bool> {
+    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    Ok(busy == 0)
+}
+
 /// Switching to WAL takes an exclusive lock, and SQLite answers a second connection switching at
 /// the same moment with SQLITE_BUSY at once rather than waiting. WAL is kept in the file, so that
 /// connection only has to try again until the first has switched it.

@@ -20,6 +20,7 @@ use rusqlite::{
 use uuid::Uuid;
 
 pub use crate::db::Newer;
+use crate::db::clear_log;
 use crate::reindex::abort_at;
 use crate::rerank::{Reranker, best_first};
 use crate::search::passage;
@@ -1695,12 +1696,6 @@ fn remove(conn: &Connection, prefix: &str, ids: &[i64]) -> rusqlite::Result<usiz
         st.execute([id])?;
     }
     Ok(ids.len())
-}
-
-/// Folds the log into the store and empties it; false when another connection kept it.
-fn clear_log(conn: &Connection) -> anyhow::Result<bool> {
-    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-    Ok(busy == 0)
 }
 
 #[cfg(test)]

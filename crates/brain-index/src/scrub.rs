@@ -6,9 +6,8 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use brain_platform::fs::is_folder;
-use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
@@ -189,8 +188,8 @@ pub fn in_every_target(
             }
             Err(e) => {
                 failed.get_or_insert(e.context(format!("scrubbing {}", path.display())));
-                "which something else holds or brain may not change. It may still hold what you \
-                 have asked to have removed."
+                "which brain could not change. It may still hold what you have asked to have \
+                 removed."
             }
         };
         let shown = path.strip_prefix(data).unwrap_or(&path);
@@ -209,6 +208,11 @@ pub fn in_every_target(
         None => Ok(outcome),
     }
 }
+
+/// A change to a WAL store lands in its log, and the old page stays in the file until the log is
+/// written back. An earlier run may have committed and got no further, so every target is
+/// checkpointed, changed or not.
+const LOG_KEPT: &str = "another connection keeps its log, so what was taken out may still be in it";
 
 /// The rows `work` changed in the target at `path`, and whether it reached every row there may
 /// be: not where SQLite cannot read the file, or still faults it with its indexes rebuilt.
@@ -239,14 +243,14 @@ fn scrub(
 /// `work` on the file behind `conn` once its indexes are rebuilt, and whether SQLite then faults
 /// none of it: what a rebuild does not mend may keep a row from the delete too. `None` when it
 /// cannot be rebuilt or read. It is one transaction on the file itself, kept only when there was
-/// something to take out. No rebuilt copy takes the file's place: Windows replaces no file that
-/// another holds open, and elsewhere the holder would go on with one that is gone.
+/// something to take out. One brain may not write fails here even with nothing to take out: with
+/// no rebuild, nothing says an index of it does not hide a row. No rebuilt copy takes the file's
+/// place: Windows replaces no file that another holds open, and elsewhere the holder would go on
+/// with one that is gone.
 fn change_rebuilt(
     conn: &Connection,
     work: &mut impl FnMut(&Connection) -> rusqlite::Result<usize>,
 ) -> anyhow::Result<Option<(usize, bool)>> {
-    // A close writes the log into the file; one with nothing to take out stays as it was found.
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     let rebuilt = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
         .and_then(|tx| tx.execute_batch("REINDEX").map(|()| tx));
     let tx = match rebuilt {
@@ -261,8 +265,10 @@ fn change_rebuilt(
     let whole = unless_faulted(check.map(|said| said == "ok").map_err(Into::into))?;
     if changed > 0 {
         tx.commit()?;
-        db::forget_wal(conn, "main")?;
+    } else {
+        tx.rollback()?;
     }
+    ensure!(db::clear_log(conn)?, LOG_KEPT);
     Ok(Some((changed, whole)))
 }
 
@@ -271,19 +277,16 @@ fn change(
     conn: &Connection,
     work: &mut impl FnMut(&Connection) -> rusqlite::Result<usize>,
 ) -> anyhow::Result<Option<usize>> {
-    // A change to a WAL store lands in its log until a checkpoint writes it back over the old
-    // page, so the words leave the file only then; SQLite does nothing here in rollback mode.
-    let changed = work(conn).and_then(|n| {
-        if n > 0 {
-            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-        }
-        Ok(n)
-    });
-    readable(changed)
+    let done = work(conn).and_then(|n| Ok((n, db::clear_log(conn)?)));
+    let Some((changed, cleared)) = readable(done)? else {
+        return Ok(None);
+    };
+    ensure!(cleared, LOG_KEPT);
+    Ok(Some(changed))
 }
 
 /// `done`, or `None` when SQLite cannot read what was asked of the file.
-fn readable(done: rusqlite::Result<usize>) -> anyhow::Result<Option<usize>> {
+fn readable<T>(done: rusqlite::Result<T>) -> anyhow::Result<Option<T>> {
     match done {
         Err(e)
             if matches!(

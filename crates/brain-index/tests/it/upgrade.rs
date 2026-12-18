@@ -2717,6 +2717,15 @@ fn kept_word(f: &Fixture) -> PathBuf {
     kept
 }
 
+/// An archived store, which is changed as it is, holding one confirmed word under an index.
+fn archived_word(f: &Fixture) -> PathBuf {
+    let archive = data_file(f, files::LEGACY_ARCHIVE);
+    fs::create_dir_all(&archive).unwrap();
+    let kept = archive.join(files::STORE);
+    word_under_an_index(&kept);
+    kept
+}
+
 /// `brain.db` as a start set it aside, holding one confirmed word under an index.
 fn set_aside_word(f: &Fixture) -> PathBuf {
     let aside = data_file(f, &format!("{}.unreadable-1700000000", files::BRAIN));
@@ -2950,8 +2959,65 @@ fn a_forget_fails_on_a_file_another_is_writing() {
             warnings.len() == 1 && warnings[0].contains(&name),
             "{done:?}"
         );
+        assert!(
+            warnings[0].contains("which brain could not change"),
+            "{done:?}"
+        );
         assert!(done.is_err(), "{done:?}");
     }
+}
+
+/// A reader of an earlier state keeps a removal in the log, and the page it took out in the file.
+/// The row is gone at the first try, so the next finds nothing to take and must not say done.
+fn a_reader_keeps_the_words(kept: fn(&Fixture) -> PathBuf) {
+    let f = Fixture::new();
+    let path = kept(&f);
+    Connection::open(&path)
+        .unwrap()
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .unwrap();
+    let holds = |file: &Path| {
+        let bytes = fs::read(file).unwrap_or_default();
+        bytes.windows(6).any(|w| w == b"quokka")
+    };
+    assert!(holds(&path));
+    let reader = Connection::open(&path).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let count = "SELECT count(*) FROM confirmed_words";
+    assert_eq!(one::<i64>(&reader, count, []), 1);
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+
+    for attempt in ["first", "again"] {
+        let done = forget_one(&f);
+
+        let warnings = brain_index::scrub::warnings(&done);
+        assert!(
+            warnings.len() == 1 && warnings[0].contains(&name),
+            "{attempt}: {done:?}"
+        );
+        assert!(done.is_err(), "{attempt}: {done:?}");
+        assert!(holds(&path), "{attempt}");
+    }
+    drop(reader);
+
+    forget_one(&f).unwrap();
+
+    assert!(!holds(&path) && !holds(&with_end(&path, "-wal")));
+}
+
+#[test]
+fn a_forget_fails_while_a_reader_keeps_the_words_in_a_copy_from_before_a_rebuild() {
+    a_reader_keeps_the_words(kept_word);
+}
+
+#[test]
+fn a_forget_fails_while_a_reader_keeps_the_words_in_a_set_aside_file() {
+    a_reader_keeps_the_words(set_aside_word);
+}
+
+#[test]
+fn a_forget_fails_while_a_reader_keeps_the_words_in_an_archived_store() {
+    a_reader_keeps_the_words(archived_word);
 }
 
 /// Two forgets may run at once: one that finds the file being written waits its turn.
@@ -2975,25 +3041,20 @@ fn a_forget_waits_for_a_file_another_is_writing_briefly() {
     }
 }
 
-/// A file with nothing to take out is not rebuilt: it and its log stay as they were found.
+/// A file with nothing to take out is not rebuilt: a rebuild would rewrite its broken index.
 #[test]
 fn a_forget_leaves_a_file_with_nothing_to_take_as_it_was() {
     for damaged in [kept_word, set_aside_word] {
         let f = Fixture::new();
         let path = damaged(&f);
-        let log = with_end(&path, "-wal");
-        let found = (fs::read(&path).unwrap(), fs::read(&log).unwrap());
-        assert!(!found.1.is_empty());
+        out_of_step(&path, "confirmed_words", "confirmed_words_by_note");
+        let found = fs::read(&path).unwrap();
         let other = uuid::Uuid::now_v7();
 
         let done = brain_index::scrub::confirmed_words(f.data.path(), &[other]).unwrap();
 
         assert_eq!(done, brain_index::scrub::ScrubOutcome::default());
-        assert!(
-            (fs::read(&path).unwrap(), fs::read(&log).unwrap()) == found,
-            "{}",
-            path.display()
-        );
+        assert!(fs::read(&path).unwrap() == found, "{}", path.display());
     }
 }
 
