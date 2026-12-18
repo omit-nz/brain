@@ -64,6 +64,17 @@ fn digest(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// What `command` prints for the person at a terminal, who reads everything.
+fn at_terminal(mut command: std::process::Command) -> String {
+    let out = command.env("BRAIN_TEST_TERMINAL", "1").output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
 /// The binary under test.
 pub(crate) fn built() -> PathBuf {
     PathBuf::from(assert_cmd::cargo::cargo_bin!("brain"))

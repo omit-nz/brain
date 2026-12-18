@@ -1,8 +1,10 @@
+use brain_index::Asker;
 use brain_index::activity::{
-    Activity, BRAIN_ACTIVITY_MIGRATIONS, LEGACY_ACTIVITY_MIGRATIONS, NewSlip, Reported,
+    Activity, BRAIN_ACTIVITY_MIGRATIONS, LEGACY_ACTIVITY_MIGRATIONS, NewSlip, Reported, readable,
 };
 use brain_index::db::{self, Durability};
 use brain_index::files;
+use brain_note::floor::{Caller, Tier};
 use brain_report::{Door, Event};
 use jiff::Timestamp;
 use jiff::civil::date;
@@ -82,10 +84,22 @@ fn a_gap_is_logged_and_filled_once() {
     let (_dir, a) = store();
     let t1: jiff::Timestamp = "2026-11-25T01:00:00Z".parse().unwrap();
     let t2: jiff::Timestamp = "2026-11-25T02:00:00Z".parse().unwrap();
-    a.log_gap(t1, Door::Cli, "who signs the lease", Some("clients"))
-        .unwrap();
-    a.log_gap(t2, Door::ClaudeCode, "what is the wifi password", None)
-        .unwrap();
+    a.log_gap(
+        t1,
+        Door::Cli,
+        "who signs the lease",
+        Some("clients"),
+        &Asker::Person,
+    )
+    .unwrap();
+    a.log_gap(
+        t2,
+        Door::ClaudeCode,
+        "what is the wifi password",
+        None,
+        &Asker::Person,
+    )
+    .unwrap();
     let open = a.open_gaps(10).unwrap();
     assert_eq!(open.len(), 2);
     assert_eq!(open[0].query, "what is the wifi password", "newest first");
@@ -95,7 +109,7 @@ fn a_gap_is_logged_and_filled_once() {
     a.fill_gap(open[1].id, t2).unwrap();
     let still = a.open_gaps(10).unwrap();
     assert_eq!(still.len(), 1);
-    assert_eq!(a.filled_since(t1).unwrap(), 1);
+    assert_eq!(a.filled_since(t1, &Asker::Person).unwrap(), 1);
 }
 
 #[test]
@@ -118,7 +132,7 @@ fn a_withdrawn_gap_is_neither_open_nor_filled_and_keeps_its_id() {
     let day: jiff::civil::Date = "2026-12-05".parse().unwrap();
     let door = brain_report::Door::Cli;
     let logged = |a: &Activity, query| {
-        let (id, _) = a.log_gap(at, door, query, None).unwrap();
+        let (id, _) = a.log_gap(at, door, query, None, &Asker::Person).unwrap();
         a.count(day, brain_report::Event::GapLogged, Some(door))
             .unwrap();
         id
@@ -127,7 +141,11 @@ fn a_withdrawn_gap_is_neither_open_nor_filled_and_keeps_its_id() {
     a.withdraw_gap(first, day, door).unwrap();
     assert!(a.open_gaps(10).unwrap().is_empty());
     assert!(a.day(day).unwrap().is_empty());
-    assert_eq!(a.filled_since(jiff::Timestamp::UNIX_EPOCH).unwrap(), 0);
+    assert_eq!(
+        a.filled_since(jiff::Timestamp::UNIX_EPOCH, &Asker::Person)
+            .unwrap(),
+        0
+    );
     let second = logged(&a, "second");
     assert_ne!(first, second);
     // A recheck that read the first before it was taken back fills nothing.
@@ -135,7 +153,11 @@ fn a_withdrawn_gap_is_neither_open_nor_filled_and_keeps_its_id() {
     // A filled gap was a miss: it and its count stay.
     assert!(a.fill_gap(second, at).unwrap());
     a.withdraw_gap(second, day, door).unwrap();
-    assert_eq!(a.filled_since(jiff::Timestamp::UNIX_EPOCH).unwrap(), 1);
+    assert_eq!(
+        a.filled_since(jiff::Timestamp::UNIX_EPOCH, &Asker::Person)
+            .unwrap(),
+        1
+    );
     assert_eq!(a.day(day).unwrap().len(), 1);
 }
 
@@ -144,11 +166,17 @@ fn a_question_has_one_open_gap_whichever_door_asks() {
     let (_dir, a) = store();
     let at: jiff::Timestamp = "2026-12-07T01:00:00Z".parse().unwrap();
     let first = a
-        .log_gap(at, Door::Cli, "who signs the lease", None)
+        .log_gap(at, Door::Cli, "who signs the lease", None, &Asker::Person)
         .unwrap();
     assert!(first.1);
     let again = a
-        .log_gap(at, Door::ClaudeCode, " Who signs the lease ", None)
+        .log_gap(
+            at,
+            Door::ClaudeCode,
+            " Who signs the lease ",
+            None,
+            &Asker::Person,
+        )
         .unwrap();
     assert_eq!(again, (first.0, false));
     assert_eq!(a.open_gaps(10).unwrap().len(), 1);
@@ -156,21 +184,33 @@ fn a_question_has_one_open_gap_whichever_door_asks() {
     // newest gaps only, and a question still being asked must stay among them.
     let later: jiff::Timestamp = "2026-12-07T02:00:00Z".parse().unwrap();
     let latest: jiff::Timestamp = "2026-12-07T03:00:00Z".parse().unwrap();
-    a.log_gap(later, Door::Cli, "what is the wifi password", None)
-        .unwrap();
-    a.log_gap(latest, Door::ClaudeCode, "WHO SIGNS THE LEASE", None)
-        .unwrap();
+    a.log_gap(
+        later,
+        Door::Cli,
+        "what is the wifi password",
+        None,
+        &Asker::Person,
+    )
+    .unwrap();
+    a.log_gap(
+        latest,
+        Door::ClaudeCode,
+        "WHO SIGNS THE LEASE",
+        None,
+        &Asker::Person,
+    )
+    .unwrap();
     let newest = a.open_gaps(1).unwrap().remove(0);
     assert_eq!((newest.id, newest.at), (first.0, latest));
     assert_eq!(newest.query, "who signs the lease");
     // A door whose clock is behind never moves it back.
-    a.log_gap(at, Door::Cli, "who signs the lease", None)
+    a.log_gap(at, Door::Cli, "who signs the lease", None, &Asker::Person)
         .unwrap();
     assert_eq!(a.open_gaps(1).unwrap()[0].at, latest);
     // Once it is filled, the same question unanswered is a new gap.
     assert!(a.fill_gap(first.0, at).unwrap());
     let after = a
-        .log_gap(at, Door::Cli, "who signs the lease", None)
+        .log_gap(at, Door::Cli, "who signs the lease", None, &Asker::Person)
         .unwrap();
     assert!(after.1 && after.0 != first.0);
 }
@@ -191,7 +231,7 @@ fn a_gap_closed_while_it_is_asked_again_is_open_or_new() {
         }
     });
     for _ in 0..300 {
-        a.log_gap(at, Door::Cli, "who signs the lease", None)
+        a.log_gap(at, Door::Cli, "who signs the lease", None, &Asker::Person)
             .unwrap();
     }
     closer.join().unwrap();
@@ -286,10 +326,15 @@ fn a_reported_miss_is_kept_and_listed_newest_first() {
     let first: jiff::Timestamp = "2026-12-07T01:00:00Z".parse().unwrap();
     let later: jiff::Timestamp = "2026-12-07T02:00:00Z".parse().unwrap();
     let one = a
-        .report_miss(first, Door::Cli, &reported("older", None))
+        .report_miss(first, Door::Cli, &reported("older", None), &Asker::Person)
         .unwrap();
     let two = a
-        .report_miss(later, Door::ClaudeCode, &reported("newer", Some("old.md")))
+        .report_miss(
+            later,
+            Door::ClaudeCode,
+            &reported("newer", Some("old.md")),
+            &Asker::Person,
+        )
         .unwrap();
     drop(a);
     let a = Activity::open(dir.path()).unwrap();
@@ -366,6 +411,7 @@ fn slip<'a>(ask: &'a str, kind: &'a str) -> NewSlip<'a> {
         title: "For ana: a job",
         rel: "rooms/lane-bo/x.md",
         what: None,
+        by: &Asker::Unknown,
     }
 }
 
@@ -397,4 +443,129 @@ fn slips_since_is_set_once() {
     assert_eq!(a.slips_since(first).unwrap(), first);
     let later: Timestamp = "2026-12-07T05:00:00Z".parse().unwrap();
     assert_eq!(a.slips_since(later).unwrap(), first);
+}
+
+fn tool(tier: Tier, provider: &str, person: Option<&str>) -> Asker {
+    Asker::Tool(Caller {
+        tier,
+        provider: provider.into(),
+        person: person.map(Into::into),
+    })
+}
+
+#[test]
+fn a_row_remembers_who_wrote_it() {
+    let (_d, a) = store();
+    let at: Timestamp = "2026-12-07T01:00:00Z".parse().unwrap();
+    let ana = tool(Tier::Commercial, "anthropic", Some("ana"));
+    let askers = [
+        Asker::Person,
+        Asker::Unknown,
+        ana,
+        tool(Tier::Owner, "openai", None),
+    ];
+    for (i, by) in askers.iter().enumerate() {
+        a.log_gap(at, Door::Cli, &format!("question {i}"), None, by)
+            .unwrap();
+        a.report_miss(at, Door::Cli, &reported(&format!("miss {i}"), None), by)
+            .unwrap();
+        let ask = format!("ask-{i}");
+        let mut s = slip(&ask, "reported");
+        s.by = by;
+        a.record_slip(at, &s).unwrap();
+    }
+    let (gaps, misses, slips) = (
+        a.open_gaps(10).unwrap(),
+        a.misses().unwrap(),
+        a.slips().unwrap(),
+    );
+    for (i, by) in askers.iter().enumerate() {
+        let by = Some(by.clone());
+        let gap = gaps.iter().find(|g| g.query == format!("question {i}"));
+        assert_eq!(gap.unwrap().by, by);
+        let miss = misses.iter().find(|m| m.query == format!("miss {i}"));
+        assert_eq!(miss.unwrap().by, by);
+        let slip = slips.iter().find(|s| s.ask == format!("ask-{i}"));
+        assert_eq!(slip.unwrap().by, by);
+    }
+}
+
+#[test]
+fn a_row_is_read_by_the_person_and_by_an_asker_no_stricter_than_the_row() {
+    let consumer = tool(Tier::Consumer, "anthropic", None);
+    let commercial = tool(Tier::Commercial, "anthropic", None);
+    let owner = tool(Tier::Owner, "anthropic", None);
+    // The person reads everything, a row from before askers were recorded included.
+    assert!(readable(None, &Asker::Person));
+    assert!(readable(Some(&commercial), &Asker::Person));
+    // No one else reads that row.
+    for reader in [&Asker::Unknown, &consumer, &commercial, &owner] {
+        assert!(!readable(None, reader));
+    }
+    // The person meets every floor, so no tool of any tier reads their row.
+    assert!(!readable(Some(&Asker::Person), &commercial));
+    assert!(!readable(Some(&Asker::Person), &owner));
+    // Of one provider, by tier, an unknown caller below them all.
+    assert!(readable(Some(&Asker::Unknown), &Asker::Unknown));
+    assert!(readable(Some(&Asker::Unknown), &consumer));
+    assert!(!readable(Some(&consumer), &Asker::Unknown));
+    assert!(readable(Some(&consumer), &commercial));
+    assert!(!readable(Some(&commercial), &consumer));
+    assert!(readable(Some(&commercial), &commercial));
+}
+
+/// A floor names providers and people too, so a row is read only by one that meets every floor
+/// the asker of the row meets.
+#[test]
+fn a_row_is_read_by_no_other_provider_and_by_no_other_person_than_its_askers() {
+    let row = tool(Tier::Commercial, "anthropic", Some("riley"));
+    let cases = [
+        (tool(Tier::Commercial, "anthropic", Some("riley")), true),
+        (tool(Tier::Owner, "anthropic", Some("riley")), true),
+        (tool(Tier::Consumer, "anthropic", Some("riley")), false),
+        (tool(Tier::Commercial, "google", Some("riley")), false),
+        (tool(Tier::Owner, "google", Some("riley")), false),
+        (tool(Tier::Commercial, "anthropic", Some("sam")), false),
+        (tool(Tier::Commercial, "anthropic", None), false),
+    ];
+    for (reader, read) in cases {
+        assert_eq!(readable(Some(&row), &reader), read, "{reader:?}");
+    }
+    // A row whose asker named no person is under no list of people.
+    let anyone = tool(Tier::Commercial, "anthropic", None);
+    let named = tool(Tier::Commercial, "anthropic", Some("sam"));
+    assert!(readable(Some(&anyone), &named));
+}
+
+#[test]
+fn a_row_from_before_askers_were_recorded_has_none() {
+    let dir = made();
+    let c = rusqlite::Connection::open(dir.path().join(files::BRAIN)).unwrap();
+    c.execute(
+        "INSERT INTO gaps(at, door, query) VALUES ('2026-12-01T00:00:00Z', 'cli', 'an old question')",
+        [],
+    )
+    .unwrap();
+    drop(c);
+    let a = Activity::open(dir.path()).unwrap();
+    let old = a.open_gaps(10).unwrap();
+    assert_eq!(old.len(), 1);
+    assert_eq!(old[0].by, None);
+}
+
+#[test]
+fn filled_gaps_are_counted_of_what_the_reader_may_read() {
+    let (_d, a) = store();
+    let at: Timestamp = "2026-12-07T01:00:00Z".parse().unwrap();
+    let consumer = tool(Tier::Consumer, "anthropic", None);
+    let commercial = tool(Tier::Commercial, "anthropic", None);
+    for (query, by) in [("one", &consumer), ("two", &commercial)] {
+        let (id, _) = a.log_gap(at, Door::Cli, query, None, by).unwrap();
+        a.fill_gap(id, at).unwrap();
+    }
+    let filled = |reader: &Asker| a.filled_since(at, reader).unwrap();
+    assert_eq!(filled(&Asker::Person), 2);
+    assert_eq!(filled(&commercial), 2);
+    assert_eq!(filled(&consumer), 1);
+    assert_eq!(filled(&Asker::Unknown), 0);
 }

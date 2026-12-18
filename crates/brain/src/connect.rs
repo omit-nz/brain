@@ -21,6 +21,7 @@ use serde_json::Value;
 
 use crate::callers;
 use crate::config::Config;
+use crate::import::provider::Provider;
 use crate::plugin;
 
 /// What the person said of the seat they are connecting: the tool is a caller of this kind from
@@ -243,7 +244,7 @@ pub fn claude_code(
         let config = callers::claude_folder()?;
         Ok(Tool {
             name: "claude-code",
-            provider: "anthropic",
+            provider: Provider::Claude.caller(),
             sessions: Some(config.join("projects")),
             config: Some(config),
         })
@@ -285,7 +286,7 @@ pub fn codex(
         let home = crate::codex_agents::home()?;
         Ok(Tool {
             name: "codex",
-            provider: "openai",
+            provider: Provider::ChatGpt.caller(),
             sessions: Some(home.join("sessions")),
             config: Some(home),
         })
@@ -689,7 +690,7 @@ pub fn gemini(
     let tool = || {
         Ok(Tool {
             name: "gemini",
-            provider: "google",
+            provider: Provider::Gemini.caller(),
             config: Some(gemini_config()?),
             sessions: None,
         })
@@ -772,7 +773,7 @@ pub fn antigravity(
     let tool = || {
         Ok(Tool {
             name: "antigravity",
-            provider: "google",
+            provider: Provider::Gemini.caller(),
             config: Some(antigravity_config()?),
             sessions: Some(home_folder()?.join(".gemini/antigravity-cli/brain")),
         })

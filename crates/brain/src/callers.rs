@@ -8,53 +8,24 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+pub use brain_index::Asker;
 use brain_index::Index;
 use brain_index::callers::{CallerRow, NewCaller};
 use brain_index::store::{Store, Updating};
 use brain_note::floor::{Caller, Tier, floors_enabled};
 use brain_note::norm::{normalise, within};
-use brain_note::rel_key;
+use brain_note::{Vault, rel_key, under};
 use brain_platform::dirs::Dirs;
 use sha2::{Digest, Sha256};
 
+use crate::config::Config;
 use crate::out::terminal as plain;
 use crate::sessions::DEFAULT_ROOTS;
 
-/// Who is asking, as a door sees it.
-pub enum Asker {
-    /// The person at a terminal, who reads everything.
-    Person,
-    /// A tool the person connected.
-    Tool(Caller),
-    /// No id, a revoked one or one brain never minted: meets only the open floor.
-    Unknown,
-}
-
-impl Asker {
-    pub fn is_person(&self) -> bool {
-        matches!(self, Asker::Person)
-    }
-
-    /// The connected tool asking; none for the person, or for one brain cannot place.
-    pub fn caller(&self) -> Option<&Caller> {
-        match self {
-            Asker::Tool(caller) => Some(caller),
-            _ => None,
-        }
-    }
-
-    /// Has `index` answer as this asker: the one call every door makes before it reads.
-    pub fn apply(&self, index: &Index) -> anyhow::Result<()> {
-        match self {
-            Asker::Person => {
-                index.as_person();
-                Ok(())
-            }
-            Asker::Tool(caller) => index.as_caller(Some(caller)),
-            Asker::Unknown => index.as_caller(None),
-        }
-    }
-}
+/// What brain says where it cannot tell what is floored.
+const UNTOLD: &str = "brain cannot tell yet what is floored in your notes, so it keeps them all \
+                      back from this tool: try again once they are indexed, or run this yourself \
+                      in a terminal";
 
 /// What a hook may quote of the vault: all of it, none of it while brain cannot say what is
 /// floored, or what the index applied to its asker sees.
@@ -76,7 +47,21 @@ impl Sight {
             asker.apply(&index)?;
             Ok(index)
         };
-        open().map_or(Sight::Nothing, |index| Sight::Index(Box::new(index)))
+        let unfloored = || Store::open(data).and_then(|store| store.nothing_floored(vault));
+        match open() {
+            Ok(index) => Sight::Index(Box::new(index)),
+            Err(_) if matches!(unfloored(), Ok(true)) => Sight::All,
+            Err(_) => Sight::Nothing,
+        }
+    }
+
+    /// What to say where there is nothing to show: `none`, unless brain cannot tell what is
+    /// there to show.
+    pub fn none<'a>(&self, none: &'a str) -> &'a str {
+        match self {
+            Sight::Nothing => UNTOLD,
+            _ => none,
+        }
     }
 
     /// Whether the note at `rel` may be quoted.
@@ -88,10 +73,54 @@ impl Sight {
         }
     }
 
+    /// Whether the file at `rel` in `vault`, named by hand, may be read out: seen, and spelled
+    /// as the disk lists it, since a disk may fold more than the floors' comparison does. Nothing
+    /// archived is, since a copy moved there left its folder's floor behind.
+    pub fn shows(&self, vault: &Vault, rel: &Path) -> bool {
+        matches!(self, Sight::All)
+            || (self.sees(rel) && !under(rel, &vault.layout.archive) && listed(&vault.root, rel))
+    }
+
+    /// Whether nothing of the vault is kept from the asker.
+    pub fn everything(&self) -> bool {
+        match self {
+            Sight::All => true,
+            Sight::Nothing => false,
+            Sight::Index(index) => index.hides_nothing(),
+        }
+    }
+
     /// Whether brain can say the note at `rel` is kept from the asker.
     pub fn hides(&self, rel: &Path) -> bool {
         matches!(self, Sight::Index(index) if !index.sees(&rel_key(rel)))
     }
+}
+
+/// The refusal of what reads, writes over or counts the whole vault at once, or points brain at
+/// another, to a caller below any floor of the notes: no floor can be held to a part of it.
+pub fn need_every_floor(dirs: &Dirs, asker: &Asker) -> anyhow::Result<()> {
+    let vault = Config::load(dirs)?.vault;
+    let sight = Sight::of(&dirs.data, asker, &vault);
+    anyhow::ensure!(!matches!(sight, Sight::Nothing), UNTOLD);
+    anyhow::ensure!(
+        sight.everything(),
+        "this reaches all of your notes at once, and some are under a floor this tool does not \
+         meet: run it yourself in a terminal"
+    );
+    Ok(())
+}
+
+/// Whether every part of `rel` is a name its folder lists, byte for byte.
+fn listed(root: &Path, rel: &Path) -> bool {
+    let mut at = root.to_path_buf();
+    // No folder lists `.`, `..` or a root, so a path holding one is not listed.
+    rel.components().all(|part| {
+        let name = part.as_os_str();
+        let held = std::fs::read_dir(&at)
+            .is_ok_and(|mut entries| entries.any(|e| e.is_ok_and(|e| e.file_name() == name)));
+        at.push(name);
+        held
+    })
 }
 
 /// Whether a person is at this process's terminal: stdin and stdout both. A test types into a pipe

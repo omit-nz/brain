@@ -21,6 +21,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 use crate::Index;
+use crate::store::Store;
 
 /// A floor file larger than this is not read: it is owner only.
 const MAX_FILE: u64 = 64 * 1024;
@@ -202,6 +203,23 @@ fn find_floors(root: &Path) -> Found {
     let mut out = Found::default();
     walk(root, "", &mut out);
     out
+}
+
+impl Store {
+    /// Whether nothing can be floored in the vault at `root`, told with no index of it: every
+    /// folder of it is read and holds no floor file, and the store keeps no floor, seen or
+    /// accepted for any vault, and no stamp.
+    pub fn nothing_floored(&self, root: &Path) -> anyhow::Result<bool> {
+        let kept: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM floor_paths)
+                 OR EXISTS (SELECT 1 FROM floor_seen)
+                 OR EXISTS (SELECT 1 FROM stamps)",
+            [],
+            |r| r.get(0),
+        )?;
+        let found = find_floors(root);
+        Ok(!kept && root.is_dir() && found.folders.is_empty() && found.unread.is_empty())
+    }
 }
 
 /// Records `floor` as what the person accepted for the folder `key` of `vault`, in the place of

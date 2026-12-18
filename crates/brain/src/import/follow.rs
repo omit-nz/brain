@@ -81,13 +81,16 @@ pub(super) struct Change {
 }
 
 /// One pass over `followed`. The caller holds the import lock. `index` brings the index up to
-/// date with what was written, and the ledger is settled after it.
+/// date with what was written, and the ledger is settled after it. `dating` is handed the line
+/// that says how many copies are about to be dated, for who may read a count.
+#[allow(clippy::too_many_arguments)]
 pub fn sync(
     dirs: &Dirs,
     vault: &Vault,
     followed: &Path,
     w: &Written<'_>,
     today: Date,
+    dating: impl FnOnce(&str),
     index: impl FnOnce(&Vault) -> anyhow::Result<()>,
 ) -> anyhow::Result<Followed> {
     // A vault that is not there would be made again, empty but for the memories.
@@ -105,7 +108,7 @@ pub fn sync(
     }
     let mut skipped = Vec::new();
     let folders = crate::sessions::left_out(dirs)?;
-    let all = memory::sources(followed, &vault.layout.memory, &folders, &mut skipped)?;
+    let mut all = memory::sources(followed, &vault.layout.memory, &folders, &mut skipped)?;
     let mut ledger = Ledger::load(dirs)?;
     let of = VaultId::of(dirs, vault)?;
     // What is left out, each a project or one memory of it.
@@ -126,6 +129,7 @@ pub fn sync(
     if let Some(why) = refusal.as_ref().filter(|_| left_out.is_empty()) {
         bail!("{why}");
     }
+    all = memory::hold(dirs, vault, followed, all, &mut skipped)?;
     let found: Vec<String> = all.iter().map(|s| s.key.clone()).collect();
     let mut archive = Archive::load(dirs)?;
     let mut out = Followed {
@@ -226,6 +230,7 @@ pub fn sync(
         vault,
         &of,
         today,
+        dating,
         &stamps,
         &mut ledger,
         &mut archive,
@@ -277,6 +282,7 @@ fn date_copies(
     vault: &Vault,
     of: &VaultId,
     today: Date,
+    dating: impl FnOnce(&str),
     stamps: &[Stamp],
     ledger: &mut Ledger,
     archive: &mut Archive,
@@ -326,10 +332,10 @@ fn date_copies(
             1 => "1 copy".to_string(),
             n => format!("{n} copies"),
         };
-        println!(
+        dating(&format!(
             "dating {copies} with their memory's own date; {} lists them",
             crate::out::terminal(&dirs.data.join(&name).display().to_string())
-        );
+        ));
     }
     let done = review::write_over(
         vault,
@@ -502,7 +508,7 @@ fn renamed(
 
 /// The project whose memory folder `link`, a `memory/<project>` the pass did not follow, leads to
 /// among the followed projects.
-fn project_behind(followed: &Path, link: &str) -> Option<String> {
+pub(super) fn project_behind(followed: &Path, link: &str) -> Option<String> {
     let project = link.strip_prefix("memory/")?;
     let (name, rest) = memory::leads_into(followed, &followed.join(project).join("memory"))?;
     rest.as_os_str().is_empty().then_some(name)

@@ -109,6 +109,19 @@ pub(super) fn seat(h: &Home, tier: &str, config: &Path) -> String {
     registered(&stub.path().join("calls"))
 }
 
+/// Pins a consumer seat of `provider` on its own config folder and returns its id.
+pub(super) fn seat_of(h: &Home, provider: &str, config: &Path) -> String {
+    let typed_in = format!("yes {provider}/consumer\n");
+    let (out, stub) = connect_claude(
+        h,
+        config,
+        &["--provider", provider, "--sessions", "none"],
+        &typed_in,
+    );
+    assert!(out.status.success(), "{}", said(&out));
+    registered(&stub.path().join("calls"))
+}
+
 pub(super) fn config_folder(name: &str) -> tempfile::TempDir {
     tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }

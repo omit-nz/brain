@@ -226,6 +226,30 @@ fn file_text(floor: &Floor) -> anyhow::Result<String> {
     Ok(toml::to_string(&table)?)
 }
 
+/// Writes the floor file of the vault folder `rel`, unless it holds one already: a file there is
+/// the person's, whatever it says. What is written is the strictest of `wish` and what was accepted
+/// for the folder, so a deleted file never comes back looser than either. Returns what was written,
+/// which `accept_floor` takes.
+pub fn give(index: &Index, vault: &Vault, rel: &str, wish: Floor) -> anyhow::Result<Option<Floor>> {
+    let file = Path::new(rel).join(FILE);
+    if std::fs::symlink_metadata(vault.root.join(&file)).is_ok() {
+        return Ok(None);
+    }
+    let accepted = index.accepted_floor(rel)?.unwrap_or_default();
+    let floor = Floor {
+        id: Some(uuid::Uuid::now_v7().to_string()),
+        ..floor::strictest(&accepted, &wish)
+    };
+    write_atomic(
+        &vault.root,
+        &file,
+        file_text(&floor)?.as_bytes(),
+        Privacy::Normal,
+    )
+    .with_context(|| format!("writing {}", vault.root.join(&file).display()))?;
+    Ok(Some(floor))
+}
+
 /// The vault, the index that keeps its floors and the memory index folders, all found before
 /// anything is asked or written.
 fn kept(dirs: &Dirs) -> anyhow::Result<(Vault, Index, Vec<PathBuf>)> {

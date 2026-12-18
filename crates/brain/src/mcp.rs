@@ -53,7 +53,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::callers;
+use crate::callers::{self, Sight};
 use crate::calls;
 use crate::capture::{self, Capture};
 use crate::config::Config;
@@ -468,6 +468,11 @@ impl State {
         usage::let_go(&mut self.gaps(), &judged, &kept);
     }
 
+    /// Who this server answers, read afresh at each call, so a revoke holds on the next one.
+    fn asker(&self) -> callers::Asker {
+        callers::resolve(&self.data, self.caller.as_deref(), false)
+    }
+
     /// Whether this server answers Antigravity, whose calls are counted as another tool's.
     fn antigravity(&self) -> bool {
         self.door_name == "antigravity"
@@ -483,7 +488,7 @@ impl State {
         if hooked || self.brief_sent.swap(true, Ordering::Relaxed) {
             return None;
         }
-        let asker = callers::resolve(&self.data, self.caller.as_deref(), false);
+        let asker = self.asker();
         let made = Config::load(&self.dirs).and_then(|config| {
             brief::first_call(
                 &self.data,
@@ -936,7 +941,7 @@ impl Call<'_> {
             None => Index::open(&self.data)?,
         };
         index.check(&vault.root)?;
-        callers::resolve(&self.data, self.caller.as_deref(), false).apply(&index)?;
+        self.asker().apply(&index)?;
         Ok(index)
     }
 
@@ -1012,7 +1017,16 @@ impl Call<'_> {
             )?
         };
         let ms = started.elapsed().as_millis();
-        let gap = usage::searched(&self.activity, &*self.clock, self.door, query, &found, ms);
+        let by = self.asker();
+        let gap = usage::searched(
+            &self.activity,
+            &*self.clock,
+            self.door,
+            query,
+            &found,
+            ms,
+            &by,
+        );
         // A save lands in the inbox, which a shared-only search may never read.
         if let (Scope::Mine, Some(gap)) = (scope, gap) {
             gap.hold(&mut self.gaps());
@@ -1147,17 +1161,13 @@ impl Server {
             if !set_up {
                 return out;
             }
-            let (reply, failed) = match &out {
-                Ok(text) => (text, false),
-                Err(text) => (text, true),
-            };
             state.records.record(
                 &state.dirs.data,
                 state.door.as_str(),
                 tool,
                 args,
-                reply,
-                failed,
+                &out,
+                &state.asker(),
             );
             // After the record, which counts what the tool itself said.
             match state.brief() {
@@ -1171,6 +1181,16 @@ impl Server {
         .await
         .unwrap_or_else(|e| Err(format!("brain failed: {e}")))
     }
+}
+
+/// The name of every tool this server offers.
+#[cfg(test)]
+pub(crate) fn tool_names() -> Vec<String> {
+    Server::tool_router()
+        .list_all()
+        .iter()
+        .map(|t| t.name.to_string())
+        .collect()
 }
 
 #[tool_router]
@@ -1331,7 +1351,8 @@ impl Server {
                 source: &a.source,
                 shown: a.shown.as_deref(),
             };
-            let n = Activity::open(&s.activity)?.report_miss(s.clock.now(), s.door, &r)?;
+            let n =
+                Activity::open(&s.activity)?.report_miss(s.clock.now(), s.door, &r, &s.asker())?;
             let mut said = format!("Recorded as miss {n}; it joins brain's search test set.");
             // The report is kept whatever this finds; a failure here only leaves out the advice.
             let advice = || -> anyhow::Result<(bool, bool)> {
@@ -1429,14 +1450,24 @@ impl Server {
     ) -> Result<String, String> {
         self.blocking("report_slip", a, |s, a| {
             let (vault, _) = s.current()?;
+            let by = s.asker();
             let r = slips::Report {
                 room: &a.room,
                 post: &a.post,
                 owes: &a.owes,
                 what: a.what.as_deref(),
+                by: &by,
             };
+            let sight = Sight::of(&s.data, &by, &vault.root);
             let activity = Activity::open(&s.activity)?;
-            let n = slips::report(&vault, &activity, s.clock.now(), s.door.as_str(), &r)?;
+            let n = slips::report(
+                &vault,
+                &activity,
+                s.clock.now(),
+                s.door.as_str(),
+                &r,
+                &sight,
+            )?;
             Ok(format!("Recorded as unread ask {n}."))
         })
         .await
@@ -1665,8 +1696,9 @@ impl Server {
     async fn share(&self, Parameters(a): Parameters<ShareArgs>) -> Result<String, String> {
         self.blocking("share", a, |s, a| {
             let vault = Vault::open(&Config::load(&s.dirs)?.vault)?;
-            let said = share::last_failure(&s.dirs)?.map(|failed| cut(&failed, ERROR_BYTES) + "\n");
-            let asker = callers::resolve(&s.dirs.data, s.caller.as_deref(), false);
+            let asker = s.asker();
+            let said = share::last_failure(&s.dirs, &asker)?
+                .map(|failed| cut(&failed, ERROR_BYTES) + "\n");
             share::ask(&s.dirs, &vault, &a.folder, s.clock.now(), &asker, || {
                 left_stopped(&s.dirs, NO_WINDOW)
             })?;
@@ -1740,7 +1772,8 @@ impl Server {
     )]
     async fn clients(&self, Parameters(a): Parameters<ClientsArgs>) -> Result<String, String> {
         self.blocking("clients", a, |s, a| {
-            use crate::clients_cmd::Action;
+            use crate::clients_cmd::{Action, CLOSED};
+            Config::admit(&s.dirs, &s.asker(), "clients", CLOSED)?;
             let need = |v: Option<String>, what: &str| {
                 v.with_context(|| format!("{} needs {what}", a.action))
             };
@@ -1787,6 +1820,7 @@ impl Server {
     async fn hours(&self, Parameters(a): Parameters<HoursArgs>) -> Result<String, String> {
         self.blocking("hours", a, |s, a| {
             use crate::hours_cmd;
+            Config::admit(&s.dirs, &s.asker(), "hours", hours_cmd::CLOSED)?;
             let now = s.clock.now();
             let need = |v: &Option<String>, what: &str| {
                 v.clone().with_context(|| format!("move needs {what}"))
