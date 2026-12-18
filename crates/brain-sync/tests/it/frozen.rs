@@ -52,32 +52,20 @@ fn a_pull_says_how_far_it_read_what_it_skipped_and_whether_it_is_held() {
     };
 }
 
-/// The way a sync fails, by an exhaustive match on the real enum: an eighth variant does not
-/// compile here until it is placed, and a caller that handles seven learns of it then.
-fn place(error: SyncError) -> usize {
-    match error {
-        SyncError::Conflict => 0,
-        SyncError::Offline => 1,
-        SyncError::ClockWrong => 2,
-        SyncError::TicketExpired => 3,
-        SyncError::Forked => 4,
-        SyncError::Removed => 5,
-        SyncError::Refused(_) => 6,
-    }
-}
-
+/// A compile check, with nothing to run: an exhaustive match on the real enum, so an eighth
+/// variant does not compile here until it is placed, and a caller that handles seven learns of it
+/// then.
 #[test]
-fn every_way_a_sync_can_fail_is_one_of_seven() {
-    let all = [
-        SyncError::Conflict,
-        SyncError::Offline,
-        SyncError::ClockWrong,
-        SyncError::TicketExpired,
-        SyncError::Forked,
-        SyncError::Removed,
-        SyncError::Refused(413),
-    ];
-    assert_eq!(all.map(place), [0, 1, 2, 3, 4, 5, 6]);
+fn an_eighth_way_for_a_sync_to_fail_does_not_compile_until_it_is_placed() {
+    let _ = |error: SyncError| match error {
+        SyncError::Conflict
+        | SyncError::Offline
+        | SyncError::ClockWrong
+        | SyncError::TicketExpired
+        | SyncError::Forked
+        | SyncError::Removed
+        | SyncError::Refused(_) => (),
+    };
 }
 
 #[test]

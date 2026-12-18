@@ -79,23 +79,21 @@ pub fn can_ask() -> bool {
 
 /// A window of words is not the file builder's: the recovery kit and a code are in no file and no
 /// argument, so `Show` and `Type` go to `osascript_window`, which reads them on standard input.
-fn refuse_words(ask: &Ask<'_>) -> io::Result<()> {
-    match ask {
-        Ask::Confirm { .. } => Ok(()),
-        Ask::Show { .. } | Ask::Type { .. } => Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "a window of words reads them on standard input, never from a file or an argument",
-        )),
-    }
+fn refused() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "a window of words reads them on standard input, never from a file or an argument",
+    )
 }
 
 /// Opens the window and waits for the answer. A debug build with `BRAIN_TEST_DIALOG=<program>`
 /// runs that program with the title, text and label instead. It asks a yes or no only: `Show` and
-/// `Type` are refused (`Unsupported`).
+/// `Type` are refused (`Unsupported`). Task 9b adds the entry point that runs a `Window`, and
+/// rewrites the test that pins this refusal.
 pub fn ask(ask: &Ask<'_>) -> io::Result<Answer> {
-    refuse_words(ask)?;
+    let args = osascript_args(ask).ok_or_else(refused)?;
     if let Some(stub) = stand_in() {
-        return run(&stub, &osascript_args(ask)[2..], true);
+        return run(&stub, &args[2..], true);
     }
     if !supported() {
         return Err(io::Error::new(
@@ -111,8 +109,7 @@ pub fn ask(ask: &Ask<'_>) -> io::Result<Answer> {
 /// What `osascript` is run with for `ask`, and the file its words are in until that is dropped.
 /// `Show` and `Type` are refused: their words are never in a file.
 pub fn osascript_command(ask: &Ask<'_>) -> io::Result<(Vec<String>, tempfile::NamedTempFile)> {
-    refuse_words(ask)?;
-    let args = osascript_args(ask);
+    let args = osascript_args(ask).ok_or_else(refused)?;
     let spaced: Vec<String> = args[2..]
         .iter()
         .map(|word| word.replace(SEPARATOR, " "))
@@ -139,14 +136,15 @@ pub fn osascript_file_args(script: &str, words: &Path) -> Vec<String> {
 }
 
 /// The script for `ask` and the words it takes; a stub in a window's place is given the words.
-pub fn osascript_args(ask: &Ask<'_>) -> Vec<String> {
+/// `None` for `Show` and `Type`, whose words are never in a file or an argument.
+pub fn osascript_args(ask: &Ask<'_>) -> Option<Vec<String>> {
     match ask {
-        Ask::Confirm { title, text, yes } => ["-e", SCRIPT, title, text, yes]
-            .map(str::to_string)
-            .to_vec(),
-        Ask::Show { .. } | Ask::Type { .. } => {
-            unreachable!("a window of words is built by osascript_window, never by this")
-        }
+        Ask::Confirm { title, text, yes } => Some(
+            ["-e", SCRIPT, title, text, yes]
+                .map(str::to_string)
+                .to_vec(),
+        ),
+        Ask::Show { .. } | Ask::Type { .. } => None,
     }
 }
 

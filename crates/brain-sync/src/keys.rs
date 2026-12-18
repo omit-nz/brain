@@ -65,9 +65,16 @@ impl Secrets for SystemSecrets<'_> {
 impl Keys {
     /// The one item kept in the secret store: the seed, the organisation, the genesis hash, the
     /// inviter hash and the machine hash, each its raw bytes, then the relay address after a u32
-    /// big endian length.
-    pub fn encode(&self) -> Zeroizing<Vec<u8>> {
+    /// big endian length. A team with no relay is refused here as `decode` refuses it, so nothing
+    /// is written that cannot be read back.
+    pub fn encode(&self) -> io::Result<Zeroizing<Vec<u8>>> {
         let relay = self.relay.as_bytes();
+        if relay.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a team's keys need a relay",
+            ));
+        }
         let mut out = Zeroizing::new(Vec::with_capacity(ENCODED + relay.len()));
         out.extend_from_slice(&*self.seed.to_bytes());
         out.extend_from_slice(&self.org.0);
@@ -80,7 +87,7 @@ impl Keys {
                 .to_be_bytes(),
         );
         out.extend_from_slice(relay);
-        out
+        Ok(out)
     }
 
     /// The keys these bytes spell, with none left over, or why they are not keys. A team with no
@@ -117,7 +124,8 @@ impl Keys {
     }
 
     /// This computer's id in a team: its computers, and the ones it removed, since a removed
-    /// computer still signs its receipt.
+    /// computer still signs its receipt. Task 3 gives `Team` a body and adds the test that goes red
+    /// when `removed()` is not chained, as only `device_among` has one now.
     pub fn device_in_team(&self, team: &Team) -> Option<brain_seal::Id> {
         let computers = team.computers();
         let removed = team.removed();

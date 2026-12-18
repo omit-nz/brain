@@ -59,8 +59,9 @@ pub fn local_changes(
 
 /// Writes a pull in three steps: `State::intend` records every row, `replace_unchanged_batch`
 /// writes the files, `State::written` marks them and moves the cursor to `pulled.cursor` when none
-/// was refused, so a pull of control entries alone writes no file and still moves it. Returns what
-/// became a conflict copy.
+/// was refused, so a pull of control entries alone writes no file and still moves it. A held pull
+/// has no changes and its `cursor` is the one the log already had, so `apply` writes nothing and
+/// the cursor stays. Returns what became a conflict copy.
 pub fn apply(
     state: &State,
     vault: &Vault,

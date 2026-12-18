@@ -22,6 +22,8 @@ pub trait Pushes: Send + Sync {
     fn next(&self) -> Result<ServerMsg, Offline>;
 
     /// Ends the socket from another thread: a `next` blocked on it, and every `next` after, is
-    /// `Err(Offline)`. `off`, `leave`, a removal and a daemon stop go through it.
+    /// `Err(Offline)`. `off`, `leave`, a removal and a daemon stop go through it. A dropped network
+    /// also reads `Err(Offline)`, so a thread that backs off and reconnects on `Offline` ends on
+    /// `close` only if it also keeps a stop flag of its own and checks it before it reconnects.
     fn close(&self);
 }

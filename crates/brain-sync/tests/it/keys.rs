@@ -32,7 +32,17 @@ fn expected(relay: &[u8]) -> Vec<u8> {
 #[test]
 fn the_keys_are_one_item_in_the_plans_order() {
     let relay = "https://relay.example";
-    assert_eq!(keys(relay).encode().as_slice(), expected(relay.as_bytes()));
+    assert_eq!(
+        keys(relay).encode().unwrap().as_slice(),
+        expected(relay.as_bytes())
+    );
+}
+
+/// What cannot be read back is not written: the item holds the seed, so one that decode refuses
+/// would lose the computer its team.
+#[test]
+fn keys_with_no_relay_are_not_written() {
+    assert!(keys("").encode().is_err());
 }
 
 #[test]

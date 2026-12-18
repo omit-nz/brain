@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use brain_sync::state::{FileRow, Intent, Origin};
-use brain_wire::Id;
+use brain_wire::{Head, Id};
 use rusqlite::Connection;
 
 use crate::support::{FILE, FILE_2, LOG, OTHER, open};
@@ -19,6 +19,11 @@ fn intent(file: Id, path: &str, version: u64) -> Intent {
         body: Some(b"text".to_vec()),
         origin: Origin::Received,
     }
+}
+
+/// The head the relay last showed, which a cursor does not pass.
+fn seen(seq: u64) -> Head {
+    Head { seq, hash: [1; 32] }
 }
 
 #[test]
@@ -65,6 +70,7 @@ fn an_intent_is_unwritten_until_it_is_marked() {
 fn a_batch_moves_the_cursor_only_when_it_is_told_to() {
     let dir = tempfile::tempdir().unwrap();
     let state = open(dir.path());
+    state.raise_high_water(LOG, seen(7)).unwrap();
     state.intend(LOG, &[intent(FILE, "a.md", 3)]).unwrap();
     state.written(LOG, &[FILE], None).unwrap();
     assert_eq!(state.cursor(LOG).unwrap(), 0);
@@ -176,6 +182,7 @@ fn forgetting_a_log_drops_its_file_rows_and_no_other_logs() {
 fn the_cursor_waits_for_the_file_and_a_pass_of_control_entries_moves_it_alone() {
     let dir = tempfile::tempdir().unwrap();
     let state = open(dir.path());
+    state.raise_high_water(LOG, seen(4)).unwrap();
     // Control entries only: no file, so the cursor moves by `written` with none.
     state.written(LOG, &[], Some(2)).unwrap();
     assert_eq!(state.cursor(LOG).unwrap(), 2);
