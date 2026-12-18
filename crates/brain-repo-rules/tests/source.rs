@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 /// The crates in layer order; each may depend only on crates before it.
 const LAYERS: &[&str] = &[
     "brain-report",
+    "brain-seal",
     "brain-wire",
     "brain-platform",
     "brain-note",
@@ -23,6 +24,7 @@ const DB_RS: &str = "crates/brain-index/src/db.rs";
 const VAULT_RS: &str = "crates/brain-note/src/vault.rs";
 
 const PLATFORM: &str = "brain-platform";
+const SEAL: &str = "brain-seal";
 const FS_RS: &str = "crates/brain-platform/src/fs.rs";
 const CLOCK_RS: &str = "crates/brain-platform/src/clock.rs";
 
@@ -384,10 +386,31 @@ fn clock_allows(sources: &[Source]) -> Vec<String> {
         .collect()
 }
 
+/// Every dependency of a manifest, of any kind and for any target, renamed or not, as the table
+/// it is in and the package it names.
+fn dependencies(m: &toml::Table) -> Vec<(&'static str, &str)> {
+    let targets = m.get("target").and_then(|t| t.as_table());
+    let tables = std::iter::once(m).chain(
+        targets
+            .into_iter()
+            .flat_map(|t| t.values().filter_map(|v| v.as_table())),
+    );
+    let mut out = Vec::new();
+    for table in tables {
+        for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            let deps = table.get(kind).and_then(|d| d.as_table());
+            for (key, spec) in deps.into_iter().flatten() {
+                let package = spec.get("package").and_then(|p| p.as_str());
+                out.push((kind, package.unwrap_or(key)));
+            }
+        }
+    }
+    out
+}
+
 /// Every crate is in `LAYERS` (or is this rules crate), and every dependency of any kind, renamed
 /// or per-target, points to a crate below it.
 fn layers(manifests: &[(String, toml::Table)]) -> Vec<String> {
-    const KINDS: &[&str] = &["dependencies", "dev-dependencies", "build-dependencies"];
     let mut out = Vec::new();
     for (name, m) in manifests {
         let Some(rank) = LAYERS.iter().position(|l| l == name) else {
@@ -396,29 +419,28 @@ fn layers(manifests: &[(String, toml::Table)]) -> Vec<String> {
             }
             continue;
         };
-        let targets = m.get("target").and_then(|t| t.as_table());
-        let tables = std::iter::once(m).chain(
-            targets
-                .into_iter()
-                .flat_map(|t| t.values().filter_map(|v| v.as_table())),
-        );
-        for table in tables {
-            for kind in KINDS {
-                let deps = table.get(*kind).and_then(|d| d.as_table());
-                for (key, spec) in deps.into_iter().flatten() {
-                    let dep = spec.get("package").and_then(|p| p.as_str()).unwrap_or(key);
-                    if LAYERS
-                        .iter()
-                        .position(|l| *l == dep)
-                        .is_some_and(|d| d >= rank)
-                    {
-                        out.push(format!("{name} depends on {dep}, which is not below it"));
-                    }
-                }
+        for (_, dep) in dependencies(m) {
+            if LAYERS
+                .iter()
+                .position(|l| *l == dep)
+                .is_some_and(|d| d >= rank)
+            {
+                out.push(format!("{name} depends on {dep}, which is not below it"));
             }
         }
     }
     out
+}
+
+/// The brain crates `brain-seal` depends on.
+fn brain_dependencies(manifests: &[(String, toml::Table)]) -> Vec<String> {
+    manifests
+        .iter()
+        .filter(|(name, _)| name == SEAL)
+        .flat_map(|(_, m)| dependencies(m))
+        .filter(|(_, dep)| dep.starts_with("brain"))
+        .map(|(kind, dep)| format!("{SEAL} has {dep} in its {kind}"))
+        .collect()
 }
 
 #[test]
@@ -609,6 +631,26 @@ fn the_layer_scan_catches_an_upward_or_unlisted_dependency() {
         manifest("brain-repo-rules", "[dev-dependencies]\ntoml = \"0.9\"\n"),
     ];
     assert_eq!(layers(&fine), Vec::<String>::new());
+}
+
+/// `brain-seal` is meant to be read and published on its own, so it names no other brain crate.
+#[test]
+fn brain_seal_depends_on_no_brain_crate() {
+    let manifests = repo_manifests();
+    assert!(manifests.iter().any(|(name, _)| name == SEAL));
+    assert_eq!(brain_dependencies(&manifests), Vec::<String>::new());
+    for table in [
+        "dependencies",
+        "dev-dependencies",
+        "build-dependencies",
+        "target.'cfg(test)'.dependencies",
+    ] {
+        let renamed = format!("[{table}]\nx = {{ package = \"brain-report\" }}\n");
+        assert!(
+            !brain_dependencies(&[manifest(SEAL, &renamed)]).is_empty(),
+            "{table}"
+        );
+    }
 }
 
 /// The folders `Layout` names, each compared only through its case-folding methods: macOS and

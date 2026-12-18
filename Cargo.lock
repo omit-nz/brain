@@ -389,6 +389,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "brain-seal"
+version = "0.9.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "brain-serve"
 version = "0.9.0"
 dependencies = [

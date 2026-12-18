@@ -1,0 +1,16 @@
+[package]
+name = "brain-seal"
+description = "The cryptography of team sync: sealing, padding and keys. Not independently audited."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+thiserror.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

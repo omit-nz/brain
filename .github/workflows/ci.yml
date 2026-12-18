@@ -70,6 +70,10 @@ jobs:
           cargo tree --locked --color never -p brain -e normal,features -i rustls |
             grep -F 'rustls feature "prefer-post-quantum"' >/dev/null
       - run: cargo test --doc --workspace --locked
+      # The fuzz targets build outside the workspace, so only a step of their own sees a change to
+      # the library that breaks one.
+      - if: matrix.os == 'ubuntu-24.04'
+        run: cargo check --locked --manifest-path crates/brain-seal/fuzz/Cargo.toml
       # The release's own step, against this runner's Visual Studio.
       - if: matrix.os == 'windows-2025'
         run: |

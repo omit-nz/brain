@@ -1,0 +1,23 @@
+[package]
+name = "brain-seal-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+brain-seal = { path = ".." }
+libfuzzer-sys = "0.4"
+
+# cargo-fuzz builds with its own profile and lockfile, apart from the root workspace.
+[workspace]
+
+[[bin]]
+name = "unpad"
+path = "fuzz_targets/unpad.rs"
+test = false
+doc = false
+bench = false
