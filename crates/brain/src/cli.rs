@@ -7,7 +7,7 @@ use brain_index::activity::{Activity, Reported};
 use brain_index::infer::{self, InferBusy, InferClient};
 use brain_index::rerank::{self, Reranker};
 use brain_index::store::{self, Updating};
-use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, embed, is_gap};
+use brain_index::{Index, NOTHING_SHARED, Query, Scope, Scores, Unresolved, embed, is_gap};
 use brain_note::floor::floors_enabled;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
@@ -1844,6 +1844,12 @@ fn show(dirs: &Dirs, target: &str, asking: Option<&str>) -> anyhow::Result<()> {
         // The person is also shown a file they name that the index does not hold, or cannot yet.
         // Anyone else reads only what the index shows them.
         Err(e) => {
+            // A title two notes have is a name already taken, whatever file is called it.
+            if e.downcast_ref::<Unresolved>()
+                .is_some_and(|miss| !miss.same.is_empty())
+            {
+                return Err(e);
+            }
             let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
             let file = vault.root.join(target).symlink_metadata();
             if !matches!(asker, callers::Asker::Person) || !file.is_ok_and(|m| !m.is_dir()) {

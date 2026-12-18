@@ -75,6 +75,19 @@ impl Index {
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<Result<Vec<_>, _>>()?;
         let wanted = fold(target);
+        // A path typed in another case or accent encoding, when it can only mean one note.
+        let with_md = format!("{wanted}.md");
+        let typed: Vec<&str> = notes
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .filter(|path| {
+                let path = fold(path);
+                path == wanted || path == with_md
+            })
+            .collect();
+        if let [path] = typed[..] {
+            return self.held(path);
+        }
         // A blank name is not the title of the notes that have a blank one.
         let same: Vec<&str> = notes
             .iter()
@@ -82,9 +95,7 @@ impl Index {
             .map(|(path, _)| path.as_str())
             .collect();
         if let [path] = same[..] {
-            return self.lookup(path)?.ok_or_else(|| {
-                anyhow::anyhow!("{path} left the index while brain read it; try again")
-            });
+            return self.held(path);
         }
         let near = if same.is_empty() {
             near(&notes, &wanted)
@@ -104,6 +115,12 @@ impl Index {
             near: named(near)?,
         }
         .into())
+    }
+
+    /// The note at `path`, which was just read from the index.
+    fn held(&self, path: &str) -> anyhow::Result<Noted> {
+        self.lookup(path)?
+            .ok_or_else(|| anyhow::anyhow!("{path} left the index while brain read it; try again"))
     }
 }
 

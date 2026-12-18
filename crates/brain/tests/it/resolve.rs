@@ -190,6 +190,29 @@ fn show_takes_the_note_confirm_takes() {
 }
 
 #[test]
+fn a_shared_title_prints_no_stray_file_of_that_name() {
+    let h = home(&[
+        ("3-permanent/a.md", "---\ntitle: TODO\n---\none\n"),
+        ("3-permanent/b.md", "---\ntitle: TODO\n---\ntwo\n"),
+    ]);
+    h.put("TODO", "stray\n");
+    let said = refused(&h, &["show", "TODO"]);
+    assert!(said.contains("2 notes are titled TODO"), "{said}");
+}
+
+#[test]
+fn a_path_names_a_note_whatever_its_case() {
+    names_the_note("3-Permanent/BIN-DAY.md");
+}
+
+#[test]
+fn a_note_not_yet_indexed_is_shown_by_its_path() {
+    let h = home(&[]);
+    h.put("0-inbox/new.md", "just written\n");
+    assert_eq!(h.run(&["show", "0-inbox/new.md"]), "just written\n");
+}
+
+#[test]
 fn confirm_takes_the_persons_yes_to_a_fence_loss() {
     let h = home(&[(NOTE, TEXT)]);
     let said = refused(&h, &["confirm", "fence_loss"]);
