@@ -16,16 +16,17 @@ The spec's stands. No new cache; the one new store is the keyed screen file (`fi
 
 ## Global Constraints
 
-- Part 1 has no code that reads window text or pixels: the `Probe` trait carries no `window_text` or `ocr_window` (the port's are not ported) and `brain-screen` has no text scrub. Guard: the compiler; test: `the_probe_has_no_text_or_pixel_method` (T6a, a source scan of `probe.rs` for those names with a planted copy that must fail).
-- A gated window is never read past the call that gated it. Guard: test: `a_gated_window_is_never_read` (T6a), asserting on `FakeProbe.calls`, never on a panic: the port's `tick` catches panics into `Tick::Failed`.
-- No title, address or app name of a sample reaches any door but `brain screen state`, nor any file in plain text. Guard: test: `screen_metadata_never_leaves` (T5b).
+- Part 1 has no code that reads window text or pixels: the `Probe` trait carries no `window_text` or `ocr_window` (the port's are not ported) and `brain-screen` has no text scrub. Guard: test: `no_screen_code_reads_text_or_pixels` (T6a): a scan of every file under `crates/brain-platform/src/screen/` and `crates/brain-screen/src/` for `window_text`, `ocr_window`, `kAXValueAttribute`, `TextPattern`, `get_text`, `SCScreenshotManager`, `CGWindowListCreateImage`, `Windows.Graphics.Capture`, `GraphicsCaptureItem`, with one planted file per name that must fail.
+- A gated window is never read past the stage that gated it. Guard: test: `a_gated_window_is_never_read` (T6a), asserting on `FakeProbe.calls`, never on a panic: the port's `tick` catches panics into `Tick::Failed`.
+- No title, address or app name of a sample reaches any door (MCP tool, hook, command output, `brain screen state` included) nor any file in plain text; the tray names the front app and site from its own probe, never from the store. Guard: test: `screen_metadata_never_leaves` (T6c).
 - Capture only while `brain-tray` holds its lock. Guard: test: `no_tray_no_capture` (T6b).
 - Platform code in one crate. Guard: test: `platform_code_lives_in_one_crate` (existing, `source.rs`).
 - `brain` links no GUI library. Guard: test: `brain_links_no_gui_crate` (T10a): runs `cargo tree --locked -p brain -e normal,features` (the form `ci.yml` already uses) and fails on `brain-platform feature "gui"`, `tray-icon`, `global-hotkey`, `gtk`, `muda`; a planted output naming each must fail.
 - One opener. Guard: test: `one_connection_opener` (existing; `db.rs` alone calls `Connection::open`).
 - One door to the screen store: only `crates/brain-screen/src/store.rs` opens `files::SCREEN`. Guard: test: `screen_store_has_one_door` (T5a).
-- A test stub for an OS tool is read only in debug builds, and every test isolates it. Guard: test: `confined_isolates_external_binaries` (existing), extended in T2a for `BRAIN_SCHTASKS`, `BRAIN_SYSTEMCTL`, `BRAIN_XDG_AUTOSTART`; test: `new_tool_stubs_are_debug_only` (T2a, a source scan: each new name is read under `cfg(debug_assertions)` only). `BRAIN_LAUNCHCTL`, read in release today, stays as it is.
-- Every PR at most 800 lines of source and config (tests and fixtures not counted); no file grows past 500 lines, and a file already past it gets new code in a new module. Each PR's last step runs `git diff --numstat origin/main...` and puts the sums in the PR body.
+- A test stub for an OS tool is read only in debug builds, and every test isolates it. Guard: test: `confined_isolates_external_binaries` (existing), extended for `BRAIN_SCHTASKS`, `BRAIN_SYSTEMCTL`, `BRAIN_XDG_AUTOSTART` (T2a), `BRAIN_POWERSHELL`, `BRAIN_ZENITY` (T2b), `BRAIN_OSASCRIPT` (T7a); test: `new_tool_stubs_are_debug_only` (T2a, a source scan: every `BRAIN_` stub name but `BRAIN_LAUNCHCTL`, `BRAIN_OPEN`, `BRAIN_AGY` is read under `cfg(debug_assertions)` only; a planted release read fails). `BRAIN_LAUNCHCTL`, read in release today, stays as it is.
+- Every PR at most 800 lines of source and config (tests and fixtures not counted); no file grows past 500 lines, and a file already past it gets new code in a new module. Each PR's last step runs `git diff --numstat origin/main...` and puts the sums in the PR body; the PR's sonnet reviewer refuses a PR past either cap, and the builder cuts it at a module boundary.
+- Nothing ships to a person before the real-screen check passes: `brain screen` is hidden from help and `on` refuses while `brain_screen::READY` is false; T11's PR sets it true. README lines stay "planned" and `docs/limits.md` gets its screen bullets in T11. Guard: test: `screen_on_refuses_until_ready` (T6c).
 - Made-up fixtures only. Guard: the push's public words check.
 
 **Codebase care**
@@ -33,11 +34,21 @@ The spec's stands. No new cache; the one new store is the keyed screen file (`fi
 - Patterns: the opener `db::open(path, &Migrations, Durability)`; a store file named once in `crates/brain-index/src/files.rs`; migrations in `crates/<crate>/migrations/<namespace>/` declared as `Migrations` (`every_migration_file_is_a_declared_step`); daemon jobs by interval and `Instant` (`daemon.rs`); `brain_platform::fs::Lock` (`try_acquire`, `is_held`; `is_held` is false when the file is missing, so the tray creates it).
 - Invariants:
   - Fail closed on an unreadable directory, never list, catalogue, key, tray, bus or display. Binds: T3, T6a, T6b, T7a, T8, T9.
-  - A delete or pause holds inside the write transaction. Binds: T5b, T6b.
-  - Only the daemon writes a stretch or a segment; commands write requests (marks, pauses, forgets) the daemon folds in. Binds: T6b, T6c.
-  - Every path brain writes for its own binary goes through `update::program(bin)`. Binds: T1a.
+  - Commands delete directly, in one transaction; the daemon's sample write re-reads pauses, purges and `on` inside its own transaction, so a delete or pause made mid-sample holds. Binds: T5b, T6b, T6c.
+  - Only the daemon writes a segment or a stretch; a mark is a request row the daemon folds in. Binds: T6b, T6c.
+  - Every path brain writes for its own binaries goes through `update::program(bin)` and `update::tray_program(bin)`. Binds: T1a, T2a.
 - Registry: R9 (every way in has a way out) binds T6c, T10a; R11 binds T7a, T8, T9; R13 (no derived copy a delete misses) binds T4, T5b; R14 (no dead code) binds T5a, T6a.
-- Docs: `ARCHITECTURE.md` (crates, `brain-tray`, Platforms), `docs/release.md`, `docs/limits.md` (each bullet with its pinning test), the README's privacy section and planned lines, `NOTICE`.
+- Docs: `ARCHITECTURE.md` (crates, `brain-tray`, Platforms), `docs/release.md`, `docs/limits.md` (each bullet with its pinning test, in T11), the README's privacy section and planned lines, `NOTICE`.
+
+## Second executor
+
+| Task | Mac session runs | Linux cloud session runs | Left to CI or a machine |
+|---|---|---|---|
+| T1a to T1c, T7a, T7b | `scripts/test.sh`, `sign-macos.test.sh`, the spike | none | Linux and Windows CI jobs |
+| T2a, T2b, T3, T4 to T6c, T9, T10a, T10b | `scripts/test.sh` when a Mac is free | `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo nextest run --workspace` on Linux | macOS and Windows CI jobs; T2a's logon task on the Windows machine |
+| T8 | none | `cargo clippy -p brain-platform --all-targets --target x86_64-pc-windows-msvc -- -D warnings` (checks `cfg(windows)` code and tests without running them; the workspace does not cross build once SQLCipher's OpenSSL is in) | every test: Windows CI and the Windows machine |
+
+The narrower side never marks a task done: the PR's CI on all three jobs does.
 
 ## Review Focus
 
@@ -47,6 +58,8 @@ The spec's stands. No new cache; the one new store is the keyed screen file (`fi
 4. A window that changes while it is read. Pinned: test: `a_window_changed_mid_read_drops_the_sample` (T6a).
 5. Turning `service::SUPPORTED` and `dialog::can_ask()` on for Windows and Linux: every reader changes behaviour. Pinned: one test per reader (T2a, T2b).
 6. The install moves into the bundle while doors and hooks hold the old path. Pinned: test: `a_door_registered_before_the_bundle_still_starts` (T1c).
+7. A bare-binary install skips the bridge and is offered a later release first. Pinned: test: `every_release_meets_the_last_bare_binary_updater` (T1c).
+8. A tray with no host must not hold the lock. Pinned: test: `no_tray_host_frees_the_lock` (T10a).
 
 ## PRs
 
@@ -80,12 +93,17 @@ A PR whose numstat passes 800 is cut before review, at a module boundary.
 
 - Reading text and pixels, the model, entries: part 2. Wayland (spec question 4), OCR on Linux, raw search, calls from the tray: spec Not goals.
 - The menu bar spec's read guard: dropped by the spec's Container check.
+- Hours from screen segments (classifying a closed segment into an hour span, deleting hour spans with a screen delete, retiring `hours_bridge`): part 2's slice 3, which places hours with the model's help; until then hours keep reading the bridge.
+- `dialog::Ask::Type`: the sync lane's, no caller here.
+- Dropping the root layout from releases: not before the updater can step through a bridge release, which is not this plan.
 
 ## Live check
 
 - T1b spike on the Mac from a signed build: the first Screen Recording grant is charged to `Brain.app` (decides the launch route); grants and the keychain item survive an update; no prompt after update or while locked; a same-team program of another identifier cannot read the item; whether `codesign --verify --strict --deep -R` applies the requirement to nested code. Owner: this lane, Sat 19 Dec, first.
 - T1c: an install of the last bare-binary release updates into the bundle through the bridge release, and the last release's daemon, left running, rereads the new launch agent and layout without failing (`CODING_STANDARDS.md` older daemon). Owner: this lane, on a second macOS account.
-- T7a, T8, T9 probes on real desktops: five common apps each, what a password field reports, how each browser shows a private window. Owners: each PR's builder.
+- T7a, T8, T9 probes on real desktops: five common apps each, what a password field reports, how each browser shows a private window; on the Mac, the front app changing is seen from the daemon (launchd, no run loop). Owners: each PR's builder.
+- T2a on the Windows machine: the logon task registers as a standard user, starts with no console window, and restarts after the daemon is killed. Owner: T2a's builder.
+- T10b: pressing the shortcut on each machine records a mark (CI can register the key but not press it). Owner: T10b's builder.
 - T11: the spec's real-screen check on three machines. Owner: this lane, by Wed 30 Dec.
 
 ## Handoffs
@@ -102,13 +120,14 @@ One table per crate at its pinned version, read from the crate's source: the tab
 ### Task 1a: the bundle layout and `program()`
 
 **Files:**
-- Modify: `crates/brain/src/update.rs` (`program(bin: &Path) -> PathBuf` beside `install_dir` and `exe_name`: the bundle's `Contents/MacOS/brain` when `Brain.app` is in the install, else the root binary), `crates/brain/src/runtime.rs` (the library in `Contents/Frameworks` when the binary is in a bundle), `crates/brain/src/{connect,mcp,cli,daemon}.rs` (every `install_dir(..).join(update::exe_name())` through `program`), `crates/brain-repo-rules/tests/source.rs` (new module `source/program.rs` since `source.rs` is past its cap)
+- Modify: `crates/brain/src/update.rs` (`program(bin: &Path) -> PathBuf` beside `install_dir` and `exe_name`: the bundle's `Contents/MacOS/brain` when `Brain.app` is in the install, else the root binary; `tray_program(bin: &Path) -> PathBuf` the same for `brain-tray`), `crates/brain/src/runtime.rs` (the library in `Contents/Frameworks` when the binary is in a bundle), `crates/brain/src/{connect,mcp,cli,daemon}.rs` (every `install_dir(..).join(update::exe_name())` through `program`), `crates/brain-repo-rules/tests/source.rs` (new module `source/program.rs` since `source.rs` is past its cap)
 - Test: `crates/brain/tests/it/update.rs`
 
 | Test | Shows |
 |---|---|
 | `program_is_the_bundle_binary_when_there_is_a_bundle` | a made-up install with `Brain.app` gives the bundle path |
 | `program_is_the_root_binary_without_one` | old layout unchanged |
+| `tray_program_follows_program` | both layouts, `.exe` on Windows |
 | `the_runtime_is_found_in_frameworks_inside_a_bundle` | `runtime::prepare` with the binary under `Contents/MacOS` |
 | `every_reader_of_the_binary_path_uses_program` | source scan matching `exe_name()` in any form (qualified, split across lines) outside `update.rs`, and `current_exe()` outside `update.rs`, `runtime.rs` and `mcp.rs`'s `watch_command`; one planted fixture per form fails |
 
@@ -121,14 +140,14 @@ One table per crate at its pinned version, read from the crate's source: the tab
 **Files:**
 - Create: `pkg/Info.plist`, `pkg/brain.entitlements`, `pkg/brain-tray.entitlements`
 - Modify: `scripts/sign-macos.sh` (inside out: `Frameworks`, `brain-tray` as `nz.omit.brain.tray`, `brain`, the bundle; writes the profile's expiry date to `Contents/Resources/profile-expires`), `scripts/sign-macos.test.sh`, `crates/brain/src/update.rs` (`meets` checks the bundle), `crates/brain/src/cli.rs` status through a new module `status_profile.rs`, `.github/workflows/release.yml`, `crates/brain-repo-rules/tests/rules.rs` (`the_release_checks_what_an_update_checks`: the new strings), `docs/release.md`
-- Test: `crates/brain/tests/it/update.rs`, `crates/brain/tests/it/status.rs`
+- Test: `crates/brain/tests/it/update.rs`; Create `crates/brain/tests/it/status_profile.rs` with its `mod` line in `main.rs`
 
 | Test | Shows |
 |---|---|
 | `a_bundle_release_verifies_the_bundle` | `meets` passes a signed made-up bundle |
 | `a_bundle_signed_by_another_team_is_refused` | requirement mismatch |
 | `a_bundle_with_foreign_code_inside_is_refused` | an unsigned or other-team `brain-tray` or library inside |
-| `a_bundle_with_a_link_inside_is_refused` | a symlink out of the bundle |
+| `a_bundle_with_a_link_inside_is_refused` | a symlink inside `Brain.app` |
 | `an_old_layout_release_still_verifies` | root binary and `lib/` |
 | `a_profile_expiring_within_180_days_is_refused` (`sign-macos.test.sh`) | the sign script stops |
 | `signing_is_inside_out_and_stapled` (`sign-macos.test.sh`) | order of `codesign` calls, entitlements per binary, `stapler` |
@@ -139,7 +158,7 @@ One table per crate at its pinned version, read from the crate's source: the tab
 ### Task 1c: the bridge release
 
 **Files:**
-- Modify: `scripts/build-pkg.sh`, `pkg/scripts/postinstall`, `scripts/postinstall.test.sh`, `scripts/install.sh`, `scripts/install.test.sh`, `scripts/test.sh` and `scripts/push-wake.py` (read the binary and library through the link, not `brain-current/lib`), `.github/workflows/ci.yml` (the `pkg` job builds the bundle layout and asserts `install-dir`), `crates/brain/src/update.rs` (the move), `crates/brain-platform/src/service.rs` (the launch agent runs `program`, with `AssociatedBundleIdentifiers` if T1b's spike chose that route)
+- Modify: `scripts/build-pkg.sh`, `pkg/scripts/postinstall`, `scripts/postinstall.test.sh`, `scripts/install.sh`, `scripts/install.test.sh`, `scripts/test.sh`, `scripts/test.test.sh`, `scripts/push-wake.py`, `scripts/eval-search.py`, `scripts/eval-search.test.py` (find the runtime in the root `lib/` or in `Brain.app/Contents/Frameworks`), `.github/workflows/ci.yml` (the `pkg` job builds the bundle layout and asserts `install-dir`), `crates/brain/src/update.rs` (the move), `crates/brain-platform/src/service.rs` (the launch agent runs `program`, with `AssociatedBundleIdentifiers` if T1b's spike chose that route)
 - Test: `crates/brain/tests/it/update.rs`, `crates/brain/tests/it/service.rs`
 
 | Test | Shows |
@@ -147,14 +166,15 @@ One table per crate at its pinned version, read from the crate's source: the tab
 | `the_bridge_release_holds_both_layouts` | root binary, root `lib/` and the bundle |
 | `the_root_binary_moves_the_install_into_the_bundle_once` | `~/.local/bin/brain` and the launch agent point into the bundle; a second start changes nothing |
 | `the_launch_agent_runs_program` | plist names the bundle binary |
-| `a_later_release_keeps_the_root_link` | root `brain` is a link to the bundle binary; root `lib/` gone |
-| `a_door_registered_before_the_bundle_still_starts` | an MCP door and a hook registered with the root path start after the later release |
+| `every_release_meets_the_last_bare_binary_updater` | each bundle release folder has plain files `brain` and `lib/<runtime>` at its root, as 0.9's `meets` asks; the release script refuses a folder without them |
+| `a_door_registered_before_the_bundle_still_starts` | an MCP door and a hook registered with the root path start after a bundle release |
 
 - [ ] Step 1 to 3 as T1a. Step 4: Live check on a second macOS account.
 
 ### Task 2a: login start per OS
 
 **Files:**
+- Step 0, before code: rows in the Library contract for `schtasks` (`/create /xml` with a `LogonTrigger` for the current user, `RestartOnFailure`, no administrator; the daemon started through `conhost.exe --headless` so no console window opens; `BRAIN_HOME` passed as an argument, since a task carries no environment) and `systemctl --user` (needs the user bus; none: capture stays off and status says so), each checked on the Windows machine or a Linux cloud session. A route that fails there is replaced before code, and the row says by what.
 - Modify: `crates/brain-platform/src/service.rs` becomes `service/{mod,launchd,schtasks,systemd}.rs`: `start`, `stop`, `restart_if_loaded` and the owner check per OS, for two items, `Item::Daemon` and `Item::Tray`; `SUPPORTED` true on all three; `HOW_TO_START` follows. `crates/brain/src/cli.rs` (`start`, `stop`, the update restart through `service`, not `launchctl()`), `crates/brain/tests/it/main.rs` (`confined`), `crates/brain-repo-rules/tests/rules.rs` (the variable list), `ARCHITECTURE.md` "Platforms"
 - Test: `crates/brain/tests/it/service.rs`, `crates/brain/tests/it/record.rs`
 
@@ -164,6 +184,9 @@ One table per crate at its pinned version, read from the crate's source: the tab
 | `start_on_linux_writes_the_user_unit` | stub `systemctl` via `BRAIN_SYSTEMCTL`: unit file written, `enable --now` |
 | `stop_removes_the_item_on_each_os` | one per OS, via its stub |
 | `an_update_restarts_the_daemon_on_each_os` | replaces `an_update_outside_macos_restarts_nothing_and_succeeds` |
+| `an_update_restarts_the_tray` | the tray item too; on Windows the tray and daemon are stopped before the swap, since a running `.exe` blocks it |
+| `each_item_restarts_after_a_crash` | the plist's `KeepAlive`, the task XML's `RestartOnFailure`, the unit's `Restart=on-failure` |
+| `no_user_bus_keeps_it_off` | Linux |
 | `a_scratch_home_never_replaces_the_real_item` | the owner check on each OS |
 | `the_tray_item_is_a_second_item` | launchd label `nz.omit.brain.tray` running `Contents/MacOS/brain-tray`; task `brain tray`; XDG autostart file in `BRAIN_XDG_AUTOSTART`'s folder |
 | `start_outside_macos_says_so` | removed |
@@ -173,15 +196,16 @@ One table per crate at its pinned version, read from the crate's source: the tab
 
 ### Task 2b: the window on Windows and Linux
 
-The sync plan's Task 9b, taken whole if it has landed; otherwise built here to its interface: `dialog::Ask::{Show, Type}` and the yes or no question, a PowerShell window on Windows and `zenity` on Linux (stubs `BRAIN_POWERSHELL`, `BRAIN_ZENITY`, debug only), words on standard input.
+The sync plan's Task 9b, taken whole if it has landed; otherwise built here to its interface, `Ask::Show` and the yes or no question only (`Ask::Type` is the sync lane's), a PowerShell window on Windows and `zenity` on Linux (stubs `BRAIN_POWERSHELL`, `BRAIN_ZENITY`, debug only), words on standard input.
 
 **Files:** `crates/brain-platform/src/dialog.rs` into `dialog/{mod,mac,windows,linux}.rs`; `crates/brain-platform/tests/it/dialog.rs`; `confined` and the rules list.
 
 | Test | Shows |
 |---|---|
 | the sync plan's Task 9b tests, by its names | |
-| `can_ask_on_every_desktop` | replaces `assert_eq!(can_ask(), cfg!(target_os = "macos"))` |
-| one per reader of `dialog::supported()` or `can_ask()`: `share.rs`, `upgrade.rs`, `hours_cmd.rs` (three), `memory_trim.rs` | each now asks on Windows and Linux |
+| `can_ask_where_a_window_can_open` | `supported()` means a window can open here: a desktop session and the tool present; replaces `assert_eq!(can_ask(), cfg!(target_os = "macos"))` |
+| one per reader of `dialog::supported()` or `can_ask()`: `share.rs`, `upgrade.rs`, `hours_cmd.rs` (three), `memory_trim.rs` | each asks on a Windows or Linux desktop |
+| one per reader, headless | with no display or no `zenity`, each behaves as macOS-less did; `share_outside_macos_says_so` becomes `share_with_no_window_says_so` |
 
 - [ ] Step 1 to 3 as T1a.
 
@@ -194,15 +218,17 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 | Test | Shows |
 |---|---|
 | `a_secret_comes_back_and_is_forgotten`, `two_data_folders_never_share_a_secret`, `a_release_build_with_no_secret_store_refuses` | the sync plan's names |
-| `a_same_user_program_reads_the_key_on_windows_and_linux` | pins the `docs/limits.md` bullet this task adds |
+| `a_same_user_program_reads_the_key_on_windows_and_linux` | runs the real store with the file backing off; pins the `docs/limits.md` bullet T11 adds |
+
+**Files:** `crates/brain-platform/src/secret.rs`, `crates/brain-platform/Cargo.toml`, `.github/workflows/ci.yml` (the Linux job starts a D-Bus session and an unlocked gnome-keyring, here rather than in T9).
 
 - [ ] Step 1 to 3 as T1a. The data protection path on macOS is T1b's Live check.
 
 ### Task 4: SQLCipher and the keyed opener
 
 **Files:**
-- Modify: `Cargo.toml` (rusqlite adds `bundled-sqlcipher-vendored-openssl`; `bundled` stays, since `ll-core` enables it, and the SQLCipher source wins in `libsqlite3-sys`'s build script), `Cargo.lock`, `crates/brain-index/src/db.rs` (`open_keyed(path, &Migrations, key: &[u8])`: a few lines that call the same private connect as `open`, `Durability::Normal` fixed, so no migration copy is ever written), new `crates/brain-index/src/db/keyed.rs` (the key pragma and the check that the file reads), `crates/brain-index/src/files.rs` (`SCREEN`), `.github/workflows/ci.yml` and `release.yml` (`OPENSSL_SRC_PERL` on Windows), `NOTICE` (SQLCipher, OpenSSL)
-- Test: `crates/brain-index/tests/it/db.rs`
+- Modify: `Cargo.toml` (rusqlite adds `bundled-sqlcipher-vendored-openssl`; `bundled` stays, since `ll-core` enables it, and the SQLCipher source wins in `libsqlite3-sys`'s build script), `Cargo.lock`, `crates/brain-index/src/db.rs` (`open_keyed(path, &Migrations, key: &[u8])`: a few lines that call the same private connect as `open`, `Durability::Normal` fixed, so no migration copy is ever written), new `crates/brain-index/src/db/keyed.rs` (the key as a raw 32 bytes, `PRAGMA key = "x'<64 hex>'"`, so no key derivation runs on open; the hex built in a `Zeroizing` buffer, never a plain `String`; then the check that the file reads), `crates/brain-index/src/files.rs` (`SCREEN_DIR` = `screen`, `SCREEN` = `screen/screen.db`, `TRAY_LOCK` = `tray.lock`; `brain-tray` reads the lock name from here), `.github/workflows/ci.yml` and `release.yml` (`OPENSSL_SRC_PERL` on Windows), `NOTICE` (SQLCipher, OpenSSL)
+- Test: Create `crates/brain-index/tests/it/db_keyed.rs` with its `mod` line
 
 | Test | Shows |
 |---|---|
@@ -216,7 +242,7 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 ### Task 5a: the store
 
 **Files:**
-- Create: `crates/brain-screen/` (`lib.rs`, `store.rs` from the port, `types.rs`, `scrub.rs` with the port's `scrub_title` and `scrub_url` only), `crates/brain-screen/migrations/screen/0001_screen.sql`: `screen_segments` (the port's columns plus `stretch_id`, `marked`), `screen_pauses`, `screen_settings`, `screen_purges`, `screen_marks (at)`, `never (kind CHECK (kind IN ('app','site','client','folder')), key, PRIMARY KEY (kind, key))`; no text, link, opt-in, client or changes tables
+- Create: `crates/brain-screen/` (`lib.rs`, `store.rs` from the port, `types.rs`, `scrub.rs` with the port's `scrub_title` and `scrub_url` only), `crates/brain-screen/migrations/screen/0001_screen.sql`: `screen_segments` (the port's columns minus `company_id`, `uid` and `device`, plus `stretch_id`, `marked`), `screen_pauses`, `screen_settings`, `screen_purges`, `screen_marks (at)`, `never (kind CHECK (kind IN ('app','site','client','folder')), key, PRIMARY KEY (kind, key))`, `sensitive_on (kind, key)` (catalogue sensitive entries the person turned on), `history_moved (source_id)`; no text, link, opt-in, client or changes tables
 - Modify: `crates/brain-repo-rules/tests/source.rs` (`LAYERS`), new `source/screen.rs` (`screen_store_has_one_door`)
 
 | Test | Shows |
@@ -231,14 +257,14 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 ### Task 5b: deletes, expiry, backups and the canary
 
 **Files:**
-- Modify: `crates/brain-screen/src/store.rs` (or `store/forget.rs` past the cap), new `crates/brain-platform/src/fs/backup.rs` (`exclude_from_backup(path)`: `NSURLIsExcludedFromBackupKey` on macOS, nothing elsewhere), `docs/limits.md`, README privacy section
+- Modify: `crates/brain-screen/src/store.rs` (or `store/forget.rs` past the cap), new `crates/brain-platform/src/fs/backup.rs` (`exclude_from_backup(dir)`: `NSURLIsExcludedFromBackupKey` on the `screen` folder once, so a WAL made later is covered; nothing elsewhere), README privacy section
 
 | Test | Shows |
 |---|---|
 | `a_delete_removes_segments_and_marks_in_its_span` | in one transaction |
+| `a_delete_reaches_the_bytes` | after the delete and the checkpoint, no canary title in the file or its WAL; a checkpoint a reader blocks leaves a `screen_purges` row |
 | `expiry_removes_segments_after_90_days` | store level |
-| `the_screen_file_is_out_of_backups` (macOS) | the file and its WAL, not the data folder |
-| `screen_metadata_never_leaves` | a canary title, address and app name; every MCP tool, hook and command but `brain screen state`; a byte scan of the data and temp folders |
+| `the_screen_folder_is_out_of_backups` (macOS) | the `screen` folder, not the data folder |
 
 - [ ] Step 1 to 3 as T1a.
 
@@ -251,15 +277,28 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 **Interfaces:**
 - `Frontmost { bundle_id: String, name: String, pid: i32 }` (the port's).
 - `Probe` (the port's minus `window_text` and `ocr_window`, plus `password_focused(&mut self, &Frontmost) -> bool` and `window_id(&mut self, &Frontmost) -> Option<u64>`). T6a owns the trait; T7a, T8, T9 implement it and add no method.
-- `Window { app: Frontmost, window_id: Option<u64>, title: Option<String>, url: Option<String>, privacy: Privacy, password_focused: bool }`.
+- `Context { on: bool, paused_until: Option<i64>, tray_held: bool, other_capturer: bool }`, read by the job before any probe call: `on` and pauses from the store, `tray_held` from `Lock::is_held(files::TRAY_LOCK)`, `other_capturer` from `brain_platform::screen::other_capturer() -> bool` (false on every OS until T7b; a free function, not a `Probe` method).
 - `Rules::load(store: &Store, directory: &brain_hours::Directory) -> Result<Rules, Unreadable>`; `Unreadable { what: &'static str }` names the source (`never`, `catalogue`, `directory`).
-- `gate(&Window, &Rules) -> Result<(), Gated>`; `enum Gated { Paused, Off, Locked, Idle, NoTray, OtherCapturer, SecureInput, Password, Private, UnknownPrivacy, UncataloguedWeb, NoAddress, Never(Kind), Sensitive, Client, Folder, Unreadable, Changed }`.
+- `fn read(probe: &mut dyn Probe, ctx: &Context, rules: &Rules) -> Result<Window, Gated>` reads and gates in stages, stopping at the first gate, as the port's `read` does:
+
+| Stage | Reads | Gates |
+|---|---|---|
+| 0 | nothing from the probe | `Off`, `Paused`, `NoTray`, `OtherCapturer` (from `Context`), `Unreadable` (from `Rules`) |
+| 1 | `screen_locked`, `idle_secs` | `Locked`, `Idle` |
+| 2 | `frontmost`, `secure_input`, `window_id` | `SecureInput`, `Never(App)`, `Sensitive` (app) |
+| 3 | `window_title`, `password_focused`, `privacy`, `web_area` | `Password`, `Private`, `UnknownPrivacy`, `UncataloguedWeb`, `Client` and `Folder` (by title) |
+| 4 | `browser_url` (browsers only) | `NoAddress`, `Never(Site)`, `Sensitive` (site), `Client` (by domain) |
+| 5 | `frontmost`, `window_id` again | `Changed` (pid or window id differs) |
+
+- `Window { app: Frontmost, window_id: Option<u64>, title: String, url: Option<String> }` exists only after stage 5; `url` is `Some` for a browser and `None` for anything else.
+- `enum Gated { Off, Paused, NoTray, OtherCapturer, Unreadable, Locked, Idle, SecureInput, Never(Kind), Sensitive, Password, Private, UnknownPrivacy, UncataloguedWeb, Client, Folder, NoAddress, Changed }`.
 - `Stretch { id: i64, start: i64, end: Option<i64>, marked: bool }`.
 
 | Test | Shows |
 |---|---|
-| `a_gated_window_is_never_read`, one case per `Gated` variant | `FakeProbe.calls` stops at the call that gated; tick not `Failed`; mutating a `browser_url` call ahead of the title gate turns it red |
-| `the_probe_has_no_text_or_pixel_method` | source scan, planted copy fails |
+| `a_gated_window_is_never_read`, one case per `Gated` variant | `FakeProbe.calls` holds only the calls of the stages up to the gating one; tick not `Failed`; moving `browser_url` into stage 3 turns the title cases red |
+| `no_screen_code_reads_text_or_pixels` | as the Global Constraint |
+| `a_sensitive_entry_turned_on_is_read` | `sensitive_on` row lets one through |
 | `a_window_changed_mid_read_drops_the_sample` | `window_id` or `pid` differs between first and last call |
 | `an_unreadable_directory_gates_every_window` | and the never list, and the catalogue |
 | `a_client_is_gated_by_domain_name_or_contact_in_the_title` | made-up directory |
@@ -274,7 +313,7 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 ### Task 6b: the capture job, marks and status
 
 **Files:**
-- Create: `crates/brain-screen/src/capture.rs` (from the port, metadata only), `crates/brain/src/daemon/screen.rs` (the job; `daemon.rs` only registers it), `crates/brain/src/status_screen.rs`
+- Create: `crates/brain-screen/src/capture.rs` (from the port, metadata only), `crates/brain/src/daemon/screen.rs` (the job on its own thread, each sample bounded by a 5 s timeout; `daemon.rs` only starts it), `crates/brain/src/status_screen.rs`
 
 | Test | Shows |
 |---|---|
@@ -284,6 +323,9 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 | `a_mark_lands_on_the_stretch_its_time_falls_in` | a `screen_marks` row folded in at the next sample; the daemon's later writes keep `marked` |
 | `a_mark_in_a_gated_span_marks_nothing` | and the tray is told once |
 | `pause_holds_inside_the_write_transaction` | a pause row written mid-sample stops that sample |
+| `a_delete_mid_sample_leaves_no_row` | a forget between read and write; the write re-reads it |
+| `a_stuck_probe_does_not_stop_the_daemon` | a fake that blocks; the sample is dropped at the timeout and other jobs run |
+| `a_pending_purge_is_said_in_status` | |
 | `the_job_expires_old_segments` | the job calls expiry daily |
 | `an_unreadable_key_keeps_capture_off` | Review Focus 3 |
 | `status_says_why_capture_is_off` | one case per reason: no yes, no tray, no key, no bus, no display, Wayland, paused |
@@ -293,7 +335,7 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 ### Task 6c: `brain screen` commands
 
 **Files:**
-- Create: `crates/brain/src/screen_cmd.rs`: `on`, `off [--delete]`, `pause --for <d> | --until tomorrow`, `resume`, `forget --last <d> | --today`, `never` and `again` with `--app`, `--site`, `--client <id>`, `--folder <name>`, `mark`, `state`; none prints a title except `state`
+- Create: `crates/brain/src/screen_cmd.rs`: `on`, `off [--delete]`, `pause --for <d> | --until tomorrow`, `resume`, `forget --last <d> | --today`, `never` and `again` with `--app`, `--site`, `--client <id>`, `--folder <name>` (and `again` on a catalogue sensitive entry turns it on), `never --list` (the person's own never list, which is settings, not capture), `mark`, `state` (on, off or paused and until when, counts only: the menu bar spec's line); `brain_screen::READY`; the day runs 04:00 to 04:00 local as the menu bar spec
 - Modify: `crates/brain/src/cli.rs` (the subcommand only)
 
 | Test | Shows |
@@ -305,6 +347,9 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 | `again_undoes_never_for_each_kind` | R9 |
 | `each_tray_menu_line_is_a_command_here` | the spec's menu, line by line |
 | `a_client_id_the_directory_does_not_name_is_refused` | |
+| `today_and_tomorrow_turn_at_four` | `forget --today` at 03:59 and 04:01; `pause --until tomorrow` |
+| `screen_on_refuses_until_ready` | `READY` false: `on` says it is not released and writes nothing; `screen` absent from help |
+| `screen_metadata_never_leaves` | a canary title, address and app name through capture; every MCP tool, every hook, and every command enumerated from the CLI's own definition, `state` included; a byte scan of the whole test `HOME` (data, temp, `Library/Logs/brain`) |
 
 - [ ] Step 1 to 3 as T1a.
 
@@ -317,7 +362,8 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 |---|---|
 | `an_ax_secure_text_field_is_password_focused` | |
 | `secure_input_gates` | |
-| `a_chrome_family_address_comes_from_applescript` | stubbed `osascript` |
+| `a_chrome_family_address_comes_from_applescript` | `osascript` stubbed through `BRAIN_OSASCRIPT`, read in debug builds only |
+| `lock_and_idle_are_read` | |
 | `no_accessibility_grant_keeps_capture_off` | |
 
 - [ ] Step 1 to 3 as T1a; Live check on the Mac.
@@ -331,9 +377,10 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 |---|---|
 | `permissions_are_asked_after_the_yes_only` | |
 | `a_lapsed_screen_recording_grant_is_said_in_the_tray_and_status` | the tray's word and the status line |
-| `a_second_capturer_stops_capture` | the port's source's capture running |
+| `a_second_capturer_stops_capture` | the port's source's capture running; `other_capturer()` implemented here |
 | `older_history_moves_once` | a made-up source file; closed rows only; metadata only |
-| `a_second_run_moves_nothing` | keyed by source row id |
+| `a_second_run_moves_nothing` | ids kept in `history_moved`, which no delete touches |
+| `deleted_history_is_not_moved_again` | delete a moved span, `off --delete`, a second yes: nothing returns |
 | `a_missing_or_unreadable_source_is_skipped_and_said` | |
 
 - [ ] Step 1 to 3 as T1a.
@@ -346,7 +393,7 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 |---|---|
 | `the_foreground_window_is_read` | a test window |
 | `a_password_field_gates_the_window` | a test window with a password box, UI Automation `IsPassword` |
-| `idle_is_read` | |
+| `idle_and_lock_are_read` | |
 | `an_unknown_browser_privacy_gates` | |
 
 - [ ] Step 1 to 3 as T1a; Live check on the Windows machine.
@@ -363,6 +410,9 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 | `no_accessibility_bus_keeps_capture_off` | |
 | `no_display_keeps_capture_off` | |
 | `a_wayland_session_keeps_capture_off` | `XDG_SESSION_TYPE=wayland` |
+| `an_atspi_password_text_role_gates` | |
+| `idle_and_lock_are_read` | XScreenSaver idle; logind `LockedHint` over D-Bus (a Library contract row written in Step 0) |
+| `a_browser_is_gated_until_its_privacy_is_known` | |
 
 - [ ] Step 1 to 3 as T1a.
 
@@ -375,9 +425,10 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 | Test | Shows |
 |---|---|
 | `a_second_tray_exits` | headless: the lock is taken before any GUI call |
+| `the_tray_opens_no_console` | `brain-tray` is built `windows_subsystem = "windows"` |
 | `quitting_the_tray_frees_the_lock` | headless |
 | `each_menu_item_runs_its_command` | the spec's list, words and commands |
-| `no_tray_host_says_why` | Linux: no `org.kde.StatusNotifierWatcher` owner on the session bus |
+| `no_tray_host_frees_the_lock` | Linux: no `org.kde.StatusNotifierWatcher` owner at start, or the watcher going offline later: the tray exits, `Lock::is_held` is false, and `status_says_why_capture_is_off` names it |
 | `brain_links_no_gui_crate` | as the Global Constraint |
 | `the_install_carries_brain_tray` | `install.test.sh` and the Windows script |
 
@@ -389,7 +440,7 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 
 | Test | Shows |
 |---|---|
-| `the_shortcut_registers_and_runs_mark` | per OS key |
+| `the_shortcut_registers` | per OS key; pressing it is a Live check |
 | `a_taken_shortcut_is_said_once_and_the_menu_item_still_marks` | |
 
 - [ ] Step 1 to 3 as T1a.
@@ -400,7 +451,7 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 
 - [ ] Step 1: the script runs spec section 7's steps, each printing `reached <n>` and pass or fail, counts only; on Linux it starts Xvfb, an AT-SPI bus, a tray host and gnome-keyring first. It times a mark from the click to its `screen_marks` row (Done means 5).
 - [ ] Step 2: run on the Mac, the Windows machine and a Linux cloud session through the real install path; ledger `Live check: real screen <machine>: <result>`.
-- [ ] Step 3: commit `test: a real-screen check for screen capture on three machines`.
+- [ ] Step 3: set `brain_screen::READY` true, add the screen bullets to `docs/limits.md` with their tests, and move the README lines from planned to the release; commit `feat: screen context is released after the real-screen check on three machines`.
 
 ## Library contract tables
 
@@ -531,6 +582,7 @@ zbus-secret-service-keyring-store 1.0.1:
 | Need | Where | Answer | Source |
 |---|---|---|---|
 | Frontmost app | objc2-app-kit 0.3.2, features `NSWorkspace` and `NSRunningApplication` | `NSWorkspace::sharedWorkspace().frontmostApplication() -> Option<Retained<NSRunningApplication>>`; then `bundleIdentifier()`, `localizedName()`, `processIdentifier()` (pid, -1 if none). Features pull the needed objc2-foundation features. | objc2-app-kit-0.3.2/src/generated/NSWorkspace.rs:48-50, 295-298; src/generated/NSRunningApplication.rs:134-141, 159-161; Cargo.toml:1215-1221, 1984-1996 |
+| Frontmost app from a daemon | Open: `frontmostApplication` is updated by workspace notifications, which a process with no running main run loop may not receive, so a launchd daemon could read a stale app. Not answerable from source; T7a's Live check reads it from the daemon, and if stale, T7a reads the front app through `CGWindowListCopyWindowInfo` or the Accessibility system-wide element instead. | not found; looked at objc2-app-kit-0.3.2/src/generated/NSWorkspace.rs |
 | Accessibility trusted | objc2-application-services 0.3.2, feature `AXUIElement` (on by default) | `AXIsProcessTrusted() -> bool` (unsafe fn); `AXIsProcessTrustedWithOptions(Option<&CFDictionary>)` with `kAXTrustedCheckOptionPrompt` to show the system prompt. | objc2-application-services-0.3.2/src/generated/HIServices/AXUIElement.rs:42-66; mod.rs:118-126 |
 | AXUIElement calls | same crate and feature (`AXError` feature also needed for the value call) | `AXUIElement::new_system_wide()` (AXUIElementCreateSystemWide), `new_application(pid)`, `copy_attribute_value(&CFString, NonNull<*const CFType>) -> AXError`, `AXUIElementSetMessagingTimeout`. | AXUIElement.rs:318-325, 1316-1341; mod.rs:176-204 |
 | Attribute and role names | same crate | Not exported as constants. `AXAttributeConstants.rs` holds only the `AXMenuItemModifiers` bitflags and `AXRoleConstants.rs` holds nothing, because those names are C macros. Build the CFStrings ourselves: `"AXFocusedUIElement"`, `"AXRole"`, `"AXSubrole"`, `"AXValue"`, `"AXTitle"`, `"AXURL"`, `"AXSecureTextField"` (names are Apple's, not read from this source). | objc2-application-services-0.3.2/src/generated/HIServices/AXAttributeConstants.rs (one `pub` item); AXRoleConstants.rs (none) |
@@ -566,7 +618,7 @@ Feature names are the same in `windows` 0.62.2 (checked: `GetForegroundWindow`, 
 | Build needs, Linux | `perl`, `make`, a C compiler. On Debian the `perl` package suffices; Fedora needs `perl-FindBin perl-IPC-Cmd` (its error text). | openssl-sys-0.9.118/build/main.rs:338 |
 | Runner images | Whether the hosted windows-2025 image has perl and nasm preinstalled is not in any source read here; check in the first CI run and, if absent, install Strawberry Perl. | not found in source |
 | Licence notice | Binary distribution must reproduce notices. SQLCipher (Zetetic, BSD 3-clause): keep the copyright line "Copyright (c) 2025, ZETETIC LLC", the three conditions and the disclaimer in documentation shipped with the binary; the name may not be used to endorse. libtomcrypt inside it is public domain (or WTFPL). SQLite itself is public domain. OpenSSL 3.x is Apache-2.0: ship the licence text and any NOTICE. `sqlcipher-src` declares `MIT AND BSD-3-Clause AND blessing AND WTFPL`; `openssl-src` `MIT/Apache-2.0` (the wrapper; the OpenSSL source it carries has `LICENSE.txt`, Apache-2.0). Put all texts in `THIRD_PARTY` style notice shipped in the package and the Brain.app. | sqlcipher-src-419.0.6+sqlcipher-4.19.0-sqlite-3.53.4-libtomcrypt-1.18.2/sqlcipher/LICENSE-sqlcipher:1-22, sqlcipher/LICENSE-libtomcrypt:1-8, Cargo.toml:43; openssl-src-300.6.1+3.6.3/openssl/LICENSE.txt:1-12, Cargo.toml:117; libsqlite3-sys-0.39.1/Cargo.toml:34 |
-| Key | The opener must set the key before anything else reads the file; wrong key reads fail at first query. Not read from source here (SQLCipher's `PRAGMA key`). | not found; looked at rusqlite-0.41.1/README.md and libsqlite3-sys-0.39.1/build.rs only |
+| Key | `PRAGMA key` before any other statement. A value `x'<64 hex>'` is a raw 256 bit key and skips key derivation; any other string is a passphrase run through PBKDF2 on every open. brain uses the raw form (T4). A wrong key fails at the first read. | sqlcipher-src-419.0.6/sqlcipher/sqlcipher.c:112094-112125 (raw key parse), read by plan review 3 |
 
 ### zeroize
 
