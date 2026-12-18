@@ -88,7 +88,8 @@ impl DeviceSeed {
         let ml_dsa = self.derive(org, b"brain/v1/identity/ml-dsa");
         IdentityKey {
             ed25519: SigningKey::from_bytes(&ed25519),
-            ml_dsa: ml_dsa::SigningKey::from_seed(&(*ml_dsa).into()),
+            // A reference into the derived bytes, so the seed has no unzeroed copy on the stack.
+            ml_dsa: ml_dsa::SigningKey::from_seed((&*ml_dsa).into()),
         }
     }
 
