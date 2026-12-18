@@ -4,6 +4,10 @@
 use crate::roster::{Device, Held, Proposable, Role};
 use crate::{Clear, Id, Position, Refused, SignedOp};
 
+/// The most computers a team holds, removed ones not counted. `AddDevice` refuses the next one,
+/// which keeps every control entry under the relay's entry limit.
+pub const MOST_DEVICES: usize = 200;
+
 /// A key the relay lists for a log, with what it may do there and until when (the relay's clock).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Listing {
