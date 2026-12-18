@@ -4,15 +4,18 @@ use crate::{Error, Result};
 
 const FLOOR: u64 = 4096;
 
-/// The length `n` bytes are stored as: Padmé, never under 4096.
+/// The length `n` bytes are stored as: Padmé, never under 4096. It covers `n` for every `n`: the
+/// last lengths of u64, which Padmé would round past u64::MAX, stay at u64::MAX.
 pub fn padded_len(n: u64) -> u64 {
     let n = n.max(FLOOR);
     let exponent = n.ilog2();
     let kept = exponent.ilog2() + 1;
-    n.next_multiple_of(1 << (exponent - kept))
+    n.checked_next_multiple_of(1 << (exponent - kept))
+        .unwrap_or(u64::MAX)
 }
 
-/// The length as a big endian u32, the bytes, then zeros up to `padded_len`.
+/// The length as a big endian u32, the bytes, then zeros up to `padded_len`. It panics on 4 GiB or
+/// more, which no caller seals: a note is at most 1 MiB.
 pub fn pad(plain: &[u8]) -> Vec<u8> {
     let len = u32::try_from(plain.len()).expect("under 4 GiB");
     let mut out = len.to_be_bytes().to_vec();

@@ -223,3 +223,26 @@ fn two_random_keys_are_not_one_key() {
         Err(Error::Commitment)
     );
 }
+
+#[test]
+fn a_length_near_the_top_of_u64_pads_without_overflow() {
+    // Rounded up to a multiple of 2^57, 2^63 + 1 still fits; the top two lengths do not, and stay
+    // at u64::MAX, which covers them.
+    assert_eq!(padded_len((1 << 63) + 1), (1 << 63) + (1 << 57));
+    assert_eq!(padded_len(u64::MAX - 1), u64::MAX);
+    assert_eq!(padded_len(u64::MAX), u64::MAX);
+    for n in [
+        0,
+        1,
+        4095,
+        4096,
+        4097,
+        1 << 20,
+        1 << 40,
+        (1 << 63) - 1,
+        1 << 63,
+    ] {
+        let padded = padded_len(n);
+        assert!(padded >= n && padded >= 4096, "{n} became {padded}");
+    }
+}
