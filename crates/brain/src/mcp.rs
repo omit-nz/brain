@@ -85,7 +85,7 @@ pub fn hand_over(
     if update::runs_from(&install) {
         return Ok(());
     }
-    let exe = install.join(update::exe_name());
+    let exe = update::program(&dirs.bin);
     if !exe.is_file() {
         eprintln!(
             "brain is not installed on this computer; {}, then run brain setup",
@@ -142,9 +142,7 @@ fn rebuilding(dirs: &Dirs, other: &OtherVault) -> String {
 /// stopped stays stopped until they say yes, which they are asked once.
 fn left_stopped(dirs: &Dirs, what: &str) -> String {
     // The yes can only work where `cli::start` finds the install.
-    let installed = update::install_dir(&dirs.bin)
-        .join(update::exe_name())
-        .is_file();
+    let installed = update::program(&dirs.bin).is_file();
     if !service::SUPPORTED || !installed {
         let how = if service::SUPPORTED {
             service::HOW_TO_INSTALL
@@ -2144,7 +2142,7 @@ pub fn run(
         room::check_name(n)?;
     }
     let install = update::install_dir(&dirs.bin);
-    let exe = install.join(update::exe_name());
+    let exe = update::program(&dirs.bin);
     let installed_exe = match file_stamp(&exe) {
         Ok(stamp) if update::runs_from(&install) => Some((exe, stamp)),
         _ => None,

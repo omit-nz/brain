@@ -1,4 +1,8 @@
 mod brief;
+mod bundle;
+// Made-up bundles are signed with codesign.
+#[cfg(target_os = "macos")]
+mod bundle_update;
 #[cfg(unix)]
 mod callers;
 mod calls;
@@ -39,6 +43,7 @@ mod sessions;
 mod setup;
 mod share;
 mod slips;
+mod status_profile;
 mod tls;
 mod tutorial;
 mod update;
