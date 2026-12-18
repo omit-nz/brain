@@ -262,6 +262,149 @@ fn self_hosted_labels_are_refused() {
     assert_eq!(hosted_only(ok), Ok(()));
 }
 
+const SAVE_FROM_MAIN: &str = "${{ github.ref == 'refs/heads/main' }}";
+
+/// The one job condition a compiling job may carry: it holds on every push.
+const PKG_IF: &str = "${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.pkg != 'false') }}";
+
+/// The action a step runs, lower-cased as GitHub resolves it, and the ref it is taken at.
+fn action(step: &Yaml) -> Option<(String, &str)> {
+    let (name, at) = step["uses"].as_str()?.split_once('@')?;
+    Some((name.to_lowercase(), at))
+}
+
+/// Each ci job that compiles Rust restores the compile cache before it does, and only a push to
+/// main saves it: a branch's copy would evict main's, the one every pull request and the queue can
+/// read. A cancelled job saves nothing, so a later push to main does not cancel an earlier one.
+fn compiles_from_the_cache(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let ci = &docs[0];
+    let pushes_main = ci["on"]["push"]["branches"]
+        .as_vec()
+        .is_some_and(|b| b.iter().any(|name| name.as_str() == Some("main")));
+    if !pushes_main {
+        return Err("nothing runs on main to save the cache".into());
+    }
+    if ci["concurrency"]["cancel-in-progress"].as_str()
+        != Some("${{ github.event_name != 'push' }}")
+    {
+        return Err("a push to main cancels the run that saves the cache".into());
+    }
+    for (name, job) in ci["jobs"].as_hash().ok_or("no jobs")? {
+        let name = name.as_str().ok_or("a job with no name")?;
+        let mut cached = false;
+        for step in job["steps"]
+            .as_vec()
+            .ok_or(format!("{name} has no steps"))?
+        {
+            if let Some((uses, at)) = action(step)
+                && uses == "swatinem/rust-cache"
+            {
+                if at.len() != 40 || !at.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(format!("{name} takes the cache action at a moving ref"));
+                }
+                let with = step["with"].as_hash().filter(|with| with.len() == 1);
+                if with.is_none() || step["with"]["save-if"].as_str() != Some(SAVE_FROM_MAIN) {
+                    return Err(format!("{name} may set save-if to main and nothing else"));
+                }
+                if !step["if"].is_badvalue() || !matches!(job["if"].as_str(), None | Some(PKG_IF)) {
+                    return Err(format!("{name} may skip its cache on main"));
+                }
+                cached = true;
+            }
+            if !cached && step["run"].as_str().is_some_and(|r| r.contains("cargo ")) {
+                return Err(format!("{name} compiles without restoring the cache"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The release runs these actions and no other, and the one cache holds the models.
+fn release_is_uncached(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    for (name, job) in docs[0]["jobs"].as_hash().ok_or("no jobs")? {
+        if !job["uses"].is_badvalue() {
+            return Err(format!("{name:?} calls a workflow this rule cannot read"));
+        }
+        for step in job["steps"]
+            .as_vec()
+            .ok_or(format!("{name:?} has no steps"))?
+        {
+            if step["uses"].is_badvalue() {
+                continue;
+            }
+            let allowed = match action(step) {
+                Some((uses, _)) => match uses.as_str() {
+                    "actions/checkout" | "actions/upload-artifact" => true,
+                    "actions/download-artifact" | "actions/attest" => true,
+                    "actions/cache" => step["with"]["path"].as_str() == Some(".model-cache"),
+                    _ => false,
+                },
+                None => false,
+            };
+            if !allowed {
+                return Err(format!("{:?} may carry a compile cache", step["uses"]));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `from` swapped for `to` once, so each planted fault touches one place.
+fn planted(workflow: &str, from: &str, to: &str) -> String {
+    assert!(workflow.contains(from), "nothing to plant on: {from}");
+    workflow.replacen(from, to, 1)
+}
+
+#[test]
+fn ci_compiles_from_a_cache_only_main_writes() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    assert_eq!(compiles_from_the_cache(&workflow), Ok(()));
+    let save = "save-if: ${{ github.ref == 'refs/heads/main' }}\n";
+    let cache = "- uses: Swatinem/rust-cache@";
+    let toolchain = "run: rustup show active-toolchain || rustup toolchain install\n";
+    let missed: Vec<&str> = [
+        ("main never runs", "branches: [main]", "branches: [trunk]"),
+        ("no cache", "uses: Swatinem/rust-cache@", "uses: someone/else@"),
+        ("a branch saves", save, "save-if: true\n"),
+        ("another input", save, "save-if: ${{ github.ref == 'refs/heads/main' }}\n          lookup-only: true\n"),
+        ("a skipped step", cache, "- if: false\n        uses: Swatinem/rust-cache@"),
+        ("a skipped job", "  wasm:\n", "  wasm:\n    if: github.event_name == 'pull_request'\n"),
+        ("a second cache", "  scripts:\n    runs-on: ubuntu-24.04\n    steps:\n", "  scripts:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: swatinem/Rust-Cache@v2\n"),
+        ("an uncached job", "  repo:\n", "  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: cargo build\n  repo:\n"),
+        ("compiles first", toolchain, "run: rustup toolchain install && cargo build\n"),
+        ("a moving tag", "rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0", "rust-cache@v2"),
+        ("main runs cancelled", "cancel-in-progress: ${{ github.event_name != 'push' }}", "cancel-in-progress: true"),
+    ]
+    .into_iter()
+    .filter(|(_, from, to)| compiles_from_the_cache(&planted(&workflow, from, to)).is_ok())
+    .map(|(name, ..)| name)
+    .collect();
+    assert_eq!(missed, Vec::<&str>::new());
+}
+
+/// A release is built from nothing: no cache a branch or an earlier run wrote reaches what ships.
+#[test]
+fn release_builds_without_a_compile_cache() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert_eq!(release_is_uncached(&workflow), Ok(()));
+    let step = "      - name: Toolchain\n";
+    let add = |uses: &str| format!("      - uses: {uses}\n{step}");
+    let missed: Vec<String> = [
+        (step, add("Swatinem/rust-cache@v2")),
+        (step, add("swatinem/Rust-Cache@v2")),
+        (step, add("actions-rust-lang/setup-rust-toolchain@v1")),
+        (step, add("mozilla-actions/sccache-action@v0.0.9")),
+        ("path: .model-cache\n", "path: target\n".to_string()),
+    ]
+    .into_iter()
+    .filter(|(from, to)| release_is_uncached(&planted(&workflow, from, to)).is_ok())
+    .map(|(_, to)| to)
+    .collect();
+    assert_eq!(missed, Vec::<String>::new());
+}
+
 /// Whether any value under `node` reads the `secrets` context.
 fn reads_a_secret(node: &Yaml) -> bool {
     match node {
