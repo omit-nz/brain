@@ -49,6 +49,14 @@ pub struct Changes {
     pub changes: Vec<Change>,
 }
 
+impl Changes {
+    /// Whether the batch holds one to `MOST_CHANGES` changes, which a reader and a roster both
+    /// refuse to go outside.
+    pub(crate) fn is_sized(&self) -> bool {
+        (1..=MOST_CHANGES).contains(&self.changes.len())
+    }
+}
+
 /// Changes signed by the computer's identity in the place of their entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedChanges {
@@ -156,7 +164,7 @@ impl Canonical for Changes {
             at_ms: r.u64()?,
             changes: r.list()?,
         };
-        if !(1..=MOST_CHANGES).contains(&changes.changes.len()) {
+        if !changes.is_sized() {
             return Err(Error::Malformed);
         }
         Ok(changes)
