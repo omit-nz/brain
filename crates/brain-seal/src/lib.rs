@@ -1,16 +1,37 @@
-//! All the cryptography of team sync, and nothing else: padding, and later sealing and keys. It
+//! All the cryptography of team sync, and nothing else: sealing, padding and the keys they use. It
 //! does no input or output, opens no database and depends on no other part of brain. It has not
 //! been independently audited. `DESIGN.md` writes down every byte.
 
+mod keys;
 mod pad;
+mod seal;
 
+pub use keys::EpochKey;
 pub use pad::{pad, padded_len, unpad};
+pub use seal::{FileCtx, open_file, seal_file};
+
+/// An organisation, a log or a file: 16 random bytes.
+pub type Id = [u8; 16];
 
 /// Why bytes were not opened. Nothing of what was in them comes with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
+    #[error("an unknown suite byte")]
+    Suite,
     #[error("bytes of the wrong shape")]
     Malformed,
+    #[error("not the blob the entry names")]
+    Hash,
+    #[error("sealed under another key or for another place")]
+    Commitment,
+    #[error("does not open")]
+    Open,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Seals with the random bytes chosen by the caller, so a vector can be driven.
+#[cfg(feature = "testing")]
+pub mod testing {
+    pub use crate::seal::{aead_seal, seal_file_raw, seal_file_with as seal_file};
+}
