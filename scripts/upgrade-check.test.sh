@@ -35,6 +35,7 @@ refuse() {
   [ -z "${LITTER:-}" ] || touch litter
   [ -z "${SCRIBBLE:-}" ] || echo scribble >>"$1"
   [ -n "${OPENS:-}" ] && return 0
+  [ -z "${STRANGE:-}" ] || { echo "segmentation fault" >&2 && exit 139; }
   echo "$1: this database has schema version 999, newer than this brain's 1; update brain" >&2
   exit 1
 }
@@ -69,10 +70,18 @@ old-index-*)
   ;;
 old-search-*)
   refuse index-2.db
-  [ ! -f index-2.db ] || echo '  "id": "a1",'
+  [ -z "${LOST:-}" ] || exit 1
+  if [ -n "${ANEW_BACK:-}" ] && ls -d before-going-back.* >/dev/null 2>&1; then
+    echo '  "id": "b2",'
+  elif [ -f index-2.db ]; then
+    echo '  "id": "a1",'
+  fi
   ;;
 old-misses-*) refuse activity.db ;;
-old-hours-*) refuse hours.db ;;
+old-hours-*)
+  refuse hours.db
+  [ -z "${NOHOURS:-}" ]
+  ;;
 old-clients---help) [ -z "${NOCLIENTS:-}" ] ;;
 old-clients-add)
   refuse hours.db
@@ -95,7 +104,13 @@ new-index-*)
   echo '1 embedded, 0 failed, 0 pending'
   ;;
 new-status-*) upgrade ;;
-new-search-*) echo '  "id": "a1",' ;;
+new-search-*)
+  if [ -n "${ANEW_FORWARD:-}" ] && ls brain.db.unreadable-* >/dev/null 2>&1; then
+    echo '  "id": "b2",'
+  else
+    echo '  "id": "a1",'
+  fi
+  ;;
 new-clients-list) grep ' (' brain.db ;;
 new-transcripts-status) grep '^left out: ' brain.db ;;
 new-transcripts-skip) echo "left out: $3" >>brain.db ;;
@@ -117,6 +132,7 @@ candidate forgets '[ "$1" != search ] || { echo "no notes"; exit 0; }'
 candidate reembeds '[ "$1" != index ] || { sh '"'$work/fake'"' new index >/dev/null; echo "2 embedded, 0 failed, 0 pending"; exit 0; }'
 candidate drops_clients '[ "$1-$2" != clients-list ] || exit 0'
 candidate drops_fences '[ "$1-$2" != transcripts-status ] || exit 0'
+candidate drops_beta '[ "$1-$2" != clients-list ] || { sh '"'$work/fake'"' new clients list | grep -v Beta; exit 0; }'
 brain crashes "\"$work/good\" \"\$@\" || exit 1; [ \"\$1\" != search ] || exit 139"
 
 # expect <exit> <what> <candidate> [the check]
@@ -150,29 +166,36 @@ expect 1 "a candidate whose status fails fails" no_status
 expect 1 "a candidate that reads the folder anew fails" anew
 said "did not keep the release's record"
 expect 1 "a candidate that loses the note fails" forgets
+said "the candidate does not find the note"
+LOST=1 expect 1 "a release that does not find its own note fails" good
+said "the release does not find the note it indexed"
 expect 1 "a candidate that loses the release's clients fails" drops_clients
 said "the candidate lost the release's clients"
 expect 1 "a candidate that loses the release's left out folder fails" drops_fences
 said "the candidate lost a left out folder"
 OPENS=1 expect 1 "a release that opens an upgraded record fails" good
 said "the release opened an upgraded folder"
+STRANGE=1 expect 1 "a release that fails on the upgraded folder for another reason fails" good
+said "failed for another reason"
 LITTER=1 expect 1 "a release that makes a file as it refuses fails" good
 said "made a file"
 SCRIBBLE=1 expect 1 "a release that changes a stub as it refuses fails" good
 said "changed a stub"
 NOCOPY=transcripts.db expect 1 "a way back that loses what the release recorded fails" good
 said "after going back"
+ANEW_BACK=1 expect 1 "a way back that loses the note's id fails" good
+said "after going back, the release does not find its note"
+NOCOPY=hours.db expect 1 "a way back that loses the release's clients fails" good
+said "after going back, the release's clients are gone"
+NOHOURS=1 expect 1 "a way back the release cannot read its hours after fails" good
+said "after going back, the release cannot read its hours"
 NOUNION=1 expect 1 "a way forward that forgets what was withdrawn fails" good
-said "after coming forward"
+said "after coming forward, left-by-candidate is read"
+ANEW_FORWARD=1 expect 1 "a way forward that loses the note's id fails" good
+said "after coming forward, the note is not found"
+expect 1 "a way forward that loses what the release recorded fails" drops_beta
+said "after coming forward, what the release recorded is gone"
 
-# The doc is what is run: with its steps gone, the check fails.
-mkdir -p "$work/copy/scripts" "$work/copy/docs"
-cp "$here/upgrade-check.sh" "$work/copy/scripts/"
-printf '## Going back\n\nNo steps.\n' >"$work/copy/docs/going-back.md"
-expect 1 "a doc with no steps fails" good "$work/copy/scripts/upgrade-check.sh"
-said "no steps under"
-
-# The two blocks on a folder made by hand.
 block() {
   awk -v heading="## $1" '
     $0 == heading { under = 1; next }
@@ -181,6 +204,26 @@ block() {
     code && /^```$/ { exit }
     code' "$here/../docs/going-back.md"
 }
+# The doc is what is run: with its steps gone, the check fails.
+mkdir -p "$work/copy/scripts" "$work/copy/docs"
+cp "$here/upgrade-check.sh" "$work/copy/scripts/"
+printf '## Going back\n\nNo steps.\n' >"$work/copy/docs/going-back.md"
+expect 1 "a doc with no steps fails" good "$work/copy/scripts/upgrade-check.sh"
+said "no steps under"
+
+# steps <going back> <coming forward>: the check, over a doc holding these.
+steps() {
+  printf '## Going back\n\n```sh\n%s\n```\n\n## Coming forward again\n\n```sh\n%s\n```\n' "$1" "$2" >"$work/copy/docs/going-back.md"
+}
+steps 'exit 1' true
+expect 1 "steps for going back that stop fail" good "$work/copy/scripts/upgrade-check.sh"
+said "the steps for going back stopped"
+block "Going back" >"$work/real-going-back.sh"
+steps "$(cat "$work/real-going-back.sh")" 'exit 1'
+expect 1 "steps for coming forward that stop fail" good "$work/copy/scripts/upgrade-check.sh"
+said "the steps for coming forward stopped"
+
+# The two blocks on a folder made by hand.
 block "Going back" >"$work/going-back.sh"
 block "Coming forward again" >"$work/coming-forward.sh"
 
@@ -258,10 +301,10 @@ is cache.db-wal -
 is cache.db-shm -
 is store.db ten
 set -- "$d"/brain.db.unreadable-*[0-9]
-[ -e "$1" ] && [ "$(cat "$1")" = new ] && [ "$(cat "$1-wal")" = log ] || {
+if [ "$(cat "$1" 2>/dev/null)" != new ] || [ "$(cat "$1-wal" 2>/dev/null)" != log ]; then
   echo "FAIL: brain.db is not set aside with its log"
   failures=1
-}
+fi
 set -- "$a"/brain-copies.*/day
 [ -e "$1" ] || {
   echo "FAIL: brain-copies is not in the archive"
