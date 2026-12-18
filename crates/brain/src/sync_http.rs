@@ -48,6 +48,10 @@ impl Pushes for Socket {
     fn next(&self) -> Result<ServerMsg, Offline> {
         todo!("Task 11")
     }
+
+    fn close(&self) {
+        todo!("Task 11")
+    }
 }
 
 #[cfg(test)]
@@ -62,5 +66,6 @@ mod frozen {
         is_pushes::<Socket>();
         let _: fn(&str) -> Result<Https> = Https::new;
         let _: fn(&str, Id, &Access) -> Result<Socket, Offline> = Socket::connect;
+        let _: fn(&Socket) = <Socket as Pushes>::close;
     }
 }
