@@ -91,9 +91,10 @@ pub enum SyncError {
 }
 
 /// Everything after the applied cursor, which it does not move: `folder::apply` hands
-/// `Pulled::cursor` to `State::written`. It reads every page first and applies the control
-/// entries, returns `Removed` with no blob fetched if they leave no grant for this computer, and
-/// otherwise fetches a blob only for the last `Put` of each file.
+/// `Pulled::cursor` to `State::written`. Before it returns it raises the high water to the head it
+/// read, because `State::written` refuses a cursor above the high water. It reads every page first
+/// and applies the control entries, returns `Removed` with no blob fetched if they leave no grant
+/// for this computer, and otherwise fetches a blob only for the last `Put` of each file.
 pub fn pull(
     state: &State,
     transport: &dyn Transport,

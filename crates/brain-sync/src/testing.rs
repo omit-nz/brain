@@ -39,7 +39,9 @@ pub struct FakePushes {
     /// How many threads are blocked in `next`, so a test closes only once one is.
     pub blocked: AtomicUsize,
     /// Run by `next` after it has found the queue empty and not closed and before it waits, so a
-    /// test can land a `close` in the one place a lost wake could happen.
+    /// test can land a `close` in the one place a lost wake could happen. It runs with the queue
+    /// lock held, so it must not call `close` or `push` itself: it starts another thread that
+    /// does, and `close` then waits for the lock until `next` is waiting.
     pub in_window: Mutex<Option<Window>>,
     closed: AtomicBool,
     arrived: Condvar,
