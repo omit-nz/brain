@@ -28,6 +28,8 @@ setup() {
   printf 'runtime' >"$box/brain-$version/lib/libonnxruntime.dylib"
   identity_team=$team
   notary=Accepted
+  refused_check=
+  refused_staple=
   export MACOS_APP_CERT_P12=YXBw MACOS_APP_CERT_PASSWORD=app-pw MACOS_INSTALLER_CERT_P12=aW5z \
     MACOS_INSTALLER_CERT_PASSWORD=ins-pw NOTARY_KEY_P8=p8 NOTARY_KEY_ID=kid NOTARY_ISSUER_ID=iss
   # A made-up signing certificate, and a profile that names it and lapses in 2044.
@@ -65,6 +67,8 @@ EOF
   cat >"$box/bin/codesign" <<EOF
 #!/usr/bin/env bash
 echo "codesign \$*" >>"$box/log"
+# A check named in refused_check fails, as on a file that is signed wrong.
+if [ "\$1" = --verify ]; then case "\${@: -1}" in ${refused_check:-none}) exit 1 ;; esac; fi
 # What was handed to --entitlements is read before the run's folder is gone.
 while [ \$# -gt 1 ]; do
   if [ "\$1" = --entitlements ]; then cp "\$2" "$box/entitlements-\$(basename "\${@: -1}")"; fi
@@ -76,6 +80,7 @@ EOF
 echo "xcrun \$*" >>"$box/log"
 case "\$1 \$2" in
   "notarytool submit") echo '{"id":"n1","status":"$notary"}' ;;
+  "stapler validate") case "\$3" in ${refused_staple:-none}) exit 1 ;; esac ;;
   "stapler staple") if [ -d "\$3" ]; then echo stapled >"\$3/Contents/CodeResources"; else echo stapled >>"\$3"; fi ;;
 esac
 EOF
@@ -240,6 +245,58 @@ signing_is_inside_out_and_stapled() {
   fi
 }
 
+a_nested_file_that_fails_its_check_fails_the_release() {
+  local inside
+  for inside in Frameworks/libonnxruntime.dylib MacOS/brain-tray; do
+    setup
+    printf 'tray' >"$box/brain-$version/brain-tray"
+    chmod 755 "$box/brain-$version/brain-tray"
+    refused_check="*/Contents/$inside"
+    if sign; then
+      fail "${FUNCNAME[0]}" "signed with $inside failing its check"
+    elif grep -q "notarytool" "$box/log"; then
+      fail "${FUNCNAME[0]}" "notarised with $inside failing its check"
+    else
+      echo "ok   ${FUNCNAME[0]} $inside"
+    fi
+  done
+}
+
+a_bundle_that_fails_stapler_validate_fails_the_release() {
+  setup
+  refused_staple="*/Brain.app"
+  if sign; then
+    fail "${FUNCNAME[0]}" "released an unstapled bundle"
+  elif [ -e "$box/out/brain-$version-aarch64-apple-darwin.tar.gz" ]; then
+    fail "${FUNCNAME[0]}" "an asset was made after the refusal"
+  else
+    echo "ok   ${FUNCNAME[0]}"
+  fi
+}
+
+a_profile_that_does_not_name_the_certificate_fails_the_release() {
+  setup
+  openssl req -x509 -newkey rsa:2048 -nodes -days 400 -subj /CN=another \
+    -keyout "$box/key.pem" -out "$box/cert.pem" 2>/dev/null
+  if sign; then
+    fail "${FUNCNAME[0]}" "released a bundle that would not start"
+  elif grep -q "^codesign --force" "$box/log"; then
+    fail "${FUNCNAME[0]}" "signed something first"
+  else
+    echo "ok   ${FUNCNAME[0]}"
+  fi
+}
+
+a_profile_expiring_after_180_days_signs() {
+  setup
+  profile "$(date -u -v+181d +%Y-%m-%dT%H:%M:%SZ)"
+  if sign; then
+    echo "ok   ${FUNCNAME[0]}"
+  else
+    fail "${FUNCNAME[0]}" "refused a profile with 181 days left"
+  fi
+}
+
 a_profile_expiring_within_180_days_is_refused() {
   setup
   profile "$(date -u -v+179d +%Y-%m-%dT%H:%M:%SZ)"
@@ -254,7 +311,7 @@ a_profile_expiring_within_180_days_is_refused() {
   fi
 }
 
-for t in signing_is_inside_out_and_stapled a_profile_expiring_within_180_days_is_refused a_run_with_every_secret_signs_notarises_and_staples the_keychain_is_gone_and_the_search_list_restored \
+for t in signing_is_inside_out_and_stapled a_nested_file_that_fails_its_check_fails_the_release a_bundle_that_fails_stapler_validate_fails_the_release a_profile_that_does_not_name_the_certificate_fails_the_release a_profile_expiring_after_180_days_signs a_profile_expiring_within_180_days_is_refused a_run_with_every_secret_signs_notarises_and_staples the_keychain_is_gone_and_the_search_list_restored \
   each_missing_secret_fails_before_anything_is_signed another_teams_identity_fails_the_release \
   a_refused_notarisation_fails_the_release; do
   "$t"

@@ -118,6 +118,9 @@ pub struct Trust {
 pub struct Code {
     pub brain: String,
     pub runtime: String,
+    /// The two files of code an app bundle holds beside `brain`.
+    pub tray: String,
+    pub library: String,
 }
 
 /// The trust this build checks releases against: the shipped trust, or a test's key alone.
@@ -144,8 +147,11 @@ pub fn shipped_trust() -> Trust {
         },
         code: brain_platform::codesign::CHECKS_RELEASES.then(|| {
             let team = brain_platform::codesign::developer_id(TEAM_ID);
+            let named = |id: &str| format!(r#"identifier "{id}" and {team}"#);
             Code {
-                brain: format!(r#"identifier "{IDENTIFIER}" and {team}"#),
+                brain: named(IDENTIFIER),
+                tray: named(&format!("{IDENTIFIER}.tray")),
+                library: named(&format!("{IDENTIFIER}.runtime")),
                 runtime: team,
             }
         }),
@@ -262,7 +268,7 @@ fn meets(release: &Path, code: &Code) -> self_update::errors::Result<()> {
         }
         signed(&file, requirement)?;
     }
-    for (file, requirement) in bundle::signed(release, code, &exe_name())
+    for (file, requirement) in bundle::signed(release, code, &exe_name(), &runtime_name())
         .map_err(self_update::errors::Error::verification_rejected)?
     {
         signed(&file, requirement)?;

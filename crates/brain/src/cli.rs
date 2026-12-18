@@ -2078,7 +2078,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 "index": why,
                 "search_indexes_built": s.search_indexes_built,
                 "notices": notices,
-            "profile_lapses": profile,
+                "profile_lapses": profile,
                 "setup_unreadable": aside,
                 "hours_unreadable": aside_hours,
                 "store_unreadable": aside_stores,

@@ -50,6 +50,11 @@ fn release(identifier: &str, before: impl Fn(&Path)) -> tempfile::TempDir {
         contents.join("Frameworks").join(update::runtime_name()),
     )
     .unwrap();
+    sign(&contents.join("MacOS/brain-tray"), "nz.test.tray");
+    sign(
+        &contents.join("Frameworks").join(update::runtime_name()),
+        "nz.test.runtime",
+    );
     before(&contents);
     sign(&root.join("Brain.app"), identifier);
     dir
@@ -105,6 +110,8 @@ fn update_to(release: &Path) -> String {
             code: Some(update::Code {
                 brain: BRAIN.to_string(),
                 runtime: "anchor apple".to_string(),
+                tray: r#"identifier "nz.test.tray""#.to_string(),
+                library: r#"identifier "nz.test.runtime""#.to_string(),
             }),
         },
     );
@@ -153,6 +160,28 @@ fn a_bundle_with_foreign_code_inside_is_refused() {
         let said = update_to(other.path());
         assert!(
             said.contains("does not carry brain's Developer ID"),
+            "{inside}: {said}"
+        );
+    }
+}
+
+#[test]
+fn a_bundle_with_code_brain_does_not_ship_is_refused() {
+    for inside in [
+        "Resources/helper",
+        "PlugIns/helper",
+        "MacOS/helper",
+        "Frameworks/helper.dylib",
+    ] {
+        let other = release("nz.test.brain", |contents| {
+            let file = contents.join(inside);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::copy("/bin/ls", &file).unwrap();
+            sign(&file, "nz.test.tray");
+        });
+        let said = update_to(other.path());
+        assert!(
+            said.contains("is code brain does not ship"),
             "{inside}: {said}"
         );
     }

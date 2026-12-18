@@ -100,6 +100,10 @@ while cert=$(plutil -extract "DeveloperCertificates.$i" raw -o - "$work/profile.
   i=$((i + 1))
 done
 echo "the profile names this certificate: $named"
+if [ "$named" != yes ]; then
+  echo "the bundle would not start: make a provisioning profile that names this certificate" >&2
+  exit 1
+fi
 
 notarise() {
   local key="$work/notary.p8"
@@ -133,17 +137,17 @@ cp "$work/brain.provisionprofile" "$contents/embedded.provisionprofile"
 printf '%s\n' "${expires%%T*}" >"$contents/Resources/profile-expires"
 # The folder is made under umask 077; what ships is readable as the root files are.
 chmod -R u=rwX,go=rX "$bundle"
-sign "$contents/Frameworks/libonnxruntime.dylib"
+sign -i nz.omit.brain.runtime "$contents/Frameworks/libonnxruntime.dylib"
 if [ -f "$release/brain-tray" ]; then
   mv "$release/brain-tray" "$contents/MacOS/brain-tray"
   sign -i nz.omit.brain.tray --entitlements "$here/pkg/brain-tray.entitlements" "$contents/MacOS/brain-tray"
-  codesign --verify --strict "-R=$developer_id" "$contents/MacOS/brain-tray"
+  codesign --verify --strict "-R=identifier \"nz.omit.brain.tray\" and $developer_id" "$contents/MacOS/brain-tray"
 fi
 # Signing the bundle signs its main executable, brain.
 sign --entitlements "$work/brain.entitlements" "$bundle"
 codesign --verify --strict "-R=$developer_id" "$lib"
 codesign --verify --strict "-R=identifier \"nz.omit.brain\" and $developer_id" "$release/brain"
-codesign --verify --strict "-R=$developer_id" "$contents/Frameworks/libonnxruntime.dylib"
+codesign --verify --strict "-R=identifier \"nz.omit.brain.runtime\" and $developer_id" "$contents/Frameworks/libonnxruntime.dylib"
 codesign --verify --strict --deep "-R=identifier \"nz.omit.brain\" and $developer_id" "$bundle"
 ditto -c -k --keepParent "$release" "$work/notarise.zip"
 notarise "$work/notarise.zip"

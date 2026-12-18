@@ -1313,6 +1313,15 @@ fn the_release_checks_what_an_update_checks() {
             "{file} does not check the bundle as an update does"
         );
     }
+    let sign = fs::read_to_string(root().join("scripts/sign-macos.sh")).unwrap();
+    for id in ["tray", "runtime"] {
+        assert!(
+            sign.contains(&format!(
+                r#"-R=identifier \"nz.omit.brain.{id}\" and $developer_id"#
+            )),
+            "sign-macos.sh does not check the bundle's {id} as an update does"
+        );
+    }
 }
 
 /// A command file has the assistant put a person's answers on a command line, where a shell
