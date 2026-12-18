@@ -251,7 +251,11 @@ is() {
 }
 
 stub='triggermeta_insertedmetaCREATE TRIGGER meta_inserted: brain has upgraded this record; update brain'
-quoting='a session that quotes CREATE TRIGGER meta_inserted and "brain has upgraded this record"'
+# A session that read the page of steps keeps the whole of it.
+quoting=$(
+  echo 'a session that quotes CREATE TRIGGER meta_inserted and "brain has upgraded this record"'
+  cat "$here/../docs/going-back.md"
+)
 
 # layout <name>: a data folder as the upgrade leaves it, in $d, its archive in $a.
 layout() {

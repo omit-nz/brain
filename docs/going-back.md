@@ -31,9 +31,10 @@ cd "$1"
 [ -d legacy-pre-brain-db ] || { echo "no legacy-pre-brain-db here: the upgrade replaced nothing" >&2; exit 1; }
 aside=$(mktemp -d before-going-back.XXXXXX)
 # A stub is told by its trigger as SQLite keeps it, in the file or in its log, whatever its size.
-# A record that only quotes the trigger or its words does not hold these bytes.
+# A record that quotes the trigger, its words or this page does not hold these bytes: the
+# brackets keep the pattern from matching itself.
 stubbed() {
-  LC_ALL=C grep -qs 'triggermeta_insertedmetaCREATE TRIGGER meta_inserted' "$1" "$1-wal"
+  LC_ALL=C grep -qs 'triggermeta_insertedmeta[C]REATE TRIGGER meta_inserted' "$1" "$1-wal"
 }
 # The newest copy of a name is the one with the highest number.
 newest() {
@@ -77,7 +78,7 @@ set -eu
 cd "$1"
 [ -d legacy-pre-brain-db ] && [ -e brain.db ] || { echo "no upgraded record here" >&2; exit 1; }
 stubbed() {
-  LC_ALL=C grep -qs 'triggermeta_insertedmetaCREATE TRIGGER meta_inserted' "$1" "$1-wal"
+  LC_ALL=C grep -qs 'triggermeta_insertedmeta[C]REATE TRIGGER meta_inserted' "$1" "$1-wal"
 }
 # Only after going back: a stub left, or a name not yet given its copy, means the folder is still
 # the new release's.

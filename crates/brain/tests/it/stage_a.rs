@@ -126,8 +126,13 @@ fn a_lost_hours_record_is_brought_back_by_a_writers_start() {
 #[test]
 fn the_way_back_knows_a_stub_by_sight() {
     let steps = include_str!("../../../../docs/going-back.md");
-    let sight = "triggermeta_insertedmetaCREATE TRIGGER meta_inserted";
-    assert_eq!(steps.matches(&format!("grep -qs '{sight}'")).count(), 2);
+    let pattern = "triggermeta_insertedmeta[C]REATE TRIGGER meta_inserted";
+    let sight = pattern.replace("[C]", "C");
+    assert_eq!(steps.matches(&format!("grep -qs '{pattern}'")).count(), 2);
+    assert!(
+        !steps.contains(&sight),
+        "a record that quotes the page must not be taken for a stub"
+    );
     let h = Home::new();
     h.init();
     fs::remove_dir_all(h.home.path().join("data")).unwrap();
