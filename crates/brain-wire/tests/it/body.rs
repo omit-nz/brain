@@ -175,8 +175,16 @@ fn every_log_and_blob_body_has_one_encoding() {
                     sealed: b"r".to_vec(),
                 },
             )],
-            removed: vec![(A, 3, 10)],
-            first_refused: vec![(B, 4, 11)],
+            removed: vec![KeyAt {
+                key: A,
+                until_seq: 3,
+                at_ms: 10,
+            }],
+            first_refused: vec![KeyAt {
+                key: B,
+                until_seq: 4,
+                at_ms: 11,
+            }],
         },
         &[
             &n(1),

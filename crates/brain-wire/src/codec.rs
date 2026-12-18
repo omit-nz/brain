@@ -154,18 +154,6 @@ impl<A: Wire, B: Wire> Wire for (A, B) {
     }
 }
 
-impl<A: Wire, B: Wire, C: Wire> Wire for (A, B, C) {
-    fn put(&self, out: &mut Vec<u8>) {
-        self.0.put(out);
-        self.1.put(out);
-        self.2.put(out);
-    }
-
-    fn take(r: &mut Reader<'_>) -> Result<(A, B, C), Refused> {
-        Ok((A::take(r)?, B::take(r)?, C::take(r)?))
-    }
-}
-
 /// A struct whose encoding is its fields in declaration order.
 macro_rules! record {
     (

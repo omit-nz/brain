@@ -17,7 +17,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 pub use body::{
     AccessState, AccessWrite, Blobs, Challenged, Commit, Conflicted, Cut, Got, JoinChallenge,
     JoinDone, JoinHold, JoinOpened, JoinRefuse, JoinRequest, JoinReveal, JoinState, JoinWelcome,
-    Joins, Listed, Page, Prove, ReceiptBody, Receipts, RecoveryAct, RecoveryState, Report,
+    Joins, KeyAt, Listed, Page, Prove, ReceiptBody, Receipts, RecoveryAct, RecoveryState, Report,
     ServerMsg, Stored, Want,
 };
 pub use codec::{Reader, Wire};

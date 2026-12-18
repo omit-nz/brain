@@ -101,7 +101,7 @@ pub enum ServerMsg {
     Challenge([u8; 32]),
     Heads(Vec<(Id, Head)>),
     Head(Id, Head),
-    /// A started recovery moves no head, so it is pushed on its own.
+    /// The team log's recovery. A started one moves no head, so it is pushed on its own.
     Recovery(RecoveryState),
 }
 
@@ -212,14 +212,24 @@ impl Wire for ReceiptBody {
 }
 
 record! {
-    /// Each receipt with when it arrived; each removal as its key, its `until_seq` and when; and
-    /// each removed key, its `until_seq` and when the relay first refused it. All times are in
-    /// milliseconds on the relay's clock.
+    /// A removed key, the last entry it may read and a time on the relay's clock.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct KeyAt {
+        pub key: [u8; 32],
+        pub until_seq: u64,
+        pub at_ms: u64,
+    }
+}
+
+record! {
+    /// Each receipt with when it arrived; each removal with when the relay recorded it; and each
+    /// removed key with when the relay first refused it. Times are in milliseconds on the relay's
+    /// clock.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Receipts {
         pub receipts: Vec<(u64, ReceiptBody)>,
-        pub removed: Vec<([u8; 32], u64, u64)>,
-        pub first_refused: Vec<([u8; 32], u64, u64)>,
+        pub removed: Vec<KeyAt>,
+        pub first_refused: Vec<KeyAt>,
     }
 }
 
