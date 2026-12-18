@@ -6,12 +6,14 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use brain_platform::fs::is_folder;
+use anyhow::Context;
+use brain_platform::fs::{is_folder, replace_file};
 use rusqlite::{Connection, ErrorCode};
 use uuid::Uuid;
 
 use crate::db::{self, PlainTarget};
 use crate::files;
+use crate::fold::of_the_file;
 
 /// A scrub that could not change every target: the first failure, after the rest were done.
 #[derive(Debug)]
@@ -151,9 +153,53 @@ fn scrub(
         PlainTarget::InvalidHeader => return Ok(None),
         PlainTarget::Open(conn) => conn,
     };
+    let name = path.file_name().context("a target has a name")?;
+    if !name.to_string_lossy().contains(files::BEFORE_REBUILD) {
+        return change(&conn, work);
+    }
+    // Kept as it was before a rebuild, it still holds the index that hid rows, and a delete looks
+    // them up through it. So the work is done in a rebuilt copy, which takes its place only when
+    // there was something to delete.
+    drop(conn);
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".tmp.scrub");
+    let beside = PathBuf::from(beside);
+    match db::copy_pages(path, &beside) {
+        Ok(()) => {}
+        // Gone bad since it was kept: said, like any other that cannot be read.
+        Err(e) if e.downcast_ref().is_some_and(of_the_file) => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let done = in_a_rebuilt(&beside, work);
+    if matches!(done, Ok(Some(n)) if n > 0) {
+        replace_file(&beside, path)?;
+    } else {
+        db::clear(&beside)?;
+    }
+    done
+}
+
+/// `work` on the copy at `path` once its indexes are rebuilt, as far as they can be.
+fn in_a_rebuilt(
+    path: &Path,
+    work: &mut impl FnMut(&Connection) -> rusqlite::Result<usize>,
+) -> anyhow::Result<Option<usize>> {
+    let PlainTarget::Open(conn) = db::open_plain_for_scrub(path)? else {
+        return Ok(None);
+    };
+    // One no rebuild mends is worked on as it is.
+    let _ = conn.execute_batch("REINDEX");
+    change(&conn, work)
+}
+
+/// The rows `work` changed through `conn`, or `None` when SQLite cannot read them.
+fn change(
+    conn: &Connection,
+    work: &mut impl FnMut(&Connection) -> rusqlite::Result<usize>,
+) -> anyhow::Result<Option<usize>> {
     // A change to a WAL store lands in its log until a checkpoint writes it back over the old
     // page, so the words leave the file only then; SQLite does nothing here in rollback mode.
-    let changed = work(&conn).and_then(|n| {
+    let changed = work(conn).and_then(|n| {
         if n > 0 {
             conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         }

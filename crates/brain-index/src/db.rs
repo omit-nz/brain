@@ -6,12 +6,13 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
 use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::fs::{
     create_dir_private, ensure_private_file, remove, replace_file, tighten_private_file,
     wait_at_gate,
 };
+use rusqlite::backup::{Backup, StepResult};
 use rusqlite::config::DbConfig;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
@@ -431,13 +432,33 @@ pub(crate) fn keep_copy(conn: &Connection, path: &Path, version: usize) -> anyho
 /// `VACUUM INTO` writes into an empty file that exists, so the copy is never readable by others,
 /// and refuses one that holds anything, so a leftover never blocks it.
 pub(crate) fn vacuum_into(conn: &Connection, to: &Path) -> anyhow::Result<()> {
+    beside(to, |tmp| {
+        conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy()])?;
+        Ok(())
+    })
+}
+
+/// Copies the database at `path` to `to` page for page, its log with it, so an index that
+/// disagrees with its table is copied as it is, which no `VACUUM` promises.
+pub(crate) fn copy_pages(path: &Path, to: &Path) -> anyhow::Result<()> {
+    let from = open_read_only(path)?.with_context(|| format!("{} is gone", path.display()))?;
+    beside(to, |tmp| {
+        let mut into = Connection::open(tmp)?;
+        let step = Backup::new(&from, &mut into)?.step(-1)?;
+        ensure!(step == StepResult::Done, "{} is held", path.display());
+        Ok(())
+    })
+}
+
+/// Has `write` fill a private file beside `to`, then puts it in `to`'s place.
+fn beside(to: &Path, write: impl FnOnce(&Path) -> anyhow::Result<()>) -> anyhow::Result<()> {
     let mut tmp = to.as_os_str().to_owned();
     tmp.push(format!(".tmp.{}", std::process::id()));
     let tmp = PathBuf::from(tmp);
     let (dir, name) = (tmp.parent().unwrap_or(Path::new(".")), tmp.file_name());
     remove(&tmp)?;
     ensure_private_file(dir, Path::new(name.context("a database path has a name")?))?;
-    conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy()])?;
+    write(&tmp)?;
     replace_file(&tmp, to)?;
     Ok(())
 }

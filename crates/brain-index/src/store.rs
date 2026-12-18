@@ -37,6 +37,9 @@ pub const DOUBT: &str = "doubt";
 pub const HOURS_RESTORED: &str = "hours_restored";
 /// The notice that the upgrade could not read a file of an earlier release and set it aside.
 pub const LEGACY_UNREADABLE: &str = "legacy_unreadable";
+/// The notice that the upgrade rebuilt the indexes of a damaged file of an earlier release, and
+/// where the file as it was is kept.
+pub const LEGACY_REBUILT: &str = "legacy_rebuilt";
 /// The notice that an earlier release ran again after the upgrade, and what it wrote was kept
 /// out of brain's record.
 pub const LEGACY_WRITTEN: &str = "legacy_written";
@@ -45,12 +48,13 @@ pub const LEGACY_WRITTEN: &str = "legacy_written";
 /// answers it.
 pub const FENCE_LOSS: &str = "fence_loss";
 /// Every notice there is, in the order a door says them.
-pub const NOTICES: [&str; 7] = [
+pub const NOTICES: [&str; 8] = [
     SILENT_SHARED,
     MOVED,
     DOUBT,
     HOURS_RESTORED,
     LEGACY_UNREADABLE,
+    LEGACY_REBUILT,
     LEGACY_WRITTEN,
     FENCE_LOSS,
 ];

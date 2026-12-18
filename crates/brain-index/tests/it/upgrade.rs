@@ -2352,6 +2352,47 @@ fn declines(path: &Path) {
         .unwrap();
 }
 
+fn out_of_step_meta(path: &Path) {
+    out_of_step(path, "meta", "sqlite_autoindex_meta_1");
+}
+
+/// One record of the index of `meta` given a header longer than itself, which `quick_check`
+/// passes and `integrity_check` fails on with no row.
+fn malformed_meta(path: &Path) {
+    let c = Connection::open(path).unwrap();
+    let root: i64 = one(
+        &c,
+        "SELECT rootpage FROM sqlite_master WHERE name = 'sqlite_autoindex_meta_1'",
+        [],
+    );
+    let size: i64 = one(&c, "PRAGMA page_size", []);
+    c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .unwrap();
+    drop(c);
+    let mut bytes = fs::read(path).unwrap();
+    let page = usize::try_from((root - 1) * size).unwrap();
+    assert_eq!(bytes[page], 0x0a, "a leaf of an index");
+    let cell = page + usize::from(u16::from_be_bytes([bytes[page + 8], bytes[page + 9]]));
+    // The byte after the payload's length is the record header's.
+    bytes[cell + 1] = 0x7f;
+    fs::write(path, bytes).unwrap();
+    let c = Connection::open(path).unwrap();
+    assert_eq!(one::<String>(&c, "PRAGMA quick_check", []), "ok");
+    let whole = c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0));
+    assert!(whole.is_err(), "{whole:?}");
+}
+
+fn kept_before_rebuild(f: &Fixture) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(data_file(f, files::LEGACY_ARCHIVE))
+        .into_iter()
+        .flatten()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains(".before-rebuild-") && !n.ends_with("-wal") && !n.ends_with("-shm"))
+        .collect();
+    names.sort();
+    names
+}
+
 fn set_aside_of(f: &Fixture, file: &str) -> usize {
     let prefix = format!("{file}.unreadable-");
     data_names(f)
@@ -2438,6 +2479,8 @@ fn a_record_whose_rows_disagree_is_set_aside_and_fails_closed() {
         assert!(fold::paused(&f.store()), "{file}");
         start(&f);
         finished(&f, file);
+        // No rebuild happened, so nothing is kept as though one had.
+        assert!(kept_before_rebuild(&f).is_empty(), "{file}");
     }
 }
 
@@ -2460,22 +2503,204 @@ fn a_cache_whose_rows_disagree_never_blocks_the_upgrade() {
     }
 }
 
-/// A release's daily copy carries its index as it was, and is still the copy to bring back.
+/// A release's daily copy carries its index as it was, and is still the copy to bring back. Only
+/// the copies the restore gets to are rebuilt.
 #[test]
 fn a_restore_takes_a_daily_copy_whose_index_is_out_of_step() {
+    for damage in [out_of_step_meta, malformed_meta] {
+        let f = Fixture::new();
+        put_notes(&f);
+        released_store(&f);
+        let dir = data_file(&f, files::COPIES);
+        let older = daily_copy(&f, files::STORE, files::COPIES, 20);
+        let first = dir.join(format!("0.{older}.db"));
+        fs::rename(dir.join(format!("1.{older}.db")), &first).unwrap();
+        let copied = daily_copy(&f, files::STORE, files::COPIES, 10);
+        damage(&first);
+        damage(&dir.join(format!("1.{copied}.db")));
+        lose(&f, files::STORE);
+        fs::write(data_file(&f, files::STORE), "").unwrap();
+
+        start(&f);
+
+        let gap = brain_column(&f, "SELECT value FROM meta WHERE key = 'restored.gap'");
+        assert!(gap[0].starts_with(&copied), "{gap:?}");
+        let kept = kept_before_rebuild(&f);
+        assert_eq!(kept, [format!("1.{copied}.db.before-rebuild-1")]);
+    }
+}
+
+/// A damaged byte SQLite reports by failing its check rather than by a row: the rebuild still
+/// runs.
+#[test]
+fn an_index_sqlite_calls_malformed_still_upgrades() {
+    for file in fold::NAMES {
+        let f = Fixture::new();
+        released(&f, "0.9.0");
+        declines(&data_file(&f, files::STORE));
+        malformed_meta(&data_file(&f, file));
+
+        start(&f);
+
+        upgraded_whole(&f, "0.9.0", file);
+        assert_eq!(recording(&f), Verdict::Declined, "{file}");
+    }
+}
+
+/// The rebuild rewrites a file in place, so what it held is kept first, and the person is told
+/// once where.
+#[test]
+fn a_rebuild_keeps_the_file_as_it_was_and_says_so_once() {
     let f = Fixture::new();
-    put_notes(&f);
-    released_store(&f);
-    let copied = daily_copy(&f, files::STORE, files::COPIES, 10);
-    let copy = data_file(&f, files::COPIES).join(format!("1.{copied}.db"));
-    out_of_step(&copy, "meta", "sqlite_autoindex_meta_1");
-    lose(&f, files::STORE);
-    fs::write(data_file(&f, files::STORE), "").unwrap();
+    released(&f, "0.9.0");
+    let path = data_file(&f, files::STORE);
+    declines(&path);
+    out_of_step(&path, "people", "sqlite_autoindex_people_1");
+    // One kept before, with the log SQLite left beside it.
+    let archive = data_file(&f, files::LEGACY_ARCHIVE);
+    fs::create_dir_all(&archive).unwrap();
+    let earlier = format!("{}.before-rebuild-1", files::STORE);
+    fs::write(archive.join(&earlier), "earlier").unwrap();
+    fs::write(archive.join(format!("{earlier}-wal")), "").unwrap();
 
     start(&f);
 
-    let gap = brain_column(&f, "SELECT value FROM meta WHERE key = 'restored.gap'");
-    assert!(gap[0].starts_with(&copied), "{gap:?}");
+    let kept = format!("{}.before-rebuild-2", files::STORE);
+    assert_eq!(kept_before_rebuild(&f), [earlier.as_str(), kept.as_str()]);
+    assert_eq!(fs::read(archive.join(&earlier)).unwrap(), b"earlier");
+    let as_it_was = Connection::open(data_file(&f, files::LEGACY_ARCHIVE).join(&kept)).unwrap();
+    let said: String = one(&as_it_was, "PRAGMA integrity_check", []);
+    assert_ne!(said, "ok");
+    let notice = || {
+        brain_column(
+            &f,
+            "SELECT value FROM meta WHERE key = 'notice.legacy_rebuilt'",
+        )
+    };
+    let told = notice();
+    assert_eq!(told.len(), 1);
+    assert!(
+        told[0].contains(&format!("{}/{kept}.", files::LEGACY_ARCHIVE)),
+        "{told:?}"
+    );
+
+    assert!(!told[0].contains("-wal"), "{told:?}");
+    let doors = Index::open(f.data.path()).unwrap();
+    let said = doors.notices(store::Door::Status).unwrap();
+    let kind = store::LEGACY_REBUILT;
+    assert!(said.iter().any(|(k, _)| *k == kind), "{said:?}");
+    drop(doors);
+
+    start(&f);
+
+    assert_eq!(notice(), told);
+}
+
+/// The kept file still has the index that hid the row, and a delete looks rows up through it.
+#[test]
+fn a_forget_reaches_a_row_the_kept_files_index_hides() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    let path = data_file(&f, files::STORE);
+    let note = uuid::Uuid::parse_str(ONE).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO confirmed_words VALUES ('{ONE}', 'a', 'the quokka words');"
+        ))
+        .unwrap();
+    out_of_step(
+        &path,
+        "confirmed_words",
+        "sqlite_autoindex_confirmed_words_1",
+    );
+    start(&f);
+    let name = format!("{}.before-rebuild-1", files::STORE);
+    assert_eq!(kept_before_rebuild(&f), [name.as_str()]);
+    let kept = data_file(&f, files::LEGACY_ARCHIVE).join(name);
+
+    brain_index::scrub::confirmed_words(f.data.path(), &[note]).unwrap();
+
+    let kept = Connection::open(kept).unwrap();
+    let left: i64 = one(
+        &kept,
+        "SELECT count(*) FROM confirmed_words NOT INDEXED",
+        [],
+    );
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn a_kept_file_gone_bad_since_does_not_stop_a_forget() {
+    let f = Fixture::new();
+    let archive = data_file(&f, files::LEGACY_ARCHIVE);
+    fs::create_dir_all(&archive).unwrap();
+    let mut bytes = b"SQLite format 3\0".to_vec();
+    bytes.resize(8192, 0xff);
+    fs::write(
+        archive.join(format!("{}.before-rebuild-1", files::STORE)),
+        bytes,
+    )
+    .unwrap();
+    let note = uuid::Uuid::parse_str(ONE).unwrap();
+
+    let done = brain_index::scrub::confirmed_words(f.data.path(), &[note]).unwrap();
+
+    assert_eq!(done.skipped_unreadable, 1);
+}
+
+/// Passed by as unreadable it would keep what was to be forgotten.
+#[test]
+fn a_forget_fails_on_a_kept_file_another_holds() {
+    let f = Fixture::new();
+    let archive = data_file(&f, files::LEGACY_ARCHIVE);
+    fs::create_dir_all(&archive).unwrap();
+    let held = archive.join(format!("{}.before-rebuild-1", files::STORE));
+    let writer = Connection::open(held).unwrap();
+    writer
+        .execute_batch("CREATE TABLE t(a); BEGIN EXCLUSIVE; INSERT INTO t VALUES (1);")
+        .unwrap();
+    let note = uuid::Uuid::parse_str(ONE).unwrap();
+
+    let done = brain_index::scrub::confirmed_words(f.data.path(), &[note]);
+
+    assert!(done.is_err(), "{done:?}");
+}
+
+/// A start that failed after the set aside leaves the mark empty. What a release wrote under the
+/// name since then is its record now, not what was being set aside.
+#[test]
+fn a_record_written_after_a_set_aside_is_not_replaced_by_a_copy() {
+    let f = Fixture::new();
+    put_notes(&f);
+    released_store(&f);
+    daily_copy(&f, files::STORE, files::COPIES, 10);
+    let mark = data_file(&f, &files::lost(files::STORE));
+    fs::write(&mark, "").unwrap();
+    let written = fs::metadata(data_file(&f, files::STORE))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let before = written - std::time::Duration::from_secs(3600);
+    let marked = fs::File::options().write(true).open(&mark).unwrap();
+    marked.set_modified(before).unwrap();
+    Connection::open(data_file(&f, files::STORE))
+        .unwrap()
+        .execute(
+            "INSERT INTO ids SELECT 'said-since', id FROM notes LIMIT 1",
+            [],
+        )
+        .unwrap();
+
+    start(&f);
+
+    assert_eq!(set_aside_of(&f, files::STORE), 0);
+    let since = brain_column(&f, "SELECT id FROM ids WHERE id = 'said-since'");
+    assert_eq!(since, ["said-since"]);
+    // The record was lost once, so it still fails closed for it.
+    assert!(notice(&f, store::FENCE_LOSS));
+    assert!(fold::paused(&f.store()));
 }
 
 /// The no is in a row the index of `people` does not hold, said after the copy was made.
@@ -2594,6 +2819,7 @@ fn a_record_a_release_cannot_read_either_is_restored_not_rebuilt() {
     assert_eq!(set_aside_of(&f, files::STORE), 1);
     let gap = brain_column(&f, "SELECT value FROM meta WHERE key = 'restored.gap'");
     assert!(gap[0].starts_with(&copied), "{gap:?}");
+    assert!(kept_before_rebuild(&f).is_empty());
 }
 
 /// One SQLite cannot even check, its index sorting by an order nobody has, is damaged like any
