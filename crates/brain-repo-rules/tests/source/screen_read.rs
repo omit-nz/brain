@@ -13,12 +13,27 @@ const READS: &[&str] = &[
     "ocr_window",
     "kAXValueAttribute",
     "TextPattern",
+    "TextPattern2",
+    "IUIAutomationTextPattern",
+    "IUIAutomationTextPattern2",
+    "UIA_TextPatternId",
+    "UIA_TextPattern2Id",
     "get_text",
+    "get_text_at_offset",
+    "get_string_at_offset",
     "SCScreenshotManager",
     "CGWindowListCreateImage",
     "Windows.Graphics.Capture",
     "GraphicsCaptureItem",
+    "IGraphicsCaptureItemInterop",
 ];
+
+/// Whether `text` holds `name` as a whole identifier, not as part of a longer one.
+fn names(text: &str, name: &str) -> bool {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name)
+        .any(|(at, _)| !text[..at].ends_with(ident) && !text[at + name.len()..].starts_with(ident))
+}
 
 fn screen_reads(sources: &[Source]) -> Vec<String> {
     let mut out = Vec::new();
@@ -29,7 +44,7 @@ fn screen_reads(sources: &[Source]) -> Vec<String> {
         // The `windows` crate spells a namespace in lower case and with `::`.
         let text = s.text.replace("::", ".").to_ascii_lowercase();
         for name in READS {
-            if text.contains(&name.to_ascii_lowercase()) {
+            if names(&text, &name.to_ascii_lowercase()) {
                 out.push(format!("{}: {name}", s.path));
             }
         }
@@ -48,6 +63,15 @@ fn no_screen_code_reads_text_or_pixels() {
             let planted = src("any", &format!("{dir}planted.rs"), &format!("x({name});"));
             assert_eq!(screen_reads(&[planted]).len(), 1, "{dir} {name}");
         }
+    }
+    for harmless in [
+        "ContextPattern",
+        "widget_text",
+        "budget_text()",
+        "get_texture",
+    ] {
+        let planted = src("any", &format!("{}planted.rs", DIRS[0]), harmless);
+        assert_eq!(screen_reads(&[planted]), Vec::<String>::new(), "{harmless}");
     }
     let path = src(
         "brain-platform",

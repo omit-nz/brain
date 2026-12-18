@@ -63,8 +63,7 @@ impl Os {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Engine {
     Chromium,
-    WebKit,
-    Gecko,
+    Other,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,16 +71,14 @@ pub enum AppKind {
     Browser(Engine),
     Editor,
     Terminal,
-    WorkChat,
     PersonalChat,
     Mail,
-    Meeting,
-    Design,
-    Docs,
     Finance,
     Health,
     Password,
     System,
+    /// Catalogued and not sensitive.
+    Other,
 }
 
 impl AppKind {
@@ -123,13 +120,9 @@ const fn app(
 }
 
 const CHROMIUM: AppKind = AppKind::Browser(Engine::Chromium);
-const WEBKIT: AppKind = AppKind::Browser(Engine::WebKit);
-const GECKO: AppKind = AppKind::Browser(Engine::Gecko);
+const BROWSER: AppKind = AppKind::Browser(Engine::Other);
 
-use AppKind::{
-    Design, Docs, Editor, Finance, Health, Mail, Meeting, Password, PersonalChat, System, Terminal,
-    WorkChat,
-};
+use AppKind::{Editor, Finance, Health, Mail, Other, Password, PersonalChat, System, Terminal};
 
 #[rustfmt::skip]
 const APPS: &[App] = &[
@@ -144,11 +137,11 @@ const APPS: &[App] = &[
     app(CHROMIUM, &["com.operasoftware.Opera"], &["opera.exe"], &["opera", "com.opera.Opera"]),
     app(CHROMIUM, &["com.vivaldi.Vivaldi"], &["vivaldi.exe"],
         &["vivaldi-stable", "com.vivaldi.Vivaldi"]),
-    app(WEBKIT, &["com.apple.Safari", "com.kagi.kagimacOS", "com.duckduckgo.macos.browser"], &[],
+    app(BROWSER, &["com.apple.Safari", "com.kagi.kagimacOS", "com.duckduckgo.macos.browser"], &[],
         &["org.gnome.Epiphany"]),
-    app(GECKO, &["org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition"], &["firefox.exe"],
+    app(BROWSER, &["org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition"], &["firefox.exe"],
         &["firefox", "firefox-esr", "org.mozilla.firefox"]),
-    app(GECKO, &["app.zen-browser.zen"], &["zen.exe"], &["zen", "app.zen_browser.zen"]),
+    app(BROWSER, &["app.zen-browser.zen"], &["zen.exe"], &["zen", "app.zen_browser.zen"]),
 
     app(Editor, &["com.microsoft.VSCode"], &["Code.exe"], &["code", "com.visualstudio.code"]),
     app(Editor, &["dev.zed.Zed"], &["Zed.exe"], &["dev.zed.Zed"]),
@@ -159,12 +152,12 @@ const APPS: &[App] = &[
         &["org.gnome.Terminal", "gnome-terminal-server", "org.kde.konsole", "dev.warp.Warp"]),
     app(Terminal, &["org.alacritty"], &["alacritty.exe"],
         &["Alacritty", "kitty"]),
-    app(Meeting, &["us.zoom.xos"], &["Zoom.exe"], &["zoom", "us.zoom.Zoom"]),
-    app(Design, &["com.figma.Desktop"], &["Figma.exe"], &[]),
-    app(Docs, &["notion.id"], &["Notion.exe"], &[]),
-    app(Docs, &["md.obsidian"], &["Obsidian.exe"], &["obsidian", "md.obsidian.Obsidian"]),
-    app(WorkChat, &["com.tinyspeck.slackmacgap"], &["slack.exe"], &["slack", "com.slack.Slack"]),
-    app(WorkChat, &["com.microsoft.teams2", "com.microsoft.teams"], &["ms-teams.exe", "Teams.exe"],
+    app(Other, &["us.zoom.xos"], &["Zoom.exe"], &["zoom", "us.zoom.Zoom"]),
+    app(Other, &["com.figma.Desktop"], &["Figma.exe"], &[]),
+    app(Other, &["notion.id"], &["Notion.exe"], &[]),
+    app(Other, &["md.obsidian"], &["Obsidian.exe"], &["obsidian", "md.obsidian.Obsidian"]),
+    app(Other, &["com.tinyspeck.slackmacgap"], &["slack.exe"], &["slack", "com.slack.Slack"]),
+    app(Other, &["com.microsoft.teams2", "com.microsoft.teams"], &["ms-teams.exe", "Teams.exe"],
         &[]),
 
     app(PersonalChat, &["net.whatsapp.WhatsApp"],
@@ -207,10 +200,17 @@ const APPS: &[App] = &[
 
     app(Finance, &["org.gnucash.Gnucash"], &["gnucash.exe"], &["gnucash", "org.gnucash.GnuCash"]),
     app(Finance, &["com.infinitekind.MoneydanceOSX"], &["Moneydance.exe"], &["moneydance"]),
+    app(Finance, &["com.intuit.QuickBooks"], &["QBW.EXE", "qbw32.exe"], &[]),
+    app(Finance, &["com.quicken.Quicken"], &["qw.exe"], &[]),
+    app(Finance, &["com.iggsoftware.banktivity", "com.moneymoney-app.retail"], &[], &[]),
+    app(Finance, &[], &["tally.exe"], &[]),
+    app(Finance, &[], &["mmex.exe"], &["mmex", "org.moneymanagerex.MMEX"]),
+    app(Finance, &["fr.free.Homebank"], &["homebank.exe"], &["homebank", "fr.free.Homebank"]),
+    app(Finance, &[], &[], &["org.kde.kmymoney", "org.kde.skrooge"]),
     app(Finance,
         &["nz.co.anz.goMoneynz", "nz.co.asb.mobile.asbmobile", "nz.co.bnz.MobileBanking",
           "nz.co.bnz.BusinessBanking", "nz.co.westpac.mobilebanking", "nz.co.kiwibank.mobile"],
-        &["QBW.EXE", "qbw32.exe", "qw.exe"], &["org.kde.kmymoney"]),
+        &[], &[]),
 
     app(Health, &["com.horosproject.horos", "com.rossetantoine.osirix"],
         &["RadiAntViewer.exe", "mDicom.exe"], &["dev.Cogitri.Health", "weasis"]),
@@ -244,7 +244,7 @@ const SITES: &[(AppKind, &[&str])] = &[
         "appleid.apple.com", "account.apple.com",
     ]),
     (Finance, &[
-        "paypal.com", "wise.com", "venmo.com", "stripe.com", "xero.com",
+        "paypal.com", "wise.com", "venmo.com", "stripe.com", "xero.com", "ynab.com",
         "anz.co.nz", "asb.co.nz", "bnz.co.nz", "westpac.co.nz", "kiwibank.co.nz", "tsb.co.nz",
         "co-operativebank.co.nz", "sbsbank.co.nz", "heartland.co.nz", "rabobank.co.nz",
         "hsbc.co.nz", "ird.govt.nz", "workandincome.govt.nz", "my.msd.govt.nz",

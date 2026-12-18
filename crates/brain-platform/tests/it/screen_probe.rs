@@ -80,6 +80,12 @@ fn the_catalogue_turns_every_sensitive_kind_off() {
         (Finance, Os::Mac, "com.infinitekind.MoneydanceOSX"),
         (Finance, Os::Windows, "gnucash.exe"),
         (Finance, Os::Linux, "org.gnucash.GnuCash"),
+        (Finance, Os::Mac, "com.intuit.QuickBooks"),
+        (Finance, Os::Mac, "com.iggsoftware.banktivity"),
+        (Finance, Os::Windows, "QBW.EXE"),
+        (Finance, Os::Windows, "mmex.exe"),
+        (Finance, Os::Linux, "fr.free.Homebank"),
+        (Finance, Os::Linux, "org.kde.skrooge"),
         (Health, Os::Mac, "com.horosproject.horos"),
         (Health, Os::Windows, "RadiAntViewer.exe"),
         (Health, Os::Linux, "dev.Cogitri.Health"),
@@ -102,6 +108,7 @@ fn the_catalogue_turns_every_sensitive_kind_off() {
         (Password, "vault.bitwarden.com", ""),
         (Finance, "www.commbank.com.au", ""),
         (Finance, "secure.chase.com", ""),
+        (Finance, "app.ynab.com", ""),
         (Health, "www.nhs.uk", ""),
         (Mail, "mail.google.com", "mail/u/0"),
         (Mail, "www.icloud.com", "mail"),
@@ -114,6 +121,17 @@ fn the_catalogue_turns_every_sensitive_kind_off() {
     assert_eq!(site_kind("www.icloud.com", "mailbox"), None);
     assert_eq!(site_kind("notchase.com", ""), None);
     assert_eq!(site_kind("example.com", ""), None);
+
+    // The kinds something reads; every other catalogued app is Other, and on.
+    for (kind, id) in [
+        (AppKind::Editor, "com.microsoft.VSCode"),
+        (AppKind::Terminal, "com.apple.Terminal"),
+        (AppKind::Other, "us.zoom.xos"),
+        (AppKind::Browser(Engine::Other), "org.mozilla.firefox"),
+    ] {
+        assert_eq!(app_kind(Os::Mac, id), Some(kind), "{id}");
+        assert!(kind.on_by_default(), "{kind:?}");
+    }
 
     // An id belongs to its own OS, and an app that is not sensitive is on.
     assert_eq!(app_kind(Os::Windows, "com.apple.mail"), None);
