@@ -1,7 +1,14 @@
 use brain_seal::testing;
-use brain_seal::{EpochKey, Error, FileCtx, open_file, pad, padded_len, seal_file, unpad};
+use brain_seal::{
+    BackCtx, EpochKey, Error, FileCtx, open_back_link, open_file, open_payload, pad, padded_len,
+    seal_back_link, seal_file, seal_payload, unpad,
+};
 use sha2::{Digest, Sha256};
 use zeroize::ZeroizeOnDrop;
+
+const HEADER: &[u8] = b"an entry header";
+/// The epoch of the old key a back link holds.
+const FROM: u32 = 6;
 
 fn key(n: u8) -> EpochKey {
     EpochKey::from_bytes(&[n; 32])
@@ -13,6 +20,14 @@ fn file() -> FileCtx {
         log: [3; 16],
         epoch: 7,
         file_id: [4; 16],
+    }
+}
+
+fn back() -> BackCtx {
+    BackCtx {
+        org: [2; 16],
+        log: [3; 16],
+        epoch: 7,
     }
 }
 
@@ -64,6 +79,9 @@ fn a_one_byte_note_and_a_four_thousand_byte_note_store_the_same_size() {
     // Suite, file nonce, commitment, the padded note and the tag.
     assert_eq!(one.len(), 1 + 32 + 32 + 4096 + 16);
     assert_eq!(one.len(), many.len());
+    let one = seal_payload(&key, HEADER, b"a");
+    assert_eq!(one.len(), 1 + 24 + 32 + 4096 + 16);
+    assert_eq!(one.len(), seal_payload(&key, HEADER, &[b'a'; 4000]).len());
 }
 
 #[test]
@@ -170,6 +188,117 @@ fn the_same_note_sealed_twice_differs_everywhere() {
     assert!(b[1..].windows(16).all(|w| !runs.contains(w)));
 }
 
+#[test]
+fn one_payload_sealed_twice_under_one_header_differs() {
+    let k = key(1);
+    let a = seal_payload(&k, HEADER, b"an operation");
+    let b = seal_payload(&k, HEADER, b"an operation");
+    assert_ne!(a[1..25], b[1..25], "the nonce");
+    assert_ne!(a[25..57], b[25..57], "the commitment");
+    assert_ne!(a[57..], b[57..], "the ciphertext");
+    assert_eq!(open_payload(&k, HEADER, &b).unwrap(), b"an operation");
+    assert_eq!(
+        open_payload(&k, b"another header", &b),
+        Err(Error::Commitment)
+    );
+}
+
+#[test]
+fn a_payload_or_back_link_opens_under_one_key_only() {
+    let (k, old) = (key(1), key(5));
+    let payload = seal_payload(&k, HEADER, b"an operation");
+    let link = seal_back_link(&k, &back(), FROM, &old);
+    // Suite, from_epoch, nonce, commitment, the 32 byte key and the tag: a back link is not padded.
+    assert_eq!(link.len(), 1 + 4 + 24 + 32 + 32 + 16);
+    assert_eq!(link[1..5], FROM.to_be_bytes());
+
+    let (from_epoch, opened) = open_back_link(&k, &back(), &link).unwrap();
+    assert_eq!(from_epoch, FROM);
+    assert_eq!(
+        open_payload(&opened, HEADER, &seal_payload(&old, HEADER, b"x")).unwrap(),
+        b"x"
+    );
+    let elsewhere = [
+        BackCtx {
+            org: [9; 16],
+            ..back()
+        },
+        BackCtx {
+            log: [9; 16],
+            ..back()
+        },
+        BackCtx { epoch: 8, ..back() },
+    ];
+    for other in elsewhere {
+        assert_eq!(
+            open_back_link(&k, &other, &link).err(),
+            Some(Error::Commitment)
+        );
+    }
+
+    type Open<'a> = &'a dyn Fn(&EpochKey, &[u8]) -> Option<Error>;
+    let as_payload: Open = &|k, b| open_payload(k, HEADER, b).err();
+    let as_link: Open = &|k, b| open_back_link(k, &back(), b).err();
+    // Where the random bytes start: after the suite, and in a back link after from_epoch.
+    for (sealed, open, random) in [(&payload, as_payload, 1), (&link, as_link, 5)] {
+        let commitment = random + 24;
+        let ciphertext = commitment + 32;
+        assert_eq!(open(&key(9), sealed), Some(Error::Commitment));
+        for (at, refused) in [
+            (0, Error::Suite),
+            (random, Error::Commitment),
+            (ciphertext - 1, Error::Commitment),
+            (ciphertext, Error::Open),
+        ] {
+            let mut changed = sealed.clone();
+            changed[at] ^= 1;
+            assert_eq!(open(&k, &changed), Some(refused), "byte {at}");
+        }
+        assert_eq!(open(&k, &sealed[..ciphertext - 1]), Some(Error::Malformed));
+    }
+    // A link that names another epoch than it was sealed for is another place.
+    for at in 1..5 {
+        let mut renamed = link.clone();
+        renamed[at] ^= 1;
+        assert_eq!(
+            open_back_link(&k, &back(), &renamed).err(),
+            Some(Error::Commitment),
+            "from_epoch byte {at}"
+        );
+    }
+}
+
+#[test]
+fn a_payload_that_opens_but_is_not_padded_is_refused() {
+    let k = key(1);
+    let padded = pad(b"an operation");
+    let mut dirty = padded.clone();
+    *dirty.last_mut().unwrap() = 1;
+    let mut longer = padded.clone();
+    longer[..4].copy_from_slice(&5000u32.to_be_bytes());
+    let mut off_the_bucket = padded.clone();
+    off_the_bucket.push(0);
+    // Each is sealed correctly, so the tag and the commitment hold and only the padding is wrong.
+    for bad in [&b"an operation"[..], &[], &dirty, &longer, &off_the_bucket] {
+        let sealed = testing::seal_payload_raw(&k, [5; 24], HEADER, bad);
+        assert_eq!(open_payload(&k, HEADER, &sealed), Err(Error::Malformed));
+    }
+    let sealed = testing::seal_payload_raw(&k, [5; 24], HEADER, &padded);
+    assert_eq!(open_payload(&k, HEADER, &sealed).unwrap(), b"an operation");
+}
+
+#[test]
+fn a_back_link_that_holds_no_key_is_refused() {
+    let k = key(1);
+    for held in [&[5u8; 31][..], &[5; 33]] {
+        let link = testing::seal_back_link(&k, [6; 24], &back(), FROM, held);
+        assert_eq!(
+            open_back_link(&k, &back(), &link).err(),
+            Some(Error::Malformed)
+        );
+    }
+}
+
 /// The values written in DESIGN.md, one `name = hex` to a line.
 fn vector(name: &str) -> Vec<u8> {
     let hex = include_str!("../../DESIGN.md")
@@ -209,11 +338,33 @@ fn the_published_vectors_open() {
         epoch: u32::from_be_bytes(array("epoch")),
         file_id: array("file_id"),
     };
+    let link_ctx = BackCtx {
+        org: ctx.org,
+        log: ctx.log,
+        epoch: ctx.epoch,
+    };
+    let from_epoch = u32::from_be_bytes(array("from_epoch"));
     let plain = vector("plain");
+    let header = vector("header");
 
     let blob = testing::seal_file(&k, &ctx, array("file_nonce"), &plain);
     is_as_written("file", &blob);
     assert_eq!(open_as_listed(&k, &ctx, &blob).unwrap(), plain);
+
+    let payload = testing::seal_payload(&k, array("nonce"), &header, &plain);
+    is_as_written("payload", &payload);
+    assert_eq!(open_payload(&k, &header, &payload).unwrap(), plain);
+
+    let old = vector("old_epoch_key");
+    let link = testing::seal_back_link(&k, array("nonce"), &link_ctx, from_epoch, &old);
+    is_as_written("back", &link);
+    let (opened_from, opened) = open_back_link(&k, &link_ctx, &link).unwrap();
+    assert_eq!(opened_from, from_epoch);
+    let expected = EpochKey::from_bytes(&old.try_into().unwrap());
+    assert_eq!(
+        testing::seal_payload(&opened, [0; 24], HEADER, b"x"),
+        testing::seal_payload(&expected, [0; 24], HEADER, b"x")
+    );
 }
 
 /// draft-irtf-cfrg-xchacha-03, appendix A.3.1.
@@ -280,11 +431,21 @@ fn secrets_do_not_print() {
 
 #[test]
 fn two_random_keys_are_not_one_key() {
-    let blob = seal_file(&EpochKey::random(), &file(), b"x");
+    let sealed = seal_payload(&EpochKey::random(), HEADER, b"x");
     assert_eq!(
-        open_as_listed(&EpochKey::random(), &file(), &blob),
+        open_payload(&EpochKey::random(), HEADER, &sealed),
         Err(Error::Commitment)
     );
+}
+
+#[test]
+fn one_back_link_sealed_twice_differs() {
+    let (k, old) = (key(1), key(5));
+    let a = seal_back_link(&k, &back(), FROM, &old);
+    let b = seal_back_link(&k, &back(), FROM, &old);
+    assert_ne!(a[5..29], b[5..29], "the nonce");
+    assert_ne!(a[29..61], b[29..61], "the commitment");
+    assert_ne!(a[61..], b[61..], "the ciphertext");
 }
 
 #[test]

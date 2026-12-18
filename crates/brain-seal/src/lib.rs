@@ -8,7 +8,10 @@ mod seal;
 
 pub use keys::EpochKey;
 pub use pad::{pad, padded_len, unpad};
-pub use seal::{FileCtx, open_file, seal_file};
+pub use seal::{
+    BackCtx, FileCtx, open_back_link, open_file, open_payload, seal_back_link, seal_file,
+    seal_payload,
+};
 
 /// An organisation, a log or a file: 16 random bytes.
 pub type Id = [u8; 16];
@@ -33,5 +36,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Seals with the random bytes chosen by the caller, so a vector can be driven.
 #[cfg(feature = "testing")]
 pub mod testing {
-    pub use crate::seal::{aead_seal, seal_file_raw, seal_file_with as seal_file};
+    pub use crate::seal::{
+        aead_seal, seal_back_link_with as seal_back_link, seal_file_raw,
+        seal_file_with as seal_file, seal_payload_raw, seal_payload_with as seal_payload,
+    };
 }
