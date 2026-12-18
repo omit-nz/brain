@@ -117,7 +117,7 @@ fn a_limit_counts_what_it_leaves_out() {
     assert_eq!(said.lines().count(), 4, "{said}");
     assert_eq!(
         said.lines().last().unwrap(),
-        "1 more not listed: narrow the dates or folder to see them."
+        "1 more not listed: narrow the dates or folder, or raise the limit (the tool names at most 100)."
     );
     assert!(
         !h.run(&["notes", "--limit", "4"])
@@ -240,7 +240,7 @@ fn the_tool_takes_the_same_filters_and_gives_the_same_notes() {
     );
     assert_eq!(
         lines[1],
-        "1 more not listed: narrow the dates or folder to see them."
+        "1 more not listed: narrow the dates or folder, or raise the limit (the tool names at most 100)."
     );
     let (said, _) = tool(&h, json!({"from": "2026-12-02", "to": "2026-12-09"}));
     assert!(said.contains("studio/glaze.md"), "{said}");
@@ -335,7 +335,7 @@ fn all_of(count: usize, long: usize) -> String {
 fn the_tool_names_at_most_a_hundred_and_counts_the_rest() {
     let said = all_of(101, 1);
     assert_eq!(said.lines().count(), 101);
-    assert!(said.ends_with("\n1 more not listed: narrow the dates or folder to see them."));
+    assert!(said.ends_with("\n1 more not listed: narrow the dates or folder, or raise the limit (the tool names at most 100)."));
 }
 
 #[test]

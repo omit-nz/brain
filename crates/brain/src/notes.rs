@@ -41,7 +41,7 @@ pub struct Page {
 }
 
 pub fn more_line(more: usize) -> Option<String> {
-    (more > 0).then(|| format!("{more} more not listed: narrow the dates or folder to see them."))
+    (more > 0).then(|| format!("{more} more not listed: narrow the dates or folder, or raise the limit (the tool names at most 100)."))
 }
 
 fn day(text: &str) -> anyhow::Result<Date> {
