@@ -1001,7 +1001,7 @@ pub(crate) fn damaged(data: &Path, path: &Path) -> anyhow::Result<bool> {
 
 /// Whether SQLite faults nothing of the database at `path`, by a row of its check or by failing
 /// it.
-fn faultless(path: &Path) -> anyhow::Result<bool> {
+pub(crate) fn faultless(path: &Path) -> anyhow::Result<bool> {
     let said = db::integrity_check(path).map(|said| said == "ok");
     unless_faulted(said.map_err(Into::into))
 }
@@ -1035,7 +1035,8 @@ pub(crate) fn of_the_file(e: &rusqlite::Error) -> bool {
 }
 
 /// Rebuilds every index of the database at `path`, and says whether SQLite then faults none of
-/// it. A copy of it as it was is in the archive first, and stays only if the rebuild mended it.
+/// it. A copy of it as it was is in the archive first, and stays only if the rebuild mended it, or
+/// if the check could not finish.
 fn rebuild(data: &Path, path: &Path) -> anyhow::Result<bool> {
     let archive = data.join(files::LEGACY_ARCHIVE);
     create_dir_private(&archive)?;
@@ -1088,6 +1089,7 @@ pub(crate) fn tell_rebuilt(data: &Path, conn: &Connection) -> anyhow::Result<()>
         }
         say(
             conn,
+            "main",
             store::LEGACY_REBUILT,
             &format!(
                 "brain found {file}, which an earlier release wrote, damaged, and rebuilt its \
@@ -1478,6 +1480,7 @@ fn union_lost(data: &Path, into: &Connection) -> anyhow::Result<bool> {
 fn say_unreadable(conn: &Connection, file: &str) -> rusqlite::Result<()> {
     say(
         conn,
+        "main",
         store::LEGACY_UNREADABLE,
         &format!(
             "brain could not read {file}, which an earlier release wrote. It kept it in its data \
@@ -1490,6 +1493,7 @@ fn say_unreadable(conn: &Connection, file: &str) -> rusqlite::Result<()> {
 fn say_written(conn: &Connection, file: &str, number: u64) -> rusqlite::Result<()> {
     say(
         conn,
+        "main",
         store::LEGACY_WRITTEN,
         &format!(
             "An earlier release of brain ran again after the upgrade and wrote {file}. What it \
@@ -1501,12 +1505,15 @@ fn say_written(conn: &Connection, file: &str, number: u64) -> rusqlite::Result<(
     )
 }
 
-/// Adds `text` to the notice `kind`, so one not yet said is not lost.
-fn say(conn: &Connection, kind: &str, text: &str) -> rusqlite::Result<()> {
+/// Adds `text` to the notice `kind` of the record `schema` of `conn`, so one not yet said is not
+/// lost.
+pub(crate) fn say(conn: &Connection, schema: &str, kind: &str, text: &str) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO meta(key, value) VALUES (?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = value || ' ' || excluded.value
-         WHERE instr(value, excluded.value) = 0",
+        &format!(
+            "INSERT INTO {schema}.meta(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = value || ' ' || excluded.value
+             WHERE instr(value, excluded.value) = 0"
+        ),
         [&store::notice_key(kind), text],
     )?;
     Ok(())

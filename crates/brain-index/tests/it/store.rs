@@ -2301,6 +2301,43 @@ fn confirmed_words(f: &Fixture, id: &str) -> (bool, Option<String>) {
     (hash, body)
 }
 
+/// A pass has no terminal to say it on, so the person is told at a door, whether or not the
+/// scrub fails on another file.
+#[test]
+fn a_pass_that_cannot_take_a_notes_words_out_of_a_kept_file_leaves_a_notice() {
+    for another_fails in [false, true] {
+        let f = Fixture::new();
+        f.put(
+            "a.md",
+            "---\nconfirmed: 2026-11-01\n---\nthe gate code is 4411\n",
+        );
+        pass(&f);
+        let archive = f.data.path().join(files::LEGACY_ARCHIVE);
+        fs::create_dir_all(&archive).unwrap();
+        fs::write(archive.join("odd.db"), "not a database ".repeat(400)).unwrap();
+        if another_fails {
+            Connection::open(archive.join("stray.db"))
+                .unwrap()
+                .execute_batch("CREATE TABLE confirmed_words(x)")
+                .unwrap();
+        }
+        fs::remove_file(f.vault.path().join("a.md")).unwrap();
+
+        // The first miss keeps the note; the second takes its words.
+        pass(&f);
+        pass(&f);
+
+        let notices = f.index().notices(store::Door::Session).unwrap();
+        let told = notices.iter().find(|(k, _)| *k == "unscrubbed");
+        let kept = Path::new(files::LEGACY_ARCHIVE).join("odd.db");
+        let named = format!("out of {} in its data folder", kept.display());
+        assert!(
+            told.is_some_and(|(_, text)| text.contains(&named)),
+            "another fails: {another_fails}, {notices:?}"
+        );
+    }
+}
+
 /// A confirmation a pass reads keeps the words as they are then, and only a later one sets them
 /// again: a line taken away, unreadable, back from gone or from an older version leaves them, so
 /// one that comes back never makes words nobody confirmed the confirmed ones.

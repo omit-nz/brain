@@ -16,6 +16,7 @@ pub use store::{
 use std::path::Path;
 
 use brain_index::files;
+use brain_index::scrub::{self, ScrubError, ScrubOutcome};
 use jiff::Timestamp;
 use omit_agent_trace::Store;
 use serde::{Deserialize, Serialize};
@@ -152,10 +153,11 @@ pub fn prune(data: &Path, now: Timestamp) -> anyhow::Result<()> {
 }
 
 /// Removes every trace and verdict that holds one of `sources`' text. One that fails does not
-/// stop the rest; the first failure is returned.
-pub fn purge(data: &Path, sources: &[String]) -> anyhow::Result<()> {
+/// stop the rest; the first failure is returned. What the person is to be told of a kept copy
+/// that could not give up everything comes back either way (`scrub::warnings`).
+pub fn purge(data: &Path, sources: &[String]) -> anyhow::Result<ScrubOutcome> {
     if sources.is_empty() {
-        return Ok(());
+        return Ok(ScrubOutcome::default());
     }
     let mut failed = None;
     let mut note = |done: anyhow::Result<()>| {
@@ -171,7 +173,10 @@ pub fn purge(data: &Path, sources: &[String]) -> anyhow::Result<()> {
             each.collect::<Vec<_>>().into_iter().collect()
         }));
     }
-    note(store::purge_kept(data, sources));
+    let kept = store::purge_kept(data, sources);
+    let warnings = scrub::warnings(&kept).to_vec();
+    // Noted before the traces are tried: the first failure is the one returned.
+    let kept = kept.map_err(|e| note(Err(e))).unwrap_or_default();
     let traces = data.join(TRACES);
     if traces.exists() {
         match Store::open(&traces) {
@@ -183,7 +188,10 @@ pub fn purge(data: &Path, sources: &[String]) -> anyhow::Result<()> {
             Err(e) => note(Err(e.into())),
         }
     }
-    failed.map_or(Ok(()), Err)
+    match failed {
+        Some(error) => Err(ScrubError { error, warnings }.into()),
+        None => Ok(kept),
+    }
 }
 
 /// A run recorded in `data`'s trace store for a job that is not a hook, so has no budget to keep:

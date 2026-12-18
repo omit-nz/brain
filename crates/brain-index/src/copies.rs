@@ -103,7 +103,7 @@ pub(crate) fn list(dir: &Path) -> anyhow::Result<Vec<Daily>> {
 }
 
 fn aside_prefix(file: &str) -> String {
-    format!("{file}.unreadable-")
+    format!("{file}{}", files::UNREADABLE)
 }
 
 /// Renames a database SQLite cannot read whole, with its `-wal` and `-shm`, to a name of its own,

@@ -18,6 +18,7 @@ use brain_index::activity::Activity;
 use brain_index::coreml;
 use brain_index::infer::{InferHost, Limits};
 use brain_index::rerank::{self, LocalReranker, Reranker, Swappable, WordOverlap};
+use brain_index::scrub;
 use brain_index::store::{DOUBT, MOVED, Store, Updating};
 use brain_index::vaults::Doubted;
 use brain_index::{Index, Reindexed, Scores, embed};
@@ -460,7 +461,8 @@ pub fn forget(dirs: &Dirs, r: &Reindexed, now: jiff::Timestamp) {
 /// and no more: both stores also prune by age.
 pub fn purge(dirs: &Dirs, ids: impl Iterator<Item = String>) -> bool {
     let sources: Vec<String> = ids.map(|id| format!("note:{id}")).collect();
-    match brain_reflex::purge(&dirs.data, &sources) {
+    // No terminal may be there: what a kept copy could not give up is left as a notice.
+    match scrub::tell_in(&dirs.data, brain_reflex::purge(&dirs.data, &sources)) {
         Ok(_) => true,
         Err(e) => {
             eprintln!(

@@ -78,16 +78,11 @@ pub fn ready_with(
     let old = old_notes(data);
     let mut up = None::<Upgraded>;
     // Owner-only before anything reads them, as their opens make them: one this user may not
-    // read would otherwise refuse every start.
-    for name in [files::BRAIN, files::CACHE] {
+    // read would otherwise refuse every start. SQLite makes a log in its file's mode, so a look
+    // at a read-only file would leave one no later start could write.
+    for name in [files::BRAIN, files::CACHE].into_iter().chain(fold::NAMES) {
         tighten_private_file(&at(name))
             .with_context(|| format!("making {} owner-only", at(name).display()))?;
-    }
-    // SQLite makes a log in its file's mode, so a look at a read-only file of an earlier release
-    // would leave one no later start could write. Best effort: a link is left to the open that
-    // refuses it.
-    for name in fold::NAMES {
-        let _ = tighten_private_file(&at(name));
     }
     // U0. A store cut to nothing holds nothing, so it is lost and U1 restores it.
     if fs::metadata(at(files::BRAIN)).is_ok_and(|m| m.len() == 0) {
