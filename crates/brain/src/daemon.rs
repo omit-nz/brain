@@ -38,12 +38,14 @@ use crate::config::Config;
 use crate::held_watch::Held;
 use crate::import::wait_at_gate;
 use crate::import::{self, Archive, Followed, Written};
+use crate::login;
 use crate::memory_trim::Trimmer;
 use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
 use crate::{gaps, hours_bridge, hours_cmd, plugin, slips, usage};
+use brain_platform::service::Item;
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -476,18 +478,24 @@ fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Optio
         return None;
     }
     let version = env!("CARGO_PKG_VERSION");
+    let trust = update::release_trust();
+    // The daemon replaces itself; the tray is another process, running the old release.
+    let tray = [Item::Tray];
+    let mut ended = false;
+    let before = || {
+        ended = true;
+        login::end_for_update(&tray);
+    };
     let installed = match from_dir {
         Some(dir) => {
             let source = || update::LocalDir(dir.to_path_buf());
-            update::newer(source, &update::release_trust(), &current, version)
+            update::newer(source, &trust, &current, version, before)
         }
-        None => update::newer(
-            || update::GitHub,
-            &update::release_trust(),
-            &current,
-            version,
-        ),
+        None => update::newer(|| update::GitHub, &trust, &current, version, before),
     };
+    if ended || matches!(installed, Ok(Some(_))) {
+        login::restart_after_update(&tray);
+    }
     installed
         .map_err(|e| {
             eprintln!("{}", terminal(&format!("update failed: {e:#}")));

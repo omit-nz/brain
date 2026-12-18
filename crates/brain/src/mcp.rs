@@ -141,7 +141,7 @@ fn rebuilding(dirs: &Dirs, other: &OtherVault) -> String {
 /// A reply that finds no daemon: the person is never handed a command unasked, and a daemon they
 /// stopped stays stopped until they say yes, which they are asked once.
 fn left_stopped(dirs: &Dirs, what: &str) -> String {
-    // The yes can only work where `cli::start` finds the install.
+    // The yes can only work where `login::start` finds the install.
     let installed = update::install_dir(&dirs.bin)
         .join(update::exe_name())
         .is_file();
@@ -1690,7 +1690,7 @@ impl Server {
             }
             // The error stays in the log: it names a command for a terminal, and the person
             // here is not at one.
-            crate::cli::start(&s.dirs).map_err(|e| {
+            crate::login::start(&s.dirs).map_err(|e| {
                 eprintln!("{}", terminal(&format!("brain: turn_updating_on failed: {e:#}")));
                 anyhow::anyhow!(
                     "brain could not turn its background updating on from here. Say so in plain words, give no command, and do not try again."

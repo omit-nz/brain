@@ -980,6 +980,17 @@ fn updating_daemon(
     releases: &std::path::Path,
     hex: &str,
 ) -> Reaped {
+    updating_daemon_with(h, exe, releases, hex, &[])
+}
+
+/// `updating_daemon`, with `env` set over its own.
+fn updating_daemon_with(
+    h: &Home,
+    exe: &std::path::Path,
+    releases: &std::path::Path,
+    hex: &str,
+    env: &[(&str, &std::path::Path)],
+) -> Reaped {
     let child = crate::confined(exe, h.user.path())
         .args(["daemon", "--from-dir", releases.to_str().unwrap()])
         .env("BRAIN_HOME", h.home.path())
@@ -989,6 +1000,7 @@ fn updating_daemon(
         .env("LL_ORT_DIR", ort_dir(h))
         .env_remove("ORT_DYLIB_PATH")
         .env_remove("LL_MODELS_DIR")
+        .envs(env.iter().copied())
         .stderr(std::fs::File::create(h.home.path().join("daemon.err")).unwrap())
         .spawn()
         .unwrap();
@@ -1034,6 +1046,39 @@ fn the_daemon_installs_a_newer_release_and_runs_it_in_its_place() {
     let (dir, hex) = releases(7);
     let d = updating_daemon(&h, &exe, dir.path(), &hex);
     assert_runs_9_9_9(&h, d, dir.path());
+}
+
+// The tray is another process: it would go on running the release the daemon replaced.
+#[cfg(unix)]
+#[test]
+fn the_daemons_own_update_restarts_the_tray() {
+    let (h, exe) = installed_home();
+    let (dir, hex) = releases(7);
+    let stub = super::service::Stub::new();
+    let items = brain_platform::service::Service {
+        program: stub.path(),
+        home: h.user.path().to_path_buf(),
+        brain_home: Some(h.home.path().to_path_buf()),
+    };
+    let tray = brain_platform::service::Item::Tray;
+    items.start(tray, &exe, &h.user.path().join("log")).unwrap();
+    let before = stub.calls().len();
+    let path = stub.path();
+    let env = [(super::service::TOOL, path.as_path())];
+    let d = updating_daemon_with(&h, &exe, dir.path(), &hex, &env);
+    assert_runs_9_9_9(&h, d, dir.path());
+    let (restart, name) = if cfg!(target_os = "macos") {
+        ("kickstart -k ", "nz.omit.brain.tray")
+    } else {
+        ("--user restart ", "brain-tray.service")
+    };
+    let calls = stub.calls().split_off(before);
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.starts_with(restart) && c.ends_with(name)),
+        "{calls:?}"
+    );
 }
 
 /// Waits for the daemon `d` to install 9.9.9 from `releases` and become it, in the same process

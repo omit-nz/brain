@@ -1,16 +1,30 @@
-//! `brain start`, `brain stop` and the update's restart, against a `launchctl` stub that records
-//! its arguments, so no test reaches the real launchd.
+//! `brain start`, `brain stop` and the update's restart, against a stub of this system's service
+//! tool that records its arguments, so no test reaches the real one.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use brain_platform::service::Item;
 
 use super::Home;
 #[cfg(unix)]
 use super::update::archive_of;
 use super::update::{archive, key, public};
 
-/// A `launchctl` stub in its own folder: appends each call's arguments as one line to `calls`,
-/// and answers `print` as loaded until a `bootout` with no `bootstrap` after it.
+mod items;
+use items::{loaded_call, restart_call};
+
+/// The variable that names this system's stub.
+pub(crate) const TOOL: &str = if cfg!(target_os = "macos") {
+    "BRAIN_LAUNCHCTL"
+} else if cfg!(windows) {
+    "BRAIN_SCHTASKS"
+} else {
+    "BRAIN_SYSTEMCTL"
+};
+
+/// A stub in its own folder: appends each call's arguments as one line to `calls`. The unix one
+/// answers `print` as loaded until a `bootout` with no `bootstrap` after it.
 pub(crate) struct Stub {
     dir: tempfile::TempDir,
 }
@@ -18,7 +32,17 @@ pub(crate) struct Stub {
 impl Stub {
     pub(crate) fn new() -> Stub {
         let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join("launchctl");
+        let script = dir.path().join(Stub::NAME);
+        #[cfg(windows)]
+        fs::write(
+            &script,
+            format!(
+                "@echo %*>>\"{}\"\r\n@exit /b 0\r\n",
+                dir.path().join("calls").display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
         fs::write(
             &script,
             format!(
@@ -40,8 +64,10 @@ impl Stub {
         Stub { dir }
     }
 
+    const NAME: &str = if cfg!(windows) { "stub.cmd" } else { "stub" };
+
     pub(crate) fn path(&self) -> PathBuf {
-        self.dir.path().join("launchctl")
+        self.dir.path().join(Stub::NAME)
     }
 
     pub(crate) fn calls(&self) -> Vec<String> {
@@ -79,7 +105,9 @@ impl Setup {
         self.h
             .brain()
             .env("HOME", self.user.path())
-            .env("BRAIN_LAUNCHCTL", self.stub.path())
+            // The home folder Windows reads.
+            .env("USERPROFILE", self.user.path())
+            .env(TOOL, self.stub.path())
             .args(args)
             .output()
             .unwrap()
@@ -217,6 +245,7 @@ fn scratch_agent(s: &Setup) {
         .join("Library/LaunchAgents/nz.omit.brain.plist");
     fs::create_dir_all(agent.parent().unwrap()).unwrap();
     let plist = brain_platform::service::plist(
+        brain_platform::service::Item::Daemon,
         Path::new("/Users/sam/brain"),
         Path::new("/Users/sam/daemon.log"),
         Some(s.h.home.path()),
@@ -233,6 +262,7 @@ fn own_agent(s: &Setup) -> (PathBuf, String) {
         .join("Library/LaunchAgents/nz.omit.brain.plist");
     fs::create_dir_all(agent.parent().unwrap()).unwrap();
     let plist = brain_platform::service::plist(
+        brain_platform::service::Item::Daemon,
         Path::new("/Users/sam/brain"),
         Path::new("/Users/sam/daemon.log"),
         None,
@@ -258,7 +288,6 @@ fn a_scratch_brain_leaves_the_persons_login_item_alone() {
     }
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn a_brain_replaces_and_stops_its_own_login_item() {
     let s = Setup::new(true);
@@ -360,7 +389,7 @@ fn a_scratch_init_names_only_what_it_can_do() {
             .arg(s.h.vault.path())
             .env("BRAIN_HOME", s.h.home.path())
             .env("HOME", s.user.path())
-            .env("BRAIN_LAUNCHCTL", s.stub.path())
+            .env(TOOL, s.stub.path())
             .env_remove("ORT_DYLIB_PATH")
             .env_remove("LL_MODELS_DIR")
             .output()
@@ -390,7 +419,7 @@ fn the_persons_own_brain_may_change_a_scratch_brains_item() {
         s.h.brain()
             .env_remove("BRAIN_HOME")
             .env("HOME", s.user.path())
-            .env("BRAIN_LAUNCHCTL", s.stub.path())
+            .env(TOOL, s.stub.path())
             .arg("stop")
             .output()
             .unwrap();
@@ -411,7 +440,7 @@ fn a_brain_home_spelled_another_way_is_still_its_own() {
         s.h.brain()
             .env("BRAIN_HOME", format!("{}/./", s.h.home.path().display()))
             .env("HOME", s.user.path())
-            .env("BRAIN_LAUNCHCTL", s.stub.path())
+            .env(TOOL, s.stub.path())
             .arg("stop")
             .output()
             .unwrap();
@@ -532,7 +561,8 @@ fn plugin_refresh_writes_only_a_plugin_that_was_there() {
 fn update_from(s: &Setup, releases: &Path, hex: &str) -> std::process::Output {
     s.h.brain()
         .env("HOME", s.user.path())
-        .env("BRAIN_LAUNCHCTL", s.stub.path())
+        .env("USERPROFILE", s.user.path())
+        .env(TOOL, s.stub.path())
         .env("BRAIN_TEST_RELEASE_KEY", hex)
         .args(["update", "--from-dir", releases.to_str().unwrap()])
         .output()
@@ -605,34 +635,6 @@ fn an_unsigned_local_release_is_refused() {
     assert!(s.stub.calls().is_empty());
 }
 
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn start_outside_macos_says_so() {
-    let s = Setup::new(true);
-    s.h.init();
-    let out = s.brain(&["start"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("macOS only"));
-}
-
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn an_update_outside_macos_restarts_nothing_and_succeeds() {
-    let s = Setup::new(true);
-    let releases = tempfile::tempdir().unwrap();
-    let hex = newer_release(releases.path());
-    let out = update_from(&s, releases.path(), &hex);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(stdout.contains("9.9.9 installed"), "{stdout}");
-    assert!(!stdout.contains("restarted"), "{stdout}");
-}
-
-#[cfg(target_os = "macos")]
 #[test]
 fn init_starts_the_daemon_when_installed() {
     let s = Setup::new(true);
@@ -647,7 +649,7 @@ fn init_starts_the_daemon_when_installed() {
         .arg(s.h.vault.path())
         .env("BRAIN_HOME", s.h.home.path())
         .env("HOME", s.user.path())
-        .env("BRAIN_LAUNCHCTL", s.stub.path())
+        .env(TOOL, s.stub.path())
         .env_remove("ORT_DYLIB_PATH")
         .env_remove("LL_MODELS_DIR")
         .output()
@@ -657,11 +659,9 @@ fn init_starts_the_daemon_when_installed() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let uid = uid();
+    let loaded = loaded_call();
     assert!(
-        s.stub
-            .calls()
-            .contains(&format!("enable gui/{uid}/nz.omit.brain")),
+        s.stub.calls().iter().any(|c| c.starts_with(&loaded)),
         "{:?}",
         s.stub.calls()
     );
@@ -692,7 +692,6 @@ fn init_from_a_build_outside_the_install_starts_nothing() {
 }
 
 /// The installed brain, so that `init` and `setup` run as they do for a person.
-#[cfg(target_os = "macos")]
 fn installed(s: &Setup, args: &[&str]) -> String {
     let exe =
         s.h.home
@@ -705,7 +704,7 @@ fn installed(s: &Setup, args: &[&str]) -> String {
     let out = crate::confined(&exe, s.user.path())
         .args(args)
         .env("BRAIN_HOME", s.h.home.path())
-        .env("BRAIN_LAUNCHCTL", s.stub.path())
+        .env(TOOL, s.stub.path())
         .env_remove("ORT_DYLIB_PATH")
         .env_remove("LL_MODELS_DIR")
         .output()
@@ -718,7 +717,6 @@ fn installed(s: &Setup, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn setup_starts_the_daemon_on_a_new_brain_and_restarts_a_running_one() {
     let s = Setup::new(true);
@@ -727,11 +725,8 @@ fn setup_starts_the_daemon_on_a_new_brain_and_restarts_a_running_one() {
     let before = s.stub.calls().len();
     let out = installed(&s, &["setup"]);
     let calls = s.stub.calls().split_off(before);
-    let uid = uid();
-    assert!(
-        calls.contains(&format!("kickstart -k gui/{uid}/nz.omit.brain")),
-        "{calls:?}"
-    );
+    let restarted = restart_call(Item::Daemon);
+    assert!(calls.contains(&restarted), "{calls:?}");
     assert!(out.contains("brain's daemon restarted"), "{out}");
 }
 

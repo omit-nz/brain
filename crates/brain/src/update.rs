@@ -168,18 +168,21 @@ pub fn check(source: impl Source, version: &str) -> anyhow::Result<Option<String
     Ok(newer.map(|r| r.version().to_string()))
 }
 
-/// The version installed over `current`, when a newer one was out.
+/// The version installed over `current`, when a newer one was out. `before` runs once one is, ahead
+/// of the swap.
 pub fn newer<S: Source>(
     source: impl Fn() -> S,
     trust: &Trust,
     current: &Path,
     version: &str,
+    before: impl FnOnce(),
 ) -> anyhow::Result<Option<String>> {
     // A build that can check nothing says so before it asks anyone anything.
     require(&trust.keys)?;
     if check(source(), version)?.is_none() {
         return Ok(None);
     }
+    before();
     let v = run(source(), trust, current, version)?;
     Ok((v != version).then_some(v))
 }
