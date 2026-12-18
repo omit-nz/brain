@@ -335,14 +335,15 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 ### Task 6c: `brain screen` commands
 
 **Files:**
-- Create: `crates/brain/src/screen_cmd.rs`: `on`, `off [--delete]`, `pause --for <d> | --until tomorrow`, `resume`, `forget --last <d> | --today`, `never` and `again` with `--app`, `--site`, `--client <id>`, `--folder <name>` (and `again` on a catalogue sensitive entry turns it on), `never --list` (the person's own never list, which is settings, not capture), `mark`, `state` (on, off or paused and until when, counts only: the menu bar spec's line); `brain_screen::READY`; the day runs 04:00 to 04:00 local as the menu bar spec
+- Create: `crates/brain/src/screen_cmd.rs`: `on`, `off [--delete]`, `pause --for <d> | --until tomorrow`, `resume`, `forget --last <d> | --today`, `never` and `again` with `--app`, `--site`, `--client <id>`, `--folder <name>` (and `again` on a catalogue sensitive entry turns it on), `never --list` (the person's own never list, which is settings, not capture), `mark`, `brain tray on|off` (the tray's login item, Walked 18 Dec), `state` (on, off or paused and until when, counts only: the menu bar spec's line); `brain_screen::READY`; the day runs 04:00 to 04:00 local as the menu bar spec
 - Modify: `crates/brain/src/cli.rs` (the subcommand only)
 
 | Test | Shows |
 |---|---|
-| `turning_on_asks_once_then_registers_and_starts_the_tray` | stubbed dialog and service |
+| `turning_on_asks_once_and_needs_the_tray` | stubbed dialog and service: the yes writes `on`; with the tray item turned off it starts the tray item again first |
+| `the_tray_starts_with_brain` | `brain start` and an update register and start `Item::Tray` beside `Item::Daemon` once `READY` is true; `brain tray off` removes it and quits the tray; `brain tray on` and opening the app bring it back (R9) |
 | `no_way_to_ask_keeps_it_off` | |
-| `off_removes_the_tray_item_and_off_delete_empties_the_store` | |
+| `off_leaves_the_tray_and_off_delete_empties_the_store` | |
 | `resume_after_pause_and_on_after_off_capture_again` | R9 |
 | `again_undoes_never_for_each_kind` | R9 |
 | `each_tray_menu_line_is_a_command_here` | the spec's menu, line by line |
