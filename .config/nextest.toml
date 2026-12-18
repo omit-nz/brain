@@ -1,5 +1,6 @@
 [profile.default]
-# Caps a run on a many-core machine. CI sets NEXTEST_TEST_THREADS back to its own cores.
+# Six test threads, so that several sessions can share one many-core machine. CI sets
+# NEXTEST_TEST_THREADS back to the runner's cores.
 test-threads = 6
 slow-timeout = { period = "30s", terminate-after = 4 }
 

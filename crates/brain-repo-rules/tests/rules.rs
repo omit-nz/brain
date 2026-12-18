@@ -405,16 +405,47 @@ fn release_builds_without_a_compile_cache() {
     assert_eq!(missed, Vec::<String>::new());
 }
 
+/// The build and test caps are for a developer's machine, where many sessions share the cores.
+/// A runner has a few of its own, so a workflow that runs cargo sets both back for every job,
+/// and nothing narrower sets them again.
 fn runs_uncapped(workflow: &str) -> Result<(), String> {
+    const CAPS: [(&str, &str); 2] = [
+        ("CARGO_BUILD_JOBS", "default"),
+        ("NEXTEST_TEST_THREADS", "num-cpus"),
+    ];
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
-    let jobs = docs[0]["env"]["CARGO_BUILD_JOBS"].as_str() == Some("default");
-    let test = &docs[0]["jobs"]["test"];
-    let threads = test.is_badvalue()
-        || test["env"]["NEXTEST_TEST_THREADS"].as_str() == Some("num-cpus")
-        || docs[0]["env"]["NEXTEST_TEST_THREADS"].as_str() == Some("num-cpus");
-    let cargo = workflow.contains("cargo ");
-    if cargo && !(jobs && threads) {
-        return Err("capped".into());
+    let sets_one = |node: &Yaml| CAPS.iter().any(|(key, _)| !node["env"][*key].is_badvalue());
+    let (mut builds, mut tests) = (false, false);
+    for (name, job) in docs[0]["jobs"].as_hash().ok_or("no jobs")? {
+        let steps = job["steps"]
+            .as_vec()
+            .ok_or(format!("{name:?} has no steps"))?;
+        if sets_one(job) || steps.iter().any(sets_one) {
+            return Err(format!("{name:?} sets a cap of its own"));
+        }
+        for line in steps
+            .iter()
+            .filter_map(|step| step["run"].as_str())
+            .flat_map(str::lines)
+            .filter(|line| line.contains("cargo ") || line.contains("worker-build "))
+        {
+            let flag = |word: &str| {
+                word.starts_with("-j")
+                    || ["--jobs", "--build-jobs", "--test-threads"]
+                        .iter()
+                        .any(|flag| word.starts_with(flag))
+            };
+            if line.split_whitespace().any(flag) {
+                return Err(format!("{name:?} caps a command: {line}"));
+            }
+            builds = true;
+            tests |= line.contains("cargo nextest ");
+        }
+    }
+    for ((key, value), needed) in CAPS.into_iter().zip([builds, tests]) {
+        if needed && docs[0]["env"][key].as_str() != Some(value) {
+            return Err(format!("{key} is not {value} for every job"));
+        }
     }
     Ok(())
 }

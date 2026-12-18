@@ -1,3 +1,4 @@
 [build]
-# Caps one build or test run on a many-core machine. CI sets test threads back to the runner's cores.
+# Six build jobs, so that several sessions can share one many-core machine. The workflows set
+# CARGO_BUILD_JOBS back to the runner's cores; CARGO_BUILD_JOBS does the same in a shell.
 jobs = 6

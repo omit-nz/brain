@@ -15,8 +15,10 @@ permissions:
 env:
   # Panics still name their line, and a debug build without the rest is smaller to link and cache.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
-  # .cargo/config.toml caps a developer's machine; a runner uses all its cores.
+  # .cargo/config.toml and .config/nextest.toml cap a developer's machine; a runner uses all
+  # its cores.
   CARGO_BUILD_JOBS: default
+  NEXTEST_TEST_THREADS: num-cpus
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
@@ -36,8 +38,6 @@ jobs:
     env:
       LL_MODEL_CACHE_DIR: ${{ github.workspace }}/.model-cache
       LL_MODELS_DIR: ${{ github.workspace }}/.model-cache/models
-      # .config/nextest.toml caps a developer's machine; a runner uses all its cores.
-      NEXTEST_TEST_THREADS: num-cpus
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Toolchain
