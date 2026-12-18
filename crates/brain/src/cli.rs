@@ -2264,7 +2264,7 @@ fn status(
     let s = idx.stats()?;
     let lost = idx.lost_told(now)?;
     let mark = idx.mark_problem(&config.vault)?;
-    let folder = idx.shared_folder()?.filter(|f| f.is_empty() || idx.sees(f));
+    let folder = idx.shared_folder()?.filter(|f| idx.sees(f));
     let unsaid = idx.notices(store::Door::Status)?;
     let notices: Vec<&String> = unsaid.iter().map(|(_, text)| text).collect();
     let aside_stores = store::set_aside(&dirs.data);

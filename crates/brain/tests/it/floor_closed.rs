@@ -1369,3 +1369,17 @@ fn a_memory_pass_with_nothing_floored_needs_no_index() {
     assert!(out.status.success(), "{}", said(&out));
     assert!(copied(&h, "-work-next", "fees.md"), "{}", said(&out));
 }
+
+/// With the whole vault under a floor, sharing all of it is nothing to a caller below.
+#[test]
+fn status_tells_a_caller_below_no_share_of_a_floored_vault() {
+    let h = firm();
+    h.share_all();
+    set_whole(&h);
+    let told = shell(&h, &["status"]);
+    assert!(told.contains("shared folder: none"), "{told}");
+    let v: Value = serde_json::from_str(&shell(&h, &["status", "--json"])).unwrap();
+    assert_eq!(v["shared_folder"], Value::Null);
+    let mine = owner(&h, &["status"]);
+    assert!(mine.contains("the whole notes folder"), "{mine}");
+}
