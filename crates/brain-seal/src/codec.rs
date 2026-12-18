@@ -86,10 +86,13 @@ impl<'a> Reader<'a> {
         String::from_utf8(self.bytes()?).map_err(|_| Error::Malformed)
     }
 
-    /// A count of items of at least one byte each, so a count past the bytes left ends in a read
-    /// that runs past them, before anything is allocated for it.
+    /// A count of items of at least one byte each, so a count past the bytes left cannot be true.
     pub fn count(&mut self) -> Result<usize> {
-        Ok(self.u32()? as usize)
+        let n = self.u32()? as usize;
+        if n > self.0.len() {
+            return Err(Error::Malformed);
+        }
+        Ok(n)
     }
 
     pub fn list<T: Canonical>(&mut self) -> Result<Vec<T>> {
