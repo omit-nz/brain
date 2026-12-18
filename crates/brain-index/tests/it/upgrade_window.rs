@@ -1,6 +1,6 @@
 //! The upgrade's notice on Windows and Linux says what this computer can do.
 
-use crate::fixture::Fixture;
+use crate::Fixture;
 use crate::upgrade::{old_brain, upgrade};
 
 fn notice(tool: &std::path::Path) -> String {

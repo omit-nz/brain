@@ -48,7 +48,7 @@ fn opened(h: &Home) -> usize {
     fs::read_to_string(h.home.path().join("shown")).map_or(0, |s| s.lines().count())
 }
 
-fn borrowed(env: &[(&'static str, String)]) -> Vec<(&str, &str)> {
+fn borrowed<'a>(env: &'a [(&'static str, String)]) -> Vec<(&'a str, &'a str)> {
     env.iter().map(|(k, v)| (*k, v.as_str())).collect()
 }
 
