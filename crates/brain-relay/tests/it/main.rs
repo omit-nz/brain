@@ -112,17 +112,17 @@ fn every_join_step_has_its_route() {
     );
 }
 
-/// R2 holds a blob under its organisation and its hash, so a key and a hash that disagree cannot
-/// be built: the key is made from the hash.
+/// R2 holds a blob under its organisation and its hash, and the hash is made from the bytes, so a
+/// key and bytes that disagree cannot be built. SHA-256 of "abc" is the FIPS 180 test value.
 #[test]
-fn a_blob_is_stored_under_its_organisation_and_its_hash_alone() {
-    let blob = Blob {
-        org: Id([0x11; 16]),
-        sha256: [0xab; 32],
-        bytes: vec![1, 2, 3],
-    };
+fn a_blob_is_stored_under_its_organisation_and_the_hash_of_its_bytes() {
+    let blob = Blob::new(Id([0xab; 16]), b"abc".to_vec());
     assert_eq!(
         blob.key(),
-        format!("o/{}/b/{}", "11".repeat(16), "ab".repeat(32))
+        format!(
+            "o/{}/b/ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "ab".repeat(16)
+        )
     );
+    assert_eq!(blob.bytes(), b"abc");
 }

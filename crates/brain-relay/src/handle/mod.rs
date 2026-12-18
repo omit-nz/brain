@@ -6,20 +6,41 @@ pub mod entries;
 pub mod removed;
 
 use brain_wire::{Id, Request, Response};
+use sha2::{Digest, Sha256};
 
 use crate::route::Route;
 use crate::sql::{Result, Sql};
 
-/// A blob to put in R2 under `key()`, which must hold exactly the bytes whose SHA-256 is `sha256`.
-/// The hash is spelled once: the key is made from it.
+/// A blob to put in R2 under `key()`. The hash is made from the bytes when the blob is built, so
+/// the key and the bytes cannot disagree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blob {
-    pub org: Id,
-    pub sha256: [u8; 32],
-    pub bytes: Vec<u8>,
+    org: Id,
+    sha256: [u8; 32],
+    bytes: Vec<u8>,
 }
 
 impl Blob {
+    pub fn new(org: Id, bytes: Vec<u8>) -> Self {
+        Blob {
+            org,
+            sha256: Sha256::digest(&bytes).into(),
+            bytes,
+        }
+    }
+
+    pub fn org(&self) -> Id {
+        self.org
+    }
+
+    pub fn sha256(&self) -> [u8; 32] {
+        self.sha256
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     /// `o/{org}/b/{sha256}`, both in lowercase hex, so one organisation's blobs can be counted and
     /// deleted by their prefix.
     pub fn key(&self) -> String {
