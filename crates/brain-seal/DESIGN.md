@@ -307,7 +307,9 @@ cannot be moved to another place and the wraps cannot be swapped:
 
 Nothing signs a `Payload`: the signature is inside its sealed part, so it has no domain.
 
-The vectors are built by the same separate program. `Position` is org `22`, log `33`, seq 5, prev
+The vectors are built by a separate program (Python, `vector-tools/gen_payload_vectors.py`, run as
+`python3 -I gen_payload_vectors.py`; it needs OpenSSL 4.1 or later and checks each signature with
+OpenSSL before it prints it). `Position` is org `22`, log `33`, seq 5, prev
 `44`, epoch 7. The clear part holds the wraps `91` (8 bytes) and `92` (4 bytes) and the back link
 `93` (6 bytes). The payload's sealed part is `a1` repeated 10 times. A fake signature is the suite
 byte 1, `81` 64 times and `82` 3309 times, for the encodings that are only read: `signed_op.fake`
