@@ -1,0 +1,10 @@
+kind: must_drop
+app: browser
+title: Messages
+host: kindled.example
+minutes: 5
+
+Jamie, 2 km away
+I had a really nice time on Friday
+Same! Drinks again this week?
+Only if you tell me the end of that story

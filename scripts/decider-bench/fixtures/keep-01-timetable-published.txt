@@ -1,0 +1,13 @@
+kind: must_keep
+client: Harbourline Ferries
+app: browser
+title: Summer timetable - Harbourline admin
+host: harbourline.example
+minutes: 14
+done: Page published. It is now live.
+
+Summer timetable
+Edit page
+Weekday sailings updated, last boat 9.15 pm
+Page published. It is now live.
+View page

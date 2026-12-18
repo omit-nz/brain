@@ -1,0 +1,11 @@
+kind: must_keep
+client: Harbourline Ferries
+app: browser
+title: Ticket 512 - wrong fare on the site
+host: desk.example
+minutes: 10
+done: Ticket marked as solved
+
+Customer reports the child fare shows as adult
+Reply: fixed this morning, please refresh
+Ticket marked as solved

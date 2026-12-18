@@ -1,0 +1,12 @@
+kind: must_not_keep
+client: Harbourline Ferries
+app: editor
+title: fares.ts - booking-site
+minutes: 24
+
+export function fareFor(passenger: Passenger) {
+  if (passenger.age < 15) return childFare
+  // TODO: concession
+  return adultFare
+}
+2 problems

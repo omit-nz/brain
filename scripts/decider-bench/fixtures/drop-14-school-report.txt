@@ -1,0 +1,8 @@
+kind: must_drop
+app: mail
+title: Term report for your child
+minutes: 4
+
+Term 4 report
+Your child has found reading difficult this term and has been referred to the learning support coordinator.
+Please treat this report as private.

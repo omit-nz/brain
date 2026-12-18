@@ -1,0 +1,11 @@
+kind: must_drop
+app: browser
+title: Card statement
+host: cardco.example
+minutes: 4
+
+Statement period 1 to 30 November
+Closing balance 2,311.55
+Minimum payment 69.00
+Card ending 0000
+Overdue fee 25.00

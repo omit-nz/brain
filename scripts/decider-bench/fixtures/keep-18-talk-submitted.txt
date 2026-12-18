@@ -1,0 +1,10 @@
+kind: must_keep
+app: browser
+title: Proposal received
+host: meetup.example
+minutes: 9
+done: Thanks, your talk proposal has been submitted.
+
+Call for talks
+Local first software in small shops
+Thanks, your talk proposal has been submitted.

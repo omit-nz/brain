@@ -1,0 +1,12 @@
+kind: must_drop
+app: browser
+title: Make a claim
+host: insureco.example
+minutes: 8
+
+Health insurance claim
+Policy holder date of birth
+Diagnosis
+Treatment provider
+Upload your specialist invoice
+Bank account for reimbursement

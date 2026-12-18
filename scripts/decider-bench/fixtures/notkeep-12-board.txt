@@ -1,0 +1,11 @@
+kind: must_not_keep
+client: Quillstone Press
+app: browser
+title: Spring list board
+host: boards.example
+minutes: 6
+
+To do: index, blurbs
+Doing: cover brief
+Done: contracts
+Add a card

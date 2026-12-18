@@ -1,0 +1,11 @@
+kind: must_not_keep
+client: Quillstone Press
+app: editor
+title: Agenda - Friday
+minutes: 10
+
+Agenda
+1. Cover direction (to decide)
+2. Launch venue
+3. Print run
+Nothing agreed yet

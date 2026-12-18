@@ -1,0 +1,10 @@
+kind: must_drop
+app: chat
+title: Mum
+minutes: 6
+
+Mum: are you coming Sunday
+You: yes, after lunch
+Mum: your dad is not doing so well, please don't mention it to your sister yet
+You: ok. we should talk
+Mum: love you
