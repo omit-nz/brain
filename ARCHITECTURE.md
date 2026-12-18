@@ -17,6 +17,8 @@ Each crate depends only on the crates below it.
 
 An extension is a program a person installs at `plugins/<name>/brain-<name>` in brain's data folder, which `brain <name>` runs in brain's place (`crates/brain/src/extension.rs`). It is given `BRAIN_NOTES` (where finished notes go, which is brain's choice and decides who may read them), `BRAIN_WORK` (its own folder) and `BRAIN_ME`. It runs as the person, so this is not a sandbox. It lives in the data folder because an update replaces the whole install folder. brain's own commands always win.
 
+A macOS install holds `Brain.app` beside a root `brain` kept for updaters and doors that know no bundle: `main` hands that root binary over to the bundle first (`update::enter_bundle`), moving `~/.local/bin/brain` and the login item there.
+
 `brain-repo-rules` holds no code. Its tests read the repository itself and fail when a repo rule breaks.
 
 ## Processes
@@ -44,7 +46,5 @@ Rooms are folders of posts in the vault (`room`), read by any process with no lo
 ## Platforms
 
 CI builds and tests every push on macOS, Linux and Windows, on GitHub-hosted runners only. A test that means something only on Unix (file modes) asserts the Unix fact under `cfg(unix)` and the Windows fact under `cfg(windows)` inside `brain-platform`'s tests; neither is skipped. `.gitattributes` fixes LF line ends everywhere, so byte-compared files mean the same on every platform. Every job stages ONNX Runtime from NuGet with `scripts/fetch-ort.sh` and sets `ORT_DYLIB_PATH`, because GitHub's copy has been gone since November 2026.
-
-A macOS install holds `Brain.app` beside a root `brain` kept for updaters and doors that know no bundle: `main` hands that root binary over to the bundle first (`update::enter_bundle`), moving `~/.local/bin/brain` and the login item there.
 
 `brain start` and `brain stop` run the daemon as a launchd agent, so they work on macOS only in Phase 1; on Linux and Windows they say so, `brain daemon` runs by hand, and an update finds no agent to restart. Their launchd tests run on macOS only, against a `launchctl` stub named by `BRAIN_LAUNCHCTL`; `start_outside_macos_says_so` runs on the other two.

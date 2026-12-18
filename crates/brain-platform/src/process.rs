@@ -33,6 +33,21 @@ pub fn replace_with(program: &Path, args: &[OsString], envs: &[(&str, OsString)]
     }
 }
 
+/// Whether `path` is a file this system would start: on Unix, one with an execute bit.
+pub fn is_executable(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            m.is_file() && m.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        {
+            m.is_file()
+        }
+    })
+}
+
 /// Whether the reader at the other end of `fd`, a pipe this process writes, has gone, asked
 /// without waiting and without writing.
 #[cfg(unix)]

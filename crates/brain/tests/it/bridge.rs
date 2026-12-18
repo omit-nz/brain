@@ -158,6 +158,73 @@ fn another_brains_link_and_login_item_are_left() {
     assert_eq!(fs::read_to_string(b.agent()).unwrap(), before);
 }
 
+/// A bundle binary that cannot run takes nothing with it: the root brain still works, so the
+/// link and the login item stay on it and it runs on.
+#[test]
+fn a_bundle_that_cannot_run_leaves_the_install_on_the_root() {
+    for (mode, script) in [(0o644, "#!/bin/sh\n"), (0o755, "#!/bin/sh\nexit 1\n")] {
+        let b = Bridged::new().with_bundle();
+        fs::write(b.inside(), script).unwrap();
+        fs::set_permissions(b.inside(), fs::Permissions::from_mode(mode)).unwrap();
+        b.installed_bare(&b.root());
+        let before = fs::read_to_string(b.agent()).unwrap();
+        let said = b.run(&b.root(), &["--version"], "");
+        assert!(said.starts_with("brain "), "{mode:o}: {said}");
+        assert_eq!(fs::read_link(b.link()).unwrap(), b.root(), "{mode:o}");
+        assert_eq!(fs::read_to_string(b.agent()).unwrap(), before, "{mode:o}");
+    }
+}
+
+/// Doors started at once move the install at once, so none leans on a name another may hold.
+#[test]
+fn a_leftover_of_another_move_does_not_stop_this_one() {
+    let b = Bridged::new().with_bundle();
+    b.installed_bare(&b.root());
+    fs::create_dir(b.link().with_extension("next")).unwrap();
+    b.run(&b.root(), &["--version"], "");
+    assert_eq!(fs::read_link(b.link()).unwrap(), b.inside());
+}
+
+#[test]
+fn a_link_that_cannot_move_does_not_keep_the_login_item_back() {
+    let b = Bridged::new().with_bundle();
+    b.installed_bare(&b.root());
+    let folder = b.link().parent().unwrap().to_path_buf();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+    b.run(&b.root(), &["--version"], "");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    let agent = fs::read_to_string(b.agent()).unwrap();
+    assert!(agent.contains(&b.inside().display().to_string()), "{agent}");
+}
+
+#[test]
+fn a_second_release_keeps_the_bridged_install_working() {
+    let b = Bridged::new().with_bundle();
+    b.installed_bare(&b.root());
+    b.run(&b.link(), &["--version"], "");
+    let moved = fs::read_to_string(b.agent()).unwrap();
+    // An update swaps the whole folder for the next release's.
+    fs::rename(b.current(), b.current().with_extension("old")).unwrap();
+    fs::create_dir_all(b.current()).unwrap();
+    fs::copy(crate::built(), b.root()).unwrap();
+    let b = b.with_bundle();
+    let said = b.run(&b.link(), &["search", "again"], "");
+    assert!(said.starts_with("bundle "), "{said}");
+    assert!(said.ends_with(" search again\n"), "{said}");
+    assert_eq!(fs::read_link(b.link()).unwrap(), b.inside());
+    assert_eq!(fs::read_to_string(b.agent()).unwrap(), moved);
+}
+
+/// The bundle's login item is associated with `Brain.app`; a plain install has none to name.
+#[test]
+fn only_a_login_item_in_a_bundle_names_it() {
+    let plist =
+        |program: &str| brain_platform::service::plist(Path::new(program), Path::new("/log"), None);
+    let key = "AssociatedBundleIdentifiers";
+    assert!(!plist("/i/brain-current/brain").contains(key));
+    assert!(plist("/i/brain-current/Brain.app/Contents/MacOS/brain").contains(key));
+}
+
 #[test]
 fn a_door_registered_before_the_bundle_still_starts() {
     let b = Bridged::new().with_bundle();
@@ -211,6 +278,35 @@ fn the_bridge_release_holds_both_layouts() {
     }
     let plist = fs::read_to_string(release.path().join("Brain.app/Contents/Info.plist")).unwrap();
     assert!(plist.contains("<string>9.9.9</string>"), "{plist}");
+}
+
+#[test]
+fn a_brain_that_cannot_run_is_not_assembled() {
+    let release = release_folder();
+    fs::set_permissions(
+        release.path().join("brain"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    assert!(!assemble(release.path()).status.success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_package_is_not_built_without_the_bundle() {
+    let release = release_folder();
+    let out = Command::new("bash")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/build-pkg.sh"))
+        .arg(release.path())
+        .args(["9.9.9", "unmade.pkg"])
+        .current_dir(release.path())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && said.contains("holds no Brain.app"),
+        "{said}"
+    );
 }
 
 /// A release folder before its bundle is assembled.

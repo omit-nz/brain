@@ -18,7 +18,7 @@ fn beside_bundle() -> Option<(PathBuf, PathBuf)> {
         .join(BUNDLE)
         .join("Contents/MacOS")
         .join(root.file_name()?);
-    inside.is_file().then_some((root, inside))
+    brain_platform::process::is_executable(&inside).then_some((root, inside))
 }
 
 /// Replaces this process with the bundle's brain, same arguments and standard streams, after
@@ -28,10 +28,26 @@ pub fn enter_bundle() {
     let Some((root, inside)) = beside_bundle() else {
         return;
     };
-    if let Some(home) = std::env::home_dir()
-        && let Err(e) = service::repoint(&home, &root, &inside)
-    {
-        eprintln!("brain: could not move the install into {BUNDLE}: {e}");
+    // Nothing is moved onto a bundle that does not run: the root brain still works.
+    let runs = || {
+        std::process::Command::new(&inside)
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|out| out.status.success())
+    };
+    if let Some(home) = std::env::home_dir() {
+        match service::repoint(&home, &root, &inside, runs) {
+            Ok(true) => {}
+            Ok(false) => {
+                eprintln!(
+                    "brain: {} does not run, so this brain stays",
+                    inside.display()
+                );
+                return;
+            }
+            Err(e) => eprintln!("brain: could not move the install into {BUNDLE}: {e}"),
+        }
     }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let why = process::replace(&inside, &args);
