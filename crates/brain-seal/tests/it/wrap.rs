@@ -1,12 +1,15 @@
 use brain_seal::testing;
-use brain_seal::{DeviceSeed, Error, WrapCtx, WrapKind, WrapPublic, WrapSecret, unwrap, wrap};
+use brain_seal::{
+    DeviceSeed, EpochKey, Error, FileCtx, WrapCtx, WrapKind, WrapPublic, WrapSecret, open_file,
+    seal_file, unwrap, wrap,
+};
 use hpke::aead::ChaCha20Poly1305;
 use hpke::kdf::HkdfSha256;
 use hpke::kem::XWingRejectNonContrib;
 use hpke::{Deserializable, OpModeS, Serializable, single_shot_seal};
 use sha2::{Digest, Sha256};
 
-use crate::support::{array, unhex, vector};
+use crate::support::{array, bytes_around_drop, small_order_points, unhex, vector};
 
 fn ctx() -> WrapCtx {
     WrapCtx {
@@ -19,6 +22,15 @@ fn ctx() -> WrapCtx {
 
 fn device(n: u8) -> (WrapSecret, WrapPublic) {
     DeviceSeed::from_bytes(&[n; 32]).wrap_key([2; 16])
+}
+
+fn file_ctx() -> FileCtx {
+    FileCtx {
+        org: [2; 16],
+        log: [3; 16],
+        epoch: 7,
+        file_id: [4; 16],
+    }
 }
 
 /// A wrap of a 32 byte key, for the device with this number.
@@ -93,18 +105,68 @@ fn an_unknown_wrap_suite_is_refused() {
 #[test]
 fn a_wrap_whose_x25519_part_is_a_low_order_point_is_refused() {
     let sealed = wrapped(1);
-    // The last 32 bytes of the encapsulated key are the X25519 point. Zero and one are of low
-    // order: they give a shared secret of all zeros.
-    for point in [[0u8; 32], std::array::from_fn(|i| u8::from(i == 0))] {
+    // The last 32 bytes of the encapsulated key are the X25519 point. Every point of small order
+    // gives a shared secret of all zeros, however it is spelled.
+    let points = small_order_points();
+    assert_eq!(points.len(), 14);
+    for point in points {
         let mut low = sealed.clone();
         low[1089..1121].copy_from_slice(&point);
         // Only the rejecting variant fails here, and at decapsulation. Plain X-Wing decapsulates
         // and then fails to open, which is another error.
         assert_eq!(
             unwrap(&device(1).0, &ctx(), &low),
-            Err(Error::Decapsulation)
+            Err(Error::Decapsulation),
+            "{point:?}"
         );
     }
+}
+
+#[test]
+fn a_wrap_to_a_low_order_x25519_half_is_refused() {
+    let (secret, public) = device(1);
+    // The last 32 bytes of a public key are its X25519 half. A wrap to any small-order point opens
+    // for no one, so the writer is told at once and not left with a wrap nobody can read.
+    for point in small_order_points() {
+        let mut low = public.clone();
+        low.0[1184..].copy_from_slice(&point);
+        assert_eq!(
+            wrap(&low, &ctx(), &[5; 32]),
+            Err(Error::Malformed),
+            "{point:?}"
+        );
+    }
+    // The next point over is no problem, and the real key still opens its wrap.
+    let mut near = public.clone();
+    near.0[1184..].copy_from_slice(&[0x09; 32]);
+    assert!(wrap(&near, &ctx(), &[5; 32]).is_ok());
+    let sealed = wrap(&public, &ctx(), &[5; 32]).unwrap();
+    assert_eq!(*unwrap(&secret, &ctx(), &sealed).unwrap(), [5; 32]);
+}
+
+#[test]
+fn an_epoch_key_travels_in_a_wrap() {
+    let (secret, public) = device(1);
+    let (k, file) = (EpochKey::random(), file_ctx());
+    let blob = seal_file(&k, &file, b"a shared note");
+    let sealed = wrap(&public, &ctx(), &*k.to_bytes()).unwrap();
+    let travelled = EpochKey::try_from(&unwrap(&secret, &ctx(), &sealed).unwrap()[..]).unwrap();
+    let hash = Sha256::digest(&blob).into();
+    assert_eq!(
+        open_file(&travelled, &file, &blob, hash).unwrap(),
+        b"a shared note"
+    );
+    // A wrap that holds something other than a key is no key.
+    let junk = wrap(&public, &ctx(), &[5; 31]).unwrap();
+    let junk = unwrap(&secret, &ctx(), &junk).unwrap();
+    assert_eq!(EpochKey::try_from(&junk[..]).err(), Some(Error::Malformed));
+}
+
+#[test]
+fn a_wrap_secret_is_zero_after_it_drops() {
+    let (secret, _) = testing::wrap_pair(&[0xef; 32]);
+    let (before, after) = bytes_around_drop(secret);
+    assert_eq!((before, after), (vec![0xef; 32], vec![0; 32]));
 }
 
 #[test]

@@ -119,8 +119,12 @@ so a wrap opens only for the place and the purpose it was made for. The kind is 
 
 A computer's wrap key is the X-Wing seed derived above: its public half is the 1184 byte ML-KEM-768
 key and then the 32 byte X25519 key, 1216 bytes, as the X-Wing draft expands a seed. A public key
-that is not a valid ML-KEM key is refused when a key is wrapped to it. A suite byte other than 1,
-a wrong length and an encapsulated key whose X25519 part is of low order are refused.
+that is not a valid ML-KEM key, or whose X25519 half is a point of small order, is refused when a
+key is wrapped to it, since no secret key opens a wrap to such a key. The points of small order are
+the u-coordinates 0, 1, p - 1, two of order 8 (`e0eb7a7c...49b800` and `5f9c95bc...9f1157` as 32
+little endian bytes) and 0 and 1 again written as p and p + 1, each with or without the top bit,
+which X25519 ignores. A suite byte other than 1, a wrong length and an encapsulated key whose
+X25519 part is of low order are refused when a wrap is opened.
 
 ## Vectors
 

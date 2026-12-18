@@ -283,9 +283,44 @@ impl WrapCtx {
     }
 }
 
+const fn point(first: u8, rest: u8, last: u8) -> [u8; 32] {
+    let mut point = [rest; 32];
+    point[0] = first;
+    point[31] = last;
+    point
+}
+
+/// The u-coordinates of Curve25519 of order 1, 2, 4 or 8 (the last two on its twist), which give an
+/// X25519 shared secret of all zeros: 0, 1, the two of order 8, p - 1, and 0 and 1 again spelled
+/// as p and p + 1. X25519 ignores the top bit of a point, so a point is read with it clear.
+const SMALL_ORDER: [[u8; 32]; 7] = [
+    point(0, 0, 0),
+    point(1, 0, 0),
+    [
+        0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f, 0xc4,
+        0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16, 0x5f, 0x49,
+        0xb8, 0x00,
+    ],
+    [
+        0x5f, 0x9c, 0x95, 0xbc, 0xa3, 0x50, 0x8c, 0x24, 0xb1, 0xd0, 0xb1, 0x55, 0x9c, 0x83, 0xef,
+        0x5b, 0x04, 0x44, 0x5c, 0xc4, 0x58, 0x1c, 0x8e, 0x86, 0xd8, 0x22, 0x4e, 0xdd, 0xd0, 0x9f,
+        0x11, 0x57,
+    ],
+    point(0xec, 0xff, 0x7f),
+    point(0xed, 0xff, 0x7f),
+    point(0xee, 0xff, 0x7f),
+];
+
 /// `secret` sealed to one computer: the suite byte, X-Wing's encapsulated key and the ciphertext.
-/// Nothing in it says who it is for.
+/// Nothing in it says who it is for. A key whose X25519 half is of small order is refused: nobody
+/// holds a secret that opens a wrap to it.
 pub fn wrap(to: &WrapPublic, ctx: &WrapCtx, secret: &[u8]) -> Result<Vec<u8>> {
+    let mut x25519 = [0u8; 32];
+    x25519.copy_from_slice(&to.0[1184..]);
+    x25519[31] &= 0x7f;
+    if SMALL_ORDER.contains(&x25519) {
+        return Err(Error::Malformed);
+    }
     let to = <XWing as Kem>::PublicKey::from_bytes(&to.0[..]).map_err(|_| Error::Malformed)?;
     let (enc, sealed) = single_shot_seal::<ChaCha20Poly1305, HkdfSha256, XWing>(
         &OpModeS::Base,
