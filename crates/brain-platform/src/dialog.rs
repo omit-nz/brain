@@ -5,6 +5,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use zeroize::Zeroizing;
+
 const OSASCRIPT: &str = "/usr/bin/osascript";
 
 /// Separates the words of a window in the file `osascript` reads them from.
@@ -34,6 +36,19 @@ pub enum Ask<'a> {
         title: &'a str,
         text: &'a str,
         yes: &'a str,
+    },
+    /// Words the person copies down, such as the recovery kit. `done` is the button that closes it.
+    Show {
+        title: &'a str,
+        text: &'a str,
+        done: &'a str,
+    },
+    /// A line the person types, such as a code. `typed` takes the answer, which is never an
+    /// argument of the window's process.
+    Type {
+        title: &'a str,
+        text: &'a str,
+        ok: &'a str,
     },
 }
 
@@ -109,10 +124,12 @@ pub fn osascript_file_args(script: &str, words: &Path) -> Vec<String> {
 
 /// The script for `ask` and the words it takes; a stub in a window's place is given the words.
 pub fn osascript_args(ask: &Ask<'_>) -> Vec<String> {
-    let Ask::Confirm { title, text, yes } = ask;
-    ["-e", SCRIPT, title, text, yes]
-        .map(str::to_string)
-        .to_vec()
+    match ask {
+        Ask::Confirm { title, text, yes } => ["-e", SCRIPT, title, text, yes]
+            .map(str::to_string)
+            .to_vec(),
+        Ask::Show { .. } | Ask::Type { .. } => todo!("Task 9b"),
+    }
 }
 
 /// Runs a program that answers by exit status: 0 is the yes button; 1 is a no when it is a stub
@@ -130,4 +147,37 @@ pub fn run(program: &Path, args: &[String], stub: bool) -> io::Result<Answer> {
             said.trim()
         ))),
     }
+}
+
+/// Opens a window that takes a line and returns what was typed, or `None` when the person closed
+/// it. With no window on this system it asks at a terminal, and refuses without one.
+pub fn typed(ask: &Ask<'_>) -> io::Result<Option<Zeroizing<String>>> {
+    let _ = ask;
+    todo!("Task 9b")
+}
+
+/// The same question at a terminal: refuses to run unless standard input and output are one.
+pub fn terminal_prompt(ask: &Ask<'_>) -> io::Result<Option<Zeroizing<String>>> {
+    let _ = ask;
+    todo!("Task 9b")
+}
+
+/// A window's process as it is built: the program, its arguments and what it reads on standard
+/// input. The words are only ever in `stdin`, never in `args` or a file.
+pub struct Window {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub stdin: Vec<u8>,
+}
+
+/// The PowerShell window of `ask`, for Windows.
+pub fn powershell_window(ask: &Ask<'_>) -> Window {
+    let _ = ask;
+    todo!("Task 9b")
+}
+
+/// The `zenity` window of `ask`, for a Linux desktop.
+pub fn zenity_window(ask: &Ask<'_>) -> Window {
+    let _ = ask;
+    todo!("Task 9b")
 }

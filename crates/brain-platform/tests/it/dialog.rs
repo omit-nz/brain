@@ -155,3 +155,42 @@ mod stubbed {
         assert!(!std::path::Path::new("pwned").exists());
     }
 }
+
+mod frozen {
+    use std::io;
+
+    use brain_platform::dialog::{
+        Ask, Window, powershell_window, terminal_prompt, typed, zenity_window,
+    };
+    use zeroize::Zeroizing;
+
+    type Typed = io::Result<Option<Zeroizing<String>>>;
+
+    #[test]
+    fn a_window_that_shows_or_takes_words_keeps_its_signatures() {
+        let _ = Ask::Show {
+            title: "t",
+            text: "words to copy down",
+            done: "Done",
+        };
+        let _ = Ask::Type {
+            title: "t",
+            text: "type the code",
+            ok: "Continue",
+        };
+        let _: fn(&Ask<'_>) -> Typed = typed;
+        let _: fn(&Ask<'_>) -> Typed = terminal_prompt;
+        let _: fn(&Ask<'_>) -> Window = powershell_window;
+        let _: fn(&Ask<'_>) -> Window = zenity_window;
+    }
+
+    #[test]
+    fn a_built_window_names_its_program_arguments_and_the_words_it_reads() {
+        let window = Window {
+            program: "p".into(),
+            args: vec!["a".to_string()],
+            stdin: b"words".to_vec(),
+        };
+        assert_eq!(window.stdin, b"words");
+    }
+}
