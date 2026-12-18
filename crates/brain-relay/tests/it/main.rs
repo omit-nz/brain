@@ -9,8 +9,8 @@ use brain_relay::handle::removed::{get_receipts, note_refused, post_receipt};
 use brain_relay::sql::Result;
 use brain_relay::testing::{MemoryBlobs, SqliteSql};
 use brain_relay::{
-    Route, Sql, Then, acked, cut, handle, is_admin, object_name, pending, prove, record_blobs,
-    route, take_report, visible,
+    Blob, Route, Sql, Then, What, acked, cut, handle, is_admin, object_name, pending, prove,
+    record_blobs, route, take_report, visible,
 };
 use brain_wire::{Cut, Head, Id, Prove, Refused, Report, Request};
 
@@ -52,10 +52,37 @@ fn the_testing_storage_is_a_sql_over_a_connection_and_a_blob_map() {
     assert!(MemoryBlobs::default().objects.is_empty());
 }
 
+/// The join steps among every route, by an exhaustive match: a route added to `What` does not
+/// compile here until it is placed, so this holds the real table and no copy of it.
+fn join_step(what: What) -> Option<&'static str> {
+    use What::*;
+    match what {
+        PostEntries | GetEntries | GetAccess | PostBlobs | GetBlobs | PostRemoved | GetRemoved
+        | Socket | PostRecovery | GetRecovery => None,
+        PostJoin => Some("open"),
+        GetJoinList => Some("list"),
+        GetJoin(_) => Some("poll"),
+        PostChallenge(_) => Some("challenge"),
+        PostReveal(_) => Some("reveal"),
+        PostWelcome(_) => Some("welcome"),
+        PostDone(_) => Some("done"),
+        PostRefuse(_) => Some("refuse"),
+        HoldJoin(_) => Some("hold"),
+    }
+}
+
 #[test]
 fn every_join_step_has_its_route() {
-    use brain_relay::What::*;
-    let routes = [
+    use What::*;
+    let every = [
+        PostEntries,
+        GetEntries,
+        GetAccess,
+        PostBlobs,
+        GetBlobs,
+        PostRemoved,
+        GetRemoved,
+        Socket,
         PostJoin,
         GetJoinList,
         GetJoin(1),
@@ -65,6 +92,37 @@ fn every_join_step_has_its_route() {
         PostDone(1),
         PostRefuse(1),
         HoldJoin(1),
+        PostRecovery,
+        GetRecovery,
     ];
-    assert_eq!(routes.len(), 9);
+    let steps: Vec<_> = every.into_iter().filter_map(join_step).collect();
+    assert_eq!(
+        steps,
+        [
+            "open",
+            "list",
+            "poll",
+            "challenge",
+            "reveal",
+            "welcome",
+            "done",
+            "refuse",
+            "hold"
+        ]
+    );
+}
+
+/// R2 holds a blob under its organisation and its hash, so a key and a hash that disagree cannot
+/// be built: the key is made from the hash.
+#[test]
+fn a_blob_is_stored_under_its_organisation_and_its_hash_alone() {
+    let blob = Blob {
+        org: Id([0x11; 16]),
+        sha256: [0xab; 32],
+        bytes: vec![1, 2, 3],
+    };
+    assert_eq!(
+        blob.key(),
+        format!("o/{}/b/{}", "11".repeat(16), "ab".repeat(32))
+    );
 }

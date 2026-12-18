@@ -12,6 +12,21 @@ use crate::{Refused, Wire};
 /// How far a request's time may be from the relay's own, either way.
 pub const FRESH_MS: u64 = 60_000;
 
+/// The most bytes of one entry, which the relay refuses past and a client packs under.
+pub const MOST_ENTRY_BYTES: usize = 524_288;
+
+/// The most bytes of blobs in one request, up or down.
+pub const MOST_BLOB_BYTES: usize = 2_097_152;
+
+/// The most blobs in one request, up or down.
+pub const MOST_BLOBS: usize = 500;
+
+/// The most computers a team holds, removed ones not counted.
+pub const MOST_DEVICES: usize = 200;
+
+/// The most bytes of a removed computer's sealed receipt.
+pub const MOST_RECEIPT_BYTES: usize = 8192;
+
 /// The header that carries a request's signature; its name matches in any case.
 pub const SIGNATURE_HEADER: &str = "brain-signature";
 
