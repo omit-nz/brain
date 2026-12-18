@@ -171,7 +171,7 @@ fn fold(
     let mut unreadable = Vec::new();
     for l in legacy {
         let path = data.join(l.file);
-        if damaged(&path)? {
+        if damaged(data, &path)? {
             if l.copies.is_some_and(|dir| copies::has_any(&data.join(dir))) {
                 bail!(
                     "{} cannot be read; it is restored from its daily copies before it is folded",
@@ -511,7 +511,7 @@ fn stub_name(data: &Path, file: &str, folded: bool, now: Timestamp) -> anyhow::R
         return Ok(true);
     }
     let truth = files::TRUTH.contains(&file);
-    if damaged(&path)? {
+    if damaged(data, &path)? {
         // A record is set aside, or restored first, by the next start's fold.
         if truth {
             return Ok(false);
@@ -986,33 +986,100 @@ fn found(conn: &Connection) -> rusqlite::Result<Found> {
 
 /// Whether SQLite still faults the database at `path` once every index is rebuilt from its rows.
 /// A release compares no index with its table, so it runs on a file no copy of which reads whole.
-/// A file another holds, or one this process cannot reach, is an error: the next start tries
-/// again.
-pub(crate) fn damaged(path: &Path) -> anyhow::Result<bool> {
+/// SQLite faults a file with a row of its check or by failing it, and either is rebuilt, once the
+/// file as it was is in the archive. A file another holds, or one this process cannot reach, is
+/// an error: the next start tries again.
+pub(crate) fn damaged(data: &Path, path: &Path) -> anyhow::Result<bool> {
     if !path.is_file() {
         return Ok(false);
     }
-    let whole = || db::integrity_check(path).map(|said| said == "ok");
-    let mended = whole().and_then(|sound| {
-        if sound || copies::unreadable(path) {
-            return Ok(sound);
-        }
-        db::open_copy(path)?.execute_batch("REINDEX")?;
-        whole()
-    });
-    match mended {
-        Ok(sound) => Ok(!sound),
-        Err(e)
-            if copies::unreadable(path)
-                || matches!(
-                    e.sqlite_error_code(),
-                    Some(ErrorCode::ConstraintViolation | ErrorCode::Unknown)
-                ) =>
-        {
-            Ok(true)
-        }
-        Err(e) => Err(e).with_context(|| format!("checking {}", path.display())),
+    let whole = || {
+        let said = db::integrity_check(path).map(|said| said == "ok");
+        unless_faulted(said.map_err(Into::into))
+    };
+    let mended = || -> anyhow::Result<bool> {
+        Ok(whole()?
+            || !copies::unreadable(path)
+                && unless_faulted(rebuild(data, path).map(|()| true))?
+                && whole()?)
+    };
+    Ok(!mended().with_context(|| format!("checking {}", path.display()))?)
+}
+
+/// `done`, or `false` when it failed by what SQLite says of the file.
+fn unless_faulted(done: anyhow::Result<bool>) -> anyhow::Result<bool> {
+    match done {
+        Err(e) if e.downcast_ref().is_some_and(of_the_file) => Ok(false),
+        done => done,
     }
+}
+
+/// Whether `e` is SQLite's word on what a file holds. The rest say another holds it, or this
+/// process cannot reach it or finish with it, which the next start may find changed.
+pub(crate) fn of_the_file(e: &rusqlite::Error) -> bool {
+    !matches!(
+        e.sqlite_error_code(),
+        Some(
+            ErrorCode::DatabaseBusy
+                | ErrorCode::DatabaseLocked
+                | ErrorCode::FileLockingProtocolFailed
+                | ErrorCode::CannotOpen
+                | ErrorCode::PermissionDenied
+                | ErrorCode::ReadOnly
+                | ErrorCode::DiskFull
+                | ErrorCode::SystemIoFailure
+                | ErrorCode::OutOfMemory
+                | ErrorCode::OperationInterrupted
+        )
+    )
+}
+
+/// Rebuilds every index of the database at `path`, once a copy of it as it was is in the archive.
+/// A rebuild that fails changed nothing, and leaves no copy.
+fn rebuild(data: &Path, path: &Path) -> anyhow::Result<()> {
+    let archive = data.join(files::LEGACY_ARCHIVE);
+    create_dir_private(&archive)?;
+    let name = path.file_name().context("a database path has a name")?;
+    let name = name.to_string_lossy();
+    let reindex = || db::open_copy(path).and_then(|c| c.execute_batch("REINDEX"));
+    // The old index is made again from the notes and holds their text: no copy of it stays.
+    if name == files::INDEX_2 {
+        return Ok(reindex()?);
+    }
+    let kept = (1..)
+        .map(|n| archive.join(format!("{name}{}{n}", files::BEFORE_REBUILD)))
+        .find(|kept| !kept.exists())
+        .context("a free number")?;
+    db::copy_pages(path, &kept)?;
+    let rebuilt = reindex();
+    if rebuilt.is_err() {
+        db::clear(&kept)?;
+    }
+    Ok(rebuilt?)
+}
+
+/// Leaves the notice of each file the archive holds as it was before a rebuild; one already
+/// told is not told again.
+pub(crate) fn tell_rebuilt(data: &Path, conn: &Connection) -> anyhow::Result<()> {
+    for name in names(&data.join(files::LEGACY_ARCHIVE))? {
+        let Some((file, number)) = name.split_once(files::BEFORE_REBUILD) else {
+            continue;
+        };
+        // What SQLite keeps beside one is not a copy.
+        if number.parse::<u64>().is_err() {
+            continue;
+        }
+        say(
+            conn,
+            store::LEGACY_REBUILT,
+            &format!(
+                "brain found {file}, which an earlier release wrote, damaged, and rebuilt its \
+                 indexes. It kept the file as it was in its data folder as {}/{name}.",
+                files::LEGACY_ARCHIVE
+            ),
+        )?;
+    }
+    Ok(())
 }
 
 /// Whether the file at `path` holds an earlier release's record, not yet folded into a stub.
@@ -1431,6 +1498,39 @@ fn say(conn: &Connection, kind: &str, text: &str) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// By SQLite's result codes: what another holds, and what this process cannot reach or
+    /// finish, say nothing of the file, and every other failure does.
+    #[test]
+    fn only_what_sqlite_says_of_a_file_judges_it() {
+        use rusqlite::ffi::*;
+        let judges = |code| of_the_file(&rusqlite::Error::SqliteFailure(Error::new(code), None));
+        for code in [
+            SQLITE_PERM,
+            SQLITE_BUSY,
+            SQLITE_LOCKED,
+            SQLITE_NOMEM,
+            SQLITE_READONLY,
+            SQLITE_INTERRUPT,
+            SQLITE_IOERR,
+            SQLITE_FULL,
+            SQLITE_CANTOPEN,
+            SQLITE_PROTOCOL,
+        ] {
+            assert!(!judges(code), "{code}");
+        }
+        for code in [
+            SQLITE_ERROR,
+            SQLITE_CORRUPT,
+            SQLITE_CORRUPT_INDEX,
+            SQLITE_TOOBIG,
+            SQLITE_CONSTRAINT,
+            SQLITE_MISMATCH,
+            SQLITE_NOTADB,
+        ] {
+            assert!(judges(code), "{code}");
+        }
+    }
 
     /// A commit that reports a failure may still have landed, and then the copy is all there is.
     #[test]
