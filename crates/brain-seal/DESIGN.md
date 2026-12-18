@@ -201,3 +201,79 @@ it through the function that opens every wrap.
 ```text
 wrap.public.sha256 = b3770b2854e2db130a14a8e5eea30321140053f9ef24a8c420ce2a4fe2540412
 ```
+
+## Control operations
+
+A control entry holds one operation, signed by the identity of the computer that acts. One
+encoding writes every operation, and every other signed or sealed value after it. Integers are big
+endian. A fixed size field (an id, a hash, a public key) is written as it is. A string or a byte
+string is a u32 length and then its bytes, and a list a u32 count and then its items; a count that
+promises more items than there are bytes left is refused. An option is 0, or 1 and the value. An
+enum is a tag byte and then its fields in declaration order. A reader refuses an unknown tag, a
+length that runs past its bytes, a string that is not UTF-8 and any trailing byte. No variant
+holds an `Op`, so decoding never recurses.
+
+```text
+Op            0 TeamOp | 1 FolderOp
+TeamOp        0 Genesis person (16) name (string) recovery Device first Device
+              1 Change Proposable | 2 Propose (list of Proposable)
+              3 Approve (list of 32 byte hashes) | 4 Withdraw (list of 32 byte hashes)
+              5 NewEpoch epoch (u32) | 6 Confirm device (16)
+Proposable    0 AddDevice person (16) name (string) Device | 1 RemoveDevice device (16)
+              2 SetRole person (16) Role | 3 ReplaceRecovery Device
+Role          0 Owner | 1 Member
+Device        id (16) | computer (string) | identity (1984) | wrap (1216) | access (32)
+FolderOp      0 Create name (string) members (list of Member) | 1 Grant Member
+              2 Revoke device (16) | 3 NewEpoch epoch (u32)
+Member        device (16) | computer (string) | identity (1984) | wrap (1216) | access (32)
+              | right Held | not_after (option of u64)
+Held          0 Read | 1 Write | 2 Admin | 3 Recover | 4 Removed until_seq (u64)
+```
+
+The vectors are built by a separate program (Python, `vector-tools/gen_op_vectors.py`, run as
+`python3 -I gen_op_vectors.py`), from the layouts above. The fixtures are
+patterns: an id, a key or a hash is one byte repeated. A `Device` has id `51`, name `laptop`,
+identity `52` repeated 32 times and then `53` repeated 1952 times, wrap `54` and access `55`; the
+recovery `Device` of the genesis is `56`, `recovery`, `57` then `58`, `59`, `5a`. A `Member` has
+device `61`, name `desk`, identity `62` then `63`, wrap `64`, access `65`, right `Removed` at 9
+and `not_after` 1000. The person is `71`, named `Ada`. `op.team` is a `Propose` of `SetRole` to
+owner and `RemoveDevice` of `51`; `op.genesis` has the recovery device and then the first;
+`op.folder` is a `Create` of `notes` with one member.
+
+An operation of every other tag pins it, so a tag that moves fails a test. `op.change` is a
+`Change` of an `AddDevice` of `Bo` for person `71` with the `laptop` device, and `op.recovery` a
+`Change` of a `ReplaceRecovery` of the recovery device. `op.role.member` is a `Change` of a
+`SetRole` of `71` to member. `op.approve` approves hashes of `81` and `82`, `op.withdraw` withdraws
+one of `83`, `op.epoch.team` and `op.epoch.folder` start epoch 7, and `op.confirm` confirms device
+`51`. `op.grant.read`, `.write`, `.admin` and `.recover` each grant the `Member` above with that
+right and no `not_after`, and `op.revoke` revokes device `61`. `Held::Removed` is in `op.folder`.
+The long ones are given as a length and a SHA-256, because their tag is deep inside them.
+
+```text
+op.team = 0002000000020271717171717171717171717171717171000151515151515151515151515151515151
+op.genesis.length = 198f
+op.genesis.start = 0000717171717171717171717171717171710000000341646156565656565656565656565656565656000000087265636f766572795757575757575757575757
+op.genesis.sha256 = d05b46e39b4c02a07541b6b615606b053d2e625b79828a72a8846e047116d72d
+op.folder.length = 0cd9
+op.folder.start = 0100000000056e6f7465730000000161616161616161616161616161616161000000046465736b62626262626262626262626262626262626262626262626262
+op.folder.sha256 = 24145c40dccaa09bddfca5fa334fcd8ad0283ad4de86dcd70b1afb1e3910b84b
+op.change.length = 0cd3
+op.change.sha256 = cc97ec479316000a20cb893085219a503e723c9d41d00386f10c4bfd685e544e
+op.recovery.length = 0cbf
+op.recovery.sha256 = 7d26fa2720b26f45b60bbfa896c6b806f6007810cda8b254495e22c30290e238
+op.role.member = 0001027171717171717171717171717171717101
+op.approve = 00030000000281818181818181818181818181818181818181818181818181818181818181818282828282828282828282828282828282828282828282828282828282828282
+op.withdraw = 0004000000018383838383838383838383838383838383838383838383838383838383838383
+op.epoch.team = 000500000007
+op.confirm = 000651515151515151515151515151515151
+op.grant.read.length = 0cbc
+op.grant.read.sha256 = 0cdf916249bff7bc4f955eb55f4b954940414dd19caf0663e7b625d32e2df6a9
+op.grant.write.length = 0cbc
+op.grant.write.sha256 = 519b92121fcfed99c7a0d6d70ed5269602a645fe5ccf04fccb9ae9a8cc3602f5
+op.grant.admin.length = 0cbc
+op.grant.admin.sha256 = a5980c849f3f53c43c83b0d78ad94d549f778088848260a9afc81c7e7271a5b0
+op.grant.recover.length = 0cbc
+op.grant.recover.sha256 = 6e3bdd321bbd723fd25bca9d9bc9299ec22d69fc574ab3101d7d40ab03ef2a3a
+op.revoke = 010261616161616161616161616161616161
+op.epoch.folder = 010300000007
+```
