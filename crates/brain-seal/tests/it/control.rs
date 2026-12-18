@@ -39,12 +39,17 @@ pub fn member() -> Member {
 
 /// What DESIGN.md writes of a long encoding: its length, its first 64 bytes and its SHA-256.
 fn assert_summary(name: &str, bytes: &[u8]) {
+    assert_eq!(bytes[..64], vector(&format!("{name}.start"))[..]);
+    assert_hash(name, bytes);
+}
+
+/// What DESIGN.md writes of an encoding a tag deep inside is held by: its length and its SHA-256.
+fn assert_hash(name: &str, bytes: &[u8]) {
     let length = vector(&format!("{name}.length"));
     assert_eq!(
         bytes.len() as u64,
         u64::from_str_radix(&hex(&length), 16).unwrap()
     );
-    assert_eq!(bytes[..64], vector(&format!("{name}.start"))[..]);
     assert_eq!(
         Sha256::digest(bytes).to_vec(),
         vector(&format!("{name}.sha256"))
@@ -84,6 +89,75 @@ fn every_operation_has_the_encoding_design_writes() {
     assert_eq!(team_propose().to_bytes(), vector("op.team"));
     assert_summary("op.genesis", &genesis().to_bytes());
     assert_summary("op.folder", &folder_create().to_bytes());
+}
+
+fn grant(right: Held) -> Op {
+    Op::Folder(FolderOp::Grant {
+        member: Member {
+            right,
+            not_after: None,
+            ..member()
+        },
+    })
+}
+
+/// One operation of every tag, in the bytes a separate program wrote, so a tag that moves fails.
+#[test]
+fn every_tag_has_the_encoding_design_writes() {
+    let laptop = device(0x51, "laptop", 0x52, 0x54, 0x55);
+    let recovery = device(0x56, "recovery", 0x57, 0x59, 0x5a);
+    let change = |proposable| Op::Team(TeamOp::Change(proposable));
+    let team = |op| Op::Team(op);
+    let folder = |op| Op::Folder(op);
+    let whole = [
+        (
+            "op.role.member",
+            change(Proposable::SetRole {
+                person: [0x71; 16],
+                role: Role::Member,
+            }),
+        ),
+        (
+            "op.approve",
+            team(TeamOp::Approve {
+                proposals: vec![[0x81; 32], [0x82; 32]],
+            }),
+        ),
+        (
+            "op.withdraw",
+            team(TeamOp::Withdraw {
+                proposals: vec![[0x83; 32]],
+            }),
+        ),
+        ("op.epoch.team", team(TeamOp::NewEpoch { epoch: 7 })),
+        ("op.confirm", team(TeamOp::Confirm { device: [0x51; 16] })),
+        ("op.revoke", folder(FolderOp::Revoke { device: [0x61; 16] })),
+        ("op.epoch.folder", folder(FolderOp::NewEpoch { epoch: 7 })),
+    ];
+    for (name, op) in whole {
+        assert_eq!(op.to_bytes(), vector(name), "{name}");
+    }
+    let long = [
+        (
+            "op.change",
+            change(Proposable::AddDevice {
+                person: [0x71; 16],
+                name: "Bo".into(),
+                device: laptop,
+            }),
+        ),
+        (
+            "op.recovery",
+            change(Proposable::ReplaceRecovery { device: recovery }),
+        ),
+        ("op.grant.read", grant(Held::Read)),
+        ("op.grant.write", grant(Held::Write)),
+        ("op.grant.admin", grant(Held::Admin)),
+        ("op.grant.recover", grant(Held::Recover)),
+    ];
+    for (name, op) in long {
+        assert_hash(name, &op.to_bytes());
+    }
 }
 
 fn every_variant() -> Vec<Op> {
