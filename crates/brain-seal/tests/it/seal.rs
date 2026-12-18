@@ -116,6 +116,25 @@ fn a_blob_opens_only_in_its_place() {
 }
 
 #[test]
+fn a_blob_that_opens_but_is_not_padded_is_refused() {
+    let (k, ctx) = (key(1), file());
+    let padded = pad(b"a note");
+    let mut dirty = padded.clone();
+    *dirty.last_mut().unwrap() = 1;
+    let mut longer = padded.clone();
+    longer[..4].copy_from_slice(&5000u32.to_be_bytes());
+    let mut off_the_bucket = padded.clone();
+    off_the_bucket.push(0);
+    // Each is sealed correctly, so the tag and the commitment hold and only the padding is wrong.
+    for bad in [&b"a note"[..], &[], &dirty, &longer, &off_the_bucket] {
+        let blob = testing::seal_file_raw(&k, &ctx, [5; 32], bad);
+        assert_eq!(open_as_listed(&k, &ctx, &blob), Err(Error::Malformed));
+    }
+    let blob = testing::seal_file_raw(&k, &ctx, [5; 32], &padded);
+    assert_eq!(open_as_listed(&k, &ctx, &blob).unwrap(), b"a note");
+}
+
+#[test]
 fn a_relay_that_serves_another_version_is_refused() {
     let (k, ctx) = (key(1), file());
     let old = seal_file(&k, &ctx, b"the first version");
@@ -123,6 +142,23 @@ fn a_relay_that_serves_another_version_is_refused() {
     assert_eq!(open_file(&k, &ctx, &old, hash(&new)), Err(Error::Hash));
     // The hash is checked first: nothing else about the bytes is read.
     assert_eq!(open_file(&k, &ctx, &[], hash(&new)), Err(Error::Hash));
+}
+
+#[test]
+fn a_hash_that_differs_in_one_byte_is_not_the_blob() {
+    let (k, ctx) = (key(1), file());
+    let blob = seal_file(&k, &ctx, b"a note");
+    // Only the first or only the last byte of the hash differs, so the whole hash is compared.
+    for at in [0, 31] {
+        let mut expected = hash(&blob);
+        expected[at] ^= 1;
+        assert_eq!(
+            open_file(&k, &ctx, &blob, expected),
+            Err(Error::Hash),
+            "byte {at}"
+        );
+    }
+    assert_eq!(open_file(&k, &ctx, &blob, hash(&blob)).unwrap(), b"a note");
 }
 
 #[test]
@@ -208,6 +244,33 @@ fn hex(bytes: &[u8]) -> String {
 fn keys_zero_on_drop() {
     fn zeroed<T: ZeroizeOnDrop>() {}
     zeroed::<EpochKey>();
+    // HKDF keeps the epoch key's pseudorandom key as the state of its hash, so that must clear too.
+    zeroed::<Sha256>();
+}
+
+/// The bytes of `value` before and after it is dropped in place and read back from where it was.
+fn bytes_around_drop<T>(value: T) -> (Vec<u8>, Vec<u8>) {
+    let mut slot = std::mem::ManuallyDrop::new(value);
+    let at = std::ptr::from_ref::<T>(&slot).cast::<u8>();
+    let read = || -> Vec<u8> {
+        // SAFETY: `slot` owns these bytes until the test ends, and `T` has no padding here.
+        (0..size_of::<T>())
+            .map(|i| unsafe { at.add(i).read_volatile() })
+            .collect()
+    };
+    let before = read();
+    // SAFETY: the value is dropped once and not used again.
+    unsafe { std::mem::ManuallyDrop::drop(&mut slot) };
+    (before, read())
+}
+
+/// The marker trait would hold with a field skipped or a drop left out of the way, so the bytes are
+/// read back.
+#[test]
+fn an_epoch_key_is_zero_after_it_drops() {
+    let (before, after) = bytes_around_drop(key(0xab));
+    assert_eq!(before, [0xab; 32]);
+    assert_eq!(after, [0; 32]);
 }
 
 #[test]
@@ -244,33 +307,6 @@ fn a_length_near_the_top_of_u64_pads_without_overflow() {
     ] {
         let padded = padded_len(n);
         assert!(padded >= n && padded >= 4096, "{n} became {padded}");
-    // HKDF keeps the epoch key's pseudorandom key as the state of its hash, so that must clear too.
-    zeroed::<Sha256>();
-}
-
-/// The bytes of `value` before and after it is dropped in place and read back from where it was.
-fn bytes_around_drop<T>(value: T) -> (Vec<u8>, Vec<u8>) {
-    let mut slot = std::mem::ManuallyDrop::new(value);
-    let at = std::ptr::from_ref::<T>(&slot).cast::<u8>();
-    let read = || -> Vec<u8> {
-        // SAFETY: `slot` owns these bytes until the test ends, and `T` has no padding here.
-        (0..size_of::<T>())
-            .map(|i| unsafe { at.add(i).read_volatile() })
-            .collect()
-    };
-    let before = read();
-    // SAFETY: the value is dropped once and not used again.
-    unsafe { std::mem::ManuallyDrop::drop(&mut slot) };
-    (before, read())
-}
-
-/// The marker trait would hold with a field skipped or a drop left out of the way, so the bytes are
-/// read back.
-#[test]
-fn an_epoch_key_is_zero_after_it_drops() {
-    let (before, after) = bytes_around_drop(key(0xab));
-    assert_eq!(before, [0xab; 32]);
-    assert_eq!(after, [0; 32]);
     }
 }
 

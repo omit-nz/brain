@@ -33,5 +33,5 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Seals with the random bytes chosen by the caller, so a vector can be driven.
 #[cfg(feature = "testing")]
 pub mod testing {
-    pub use crate::seal::{aead_seal, seal_file_with as seal_file};
+    pub use crate::seal::{aead_seal, seal_file_raw, seal_file_with as seal_file};
 }

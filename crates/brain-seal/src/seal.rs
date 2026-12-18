@@ -120,9 +120,19 @@ pub fn seal_file_with(
     file_nonce: [u8; 32],
     plain: &[u8],
 ) -> Vec<u8> {
+    seal_file_raw(epoch, ctx, file_nonce, &pad(plain))
+}
+
+/// Seals `padded` as it is, so a test can seal what `pad` never makes.
+pub fn seal_file_raw(
+    epoch: &EpochKey,
+    ctx: &FileCtx,
+    file_nonce: [u8; 32],
+    padded: &[u8],
+) -> Vec<u8> {
     let place = ctx.bytes();
     let derived = derive(epoch, &file_nonce, FILE, &place);
-    seal(&derived, &derived.nonce, &file_nonce, &place, &pad(plain))
+    seal(&derived, &derived.nonce, &file_nonce, &place, padded)
 }
 
 /// Opens a blob whose SHA-256 is `expected`, the hash the signed payload names.
