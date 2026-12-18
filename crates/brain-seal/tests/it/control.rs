@@ -273,9 +273,25 @@ fn an_unknown_tag_a_false_count_and_a_bad_string_are_refused() {
     assert_eq!(Member::from_bytes(&option).map(drop), Err(Error::Malformed));
 }
 
-/// The cap `AddDevice` enforces keeps a control entry under the relay's entry limit; the relay's
-/// side of the same fact is `brain_wire::MOST_DEVICES`, pinned equal in brain-sync.
+/// The cap `AddDevice` enforces is the one of computers in a team; the relay's side of the same
+/// fact is pinned equal in brain-sync.
 #[test]
 fn a_team_holds_at_most_two_hundred_computers() {
     assert_eq!(brain_seal::MOST_DEVICES, 200);
+}
+
+/// A folder `Create` carries every `Member` whole, so its size is the arithmetic of one `Member`:
+/// 16 for the device, 4 and 4 for "desk", 1984 for the identity (32 and 1952), 1216 for the wrap,
+/// 32 for the access key, 9 for the right (tag and 8) and 9 for not_after (tag and 8), 3274 in all.
+/// The `Create` of one member named "f" adds 1 for the tag, 4 and 1 for the name and 4 for the
+/// count, 3284. `MOST_ENTRY_BYTES` of brain-wire is 524288, so the size of a `Create` is bounded
+/// by its own cap, not by `MOST_DEVICES`.
+#[test]
+fn a_member_in_a_folder_create_takes_3274_bytes() {
+    assert_eq!(member().to_bytes().len(), 3274);
+    let create = FolderOp::Create {
+        name: "f".into(),
+        members: vec![member()],
+    };
+    assert_eq!(create.to_bytes().len(), 3284);
 }
