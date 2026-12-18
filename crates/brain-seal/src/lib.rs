@@ -18,7 +18,10 @@ pub use keys::{
 };
 pub use pad::{pad, padded_len, unpad};
 pub use payload::{Clear, OP, Payload, Position, Sealed, SignedOp};
-pub use roster::{ActorKind, Device, FolderOp, Held, Member, Op, Proposable, Role, TeamOp};
+pub use roster::{
+    ActorKind, Anchor, Computer, Device, Folder, FolderOp, Held, Listing, Logged, Member, Op,
+    Person, Proposable, Proposal, Removed, Role, Team, TeamOp, log_keys,
+};
 pub use seal::{
     BackCtx, FileCtx, WrapCtx, WrapKind, open_back_link, open_file, open_payload, seal_back_link,
     seal_file, seal_payload, unwrap, wrap,
@@ -47,6 +50,31 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Why the roster did not take an entry. A caller tells only a held entry from a skipped one: a
+/// `NotYet` waits for what it needs (a team log not read yet), and a `Rule` is refused for good,
+/// naming the rule so a test can say which one refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Refused {
+    #[error("held until the log it depends on is read")]
+    NotYet,
+    #[error("refused by the rule: {0}")]
+    Rule(&'static str),
+}
+
+impl From<Error> for Refused {
+    fn from(error: Error) -> Refused {
+        Refused::Rule(match error {
+            Error::Suite => "suite",
+            Error::Malformed => "malformed",
+            Error::Hash => "hash",
+            Error::Commitment => "commitment",
+            Error::Open => "open",
+            Error::Signature => "signature",
+            Error::Decapsulation => "decapsulation",
+        })
+    }
+}
 
 /// Seals with the random bytes chosen by the caller, so a vector can be driven.
 #[cfg(feature = "testing")]

@@ -1,5 +1,11 @@
 //! Who may write a log, and the operations that change it.
 
+mod folder;
+mod keys;
 mod ops;
+mod team;
 
+pub use folder::{Anchor, Folder};
+pub use keys::{Logged, log_keys};
 pub use ops::{ActorKind, Device, FolderOp, Held, Member, Op, Proposable, Role, TeamOp};
+pub use team::{Computer, Listing, Person, Proposal, Removed, Team};
