@@ -409,7 +409,7 @@ fn dependencies(m: &toml::Table) -> Vec<(&'static str, &str)> {
 }
 
 /// Every crate is in `LAYERS` (or is this rules crate), and every dependency of any kind, renamed
-/// or per-target, points to a crate below it.
+/// or per-target, points to a crate below it. A crate's own dev-dependency is no edge.
 fn layers(manifests: &[(String, toml::Table)]) -> Vec<String> {
     let mut out = Vec::new();
     for (name, m) in manifests {
@@ -419,11 +419,12 @@ fn layers(manifests: &[(String, toml::Table)]) -> Vec<String> {
             }
             continue;
         };
-        for (_, dep) in dependencies(m) {
+        for (kind, dep) in dependencies(m) {
             if LAYERS
                 .iter()
                 .position(|l| *l == dep)
                 .is_some_and(|d| d >= rank)
+                && (kind, dep) != ("dev-dependencies", name.as_str())
             {
                 out.push(format!("{name} depends on {dep}, which is not below it"));
             }
@@ -432,13 +433,13 @@ fn layers(manifests: &[(String, toml::Table)]) -> Vec<String> {
     out
 }
 
-/// The brain crates `brain-seal` depends on.
+/// The brain crates `brain-seal` depends on, itself aside.
 fn brain_dependencies(manifests: &[(String, toml::Table)]) -> Vec<String> {
     manifests
         .iter()
         .filter(|(name, _)| name == SEAL)
         .flat_map(|(_, m)| dependencies(m))
-        .filter(|(_, dep)| dep.starts_with("brain"))
+        .filter(|(_, dep)| dep.starts_with("brain") && *dep != SEAL)
         .map(|(kind, dep)| format!("{SEAL} has {dep} in its {kind}"))
         .collect()
 }
@@ -616,6 +617,10 @@ fn the_layer_scan_catches_an_upward_or_unlisted_dependency() {
             "[target.'cfg(test)'.dependencies]\nbrain = { path = \"../brain\" }\n",
         ),
         manifest("brain-notes", "[dependencies]\n"),
+        manifest(
+            "brain-seal",
+            "[dependencies]\nbrain-seal = { path = \".\" }\n",
+        ),
     ];
     for (name, m) in &cases {
         assert!(
@@ -629,6 +634,11 @@ fn the_layer_scan_catches_an_upward_or_unlisted_dependency() {
             "[dependencies]\nbrain-platform = { path = \"../brain-platform\" }\n",
         ),
         manifest("brain-repo-rules", "[dev-dependencies]\ntoml = \"0.9\"\n"),
+        // A crate turns its own test features on this way, which is no edge between layers.
+        manifest(
+            "brain-seal",
+            "[dev-dependencies]\nbrain-seal = { path = \".\", features = [\"testing\"] }\n",
+        ),
     ];
     assert_eq!(layers(&fine), Vec::<String>::new());
 }

@@ -9,11 +9,19 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
-brain-seal = { path = ".." }
+brain-seal = { path = "..", features = ["testing"] }
 libfuzzer-sys = "0.4"
+sha2 = "0.11"
 
 # cargo-fuzz builds with its own profile and lockfile, apart from the root workspace.
 [workspace]
+
+[[bin]]
+name = "open_file"
+path = "fuzz_targets/open_file.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "unpad"

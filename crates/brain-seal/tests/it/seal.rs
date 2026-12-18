@@ -1,4 +1,29 @@
-use brain_seal::{Error, pad, padded_len, unpad};
+use brain_seal::testing;
+use brain_seal::{EpochKey, Error, FileCtx, open_file, pad, padded_len, seal_file, unpad};
+use sha2::{Digest, Sha256};
+use zeroize::ZeroizeOnDrop;
+
+fn key(n: u8) -> EpochKey {
+    EpochKey::from_bytes([n; 32])
+}
+
+fn file() -> FileCtx {
+    FileCtx {
+        org: [2; 16],
+        log: [3; 16],
+        epoch: 7,
+        file_id: [4; 16],
+    }
+}
+
+fn hash(blob: &[u8]) -> [u8; 32] {
+    Sha256::digest(blob).into()
+}
+
+/// Opens a blob as if the signed payload named exactly these bytes, so what is inside it judges.
+fn open_as_listed(key: &EpochKey, ctx: &FileCtx, blob: &[u8]) -> Result<Vec<u8>, Error> {
+    open_file(key, ctx, blob, hash(blob))
+}
 
 #[test]
 fn padding_follows_padme_with_a_floor() {
@@ -29,4 +54,172 @@ fn padded_bytes_have_one_spelling() {
         assert_eq!(unpad(bad), Err(Error::Malformed));
     }
     assert_eq!(unpad(&[0, 0]), Err(Error::Malformed));
+}
+
+#[test]
+fn a_one_byte_note_and_a_four_thousand_byte_note_store_the_same_size() {
+    let key = key(1);
+    let one = seal_file(&key, &file(), b"a");
+    let many = seal_file(&key, &file(), &[b'a'; 4000]);
+    // Suite, file nonce, commitment, the padded note and the tag.
+    assert_eq!(one.len(), 1 + 32 + 32 + 4096 + 16);
+    assert_eq!(one.len(), many.len());
+}
+
+#[test]
+fn a_blob_opens_only_in_its_place() {
+    let (k, ctx) = (key(1), file());
+    let blob = seal_file(&k, &ctx, b"a note");
+    assert_eq!(open_as_listed(&k, &ctx, &blob).unwrap(), b"a note");
+
+    let elsewhere = [
+        FileCtx {
+            org: [9; 16],
+            ..ctx
+        },
+        FileCtx {
+            log: [9; 16],
+            ..ctx
+        },
+        FileCtx { epoch: 8, ..ctx },
+        FileCtx {
+            file_id: [9; 16],
+            ..ctx
+        },
+    ];
+    for other in elsewhere {
+        assert_eq!(open_as_listed(&k, &other, &blob), Err(Error::Commitment));
+    }
+    assert_eq!(open_as_listed(&key(9), &ctx, &blob), Err(Error::Commitment));
+    for at in 0..blob.len() {
+        let mut flipped = blob.clone();
+        flipped[at] ^= 1;
+        let refused = match at {
+            0 => Error::Suite,
+            // The file nonce and the commitment.
+            1..65 => Error::Commitment,
+            _ => Error::Open,
+        };
+        assert_eq!(
+            open_as_listed(&k, &ctx, &flipped),
+            Err(refused),
+            "byte {at}"
+        );
+    }
+    for cut in [0, 1, 32, 64] {
+        assert_eq!(
+            open_as_listed(&k, &ctx, &blob[..cut]),
+            Err(Error::Malformed),
+            "{cut} bytes"
+        );
+    }
+}
+
+#[test]
+fn a_relay_that_serves_another_version_is_refused() {
+    let (k, ctx) = (key(1), file());
+    let old = seal_file(&k, &ctx, b"the first version");
+    let new = seal_file(&k, &ctx, b"the second version");
+    assert_eq!(open_file(&k, &ctx, &old, hash(&new)), Err(Error::Hash));
+    // The hash is checked first: nothing else about the bytes is read.
+    assert_eq!(open_file(&k, &ctx, &[], hash(&new)), Err(Error::Hash));
+}
+
+#[test]
+fn the_same_note_sealed_twice_differs_everywhere() {
+    let (k, ctx) = (key(1), file());
+    let a = seal_file(&k, &ctx, b"the same note");
+    let b = seal_file(&k, &ctx, b"the same note");
+    let runs: std::collections::HashSet<&[u8]> = a[1..].windows(16).collect();
+    assert!(b[1..].windows(16).all(|w| !runs.contains(w)));
+}
+
+/// The values written in DESIGN.md, one `name = hex` to a line.
+fn vector(name: &str) -> Vec<u8> {
+    let hex = include_str!("../../DESIGN.md")
+        .lines()
+        .find_map(|line| line.strip_prefix(name)?.trim_start().strip_prefix("= "))
+        .unwrap_or_else(|| panic!("DESIGN.md names no {name}"));
+    (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+        .collect()
+}
+
+fn array<const N: usize>(name: &str) -> [u8; N] {
+    vector(name).try_into().unwrap()
+}
+
+/// `sealed` is the bytes DESIGN.md writes: their length, their first bytes, their tag and the
+/// SHA-256 of them all.
+fn is_as_written(name: &str, sealed: &[u8]) {
+    let written = |part: &str| vector(&format!("{name}.{part}"));
+    let length = written("length")
+        .iter()
+        .fold(0, |n, &b| n * 256 + usize::from(b));
+    assert_eq!(sealed.len(), length, "{name}.length");
+    let start = written("start");
+    assert_eq!(sealed[..start.len()], start, "{name}.start");
+    assert_eq!(sealed[sealed.len() - 16..], written("tag"), "{name}.tag");
+    assert_eq!(hash(sealed).to_vec(), written("sha256"), "{name}.sha256");
+}
+
+#[test]
+fn the_published_vectors_open() {
+    let k = EpochKey::from_bytes(array("epoch_key"));
+    let ctx = FileCtx {
+        org: array("org"),
+        log: array("log"),
+        epoch: u32::from_be_bytes(array("epoch")),
+        file_id: array("file_id"),
+    };
+    let plain = vector("plain");
+
+    let blob = testing::seal_file(&k, &ctx, array("file_nonce"), &plain);
+    is_as_written("file", &blob);
+    assert_eq!(open_as_listed(&k, &ctx, &blob).unwrap(), plain);
+}
+
+/// draft-irtf-cfrg-xchacha-03, appendix A.3.1.
+#[test]
+fn the_primitives_match_published_vectors() {
+    let plain = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+    let aad = [
+        0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7,
+    ];
+    let key: [u8; 32] = std::array::from_fn(|i| 0x80 + i as u8);
+    let nonce: [u8; 24] = std::array::from_fn(|i| 0x40 + i as u8);
+    let sealed = testing::aead_seal(&key, &nonce, &aad, plain);
+    assert_eq!(
+        hex(&sealed),
+        "bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c21396cbb\
+         731c7f1b0b4aa6440bf3a82f4eda7e39ae64c6708c54c216cb96b72e1213b452\
+         2f8c9ba40db5d945b11b69b982c1bb9e3f3fac2bc369488f76b2383565d3fff9\
+         21f9664c97637da9768812f615c68b13b52ec0875924c1c7987947deafd8780a\
+         cf49"
+    );
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn keys_zero_on_drop() {
+    fn zeroed<T: ZeroizeOnDrop>() {}
+    zeroed::<EpochKey>();
+}
+
+#[test]
+fn secrets_do_not_print() {
+    assert_eq!(format!("{:?}", key(171)), "EpochKey(..)");
+}
+
+#[test]
+fn two_random_keys_are_not_one_key() {
+    let blob = seal_file(&EpochKey::random(), &file(), b"x");
+    assert_eq!(
+        open_as_listed(&EpochKey::random(), &file(), &blob),
+        Err(Error::Commitment)
+    );
 }
