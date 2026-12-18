@@ -33,11 +33,11 @@ The spec's stands. No new cache; the one new store is the keyed screen file (`fi
 - Layering: `ARCHITECTURE.md` "Layers"; `LAYERS` in `crates/brain-repo-rules/tests/source.rs`; an unlisted crate fails `layers()`.
 - Patterns: the opener `db::open(path, &Migrations, Durability)`; a store file named once in `crates/brain-index/src/files.rs`; migrations in `crates/<crate>/migrations/<namespace>/` declared as `Migrations` (`every_migration_file_is_a_declared_step`); daemon jobs by interval and `Instant` (`daemon.rs`); `brain_platform::fs::Lock` (`try_acquire`, `is_held`; `is_held` is false when the file is missing, so the tray creates it).
 - Invariants:
-  - Fail closed on an unreadable directory, never list, catalogue, key, tray, bus or display. Binds: T3, T6a, T6b, T7a, T8, T9.
+  - Fail closed on an unreadable directory, never list, catalogue, key, tray, bus or display. Binds: T3, T6a, T6b, T7a, T8, T9, T9x, T9w.
   - Commands delete directly, in one transaction; the daemon's sample write re-reads pauses, purges and `on` inside its own transaction, so a delete or pause made mid-sample holds. Binds: T5b, T6b, T6c.
   - Only the daemon writes a segment or a stretch; a mark is a request row the daemon folds in. Binds: T6b, T6c.
   - Every path brain writes for its own binaries goes through `update::program(bin)` and `update::tray_program(bin)`. Binds: T1a, T2a.
-- Registry: R9 (every way in has a way out) binds T6c, T10a; R11 binds T7a, T8, T9; R13 (no derived copy a delete misses) binds T4, T5b; R14 (no dead code) binds T5a, T6a.
+- Registry: R9 (every way in has a way out) binds T6c, T10a; R11 binds T7a, T8, T9, T9x, T9w; R13 (no derived copy a delete misses) binds T4, T5b; R14 (no dead code) binds T5a, T6a.
 - Docs: `ARCHITECTURE.md` (crates, `brain-tray`, Platforms), `docs/release.md`, `docs/limits.md` (each bullet with its pinning test, in T11), the README's privacy section and planned lines, `NOTICE`.
 
 ## Second executor
@@ -45,7 +45,7 @@ The spec's stands. No new cache; the one new store is the keyed screen file (`fi
 | Task | Mac session runs | Linux cloud session runs | Left to CI or a machine |
 |---|---|---|---|
 | T1a to T1c, T7a, T7b | `scripts/test.sh`, `sign-macos.test.sh`, the spike | none | Linux and Windows CI jobs |
-| T2a, T2b, T3, T4 to T6c, T9, T10a, T10b | `scripts/test.sh` when a Mac is free | `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo nextest run --workspace` on Linux | macOS and Windows CI jobs; T2a's logon task on the Windows machine |
+| T2a, T2b, T3, T4 to T6c, T9, T9x, T9w, T10a, T10b | `scripts/test.sh` when a Mac is free | `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo nextest run --workspace` on Linux | macOS and Windows CI jobs; T2a's logon task on the Windows machine |
 | T8 | none | `cargo clippy -p brain-platform --all-targets --target x86_64-pc-windows-msvc -- -D warnings` (checks `cfg(windows)` code and tests without running them; the workspace does not cross build once SQLCipher's OpenSSL is in) | every test: Windows CI and the Windows machine |
 
 The narrower side never marks a task done: the PR's CI on all three jobs does.
@@ -82,7 +82,9 @@ Each row is one PR, in order; rows on one line of the order column run side by s
 | after 6c, 1c | T7a macOS probe | 750 | Mac session | the Mac |
 | after 7a | T7b permissions, one capturer, older history | 600 | Mac session | the Mac |
 | after 6c | T8 Windows probe | 700 | Linux cloud (`cargo check -p brain-platform --target x86_64-pc-windows-msvc`) | Windows CI, the Windows machine |
-| after 6c | T9 Linux probe | 650 | Linux cloud | Linux CI under Xvfb |
+| after 6c | T9 Linux base | 400 | Linux cloud | Linux CI |
+| after 9 | T9x X11 probe | 350 | Linux cloud | Linux CI under Xvfb |
+| after 9 | T9w Wayland probe | 450 | a second Linux cloud session | Linux CI under headless GNOME |
 | after 6c, 2a | T10a `brain-tray` | 600 | Linux cloud | three CI jobs, each machine |
 | after 10a | T10b the shortcut | 300 | Linux cloud | three CI jobs, each machine |
 | after 10a, 1c | T12 uninstall | 450 | Linux cloud | three CI jobs, each machine |
@@ -92,7 +94,7 @@ A PR whose numstat passes 800 is cut before review, at a module boundary.
 
 ## Not Built
 
-- Reading text and pixels, the model, entries: part 2. Wayland (spec question 4), OCR on Linux, raw search, calls from the tray: spec Not goals.
+- Reading text and pixels, the model, entries: part 2. The shortcut on Wayland (spec question 4, walked 18 Dec), OCR on Linux, raw search, calls from the tray: spec Not goals.
 - The menu bar spec's read guard: dropped by the spec's Container check.
 - Hours from screen segments (classifying a closed segment into an hour span, deleting hour spans with a screen delete, retiring `hours_bridge`): part 2's slice 3, which places hours with the model's help; until then hours keep reading the bridge.
 - `dialog::Ask::Type`: the sync lane's, no caller here.
@@ -102,7 +104,7 @@ A PR whose numstat passes 800 is cut before review, at a module boundary.
 
 - T1b spike on the Mac from a signed build: the first Screen Recording grant is charged to `Brain.app` (decides the launch route); grants and the keychain item survive an update; no prompt after update or while locked; a same-team program of another identifier cannot read the item; whether `codesign --verify --strict --deep -R` applies the requirement to nested code. Owner: this lane, Sat 19 Dec, first.
 - T1c: an install of the last bare-binary release updates into the bundle through the bridge release, and the last release's daemon, left running, rereads the new launch agent and layout without failing (`CODING_STANDARDS.md` older daemon). Owner: this lane, on a second macOS account.
-- T7a, T8, T9 probes on real desktops: five common apps each, what a password field reports, how each browser shows a private window; on the Mac, the front app changing is seen from the daemon (launchd, no run loop). Owners: each PR's builder.
+- T7a, T8, T9x, T9w probes on real desktops (T9w: headless GNOME in the cloud session): five common apps each, what a password field reports, how each browser shows a private window; on the Mac, the front app changing is seen from the daemon (launchd, no run loop). Owners: each PR's builder.
 - T2a on the Windows machine: the logon task registers as a standard user, starts with no console window, and restarts after the daemon is killed. Owner: T2a's builder.
 - T10b: pressing the shortcut on each machine records a mark (CI can register the key but not press it). Owner: T10b's builder.
 - T11: the spec's real-screen check on three machines. Owner: this lane, by Wed 30 Dec.
@@ -329,7 +331,7 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 | `a_pending_purge_is_said_in_status` | |
 | `the_job_expires_old_segments` | the job calls expiry daily |
 | `an_unreadable_key_keeps_capture_off` | Review Focus 3 |
-| `status_says_why_capture_is_off` | one case per reason: no yes, no tray, no key, no bus, no display, Wayland, paused |
+| `status_says_why_capture_is_off` | one case per reason: no yes, no tray, no key, no bus, no display, no idle signal, paused |
 
 - [ ] Step 1 to 3 as T1a.
 
@@ -400,23 +402,49 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 
 - [ ] Step 1 to 3 as T1a; Live check on the Windows machine.
 
-### Task 9: the Linux probe
+### Task 9: the Linux base
+
+Walked 18 Dec: the shared Linux pieces land first, so T9x and T9w build side by side in two cloud sessions against them and add no shared code.
 
 **Files:**
-- Create: `crates/brain-platform/src/screen/linux/{x11,atspi}.rs`
-- Modify: `.github/workflows/ci.yml` (Linux job: Xvfb, a D-Bus session with the AT-SPI bus, gnome-keyring, and the packages the Library contract lists)
+- Create: `crates/brain-platform/src/screen/linux/{mod,atspi,logind,session}.rs`: `session::kind() -> Session { X11, Wayland, None }` from `XDG_SESSION_TYPE` and `WAYLAND_DISPLAY`/`DISPLAY`; the AT-SPI connection, focused accessible, password role, browser address and private window; logind `LockedHint` and `IdleHint` over D-Bus (Library contract rows written in Step 0); `LinuxProbe` dispatching front window and idle to a `Backend` trait with stub X11 and Wayland backends that gate everything until T9x and T9w fill them
+- Modify: `.github/workflows/ci.yml` (Linux job: a D-Bus session with the AT-SPI bus, gnome-keyring, and the packages the Library contract lists; a second step running the screen tests under headless GNOME, `gnome-shell --headless --virtual-monitor 1280x800`, with Mutter's packages)
+
+| Test | Shows |
+|---|---|
+| `the_session_kind_is_read` | X11, Wayland, none, one case each |
+| `no_accessibility_bus_keeps_capture_off` | |
+| `no_display_keeps_capture_off` | |
+| `an_atspi_password_text_role_gates` | |
+| `lock_is_read_from_logind` | |
+| `a_browser_is_gated_until_its_privacy_is_known` | |
+| `a_stub_backend_gates_every_window` | until T9x or T9w replaces it |
+
+- [ ] Step 1 to 3 as T1a.
+
+### Task 9x: the X11 probe
+
+**Files:** `crates/brain-platform/src/screen/linux/x11.rs` (the X11 `Backend` only)
 
 | Test (under Xvfb) | Shows |
 |---|---|
 | `the_active_x11_window_is_read` | the test sets `_NET_ACTIVE_WINDOW` and `_NET_WM_NAME` on the root window itself; no window manager runs |
-| `no_accessibility_bus_keeps_capture_off` | |
-| `no_display_keeps_capture_off` | |
-| `a_wayland_session_keeps_capture_off` | `XDG_SESSION_TYPE=wayland` |
-| `an_atspi_password_text_role_gates` | |
-| `idle_and_lock_are_read` | XScreenSaver idle; logind `LockedHint` over D-Bus (a Library contract row written in Step 0) |
-| `a_browser_is_gated_until_its_privacy_is_known` | |
+| `x11_idle_is_read` | XScreenSaver |
 
 - [ ] Step 1 to 3 as T1a.
+
+### Task 9w: the Wayland probe
+
+**Files:** `crates/brain-platform/src/screen/linux/wayland.rs` (the Wayland `Backend` only)
+
+| Test (under headless GNOME) | Shows |
+|---|---|
+| `the_active_wayland_window_is_read` | an AT-SPI test window made active; its app and title come back |
+| `wayland_idle_is_read` | `org.gnome.Mutter.IdleMonitor`; logind's hint where Mutter is absent |
+| `no_idle_signal_keeps_capture_off` | |
+| `the_shortcut_is_skipped_on_wayland` | `brain-tray` registers none and the menu item still marks |
+
+- [ ] Step 1 to 3 as T1a. Live check: T11's Linux run under headless GNOME.
 
 ### Task 10a: `brain-tray`
 
@@ -468,7 +496,7 @@ Walked 18 Dec: one click removes brain and leaves the person's files.
 
 **Files:** `scripts/screen-check.sh`, `scripts/screen-check.ps1`, `scripts/screen-check/` (made-up payment, password and private-window pages)
 
-- [ ] Step 1: the script runs spec section 7's steps, each printing `reached <n>` and pass or fail, counts only; on Linux it starts Xvfb, an AT-SPI bus, a tray host and gnome-keyring first. It times a mark from the click to its `screen_marks` row (Done means 5).
+- [ ] Step 1: the script runs spec section 7's steps, each printing `reached <n>` and pass or fail, counts only; on Linux it starts Xvfb, an AT-SPI bus, a tray host and gnome-keyring first, and runs once under Xvfb and once under headless GNOME. It times a mark from the click to its `screen_marks` row (Done means 5).
 - [ ] Step 2: run on the Mac, the Windows machine and a Linux cloud session through the real install path; ledger `Live check: real screen <machine>: <result>`.
 - [ ] Step 3: set `brain_screen::READY` true, add the screen bullets to `docs/limits.md` with their tests, and move the README lines from planned to the release; commit `feat: screen context is released after the real-screen check on three machines`.
 

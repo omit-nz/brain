@@ -9,7 +9,7 @@ The maintainer's calls, recommendation first; the spec is written as if each is 
 1. **Keys in the data protection keychain, with a provisioning profile.** `Brain.app` carries a Developer ID profile and `keychain-access-groups`, so the screen store's key and end-to-end sync's device key are readable by brain alone, after first unlock, never in iCloud. Costs one App ID and one profile in the developer portal. Alternative: the login keychain, no profile, no accessibility class. **Walked 18 Dec: taken.**
 2. **The indicator is a helper process.** `brain-tray`, a second binary in the release, shows the tray; the daemon captures only while it holds its lock. The `brain` binary stays free of GUI libraries, which matters on headless Linux. Alternative: the menu bar spec's Swift app on macOS and nothing elsewhere. **Walked 18 Dec: taken, and the tray installs and starts with brain by default, not only after the screen yes, unless the person turns the icon off (section 5).** Roles for who may do what in which folder (for companies) go to their own spec.
 3. **Windows and Linux start at login too.** A per-user Task Scheduler task on Windows and a `systemd --user` unit plus an XDG autostart entry for the tray on Linux, as launchd does on macOS. Without them a person on those OSes runs `brain daemon` by hand, which is a command. **Walked 18 Dec: taken, with "Start brain at login" in the tray to turn it off and an uninstall in the tray (section 6).**
-4. **Wayland waits.** On a Wayland session capture stays off and `brain status` says so, until a Wayland desktop is in the real-screen check; X11 sessions, including XWayland apps on an X11 desktop, are covered. No CI runner or cloud session has a Wayland desktop to check against. Alternative: build the AT-SPI probe for Wayland now and check it on a desktop the maintainer runs.
+4. **Wayland waits.** On a Wayland session capture stays off and `brain status` says so, until a Wayland desktop is in the real-screen check; X11 sessions, including XWayland apps on an X11 desktop, are covered. No CI runner or cloud session has a Wayland desktop to check against. Alternative: build the AT-SPI probe for Wayland now and check it on a desktop the maintainer runs. **Walked 18 Dec: the alternative, built now.** A headless GNOME Wayland session (`gnome-shell --headless` with a virtual monitor) runs in the Linux CI job and the cloud session, so it is checked there, not on a desktop the maintainer runs; the maintainer's ARM relay box was ruled out because releases ship Linux for x86_64 only. The Linux probe is one base PR (AT-SPI, logind, session detection, the CI session) and then X11 and Wayland in two cloud sessions side by side. The shortcut stays X11 only this round; on Wayland "Mark this moment" is in the tray.
 
 ## Vision
 
@@ -25,7 +25,7 @@ Kept: the port's store, capture loop, gates, scrub and `Probe` trait (the port h
 
 ## Done means
 
-1. With screen context on, on macOS 14 or later, Windows 11 and Linux on X11, every active minute becomes segments in the encrypted store, and any window text read (part 2) is held in memory only.
+1. With screen context on, on macOS 14 or later, Windows 11 and Linux (X11, and Wayland on GNOME), every active minute becomes segments in the encrypted store, and any window text read (part 2) is held in memory only.
 2. Nothing brain writes (store, logs, temp files, crash output) holds a pixel, window text or OCR text. The OS paging memory to disk is outside brain's control and said in the README's privacy section.
 3. A gated window (section 3) is never read beyond its metadata.
 4. Capture runs only while `brain-tray` holds its lock; the tray starts with brain and at every login after, unless the person turned the icon off.
@@ -35,7 +35,7 @@ Kept: the port's store, capture loop, gates, scrub and `Probe` trait (the port h
 
 ## Not goals
 
-Deciding what a stretch becomes, entries and the search door (part 2). Reading window text or pixels: part 1 has no code that can (part 2 adds it). Wayland (open question 4). OCR on Linux. Search over raw segments (menu bar call 5 stands). Calls from the tray.
+Deciding what a stretch becomes, entries and the search door (part 2). Reading window text or pixels: part 1 has no code that can (part 2 adds it). The shortcut on Wayland (the tray's "Mark this moment" covers it). OCR on Linux. Search over raw segments (menu bar call 5 stands). Calls from the tray.
 
 ## How it works
 
@@ -94,7 +94,7 @@ All of it in `brain-platform`, one module per OS, behind the port's `Probe`.
 
 - **The key on Windows and Linux** keeps the store from other users and from an offline copy, not from the person's own programs: DPAPI and Secret Service answer any program of the same user. On macOS only brain reads it. Said in `docs/limits.md`, pinned by a test that reads the key from a second program of the same user.
 - **No Secret Service, no tray host, no accessibility bus:** capture stays off and `brain status` says why. Stock GNOME has no tray host; with the AppIndicator extension (Ubuntu ships it) it has one, and `brain-tray` asks D-Bus for one itself, since the tray crate stays silent without it. On Linux `brain-tray` uses the tray crate's StatusNotifierItem backend over D-Bus, so it needs no GTK; `brain` needs no GUI library at all.
-- **Wayland** (question 4): capture stays off and `brain status` says so; the Wayland column is where a later slice starts.
+- **Wayland** (question 4, walked 18 Dec): the front app and title come from the AT-SPI window whose state is active, idle from GNOME's `org.gnome.Mutter.IdleMonitor` (logind's idle hint elsewhere), lock from logind as on X11. A Wayland desktop with no accessibility bus or no idle signal keeps capture off and `brain status` says why.
 
 ### 5. The tray, the mark and the shortcut
 
@@ -139,7 +139,7 @@ Uninstall brain...                   brain uninstall (one yes)
 
 ### 7. The real-screen check
 
-On a Mac, a Windows machine and a Linux machine, through the real install path, with made-up pages (a payment page, a password page, a private window). Counts only, each step asserting it was reached: turn on, segments rise; the password and private windows keep app and times only; mark a stretch, the mark is there; delete the last 15 minutes, the span is empty; quit the tray, segments stop, restart, they rise. Part 2's check adds the text canary. On Linux the check starts Xvfb, an AT-SPI bus, a tray host and a key store first.
+On a Mac, a Windows machine and a Linux machine, through the real install path, with made-up pages (a payment page, a password page, a private window). Counts only, each step asserting it was reached: turn on, segments rise; the password and private windows keep app and times only; mark a stretch, the mark is there; delete the last 15 minutes, the span is empty; quit the tray, segments stop, restart, they rise. Part 2's check adds the text canary. On Linux the check starts Xvfb, an AT-SPI bus, a tray host and a key store first, and runs twice: under Xvfb (X11) and under headless GNOME (Wayland).
 
 ## Slices
 
@@ -148,7 +148,7 @@ A. The bundle (section 1), with its spike. First.
 2. Capture core: stretches, gates, marks, the fake probe; every OS in CI.
 3. macOS probe and permissions; one capturer; older history.
 4. Windows probe, dialog and login start.
-5. Linux (X11) probe, dialog and login start.
+5. Linux: a base (AT-SPI, logind, session detection, the CI session), dialog and login start; then the X11 and Wayland probes side by side.
 6. `brain-tray`, the mark and the shortcut.
 6b. Uninstall.
 7. The real-screen check.
