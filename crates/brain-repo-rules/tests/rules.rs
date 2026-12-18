@@ -122,11 +122,28 @@ fn every_crate_takes_the_workspace_version() {
     }
 }
 
-/// Exactly one `[workspace]`, at the root, whose members cover `crates/*` and which excludes
-/// nothing.
+/// A crate's fuzz targets, which cargo-fuzz builds outside the workspace: an empty `[workspace]`
+/// at `crates/<crate>/fuzz/Cargo.toml` of a package that says it is cargo-fuzz's.
+fn is_fuzz_targets(root: &Path, manifest: &Path) -> bool {
+    let rel = manifest.strip_prefix(root).unwrap();
+    let parts: Vec<_> = rel.iter().collect();
+    let toml = toml_at(manifest);
+    matches!(parts[..], [crates, _, fuzz, _] if crates == "crates" && fuzz == "fuzz")
+        && toml["workspace"].as_table().is_some_and(|w| w.is_empty())
+        && toml
+            .get("package")
+            .and_then(|p| p.get("metadata"))
+            .and_then(|m| m.get("cargo-fuzz"))
+            .and_then(|f| f.as_bool())
+            == Some(true)
+}
+
+/// Exactly one `[workspace]`, at the root, fuzz targets aside, whose members cover `crates/*` and
+/// which excludes nothing.
 fn one_workspace_at(root: &Path) -> Result<(), String> {
     let mut found = Vec::new();
     manifests_with_workspace(root, &mut found);
+    found.retain(|manifest| !is_fuzz_targets(root, manifest));
     if found != vec![root.join("Cargo.toml")] {
         return Err(format!(
             "exactly one [workspace], at the root; found {found:?}"
@@ -176,6 +193,27 @@ fn a_second_or_narrowed_workspace_is_caught() {
     let narrowed = "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/brain-note\"]\n";
     let (_d, excluded) = fixture(&[("Cargo.toml", narrowed)]);
     assert!(one_workspace_at(&excluded).is_err(), "a workspace exclude");
+
+    let fuzz = "[package.metadata]\ncargo-fuzz = true\n[workspace]\n";
+    let (_d, targets) = fixture(&[("Cargo.toml", ws), ("crates/x/fuzz/Cargo.toml", fuzz)]);
+    assert_eq!(one_workspace_at(&targets), Ok(()));
+    for (rel, text) in [
+        ("crates/x/fuzz/Cargo.toml", "[workspace]\n"),
+        ("crates/x/other/Cargo.toml", fuzz),
+        ("fuzz/Cargo.toml", fuzz),
+        ("tools/x/fuzz/Cargo.toml", fuzz),
+        (
+            "crates/x/fuzz/Cargo.toml",
+            "[package.metadata]\ncargo-fuzz = false\n[workspace]\n",
+        ),
+        (
+            "crates/x/fuzz/Cargo.toml",
+            "[package.metadata]\ncargo-fuzz = true\n[workspace]\nmembers = [\"../y\"]\n",
+        ),
+    ] {
+        let (_d, hidden) = fixture(&[("Cargo.toml", ws), (rel, text)]);
+        assert!(one_workspace_at(&hidden).is_err(), "{rel}: {text}");
+    }
 }
 
 #[test]
