@@ -84,7 +84,9 @@ string and one message, and it holds only if both verify:
 
 An `IdentitySignature` is the suite byte (1), the 64 byte Ed25519 signature and the 3309 byte
 ML-DSA signature: 3374 bytes. An `IdentityPublic` is the 32 byte Ed25519 key and the 1952 byte
-ML-DSA key: 1984 bytes. Ed25519 is verified strictly, so a key of small order signs nothing. A
+ML-DSA key: 1984 bytes, and the hash of an identity, `IdentityPublic::hash`, is the SHA-256 of those
+1984 bytes alone (the vector `identity.encoded.sha256`, built by `vector-tools/gen_signed_vectors.py`
+with OpenSSL's keys). Ed25519 is verified strictly, so a key of small order signs nothing. A
 suite byte other than 1 is refused when a signature is read and when it is checked.
 
 ML-DSA-65 needs a deep stack. Measured on a thread of a set size on macOS, aarch64, the least that
@@ -399,8 +401,9 @@ challenge and the proof cover, and how, is not written here yet.
 ### The welcome
 
 The welcome says where the team log stands when the inviter has added the joiner, and for whom: the
-SHA-256 of the joiner's identity and the request number, so a welcome cannot be replayed to another
-joiner or for another request. It is written as above, and the inviter signs its encoding under
+SHA-256 of the joiner's identity (`IdentityPublic::hash`: the 1984 bytes of its encoding, with
+no request number or length in front) and the request number beside it, so a welcome cannot be
+replayed to another joiner or for another request. It is written as above, and the inviter signs its encoding under
 `brain welcome v1`. The signed welcome is the welcome and then the signature. Sealing it to the
 joiner is not written here yet.
 

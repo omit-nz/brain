@@ -50,6 +50,12 @@ pub struct JoinCodes {
     pub finish: JoinCode,
 }
 
+/// A number each side of a join picks. Its width and how it is made are Task 10's, so nothing
+/// outside this crate can make or read one yet.
+pub struct Number {
+    _layout: (),
+}
+
 /// What a joining computer commits to before it learns the approver's number: the `Device` it
 /// will reveal, the reply key its reveal is sealed to, the name the person went by before, if any,
 /// and its own number.
@@ -57,9 +63,9 @@ pub fn commit(
     device: &Device,
     reply: &WrapPublic,
     old_name: Option<&str>,
-    nonce: &[u8; 16],
+    number: &Number,
 ) -> [u8; 32] {
-    let _ = (device, reply, old_name, nonce);
+    let _ = (device, reply, old_name, number);
     todo!("Task 10")
 }
 
@@ -69,10 +75,10 @@ pub fn join_codes(
     org: Id,
     joiner: &Device,
     reply: &WrapPublic,
-    nonce_new: &[u8; 16],
-    nonce_approver: &[u8; 16],
+    number_new: &Number,
+    number_approver: &Number,
 ) -> JoinCodes {
-    let _ = (org, joiner, reply, nonce_new, nonce_approver);
+    let _ = (org, joiner, reply, number_new, number_approver);
     todo!("Task 10")
 }
 
