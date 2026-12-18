@@ -10,6 +10,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use brain_note::floor::floors_enabled;
 use brain_note::{Split, Value};
 use brain_platform::dirs::Dirs;
 use brain_platform::editor;
@@ -47,6 +48,11 @@ pub fn notes_dir(
 ) -> anyhow::Result<PathBuf> {
     let given = args.len();
     args.retain(|a| a != "--no-ai");
+    // `retry` writes up held calls, deletes their audio and says how many there were. brain-meet
+    // holds `check` and `drop` to a terminal itself.
+    if floors_enabled() && args.first().is_some_and(|a| a == "retry") && !typing() {
+        bail!("brain meet retry writes up held recordings, so run it in a terminal");
+    }
     let held_back = args.len() < given
         || args
             .first()
@@ -63,9 +69,7 @@ pub fn notes_dir(
 /// Asks whether a client is on the call. Only a person at a terminal answers, and only a yes or a
 /// no is an answer: running out of input is neither.
 fn client(input: &mut impl BufRead) -> anyhow::Result<bool> {
-    // A test types into a pipe.
-    let faked = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_TERMINAL").is_some();
-    if !faked && !std::io::stdin().is_terminal() {
+    if !typing() {
         bail!("brain meet asks a question first, so run it in a terminal");
     }
     loop {
@@ -81,6 +85,13 @@ fn client(input: &mut impl BufRead) -> anyhow::Result<bool> {
             _ => {}
         }
     }
+}
+
+/// Whether someone can type to this run: stdin is a terminal. A test types into a pipe in a debug
+/// build.
+fn typing() -> bool {
+    let faked = cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_TERMINAL").is_some();
+    faked || std::io::stdin().is_terminal()
 }
 
 /// A meeting note, as much of it as is ever said aloud.

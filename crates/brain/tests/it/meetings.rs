@@ -194,6 +194,31 @@ fn check_retry_and_drop_ask_nothing_and_are_held() {
     }
 }
 
+/// `retry` writes up held calls, deletes their audio and says how many there were: with floors on
+/// a tool's shell does not reach it. `check` and `drop` refuse for themselves, inside brain-meet.
+#[test]
+fn retry_needs_a_terminal_with_floors_on() {
+    for floors in [false, true] {
+        let h = if floors {
+            Home::with_floors()
+        } else {
+            Home::new()
+        };
+        h.init();
+        install(&h, "meet", MEET);
+        let shell = |action: &str| h.brain().args(["meet", action]).output().unwrap();
+        let out = shell("retry");
+        assert_eq!(out.status.success(), !floors, "floors {floors}: {out:?}");
+        assert_eq!(last_notes(&h).is_none(), floors, "floors {floors}");
+        if floors {
+            assert!(said(&out).contains("run it in a terminal"), "{out:?}");
+            ran(&meet(&h, &["retry"], ""));
+            assert_eq!(last_notes(&h).unwrap(), held(&h));
+            ran(&shell("check"));
+        }
+    }
+}
+
 #[test]
 fn with_the_setting_off_nothing_is_asked() {
     let h = set_up();
