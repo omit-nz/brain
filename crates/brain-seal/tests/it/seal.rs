@@ -244,6 +244,33 @@ fn a_length_near_the_top_of_u64_pads_without_overflow() {
     ] {
         let padded = padded_len(n);
         assert!(padded >= n && padded >= 4096, "{n} became {padded}");
+    // HKDF keeps the epoch key's pseudorandom key as the state of its hash, so that must clear too.
+    zeroed::<Sha256>();
+}
+
+/// The bytes of `value` before and after it is dropped in place and read back from where it was.
+fn bytes_around_drop<T>(value: T) -> (Vec<u8>, Vec<u8>) {
+    let mut slot = std::mem::ManuallyDrop::new(value);
+    let at = std::ptr::from_ref::<T>(&slot).cast::<u8>();
+    let read = || -> Vec<u8> {
+        // SAFETY: `slot` owns these bytes until the test ends, and `T` has no padding here.
+        (0..size_of::<T>())
+            .map(|i| unsafe { at.add(i).read_volatile() })
+            .collect()
+    };
+    let before = read();
+    // SAFETY: the value is dropped once and not used again.
+    unsafe { std::mem::ManuallyDrop::drop(&mut slot) };
+    (before, read())
+}
+
+/// The marker trait would hold with a field skipped or a drop left out of the way, so the bytes are
+/// read back.
+#[test]
+fn an_epoch_key_is_zero_after_it_drops() {
+    let (before, after) = bytes_around_drop(key(0xab));
+    assert_eq!(before, [0xab; 32]);
+    assert_eq!(after, [0; 32]);
     }
 }
 
