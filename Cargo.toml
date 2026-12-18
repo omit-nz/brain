@@ -57,7 +57,7 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 # CARGO_PROFILE_DEV_INCREMENTAL=true.
 incremental = false
 
-# Bundled SQLite is C that dev would compile unoptimised. Optimised, the suite takes less user
-# CPU time; its wall time did not measurably change.
+# Bundled SQLite is C that dev would compile unoptimised. Optimising it changed neither the
+# suite's wall time nor its total CPU time by more than the noise; user CPU fell a little.
 [profile.dev.package.libsqlite3-sys]
 opt-level = 2

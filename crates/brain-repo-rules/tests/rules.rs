@@ -423,10 +423,16 @@ fn runs_uncapped(workflow: &str) -> Result<(), String> {
         if sets_one(job) || steps.iter().any(sets_one) {
             return Err(format!("{name:?} sets a cap of its own"));
         }
-        for line in steps
+        let script: String = steps
             .iter()
             .filter_map(|step| step["run"].as_str())
-            .flat_map(str::lines)
+            .map(|run| format!("{}\n", run.replace("\\\n", " ")))
+            .collect();
+        if CAPS.iter().any(|(key, _)| script.contains(key)) {
+            return Err(format!("{name:?} sets a cap in a script"));
+        }
+        for line in script
+            .lines()
             .filter(|line| line.contains("cargo ") || line.contains("worker-build "))
         {
             let flag = |word: &str| {
@@ -466,8 +472,10 @@ fn the_local_caps_stop_at_the_runner() {
     );
     for entry in fs::read_dir(root().join(".github/workflows")).unwrap() {
         let path = entry.unwrap().path();
-        runs_uncapped(&fs::read_to_string(&path).unwrap())
-            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        if path.extension().is_some_and(|e| e == "yml" || e == "yaml") {
+            runs_uncapped(&fs::read_to_string(&path).unwrap())
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        }
     }
 }
 
@@ -482,6 +490,9 @@ fn a_capped_runner_is_found() {
         ("a job's jobs", job, "  wasm:\n    env:\n      CARGO_BUILD_JOBS: 6\n"),
         ("a step's threads", run, "env:\n          NEXTEST_TEST_THREADS: 6\n        run: cargo nextest run --workspace --locked"),
         ("a jobs flag", run, "run: cargo nextest run --workspace --locked -j 6"),
+        ("an inline cap", run, "run: NEXTEST_TEST_THREADS=6 cargo nextest run --workspace --locked"),
+        ("an exported cap", run, "run: echo CARGO_BUILD_JOBS=6 >>\"$GITHUB_ENV\""),
+        ("a wrapped flag", run, "run: |\n          cargo nextest run --workspace \\\n            --test-threads 6"),
         ("a threads flag", run, "run: cargo nextest run --workspace --locked --test-threads=6"),
     ]
     .into_iter()
