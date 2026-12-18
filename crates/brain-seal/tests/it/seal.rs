@@ -4,7 +4,8 @@ use brain_seal::{
     seal_back_link, seal_file, seal_payload, unpad,
 };
 use sha2::{Digest, Sha256};
-use zeroize::ZeroizeOnDrop;
+
+use crate::support::{array, hex, vector};
 
 const HEADER: &[u8] = b"an entry header";
 /// The epoch of the old key a back link holds.
@@ -299,22 +300,6 @@ fn a_back_link_that_holds_no_key_is_refused() {
     }
 }
 
-/// The values written in DESIGN.md, one `name = hex` to a line.
-fn vector(name: &str) -> Vec<u8> {
-    let hex = include_str!("../../DESIGN.md")
-        .lines()
-        .find_map(|line| line.strip_prefix(name)?.trim_start().strip_prefix("= "))
-        .unwrap_or_else(|| panic!("DESIGN.md names no {name}"));
-    (0..hex.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
-        .collect()
-}
-
-fn array<const N: usize>(name: &str) -> [u8; N] {
-    vector(name).try_into().unwrap()
-}
-
 /// `sealed` is the bytes DESIGN.md writes: their length, their first bytes, their tag and the
 /// SHA-256 of them all.
 fn is_as_written(name: &str, sealed: &[u8]) {
@@ -385,48 +370,6 @@ fn the_primitives_match_published_vectors() {
          21f9664c97637da9768812f615c68b13b52ec0875924c1c7987947deafd8780a\
          cf49"
     );
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-#[test]
-fn keys_zero_on_drop() {
-    fn zeroed<T: ZeroizeOnDrop>() {}
-    zeroed::<EpochKey>();
-    // HKDF keeps the epoch key's pseudorandom key as the state of its hash, so that must clear too.
-    zeroed::<Sha256>();
-}
-
-/// The bytes of `value` before and after it is dropped in place and read back from where it was.
-fn bytes_around_drop<T>(value: T) -> (Vec<u8>, Vec<u8>) {
-    let mut slot = std::mem::ManuallyDrop::new(value);
-    let at = std::ptr::from_ref::<T>(&slot).cast::<u8>();
-    let read = || -> Vec<u8> {
-        // SAFETY: `slot` owns these bytes until the test ends, and `T` has no padding here.
-        (0..size_of::<T>())
-            .map(|i| unsafe { at.add(i).read_volatile() })
-            .collect()
-    };
-    let before = read();
-    // SAFETY: the value is dropped once and not used again.
-    unsafe { std::mem::ManuallyDrop::drop(&mut slot) };
-    (before, read())
-}
-
-/// The marker trait would hold with a field skipped or a drop left out of the way, so the bytes are
-/// read back.
-#[test]
-fn an_epoch_key_is_zero_after_it_drops() {
-    let (before, after) = bytes_around_drop(key(0xab));
-    assert_eq!(before, [0xab; 32]);
-    assert_eq!(after, [0; 32]);
-}
-
-#[test]
-fn secrets_do_not_print() {
-    assert_eq!(format!("{:?}", key(171)), "EpochKey(..)");
 }
 
 #[test]

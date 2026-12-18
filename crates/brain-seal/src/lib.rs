@@ -1,4 +1,4 @@
-//! All the cryptography of team sync, and nothing else: sealing, padding and the keys they use. It
+//! All the cryptography of team sync, and nothing else: sealing, padding, keys and signatures. It
 //! does no input or output, opens no database and depends on no other part of brain. It has not
 //! been independently audited. `DESIGN.md` writes down every byte.
 
@@ -6,7 +6,9 @@ mod keys;
 mod pad;
 mod seal;
 
-pub use keys::EpochKey;
+pub use keys::{
+    DeviceSeed, EpochKey, IdentityKey, IdentityPublic, IdentitySignature, verify_identity,
+};
 pub use pad::{pad, padded_len, unpad};
 pub use seal::{
     BackCtx, FileCtx, open_back_link, open_file, open_payload, seal_back_link, seal_file,
@@ -29,6 +31,8 @@ pub enum Error {
     Commitment,
     #[error("does not open")]
     Open,
+    #[error("not signed by this key")]
+    Signature,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -36,6 +40,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Seals with the random bytes chosen by the caller, so a vector can be driven.
 #[cfg(feature = "testing")]
 pub mod testing {
+    pub use crate::keys::verify_ml_dsa;
     pub use crate::seal::{
         aead_seal, seal_back_link_with as seal_back_link, seal_file_raw,
         seal_file_with as seal_file, seal_payload_raw, seal_payload_with as seal_payload,

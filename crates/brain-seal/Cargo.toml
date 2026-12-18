@@ -14,9 +14,12 @@ testing = []
 
 [dependencies]
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
-# 0.4, not the workspace's 0.3: ml-dsa's rand_core 0.10 asks for 0.4's SysRng, and hpke takes it too.
-getrandom = "0.4"
+ed25519-dalek.workspace = true
+# 0.4, not the workspace's 0.3: ml-dsa's rand_core 0.10 asks for 0.4's SysRng, and hpke takes 0.4
+# too. Unifying it with the workspace breaks ML-DSA signing.
+getrandom = { version = "0.4", features = ["sys_rng"] }
 hkdf = "0.13"
+ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
 # The zeroize feature clears the hash state of every HKDF, which holds the key it was keyed with.
 sha2 = { workspace = true, features = ["zeroize"] }
 subtle = "2"
@@ -25,6 +28,7 @@ zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 brain-seal = { path = ".", features = ["testing"] }
+serde_json.workspace = true
 
 [[test]]
 name = "it"

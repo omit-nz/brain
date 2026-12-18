@@ -1,7 +1,7 @@
 # brain-seal
 
 All the cryptography of brain's team sync, in one crate: what is sealed, how, and under which
-keys. It does no input or output, opens no database and depends on no other part of brain.
+keys, and the signatures of a computer's identity. It does no input or output, opens no database and depends on no other part of brain.
 
 **It has not been independently audited.** Do not rely on it to protect anything yet. Team sync
 is planned and in no release, and nothing calls this crate.
