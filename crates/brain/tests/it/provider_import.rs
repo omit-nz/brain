@@ -242,11 +242,14 @@ fn export_about(dir: &Path, provider: &str, word: &str) -> std::path::PathBuf {
     zip_of(dir, &[(name, export.to_string())])
 }
 
-/// Imports `provider`'s history about `word` and gives what was said.
+/// Imports `provider`'s history about `word` as the person, and gives what was said: once a
+/// history is floored, a tool's shell is below that floor and imports nothing.
 fn imported(h: &Home, provider: &str, word: &str) -> String {
     let src = tempfile::tempdir().unwrap();
     let zip = export_about(src.path(), provider, word);
-    h.run(&["import", provider, zip.to_str().unwrap()])
+    let mut c = h.command();
+    c.args(["import", provider, zip.to_str().unwrap()]);
+    super::at_terminal(c)
 }
 
 /// The floor file of `provider`'s history.
@@ -402,6 +405,7 @@ fn an_import_writes_nothing_into_a_vault_the_index_does_not_hold() {
     let src = tempfile::tempdir().unwrap();
     let zip = export_about(src.path(), "claude", "ferns");
     h.brain()
+        .env("BRAIN_TEST_TERMINAL", "1")
         .args(["import", "claude", zip.to_str().unwrap()])
         .assert()
         .failure();
