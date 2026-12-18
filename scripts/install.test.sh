@@ -37,6 +37,7 @@ case "\$1" in
 esac
 EOF
   chmod +x "$box/pack/brain-$version/brain"
+  echo "tray $version" >"$box/pack/brain-$version/brain-tray"
   echo "runtime $version" >"$box/pack/brain-$version/lib/libonnxruntime"
   tar -czf "$box/release/$name" -C "$box/pack" "brain-$version"
   (cd "$box/release" && sha "$name" >SHA256SUMS)
@@ -176,7 +177,17 @@ every_download_stays_on_https() {
   check "$t" "! grep -v -e \"--proto-redir =https\" '$box/curl.log' | grep -q ."
 }
 
-for t in installs_a_verified_release installs_the_newest_when_no_version_is_given \
+# The release build packs the tray beside brain, and the install takes it along.
+the_install_carries_brain_tray() {
+  local t=${FUNCNAME[0]}
+  setup
+  run_install "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "cmp -s '$dest/brain-tray' '$box/pack/brain-$version/brain-tray'"
+  check "$t" "grep -q 'cargo build --release --locked -p brain-tray' '$here/../.github/workflows/release.yml'"
+}
+
+for t in the_install_carries_brain_tray installs_a_verified_release installs_the_newest_when_no_version_is_given \
   a_checksum_mismatch_installs_nothing an_unsigned_archive_installs_nothing \
   a_failed_swap_keeps_the_old_install a_version_with_a_path_in_it_is_refused \
   every_download_stays_on_https; do

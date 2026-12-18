@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Puts the Visual C++ runtime beside brain.exe, and refuses a folder that still lacks a part of it.
+"""Puts the Visual C++ runtime beside brain.exe and brain-tray.exe, and refuses a folder that still lacks a part of it.
 
 A clean Windows has none of it, so brain.exe there cannot start. The folder of the program is where
 Windows looks first, for brain.exe and for the libraries it loads.
 
-Usage: windows-runtime.py <folder holding brain.exe> [<folder holding the runtime>]
+Usage: windows-runtime.py <folder holding brain.exe and brain-tray.exe> [<folder holding the runtime>]
 The second is found in the installed Visual Studio when not given.
 """
 
@@ -81,7 +81,8 @@ def main():
         shutil.copyfile(source / name, folder / name)
 
     beside = {p.name.lower() for p in folder.glob("*.dll")}
-    for path in [folder / "brain.exe", *folder.glob("*.dll"), *folder.glob("lib/*.dll")]:
+    programs = [folder / "brain.exe", folder / "brain-tray.exe"]
+    for path in [*programs, *folder.glob("*.dll"), *folder.glob("lib/*.dll")]:
         for name in imports(path):
             if name.lower().startswith(NOT_WINDOWS) and name.lower() not in beside:
                 sys.exit(f"windows-runtime.py: {path.name} needs {name}, which is not beside brain.exe")
