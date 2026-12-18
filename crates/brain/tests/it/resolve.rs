@@ -102,7 +102,7 @@ fn a_title_two_notes_have_takes_neither_and_lists_both() {
         &["correct", "Heron Bins", "x"],
     ] {
         let said = refused(&h, args);
-        assert!(said.contains("2 notes are titled Heron Bins"), "{said}");
+        assert!(said.contains("2 notes go by Heron Bins"), "{said}");
         assert!(said.contains(NOTE), "{said}");
         assert!(said.contains(ID), "{said}");
         assert!(said.contains("3-permanent/second.md"), "{said}");
@@ -197,7 +197,7 @@ fn a_shared_title_prints_no_stray_file_of_that_name() {
     ]);
     h.put("TODO", "stray\n");
     let said = refused(&h, &["show", "TODO"]);
-    assert!(said.contains("2 notes are titled TODO"), "{said}");
+    assert!(said.contains("2 notes go by TODO"), "{said}");
 }
 
 /// A file that only looks like the name in another case does not outrank two notes titled it.
@@ -209,7 +209,40 @@ fn a_shared_title_is_not_settled_by_a_file_of_that_name() {
         ("3-permanent/b.md", "---\ntitle: Index\n---\ntwo\n"),
     ]);
     let said = refused(&h, &["confirm", "Index"]);
-    assert!(said.contains("2 notes are titled Index"), "{said}");
+    assert!(said.contains("3 notes go by Index"), "{said}");
+}
+
+/// A root file whose name is the title, as most notes are laid out.
+#[test]
+fn a_root_note_does_not_outrank_another_of_its_title() {
+    let h = home(&[
+        ("Kiln.md", "---\ntitle: Kiln\n---\none\n"),
+        ("3-permanent/b.md", "---\ntitle: Kiln\n---\ntwo\n"),
+    ]);
+    for target in ["Kiln", "kiln"] {
+        let said = refused(&h, &["confirm", target]);
+        assert!(said.contains(&format!("2 notes go by {target}")), "{said}");
+    }
+    h.run(&["confirm", "Kiln.md"]);
+}
+
+/// One note's path without `.md` is another's title: the name means both, in either case.
+#[test]
+fn a_path_without_md_and_a_title_of_two_notes_take_neither() {
+    let h = home(&[
+        ("Index.md", "---\ntitle: Old jobs\n---\nnone\n"),
+        ("3-permanent/a.md", "---\ntitle: Index\n---\none\n"),
+    ]);
+    for target in ["Index", "index"] {
+        let said = refused(&h, &["confirm", target]);
+        assert!(said.contains(&format!("2 notes go by {target}")), "{said}");
+    }
+}
+
+#[test]
+fn a_room_post_is_named_by_its_path_without_md() {
+    let h = home(&[("rooms/den/post.md", "hi\n")]);
+    assert_eq!(h.run(&["show", "rooms/den/post"]), "hi\n");
 }
 
 #[test]
@@ -247,7 +280,7 @@ fn the_mcp_tools_take_a_title_and_fence_what_they_list() {
     ] {
         let (said, failed) = m.text(tool, args);
         assert!(failed, "{said}");
-        assert!(said.contains("2 notes are titled Twice"), "{said}");
+        assert!(said.contains("2 notes go by Twice"), "{said}");
         assert_eq!(said.matches("<note ").count(), 2, "{said}");
     }
 }

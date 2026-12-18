@@ -1,5 +1,5 @@
-//! The note a person or a model names: by id, vault path, path without `.md`, or a title only one
-//! note has. Read through `known`, so a caller is never shown a note it may not read.
+//! The note a person or a model names: by id or vault path, or by a path without `.md` or a title
+//! that only one note answers to. Read through `known`, so a caller is never shown a note it may not read.
 
 use std::fmt;
 
@@ -14,7 +14,7 @@ const NEAR: usize = 5;
 #[derive(Debug)]
 pub struct Unresolved {
     pub target: String,
-    /// The notes titled `target`, when two or more are.
+    /// The notes `target` could mean, when there are two or more.
     pub same: Vec<Noted>,
     /// When no note is `target`: those sharing most words of it.
     pub near: Vec<Noted>,
@@ -26,7 +26,7 @@ impl Unresolved {
         let target = &self.target;
         if !self.same.is_empty() {
             return format!(
-                "{} notes are titled {target}, so brain takes none of them; name one by its id or path:",
+                "{} notes go by {target}, so brain takes none of them; name one by its id or its whole path:",
                 self.same.len()
             );
         }
@@ -64,37 +64,32 @@ impl Index {
         if let Some(noted) = self.lookup(target)? {
             return Ok(noted);
         }
-        if let Some(noted) = self.lookup(&format!("{target}.md"))? {
-            return Ok(noted);
-        }
-        // A room post is another session's message, which no title names.
         let mut st = self
             .conn
-            .prepare("SELECT path, title FROM known WHERE path NOT LIKE 'rooms/%' ORDER BY path")?;
+            .prepare("SELECT path, title, path LIKE 'rooms/%' FROM known ORDER BY path")?;
         let notes = st
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         let wanted = fold(target);
-        // A blank name is not the title of the notes that have a blank one.
+        let with_md = format!("{wanted}.md");
+        // Every note the name could mean, so no way of naming one outranks another. A blank name
+        // means none, and a room post is another session's message, which no title names.
         let same: Vec<&str> = notes
             .iter()
-            .filter(|(_, title)| !wanted.trim().is_empty() && fold(title) == wanted)
-            .map(|(path, _)| path.as_str())
+            .filter(|(path, title, post)| {
+                let path = fold(path);
+                !wanted.trim().is_empty()
+                    && (path == wanted || path == with_md || (!post && fold(title) == wanted))
+            })
+            .map(|(path, ..)| path.as_str())
             .collect();
         if let [path] = same[..] {
-            return self.held(path);
-        }
-        // A path typed in another case or accent encoding, when it can only mean one note.
-        let with_md = format!("{wanted}.md");
-        let typed: Vec<&str> = notes
-            .iter()
-            .map(|(path, _)| path.as_str())
-            .filter(|path| {
-                let path = fold(path);
-                path == wanted || path == with_md
-            })
-            .collect();
-        if let ([], [path]) = (&same[..], &typed[..]) {
             return self.held(path);
         }
         let near = if same.is_empty() {
@@ -126,7 +121,7 @@ impl Index {
 
 /// The paths of the notes whose title or path holds most of the words of `wanted`, which is
 /// folded. A word of one or two letters says too little to count.
-fn near<'a>(notes: &'a [(String, String)], wanted: &str) -> Vec<&'a str> {
+fn near<'a>(notes: &'a [(String, String, bool)], wanted: &str) -> Vec<&'a str> {
     let words: Vec<&str> = wanted
         .strip_suffix(".md")
         .unwrap_or(wanted)
@@ -135,7 +130,8 @@ fn near<'a>(notes: &'a [(String, String)], wanted: &str) -> Vec<&'a str> {
         .collect();
     let mut scored: Vec<(usize, &str)> = notes
         .iter()
-        .filter_map(|(path, title)| {
+        .filter(|(.., post)| !post)
+        .filter_map(|(path, title, _)| {
             let held = fold(&format!("{} {}", path.trim_end_matches(".md"), title));
             let shared = words.iter().filter(|w| held.contains(*w)).count();
             (shared > 0).then_some((shared, path.as_str()))
