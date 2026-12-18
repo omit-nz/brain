@@ -734,12 +734,14 @@ fn a_request_taken_and_open_when_brain_stopped_is_said_lost_once() {
     drop(d);
     let d = asking(&h, &stub, &[]);
     wait_said(&d, "was lost when brain stopped");
+    // The line is printed before the outcome is committed.
+    let kept = || result(&h).starts_with("failed: ");
+    until("the lost request kept", kept, || d.stderr());
     d.wait_for_passes(1);
     assert!(!d.stderr().contains("left unanswered"), "{}", d.stderr());
     assert!(shown(&h).is_empty(), "{:?}", shown(&h));
     let store = brain_index::store::Store::open(&h.home.path().join("data")).unwrap();
     assert_eq!(store.meta("share.open").unwrap().unwrap_or_default(), "");
-    assert!(result(&h).starts_with("failed: "), "{}", result(&h));
 }
 
 #[cfg(unix)]
