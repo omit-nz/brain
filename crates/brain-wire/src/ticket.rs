@@ -7,6 +7,9 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
 use crate::{Id, Refused, Wire};
 
+/// The header that carries a ticket; its name matches in any case.
+pub const TICKET_HEADER: &str = "brain-ticket";
+
 const DOMAIN: &[u8] = b"brain ticket v1";
 
 record! {

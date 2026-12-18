@@ -4,7 +4,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
 
 use crate::{Refused, Wire};
@@ -108,13 +108,6 @@ pub fn verify_request(req: &Request, now_ms: u64) -> Result<([u8; 32], [u8; 16])
     if ts_ms.abs_diff(now_ms) > FRESH_MS {
         return Err(Refused::Stale);
     }
-    VerifyingKey::from_bytes(&key)
-        .and_then(|k| {
-            k.verify_strict(
-                &message(req, ts_ms, nonce),
-                &Signature::from_bytes(&signature),
-            )
-        })
-        .map_err(|_| Refused::BadSignature)?;
+    crate::verify_raw(&key, &message(req, ts_ms, nonce), &signature)?;
     Ok((key, nonce))
 }
