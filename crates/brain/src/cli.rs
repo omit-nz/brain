@@ -1414,6 +1414,18 @@ fn slips_cmd(
         None => {
             let mut slips = a.slips()?;
             slips.retain(|s| may_read(s));
+            // A slip quotes a post: only the person reads the words, others a count.
+            if !asker.is_person() {
+                let counted = plural(slips.len(), "unread ask");
+                if !as_json {
+                    println!("{}", sight.none(&counted));
+                } else if matches!(sight, Sight::Nothing) {
+                    println!("{}", json!({ "note": sight.none(&counted) }));
+                } else {
+                    println!("{}", json!({ "unread_asks": slips.len() }));
+                }
+                return Ok(());
+            }
             if as_json {
                 let rows: Vec<_> = slips.iter().map(slips::row).collect();
                 println!("{}", serde_json::to_string_pretty(&rows)?);
@@ -1439,7 +1451,7 @@ fn slips_cmd(
                 })
                 .collect();
             if lines.is_empty() {
-                lines.push(sight.none("no unread asks").into());
+                lines.push("no unread asks".into());
             }
             println!("{}", terminal(&lines.join("\n")));
         }
@@ -1463,10 +1475,11 @@ fn slips_cmd(
         Some(SlipsAction::Cases { into }) => {
             if !asker.is_person() {
                 let n = a.slips()?.iter().filter(|s| may_read(s)).count();
-                println!(
+                let counted = format!(
                     "{}; the cases hold what was asked, which is for the person at a terminal",
                     plural(n, "unread ask")
                 );
+                println!("{}", sight.none(&counted));
                 return Ok(());
             }
             let held = match &into {

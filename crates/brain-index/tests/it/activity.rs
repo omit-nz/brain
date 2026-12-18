@@ -492,9 +492,9 @@ fn a_row_remembers_who_wrote_it() {
 
 #[test]
 fn a_row_is_read_by_the_person_and_by_an_asker_no_stricter_than_the_row() {
-    let consumer = tool(Tier::Consumer, "google", None);
+    let consumer = tool(Tier::Consumer, "anthropic", None);
     let commercial = tool(Tier::Commercial, "anthropic", None);
-    let owner = tool(Tier::Owner, "x", None);
+    let owner = tool(Tier::Owner, "anthropic", None);
     // The person reads everything, a row from before askers were recorded included.
     assert!(readable(None, &Asker::Person));
     assert!(readable(Some(&commercial), &Asker::Person));
@@ -502,16 +502,39 @@ fn a_row_is_read_by_the_person_and_by_an_asker_no_stricter_than_the_row() {
     for reader in [&Asker::Unknown, &consumer, &commercial, &owner] {
         assert!(!readable(None, reader));
     }
-    // A row by the person is a row at the top: only the owner tier reads it.
+    // The person meets every floor, so no tool of any tier reads their row.
     assert!(!readable(Some(&Asker::Person), &commercial));
-    assert!(readable(Some(&Asker::Person), &owner));
-    // Otherwise by tier, an unknown caller below them all.
+    assert!(!readable(Some(&Asker::Person), &owner));
+    // Of one provider, by tier, an unknown caller below them all.
     assert!(readable(Some(&Asker::Unknown), &Asker::Unknown));
     assert!(readable(Some(&Asker::Unknown), &consumer));
     assert!(!readable(Some(&consumer), &Asker::Unknown));
     assert!(readable(Some(&consumer), &commercial));
     assert!(!readable(Some(&commercial), &consumer));
     assert!(readable(Some(&commercial), &commercial));
+}
+
+/// A floor names providers and people too, so a row is read only by one that meets every floor
+/// the asker of the row meets.
+#[test]
+fn a_row_is_read_by_no_other_provider_and_by_no_other_person_than_its_askers() {
+    let row = tool(Tier::Commercial, "anthropic", Some("riley"));
+    let cases = [
+        (tool(Tier::Commercial, "anthropic", Some("riley")), true),
+        (tool(Tier::Owner, "anthropic", Some("riley")), true),
+        (tool(Tier::Consumer, "anthropic", Some("riley")), false),
+        (tool(Tier::Commercial, "google", Some("riley")), false),
+        (tool(Tier::Owner, "google", Some("riley")), false),
+        (tool(Tier::Commercial, "anthropic", Some("sam")), false),
+        (tool(Tier::Commercial, "anthropic", None), false),
+    ];
+    for (reader, read) in cases {
+        assert_eq!(readable(Some(&row), &reader), read, "{reader:?}");
+    }
+    // A row whose asker named no person is under no list of people.
+    let anyone = tool(Tier::Commercial, "anthropic", None);
+    let named = tool(Tier::Commercial, "anthropic", Some("sam"));
+    assert!(readable(Some(&anyone), &named));
 }
 
 #[test]
@@ -534,7 +557,7 @@ fn a_row_from_before_askers_were_recorded_has_none() {
 fn filled_gaps_are_counted_of_what_the_reader_may_read() {
     let (_d, a) = store();
     let at: Timestamp = "2026-12-07T01:00:00Z".parse().unwrap();
-    let consumer = tool(Tier::Consumer, "google", None);
+    let consumer = tool(Tier::Consumer, "anthropic", None);
     let commercial = tool(Tier::Commercial, "anthropic", None);
     for (query, by) in [("one", &consumer), ("two", &commercial)] {
         let (id, _) = a.log_gap(at, Door::Cli, query, None, by).unwrap();

@@ -175,19 +175,21 @@ fn row_asker(row: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<Asker>> 
     ))
 }
 
-/// How far an asker reaches: an unknown caller below every tier, the person at the top.
-fn reach(by: &Asker) -> i32 {
-    match by {
-        Asker::Unknown => -1,
-        Asker::Tool(c) => c.tier as i32,
-        Asker::Person => Tier::Owner as i32,
-    }
-}
-
 /// Whether `reader` may read a row `by` wrote: the person reads all, even a row from before askers
-/// were recorded; anyone else reads the rows no stricter than itself.
+/// were recorded. Anyone else reads it only where it meets every floor `by` meets: a tier no
+/// lower, the same provider, and the person `by` named. So the person's rows are theirs alone,
+/// and an unknown caller's are anyone's.
 pub fn readable(by: Option<&Asker>, reader: &Asker) -> bool {
-    reader.is_person() || by.is_some_and(|by| reach(by) <= reach(reader))
+    reader.is_person()
+        || match (by, reader) {
+            (Some(Asker::Unknown), _) => true,
+            (Some(Asker::Tool(by)), Asker::Tool(c)) => {
+                c.tier >= by.tier
+                    && c.provider == by.provider
+                    && (by.person.is_none() || by.person == c.person)
+            }
+            _ => false,
+        }
 }
 
 /// A day's report as ledgered: the bytes sent, their signature and what came of sending them.

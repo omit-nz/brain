@@ -933,7 +933,7 @@ fn a_report_of_a_floored_post_answers_as_one_of_no_post() {
 }
 
 #[test]
-fn a_caller_below_lists_only_the_unread_asks_of_posts_and_reports_it_may_read() {
+fn a_caller_below_counts_the_unread_asks_it_may_read_and_reads_no_word_of_them() {
     let h = firm();
     let ask = |room: &str, text: &str| {
         h.run(&["room", "post", "--room", room, "--as", "bo", text]);
@@ -942,20 +942,28 @@ fn a_caller_below_lists_only_the_unread_asks_of_posts_and_reports_it_may_read() 
     ask("lane-bo", "For ana: the export is in.");
     let (open, _) = post(&h, "lane-cy", "spring");
     let (floored, _) = post(&h, "lane-bo", "export");
-    shell(&h, &report("lane-cy", &open, "ana"));
+    let mine = report("lane-cy", &open, "ana");
+    let what: Vec<&str> = mine
+        .iter()
+        .copied()
+        .chain(["--what", "quokkawhat"])
+        .collect();
+    shell(&h, &what);
     shell(&h, &report("lane-bo", &floored, "ana"));
     owner(&h, &report("lane-cy", &open, "dee"));
     set(&h, "rooms/lane-bo");
-    let listed = shell(&h, &["unread-asks"]);
-    assert!(listed.contains("asked ana in lane-cy"), "{listed}");
-    assert_eq!(listed.lines().count(), 1, "{listed}");
+    assert_eq!(shell(&h, &["unread-asks"]), "1 unread ask\n");
     let listed: Value = serde_json::from_str(&shell(&h, &["unread-asks", "--json"])).unwrap();
-    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed, json!({"unread_asks": 1}));
     assert_eq!(
         shell(&h, &["unread-asks", "cases"]),
         "1 unread ask; the cases hold what was asked, which is for the person at a terminal\n"
     );
-    assert_eq!(owner(&h, &["unread-asks"]).lines().count(), 3);
+    let listed = owner(&h, &["unread-asks"]);
+    assert_eq!(listed.lines().count(), 3, "{listed}");
+    assert!(listed.contains("(quokkawhat)"), "{listed}");
+    let listed: Value = serde_json::from_str(&owner(&h, &["unread-asks", "--json"])).unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 3, "{listed}");
     assert_eq!(owner(&h, &["unread-asks", "cases"]).lines().count(), 3);
 }
 
@@ -1014,7 +1022,11 @@ fn a_tick_posts_nothing_while_the_index_is_being_made() {
         assert_eq!(slips_in(&h, "slips-inbox").len(), 2, "floors {floors}");
         // brain raised them for no one in particular, so a caller below the floors reads them.
         let listed = shell(&h, &["unread-asks"]);
-        assert_eq!(listed.lines().count(), 2, "floors {floors}: {listed}");
+        if floors {
+            assert_eq!(listed, "2 unread asks\n");
+        } else {
+            assert_eq!(listed.lines().count(), 2, "{listed}");
+        }
     }
 }
 
@@ -1707,14 +1719,18 @@ fn a_shell_below_is_not_told_there_is_nothing_where_brain_cannot_tell() {
         "the inbox is empty",
         "no note in the inbox",
         "no unread asks",
+        "0 unread asks",
+        "\"unread_asks\"",
         "are under a floor",
     ];
-    let asks: [&[&str]; 6] = [
+    let asks: [&[&str]; 8] = [
         &["meetings"],
         &["meetings", "open", "1"],
         &["inbox"],
         &["inbox", "skip", "0-inbox/tulips.md"],
         &["unread-asks"],
+        &["unread-asks", "--json"],
+        &["unread-asks", "cases"],
         &CLEAR,
     ];
     for args in asks {
