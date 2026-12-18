@@ -38,8 +38,7 @@ pub(super) fn user() -> String {
     }
 }
 
-/// The task: starts at `user`'s logon and again after a failure. `RestartOnFailure` is documented
-/// for a task that fails, and may not count a program that exits with an error, so the daemon's
+/// The task. `RestartOnFailure` may not count a program that exits with an error, so the daemon's
 /// trigger also repeats: a running instance is left alone, and a dead one is started.
 pub fn task_xml(item: Item, exe: &Path, user: &str, brain_home: Option<&Path>) -> String {
     let user = xml(user);
@@ -104,7 +103,6 @@ pub(super) fn encode(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// A definition's text: UTF-16 after a byte order mark, else UTF-8.
 pub(super) fn decode(bytes: &[u8]) -> String {
     match bytes.strip_prefix(&[0xff, 0xfe]) {
         Some(wide) => {

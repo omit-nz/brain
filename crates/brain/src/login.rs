@@ -1,5 +1,4 @@
-//! brain's login items as the commands use them: what starts, stops and restarts, and what is
-//! said of it.
+//! brain's login items as the commands use them.
 
 use std::path::{Path, PathBuf};
 

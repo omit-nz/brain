@@ -1,6 +1,5 @@
-//! brain's two login items, the daemon and the tray: launchd agents on macOS, Task Scheduler
-//! tasks on Windows, `systemd --user` units on Linux. Each item's definition is a file under the
-//! person's home, so whose item it is reads the same way on all three.
+//! brain's two login items: launchd agents, Task Scheduler tasks or `systemd --user` units. Each
+//! item's definition is a file under the person's home, so whose it is reads one way on all three.
 
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -116,7 +115,6 @@ impl Service {
     /// Writes the item and loads it, replacing any loaded before, and lets it start at every
     /// login again.
     pub fn start(&self, item: Item, exe: &Path, log: &Path) -> io::Result<()> {
-        unsupported()?;
         self.check_owner(item)?;
         if let Os::Systemd = OS {
             systemd::user_bus(self)?;
@@ -144,7 +142,6 @@ impl Service {
 
     /// Stops the item and keeps it from starting at the next login.
     pub fn stop(&self, item: Item) -> io::Result<()> {
-        unsupported()?;
         self.check_owner(item)?;
         match OS {
             Os::Launchd => launchd::unload(self, item),
@@ -168,8 +165,7 @@ impl Service {
         restarted.map_err(|e| io::Error::other(format!("{e}; `brain start` tries again")))
     }
 
-    /// Ends the item's process before an update moves the install: Windows will not move a
-    /// folder a program runs from. `restart_if_loaded` starts it again.
+    /// Ends the item before an update on Windows, which will not move a folder a program runs from.
     pub fn end_for_update(&self, item: Item) -> io::Result<()> {
         if let Os::Schtasks = OS
             && self.has(item)?
@@ -249,27 +245,13 @@ impl Service {
         if out.status.success() {
             Ok(())
         } else {
-            let name = match OS {
-                Os::Launchd => "launchctl",
-                Os::Schtasks => "schtasks",
-                Os::Systemd => "systemctl",
-            };
+            let name = self.program.file_stem().unwrap_or_default();
             Err(io::Error::other(format!(
-                "{name} {}: {}",
+                "{} {}: {}",
+                name.to_string_lossy(),
                 args.join(" "),
                 String::from_utf8_lossy(&out.stderr).trim()
             )))
         }
-    }
-}
-
-fn unsupported() -> io::Result<()> {
-    if SUPPORTED {
-        Ok(())
-    } else {
-        Err(io::Error::new(
-            ErrorKind::Unsupported,
-            "brain runs as a service on macOS, Windows and Linux only",
-        ))
     }
 }
