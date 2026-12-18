@@ -1874,9 +1874,8 @@ fn upgraded_whole(f: &Fixture, release: &str, what: &str) {
     assert_eq!(f.fts("alpha"), ["a.md"], "{what}");
 }
 
-#[test]
-fn a_folder_of_each_release_upgrades() {
-    for release in RELEASES {
+fn a_folder_of_each_upgrades(releases: &[&str]) {
+    for &release in releases {
         let f = Fixture::new();
         released(&f, release);
         start(&f);
@@ -1886,8 +1885,17 @@ fn a_folder_of_each_release_upgrades() {
     }
 }
 
-/// A start cut at each of `points` is finished by the next.
-fn finishes_when_cut_at(points: [&str; 3]) {
+#[test]
+fn a_folder_of_each_release_up_to_0_9_upgrades() {
+    a_folder_of_each_upgrades(&RELEASES[..3]);
+}
+
+#[test]
+fn a_folder_of_each_release_after_0_9_upgrades() {
+    a_folder_of_each_upgrades(&RELEASES[3..]);
+}
+
+fn a_cut_upgrade_finishes(points: [&str; 3]) {
     for point in points {
         let f = Fixture::new();
         released(&f, "0.9.0");
@@ -1897,20 +1905,19 @@ fn finishes_when_cut_at(points: [&str; 3]) {
     }
 }
 
-// Three tests, not one over every point: a slow Windows runner takes over ten seconds a point.
 #[test]
-fn an_upgrade_cut_in_the_fold_finishes() {
-    finishes_when_cut_at(["fold-before-commit", "fold-before-seal", "fold-committed"]);
+fn an_upgrade_cut_in_its_fold_finishes() {
+    a_cut_upgrade_finishes(["fold-before-commit", "fold-before-seal", "fold-committed"]);
 }
 
 #[test]
-fn an_upgrade_cut_at_a_stub_finishes() {
-    finishes_when_cut_at(["stub:store.db", "stubbed:store.db", "stubs-done"]);
+fn an_upgrade_cut_at_its_stubs_finishes() {
+    a_cut_upgrade_finishes(["stub:store.db", "stubbed:store.db", "stubs-done"]);
 }
 
 #[test]
-fn an_upgrade_cut_after_the_stubs_finishes() {
-    finishes_when_cut_at(["legacy-added", "cache-sealed", "legacy-folded"]);
+fn an_upgrade_cut_in_its_cache_finishes() {
+    a_cut_upgrade_finishes(["legacy-added", "cache-sealed", "legacy-folded"]);
 }
 
 /// `ready` names no hours, so an `hours.db` is a record the fold did not take: the start stops
@@ -2409,14 +2416,11 @@ fn finished(f: &Fixture, what: &str) {
     }
 }
 
-#[test]
-fn a_file_with_an_index_out_of_step_upgrades_whole() {
-    let meta = fold::NAMES.map(|file| (file, "meta", "sqlite_autoindex_meta_1"));
-    let other = [
-        (files::STORE, "person_names", "person_names_by_folded"),
-        (files::INDEX_2, "notes", "notes_text_hash"),
-    ];
-    for (file, table, index) in meta.into_iter().chain(other) {
+fn upgrades_whole_past_an_index_out_of_step(names: &[&str], other: (&str, &str, &str)) {
+    let meta = names
+        .iter()
+        .map(|&file| (file, "meta", "sqlite_autoindex_meta_1"));
+    for (file, table, index) in meta.chain([other]) {
         let f = Fixture::new();
         released(&f, "0.9.0");
         declines(&data_file(&f, files::STORE));
@@ -2437,6 +2441,18 @@ fn a_file_with_an_index_out_of_step_upgrades_whole() {
         upgraded_whole(&f, "0.9.0", &format!("{file} {index}"));
         assert_eq!(recording(&f), Verdict::Declined, "{file} {index}");
     }
+}
+
+#[test]
+fn a_record_with_an_index_out_of_step_upgrades_whole() {
+    let names = (files::STORE, "person_names", "person_names_by_folded");
+    upgrades_whole_past_an_index_out_of_step(&fold::NAMES[..4], names);
+}
+
+#[test]
+fn a_cache_with_an_index_out_of_step_upgrades_whole() {
+    let notes = (files::INDEX_2, "notes", "notes_text_hash");
+    upgrades_whole_past_an_index_out_of_step(&fold::NAMES[4..], notes);
 }
 
 /// The store is gone and made from the vault, so nothing later looks at the old caches but what
@@ -2530,11 +2546,8 @@ fn a_restore_takes_a_daily_copy_whose_index_is_out_of_step() {
     }
 }
 
-/// A damaged byte SQLite reports by failing its check rather than by a row: the rebuild still
-/// runs.
-#[test]
-fn an_index_sqlite_calls_malformed_still_upgrades() {
-    for file in fold::NAMES {
+fn upgrades_past_a_malformed_index(names: &[&str]) {
+    for &file in names {
         let f = Fixture::new();
         released(&f, "0.9.0");
         declines(&data_file(&f, files::STORE));
@@ -2545,6 +2558,18 @@ fn an_index_sqlite_calls_malformed_still_upgrades() {
         upgraded_whole(&f, "0.9.0", file);
         assert_eq!(recording(&f), Verdict::Declined, "{file}");
     }
+}
+
+/// A damaged byte SQLite reports by failing its check rather than by a row: the rebuild still
+/// runs.
+#[test]
+fn a_record_with_an_index_sqlite_calls_malformed_still_upgrades() {
+    upgrades_past_a_malformed_index(&fold::NAMES[..4]);
+}
+
+#[test]
+fn a_cache_with_an_index_sqlite_calls_malformed_still_upgrades() {
+    upgrades_past_a_malformed_index(&fold::NAMES[4..]);
 }
 
 /// The rebuild rewrites a file in place, so what it held is kept first, and the person is told
