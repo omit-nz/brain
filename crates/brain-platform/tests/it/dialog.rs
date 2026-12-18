@@ -87,6 +87,20 @@ fn a_word_cannot_split_the_words_of_a_window() {
     assert_eq!(window.stdin, "a b\u{1f}c\u{1f}d".as_bytes());
 }
 
+/// The form turns each LF into the Windows line end, so one that is already there would double.
+#[test]
+fn a_windows_line_end_reaches_the_windows_form_as_one_newline() {
+    let window = powershell_window(&Ask::Show {
+        title: "title",
+        text: "one\r\ntwo\nthree",
+        done: "Done",
+    });
+    assert_eq!(
+        window.stdin,
+        "show\u{1f}title\u{1f}one\ntwo\nthree\u{1f}Done".as_bytes()
+    );
+}
+
 /// Asked in a child of this test with no terminal: plain `cargo test` in a shell leaves the
 /// test's own standard input and output on one, where the prompt would wait for a line.
 #[test]

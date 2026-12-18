@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+use zeroize::Zeroizing;
+
 use super::{Ask, Window, debug_stub, joined};
 
 /// What the script reads first: the kind of window, then its title, text and button label.
@@ -52,6 +54,7 @@ pub fn powershell_window(ask: &Ask<'_>) -> Window {
         Ask::Type { .. } => "type",
     };
     let [title, text, yes] = ask.words();
+    let text = Zeroizing::new(text.replace("\r\n", "\n"));
     let script = format!(
         "{WORDS}try{{{FORM}}}catch{{[Console]::Error.WriteLine($_.Exception.Message);exit 2}}"
     );
@@ -60,7 +63,7 @@ pub fn powershell_window(ask: &Ask<'_>) -> Window {
         args: ["-NoProfile", "-NonInteractive", "-STA", "-Command", &script]
             .map(str::to_string)
             .to_vec(),
-        stdin: joined(&[kind, title, text, yes]),
+        stdin: joined(&[kind, title, &text, yes]),
     }
 }
 
