@@ -1,4 +1,5 @@
 mod ipc;
+mod secret;
 
 use std::cell::RefCell;
 use std::fs;

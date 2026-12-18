@@ -15,6 +15,11 @@ path = "src/lib.rs"
 name = "brain"
 path = "src/main.rs"
 
+[features]
+# Team sync: the commands, the daemon thread and the crates behind them. Off by default until the
+# review of its cryptography is recorded.
+team-sync = []
+
 [dependencies]
 anyhow.workspace = true
 brain-hours = { path = "../brain-hours" }
