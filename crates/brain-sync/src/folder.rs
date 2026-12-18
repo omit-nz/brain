@@ -61,7 +61,8 @@ pub fn local_changes(
 /// writes the files, `State::written` marks them and moves the cursor to `pulled.cursor` when none
 /// was refused, so a pull of control entries alone writes no file and still moves it. A held pull
 /// has no changes and its `cursor` is the one the log already had, so `apply` writes nothing and
-/// the cursor stays. Returns what became a conflict copy.
+/// the cursor stays. It fails when `log::pull` did not raise the high water to `pulled.cursor`,
+/// because `State::written` refuses a cursor above it. Returns what became a conflict copy.
 pub fn apply(
     state: &State,
     vault: &Vault,
