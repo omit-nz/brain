@@ -4,7 +4,7 @@
 use std::io;
 
 use brain_platform::dirs::Dirs;
-use brain_seal::DeviceSeed;
+use brain_seal::{DeviceSeed, Folder, Team};
 use brain_wire::Id;
 use ed25519_dalek::SigningKey;
 use zeroize::Zeroizing;
@@ -83,13 +83,14 @@ impl Keys {
         out
     }
 
-    /// The keys these bytes spell, with none left over, or why they are not keys.
+    /// The keys these bytes spell, with none left over, or why they are not keys. A team with no
+    /// relay cannot sync, so an empty relay is not keys.
     pub fn decode(bytes: &[u8]) -> io::Result<Keys> {
         let bad = || io::Error::new(io::ErrorKind::InvalidData, "not a team's keys");
         let (fixed, rest) = bytes.split_at_checked(ENCODED - 4).ok_or_else(bad)?;
         let (len, relay) = rest.split_at_checked(4).ok_or_else(bad)?;
         let len = u32::from_be_bytes(len.try_into().expect("four bytes")) as usize;
-        if relay.len() != len {
+        if relay.len() != len || relay.is_empty() {
             return Err(bad());
         }
         let at = |from: usize, to: usize| &fixed[from..to];
@@ -101,6 +102,37 @@ impl Keys {
             machine: at(112, 144).try_into().expect("32 bytes"),
             relay: String::from_utf8(relay.to_vec()).map_err(|_| bad())?,
         })
+    }
+
+    /// The id this computer has in a roster, found by its access key and never stored, so there
+    /// is no copy to go stale. Every roster lists the access key of each computer it names.
+    pub fn device_among(
+        &self,
+        listed: impl IntoIterator<Item = (brain_seal::Id, [u8; 32])>,
+    ) -> Option<brain_seal::Id> {
+        let mine = self.seed.access(self.org.0).verifying_key().to_bytes();
+        listed
+            .into_iter()
+            .find_map(|(device, access)| (access == mine).then_some(device))
+    }
+
+    /// This computer's id in a team: its computers, and the ones it removed, since a removed
+    /// computer still signs its receipt.
+    pub fn device_in_team(&self, team: &Team) -> Option<brain_seal::Id> {
+        let computers = team.computers();
+        let removed = team.removed();
+        self.device_among(
+            computers
+                .iter()
+                .map(|c| (c.device.id, c.device.access))
+                .chain(removed.iter().map(|r| (r.device, r.access))),
+        )
+    }
+
+    /// This computer's id in a folder, which a partner with no team log reads it from.
+    pub fn device_in_folder(&self, folder: &Folder) -> Option<brain_seal::Id> {
+        let members = folder.members();
+        self.device_among(members.iter().map(|m| (m.device, m.access)))
     }
 
     pub fn save(&self, secrets: &dyn Secrets) -> io::Result<()> {
