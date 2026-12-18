@@ -21,9 +21,6 @@ pub const MOST_BLOB_BYTES: usize = 2_097_152;
 /// The most blobs in one request, up or down.
 pub const MOST_BLOBS: usize = 500;
 
-/// The most computers a team holds, removed ones not counted.
-pub const MOST_DEVICES: usize = 200;
-
 /// The most bytes of a removed computer's sealed receipt.
 pub const MOST_RECEIPT_BYTES: usize = 8192;
 

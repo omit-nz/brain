@@ -135,7 +135,6 @@ fn the_size_limits_of_a_relay_and_its_client_have_one_spelling() {
     assert_eq!(MOST_ENTRY_BYTES, 524_288);
     assert_eq!(MOST_BLOB_BYTES, 2_097_152);
     assert_eq!(MOST_BLOBS, 500);
-    assert_eq!(MOST_DEVICES, 200);
     assert_eq!(MOST_RECEIPT_BYTES, 8192);
 }
 
