@@ -2266,6 +2266,8 @@ fn a_restore_cut_before_the_fold_still_fails_closed() {
     assert!(data_file(&f, files::STORE).exists(), "cut too early");
     start(&f);
 
+    // The restore that finished is not done over.
+    assert_eq!(set_aside_of(&f, files::STORE), 0);
     assert_failed_closed(&f, "cut");
 }
 
@@ -2294,4 +2296,319 @@ fn a_folder_whose_store_cannot_be_read_is_walked_again_and_keeps_note_ids() {
         assert_eq!(recording(&f), Verdict::Declined, "{marked}");
         assert!(fold::paused(&f.store()), "{marked}");
     }
+}
+
+/// Gives `index` of `table` in the database at `path` as many entries as the table has rows, none
+/// of them its rows': `quick_check` counts them and says `ok`, so a release runs on.
+fn out_of_step(path: &Path, table: &str, index: &str) {
+    let c = Connection::open(path).unwrap();
+    c.execute_batch(&format!(
+        "CREATE TABLE bare(x); INSERT INTO bare SELECT 'other ' || row_number() OVER () FROM {table};
+         CREATE INDEX bare_x ON bare(x);
+         PRAGMA writable_schema = ON;
+         UPDATE sqlite_master SET rootpage =
+             (SELECT sum(rootpage) FROM sqlite_master WHERE name IN ('{index}', 'bare_x')) - rootpage
+         WHERE name IN ('{index}', 'bare_x');"
+    ))
+    .unwrap();
+    drop(c);
+    let c = Connection::open(path).unwrap();
+    let said = |check: &str| one::<String>(&c, &format!("PRAGMA {check}"), []);
+    assert_eq!(said("quick_check"), "ok", "{index}");
+    assert_ne!(said("integrity_check"), "ok", "{index}");
+}
+
+/// Two rows under one key of a unique index, which no rebuild of it can put right.
+fn doubled(path: &Path) {
+    Connection::open(path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE twice(a); INSERT INTO twice VALUES (1), (1);
+             CREATE INDEX twice_a ON twice(a);
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_master SET sql = 'CREATE UNIQUE INDEX twice_a ON twice(a)'
+             WHERE name = 'twice_a';",
+        )
+        .unwrap();
+}
+
+/// Sam Example says no to being recorded, in a `store.db` as a release left it.
+fn declines(path: &Path) {
+    Connection::open(path)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO people VALUES ('p1', 'Sam Example', 'person', 'user', 't');
+             INSERT INTO person_names
+             VALUES ('p1:samexample', 'p1', 'Sam Example', 'samexample', 'user');
+             INSERT INTO person_facts
+             VALUES ('f1', 'p1', 'record', 'told', 'declined', '2026-01-01T00:00:00Z', '');",
+        )
+        .unwrap();
+}
+
+fn set_aside_of(f: &Fixture, file: &str) -> usize {
+    let prefix = format!("{file}.unreadable-");
+    data_names(f)
+        .iter()
+        .filter(|n| n.starts_with(&prefix) && !n.ends_with("-wal") && !n.ends_with("-shm"))
+        .count()
+}
+
+/// Every name is a stub and the doors may write.
+fn finished(f: &Fixture, what: &str) {
+    assert!(data_file(f, files::BRAIN_MADE).exists(), "{what}");
+    for name in fold::NAMES {
+        assert!(fold::is_stub(&data_file(f, name)), "{what}: {name}");
+    }
+}
+
+#[test]
+fn a_file_with_an_index_out_of_step_upgrades_whole() {
+    let meta = fold::NAMES.map(|file| (file, "meta", "sqlite_autoindex_meta_1"));
+    let other = [
+        (files::STORE, "person_names", "person_names_by_folded"),
+        (files::INDEX_2, "notes", "notes_text_hash"),
+    ];
+    for (file, table, index) in meta.into_iter().chain(other) {
+        let f = Fixture::new();
+        released(&f, "0.9.0");
+        declines(&data_file(&f, files::STORE));
+        if table == "notes" {
+            Connection::open(data_file(&f, file))
+                .unwrap()
+                .execute_batch(
+                    "INSERT INTO notes(note, path, hash, size, mtime_ns, title, tags, kind, place,
+                                       disclosure, text_hash)
+                     VALUES ('n1', 'a.md', x'01', 1, 0, 'a', '', 'knowledge', 'kept', 'private', x'02');",
+                )
+                .unwrap();
+        }
+        out_of_step(&data_file(&f, file), table, index);
+
+        start(&f);
+
+        upgraded_whole(&f, "0.9.0", &format!("{file} {index}"));
+        assert_eq!(recording(&f), Verdict::Declined, "{file} {index}");
+    }
+}
+
+/// The store is gone and made from the vault, so nothing later looks at the old caches but what
+/// the start reads of them first.
+#[test]
+fn a_lost_store_reads_an_old_cache_past_an_index_out_of_step() {
+    let f = Fixture::new();
+    put_notes(&f);
+    fs::write(data_file(&f, files::MADE), "").unwrap();
+    let said = fold::old(&f, files::TRANSCRIPTS, 2);
+    fold::said(&said, "u1", "s1", "/work/a", "the quokka said once");
+    drop(said);
+    out_of_step(
+        &data_file(&f, files::TRANSCRIPTS),
+        "meta",
+        "sqlite_autoindex_meta_1",
+    );
+
+    start(&f);
+
+    assert_eq!(
+        cache_column(&f, "SELECT uuid FROM session_exchanges"),
+        ["u1"]
+    );
+}
+
+#[test]
+fn a_record_whose_rows_disagree_is_set_aside_and_fails_closed() {
+    for file in files::TRUTH {
+        let f = Fixture::new();
+        released(&f, "0.9.0");
+        doubled(&data_file(&f, file));
+
+        start(&f);
+
+        finished(&f, file);
+        assert_eq!(set_aside_of(&f, file), 1, "{file}");
+        assert_eq!(recording(&f), Verdict::Declined, "{file}");
+        assert!(notice(&f, store::FENCE_LOSS), "{file}");
+        assert!(fold::paused(&f.store()), "{file}");
+        start(&f);
+        finished(&f, file);
+    }
+}
+
+#[test]
+fn a_cache_whose_rows_disagree_never_blocks_the_upgrade() {
+    for file in [files::VERDICTS, files::INDEX_2] {
+        let f = Fixture::new();
+        released(&f, "0.9.0");
+        doubled(&data_file(&f, file));
+
+        start(&f);
+
+        finished(&f, file);
+        assert_eq!(recording(&f), Verdict::Allow, "{file}");
+        assert!(!fold::paused(&f.store()), "{file}");
+        let verdicts = file == files::VERDICTS;
+        assert_eq!(set_aside_of(&f, file), usize::from(verdicts), "{file}");
+        assert_eq!(notice(&f, "legacy_unreadable"), verdicts, "{file}");
+        assert!(archived_index_copies(&f).is_empty(), "{file}");
+    }
+}
+
+/// A release's daily copy carries its index as it was, and is still the copy to bring back.
+#[test]
+fn a_restore_takes_a_daily_copy_whose_index_is_out_of_step() {
+    let f = Fixture::new();
+    put_notes(&f);
+    released_store(&f);
+    let copied = daily_copy(&f, files::STORE, files::COPIES, 10);
+    let copy = data_file(&f, files::COPIES).join(format!("1.{copied}.db"));
+    out_of_step(&copy, "meta", "sqlite_autoindex_meta_1");
+    lose(&f, files::STORE);
+    fs::write(data_file(&f, files::STORE), "").unwrap();
+
+    start(&f);
+
+    let gap = brain_column(&f, "SELECT value FROM meta WHERE key = 'restored.gap'");
+    assert!(gap[0].starts_with(&copied), "{gap:?}");
+}
+
+/// The no is in a row the index of `people` does not hold, said after the copy was made.
+#[test]
+fn a_no_an_index_hides_survives_the_file_being_set_aside() {
+    let f = Fixture::new();
+    put_notes(&f);
+    released_store(&f);
+    daily_copy(&f, files::STORE, files::COPIES, 10);
+    let path = data_file(&f, files::STORE);
+    declines(&path);
+    out_of_step(&path, "people", "sqlite_autoindex_people_1");
+    doubled(&path);
+
+    start(&f);
+
+    assert!(acknowledge_loss(&store::Store::open(f.data.path()).unwrap()).unwrap());
+    assert_eq!(recording(&f), Verdict::Declined);
+}
+
+#[test]
+fn a_record_another_is_writing_is_waited_for_not_set_aside() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    let path = data_file(&f, files::TRANSCRIPTS);
+    out_of_step(&path, "meta", "sqlite_autoindex_meta_1");
+    let writer = Connection::open(&path).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    assert!(start_at(f.data.path(), &f.vault()).is_err());
+
+    assert_eq!(set_aside_of(&f, files::TRANSCRIPTS), 0);
+    assert!(!fold::is_stub(&path));
+    drop(writer);
+    start(&f);
+    upgraded_whole(&f, "0.9.0", "once it let go");
+}
+
+#[test]
+fn old_vectors_that_cannot_be_read_never_block_the_upgrade() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    Connection::open(data_file(&f, files::INDEX_2))
+        .unwrap()
+        .execute_batch("DROP TABLE vectors; CREATE TABLE vectors(model TEXT);")
+        .unwrap();
+
+    start(&f);
+
+    upgraded_whole(&f, "0.9.0", "no vectors");
+}
+
+#[test]
+fn an_old_index_that_cannot_be_read_never_blocks_the_upgrade() {
+    let f = Fixture::new();
+    released(&f, "0.6.0");
+    fold::break_table(&data_file(&f, files::OLD_INDEX), "embeddings");
+
+    start(&f);
+
+    finished(&f, "0.6.0");
+    assert_eq!(record_ids(&f).len(), 2);
+}
+
+#[test]
+fn an_upgrade_from_0_6_says_how_many_vectors_it_kept() {
+    let f = Fixture::new();
+    released(&f, "0.6.0");
+
+    let up = start(&f).unwrap();
+
+    assert_eq!(up.vectors_kept, 2);
+}
+
+/// A set aside cut between the log and the file leaves one that reads and lacks what the log
+/// held.
+#[test]
+fn a_set_aside_cut_short_is_done_again() {
+    let f = Fixture::new();
+    put_notes(&f);
+    released_store(&f);
+    let copied = daily_copy(&f, files::STORE, files::COPIES, 10);
+    fs::write(data_file(&f, &files::lost(files::STORE)), "").unwrap();
+
+    start(&f);
+
+    assert_eq!(set_aside_of(&f, files::STORE), 1);
+    let gap = brain_column(&f, "SELECT value FROM meta WHERE key = 'restored.gap'");
+    assert!(gap[0].starts_with(&copied), "{gap:?}");
+}
+
+/// An index short of entries is what a release itself cannot read, and may be all that says a
+/// table lost rows: rebuilding it would erase that, so a copy takes the file's place.
+#[test]
+fn a_record_a_release_cannot_read_either_is_restored_not_rebuilt() {
+    let f = Fixture::new();
+    put_notes(&f);
+    released_store(&f);
+    let copied = daily_copy(&f, files::STORE, files::COPIES, 10);
+    let path = data_file(&f, files::STORE);
+    declines(&path);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE bare(x); CREATE INDEX bare_x ON bare(x);
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_master SET rootpage =
+                 (SELECT sum(rootpage) FROM sqlite_master
+                  WHERE name IN ('person_names_by_folded', 'bare_x')) - rootpage
+             WHERE name IN ('person_names_by_folded', 'bare_x');",
+        )
+        .unwrap();
+
+    start(&f);
+
+    assert_eq!(set_aside_of(&f, files::STORE), 1);
+    let gap = brain_column(&f, "SELECT value FROM meta WHERE key = 'restored.gap'");
+    assert!(gap[0].starts_with(&copied), "{gap:?}");
+}
+
+/// One SQLite cannot even check, its index sorting by an order nobody has, is damaged like any
+/// other.
+#[test]
+fn a_record_sqlite_cannot_check_is_set_aside_and_fails_closed() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    Connection::open(data_file(&f, files::ACTIVITY))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE odd(a); INSERT INTO odd VALUES ('x'), ('y'); CREATE INDEX odd_a ON odd(a);
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_master SET sql = 'CREATE INDEX odd_a ON odd(a COLLATE unheard)'
+             WHERE name = 'odd_a';",
+        )
+        .unwrap();
+
+    start(&f);
+
+    finished(&f, "unchecked");
+    assert_eq!(set_aside_of(&f, files::ACTIVITY), 1);
+    assert!(fold::paused(&f.store()));
 }

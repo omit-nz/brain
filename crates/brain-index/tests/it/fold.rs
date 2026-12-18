@@ -2288,6 +2288,7 @@ fn stage_b(data: &Path, vault: &brain_note::Vault) -> anyhow::Result<()> {
             legacy: Some(VERDICTS),
         }],
     )
+    .map(drop)
 }
 
 fn retired(data: &Path) -> anyhow::Result<bool> {
@@ -3949,9 +3950,9 @@ fn every_file_set_aside_is_named_once() {
     }
 }
 
-/// A copy that does not read whole is not kept, and nothing is stubbed over its file.
+/// A file no copy of which reads whole, and no rebuild puts right, is kept set aside and said.
 #[test]
-fn a_copy_that_does_not_read_whole_is_not_stubbed_over() {
+fn a_file_that_cannot_be_made_whole_is_set_aside_not_stubbed_over() {
     let f = Fixture::new();
     drop(old(&f, "store.db", 3));
     let path = f.data.path().join("verdicts.db");
@@ -3966,12 +3967,15 @@ fn a_copy_that_does_not_read_whole_is_not_stubbed_over() {
              WHERE name = 'meta_key';",
         )
         .unwrap();
+    let held = fs::read(&path).unwrap();
 
-    let err = format!("{:#}", retired(f.data.path()).unwrap_err());
+    assert!(retired(f.data.path()).unwrap());
 
-    assert!(err.contains("does not read whole"), "{err}");
-    assert!(!is_stub(&path));
+    assert!(is_stub(&path));
     assert_eq!(newest_copy(&f, "verdicts.db"), None);
+    let aside = copies::set_aside(f.data.path(), "verdicts.db");
+    assert_eq!(fs::read(f.data.path().join(&aside[0])).unwrap(), held);
+    assert!(notice(&f, "legacy_unreadable")[0].contains("verdicts.db"));
 }
 
 /// Stage B takes what reads, whatever else is in a copy's place or in the cache it replaces.
