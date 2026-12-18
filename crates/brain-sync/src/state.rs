@@ -253,7 +253,7 @@ impl State {
                 |r| r.get(0),
             )?;
             tx.execute(
-                "UPDATE refusals SET stopped = stopped OR ?2 WHERE log = ?1",
+                "UPDATE refusals SET stopped = ?2 WHERE log = ?1",
                 params![log.hex(), n >= STOP_AFTER],
             )?;
             Ok(n)
