@@ -14,10 +14,14 @@ pub trait Transport {
 
 /// The team object's socket. A push is only a hint: nothing is believed until the pulled entries
 /// verify.
-pub trait Pushes {
+pub trait Pushes: Send + Sync {
     /// Answers the socket's challenge with a key of this computer.
     fn prove(&self, proof: Prove) -> Result<(), Offline>;
 
     /// Blocks until the relay pushes something, with no timer of its own.
     fn next(&self) -> Result<ServerMsg, Offline>;
+
+    /// Ends the socket from another thread: a `next` blocked on it, and every `next` after, is
+    /// `Err(Offline)`. `off`, `leave`, a removal and a daemon stop go through it.
+    fn close(&self);
 }
