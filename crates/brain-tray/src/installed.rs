@@ -1,0 +1,78 @@
+//! Running the `brain` installed beside the tray.
+
+use std::io::Read;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use brain_platform::dialog::{self, Answer, Ask};
+use brain_platform::process;
+
+use crate::Brain;
+
+/// How long a command may take before it is stopped.
+pub const LIMIT: Duration = Duration::from_secs(30);
+/// The same for a command that opens a window, which gives up after 300 seconds itself.
+const ASKING: Duration = Duration::from_secs(360);
+/// How long the output may trail the exit, when something the command started still holds it.
+const TRAILING: Duration = Duration::from_secs(1);
+
+/// The `brain` at `program`, each command stopped after `limit`.
+pub struct Installed {
+    pub program: PathBuf,
+    pub limit: Duration,
+}
+
+impl Brain for Installed {
+    fn run(&self, args: &[String]) -> Option<String> {
+        let asks = args == ["screen", "on"] || args == ["uninstall"];
+        let limit = if asks { ASKING } else { self.limit };
+        let spawned = process::no_window(&mut Command::new(&self.program))
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn();
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(e) => {
+                eprintln!("{}: {e}", self.program.display());
+                return None;
+            }
+        };
+        let mut stdout = child.stdout.take()?;
+        let (say, said) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            if stdout.read_to_end(&mut out).is_ok() {
+                let _ = say.send(out);
+            }
+        });
+        let end = Instant::now() + limit;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    eprintln!("brain {} did not finish", args.join(" "));
+                    return None;
+                }
+            }
+        };
+        let out = said.recv_timeout(TRAILING).ok()?;
+        status
+            .success()
+            .then(|| String::from_utf8_lossy(&out).into())
+    }
+
+    fn delete_too(&self) -> bool {
+        let ask = Ask::Confirm {
+            title: "Turn off screen context",
+            text: "Delete everything brain recorded from your screen too?",
+            yes: "Delete it all",
+        };
+        dialog::can_ask() && matches!(dialog::ask(&ask), Ok(Answer::Yes))
+    }
+}

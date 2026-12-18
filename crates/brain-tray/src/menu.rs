@@ -28,10 +28,13 @@ fn item(label: &str, command: &str) -> Entry {
     }
 }
 
-/// An item whose command ends in one value, kept whole even when it holds spaces.
+/// An item whose command ends in one value, joined to its flag so it stays one argument and is
+/// never read as a flag itself, whatever it holds.
 fn valued(value: &str, command: &str) -> Entry {
     let mut args = words(command);
-    args.push(value.into());
+    if let Some(flag) = args.last_mut() {
+        *flag = format!("{flag}={value}");
+    }
     Entry::Item {
         label: value.into(),
         args,
@@ -62,12 +65,21 @@ impl<B: Brain> Controller<B> {
     }
 
     pub fn menu(&self) -> Vec<Entry> {
-        let mut menu = match self.screen() {
-            Screen::Off => vec![item("Turn on screen context...", "screen on")],
-            Screen::Unknown => vec![Entry::Text("Screen context: unknown".into())],
-            Screen::Recording => self.on(None),
-            Screen::Paused(until) => self.on(Some(until)),
-        };
+        match self.screen() {
+            Screen::Off => self.under(vec![item("Turn on screen context...", "screen on")]),
+            Screen::Unknown => self.unread(),
+            Screen::Recording => self.under(self.on(None)),
+            Screen::Paused(until) => self.under(self.on(Some(until))),
+        }
+    }
+
+    /// The menu before `brain` has answered, or when its answer cannot be read.
+    pub(crate) fn unread(&self) -> Vec<Entry> {
+        self.under(vec![Entry::Text("Screen context: unknown".into())])
+    }
+
+    /// `menu` with the tray's own controls below it.
+    fn under(&self, mut menu: Vec<Entry>) -> Vec<Entry> {
         menu.extend([
             Entry::Separator,
             Entry::Check {

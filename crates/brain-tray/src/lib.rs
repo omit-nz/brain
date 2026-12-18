@@ -2,15 +2,17 @@
 //! commands, so each action has one implementation. The daemon records only while the lock is
 //! held.
 
+mod installed;
 mod menu;
 
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use brain_platform::fs::Lock;
 use brain_platform::gui::{App, Entry, Step};
 
+pub use installed::{Installed, LIMIT};
 pub use menu::Controller;
 
 /// How often the menu is read again when nobody clicked.
@@ -52,15 +54,16 @@ pub fn start(
 enum Update {
     Menu(Vec<Entry>),
     Quit,
+    NoHost,
 }
 
-/// The running icon. Commands run on their own thread, since one may wait for a person.
+/// The running icon. Commands run on their own thread, since one may wait for a person, and the
+/// host is asked for on another, so neither holds up the icon.
 pub struct Tray {
     clicks: Sender<Vec<String>>,
     updates: Receiver<Update>,
-    host: Box<dyn Fn() -> bool>,
-    host_every: Duration,
-    host_seen: Instant,
+    /// Dropped with the tray, which ends the host's thread.
+    _watching: Sender<()>,
     shown: Vec<Entry>,
     ended: Ended,
 }
@@ -68,14 +71,28 @@ pub struct Tray {
 impl Tray {
     pub fn new<B: Brain + 'static>(
         mut controller: Controller<B>,
-        host: impl Fn() -> bool + 'static,
+        host: impl Fn() -> bool + Send + 'static,
         host_every: Duration,
     ) -> Tray {
-        let shown = controller.menu();
+        // The icon shows at once: the lock is already held, and a command may be slow.
+        let shown = controller.unread();
         let (clicks, clicked) = mpsc::channel::<Vec<String>>();
         let (send, updates) = mpsc::channel();
+        let (watching, dropped) = mpsc::channel::<()>();
+        let lost = send.clone();
+        std::thread::spawn(move || {
+            while dropped.recv_timeout(host_every) == Err(RecvTimeoutError::Timeout) {
+                if !host() {
+                    let _ = lost.send(Update::NoHost);
+                    return;
+                }
+            }
+        });
         std::thread::spawn(move || {
             loop {
+                if send.send(Update::Menu(controller.menu())).is_err() {
+                    return;
+                }
                 match clicked.recv_timeout(REFRESH) {
                     Ok(args) => {
                         if controller.click(&args) {
@@ -86,17 +103,12 @@ impl Tray {
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
-                if send.send(Update::Menu(controller.menu())).is_err() {
-                    return;
-                }
             }
         });
         Tray {
             clicks,
             updates,
-            host: Box::new(host),
-            host_every,
-            host_seen: Instant::now(),
+            _watching: watching,
             shown,
             ended: Ended::Quit,
         }
@@ -114,19 +126,16 @@ impl Tray {
 
 impl App for Tray {
     fn tick(&mut self) -> Step {
-        if self.host_seen.elapsed() >= self.host_every {
-            self.host_seen = Instant::now();
-            if !(self.host)() {
-                self.ended = Ended::NoHost;
-                return Step::Quit;
-            }
-        }
         match self.updates.try_recv() {
             Ok(Update::Menu(menu)) if menu != self.shown => {
                 self.shown = menu.clone();
                 Step::Show(menu)
             }
             Ok(Update::Quit) => Step::Quit,
+            Ok(Update::NoHost) => {
+                self.ended = Ended::NoHost;
+                Step::Quit
+            }
             _ => Step::Stay,
         }
     }

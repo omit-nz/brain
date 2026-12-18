@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brain_platform::fs::Lock;
 use brain_platform::gui::{App, Entry, Step};
-use brain_tray::{Brain, Controller, Ended, Tray, start};
+use brain_tray::{Brain, Controller, Ended, Installed, LIMIT, Tray, start};
 
 /// A `brain` that answers from made-up lines and records what it was asked to run.
 #[derive(Default)]
@@ -13,11 +13,14 @@ struct Stub {
     tags: &'static str,
     never: &'static str,
     delete_too: bool,
+    /// How long each answer takes.
+    slow: Duration,
     ran: Mutex<Vec<String>>,
 }
 
 impl Brain for &Stub {
     fn run(&self, args: &[String]) -> Option<String> {
+        std::thread::sleep(self.slow);
         let line = args.join(" ");
         let out = match line.as_str() {
             "screen state" => self.state,
@@ -87,8 +90,8 @@ fn each_menu_item_runs_its_command() {
         said(&lines(&menu, "")),
         [
             "Mark this moment => screen mark",
-            "Mark with tag > alpha => screen mark --tag alpha",
-            "Mark with tag > beta => screen mark --tag beta",
+            "Mark with tag > alpha => screen mark --tag=alpha",
+            "Mark with tag > beta => screen mark --tag=beta",
             "Pause for an hour => screen pause --for 1h",
             "Pause until tomorrow => screen pause --until tomorrow",
             "Delete last 15 minutes => screen forget --last 15m",
@@ -96,8 +99,8 @@ fn each_menu_item_runs_its_command() {
             "Delete today => screen forget --today",
             "Don't record this app => screen never --front-app",
             "Don't record this site => screen never --front-site",
-            "Not recorded > org.example.Editor => screen again --app org.example.Editor",
-            "Not recorded > example.test => screen again --site example.test",
+            "Not recorded > org.example.Editor => screen again --app=org.example.Editor",
+            "Not recorded > example.test => screen again --site=example.test",
             "Turn off screen context... => screen off",
             "Start brain at login => stop",
             "Hide this icon => tray off",
@@ -179,7 +182,7 @@ fn mark_with_tag_lists_the_last_five_tags() {
             .collect::<Vec<_>>()
     };
     assert_eq!(tagged(&brain).len(), 5);
-    assert!(tagged(&brain)[4].ends_with("--tag five"));
+    assert!(tagged(&brain)[4].ends_with("--tag=five"));
 
     brain.tags = "";
     let menu = Controller::new(&brain).menu();
@@ -281,4 +284,136 @@ fn no_tray_host_frees_the_lock() {
 fn the_tray_opens_no_console() {
     let main = include_str!("../../src/main.rs");
     assert!(main.contains("#![windows_subsystem = \"windows\"]"));
+}
+
+fn marks(menu: &[Entry]) -> Vec<Vec<String>> {
+    lines(menu, "")
+        .into_iter()
+        .filter(|(w, _)| w.starts_with("Mark with tag"))
+        .map(|(_, args)| args)
+        .collect()
+}
+
+#[test]
+fn a_tag_with_a_space_is_one_argument() {
+    let mut brain = stub("on\n");
+    brain.tags = "two words\n";
+    let menu = Controller::new(&brain).menu();
+    assert_eq!(marks(&menu), [["screen", "mark", "--tag=two words"]]);
+}
+
+#[test]
+fn a_value_starting_with_a_dash_is_not_a_flag() {
+    let mut brain = stub("on\n");
+    brain.tags = "--delete\n";
+    brain.never = "app -x\n";
+    let menu = Controller::new(&brain).menu();
+    assert_eq!(marks(&menu), [["screen", "mark", "--tag=--delete"]]);
+    assert!(said(&lines(&menu, "")).contains(&"Not recorded > -x => screen again --app=-x".into()));
+}
+
+#[test]
+fn an_unknown_never_kind_is_not_listed() {
+    let mut brain = stub("on\n");
+    brain.never = "window x\napp a\n";
+    let listed: Vec<String> = said(&lines(&Controller::new(&brain).menu(), ""))
+        .into_iter()
+        .filter(|l| l.starts_with("Not recorded"))
+        .collect();
+    assert_eq!(listed, ["Not recorded > a => screen again --app=a"]);
+}
+
+fn leaked(slow: Duration) -> Controller<&'static Stub> {
+    let mut brain = stub("on\n");
+    brain.slow = slow;
+    Controller::new(Box::leak(Box::new(brain)))
+}
+
+#[test]
+fn a_slow_brain_does_not_delay_the_icon() {
+    let asked = Instant::now();
+    let tray = Tray::new(leaked(Duration::from_secs(3)), || true, LIMIT);
+    assert!(asked.elapsed() < Duration::from_secs(1));
+    assert_eq!(
+        tray.menu()[0],
+        Entry::Text("Screen context: unknown".into())
+    );
+    assert!(said(&lines(tray.menu(), "")).contains(&"Hide this icon => tray off".into()));
+}
+
+#[test]
+fn a_slow_host_probe_does_not_stall_the_icon() {
+    let slow = || {
+        std::thread::sleep(Duration::from_secs(3));
+        true
+    };
+    let mut tray = Tray::new(leaked(Duration::ZERO), slow, Duration::from_millis(1));
+    std::thread::sleep(Duration::from_millis(50));
+    let ticked = Instant::now();
+    tray.tick();
+    assert!(ticked.elapsed() < Duration::from_secs(1));
+}
+
+fn installed(program: &str) -> Installed {
+    Installed {
+        program: program.into(),
+        limit: LIMIT,
+    }
+}
+
+#[test]
+fn installed_gives_what_was_printed_and_nothing_on_a_failure() {
+    let (shell, flag) = if cfg!(windows) {
+        ("cmd", "/c")
+    } else {
+        ("/bin/sh", "-c")
+    };
+    let run = |script: &str| installed(shell).run(&[flag.into(), script.into()]);
+    assert_eq!(run("echo made-up").unwrap().trim(), "made-up");
+    assert_eq!(run("exit 3"), None);
+    assert_eq!(installed("no-such-brain").run(&words("screen state")), None);
+}
+
+#[test]
+fn installed_gives_up_on_a_stuck_brain() {
+    let (program, args) = if cfg!(windows) {
+        ("ping", "-n 30 127.0.0.1")
+    } else {
+        ("sleep", "30")
+    };
+    let mut stuck = installed(program);
+    stuck.limit = Duration::from_millis(200);
+    let asked = Instant::now();
+    assert_eq!(stuck.run(&words(args)), None);
+    assert!(asked.elapsed() < Duration::from_secs(10));
+}
+
+/// Runs itself again with a program standing in for the delete window, which only a child's
+/// environment can name.
+#[cfg(unix)]
+#[test]
+fn delete_too_is_the_windows_answer() {
+    const WANT: &str = "BRAIN_TEST_TRAY_WANT";
+    if let Some(want) = std::env::var_os(WANT) {
+        assert_eq!(installed("brain").delete_too(), want == "yes");
+        return;
+    }
+    for (stand_in, want) in [("true", "yes"), ("false", "no")] {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "delete_too_is_the_windows_answer"])
+            .env("BRAIN_TEST_DIALOG", stand_in)
+            .env(WANT, want)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{stand_in}");
+    }
+}
+
+/// A console window would flash for each command of every refresh.
+#[test]
+fn the_trays_brain_opens_no_console() {
+    let installed = include_str!("../../src/installed.rs");
+    assert!(installed.contains("process::no_window(&mut Command::new(&self.program))"));
+    let process = include_str!("../../../brain-platform/src/process.rs");
+    assert!(process.contains("creation_flags(command, 0x0800_0000)"));
 }

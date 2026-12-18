@@ -1,3 +1,5 @@
+#[cfg(all(target_os = "linux", feature = "gui"))]
+mod gui;
 mod ipc;
 
 use std::cell::RefCell;

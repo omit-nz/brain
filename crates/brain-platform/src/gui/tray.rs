@@ -13,6 +13,8 @@ use tray_icon::{Icon, TrayIconBuilder};
 use super::{App, Entry, Step};
 
 const TICK: Duration = Duration::from_millis(100);
+#[cfg(target_os = "linux")]
+const PROBE: Duration = Duration::from_secs(3);
 
 type Actions = HashMap<MenuId, Vec<String>>;
 
@@ -109,7 +111,10 @@ fn ring() -> io::Result<Icon> {
 pub fn host_present() -> bool {
     #[cfg(target_os = "linux")]
     {
-        watcher_owned().unwrap_or(false)
+        // A bus that does not answer is no host: nobody may be seeing the icon.
+        let (say, said) = std::sync::mpsc::channel();
+        std::thread::spawn(move || say.send(watcher_owned().unwrap_or(false)));
+        said.recv_timeout(PROBE).unwrap_or(false)
     }
     #[cfg(not(target_os = "linux"))]
     {
