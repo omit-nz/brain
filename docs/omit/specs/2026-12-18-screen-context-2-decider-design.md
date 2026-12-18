@@ -4,9 +4,9 @@ Status: designed, not built. 18 December 2026. Builds on part 1 (`2026-12-18-scr
 
 ## Open questions
 
-The maintainer's calls, recommendation first; the spec is written as if each is taken.
+The maintainer's calls, recommendation first; the spec is written as if each is taken. Each answer from the walk of 18 December is recorded on its question.
 
-1. **Kept entries reach the person's AI sessions, and this amends two walls.** The menu bar spec's Done 3 and the hours spec's "no MCP tool reads the screen store" hold for segments and window text, and are amended for entries only: `search_my_brain` returns an entry (a scrubbed title, one line, a time, a client) to the session, under the client rules notes follow. Alternative: entries for the person only (in the tray), no session sees them, and both walls stand unamended.
+1. **Kept entries reach the person's AI sessions, and this amends two walls.** The menu bar spec's Done 3 and the hours spec's "no MCP tool reads the screen store" hold for segments and window text, and are amended for entries only: `search_my_brain` returns an entry (a scrubbed title, one line, a time, a client) to the session, under the client rules notes follow. Alternative: entries for the person only (in the tray), no session sees them, and both walls stand unamended. **Walked 18 Dec: taken, through brain's model filter.** The `<seen>` block and the `screen` tool answer only a caller whose seat is commercial or owner tier; a consumer or unknown caller gets no entry and no line saying entries exist. No command prints an entry's title or line (`brain screen kept` prints counts), so an agent shell of a consumer seat reaches none; the filter's own same-user limit (`docs/limits.md`) applies.
 2. **Entries live in the encrypted screen store, not the notes folder.** A notes folder is often synced by a service that holds it in plain text. Alternative: a note per entry in a folder brain owns inside the notes folder.
 3. **The model decides what is kept, never what is read.** Part 1's fixed rules decide what is never read. The model may drop more than they do, never less, and never edits or deletes a note. A wrong entry is one delete.
 4. **The local model replaces the hours spec's hosted stage.** Hours' undecided 5-minute blocks take the client the model placed the stretch covering most of the block on. The hosted call path is never built, and its separate yes goes: nothing about hours leaves the device.
@@ -84,7 +84,7 @@ Their words and vectors (brain's embedder) are indexed inside the screen store, 
 ### 4. Seeing, deleting, labels
 
 - A `screen` agent tool lists a day's or a client's entries, forgets one or a span, adds a tag, and takes "keep more like this" or "never keep these" as a label. It never returns segments.
-- The tray shows "Kept today: N" and "Kept privately"; its deletes remove entries in their span; `brain screen kept` (never held entries) and `forget` for power users.
+- The tray shows "Kept today: N" and "Kept privately"; its deletes remove entries in their span; `brain screen kept` (counts only, walked 18 Dec) and `forget` for power users.
 - Segments and decision rows expire at 90 days; entries stay until deleted.
 
 ### 5. Proofs
