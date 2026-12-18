@@ -4,7 +4,8 @@ use brain_seal::{
     seal_back_link, seal_file, seal_payload, unpad,
 };
 use sha2::{Digest, Sha256};
-use zeroize::ZeroizeOnDrop;
+
+use crate::support::{array, hex, vector};
 
 const HEADER: &[u8] = b"an entry header";
 
@@ -227,22 +228,6 @@ fn a_back_link_that_holds_no_key_is_refused() {
     }
 }
 
-/// The values written in DESIGN.md, one `name = hex` to a line.
-fn vector(name: &str) -> Vec<u8> {
-    let hex = include_str!("../../DESIGN.md")
-        .lines()
-        .find_map(|line| line.strip_prefix(name)?.trim_start().strip_prefix("= "))
-        .unwrap_or_else(|| panic!("DESIGN.md names no {name}"));
-    (0..hex.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
-        .collect()
-}
-
-fn array<const N: usize>(name: &str) -> [u8; N] {
-    vector(name).try_into().unwrap()
-}
-
 /// `sealed` is the bytes DESIGN.md writes: their length, their first bytes, their tag and the
 /// SHA-256 of them all.
 fn is_as_written(name: &str, sealed: &[u8]) {
@@ -311,21 +296,6 @@ fn the_primitives_match_published_vectors() {
          21f9664c97637da9768812f615c68b13b52ec0875924c1c7987947deafd8780a\
          cf49"
     );
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-#[test]
-fn keys_zero_on_drop() {
-    fn zeroed<T: ZeroizeOnDrop>() {}
-    zeroed::<EpochKey>();
-}
-
-#[test]
-fn secrets_do_not_print() {
-    assert_eq!(format!("{:?}", key(171)), "EpochKey(..)");
 }
 
 #[test]
