@@ -2258,7 +2258,6 @@ mod tests {
 
     use super::*;
 
-    /// Linux can only be made to say this by replacing a running binary, so the name is built here.
     #[test]
     fn a_list_of_notes_and_its_count_stay_inside_the_reply() {
         for long in 200..=420 {
@@ -2276,6 +2275,7 @@ mod tests {
         }
     }
 
+    /// Linux can only be made to say this by replacing a running binary, so the name is built here.
     #[test]
     fn a_replaced_binary_is_named_by_its_path() {
         let gone = PathBuf::from("/usr/local/bin/brain (deleted)");
