@@ -1,6 +1,6 @@
 //! The one byte encoding. Integers are big endian, a fixed array is its bytes, a list, a byte
-//! string and a string are a u32 count and then the items, an option is 0 or 1 and then the value,
-//! and an enum is its tag and then its fields. A struct is its fields in declaration order.
+//! string and a string are a u32 count and then the items, and an enum is its tag and then its
+//! fields. A struct is its fields in declaration order.
 
 use crate::Refused;
 

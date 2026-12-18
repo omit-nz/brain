@@ -197,3 +197,48 @@ fn a_right_has_one_encoding() {
     }
     assert_eq!(Right::from_bytes(&[5]), Err(Refused::Malformed));
 }
+
+#[test]
+fn a_signature_made_without_a_key_is_refused() {
+    // The identity point as author, and as the signature's point with a zero scalar, holds for any
+    // message unless verification is strict.
+    let mut identity = [0; 32];
+    identity[0] = 1;
+    let mut signature = [0; 64];
+    signature[0] = 1;
+    let forged = Entry {
+        author: identity,
+        signature,
+        ..entry()
+    };
+    assert_eq!(forged.verify(), Err(Refused::BadSignature));
+}
+
+#[test]
+fn a_head_and_a_string_have_one_encoding() {
+    let head = Head {
+        seq: 1,
+        hash: [0xaa; 32],
+    };
+    let bytes = [&[0, 0, 0, 0, 0, 0, 0, 1][..], &[0xaa; 32]].concat();
+    assert_eq!(head.to_bytes(), bytes);
+    assert_eq!(Head::from_bytes(&bytes), Ok(head));
+
+    let text = String::from("\u{e9}");
+    assert_eq!(text.to_bytes(), [0, 0, 0, 2, 0xc3, 0xa9]);
+    assert_eq!(String::from_bytes(&[0, 0, 0, 2, 0xc3, 0xa9]), Ok(text));
+    assert_eq!(
+        String::from_bytes(&[0, 0, 0, 1, 0xff]),
+        Err(Refused::Malformed)
+    );
+}
+
+#[test]
+fn a_hostile_count_reserves_no_memory() {
+    // Reserving for four billion of these would abort the process.
+    let count = [0xff; 4];
+    assert_eq!(
+        Vec::<[u8; 65536]>::from_bytes(&count),
+        Err(Refused::Malformed)
+    );
+}
