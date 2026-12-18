@@ -768,9 +768,76 @@ fn confined_isolates_external_binaries() {
     let main = fs::read_to_string(root().join("crates/brain/tests/it/main.rs")).unwrap();
     let confined = main.split("fn confined").nth(1).expect("fn confined");
     let body = confined.split("\n}\n").next().unwrap();
-    for var in ["BRAIN_LAUNCHCTL", "BRAIN_OPEN", "BRAIN_AGY"] {
+    for var in [
+        "BRAIN_LAUNCHCTL",
+        "BRAIN_SCHTASKS",
+        "BRAIN_SYSTEMCTL",
+        "BRAIN_OPEN",
+        "BRAIN_AGY",
+    ] {
         assert!(body.contains(&format!("\"{var}\"")), "{var}");
     }
+}
+
+/// The stubs a release build has always read.
+const RELEASE_STUBS: [&str; 3] = ["BRAIN_LAUNCHCTL", "BRAIN_OPEN", "BRAIN_AGY"];
+
+/// The stubs `confined` sets: every `BRAIN_` variable it names but `BRAIN_HOME`.
+fn stub_names(main: &str) -> Vec<String> {
+    let confined = main.split("fn confined").nth(1).expect("fn confined");
+    let body = confined.split("\n}\n").next().unwrap();
+    body.split(".env(\"")
+        .skip(1)
+        .filter_map(|rest| rest.split_once('"').map(|(name, _)| name.to_string()))
+        .filter(|name| name.starts_with("BRAIN_") && name != "BRAIN_HOME")
+        .collect()
+}
+
+/// The places a stub in `names` is read with no `debug_assertions` in the three lines above.
+fn release_reads(sources: &[(PathBuf, String)], names: &[String]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, text) in sources {
+        let lines: Vec<&str> = text.lines().collect();
+        for (i, line) in lines.iter().enumerate() {
+            for name in names {
+                let quoted = format!("\"{name}\"");
+                if RELEASE_STUBS.contains(&name.as_str()) || !line.contains(&quoted) {
+                    continue;
+                }
+                let guarded = lines[i.saturating_sub(3)..=i]
+                    .iter()
+                    .any(|l| l.contains("debug_assertions"));
+                if !guarded {
+                    found.push(format!("{}:{}: {name}", path.display(), i + 1));
+                }
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn new_tool_stubs_are_debug_only() {
+    let main = fs::read_to_string(root().join("crates/brain/tests/it/main.rs")).unwrap();
+    let names = stub_names(&main);
+    assert!(names.iter().any(|n| n == "BRAIN_SCHTASKS"), "{names:?}");
+    let mut files = Vec::new();
+    for krate in fs::read_dir(root().join("crates")).unwrap() {
+        let src = krate.unwrap().path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    assert!(!files.is_empty());
+    assert_eq!(release_reads(&files, &names), Vec::<String>::new());
+    let planted = [(
+        PathBuf::from("crates/x/src/a.rs"),
+        "fn tool() {\n    std::env::var_os(\"BRAIN_SCHTASKS\");\n}\n".to_string(),
+    )];
+    assert_eq!(
+        release_reads(&planted, &names),
+        ["crates/x/src/a.rs:2: BRAIN_SCHTASKS"]
+    );
 }
 
 /// The pages under `root` beyond the crates' sources: every Markdown file under `docs` at any

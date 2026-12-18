@@ -1,0 +1,93 @@
+//! `systemd --user` units. Their output goes to the person's journal.
+
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+
+use super::{Item, Service};
+use crate::fs::remove;
+
+/// What precedes `BRAIN_HOME` in a unit.
+pub(super) const HOME_LINE: &str = "Environment=\"BRAIN_HOME=";
+
+/// A value inside double quotes: `%` starts a specifier and `\` an escape.
+pub(super) fn quoted(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%")
+}
+
+fn name(item: Item) -> &'static str {
+    match item {
+        Item::Daemon => "brain.service",
+        Item::Tray => "brain-tray.service",
+    }
+}
+
+pub(super) fn rel(item: Item) -> PathBuf {
+    Path::new("systemd/user").join(name(item))
+}
+
+/// The unit: starts at login, the tray with the graphical session, and again after a crash.
+/// Refuses a path a unit file cannot hold.
+pub fn unit(item: Item, exe: &Path, brain_home: Option<&Path>) -> io::Result<String> {
+    let held = |path: &Path| match path.to_str() {
+        Some(p) if !p.contains(char::is_control) => Ok(quoted(p)),
+        _ => Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("a systemd unit cannot name {}", path.display()),
+        )),
+    };
+    // `$` stays as it is: systemd expands no variable in the program's path.
+    let exe = held(exe)?;
+    let env = match brain_home {
+        Some(h) => format!("{HOME_LINE}{}\"\n", held(h)?),
+        None => String::new(),
+    };
+    let (about, args, part_of, wanted_by) = match item {
+        Item::Daemon => ("brain's daemon", " daemon", "", "default.target"),
+        Item::Tray => (
+            "brain's screen indicator",
+            "",
+            "PartOf=graphical-session.target\nAfter=graphical-session.target\n",
+            "graphical-session.target",
+        ),
+    };
+    Ok(format!(
+        "[Unit]\nDescription={about}\n{part_of}\n[Service]\nExecStart=\"{exe}\"{args}\n{env}Restart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy={wanted_by}\n"
+    ))
+}
+
+/// Refuses, before anything is written, where there is no user bus to load a unit through.
+pub(super) fn user_bus(service: &Service) -> io::Result<()> {
+    service.run(&["--user", "show-environment"]).map_err(|e| {
+        io::Error::other(format!(
+            "there is no systemd user session to run brain in, so it was not started: {e}"
+        ))
+    })
+}
+
+pub(super) fn load(service: &Service, item: Item) -> io::Result<()> {
+    service.run(&["--user", "daemon-reload"])?;
+    service.run(&["--user", "enable", "--now", name(item)])?;
+    // `enable --now` leaves one already running as it was.
+    service.run(&["--user", "restart", name(item)])
+}
+
+pub(super) fn unload(service: &Service, item: Item) -> io::Result<()> {
+    service.run(&["--user", "disable", "--now", name(item)])?;
+    remove(&service.file(item))?;
+    service.run(&["--user", "daemon-reload"])
+}
+
+pub(super) fn restart(service: &Service, item: Item) -> io::Result<bool> {
+    if service
+        .run(&["--user", "is-active", "--quiet", name(item)])
+        .is_err()
+    {
+        return Ok(false);
+    }
+    service.run(&["--user", "daemon-reload"])?;
+    service.run(&["--user", "restart", name(item)])?;
+    Ok(true)
+}

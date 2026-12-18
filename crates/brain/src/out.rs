@@ -34,12 +34,8 @@ pub fn writer_at_work(dirs: &Dirs) -> bool {
 
 /// What a person at a terminal is told to do when no writer is making the record.
 pub fn make_the_record() -> String {
-    let how = if brain_platform::service::SUPPORTED {
-        "start brain with `brain start`, or run `brain index`"
-    } else {
-        "run `brain index`"
-    };
-    format!("brain needs to update its record of your notes: {how}")
+    "brain needs to update its record of your notes: start brain with `brain start`, or run `brain index`"
+        .into()
 }
 
 /// `text` with every escape sequence and every C0 and C1 control character removed, except

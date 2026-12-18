@@ -388,7 +388,14 @@ fn an_update_installs_what_check_names() {
     fs::write(current.join(update::exe_name()), "binary old").unwrap();
     let named = update::check(source(), "0.2.8").unwrap().unwrap();
     assert_eq!(named, "0.2.10");
-    let done = update::newer(source, &trusting(&[public(&key(1))]), &current, "0.2.8").unwrap();
+    let done = update::newer(
+        source,
+        &trusting(&[public(&key(1))]),
+        &current,
+        "0.2.8",
+        || (),
+    )
+    .unwrap();
     assert_eq!(done, Some(named));
     assert_eq!(installed(root.path()).0, "binary 0.2.10");
 }
@@ -990,6 +997,7 @@ fn an_update_without_a_key_lists_no_releases() {
         &trusting(&[]),
         &dir.path().join("brain-current"),
         "0.1.0",
+        || (),
     )
     .unwrap_err();
     assert!(format!("{err:#}").contains("no release key"), "{err:#}");

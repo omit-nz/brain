@@ -13,7 +13,7 @@ use brain_note::{Kind, Vault};
 use brain_platform::clock::{Clock, FixedClock, SystemClock};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::Lock;
-use brain_platform::service::{self, Launchctl};
+use brain_platform::service::{self, Item};
 use brain_report::{Door, Event};
 use clap::builder::NonEmptyStringValueParser;
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
@@ -34,6 +34,7 @@ use crate::hours_bridge;
 use crate::hours_cmd;
 use crate::import::{self, Archive, Blocklist, Ledger, Left, VaultId, Written};
 use crate::inbox::{self, Dest};
+use crate::login;
 use crate::mcp;
 use crate::meetings;
 use crate::memory_trim;
@@ -85,6 +86,10 @@ enum Command {
         /// Read releases from this folder instead of GitHub (for tests).
         #[arg(long, hide = true)]
         from_dir: Option<PathBuf>,
+        /// The `BRAIN_HOME` to run under, for a Windows task, which carries no environment.
+        /// `main` reads it before anything looks for brain's folders.
+        #[arg(long, hide = true)]
+        brain_home: Option<PathBuf>,
     },
     /// Search your notes.
     Search {
@@ -739,7 +744,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Init { me, vault } => init(dirs, me, vault),
         Command::Index => reindex(dirs, &*clock),
         Command::Hook { .. } => anyhow::bail!("`brain hook` takes no option before it"),
-        Command::Daemon { from_dir } => daemon::run(dirs, clock.into(), from_dir.as_deref()),
+        Command::Daemon { from_dir, .. } => daemon::run(dirs, clock.into(), from_dir.as_deref()),
         Command::Search { text, s } => search(dirs, &*clock, &text.join(" "), s, asking),
         Command::Gaps { json } => list_gaps(dirs, &*clock, json),
         Command::Calls { last, json } => list_calls(dirs, last, json),
@@ -899,11 +904,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             None => update(dirs, check, update::GitHub),
         },
         Command::Start => {
-            println!("{}", terminal(&started(&start(dirs)?)));
+            println!("{}", terminal(&login::started(&login::start(dirs)?)));
             Ok(())
         }
         Command::Stop => {
-            launchctl()?.stop()?;
+            login::stop()?;
             println!("brain's daemon is stopped and will not start at login");
             Ok(())
         }
@@ -1010,43 +1015,6 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
     Ok(())
 }
 
-/// The installed brain starts its own daemon; a build run from anywhere else leaves it to the
-/// person, so a dev build never registers a launch agent.
-pub(crate) fn start_daemon(dirs: &Dirs) {
-    if service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin)) {
-        match start(dirs) {
-            Ok(log) => println!("{}", terminal(&started(&log))),
-            Err(e) => eprintln!(
-                "{}",
-                terminal(&format!("brain's daemon did not start: {e:#}"))
-            ),
-        }
-    } else {
-        println!("To keep the index up to date as notes change, run `brain daemon` in a terminal.");
-    }
-}
-
-/// After a change to a brain that already had a config: restarts a daemon that is loaded and
-/// starts none, so one the person stopped stays stopped. Says whether it restarted one.
-pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
-    if !(service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin))) {
-        start_daemon(dirs);
-        return false;
-    }
-    let restarted = launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?));
-    match &restarted {
-        Ok(true) => println!("brain's daemon restarted."),
-        Ok(false) => println!(
-            "brain's daemon is not running; `brain start` starts it, now and at every login."
-        ),
-        Err(e) => eprintln!(
-            "{}",
-            terminal(&format!("brain's daemon did not restart: {e:#}"))
-        ),
-    }
-    restarted.unwrap_or(false)
-}
-
 fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
     let me = me.trim().to_string();
     room::check_name(&me)?;
@@ -1083,9 +1051,9 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
     );
     // A brain that already had a config may have a daemon the person stopped.
     if first {
-        start_daemon(dirs);
+        login::start_daemon(dirs);
     } else {
-        restart_daemon(dirs);
+        login::restart_daemon(dirs);
     }
     Ok(())
 }
@@ -1829,51 +1797,6 @@ fn show(dirs: &Dirs, target: &str, asking: Option<&str>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `launchctl` as `BRAIN_LAUNCHCTL` names it, so a test can hand brain a stub.
-fn launchctl() -> anyhow::Result<Launchctl> {
-    Ok(Launchctl {
-        program: std::env::var_os("BRAIN_LAUNCHCTL")
-            .map_or_else(|| PathBuf::from("/bin/launchctl"), PathBuf::from),
-        home: std::env::home_dir().context("no home folder for the launch agent")?,
-        brain_home: std::env::var_os("BRAIN_HOME").map(PathBuf::from),
-    })
-}
-
-/// Loads the daemon as a launchd agent, once everything it needs is in place, so launchd is never
-/// handed a daemon that exits at once and restarts every ten seconds. Returns its log and prints
-/// nothing, for the caller to say: the MCP server's standard output is its protocol.
-pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
-    anyhow::ensure!(
-        service::SUPPORTED,
-        "brain start runs the daemon as a launchd agent, which is macOS only in this release; run `brain daemon` in a terminal instead"
-    );
-    let exe = update::install_dir(&dirs.bin).join(update::exe_name());
-    anyhow::ensure!(
-        exe.is_file(),
-        "no install at {}; {} first",
-        exe.display(),
-        service::HOW_TO_INSTALL
-    );
-    let config = Config::load(dirs)?;
-    // The daemon's first step, taken here so a failure is said now; a writer already running
-    // has taken it.
-    if let Some(_lock) = Lock::try_acquire(&writer_lock(dirs))? {
-        daemon::writer_index(dirs, &Vault::open(&config.vault)?, SystemClock.now())?;
-    }
-    let agent = launchctl()?;
-    let log = agent.home.join("Library/Logs/brain/daemon.log");
-    agent.start(&service::plist(&exe, &log, agent.brain_home.as_deref()))?;
-    offer::updating_started(&dirs.data);
-    Ok(log)
-}
-
-fn started(log: &Path) -> String {
-    format!(
-        "brain's daemon is running and starts at every login; its log is {}",
-        log.display()
-    )
-}
-
 /// Only the new release holds the new plugin files, so it is the one that writes them.
 fn refresh_with(new: &Path) -> anyhow::Result<()> {
     let status = std::process::Command::new(new)
@@ -1907,7 +1830,21 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
     );
     looking();
     let trust = update::release_trust();
-    let newer = update::newer(|| source.clone(), &trust, &current, version)?;
+    let mut ended = Vec::new();
+    let newer = update::newer(
+        || source.clone(),
+        &trust,
+        &current,
+        version,
+        || {
+            ended = login::end_for_update(&[Item::Tray, Item::Daemon]);
+        },
+    );
+    // A swap that did not happen leaves what was ended to be started again.
+    if !matches!(newer, Ok(Some(_))) {
+        login::restart_after_update(&ended);
+    }
+    let newer = newer?;
     let installed = newer.unwrap_or_else(|| version.to_string());
     if installed == version {
         println!("brain {version} is the newest release.");
@@ -1921,15 +1858,8 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
                 terminal(&format!("an editor plugin was not updated: {e:#}"))
             );
         }
-        // The new release is in place either way, so a daemon left as it was is only said.
-        match launchctl().and_then(|agent| Ok(agent.restart_if_loaded()?)) {
-            Ok(true) => println!("restarted the daemon"),
-            Ok(false) => {}
-            Err(e) => eprintln!(
-                "{}",
-                terminal(&format!("brain's daemon did not restart: {e:#}"))
-            ),
-        }
+        // The new release is in place either way, so an item left as it was is only said.
+        login::restart_after_update(&[Item::Daemon, Item::Tray]);
     }
     Ok(())
 }

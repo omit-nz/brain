@@ -19,6 +19,7 @@ mod hours_cmd;
 mod hours_lines;
 mod import;
 mod inbox;
+mod login;
 mod mcp;
 mod meetings;
 mod memory_trim;
@@ -56,6 +57,12 @@ fn main() -> ExitCode {
             return hook::main(args.collect());
         }
         Some(a) if a == "people" => return people::main(args.collect()),
+        Some(a) if a == "daemon" && args.next().is_some_and(|a| a == "--brain-home") => {
+            if let Some(home) = args.next() {
+                // SAFETY: no other thread is running yet.
+                unsafe { std::env::set_var("BRAIN_HOME", home) };
+            }
+        }
         _ => {}
     }
     let result = Dirs::resolve().and_then(|dirs| {

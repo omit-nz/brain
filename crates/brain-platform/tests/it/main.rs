@@ -37,7 +37,7 @@ fn create_new_never_replaces_a_file() {
     assert!(create_new(root.path(), Path::new("linked/n.md"), b"x", Privacy::Normal).is_err());
     assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
 }
-use brain_platform::service::plist;
+use brain_platform::service::{Item, plist};
 
 #[test]
 fn a_replace_refuses_a_file_changed_since_it_was_read() {
@@ -553,6 +553,7 @@ fn plist_value<'a>(plist: &'a str, key: &str) -> &'a str {
 #[test]
 fn the_plist_runs_the_daemon_and_restarts_it_on_a_crash() {
     let p = plist(
+        Item::Daemon,
         Path::new("/Users/r/brain-current/brain"),
         Path::new("/Users/r/Library/Logs/brain/daemon.log"),
         None,
@@ -587,7 +588,12 @@ fn the_plist_runs_the_daemon_and_restarts_it_on_a_crash() {
         );
     }
     assert!(!p.contains("EnvironmentVariables"));
-    let with_home = plist(Path::new("/b"), Path::new("/l"), Some(Path::new("/h")));
+    let with_home = plist(
+        Item::Daemon,
+        Path::new("/b"),
+        Path::new("/l"),
+        Some(Path::new("/h")),
+    );
     let flat = with_home.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         flat.contains(
@@ -616,6 +622,7 @@ fn the_plist_runs_the_daemon_and_restarts_it_on_a_crash() {
 #[test]
 fn a_path_with_xml_characters_is_escaped() {
     let p = plist(
+        Item::Daemon,
         Path::new("/Users/a&b/<x>/\"q\"/brain"),
         Path::new("/l"),
         Some(Path::new("/h&<")),
@@ -1107,4 +1114,70 @@ fn a_thread_gate_guard_cannot_cross_threads() {
     let (plain, guard) = (is_send!(u8), is_send!(brain_platform::fs::ThreadGate));
     assert!(plain, "the probe sees a Send type");
     assert!(!guard);
+}
+
+/// As systemd 252 reads it: `%` is doubled everywhere, and `$` is literal in the program's path,
+/// where a doubled one would stay doubled.
+#[test]
+fn a_unit_keeps_a_path_with_specifier_characters() {
+    let unit = brain_platform::service::unit(
+        Item::Daemon,
+        Path::new("/a $x %y/brain"),
+        Some(Path::new("/h $x %y")),
+    )
+    .unwrap();
+    assert!(
+        unit.contains("ExecStart=\"/a $x %%y/brain\" daemon\n"),
+        "{unit}"
+    );
+    assert!(
+        unit.contains("Environment=\"BRAIN_HOME=/h $x %%y\"\n"),
+        "{unit}"
+    );
+}
+
+#[test]
+fn a_task_keeps_a_path_with_special_characters() {
+    let task = brain_platform::service::task_xml(
+        Item::Daemon,
+        Path::new("C:\\a & b\\<x>\\brain.exe"),
+        "d\\u & v",
+        Some(Path::new("C:\\h &\\")),
+    );
+    assert!(
+        task.contains("\"C:\\a &amp; b\\&lt;x&gt;\\brain.exe\" daemon"),
+        "{task}"
+    );
+    // The trailing backslash is doubled, or it would escape the closing quote.
+    assert!(task.contains("--brain-home \"C:\\h &amp;\\\\\""), "{task}");
+    assert!(task.contains("<UserId>d\\u &amp; v</UserId>"), "{task}");
+}
+
+#[test]
+fn a_unit_escapes_backslash_and_quote_and_refuses_a_newline() {
+    let unit = |exe| brain_platform::service::unit(Item::Daemon, Path::new(exe), None);
+    let kept = unit("/a\\b\"c/brain").unwrap();
+    assert!(
+        kept.contains("ExecStart=\"/a\\\\b\\\"c/brain\" daemon\n"),
+        "{kept}"
+    );
+    assert_eq!(
+        unit("/a\nb/brain").unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+}
+
+/// A task carries no environment, so either item names the home it was registered for, which is
+/// also how a scratch brain knows its own tray task.
+#[test]
+fn each_task_names_its_brain_home() {
+    for item in [Item::Daemon, Item::Tray] {
+        let task = brain_platform::service::task_xml(
+            item,
+            Path::new("C:\\brain.exe"),
+            "u",
+            Some(Path::new("C:\\h")),
+        );
+        assert!(task.contains("--brain-home \"C:\\h\""), "{task}");
+    }
 }
