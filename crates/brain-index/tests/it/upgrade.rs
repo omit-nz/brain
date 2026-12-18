@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use brain_index::HashEmbedder;
 use brain_index::people::{Name, Scope, Verdict, acknowledge_loss, may_record};
@@ -2999,6 +2999,7 @@ fn a_forget_waits_out_another_checkpoint() {
             .unwrap();
         let mut reader = Some(reader);
         let mut held = None;
+        let started = Instant::now();
 
         let done = brain_index::scrub::in_every_target(f.data.path(), |conn| {
             let taken = conn.execute("DELETE FROM confirmed_words", [])?;
@@ -3006,6 +3007,12 @@ fn a_forget_waits_out_another_checkpoint() {
             Ok(taken)
         });
 
+        // Sooner than the busy timeout: it asked again, and stopped once the log was clear.
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{}",
+            path.display()
+        );
         held.unwrap().join().unwrap();
         let done = done.unwrap();
         assert_eq!(done.warnings, Vec::<String>::new(), "{}", path.display());
