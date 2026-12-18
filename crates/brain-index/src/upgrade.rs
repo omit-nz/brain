@@ -138,7 +138,10 @@ pub fn ready_with(
         drop(db::open(&at(files::BRAIN), migrations, Durability::Full)?);
     }
     made(data)?;
-    store::ensure_due_indexes(&store::Store::open(data)?.conn);
+    let store = store::Store::open(data)?;
+    store::ensure_due_indexes(&store.conn);
+    fold::tell_rebuilt(data, &store.conn)?;
+    drop(store);
     // Stage B: what the old caches held goes into `cache.db`, once.
     let kept = fold::cache(data, vault, now, extra_cache)?;
     up.iter_mut().for_each(|up| up.vectors_kept = kept);
@@ -207,10 +210,15 @@ fn restore_legacy(data: &Path, record: &fold::Legacy<'_>, now: Timestamp) -> any
     let path = data.join(record.file);
     let mark = files::lost(record.file);
     let marked = |said: &[u8]| write_atomic(data, Path::new(&mark), said, Privacy::Private);
-    // A set aside cut short can leave a file that reads, without its log: it is done again.
-    let cut = fs::metadata(data.join(&mark)).is_ok_and(|m| m.len() == 0);
-    if !cut && path.try_exists()? && fs::metadata(&path)?.len() > 0 && !fold::damaged(&path)? {
-        return Ok(());
+    if path.try_exists()? {
+        let found = fs::metadata(&path)?;
+        // A set aside cut short can leave a file that reads, without its log: it is done again.
+        // One written after the mark is not what was being set aside.
+        let cut = fs::metadata(data.join(&mark))
+            .is_ok_and(|m| m.len() == 0 && m.modified().ok() >= found.modified().ok());
+        if !cut && found.len() > 0 && !fold::damaged(data, &path)? {
+            return Ok(());
+        }
     }
     marked(b"")?;
     copies::move_aside_existing(data, record.file, now)?;
@@ -222,9 +230,12 @@ fn restore_legacy(data: &Path, record: &fold::Legacy<'_>, now: Timestamp) -> any
                 dir,
                 label: record.file,
             };
-            // A release's daily copy carries its indexes as they were.
+            // A release's daily copy carries its indexes as they were. Those the restore gets
+            // to are rebuilt.
             for copy in copies::list(&data.join(dir))? {
-                fold::damaged(&copy.path)?;
+                if !fold::damaged(data, &copy.path)? {
+                    break;
+                }
             }
             copies::restore(data, &spec, &[record.steps], |conn, copy_day| {
                 // Only the store shares anything.

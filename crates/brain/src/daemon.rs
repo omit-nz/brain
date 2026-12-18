@@ -57,6 +57,9 @@ const RETRY: Duration = Duration::from_secs(6);
 /// A start that failed is tried again this often. It may copy every record file first, so not as
 /// often as a pass.
 const START_RETRY: Duration = Duration::from_secs(60);
+/// A check for a release that failed, while no start goes through, is made again this often:
+/// there is nothing else the daemon can do, and one made before the network is up asks nobody.
+const CHECK_RETRY: Duration = Duration::from_secs(3600);
 /// How long the watcher holds an event, so what one save does in a burst (a temporary file, a
 /// rename) is one pass. It counts from the first event and never waits for quiet: a longer one
 /// only delays every save. What a pass catches halfway, the event of the next step puts right.
@@ -478,13 +481,17 @@ pub fn purge(dirs: &Dirs, ids: impl Iterator<Item = String>) -> bool {
 }
 
 /// Installs a newer signed release over the install this daemon runs from, through the same
-/// checks `brain update` makes, and returns its version. A failure leaves this version running; a
-/// brain run from anywhere but its install (a dev build) never replaces anything.
-fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Option<String> {
+/// checks `brain update` makes, and returns its version. A failure is said and leaves this version
+/// running; a brain run from anywhere but its install (a dev build) never replaces anything.
+fn update_self(
+    dirs: &Dirs,
+    clock: &dyn Clock,
+    from_dir: Option<&Path>,
+) -> Result<Option<String>, ()> {
     let current = update::install_dir(&dirs.bin);
     if !update::runs_from(&current) {
         eprintln!("update: this brain was not run from its install, so it never updates itself");
-        return None;
+        return Ok(None);
     }
     let version = env!("CARGO_PKG_VERSION");
     let installed = match from_dir {
@@ -499,13 +506,10 @@ fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Optio
             version,
         ),
     };
-    installed
-        .map_err(|e| {
-            eprintln!("{}", terminal(&format!("update failed: {e:#}")));
-            usage::count(&dirs.data, clock.today(), Event::ErrorUpdate, None);
-        })
-        .ok()
-        .flatten()
+    installed.map_err(|e| {
+        eprintln!("{}", terminal(&format!("update failed: {e:#}")));
+        usage::count(&dirs.data, clock.today(), Event::ErrorUpdate, None);
+    })
 }
 
 /// Runs the daemon until it installs a newer release, then runs that release in its place with
@@ -580,6 +584,8 @@ fn serve(
     let mut last_update: Option<Instant> = None;
     let mut start_said = None;
     let start_retry = test_ms("BRAIN_TEST_START_RETRY_MS").unwrap_or(START_RETRY);
+    let check_retry = test_ms("BRAIN_TEST_CHECK_RETRY_MS").unwrap_or(CHECK_RETRY);
+    let mut next_check = Instant::now();
     // The writer's start upgrades the record. One that fails is tried again rather than exited on:
     // only macOS restarts the daemon, and only a running one takes the release that mends it.
     let (vault, mut idx) = loop {
@@ -602,11 +608,17 @@ fn serve(
             eprintln!("{}", terminal(&said));
         }
         start_said = Some(said);
-        if last_update.is_none_or(|t: Instant| t.elapsed() >= UPDATE_EVERY) {
-            last_update = Some(Instant::now());
-            if let Some(v) = update_self(dirs, &**clock, from_dir) {
-                return Ok(Some(v));
-            }
+        if Instant::now() >= next_check {
+            let wait = match update_self(dirs, &**clock, from_dir) {
+                Ok(Some(v)) => return Ok(Some(v)),
+                // One that answered is the day's, for the loop below too.
+                Ok(None) => {
+                    last_update = Some(Instant::now());
+                    UPDATE_EVERY
+                }
+                Err(()) => check_retry,
+            };
+            next_check = Instant::now() + wait;
         }
         std::thread::sleep(start_retry);
     };
@@ -851,7 +863,7 @@ fn serve(
                 && last_update.is_none_or(|t: Instant| t.elapsed() >= UPDATE_EVERY)
             {
                 last_update = Some(Instant::now());
-                if let Some(v) = update_self(dirs, &**clock, from_dir) {
+                if let Ok(Some(v)) = update_self(dirs, &**clock, from_dir) {
                     return Ok(Some(v));
                 }
             }
