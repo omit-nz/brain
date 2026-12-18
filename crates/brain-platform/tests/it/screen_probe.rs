@@ -114,6 +114,8 @@ fn the_catalogue_turns_every_sensitive_kind_off() {
         (Mail, "www.icloud.com", "mail"),
         (PersonalChat, "web.whatsapp.com", ""),
         (PersonalChat, "www.facebook.com", "messages/t/1"),
+        (Mail, "www.icloud.com", "\\mail"),
+        (PersonalChat, "www.facebook.com", "\\messages\\t"),
     ];
     for (kind, host, path) in sites {
         assert_eq!(site_kind(host, path), Some(kind), "{host}/{path}");

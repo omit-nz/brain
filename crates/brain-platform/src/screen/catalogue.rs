@@ -178,7 +178,7 @@ const APPS: &[App] = &[
         &["HxOutlook.exe"], &["org.gnome.Geary", "org.gnome.Evolution", "org.kde.kmail2"]),
     app(Mail, &["com.microsoft.Outlook"], &["OUTLOOK.EXE", "olk.exe"], &[]),
     app(Mail, &["org.mozilla.thunderbird"], &["thunderbird.exe"],
-        &["thunderbird", "org.mozilla.thunderbird", "org.mozilla.Thunderbird"]),
+        &["thunderbird", "org.mozilla.thunderbird"]),
 
     app(Password,
         &["com.1password.1password", "com.agilebits.onepassword", "com.agilebits.onepassword7",
@@ -277,7 +277,9 @@ const SITES: &[(AppKind, &[&str])] = &[
 /// The kind of a sensitive site, or `None`. `path` is as [`split_web_url`] gives it, with or
 /// without its leading `/`.
 pub fn site_kind(host: &str, path: &str) -> Option<AppKind> {
-    let path = path.trim_start_matches('/').to_ascii_lowercase();
+    // A browser reads `\` as `/`, as `split_web_url` does.
+    let path = path.replace('\\', "/").to_ascii_lowercase();
+    let path = path.trim_start_matches('/');
     SITES
         .iter()
         .find(|(_, entries)| {
