@@ -1363,3 +1363,21 @@ fn status_tells_a_caller_below_no_share_of_a_floored_vault() {
     let mine = owner(&h, &["status"]);
     assert!(mine.contains("the whole notes folder"), "{mine}");
 }
+
+#[test]
+fn shared_only_search_tells_a_caller_below_no_share_of_a_floored_vault() {
+    let args = ["search", "--shared-only", "--json", "monthly"];
+    for (share, whole) in [("retainers", false), ("", true)] {
+        let h = firm();
+        let mut m = unplaced(&h);
+        let ask = |m: &mut Mcp| m.text("search_company", json!({"query": "monthly"}));
+        let never = (shell(&h, &args), ask(&mut m));
+        h.share(Some(share));
+        if whole {
+            set_whole(&h);
+        }
+        assert_eq!((shell(&h, &args), ask(&mut m)), never, "{share:?}");
+        let mine = owner(&h, &args);
+        assert!(!mine.contains("no folder is shared"), "{mine}");
+    }
+}
