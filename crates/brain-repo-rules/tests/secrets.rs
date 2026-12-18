@@ -22,15 +22,67 @@ fn release_reads(source: &str) -> Vec<usize> {
         .collect()
 }
 
+/// Each of `sources` that reads the switch in a release build, as `path:line`. A source is its path
+/// from the repo root and its text.
+fn release_reads_in(sources: &[(String, String)]) -> Vec<String> {
+    sources
+        .iter()
+        .flat_map(|(path, text)| {
+            release_reads(text)
+                .into_iter()
+                .map(move |line| format!("{path}:{line}"))
+        })
+        .collect()
+}
+
+/// Every Rust file under `dir`, with its path from `root` written with `/`.
+fn sources_under(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            sources_under(root, &path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            let from_root = path.strip_prefix(root).unwrap();
+            let parts: Vec<_> = from_root.iter().map(|p| p.to_string_lossy()).collect();
+            out.push((parts.join("/"), fs::read_to_string(&path).unwrap()));
+        }
+    }
+}
+
+/// The production sources of every crate.
+fn repo_sources() -> Vec<(String, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut out = Vec::new();
+    for entry in fs::read_dir(root.join("crates")).unwrap() {
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            sources_under(&root, &src, &mut out);
+        }
+    }
+    out
+}
+
+#[test]
+fn a_release_read_of_the_switch_in_another_file_is_found() {
+    let gated = "#[cfg(debug_assertions)]\nfn asked() {\n    var(\"BRAIN_TEST_SECRETS\");\n}\n";
+    let stray = "fn elsewhere() {\n    var(\"BRAIN_TEST_SECRETS\");\n}\n";
+    let sources = [
+        (SECRET_RS.to_string(), gated.to_string()),
+        ("crates/brain/src/x.rs".to_string(), stray.to_string()),
+    ];
+    assert_eq!(release_reads_in(&sources), ["crates/brain/src/x.rs:2"]);
+}
+
 #[test]
 fn the_secret_test_switch_is_read_in_debug_builds_only() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let source = fs::read_to_string(root.join(SECRET_RS)).unwrap();
+    let sources = repo_sources();
     assert!(
-        source.contains(SWITCH),
-        "the switch moved: scan its new file"
+        sources
+            .iter()
+            .any(|(path, text)| path == SECRET_RS && text.contains(SWITCH)),
+        "the switch moved: name its new file"
     );
-    assert_eq!(release_reads(&source), Vec::<usize>::new());
+    assert_eq!(release_reads_in(&sources), Vec::<String>::new());
 }
 
 #[test]
