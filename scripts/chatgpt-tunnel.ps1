@@ -26,13 +26,27 @@ function Get-McpCommand($Brain) {
     ([regex]::Replace($Brain, '[\\\s'']', '\$0')) + ' mcp --door other'
 }
 
-# A new list of one rule, so nothing anyone else was granted stays.
+# A new list of one rule, so nothing anyone else was granted stays. A folder hands the rule to
+# what is made in it.
 function Lock-File($File) {
     $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
-    $acl = New-Object Security.AccessControl.FileSecurity
+    $folder = Test-Path -LiteralPath $File -PathType Container
+    $acl = if ($folder) { New-Object Security.AccessControl.DirectorySecurity } else { New-Object Security.AccessControl.FileSecurity }
+    $inherit = if ($folder) { 'ContainerInherit, ObjectInherit' } else { 'None' }
     $acl.SetAccessRuleProtection($true, $false)
-    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($me, 'FullControl', 'Allow')))
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($me, 'FullControl', $inherit, 'None', 'Allow')))
     Set-Acl -LiteralPath $File -AclObject $acl
+}
+
+# The status page goes on a Unix socket in a folder only this user can open, since any user of
+# the computer can reach a port. A closed window leaves the socket file, which has to go first.
+function Get-StatusSocket {
+    $folder = Join-Path $env:USERPROFILE '.openai-tunnel'
+    [IO.Directory]::CreateDirectory($folder) | Out-Null
+    Lock-File $folder
+    $socket = Join-Path $folder 'health.sock'
+    [IO.File]::Delete($socket)
+    $socket
 }
 
 # A saved key is read before it is used, since a key saved by hand may be a stray paste or in
@@ -71,9 +85,10 @@ function Start-Tunnel($Id, $Client) {
     }
     $file = Join-Path $env:USERPROFILE '.openai-tunnel-key'
     Save-Key $file
+    $socket = Get-StatusSocket
     Write-Host 'Starting the tunnel. Leave this window open; closing it stops the tunnel.'
     & $Client run --control-plane.tunnel-id $Id --control-plane.api-key "file:$file" `
-        --mcp.command (Get-McpCommand $brain) --health.listen-addr 127.0.0.1:0
+        --mcp.command (Get-McpCommand $brain) --health.unix-socket $socket
     if ($LASTEXITCODE -ne 0) { throw "tunnel-client stopped with exit code $LASTEXITCODE" }
 }
 

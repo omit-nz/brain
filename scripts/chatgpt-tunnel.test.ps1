@@ -60,8 +60,13 @@ try {
     Check 'a refused key leaves no file' (-not (Test-Path $file))
 
     $script:typed = "$key "
+    $socket = "$box\.openai-tunnel\health.sock"
+    New-Item -ItemType Directory -Path "$box\.openai-tunnel" | Out-Null
+    Set-Content -LiteralPath $socket -Value 'left by a closed window'
+    & icacls.exe "$box\.openai-tunnel" /grant '*S-1-1-0:(OI)(CI)R' | Out-Null
     $err = Run $id
     Check 'the setup runs' ($null -eq $err)
+    Check 'a socket left behind is removed' (-not (Test-Path -LiteralPath $socket))
     Check 'the file holds the key and nothing else' ([IO.File]::ReadAllText($file) -ceq $key)
     $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     function Mine { $r = @((Get-Acl $file).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])); ($r.Count -eq 1) -and ($r[0].IdentityReference.Value -eq $me) }
@@ -72,6 +77,10 @@ try {
     Check 'the key is never printed' (-not $said.Contains($key))
     Check 'the client is given the key file' ($argv.Contains("file:$file"))
     Check 'the client is given the tunnel id' ($argv.Contains($id))
+    Check 'the status page is on the socket' ($argv.Contains('--health.unix-socket') -and $argv.Contains($socket))
+    Check 'the status page is on no port' (-not $argv.Contains('listen-addr'))
+    $rules = @((Get-Acl "$box\.openai-tunnel").GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+    Check 'only this user can open the socket folder' (($rules.Count -eq 1) -and ($rules[0].IdentityReference.Value -eq $me))
     Check "brain's path keeps its backslashes, spaces and apostrophe" ($argv.Contains('\\O\''Brien\ box\\brain.exe mcp --door other'))
 
     # Someone else was granted the saved file.

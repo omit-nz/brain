@@ -42,7 +42,7 @@ ChatGPT runs on OpenAI's servers, so it reaches brain through OpenAI's [Secure M
    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/omit-nz/brain/main/scripts/chatgpt-tunnel.ps1))) tunnel_...
    ```
 
-   Run the same line to start it again; it uses the saved key. On Windows the status page is on a port picked at each start, which other users of the same computer can still find. The script has been tested against a stand-in for `tunnel-client`, not against OpenAI's.
+   Run the same line to start it again; it uses the saved key. On Windows the status page is on no network port: it is a Unix socket in `.openai-tunnel` in your user folder, which the script locks to you, so it has no page to open in a browser. The script's tests use a stand-in for `tunnel-client`, and no tunnel to OpenAI has been made with it.
 
    On macOS and Linux, do it by hand. Run this first, then copy the key, paste it and press return; nothing shows as you paste:
 
