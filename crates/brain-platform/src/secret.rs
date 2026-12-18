@@ -3,7 +3,6 @@
 //! to a file: with no store, `store` and `load` refuse.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
 use std::fmt::Write;
 use std::io;
 use std::path::PathBuf;
@@ -132,24 +131,28 @@ enum Backing<S> {
     System(S),
 }
 
-/// A debug build with `BRAIN_TEST_SECRETS=1` keeps owner-only files, so a test never reaches the
-/// person's own store. Every other build has the system's store or nothing.
-fn backing<S>(
-    debug: bool,
-    asked: Option<&OsStr>,
-    system: impl FnOnce() -> io::Result<S>,
-) -> io::Result<Backing<S>> {
-    if debug && asked.is_some_and(|v| v == "1") {
+/// Whether a test asked for owner-only files, so that it never reaches the person's own store. A
+/// release build holds no code that reads the switch.
+#[cfg(debug_assertions)]
+fn asked() -> bool {
+    std::env::var_os("BRAIN_TEST_SECRETS").is_some_and(|v| v == "1")
+}
+
+#[cfg(not(debug_assertions))]
+fn asked() -> bool {
+    false
+}
+
+/// The files a test asked for, else the system's store or nothing.
+fn backing<S>(files: bool, system: impl FnOnce() -> io::Result<S>) -> io::Result<Backing<S>> {
+    if files {
         return Ok(Backing::Files);
     }
     system().map(Backing::System)
 }
 
 fn place() -> io::Result<Backing<Arc<CredentialStore>>> {
-    let asked = cfg!(debug_assertions)
-        .then(|| std::env::var_os("BRAIN_TEST_SECRETS"))
-        .flatten();
-    backing(cfg!(debug_assertions), asked.as_deref(), system)
+    backing(asked(), system)
 }
 
 /// The data protection keychain, which never syncs to iCloud here.
@@ -219,23 +222,17 @@ fn refused(e: Error) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsStr;
     use std::io;
 
     use super::{Backing, backing};
 
+    /// A release build asks for no files, which `brain-repo-rules` holds.
     #[test]
     fn a_release_build_with_no_secret_store_refuses() {
-        let asked = Some(OsStr::new("1"));
         let none = || Err::<(), _>(io::Error::other("no secret store"));
 
-        assert!(backing(false, asked, none).is_err());
-        assert!(matches!(
-            backing(false, asked, || Ok(())),
-            Ok(Backing::System(()))
-        ));
-        assert!(matches!(backing(true, asked, none), Ok(Backing::Files)));
-        assert!(backing(true, None, none).is_err());
-        assert!(backing(true, Some(OsStr::new("0")), none).is_err());
+        assert!(backing(false, none).is_err());
+        assert!(matches!(backing(false, || Ok(())), Ok(Backing::System(()))));
+        assert!(matches!(backing(true, none), Ok(Backing::Files)));
     }
 }

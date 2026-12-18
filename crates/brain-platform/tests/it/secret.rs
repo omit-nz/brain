@@ -1,6 +1,7 @@
 //! The secret store: its frozen names and signatures, and what it keeps and gives back.
 
 use std::io;
+use std::process::Command;
 
 use brain_platform::dirs::Dirs;
 use brain_platform::secret::{self, SERVICE};
@@ -21,17 +22,40 @@ fn every_secret_lives_under_one_service() {
     assert_eq!(SERVICE, "nz.omit.brain.sync");
 }
 
-/// The debug build's owner-only files in the store's place, so no test reaches the person's own.
-#[cfg(debug_assertions)]
-fn file_backed() {
-    // Each test is a process of its own under nextest.
-    unsafe { std::env::set_var("BRAIN_TEST_SECRETS", "1") };
+/// Names the one test a copy of this program is to run.
+const ALONE: &str = "BRAIN_TEST_SECRET_ALONE";
+
+/// Whether this process is the one to run `test`, started with the switch as given. Otherwise it
+/// starts that process and holds it to passing: the switch is read from the environment, which the
+/// threads of one test program share, so no test changes its own.
+fn in_a_process_of_its_own(test: &str, switch: Option<&str>) -> bool {
+    if std::env::var_os(ALONE).is_some_and(|v| v == test) {
+        return true;
+    }
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", &format!("secret::{test}"), "--nocapture"])
+        .env(ALONE, test)
+        .env_remove("BRAIN_TEST_SECRETS");
+    if let Some(value) = switch {
+        command.env("BRAIN_TEST_SECRETS", value);
+    }
+    let ran = command.output().unwrap();
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(
+        ran.status.success() && said.contains("1 passed"),
+        "{said}{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    false
 }
 
 #[cfg(debug_assertions)]
 #[test]
 fn a_secret_comes_back_and_is_forgotten() {
-    file_backed();
+    if !in_a_process_of_its_own("a_secret_comes_back_and_is_forgotten", Some("1")) {
+        return;
+    }
     let home = tempfile::tempdir().unwrap();
     let dirs = Dirs::from_home(home.path());
 
@@ -53,7 +77,9 @@ fn a_secret_comes_back_and_is_forgotten() {
 #[cfg(debug_assertions)]
 #[test]
 fn two_data_folders_never_share_a_secret() {
-    file_backed();
+    if !in_a_process_of_its_own("two_data_folders_never_share_a_secret", Some("1")) {
+        return;
+    }
     let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (one, two) = (Dirs::from_home(one.path()), Dirs::from_home(two.path()));
 
@@ -99,7 +125,12 @@ fn reads_for_another_program() {
 #[cfg(any(target_os = "linux", windows))]
 #[test]
 fn a_same_user_program_reads_the_key_on_windows_and_linux() {
-    unsafe { std::env::remove_var("BRAIN_TEST_SECRETS") };
+    if !in_a_process_of_its_own(
+        "a_same_user_program_reads_the_key_on_windows_and_linux",
+        None,
+    ) {
+        return;
+    }
     let home = tempfile::tempdir().unwrap();
     let dirs = Dirs::from_home(home.path());
     let other = home
@@ -110,7 +141,7 @@ fn a_same_user_program_reads_the_key_on_windows_and_linux() {
     secret::store(&dirs, "screen", b"made-up key").unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
     let elsewhere = secret::load(&Dirs::from_home(elsewhere.path()), "screen").unwrap();
-    let read = std::process::Command::new(&other)
+    let read = Command::new(&other)
         .args([
             "--exact",
             "secret::reads_for_another_program",
