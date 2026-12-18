@@ -71,15 +71,13 @@ fn join_step(what: What) -> Option<&'static str> {
     }
 }
 
-/// Every route, as a request would name it, by the `route` the relay runs. `route` is `todo!` until
-/// Task 5, so this pins the function and its place in the join steps; Task 5 sends a request per
-/// route through it and asserts the `What` that comes back.
-fn every_route_through(
-    route: fn(&Request) -> std::result::Result<Route, Refused>,
-) -> Vec<&'static str> {
+/// A compile check of the join steps: a route added to `What` does not compile in `join_step`
+/// until it is placed, and this list is the routes that are join steps, in the order the protocol
+/// runs them. `route` is `todo!` until Task 5, which sends a request per route through it.
+#[test]
+fn a_route_added_to_what_does_not_compile_until_it_is_placed_among_the_join_steps() {
     use What::*;
-    let _ = route;
-    [
+    let steps: Vec<_> = [
         PostEntries,
         GetEntries,
         GetAccess,
@@ -102,13 +100,9 @@ fn every_route_through(
     ]
     .into_iter()
     .filter_map(join_step)
-    .collect()
-}
-
-#[test]
-fn every_join_step_has_its_route() {
+    .collect();
     assert_eq!(
-        every_route_through(route),
+        steps,
         [
             "open",
             "list",
@@ -134,6 +128,15 @@ fn a_blob_is_stored_under_its_organisation_and_the_hash_of_its_bytes() {
             "o/{}/b/ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             "ab".repeat(16)
         )
+    );
+    assert_eq!(blob.org(), Id([0xab; 16]));
+    assert_eq!(
+        blob.sha256(),
+        [
+            0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae,
+            0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61,
+            0xf2, 0x00, 0x15, 0xad,
+        ]
     );
     assert_eq!(blob.bytes(), b"abc");
 }
