@@ -71,27 +71,30 @@ Each row is one PR, in order; rows on one line of the order column run side by s
 | 2 | T1b signing and verify | 400 | Mac session | macOS CI, the Mac (spike) |
 | 3 | T1c bridge release | 450 | Mac session | the Mac, a second macOS account |
 | 1 | T2a login start per OS | 700 | Linux cloud | three CI jobs, the Windows machine |
-| after 2a | T2b the window on Windows and Linux (the sync plan's Task 9b) | 500 | Linux cloud | three CI jobs |
+| 1 | T2b the window on Windows and Linux (the sync plan's Task 9b; rebases onto 2a's `confined` list) | 500 | Linux cloud | three CI jobs |
 | 1 | T3 secrets (the sync plan's Task 9) | 450 | Linux cloud | three CI jobs |
 | 1 | T4 SQLCipher and the keyed opener | 250 | Linux cloud | three CI jobs |
+| 1 | T6p the `Probe` trait, `FakeProbe` and the catalogue | 300 | Linux cloud | three CI jobs |
 | after 4 | T5a the store | 700 | Linux cloud | three CI jobs |
 | after 5a | T5b deletes, expiry, backups, canary | 450 | Linux cloud | three CI jobs |
 | after 5a | T6a stretches and gates | 650 | Linux cloud | three CI jobs |
 | after 6a, 3, 2a | T6b the capture job, marks, status | 700 | Linux cloud | three CI jobs |
 | after 6b | T6c `brain screen` commands | 600 | Linux cloud | three CI jobs |
-| after 6c, 1c | T7a macOS probe | 750 | Mac session | the Mac |
+| after 6p | T7a macOS probe | 750 | Linux cloud (macOS CI runs its tests) | macOS CI; the Mac after 6c and 1c |
 | after 7a | T7b permissions, one capturer, older history | 600 | Mac session | the Mac |
-| after 6c | T8 Windows probe | 700 | Linux cloud (`cargo check -p brain-platform --target x86_64-pc-windows-msvc`) | Windows CI, the Windows machine |
-| after 6c | T9 Linux base | 400 | Linux cloud | Linux CI |
+| after 6p | T8 Windows probe | 700 | Linux cloud (`cargo check -p brain-platform --target x86_64-pc-windows-msvc`) | Windows CI, the Windows machine |
+| after 6p | T9 Linux base | 400 | Linux cloud | Linux CI |
 | after 9 | T9x X11 probe | 350 | Linux cloud | Linux CI under Xvfb |
 | after 9 | T9w Wayland probe | 450 | a second Linux cloud session | Linux CI under headless GNOME |
-| after 6c, 2a | T10a `brain-tray` | 600 | Linux cloud | three CI jobs, each machine |
+| 1 | T10a `brain-tray` (menu tests stub the `brain screen` runner; the login item is 2a's) | 600 | Linux cloud | three CI jobs; each machine after 6c |
 | after 10a | T10b the shortcut | 300 | Linux cloud | three CI jobs, each machine |
-| after 10a, 1c | T12 uninstall | 450 | Linux cloud | three CI jobs, each machine |
+| after 1a, 2a | T12 uninstall | 450 | Linux cloud | three CI jobs, each machine |
 | after 6b, 7b | T13 hours from segments | 600 | Linux cloud | three CI jobs, the Mac |
 | last | T11 the real-screen check | 300 | this lane | the Mac, the Windows machine, a Linux cloud session |
 
 A PR whose numstat passes 800 is cut before review, at a module boundary.
+
+Parallel (walked 18 Dec, the maintainer asked for as much as cloud sessions can take): every row whose order is 1 starts at once, each its own cloud session; T7a, T8 and T9 start the hour T6p lands, T9x and T9w the hour T9 lands. A probe's Live check still waits for 6c. `TRAY_LOCK` is added by whichever of T4 and T10a merges first; the other rebases.
 
 ## Not Built
 
@@ -272,6 +275,18 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 | `a_delete_reaches_the_bytes` | after the delete and the checkpoint, no canary title in the file or its WAL; a checkpoint a reader blocks leaves a `screen_purges` row |
 | `expiry_removes_segments_after_90_days` | store level |
 | `the_screen_folder_is_out_of_backups` (macOS) | the `screen` folder, not the data folder |
+
+- [ ] Step 1 to 3 as T1a.
+
+### Task 6p: the `Probe` trait, `FakeProbe` and the catalogue
+
+Split out of T6a (walked 18 Dec) so the OS probes start before the store: `crates/brain-platform/src/screen/{mod,probe,catalogue}.rs` exactly as T6a's Interfaces and Modify line give them (`Frontmost`, `Privacy`, `Probe` with `password_focused` and `window_id`, `FakeProbe` with `calls` and `panics`, the catalogue as data). No store, no gate. T6a then builds on it and changes no signature.
+
+| Test | Shows |
+|---|---|
+| `the_fake_probe_records_every_call` | |
+| `the_catalogue_turns_every_sensitive_kind_off` | one case per kind and OS |
+| `no_screen_code_reads_text_or_pixels` | the Global Constraint's scan, landed here so the probes inherit it |
 
 - [ ] Step 1 to 3 as T1a.
 
