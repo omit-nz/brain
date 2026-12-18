@@ -86,8 +86,19 @@ ML-DSA signature: 3374 bytes. An `IdentityPublic` is the 32 byte Ed25519 key and
 ML-DSA key: 1984 bytes. Ed25519 is verified strictly, so a key of small order signs nothing. A
 suite byte other than 1 is refused when a signature is read and when it is checked.
 
-ML-DSA-65 needs a deep stack: in a debug build the tests failed on a 256 KiB thread and passed on
-512 KiB, so a thread that signs or verifies should have at least 1 MiB.
+ML-DSA-65 needs a deep stack. Measured on a thread of a set size on macOS, aarch64, the least that
+passed of the sizes tried, with the size below it that did not:
+
+| step | debug build | release build |
+|---|---|---|
+| key generation (`DeviceSeed::identity`) | 320 KiB (256 failed) | 160 KiB (128 failed) |
+| signing | 224 KiB (192 failed) | 96 KiB (64 failed) |
+| verifying | 160 KiB (128 failed) | 64 KiB (48 failed) |
+
+Key generation is the deepest. A thread that generates a key, signs or verifies should have at
+least 1 MiB, which is three times the debug figure; `an_identity_works_on_a_one_mebibyte_stack`
+runs all three on such a thread, so a dependency that grows its stack fails there and not in a
+caller's thread. The tests' own threads have 2 MiB.
 
 ## Vectors
 
