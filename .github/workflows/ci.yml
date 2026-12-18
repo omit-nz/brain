@@ -195,6 +195,8 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - run: pwsh scripts/install.test.ps1
       - run: powershell -NoProfile -File scripts/install.test.ps1
+      - run: pwsh scripts/chatgpt-tunnel.test.ps1
+      - run: powershell -NoProfile -File scripts/chatgpt-tunnel.test.ps1
 
   scripts:
     runs-on: ubuntu-24.04
