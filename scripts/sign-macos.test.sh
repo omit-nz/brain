@@ -297,6 +297,31 @@ a_profile_expiring_after_180_days_signs() {
   fi
 }
 
+the_root_copy_carries_no_restricted_entitlement() {
+  setup
+  if ! sign; then
+    fail "${FUNCNAME[0]}" "refused"
+  elif grep -- "codesign .*--entitlements .* $box/brain-$version/brain$" "$box/log" \
+    || ! grep -q keychain-access-groups "$box/entitlements-Brain.app" || [ -e "$box/entitlements-brain" ]; then
+    fail "${FUNCNAME[0]}" "keychain-access-groups belongs to the bundle's binaries alone"
+  else
+    echo "ok   ${FUNCNAME[0]}"
+  fi
+}
+
+the_package_installs_the_bundle_where_it_says() {
+  setup
+  if ! sign; then
+    fail "${FUNCNAME[0]}" "refused"
+  elif ! pkgutil --expand "$box/out/brain.pkg" "$box/expanded" 2>/dev/null; then
+    fail "${FUNCNAME[0]}" "brain.pkg is not a package"
+  elif sed -n '/<relocate/,/<\/relocate>/p' "$box/expanded/brain-component.pkg/PackageInfo" | grep -q '<bundle '; then
+    fail "${FUNCNAME[0]}" "Installer may move Brain.app to wherever it finds another copy"
+  else
+    echo "ok   ${FUNCNAME[0]}"
+  fi
+}
+
 a_profile_expiring_within_180_days_is_refused() {
   setup
   profile "$(date -u -v+179d +%Y-%m-%dT%H:%M:%SZ)"
@@ -311,7 +336,7 @@ a_profile_expiring_within_180_days_is_refused() {
   fi
 }
 
-for t in signing_is_inside_out_and_stapled a_nested_file_that_fails_its_check_fails_the_release a_bundle_that_fails_stapler_validate_fails_the_release a_profile_that_does_not_name_the_certificate_fails_the_release a_profile_expiring_after_180_days_signs a_profile_expiring_within_180_days_is_refused a_run_with_every_secret_signs_notarises_and_staples the_keychain_is_gone_and_the_search_list_restored \
+for t in signing_is_inside_out_and_stapled the_root_copy_carries_no_restricted_entitlement the_package_installs_the_bundle_where_it_says a_nested_file_that_fails_its_check_fails_the_release a_bundle_that_fails_stapler_validate_fails_the_release a_profile_that_does_not_name_the_certificate_fails_the_release a_profile_expiring_after_180_days_signs a_profile_expiring_within_180_days_is_refused a_run_with_every_secret_signs_notarises_and_staples the_keychain_is_gone_and_the_search_list_restored \
   each_missing_secret_fails_before_anything_is_signed another_teams_identity_fails_the_release \
   a_refused_notarisation_fails_the_release; do
   "$t"

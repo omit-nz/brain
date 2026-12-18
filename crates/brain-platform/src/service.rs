@@ -5,7 +5,7 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::fs::{Privacy, create_dir_private, write_atomic};
+use crate::fs::{Privacy, create_dir_private, is_link, remove, replace_file, write_atomic};
 
 pub const LABEL: &str = "nz.omit.brain";
 
@@ -38,6 +38,13 @@ fn xml(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+fn unxml(s: &str) -> String {
+    s.replace("&quot;", "\"")
+        .replace("&gt;", ">")
+        .replace("&lt;", "<")
+        .replace("&amp;", "&")
+}
+
 /// The agent's property list: runs `exe daemon` at login and again after a crash, never after a
 /// clean exit, with its output in `log`.
 pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
@@ -54,6 +61,8 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
 <plist version="1.0">
 <dict>
   <key>Label</key>
+  <string>{LABEL}</string>
+  <key>AssociatedBundleIdentifiers</key>
   <string>{LABEL}</string>
   <key>ProgramArguments</key>
   <array>
@@ -83,6 +92,53 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
 
 fn agent() -> PathBuf {
     Path::new("Library/LaunchAgents").join(format!("{LABEL}.plist"))
+}
+
+/// Points `~/.local/bin/brain` and the login item of `home` at `to`, where each runs `from`, a
+/// resolved path; anything that runs something else is left. launchd reads the item again at the
+/// next login or `brain start`.
+pub fn repoint(home: &Path, from: &Path, to: &Path) -> io::Result<()> {
+    let runs_from = |path: &Path| path.canonicalize().is_ok_and(|p| p == from);
+    #[cfg(unix)]
+    {
+        let link = home.join(".local/bin/brain");
+        if is_link(&link) && runs_from(&link) {
+            let next = link.with_extension("next");
+            remove(&next)?;
+            std::os::unix::fs::symlink(to, &next)?;
+            replace_file(&next, &link)?;
+        }
+    }
+    let rel = agent();
+    let found = match std::fs::read_to_string(home.join(&rel)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        read => read?,
+    };
+    let Some(old) = found
+        .split_once("<key>ProgramArguments</key>")
+        .and_then(|(_, rest)| rest.split_once("<string>"))
+        .and_then(|(_, rest)| rest.split_once("</string>"))
+        .map(|(program, _)| program)
+        .filter(|program| runs_from(Path::new(&unxml(program))))
+    else {
+        return Ok(());
+    };
+    let mut moved = found.replacen(
+        &format!("<string>{old}</string>"),
+        &format!("<string>{}</string>", xml(&to.to_string_lossy())),
+        1,
+    );
+    if !moved.contains("<key>AssociatedBundleIdentifiers</key>") {
+        moved = moved.replacen(
+            "<key>ProgramArguments</key>",
+            &format!(
+                "<key>AssociatedBundleIdentifiers</key>\n  <string>{LABEL}</string>\n  \
+                 <key>ProgramArguments</key>"
+            ),
+            1,
+        );
+    }
+    write_atomic(home, &rel, moved.as_bytes(), Privacy::Normal)
 }
 
 /// The person's one login item and the `launchctl` that loads it, named by the paths the caller

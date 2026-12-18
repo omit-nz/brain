@@ -7,7 +7,10 @@
 # the notes folder.
 set -eu
 mkdir -p "$HOME/.local/bin"
-ln -sfn "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current/brain" "$HOME/.local/bin/brain"
+current="$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"
+brain="$current/Brain.app/Contents/MacOS/brain"
+[ -x "$brain" ] || brain="$current/brain"
+ln -sfn "$brain" "$HOME/.local/bin/brain"
 
 profile="$HOME/.zprofile"
 # shellcheck disable=SC2016

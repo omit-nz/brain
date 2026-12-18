@@ -20,7 +20,10 @@ use self_update::http_client::{HttpClient, HttpResponse};
 use self_update::version::{bump_is_compatible, bump_is_greater, cmp_versions};
 use self_update::{Release, ReleaseAsset, ReleaseSource};
 
+mod bridge;
 mod bundle;
+
+pub use bridge::enter_bundle;
 
 /// The macOS app bundle a release folder may hold.
 const BUNDLE: &str = "Brain.app";

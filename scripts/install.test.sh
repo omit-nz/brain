@@ -114,6 +114,19 @@ installs_a_verified_release() {
   nothing_left_behind "$t"
 }
 
+a_release_with_a_bundle_links_into_it() {
+  local t=${FUNCNAME[0]}
+  setup
+  local inside=Brain.app/Contents/MacOS
+  mkdir -p "$box/pack/brain-$version/$inside"
+  cp "$box/pack/brain-$version/brain" "$box/pack/brain-$version/$inside/brain"
+  tar -czf "$box/release/$name" -C "$box/pack" "brain-$version"
+  (cd "$box/release" && sha "$name" >SHA256SUMS)
+  run_install "$version"
+  check "$t" '[ "$status" = 0 ]'
+  check "$t" "[ \"\$(readlink '$box/home/.local/bin/brain')\" = '$dest/$inside/brain' ]"
+}
+
 installs_the_newest_when_no_version_is_given() {
   local t=${FUNCNAME[0]}
   setup
@@ -176,7 +189,7 @@ every_download_stays_on_https() {
   check "$t" "! grep -v -e \"--proto-redir =https\" '$box/curl.log' | grep -q ."
 }
 
-for t in installs_a_verified_release installs_the_newest_when_no_version_is_given \
+for t in installs_a_verified_release a_release_with_a_bundle_links_into_it installs_the_newest_when_no_version_is_given \
   a_checksum_mismatch_installs_nothing an_unsigned_archive_installs_nothing \
   a_failed_swap_keeps_the_old_install a_version_with_a_path_in_it_is_refused \
   every_download_stays_on_https; do

@@ -5,6 +5,8 @@ use super::{Source, mentions, repo_sources, src};
 
 const UPDATE_RS: &str = "crates/brain/src/update.rs";
 const RUNTIME_RS: &str = "crates/brain/src/runtime.rs";
+/// The bridge asks where this binary is, to find the `Brain.app` beside it.
+const BRIDGE_RS: &str = "crates/brain/src/update/bridge.rs";
 const MCP_RS: &str = "crates/brain/src/mcp.rs";
 
 /// `text` without the body of its top-level function `name`; rustfmt closes one at column 0.
@@ -37,7 +39,7 @@ fn path_readers(sources: &[Source]) -> Vec<String> {
         }
         // The runtime library sits beside this process, and a room watch runs this process.
         let own = match s.path.as_str() {
-            RUNTIME_RS => String::new(),
+            RUNTIME_RS | BRIDGE_RS => String::new(),
             MCP_RS => without_fn(&s.text, "watch_command"),
             _ => s.text.clone(),
         };

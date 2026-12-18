@@ -98,6 +98,8 @@ jobs:
           release="$RUNNER_TEMP/brain-0.0.1"
           mkdir -p "$release/lib"
           cp target/debug/brain "$release/"
+          : >"$release/lib/libonnxruntime.dylib"
+          scripts/bundle-macos.sh "$release" 0.0.1
           scripts/build-pkg.sh "$release" 0.0.1 "$RUNNER_TEMP/brain.pkg"
           pkgutil --expand "$RUNNER_TEMP/brain.pkg" "$RUNNER_TEMP/expanded"
           if lsbom "$RUNNER_TEMP/expanded/brain-component.pkg/Bom" | grep -q '/\._'; then
@@ -107,7 +109,11 @@ jobs:
           installer -pkg "$RUNNER_TEMP/brain.pkg" -target CurrentUserHomeDirectory
           grep -q 'added by brain.pkg' "$HOME/.zprofile"
           "$HOME/.local/bin/brain" --version
-          test "$("$HOME/.local/bin/brain" install-dir)" = "$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"
+          current="$HOME/Library/Application Support/nz.omit.brain/bin/brain-current"
+          test "$("$HOME/.local/bin/brain" install-dir)" = "$current"
+          test "$(readlink "$HOME/.local/bin/brain")" = "$current/Brain.app/Contents/MacOS/brain"
+          # A door registered with the root path runs as the bundle's brain.
+          "$current/brain" --version
       # The release's signing script, against stub Apple tools; it needs macOS's packaging tools.
       - run: bash scripts/sign-macos.test.sh
 

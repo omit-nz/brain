@@ -126,20 +126,16 @@ sign() {
 lib="$release/lib/libonnxruntime.dylib"
 bundle="$release/Brain.app"
 contents="$bundle/Contents"
-mkdir -p "$contents/MacOS" "$contents/Frameworks" "$contents/Resources"
+"$here/scripts/bundle-macos.sh" "$release" "$version"
 sign "$lib"
-cp "$lib" "$contents/Frameworks/libonnxruntime.dylib"
-cp "$release/brain" "$contents/MacOS/brain"
 sign -i nz.omit.brain "$release/brain"
-sed "s/0\.0\.0/$version/g" "$here/pkg/Info.plist" >"$contents/Info.plist"
 sed "s/__TEAM__/$team/g" "$here/pkg/brain.entitlements" >"$work/brain.entitlements"
 cp "$work/brain.provisionprofile" "$contents/embedded.provisionprofile"
 printf '%s\n' "${expires%%T*}" >"$contents/Resources/profile-expires"
 # The folder is made under umask 077; what ships is readable as the root files are.
 chmod -R u=rwX,go=rX "$bundle"
 sign -i nz.omit.brain.runtime "$contents/Frameworks/libonnxruntime.dylib"
-if [ -f "$release/brain-tray" ]; then
-  mv "$release/brain-tray" "$contents/MacOS/brain-tray"
+if [ -f "$contents/MacOS/brain-tray" ]; then
   sign -i nz.omit.brain.tray --entitlements "$here/pkg/brain-tray.entitlements" "$contents/MacOS/brain-tray"
   codesign --verify --strict "-R=identifier \"nz.omit.brain.tray\" and $developer_id" "$contents/MacOS/brain-tray"
 fi
