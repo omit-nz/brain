@@ -45,19 +45,20 @@ impl Ticket {
         )
     }
 
-    /// The ticket, when `trusted` signed it and `now_ms` is before its end.
-    pub fn verify(text: &str, trusted: &VerifyingKey, now_ms: u64) -> Result<Ticket, Refused> {
+    /// The ticket, when `trusted` signed it. Whether it has ended is the caller's to ask: an
+    /// ended one may still read the team log.
+    pub fn verify(text: &str, trusted: &VerifyingKey) -> Result<Ticket, Refused> {
         let (ticket, signature) = parts(text)?;
         let signature = B64.decode(signature).map_err(|_| Refused::BadTicket)?;
         let signature = Signature::from_slice(&signature).map_err(|_| Refused::BadTicket)?;
         trusted
             .verify_strict(&message(&ticket), &signature)
             .map_err(|_| Refused::BadTicket)?;
-        let t = Ticket::from_bytes(&ticket).map_err(|_| Refused::BadTicket)?;
-        if now_ms >= t.not_after_ms {
-            return Err(Refused::TicketExpired);
-        }
-        Ok(t)
+        Ticket::from_bytes(&ticket).map_err(|_| Refused::BadTicket)
+    }
+
+    pub fn ended(&self, now_ms: u64) -> bool {
+        now_ms >= self.not_after_ms
     }
 
     /// The organisation a ticket names, for a client, which holds no ticket key. It proves

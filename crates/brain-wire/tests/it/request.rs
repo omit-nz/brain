@@ -94,32 +94,21 @@ fn a_ticket_matches_its_vector() {
 }
 
 #[test]
-fn a_ticket_for_another_key_or_past_its_end_is_refused() {
+fn a_ticket_for_another_key_is_refused_and_its_end_is_the_callers() {
     let trusted = signer(7).verifying_key();
-    let t = Ticket::verify(TICKET, &trusted, 1_999_999).unwrap();
+    let t = Ticket::verify(TICKET, &trusted).unwrap();
     assert_eq!((t.org, t.not_after_ms), (Id([2; 16]), 2_000_000));
+    assert!(!t.ended(1_999_999));
+    assert!(t.ended(2_000_000));
+    assert!(t.ended(u64::MAX));
     assert_eq!(
-        Ticket::verify(TICKET, &signer(8).verifying_key(), 1),
+        Ticket::verify(TICKET, &signer(8).verifying_key()),
         Err(Refused::BadTicket)
     );
-    // A forged ticket past its end is forged, not expired.
-    assert_eq!(
-        Ticket::verify(TICKET, &signer(8).verifying_key(), 2_000_000),
-        Err(Refused::BadTicket)
-    );
-    for now in [2_000_000, u64::MAX] {
-        assert_eq!(
-            Ticket::verify(TICKET, &trusted, now),
-            Err(Refused::TicketExpired)
-        );
-    }
     let longer = TICKET.replacen("AAAAHoSA", "AAAAHoSB", 1);
-    assert_eq!(
-        Ticket::verify(&longer, &trusted, 1),
-        Err(Refused::BadTicket)
-    );
+    assert_eq!(Ticket::verify(&longer, &trusted), Err(Refused::BadTicket));
     for junk in ["", ".", "AgIC.AgIC"] {
-        assert_eq!(Ticket::verify(junk, &trusted, 1), Err(Refused::BadTicket));
+        assert_eq!(Ticket::verify(junk, &trusted), Err(Refused::BadTicket));
     }
     assert_eq!(Ticket::org_unverified(TICKET), Ok(Id([2; 16])));
     assert_eq!(Ticket::org_unverified("junk"), Err(Refused::BadTicket));
@@ -157,8 +146,5 @@ fn a_request_or_ticket_signed_without_a_key_is_refused() {
     let (ticket, _) = TICKET.split_once('.').unwrap();
     let forged = format!("{ticket}.{}", B64.encode(signature));
     let trusted = VerifyingKey::from_bytes(&identity).unwrap();
-    assert_eq!(
-        Ticket::verify(&forged, &trusted, 1),
-        Err(Refused::BadTicket)
-    );
+    assert_eq!(Ticket::verify(&forged, &trusted), Err(Refused::BadTicket));
 }
