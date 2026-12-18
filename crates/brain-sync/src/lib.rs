@@ -6,6 +6,6 @@ pub mod state;
 mod transport;
 mod waiter;
 
-pub use state::State;
+pub use state::{FileRow, Intent, Origin, State, WipeRecord};
 pub use transport::{Offline, Pushes, Transport};
 pub use waiter::{Waiter, Woken};

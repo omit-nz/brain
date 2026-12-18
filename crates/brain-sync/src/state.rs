@@ -20,6 +20,12 @@ pub const STOP_AFTER: u32 = 5;
 
 const OFF: &str = "off";
 
+mod files;
+mod wipe;
+
+pub use files::{FileRow, Intent, Origin};
+pub use wipe::WipeRecord;
+
 pub struct State {
     conn: Connection,
 }
