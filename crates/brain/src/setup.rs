@@ -13,6 +13,7 @@ use brain_platform::clock::Clock;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, create_dir_private, is_link};
 
+use crate::callers::{self, Asker};
 use crate::cli::{self, Switch};
 use crate::config::{Config, REVIEW_RANGE, review_range};
 use crate::connect;
@@ -69,7 +70,7 @@ pub struct SetupArgs {
     connect_antigravity: Option<Switch>,
 }
 
-pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()> {
+pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs, asker: &Asker) -> anyhow::Result<()> {
     let guided = args.guided && !args.auto;
     // An unreadable config stops here, before anything is asked or written.
     let before = Config::find(dirs)?;
@@ -110,7 +111,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
     };
     let vault_given = given.is_some();
     let root = notes_folder(&home, given, configured.clone())?;
-    let recorded = take_folder(dirs, &root, true, configured.as_deref())?;
+    let recorded = take_folder(dirs, &root, true, configured.as_deref(), asker)?;
 
     let followed = before.as_ref().is_some_and(|c| c.memory.projects.is_some());
     let said_no = before.as_ref().is_some_and(|c| c.memory.off);
@@ -543,9 +544,14 @@ pub(crate) fn take_folder(
     root: &Path,
     named: bool,
     configured: Option<&Path>,
+    asker: &Asker,
 ) -> anyhow::Result<Recorded> {
     // First: recognition can read every note under the folder.
     check_reach(root, named)?;
+    // A folder inside the notes holds none of the floor files above it.
+    if configured.is_some_and(|old| resolved(root) != resolved(old)) {
+        callers::need_every_floor(dirs, asker)?;
+    }
     let recorded = recorded(dirs, root)?;
     // A folder on record is brain's already, wherever it is now.
     let ours = match recorded {

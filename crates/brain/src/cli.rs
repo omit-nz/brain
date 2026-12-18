@@ -695,13 +695,21 @@ impl Subcommand for Floors {
     }
 }
 
-/// The name of every command this build knows, those only floors give among them.
+/// Every command this build knows as its path (`memory trim on`), those only floors give among
+/// them.
 #[cfg(test)]
 pub(crate) fn command_names() -> Vec<String> {
-    FloorCommand::augment_subcommands(<Cli as clap::CommandFactory>::command())
-        .get_subcommands()
-        .map(|c| c.get_name().to_string())
-        .collect()
+    fn paths(at: &clap::Command, above: &str, out: &mut Vec<String>) {
+        for sub in at.get_subcommands() {
+            let path = format!("{above} {}", sub.get_name()).trim().to_string();
+            paths(sub, &path, out);
+            out.push(path);
+        }
+    }
+    let cli = FloorCommand::augment_subcommands(<Cli as clap::CommandFactory>::command());
+    let mut out = Vec::new();
+    paths(&cli, "", &mut out);
+    out
 }
 
 #[derive(Subcommand)]
@@ -811,7 +819,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
     let asking = asking.as_deref();
     let asker = || callers::resolve(&dirs.data, asking, callers::at_terminal());
     match cli.command {
-        Command::Init { me, vault } => init(dirs, me, vault),
+        Command::Init { me, vault } => init(dirs, me, vault, &asker()),
         Command::Index => reindex(dirs, &*clock, asking),
         Command::Hook { .. } => anyhow::bail!("`brain hook` takes no option before it"),
         Command::Daemon { from_dir } => daemon::run(dirs, clock.into(), from_dir.as_deref()),
@@ -821,9 +829,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Misses { json, action } => misses_cmd(dirs, &*clock, json, action, asking),
         Command::Meetings { action } => {
             let config = Config::load(dirs)?;
+            let sight = Sight::of(&dirs.data, &asker(), &config.vault);
             match action {
-                None => meetings::list(dirs, &config),
-                Some(MeetingsAction::Open { n }) => meetings::open(dirs, &config, n.unwrap_or(1))?,
+                None => meetings::list(dirs, &config, &sight),
+                Some(MeetingsAction::Open { n }) => {
+                    meetings::open(dirs, &config, &sight, n.unwrap_or(1))?
+                }
             }
             Ok(())
         }
@@ -884,7 +895,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             println!("{}", terminal(&said));
             Ok(())
         }
-        Command::Setup { args, action: None } => setup::run(dirs, &*clock, args),
+        Command::Setup { args, action: None } => setup::run(dirs, &*clock, args, &asker()),
         Command::Setup {
             action: Some(SetupAction::Reminders { state }),
             ..
@@ -895,7 +906,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Usage { action } => match action {
-            None => usage::show(dirs, clock.today()),
+            // What was sent counts the notes due under every floor.
+            None => {
+                callers::need_every_floor(dirs, &asker())?;
+                usage::show(dirs, clock.today())
+            }
             Some(UsageAction::On) => usage::set(dirs, &*clock, true),
             Some(UsageAction::Off) => usage::set(dirs, &*clock, false),
             Some(UsageAction::Send) => {
@@ -1000,21 +1015,22 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::PluginRefresh => plugin::refresh(dirs),
-        Command::Import {
-            from: ImportFrom::LearningLoop(args),
-        } => import_learning_loop(dirs, clock.today(), args),
-        Command::Import {
-            from: ImportFrom::Chatgpt(a),
-        } => provider_import(dirs, import::provider::Provider::ChatGpt, &a),
-        Command::Import {
-            from: ImportFrom::Claude(a),
-        } => provider_import(dirs, import::provider::Provider::Claude, &a),
-        Command::Import {
-            from: ImportFrom::Gemini(a),
-        } => provider_import(dirs, import::provider::Provider::Gemini, &a),
-        Command::Import {
-            from: ImportFrom::ClearReviewDates(args),
-        } => clear_review_dates(dirs, clock.today(), args),
+        Command::Import { from } => {
+            callers::need_every_floor(dirs, &asker())?;
+            match from {
+                ImportFrom::LearningLoop(args) => import_learning_loop(dirs, clock.today(), args),
+                ImportFrom::Chatgpt(a) => {
+                    provider_import(dirs, import::provider::Provider::ChatGpt, &a)
+                }
+                ImportFrom::Claude(a) => {
+                    provider_import(dirs, import::provider::Provider::Claude, &a)
+                }
+                ImportFrom::Gemini(a) => {
+                    provider_import(dirs, import::provider::Provider::Gemini, &a)
+                }
+                ImportFrom::ClearReviewDates(args) => clear_review_dates(dirs, clock.today(), args),
+            }
+        }
         Command::Inbox { action } => {
             let vault = Vault::open(&Config::load(dirs)?.vault)?;
             let sight = Sight::of(&dirs.data, &asker(), &vault.root);
@@ -1149,7 +1165,12 @@ pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
     restarted.unwrap_or(false)
 }
 
-fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
+fn init(
+    dirs: &Dirs,
+    me: String,
+    vault: Option<PathBuf>,
+    asker: &callers::Asker,
+) -> anyhow::Result<()> {
     let me = me.trim().to_string();
     room::check_name(&me)?;
     let named = vault.is_some();
@@ -1158,7 +1179,7 @@ fn init(dirs: &Dirs, me: String, vault: Option<PathBuf>) -> anyhow::Result<()> {
         None => std::env::current_dir()?,
     };
     let configured = Config::find(dirs)?.map(|config| config.vault);
-    let recorded = setup::take_folder(dirs, &root, named, configured.as_deref())?;
+    let recorded = setup::take_folder(dirs, &root, named, configured.as_deref(), asker)?;
     let vault = setup::make_vault(&root)?;
     let kept = setup::keep_record(dirs, &vault.root, &recorded)?;
     // A second init keeps everything else the person set; an unreadable config fails rather than

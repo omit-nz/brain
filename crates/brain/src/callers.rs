@@ -18,6 +18,7 @@ use brain_note::{Vault, rel_key, under};
 use brain_platform::dirs::Dirs;
 use sha2::{Digest, Sha256};
 
+use crate::config::Config;
 use crate::out::terminal as plain;
 use crate::sessions::DEFAULT_ROOTS;
 
@@ -61,10 +62,31 @@ impl Sight {
             || (self.sees(rel) && !under(rel, &vault.layout.archive) && listed(&vault.root, rel))
     }
 
+    /// Whether nothing of the vault is kept from the asker.
+    pub fn everything(&self) -> bool {
+        match self {
+            Sight::All => true,
+            Sight::Nothing => false,
+            Sight::Index(index) => index.hides_nothing(),
+        }
+    }
+
     /// Whether brain can say the note at `rel` is kept from the asker.
     pub fn hides(&self, rel: &Path) -> bool {
         matches!(self, Sight::Index(index) if !index.sees(&rel_key(rel)))
     }
+}
+
+/// The refusal of what reads, writes over or counts the whole vault at once, or points brain at
+/// another, to a caller below any floor of the notes: no floor can be held to a part of it.
+pub fn need_every_floor(dirs: &Dirs, asker: &Asker) -> anyhow::Result<()> {
+    let vault = Config::load(dirs)?.vault;
+    anyhow::ensure!(
+        Sight::of(&dirs.data, asker, &vault).everything(),
+        "this reaches all of your notes at once, and some are under a floor this tool does not \
+         meet: run it yourself in a terminal"
+    );
+    Ok(())
 }
 
 /// Whether every part of `rel` is a name its folder lists, byte for byte.

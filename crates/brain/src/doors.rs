@@ -1,8 +1,9 @@
 //! Every way brain shows a model a note, a post or a session, and the call that holds each to the
 //! floor of the one asking. A door not named here fails `every_door_is_in_the_doors_list`, so a new
 //! tool, command or hook is decided about before it ships: it is a door with an enforcing call, or
-//! it is named in `NOT_DOORS` with the reason it shows no vault text. A door a later task of the
-//! plan holds says which in `pending`, and claims no more than it does today.
+//! it is named in `NOT_DOORS` with the reason it shows no vault text, and each command under
+//! another is named in `UNDER`. A door a later task of the plan holds says which in `pending`, and
+//! claims no more than it does today.
 
 /// What kind of entry point a door is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +50,8 @@ const VIEW: &str = "Call::index_of -> Index::as_caller: every read goes through 
 const CLI_VIEW: &str = "cli::reader -> Index::as_caller: every read goes through visible_notes";
 const ROW: &str = "activity rows record the asker; readable() and counts for anyone but the person";
 const ADMIT: &str = "Config::admit: the floor the config puts on it";
+const MOVE: &str =
+    "setup::take_folder -> callers::need_every_floor before brain is pointed at another folder";
 const SILENT: &str = "shows no vault text";
 const ROOMS: &str = "task 6: the room resolver and its shadow";
 const POSTS: &str = "task 6: posts in rooms the conversation follows";
@@ -108,6 +111,29 @@ pub const DOORS: &[Door] = &[
     partly(Tool, "room_leave", NONE, ROOMS),
     partly(Tool, "room_read", NONE, ROOMS),
     partly(Tool, "room_list", NONE, ROOMS),
+    door(Command, "init", MOVE),
+    door(Command, "setup", MOVE),
+    door(
+        Command,
+        "import",
+        "callers::need_every_floor: it reads and writes over the whole vault and names what it finds",
+    ),
+    partly(
+        Command,
+        "add",
+        "writes a new note and shows no other",
+        "task 8: a commercial caller's note carries its tier",
+    ),
+    door(
+        Command,
+        "meetings",
+        "callers::Sight: lists and opens only the meeting notes the asker sees",
+    ),
+    door(
+        Command,
+        "usage",
+        "callers::need_every_floor: what was sent counts the notes due under every floor",
+    ),
     door(Command, "search", CLI_VIEW),
     door(Command, "due", CLI_VIEW),
     partly(
@@ -188,28 +214,82 @@ pub const DOORS: &[Door] = &[
 
 /// Commands that print no note, post or session text, each with why.
 pub const NOT_DOORS: &[(&str, &str)] = &[
-    ("init", "names the vault and the person"),
     ("index", "says what a pass counted to the person alone"),
-    ("daemon", "runs the pass"),
-    ("meetings", "holds no vault text"),
-    ("add", "writes a note and prints its path"),
-    ("usage", "counts by day, kind and door"),
-    ("setup", "sets brain up"),
+    (
+        "daemon",
+        "logs its passes: counts, and a file a pass failed on. launchd runs it with no terminal, so a tool's shell cannot be told from it",
+    ),
     ("mcp", "the server whose tools are the doors above"),
-    ("connect", "registers a tool"),
+    (
+        "connect",
+        "registers a tool; a memory index it names is held to its floor at session start",
+    ),
     ("floor", "asks the person at a terminal"),
     ("callers", "lists digests, never an id"),
-    (
-        "import",
-        "reads files the caller names and speaks of their copies",
-    ),
     ("update", "brain's own version"),
-    ("start", "the daemon"),
-    ("stop", "the daemon"),
+    ("start", "starts the daemon and names its log"),
+    ("stop", "stops the daemon"),
     ("hook", "the hook points above"),
     ("release-verify", "a release archive"),
     ("install-dir", "a folder"),
     ("plugin-refresh", "stages brain's own plugin"),
+];
+
+/// The commands under another, each held by the call of the one it is under or showing no vault
+/// text. A new one fails the test until it is written here, once that call is seen to reach it.
+pub const UNDER: &[(&str, &[&str])] = &[
+    ("callers", &["revoke"]),
+    (
+        "clients",
+        &[
+            "add",
+            "domain",
+            "contact",
+            "remove",
+            "project",
+            "sign",
+            "import-old",
+            "list",
+        ],
+    ),
+    ("floor", &["set", "accept"]),
+    ("hours", &["on", "off", "bridge"]),
+    (
+        "import",
+        &[
+            "learning-loop",
+            "clear-review-dates",
+            "chatgpt",
+            "claude",
+            "gemini",
+        ],
+    ),
+    ("inbox", &["keep", "skip"]),
+    ("meetings", &["open"]),
+    (
+        "memory",
+        &[
+            "follow",
+            "unfollow",
+            "run",
+            "trim",
+            "trim on",
+            "trim off",
+            "trim undo",
+        ],
+    ),
+    ("misses", &["report", "cases"]),
+    ("room", &["post", "new", "read", "list", "watch"]),
+    ("setup", &["reminders"]),
+    (
+        "transcripts",
+        &[
+            "status", "on", "off", "pause", "resume", "keep", "skip", "unskip", "agents", "run",
+            "search", "reset", "delete",
+        ],
+    ),
+    ("unread-asks", &["report", "cases", "tick"]),
+    ("usage", &["on", "off", "send"]),
 ];
 
 #[cfg(test)]
@@ -249,7 +329,17 @@ mod tests {
             .collect();
         assert!(gone.is_empty(), "doors for no tool: {gone:?}");
 
-        let commands = crate::cli::command_names();
+        let (nested, commands): (Vec<_>, Vec<_>) = crate::cli::command_names()
+            .into_iter()
+            .partition(|c| c.contains(' '));
+        let under: Vec<String> = UNDER
+            .iter()
+            .flat_map(|(c, subs)| subs.iter().map(move |sub| format!("{c} {sub}")))
+            .collect();
+        let undecided: Vec<_> = nested.iter().filter(|c| !under.contains(c)).collect();
+        assert!(undecided.is_empty(), "commands not decided: {undecided:?}");
+        let gone: Vec<_> = under.iter().filter(|c| !nested.contains(c)).collect();
+        assert!(gone.is_empty(), "listed, and no command: {gone:?}");
         for c in &commands {
             let door = named(Kind::Command).contains(&c.as_str());
             let not = NOT_DOORS.iter().any(|(n, _)| n == c);

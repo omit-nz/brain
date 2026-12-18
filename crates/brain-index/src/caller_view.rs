@@ -157,6 +157,12 @@ impl Index {
         };
     }
 
+    /// Whether no folder and no note is kept from the caller this index answers.
+    pub fn hides_nothing(&self) -> bool {
+        let h = self.hidden.read().unwrap_or_else(|e| e.into_inner());
+        h.folders.is_empty() && h.stamped_notes.is_empty() && h.stamped_paths.is_empty()
+    }
+
     /// Whether the caller reads what is at the vault path `rel`, a note indexed or not, or a
     /// folder. An index that cannot say is one that does not.
     pub fn sees(&self, rel: &str) -> bool {

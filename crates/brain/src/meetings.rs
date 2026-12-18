@@ -15,6 +15,7 @@ use brain_platform::dirs::Dirs;
 use brain_platform::editor;
 use brain_platform::fs::is_link;
 
+use crate::callers::Sight;
 use crate::config::Config;
 use crate::extension;
 
@@ -129,8 +130,8 @@ impl Meeting {
     }
 }
 
-/// Every meeting note, held or in the vault, newest first.
-fn all(dirs: &Dirs, config: &Config) -> Vec<Meeting> {
+/// Every meeting note, held or in the vault and seen by `sight`, newest first.
+fn all(dirs: &Dirs, config: &Config, sight: &Sight) -> Vec<Meeting> {
     let mut found: Vec<Meeting> = [held(dirs), readable(config)]
         .iter()
         .filter(|folder| !is_link(folder))
@@ -139,6 +140,11 @@ fn all(dirs: &Dirs, config: &Config) -> Vec<Meeting> {
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
         .filter(|path| !is_link(path))
+        // A held note is in no folder of the vault, so no floor is on it.
+        .filter(|path| {
+            path.strip_prefix(&config.vault)
+                .map_or(true, |rel| sight.sees(rel))
+        })
         .filter_map(|path| Meeting::named(&path))
         .collect();
     found.sort_by(|a, b| (&b.stamp, b.nth).cmp(&(&a.stamp, a.nth)));
@@ -146,8 +152,8 @@ fn all(dirs: &Dirs, config: &Config) -> Vec<Meeting> {
 }
 
 /// `brain meetings`: date, time and length, and nothing a meeting holds.
-pub fn list(dirs: &Dirs, config: &Config) {
-    let meetings = all(dirs, config);
+pub fn list(dirs: &Dirs, config: &Config, sight: &Sight) {
+    let meetings = all(dirs, config, sight);
     if meetings.is_empty() {
         println!("no meetings yet");
     }
@@ -157,8 +163,8 @@ pub fn list(dirs: &Dirs, config: &Config) {
 }
 
 /// `brain meetings open`: the nth newest, in TextEdit.
-pub fn open(dirs: &Dirs, config: &Config, n: u32) -> anyhow::Result<()> {
-    let meetings = all(dirs, config);
+pub fn open(dirs: &Dirs, config: &Config, sight: &Sight, n: u32) -> anyhow::Result<()> {
+    let meetings = all(dirs, config, sight);
     let meeting = usize::try_from(n)
         .ok()
         .and_then(|n| meetings.get(n.checked_sub(1)?))

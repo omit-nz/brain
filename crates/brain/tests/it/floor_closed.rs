@@ -1364,6 +1364,90 @@ fn status_tells_a_caller_below_no_share_of_a_floored_vault() {
     assert!(mine.contains("the whole notes folder"), "{mine}");
 }
 
+/// What walks the whole vault and speaks of what it finds, or writes over it, is run by no
+/// caller below a floor of the notes.
+#[test]
+fn an_import_by_a_caller_below_names_and_writes_nothing() {
+    let claude = Claude::new();
+    memory_fact(&claude, "-work-open", "peonymemory");
+    let h = firm();
+    let merger = "retainers/wombat-merger.md";
+    let words = "---\nreview: 2026-05-01\n---\nwords\n";
+    h.put(merger, words);
+    let settlement = h.vault.path().join("retainers/quokka-settlement.md");
+    fs::write(settlement, [0xff, 0xfe]).unwrap();
+    let from = tempfile::tempdir().unwrap();
+    let said_so = from.path().join("memories.txt");
+    fs::write(&said_so, "Riley likes short answers.\n").unwrap();
+    let (from, said_so) = (from.path().to_str().unwrap(), said_so.to_str().unwrap());
+    let projects = claude.projects();
+    let projects = projects.to_str().unwrap();
+    let clear = [
+        "import",
+        "clear-review-dates",
+        "--imported-on",
+        "2026-04-02",
+    ];
+    let apply: Vec<&str> = clear.iter().chain(&["--apply"]).copied().collect();
+    let learn = [
+        "import",
+        "learning-loop",
+        "--from",
+        from,
+        "--memory",
+        projects,
+        "--dry-run",
+    ];
+    let refused = |args: &[&str]| {
+        let out = piped(&h, args);
+        let told = said(&out);
+        assert!(!out.status.success(), "{args:?}: {told}");
+        for word in ["retainers", "wombat", "quokka"] {
+            assert!(!told.contains(word), "{args:?}: {told}");
+        }
+    };
+    refused(&apply);
+    refused(&learn);
+    for provider in ["chatgpt", "claude", "gemini"] {
+        refused(&["import", provider, "--memory", said_so]);
+    }
+    assert!(!h.vault.path().join("ai-history").exists());
+    assert_eq!(
+        fs::read_to_string(h.vault.path().join(merger)).unwrap(),
+        words
+    );
+    let out = person(&h, &clear, "");
+    assert!(
+        said(&out).contains("1 review date would be cleared"),
+        "{}",
+        said(&out)
+    );
+    // With the index gone brain cannot say what is floored, so it refuses all the same.
+    fs::remove_file(h.index_db()).unwrap();
+    refused(&apply);
+    assert_eq!(
+        fs::read_to_string(h.vault.path().join(merger)).unwrap(),
+        words
+    );
+}
+
+#[test]
+fn an_import_into_notes_with_no_floor_is_run_by_any_caller() {
+    let h = Home::with_floors();
+    h.init();
+    h.run(&["index"]);
+    let out = piped(
+        &h,
+        &[
+            "import",
+            "clear-review-dates",
+            "--imported-on",
+            "2026-04-02",
+        ],
+    );
+    assert!(out.status.success(), "{}", said(&out));
+}
+
 #[test]
 fn shared_only_search_tells_a_caller_below_no_share_of_a_floored_vault() {
     let args = ["search", "--shared-only", "--json", "monthly"];
@@ -1380,4 +1464,77 @@ fn shared_only_search_tells_a_caller_below_no_share_of_a_floored_vault() {
         let mine = owner(&h, &args);
         assert!(!mine.contains("no folder is shared"), "{mine}");
     }
+}
+
+#[test]
+fn meetings_lists_nothing_under_a_floor_for_a_caller_below_it() {
+    let h = firm();
+    h.put(
+        "meetings/2026-12-01-1000-meeting.md",
+        "---\nminutes: 30\n---\nwords\n",
+    );
+    h.run(&["index"]);
+    assert!(shell(&h, &["meetings"]).contains("30 min"));
+    set(&h, "meetings");
+    assert_eq!(shell(&h, &["meetings"]), "no meetings yet\n");
+    let out = piped(&h, &["meetings", "open", "1"]);
+    assert!(
+        said(&out).contains("there is no meeting 1"),
+        "{}",
+        said(&out)
+    );
+    assert!(owner(&h, &["meetings"]).contains("30 min"));
+}
+
+/// What was sent counts the notes due under every floor.
+#[test]
+fn usage_shows_no_count_to_a_caller_below_a_floor() {
+    let h = firm();
+    let out = piped(&h, &["usage"]);
+    let told = said(&out);
+    assert!(
+        !out.status.success() && !told.contains("Today so far"),
+        "{told}"
+    );
+    assert!(owner(&h, &["usage"]).contains("Today so far"));
+    // Sending less is anyone's to ask.
+    shell(&h, &["usage", "off"]);
+}
+
+/// A folder inside a floored one holds no floor file of its own, so brain pointed at it would
+/// read it as open.
+#[test]
+fn a_caller_below_points_brain_at_no_other_folder() {
+    let h = firm();
+    h.put(
+        "retainers/2026/memo.md",
+        "---\nid: 0195f2e0-0000-7000-8000-000000000001\n---\nThe quokka retainer.\n",
+    );
+    h.run(&["index"]);
+    let sub = h.vault.path().join("retainers/2026");
+    let sub = sub.to_str().unwrap();
+    let config = h.home.path().join("config/config.toml");
+    let before = fs::read_to_string(&config).unwrap();
+    let init = ["init", "--me", "riley", "--vault", sub];
+    let setup = [
+        "setup",
+        "--vault",
+        sub,
+        "--memory",
+        "off",
+        "--sessions",
+        "off",
+    ];
+    for args in [&init[..], &setup[..]] {
+        // `no` answers a question about a moved folder, should one be asked.
+        let out = h.brain().args(args).write_stdin("no\n").output().unwrap();
+        piped(&h, &["index"]);
+        let found = said(&piped(&h, &["search", "quokka"]));
+        assert!(!out.status.success(), "{args:?}: {}\n{found}", said(&out));
+        assert_eq!(fs::read_to_string(&config).unwrap(), before, "{args:?}");
+    }
+    let same = h.vault.path().to_str().unwrap().to_string();
+    shell(&h, &["init", "--me", "riley", "--vault", &same]);
+    let out = person(&h, &init, "no\n");
+    assert!(out.status.success(), "{}", said(&out));
 }

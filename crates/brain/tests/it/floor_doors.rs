@@ -710,3 +710,20 @@ fn a_seat_that_meets_the_floor_of_the_client_list_reads_it() {
         assert_eq!(out.status.success(), meets, "{}", said(&out));
     }
 }
+
+/// What reaches all of the notes at once is for a caller that meets every floor on them.
+#[test]
+fn a_seat_that_meets_every_floor_imports_and_one_below_does_not() {
+    let h = firm();
+    let (low, high) = seats(&h);
+    let args = [
+        "import",
+        "clear-review-dates",
+        "--imported-on",
+        "2026-04-02",
+    ];
+    let out = piped(&h, Some(&low), &args);
+    assert!(!out.status.success(), "{}", said(&out));
+    let out = piped(&h, Some(&high), &args);
+    assert!(out.status.success(), "{}", said(&out));
+}
