@@ -753,3 +753,22 @@ fn a_topic_of_digits_or_non_ascii_letters_routes() {
     assert!(ok, "{why}");
     assert!(said.contains("_index_project_caf\u{e9}.md"), "{said}");
 }
+
+#[test]
+fn the_byte_limit_counts_the_newline_a_last_line_without_one_is_given() {
+    let h = home();
+    let today = SystemClock.today();
+    let line = format!("- [A title](e.md): e ({today})\n");
+    // Exactly the limit with the line, if no newline had to be added before it.
+    let pad = "x".repeat(25_000 - line.len() - "- [w](w.md): \n".len() + 1);
+    let index = format!("- [w](w.md): {pad}");
+    assert_eq!(index.len() + line.len(), 25_000);
+    let folder = Folder::new(&index);
+    let why = refused(&h, &folder, "e", "e", "x", &["--every-session"]);
+    assert!(why.contains("over what Claude Code loads"), "{why}");
+    // With its newline already there, the same size fits.
+    let folder = Folder::new(&format!("{index}\n").replacen("x", "", 1));
+    assert_eq!(folder.read("MEMORY.md").len() + line.len(), 25_000);
+    let (ok, _, why) = run(&h, &folder, "e", "e", "x", &["--every-session"]);
+    assert!(ok, "{why}");
+}

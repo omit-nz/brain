@@ -97,8 +97,10 @@ pub fn add(dirs: &Dirs, memory: &Memory<'_>, now: Timestamp) -> anyhow::Result<S
         let _held = Lock::acquire(&memory_trim::lock(dirs))?;
         let old = fs::read_to_string(&index)
             .with_context(|| format!("{}: cannot be read", index.display()))?;
+        // A last line with no newline gets one before the new line.
+        let joint = usize::from(!old.is_empty() && !old.ends_with('\n'));
         if every_session
-            && (old.lines().count() >= LOAD_LINES || old.len() + line.len() > LOAD_BYTES)
+            && (old.lines().count() >= LOAD_LINES || old.len() + joint + line.len() > LOAD_BYTES)
         {
             bail!(
                 "{index_name}: it is over what Claude Code loads, so no line goes there; add without --every-session"
@@ -114,7 +116,7 @@ pub fn add(dirs: &Dirs, memory: &Memory<'_>, now: Timestamp) -> anyhow::Result<S
             Privacy::Normal,
         )?;
         let mut new = old.clone();
-        if !new.is_empty() && !new.ends_with('\n') {
+        if joint == 1 {
             new.push('\n');
         }
         new.push_str(&line);
