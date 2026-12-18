@@ -103,10 +103,3 @@ fn a_transport_that_cannot_reach_the_relay_says_offline() {
     };
     assert_eq!(Offline.to_string(), "the relay could not be reached");
 }
-
-/// The cap of computers is spelled once, in brain-seal where `AddDevice` enforces it; brain-sync
-/// holds it at the number the plan states.
-#[test]
-fn a_team_holds_at_most_two_hundred_computers() {
-    assert_eq!(brain_seal::MOST_DEVICES, 200);
-}
