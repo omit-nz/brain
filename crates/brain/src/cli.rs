@@ -1838,12 +1838,19 @@ fn due(
 fn show(dirs: &Dirs, target: &str, asking: Option<&str>) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
-    // A file named as it is prints with no index, which a note just written is not in yet.
-    let file = vault.root.join(target).symlink_metadata();
-    let path = if file.is_ok_and(|m| !m.is_dir()) {
-        target.to_string()
-    } else {
-        reader(dirs, &config, asking)?.resolve(target)?.path
+    let resolved = reader(dirs, &config, asking).and_then(|idx| idx.resolve(target));
+    let path = match resolved {
+        Ok(noted) => noted.path,
+        // The person is also shown a file they name that the index does not hold, or cannot yet.
+        // Anyone else reads only what the index shows them.
+        Err(e) => {
+            let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
+            let file = vault.root.join(target).symlink_metadata();
+            if !matches!(asker, callers::Asker::Person) || !file.is_ok_and(|m| !m.is_dir()) {
+                return Err(e);
+            }
+            target.to_string()
+        }
     };
     let text = vault
         .read(Path::new(&path))

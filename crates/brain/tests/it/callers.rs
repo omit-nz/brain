@@ -1562,4 +1562,14 @@ fn a_caller_below_the_floor_is_shown_no_floored_note_by_title() {
         assert!(said.contains(&format!("no note is {target}")), "{said}");
         assert!(!said.contains("fees.md"), "{said}");
     }
+    for target in [
+        "retainers/fees.md",
+        "retainers/fees",
+        "./retainers/fees.md",
+        "retainers/Fees.md",
+    ] {
+        let out = h.brain().args(["show", target]).output().unwrap();
+        let said = said(&out);
+        assert!(!said.contains(RETAINER), "{target}: {said}");
+    }
 }

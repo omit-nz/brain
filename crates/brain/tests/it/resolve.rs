@@ -157,6 +157,39 @@ fn a_search_line_prints_the_id_of_its_note() {
 }
 
 #[test]
+fn an_id_names_a_note_however_it_is_written() {
+    let h = home(&[(NOTE, TEXT)]);
+    for id in [ID.to_uppercase(), ID.replace('-', ""), format!("{{{ID}}}")] {
+        assert_eq!(h.run(&["show", &id]), TEXT, "show {id}");
+    }
+}
+
+#[test]
+fn an_empty_name_names_no_note() {
+    let text = "---\ntitle: \"\"\n---\nblank\n";
+    let h = home(&[("3-permanent/empty.md", text)]);
+    for target in ["", "  "] {
+        refused(&h, &["confirm", target]);
+    }
+    assert_eq!(read(&h, "3-permanent/empty.md"), text);
+}
+
+#[test]
+fn a_title_matches_however_its_accents_are_encoded() {
+    let text = "---\ntitle: Cafe\u{301} Rota\n---\nmondays\n";
+    let h = home(&[("3-permanent/rota.md", text)]);
+    assert_eq!(h.run(&["show", "Caf\u{e9} Rota"]), text);
+}
+
+/// A stray file of the same name must not make `show` and `confirm` take different things.
+#[test]
+fn show_takes_the_note_confirm_takes() {
+    let h = home(&[("3-permanent/todo-note.md", "---\ntitle: TODO\n---\nsweep\n")]);
+    h.put("TODO", "stray\n");
+    assert!(h.run(&["show", "TODO"]).contains("sweep"));
+}
+
+#[test]
 fn confirm_takes_the_persons_yes_to_a_fence_loss() {
     let h = home(&[(NOTE, TEXT)]);
     let said = refused(&h, &["confirm", "fence_loss"]);
@@ -182,4 +215,17 @@ fn the_mcp_tools_take_a_title_and_fence_what_they_list() {
         assert!(said.contains("2 notes are titled Twice"), "{said}");
         assert_eq!(said.matches("<note ").count(), 2, "{said}");
     }
+}
+
+#[test]
+fn the_mcp_tools_list_every_holder_of_a_long_shared_title() {
+    let title = "\u{76e3}\u{67fb}\u{624b}\u{9806}".repeat(50);
+    let text = format!("---\ntitle: {title}\n---\nbody\n");
+    let paths: Vec<String> = (0..12).map(|i| format!("3-permanent/{i}.md")).collect();
+    let notes: Vec<(&str, &str)> = paths.iter().map(|p| (p.as_str(), text.as_str())).collect();
+    let h = home(&notes);
+    let mut m = Mcp::spawn(&h, &[], &["--now", TODAY]);
+    let (said, failed) = m.text("confirm", json!({ "target": title }));
+    assert!(failed, "{said}");
+    assert_eq!(said.matches("<note ").count(), 12, "{said}");
 }

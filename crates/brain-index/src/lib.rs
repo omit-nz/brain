@@ -318,10 +318,10 @@ impl Index {
     /// The indexed note `target` names, by id or by vault path; only notes the index holds,
     /// never another file in the vault.
     pub fn lookup(&self, target: &str) -> anyhow::Result<Option<Noted>> {
-        let by = if uuid::Uuid::parse_str(target).is_ok() {
-            "note"
-        } else {
-            "path"
+        // An id as the index writes it, however it was typed.
+        let (by, target) = match uuid::Uuid::parse_str(target) {
+            Ok(id) => ("note", id.to_string()),
+            Err(_) => ("path", target.to_string()),
         };
         Ok(self
             .conn

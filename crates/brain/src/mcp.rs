@@ -720,10 +720,13 @@ struct CaptureArgs {
 
 /// The notes a name could have meant, each in its fence: their titles are data.
 fn fenced(miss: &Unresolved) -> String {
-    let mut said = cut(&miss.said(), ERROR_BYTES / 2);
-    for n in miss.listed() {
+    let mut said = cut(&miss.said(), ERROR_BYTES);
+    let listed: Vec<_> = miss.listed().collect();
+    for (at, n) in listed.iter().enumerate() {
         let note = fence_ref(n.note, &n.path, &n.title, Some(n.kind));
-        if said.len() + note.len() >= ERROR_BYTES {
+        // A list of notes, so it has a reply's room, not an error's.
+        if said.len() + note.len() + MORE_BYTES >= REPLY_BYTES {
+            said.push_str(&format!("\nand {} more", listed.len() - at));
             break;
         }
         said.push('\n');

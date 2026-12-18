@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use brain_note::norm::fold;
+
 use crate::{Index, Noted};
 
 /// How many near notes a miss lists.
@@ -72,10 +74,11 @@ impl Index {
         let notes = st
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<Result<Vec<_>, _>>()?;
-        let wanted = target.to_lowercase();
+        let wanted = fold(target);
+        // A blank name is not the title of the notes that have a blank one.
         let same: Vec<&str> = notes
             .iter()
-            .filter(|(_, title)| title.to_lowercase() == wanted)
+            .filter(|(_, title)| !wanted.trim().is_empty() && fold(title) == wanted)
             .map(|(path, _)| path.as_str())
             .collect();
         if let [path] = same[..] {
@@ -105,7 +108,7 @@ impl Index {
 }
 
 /// The paths of the notes whose title or path holds most of the words of `wanted`, which is
-/// lowercase. A word of one or two letters says too little to count.
+/// folded. A word of one or two letters says too little to count.
 fn near<'a>(notes: &'a [(String, String)], wanted: &str) -> Vec<&'a str> {
     let words: Vec<&str> = wanted
         .strip_suffix(".md")
@@ -116,7 +119,7 @@ fn near<'a>(notes: &'a [(String, String)], wanted: &str) -> Vec<&'a str> {
     let mut scored: Vec<(usize, &str)> = notes
         .iter()
         .filter_map(|(path, title)| {
-            let held = format!("{} {}", path.trim_end_matches(".md"), title).to_lowercase();
+            let held = fold(&format!("{} {}", path.trim_end_matches(".md"), title));
             let shared = words.iter().filter(|w| held.contains(*w)).count();
             (shared > 0).then_some((shared, path.as_str()))
         })
