@@ -5,6 +5,7 @@
 
 pub mod activity;
 mod caller_view;
+pub mod callers;
 pub mod copies;
 pub mod coreml;
 pub mod db;
