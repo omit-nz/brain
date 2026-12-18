@@ -115,6 +115,45 @@ impl Wire for String {
     }
 }
 
+/// A flag is 0 or 1.
+impl Wire for bool {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.push(u8::from(*self));
+    }
+
+    fn take(r: &mut Reader<'_>) -> Result<bool, Refused> {
+        match u8::take(r)? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(Refused::Malformed),
+        }
+    }
+}
+
+impl<T: Wire> Wire for Option<T> {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.is_some().put(out);
+        if let Some(value) = self {
+            value.put(out);
+        }
+    }
+
+    fn take(r: &mut Reader<'_>) -> Result<Option<T>, Refused> {
+        bool::take(r)?.then(|| T::take(r)).transpose()
+    }
+}
+
+impl<A: Wire, B: Wire> Wire for (A, B) {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.0.put(out);
+        self.1.put(out);
+    }
+
+    fn take(r: &mut Reader<'_>) -> Result<(A, B), Refused> {
+        Ok((A::take(r)?, B::take(r)?))
+    }
+}
+
 /// A struct whose encoding is its fields in declaration order.
 macro_rules! record {
     (

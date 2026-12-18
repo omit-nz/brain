@@ -1,6 +1,7 @@
 //! The bytes these tests hold are frozen: they were built from the written layout and signed with
 //! openssl, so a change to an encoding fails here.
 
+mod body;
 mod entry;
 mod request;
 

@@ -4,12 +4,19 @@
 
 #[macro_use]
 mod codec;
+
+mod body;
 mod entry;
 mod id;
 mod refused;
 mod request;
 mod ticket;
 
+pub use body::{
+    AccessState, AccessWrite, Blobs, Commit, Conflicted, Cut, Got, JoinChallenge, JoinDone,
+    JoinOpened, JoinRequest, JoinReveal, JoinState, JoinWelcome, Joins, Listed, Page, Prove,
+    ReceiptBody, Receipts, Report, ServerMsg, Stored, Want,
+};
 pub use codec::{Reader, Wire};
 pub use entry::{Entry, Head, SUITE};
 pub use id::Id;
