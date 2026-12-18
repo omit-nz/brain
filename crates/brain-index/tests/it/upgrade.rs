@@ -2967,6 +2967,53 @@ fn a_forget_fails_on_a_file_another_is_writing() {
     }
 }
 
+/// Whether a checkpoint of the file behind `conn` answered busy.
+fn checkpoint_busy(conn: &Connection, mode: &str) -> bool {
+    one::<i64>(conn, &format!("PRAGMA wal_checkpoint({mode})"), []) != 0
+}
+
+/// Starts a checkpoint of `path` that is still running when this returns, and lasts until
+/// `reader` ends half a second later.
+fn hold_checkpoint(path: &Path, reader: Connection) -> JoinHandle<()> {
+    let other = Connection::open(path).unwrap();
+    let probe = Connection::open(path).unwrap();
+    let checkpoint = std::thread::spawn(move || while checkpoint_busy(&other, "TRUNCATE") {});
+    // A passive checkpoint waits for nothing, so it is busy only once the other one runs.
+    while !checkpoint_busy(&probe, "PASSIVE") {}
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        drop(reader);
+        checkpoint.join().unwrap();
+    })
+}
+
+/// SQLite answers busy at once, past the busy handler, while another checkpoint runs.
+#[test]
+fn a_forget_waits_out_another_checkpoint() {
+    for target in [kept_word, archived_word] {
+        let f = Fixture::new();
+        let path = target(&f);
+        let reader = Connection::open(&path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM confirmed_words")
+            .unwrap();
+        let mut reader = Some(reader);
+        let mut held = None;
+
+        let done = brain_index::scrub::in_every_target(f.data.path(), |conn| {
+            let taken = conn.execute("DELETE FROM confirmed_words", [])?;
+            held = Some(hold_checkpoint(&path, reader.take().unwrap()));
+            Ok(taken)
+        });
+
+        held.unwrap().join().unwrap();
+        let done = done.unwrap();
+        assert_eq!(done.warnings, Vec::<String>::new(), "{}", path.display());
+        assert_eq!(done.changed, 1, "{}", path.display());
+        assert_eq!(words_left(&path), 0, "{}", path.display());
+    }
+}
+
 /// A reader of an earlier state keeps a removal in the log, and the page it took out in the file.
 /// The row is gone at the first try, so the next finds nothing to take and must not say done.
 fn a_reader_keeps_the_words(kept: fn(&Fixture) -> PathBuf) {
