@@ -89,7 +89,10 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
     let mut all = index.listed(today)?;
     let named = |n: &Listed| may_be_named(vault, &n.path);
     if let Some(asked) = &ask.folder {
-        let folder = normalise(Path::new(asked));
+        // A rooted folder is no folder of the vault, and `/` would read as all of it.
+        let folder = Some(Path::new(asked))
+            .filter(|p| !p.has_root())
+            .and_then(normalise);
         all.retain(|n| {
             folder.as_deref().is_some_and(|f| {
                 normalise(Path::new(&n.path)).is_some_and(|p| p != f && within(&p, f))

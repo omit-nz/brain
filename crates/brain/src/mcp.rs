@@ -784,13 +784,15 @@ const NOTES_MOST: u32 = 100;
 fn notes_reply(page: &notes::Page) -> String {
     let mut out = Vec::new();
     let mut bytes = 0;
+    // The line that counts the rest, at its longest.
+    let reserve = notes::more_line(page.more + page.notes.len()).map_or(0, |line| line.len() + 1);
     for n in &page.notes {
         let day = match n.said {
             Some(said) => format!("said=\"{said}\""),
             None => format!("first_seen=\"{}\"", escape(&n.first_seen)),
         };
         let line = format!("<note{} {day} />", attrs(n.note, &n.path, &n.title, None));
-        if bytes + line.len() + 1 > REPLY_BYTES - MORE_BYTES {
+        if bytes + line.len() + 1 > REPLY_BYTES - reserve {
             break;
         }
         bytes += line.len() + 1;
@@ -2257,6 +2259,23 @@ mod tests {
     use super::*;
 
     /// Linux can only be made to say this by replacing a running binary, so the name is built here.
+    #[test]
+    fn a_list_of_notes_and_its_count_stay_inside_the_reply() {
+        for long in 200..=420 {
+            let notes = (0..100)
+                .map(|_| brain_index::Listed {
+                    note: uuid::Uuid::nil(),
+                    path: "p".repeat(long),
+                    title: "t".into(),
+                    said: Some(jiff::civil::date(2026, 12, 1)),
+                    first_seen: String::new(),
+                })
+                .collect();
+            let said = notes_reply(&notes::Page { notes, more: 3 });
+            assert!(said.len() <= REPLY_BYTES, "{long}: {}", said.len());
+        }
+    }
+
     #[test]
     fn a_replaced_binary_is_named_by_its_path() {
         let gone = PathBuf::from("/usr/local/bin/brain (deleted)");
