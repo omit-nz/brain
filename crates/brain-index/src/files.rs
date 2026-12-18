@@ -16,6 +16,8 @@ pub const LEGACY_ARCHIVE: &str = "legacy-pre-brain-db";
 /// Between the name of a file and a number, in the archive: the file as it was before its
 /// indexes were rebuilt.
 pub(crate) const BEFORE_REBUILD: &str = ".before-rebuild-";
+/// Between the name of a database set aside because SQLite cannot read it and the second it was.
+pub(crate) const UNREADABLE: &str = ".unreadable-";
 /// The store of a release before `BRAIN`'s: a writer's start makes nothing over it.
 pub const STORE: &str = "store.db";
 /// The index of a release before the store, read once by the upgrade.

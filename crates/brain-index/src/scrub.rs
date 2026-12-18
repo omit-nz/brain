@@ -7,21 +7,26 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use brain_platform::fs::{is_folder, replace_file};
+use brain_platform::fs::is_folder;
 use rusqlite::{Connection, ErrorCode};
 use uuid::Uuid;
 
 use crate::db::{self, PlainTarget};
 use crate::files;
-use crate::fold::of_the_file;
+use crate::fold::{self, of_the_file};
+use crate::store::{self, Store};
 
-/// A scrub that could not change every target: the first failure, after the rest were done.
+/// A removal that could not change everything: the first failure, after the rest was done, and
+/// what the person is told of the kept files it did reach.
 #[derive(Debug)]
-pub struct ScrubError(pub anyhow::Error);
+pub struct ScrubError {
+    pub error: anyhow::Error,
+    pub warnings: Vec<String>,
+}
 
 impl fmt::Display for ScrubError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:#}", self.0)
+        write!(f, "{:#}", self.error)
     }
 }
 
@@ -32,10 +37,60 @@ impl std::error::Error for ScrubError {}
 pub struct ScrubOutcome {
     /// Rows changed, over every target.
     pub changed: usize,
-    /// Archived files SQLite cannot read, kept as they are.
+    /// Kept files SQLite cannot read, or cannot rebuild: each may still hold what was to go.
     pub skipped_unreadable: usize,
     /// What the person is told of each, one line apiece.
     pub warnings: Vec<String>,
+}
+
+/// What the person is to be told of the removal `done`, one that failed elsewhere too.
+pub fn warnings(done: &anyhow::Result<ScrubOutcome>) -> &[String] {
+    match done {
+        Ok(done) => &done.warnings,
+        Err(e) => e.downcast_ref::<ScrubError>().map_or(&[], |e| &e.warnings),
+    }
+}
+
+/// Leaves each warning of `done` in a notice of the record `schema` of `conn`, since a removal
+/// the daemon or an assistant makes has no terminal to say it on, and hands `done` back. A removal
+/// whose notice cannot be left fails, but one that had failed keeps its own error.
+pub fn tell(
+    done: anyhow::Result<ScrubOutcome>,
+    conn: &Connection,
+    schema: &str,
+) -> anyhow::Result<ScrubOutcome> {
+    let told = say(conn, schema, warnings(&done));
+    after_telling(done, told)
+}
+
+/// [`tell`], for a caller with no connection to the record in `data`, which is opened only when
+/// there is something to tell: a purge runs before there is a record.
+pub fn tell_in(data: &Path, done: anyhow::Result<ScrubOutcome>) -> anyhow::Result<ScrubOutcome> {
+    if warnings(&done).is_empty() {
+        return done;
+    }
+    let told = Store::open(data).and_then(|store| say(&store.conn, "main", warnings(&done)));
+    after_telling(done, told)
+}
+
+fn say(conn: &Connection, schema: &str, warnings: &[String]) -> anyhow::Result<()> {
+    for warning in warnings {
+        fold::say(conn, schema, store::UNSCRUBBED, warning)?;
+    }
+    Ok(())
+}
+
+fn after_telling(
+    done: anyhow::Result<ScrubOutcome>,
+    told: anyhow::Result<()>,
+) -> anyhow::Result<ScrubOutcome> {
+    match (done, told) {
+        (Err(removal), Err(notice)) => {
+            eprintln!("brain: no notice could be left of a kept file: {notice:#}");
+            Err(removal)
+        }
+        (done, told) => told.and(done),
+    }
 }
 
 /// Every file in `data` a scrub changes, and whether it may be deleted when SQLite cannot read
@@ -53,7 +108,7 @@ pub fn walk_sqlite_targets(data: &Path) -> Vec<(PathBuf, bool)> {
         let set_aside = [files::BRAIN, files::VERDICTS]
             .iter()
             .chain(&files::TRUTH)
-            .any(|file| name.starts_with(&format!("{file}.unreadable-")));
+            .any(|file| name.starts_with(&format!("{file}{}", files::UNREADABLE)));
         let kept = set_aside
             || name.ends_with(".upgrading")
             || (name.starts_with("transcripts-set-aside-") && name.ends_with(".db"));
@@ -106,9 +161,10 @@ fn files_in(dir: &Path) -> Vec<(PathBuf, String)> {
 }
 
 /// Runs `work` on every target in `data`, which says how many rows it changed. A target SQLite
-/// cannot read is deleted where brain makes copies, and kept and said where it keeps them. A
-/// target that fails otherwise, locked or not writable, does not stop the rest: the first such
-/// failure is the `ScrubError` returned once they are done.
+/// cannot read is deleted where brain makes copies; where brain keeps it, it is said, as is a
+/// damaged one no rebuild mends. A target that fails otherwise, locked or not writable, does not
+/// stop the rest: the first such failure is the `ScrubError` returned once they are done, with
+/// what is to be said of them.
 pub fn in_every_target(
     data: &Path,
     mut work: impl FnMut(&Connection) -> rusqlite::Result<usize>,
@@ -117,16 +173,23 @@ pub fn in_every_target(
     let mut failed = None;
     for (path, deletable) in walk_sqlite_targets(data) {
         match scrub(&path, &mut work) {
-            Ok(Some(changed)) => outcome.changed += changed,
-            Ok(None) if deletable => {
-                if let Err(e) = db::clear(&path) {
-                    failed.get_or_insert(e);
+            Ok((changed, whole)) => {
+                outcome.changed += changed;
+                if whole {
+                    continue;
                 }
-            }
-            Ok(None) => {
-                let shown = path.display().to_string().replace(['\r', '\n'], "");
+                if deletable {
+                    if let Err(e) = db::clear(&path) {
+                        failed.get_or_insert(e);
+                    }
+                    continue;
+                }
+                let shown = path.strip_prefix(data).unwrap_or(&path);
+                let shown = shown.display().to_string().replace(['\r', '\n'], "");
                 let warning = format!(
-                    "brain: could not scrub unreadable archived file {shown}; delete it once you no longer need it"
+                    "brain could not take everything out of {shown} in its data folder, a file \
+                     it keeps and cannot read whole. It may still hold what you have asked to \
+                     have removed, now or later, until you delete it."
                 );
                 eprintln!("{warning}");
                 outcome.skipped_unreadable += 1;
@@ -138,29 +201,49 @@ pub fn in_every_target(
         }
     }
     match failed {
-        Some(e) => Err(ScrubError(e).into()),
+        Some(error) => Err(ScrubError {
+            error,
+            warnings: outcome.warnings,
+        }
+        .into()),
         None => Ok(outcome),
     }
 }
 
-/// The rows `work` changed in the target at `path`, or `None` when SQLite cannot read it.
+/// The rows `work` changed in the target at `path`, and whether it reached every row there may
+/// be: not where SQLite cannot read the file, or still faults it with its indexes rebuilt.
 fn scrub(
     path: &Path,
     work: &mut impl FnMut(&Connection) -> rusqlite::Result<usize>,
-) -> anyhow::Result<Option<usize>> {
+) -> anyhow::Result<(usize, bool)> {
     let conn = match db::open_plain_for_scrub(path)? {
-        PlainTarget::Skip => return Ok(Some(0)),
-        PlainTarget::InvalidHeader => return Ok(None),
+        PlainTarget::Skip => return Ok((0, true)),
+        PlainTarget::InvalidHeader => return Ok((0, false)),
         PlainTarget::Open(conn) => conn,
     };
     let name = path.file_name().context("a target has a name")?;
-    if !name.to_string_lossy().contains(files::BEFORE_REBUILD) {
-        return change(&conn, work);
+    let name = name.to_string_lossy();
+    // Set aside as unreadable, or kept as it was before a rebuild: an index of it may hide rows,
+    // and a delete looks them up through it.
+    if !name.contains(files::UNREADABLE) && !name.contains(files::BEFORE_REBUILD) {
+        let changed = change(&conn, work)?;
+        return Ok((changed.unwrap_or(0), changed.is_some()));
     }
-    // Kept as it was before a rebuild, it still holds the index that hid rows, and a delete looks
-    // them up through it. So the work is done in a rebuilt copy, which takes its place only when
-    // there was something to delete.
     drop(conn);
+    if let Some(done) = in_a_rebuilt_copy(path, work)? {
+        return Ok(done);
+    }
+    // It cannot be rebuilt. What its indexes still find goes, and it is said all the same.
+    Ok((change(&db::open_copy(path)?, work)?.unwrap_or(0), false))
+}
+
+/// `work` done in a rebuilt copy of the file at `path`, which takes its place only when there was
+/// something to change, and whether SQLite then faults none of it. `None` when it cannot be
+/// rebuilt or read.
+fn in_a_rebuilt_copy(
+    path: &Path,
+    work: &mut impl FnMut(&Connection) -> rusqlite::Result<usize>,
+) -> anyhow::Result<Option<(usize, bool)>> {
     let mut beside = path.as_os_str().to_owned();
     beside.push(format!(".tmp.scrub.{}", std::process::id()));
     let beside = PathBuf::from(beside);
@@ -171,28 +254,30 @@ fn scrub(
         Err(e) => return Err(e),
     }
     let done = in_a_rebuilt(&beside, work);
-    if matches!(done, Ok(Some(n)) if n > 0) {
-        // A log left beside either name would be read as the new file's own.
-        db::remove_logs(&beside)?;
-        db::remove_logs(path)?;
-        replace_file(&beside, path)?;
+    if matches!(done, Ok(Some((n, _))) if n > 0) {
+        db::put_in_place(&beside, path)?;
     } else {
         db::clear(&beside)?;
     }
     done
 }
 
-/// `work` on the copy at `path` once its indexes are rebuilt, or `None` when no rebuild mends
-/// it: a delete looks rows up through them.
+/// `work` on the copy at `path` once its indexes are rebuilt, since a delete looks rows up
+/// through them, and whether SQLite then faults none of it: what a rebuild does not mend may
+/// keep a row from the delete too.
 fn in_a_rebuilt(
     path: &Path,
     work: &mut impl FnMut(&Connection) -> rusqlite::Result<usize>,
-) -> anyhow::Result<Option<usize>> {
+) -> anyhow::Result<Option<(usize, bool)>> {
     let PlainTarget::Open(conn) = db::open_plain_for_scrub(path)? else {
         return Ok(None);
     };
     match conn.execute_batch("REINDEX") {
-        Ok(()) => change(&conn, work),
+        Ok(()) => {
+            let changed = change(&conn, work)?;
+            drop(conn);
+            changed.map(|n| Ok((n, fold::faultless(path)?))).transpose()
+        }
         Err(e) if of_the_file(&e) => Ok(None),
         Err(e) => Err(e.into()),
     }

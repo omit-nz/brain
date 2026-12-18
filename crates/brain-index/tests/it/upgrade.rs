@@ -2348,6 +2348,17 @@ fn doubled(path: &Path) {
         .unwrap();
 }
 
+/// A row its table's check forbids, which no rebuild of an index puts right.
+fn unchecked(path: &Path) {
+    Connection::open(path)
+        .unwrap()
+        .execute_batch(
+            "PRAGMA ignore_check_constraints = ON;
+             CREATE TABLE above(a CHECK (a > 0)); INSERT INTO above VALUES (0);",
+        )
+        .unwrap();
+}
+
 /// Sam Example says no to being recorded, in a `store.db` as a release left it.
 fn declines(path: &Path) {
     Connection::open(path)
@@ -2702,7 +2713,19 @@ fn kept_word(f: &Fixture) -> PathBuf {
     let archive = data_file(f, files::LEGACY_ARCHIVE);
     fs::create_dir_all(&archive).unwrap();
     let kept = archive.join(format!("{}.before-rebuild-1", files::STORE));
-    let c = Connection::open(&kept).unwrap();
+    word_under_an_index(&kept);
+    kept
+}
+
+/// `brain.db` as a start set it aside, holding one confirmed word under an index.
+fn set_aside_word(f: &Fixture) -> PathBuf {
+    let aside = data_file(f, &format!("{}.unreadable-1700000000", files::BRAIN));
+    word_under_an_index(&aside);
+    aside
+}
+
+fn word_under_an_index(path: &Path) {
+    let c = Connection::open(path).unwrap();
     c.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
         .unwrap();
     c.execute_batch(&format!(
@@ -2712,7 +2735,11 @@ fn kept_word(f: &Fixture) -> PathBuf {
          INSERT INTO confirmed_words VALUES ('{ONE}', 'the quokka words');"
     ))
     .unwrap();
-    kept
+}
+
+fn words_left(path: &Path) -> i64 {
+    let c = Connection::open(path).unwrap();
+    one(&c, "SELECT count(*) FROM confirmed_words NOT INDEXED", [])
 }
 
 fn with_end(path: &Path, end: &str) -> PathBuf {
@@ -2775,6 +2802,87 @@ fn a_forget_says_a_kept_file_no_rebuild_mends() {
     assert_eq!(done.skipped_unreadable, 1);
     assert_eq!(done.changed, 0);
     assert!(kept.exists());
+    // Said once a file, so the words must stand for a later removal too.
+    assert!(
+        done.warnings[0]
+            .contains("may still hold what you have asked to have removed, now or later"),
+        "{:?}",
+        done.warnings
+    );
+}
+
+/// A rebuild mends indexes only: a file SQLite still faults after one may hold rows the delete
+/// never saw. What was found stays gone all the same.
+#[test]
+fn a_forget_says_a_kept_file_a_rebuild_leaves_faulted() {
+    for damaged in [kept_word, set_aside_word] {
+        let f = Fixture::new();
+        let path = damaged(&f);
+        out_of_step(&path, "confirmed_words", "confirmed_words_by_note");
+        unchecked(&path);
+
+        let done = forget_one(&f).unwrap();
+
+        assert_eq!(words_left(&path), 0, "{}", path.display());
+        assert_eq!(
+            (done.changed, done.skipped_unreadable),
+            (1, 1),
+            "{}",
+            path.display()
+        );
+    }
+}
+
+/// A set aside record is deleted from through its indexes too, and one of them may hide the row.
+#[test]
+fn a_forget_reaches_a_row_a_set_aside_files_index_hides() {
+    let f = Fixture::new();
+    let aside = set_aside_word(&f);
+    out_of_step(&aside, "confirmed_words", "confirmed_words_by_note");
+
+    let done = forget_one(&f).unwrap();
+
+    assert_eq!(words_left(&aside), 0);
+    assert_eq!((done.changed, done.skipped_unreadable), (1, 0));
+}
+
+#[test]
+fn a_forget_says_a_set_aside_file_whose_hidden_row_it_cannot_take() {
+    let f = Fixture::new();
+    let aside = set_aside_word(&f);
+    out_of_step(&aside, "confirmed_words", "confirmed_words_by_note");
+    doubled(&aside);
+
+    let done = forget_one(&f).unwrap();
+
+    assert_eq!(words_left(&aside), 1);
+    assert_eq!((done.changed, done.skipped_unreadable), (0, 1));
+    assert!(
+        done.warnings[0].contains("brain.db.unreadable-1700000000"),
+        "{:?}",
+        done.warnings
+    );
+}
+
+/// No rebuild mends these, and what their indexes still find goes all the same. A row another
+/// index hides would not, so each is named.
+#[test]
+fn a_forget_takes_what_it_can_find_in_a_file_no_rebuild_mends() {
+    for damaged in [kept_word, set_aside_word] {
+        let f = Fixture::new();
+        let path = damaged(&f);
+        doubled(&path);
+
+        let done = forget_one(&f).unwrap();
+
+        assert_eq!(words_left(&path), 0, "{}", path.display());
+        assert_eq!(
+            (done.changed, done.skipped_unreadable),
+            (1, 1),
+            "{}",
+            path.display()
+        );
+    }
 }
 
 /// A rebuild another holds back says nothing of the file, so the forget fails.
@@ -2835,6 +2943,21 @@ fn a_forget_leaves_no_log_of_its_temporary() {
     let _held = held.join().unwrap();
     assert_eq!(done.changed, 1);
     assert!(!with_end(&beside, "-wal").exists());
+}
+
+/// One gone between the look for targets and its open holds nothing to tell of.
+#[test]
+fn a_forget_says_nothing_of_a_kept_file_gone_before_its_open() {
+    let f = Fixture::new();
+    let kept = kept_word(&f);
+    let (_dir, _gate, held) = at_gate("BRAIN_TEST_OPEN_EXISTING_GATE", 0, move || {
+        fs::remove_file(kept).unwrap();
+    });
+
+    let done = forget_one(&f).unwrap();
+
+    held.join().unwrap();
+    assert_eq!(done, brain_index::scrub::ScrubOutcome::default());
 }
 
 /// Two forgets may run at once, each in a temporary of its own.
@@ -3178,4 +3301,32 @@ fn a_record_sqlite_cannot_check_is_set_aside_and_fails_closed() {
     finished(&f, "unchecked");
     assert_eq!(set_aside_of(&f, files::ACTIVITY), 1);
     assert!(fold::paused(&f.store()));
+}
+
+/// Looked at while it cannot be made one's own, a read-only file is left with a log no later
+/// start can write, long after what stopped the change is gone.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_releases_file_that_cannot_be_made_ones_own_is_not_looked_at() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    let path = data_file(&f, files::STORE);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    let flag = |set: &str| {
+        let done = std::process::Command::new("chflags")
+            .arg(set)
+            .arg(&path)
+            .status();
+        assert!(done.unwrap().success(), "chflags {set}");
+    };
+    flag("uchg");
+
+    let stopped = start_at(f.data.path(), &f.vault());
+
+    flag("nouchg");
+    let said = format!("{:#}", stopped.unwrap_err());
+    assert!(said.contains("store.db owner-only"), "{said}");
+    start(&f);
+    upgraded_whole(&f, "0.9.0", files::STORE);
 }

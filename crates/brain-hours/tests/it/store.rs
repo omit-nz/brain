@@ -270,6 +270,37 @@ fn a_removal_run_again_finishes_the_copies() {
     assert_eq!(names(&archived), ["Kept Co"]);
 }
 
+/// A removal an assistant asks for has no terminal to say it on, whether or not the scrub fails
+/// on another file.
+#[test]
+fn a_removal_that_cannot_reach_a_kept_file_leaves_a_notice() {
+    for another_fails in [false, true] {
+        let dir = seeded();
+        let archive = dir.path().join(files::LEGACY_ARCHIVE);
+        brain_platform::fs::create_dir_private(&archive).unwrap();
+        fs::write(archive.join("odd.db"), "not a database ".repeat(400)).unwrap();
+        if another_fails {
+            Connection::open(archive.join("stray.db"))
+                .unwrap()
+                .execute_batch("CREATE TABLE clients(x)")
+                .unwrap();
+        }
+
+        let done = Hours::open(dir.path()).unwrap().client_remove("acme");
+
+        assert_eq!(done.is_err(), another_fails, "{done:?}");
+        let told: String = Connection::open(dir.path().join(files::BRAIN))
+            .unwrap()
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'notice.unscrubbed'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(told.contains("odd.db"), "{told}");
+    }
+}
+
 /// A kept value of the store at `path`.
 fn kept(path: &Path, key: &str) -> String {
     Connection::open(path)

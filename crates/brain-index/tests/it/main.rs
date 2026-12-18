@@ -15,6 +15,7 @@ mod pool;
 mod profiles;
 mod profiles_measure;
 mod rerank;
+mod scrub;
 mod search;
 mod sessions;
 mod sharing;
