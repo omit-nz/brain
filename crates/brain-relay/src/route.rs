@@ -23,8 +23,20 @@ pub enum What {
     Socket,
     /// `POST /join`, on the team log.
     PostJoin,
-    /// `GET /join/{n}`.
+    /// `GET /join`, Admin: the open requests.
+    GetJoinList,
+    /// `GET /join/{n}`, only to the key that opened request `n`.
     GetJoin(u64),
+    /// `POST /join/{n}/challenge`, Admin.
+    PostChallenge(u64),
+    /// `POST /join/{n}/reveal`, only from the key that opened request `n`.
+    PostReveal(u64),
+    /// `POST /join/{n}/welcome`, Admin.
+    PostWelcome(u64),
+    /// `POST /join/{n}/done`, only from the key that opened request `n`.
+    PostDone(u64),
+    /// `POST /join/{n}/refuse`, Admin.
+    PostRefuse(u64),
     /// `POST /join/{n}/hold`, Admin.
     HoldJoin(u64),
     /// `POST /recovery`, a `RecoveryAct`.

@@ -14,7 +14,7 @@ pub fn get_access(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Re
 
 /// Whether `key` is Admin on this log now. The shell asks the team object before a folder log's
 /// first commit.
-pub fn is_admin(db: &dyn Sql, now_ms: u64, key: &[u8; 32]) -> bool {
+pub fn is_admin(db: &dyn Sql, now_ms: u64, key: &[u8; 32]) -> Result<bool> {
     let _ = (db, now_ms, key);
     todo!("Task 5")
 }
@@ -26,7 +26,7 @@ pub fn prove(challenge: [u8; 32], proof: &Prove) -> Option<[u8; 32]> {
 }
 
 /// The logs a proven key may read and where each one's head is: all the socket is told.
-pub fn visible(db: &dyn Sql, now_ms: u64, proven: [u8; 32]) -> Vec<(Id, Head)> {
+pub fn visible(db: &dyn Sql, now_ms: u64, proven: [u8; 32]) -> Result<Vec<(Id, Head)>> {
     let _ = (db, now_ms, proven);
     todo!("Task 5")
 }

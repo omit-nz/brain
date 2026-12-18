@@ -20,7 +20,7 @@ pub fn take_report(db: &dyn Sql, report: &Report) -> Result<()> {
 }
 
 /// What is owed and unacknowledged: `(id, destination log, body)`.
-pub fn pending(db: &dyn Sql) -> Vec<(u64, Id, Vec<u8>)> {
+pub fn pending(db: &dyn Sql) -> Result<Vec<(u64, Id, Vec<u8>)>> {
     let _ = db;
     todo!("Task 5")
 }
