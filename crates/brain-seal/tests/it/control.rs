@@ -282,8 +282,8 @@ fn a_team_holds_at_most_two_hundred_computers() {
 /// One encoded `Member`, without the clear wrap its `Create` is sealed with: 16 for the device, 4
 /// and 4 for "desk", 1984 for the identity (32 and 1952), 1216 for the wrap, 32 for the access
 /// key, 9 for the right (tag and 8) and 9 for not_after (tag and 8), 3274 in all for this fixture
-/// (a Read, Write, Admin or Recover right is 1 byte and no not_after is 1 byte, so a member runs
-/// from 3258 to 3274 plus the name). Sealing a `Create` adds one clear wrap a member, 1173 bytes,
+/// (a Read, Write, Admin or Recover right is 1 byte and no not_after is 1 byte, so a member is
+/// 3254 plus the bytes of its name at the least, 3258 for "desk", and 3274 here). Sealing a `Create` adds one clear wrap a member, 1173 bytes,
 /// so the real ceiling of a `Create` is below the entry limit (`MOST_ENTRY_BYTES` of brain-wire,
 /// 524288) divided by 3274, not equal to it. The `Create` of one member named "f" adds 1 for the
 /// tag, 4 and 1 for the name and 4 for the count, 3284. The cap on members of a folder is Task
