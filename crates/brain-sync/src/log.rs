@@ -10,7 +10,8 @@ use crate::transport::Transport;
 
 /// What the folder says of one file, in plaintext. `push` seals each body under the log's current
 /// epoch, uploads the blobs in batches on eight parallel requests, then commits entries of up to
-/// 200 changes, as many entries in one commit as the 2097152 byte limit holds.
+/// `brain_seal::MOST_CHANGES` changes, as many entries in one commit as `brain_wire::MOST_BLOB_BYTES`
+/// holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Local {
     pub file: Id,
@@ -33,14 +34,17 @@ pub struct Applied {
 
 /// What a pull read: the changes to apply, how far it read, what it left out and whether the log is
 /// held. `cursor` is the sequence of the last entry read, whatever it held, so a pass that read
-/// only control entries or skipped ones still moves the applied cursor.
+/// only control entries or skipped ones still moves the applied cursor. A held pull is the one
+/// exception: it applies nothing, and its `cursor` is the applied cursor the pull began at, so
+/// `apply` leaves it where it was and the next pull reads the log again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pulled {
     pub applied: Vec<Applied>,
     pub cursor: u64,
     pub skipped: Vec<Skipped>,
     /// A folder's `Create` by a signer this computer does not know yet: nothing of the log is
-    /// applied until the team log has been pulled again.
+    /// applied until the team log has been pulled again. `applied` is empty and `cursor` has not
+    /// moved, or `apply` would step past a log it never applied.
     pub held: bool,
 }
 

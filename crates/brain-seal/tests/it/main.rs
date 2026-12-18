@@ -1,3 +1,4 @@
+mod codec;
 mod control;
 mod join;
 mod keys;
