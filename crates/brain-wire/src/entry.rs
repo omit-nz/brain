@@ -1,4 +1,4 @@
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
 
 use crate::{Id, Reader, Refused, Wire};
@@ -57,12 +57,7 @@ impl Entry {
         if self.suite != SUITE {
             return Err(Refused::Malformed);
         }
-        let key = VerifyingKey::from_bytes(&self.author).map_err(|_| Refused::BadSignature)?;
-        key.verify_strict(
-            &self.signed_bytes(),
-            &Signature::from_bytes(&self.signature),
-        )
-        .map_err(|_| Refused::BadSignature)
+        crate::verify_raw(&self.author, &self.signed_bytes(), &self.signature)
     }
 
     pub fn hash(&self) -> [u8; 32] {

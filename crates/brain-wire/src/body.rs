@@ -1,6 +1,6 @@
 //! Every request and reply body, spelled once. What is sealed is opaque here.
 
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use ed25519_dalek::{Signer, SigningKey};
 
 use crate::{Entry, Head, Id, Reader, Refused, Right, Wire};
 
@@ -55,7 +55,8 @@ record! {
 }
 
 record! {
-    /// The body of a 409: where the log and its access list are now.
+    /// The body of a 409 to a commit: where the log and its access list are now. Every other
+    /// refusal's body is a `Code`.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Conflicted {
         pub head: Head,
@@ -100,6 +101,8 @@ pub enum ServerMsg {
     Challenge([u8; 32]),
     Heads(Vec<(Id, Head)>),
     Head(Id, Head),
+    /// A started recovery moves no head, so it is pushed on its own.
+    Recovery(RecoveryState),
 }
 
 impl Wire for ServerMsg {
@@ -118,6 +121,10 @@ impl Wire for ServerMsg {
                 log.put(out);
                 head.put(out);
             }
+            ServerMsg::Recovery(state) => {
+                out.push(3);
+                state.put(out);
+            }
         }
     }
 
@@ -126,6 +133,7 @@ impl Wire for ServerMsg {
             0 => ServerMsg::Challenge(Wire::take(r)?),
             1 => ServerMsg::Heads(Wire::take(r)?),
             2 => ServerMsg::Head(Wire::take(r)?, Wire::take(r)?),
+            3 => ServerMsg::Recovery(Wire::take(r)?),
             _ => return Err(Refused::Malformed),
         })
     }
@@ -156,11 +164,7 @@ impl Prove {
     }
 
     pub fn verify(&self, challenge: [u8; 32]) -> Result<(), Refused> {
-        VerifyingKey::from_bytes(&self.key)
-            .and_then(|k| {
-                k.verify_strict(&answer(challenge), &Signature::from_bytes(&self.signature))
-            })
-            .map_err(|_| Refused::BadSignature)
+        crate::verify_raw(&self.key, &answer(challenge), &self.signature)
     }
 }
 
@@ -176,10 +180,14 @@ record! {
 }
 
 record! {
-    /// What the team object tells a log when a key leaves the team.
+    /// What the team object tells a log when a key leaves the team, or with `restore` when it is
+    /// listed again. `version` is the team log's access version: a log ignores one older than the
+    /// last it applied for the key.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Cut {
         pub key: [u8; 32],
+        pub restore: bool,
+        pub version: u64,
     }
 }
 
@@ -204,31 +212,31 @@ impl Wire for ReceiptBody {
 }
 
 record! {
-    /// Each receipt with its removal's sequence, and each removed key with when the relay first
-    /// refused it, by the relay's clock.
+    /// Each receipt with when it arrived; each removal as its key, its `until_seq` and when; and
+    /// each removed key, its `until_seq` and when the relay first refused it. All times are in
+    /// milliseconds on the relay's clock.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Receipts {
         pub receipts: Vec<(u64, ReceiptBody)>,
-        pub first_refused: Vec<([u8; 32], u64)>,
+        pub removed: Vec<([u8; 32], u64, u64)>,
+        pub first_refused: Vec<([u8; 32], u64, u64)>,
     }
 }
 
 record! {
-    /// A computer asking to join: its commitment to what it will reveal.
+    /// A computer asking to join: its commitment to what it will reveal, and the one-use key the
+    /// challenge is sealed to, which the commitment covers.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct JoinRequest {
         pub commitment: [u8; 32],
+        pub reply: Vec<u8>,
     }
 }
 
 record! {
-    /// The approver's answer: a key to seal the reveal to, its number, and its signed identity.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct JoinChallenge {
-        pub reply: Vec<u8>,
-        pub nonce: [u8; 16],
-        pub inviter: Vec<u8>,
-        pub signature: Vec<u8>,
+        pub sealed: Vec<u8>,
     }
 }
 
@@ -247,10 +255,23 @@ record! {
 }
 
 record! {
-    /// Whether the person typed the finish code right on the new computer.
+    /// The new computer's proof that the finish code was typed right. The approver checks it;
+    /// empty, or anything that does not check, is not finished.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct JoinDone {
-        pub finished: bool,
+        pub proof: Vec<u8>,
+    }
+}
+
+/// An approver ending a request, which its path names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JoinRefuse;
+
+impl Wire for JoinRefuse {
+    fn put(&self, _: &mut Vec<u8>) {}
+
+    fn take(_: &mut Reader<'_>) -> Result<JoinRefuse, Refused> {
+        Ok(JoinRefuse)
     }
 }
 
@@ -263,6 +284,16 @@ record! {
 }
 
 record! {
+    /// A challenge as the relay took it: the key that sent it and when.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Challenged {
+        pub by: [u8; 32],
+        pub at_ms: u64,
+        pub challenge: JoinChallenge,
+    }
+}
+
+record! {
     /// One join request as the relay holds it, with the key that opened it. The times are the
     /// relay's own.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -271,8 +302,10 @@ record! {
         pub key: [u8; 32],
         pub request: JoinRequest,
         pub opened_ms: u64,
-        pub challenge: Option<JoinChallenge>,
-        pub challenged_ms: Option<u64>,
+        /// At this time the request has ended.
+        pub expires_ms: u64,
+        pub refused: bool,
+        pub challenged: Option<Challenged>,
         pub reveal: Option<JoinReveal>,
         pub welcome: Option<JoinWelcome>,
         pub done: Option<JoinDone>,
@@ -283,5 +316,22 @@ record! {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Joins {
         pub open: Vec<JoinState>,
+    }
+}
+
+tagged! {
+    /// What a recovery key or an owner asks of a recovery.
+    pub enum RecoveryAct {
+        Started = 0,
+        Veto = 1,
+        Release = 2,
+    }
+}
+
+record! {
+    /// Whether a recovery waits: when the relay will first take its release, by its own clock.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct RecoveryState {
+        pub release_ms: Option<u64>,
     }
 }

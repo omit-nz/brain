@@ -1,4 +1,7 @@
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use brain_wire::*;
+use ed25519_dalek::VerifyingKey;
 
 use crate::signer;
 
@@ -26,7 +29,7 @@ fn a_request_is_bound_to_method_path_body_time_and_nonce() {
     for now in [1_000_000, 1_000_000 + FRESH_MS, 1_000_000 - FRESH_MS] {
         assert_eq!(verify_request(&good, now), Ok((key, [9; 16])));
     }
-    for now in [1_061_000, 939_000] {
+    for now in [1_000_001 + FRESH_MS, 999_999 - FRESH_MS] {
         assert_eq!(verify_request(&good, now), Err(Refused::Stale));
     }
     let parts: Vec<&str> = SIGNED_REQUEST.split('.').collect();
@@ -71,6 +74,9 @@ fn a_request_has_one_signature_header_with_one_spelling() {
         request(&SIGNED_REQUEST.replace(".1000000.", ".01000000.")),
         request(&format!("{SIGNED_REQUEST}.")),
         request("a.b.c.d"),
+        // The same nonce bytes spelled with stray trailing bits, and with padding.
+        request(&SIGNED_REQUEST.replace("CQkJCQ.", "CQkJCR.")),
+        request(&SIGNED_REQUEST.replace("CQkJCQ.", "CQkJCQ==.")),
     ] {
         assert_eq!(verify_request(&bad, 1_000_000), Err(Refused::BadSignature));
     }
@@ -96,6 +102,11 @@ fn a_ticket_for_another_key_or_past_its_end_is_refused() {
         Ticket::verify(TICKET, &signer(8).verifying_key(), 1),
         Err(Refused::BadTicket)
     );
+    // A forged ticket past its end is forged, not expired.
+    assert_eq!(
+        Ticket::verify(TICKET, &signer(8).verifying_key(), 2_000_000),
+        Err(Refused::BadTicket)
+    );
     for now in [2_000_000, u64::MAX] {
         assert_eq!(
             Ticket::verify(TICKET, &trusted, now),
@@ -112,4 +123,42 @@ fn a_ticket_for_another_key_or_past_its_end_is_refused() {
     }
     assert_eq!(Ticket::org_unverified(TICKET), Ok(Id([2; 16])));
     assert_eq!(Ticket::org_unverified("junk"), Err(Refused::BadTicket));
+}
+
+#[test]
+fn a_method_and_the_header_names_have_one_spelling() {
+    for (method, tag) in [(Method::Get, 0), (Method::Post, 1), (Method::Delete, 2)] {
+        assert_eq!(method.to_bytes(), [tag]);
+        assert_eq!(Method::from_bytes(&[tag]), Ok(method));
+    }
+    assert_eq!(Method::from_bytes(&[3]), Err(Refused::Malformed));
+    assert_eq!(SIGNATURE_HEADER, "brain-signature");
+    assert_eq!(TICKET_HEADER, "brain-ticket");
+}
+
+#[test]
+fn a_request_or_ticket_signed_without_a_key_is_refused() {
+    // The identity point as key, and as the signature's point with a zero scalar, holds for any
+    // message unless verification is strict.
+    let mut identity = [0; 32];
+    identity[0] = 1;
+    let mut signature = [0; 64];
+    signature[0] = 1;
+    let header = format!(
+        "{}.1000000.{}.{}",
+        B64.encode(identity),
+        B64.encode([9; 16]),
+        B64.encode(signature)
+    );
+    assert_eq!(
+        verify_request(&request(&header), 1_000_000),
+        Err(Refused::BadSignature)
+    );
+    let (ticket, _) = TICKET.split_once('.').unwrap();
+    let forged = format!("{ticket}.{}", B64.encode(signature));
+    let trusted = VerifyingKey::from_bytes(&identity).unwrap();
+    assert_eq!(
+        Ticket::verify(&forged, &trusted, 1),
+        Err(Refused::BadTicket)
+    );
 }

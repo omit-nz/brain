@@ -90,7 +90,14 @@ fn every_access_body_has_one_encoding() {
         },
         &[&long(6), &n(2), &n(1), &listed_bytes()],
     );
-    one(Cut { key: A }, &[&A]);
+    one(
+        Cut {
+            key: A,
+            restore: true,
+            version: 6,
+        },
+        &[&A, &[1], &long(6)],
+    );
     one(
         Report {
             log: LOG,
@@ -168,9 +175,23 @@ fn every_log_and_blob_body_has_one_encoding() {
                     sealed: b"r".to_vec(),
                 },
             )],
-            first_refused: vec![(A, 9)],
+            removed: vec![(A, 3, 10)],
+            first_refused: vec![(B, 4, 11)],
         },
-        &[&n(1), &long(8), &n(1), b"r", &n(1), &A, &long(9)],
+        &[
+            &n(1),
+            &long(8),
+            &n(1),
+            b"r",
+            &n(1),
+            &A,
+            &long(3),
+            &long(10),
+            &n(1),
+            &B,
+            &long(4),
+            &long(11),
+        ],
     );
 }
 
@@ -182,7 +203,11 @@ fn every_socket_message_has_one_encoding() {
         &[&[1], &n(1), &LOG.0, &head()],
     );
     one(ServerMsg::Head(LOG, HEAD), &[&[2], &LOG.0, &head()]);
-    assert_eq!(ServerMsg::from_bytes(&[3]), Err(Refused::Malformed));
+    let waiting = RecoveryState {
+        release_ms: Some(9),
+    };
+    one(ServerMsg::Recovery(waiting), &[&[3, 1], &long(9)]);
+    assert_eq!(ServerMsg::from_bytes(&[4]), Err(Refused::Malformed));
     one(
         Prove {
             key: A,
@@ -214,26 +239,29 @@ fn a_proof_is_bound_to_its_socket_challenge() {
 
 #[test]
 fn every_join_message_has_one_encoding() {
-    let request = JoinRequest { commitment: A };
-    let challenge = JoinChallenge {
+    let request = JoinRequest {
+        commitment: A,
         reply: b"rk".to_vec(),
-        nonce: [4; 16],
-        inviter: b"id".to_vec(),
-        signature: b"sg".to_vec(),
     };
-    let challenge_bytes = [&n(2)[..], b"rk", &[4; 16], &n(2), b"id", &n(2), b"sg"].concat();
+    let request_bytes = [&A[..], &n(2), b"rk"].concat();
+    let challenge = JoinChallenge {
+        sealed: b"ch".to_vec(),
+    };
     let reveal = JoinReveal {
         sealed: b"rv".to_vec(),
     };
     let welcome = JoinWelcome {
         sealed: b"wl".to_vec(),
     };
-    let done = JoinDone { finished: true };
-    one(request.clone(), &[&A]);
-    one(challenge.clone(), &[&challenge_bytes]);
+    let done = JoinDone {
+        proof: b"pf".to_vec(),
+    };
+    one(request.clone(), &[&request_bytes]);
+    one(challenge.clone(), &[&n(2), b"ch"]);
     one(reveal.clone(), &[&n(2), b"rv"]);
     one(welcome.clone(), &[&n(2), b"wl"]);
-    one(done.clone(), &[&[1]]);
+    one(done.clone(), &[&n(2), b"pf"]);
+    one(JoinRefuse, &[]);
     one(JoinOpened { n: 7 }, &[&long(7)]);
 
     let opened = JoinState {
@@ -241,34 +269,42 @@ fn every_join_message_has_one_encoding() {
         key: B,
         request,
         opened_ms: 100,
-        challenge: None,
-        challenged_ms: None,
+        expires_ms: 700,
+        refused: false,
+        challenged: None,
         reveal: None,
         welcome: None,
         done: None,
     };
-    let start = [&long(7)[..], &B, &A, &long(100)].concat();
+    let start = [&long(7)[..], &B, &request_bytes, &long(100), &long(700)].concat();
     one(opened.clone(), &[&start, &[0, 0, 0, 0, 0]]);
     let finished = JoinState {
-        challenge: Some(challenge),
-        challenged_ms: Some(101),
+        refused: true,
+        challenged: Some(Challenged {
+            by: A,
+            at_ms: 101,
+            challenge,
+        }),
         reveal: Some(reveal),
         welcome: Some(welcome),
         done: Some(done),
         ..opened
     };
     let rest = [
-        &[1][..],
-        &challenge_bytes,
-        &[1],
+        &[1, 1][..],
+        &A,
         &long(101),
+        &n(2),
+        b"ch",
         &[1],
         &n(2),
         b"rv",
         &[1],
         &n(2),
         b"wl",
-        &[1, 1],
+        &[1],
+        &n(2),
+        b"pf",
     ]
     .concat();
     one(finished.clone(), &[&start, &rest]);
@@ -281,13 +317,44 @@ fn every_join_message_has_one_encoding() {
 }
 
 #[test]
+fn every_recovery_body_has_one_encoding() {
+    for (act, tag) in [
+        (RecoveryAct::Started, 0),
+        (RecoveryAct::Veto, 1),
+        (RecoveryAct::Release, 2),
+    ] {
+        one(act, &[&[tag]]);
+    }
+    assert_eq!(RecoveryAct::from_bytes(&[3]), Err(Refused::Malformed));
+    one(RecoveryState { release_ms: None }, &[&[0]]);
+    one(
+        RecoveryState {
+            release_ms: Some(9),
+        },
+        &[&[1], &long(9)],
+    );
+}
+
+#[test]
+fn a_proof_made_without_a_key_is_refused() {
+    // The identity point as key, and as the signature's point with a zero scalar, holds for any
+    // challenge unless verification is strict.
+    let mut key = [0; 32];
+    key[0] = 1;
+    let mut signature = [0; 64];
+    signature[0] = 1;
+    let forged = Prove { key, signature };
+    assert_eq!(forged.verify([11; 32]), Err(Refused::BadSignature));
+}
+
+#[test]
 fn a_hostile_body_is_refused() {
     // A count of four billion entries with none behind it.
     assert_eq!(Page::from_bytes(&n(u32::MAX)), Err(Refused::Malformed));
     assert_eq!(Want::from_bytes(&n(u32::MAX)), Err(Refused::Malformed));
     assert_eq!(Blobs::from_bytes(&n(u32::MAX)), Err(Refused::Malformed));
     // A flag or an option that is neither 0 nor 1.
-    assert_eq!(JoinDone::from_bytes(&[2]), Err(Refused::Malformed));
+    assert_eq!(bool::from_bytes(&[2]), Err(Refused::Malformed));
     let option = [&A[..], &[1, 2]].concat();
     assert_eq!(Listed::from_bytes(&option), Err(Refused::Malformed));
     let receipt = |len: u32| [&n(len)[..], &vec![0; len as usize]].concat();

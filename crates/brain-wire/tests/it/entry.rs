@@ -188,8 +188,11 @@ fn a_right_has_one_encoding() {
         (Right::Admin, vec![2]),
         (Right::Recover, vec![3]),
         (
-            Right::Removed { until_seq: 258 },
-            vec![4, 0, 0, 0, 0, 0, 0, 1, 2],
+            Right::Removed {
+                until_seq: 258,
+                hash: [0xbb; 32],
+            },
+            [&[4, 0, 0, 0, 0, 0, 0, 1, 2][..], &[0xbb; 32]].concat(),
         ),
     ] {
         assert_eq!(right.to_bytes(), bytes);
