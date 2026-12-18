@@ -54,7 +54,7 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "RerankConfig::is_default")]
     pub rerank: RerankConfig,
     /// The floors of what lives outside the vault, `clients` and `hours`, as written: each a
-    /// table of the shape a floor file has.
+    /// table of the shape a floor file has. v0.12.0 and earlier drop it when they save the config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floors: Option<toml::Value>,
     /// Read from its own file beside this one, never written by brain.
