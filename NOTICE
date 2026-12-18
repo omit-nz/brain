@@ -27,6 +27,10 @@ NIST provides it as a public service, as is and with no warranty; software devel
 employees is not subject to copyright in the United States (see the License section of that
 README).
 
+brain-seal's tests (crates/brain-seal/tests/it/vectors/rust-hpke-x-wing.json) carry one entry of the
+test vectors of rust-hpke (https://github.com/rozbb/rust-hpke, test-vectors/pq-6433c8f.json),
+Copyright (c) 2020 Michael Rosenberg, under the MIT License below (the project is MIT or Apache-2.0).
+
 The MIT License
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
