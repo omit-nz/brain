@@ -281,7 +281,7 @@ fn fold(
         kept.extend(read);
         // The rows of a record SQLite reads and still faults disagree, so what reads of them is
         // not taken for all there was.
-        all_read &= all && (copies::unreadable(&path) || !files::TRUTH.contains(&l.file));
+        all_read &= all && copies::unreadable(&path);
     }
     // A file set aside for an older copy may still read what was said against recording since.
     for l in legacy
@@ -1003,15 +1003,11 @@ pub(crate) fn damaged(path: &Path) -> anyhow::Result<bool> {
     match mended {
         Ok(sound) => Ok(!sound),
         Err(e)
-            if matches!(
-                e.sqlite_error_code(),
-                Some(
-                    ErrorCode::NotADatabase
-                        | ErrorCode::DatabaseCorrupt
-                        | ErrorCode::ConstraintViolation
-                        | ErrorCode::Unknown
-                )
-            ) =>
+            if copies::unreadable(path)
+                || matches!(
+                    e.sqlite_error_code(),
+                    Some(ErrorCode::ConstraintViolation | ErrorCode::Unknown)
+                ) =>
         {
             Ok(true)
         }
@@ -1245,9 +1241,7 @@ fn read_fence(
     out: &mut Fenced,
 ) -> rusqlite::Result<()> {
     // Past any index, which in a damaged file may not hold every row.
-    let rows = fence
-        .rows
-        .replace("{facts}", &format!("{facts} NOT INDEXED"));
+    let rows = fence.rows.replace("{facts}", facts);
     let mut st = from.prepare(&format!(
         "SELECT {} FROM {table} NOT INDEXED WHERE {rows}",
         fence.columns

@@ -2560,3 +2560,55 @@ fn a_set_aside_cut_short_is_done_again() {
     let gap = brain_column(&f, "SELECT value FROM meta WHERE key = 'restored.gap'");
     assert!(gap[0].starts_with(&copied), "{gap:?}");
 }
+
+/// An index short of entries is what a release itself cannot read, and may be all that says a
+/// table lost rows: rebuilding it would erase that, so a copy takes the file's place.
+#[test]
+fn a_record_a_release_cannot_read_either_is_restored_not_rebuilt() {
+    let f = Fixture::new();
+    put_notes(&f);
+    released_store(&f);
+    let copied = daily_copy(&f, files::STORE, files::COPIES, 10);
+    let path = data_file(&f, files::STORE);
+    declines(&path);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE bare(x); CREATE INDEX bare_x ON bare(x);
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_master SET rootpage =
+                 (SELECT sum(rootpage) FROM sqlite_master
+                  WHERE name IN ('person_names_by_folded', 'bare_x')) - rootpage
+             WHERE name IN ('person_names_by_folded', 'bare_x');",
+        )
+        .unwrap();
+
+    start(&f);
+
+    assert_eq!(set_aside_of(&f, files::STORE), 1);
+    let gap = brain_column(&f, "SELECT value FROM meta WHERE key = 'restored.gap'");
+    assert!(gap[0].starts_with(&copied), "{gap:?}");
+}
+
+/// One SQLite cannot even check, its index sorting by an order nobody has, is damaged like any
+/// other.
+#[test]
+fn a_record_sqlite_cannot_check_is_set_aside_and_fails_closed() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    Connection::open(data_file(&f, files::ACTIVITY))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE odd(a); INSERT INTO odd VALUES ('x'), ('y'); CREATE INDEX odd_a ON odd(a);
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_master SET sql = 'CREATE INDEX odd_a ON odd(a COLLATE unheard)'
+             WHERE name = 'odd_a';",
+        )
+        .unwrap();
+
+    start(&f);
+
+    finished(&f, "unchecked");
+    assert_eq!(set_aside_of(&f, files::ACTIVITY), 1);
+    assert!(fold::paused(&f.store()));
+}
