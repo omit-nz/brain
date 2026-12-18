@@ -405,8 +405,20 @@ fn release_builds_without_a_compile_cache() {
     assert_eq!(missed, Vec::<String>::new());
 }
 
-/// The build and test caps are for a developer's machine, where many sessions share the cores.
-/// A runner has a few of its own and uses them all.
+fn runs_uncapped(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let jobs = docs[0]["env"]["CARGO_BUILD_JOBS"].as_str() == Some("default");
+    let test = &docs[0]["jobs"]["test"];
+    let threads = test.is_badvalue()
+        || test["env"]["NEXTEST_TEST_THREADS"].as_str() == Some("num-cpus")
+        || docs[0]["env"]["NEXTEST_TEST_THREADS"].as_str() == Some("num-cpus");
+    let cargo = workflow.contains("cargo ");
+    if cargo && !(jobs && threads) {
+        return Err("capped".into());
+    }
+    Ok(())
+}
+
 #[test]
 fn the_local_caps_stop_at_the_runner() {
     let cargo = toml_at(&root().join(".cargo/config.toml"));
@@ -421,21 +433,31 @@ fn the_local_caps_stop_at_the_runner() {
         manifest["profile"]["dev"]["package"]["libsqlite3-sys"]["opt-level"].as_integer(),
         Some(2)
     );
-    for name in ["ci.yml", "release.yml"] {
-        let workflow = fs::read_to_string(root().join(".github/workflows").join(name)).unwrap();
-        let docs = YamlLoader::load_from_str(&workflow).unwrap();
-        assert_eq!(
-            docs[0]["env"]["CARGO_BUILD_JOBS"].as_str(),
-            Some("default"),
-            "{name}"
-        );
-        if name == "ci.yml" {
-            assert_eq!(
-                docs[0]["jobs"]["test"]["env"]["NEXTEST_TEST_THREADS"].as_str(),
-                Some("num-cpus")
-            );
-        }
+    for entry in fs::read_dir(root().join(".github/workflows")).unwrap() {
+        let path = entry.unwrap().path();
+        runs_uncapped(&fs::read_to_string(&path).unwrap())
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     }
+}
+
+#[test]
+fn a_capped_runner_is_found() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    let job = "  wasm:\n";
+    let run = "run: cargo nextest run --workspace --locked";
+    let missed: Vec<&str> = [
+        ("no build jobs", "  CARGO_BUILD_JOBS: default\n", ""),
+        ("no test threads", "  NEXTEST_TEST_THREADS: num-cpus\n", ""),
+        ("a job's jobs", job, "  wasm:\n    env:\n      CARGO_BUILD_JOBS: 6\n"),
+        ("a step's threads", run, "env:\n          NEXTEST_TEST_THREADS: 6\n        run: cargo nextest run --workspace --locked"),
+        ("a jobs flag", run, "run: cargo nextest run --workspace --locked -j 6"),
+        ("a threads flag", run, "run: cargo nextest run --workspace --locked --test-threads=6"),
+    ]
+    .into_iter()
+    .filter(|(_, from, to)| runs_uncapped(&planted(&workflow, from, to)).is_ok())
+    .map(|(name, ..)| name)
+    .collect();
+    assert_eq!(missed, Vec::<&str>::new());
 }
 
 /// Whether any value under `node` reads the `secrets` context.
