@@ -200,6 +200,18 @@ fn a_shared_title_prints_no_stray_file_of_that_name() {
     assert!(said.contains("2 notes are titled TODO"), "{said}");
 }
 
+/// A file that only looks like the name in another case does not outrank two notes titled it.
+#[test]
+fn a_shared_title_is_not_settled_by_a_file_of_that_name() {
+    let h = home(&[
+        ("index.md", "---\ntitle: Old jobs\n---\nnone\n"),
+        ("3-permanent/a.md", "---\ntitle: Index\n---\none\n"),
+        ("3-permanent/b.md", "---\ntitle: Index\n---\ntwo\n"),
+    ]);
+    let said = refused(&h, &["confirm", "Index"]);
+    assert!(said.contains("2 notes are titled Index"), "{said}");
+}
+
 #[test]
 fn a_path_names_a_note_whatever_its_case() {
     names_the_note("3-Permanent/BIN-DAY.md");
