@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
+use brain_index::people::acknowledge_loss;
+use brain_index::store::Store;
 use brain_index::{Index, Noted};
 use brain_note::{Frontmatter, Kind, MAX_NOTE_BYTES, Note, Place, Split, Vault, owner, rel_key};
 use brain_platform::dirs::Dirs;
@@ -124,7 +126,7 @@ pub fn write(
     unreachable!("a name is always free")
 }
 
-/// Writes a note correcting the indexed note `target` (an id or a vault path) with `text`;
+/// Writes a note correcting the indexed note `target` names (`Index::resolve`) with `text`;
 /// the target itself is never edited.
 pub fn correct(
     vault: &Vault,
@@ -135,9 +137,7 @@ pub fn correct(
     target: &str,
     text: &str,
 ) -> anyhow::Result<(Written, Noted)> {
-    let noted = index
-        .lookup(target)?
-        .with_context(|| format!("no note is {target}"))?;
+    let noted = index.resolve(target)?;
     let stem = Path::new(&noted.path)
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
@@ -162,7 +162,7 @@ pub fn correct(
     Ok((written, noted))
 }
 
-/// Records the person's word that the indexed note `target` (an id or a vault path) still holds:
+/// Records the person's word that the indexed note `target` names still holds:
 /// when they said so, and a review `days` on. Only a kept note of theirs, or of nobody's, which
 /// is what `due` lists. A copy brain made stays one it follows: the record takes the new bytes
 /// before the note does.
@@ -175,9 +175,7 @@ pub fn confirm(
     days: i64,
     target: &str,
 ) -> anyhow::Result<(Noted, Date)> {
-    let noted = index
-        .lookup(target)?
-        .with_context(|| format!("no note is {target}"))?;
+    let noted = index.resolve(target)?;
     let rel = PathBuf::from(&noted.path);
     ensure!(
         vault.layout.place(&rel) == Place::Kept,
@@ -204,6 +202,18 @@ pub fn confirm(
     set_modified(&vault.root, &rel, changed - Duration::from_micros(1))
         .with_context(|| format!("dating {}", noted.path))?;
     Ok((noted, review))
+}
+
+/// The person's yes to the `fence_loss` notice, which is confirmed under that name.
+pub fn accept_fence_loss(data: &Path) -> anyhow::Result<&'static str> {
+    ensure!(
+        acknowledge_loss(&Store::open(data)?)?,
+        "no fence_loss notice is waiting for a yes"
+    );
+    Ok(
+        "Noted: brain may record people again, apart from those it knows said no. \
+        Past sessions stay as they are.",
+    )
 }
 
 /// `raw` saying it was confirmed `today` and is to be asked about on `review`.

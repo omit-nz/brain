@@ -1,0 +1,185 @@
+//! One name for a note: `show`, `correct` and `confirm` take an id, a vault path, a path
+//! without `.md`, or a title only one note has.
+
+use std::fs;
+
+use serde_json::{Value, json};
+
+use super::Home;
+use super::mcp::Mcp;
+
+const ID: &str = "0195f2e0-0000-7000-8000-0000000000d1";
+const NOTE: &str = "3-permanent/bin-day.md";
+const TEXT: &str = "---\nid: 0195f2e0-0000-7000-8000-0000000000d1\ntitle: Heron Bins\nowner: riley\n---\nbins go out on Monday\n";
+const TODAY: &str = "2026-11-29T00:00:00Z";
+
+fn home(notes: &[(&str, &str)]) -> Home {
+    let h = Home::new();
+    h.init();
+    for (rel, text) in notes {
+        h.put(rel, text);
+    }
+    h.run(&["index"]);
+    h
+}
+
+fn read(h: &Home, rel: &str) -> String {
+    fs::read_to_string(h.vault.path().join(rel)).unwrap()
+}
+
+/// Every file of the vault's inbox and kept folder.
+fn files(h: &Home) -> Vec<String> {
+    let mut out: Vec<String> = ["0-inbox", "3-permanent"]
+        .iter()
+        .filter_map(|dir| fs::read_dir(h.vault.path().join(dir)).ok())
+        .flatten()
+        .map(|e| e.unwrap().path().display().to_string())
+        .collect();
+    out.sort();
+    out
+}
+
+/// What a command that must fail said.
+fn refused(h: &Home, args: &[&str]) -> String {
+    let out = h.brain().args(args).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{args:?}");
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// `target` names the note to all three verbs.
+fn names_the_note(target: &str) {
+    let h = home(&[(NOTE, TEXT)]);
+    assert_eq!(h.run(&["show", target]), TEXT, "show {target}");
+    let said = h.run(&["--now", TODAY, "confirm", target]);
+    assert_eq!(
+        said,
+        format!("Confirmed: {NOTE}. brain asks again on 2027-02-27.\n")
+    );
+    let rel = h.run(&["correct", target, "Tuesday now"]);
+    let written = read(&h, rel.trim());
+    assert!(written.contains(&format!("corrects: {ID}")), "{written}");
+}
+
+#[test]
+fn an_id_names_a_note() {
+    names_the_note(ID);
+}
+
+#[test]
+fn a_path_names_a_note() {
+    names_the_note(NOTE);
+}
+
+#[test]
+fn a_path_without_md_names_a_note() {
+    names_the_note("3-permanent/bin-day");
+}
+
+#[test]
+fn a_title_names_a_note_whatever_its_case() {
+    names_the_note("heron bins");
+}
+
+#[test]
+fn confirm_moves_the_review_date_and_writes_no_second_note() {
+    let h = home(&[(NOTE, TEXT)]);
+    let before = files(&h);
+    h.run(&["--now", TODAY, "confirm", NOTE]);
+    assert!(read(&h, NOTE).contains("review: 2027-02-27\n"));
+    h.run(&["--now", "2027-03-09T00:00:00Z", "confirm", NOTE]);
+    assert!(read(&h, NOTE).contains("review: 2027-06-07\n"));
+    assert_eq!(files(&h), before);
+}
+
+#[test]
+fn a_title_two_notes_have_takes_neither_and_lists_both() {
+    let other = "---\ntitle: Heron Bins\n---\nbins go out on Friday\n";
+    let h = home(&[(NOTE, TEXT), ("3-permanent/second.md", other)]);
+    let before = files(&h);
+    for args in [
+        &["show", "Heron Bins"][..],
+        &["confirm", "Heron Bins"],
+        &["correct", "Heron Bins", "x"],
+    ] {
+        let said = refused(&h, args);
+        assert!(said.contains("2 notes are titled Heron Bins"), "{said}");
+        assert!(said.contains(NOTE), "{said}");
+        assert!(said.contains(ID), "{said}");
+        assert!(said.contains("3-permanent/second.md"), "{said}");
+    }
+    assert_eq!(files(&h), before);
+    assert_eq!(read(&h, NOTE), TEXT);
+}
+
+#[test]
+fn no_match_says_what_was_tried_and_lists_near_notes() {
+    let h = home(&[
+        (NOTE, TEXT),
+        ("3-permanent/roses.md", "---\ntitle: Roses\n---\nred\n"),
+    ]);
+    for args in [
+        &["show", "bin night"][..],
+        &["confirm", "bin night"],
+        &["correct", "bin night", "x"],
+    ] {
+        let said = refused(&h, args);
+        assert!(said.contains("no note is bin night"), "{said}");
+        assert!(
+            said.contains("an id, a path, a path without .md and a title"),
+            "{said}"
+        );
+        assert!(said.contains(NOTE), "{said}");
+        assert!(!said.contains("roses"), "{said}");
+    }
+}
+
+/// Another session's post is not a note a title can name.
+#[test]
+fn a_room_post_shares_no_title_with_a_note() {
+    let h = home(&[
+        (NOTE, TEXT),
+        ("rooms/den/post.md", "---\ntitle: Heron Bins\n---\nhi\n"),
+    ]);
+    assert_eq!(h.run(&["show", "Heron Bins"]), TEXT);
+}
+
+#[test]
+fn a_search_line_prints_the_id_of_its_note() {
+    let h = home(&[(NOTE, TEXT)]);
+    let found = h.run(&["search", "bins go out on Monday"]);
+    let hits: Value =
+        serde_json::from_str(&h.run(&["search", "--json", "bins go out on Monday"])).unwrap();
+    let id = hits["hits"][0]["id"]
+        .as_str()
+        .or(hits["near"][0]["id"].as_str())
+        .unwrap();
+    assert!(found.contains(&format!(", id {id})")), "{found}");
+}
+
+#[test]
+fn confirm_takes_the_persons_yes_to_a_fence_loss() {
+    let h = home(&[(NOTE, TEXT)]);
+    let said = refused(&h, &["confirm", "fence_loss"]);
+    assert!(said.contains("no fence_loss notice is waiting"), "{said}");
+}
+
+#[test]
+fn the_mcp_tools_take_a_title_and_fence_what_they_list() {
+    let h = home(&[
+        (NOTE, TEXT),
+        ("3-permanent/a.md", "---\ntitle: Twice\n---\none\n"),
+        ("3-permanent/b.md", "---\ntitle: Twice\n---\ntwo\n"),
+    ]);
+    let mut m = Mcp::spawn(&h, &[], &["--now", TODAY]);
+    let (said, failed) = m.text("confirm", json!({"target": "Heron Bins"}));
+    assert!(!failed && said.starts_with("Confirmed: "), "{said}");
+    for (tool, args) in [
+        ("confirm", json!({"target": "Twice"})),
+        ("correct", json!({"target": "Twice", "correction": "x"})),
+    ] {
+        let (said, failed) = m.text(tool, args);
+        assert!(failed, "{said}");
+        assert!(said.contains("2 notes are titled Twice"), "{said}");
+        assert_eq!(said.matches("<note ").count(), 2, "{said}");
+    }
+}

@@ -1551,3 +1551,15 @@ fn codex_hooks_are_matched_as_before_while_floors_are_off() {
         assert!(hooks.contains(command), "{command}: {hooks}");
     }
 }
+
+/// A title or a near miss must not name a note the caller may not read.
+#[test]
+fn a_caller_below_the_floor_is_shown_no_floored_note_by_title() {
+    let h = firm();
+    for target in ["Fees", "fee schedule"] {
+        let out = h.brain().args(["confirm", target]).output().unwrap();
+        let said = said(&out);
+        assert!(said.contains(&format!("no note is {target}")), "{said}");
+        assert!(!said.contains("fees.md"), "{said}");
+    }
+}

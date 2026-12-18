@@ -130,9 +130,15 @@ enum Command {
     },
     /// Write a note that corrects another note, which is left as it is.
     Correct {
-        /// The note's id or its path in the vault.
+        /// The note's id, its path in the vault, or a title only it has.
         target: String,
         text: String,
+    },
+    /// Record that a note is still true, so it is asked about later. Only when the person says so.
+    Confirm {
+        /// The note's id, its path in the vault, or a title only it has; or `fence_loss` for
+        /// that notice.
+        target: String,
     },
     /// Asks posted for someone who was never shown them or never answered, newest first; or
     /// report one, or fold them into a cases file.
@@ -250,7 +256,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Print a note, by id or by its path in the vault.
+    /// Print a note, by its id, its path in the vault, or a title only it has.
     Show { target: String },
     /// Copy another brain's notes into this vault.
     Import {
@@ -777,6 +783,22 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let (w, _) = capture::correct(&vault, &idx, &config.me, today, days, &target, &text)?;
             println!("{}", terminal(&w.rel));
             usage::count(&dirs.data, today, Event::Correction, Some(Door::Cli));
+            Ok(())
+        }
+        Command::Confirm { target } if target == store::FENCE_LOSS => {
+            println!("{}", capture::accept_fence_loss(&dirs.data)?);
+            Ok(())
+        }
+        Command::Confirm { target } => {
+            let config = Config::load(dirs)?;
+            let vault = Vault::open(&config.vault)?;
+            let idx = reader(dirs, &config, asking)?;
+            let days = config.review_days();
+            let today = clock.today();
+            let (note, review) =
+                capture::confirm(dirs, &vault, &idx, &config.me, today, days, &target)?;
+            let said = format!("Confirmed: {}. brain asks again on {review}.", note.path);
+            println!("{}", terminal(&said));
             Ok(())
         }
         Command::Room { action } => room_cmd(dirs, &*clock, action),
@@ -1508,8 +1530,8 @@ fn search(
         println!(
             "{}",
             terminal(&format!(
-                "{}  ({}{said}{changed})\n    {}{overtaken}{older}{stale}",
-                h.title, h.path, h.snippet
+                "{}  ({}{said}{changed}, id {})\n    {}{overtaken}{older}{stale}",
+                h.title, h.path, h.note, h.snippet
             ))
         );
     }
@@ -1816,11 +1838,12 @@ fn due(
 fn show(dirs: &Dirs, target: &str, asking: Option<&str>) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
-    let path = match uuid::Uuid::parse_str(target) {
-        Ok(id) => reader(dirs, &config, asking)?
-            .path_of(&id)?
-            .with_context(|| format!("no indexed note has id {id}; run `brain index`"))?,
-        Err(_) => target.to_string(),
+    // A file named as it is prints with no index, which a note just written is not in yet.
+    let file = vault.root.join(target).symlink_metadata();
+    let path = if file.is_ok_and(|m| !m.is_dir()) {
+        target.to_string()
+    } else {
+        reader(dirs, &config, asking)?.resolve(target)?.path
     };
     let text = vault
         .read(Path::new(&path))

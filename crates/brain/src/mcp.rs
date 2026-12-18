@@ -21,14 +21,13 @@ use anyhow::Context;
 use brain::brief;
 use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
 use brain::update;
-use brain_index::OtherVault;
 use brain_index::activity::{Activity, Reported};
 use brain_index::db::Newer;
 use brain_index::infer::{InferBusy, InferClient};
-use brain_index::people::acknowledge_loss;
 use brain_index::rerank::Reranker;
-use brain_index::store::{FENCE_LOSS, Lost, Store, Updating};
+use brain_index::store::{FENCE_LOSS, Lost, Updating};
 use brain_index::{Due, Hit, Index, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
+use brain_index::{OtherVault, Unresolved};
 use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::Clock;
@@ -719,9 +718,23 @@ struct CaptureArgs {
     kind: Option<KindArg>,
 }
 
+/// The notes a name could have meant, each in its fence: their titles are data.
+fn fenced(miss: &Unresolved) -> String {
+    let mut said = cut(&miss.said(), ERROR_BYTES / 2);
+    for n in miss.listed() {
+        let note = fence_ref(n.note, &n.path, &n.title, Some(n.kind));
+        if said.len() + note.len() >= ERROR_BYTES {
+            break;
+        }
+        said.push('\n');
+        said.push_str(&note);
+    }
+    said
+}
+
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct CorrectArgs {
-    /// The id, or the path in the vault, of the wrong or replaced note.
+    /// The wrong or replaced note: its id, its path in the vault, or a title only it has.
     #[serde(serialize_with = "calls::counted")]
     target: String,
     /// What is true now, with whatever of that note still holds.
@@ -731,7 +744,7 @@ struct CorrectArgs {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct ConfirmArgs {
-    /// The note's id or its path in the vault, or `fence_loss` for that notice.
+    /// The note's id, path in the vault or title only it has, or `fence_loss` for that notice.
     #[serde(serialize_with = "calls::counted")]
     target: String,
 }
@@ -1107,7 +1120,8 @@ impl Server {
                     Some(other) => rebuilding(&state.dirs, other),
                     None => newer_message(&e).unwrap_or_else(|| format!("{e:#}")),
                 };
-                cut(&said, ERROR_BYTES)
+                e.downcast_ref::<Unresolved>()
+                    .map_or_else(|| cut(&said, ERROR_BYTES), fenced)
             };
             let updating = || {
                 Ok(crate::out::updating(&state.dirs, || {
@@ -1283,16 +1297,7 @@ impl Server {
     async fn confirm(&self, Parameters(a): Parameters<ConfirmArgs>) -> Result<String, String> {
         self.blocking("confirm", a, |s, a| {
             if a.target == FENCE_LOSS {
-                let store = Store::open(&s.data)?;
-                anyhow::ensure!(
-                    acknowledge_loss(&store)?,
-                    "no fence_loss notice is waiting for a yes"
-                );
-                return Ok(
-                    "Noted: brain may record people again, apart from those it knows said no. \
-                     Past sessions stay as they are."
-                        .into(),
-                );
+                return Ok(capture::accept_fence_loss(&s.data)?.into());
             }
             let config = Config::load(&s.dirs)?;
             let vault = Vault::open(&config.vault)?;
