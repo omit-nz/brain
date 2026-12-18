@@ -115,7 +115,7 @@ Parallel (walked 18 Dec, the maintainer asked for as much as cloud sessions can 
 
 ## Handoffs
 
-- The maintainer: create the App ID `nz.omit.brain` and a Developer ID provisioning profile, add it as release secret `MACOS_PROVISION_PROFILE`, before T1b's spike.
+- The maintainer: create the App ID `nz.omit.brain` and a Developer ID provisioning profile, add it as release secret `MACOS_PROVISION_PROFILE`, before T1b's spike. Done 18 Dec.
 - End-to-end sync: T3 is its Task 9 and T2b its Task 9b, same files, backends and test names; whichever lane starts first builds it and the other consumes it. Tell the sync lane before starting either.
 
 ## Library contract
