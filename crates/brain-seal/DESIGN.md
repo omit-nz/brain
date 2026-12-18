@@ -201,3 +201,50 @@ it through the function that opens every wrap.
 ```text
 wrap.public.sha256 = b3770b2854e2db130a14a8e5eea30321140053f9ef24a8c420ce2a4fe2540412
 ```
+
+## Control operations
+
+A control entry holds one operation, signed by the identity of the computer that acts. One
+encoding writes every operation, and every other signed or sealed value after it. Integers are big
+endian. A fixed size field (an id, a hash, a public key) is written as it is. A string or a byte
+string is a u32 length and then its bytes, and a list a u32 count and then its items; a count that
+promises more items than there are bytes left is refused. An option is 0, or 1 and the value. An
+enum is a tag byte and then its fields in declaration order. A reader refuses an unknown tag, a
+length that runs past its bytes, a string that is not UTF-8 and any trailing byte. No variant
+holds an `Op`, so decoding never recurses.
+
+```text
+Op            0 TeamOp | 1 FolderOp
+TeamOp        0 Genesis person (16) name (string) recovery Device first Device
+              1 Change Proposable | 2 Propose (list of Proposable)
+              3 Approve (list of 32 byte hashes) | 4 Withdraw (list of 32 byte hashes)
+              5 NewEpoch epoch (u32) | 6 Confirm device (16)
+Proposable    0 AddDevice person (16) name (string) Device | 1 RemoveDevice device (16)
+              2 SetRole person (16) Role | 3 ReplaceRecovery Device
+Role          0 Owner | 1 Member
+Device        id (16) | computer (string) | identity (1984) | wrap (1216) | access (32)
+FolderOp      0 Create name (string) members (list of Member) | 1 Grant Member
+              2 Revoke device (16) | 3 NewEpoch epoch (u32)
+Member        device (16) | computer (string) | identity (1984) | wrap (1216) | access (32)
+              | right Held | not_after (option of u64)
+Held          0 Read | 1 Write | 2 Admin | 3 Recover | 4 Removed until_seq (u64)
+```
+
+The vectors are built by a separate program (Python), from the layouts above. The fixtures are
+patterns: an id, a key or a hash is one byte repeated. A `Device` has id `51`, name `laptop`,
+identity `52` repeated 32 times and then `53` repeated 1952 times, wrap `54` and access `55`; the
+recovery `Device` of the genesis is `56`, `recovery`, `57` then `58`, `59`, `5a`. A `Member` has
+device `61`, name `desk`, identity `62` then `63`, wrap `64`, access `65`, right `Removed` at 9
+and `not_after` 1000. The person is `71`, named `Ada`. `op.team` is a `Propose` of `SetRole` to
+owner and `RemoveDevice` of `51`; `op.genesis` has the recovery device and then the first;
+`op.folder` is a `Create` of `notes` with one member.
+
+```text
+op.team = 0002000000020271717171717171717171717171717171000151515151515151515151515151515151
+op.genesis.length = 198f
+op.genesis.start = 0000717171717171717171717171717171710000000341646156565656565656565656565656565656000000087265636f766572795757575757575757575757
+op.genesis.sha256 = d05b46e39b4c02a07541b6b615606b053d2e625b79828a72a8846e047116d72d
+op.folder.length = 0cd9
+op.folder.start = 0100000000056e6f7465730000000161616161616161616161616161616161000000046465736b62626262626262626262626262626262626262626262626262
+op.folder.sha256 = 24145c40dccaa09bddfca5fa334fcd8ad0283ad4de86dcd70b1afb1e3910b84b
+```

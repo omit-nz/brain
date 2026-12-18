@@ -1,3 +1,4 @@
+mod control;
 mod keys;
 mod seal;
 mod support;

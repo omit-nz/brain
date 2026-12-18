@@ -1,0 +1,200 @@
+//! The encoding of every control operation, against the bytes DESIGN.md writes.
+
+use brain_seal::{
+    ActorKind, Canonical, Device, Error, FolderOp, Held, IdentityPublic, Member, Op, Proposable,
+    Role, TeamOp, WrapPublic,
+};
+use sha2::{Digest, Sha256};
+
+use crate::support::{hex, vector};
+
+fn identity(first: u8) -> IdentityPublic {
+    IdentityPublic {
+        ed25519: [first; 32],
+        ml_dsa: Box::new([first + 1; 1952]),
+    }
+}
+
+pub fn device(id: u8, computer: &str, key: u8, wrap: u8, access: u8) -> Device {
+    Device {
+        id: [id; 16],
+        computer: computer.into(),
+        identity: identity(key),
+        wrap: WrapPublic(Box::new([wrap; 1216])),
+        access: [access; 32],
+    }
+}
+
+pub fn member() -> Member {
+    Member {
+        device: [0x61; 16],
+        computer: "desk".into(),
+        identity: identity(0x62),
+        wrap: WrapPublic(Box::new([0x64; 1216])),
+        access: [0x65; 32],
+        right: Held::Removed { until_seq: 9 },
+        not_after: Some(1000),
+    }
+}
+
+/// What DESIGN.md writes of a long encoding: its length, its first 64 bytes and its SHA-256.
+fn assert_summary(name: &str, bytes: &[u8]) {
+    let length = vector(&format!("{name}.length"));
+    assert_eq!(
+        bytes.len() as u64,
+        u64::from_str_radix(&hex(&length), 16).unwrap()
+    );
+    assert_eq!(bytes[..64], vector(&format!("{name}.start"))[..]);
+    assert_eq!(
+        Sha256::digest(bytes).to_vec(),
+        vector(&format!("{name}.sha256"))
+    );
+}
+
+fn team_propose() -> Op {
+    Op::Team(TeamOp::Propose {
+        ops: vec![
+            Proposable::SetRole {
+                person: [0x71; 16],
+                role: Role::Owner,
+            },
+            Proposable::RemoveDevice { device: [0x51; 16] },
+        ],
+    })
+}
+
+fn genesis() -> Op {
+    Op::Team(TeamOp::Genesis {
+        person: [0x71; 16],
+        name: "Ada".into(),
+        recovery: device(0x56, "recovery", 0x57, 0x59, 0x5a),
+        first: device(0x51, "laptop", 0x52, 0x54, 0x55),
+    })
+}
+
+fn folder_create() -> Op {
+    Op::Folder(FolderOp::Create {
+        name: "notes".into(),
+        members: vec![member()],
+    })
+}
+
+#[test]
+fn every_operation_has_the_encoding_design_writes() {
+    assert_eq!(team_propose().to_bytes(), vector("op.team"));
+    assert_summary("op.genesis", &genesis().to_bytes());
+    assert_summary("op.folder", &folder_create().to_bytes());
+}
+
+fn every_variant() -> Vec<Op> {
+    let (a, b) = (device(1, "a", 2, 3, 4), member());
+    let proposals = [
+        Proposable::AddDevice {
+            person: [5; 16],
+            name: "Bo".into(),
+            device: a.clone(),
+        },
+        Proposable::RemoveDevice { device: [6; 16] },
+        Proposable::SetRole {
+            person: [7; 16],
+            role: Role::Member,
+        },
+        Proposable::ReplaceRecovery { device: a },
+    ];
+    let team = [
+        TeamOp::Change(proposals[0].clone()),
+        TeamOp::Propose {
+            ops: proposals.to_vec(),
+        },
+        TeamOp::Approve {
+            proposals: vec![[8; 32], [9; 32]],
+        },
+        TeamOp::Withdraw { proposals: vec![] },
+        TeamOp::NewEpoch { epoch: u32::MAX },
+        TeamOp::Confirm { device: [10; 16] },
+    ];
+    let rights = [
+        Held::Read,
+        Held::Write,
+        Held::Admin,
+        Held::Recover,
+        Held::Removed { until_seq: 3 },
+    ];
+    let folder = rights.map(|right| FolderOp::Grant {
+        member: Member {
+            right,
+            not_after: None,
+            ..b.clone()
+        },
+    });
+    [genesis(), folder_create()]
+        .into_iter()
+        .chain(team.into_iter().map(Op::Team))
+        .chain(folder.into_iter().map(Op::Folder))
+        .chain([
+            Op::Folder(FolderOp::Revoke { device: [11; 16] }),
+            Op::Folder(FolderOp::NewEpoch { epoch: 2 }),
+        ])
+        .collect()
+}
+
+#[test]
+fn every_variant_reads_back_as_it_was_written() {
+    for op in every_variant() {
+        assert_eq!(Op::from_bytes(&op.to_bytes()), Ok(op));
+    }
+    for role in [Role::Owner, Role::Member] {
+        assert_eq!(Role::from_bytes(&role.to_bytes()), Ok(role));
+    }
+    for actor in [ActorKind::Agent, ActorKind::Unrecorded] {
+        assert_eq!(ActorKind::from_bytes(&actor.to_bytes()), Ok(actor));
+    }
+}
+
+#[test]
+fn a_cut_short_or_trailing_encoding_is_refused() {
+    for op in every_variant() {
+        let bytes = op.to_bytes();
+        let cuts = (0..bytes.len().min(200)).chain([bytes.len() - 1]);
+        for cut in cuts {
+            assert_eq!(
+                Op::from_bytes(&bytes[..cut]).map(drop),
+                Err(Error::Malformed)
+            );
+        }
+        assert_eq!(
+            Op::from_bytes(&[bytes, vec![0]].concat()).map(drop),
+            Err(Error::Malformed)
+        );
+    }
+}
+
+#[test]
+fn an_unknown_tag_a_false_count_and_a_bad_string_are_refused() {
+    let bad = |bytes: &[u8]| Op::from_bytes(bytes).map(drop);
+    assert_eq!(bad(&[2]), Err(Error::Malformed));
+    assert_eq!(bad(&[0, 7]), Err(Error::Malformed));
+    assert_eq!(bad(&[1, 4]), Err(Error::Malformed));
+    // A `Propose` that promises 4 billion proposals in the bytes it has.
+    assert_eq!(
+        bad(&[0, 2, 0xff, 0xff, 0xff, 0xff, 0]),
+        Err(Error::Malformed)
+    );
+    // A `Create` whose name is 4 billion bytes long, then one that is not UTF-8.
+    assert_eq!(bad(&[1, 0, 0xff, 0xff, 0xff, 0xff]), Err(Error::Malformed));
+    assert_eq!(
+        bad(&[1, 0, 0, 0, 0, 1, 0xff, 0, 0, 0, 0]),
+        Err(Error::Malformed)
+    );
+    let mut held = member().to_bytes();
+    // The tag of `Held`, ahead of its 8 bytes and the 9 of `not_after`.
+    let at = held.len() - 18;
+    held[at] = 9;
+    assert_eq!(Member::from_bytes(&held).map(drop), Err(Error::Malformed));
+    // The option of `not_after` is 0 or 1, and 2 is no value either.
+    let mut option = member().to_bytes();
+    let at = option.len() - 9;
+    option[at] = 2;
+    option.truncate(at + 1);
+    assert_eq!(Member::from_bytes(&option).map(drop), Err(Error::Malformed));
+}
