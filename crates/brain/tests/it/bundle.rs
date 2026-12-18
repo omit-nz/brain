@@ -46,10 +46,13 @@ fn tray_program_follows_program() {
     for bundled in [true, false] {
         let bin = tempfile::tempdir().unwrap();
         install(bin.path(), bundled);
-        let program = update::program(bin.path());
+        let mut folder = bin.path().join("brain-current");
+        if bundled {
+            folder = folder.join("Brain.app/Contents/MacOS");
+        }
         assert_eq!(
             update::tray_program(bin.path()),
-            program.with_file_name(tray),
+            folder.join(tray),
             "bundled: {bundled}"
         );
     }
