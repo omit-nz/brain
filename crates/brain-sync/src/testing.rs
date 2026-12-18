@@ -4,7 +4,8 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use brain_wire::{Prove, Request, Response, ServerMsg};
@@ -29,11 +30,24 @@ impl Transport for FakeTransport {
     }
 }
 
-/// A socket that is told what to push, and keeps what it was proven with.
+/// A socket that is told what to push, and keeps what it was proven with. `next` blocks on an
+/// empty queue until `push` or `close`; after `close` every `next` is `Err(Offline)`, queued or not.
 #[derive(Default)]
 pub struct FakePushes {
     pub proved: Mutex<Vec<Prove>>,
     pub queue: Mutex<Vec<Result<ServerMsg, Offline>>>,
+    /// How many threads are blocked in `next`, so a test closes only once one is.
+    pub blocked: AtomicUsize,
+    closed: AtomicBool,
+    arrived: Condvar,
+}
+
+impl FakePushes {
+    /// Queues what the next `next` returns.
+    pub fn push(&self, msg: Result<ServerMsg, Offline>) {
+        self.queue.lock().expect("lock").push(msg);
+        self.arrived.notify_all();
+    }
 }
 
 impl Pushes for FakePushes {
@@ -43,7 +57,25 @@ impl Pushes for FakePushes {
     }
 
     fn next(&self) -> Result<ServerMsg, Offline> {
-        todo!("Task 11")
+        let mut queue = self.queue.lock().expect("lock");
+        loop {
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(Offline);
+            }
+            if !queue.is_empty() {
+                return queue.remove(0);
+            }
+            self.blocked.fetch_add(1, Ordering::SeqCst);
+            queue = self.arrived.wait(queue).expect("lock");
+            self.blocked.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    fn close(&self) {
+        // Under the queue's lock, so a `next` between its check and its wait cannot miss it.
+        let _queue = self.queue.lock().expect("lock");
+        self.closed.store(true, Ordering::SeqCst);
+        self.arrived.notify_all();
     }
 }
 
