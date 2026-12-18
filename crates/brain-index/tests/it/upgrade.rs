@@ -2,7 +2,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::thread::JoinHandle;
+use std::time::{Duration, SystemTime};
 
 use brain_index::HashEmbedder;
 use brain_index::people::{Name, Scope, Verdict, acknowledge_loss, may_record};
@@ -10,7 +11,9 @@ use brain_index::store::Updating;
 use brain_index::upgrade::{Carry, ExtraFold, Upgraded, ready, ready_with};
 use brain_index::{Index, activity, db, files, sessions, store};
 use brain_note::{Note, Place, Vault};
+use brain_platform::fs::{ThreadGate, gate_this_thread};
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, params};
 
 use crate::{Fixture, fold};
@@ -2542,7 +2545,8 @@ fn a_restore_takes_a_daily_copy_whose_index_is_out_of_step() {
         let gap = brain_column(&f, "SELECT value FROM meta WHERE key = 'restored.gap'");
         assert!(gap[0].starts_with(&copied), "{gap:?}");
         let kept = kept_before_rebuild(&f);
-        assert_eq!(kept, [format!("1.{copied}.db.before-rebuild-1")]);
+        let name = format!("{}.1.{copied}.db.before-rebuild-1", files::COPIES);
+        assert_eq!(kept, [name]);
     }
 }
 
@@ -2693,6 +2697,298 @@ fn a_forget_fails_on_a_kept_file_another_holds() {
     assert!(done.is_err(), "{done:?}");
 }
 
+/// A kept file of a release, in WAL, holding one confirmed word under an index.
+fn kept_word(f: &Fixture) -> PathBuf {
+    let archive = data_file(f, files::LEGACY_ARCHIVE);
+    fs::create_dir_all(&archive).unwrap();
+    let kept = archive.join(format!("{}.before-rebuild-1", files::STORE));
+    let c = Connection::open(&kept).unwrap();
+    c.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .unwrap();
+    c.execute_batch(&format!(
+        "PRAGMA journal_mode = WAL;
+         CREATE TABLE confirmed_words(note TEXT, words TEXT);
+         CREATE INDEX confirmed_words_by_note ON confirmed_words(note);
+         INSERT INTO confirmed_words VALUES ('{ONE}', 'the quokka words');"
+    ))
+    .unwrap();
+    kept
+}
+
+fn with_end(path: &Path, end: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(end);
+    PathBuf::from(name)
+}
+
+fn forget_one(f: &Fixture) -> anyhow::Result<brain_index::scrub::ScrubOutcome> {
+    let note = uuid::Uuid::parse_str(ONE).unwrap();
+    brain_index::scrub::confirmed_words(f.data.path(), &[note])
+}
+
+/// Runs `act` once a run on this thread has come to the gate `var` after `passes` earlier
+/// arrivals, holding the run there until `act` returns.
+fn at_gate<T: Send + 'static>(
+    var: &str,
+    passes: usize,
+    act: impl FnOnce() -> T + Send + 'static,
+) -> (tempfile::TempDir, ThreadGate, JoinHandle<T>) {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("gate");
+    fs::write(&gate, b"").unwrap();
+    let guard = gate_this_thread(var, &gate);
+    let run = std::thread::spawn(move || {
+        let waiting = gate.with_extension("waiting");
+        let arrived = || {
+            for _ in 0..3000 {
+                if waiting.exists() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no run came to the gate");
+        };
+        for _ in 0..passes {
+            arrived();
+            fs::write(&gate, b"").unwrap();
+            fs::remove_file(&waiting).unwrap();
+        }
+        arrived();
+        // One that fails still lets the run on, so the test fails and does not hang.
+        let done = std::thread::spawn(act).join();
+        fs::remove_file(&waiting).unwrap();
+        done.unwrap()
+    });
+    (dir, guard, run)
+}
+
+/// Deleted through an index no rebuild mends, the rows it hides would stay without a word.
+#[test]
+fn a_forget_says_a_kept_file_no_rebuild_mends() {
+    let f = Fixture::new();
+    let kept = kept_word(&f);
+    out_of_step(&kept, "confirmed_words", "confirmed_words_by_note");
+    doubled(&kept);
+
+    let done = forget_one(&f).unwrap();
+
+    assert_eq!(done.skipped_unreadable, 1);
+    assert_eq!(done.changed, 0);
+    assert!(kept.exists());
+}
+
+/// A rebuild another holds back says nothing of the file, so the forget fails.
+#[test]
+fn a_forget_fails_when_a_rebuild_is_held() {
+    let f = Fixture::new();
+    let kept = kept_word(&f);
+    let beside = with_end(&kept, &format!(".tmp.scrub.{}", std::process::id()));
+    // The first arrival is the kept file's own open.
+    let (_dir, _gate, held) = at_gate("BRAIN_TEST_OPEN_EXISTING_GATE", 1, move || {
+        let c = Connection::open(beside).unwrap();
+        c.execute_batch("BEGIN IMMEDIATE").unwrap();
+        c
+    });
+
+    let done = forget_one(&f);
+
+    drop(held.join().unwrap());
+    assert!(done.is_err(), "{done:?}");
+}
+
+/// A log left beside the kept file would be read over the file that takes its place, and bring
+/// back what was forgotten.
+#[test]
+fn a_forget_leaves_no_log_over_the_file_it_replaces() {
+    let f = Fixture::new();
+    let kept = kept_word(&f);
+    assert!(fs::metadata(with_end(&kept, "-wal")).unwrap().len() > 0);
+
+    let done = forget_one(&f).unwrap();
+
+    assert_eq!(done.changed, 1);
+    assert!(!with_end(&kept, "-wal").exists());
+    let after = Connection::open(&kept).unwrap();
+    let left: i64 = one(&after, "SELECT count(*) FROM confirmed_words", []);
+    assert_eq!(left, 0);
+}
+
+/// Another look at the temporary keeps its log from going at the close; a file later put under
+/// that name would be read through it. Windows removes no file another holds open.
+#[cfg(unix)]
+#[test]
+fn a_forget_leaves_no_log_of_its_temporary() {
+    let f = Fixture::new();
+    let kept = kept_word(&f);
+    let beside = with_end(&kept, &format!(".tmp.scrub.{}", std::process::id()));
+    let looked = beside.clone();
+    // The first arrival is the kept file's own open.
+    let (_dir, _gate, held) = at_gate("BRAIN_TEST_OPEN_EXISTING_GATE", 1, move || {
+        let c = Connection::open(looked).unwrap();
+        let words: i64 = one(&c, "SELECT count(*) FROM confirmed_words", []);
+        assert_eq!(words, 1);
+        c
+    });
+
+    let done = forget_one(&f).unwrap();
+
+    let _held = held.join().unwrap();
+    assert_eq!(done.changed, 1);
+    assert!(!with_end(&beside, "-wal").exists());
+}
+
+/// Two forgets may run at once, each in a temporary of its own.
+#[test]
+fn a_forget_leaves_another_processs_temporary_alone() {
+    let f = Fixture::new();
+    let kept = kept_word(&f);
+    let theirs = with_end(&kept, ".tmp.scrub");
+    fs::write(&theirs, "another's").unwrap();
+
+    let done = forget_one(&f).unwrap();
+
+    assert_eq!(done.changed, 1);
+    assert_eq!(fs::read(&theirs).unwrap(), b"another's");
+}
+
+/// A `store.db` with an index out of step, which its first rebuild is made to leave faulted.
+fn out_of_step_store(f: &Fixture) -> PathBuf {
+    released(f, "0.9.0");
+    let path = data_file(f, files::STORE);
+    declines(&path);
+    out_of_step(&path, "people", "sqlite_autoindex_people_1");
+    path
+}
+
+/// Nothing was mended, so there is no rebuild to tell of and no copy from before one.
+#[test]
+fn a_rebuild_that_does_not_mend_keeps_no_copy_and_says_nothing() {
+    let f = Fixture::new();
+    let path = out_of_step_store(&f);
+    let (_dir, _gate, faulted) = at_gate("BRAIN_TEST_REBUILT_GATE", 0, move || doubled(&path));
+
+    start(&f);
+
+    faulted.join().unwrap();
+    assert_eq!(set_aside_of(&f, files::STORE), 1);
+    assert!(kept_before_rebuild(&f).is_empty());
+    assert!(!notice(&f, "legacy_rebuilt"));
+}
+
+/// The file was rewritten whether or not its check could run after, so what it was stays kept.
+#[test]
+fn a_rebuild_whose_check_is_held_keeps_its_copy() {
+    let f = Fixture::new();
+    let path = out_of_step_store(&f);
+    let (_dir, _gate, held) = at_gate("BRAIN_TEST_REBUILT_GATE", 0, move || {
+        let c = Connection::open(path).unwrap();
+        c.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT")
+            .unwrap();
+        c
+    });
+
+    let done = start_at(f.data.path(), &f.vault());
+
+    drop(held.join().unwrap());
+    assert!(done.is_err(), "{done:?}");
+    let name = format!("{}.before-rebuild-1", files::STORE);
+    assert_eq!(kept_before_rebuild(&f), [name]);
+}
+
+/// Daily copies of two records go by the same names, so what is kept of one says whose it is.
+#[test]
+fn a_rebuilt_daily_copy_is_kept_and_said_under_its_records_name() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    let mut day = String::new();
+    for (file, dir) in [
+        (files::STORE, files::COPIES),
+        (files::HOURS, files::HOURS_COPIES),
+    ] {
+        day = daily_copy(&f, file, dir, 10);
+        out_of_step_meta(&data_file(&f, dir).join(format!("1.{day}.db")));
+        lose(&f, file);
+        fs::write(data_file(&f, file), "").unwrap();
+    }
+
+    start(&f);
+
+    let copies = [files::HOURS_COPIES, files::COPIES].map(|dir| format!("{dir}.1.{day}.db"));
+    let kept = copies
+        .clone()
+        .map(|name| format!("{name}.before-rebuild-1"));
+    assert_eq!(kept_before_rebuild(&f), kept);
+    let told = brain_column(
+        &f,
+        "SELECT value FROM meta WHERE key = 'notice.legacy_rebuilt'",
+    );
+    for name in copies {
+        assert!(
+            told[0].contains(&format!("brain found {name},")),
+            "{told:?}"
+        );
+    }
+}
+
+/// A release's store runs in WAL, so a write since the set aside may have moved only its log.
+#[test]
+fn a_record_written_to_its_log_after_a_set_aside_is_not_replaced_by_a_copy() {
+    let f = Fixture::new();
+    put_notes(&f);
+    released_store(&f);
+    daily_copy(&f, files::STORE, files::COPIES, 10);
+    let path = data_file(&f, files::STORE);
+    let c = Connection::open(&path).unwrap();
+    c.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .unwrap();
+    c.execute_batch(
+        "PRAGMA wal_autocheckpoint = 0;
+         INSERT INTO ids SELECT 'said-since', id FROM notes LIMIT 1",
+    )
+    .unwrap();
+    drop(c);
+    let mark = data_file(&f, &files::lost(files::STORE));
+    fs::write(&mark, "").unwrap();
+    let written = fs::metadata(with_end(&path, "-wal"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let ago = |file: &Path, seconds: u64| {
+        fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(written - Duration::from_secs(seconds))
+            .unwrap();
+    };
+    ago(&path, 7200);
+    ago(&mark, 3600);
+
+    start(&f);
+
+    assert_eq!(set_aside_of(&f, files::STORE), 0);
+    let since = brain_column(&f, "SELECT id FROM ids WHERE id = 'said-since'");
+    assert_eq!(since, ["said-since"]);
+}
+
+/// SQLite makes a log in its file's mode: checked as found, a read-only file would leave one no
+/// later start could write.
+#[cfg(unix)]
+#[test]
+fn a_read_only_file_of_a_release_is_made_ones_own_before_it_is_checked() {
+    use std::os::unix::fs::PermissionsExt;
+    for name in fold::NAMES {
+        let f = Fixture::new();
+        released(&f, "0.9.0");
+        let path = data_file(&f, name);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+
+        start(&f);
+
+        upgraded_whole(&f, "0.9.0", name);
+    }
+}
+
 /// A start that failed after the set aside leaves the mark empty. What a release wrote under the
 /// name since then is its record now, not what was being set aside.
 #[test]
@@ -2801,20 +3097,34 @@ fn an_upgrade_from_0_6_says_how_many_vectors_it_kept() {
 }
 
 /// A set aside cut between the log and the file leaves one that reads and lacks what the log
-/// held.
+/// held. A look at it since may have left an empty log, which holds no write.
 #[test]
 fn a_set_aside_cut_short_is_done_again() {
-    let f = Fixture::new();
-    put_notes(&f);
-    released_store(&f);
-    let copied = daily_copy(&f, files::STORE, files::COPIES, 10);
-    fs::write(data_file(&f, &files::lost(files::STORE)), "").unwrap();
+    for empty_log in [false, true] {
+        let f = Fixture::new();
+        put_notes(&f);
+        released_store(&f);
+        let copied = daily_copy(&f, files::STORE, files::COPIES, 10);
+        let mark = data_file(&f, &files::lost(files::STORE));
+        fs::write(&mark, "").unwrap();
+        if empty_log {
+            let log = with_end(&data_file(&f, files::STORE), "-wal");
+            fs::write(&log, "").unwrap();
+            let marked = fs::metadata(&mark).unwrap().modified().unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&log)
+                .unwrap()
+                .set_modified(marked + Duration::from_secs(3600))
+                .unwrap();
+        }
 
-    start(&f);
+        start(&f);
 
-    assert_eq!(set_aside_of(&f, files::STORE), 1);
-    let gap = brain_column(&f, "SELECT value FROM meta WHERE key = 'restored.gap'");
-    assert!(gap[0].starts_with(&copied), "{gap:?}");
+        assert_eq!(set_aside_of(&f, files::STORE), 1, "{empty_log}");
+        let gap = brain_column(&f, "SELECT value FROM meta WHERE key = 'restored.gap'");
+        assert!(gap[0].starts_with(&copied), "{gap:?}");
+    }
 }
 
 /// An index short of entries is what a release itself cannot read, and may be all that says a

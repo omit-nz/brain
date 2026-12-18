@@ -162,7 +162,7 @@ fn scrub(
     // there was something to delete.
     drop(conn);
     let mut beside = path.as_os_str().to_owned();
-    beside.push(".tmp.scrub");
+    beside.push(format!(".tmp.scrub.{}", std::process::id()));
     let beside = PathBuf::from(beside);
     match db::copy_pages(path, &beside) {
         Ok(()) => {}
@@ -172,6 +172,9 @@ fn scrub(
     }
     let done = in_a_rebuilt(&beside, work);
     if matches!(done, Ok(Some(n)) if n > 0) {
+        // A log left beside either name would be read as the new file's own.
+        db::remove_logs(&beside)?;
+        db::remove_logs(path)?;
         replace_file(&beside, path)?;
     } else {
         db::clear(&beside)?;
@@ -179,7 +182,8 @@ fn scrub(
     done
 }
 
-/// `work` on the copy at `path` once its indexes are rebuilt, as far as they can be.
+/// `work` on the copy at `path` once its indexes are rebuilt, or `None` when no rebuild mends
+/// it: a delete looks rows up through them.
 fn in_a_rebuilt(
     path: &Path,
     work: &mut impl FnMut(&Connection) -> rusqlite::Result<usize>,
@@ -187,9 +191,11 @@ fn in_a_rebuilt(
     let PlainTarget::Open(conn) = db::open_plain_for_scrub(path)? else {
         return Ok(None);
     };
-    // One no rebuild mends is worked on as it is.
-    let _ = conn.execute_batch("REINDEX");
-    change(&conn, work)
+    match conn.execute_batch("REINDEX") {
+        Ok(()) => change(&conn, work),
+        Err(e) if of_the_file(&e) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// The rows `work` changed through `conn`, or `None` when SQLite cannot read them.
