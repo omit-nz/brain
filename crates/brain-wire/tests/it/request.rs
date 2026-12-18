@@ -107,8 +107,11 @@ fn a_ticket_for_another_key_is_refused_and_its_end_is_the_callers() {
     );
     let longer = TICKET.replacen("AAAAHoSA", "AAAAHoSB", 1);
     assert_eq!(Ticket::verify(&longer, &trusted), Err(Refused::BadTicket));
-    for junk in ["", ".", "AgIC.AgIC"] {
-        assert_eq!(Ticket::verify(junk, &trusted), Err(Refused::BadTicket));
+    // Junk, and the same signature bytes spelled with stray trailing bits and with padding.
+    let stray = format!("{}h", &TICKET[..TICKET.len() - 1]);
+    let padded = format!("{TICKET}==");
+    for bad in ["", ".", "AgIC.AgIC", &stray, &padded] {
+        assert_eq!(Ticket::verify(bad, &trusted), Err(Refused::BadTicket));
     }
     assert_eq!(Ticket::org_unverified(TICKET), Ok(Id([2; 16])));
     assert_eq!(Ticket::org_unverified("junk"), Err(Refused::BadTicket));
@@ -123,6 +126,7 @@ fn a_method_and_the_header_names_have_one_spelling() {
     assert_eq!(Method::from_bytes(&[3]), Err(Refused::Malformed));
     assert_eq!(SIGNATURE_HEADER, "brain-signature");
     assert_eq!(TICKET_HEADER, "brain-ticket");
+    assert_eq!(FRESH_MS, 60_000);
 }
 
 #[test]
