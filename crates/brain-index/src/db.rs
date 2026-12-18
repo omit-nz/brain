@@ -385,16 +385,11 @@ pub fn open_memory() -> anyhow::Result<Connection> {
 }
 
 /// Puts the database `conn` built at `built` in place of `to`: everything written moves into the
-/// file, and the connection closes.
+/// file, the connection closes, and a `-wal` or `-shm` left beside either name goes first, since a
+/// stale log beside a renamed-in database would be read as its own.
 pub fn seal(conn: Connection, built: &Path, to: &Path) -> anyhow::Result<()> {
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
     conn.close().map_err(|(_, e)| e)?;
-    put_in_place(built, to)
-}
-
-/// Puts the closed database at `built` in place of `to`. A `-wal` or `-shm` left beside either
-/// name goes first, since a stale log beside a renamed-in database would be read as its own.
-pub(crate) fn put_in_place(built: &Path, to: &Path) -> anyhow::Result<()> {
     remove_logs(to)?;
     remove_logs(built)?;
     replace_file(built, to).with_context(|| format!("putting {} in place", to.display()))
@@ -497,6 +492,13 @@ pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<()> {
         |_| Ok(()),
     )?;
     Ok(())
+}
+
+/// Folds the log into the file behind `conn` and empties it; false when another connection kept
+/// it, and with it the pages of what was deleted. Nothing happens in rollback mode.
+pub(crate) fn clear_log(conn: &Connection) -> rusqlite::Result<bool> {
+    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    Ok(busy == 0)
 }
 
 /// Switching to WAL takes an exclusive lock, and SQLite answers a second connection switching at
