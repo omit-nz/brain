@@ -372,4 +372,6 @@ fn a_hostile_body_is_refused() {
         ReceiptBody::from_bytes(&receipt(8193)),
         Err(Refused::TooLarge)
     );
+    // Refused on its count, before its bytes are read.
+    assert_eq!(ReceiptBody::from_bytes(&n(8193)), Err(Refused::TooLarge));
 }

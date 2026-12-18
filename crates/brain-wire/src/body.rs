@@ -203,10 +203,11 @@ impl Wire for ReceiptBody {
     }
 
     fn take(r: &mut Reader<'_>) -> Result<ReceiptBody, Refused> {
-        let sealed: Vec<u8> = Wire::take(r)?;
-        if sealed.len() > RECEIPT_MAX {
+        let n = u32::take(r)? as usize;
+        if n > RECEIPT_MAX {
             return Err(Refused::TooLarge);
         }
+        let sealed = u8::take_items(r, n)?;
         Ok(ReceiptBody { sealed })
     }
 }
