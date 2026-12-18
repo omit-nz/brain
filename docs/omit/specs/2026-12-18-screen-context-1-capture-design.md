@@ -56,7 +56,7 @@ Deciding what a stretch becomes, entries and the search door (part 2). Reading w
 | Window text from the accessibility tree | each sample of a stretch past its first 30 s whose text hash changed, distinct lines appended up to 6,000 characters | memory | until part 2 has decided the stretch, at most 2 hours |
 | Pixels of the focused window | when accessibility gives under 50 characters and no text field has focus, at most once a minute | memory | one OCR call |
 
-A **stretch** is a run of segments on one window (same scrubbed title, or same host in a browser), closed after 2 minutes on other windows, on idle, pause or lock, or at 15 minutes. Text and pixels are read only while part 2's model is on; until then part 1 reads metadata alone, and a closed stretch's text, if any, is cleared at once. Hours keep reading the bridge to the port's source until part 2's doors slice moves them onto these segments.
+A **stretch** is a run of segments on one window (same scrubbed title, or same host in a browser), closed after 2 minutes on other windows, on idle, pause or lock, or at 15 minutes. Text and pixels are read only while part 2's model is on; until then part 1 reads metadata alone, and a closed stretch's text, if any, is cleared at once. Hours move onto these segments in part 1 (walked 18 Dec, so the port's source can stop): inside the screen store's door, `brain-hours`' rules classify each closed segment into an hour span, a screen delete removes the unlocked hour spans in its span, and `hours_bridge` retires once brain's own capture is on. Blocks the rules leave undecided stay undecided until part 2's model fills them.
 
 The store is the port's, without its text tables (the hours spec, section 1), with two columns added to `screen_segments`: `stretch_id` and `marked`. It is encrypted with SQLCipher. Main builds rusqlite with `bundled` and `functions` (`Cargo.toml:15`); this part switches `bundled` to `bundled-sqlcipher-vendored-openssl` and keeps `functions` and brings the port's `db::open_keyed` into `crates/brain-index/src/db.rs`, the one opener (`crates/brain-repo-rules/tests/source.rs:317-323`). A CI job slower by more than a third stops the slice for the maintainer.
 
@@ -152,6 +152,7 @@ A. The bundle (section 1), with its spike. First.
 5. Linux: a base (AT-SPI, logind, session detection, the CI session), dialog and login start; then the X11 and Wayland probes side by side.
 6. `brain-tray`, the mark and the shortcut.
 6b. Uninstall.
+6c. Hours from these segments; the bridge retires.
 7. The real-screen check.
 
 3, 4, 5 and 6 run side by side once 2 is in; 3 needs A.

@@ -88,6 +88,7 @@ Each row is one PR, in order; rows on one line of the order column run side by s
 | after 6c, 2a | T10a `brain-tray` | 600 | Linux cloud | three CI jobs, each machine |
 | after 10a | T10b the shortcut | 300 | Linux cloud | three CI jobs, each machine |
 | after 10a, 1c | T12 uninstall | 450 | Linux cloud | three CI jobs, each machine |
+| after 6b, 7b | T13 hours from segments | 600 | Linux cloud | three CI jobs, the Mac |
 | last | T11 the real-screen check | 300 | this lane | the Mac, the Windows machine, a Linux cloud session |
 
 A PR whose numstat passes 800 is cut before review, at a module boundary.
@@ -96,7 +97,7 @@ A PR whose numstat passes 800 is cut before review, at a module boundary.
 
 - Reading text and pixels, the model, entries: part 2. The shortcut on Wayland (spec question 4, walked 18 Dec), OCR on Linux, raw search, calls from the tray: spec Not goals.
 - The menu bar spec's read guard: dropped by the spec's Container check.
-- Hours from screen segments (classifying a closed segment into an hour span, deleting hour spans with a screen delete, retiring `hours_bridge`): part 2's slice 3, which places hours with the model's help; until then hours keep reading the bridge.
+- The model filling hours blocks the rules left undecided: part 2's slice 3.
 - `dialog::Ask::Type`: the sync lane's, no caller here.
 - Dropping the root layout from releases: not before the updater can step through a bridge release, which is not this plan.
 
@@ -494,6 +495,22 @@ Walked 18 Dec: one click removes brain and leaves the person's files.
 | `uninstall_never_touches_the_real_install_from_a_scratch_home` | the owner check, as T2a |
 
 - [ ] Step 1 to 3 as T1a. Live check on each machine: uninstall, reinstall, the notes and screen history are there.
+
+### Task 13: hours from segments, the bridge retires
+
+Walked 18 Dec: the maintainer wants the port's source stopped, so hours move in part 1.
+
+**Files:** Create `crates/brain-screen/src/hours.rs` (inside the store's door: on each closed segment, `brain_hours::classify` with the directory's rules gives an hour span or none; spans written to the hours store, never a title; a screen delete removes the unlocked hour spans in its span in the same pass); modify `crates/brain/src/daemon/screen.rs` (calls it on close), `crates/brain/src/hours_bridge.rs` (the bridge reads only while brain's own capture is off and has never been on; then it is deleted in this PR if no caller remains), README hours lines.
+
+| Test | Shows |
+|---|---|
+| `a_closed_segment_becomes_an_hour_span_by_the_rules` | made-up directory, one case per rule kind |
+| `an_undecided_segment_writes_no_span` | left for part 2 |
+| `a_screen_delete_removes_unlocked_hour_spans_in_its_span` | a locked span stays (R13) |
+| `the_bridge_stops_once_brain_capture_is_on` | no double count across the switch; the moved older history is classified once |
+| `no_title_reaches_the_hours_store` | byte scan of the hours file for the canary |
+
+- [ ] Step 1 to 3 as T1a. Live check on the Mac: a week of hours matches the bridge's week within the blocks the rules decide, then the port's source is stopped.
 
 ### Task 11: the real-screen check
 

@@ -99,5 +99,5 @@ Their words and vectors (brain's embedder) are indexed inside the screen store, 
 1. The decider trait, the four questions, decision rows (a table keyed by stretch id and question), the queue's ageing; fake decider; every OS in CI.
 1b. Entries, their index, deletes and labels.
 2. The runtime, power and priority in `brain-platform`.
-3. The doors: the `<seen>` block, the `screen` tool, labels, and hours moved onto part 1's segments: rules classify each closed segment into an hour span, a screen delete removes the unlocked hour spans in its span, `hours_bridge` retires, and the model fills the blocks the rules left undecided.
+3. The doors: the `<seen>` block, the `screen` tool, labels, and the model fills the hours blocks the rules left undecided (hours moved onto part 1's segments in part 1, walked 18 Dec).
 4. The real-screen check with the model on, on three machines.
