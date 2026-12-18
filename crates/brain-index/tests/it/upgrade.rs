@@ -70,7 +70,7 @@ pub(crate) fn old_brain(f: &Fixture, notes: &[(&str, &str)]) {
     }
 }
 
-fn upgrade(f: &Fixture) -> Option<brain_index::upgrade::Upgraded> {
+pub(crate) fn upgrade(f: &Fixture) -> Option<brain_index::upgrade::Upgraded> {
     ready(f.data.path(), &f.vault(), crate::now()).unwrap()
 }
 

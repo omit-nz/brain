@@ -45,7 +45,7 @@ fn another_writer_is_not_read_as_the_daemon() {
     let _writer = Lock::acquire(&h.home.path().join("data/writer.lock")).unwrap();
     let said = refused(&h, "work");
     assert!(
-        said.contains("brain is not running") || said.contains("macOS only"),
+        said.contains("brain is not running") || said.contains("cannot open a window"),
         "{said}"
     );
     assert_eq!(h.json(&["status", "--json"])["daemon"], false);
@@ -138,11 +138,11 @@ fn share_says_to_start_the_daemon() {
 
 #[cfg(not(target_os = "macos"))]
 #[test]
-fn share_outside_macos_says_so() {
+fn share_with_no_window_says_so() {
     let h = two();
     let _daemon = daemon_lock(&h);
     let said = refused(&h, "work");
-    assert!(said.contains("macOS only"), "{said}");
+    assert!(said.contains("cannot open a window"), "{said}");
 }
 
 #[test]

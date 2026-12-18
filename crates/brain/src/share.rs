@@ -131,7 +131,8 @@ pub fn ask(
     let folder = resolve(vault, &save, typed)?;
     ensure!(
         dialog::supported(),
-        "windows are macOS only at first, so nothing can be shared here yet"
+        "this computer cannot open a window, so nothing can be shared here; on Linux that takes \
+         a desktop session and zenity"
     );
     if !daemon::running(dirs) {
         bail!(no_daemon());

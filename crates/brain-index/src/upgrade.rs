@@ -330,7 +330,7 @@ fn silent_shared(count: usize, window: bool) -> String {
     let next = if window {
         "To share a folder, ask your AI to share it; a window on your screen asks you to say yes."
     } else {
-        "Sharing a folder is macOS only at first."
+        "To share a folder, this computer needs a desktop session."
     };
     format!(
         "{count} of your notes counted as shared only because they said nothing about it. \
@@ -509,7 +509,7 @@ mod tests {
     fn a_computer_with_no_window_is_offered_none() {
         let said = super::silent_shared(1, false);
         assert!(
-            !said.contains("window") && said.contains("macOS only"),
+            !said.contains("window") && said.contains("desktop session"),
             "{said}"
         );
     }
