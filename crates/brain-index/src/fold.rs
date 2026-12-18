@@ -20,7 +20,9 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use rusqlite::types::{Value, ValueRef};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params, params_from_iter};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, TransactionBehavior, params, params_from_iter,
+};
 use sha2::{Digest, Sha256};
 
 use crate::db::{self, Durability};
@@ -169,7 +171,7 @@ fn fold(
     let mut unreadable = Vec::new();
     for l in legacy {
         let path = data.join(l.file);
-        if copies::unreadable(&path) {
+        if damaged(&path)? {
             if l.copies.is_some_and(|dir| copies::has_any(&data.join(dir))) {
                 bail!(
                     "{} cannot be read; it is restored from its daily copies before it is folded",
@@ -274,9 +276,12 @@ fn fold(
     let mut all_read = true;
     for l in &unreadable {
         // All there is of it: what still reads is taken before it is set aside.
-        let (read, all) = salvage(&data.join(l.file), |fence| old_name(l, fence))?;
+        let path = data.join(l.file);
+        let (read, all) = salvage(&path, |fence| old_name(l, fence))?;
         kept.extend(read);
-        all_read &= all;
+        // The rows of a record SQLite reads and still faults disagree, so what reads of them is
+        // not taken for all there was.
+        all_read &= all && (copies::unreadable(&path) || !files::TRUTH.contains(&l.file));
     }
     // A file set aside for an older copy may still read what was said against recording since.
     for l in legacy
@@ -506,7 +511,7 @@ fn stub_name(data: &Path, file: &str, folded: bool, now: Timestamp) -> anyhow::R
         return Ok(true);
     }
     let truth = files::TRUTH.contains(&file);
-    if copies::unreadable(&path) {
+    if damaged(&path)? {
         // A record is set aside, or restored first, by the next start's fold.
         if truth {
             return Ok(false);
@@ -543,7 +548,7 @@ fn stub_name(data: &Path, file: &str, folded: bool, now: Timestamp) -> anyhow::R
     Ok(true)
 }
 
-/// Takes a cache SQLite cannot read out of the way of its stub. The index is made again from
+/// Takes a cache that is damaged out of the way of its stub. The index is made again from
 /// the notes; verdicts cannot be, so they are set aside and said.
 fn set_aside(data: &Path, file: &str, now: Timestamp) -> anyhow::Result<()> {
     if file == files::INDEX_2 {
@@ -618,9 +623,9 @@ pub fn cache(
     vault: &Vault,
     now: Timestamp,
     extra: &[ExtraFold<'_>],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<usize> {
     if legacy_folded(data)? {
-        return Ok(());
+        return Ok(0);
     }
     let cache_db = data.join(files::CACHE);
     if copies::unreadable(&cache_db) {
@@ -630,6 +635,7 @@ pub fn cache(
         Some(conn) => has_taken(&conn)?,
         None => false,
     };
+    let mut vectors = 0;
     if !taken {
         let migrations: Vec<&db::Migrations> = once(sessions::CACHE_SESSIONS_MIGRATIONS)
             .chain(extra.iter().map(|e| e.migrations))
@@ -640,7 +646,7 @@ pub fn cache(
         clear_temporary(data)?;
         // It holds the words, so a build that failed leaves none of it.
         db::clear(&data.join(files::building(files::CACHE)))?;
-        built?;
+        vectors = built?;
     }
     abort_at("cache-sealed");
     // What is fenced leaves the words and every kept copy, and the copy of the fences is whole.
@@ -660,7 +666,7 @@ pub fn cache(
     )?;
     abort_at("legacy-folded");
     store::copy_today(data, now.to_zoned(TimeZone::system()).date())?;
-    Ok(())
+    Ok(vectors)
 }
 
 /// Whether `brain.db` says `cache.db` has had what the old caches give.
@@ -715,13 +721,21 @@ fn add_copies(data: &Path, idx: &mut Index, extra: &[ExtraFold<'_>]) -> anyhow::
     }
     mark_taken(&idx.conn)?;
     abort_at("legacy-added");
-    // Vectors are made again from the notes, so a copy that cannot be read is passed over.
+    // Vectors are made again from the notes, so a copy that cannot give them is passed over.
     if let Some((_, copy)) = newest(&archive, files::INDEX_2)?
-        && let Some(whole) = copies::whole(&copy)
+        && let Err(e) = take_old_vectors(idx, &copy)
+    {
+        eprintln!("brain makes the vectors of {} again: {e:#}", files::INDEX_2);
+    }
+    Ok(())
+}
+
+fn take_old_vectors(idx: &mut Index, copy: &Path) -> anyhow::Result<()> {
+    if let Some(whole) = copies::whole(copy)
         && db::has_table(&whole, "vectors")?
         && let Some(model) = meta(&whole, "model")?
     {
-        idx.take_vectors_from(&copy, &model)?;
+        idx.take_vectors_from(copy, &model)?;
     }
     Ok(())
 }
@@ -958,7 +972,7 @@ fn found(conn: &Connection) -> rusqlite::Result<Found> {
     }
     let version: Option<String> = conn
         .query_row(
-            "SELECT value FROM meta WHERE key = 'schema_version'",
+            "SELECT value FROM meta NOT INDEXED WHERE key = 'schema_version'",
             [],
             |r| r.get(0),
         )
@@ -968,6 +982,41 @@ fn found(conn: &Connection) -> rusqlite::Result<Found> {
         Some("999") => Found::Stub,
         Some(_) => Found::Records,
     })
+}
+
+/// Whether SQLite still faults the database at `path` once every index is rebuilt from its rows.
+/// A release compares no index with its table, so it runs on a file no copy of which reads whole.
+/// A file another holds, or one this process cannot reach, is an error: the next start tries
+/// again.
+pub(crate) fn damaged(path: &Path) -> anyhow::Result<bool> {
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let whole = || db::integrity_check(path).map(|said| said == "ok");
+    let mended = whole().and_then(|sound| {
+        if sound || copies::unreadable(path) {
+            return Ok(sound);
+        }
+        db::open_copy(path)?.execute_batch("REINDEX")?;
+        whole()
+    });
+    match mended {
+        Ok(sound) => Ok(!sound),
+        Err(e)
+            if matches!(
+                e.sqlite_error_code(),
+                Some(
+                    ErrorCode::NotADatabase
+                        | ErrorCode::DatabaseCorrupt
+                        | ErrorCode::ConstraintViolation
+                        | ErrorCode::Unknown
+                )
+            ) =>
+        {
+            Ok(true)
+        }
+        Err(e) => Err(e).with_context(|| format!("checking {}", path.display())),
+    }
 }
 
 /// Whether the file at `path` holds an earlier release's record, not yet folded into a stub.
@@ -1195,9 +1244,12 @@ fn read_fence(
     facts: &str,
     out: &mut Fenced,
 ) -> rusqlite::Result<()> {
-    let rows = fence.rows.replace("{facts}", facts);
+    // Past any index, which in a damaged file may not hold every row.
+    let rows = fence
+        .rows
+        .replace("{facts}", &format!("{facts} NOT INDEXED"));
     let mut st = from.prepare(&format!(
-        "SELECT {} FROM {table} WHERE {rows}",
+        "SELECT {} FROM {table} NOT INDEXED WHERE {rows}",
         fence.columns
     ))?;
     let columns = st.column_count();

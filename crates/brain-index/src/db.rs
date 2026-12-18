@@ -309,10 +309,19 @@ fn uri(path: &Path) -> String {
 /// What SQLite's `quick_check` says of the database at `path`, opened as it is: nothing is made or
 /// migrated, and a log beside it stays as it was found.
 pub(crate) fn quick_check(path: &Path) -> rusqlite::Result<String> {
+    check(path, "PRAGMA quick_check")
+}
+
+/// `quick_check`, and every index against its table and its own uniqueness.
+pub(crate) fn integrity_check(path: &Path) -> rusqlite::Result<String> {
+    check(path, "PRAGMA integrity_check")
+}
+
+fn check(path: &Path, pragma: &str) -> rusqlite::Result<String> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-    conn.query_row("PRAGMA quick_check", [], |r| r.get(0))
+    conn.query_row(pragma, [], |r| r.get(0))
 }
 
 /// A database another release wrote, opened to read only: `None` when it is not there.

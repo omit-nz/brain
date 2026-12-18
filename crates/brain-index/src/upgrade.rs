@@ -140,7 +140,8 @@ pub fn ready_with(
     made(data)?;
     store::ensure_due_indexes(&store::Store::open(data)?.conn);
     // Stage B: what the old caches held goes into `cache.db`, once.
-    fold::cache(data, vault, now, extra_cache)?;
+    let kept = fold::cache(data, vault, now, extra_cache)?;
+    up.iter_mut().for_each(|up| up.vectors_kept = kept);
     // U3. The index is a cache: one SQLite cannot read is cleared, never carried from, and one no
     // pass finished is built again.
     if copies::unreadable(&at(files::CACHE)) {
@@ -204,11 +205,14 @@ fn restore_legacy(data: &Path, record: &fold::Legacy<'_>, now: Timestamp) -> any
         return Ok(());
     }
     let path = data.join(record.file);
-    if path.try_exists()? && fs::metadata(&path)?.len() > 0 && !copies::unreadable(&path) {
+    let mark = files::lost(record.file);
+    let marked = |said: &[u8]| write_atomic(data, Path::new(&mark), said, Privacy::Private);
+    // A set aside cut short can leave a file that reads, without its log: it is done again.
+    let cut = fs::metadata(data.join(&mark)).is_ok_and(|m| m.len() == 0);
+    if !cut && path.try_exists()? && fs::metadata(&path)?.len() > 0 && !fold::damaged(&path)? {
         return Ok(());
     }
-    let mark = files::lost(record.file);
-    write_atomic(data, Path::new(&mark), b"", Privacy::Private)?;
+    marked(b"")?;
     copies::move_aside_existing(data, record.file, now)?;
     let today: Date = now.to_zoned(TimeZone::system()).date();
     let restored = match record.copies {
@@ -218,6 +222,10 @@ fn restore_legacy(data: &Path, record: &fold::Legacy<'_>, now: Timestamp) -> any
                 dir,
                 label: record.file,
             };
+            // A release's daily copy carries its indexes as they were.
+            for copy in copies::list(&data.join(dir))? {
+                fold::damaged(&copy.path)?;
+            }
             copies::restore(data, &spec, &[record.steps], |conn, copy_day| {
                 // Only the store shares anything.
                 if record.file == files::STORE {
@@ -237,6 +245,7 @@ fn restore_legacy(data: &Path, record: &fold::Legacy<'_>, now: Timestamp) -> any
             record.file
         ),
     }
+    marked(b"restored")?;
     abort_at("legacy-restored");
     Ok(())
 }
@@ -423,8 +432,13 @@ fn old_holders(data: &Path) -> anyhow::Result<HashMap<Uuid, String>> {
     Ok(out)
 }
 
+/// The index of a release before the store. It is a cache, so one SQLite cannot read is as none.
 fn open_old(data: &Path) -> anyhow::Result<Option<Connection>> {
-    db::open_read_only(&data.join(files::OLD_INDEX))
+    let path = data.join(files::OLD_INDEX);
+    if copies::unreadable(&path) {
+        return Ok(None);
+    }
+    db::open_read_only(&path)
 }
 
 /// Whether an older release's index holds a note.
