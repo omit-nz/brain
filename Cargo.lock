@@ -264,6 +264,7 @@ dependencies = [
  "toml",
  "unicode-normalization",
  "uuid",
+ "yaml-rust2",
  "zip",
  "zipsign-api",
 ]

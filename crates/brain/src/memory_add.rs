@@ -177,20 +177,26 @@ fn route(
         if is_link(&path) {
             continue;
         }
-        let text = fs::read_to_string(&path)
-            .with_context(|| format!("{}: an index that cannot be read", path.display()))?;
-        let first = text.lines().next().unwrap_or_default().to_lowercase();
-        indexes.push((stem.to_lowercase(), first, path));
+        indexes.push((stem.to_lowercase(), path));
     }
     indexes.sort();
-    let of_kind: Vec<_> = indexes
-        .iter()
-        .filter(|(stem, _, _)| stem == kind || stem.starts_with(&format!("{kind}_")))
-        .collect();
+    // Only the indexes of this type are read: one that cannot be read stops an add for its type.
+    let mut of_kind = Vec::new();
+    for (stem, path) in &indexes {
+        if stem == kind || stem.starts_with(&format!("{kind}_")) {
+            let text = fs::read_to_string(path).with_context(|| {
+                format!(
+                    "{}: an index that cannot be read; repair or remove it",
+                    path.display()
+                )
+            })?;
+            let first = text.lines().next().unwrap_or_default().to_lowercase();
+            of_kind.push((stem.clone(), first, path.clone()));
+        }
+    }
     let topic = topic.map(str::to_lowercase);
     let fits: Vec<_> = of_kind
         .iter()
-        .copied()
         .filter(|(stem, first, _)| {
             topic.as_deref().is_none_or(|t| {
                 let rest = stem.strip_prefix(kind).unwrap_or(stem);
@@ -214,12 +220,22 @@ fn route(
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let all: Vec<_> = indexes.iter().collect();
+    let all = indexes
+        .iter()
+        .map(|(_, path)| {
+            format!(
+                "  {}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let of_kind: Vec<_> = of_kind.iter().collect();
     match (fits.len(), of_kind.len()) {
         (0, 0) => bail!(
             "no index in {} is for {kind}; the indexes are:\n{}\nor add with --every-session to put the line in MEMORY.md",
             dir.display(),
-            choices(&all)
+            all
         ),
         (0, _) => bail!(
             "no {kind} index fits that topic; they are:\n{}\npass --topic with a word from one of them",
@@ -266,7 +282,9 @@ fn covered(
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(e) if is_index => {
-                return Err(e).with_context(|| format!("{there}: an index that cannot be read"));
+                return Err(e).with_context(|| {
+                    format!("{there}: an index that cannot be read; repair or remove it")
+                });
             }
             Err(_) => continue,
         };

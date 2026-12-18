@@ -513,13 +513,14 @@ fn a_description_with_yaml_in_it_reads_back_and_still_covers() {
     }
 }
 
-/// A memory's `description`, the way a YAML reader finds it: a quoted one is a JSON string.
+/// A memory's `description`, as a YAML reader finds it in the front matter.
 fn described(memory: &str) -> String {
-    let line = memory
-        .lines()
-        .find_map(|l| l.strip_prefix("description: "))
+    let front = memory
+        .strip_prefix("---\n")
+        .and_then(|m| m.split("\n---\n").next())
         .unwrap();
-    serde_json::from_str(line).unwrap()
+    let docs = yaml_rust2::YamlLoader::load_from_str(front).unwrap();
+    docs[0]["description"].as_str().unwrap().to_string()
 }
 
 #[test]
@@ -698,9 +699,57 @@ fn a_trim_that_fails_after_a_good_write_is_a_warning_not_a_failure() {
     followed_with_long_index(&folder, &h);
     h.run(&["memory", "trim", "on"]);
     fs::write(h.home.path().join("data/memory-trim.json"), "not json").unwrap();
+    let before = folder.read("MEMORY.md");
     let (ok, said, why) = run(&h, &folder, "kept", "kept", "x", &["--every-session"]);
     assert!(ok, "{why}");
     assert!(said.contains("the trim after it did not run"), "{said}");
-    assert!(folder.read("MEMORY.md").contains("(kept.md)"));
+    // Only the one line was added: nothing was moved.
+    let after = folder.read("MEMORY.md");
+    let added = after.strip_prefix(&before).expect("lines were moved");
+    assert!(
+        added.contains("(kept.md)") && added.lines().count() == 1,
+        "{added}"
+    );
     assert!(folder.dir().join("kept.md").exists());
+}
+
+#[test]
+fn an_unreadable_index_stops_every_add_before_anything_is_written() {
+    // A line pointing at the name could be hiding in it, so no add goes past it unseen.
+    let h = home();
+    let folder = Folder::routed();
+    fs::create_dir(folder.dir().join("_index_feedback_odd.md")).unwrap();
+    for (kind, extra) in [
+        ("reference", &[][..]),
+        ("feedback", &["--topic", "design"][..]),
+        ("feedback", &["--every-session"][..]),
+    ] {
+        let (ok, _, why) = run_as(&h, &folder, kind, "x", "x", "x", extra);
+        assert!(!ok);
+        assert!(why.contains("_index_feedback_odd.md"), "{why}");
+        assert!(why.contains("repair or remove"), "{why}");
+        assert!(!folder.dir().join("x.md").exists());
+    }
+}
+
+#[test]
+fn a_topic_of_digits_or_non_ascii_letters_routes() {
+    let h = home();
+    let folder = Folder::new("");
+    fs::write(folder.dir().join("_index_project_2026.md"), "# Plans\n").unwrap();
+    fs::write(folder.dir().join("_index_project_caf\u{e9}.md"), "# Menu\n").unwrap();
+    let (ok, said, why) = run_as(&h, &folder, "project", "a", "a", "x", &["--topic", "2026"]);
+    assert!(ok, "{why}");
+    assert!(said.contains("_index_project_2026.md"), "{said}");
+    let (ok, said, why) = run_as(
+        &h,
+        &folder,
+        "project",
+        "b",
+        "b",
+        "x",
+        &["--topic", "CAF\u{c9}"],
+    );
+    assert!(ok, "{why}");
+    assert!(said.contains("_index_project_caf\u{e9}.md"), "{said}");
 }
