@@ -1212,6 +1212,30 @@ fn a_memory_whose_copy_folder_is_held_looser_is_not_copied() {
     assert!(!copied(&h, "-retainers-work", "plans.md"));
 }
 
+/// A copy folder whose floor file is gone is not written back looser than the memory's floor
+/// because a looser one was accepted for it.
+#[test]
+fn a_memory_copy_folder_with_a_looser_accepted_floor_and_no_file_is_narrowed() {
+    let claude = Claude::new();
+    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
+    let h = indexing(&[&secret]);
+    follow(&h, &claude);
+    let copy = "working-memory/-retainers-work";
+    let out = floored(&h, &["set", copy, "--min-tier", "consumer"], copy);
+    assert!(out.status.success(), "{}", said(&out));
+    fs::remove_file(h.vault.path().join(copy).join(".brain-floor.toml")).unwrap();
+    set(&h, secret.to_str().unwrap());
+    fs::write(secret.join("plans.md"), "the numbat plan\n").unwrap();
+    let out = person(&h, &["memory", "run"], "");
+    assert!(out.status.success(), "{}", said(&out));
+    let floor = copy_floor(&h, "-retainers-work").expect("no floor on the copy");
+    assert!(floor.contains("min_tier = \"commercial\""), "{floor}");
+    let index = brain_index::Index::open(&h.home.path().join("data")).unwrap();
+    let accepted = index.accepted_floor(copy).unwrap().unwrap();
+    assert_eq!(accepted.tier, Some(brain_note::floor::Tier::Commercial));
+    assert!(copied(&h, "-retainers-work", "plans.md"), "{}", said(&out));
+}
+
 #[test]
 fn an_import_of_a_floored_memory_lands_under_the_same_floor() {
     let claude = Claude::new();
