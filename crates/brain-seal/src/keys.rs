@@ -5,6 +5,8 @@ use std::fmt;
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use getrandom::SysRng;
 use hkdf::Hkdf;
+use hpke::kem::XWingRejectNonContrib as XWing;
+use hpke::{Deserializable, Kem, Serializable};
 use ml_dsa::{
     EncodedSignature, EncodedVerifyingKey, Keypair, MlDsa65, Signature as MlDsaSignature,
     VerifyingKey as MlDsaVerifyingKey,
@@ -91,6 +93,11 @@ impl DeviceSeed {
             // A reference into the derived bytes, so the seed has no unzeroed copy on the stack.
             ml_dsa: ml_dsa::SigningKey::from_seed((&*ml_dsa).into()),
         }
+    }
+
+    /// The X-Wing key pair other computers wrap this computer's keys to.
+    pub fn wrap_key(&self, org: Id) -> (WrapSecret, WrapPublic) {
+        wrap_pair(&self.derive(org, b"brain/v1/wrap-key"))
     }
 
     /// The key a computer signs relay requests with, apart from its identity.
@@ -239,4 +246,26 @@ pub fn verify_ml_dsa(
         return Err(Error::Signature);
     }
     Ok(())
+}
+
+/// The X-Wing decapsulation key of a computer: its 32 byte seed.
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct WrapSecret(pub(crate) [u8; 32]);
+
+impl fmt::Debug for WrapSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("WrapSecret(..)")
+    }
+}
+
+/// The X-Wing encapsulation key of a computer, 1216 bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrapPublic(pub Box<[u8; 1216]>);
+
+/// The key pair of an X-Wing seed, as FIPS 203 and the X-Wing draft expand it.
+pub fn wrap_pair(seed: &[u8; 32]) -> (WrapSecret, WrapPublic) {
+    let secret = <XWing as Kem>::PrivateKey::from_bytes(seed).expect("32 bytes");
+    let public = XWing::sk_to_pk(&secret).to_bytes();
+    let public = WrapPublic(Box::new(public.as_slice().try_into().expect("1216 bytes")));
+    (WrapSecret(*seed), public)
 }

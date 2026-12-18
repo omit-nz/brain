@@ -5,12 +5,19 @@
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
+use hpke::aead::ChaCha20Poly1305;
+use hpke::kdf::HkdfSha256;
+use hpke::kem::XWingRejectNonContrib as XWing;
+use hpke::{
+    Deserializable, HpkeError, Kem, OpModeR, OpModeS, Serializable, single_shot_open,
+    single_shot_seal,
+};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use crate::keys::random;
-use crate::{EpochKey, Error, Id, Result, pad, unpad};
+use crate::{EpochKey, Error, Id, Result, WrapPublic, WrapSecret, pad, unpad};
 
 const SUITE: u8 = 1;
 
@@ -18,6 +25,7 @@ const FILE: &[u8] = b"brain/v1/file";
 const META: &[u8] = b"brain/v1/meta";
 const BACK: &[u8] = b"brain/v1/back";
 const COMMIT: &[u8] = b"brain/v1/commit";
+const WRAP: &[u8] = b"brain/v1/wrap";
 
 /// The place a file blob belongs. None of it is stored in the blob.
 #[derive(Debug, Clone, Copy)]
@@ -245,4 +253,116 @@ pub fn open_back_link(new: &EpochKey, ctx: &BackCtx, link: &[u8]) -> Result<(u32
     let aad = [&[SUITE][..], &place].concat();
     let old = Zeroizing::new(sealed.open(&derived, sealed.random, &aad)?);
     Ok((from_epoch, EpochKey::try_from(old.as_slice())?))
+}
+
+/// The suite of a wrap: X-Wing, HKDF-SHA256 and ChaCha20-Poly1305, the only one there is.
+const WRAP_SUITE: u8 = 1;
+
+/// What a wrap is for. A wrap opens only for the kind it was made for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WrapKind {
+    LogKey = 0,
+    Challenge = 1,
+    Reveal = 2,
+    Welcome = 3,
+}
+
+/// The place a wrap belongs, bound into its HPKE info.
+#[derive(Debug, Clone, Copy)]
+pub struct WrapCtx {
+    pub kind: WrapKind,
+    pub org: Id,
+    pub log: Id,
+    pub epoch: u32,
+}
+
+impl WrapCtx {
+    fn info(&self) -> Vec<u8> {
+        let (suite, kind, epoch) = (WRAP_SUITE, self.kind as u8, self.epoch.to_be_bytes());
+        [WRAP, &[suite, kind], &self.org, &self.log, &epoch].concat()
+    }
+}
+
+const fn point(first: u8, rest: u8, last: u8) -> [u8; 32] {
+    let mut point = [rest; 32];
+    point[0] = first;
+    point[31] = last;
+    point
+}
+
+/// The u-coordinates of Curve25519 of order 1, 2, 4 or 8 (the last two on its twist), which give an
+/// X25519 shared secret of all zeros: 0, 1, the two of order 8, p - 1, and 0 and 1 again spelled
+/// as p and p + 1. X25519 ignores the top bit of a point, so a point is read with it clear.
+const SMALL_ORDER: [[u8; 32]; 7] = [
+    point(0, 0, 0),
+    point(1, 0, 0),
+    [
+        0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f, 0xc4,
+        0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16, 0x5f, 0x49,
+        0xb8, 0x00,
+    ],
+    [
+        0x5f, 0x9c, 0x95, 0xbc, 0xa3, 0x50, 0x8c, 0x24, 0xb1, 0xd0, 0xb1, 0x55, 0x9c, 0x83, 0xef,
+        0x5b, 0x04, 0x44, 0x5c, 0xc4, 0x58, 0x1c, 0x8e, 0x86, 0xd8, 0x22, 0x4e, 0xdd, 0xd0, 0x9f,
+        0x11, 0x57,
+    ],
+    point(0xec, 0xff, 0x7f),
+    point(0xed, 0xff, 0x7f),
+    point(0xee, 0xff, 0x7f),
+];
+
+/// `secret` sealed to one computer: the suite byte, X-Wing's encapsulated key and the ciphertext.
+/// Nothing in it says who it is for. A key whose X25519 half is of small order is refused: nobody
+/// holds a secret that opens a wrap to it.
+pub fn wrap(to: &WrapPublic, ctx: &WrapCtx, secret: &[u8]) -> Result<Vec<u8>> {
+    let mut x25519 = [0u8; 32];
+    x25519.copy_from_slice(&to.0[1184..]);
+    x25519[31] &= 0x7f;
+    if SMALL_ORDER.contains(&x25519) {
+        return Err(Error::Malformed);
+    }
+    let to = <XWing as Kem>::PublicKey::from_bytes(&to.0[..]).map_err(|_| Error::Malformed)?;
+    let (enc, sealed) = single_shot_seal::<ChaCha20Poly1305, HkdfSha256, XWing>(
+        &OpModeS::Base,
+        &to,
+        &ctx.info(),
+        secret,
+        &[],
+    )
+    .expect("a valid key encapsulates");
+    Ok([&[WRAP_SUITE][..], &enc.to_bytes(), &sealed].concat())
+}
+
+pub fn unwrap(secret: &WrapSecret, ctx: &WrapCtx, wrapped: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    let (&suite, rest) = wrapped.split_first().ok_or(Error::Malformed)?;
+    if suite != WRAP_SUITE {
+        return Err(Error::Suite);
+    }
+    let (enc, sealed) = rest.split_first_chunk::<1120>().ok_or(Error::Malformed)?;
+    open_hpke(secret, &ctx.info(), &[], enc, sealed).map(Zeroizing::new)
+}
+
+/// HPKE base mode with X-Wing that rejects a non-contributory X25519 part, HKDF-SHA256 and
+/// ChaCha20-Poly1305: the one way anything is opened with a wrap key.
+pub fn open_hpke(
+    secret: &WrapSecret,
+    info: &[u8],
+    aad: &[u8],
+    enc: &[u8],
+    ciphertext: &[u8],
+) -> Result<Vec<u8>> {
+    let secret = <XWing as Kem>::PrivateKey::from_bytes(&secret.0).expect("32 bytes");
+    let enc = <XWing as Kem>::EncappedKey::from_bytes(enc).map_err(|_| Error::Malformed)?;
+    single_shot_open::<ChaCha20Poly1305, HkdfSha256, XWing>(
+        &OpModeR::Base,
+        &secret,
+        &enc,
+        info,
+        ciphertext,
+        aad,
+    )
+    .map_err(|e| match e {
+        HpkeError::DecapError => Error::Decapsulation,
+        _ => Error::Open,
+    })
 }
