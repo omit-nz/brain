@@ -294,6 +294,13 @@ fn web_longest_match_wins() {
         page("https://git.example.test/bolt/kiln/pull/3"),
         placed("b", Some("kiln"), Rule::Web)
     );
+    // A browser reads a backslash in the path as a slash.
+    for url in [
+        r"https://git.example.test\bolt",
+        r"https://git.example.test/bolt\kiln\pull",
+    ] {
+        assert_eq!(page(url), placed("b", Some("kiln"), Rule::Web), "{url}");
+    }
     // Under the same host, a path the sign does not cover goes to the domain's client.
     assert_eq!(
         page("https://git.example.test/boltcutters"),
