@@ -161,7 +161,9 @@ fn web<'a>(url: &str, dir: &'a Directory) -> Vec<Fit<'a>> {
     let Some((host, path)) = split_web_url(url).filter(|(host, _)| !host.is_empty()) else {
         return Vec::new();
     };
-    let path = path.trim_start_matches('/').to_ascii_lowercase();
+    // A browser reads `\` as `/`, as `split_web_url` does.
+    let path = path.replace('\\', "/").to_ascii_lowercase();
+    let path = path.trim_start_matches('/');
     // How much of the page's address a host rule with a path under it covers.
     let covered = |rule: &str| {
         let (rule_host, prefix) = rule.split_once('/').unwrap_or((rule, ""));
