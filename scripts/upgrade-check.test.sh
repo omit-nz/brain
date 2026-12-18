@@ -27,7 +27,7 @@ D=$BRAIN_HOME/data
 mkdir -p "$D"
 cd "$D" || exit 1
 names='store.db hours.db transcripts.db activity.db verdicts.db index-2.db'
-stub='brain has upgraded this record; update brain'
+stub='triggermeta_insertedmetaCREATE TRIGGER meta_inserted: brain has upgraded this record; update brain'
 
 # refuse <name>: a release stops at a stub.
 refuse() {
@@ -135,10 +135,18 @@ candidate drops_fences '[ "$1-$2" != transcripts-status ] || exit 0'
 candidate drops_beta '[ "$1-$2" != clients-list ] || { sh '"'$work/fake'"' new clients list | grep -v Beta; exit 0; }'
 brain crashes "\"$work/good\" \"\$@\" || exit 1; [ \"\$1\" != search ] || exit 139"
 
-# expect <exit> <what> <candidate> [the check]
+# A release since the upgrade: brain.db is its record, and it made no stub.
+brain since 'case $1-${2:-} in
+index-*) mkdir -p "$BRAIN_HOME/data" && : >>"$BRAIN_HOME/data/brain.db" && echo "1 embedded, 0 failed, 0 pending" ;;
+clients---help) ;;
+clients-add) echo "$4 ($3)" >>"$BRAIN_HOME/data/brain.db" ;;
+*) exec sh '"'$work/fake'"' new "$@" ;;
+esac'
+
+# expect <exit> <what> <candidate> [the check], from the release named by OLD
 expect() {
   local got=0
-  bash "${4:-$here/upgrade-check.sh}" "$work/released" "$work/$3" >"$work/out" 2>&1 || got=1
+  bash "${4:-$here/upgrade-check.sh}" "$work/${OLD:-released}" "$work/$3" >"$work/out" 2>&1 || got=1
   if [ "$got" != "$1" ]; then
     echo "FAIL: $2 (exit $got)"
     sed 's/^/  /' "$work/out"
@@ -156,6 +164,11 @@ said() {
 }
 
 expect 0 "a candidate that opens the folder passes" good
+said "the way back works"
+OLD=since expect 0 "a candidate after a release that already keeps brain.db passes" good
+said "there is no way back to walk"
+OLD=since expect 1 "and one that loses that release's clients still fails" drops_clients
+said "the candidate lost the release's clients"
 NOCLIENTS=1 expect 0 "a release with no clients passes" good
 HAD='0 embedded, 0 failed, 1 pending' expect 1 "a release that did not embed its note fails" good
 expect 0 "a candidate that embeds every note again passes" reembeds
@@ -237,79 +250,197 @@ is() {
   }
 }
 
-d=$work/layout
-a=$d/legacy-pre-brain-db
-stub='brain has upgraded this record; update brain'
-mkdir -p "$a/store-copies" "$a/store-copies.2" "$a/hours-copies"
-# A stub with a log, and three copies of which the tenth is the newest.
-echo "$stub" >"$d/store.db"
-echo log >"$d/store.db-wal"
-echo log >"$d/store.db-shm"
-echo one >"$a/store.db.1"
-echo two >"$a/store.db.2"
-echo ten >"$a/store.db.10"
-# A record the upgrade never reached, with a copy from a run that was cut.
-echo original >"$d/hours.db"
-echo "its log" >"$d/hours.db-wal"
-echo older >"$a/hours.db.1"
-# A stub not yet shrunk: it is only in the log.
-echo "old pages" >"$d/activity.db"
-echo "$stub" >"$d/activity.db-wal"
-echo activity >"$a/activity.db.1"
-# A stub with nothing to restore.
-echo "$stub" >"$d/index-2.db"
-echo first >"$a/store-copies/day"
-echo second >"$a/store-copies.2/day"
-echo hours-day >"$a/hours-copies/day"
-echo a >"$a/store.made"
-echo b >"$a/store.made.2"
-echo new >"$d/brain.db"
-touch "$d/brain.made"
+stub='triggermeta_insertedmetaCREATE TRIGGER meta_inserted: brain has upgraded this record; update brain'
+quoting='a session that quotes CREATE TRIGGER meta_inserted and "brain has upgraded this record"'
 
-sh "$work/going-back.sh" "$d" || { echo "FAIL: going back stopped"; failures=1; }
-is store.db ten
-is store.db-wal -
-is store.db-shm -
-is hours.db original
-is hours.db-wal "its log"
-is activity.db activity
-is activity.db-wal -
-is index-2.db -
-is store-copies/day second
-is hours-copies/day hours-day
-is store.made b
-is hours.made -
-is brain.db new
-aside=$(find "$d"/before-going-back.* -type f | wc -l | tr -d ' ')
-[ "$aside" = 6 ] || {
-  echo "FAIL: $aside files set aside, not the 6 of the three stubs"
-  failures=1
+# layout <name>: a data folder as the upgrade leaves it, in $d, its archive in $a.
+layout() {
+  d=$work/$1
+  a=$d/legacy-pre-brain-db
+  mkdir -p "$a/store-copies" "$a/store-copies.2" "$a/hours-copies"
+  # A stub with a log, and three copies of which the tenth is the newest.
+  echo "$stub" >"$d/store.db"
+  echo log >"$d/store.db-wal"
+  echo log >"$d/store.db-shm"
+  echo one >"$a/store.db.1"
+  echo two >"$a/store.db.2"
+  echo ten >"$a/store.db.10"
+  # A record the upgrade never reached, with a copy from a run that was cut.
+  echo "$quoting" >"$d/hours.db"
+  echo "its log" >"$d/hours.db-wal"
+  echo older >"$a/hours.db.1"
+  # A stub not yet written back: it is only in the log.
+  echo "old pages" >"$d/activity.db"
+  echo "$stub" >"$d/activity.db-wal"
+  echo activity >"$a/activity.db.1"
+  # A stub not yet shrunk: larger than 64 KiB, the pages it dropped still there.
+  {
+    echo "$stub"
+    head -c 100000 /dev/zero
+  } >"$d/transcripts.db"
+  echo sessions >"$a/transcripts.db.1"
+  # A stub with nothing to restore.
+  echo "$stub" >"$d/index-2.db"
+  echo first >"$a/store-copies/day"
+  echo second >"$a/store-copies.2/day"
+  echo hours-day >"$a/hours-copies/day"
+  echo a >"$a/store.made"
+  echo b >"$a/store.made.2"
+  echo new >"$d/brain.db"
+  echo log >"$d/brain.db-wal"
+  touch "$d/brain.made"
+  echo words >"$d/cache.db"
+  echo log >"$d/cache.db-wal"
+  echo log >"$d/cache.db-shm"
+  mkdir "$d/brain-copies"
+  echo day >"$d/brain-copies/day"
 }
 
-echo log >"$d/brain.db-wal"
-echo words >"$d/cache.db"
-echo log >"$d/cache.db-wal"
-echo log >"$d/cache.db-shm"
-mkdir "$d/brain-copies"
-echo day >"$d/brain-copies/day"
-sh "$work/coming-forward.sh" "$d" || { echo "FAIL: coming forward stopped"; failures=1; }
-is brain.db -
-is brain.db-wal -
-is brain.made -
-is cache.db -
-is cache.db-wal -
-is cache.db-shm -
-is store.db ten
-set -- "$d"/brain.db.unreadable-*[0-9]
-if [ "$(cat "$1" 2>/dev/null)" != new ] || [ "$(cat "$1-wal" 2>/dev/null)" != log ]; then
-  echo "FAIL: brain.db is not set aside with its log"
-  failures=1
+# restored: what going back leaves of the layout.
+restored() {
+  is store.db ten
+  is store.db-wal -
+  is store.db-shm -
+  is hours.db "$quoting"
+  is hours.db-wal "its log"
+  is activity.db activity
+  is activity.db-wal -
+  is transcripts.db sessions
+  is index-2.db -
+  is store-copies/day second
+  is hours-copies/day hours-day
+  is store.made b
+  is hours.made -
+  is brain.db new
+}
+
+# refused <steps> <what> <words>: the block stops, and says so in these words.
+refused() {
+  if sh "$work/$1.sh" "$d" >"$work/out" 2>&1; then
+    echo "FAIL: $2"
+    failures=1
+  fi
+  said "$3"
+}
+
+# Commands that fail once, the first time FAIL is what they are given: a copy that is cut leaves
+# a part of what it was writing.
+mkdir "$work/shim"
+cat >"$work/shim/cp" <<'EOF'
+#!/bin/sh
+for to; do :; done
+from=$1
+[ "$from" != -R ] || from=$2
+if [ "$from" = "${FAIL:-}" ] && [ ! -e "$FAILED" ]; then
+  : >"$FAILED"
+  if [ -d "$from" ]; then mkdir "$to" && echo sec >"$to/day"; else printf sec >"$to"; fi
+  exit 1
 fi
-set -- "$a"/brain-copies.*/day
-[ -e "$1" ] || {
-  echo "FAIL: brain-copies is not in the archive"
+exec /bin/cp "$@"
+EOF
+cat >"$work/shim/mv" <<'EOF'
+#!/bin/sh
+if [ "$1" = "${FAIL:-}" ] && [ ! -e "$FAILED" ]; then
+  : >"$FAILED"
+  exit 1
+fi
+exec /bin/mv "$@"
+EOF
+chmod +x "$work/shim/cp" "$work/shim/mv"
+
+# cut <steps> <argument>: the block, with the command given that argument failing.
+cut() {
+  rm -f "$work/failed"
+  if PATH="$work/shim:$PATH" FAIL=$2 FAILED=$work/failed sh "$work/$1.sh" "$d" >/dev/null 2>&1; then
+    echo "FAIL: $1 did not stop when $2 failed"
+    failures=1
+  fi
+  [ -e "$work/failed" ] || {
+    echo "FAIL: $1 never came to $2"
+    failures=1
+  }
+}
+
+# again <steps>: the block run once more goes through.
+again() {
+  sh "$work/$1.sh" "$d" || {
+    echo "FAIL: $1 stopped"
+    failures=1
+  }
+}
+
+layout once
+refused coming-forward "coming forward ran on a folder that never went back" "going back has not finished"
+is brain.db new
+is brain.made ""
+is cache.db words
+again going-back
+restored
+aside=$(find "$d"/before-going-back.* -type f | wc -l | tr -d ' ')
+[ "$aside" = 7 ] || {
+  echo "FAIL: $aside files set aside, not the 7 of the four stubs"
   failures=1
 }
+again going-back
+restored
+
+# A copy cut part way, of a file and then of a folder: the next run finishes.
+layout cut-file
+cut going-back legacy-pre-brain-db/transcripts.db.1
+is transcripts.db -
+refused coming-forward "coming forward ran when going back stopped half way" "going back has not finished"
+is brain.db new
+again going-back
+restored
+layout cut-folder
+cut going-back legacy-pre-brain-db/store-copies.2
+again going-back
+restored
+
+# set_aside: coming forward went through, on $d.
+set_aside() {
+  is brain.db -
+  is brain.db-wal -
+  is brain.made -
+  is cache.db -
+  is cache.db-wal -
+  is cache.db-shm -
+  is store.db ten
+  set -- "$d"/brain.db.unreadable-*[0-9]
+  if [ $# != 1 ] || [ "$(cat "$1" 2>/dev/null)" != new ] || [ "$(cat "$1-wal" 2>/dev/null)" != log ]; then
+    echo "FAIL: brain.db is not set aside with its log"
+    failures=1
+  fi
+  set -- "$a"/brain-copies.*/day
+  [ -e "$1" ] || {
+    echo "FAIL: brain-copies is not in the archive"
+    failures=1
+  }
+}
+
+d=$work/once
+a=$d/legacy-pre-brain-db
+again coming-forward
+set_aside
+refused coming-forward "coming forward ran twice" "no upgraded record here"
+# A folder that never had an earlier release's files has nothing to come forward from.
+d=$work/fresh
+mkdir "$d"
+echo new >"$d/brain.db"
+refused coming-forward "coming forward ran on a folder with no earlier files" "no upgraded record here"
+is brain.db new
+
+# Stopped at the first move, at the log's and at the database's: the next run finishes, the log
+# beside its database.
+for stop in brain-copies brain.db-wal brain.db; do
+  layout "forward-$stop"
+  again going-back
+  cut coming-forward "$stop"
+  is brain.db new
+  sleep 1.1
+  again coming-forward
+  set_aside
+done
 
 # Neither touches a folder it was not written for.
 mkdir "$work/elsewhere"

@@ -18,59 +18,84 @@ Nothing may write while files are moved.
 
 1. Quit every AI session, and open none until you are done.
 2. Stop the daemon and keep it from starting at login: `brain stop` on macOS; on Linux and Windows end `brain daemon` and remove whatever starts it at login.
-3. Take brain's hooks and MCP server out of each AI tool, or disable them.
+3. Take brain's hooks and MCP server out of each AI tool, or disable them. Leave them out for as long as you stay on the earlier release: they run the installed brain, which is still the new one.
 4. Download the earlier release for your computer from the releases page and unpack it anywhere outside brain's install folder (`brain install-dir`). Run it from there. A brain run from the install updates itself at its daemon's first turn, which brings you forward again at once.
 
 ## Going back
 
-The data folder is `~/Library/Application Support/nz.omit.brain` on macOS, `~/.local/share/brain` on Linux and `%LOCALAPPDATA%\omit\brain\data` on Windows, or `data` under `BRAIN_HOME` when that is set. Save this as `going-back.sh` and run `sh going-back.sh "<data folder>"`. It deletes nothing: the stubs it takes out are moved into a `before-going-back` folder.
+The data folder is `~/Library/Application Support/nz.omit.brain` on macOS, `$XDG_DATA_HOME/brain` on Linux (`~/.local/share/brain` when that is not set) and `%LOCALAPPDATA%\omit\brain\data` on Windows, or `data` under `BRAIN_HOME` when that is set. Save this as `going-back.sh` and run `sh going-back.sh "<data folder>"`. It deletes nothing: the stubs it takes out are moved into a `before-going-back` folder. If it stops, mend what it says and run it again: it takes up what it did not finish.
 
 ```sh
 set -eu
 cd "$1"
 [ -d legacy-pre-brain-db ] || { echo "no legacy-pre-brain-db here: the upgrade replaced nothing" >&2; exit 1; }
 aside=$(mktemp -d before-going-back.XXXXXX)
+# A stub is told by its trigger as SQLite keeps it, in the file or in its log, whatever its size.
+# A record that only quotes the trigger or its words does not hold these bytes.
+stubbed() {
+  LC_ALL=C grep -qs 'triggermeta_insertedmetaCREATE TRIGGER meta_inserted' "$1" "$1-wal"
+}
 # The newest copy of a name is the one with the highest number.
 newest() {
   ls legacy-pre-brain-db | grep -E "^$1(\.[0-9]+)?$" | awk -F. '{ print $NF + 0, $0 }' | sort -n | tail -n 1 | cut -d' ' -f2-
 }
 for name in store.db hours.db transcripts.db activity.db verdicts.db index-2.db; do
-  # Only a stub is replaced: a file the upgrade never reached is still the old release's own.
-  grep -qs "brain has upgraded this record" "$name" "$name-wal" || continue
+  # Only a stub is replaced, or a name a cut run left empty: a file the upgrade never reached is
+  # still the old release's own.
+  [ ! -e "$name" ] || stubbed "$name" || continue
   for end in '' -wal -shm; do
     if [ -e "$name$end" ]; then mv "$name$end" "$aside/"; fi
   done
   copy=$(newest "$name")
-  if [ -n "$copy" ]; then cp "legacy-pre-brain-db/$copy" "$name"; fi
+  [ -n "$copy" ] || continue
+  # Copied beside and then renamed, so a copy cut short is never taken for the file.
+  cp "legacy-pre-brain-db/$copy" "$name.part"
+  mv "$name.part" "$name"
 done
 # The old release's daily copies and markers, so it carries them on.
 for name in store-copies hours-copies store.made hours.made; do
   copy=$(newest "$name")
-  if [ -n "$copy" ] && [ ! -e "$name" ]; then cp -R "legacy-pre-brain-db/$copy" "$name"; fi
+  [ -n "$copy" ] && [ ! -e "$name" ] || continue
+  if [ -e "$name.part" ]; then mv "$name.part" "$aside/"; fi
+  cp -R "legacy-pre-brain-db/$copy" "$name.part"
+  mv "$name.part" "$name"
 done
 ```
 
 Then run `brain index` with the earlier release, from where you unpacked it. It builds its search index again from your notes; until then a search finds nothing.
 
-These steps are run on every release, on Linux, by `scripts/upgrade-check.sh`. They have not been run on Windows, where they need a POSIX shell such as Git Bash.
+`scripts/upgrade-check.sh` runs both blocks of steps on this page. The release runs it on Linux before it is drafted, whenever the release before it keeps no `brain.db`. They have not been run on Windows, where they need a POSIX shell such as Git Bash.
 
 ## Coming forward again
 
 If you only start the new release again, it keeps what the earlier one wrote in `legacy-pre-brain-db/`, takes from it only what keeps things from being read or recorded, turns sharing off and says so.
 
-To take in what the earlier release wrote instead, run this before the new release first starts, with the earlier one stopped. Records only the new release could hold then leave the live record. What keeps things from being read or recorded, such as a left out folder or a deleted session, is read back from the record set aside, and sharing is off.
+To take in what the earlier release wrote instead, run this after the steps above, before the new release first starts, with the earlier one stopped. It refuses a folder those steps have not finished on. If it stops, run it again before the new release starts. Records only the new release could hold then leave the live record. What keeps things from being read or recorded, such as a left out folder or a deleted session, is read back from the record set aside, and sharing is off.
 
 ```sh
 set -eu
 cd "$1"
 [ -d legacy-pre-brain-db ] && [ -e brain.db ] || { echo "no upgraded record here" >&2; exit 1; }
-sec=$(date +%s)
-for end in '' -wal -shm; do
-  if [ -e "brain.db$end" ]; then mv "brain.db$end" "brain.db.unreadable-$sec$end"; fi
+stubbed() {
+  LC_ALL=C grep -qs 'triggermeta_insertedmetaCREATE TRIGGER meta_inserted' "$1" "$1-wal"
+}
+# Only after going back: a stub left, or a name not yet given its copy, means the folder is still
+# the new release's.
+for name in store.db hours.db transcripts.db activity.db verdicts.db index-2.db; do
+  if stubbed "$name" || { [ ! -e "$name" ] && ls legacy-pre-brain-db | grep -qE "^$name(\.[0-9]+)?$"; }; then
+    echo "going back has not finished: $name is not the earlier release's own" >&2
+    exit 1
+  fi
 done
-rm -f brain.made cache.db cache.db-wal cache.db-shm
+# The record's own date, so a run after a cut one names its files alike.
+sec=$(date -r brain.db +%s)
 # In the archive, a later delete still reaches them.
 if [ -d brain-copies ]; then mv brain-copies "legacy-pre-brain-db/brain-copies.$sec"; fi
+rm -f brain.made cache.db cache.db-wal cache.db-shm
+# The database last: until it has moved, these steps run again.
+for end in -shm -wal ''; do
+  if [ -e "brain.db$end" ]; then mv "brain.db$end" "brain.db.unreadable-$sec$end"; fi
+done
 ```
 
 The new release then says it could not read its record and set it aside: that is the file the step above renamed.

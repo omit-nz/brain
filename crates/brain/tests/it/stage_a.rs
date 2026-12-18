@@ -120,3 +120,31 @@ fn a_lost_hours_record_is_brought_back_by_a_writers_start() {
         );
     }
 }
+
+/// The steps back know a stub by bytes no record that quotes its words holds. A release after the
+/// first with `brain.db` walks no way back, so what a stub is made of is held here.
+#[test]
+fn the_way_back_knows_a_stub_by_sight() {
+    let steps = include_str!("../../../../docs/going-back.md");
+    let sight = "triggermeta_insertedmetaCREATE TRIGGER meta_inserted";
+    assert_eq!(steps.matches(&format!("grep -qs '{sight}'")).count(), 2);
+    let h = Home::new();
+    h.init();
+    fs::remove_dir_all(h.home.path().join("data")).unwrap();
+    hours(&data(&h).join(files::HOURS));
+    h.run(&["index"]);
+    for name in [
+        files::STORE,
+        files::HOURS,
+        files::TRANSCRIPTS,
+        files::ACTIVITY,
+        files::VERDICTS,
+        files::INDEX_2,
+    ] {
+        let stub = fs::read(data(&h).join(name)).unwrap();
+        assert!(
+            stub.windows(sight.len()).any(|w| w == sight.as_bytes()),
+            "{name}"
+        );
+    }
+}

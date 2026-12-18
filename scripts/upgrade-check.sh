@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Starts a candidate on a data folder the last release made, and fails when it does not: a release
-# that cannot open what installs already hold stops every one of them when they update. Then takes
-# the folder back by the steps written in docs/going-back.md, and forward again.
+# that cannot open what installs already hold stops every one of them when they update. From a
+# release that keeps no brain.db, it then takes the folder back by the steps written in
+# docs/going-back.md, and forward again.
 #   upgrade-check.sh <released brain> <candidate brain>
 # Writes only under a temporary folder. It writes the config itself, so no login item is made.
 set -euo pipefail
@@ -59,6 +60,9 @@ had=$(run "$old" index)
 echo "$had"
 # Without a vector from the release there is nothing for the candidate to carry over.
 grep -q '^1 embedded, 0 failed, 0 pending$' <<<"$had" || fail "the release did not embed its note: run the job again"
+# A release that keeps brain.db made no old files, so there is no way back to them from here.
+since_upgrade=
+[ ! -e "$data/brain.db" ] || since_upgrade=1
 before=$(note_id "$old") || fail "the release does not find the note it indexed"
 
 # What a release records beside its notes. One before 0.9.0 has no clients or hours.
@@ -79,6 +83,11 @@ after=$(note_id "$new") || fail "the candidate does not find the note the releas
 [ "$after" = "$before" ] || fail "the candidate did not keep the release's record"
 says "$new" "left out: $work/left-by-release" transcripts status || fail "the candidate lost a left out folder"
 [ -z "$clients" ] || says "$new" "Acme Ltd" clients list || fail "the candidate lost the release's clients"
+if [ -n "$since_upgrade" ]; then
+  echo "upgrade check: the candidate opens the last release's data folder; that release keeps brain.db, so there is no way back to walk"
+  exit 0
+fi
+
 # Withdrawn on the candidate alone.
 run "$new" transcripts skip "$work/left-by-candidate"
 

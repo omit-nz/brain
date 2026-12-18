@@ -939,10 +939,16 @@ fn a_folding_release_has_its_way_back() {
     let rolling_back = rest
         .split_once("\n## ")
         .map_or(rest, |(section, _)| section);
-    assert!(
-        rolling_back.contains("docs/going-back.md"),
-        "docs/release.md, Rolling back, must name docs/going-back.md"
-    );
+    for said in ["docs/going-back.md", "do not use `install.sh`"] {
+        assert!(
+            rolling_back.contains(said),
+            "docs/release.md, Rolling back, must say: {said}"
+        );
+    }
+    let back = fs::read_to_string(root().join("docs/going-back.md")).unwrap();
+    for said in ["Leave them out", "`$XDG_DATA_HOME/brain`"] {
+        assert!(back.contains(said), "docs/going-back.md must say: {said}");
+    }
 }
 
 #[test]
