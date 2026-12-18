@@ -21,7 +21,7 @@ fn desktop(h: &Home, yes: bool) -> Vec<(&'static str, String)> {
     {
         use std::os::unix::fs::PermissionsExt;
         let answer = if yes {
-            "for a; do case $a in --extra-button=*) echo \"${a#*=}\";; esac; done\nexit 1"
+            "for a; do case $a in --extra-button=*) echo \"${a#*=}\";; esac; done\nexit $ZENITY_EXTRA"
         } else {
             "exit 0"
         };

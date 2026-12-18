@@ -115,3 +115,22 @@ pub(super) fn without_console(command: &mut Command) {
 
 #[cfg(not(windows))]
 pub(super) fn without_console(_: &mut Command) {}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// .NET asks the same of the window station, and a child has its parent's.
+    #[test]
+    fn a_desktop_is_what_windows_calls_an_interactive_session() {
+        let out = Command::new(program())
+            .args(["-NoProfile", "-Command", "[Environment]::UserInteractive"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(
+            desktop(),
+            String::from_utf8_lossy(&out.stdout).trim() == "True"
+        );
+    }
+}

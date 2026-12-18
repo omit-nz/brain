@@ -44,6 +44,24 @@ fn the_words_of_a_window_are_in_no_file_and_no_argument() {
     }
 }
 
+/// `zenity` takes a button label only as an argument, so a label is fixed at build time: this
+/// compiles only while the three labels are `&'static str`.
+#[test]
+fn the_one_word_of_a_window_on_argv_is_a_fixed_label() {
+    fn label<'a>(ask: Ask<'a>) -> &'static str {
+        match ask {
+            Ask::Confirm { yes, .. } => yes,
+            Ask::Show { done, .. } => done,
+            Ask::Type { ok, .. } => ok,
+        }
+    }
+    for asked in [CONFIRM, SHOW, TYPE] {
+        let window = zenity_window(&asked);
+        let label = label(asked);
+        assert!(window.args.iter().any(|a| a.ends_with(label)), "{label}");
+    }
+}
+
 #[test]
 fn a_question_writes_no_file() {
     let window = osascript_window(&CONFIRM);
@@ -69,10 +87,27 @@ fn a_word_cannot_split_the_words_of_a_window() {
     assert_eq!(window.stdin, "a b\u{1f}c\u{1f}d".as_bytes());
 }
 
+/// Asked in a child of this test with no terminal: plain `cargo test` in a shell leaves the
+/// test's own standard input and output on one, where the prompt would wait for a line.
 #[test]
 fn a_code_prompt_without_a_terminal_is_refused() {
-    let err = terminal_prompt(&TYPE).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+    const CHILD: &str = "BRAIN_TEST_PROMPT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let err = terminal_prompt(&TYPE).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "dialog::a_code_prompt_without_a_terminal_is_refused",
+        ])
+        .env(CHILD, "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}");
 }
 
 #[test]
@@ -273,15 +308,19 @@ mod stubbed {
                 ("DISPLAY", Some(":99".as_ref())),
             ]);
         };
-        zenity("echo 'Share them'; exit 1");
+        zenity("echo 'Share them'; exit $ZENITY_EXTRA");
         assert_eq!(ask(&CONFIRM).unwrap(), Answer::Yes);
         // Enter, a close and the give-up.
-        for body in ["exit 0", "exit 1", "exit 5"] {
+        for body in ["exit 0", "exit $ZENITY_ESC", "exit $ZENITY_TIMEOUT"] {
             zenity(body);
             assert_eq!(ask(&CONFIRM).unwrap(), Answer::No, "{body}");
         }
-        zenity("echo 'Failed to open display' >&2; exit 1");
-        assert!(ask(&CONFIRM).is_err());
+        // What a failure exits with, whatever it says, or nothing.
+        for body in ["exit 1", "echo 'kein Bildschirm' >&2; exit 1"] {
+            zenity(body);
+            assert!(ask(&CONFIRM).is_err(), "{body}");
+            assert!(typed(&TYPE).is_err(), "{body}");
+        }
         zenity("printf 'Your code\\n\\nType your answer under this line:\\nabc123\\n'");
         assert_eq!(typed(&TYPE).unwrap().unwrap().as_str(), "abc123");
     }

@@ -1,7 +1,7 @@
 //! The Linux desktop window: `zenity`, whose text view reads the words on standard input.
 
 use std::path::PathBuf;
-use std::process::Output;
+use std::process::{Command, Output};
 
 use super::{Ask, Window, debug_stub};
 
@@ -65,18 +65,36 @@ pub(super) fn line(printed: &str) -> &str {
     printed.rsplit_once(UNDER).map_or("", |(_, line)| line)
 }
 
-/// Whether a finished window said yes, or no. `zenity` exits 0 for its default button, 1 for a
-/// close or another button, and 5 when its time is up; it also exits 1, with a complaint about the
-/// display, when it could not open one.
+/// `zenity` exits 1 both for a close and when it cannot open a display. It reads the status of each
+/// way a window ends from these, so only a failure is left on 1.
+const CLOSED: i32 = 10;
+const SECOND_BUTTON: i32 = 11;
+const TIMED_OUT: i32 = 5;
+
+pub(super) fn exit_codes(command: &mut Command) {
+    for (var, code) in [
+        ("ZENITY_OK", 0),
+        ("ZENITY_CANCEL", CLOSED),
+        ("ZENITY_ESC", CLOSED),
+        ("ZENITY_EXTRA", SECOND_BUTTON),
+        ("ZENITY_TIMEOUT", TIMED_OUT),
+    ] {
+        command.env(var, code.to_string());
+    }
+}
+
+/// Whether a finished window said yes, or no. Neither is a failure.
 pub(super) fn said(ask: &Ask<'_>, out: &Output) -> (bool, bool) {
     let code = out.status.code();
-    let closed = code == Some(1) && !String::from_utf8_lossy(&out.stderr).contains("display");
+    let closed = matches!(code, Some(CLOSED | TIMED_OUT));
     match ask {
-        Ask::Type { .. } => (code == Some(0), closed || code == Some(5)),
+        Ask::Type { .. } => (code == Some(0), closed),
         _ => {
             let [.., yes] = ask.words();
-            let pressed = closed && String::from_utf8_lossy(&out.stdout).trim_end() == yes;
-            (pressed, closed || matches!(code, Some(0 | 5)))
+            let pressed = code == Some(SECOND_BUTTON)
+                && String::from_utf8_lossy(&out.stdout).trim_end() == yes;
+            // Status 0 is the default button, "Not now".
+            (pressed, closed || code == Some(0))
         }
     }
 }

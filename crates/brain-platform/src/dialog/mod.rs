@@ -21,25 +21,26 @@ pub use windows::powershell_window;
 /// Separates the words of a window on the standard input of the process that shows it.
 const SEPARATOR: char = '\u{1f}';
 
-/// What a window asks.
+/// What a window asks. A button label is `&'static str`: `zenity` takes it only as an argument,
+/// so none is built from a note, a name or a code.
 pub enum Ask<'a> {
     Confirm {
         title: &'a str,
         text: &'a str,
-        yes: &'a str,
+        yes: &'static str,
     },
     /// Words the person copies down, such as the recovery kit. `done` is the button that closes it.
     Show {
         title: &'a str,
         text: &'a str,
-        done: &'a str,
+        done: &'static str,
     },
     /// A line the person types, such as a code. `typed` takes the answer, which is never an
     /// argument of the window's process.
     Type {
         title: &'a str,
         text: &'a str,
-        ok: &'a str,
+        ok: &'static str,
     },
 }
 
@@ -119,10 +120,13 @@ impl System {
 
 /// The program a debug build runs in place of the one `var` names.
 fn debug_stub(var: &str) -> Option<PathBuf> {
-    cfg!(debug_assertions)
-        .then(|| std::env::var_os(var))
-        .flatten()
-        .map(PathBuf::from)
+    #[cfg(debug_assertions)]
+    return std::env::var_os(var).map(PathBuf::from);
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = var;
+        None
+    }
 }
 
 /// Whether a window can open here: a desktop session, and the program that draws it.
@@ -237,6 +241,7 @@ fn open(mut window: Window) -> io::Result<Output> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     windows::without_console(&mut command);
+    linux::exit_codes(&mut command);
     let mut child = command.spawn()?;
     let wrote = child
         .stdin
