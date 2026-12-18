@@ -15,7 +15,7 @@ use brain_platform::dirs::Dirs;
 use brain_platform::editor;
 use brain_platform::fs::is_link;
 
-use crate::callers::Sight;
+use crate::callers::{Asker, Sight};
 use crate::config::Config;
 use crate::extension;
 
@@ -130,10 +130,14 @@ impl Meeting {
     }
 }
 
-/// Every meeting note, held or in the vault and seen by `sight`, newest first.
-fn all(dirs: &Dirs, config: &Config, sight: &Sight) -> Vec<Meeting> {
-    let mut found: Vec<Meeting> = [held(dirs), readable(config)]
-        .iter()
+/// Every meeting note in the vault that `sight` sees, and for the person the held ones too,
+/// newest first.
+fn all(dirs: &Dirs, config: &Config, asker: &Asker, sight: &Sight) -> Vec<Meeting> {
+    // A held note was kept from every AI, so only the person is told of it.
+    let held = asker.is_person().then(|| held(dirs));
+    let mut found: Vec<Meeting> = held
+        .into_iter()
+        .chain([readable(config)])
         .filter(|folder| !is_link(folder))
         .filter_map(|folder| std::fs::read_dir(folder).ok())
         .flatten()
@@ -152,8 +156,8 @@ fn all(dirs: &Dirs, config: &Config, sight: &Sight) -> Vec<Meeting> {
 }
 
 /// `brain meetings`: date, time and length, and nothing a meeting holds.
-pub fn list(dirs: &Dirs, config: &Config, sight: &Sight) {
-    let meetings = all(dirs, config, sight);
+pub fn list(dirs: &Dirs, config: &Config, asker: &Asker, sight: &Sight) {
+    let meetings = all(dirs, config, asker, sight);
     if meetings.is_empty() {
         println!("{}", sight.none("no meetings yet"));
     }
@@ -163,8 +167,14 @@ pub fn list(dirs: &Dirs, config: &Config, sight: &Sight) {
 }
 
 /// `brain meetings open`: the nth newest, in TextEdit.
-pub fn open(dirs: &Dirs, config: &Config, sight: &Sight, n: u32) -> anyhow::Result<()> {
-    let meetings = all(dirs, config, sight);
+pub fn open(
+    dirs: &Dirs,
+    config: &Config,
+    asker: &Asker,
+    sight: &Sight,
+    n: u32,
+) -> anyhow::Result<()> {
+    let meetings = all(dirs, config, asker, sight);
     let meeting = usize::try_from(n)
         .ok()
         .and_then(|n| meetings.get(n.checked_sub(1)?))

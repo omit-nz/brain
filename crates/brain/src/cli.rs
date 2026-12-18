@@ -829,11 +829,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Misses { json, action } => misses_cmd(dirs, &*clock, json, action, asking),
         Command::Meetings { action } => {
             let config = Config::load(dirs)?;
-            let sight = Sight::of(&dirs.data, &asker(), &config.vault);
+            let asker = asker();
+            let sight = Sight::of(&dirs.data, &asker, &config.vault);
             match action {
-                None => meetings::list(dirs, &config, &sight),
+                None => meetings::list(dirs, &config, &asker, &sight),
                 Some(MeetingsAction::Open { n }) => {
-                    meetings::open(dirs, &config, &sight, n.unwrap_or(1))?
+                    meetings::open(dirs, &config, &asker, &sight, n.unwrap_or(1))?
                 }
             }
             Ok(())

@@ -1498,6 +1498,34 @@ fn meetings_lists_nothing_under_a_floor_for_a_caller_below_it() {
     assert!(owner(&h, &["meetings"]).contains("30 min"));
 }
 
+/// A meeting kept from every AI is listed to the person alone and opened for no one else, with
+/// nothing floored too.
+#[test]
+fn a_held_meeting_is_the_persons_alone() {
+    let h = firm();
+    let note = "---\nminutes: 47\n---\nwords\n";
+    let held = h.home.path().join("data/plugins/meet/notes");
+    fs::create_dir_all(&held).unwrap();
+    fs::write(held.join("2026-12-02-1400-meeting.md"), note).unwrap();
+    assert_eq!(shell(&h, &["meetings"]), "no meetings yet\n");
+    h.put("meetings/2026-12-01-1000-meeting.md", note);
+    h.run(&["index"]);
+    assert_eq!(shell(&h, &["meetings"]), "1  2026-12-01 10:00  47 min\n");
+    // Not a program, so no editor is started whatever is found.
+    let out = h
+        .brain()
+        .env("BRAIN_OPEN", h.home.path().join("no-editor"))
+        .args(["meetings", "open", "2"])
+        .output()
+        .unwrap();
+    assert!(
+        said(&out).contains("there is no meeting 2"),
+        "{}",
+        said(&out)
+    );
+    assert_eq!(owner(&h, &["meetings"]).lines().count(), 2);
+}
+
 /// What was sent counts the notes due under every floor.
 #[test]
 fn usage_shows_no_count_to_a_caller_below_a_floor() {

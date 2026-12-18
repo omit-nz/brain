@@ -127,7 +127,7 @@ pub const DOORS: &[Door] = &[
     door(
         Command,
         "meetings",
-        "callers::Sight: lists and opens only the meeting notes the asker sees",
+        "callers::Sight: lists and opens only the meeting notes the asker sees, the held ones for the person alone",
     ),
     door(
         Command,
