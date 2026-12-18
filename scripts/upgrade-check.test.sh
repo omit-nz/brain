@@ -27,7 +27,8 @@ D=$BRAIN_HOME/data
 mkdir -p "$D"
 cd "$D" || exit 1
 names='store.db hours.db transcripts.db activity.db verdicts.db index-2.db'
-stub='triggermeta_insertedmetaCREATE TRIGGER meta_inserted: brain has upgraded this record; update brain'
+# Written in two halves, so that a record quoting this script does not hold a stub's bytes.
+stub='triggermeta_insertedmeta''CREATE TRIGGER meta_inserted: brain has upgraded this record; update brain'
 
 # refuse <name>: a release stops at a stub.
 refuse() {
@@ -250,11 +251,11 @@ is() {
   }
 }
 
-stub='triggermeta_insertedmetaCREATE TRIGGER meta_inserted: brain has upgraded this record; update brain'
-# A session that read the page of steps keeps the whole of it.
+stub='triggermeta_insertedmeta''CREATE TRIGGER meta_inserted: brain has upgraded this record; update brain'
+# A session that read the page of steps or this script keeps the whole of it.
 quoting=$(
   echo 'a session that quotes CREATE TRIGGER meta_inserted and "brain has upgraded this record"'
-  cat "$here/../docs/going-back.md"
+  cat "$here/../docs/going-back.md" "$here/upgrade-check.test.sh"
 )
 
 # layout <name>: a data folder as the upgrade leaves it, in $d, its archive in $a.
