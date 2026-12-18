@@ -85,6 +85,11 @@ impl Team {
         todo!("Task 3")
     }
 
+    /// The organisation, which is also the id of the team log.
+    pub fn org(&self) -> Id {
+        todo!("Task 3")
+    }
+
     /// Every person, with the role they hold now.
     pub fn people(&self) -> Vec<Person> {
         todo!("Task 3")

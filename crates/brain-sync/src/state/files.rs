@@ -88,7 +88,8 @@ impl State {
 
     /// Marks the rows of `files` written in one transaction, and moves the applied cursor to
     /// `cursor` when given: the caller gives none when a file was refused. A file with no row marks
-    /// none of them.
+    /// none of them, and the cursor does not pass a row still unwritten. A pass of control entries
+    /// alone has no file to mark: it moves the cursor with `written(log, &[], Some(seq))`.
     pub fn written(&self, log: Id, files: &[Id], cursor: Option<u64>) -> Result<()> {
         self.write(|tx| {
             let mut mark =
@@ -168,10 +169,13 @@ impl State {
             .is_some())
     }
 
-    /// Drops the mark of `path`, once the pass that labelled the file has pushed it.
-    pub fn forget_agent_write(&self, path: &str) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM agent_writes WHERE path = ?1", [path])?;
+    /// Drops the mark of `path` for the version the pass that labelled the file pushed, once it
+    /// has: a later write of the path has its own mark, and keeps it.
+    pub fn forget_agent_write(&self, path: &str, hash: [u8; 32]) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM agent_writes WHERE path = ?1 AND hash = ?2",
+            params![path, hash],
+        )?;
         Ok(())
     }
 }

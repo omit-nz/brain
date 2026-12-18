@@ -1,9 +1,11 @@
 //! What the roster says when it will not take an entry, and the one rule of its frozen interface
 //! that has a body already.
 
+use brain_seal::codes::{JoinCodes, Number, commit, join_codes};
+use brain_seal::join::{Challenge, Reveal};
 use brain_seal::{
-    Act, ActorKind, Change, Changes, Clear, DeviceSeed, Error, Folder, Position, Refused,
-    SignedChanges,
+    Act, ActorKind, Anchor, Change, Changes, Clear, Device, DeviceSeed, EpochKey, Error, Folder,
+    Id, Logged, Position, Refused, SignedChanges, Team, WrapPublic, log_keys,
 };
 
 #[test]
@@ -67,4 +69,30 @@ fn a_batch_of_none_or_over_two_hundred_is_refused_by_the_folder() {
             Err(Refused::Rule("changes count"))
         );
     }
+}
+
+/// `brain-sync` names a folder's log and a team's organisation from the state, which holds both.
+#[test]
+fn a_folder_and_a_team_name_their_log_and_organisation() {
+    let _: fn(&Folder) -> Id = Folder::log;
+    let _: fn(&Team) -> Id = Team::org;
+}
+
+/// A folder `Create` by a signer the team log does not list yet is held, not refused for good, and
+/// only `Refused` can say so.
+#[test]
+fn reading_the_keys_of_a_log_can_hold_it() {
+    type Keys = Result<Vec<(u32, EpochKey)>, Refused>;
+    let _: fn(&[Logged], &DeviceSeed, Id, &Anchor) -> Keys = log_keys;
+}
+
+/// The layouts of a challenge, a reveal and the numbers in a commitment are Task 10's, so nothing
+/// outside this crate can name one yet: a value of no size has no field to name.
+#[test]
+fn the_layouts_of_joining_are_not_frozen_yet() {
+    assert_eq!(size_of::<Challenge>(), 0);
+    assert_eq!(size_of::<Reveal>(), 0);
+    assert_eq!(size_of::<Number>(), 0);
+    let _: fn(&Device, &WrapPublic, Option<&str>, &Number) -> [u8; 32] = commit;
+    let _: fn(Id, &Device, &WrapPublic, &Number, &Number) -> JoinCodes = join_codes;
 }
