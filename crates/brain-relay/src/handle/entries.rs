@@ -7,7 +7,7 @@ use crate::route::Route;
 use crate::sql::{Result, Sql};
 
 /// `POST /entries`: the whole commit is checked, then written in one transaction with its access
-/// list. A byte identical resend is accepted.
+/// list. A byte identical resend is accepted. No entry is more than `MOST_ENTRY_BYTES`.
 pub fn post_entries(
     db: &dyn Sql,
     now_ms: u64,
@@ -25,13 +25,14 @@ pub fn get_entries(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> R
     todo!("Task 5")
 }
 
-/// `POST /b`: at most 500 blobs and 2097152 bytes, Write.
+/// `POST /b`: at most `MOST_BLOBS` blobs and `MOST_BLOB_BYTES` bytes, Write.
 pub fn post_blobs(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Result<Then> {
     let _ = (db, now_ms, route, req);
     todo!("Task 5")
 }
 
-/// `POST /b/get`: at most 500 blobs and 2097152 bytes, Read, through a log that holds them.
+/// `POST /b/get`: at most `MOST_BLOBS` blobs and `MOST_BLOB_BYTES` bytes, Read, through a log that
+/// holds them.
 pub fn get_blobs(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Result<Then> {
     let _ = (db, now_ms, route, req);
     todo!("Task 5")
