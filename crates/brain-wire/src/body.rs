@@ -263,16 +263,31 @@ record! {
     }
 }
 
-/// An approver ending a request, which its path names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct JoinRefuse;
+/// A body with no bytes: the request's path says it all.
+macro_rules! empty {
+    ($(#[$meta:meta])* pub struct $name:ident;) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct $name;
 
-impl Wire for JoinRefuse {
-    fn put(&self, _: &mut Vec<u8>) {}
+        impl Wire for $name {
+            fn put(&self, _: &mut Vec<u8>) {}
 
-    fn take(_: &mut Reader<'_>) -> Result<JoinRefuse, Refused> {
-        Ok(JoinRefuse)
-    }
+            fn take(_: &mut Reader<'_>) -> Result<$name, Refused> {
+                Ok($name)
+            }
+        }
+    };
+}
+
+empty! {
+    /// An approver ending a request.
+    pub struct JoinRefuse;
+}
+
+empty! {
+    /// An approver keeping a request open for a day, while a second owner is asked.
+    pub struct JoinHold;
 }
 
 record! {

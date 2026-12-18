@@ -262,6 +262,7 @@ fn every_join_message_has_one_encoding() {
     one(welcome.clone(), &[&n(2), b"wl"]);
     one(done.clone(), &[&n(2), b"pf"]);
     one(JoinRefuse, &[]);
+    one(JoinHold, &[]);
     one(JoinOpened { n: 7 }, &[&long(7)]);
 
     let opened = JoinState {
