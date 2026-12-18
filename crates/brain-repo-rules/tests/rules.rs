@@ -1306,6 +1306,12 @@ fn the_release_checks_what_an_update_checks() {
             text.contains(r#"-R=identifier \"nz.omit.brain\" and $developer_id"#),
             "{file} does not ask for brain's identifier"
         );
+        assert!(
+            text.contains(
+                r#"codesign --verify --strict --deep "-R=identifier \"nz.omit.brain\" and $developer_id""#
+            ),
+            "{file} does not check the bundle as an update does"
+        );
     }
 }
 

@@ -11,7 +11,7 @@ use self_update::http_client::{HttpClient, HttpResponse};
 use self_update::{Release, ReleaseAsset, ReleaseSource};
 use zipsign_api::SigningKey;
 
-const NEW: &str = "9.9.9";
+pub(crate) const NEW: &str = "9.9.9";
 
 pub(crate) fn key(seed: u8) -> SigningKey {
     SigningKey::from_bytes(&[seed; 32])
@@ -67,14 +67,14 @@ pub(super) fn archive_of(
 }
 
 /// One entry of a release folder.
-enum Entry<'a> {
+pub(crate) enum Entry<'a> {
     File(&'a [u8]),
     #[cfg(target_os = "macos")]
     Link(&'a Path),
 }
 
 /// `archive`, holding `entries` (paths inside the release folder).
-fn archive_with(
+pub(crate) fn archive_with(
     dir: &Path,
     version: &str,
     signers: &[SigningKey],
@@ -185,7 +185,7 @@ fn install_and_update(
 }
 
 /// `install_and_update`, checking the release against `trust`.
-fn install_and_update_with(
+pub(crate) fn install_and_update_with(
     archive: &Path,
     trust: &update::Trust,
 ) -> (tempfile::TempDir, anyhow::Result<String>) {
@@ -211,7 +211,7 @@ fn install_and_update_with(
     (root, r)
 }
 
-fn installed(root: &Path) -> (String, String) {
+pub(crate) fn installed(root: &Path) -> (String, String) {
     let current = root.join("brain-current");
     (
         fs::read_to_string(current.join(update::exe_name())).unwrap(),

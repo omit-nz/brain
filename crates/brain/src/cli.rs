@@ -2002,6 +2002,8 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             eprintln!("{}", terminal(line));
         }
     })?;
+    let today = now.to_zoned(jiff::tz::TimeZone::UTC).date();
+    let profile = brain::status_profile::warning(&update::install_dir(&dirs.bin), today);
     let idx = index(dirs)?;
     // Another vault's counts are not this one's.
     let other = idx.check(&config.vault).err().map(|e| e.to_string());
@@ -2076,6 +2078,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 "index": why,
                 "search_indexes_built": s.search_indexes_built,
                 "notices": notices,
+            "profile_lapses": profile,
                 "setup_unreadable": aside,
                 "hours_unreadable": aside_hours,
                 "store_unreadable": aside_stores,
@@ -2093,6 +2096,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 lines.push(NOT_BUILT.into());
             }
             lines.extend(notices.iter().map(|n| n.to_string()));
+            lines.extend(profile);
             lines.extend(aside_store_lines);
             lines.extend(aside_lines);
             println!("{}", terminal(&lines.join("\n")));
@@ -2123,6 +2127,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             "mark": mark,
             "shared_folder": folder,
             "notices": notices,
+            "profile_lapses": profile,
             "setup_unreadable": aside,
             "hours_unreadable": aside_hours,
             "store_unreadable": aside_stores,
@@ -2161,6 +2166,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     ];
     lines.push(shared_line(&config.vault, folder.as_deref()));
     lines.extend(notices.iter().map(|n| n.to_string()));
+    lines.extend(profile);
     lines.extend(aside_store_lines);
     // A store that cannot be read is named further down.
     lines.extend(share::last_failure(dirs).ok().flatten());
