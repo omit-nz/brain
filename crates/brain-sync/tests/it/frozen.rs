@@ -11,17 +11,45 @@ use brain_sync::folder::{
 use brain_sync::keys::{Access, Keys, Secrets, SystemSecrets};
 use brain_sync::merge::merge;
 use brain_sync::testing::{FakePushes, FakeTransport, InjectedWaiter, MemorySecrets};
-use brain_sync::{Applied, Local, State, SyncError, Transport, pull, push};
+use brain_sync::{
+    Applied, Local, Pulled, SkipReason, Skipped, State, SyncError, Transport, pull, push,
+};
 use brain_wire::{Id, Refused};
 
-type Pulled = Result<Vec<Applied>, SyncError>;
+type Pulling = Result<Pulled, SyncError>;
 type Pushed = Result<Vec<u64>, SyncError>;
 type Applying = Result<Vec<Conflict>, FolderError>;
 
 #[test]
 fn a_log_is_pulled_and_pushed_through_a_transport() {
-    let _: fn(&State, &dyn Transport, &Access, &Keys, Id) -> Pulled = pull;
+    let _: fn(&State, &dyn Transport, &Access, Id, &Keys) -> Pulling = pull;
     let _: fn(&State, &dyn Transport, &Access, Id, &Keys, &[Local]) -> Pushed = push;
+}
+
+/// A pull reports how far it read, so a pass of control entries or of skipped ones still moves the
+/// cursor, what it skipped and why, and whether the log is held. Every field is named, so a
+/// fifth does not compile here until it is placed.
+#[test]
+fn a_pull_says_how_far_it_read_what_it_skipped_and_whether_it_is_held() {
+    let _ = |pulled: Pulled| -> (Vec<Applied>, u64, Vec<Skipped>, bool) {
+        let Pulled {
+            applied,
+            cursor,
+            skipped,
+            held,
+        } = pulled;
+        (applied, cursor, skipped, held)
+    };
+    let _ = |skipped: Skipped| -> (u64, Option<Id>, SkipReason) {
+        let Skipped { seq, file, why } = skipped;
+        (seq, file, why)
+    };
+    let _ = |why: SkipReason| match why {
+        SkipReason::BadSignature
+        | SkipReason::AuthorRefused
+        | SkipReason::UnknownSigner
+        | SkipReason::DoesNotOpen => (),
+    };
 }
 
 /// The way a sync fails, by an exhaustive match on the real enum: an eighth variant does not
@@ -55,7 +83,7 @@ fn every_way_a_sync_can_fail_is_one_of_seven() {
 #[test]
 fn a_folder_is_read_and_written_by_its_keepers() {
     let _: fn(&State, &Vault, &Path) -> Result<Vec<Local>, FolderError> = local_changes;
-    let _: fn(&State, &Vault, &Path, Id, &[Applied]) -> Applying = apply;
+    let _: fn(&State, &Vault, &Path, Id, &Pulled) -> Applying = apply;
     let _: fn(&str) -> Result<PathBuf, Refused> = safe_path;
     let _: fn(&Vault, &Path, &Path, &[u8]) -> Option<Excluded> = excluded;
 }

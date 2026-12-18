@@ -31,6 +31,38 @@ pub struct Applied {
     pub body: Option<Vec<u8>>,
 }
 
+/// What a pull read: the changes to apply, how far it read, what it left out and whether the log is
+/// held. `cursor` is the sequence of the last entry read, whatever it held, so a pass that read
+/// only control entries or skipped ones still moves the applied cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pulled {
+    pub applied: Vec<Applied>,
+    pub cursor: u64,
+    pub skipped: Vec<Skipped>,
+    /// A folder's `Create` by a signer this computer does not know yet: nothing of the log is
+    /// applied until the team log has been pulled again.
+    pub held: bool,
+}
+
+/// An entry, or one change of it, that a pull left out, named for status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Skipped {
+    pub seq: u64,
+    /// The file of the one change that did not open; none when the whole entry was left out.
+    pub file: Option<Id>,
+    pub why: SkipReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipReason {
+    BadSignature,
+    /// The log's state at that entry does not let its author do it.
+    AuthorRefused,
+    UnknownSigner,
+    /// A change whose body does not open under the log's keys.
+    DoesNotOpen,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SyncError {
     /// A 409 or a new epoch: the caller pulls, applies, recomputes its changes and tries again, at
@@ -54,17 +86,18 @@ pub enum SyncError {
     Refused(u16),
 }
 
-/// Everything after the applied cursor, which it does not move. It reads every page first and
-/// applies the control entries, returns `Removed` with no blob fetched if they leave no grant for
-/// this computer, and otherwise fetches a blob only for the last `Put` of each file.
+/// Everything after the applied cursor, which it does not move: `folder::apply` hands
+/// `Pulled::cursor` to `State::written`. It reads every page first and applies the control
+/// entries, returns `Removed` with no blob fetched if they leave no grant for this computer, and
+/// otherwise fetches a blob only for the last `Put` of each file.
 pub fn pull(
     state: &State,
     transport: &dyn Transport,
     access: &Access,
-    keys: &Keys,
     log: Id,
-) -> Result<Vec<Applied>, SyncError> {
-    let _ = (state, transport, access, keys, log);
+    keys: &Keys,
+) -> Result<Pulled, SyncError> {
+    let _ = (state, transport, access, log, keys);
     todo!("Task 7")
 }
 
