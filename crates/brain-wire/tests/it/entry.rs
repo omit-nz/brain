@@ -159,6 +159,8 @@ fn every_refusal_has_its_code() {
         (R::TooLarge, 413, Code::TooLarge),
         (R::Rate, 429, Code::Rate),
         (R::Malformed, 400, Code::Bad),
+        (R::Gone, 410, Code::Gone),
+        (R::NotFound, 404, Code::NotFound),
     ] {
         assert_eq!((refused.status(), refused.code()), (status, code));
     }
@@ -170,6 +172,8 @@ fn every_refusal_has_its_code() {
         Code::TooLarge,
         Code::Rate,
         Code::Bad,
+        Code::Gone,
+        Code::NotFound,
     ]
     .into_iter()
     .enumerate()
@@ -177,7 +181,7 @@ fn every_refusal_has_its_code() {
         assert_eq!(code.to_bytes(), [tag as u8]);
         assert_eq!(Code::from_bytes(&[tag as u8]), Ok(code));
     }
-    assert_eq!(Code::from_bytes(&[7]), Err(Refused::Malformed));
+    assert_eq!(Code::from_bytes(&[9]), Err(Refused::Malformed));
 }
 
 #[test]

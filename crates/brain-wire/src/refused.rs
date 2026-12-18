@@ -8,6 +8,8 @@ tagged! {
         TooLarge = 4,
         Rate = 5,
         Bad = 6,
+        Gone = 7,
+        NotFound = 8,
     }
 }
 
@@ -34,6 +36,10 @@ pub enum Refused {
     Rate,
     #[error("not what was expected")]
     Malformed,
+    #[error("it has ended")]
+    Gone,
+    #[error("there is no such thing here")]
+    NotFound,
 }
 
 impl Refused {
@@ -55,6 +61,8 @@ impl Refused {
             Refused::TooLarge => (413, Code::TooLarge),
             Refused::Rate => (429, Code::Rate),
             Refused::Malformed => (400, Code::Bad),
+            Refused::Gone => (410, Code::Gone),
+            Refused::NotFound => (404, Code::NotFound),
         }
     }
 }
