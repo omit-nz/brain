@@ -56,6 +56,15 @@ fn a_seed_gives_the_same_identity_every_time() {
     assert_eq!(*seed().to_bytes(), array::<32>("device_seed"));
 }
 
+/// The one hash every other crate means by "the SHA-256 of an identity": the 1984 bytes of its
+/// encoding and nothing else, so no request number or length goes into it.
+#[test]
+fn an_identity_hash_is_the_sha256_of_its_encoding_alone() {
+    let public = seed().identity(org()).public();
+    assert_eq!(public.hash().to_vec(), vector("identity.encoded.sha256"));
+    assert_ne!(public.hash(), seed().identity([9; 16]).public().hash());
+}
+
 #[test]
 fn two_organisations_share_no_public_key() {
     let (a, b) = (seed(), seed());

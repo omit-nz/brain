@@ -11,7 +11,7 @@ use ml_dsa::{
     EncodedSignature, EncodedVerifyingKey, Keypair, MlDsa65, Signature as MlDsaSignature,
     VerifyingKey as MlDsaVerifyingKey,
 };
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -171,6 +171,12 @@ pub struct IdentityPublic {
 impl IdentityPublic {
     pub fn to_bytes(&self) -> Vec<u8> {
         [&self.ed25519[..], &self.ml_dsa[..]].concat()
+    }
+
+    /// The SHA-256 of the 1984 bytes of `to_bytes` and of nothing else: the one hash that names an
+    /// identity wherever a 32 byte field says "the hash of an identity".
+    pub fn hash(&self) -> [u8; 32] {
+        Sha256::digest(self.to_bytes()).into()
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<IdentityPublic> {

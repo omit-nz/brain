@@ -77,9 +77,23 @@ pub fn can_ask() -> bool {
     supported() || stand_in().is_some()
 }
 
+/// A window of words is not the file builder's: the recovery kit and a code are in no file and no
+/// argument, so `Show` and `Type` go to `osascript_window`, which reads them on standard input.
+fn refuse_words(ask: &Ask<'_>) -> io::Result<()> {
+    match ask {
+        Ask::Confirm { .. } => Ok(()),
+        Ask::Show { .. } | Ask::Type { .. } => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "a window of words reads them on standard input, never from a file or an argument",
+        )),
+    }
+}
+
 /// Opens the window and waits for the answer. A debug build with `BRAIN_TEST_DIALOG=<program>`
-/// runs that program with the title, text and label instead.
+/// runs that program with the title, text and label instead. It asks a yes or no only: `Show` and
+/// `Type` are refused (`Unsupported`).
 pub fn ask(ask: &Ask<'_>) -> io::Result<Answer> {
+    refuse_words(ask)?;
     if let Some(stub) = stand_in() {
         return run(&stub, &osascript_args(ask)[2..], true);
     }
@@ -95,7 +109,9 @@ pub fn ask(ask: &Ask<'_>) -> io::Result<Answer> {
 }
 
 /// What `osascript` is run with for `ask`, and the file its words are in until that is dropped.
+/// `Show` and `Type` are refused: their words are never in a file.
 pub fn osascript_command(ask: &Ask<'_>) -> io::Result<(Vec<String>, tempfile::NamedTempFile)> {
+    refuse_words(ask)?;
     let args = osascript_args(ask);
     let spaced: Vec<String> = args[2..]
         .iter()
@@ -128,7 +144,9 @@ pub fn osascript_args(ask: &Ask<'_>) -> Vec<String> {
         Ask::Confirm { title, text, yes } => ["-e", SCRIPT, title, text, yes]
             .map(str::to_string)
             .to_vec(),
-        Ask::Show { .. } | Ask::Type { .. } => todo!("Task 9b"),
+        Ask::Show { .. } | Ask::Type { .. } => {
+            unreachable!("a window of words is built by osascript_window, never by this")
+        }
     }
 }
 
@@ -168,6 +186,13 @@ pub struct Window {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub stdin: Vec<u8>,
+}
+
+/// The macOS window of `ask` that shows or takes words: `osascript` reads them on standard input,
+/// never from a file or an argument.
+pub fn osascript_window(ask: &Ask<'_>) -> Window {
+    let _ = ask;
+    todo!("Task 9b")
 }
 
 /// The PowerShell window of `ask`, for Windows.

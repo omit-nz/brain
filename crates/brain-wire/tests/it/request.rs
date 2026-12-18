@@ -129,6 +129,16 @@ fn a_method_and_the_header_names_have_one_spelling() {
     assert_eq!(FRESH_MS, 60_000);
 }
 
+/// The relay refuses past these and a client packs up to them, so each is spelled once, here.
+#[test]
+fn the_size_limits_of_a_relay_and_its_client_have_one_spelling() {
+    assert_eq!(MOST_ENTRY_BYTES, 524_288);
+    assert_eq!(MOST_BLOB_BYTES, 2_097_152);
+    assert_eq!(MOST_BLOBS, 500);
+    assert_eq!(MOST_DEVICES, 200);
+    assert_eq!(MOST_RECEIPT_BYTES, 8192);
+}
+
 #[test]
 fn a_request_or_ticket_signed_without_a_key_is_refused() {
     // The identity point as key, and as the signature's point with a zero scalar, holds for any

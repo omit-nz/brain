@@ -25,7 +25,8 @@ pub use entry::{Entry, Head, SUITE};
 pub use id::Id;
 pub use refused::{Code, Refused};
 pub use request::{
-    FRESH_MS, Method, Request, Response, SIGNATURE_HEADER, sign_request, verify_request,
+    FRESH_MS, MOST_BLOB_BYTES, MOST_BLOBS, MOST_DEVICES, MOST_ENTRY_BYTES, MOST_RECEIPT_BYTES,
+    Method, Request, Response, SIGNATURE_HEADER, sign_request, verify_request,
 };
 pub use ticket::{TICKET_HEADER, Ticket};
 

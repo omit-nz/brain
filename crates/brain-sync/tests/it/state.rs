@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use brain_sync::state::{MIGRATIONS, STOP_AFTER};
+use brain_sync::state::{MIGRATIONS, STOP_AFTER, State};
 use brain_wire::{Entry, Head, Id, Wire};
 use ed25519_dalek::SigningKey;
 use rusqlite::Connection;
@@ -11,6 +11,11 @@ use rusqlite::Connection;
 use crate::support::{LOG, OTHER, open};
 
 fn entry(log: Id, seq: u64) -> Entry {
+    other_entry(log, seq, seq as u8)
+}
+
+/// An entry of `log` at `seq` whose payload, and so whose bytes and hash, is `payload`'s.
+fn other_entry(log: Id, seq: u64, payload: u8) -> Entry {
     let mut entry = Entry {
         suite: brain_wire::SUITE,
         org: Id([7; 16]),
@@ -20,7 +25,7 @@ fn entry(log: Id, seq: u64) -> Entry {
         epoch: 1,
         author: [0; 32],
         blobs: vec![],
-        payload: vec![seq as u8; 4],
+        payload: vec![payload; 4],
         signature: [0; 64],
     };
     entry.sign(&SigningKey::from_bytes(&[5; 32]));
@@ -156,4 +161,183 @@ fn sync_is_on_until_it_is_turned_off() {
     assert!(state.is_off().unwrap());
     state.set_off(false).unwrap();
     assert!(!state.is_off().unwrap());
+}
+
+#[test]
+fn a_stopped_log_stays_stopped_whatever_comes_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    for _ in 0..STOP_AFTER {
+        state.record_refusal(LOG, 403).unwrap();
+    }
+    assert_eq!(state.stopped(LOG).unwrap(), Some(5));
+    // Another refusal does not start the count again, and the count that stopped it stays.
+    assert_eq!(state.record_refusal(LOG, 429).unwrap(), 5);
+    assert_eq!(state.stopped(LOG).unwrap(), Some(5));
+    assert_eq!(state.record_refusal(LOG, 403).unwrap(), 5);
+    state.restart(LOG).unwrap();
+    assert_eq!(state.stopped(LOG).unwrap(), None);
+}
+
+#[test]
+fn a_different_entry_at_a_held_sequence_is_not_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    assert!(state.put_control(&entry(LOG, 2)).unwrap());
+    assert!(
+        state.put_control(&entry(LOG, 2)).unwrap(),
+        "the same bytes again are the same entry"
+    );
+    let changed = other_entry(LOG, 2, 99);
+    assert!(
+        !state.put_control(&changed).unwrap(),
+        "the caller is told the relay changed history"
+    );
+    assert_eq!(
+        state.control(LOG).unwrap()[0].to_bytes(),
+        entry(LOG, 2).to_bytes()
+    );
+}
+
+#[test]
+fn a_different_hash_at_the_high_water_is_not_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    let head = |seq, byte| Head {
+        seq,
+        hash: [byte; 32],
+    };
+    state.raise_high_water(LOG, head(5, 1)).unwrap();
+    state.raise_high_water(LOG, head(5, 2)).unwrap();
+    assert_eq!(state.high_water(LOG).unwrap(), Some(head(5, 1)));
+}
+
+/// An unwritten row of a file, as `intend` leaves it, put in through a second connection.
+fn unwritten_row(dir: &Path, version: i64, written: i64) {
+    let conn = Connection::open(dir.join("sync.db")).unwrap();
+    conn.execute(
+        "INSERT INTO files(log, file, path, version, body_hash, origin, written)
+         VALUES (?1, ?2, 'a.md', ?3, zeroblob(32), 'Received', ?4)
+         ON CONFLICT(log, file) DO UPDATE SET written = excluded.written",
+        rusqlite::params![LOG.hex(), OTHER.hex(), version, written],
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_cursor_does_not_pass_a_file_that_is_not_on_disk_yet() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    unwritten_row(dir.path(), 3, 0);
+    state.set_cursor(LOG, 2).unwrap();
+    assert!(state.set_cursor(LOG, 3).is_err());
+    assert!(state.set_cursor(LOG, 9).is_err());
+    assert_eq!(state.cursor(LOG).unwrap(), 2);
+    unwritten_row(dir.path(), 3, 1);
+    state.set_cursor(LOG, 3).unwrap();
+    assert_eq!(state.cursor(LOG).unwrap(), 3);
+}
+
+#[test]
+fn a_log_is_forgotten_whole_and_a_fork_is_driven_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    let head = |seq, byte| Head {
+        seq,
+        hash: [byte; 32],
+    };
+    for log in [LOG, OTHER] {
+        state.raise_high_water(log, head(5, 1)).unwrap();
+        state.set_cursor(log, 4).unwrap();
+        state.put_control(&entry(log, 1)).unwrap();
+        state.set_folder(log, Path::new("/notes/a")).unwrap();
+    }
+    unwritten_row(dir.path(), 3, 1);
+    // The relay now serves another entry at seq 5: a fork the person resets.
+    state.raise_high_water(LOG, head(5, 2)).unwrap();
+    assert_eq!(state.high_water(LOG).unwrap(), Some(head(5, 1)));
+    state.forget_log(LOG).unwrap();
+    assert_eq!(state.high_water(LOG).unwrap(), None);
+    assert_eq!(state.cursor(LOG).unwrap(), 0);
+    assert!(state.control(LOG).unwrap().is_empty());
+    let rows = |log: Id| -> i64 {
+        Connection::open(dir.path().join("sync.db"))
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM files WHERE log = ?1",
+                [log.hex()],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(rows(LOG), 0);
+    // The folder stays where it is: `reset` sets it aside itself.
+    assert!(state.folder(LOG).unwrap().is_some());
+    state.raise_high_water(LOG, head(5, 2)).unwrap();
+    assert_eq!(state.high_water(LOG).unwrap(), Some(head(5, 2)));
+    // Another log is not touched.
+    assert_eq!(state.high_water(OTHER).unwrap(), Some(head(5, 1)));
+    assert_eq!(state.cursor(OTHER).unwrap(), 4);
+    assert_eq!(state.control(OTHER).unwrap().len(), 1);
+}
+
+/// What a file holds, which a second connection reading the database does not let go of.
+fn wal_text(dir: &Path) -> Vec<u8> {
+    std::fs::read(dir.join("sync.db-wal")).unwrap_or_default()
+}
+
+#[test]
+fn the_write_ahead_log_is_emptied_of_a_deleted_path_or_the_caller_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    let marker = b"PLAINTEXT-MARKER-OF-A-PATH";
+    state
+        .set_folder(LOG, Path::new("/notes/PLAINTEXT-MARKER-OF-A-PATH"))
+        .unwrap();
+    state.forget_folder(LOG).unwrap();
+    assert!(
+        wal_text(dir.path())
+            .windows(marker.len())
+            .any(|w| w == marker)
+    );
+    // A reader holding a snapshot keeps the log: the text is still in it, and `forget_wal` says so.
+    let reader = Connection::open(dir.path().join("sync.db")).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM folders;")
+        .unwrap();
+    state.set_folder(OTHER, Path::new("/notes/b")).unwrap();
+    let held = state.forget_wal();
+    assert!(
+        held.is_err()
+            || !wal_text(dir.path())
+                .windows(marker.len())
+                .any(|w| w == marker),
+        "forget_wal returned Ok with the text still in the write-ahead log"
+    );
+    reader.execute_batch("COMMIT").unwrap();
+    state.forget_wal().unwrap();
+    assert!(
+        !wal_text(dir.path())
+            .windows(marker.len())
+            .any(|w| w == marker)
+    );
+}
+
+#[test]
+fn the_hook_that_marks_a_write_does_not_wait_for_a_busy_file() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(open(dir.path()));
+    // A first sync holding the write lock.
+    let busy = Connection::open(dir.path().join("sync.db")).unwrap();
+    busy.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let started = std::time::Instant::now();
+    let state = State::open_for_mark(&dir.path().join("sync.db")).unwrap();
+    assert!(state.set_off(true).is_err());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    busy.execute_batch("COMMIT").unwrap();
+    state.set_off(true).unwrap();
 }
