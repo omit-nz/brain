@@ -122,8 +122,48 @@ fn every_crate_takes_the_workspace_version() {
     }
 }
 
+/// A dependency from crates.io, or the crate the fuzz targets fuzz, one folder up.
+fn is_crates_io_or_the_crate_above(dep: &toml::Value) -> bool {
+    match dep {
+        toml::Value::String(_) => true,
+        toml::Value::Table(dep) => {
+            !dep.contains_key("git")
+                && !dep.contains_key("registry")
+                && !dep.contains_key("registry-index")
+                && dep
+                    .get("path")
+                    .is_none_or(|path| path.as_str() == Some(".."))
+        }
+        _ => false,
+    }
+}
+
+/// Every dependency, in every target table too, is `is_crates_io_or_the_crate_above`, and nothing
+/// patches or replaces one.
+fn depends_on_crates_io_and_the_crate_above(manifest: &toml::Table) -> bool {
+    let targets = manifest
+        .get("target")
+        .and_then(|t| t.as_table())
+        .into_iter()
+        .flat_map(|t| t.values())
+        .filter_map(|t| t.as_table());
+    !manifest.contains_key("patch")
+        && !manifest.contains_key("replace")
+        && std::iter::once(manifest).chain(targets).all(|scope| {
+            ["dependencies", "dev-dependencies", "build-dependencies"]
+                .iter()
+                .all(|kind| {
+                    scope.get(*kind).is_none_or(|deps| {
+                        deps.as_table()
+                            .is_some_and(|deps| deps.values().all(is_crates_io_or_the_crate_above))
+                    })
+                })
+        })
+}
+
 /// A crate's fuzz targets, which cargo-fuzz builds outside the workspace: an empty `[workspace]`
-/// at `crates/<crate>/fuzz/Cargo.toml` of a package that says it is cargo-fuzz's.
+/// at `crates/<crate>/fuzz/Cargo.toml` of a package that says it is cargo-fuzz's, and that takes
+/// nothing but crates.io and that crate.
 fn is_fuzz_targets(root: &Path, manifest: &Path) -> bool {
     let rel = manifest.strip_prefix(root).unwrap();
     let parts: Vec<_> = rel.iter().collect();
@@ -136,6 +176,7 @@ fn is_fuzz_targets(root: &Path, manifest: &Path) -> bool {
             .and_then(|m| m.get("cargo-fuzz"))
             .and_then(|f| f.as_bool())
             == Some(true)
+        && depends_on_crates_io_and_the_crate_above(&toml)
 }
 
 /// Exactly one `[workspace]`, at the root, fuzz targets aside, whose members cover `crates/*` and
@@ -197,6 +238,33 @@ fn a_second_or_narrowed_workspace_is_caught() {
     let fuzz = "[package.metadata]\ncargo-fuzz = true\n[workspace]\n";
     let (_d, targets) = fixture(&[("Cargo.toml", ws), ("crates/x/fuzz/Cargo.toml", fuzz)]);
     assert_eq!(one_workspace_at(&targets), Ok(()));
+    let own = format!(
+        "{fuzz}[dependencies]\nx = {{ path = \"..\" }}\nlibfuzzer-sys = \"0.4\"\n\
+         hpke = {{ version = \"0.15\", default-features = false }}\n\
+         [dev-dependencies.y]\nversion = \"1\"\n"
+    );
+    let (_d, targets) = fixture(&[("Cargo.toml", ws), ("crates/x/fuzz/Cargo.toml", &own)]);
+    assert_eq!(one_workspace_at(&targets), Ok(()));
+    // The exempt manifest depends on crates.io and on the crate it fuzzes, and on nothing else.
+    for deps in [
+        "[dependencies]\nz = { git = \"https://example.invalid/z\" }\n",
+        "[dependencies]\nz = { path = \"../../z\" }\n",
+        "[dependencies]\nz = { path = \"../..\" }\n",
+        "[dependencies]\nz = { path = \"\" }\n",
+        "[dependencies]\nz = { version = \"1\", registry = \"mine\" }\n",
+        "[dependencies]\nz = { version = \"1\", git = \"https://example.invalid/z\" }\n",
+        "[dependencies]\nz = { version = \"1\", registry-index = \"https://example.invalid/index\" }\n",
+        "[dependencies.z]\ngit = \"https://example.invalid/z\"\n",
+        "[dev-dependencies]\nz = { path = \"../y\" }\n",
+        "[build-dependencies]\nz = { git = \"https://example.invalid/z\" }\n",
+        "[target.'cfg(unix)'.dependencies]\nz = { git = \"https://example.invalid/z\" }\n",
+        "[patch.crates-io]\nz = { path = \"../z\" }\n",
+        "[replace]\n\"z:1.0.0\" = { path = \"../z\" }\n",
+    ] {
+        let manifest = format!("{fuzz}{deps}");
+        let (_d, bad) = fixture(&[("Cargo.toml", ws), ("crates/x/fuzz/Cargo.toml", &manifest)]);
+        assert!(one_workspace_at(&bad).is_err(), "{deps}");
+    }
     for (rel, text) in [
         ("crates/x/fuzz/Cargo.toml", "[workspace]\n"),
         ("crates/x/other/Cargo.toml", fuzz),
@@ -216,21 +284,73 @@ fn a_second_or_narrowed_workspace_is_caught() {
     }
 }
 
+/// The fuzz targets of each crate, which have a manifest and a lockfile of their own.
+fn fuzz_manifests() -> Vec<PathBuf> {
+    crate_manifests()
+        .iter()
+        .map(|m| m.with_file_name("fuzz").join("Cargo.toml"))
+        .filter(|m| m.exists())
+        .collect()
+}
+
 #[test]
 fn every_dependency_is_from_crates_io() {
     let root = root();
     let ours: Vec<String> = crate_manifests()
         .iter()
+        .chain(&fuzz_manifests())
         .map(|m| toml_at(m)["package"]["name"].as_str().unwrap().to_string())
         .collect();
-    let lock = toml_at(&root.join("Cargo.lock"));
-    for pkg in lock["package"].as_array().unwrap() {
-        let name = pkg["name"].as_str().unwrap();
-        let source = pkg.get("source").and_then(|s| s.as_str());
-        if ours.iter().any(|o| o == name) && source.is_none() {
-            continue;
+    let locks = fuzz_manifests()
+        .iter()
+        .map(|m| m.with_file_name("Cargo.lock"))
+        .chain([root.join("Cargo.lock")])
+        .collect::<Vec<_>>();
+    for lock in locks {
+        let lock = toml_at(&lock);
+        for pkg in lock["package"].as_array().unwrap() {
+            let name = pkg["name"].as_str().unwrap();
+            let source = pkg.get("source").and_then(|s| s.as_str());
+            if ours.iter().any(|o| o == name) && source.is_none() {
+                continue;
+            }
+            assert_eq!(source, Some(CRATES_IO), "{name} must come from crates.io");
         }
-        assert_eq!(source, Some(CRATES_IO), "{name} must come from crates.io");
+    }
+}
+
+/// A published test vector is somebody else's file, so NOTICE names it and says whose it is.
+#[test]
+fn every_copied_test_vector_is_named_in_notice() {
+    let root = root();
+    let notice = fs::read_to_string(root.join("NOTICE")).unwrap();
+    for manifest in crate_manifests() {
+        let vectors = manifest.with_file_name("tests/it/vectors");
+        for file in fs::read_dir(&vectors).into_iter().flatten() {
+            let rel = file.unwrap().path();
+            let rel = rel
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            assert!(notice.contains(&rel), "NOTICE does not name {rel}");
+        }
+    }
+}
+
+/// Fuzz targets are outside the workspace, so only a step of their own sees a change to the library
+/// that breaks one.
+#[test]
+fn every_fuzz_crate_is_built_in_ci() {
+    let ci = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
+    for manifest in fuzz_manifests() {
+        let rel = manifest
+            .strip_prefix(root())
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let step = format!("cargo check --locked --manifest-path {rel}");
+        assert!(ci.contains(&step), "ci.yml has no `{step}`");
     }
 }
 

@@ -46,7 +46,7 @@ pub mod testing {
     pub use crate::keys::{verify_ml_dsa, wrap_pair};
     pub use crate::seal::open_hpke;
     pub use crate::seal::{
-        aead_seal, seal_back_link_with as seal_back_link, seal_file_with as seal_file,
-        seal_payload_with as seal_payload,
+        aead_seal, seal_back_link_with as seal_back_link, seal_file_raw,
+        seal_file_with as seal_file, seal_payload_raw, seal_payload_with as seal_payload,
     };
 }

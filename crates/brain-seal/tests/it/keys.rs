@@ -7,7 +7,7 @@ use ed25519_dalek::SigningKey;
 use sha2::{Digest, Sha256};
 use zeroize::ZeroizeOnDrop;
 
-use crate::support::{array, hex, unhex, vector};
+use crate::support::{array, bytes_around_drop, hex, unhex, vector};
 
 const DOMAIN: &[u8] = b"brain test v1";
 const MESSAGE: &[u8] = b"a message to sign";
@@ -234,13 +234,59 @@ fn keys_zero_on_drop() {
     zeroed::<WrapSecret>();
     zeroed::<IdentityKey>();
     zeroed::<SigningKey>();
+    // HKDF keeps its key as the state of its hash, so that must clear too.
+    zeroed::<Sha256>();
+}
+
+/// The marker trait would hold with a field skipped or a drop left out of the way, so the bytes are
+/// read back.
+#[test]
+fn a_key_is_zero_after_it_drops() {
+    let (before, after) = bytes_around_drop(EpochKey::from_bytes(&[0xab; 32]));
+    assert_eq!((before, after), (vec![0xab; 32], vec![0; 32]));
+    let (before, after) = bytes_around_drop(DeviceSeed::from_bytes(&[0xcd; 32]));
+    assert_eq!((before, after), (vec![0xcd; 32], vec![0; 32]));
+}
+
+/// The Ed25519 half is in the key itself, so it can be found there and watched go. The ML-DSA half
+/// is on the heap, which cannot be read once it is freed: its zeroing is the crate's own `Drop`,
+/// held by the marker trait above.
+#[test]
+fn an_identity_key_is_zero_after_it_drops() {
+    let mut secret = [0u8; 32];
+    hkdf::Hkdf::<Sha256>::new(Some(&org()), &array::<32>("device_seed"))
+        .expand(b"brain/v1/identity/ed25519", &mut secret)
+        .unwrap();
+    let found = |bytes: &[u8]| bytes.windows(32).any(|w| w == secret);
+    let (before, after) = bytes_around_drop(seed().identity(org()));
+    assert!(found(&before), "the secret is not where it was looked for");
+    assert!(!found(&after));
+}
+
+/// DESIGN.md says a thread that generates a key, signs or verifies has room on 1 MiB. Every other
+/// test runs on a 2 MiB thread, which would hide a dependency that grew its stack.
+#[test]
+fn an_identity_works_on_a_one_mebibyte_stack() {
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let key = seed().identity(org());
+            let signature = key.sign(DOMAIN, MESSAGE);
+            assert_eq!(
+                verify_identity(&key.public(), DOMAIN, MESSAGE, &signature),
+                Ok(())
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]
 fn secrets_do_not_print() {
     let bytes: [u8; 32] = std::array::from_fn(|i| 200 + i as u8);
     let seed = DeviceSeed::from_bytes(&bytes);
-    let epoch = EpochKey::from_bytes(bytes);
+    let epoch = EpochKey::from_bytes(&bytes);
     let shown = [
         format!("{seed:?}"),
         format!("{:?}", seed.identity(org())),

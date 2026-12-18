@@ -26,9 +26,23 @@ impl EpochKey {
         EpochKey(random())
     }
 
-    #[cfg(feature = "testing")]
-    pub fn from_bytes(bytes: [u8; 32]) -> EpochKey {
-        EpochKey(bytes)
+    /// For a wrap to another computer: the key leaves `brain-seal` only as a wrap.
+    pub fn to_bytes(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(self.0)
+    }
+
+    /// A key that arrived as a wrap.
+    pub fn from_bytes(bytes: &[u8; 32]) -> EpochKey {
+        EpochKey(*bytes)
+    }
+}
+
+/// What an unwrapped key is: a slice of exactly 32 bytes.
+impl TryFrom<&[u8]> for EpochKey {
+    type Error = Error;
+
+    fn try_from(bytes: &[u8]) -> Result<EpochKey> {
+        Ok(EpochKey(bytes.try_into().map_err(|_| Error::Malformed)?))
     }
 }
 
@@ -76,7 +90,8 @@ impl DeviceSeed {
         let ml_dsa = self.derive(org, b"brain/v1/identity/ml-dsa");
         IdentityKey {
             ed25519: SigningKey::from_bytes(&ed25519),
-            ml_dsa: ml_dsa::SigningKey::from_seed(&(*ml_dsa).into()),
+            // A reference into the derived bytes, so the seed has no unzeroed copy on the stack.
+            ml_dsa: ml_dsa::SigningKey::from_seed((&*ml_dsa).into()),
         }
     }
 
