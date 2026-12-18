@@ -78,7 +78,8 @@ jobs:
           if-no-files-found: error
 
   # The build must start on a data folder the last release made: an update that cannot open what
-  # an install holds stops every install it reaches.
+  # an install holds stops every install it reaches. While the last release keeps no brain.db, the
+  # written way back must also take that folder to it again.
   upgrade:
     needs: build
     runs-on: ubuntu-24.04

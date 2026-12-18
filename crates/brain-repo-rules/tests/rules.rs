@@ -928,6 +928,29 @@ fn the_signer_a_person_sees_is_named() {
     assert_eq!(missing, Vec::<&str>::new());
 }
 
+/// The upgrade into brain.db leaves every earlier release refusing the data folder, so no release
+/// leaves this tree without the written way back, named where a person reads about a bad release.
+/// `scripts/upgrade-check.sh` runs its steps.
+#[test]
+fn a_folding_release_has_its_way_back() {
+    assert!(root().join("docs/going-back.md").is_file());
+    let release = fs::read_to_string(root().join("docs/release.md")).unwrap();
+    let (_, rest) = release.split_once("\n## Rolling back\n").unwrap();
+    let rolling_back = rest
+        .split_once("\n## ")
+        .map_or(rest, |(section, _)| section);
+    for said in ["docs/going-back.md", "do not use `install.sh`"] {
+        assert!(
+            rolling_back.contains(said),
+            "docs/release.md, Rolling back, must say: {said}"
+        );
+    }
+    let back = fs::read_to_string(root().join("docs/going-back.md")).unwrap();
+    for said in ["Leave them out", "`$XDG_DATA_HOME/brain`"] {
+        assert!(back.contains(said), "docs/going-back.md must say: {said}");
+    }
+}
+
 #[test]
 fn the_release_doc_says_what_still_ends_the_daemon() {
     let release = fs::read_to_string(root().join("docs/release.md")).unwrap();
