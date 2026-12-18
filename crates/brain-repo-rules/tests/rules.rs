@@ -928,6 +928,23 @@ fn the_signer_a_person_sees_is_named() {
     assert_eq!(missing, Vec::<&str>::new());
 }
 
+/// The upgrade into brain.db leaves every earlier release refusing the data folder, so no release
+/// leaves this tree without the written way back, named where a person reads about a bad release.
+/// `scripts/upgrade-check.sh` runs its steps.
+#[test]
+fn a_folding_release_has_its_way_back() {
+    assert!(root().join("docs/going-back.md").is_file());
+    let release = fs::read_to_string(root().join("docs/release.md")).unwrap();
+    let (_, rest) = release.split_once("\n## Rolling back\n").unwrap();
+    let rolling_back = rest
+        .split_once("\n## ")
+        .map_or(rest, |(section, _)| section);
+    assert!(
+        rolling_back.contains("docs/going-back.md"),
+        "docs/release.md, Rolling back, must name docs/going-back.md"
+    );
+}
+
 /// The README is read as what brain does. What is not built is named only under its own heading,
 /// until the part that builds it moves it out.
 #[test]
