@@ -38,7 +38,7 @@ pub fn member() -> Member {
 }
 
 /// What DESIGN.md writes of a long encoding: its length, its first 64 bytes and its SHA-256.
-fn assert_summary(name: &str, bytes: &[u8]) {
+pub fn assert_summary(name: &str, bytes: &[u8]) {
     let length = vector(&format!("{name}.length"));
     assert_eq!(
         bytes.len() as u64,
