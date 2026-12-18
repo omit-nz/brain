@@ -11,13 +11,24 @@ enum Screen {
     Unknown,
 }
 
+/// The command a mark runs, from the menu or the shortcut.
+pub(crate) const MARK: &str = "screen mark";
+
+/// What came of a clicked line.
+pub enum Clicked {
+    Quit,
+    /// A mark, and whether it was recorded.
+    Marked(bool),
+    Done,
+}
+
 pub struct Controller<B> {
     brain: B,
     /// The tray starts with brain, so the box begins ticked.
     login: bool,
 }
 
-fn words(command: &str) -> Vec<String> {
+pub(crate) fn words(command: &str) -> Vec<String> {
     command.split(' ').map(str::to_string).collect()
 }
 
@@ -46,22 +57,26 @@ impl<B: Brain> Controller<B> {
         Controller { brain, login: true }
     }
 
-    /// Runs a clicked line. True when the tray should quit.
-    pub fn click(&mut self, args: &[String]) -> bool {
+    /// Runs a clicked line.
+    pub fn click(&mut self, args: &[String]) -> Clicked {
         let mut args = args.to_vec();
         if args == ["screen", "off"] && self.brain.delete_too() {
             args.push("--delete".into());
         }
-        if self.brain.run(&args).is_none() {
-            return false;
+        let ran = self.brain.run(&args).is_some();
+        if args.starts_with(&words(MARK)) {
+            return Clicked::Marked(ran);
+        }
+        if !ran {
+            return Clicked::Done;
         }
         match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["start"] => self.login = true,
             ["stop"] => self.login = false,
-            ["tray", "off"] | ["uninstall"] => return true,
+            ["tray", "off"] | ["uninstall"] => return Clicked::Quit,
             _ => {}
         }
-        false
+        Clicked::Done
     }
 
     pub fn menu(&self) -> Vec<Entry> {
@@ -122,12 +137,12 @@ impl<B: Brain> Controller<B> {
                 item("Resume", "screen resume"),
             ],
         };
-        menu.push(item("Mark this moment", "screen mark"));
+        menu.push(item("Mark this moment", MARK));
         let tags: Vec<Entry> = self
             .lines("screen tags")
             .iter()
             .take(5)
-            .map(|tag| valued(tag, "screen mark --tag"))
+            .map(|tag| valued(tag, &format!("{MARK} --tag")))
             .collect();
         if !tags.is_empty() {
             menu.push(Entry::Sub {

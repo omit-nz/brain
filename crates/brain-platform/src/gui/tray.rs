@@ -8,9 +8,9 @@ use std::time::Duration;
 use tray_icon::menu::{
     CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
 };
-use tray_icon::{Icon, TrayIconBuilder};
+use tray_icon::{TrayIcon, TrayIconBuilder};
 
-use super::{App, Entry, Step};
+use super::{App, Entry, Face, Step, hotkey, icons};
 
 const TICK: Duration = Duration::from_millis(100);
 #[cfg(target_os = "linux")]
@@ -18,17 +18,19 @@ const PROBE: Duration = Duration::from_secs(3);
 
 type Actions = HashMap<MenuId, Vec<String>>;
 
-/// Shows the icon with `menu` until `app` says to quit. Call it on the main thread.
-pub fn run(menu: &[Entry], app: &mut dyn App) -> io::Result<()> {
+/// Shows the icon and holds the shortcut until `app` says to quit. Call it on the main thread.
+pub fn run(app: &mut dyn App) -> io::Result<()> {
     // The loop comes first: macOS wants it running before the icon is made.
     let mut events = Events::start()?;
     events.wait(TICK);
-    let (native, mut actions) = build(menu)?;
+    let (shortcut, _held) = hotkey::grab();
+    app.shortcut(shortcut);
+    let (native, mut actions) = build(app.menu())?;
     let builder = TrayIconBuilder::new();
     #[cfg(target_os = "macos")]
-    let builder = builder.with_icon_templated(ring()?);
+    let builder = builder.with_icon_templated(icons::draw(Face::Ring)?);
     #[cfg(not(target_os = "macos"))]
-    let builder = builder.with_icon(ring()?);
+    let builder = builder.with_icon(icons::draw(Face::Ring)?);
     let icon = builder
         .with_menu(Box::new(native))
         .with_tooltip("brain")
@@ -41,6 +43,9 @@ pub fn run(menu: &[Entry], app: &mut dyn App) -> io::Result<()> {
                 app.clicked(args);
             }
         }
+        if hotkey::pressed() {
+            app.pressed();
+        }
         match app.tick() {
             Step::Stay => {}
             Step::Show(menu) => {
@@ -48,6 +53,7 @@ pub fn run(menu: &[Entry], app: &mut dyn App) -> io::Result<()> {
                 icon.set_menu(Some(Box::new(native)));
                 actions = next;
             }
+            Step::Face(face) => show(&icon, face)?,
             Step::Quit => return Ok(()),
         }
     }
@@ -92,18 +98,14 @@ fn item(entry: &Entry, actions: &mut Actions) -> io::Result<Box<dyn IsMenuItem>>
     })
 }
 
-/// A grey ring, drawn here so no image file ships; macOS tints it as a template.
-fn ring() -> io::Result<Icon> {
-    const SIDE: u32 = 32;
-    let middle = (SIDE as f32 - 1.0) / 2.0;
-    let pixels = (0..SIDE * SIDE)
-        .flat_map(|i| {
-            let (x, y) = ((i % SIDE) as f32 - middle, (i / SIDE) as f32 - middle);
-            let inside = (7.0..=13.0).contains(&x.hypot(y));
-            [128, 128, 128, if inside { 255 } else { 0 }]
-        })
-        .collect();
-    Icon::from_rgba(pixels, SIDE, SIDE).map_err(io::Error::other)
+/// macOS tints the ring as a template; a tick and a cross keep their colour.
+fn show(icon: &TrayIcon, face: Face) -> io::Result<()> {
+    let drawn = Some(icons::draw(face)?);
+    #[cfg(target_os = "macos")]
+    if face == Face::Ring {
+        return icon.set_icon_templated(drawn).map_err(io::Error::other);
+    }
+    icon.set_icon(drawn).map_err(io::Error::other)
 }
 
 /// Whether there is somewhere to show the icon. Linux desktops can have no tray host, and the

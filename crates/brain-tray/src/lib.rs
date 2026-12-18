@@ -7,16 +7,20 @@ mod menu;
 
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brain_platform::fs::Lock;
-use brain_platform::gui::{App, Entry, Step};
+use brain_platform::gui::{App, Entry, Face, Shortcut, Step};
+
+use menu::{MARK, words};
 
 pub use installed::{Installed, LIMIT};
-pub use menu::Controller;
+pub use menu::{Clicked, Controller};
 
 /// How often the menu is read again when nobody clicked.
 const REFRESH: Duration = Duration::from_secs(10);
+/// How long a tick or a cross stays on the icon.
+pub const FLASH: Duration = Duration::from_secs(1);
 
 /// The `brain` the menu runs, and the one question the tray asks itself.
 pub trait Brain: Send {
@@ -53,6 +57,7 @@ pub fn start(
 
 enum Update {
     Menu(Vec<Entry>),
+    Marked(bool),
     Quit,
     NoHost,
 }
@@ -65,6 +70,10 @@ pub struct Tray {
     /// Dropped with the tray, which ends the host's thread.
     _watching: Sender<()>,
     shown: Vec<Entry>,
+    /// Why there is no shortcut, which the menu says.
+    note: Option<&'static str>,
+    flash: Duration,
+    flashed: Option<Instant>,
     ended: Ended,
 }
 
@@ -73,6 +82,7 @@ impl Tray {
         mut controller: Controller<B>,
         host: impl Fn() -> bool + Send + 'static,
         host_every: Duration,
+        flash: Duration,
     ) -> Tray {
         // The icon shows at once: the lock is already held, and a command may be slow.
         let shown = controller.unread();
@@ -94,12 +104,16 @@ impl Tray {
                     return;
                 }
                 match clicked.recv_timeout(REFRESH) {
-                    Ok(args) => {
-                        if controller.click(&args) {
+                    Ok(args) => match controller.click(&args) {
+                        Clicked::Quit => {
                             let _ = send.send(Update::Quit);
                             return;
                         }
-                    }
+                        Clicked::Marked(recorded) => {
+                            let _ = send.send(Update::Marked(recorded));
+                        }
+                        Clicked::Done => {}
+                    },
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
@@ -110,12 +124,19 @@ impl Tray {
             updates,
             _watching: watching,
             shown,
+            note: None,
+            flash,
+            flashed: None,
             ended: Ended::Quit,
         }
     }
 
-    pub fn menu(&self) -> &[Entry] {
-        &self.shown
+    /// `menu` with what the tray itself has to say, under its first line.
+    fn noted(&self, mut menu: Vec<Entry>) -> Vec<Entry> {
+        if let Some(note) = self.note {
+            menu.insert(1.min(menu.len()), Entry::Text(note.into()));
+        }
+        menu
     }
 
     /// Why the last tick said to quit.
@@ -125,11 +146,45 @@ impl Tray {
 }
 
 impl App for Tray {
+    fn menu(&self) -> &[Entry] {
+        &self.shown
+    }
+
+    fn shortcut(&mut self, shortcut: Shortcut) {
+        let note = match shortcut {
+            Shortcut::Held => None,
+            Shortcut::Taken => Some("Another app holds the shortcut"),
+            Shortcut::Failed => Some("The shortcut could not be set up"),
+            Shortcut::Skipped => Some("This session has no shortcut"),
+        };
+        if self.note.is_none() && note.is_some() {
+            self.note = note;
+            let shown = std::mem::take(&mut self.shown);
+            self.shown = self.noted(shown);
+        }
+    }
+
+    fn pressed(&mut self) {
+        self.clicked(&words(MARK));
+    }
+
     fn tick(&mut self) -> Step {
+        if self.flashed.is_some_and(|at| at.elapsed() >= self.flash) {
+            self.flashed = None;
+            return Step::Face(Face::Ring);
+        }
         match self.updates.try_recv() {
-            Ok(Update::Menu(menu)) if menu != self.shown => {
+            Ok(Update::Menu(menu)) => {
+                let menu = self.noted(menu);
+                if menu == self.shown {
+                    return Step::Stay;
+                }
                 self.shown = menu.clone();
                 Step::Show(menu)
+            }
+            Ok(Update::Marked(recorded)) => {
+                self.flashed = Some(Instant::now());
+                Step::Face(if recorded { Face::Tick } else { Face::Cross })
             }
             Ok(Update::Quit) => Step::Quit,
             Ok(Update::NoHost) => {

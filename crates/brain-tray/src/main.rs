@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use brain_platform::dirs::Dirs;
 use brain_platform::gui;
-use brain_tray::{Controller, Ended, Installed, LIMIT, Tray, start};
+use brain_tray::{Controller, Ended, FLASH, Installed, LIMIT, Tray, start};
 
 const HOST_CHECK: Duration = Duration::from_secs(5);
 
@@ -19,9 +19,8 @@ fn run() -> anyhow::Result<Ended> {
             program: brain,
             limit: LIMIT,
         });
-        let mut tray = Tray::new(controller, gui::host_present, HOST_CHECK);
-        let menu = tray.menu().to_vec();
-        gui::run(&menu, &mut tray)?;
+        let mut tray = Tray::new(controller, gui::host_present, HOST_CHECK, FLASH);
+        gui::run(&mut tray)?;
         Ok(tray.ended())
     })
 }
