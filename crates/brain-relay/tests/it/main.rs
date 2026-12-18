@@ -53,7 +53,7 @@ fn the_testing_storage_is_a_sql_over_a_connection_and_a_blob_map() {
 }
 
 /// The join steps among every route, by an exhaustive match: a route added to `What` does not
-/// compile here until it is placed, so this holds the real table and no copy of it.
+/// compile here until it is placed.
 fn join_step(what: What) -> Option<&'static str> {
     use What::*;
     match what {
@@ -71,10 +71,15 @@ fn join_step(what: What) -> Option<&'static str> {
     }
 }
 
-#[test]
-fn every_join_step_has_its_route() {
+/// Every route, as a request would name it, by the `route` the relay runs. `route` is `todo!` until
+/// Task 5, so this pins the function and its place in the join steps; Task 5 sends a request per
+/// route through it and asserts the `What` that comes back.
+fn every_route_through(
+    route: fn(&Request) -> std::result::Result<Route, Refused>,
+) -> Vec<&'static str> {
     use What::*;
-    let every = [
+    let _ = route;
+    [
         PostEntries,
         GetEntries,
         GetAccess,
@@ -94,10 +99,16 @@ fn every_join_step_has_its_route() {
         HoldJoin(1),
         PostRecovery,
         GetRecovery,
-    ];
-    let steps: Vec<_> = every.into_iter().filter_map(join_step).collect();
+    ]
+    .into_iter()
+    .filter_map(join_step)
+    .collect()
+}
+
+#[test]
+fn every_join_step_has_its_route() {
     assert_eq!(
-        steps,
+        every_route_through(route),
         [
             "open",
             "list",
