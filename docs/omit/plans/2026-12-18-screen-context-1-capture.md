@@ -245,7 +245,7 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 ### Task 5a: the store
 
 **Files:**
-- Create: `crates/brain-screen/` (`lib.rs`, `store.rs` from the port, `types.rs`, `scrub.rs` with the port's `scrub_title` and `scrub_url` only), `crates/brain-screen/migrations/screen/0001_screen.sql`: `screen_segments` (the port's columns minus `company_id`, `uid` and `device`, plus `stretch_id`, `marked`), `screen_pauses`, `screen_settings`, `screen_purges`, `screen_marks (at)`, `never (kind CHECK (kind IN ('app','site','client','folder')), key, PRIMARY KEY (kind, key))`, `sensitive_on (kind, key)` (catalogue sensitive entries the person turned on), `history_moved (source_id)`; no text, link, opt-in, client or changes tables
+- Create: `crates/brain-screen/` (`lib.rs`, `store.rs` from the port, `types.rs`, `scrub.rs` with the port's `scrub_title` and `scrub_url` only), `crates/brain-screen/migrations/screen/0001_screen.sql`: `screen_segments` (the port's columns minus `company_id`, `uid` and `device`, plus `stretch_id`, `marked`), `screen_pauses`, `screen_settings`, `screen_purges`, `screen_marks (at, tag)`, `never (kind CHECK (kind IN ('app','site','client','folder')), key, PRIMARY KEY (kind, key))`, `sensitive_on (kind, key)` (catalogue sensitive entries the person turned on), `history_moved (source_id)`; no text, link, opt-in, client or changes tables
 - Modify: `crates/brain-repo-rules/tests/source.rs` (`LAYERS`), new `source/screen.rs` (`screen_store_has_one_door`)
 
 | Test | Shows |
@@ -324,6 +324,7 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 | `a_dead_tray_closes_the_open_segment` | at the last sample |
 | `capture_returns_when_the_tray_does` | R9 |
 | `a_mark_lands_on_the_stretch_its_time_falls_in` | a `screen_marks` row folded in at the next sample; the daemon's later writes keep `marked` |
+| `an_untagged_mark_is_raised_in_due_and_the_brief` | `due` and `brief.rs` carry the count and times of today's untagged marks, no title or app; a tagged mark drops out (walked 18 Dec) |
 | `a_mark_in_a_gated_span_marks_nothing` | and the tray is told once |
 | `pause_holds_inside_the_write_transaction` | a pause row written mid-sample stops that sample |
 | `a_delete_mid_sample_leaves_no_row` | a forget between read and write; the write re-reads it |
@@ -338,7 +339,7 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 ### Task 6c: `brain screen` commands
 
 **Files:**
-- Create: `crates/brain/src/screen_cmd.rs`: `on`, `off [--delete]`, `pause --for <d> | --until tomorrow`, `resume`, `forget --last <d> | --today`, `never` and `again` with `--app`, `--site`, `--client <id>`, `--folder <name>` (and `again` on a catalogue sensitive entry turns it on), `never --list` (the person's own never list, which is settings, not capture), `mark`, `brain tray on|off` (the tray's login item, Walked 18 Dec), `state` (on, off or paused and until when, counts only: the menu bar spec's line); `brain_screen::READY`; the day runs 04:00 to 04:00 local as the menu bar spec
+- Create: `crates/brain/src/screen_cmd.rs`: `on`, `off [--delete]`, `pause --for <d> | --until tomorrow`, `resume`, `forget --last <d> | --today`, `never` and `again` with `--app`, `--site`, `--client <id>`, `--folder <name>` (and `again` on a catalogue sensitive entry turns it on), `never --list` (the person's own never list, which is settings, not capture), `mark [--tag <word>]`, `tag --last <word>` and `tags` (the last five, for the tray), `brain tray on|off` (the tray's login item, Walked 18 Dec), `state` (on, off or paused and until when, counts only: the menu bar spec's line); `brain_screen::READY`; the day runs 04:00 to 04:00 local as the menu bar spec
 - Modify: `crates/brain/src/cli.rs` (the subcommand only)
 
 | Test | Shows |
@@ -458,6 +459,7 @@ Walked 18 Dec: the shared Linux pieces land first, so T9x and T9w build side by 
 | `the_tray_opens_no_console` | `brain-tray` is built `windows_subsystem = "windows"` |
 | `quitting_the_tray_frees_the_lock` | headless |
 | `each_menu_item_runs_its_command` | the spec's list, words and commands |
+| `mark_with_tag_lists_the_last_five_tags` | from `brain screen tags`; empty list hides the submenu |
 | `no_tray_host_frees_the_lock` | Linux: no `org.kde.StatusNotifierWatcher` owner at start, or the watcher going offline later: the tray exits, `Lock::is_held` is false, and `status_says_why_capture_is_off` names it |
 | `brain_links_no_gui_crate` | as the Global Constraint |
 | `the_install_carries_brain_tray` | `install.test.sh` and the Windows script |

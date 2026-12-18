@@ -105,6 +105,7 @@ All of it in `brain-platform`, one module per OS, behind the port's `Probe`.
 ```
 Screen context is recording          (paused: "... is paused until 15:40", then Resume)
 Mark this moment                     brain screen mark
+Mark with tag                      > last five tags, one line each: brain screen mark --tag <word>
 Pause for an hour                    brain screen pause --for 1h
 Pause until tomorrow                 brain screen pause --until tomorrow
 --
@@ -123,7 +124,7 @@ Hide this icon                       brain tray off
 Uninstall brain...                   brain uninstall (one yes)
 ```
  The Swift app of the menu bar spec, `nz.omit.brain.menu`, is not built.
-- **Mark this moment** and **the shortcut** (the `global-hotkey` crate; Control Option Command K on macOS, Control Alt Shift K elsewhere; a key another app holds is said once in the tray, and the menu item still works) record a mark: `brain screen mark` writes the time into the store at once, and the daemon puts it on the stretch that time falls in at its next sample or when the stretch closes, so only the daemon writes a stretch. "The person said this matters". Part 2 keeps a marked stretch. A mark on a gated window marks nothing, and the icon shows that once. A tag is added later by asking the agent, so no text box is needed.
+- **Mark this moment** and **the shortcut** (the `global-hotkey` crate; Control Option Command K on macOS, Control Alt Shift K elsewhere; a key another app holds is said once in the tray, and the menu item still works) record a mark: `brain screen mark` writes the time into the store at once, and the daemon puts it on the stretch that time falls in at its next sample or when the stretch closes, so only the daemon writes a stretch. "The person said this matters". Part 2 keeps a marked stretch. A mark on a gated window marks nothing, and the icon shows that once. A tag (walked 18 Dec) is either picked at the time, from "Mark with tag" in the tray listing the last five tags (`brain screen mark --tag <word>`), or added later through the agent (`brain screen tag --last <word>`); no text box is built. Untagged marks are raised, never waited on: the `due` tool and the session brief carry one line, "2 marks today have no tag: ask what they were for", counts and times only, so the agent asks the person at the next chat. A tag is the person's own word, not screen metadata, and may reach a door.
 - **Not in the tray:** the menu bar spec's "Client hours this week" is the `hours` agent tool, which exists; "Record a call..." stays `brain meet` in a terminal until its own spec.
 
 ### 6. Turning on, seeing, deleting
