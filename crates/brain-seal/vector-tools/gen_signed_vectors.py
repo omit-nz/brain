@@ -1,4 +1,4 @@
-"""Builds the signed-receipt vector of crates/brain-seal/DESIGN.md.
+"""Builds the signed-receipt and signed-welcome vectors of crates/brain-seal/DESIGN.md.
 
 The layouts are written here from DESIGN.md, not taken from the crate. Keys come from the device
 seed by HKDF-SHA256 (Python's hmac and hashlib); Ed25519 and ML-DSA-65 are OpenSSL 4.1 or later,
@@ -77,6 +77,12 @@ def receipt_body(accepted_ms):
             + struct.pack(">III", 3, 2, 1) + struct.pack(">Q", 123456))
 
 
+def welcome():
+    """team_seq (u64) | team_hash (32) | joiner (32) | request (u64)."""
+    return (struct.pack(">Q", 12) + bytes.fromhex("61" * 32) + bytes.fromhex("71" * 32)
+            + struct.pack(">Q", 4))
+
+
 def show(name, blob):
     print(f"{name}.length = {len(blob):04x}")
     print(f"{name}.start = {blob[:64].hex()}")
@@ -90,3 +96,8 @@ if __name__ == "__main__":
         print(f"receipt.body = {body.hex()}")
         print(f"receipt.signature = {signature.hex()}")
         show("receipt.signed", body + signature)
+        message = welcome()
+        signature = sign_identity(work, b"brain welcome v1", message)
+        print(f"welcome = {message.hex()}")
+        print(f"welcome.signature = {signature.hex()}")
+        show("signed_welcome", message + signature)
