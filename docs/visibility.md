@@ -10,7 +10,7 @@ A note gets one of three disclosures:
 
 ## The shared folder
 
-- `brain share <folder>`, or the `share` tool after the person is asked, leaves a request. The daemon opens a system window saying how many notes would be shared, and only a yes there chooses the folder. The window is macOS only at first.
+- `brain share <folder>`, or the `share` tool after the person is asked, leaves a request. The daemon opens a system window saying how many notes would be shared, and only a yes there chooses the folder. The window opens on macOS, Windows and a Linux desktop with `zenity`; with none to open, nothing can be shared.
 - `brain share off` and the `share_off` tool share nothing again at once, with no window, and clear the choice of every notes folder.
 - The chosen folder matches by its exact spelling, so `Work` and `work` are two folders. Renaming it, or moving a note out of it, ends the sharing of what is no longer inside.
 - The choice is kept in brain's record, never in a note. A lost or new record shares nothing.
