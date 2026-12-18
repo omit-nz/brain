@@ -43,7 +43,7 @@ pub(super) fn restart_call(item: Item) -> String {
 /// Where this system keeps `item` under the home folder `user`.
 fn item_file(user: &Path, item: Item) -> PathBuf {
     let tray = item == Item::Tray;
-    user.join(if cfg!(target_os = "macos") {
+    let rel = if cfg!(target_os = "macos") {
         let tray = if tray { ".tray" } else { "" };
         format!("Library/LaunchAgents/nz.omit.brain{tray}.plist")
     } else if cfg!(windows) {
@@ -52,7 +52,10 @@ fn item_file(user: &Path, item: Item) -> PathBuf {
     } else {
         let tray = if tray { "-tray" } else { "" };
         format!(".config/systemd/user/brain{tray}.service")
-    })
+    };
+    // A part at a time, so the separators are this system's, as brain's are.
+    rel.split('/')
+        .fold(user.to_path_buf(), |path, part| path.join(part))
 }
 
 /// An item's text, which Windows keeps as UTF-16.
@@ -106,7 +109,9 @@ fn start_on_windows_registers_a_logon_task() {
     let exe =
         s.h.home
             .path()
-            .join("data/bin/brain-current")
+            .join("data")
+            .join("bin")
+            .join("brain-current")
             .join(brain::update::exe_name());
     assert!(task.contains("<LogonTrigger>"), "{task}");
     assert!(

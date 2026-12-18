@@ -1166,3 +1166,18 @@ fn a_unit_escapes_backslash_and_quote_and_refuses_a_newline() {
         std::io::ErrorKind::InvalidInput
     );
 }
+
+/// A task carries no environment, so either item names the home it was registered for, which is
+/// also how a scratch brain knows its own tray task.
+#[test]
+fn each_task_names_its_brain_home() {
+    for item in [Item::Daemon, Item::Tray] {
+        let task = brain_platform::service::task_xml(
+            item,
+            Path::new("C:\\brain.exe"),
+            "u",
+            Some(Path::new("C:\\h")),
+        );
+        assert!(task.contains("--brain-home \"C:\\h\""), "{task}");
+    }
+}

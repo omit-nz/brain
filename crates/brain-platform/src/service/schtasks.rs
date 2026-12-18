@@ -26,7 +26,9 @@ fn name(item: Item) -> &'static str {
 }
 
 pub(super) fn rel(item: Item) -> PathBuf {
-    Path::new(".brain/tasks").join(format!("{}.xml", name(item)))
+    Path::new(".brain")
+        .join("tasks")
+        .join(format!("{}.xml", name(item)))
 }
 
 /// The account a logon trigger and its principal name.
@@ -43,19 +45,17 @@ pub(super) fn user() -> String {
 pub fn task_xml(item: Item, exe: &Path, user: &str, brain_home: Option<&Path>) -> String {
     let user = xml(user);
     let exe = exe.to_string_lossy();
+    let brain_home = brain_home.map_or(String::new(), |h| {
+        format!(" {HOME_ARG}{}\"", home(&h.to_string_lossy()))
+    });
     let (command, arguments, repeat) = match item {
-        Item::Daemon => {
-            let brain_home = brain_home.map_or(String::new(), |h| {
-                format!(" {HOME_ARG}{}\"", home(&h.to_string_lossy()))
-            });
-            (
-                "%SystemRoot%\\System32\\conhost.exe".to_string(),
-                format!("--headless \"{}\" daemon{brain_home}", xml(&exe)),
-                "\n      <Repetition><Interval>PT5M</Interval></Repetition>",
-            )
-        }
+        Item::Daemon => (
+            "%SystemRoot%\\System32\\conhost.exe".to_string(),
+            format!("--headless \"{}\" daemon{brain_home}", xml(&exe)),
+            "\n      <Repetition><Interval>PT5M</Interval></Repetition>",
+        ),
         // A tray the person quit stays quit until their next logon.
-        Item::Tray => (xml(&exe), String::new(), ""),
+        Item::Tray => (xml(&exe), brain_home.trim_start().to_string(), ""),
     };
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
