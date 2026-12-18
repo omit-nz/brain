@@ -150,8 +150,8 @@ const APPS: &[App] = &[
     app(Terminal, &["com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable"],
         &["WindowsTerminal.exe", "warp.exe"],
         &["org.gnome.Terminal", "gnome-terminal-server", "org.kde.konsole", "dev.warp.Warp"]),
-    app(Terminal, &["org.alacritty"], &["alacritty.exe"],
-        &["Alacritty", "kitty"]),
+    app(Terminal, &["com.mitchellh.ghostty", "org.alacritty"], &["alacritty.exe"],
+        &["com.mitchellh.ghostty", "Alacritty", "kitty"]),
     app(Other, &["us.zoom.xos"], &["Zoom.exe"], &["zoom", "us.zoom.Zoom"]),
     app(Other, &["com.figma.Desktop"], &["Figma.exe"], &[]),
     app(Other, &["notion.id"], &["Notion.exe"], &[]),
@@ -244,7 +244,7 @@ const SITES: &[(AppKind, &[&str])] = &[
         "appleid.apple.com", "account.apple.com",
     ]),
     (Finance, &[
-        "paypal.com", "wise.com", "venmo.com", "stripe.com", "xero.com", "ynab.com",
+        "paypal.com", "wise.com", "revolut.com", "venmo.com", "stripe.com", "xero.com", "ynab.com",
         "anz.co.nz", "asb.co.nz", "bnz.co.nz", "westpac.co.nz", "kiwibank.co.nz", "tsb.co.nz",
         "co-operativebank.co.nz", "sbsbank.co.nz", "heartland.co.nz", "rabobank.co.nz",
         "hsbc.co.nz", "ird.govt.nz", "workandincome.govt.nz", "my.msd.govt.nz",
@@ -292,4 +292,19 @@ pub fn site_kind(host: &str, path: &str) -> Option<AppKind> {
             })
         })
         .map(|(kind, _)| *kind)
+}
+
+// These two names may be written in this file only, so their test is here.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_names_allowed_only_here_are_catalogued() {
+        for os in [Os::Mac, Os::Linux] {
+            let kind = app_kind(os, "com.mitchellh.ghostty");
+            assert_eq!(kind, Some(AppKind::Terminal), "{os:?}");
+        }
+        assert_eq!(site_kind("revolut.com", ""), Some(AppKind::Finance));
+    }
 }
