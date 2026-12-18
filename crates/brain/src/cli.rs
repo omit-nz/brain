@@ -38,6 +38,7 @@ use crate::mcp;
 use crate::meetings;
 use crate::memory_trim;
 use crate::misses;
+use crate::notes;
 use crate::offer;
 use crate::open;
 use crate::out::terminal;
@@ -249,6 +250,11 @@ enum Command {
         within: i64,
         #[arg(long)]
         json: bool,
+    },
+    /// List notes, newest first: all of them, or those of some days or one folder.
+    Notes {
+        #[command(flatten)]
+        ask: notes::Ask,
     },
     /// Print a note, by id or by its path in the vault.
     Show { target: String },
@@ -892,6 +898,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Show { target } => show(dirs, &target, asking),
+        Command::Notes { ask } => list_notes(dirs, &*clock, &ask, asking),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
         Command::Status { json } => status(dirs, clock.now(), json),
         Command::Update { check, from_dir } => match from_dir {
@@ -1808,6 +1815,35 @@ fn due(
         println!("{more} more not listed.");
     }
     if let Some(line) = open.unread_line() {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+fn list_notes(
+    dirs: &Dirs,
+    clock: &dyn Clock,
+    ask: &notes::Ask,
+    asking: Option<&str>,
+) -> anyhow::Result<()> {
+    let config = Config::load(dirs)?;
+    let vault = Vault::open(&config.vault)?;
+    let index = reader(dirs, &config, asking)?;
+    let page = notes::list(&index, &vault, clock.today(), ask)?;
+    if page.notes.is_empty() {
+        println!("{}", notes::NONE);
+    }
+    for n in &page.notes {
+        let day = match n.said {
+            Some(said) => said.to_string(),
+            None => format!("first seen {}", n.first_seen),
+        };
+        println!(
+            "{}",
+            terminal(&format!("{day}  {}  {}  {}", n.note, n.path, n.title))
+        );
+    }
+    if let Some(line) = notes::more_line(page.more) {
         println!("{line}");
     }
     Ok(())

@@ -1,0 +1,119 @@
+//! Notes listed by date or folder, as `brain notes` and the `list_notes` tool both give them.
+
+use std::path::Path;
+
+use anyhow::Context;
+use brain_index::{Index, Listed};
+use brain_note::norm::{normalise, within};
+use brain_note::{Split, Vault, kept_from_ai};
+use jiff::ToSpan;
+use jiff::civil::Date;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+pub const NONE: &str = "No note brain indexes matches.";
+
+const DEFAULT_LIMIT: u32 = 20;
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+pub struct Ask {
+    /// The first day to list, as 2026-12-01.
+    #[arg(long)]
+    pub from: Option<String>,
+    /// The last day to list, as 2026-12-31.
+    #[arg(long)]
+    pub to: Option<String>,
+    /// One month, as 2026-12, in place of from and to.
+    #[arg(long)]
+    pub month: Option<String>,
+    /// Only notes under this folder of their notes.
+    #[arg(long)]
+    pub folder: Option<String>,
+    /// How many to name: 20 unless given.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub limit: Option<u32>,
+}
+
+pub struct Page {
+    pub notes: Vec<Listed>,
+    /// How many match beyond those named.
+    pub more: usize,
+}
+
+pub fn more_line(more: usize) -> Option<String> {
+    (more > 0)
+        .then(|| format!("{more} more not listed: raise the limit or narrow the dates or folder."))
+}
+
+fn day(text: &str) -> anyhow::Result<Date> {
+    text.parse()
+        .ok()
+        .with_context(|| format!("{text} is not a date: write it as 2026-12-31"))
+}
+
+/// The first and last day asked for.
+fn days(ask: &Ask) -> anyhow::Result<(Option<Date>, Option<Date>)> {
+    let from = ask.from.as_deref().map(day).transpose()?;
+    let to = ask.to.as_deref().map(day).transpose()?;
+    if let Some(month) = &ask.month {
+        anyhow::ensure!(
+            from.is_none() && to.is_none(),
+            "give a month, or from and to, not both"
+        );
+        let first: Date = Some(month)
+            .filter(|m| m.len() == "2026-12".len())
+            .and_then(|m| format!("{m}-01").parse().ok())
+            .with_context(|| format!("{month} is not a month: write it as 2026-12"))?;
+        let last = first.checked_add((first.days_in_month() - 1).days())?;
+        return Ok((Some(first), Some(last)));
+    }
+    if let (Some(from), Some(to)) = (from, to) {
+        anyhow::ensure!(from <= to, "{to} is before {from}");
+    }
+    Ok((from, to))
+}
+
+/// Whether the file at `path` may be named to an AI. One that cannot be read cannot be judged,
+/// so it is left out, as is one gone since the index.
+fn may_be_named(vault: &Vault, path: &str) -> bool {
+    vault
+        .read(Path::new(path))
+        .is_ok_and(|text| !kept_from_ai(&Split::parse(&text)))
+}
+
+/// The indexed notes `ask` matches, newest first. Only the files of the notes named are read, to
+/// hold back those tagged `no-ai`; `more` counts the rest unread.
+pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Result<Page> {
+    let (from, to) = days(ask)?;
+    let mut all = index.listed(today)?;
+    if let Some(asked) = &ask.folder {
+        let folder = normalise(Path::new(asked));
+        all.retain(|n| {
+            folder.as_deref().is_some_and(|f| {
+                normalise(Path::new(&n.path)).is_some_and(|p| p != f && within(&p, f))
+            })
+        });
+        anyhow::ensure!(
+            !all.is_empty(),
+            "no folder {asked} holds a note brain indexes"
+        );
+    }
+    if from.is_some() || to.is_some() {
+        all.retain(|n| {
+            n.said.is_some_and(|said| {
+                from.is_none_or(|from| said >= from) && to.is_none_or(|to| said <= to)
+            })
+        });
+    }
+    let limit = ask.limit.unwrap_or(DEFAULT_LIMIT) as usize;
+    let mut rest = all.into_iter();
+    let notes = rest
+        .by_ref()
+        .filter(|n| may_be_named(vault, &n.path))
+        .take(limit)
+        .collect();
+    Ok(Page {
+        notes,
+        more: rest.count(),
+    })
+}

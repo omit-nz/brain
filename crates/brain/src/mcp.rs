@@ -1,5 +1,5 @@
-//! `brain mcp`: the MCP server an AI tool runs over stdio. Twenty-one tools: search my brain,
-//! search the company, capture, correct, due, confirm, report_miss, report_slip, share and
+//! `brain mcp`: the MCP server an AI tool runs over stdio. Twenty-two tools: search my brain,
+//! search the company, capture, correct, due, list_notes, confirm, report_miss, report_slip, share and
 //! share_off, room_post, room_new, room_join, room_leave, room_read and room_list for the person's sessions to talk
 //! through a room, clients for the client list hours are placed on, hours for a week of them and
 //! the person's fixes, turn_updating_on, tutorial and setup. With no config it writes nothing and its tools say
@@ -60,6 +60,7 @@ use crate::config::Config;
 use crate::daemon;
 use crate::import::{self, Ledger, VaultId};
 use crate::misses;
+use crate::notes;
 use crate::offer;
 use crate::open::{self, Open};
 use crate::out::terminal;
@@ -777,6 +778,32 @@ struct TutorialArgs {
     step: Option<u8>,
 }
 
+/// The most notes one list reply names, whatever is asked.
+const NOTES_MOST: u32 = 100;
+
+fn notes_reply(page: &notes::Page) -> String {
+    let mut out = Vec::new();
+    let mut bytes = 0;
+    for n in &page.notes {
+        let day = match n.said {
+            Some(said) => format!("said=\"{said}\""),
+            None => format!("first_seen=\"{}\"", escape(&n.first_seen)),
+        };
+        let line = format!("<note{} {day} />", attrs(n.note, &n.path, &n.title, None));
+        if bytes + line.len() + 1 > REPLY_BYTES - MORE_BYTES {
+            break;
+        }
+        bytes += line.len() + 1;
+        out.push(line);
+    }
+    if page.notes.is_empty() {
+        out.push(notes::NONE.into());
+    }
+    let cut = page.notes.len().saturating_sub(out.len());
+    out.extend(notes::more_line(page.more + cut));
+    out.join("\n")
+}
+
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct DueArgs {
     /// Also list notes due within this many days: 14 unless given, at most 365.
@@ -1375,6 +1402,28 @@ impl Server {
             let open = open::notes(&index, &vault, &me, today)?;
             let lost = index.lost_told(s.clock.now())?;
             Ok(due_reply(&due, today, within, &open, &lost))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "List this person's notes by date or folder, newest first, to see what was written in a day, a month or a folder.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn list_notes(
+        &self,
+        Parameters(mut a): Parameters<notes::Ask>,
+    ) -> Result<String, String> {
+        a.limit = a.limit.map(|limit| limit.clamp(1, NOTES_MOST));
+        self.blocking("list_notes", a, |s, a| {
+            let (vault, _) = s.current()?;
+            let index = s.index_of(&vault)?;
+            let page = notes::list(&index, &vault, s.clock.today(), &a)?;
+            Ok(notes_reply(&page))
         })
         .await
     }
