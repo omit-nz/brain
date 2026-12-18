@@ -88,7 +88,6 @@ fn a_month_is_its_first_day_to_its_last() {
         ("last.md", &note("2026-12-31", "x")),
         ("after.md", &note("2027-01-01", "x")),
     ]);
-    // `after.md` is written in days to come, so it has no said day yet either way.
     assert_eq!(
         listed(&h, &["--month", "2026-11", "--now", "2027-02-01T00:00:00Z"]),
         ["before.md"]
@@ -118,7 +117,7 @@ fn a_limit_counts_what_it_leaves_out() {
     assert_eq!(said.lines().count(), 4, "{said}");
     assert_eq!(
         said.lines().last().unwrap(),
-        "1 more not listed: raise the limit or narrow the dates or folder."
+        "1 more not listed: narrow the dates or folder to see them."
     );
     assert!(
         !h.run(&["notes", "--limit", "4"])
@@ -134,6 +133,8 @@ fn a_date_that_is_none_is_refused() {
         ["--to", "december"],
         ["--month", "2026-13"],
         ["--month", "2026-12-01"],
+        ["--from", "2026-12-01T10:00"],
+        ["--to", "20261201"],
     ] {
         let why = refused(&h, &args);
         assert!(why.contains(args[1]), "{args:?}: {why}");
@@ -239,7 +240,7 @@ fn the_tool_takes_the_same_filters_and_gives_the_same_notes() {
     );
     assert_eq!(
         lines[1],
-        "1 more not listed: raise the limit or narrow the dates or folder."
+        "1 more not listed: narrow the dates or folder to see them."
     );
     let (said, _) = tool(&h, json!({"from": "2026-12-02", "to": "2026-12-09"}));
     assert!(said.contains("studio/glaze.md"), "{said}");
@@ -266,5 +267,86 @@ fn the_tool_refuses_what_the_command_refuses_and_says_when_none_match() {
     assert_eq!(
         h.run(&["notes", "--month", "2025-01"]),
         "No note brain indexes matches.\n"
+    );
+}
+
+const TAGGED: &str = "---\ndate: 2026-11-05\ntags: [no-ai]\n---\n# Tagged\n";
+
+#[test]
+fn a_tagged_note_is_not_counted_as_more() {
+    let h = indexed(&[
+        ("open.md", &note("2026-12-10", "# Open")),
+        ("old.md", TAGGED),
+    ]);
+    assert_eq!(h.run(&["notes", "--limit", "1"]).lines().count(), 1);
+    let (said, _) = tool(&h, json!({"limit": 1}));
+    assert_eq!(said.lines().count(), 1, "{said}");
+}
+
+#[test]
+fn a_folder_of_tagged_notes_is_refused_like_one_that_is_not_there() {
+    let h = indexed(&[
+        ("open.md", &note("2026-12-10", "# Open")),
+        ("vaulted/x.md", TAGGED),
+    ]);
+    for args in [
+        vec!["--folder", "vaulted"],
+        vec!["--folder", "vaulted", "--month", "2025-01"],
+    ] {
+        let why = refused(&h, &args);
+        assert!(why.contains("no folder vaulted"), "{why}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_floored_folder_is_refused_like_a_missing_one() {
+    let h = Home::with_floors();
+    h.init();
+    h.put("open.md", &note("2026-12-01", "# Open"));
+    h.put("retainers/fees.md", &note("2026-12-02", "# Fees"));
+    h.put(
+        "retainers/.brain-floor.toml",
+        "id = \"0194f3a0-0000-7000-8000-000000000001\"\nmin_tier = \"commercial\"\n",
+    );
+    h.run(&["index"]);
+    assert_eq!(listed(&h, &["--limit", "1"]), ["open.md"]);
+    assert_eq!(h.run(&["notes", "--limit", "1"]).lines().count(), 1);
+    assert!(refused(&h, &["--folder", "retainers"]).contains("no folder"));
+    let (said, _) = tool(&h, json!({}));
+    assert!(!said.contains("fees"), "{said}");
+}
+
+/// The tool's reply over `count` notes with file names `long` characters and more, asked for all.
+fn all_of(count: usize, long: usize) -> String {
+    let notes: Vec<(String, String)> = (0..count)
+        .map(|i| {
+            let name = format!("{}{i:03}.md", "n".repeat(long));
+            (name, note("2026-12-01", "x"))
+        })
+        .collect();
+    let refs: Vec<(&str, &str)> = notes.iter().map(|(p, t)| (&**p, &**t)).collect();
+    let (said, err) = tool(&indexed(&refs), json!({"limit": 1000}));
+    assert!(!err, "{said}");
+    said
+}
+
+#[test]
+fn the_tool_names_at_most_a_hundred_and_counts_the_rest() {
+    let said = all_of(101, 1);
+    assert_eq!(said.lines().count(), 101);
+    assert!(said.ends_with("\n1 more not listed: narrow the dates or folder to see them."));
+}
+
+#[test]
+fn what_the_tools_reply_has_no_room_for_is_counted() {
+    let said = all_of(100, 180);
+    assert!(said.len() <= 32_000, "{}", said.len());
+    let named = said.lines().filter(|l| l.starts_with("<note ")).count();
+    let last = said.lines().last().unwrap();
+    assert!(named < 100, "{named}");
+    assert!(
+        last.starts_with(&format!("{} more not listed", 100 - named)),
+        "{last}"
     );
 }

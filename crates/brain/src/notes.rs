@@ -29,7 +29,7 @@ pub struct Ask {
     /// Only notes under this folder of their notes.
     #[arg(long)]
     pub folder: Option<String>,
-    /// How many to name: 20 unless given.
+    /// How many to name: 20 unless given; the tool names at most 100.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     pub limit: Option<u32>,
 }
@@ -41,13 +41,14 @@ pub struct Page {
 }
 
 pub fn more_line(more: usize) -> Option<String> {
-    (more > 0)
-        .then(|| format!("{more} more not listed: raise the limit or narrow the dates or folder."))
+    (more > 0).then(|| format!("{more} more not listed: narrow the dates or folder to see them."))
 }
 
 fn day(text: &str) -> anyhow::Result<Date> {
-    text.parse()
-        .ok()
+    // Only this form: the parser also takes a time, which would be dropped unsaid.
+    Some(text)
+        .filter(|t| t.len() == "2026-12-31".len())
+        .and_then(|t| t.parse().ok())
         .with_context(|| format!("{text} is not a date: write it as 2026-12-31"))
 }
 
@@ -81,11 +82,12 @@ fn may_be_named(vault: &Vault, path: &str) -> bool {
         .is_ok_and(|text| !kept_from_ai(&Split::parse(&text)))
 }
 
-/// The indexed notes `ask` matches, newest first. Only the files of the notes named are read, to
-/// hold back those tagged `no-ai`; `more` counts the rest unread.
+/// The indexed notes `ask` matches, newest first. The file of every match is read, to hold back
+/// those tagged `no-ai` from the list, from `more` and from what makes a folder exist.
 pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Result<Page> {
     let (from, to) = days(ask)?;
     let mut all = index.listed(today)?;
+    let named = |n: &Listed| may_be_named(vault, &n.path);
     if let Some(asked) = &ask.folder {
         let folder = normalise(Path::new(asked));
         all.retain(|n| {
@@ -94,8 +96,8 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
             })
         });
         anyhow::ensure!(
-            !all.is_empty(),
-            "no folder {asked} holds a note brain indexes"
+            all.iter().any(named),
+            "no folder {asked} holds a note brain can list"
         );
     }
     if from.is_some() || to.is_some() {
@@ -105,15 +107,10 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
             })
         });
     }
-    let limit = ask.limit.unwrap_or(DEFAULT_LIMIT) as usize;
-    let mut rest = all.into_iter();
-    let notes = rest
-        .by_ref()
-        .filter(|n| may_be_named(vault, &n.path))
-        .take(limit)
-        .collect();
-    Ok(Page {
-        notes,
-        more: rest.count(),
-    })
+    all.retain(named);
+    let more = all
+        .len()
+        .saturating_sub(ask.limit.unwrap_or(DEFAULT_LIMIT) as usize);
+    all.truncate(all.len() - more);
+    Ok(Page { notes: all, more })
 }
