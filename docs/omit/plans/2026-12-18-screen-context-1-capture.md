@@ -468,12 +468,13 @@ Walked 18 Dec: the shared Linux pieces land first, so T9x and T9w build side by 
 
 ### Task 10b: the shortcut
 
-**Files:** `crates/brain-platform/src/gui/hotkey.rs`, `crates/brain-tray/src/main.rs`
+**Files:** `crates/brain-platform/src/gui/hotkey.rs`, `crates/brain-tray/src/main.rs`, `crates/brain-tray/icons/` (tick and cross, template and coloured)
 
 | Test | Shows |
 |---|---|
 | `the_shortcut_registers` | per OS key; pressing it is a Live check |
 | `a_taken_shortcut_is_said_once_and_the_menu_item_still_marks` | |
+| `a_mark_flashes_a_tick_and_a_gated_mark_a_cross` | the tray swaps its icon for about a second on the command's answer and back; no dialog, no notification (walked 18 Dec) |
 
 - [ ] Step 1 to 3 as T1a.
 
