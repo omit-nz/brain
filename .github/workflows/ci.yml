@@ -58,6 +58,16 @@ jobs:
           New-Item -ItemType Directory -Force D:\t | Out-Null
           "TMP=D:\t" >> $env:GITHUB_ENV
           "TEMP=D:\t" >> $env:GITHUB_ENV
+      # The secret store's tests use the real store on Windows and Linux. The runner has no desktop,
+      # so start a session bus and a keyring unlocked with a throwaway password.
+      - name: A secret service
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gnome-keyring dbus-x11
+          eval "$(dbus-launch --sh-syntax)"
+          echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >>"$GITHUB_ENV"
+          printf throwaway | gnome-keyring-daemon --unlock --components=secrets
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo nextest run --workspace --locked
