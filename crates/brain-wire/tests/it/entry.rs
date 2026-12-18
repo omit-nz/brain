@@ -248,4 +248,6 @@ fn a_hostile_count_reserves_no_memory() {
         Vec::<[u8; 65536]>::from_bytes(&count),
         Err(Refused::Malformed)
     );
+    // Nor any time, when an item takes no bytes.
+    assert_eq!(Vec::<[u8; 0]>::from_bytes(&count), Err(Refused::Malformed));
 }

@@ -100,6 +100,10 @@ impl<T: Wire> Wire for Vec<T> {
 
     fn take(r: &mut Reader<'_>) -> Result<Vec<T>, Refused> {
         let n = u32::take(r)? as usize;
+        // Every item takes a byte, so a longer count than what is left cannot be true.
+        if n > r.0.len() {
+            return Err(Refused::Malformed);
+        }
         T::take_items(r, n)
     }
 }
