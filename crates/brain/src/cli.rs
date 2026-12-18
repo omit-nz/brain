@@ -1074,7 +1074,12 @@ fn memory_cmd(
     let _held = Lock::acquire(&dirs.data.join(import::LOCK))?;
     let writer = Lock::try_acquire(&writer_lock(dirs))?;
     let w = Written::for_memory(&config.me, &vault);
-    let done = import::sync(dirs, &vault, followed, &w, clock.today(), |vault| {
+    let dating = |line: &str| {
+        if asker.is_person() {
+            println!("{line}");
+        }
+    };
+    let done = import::sync(dirs, &vault, followed, &w, clock.today(), dating, |vault| {
         if writer.is_some() {
             let r = daemon::writer_index(dirs, vault, clock.now())?.reindex(vault, clock.now())?;
             daemon::forget(dirs, &r, clock.now());

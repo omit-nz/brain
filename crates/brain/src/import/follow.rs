@@ -81,13 +81,16 @@ pub(super) struct Change {
 }
 
 /// One pass over `followed`. The caller holds the import lock. `index` brings the index up to
-/// date with what was written, and the ledger is settled after it.
+/// date with what was written, and the ledger is settled after it. `dating` is handed the line
+/// that says how many copies are about to be dated, for who may read a count.
+#[allow(clippy::too_many_arguments)]
 pub fn sync(
     dirs: &Dirs,
     vault: &Vault,
     followed: &Path,
     w: &Written<'_>,
     today: Date,
+    dating: impl FnOnce(&str),
     index: impl FnOnce(&Vault) -> anyhow::Result<()>,
 ) -> anyhow::Result<Followed> {
     // A vault that is not there would be made again, empty but for the memories.
@@ -227,6 +230,7 @@ pub fn sync(
         vault,
         &of,
         today,
+        dating,
         &stamps,
         &mut ledger,
         &mut archive,
@@ -278,6 +282,7 @@ fn date_copies(
     vault: &Vault,
     of: &VaultId,
     today: Date,
+    dating: impl FnOnce(&str),
     stamps: &[Stamp],
     ledger: &mut Ledger,
     archive: &mut Archive,
@@ -327,10 +332,10 @@ fn date_copies(
             1 => "1 copy".to_string(),
             n => format!("{n} copies"),
         };
-        println!(
+        dating(&format!(
             "dating {copies} with their memory's own date; {} lists them",
             crate::out::terminal(&dirs.data.join(&name).display().to_string())
-        );
+        ));
     }
     let done = review::write_over(
         vault,

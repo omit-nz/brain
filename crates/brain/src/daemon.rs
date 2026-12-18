@@ -405,11 +405,19 @@ fn follow_memory(
     };
     let vault = Vault::open(&config.vault)?;
     let w = Written::for_memory(&config.me, &vault);
-    let done = import::sync(dirs, &vault, followed, &w, clock.today(), |vault| {
-        let r = pass(idx, vault, clock, missed)?;
-        forget(dirs, &r, clock.now());
-        Ok(())
-    })?;
+    let done = import::sync(
+        dirs,
+        &vault,
+        followed,
+        &w,
+        clock.today(),
+        |line| eprintln!("{line}"),
+        |vault| {
+            let r = pass(idx, vault, clock, missed)?;
+            forget(dirs, &r, clock.now());
+            Ok(())
+        },
+    )?;
     Ok(Some(done))
 }
 
