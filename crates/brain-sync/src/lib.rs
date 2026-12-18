@@ -2,10 +2,18 @@
 //! serves to a shared folder, and joins, removes and recovers, over a `Transport` it is handed.
 //! It holds no HTTP client and reads no clock: `brain` provides both.
 
+pub mod folder;
+pub mod keys;
+pub mod log;
+pub mod merge;
 pub mod state;
+#[cfg(feature = "testing")]
+pub mod testing;
 mod transport;
 mod waiter;
 
+pub use keys::{Access, Keys, Secrets, SystemSecrets};
+pub use log::{Applied, Local, SyncError, pull, push};
 pub use state::{FileRow, Intent, Origin, State, WipeRecord};
 pub use transport::{Offline, Pushes, Transport};
 pub use waiter::{Waiter, Woken};
