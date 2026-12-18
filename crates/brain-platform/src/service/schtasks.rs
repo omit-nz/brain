@@ -26,9 +26,7 @@ fn name(item: Item) -> &'static str {
 }
 
 pub(super) fn rel(item: Item) -> PathBuf {
-    Path::new(".brain")
-        .join("tasks")
-        .join(format!("{}.xml", name(item)))
+    Path::new(".brain/tasks").join(format!("{}.xml", name(item)))
 }
 
 /// The account a logon trigger and its principal name.
@@ -129,11 +127,7 @@ pub(super) fn load(service: &Service, item: Item) -> io::Result<()> {
 pub(super) fn unload(service: &Service, item: Item) -> io::Result<()> {
     // A task that is not running has nothing to end.
     let _ = service.run(&["/end", "/tn", name(item)]);
-    let deleted = service.run(&["/delete", "/tn", name(item), "/f"]);
-    // One deleted by hand leaves only its file to clear.
-    if deleted.is_err() && service.run(&["/query", "/tn", name(item)]).is_ok() {
-        return deleted;
-    }
+    service.run(&["/delete", "/tn", name(item), "/f"])?;
     remove(&service.file(item))
 }
 
