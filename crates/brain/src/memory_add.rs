@@ -1,35 +1,47 @@
-//! `brain memory add`: one memory file and its line in the memory folder's index, written in one
-//! step, so an agent does not hand-write either and put the line in the wrong index.
+//! `brain memory add`: one memory file and its line in the folder's right index, written in one
+//! step. The caller never picks or edits an index: the line goes to the `_index_*` file the
+//! memory's type and topic route to, or to `MEMORY.md` when the caller says every session needs it.
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use brain_note::holds_secret;
+use brain_note::memory_trim::{LOAD_BYTES, LOAD_LINES};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, create_new, is_link, remove, replace_unchanged};
 use jiff::Timestamp;
 
 use crate::memory_trim;
 
+const EVERY_SESSION: &str = "MEMORY.md";
+
 pub struct Memory<'a> {
     pub kind: &'a str,
     pub name: &'a str,
+    pub title: &'a str,
     pub description: &'a str,
-    /// The index to add a line to: a markdown file in the `memory` folder the memory goes in.
-    pub index: &'a Path,
+    /// The `memory` folder the memory goes in.
+    pub folder: &'a Path,
+    /// A word that says which of the folder's indexes, when its type has several.
+    pub topic: Option<&'a str>,
+    /// The line goes in `MEMORY.md`, which every session loads.
+    pub every_session: bool,
     pub body: &'a str,
 }
 
-/// Writes the memory beside `index`, adds its line there, and then trims when the person has said
-/// yes to it. Says what it did.
+/// Writes the memory in its folder, adds its line to the index it routes to, and then trims when
+/// the person has said yes to it. Says what it did.
 pub fn add(dirs: &Dirs, memory: &Memory<'_>, now: Timestamp) -> anyhow::Result<String> {
     let Memory {
         kind,
         name,
+        title,
         description,
-        index,
+        folder,
+        topic,
+        every_session,
         body,
     } = *memory;
     if !name.starts_with(|c: char| c.is_ascii_alphanumeric())
@@ -42,31 +54,28 @@ pub fn add(dirs: &Dirs, memory: &Memory<'_>, now: Timestamp) -> anyhow::Result<S
             "the name `{name}` is not a file name: use letters, digits, `-` and `_`, from a letter or digit"
         );
     }
-    let description = description.trim();
+    let (title, description) = (title.trim(), description.trim());
+    if title.is_empty() || title.contains(['\n', '\r', '[', ']']) {
+        bail!("the title is one line, not empty, and has no square brackets");
+    }
     if description.is_empty() || description.contains(['\n', '\r']) {
         bail!("the description is one line, and not empty");
     }
     if body.trim().is_empty() {
         bail!("the memory's words come on standard input, and there were none");
     }
-    if is_link(index) {
-        bail!("{}: the index is a link", index.display());
+    if is_link(folder) {
+        bail!("{}: the folder is a link", folder.display());
     }
-    let index = fs::canonicalize(index)
-        .with_context(|| format!("{}: no such index; add to one that exists", index.display()))?;
-    let dir = index.parent().context("the index has no folder")?;
-    if dir.file_name().is_none_or(|n| n != "memory") || index.extension().is_none_or(|e| e != "md")
-    {
+    let dir = fs::canonicalize(folder)
+        .with_context(|| format!("{}: no such folder", folder.display()))?;
+    if dir.file_name().is_none_or(|n| n != "memory") {
         bail!(
-            "{}: not an index brain adds to: it is a markdown file in a folder named `memory`",
-            index.display()
+            "{}: not a memory folder: brain adds to a folder named `memory`",
+            dir.display()
         );
     }
     let file = format!("{name}.md");
-    let index_name = index.file_name().unwrap_or_default().to_string_lossy();
-    if *index_name == file {
-        bail!("`{name}` is the index's own name");
-    }
     let memory_file = format!(
         "---\nname: {name}\ndescription: {description}\nmetadata:\n  type: {kind}\n  modified: {now}\n---\n\n{}\n",
         body.trim_end()
@@ -75,16 +84,30 @@ pub fn add(dirs: &Dirs, memory: &Memory<'_>, now: Timestamp) -> anyhow::Result<S
         bail!("the memory looks like it holds a key or password, so it is not written");
     }
 
-    let line = format!("- [{name}]({file}) : {description}\n");
+    let index = route(&dir, kind, topic, every_session)?;
+    let index_name = index.file_name().unwrap_or_default().to_string_lossy();
+    if *index_name == file {
+        bail!("`{name}` is the index's own name");
+    }
+    let day = now.to_zoned(jiff::tz::TimeZone::system()).date();
+    let line = format!("- [{title}]({file}): {description} ({day})\n");
     {
         let _held = Lock::acquire(&memory_trim::lock(dirs))?;
         let old = fs::read_to_string(&index)
             .with_context(|| format!("{}: cannot be read", index.display()))?;
-        if let Some(covers) = covered(dir, &index, name, description, &old)? {
+        if every_session
+            && (old.lines().count() >= LOAD_LINES || old.len() + line.len() > LOAD_BYTES)
+        {
+            bail!(
+                "{}: it is over what Claude Code loads, so no line goes there; add without --every-session",
+                index.display()
+            );
+        }
+        if let Some(covers) = covered(&dir, &index, name, description)? {
             bail!("{covers}: it covers this already; change that one, or give this another name");
         }
         create_new(
-            dir,
+            &dir,
             Path::new(&file),
             memory_file.as_bytes(),
             Privacy::Normal,
@@ -95,7 +118,7 @@ pub fn add(dirs: &Dirs, memory: &Memory<'_>, now: Timestamp) -> anyhow::Result<S
         }
         new.push_str(&line);
         let added = replace_unchanged(
-            dir,
+            &dir,
             Path::new(&*index_name),
             |now| now == Some(old.as_bytes()),
             new.as_bytes(),
@@ -122,19 +145,105 @@ pub fn add(dirs: &Dirs, memory: &Memory<'_>, now: Timestamp) -> anyhow::Result<S
     Ok(said)
 }
 
+/// The index a memory of `kind` and `topic` goes to. The folder's `_index_*` files are the
+/// routing table: an index is for a type when its name says so (`_index_feedback_design` is for
+/// feedback), and for a topic when the topic is in the rest of its name or its first line.
+fn route(
+    dir: &Path,
+    kind: &str,
+    topic: Option<&str>,
+    every_session: bool,
+) -> anyhow::Result<PathBuf> {
+    let every = dir.join(EVERY_SESSION);
+    if every_session {
+        if topic.is_some() {
+            bail!("a line for every session has no topic");
+        }
+        if is_link(&every) || !every.is_file() {
+            bail!("{}: no such index", every.display());
+        }
+        return Ok(every);
+    }
+    let mut indexes = Vec::new();
+    for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let path = entry?.path();
+        let Some(stem) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("_index_"))
+            .and_then(|n| n.strip_suffix(".md"))
+        else {
+            continue;
+        };
+        if is_link(&path) {
+            continue;
+        }
+        let first = fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| t.lines().next().map(str::to_lowercase))
+            .unwrap_or_default();
+        indexes.push((stem.to_lowercase(), first, path));
+    }
+    indexes.sort();
+    let of_kind: Vec<_> = indexes
+        .iter()
+        .filter(|(stem, _, _)| stem == kind || stem.starts_with(&format!("{kind}_")))
+        .collect();
+    let topic = topic.map(str::to_lowercase);
+    let fits: Vec<_> = of_kind
+        .iter()
+        .copied()
+        .filter(|(stem, first, _)| {
+            topic.as_deref().is_none_or(|t| {
+                let rest = stem.strip_prefix(kind).unwrap_or(stem);
+                rest.split('_').any(|w| w == t)
+                    || first.split(|c: char| !c.is_alphanumeric()).any(|w| w == t)
+            })
+        })
+        .collect();
+    if let [(_, _, path)] = fits[..] {
+        return Ok(path.clone());
+    }
+    let choices = |list: &[&(String, String, PathBuf)]| {
+        list.iter()
+            .map(|(_, first, path)| {
+                format!(
+                    "  {} ({})",
+                    path.file_name().unwrap_or_default().to_string_lossy(),
+                    first.trim_start_matches('#').trim()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let all: Vec<_> = indexes.iter().collect();
+    match (fits.len(), of_kind.len()) {
+        (0, 0) => bail!(
+            "no index in {} is for {kind}; the indexes are:\n{}\nor add with --every-session to put the line in MEMORY.md",
+            dir.display(),
+            choices(&all)
+        ),
+        (0, _) => bail!(
+            "no {kind} index fits that topic; they are:\n{}\npass --topic with a word from one of them",
+            choices(&of_kind)
+        ),
+        _ => bail!(
+            "more than one {kind} index fits; pass --topic with a word that picks one:\n{}",
+            choices(&fits)
+        ),
+    }
+}
+
 /// The file in `dir` that covers a memory called `name` described as `description`: one of that
-/// name, one saying the same, or a line in the index already pointing at the name.
+/// name, one saying the same, or a line in any of the folder's indexes already pointing at the name.
 fn covered(
     dir: &Path,
     index: &Path,
     name: &str,
     description: &str,
-    old: &str,
 ) -> anyhow::Result<Option<String>> {
     let file = format!("{name}.md");
-    if old.contains(&format!("({file})")) {
-        return Ok(Some(format!("a line of the index pointing at {file}")));
-    }
+    let pointing = format!("({file})");
     let words = |text: &str| -> Vec<String> {
         text.split(|c: char| !c.is_alphanumeric())
             .filter(|w| !w.is_empty())
@@ -144,7 +253,7 @@ fn covered(
     let wanted = words(description);
     for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let path = entry?.path();
-        if path == index || path.extension().is_none_or(|e| e != "md") || is_link(&path) {
+        if path.extension().is_none_or(|e| e != "md") || is_link(&path) {
             continue;
         }
         let there = path
@@ -162,6 +271,13 @@ fn covered(
             }
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
+        let is_index = path == index || there == EVERY_SESSION || there.starts_with("_index_");
+        if is_index {
+            if text.contains(&pointing) {
+                return Ok(Some(format!("a line of {there} pointing at {file}")));
+            }
+            continue;
+        }
         if said(&text).is_some_and(|d| words(&d) == wanted) {
             return Ok(Some(there));
         }

@@ -514,7 +514,7 @@ enum MemoryAction {
     Unfollow,
     /// One pass now; the daemon makes one every minute.
     Run,
-    /// Write a memory (its words on standard input) and its line in an index of its folder.
+    /// Write a memory (its words on standard input) and its line in the index its type and topic route to.
     Add {
         /// What the memory is about.
         #[arg(long = "type", value_enum)]
@@ -525,9 +525,18 @@ enum MemoryAction {
         /// The one line that says what it holds, and goes in the index.
         #[arg(long)]
         description: String,
-        /// The index to add the line to: a markdown file in the `memory` folder it goes in.
+        /// The title in its line.
         #[arg(long)]
-        index: PathBuf,
+        title: String,
+        /// The `memory` folder it goes in; brain picks the index there from the type and topic.
+        #[arg(long)]
+        folder: PathBuf,
+        /// A word that picks the index when the type has several (`design` for `_index_feedback_design`).
+        #[arg(long, conflicts_with = "every_session")]
+        topic: Option<String>,
+        /// Put the line in MEMORY.md, for what every session needs.
+        #[arg(long)]
+        every_session: bool,
     },
     /// Keep each followed memory index under what Claude Code loads.
     Trim {
@@ -1003,8 +1012,11 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
         MemoryAction::Add {
             kind,
             name,
+            title,
             description,
-            index,
+            folder,
+            topic,
+            every_session,
         } => {
             let mut body = String::new();
             std::io::stdin()
@@ -1013,8 +1025,11 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
             let memory = memory_add::Memory {
                 kind: kind.as_str(),
                 name: &name,
+                title: &title,
                 description: &description,
-                index: &index,
+                folder: &folder,
+                topic: topic.as_deref(),
+                every_session,
                 body: &body,
             };
             println!(
