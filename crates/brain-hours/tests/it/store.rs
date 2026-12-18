@@ -270,6 +270,37 @@ fn a_removal_run_again_finishes_the_copies() {
     assert_eq!(names(&archived), ["Kept Co"]);
 }
 
+/// A removal an assistant asks for has no terminal to say it on, whether or not the scrub fails
+/// on another file.
+#[test]
+fn a_removal_that_cannot_reach_a_kept_file_leaves_a_notice() {
+    for another_fails in [false, true] {
+        let dir = seeded();
+        let archive = dir.path().join(files::LEGACY_ARCHIVE);
+        brain_platform::fs::create_dir_private(&archive).unwrap();
+        fs::write(archive.join("odd.db"), "not a database ".repeat(400)).unwrap();
+        if another_fails {
+            Connection::open(archive.join("stray.db"))
+                .unwrap()
+                .execute_batch("CREATE TABLE clients(x)")
+                .unwrap();
+        }
+
+        let done = Hours::open(dir.path()).unwrap().client_remove("acme");
+
+        assert_eq!(done.is_err(), another_fails, "{done:?}");
+        let told: String = Connection::open(dir.path().join(files::BRAIN))
+            .unwrap()
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'notice.unscrubbed'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(told.contains("odd.db"), "{told}");
+    }
+}
+
 /// A kept value of the store at `path`.
 fn kept(path: &Path, key: &str) -> String {
     Connection::open(path)
@@ -325,6 +356,23 @@ fn a_copy_is_counted_with_what_a_removal_takes_out_of_it() {
     h.client_remove("acme").unwrap();
     assert_eq!(names(&copy), ["Kept Co"]);
     assert_ne!(kept(&copy, "directory_version"), before);
+}
+
+/// The store a start set aside is changed in one transaction of the scrub's own, which what
+/// hours keep together has to fit inside.
+#[test]
+fn a_removal_reaches_a_store_that_was_set_aside() {
+    let dir = seeded();
+    assert!(store::copy_today(dir.path(), day(0)).unwrap());
+    let aside = dir.path().join(format!("{}.unreadable-1", files::BRAIN));
+    fs::copy(copies(dir.path()).pop().unwrap(), &aside).unwrap();
+
+    Hours::open(dir.path())
+        .unwrap()
+        .client_remove("acme")
+        .unwrap();
+
+    assert_eq!(names(&aside), ["Kept Co"]);
 }
 
 /// A copy made while hours were on never turns them back on without the person's yes.

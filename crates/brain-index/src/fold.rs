@@ -20,7 +20,9 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use rusqlite::types::{Value, ValueRef};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params, params_from_iter};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, TransactionBehavior, params, params_from_iter,
+};
 use sha2::{Digest, Sha256};
 
 use crate::db::{self, Durability};
@@ -126,9 +128,9 @@ pub struct Read {
 /// `brain`. A file is read unless `brain.made` is there and `brain.db` says its name is folded;
 /// then only what it holds against reading or recording is taken. A stub's newest copy is read
 /// only when `brain.db` does not say so, which is a `brain.db` that was lost, as is one that
-/// holds nothing once `brain.made` is there. Called only by the holder of `writer.lock`. A fold
-/// that fails before its rows are in `brain.db` leaves it, and every earlier release's file, as
-/// they were.
+/// holds nothing once `brain.made` is there. A record `files::lost` marks fails the fold closed.
+/// Called only by the holder of `writer.lock`. A fold that fails before its rows are in `brain.db`
+/// leaves it, and every earlier release's file, as they were.
 pub fn truth(
     data: &Path,
     now: Timestamp,
@@ -169,7 +171,7 @@ fn fold(
     let mut unreadable = Vec::new();
     for l in legacy {
         let path = data.join(l.file);
-        if copies::unreadable(&path) {
+        if damaged(data, &path)? {
             if l.copies.is_some_and(|dir| copies::has_any(&data.join(dir))) {
                 bail!(
                     "{} cannot be read; it is restored from its daily copies before it is folded",
@@ -192,7 +194,11 @@ fn fold(
             Found::Stub | Found::Nothing => {}
         }
     }
-    if sources.is_empty() && unreadable.is_empty() {
+    // A record found gone, whether or not a copy took its place.
+    let gone = legacy
+        .iter()
+        .any(|l| data.join(files::lost(l.file)).exists());
+    if sources.is_empty() && unreadable.is_empty() && !gone {
         return Ok(Held::default());
     }
 
@@ -270,9 +276,21 @@ fn fold(
     let mut all_read = true;
     for l in &unreadable {
         // All there is of it: what still reads is taken before it is set aside.
-        let (read, all) = salvage(&data.join(l.file), |fence| old_name(l, fence))?;
+        let path = data.join(l.file);
+        let (read, all) = salvage(&path, |fence| old_name(l, fence))?;
         kept.extend(read);
-        all_read &= all;
+        // The rows of a record SQLite reads and still faults disagree, so what reads of them is
+        // not taken for all there was.
+        all_read &= all && copies::unreadable(&path);
+    }
+    // A file set aside for an older copy may still read what was said against recording since.
+    for l in legacy
+        .iter()
+        .filter(|l| data.join(files::lost(l.file)).exists())
+    {
+        for name in copies::set_aside(data, l.file) {
+            kept.extend(salvage(&data.join(name), |fence| old_name(l, fence))?.0);
+        }
     }
     put(&tx, kept)?;
     mark_folded(&tx, "main")?;
@@ -283,7 +301,8 @@ fn fold(
         shut(&tx)?;
     }
     let today = now.to_zoned(TimeZone::system()).date();
-    let lost = (upgraded && new)
+    let lost = gone
+        || (upgraded && new)
         || sources.iter().any(|(_, lock)| lock.is_none())
         || not_taken(data, &tx)?
             .iter()
@@ -300,6 +319,11 @@ fn fold(
         // fold takes the vaults from their file again, sharing what they shared before whatever
         // the set aside `brain.db` recorded.
         store::stop_sharing(&tx)?;
+    }
+    // Neither a set aside `brain.db` nor the copy beside the words ever held what such a record
+    // was told, so neither vouches for it.
+    if gone {
+        shut(&tx)?;
     }
     if let Some(was) = was {
         store::widen_gap(&tx, &was)?;
@@ -322,6 +346,10 @@ fn fold(
     }
     written.clear();
     abort_at("fold-committed");
+    // What they marked is in `brain.db` now.
+    for l in legacy {
+        remove(&data.join(files::lost(l.file)))?;
+    }
     for l in unreadable {
         copies::move_aside_existing(data, l.file, now)?;
     }
@@ -337,7 +365,7 @@ fn fold(
 }
 
 /// Every name a release before `brain.db` kept a database under.
-const NAMES: [&str; 6] = [
+pub(crate) const NAMES: [&str; 6] = [
     files::STORE,
     files::HOURS,
     files::TRANSCRIPTS,
@@ -483,7 +511,7 @@ fn stub_name(data: &Path, file: &str, folded: bool, now: Timestamp) -> anyhow::R
         return Ok(true);
     }
     let truth = files::TRUTH.contains(&file);
-    if copies::unreadable(&path) {
+    if damaged(data, &path)? {
         // A record is set aside, or restored first, by the next start's fold.
         if truth {
             return Ok(false);
@@ -520,7 +548,7 @@ fn stub_name(data: &Path, file: &str, folded: bool, now: Timestamp) -> anyhow::R
     Ok(true)
 }
 
-/// Takes a cache SQLite cannot read out of the way of its stub. The index is made again from
+/// Takes a cache that is damaged out of the way of its stub. The index is made again from
 /// the notes; verdicts cannot be, so they are set aside and said.
 fn set_aside(data: &Path, file: &str, now: Timestamp) -> anyhow::Result<()> {
     if file == files::INDEX_2 {
@@ -595,9 +623,9 @@ pub fn cache(
     vault: &Vault,
     now: Timestamp,
     extra: &[ExtraFold<'_>],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<usize> {
     if legacy_folded(data)? {
-        return Ok(());
+        return Ok(0);
     }
     let cache_db = data.join(files::CACHE);
     if copies::unreadable(&cache_db) {
@@ -607,6 +635,7 @@ pub fn cache(
         Some(conn) => has_taken(&conn)?,
         None => false,
     };
+    let mut vectors = 0;
     if !taken {
         let migrations: Vec<&db::Migrations> = once(sessions::CACHE_SESSIONS_MIGRATIONS)
             .chain(extra.iter().map(|e| e.migrations))
@@ -617,7 +646,7 @@ pub fn cache(
         clear_temporary(data)?;
         // It holds the words, so a build that failed leaves none of it.
         db::clear(&data.join(files::building(files::CACHE)))?;
-        built?;
+        vectors = built?;
     }
     abort_at("cache-sealed");
     // What is fenced leaves the words and every kept copy, and the copy of the fences is whole.
@@ -637,7 +666,7 @@ pub fn cache(
     )?;
     abort_at("legacy-folded");
     store::copy_today(data, now.to_zoned(TimeZone::system()).date())?;
-    Ok(())
+    Ok(vectors)
 }
 
 /// Whether `brain.db` says `cache.db` has had what the old caches give.
@@ -692,13 +721,21 @@ fn add_copies(data: &Path, idx: &mut Index, extra: &[ExtraFold<'_>]) -> anyhow::
     }
     mark_taken(&idx.conn)?;
     abort_at("legacy-added");
-    // Vectors are made again from the notes, so a copy that cannot be read is passed over.
+    // Vectors are made again from the notes, so a copy that cannot give them is passed over.
     if let Some((_, copy)) = newest(&archive, files::INDEX_2)?
-        && let Some(whole) = copies::whole(&copy)
+        && let Err(e) = take_old_vectors(idx, &copy)
+    {
+        eprintln!("brain makes the vectors of {} again: {e:#}", files::INDEX_2);
+    }
+    Ok(())
+}
+
+fn take_old_vectors(idx: &mut Index, copy: &Path) -> anyhow::Result<()> {
+    if let Some(whole) = copies::whole(copy)
         && db::has_table(&whole, "vectors")?
         && let Some(model) = meta(&whole, "model")?
     {
-        idx.take_vectors_from(&copy, &model)?;
+        idx.take_vectors_from(copy, &model)?;
     }
     Ok(())
 }
@@ -935,7 +972,7 @@ fn found(conn: &Connection) -> rusqlite::Result<Found> {
     }
     let version: Option<String> = conn
         .query_row(
-            "SELECT value FROM meta WHERE key = 'schema_version'",
+            "SELECT value FROM meta NOT INDEXED WHERE key = 'schema_version'",
             [],
             |r| r.get(0),
         )
@@ -945,6 +982,129 @@ fn found(conn: &Connection) -> rusqlite::Result<Found> {
         Some("999") => Found::Stub,
         Some(_) => Found::Records,
     })
+}
+
+/// Whether SQLite still faults the database at `path` once every index is rebuilt from its rows.
+/// A release compares no index with its table, so it runs on a file no copy of which reads whole.
+/// SQLite faults a file with a row of its check or by failing it, and either is rebuilt, once the
+/// file as it was is in the archive. A file another holds, or one this process cannot reach, is
+/// an error: the next start tries again.
+pub(crate) fn damaged(data: &Path, path: &Path) -> anyhow::Result<bool> {
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let mended = || -> anyhow::Result<bool> {
+        Ok(faultless(path)? || !copies::unreadable(path) && unless_faulted(rebuild(data, path))?)
+    };
+    Ok(!mended().with_context(|| format!("checking {}", path.display()))?)
+}
+
+/// Whether SQLite faults nothing of the database at `path`, by a row of its check or by failing
+/// it.
+pub(crate) fn faultless(path: &Path) -> anyhow::Result<bool> {
+    let said = db::integrity_check(path).map(|said| said == "ok");
+    unless_faulted(said.map_err(Into::into))
+}
+
+/// `done`, or `false` when it failed by what SQLite says of the file.
+pub(crate) fn unless_faulted(done: anyhow::Result<bool>) -> anyhow::Result<bool> {
+    match done {
+        Err(e) if e.downcast_ref().is_some_and(of_the_file) => Ok(false),
+        done => done,
+    }
+}
+
+/// Whether `e` is SQLite's word on what a file holds. The rest say another holds it, or this
+/// process cannot reach it or finish with it, which the next start may find changed.
+pub(crate) fn of_the_file(e: &rusqlite::Error) -> bool {
+    !matches!(
+        e.sqlite_error_code(),
+        Some(
+            ErrorCode::DatabaseBusy
+                | ErrorCode::DatabaseLocked
+                | ErrorCode::FileLockingProtocolFailed
+                | ErrorCode::CannotOpen
+                | ErrorCode::PermissionDenied
+                | ErrorCode::ReadOnly
+                | ErrorCode::DiskFull
+                | ErrorCode::SystemIoFailure
+                | ErrorCode::OutOfMemory
+                | ErrorCode::OperationInterrupted
+        )
+    )
+}
+
+/// Rebuilds every index of the database at `path`, and says whether SQLite then faults none of
+/// it. A copy of it as it was is in the archive first, and stays only if the rebuild mended it, or
+/// if the check could not finish.
+fn rebuild(data: &Path, path: &Path) -> anyhow::Result<bool> {
+    let archive = data.join(files::LEGACY_ARCHIVE);
+    create_dir_private(&archive)?;
+    // A daily copy goes by its folder too, which says whose record it is.
+    let name = path
+        .strip_prefix(data)
+        .context("a database of the data folder")?
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(".");
+    let reindex = || -> rusqlite::Result<()> {
+        db::open_copy(path)?.execute_batch("REINDEX")?;
+        // A test faults or holds the file here, between the rebuild and its check.
+        wait_at_gate("BRAIN_TEST_REBUILT_GATE");
+        Ok(())
+    };
+    // The old index is made again from the notes and holds their text: no copy of it stays.
+    if name == files::INDEX_2 {
+        reindex()?;
+        return faultless(path);
+    }
+    let kept = (1..)
+        .map(|n| archive.join(format!("{name}{}{n}", files::BEFORE_REBUILD)))
+        .find(|kept| !kept.exists())
+        .context("a free number")?;
+    db::copy_pages(path, &kept)?;
+    if let Err(e) = reindex() {
+        db::clear(&kept)?;
+        return Err(e.into());
+    }
+    // A check that cannot finish leaves the copy: the file is rebuilt either way.
+    let mended = faultless(path)?;
+    if !mended {
+        db::clear(&kept)?;
+    }
+    Ok(mended)
+}
+
+/// Leaves the notice of each file the archive holds as it was before a rebuild; one already
+/// told is not told again.
+pub(crate) fn tell_rebuilt(data: &Path, conn: &Connection) -> anyhow::Result<()> {
+    for name in names(&data.join(files::LEGACY_ARCHIVE))? {
+        let Some((file, number)) = name.split_once(files::BEFORE_REBUILD) else {
+            continue;
+        };
+        // What SQLite keeps beside one is not a copy.
+        if number.parse::<u64>().is_err() {
+            continue;
+        }
+        say(
+            conn,
+            "main",
+            store::LEGACY_REBUILT,
+            &format!(
+                "brain found {file}, which an earlier release wrote, damaged, and rebuilt its \
+                 indexes. It kept the file as it was in its data folder as {}/{name}.",
+                files::LEGACY_ARCHIVE
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+/// Whether the file at `path` holds an earlier release's record, not yet folded into a stub.
+pub(crate) fn holds_records(path: &Path) -> bool {
+    db::open_read_only(path)
+        .is_ok_and(|c| c.is_some_and(|c| matches!(found(&c), Ok(Found::Records))))
 }
 
 /// Whether nothing was ever kept at `path`: no file, or one that is no release's.
@@ -1166,9 +1326,10 @@ fn read_fence(
     facts: &str,
     out: &mut Fenced,
 ) -> rusqlite::Result<()> {
+    // Past any index, which in a damaged file may not hold every row.
     let rows = fence.rows.replace("{facts}", facts);
     let mut st = from.prepare(&format!(
-        "SELECT {} FROM {table} WHERE {rows}",
+        "SELECT {} FROM {table} NOT INDEXED WHERE {rows}",
         fence.columns
     ))?;
     let columns = st.column_count();
@@ -1319,6 +1480,7 @@ fn union_lost(data: &Path, into: &Connection) -> anyhow::Result<bool> {
 fn say_unreadable(conn: &Connection, file: &str) -> rusqlite::Result<()> {
     say(
         conn,
+        "main",
         store::LEGACY_UNREADABLE,
         &format!(
             "brain could not read {file}, which an earlier release wrote. It kept it in its data \
@@ -1331,6 +1493,7 @@ fn say_unreadable(conn: &Connection, file: &str) -> rusqlite::Result<()> {
 fn say_written(conn: &Connection, file: &str, number: u64) -> rusqlite::Result<()> {
     say(
         conn,
+        "main",
         store::LEGACY_WRITTEN,
         &format!(
             "An earlier release of brain ran again after the upgrade and wrote {file}. What it \
@@ -1342,12 +1505,15 @@ fn say_written(conn: &Connection, file: &str, number: u64) -> rusqlite::Result<(
     )
 }
 
-/// Adds `text` to the notice `kind`, so one not yet said is not lost.
-fn say(conn: &Connection, kind: &str, text: &str) -> rusqlite::Result<()> {
+/// Adds `text` to the notice `kind` of the record `schema` of `conn`, so one not yet said is not
+/// lost.
+pub(crate) fn say(conn: &Connection, schema: &str, kind: &str, text: &str) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO meta(key, value) VALUES (?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = value || ' ' || excluded.value
-         WHERE instr(value, excluded.value) = 0",
+        &format!(
+            "INSERT INTO {schema}.meta(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = value || ' ' || excluded.value
+             WHERE instr(value, excluded.value) = 0"
+        ),
         [&store::notice_key(kind), text],
     )?;
     Ok(())
@@ -1356,6 +1522,39 @@ fn say(conn: &Connection, kind: &str, text: &str) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// By SQLite's result codes: what another holds, and what this process cannot reach or
+    /// finish, say nothing of the file, and every other failure does.
+    #[test]
+    fn only_what_sqlite_says_of_a_file_judges_it() {
+        use rusqlite::ffi::*;
+        let judges = |code| of_the_file(&rusqlite::Error::SqliteFailure(Error::new(code), None));
+        for code in [
+            SQLITE_PERM,
+            SQLITE_BUSY,
+            SQLITE_LOCKED,
+            SQLITE_NOMEM,
+            SQLITE_READONLY,
+            SQLITE_INTERRUPT,
+            SQLITE_IOERR,
+            SQLITE_FULL,
+            SQLITE_CANTOPEN,
+            SQLITE_PROTOCOL,
+        ] {
+            assert!(!judges(code), "{code}");
+        }
+        for code in [
+            SQLITE_ERROR,
+            SQLITE_CORRUPT,
+            SQLITE_CORRUPT_INDEX,
+            SQLITE_TOOBIG,
+            SQLITE_CONSTRAINT,
+            SQLITE_MISMATCH,
+            SQLITE_NOTADB,
+        ] {
+            assert!(judges(code), "{code}");
+        }
+    }
 
     /// A commit that reports a failure may still have landed, and then the copy is all there is.
     #[test]

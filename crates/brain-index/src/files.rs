@@ -13,6 +13,11 @@ pub const BRAIN_MADE: &str = "brain.made";
 pub const MIRROR_OWED: &str = "mirror.owed";
 /// Where the stores of a release before `BRAIN` are kept once folded into it, never deleted.
 pub const LEGACY_ARCHIVE: &str = "legacy-pre-brain-db";
+/// Between the name of a file and a number, in the archive: the file as it was before its
+/// indexes were rebuilt.
+pub(crate) const BEFORE_REBUILD: &str = ".before-rebuild-";
+/// Between the name of a database set aside because SQLite cannot read it and the second it was.
+pub(crate) const UNREADABLE: &str = ".unreadable-";
 /// The store of a release before `BRAIN`'s: a writer's start makes nothing over it.
 pub const STORE: &str = "store.db";
 /// The index of a release before the store, read once by the upgrade.
@@ -41,6 +46,12 @@ pub const TRUTH: [&str; 4] = [STORE, HOURS, TRANSCRIPTS, ACTIVITY];
 pub const WRITER_LOCK: &str = "writer.lock";
 /// Held by the daemon alone, for as long as it serves.
 pub const DAEMON_LOCK: &str = "daemon.lock";
+
+/// The name that says the record `file` of a release before `BRAIN` was found gone, until a fold
+/// has failed closed for it.
+pub fn lost(file: &str) -> String {
+    format!("{file}.lost")
+}
 
 /// The name `file` is built under before it is put in place whole.
 pub fn building(file: &str) -> String {

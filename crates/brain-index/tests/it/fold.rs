@@ -28,7 +28,7 @@ pub(crate) const BRAIN_HOURS: &db::Migrations = &db::Migrations {
         include_str!("../../../brain-hours/migrations/brain_hours/0001_hours_truth.sql"),
     )],
 };
-const HOURS: Legacy<'static> = Legacy {
+pub(crate) const HOURS: Legacy<'static> = Legacy {
     file: files::HOURS,
     steps: LEGACY_HOURS,
     copies: Some(files::HOURS_COPIES),
@@ -221,7 +221,7 @@ fn run(f: &Fixture) -> Held {
 
 /// `file` as a release before `brain.db` left it after its first `steps` steps, with a row in
 /// every table it then had, all still in the log the returned connection keeps.
-fn old(f: &Fixture, file: &str, steps: usize) -> Connection {
+pub(crate) fn old(f: &Fixture, file: &str, steps: usize) -> Connection {
     let legacy = of(file);
     let c = Connection::open(f.data.path().join(file)).unwrap();
     c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0")
@@ -777,7 +777,8 @@ fn a_06_folder_keeps_its_store_and_activity() {
     let f = Fixture::new();
     crate::upgrade::old_brain(&f, &[("a.md", "alpha\n"), ("b.md", "beta\n")]);
     drop(old(&f, "activity.db", 2));
-    upgrade::ready(f.data.path(), &f.vault(), now()).unwrap();
+    // The store made, and the start cut before its fold.
+    crate::upgrade::cut(&f, "store-renamed");
     let notes = dump(&brain_db(&f), "SELECT * FROM notes");
     assert_eq!(notes.len(), 2);
 
@@ -909,7 +910,7 @@ fn a_fresh_record_beside_an_unreadable_file_marks_nothing_folded() {
         "not a database ".repeat(400),
     )
     .unwrap();
-    upgrade::ready(f.data.path(), &f.vault(), now()).unwrap();
+    crate::upgrade::cut(&f, "store-renamed");
     assert_eq!(folded(&f), Vec::<String>::new());
 }
 
@@ -2208,7 +2209,7 @@ fn a_stub_read_before_the_upgrade_finished_is_a_lost_brain_db() {
 // The stubs: what a release before `brain.db` finds under its names once they are folded.
 
 /// Every name such a release kept a database under.
-const NAMES: [&str; 6] = [
+pub(crate) const NAMES: [&str; 6] = [
     "store.db",
     "hours.db",
     "transcripts.db",
@@ -2225,14 +2226,14 @@ const LEGACY_VERDICTS: &db::Migrations = &db::Migrations {
         include_str!("../../../brain-reflex/migrations/0001_verdicts.sql"),
     )],
 };
-const CACHE_VERDICTS: &db::Migrations = &db::Migrations {
+pub(crate) const CACHE_VERDICTS: &db::Migrations = &db::Migrations {
     namespace: "verdicts",
     steps: &[(
         "0001_verdicts_cache",
         include_str!("../../../brain-reflex/migrations/cache_verdicts/0001_verdicts_cache.sql"),
     )],
 };
-const VERDICTS: Legacy<'static> = Legacy {
+pub(crate) const VERDICTS: Legacy<'static> = Legacy {
     file: "verdicts.db",
     steps: LEGACY_VERDICTS,
     copies: None,
@@ -2246,7 +2247,7 @@ const VERDICTS: Legacy<'static> = Legacy {
 };
 
 /// What `brain_reflex::carry` does: every verdict of a cache being replaced, into its rebuild.
-fn carry_verdicts(from: &Connection, to: &Connection) -> anyhow::Result<()> {
+pub(crate) fn carry_verdicts(from: &Connection, to: &Connection) -> anyhow::Result<()> {
     if !db::has_table(from, "reflex_verdicts")? {
         return Ok(());
     }
@@ -2287,6 +2288,7 @@ fn stage_b(data: &Path, vault: &brain_note::Vault) -> anyhow::Result<()> {
             legacy: Some(VERDICTS),
         }],
     )
+    .map(drop)
 }
 
 fn retired(data: &Path) -> anyhow::Result<bool> {
@@ -2301,7 +2303,7 @@ fn upgrade_all(f: &Fixture) {
 
 /// A `verdicts.db` as brain 0.9.0 left it, with a labelled verdict, a pick and a source, and the
 /// top number given out since purged.
-fn old_verdicts(f: &Fixture) -> Connection {
+pub(crate) fn old_verdicts(f: &Fixture) -> Connection {
     let c = Connection::open(f.data.path().join("verdicts.db")).unwrap();
     c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0")
         .unwrap();
@@ -2330,7 +2332,7 @@ fn old_index(f: &Fixture, rows: &str) {
 }
 
 /// What was said, as `transcripts.db` kept it: one exchange of `session` in `cwd`.
-fn said(c: &Connection, uuid: &str, session: &str, cwd: &str, text: &str) {
+pub(crate) fn said(c: &Connection, uuid: &str, session: &str, cwd: &str, text: &str) {
     let at = now().as_millisecond();
     c.execute(
         "INSERT INTO exchanges(uuid, session, cwd, at, until, agent, text, title)
@@ -2398,7 +2400,7 @@ fn everything(path: &Path) -> Vec<String> {
     out
 }
 
-fn is_stub(path: &Path) -> bool {
+pub(crate) fn is_stub(path: &Path) -> bool {
     let Ok(c) = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
     else {
         return false;
@@ -3948,9 +3950,9 @@ fn every_file_set_aside_is_named_once() {
     }
 }
 
-/// A copy that does not read whole is not kept, and nothing is stubbed over its file.
+/// A file no copy of which reads whole, and no rebuild puts right, is kept set aside and said.
 #[test]
-fn a_copy_that_does_not_read_whole_is_not_stubbed_over() {
+fn a_file_that_cannot_be_made_whole_is_set_aside_not_stubbed_over() {
     let f = Fixture::new();
     drop(old(&f, "store.db", 3));
     let path = f.data.path().join("verdicts.db");
@@ -3965,12 +3967,15 @@ fn a_copy_that_does_not_read_whole_is_not_stubbed_over() {
              WHERE name = 'meta_key';",
         )
         .unwrap();
+    let held = fs::read(&path).unwrap();
 
-    let err = format!("{:#}", retired(f.data.path()).unwrap_err());
+    assert!(retired(f.data.path()).unwrap());
 
-    assert!(err.contains("does not read whole"), "{err}");
-    assert!(!is_stub(&path));
+    assert!(is_stub(&path));
     assert_eq!(newest_copy(&f, "verdicts.db"), None);
+    let aside = copies::set_aside(f.data.path(), "verdicts.db");
+    assert_eq!(fs::read(f.data.path().join(&aside[0])).unwrap(), held);
+    assert!(notice(&f, "legacy_unreadable")[0].contains("verdicts.db"));
 }
 
 /// Stage B takes what reads, whatever else is in a copy's place or in the cache it replaces.

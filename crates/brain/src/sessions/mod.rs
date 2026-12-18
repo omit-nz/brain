@@ -632,7 +632,8 @@ fn delete(
             format!("session:{}", escape(&id))
         })
         .collect();
-    brain_reflex::purge(&dirs.data, &named.into_iter().collect::<Vec<_>>())
+    let purged = brain_reflex::purge(&dirs.data, &named.into_iter().collect::<Vec<_>>());
+    brain_index::scrub::tell_in(&dirs.data, purged)
         .context("deleted, but the calls that named it could not be purged from the traces")?;
     // What a hook kept for a session that is gone: that it runs, what it follows, what it staged.
     for id in all.sessions.iter().chain(&args.session) {

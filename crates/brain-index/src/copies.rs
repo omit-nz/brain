@@ -31,10 +31,10 @@ pub enum Restored {
 }
 
 /// A daily copy, named `<number>.<day>.db`.
-struct Daily {
+pub(crate) struct Daily {
     number: u64,
     day: Date,
-    path: PathBuf,
+    pub(crate) path: PathBuf,
 }
 
 /// Whether `dir` holds at least one entry.
@@ -80,7 +80,7 @@ pub fn copy_today(
 const GATE: &str = "BRAIN_TEST_COPY_GATE";
 
 /// The copies in `dir`, the highest number first; none when there is no such folder.
-fn list(dir: &Path) -> anyhow::Result<Vec<Daily>> {
+pub(crate) fn list(dir: &Path) -> anyhow::Result<Vec<Daily>> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -103,7 +103,7 @@ fn list(dir: &Path) -> anyhow::Result<Vec<Daily>> {
 }
 
 fn aside_prefix(file: &str) -> String {
-    format!("{file}.unreadable-")
+    format!("{file}{}", files::UNREADABLE)
 }
 
 /// Renames a database SQLite cannot read whole, with its `-wal` and `-shm`, to a name of its own,

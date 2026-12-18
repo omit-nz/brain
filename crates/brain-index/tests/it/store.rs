@@ -2301,6 +2301,43 @@ fn confirmed_words(f: &Fixture, id: &str) -> (bool, Option<String>) {
     (hash, body)
 }
 
+/// A pass has no terminal to say it on, so the person is told at a door, whether or not the
+/// scrub fails on another file.
+#[test]
+fn a_pass_that_cannot_take_a_notes_words_out_of_a_kept_file_leaves_a_notice() {
+    for another_fails in [false, true] {
+        let f = Fixture::new();
+        f.put(
+            "a.md",
+            "---\nconfirmed: 2026-11-01\n---\nthe gate code is 4411\n",
+        );
+        pass(&f);
+        let archive = f.data.path().join(files::LEGACY_ARCHIVE);
+        fs::create_dir_all(&archive).unwrap();
+        fs::write(archive.join("odd.db"), "not a database ".repeat(400)).unwrap();
+        if another_fails {
+            Connection::open(archive.join("stray.db"))
+                .unwrap()
+                .execute_batch("CREATE TABLE confirmed_words(x)")
+                .unwrap();
+        }
+        fs::remove_file(f.vault.path().join("a.md")).unwrap();
+
+        // The first miss keeps the note; the second takes its words.
+        pass(&f);
+        pass(&f);
+
+        let notices = f.index().notices(store::Door::Session).unwrap();
+        let told = notices.iter().find(|(k, _)| *k == "unscrubbed");
+        let kept = Path::new(files::LEGACY_ARCHIVE).join("odd.db");
+        let named = format!("out of {} in its data folder", kept.display());
+        assert!(
+            told.is_some_and(|(_, text)| text.contains(&named)),
+            "another fails: {another_fails}, {notices:?}"
+        );
+    }
+}
+
 /// A confirmation a pass reads keeps the words as they are then, and only a later one sets them
 /// again: a line taken away, unreadable, back from gone or from an older version leaves them, so
 /// one that comes back never makes words nobody confirmed the confirmed ones.
@@ -2868,10 +2905,8 @@ fn withheld_note_scrubs_confirmed_words_from_copies_v_backups_unreadable_and_leg
         "PRAGMA journal_mode = WAL; CREATE TABLE session_exchanges(x); INSERT INTO session_exchanges VALUES ('said');",
     )
     .unwrap();
-    let idle_log = fs::metadata(format!("{}-wal", set_aside.display()))
-        .unwrap()
-        .len();
-    assert!(idle_log > 0);
+    let idle_log = format!("{}-wal", set_aside.display());
+    assert!(fs::metadata(&idle_log).unwrap().len() > 0);
     drop(words_db(&at(files::HOURS), &rows));
 
     let headerless = format!("{copies}/2.2026-12-12.db");
@@ -2938,13 +2973,12 @@ fn withheld_note_scrubs_confirmed_words_from_copies_v_backups_unreadable_and_leg
             "{rel} left rollback mode"
         );
     }
-    assert_eq!(
-        fs::metadata(format!("{}-wal", set_aside.display()))
-            .unwrap()
-            .len(),
-        idle_log,
-        "a target the scrub left alone was checkpointed"
-    );
+    // Nothing to take here, but an earlier run may have left its removal in the log.
+    assert_eq!(fs::metadata(&idle_log).unwrap().len(), 0);
+    let said: String = idle
+        .query_row("SELECT x FROM session_exchanges", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(said, "said");
     assert!(
         has_words(&at(files::HOURS), &target_id),
         "a live store was scrubbed"
@@ -2965,6 +2999,10 @@ fn withheld_note_scrubs_confirmed_words_from_copies_v_backups_unreadable_and_leg
     for rel in [&unreadable_3, &corrupt] {
         assert_eq!(fs::read(at(rel)).unwrap(), spoiled, "{rel} changed");
     }
+    let held_left: i64 = held
+        .query_row("SELECT count(*) FROM confirmed_words", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held_left, 1, "the file another holds open was replaced");
     drop((held, idle));
 
     #[cfg(unix)]

@@ -20,6 +20,7 @@ use rusqlite::{
 use uuid::Uuid;
 
 pub use crate::db::Newer;
+use crate::db::clear_log;
 use crate::reindex::abort_at;
 use crate::rerank::{Reranker, best_first};
 use crate::search::passage;
@@ -406,14 +407,15 @@ impl Sessions {
         if owed {
             log_kept = !clear_log(&self.conn)?;
             // A note stays until the kept files are done, so the next pass is owed again.
-            match scrub_kept(&self.data, &truth) {
-                Ok(()) => {
+            match scrub::tell(scrub_kept(&self.data, &truth), &truth, "main") {
+                Ok(_) => {
                     mark(&self.conn)?;
                     mirror_written(&self.data);
                 }
                 Err(e) => eprintln!("brain: {e:#}; it tries again at its next pass"),
             }
         }
+        truth.commit()?;
         Ok(Removed {
             exchanges,
             log_kept,
@@ -859,10 +861,10 @@ impl Sessions {
 const PREFIXES: [&str; 2] = ["session_", ""];
 
 /// Takes what `truth` fences out of the stores set aside and archived.
-fn scrub_kept(data: &Path, truth: &Connection) -> anyhow::Result<()> {
+fn scrub_kept(data: &Path, truth: &Connection) -> anyhow::Result<scrub::ScrubOutcome> {
     let refusals = Refusals::load(truth, Timestamp::MIN)?;
     if refusals.none(truth)? {
-        return Ok(());
+        return Ok(Default::default());
     }
     scrub::in_every_target(data, |conn| {
         let mut removed = 0;
@@ -872,8 +874,7 @@ fn scrub_kept(data: &Path, truth: &Connection) -> anyhow::Result<()> {
             }
         }
         Ok(removed)
-    })?;
-    Ok(())
+    })
 }
 
 /// Takes what `truth` fences out of the word tables of `conn` whose names start `prefix`, and
@@ -1695,12 +1696,6 @@ fn remove(conn: &Connection, prefix: &str, ids: &[i64]) -> rusqlite::Result<usiz
         st.execute([id])?;
     }
     Ok(ids.len())
-}
-
-/// Folds the log into the store and empties it; false when another connection kept it.
-fn clear_log(conn: &Connection) -> anyhow::Result<bool> {
-    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-    Ok(busy == 0)
 }
 
 #[cfg(test)]

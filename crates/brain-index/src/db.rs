@@ -6,12 +6,13 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
 use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::fs::{
     create_dir_private, ensure_private_file, remove, replace_file, tighten_private_file,
     wait_at_gate,
 };
+use rusqlite::backup::{Backup, StepResult};
 use rusqlite::config::DbConfig;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
@@ -309,10 +310,19 @@ fn uri(path: &Path) -> String {
 /// What SQLite's `quick_check` says of the database at `path`, opened as it is: nothing is made or
 /// migrated, and a log beside it stays as it was found.
 pub(crate) fn quick_check(path: &Path) -> rusqlite::Result<String> {
+    check(path, "PRAGMA quick_check")
+}
+
+/// `quick_check`, and every index against its table and its own uniqueness.
+pub(crate) fn integrity_check(path: &Path) -> rusqlite::Result<String> {
+    check(path, "PRAGMA integrity_check")
+}
+
+fn check(path: &Path, pragma: &str) -> rusqlite::Result<String> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-    conn.query_row("PRAGMA quick_check", [], |r| r.get(0))
+    conn.query_row(pragma, [], |r| r.get(0))
 }
 
 /// A database another release wrote, opened to read only: `None` when it is not there.
@@ -422,13 +432,33 @@ pub(crate) fn keep_copy(conn: &Connection, path: &Path, version: usize) -> anyho
 /// `VACUUM INTO` writes into an empty file that exists, so the copy is never readable by others,
 /// and refuses one that holds anything, so a leftover never blocks it.
 pub(crate) fn vacuum_into(conn: &Connection, to: &Path) -> anyhow::Result<()> {
+    beside(to, |tmp| {
+        conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy()])?;
+        Ok(())
+    })
+}
+
+/// Copies the database at `path` to `to` page for page, its log with it, so an index that
+/// disagrees with its table is copied as it is, which no `VACUUM` promises.
+pub(crate) fn copy_pages(path: &Path, to: &Path) -> anyhow::Result<()> {
+    let from = open_read_only(path)?.with_context(|| format!("{} is gone", path.display()))?;
+    beside(to, |tmp| {
+        let mut into = Connection::open(tmp)?;
+        let step = Backup::new(&from, &mut into)?.step(-1)?;
+        ensure!(step == StepResult::Done, "{} is held", path.display());
+        Ok(())
+    })
+}
+
+/// Has `write` fill a private file beside `to`, then puts it in `to`'s place.
+fn beside(to: &Path, write: impl FnOnce(&Path) -> anyhow::Result<()>) -> anyhow::Result<()> {
     let mut tmp = to.as_os_str().to_owned();
     tmp.push(format!(".tmp.{}", std::process::id()));
     let tmp = PathBuf::from(tmp);
     let (dir, name) = (tmp.parent().unwrap_or(Path::new(".")), tmp.file_name());
     remove(&tmp)?;
     ensure_private_file(dir, Path::new(name.context("a database path has a name")?))?;
-    conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy()])?;
+    write(&tmp)?;
     replace_file(&tmp, to)?;
     Ok(())
 }
@@ -462,6 +492,13 @@ pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<()> {
         |_| Ok(()),
     )?;
     Ok(())
+}
+
+/// Folds the log into the file behind `conn` and empties it; false when another connection kept
+/// it, and with it the pages of what was deleted. Nothing happens in rollback mode.
+pub(crate) fn clear_log(conn: &Connection) -> rusqlite::Result<bool> {
+    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    Ok(busy == 0)
 }
 
 /// Switching to WAL takes an exclusive lock, and SQLite answers a second connection switching at
