@@ -784,8 +784,11 @@ const NOTES_MOST: u32 = 100;
 fn notes_reply(page: &notes::Page) -> String {
     let mut out = Vec::new();
     let mut bytes = 0;
-    // The line that counts the rest, at its longest.
-    let reserve = notes::more_line(page.more + page.notes.len()).map_or(0, |line| line.len() + 1);
+    // The lines after the notes, at their longest.
+    let reserve: usize = notes::after(true, page.unchecked)
+        .iter()
+        .map(|line| line.len() + 1)
+        .sum();
     for n in &page.notes {
         let day = match n.said {
             Some(said) => format!("said=\"{said}\""),
@@ -798,11 +801,11 @@ fn notes_reply(page: &notes::Page) -> String {
         bytes += line.len() + 1;
         out.push(line);
     }
-    if page.notes.is_empty() {
+    let more = page.more || out.len() < page.notes.len();
+    out.extend(notes::after(more, page.unchecked));
+    if out.is_empty() {
         out.push(notes::NONE.into());
     }
-    let cut = page.notes.len().saturating_sub(out.len());
-    out.extend(notes::more_line(page.more + cut));
     out.join("\n")
 }
 
@@ -2270,7 +2273,11 @@ mod tests {
                     first_seen: String::new(),
                 })
                 .collect();
-            let said = notes_reply(&notes::Page { notes, more: 3 });
+            let said = notes_reply(&notes::Page {
+                notes,
+                more: true,
+                unchecked: 3,
+            });
             assert!(said.len() <= REPLY_BYTES, "{long}: {}", said.len());
         }
     }

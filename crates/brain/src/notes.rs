@@ -6,6 +6,7 @@ use anyhow::Context;
 use brain_index::{Index, Listed};
 use brain_note::norm::{normalise, within};
 use brain_note::{Split, Vault, kept_from_ai};
+use brain_platform::fs::on_disk;
 use jiff::ToSpan;
 use jiff::civil::Date;
 use schemars::JsonSchema;
@@ -36,12 +37,25 @@ pub struct Ask {
 
 pub struct Page {
     pub notes: Vec<Listed>,
-    /// How many match beyond those named.
-    pub more: usize,
+    /// Whether another note that could be named was left out.
+    pub more: bool,
+    /// Matches whose files are not on this computer, met before the list was full.
+    pub unchecked: usize,
 }
 
-pub fn more_line(more: usize) -> Option<String> {
-    (more > 0).then(|| format!("{more} more not listed: narrow the dates or folder, or raise the limit (the tool names at most 100)."))
+/// The lines after the notes. More has no number: counting what is left would mean reading it,
+/// and counting it unread would count the notes tagged `no-ai`.
+pub fn after(more: bool, unchecked: usize) -> Vec<String> {
+    let more = more.then(|| {
+        "More not listed: narrow the dates or folder, or raise the limit (the tool names at most 100)."
+            .to_owned()
+    });
+    let unchecked = (unchecked > 0).then(|| {
+        format!(
+            "{unchecked} not checked: their files are not on this computer, so they are left out."
+        )
+    });
+    more.into_iter().chain(unchecked).collect()
 }
 
 fn day(text: &str) -> anyhow::Result<Date> {
@@ -74,20 +88,54 @@ fn days(ask: &Ask) -> anyhow::Result<(Option<Date>, Option<Date>)> {
     Ok((from, to))
 }
 
-/// Whether the file at `path` may be named to an AI. One that cannot be read cannot be judged,
-/// so it is left out, as is one gone since the index.
-fn may_be_named(vault: &Vault, path: &str) -> bool {
-    vault
-        .read(Path::new(path))
-        .is_ok_and(|text| !kept_from_ai(&Split::parse(&text)))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    Named,
+    /// Tagged `no-ai`, unreadable or gone since the index.
+    Held,
+    /// Its file is not on this computer, so whether it is tagged is not known.
+    Unchecked,
 }
 
-/// The indexed notes `ask` matches, newest first. The file of every match is read, to hold back
-/// those tagged `no-ai` from the list, from `more` and from what makes a folder exist.
+/// Whether a note may be named to an AI. A file that is not on disk is not opened, since opening
+/// it would fetch it; one that cannot be read cannot be judged, so it is held.
+fn seen(on_disk: impl FnOnce() -> bool, read: impl FnOnce() -> Option<String>) -> Seen {
+    if !on_disk() {
+        Seen::Unchecked
+    } else if read().is_some_and(|text| !kept_from_ai(&Split::parse(&text))) {
+        Seen::Named
+    } else {
+        Seen::Held
+    }
+}
+
+/// The first `limit` of `rows` that may be named, whether one more may, and how many on the way
+/// could not be checked. Nothing past that one more is judged.
+fn pick<T>(rows: Vec<T>, limit: usize, mut judge: impl FnMut(&T) -> Seen) -> (Vec<T>, bool, usize) {
+    let mut named = Vec::new();
+    let mut unchecked = 0;
+    for row in rows {
+        match judge(&row) {
+            Seen::Named if named.len() == limit => return (named, true, unchecked),
+            Seen::Named => named.push(row),
+            Seen::Unchecked => unchecked += 1,
+            Seen::Held => {}
+        }
+    }
+    (named, false, unchecked)
+}
+
+/// The indexed notes `ask` matches, newest first. Only the files of the notes named are read,
+/// with those passed over on the way and the one that shows there are more.
 pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Result<Page> {
     let (from, to) = days(ask)?;
     let mut all = index.listed(today)?;
-    let named = |n: &Listed| may_be_named(vault, &n.path);
+    let judge = |n: &Listed| {
+        seen(
+            || on_disk(&vault.root.join(&n.path)),
+            || vault.read(Path::new(&n.path)).ok(),
+        )
+    };
     if let Some(asked) = &ask.folder {
         // A rooted folder is no folder of the vault, and `/` would read as all of it.
         let folder = Some(Path::new(asked))
@@ -99,7 +147,7 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
             })
         });
         anyhow::ensure!(
-            all.iter().any(named),
+            all.iter().any(|n| judge(n) != Seen::Held),
             "no folder {asked} holds a note brain can list"
         );
     }
@@ -110,10 +158,41 @@ pub fn list(index: &Index, vault: &Vault, today: Date, ask: &Ask) -> anyhow::Res
             })
         });
     }
-    all.retain(named);
-    let more = all
-        .len()
-        .saturating_sub(ask.limit.unwrap_or(DEFAULT_LIMIT) as usize);
-    all.truncate(all.len() - more);
-    Ok(Page { notes: all, more })
+    let limit = ask.limit.unwrap_or(DEFAULT_LIMIT) as usize;
+    let (notes, more, unchecked) = pick(all, limit, judge);
+    Ok(Page {
+        notes,
+        more,
+        unchecked,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_is_not_on_disk_is_never_read() {
+        let seen = seen(|| false, || panic!("an evicted file was opened"));
+        assert_eq!(seen, Seen::Unchecked);
+    }
+
+    #[test]
+    fn only_the_rows_named_and_one_more_that_could_be_are_judged() {
+        use Seen::{Held, Named, Unchecked};
+        let rows = [Held, Named, Unchecked, Named, Held, Named, Named];
+        let mut judged = 0;
+        let (named, more, unchecked) = pick(rows.to_vec(), 2, |row| {
+            judged += 1;
+            *row
+        });
+        assert_eq!((named.len(), more, unchecked, judged), (2, true, 1, 6));
+    }
+
+    #[test]
+    fn rows_left_that_cannot_be_named_are_not_more() {
+        use Seen::{Held, Named, Unchecked};
+        let (named, more, unchecked) = pick(vec![Named, Held, Unchecked], 1, |row| *row);
+        assert_eq!((named.len(), more, unchecked), (1, false, 1));
+    }
 }

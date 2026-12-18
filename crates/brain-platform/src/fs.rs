@@ -603,6 +603,34 @@ pub fn file_id(path: &Path) -> io::Result<Option<FileId>> {
     }))
 }
 
+/// Whether the bytes of the file at `path` are on this computer, so that reading it fetches
+/// nothing: false for one a sync service has evicted. A file that cannot be looked at is called
+/// on disk, for the read to report.
+pub fn on_disk(path: &Path) -> bool {
+    fs::symlink_metadata(path).map_or(true, |meta| !evicted(&meta))
+}
+
+#[cfg(target_os = "macos")]
+fn evicted(meta: &fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    /// `SF_DATALESS` of `sys/stat.h`.
+    const DATALESS: u32 = 0x4000_0000;
+    meta.st_flags() & DATALESS != 0
+}
+
+#[cfg(windows)]
+fn evicted(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    /// `FILE_ATTRIBUTE_OFFLINE`, `_RECALL_ON_OPEN` and `_RECALL_ON_DATA_ACCESS`.
+    const AWAY: u32 = 0x0000_1000 | 0x0004_0000 | 0x0040_0000;
+    meta.file_attributes() & AWAY != 0
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn evicted(_: &fs::Metadata) -> bool {
+    false
+}
+
 /// Who a file is and when it last changed, read through any link to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileStamp {

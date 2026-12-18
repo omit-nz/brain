@@ -7,6 +7,9 @@ use serde_json::{Value, json};
 use crate::Home;
 use crate::mcp::{Mcp, indexed};
 
+const MORE: &str =
+    "More not listed: narrow the dates or folder, or raise the limit (the tool names at most 100).";
+
 fn note(day: &str, body: &str) -> String {
     format!("---\ndate: {day}\n---\n{body}\n")
 }
@@ -111,18 +114,12 @@ fn a_folder_holds_what_is_under_it_and_not_what_only_starts_with_its_name() {
 }
 
 #[test]
-fn a_limit_counts_what_it_leaves_out() {
+fn a_limit_says_that_it_left_some_out() {
     let h = kept();
     let said = h.run(&["notes", "--limit", "3"]);
     assert_eq!(said.lines().count(), 4, "{said}");
-    assert_eq!(
-        said.lines().last().unwrap(),
-        "1 more not listed: narrow the dates or folder, or raise the limit (the tool names at most 100)."
-    );
-    assert!(
-        !h.run(&["notes", "--limit", "4"])
-            .contains("more not listed")
-    );
+    assert_eq!(said.lines().last().unwrap(), MORE);
+    assert!(!h.run(&["notes", "--limit", "4"]).contains(MORE));
 }
 
 #[test]
@@ -238,10 +235,7 @@ fn the_tool_takes_the_same_filters_and_gives_the_same_notes() {
         lines[0].ends_with("path=\"studio/clay.md\" title=\"Clay order\" said=\"2026-12-15\" />"),
         "{said}"
     );
-    assert_eq!(
-        lines[1],
-        "1 more not listed: narrow the dates or folder, or raise the limit (the tool names at most 100)."
-    );
+    assert_eq!(lines[1], MORE);
     let (said, _) = tool(&h, json!({"from": "2026-12-02", "to": "2026-12-09"}));
     assert!(said.contains("studio/glaze.md"), "{said}");
     assert!(said.contains("studio-old/wheel.md"), "{said}");
@@ -332,21 +326,18 @@ fn all_of(count: usize, long: usize) -> String {
 }
 
 #[test]
-fn the_tool_names_at_most_a_hundred_and_counts_the_rest() {
+fn the_tool_names_at_most_a_hundred_and_says_there_are_more() {
     let said = all_of(101, 1);
     assert_eq!(said.lines().count(), 101);
-    assert!(said.ends_with("\n1 more not listed: narrow the dates or folder, or raise the limit (the tool names at most 100)."));
+    assert!(said.ends_with(&format!("\n{MORE}")), "{said}");
 }
 
 #[test]
-fn what_the_tools_reply_has_no_room_for_is_counted() {
+fn what_the_tools_reply_has_no_room_for_is_said_to_be_left() {
     let said = all_of(100, 180);
     assert!(said.len() <= 32_000, "{}", said.len());
     let named = said.lines().filter(|l| l.starts_with("<note ")).count();
     let last = said.lines().last().unwrap();
     assert!(named < 100, "{named}");
-    assert!(
-        last.starts_with(&format!("{} more not listed", 100 - named)),
-        "{last}"
-    );
+    assert_eq!(last, MORE);
 }
