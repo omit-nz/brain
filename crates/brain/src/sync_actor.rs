@@ -6,8 +6,9 @@ use brain_platform::dirs::Dirs;
 use brain_seal::ActorKind;
 
 /// Keeps a mark in `sync.db` that `path` was written with `hash`, for the next sync pass to find.
-/// It waits at most 50 ms for `sync.db` and otherwise drops the mark, which then reads
-/// `Unrecorded`.
+/// It opens `sync.db` with `State::open_for_mark`, which waits at most 50 ms for it, and otherwise
+/// drops the mark, which then reads `Unrecorded`. The pass that pushes the file forgets the mark
+/// for the hash it pushed (`State::forget_agent_write(path, hash)`), so a later write keeps its own.
 pub fn record_agent_write(dirs: &Dirs, path: &str, hash: [u8; 32]) -> Result<()> {
     let _ = (dirs, path, hash);
     todo!("Task 11")
