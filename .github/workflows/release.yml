@@ -57,6 +57,11 @@ jobs:
           esac
           echo "TARGET=$target" >>"$GITHUB_ENV"
           echo "EXE=$exe" >>"$GITHUB_ENV"
+      # OpenSSL, built from source for SQLCipher, is configured by a full Perl; the one first on
+      # the path in Git's shell lacks modules it needs.
+      - name: Perl for OpenSSL
+        if: matrix.os == 'windows-2025'
+        run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >>"$GITHUB_ENV"
       - run: cargo build --release --locked -p brain
       - name: Pack
         run: |
