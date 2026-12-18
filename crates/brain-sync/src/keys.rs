@@ -17,8 +17,8 @@ pub const KEYS_ITEM: &str = "keys";
 pub const TICKET_ITEM: &str = "ticket";
 
 /// The seed and the anchors of one team on this computer. For a partner, `genesis` is the hash of
-/// its folder's first entry. `inviter` is the hash of this computer's own identity on the computer
-/// that created the team. No `Debug`: the seed does not print.
+/// its folder's first entry. `inviter` is `IdentityPublic::hash` of this computer's own identity on
+/// the computer that created the team. No `Debug`: the seed does not print.
 pub struct Keys {
     pub seed: DeviceSeed,
     pub org: Id,
