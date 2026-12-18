@@ -1538,3 +1538,190 @@ fn a_caller_below_points_brain_at_no_other_folder() {
     let out = person(&h, &init, "no\n");
     assert!(out.status.success(), "{}", said(&out));
 }
+
+/// Points the config at `vault`, which no pass has read.
+fn point_at(h: &Home, vault: &Path) {
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let kept: Vec<&str> = config
+        .lines()
+        .filter(|line| !line.starts_with("vault = "))
+        .collect();
+    let vault = format!("vault = {}\n{}", json!(vault), kept.join("\n"));
+    fs::write(&path, vault).unwrap();
+}
+
+/// One meeting note and one inbox note in the folder `vault`.
+fn a_meeting_and_a_capture(vault: &Path) {
+    folder_in(vault, "meetings");
+    folder_in(vault, "0-inbox");
+    fs::write(
+        vault.join("meetings/2026-12-01-1000-meeting.md"),
+        "---\nminutes: 30\n---\nwords\n",
+    )
+    .unwrap();
+    fs::write(vault.join("0-inbox/tulips.md"), "Order tulips.\n").unwrap();
+}
+
+fn folder_in(vault: &Path, rel: &str) {
+    fs::create_dir_all(vault.join(rel)).unwrap();
+}
+
+const CLEAR: [&str; 4] = [
+    "import",
+    "clear-review-dates",
+    "--imported-on",
+    "2026-04-02",
+];
+
+#[test]
+fn a_vault_with_no_floor_is_open_to_a_shell_the_index_cannot_answer_for() {
+    for held_elsewhere in [true, false] {
+        let h = Home::with_floors();
+        h.init();
+        h.run(&["index"]);
+        let other = tempfile::tempdir().unwrap();
+        let vault = if held_elsewhere {
+            let vault = other.path().canonicalize().unwrap();
+            point_at(&h, &vault);
+            vault
+        } else {
+            fs::remove_file(h.index_db()).unwrap();
+            h.vault.path().to_path_buf()
+        };
+        a_meeting_and_a_capture(&vault);
+        assert!(shell(&h, &["meetings"]).contains("30 min"));
+        let inbox = shell(&h, &["inbox"]);
+        assert!(inbox.contains("tulips"), "{held_elsewhere}: {inbox}");
+        shell(&h, &["usage"]);
+        let out = piped(&h, &CLEAR);
+        let told = said(&out);
+        assert!(!told.contains("floor"), "{told}");
+        if !held_elsewhere {
+            assert!(out.status.success(), "{told}");
+        }
+    }
+}
+
+/// `brain usage` from a shell, which is refused as of floors brain cannot tell.
+fn untold(h: &Home, case: &str) {
+    let out = piped(h, &["usage"]);
+    let told = said(&out);
+    assert!(!out.status.success(), "{case}: {told}");
+    assert!(told.contains("cannot tell yet"), "{case}: {told}");
+    assert!(!told.contains("are under a floor"), "{case}: {told}");
+}
+
+/// A vault indexed with nothing floored, then `retainers/` given a floor file by hand.
+fn hand_floored() -> Home {
+    let h = Home::with_floors();
+    h.init();
+    h.put("retainers/fees.md", "Paid monthly.\n");
+    h.run(&["index"]);
+    floor_file(
+        &h.vault.path().join("retainers"),
+        "id = \"retainers\"\nmin_tier = \"commercial\"\n",
+    );
+    h
+}
+
+fn no_index(h: &Home) {
+    fs::remove_file(h.index_db()).unwrap();
+}
+
+fn no_floor_file(h: &Home) {
+    fs::remove_file(h.vault.path().join("retainers/.brain-floor.toml")).unwrap();
+}
+
+#[test]
+fn what_may_be_floored_is_not_read_as_open_while_the_index_cannot_answer() {
+    // A floor file no pass has seen and no one accepted.
+    let h = hand_floored();
+    no_index(&h);
+    untold(&h, "a file");
+
+    // Seen by a pass, never accepted, and gone since.
+    let h = hand_floored();
+    h.run(&["index"]);
+    no_floor_file(&h);
+    no_index(&h);
+    untold(&h, "a file a pass saw");
+
+    // Accepted, gone, and forgotten by the pass that found it gone.
+    let h = firm();
+    no_floor_file(&h);
+    h.run(&["index"]);
+    no_index(&h);
+    untold(&h, "a record");
+
+    // A note stamped above the caller.
+    let h = Home::with_floors();
+    h.init();
+    h.run(&["index"]);
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute(
+            "INSERT INTO stamps(key, kind, tier) VALUES ('notes/a.md', 'path', 'commercial')",
+            [],
+        )
+        .unwrap();
+    no_index(&h);
+    untold(&h, "a stamp");
+
+    // A notes folder that is away may hold any floor.
+    let h = Home::with_floors();
+    h.init();
+    h.run(&["index"]);
+    no_index(&h);
+    point_at(&h, &h.vault.path().join("away"));
+    untold(&h, "no folder");
+}
+
+/// What is under a folder that cannot be listed may be a floor file.
+#[cfg(unix)]
+#[test]
+fn a_folder_brain_cannot_read_is_not_read_as_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::with_floors();
+    h.init();
+    h.run(&["index"]);
+    no_index(&h);
+    let shut = h.vault.path().join("shut");
+    fs::create_dir(&shut).unwrap();
+    let mode = |m| fs::set_permissions(&shut, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    untold(&h, "unread");
+    mode(0o755);
+}
+
+/// Where brain cannot tell what is floored it says so, and never that there is nothing.
+#[test]
+fn a_shell_below_is_not_told_there_is_nothing_where_brain_cannot_tell() {
+    let h = firm();
+    a_meeting_and_a_capture(h.vault.path());
+    slips_room(&h, "slips-inbox");
+    no_index(&h);
+    let none = [
+        "no meetings yet",
+        "there is no meeting",
+        "the inbox is empty",
+        "no note in the inbox",
+        "no unread asks",
+        "are under a floor",
+    ];
+    let asks: [&[&str]; 6] = [
+        &["meetings"],
+        &["meetings", "open", "1"],
+        &["inbox"],
+        &["inbox", "skip", "0-inbox/tulips.md"],
+        &["unread-asks"],
+        &CLEAR,
+    ];
+    for args in asks {
+        let told = said(&piped(&h, args));
+        assert!(told.contains("cannot tell yet"), "{args:?}: {told}");
+        for word in none {
+            assert!(!told.contains(word), "{args:?}: {told}");
+        }
+    }
+}

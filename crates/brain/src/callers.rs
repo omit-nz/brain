@@ -22,6 +22,11 @@ use crate::config::Config;
 use crate::out::terminal as plain;
 use crate::sessions::DEFAULT_ROOTS;
 
+/// What brain says where it cannot tell what is floored.
+const UNTOLD: &str = "brain cannot tell yet what is floored in your notes, so it keeps them all \
+                      back from this tool: try again once they are indexed, or run this yourself \
+                      in a terminal";
+
 /// What a hook may quote of the vault: all of it, none of it while brain cannot say what is
 /// floored, or what the index applied to its asker sees.
 pub enum Sight {
@@ -42,7 +47,21 @@ impl Sight {
             asker.apply(&index)?;
             Ok(index)
         };
-        open().map_or(Sight::Nothing, |index| Sight::Index(Box::new(index)))
+        let unfloored = || Store::open(data).and_then(|store| store.nothing_floored(vault));
+        match open() {
+            Ok(index) => Sight::Index(Box::new(index)),
+            Err(_) if matches!(unfloored(), Ok(true)) => Sight::All,
+            Err(_) => Sight::Nothing,
+        }
+    }
+
+    /// What to say where there is nothing to show: `none`, unless brain cannot tell what is
+    /// there to show.
+    pub fn none<'a>(&self, none: &'a str) -> &'a str {
+        match self {
+            Sight::Nothing => UNTOLD,
+            _ => none,
+        }
     }
 
     /// Whether the note at `rel` may be quoted.
@@ -81,8 +100,10 @@ impl Sight {
 /// another, to a caller below any floor of the notes: no floor can be held to a part of it.
 pub fn need_every_floor(dirs: &Dirs, asker: &Asker) -> anyhow::Result<()> {
     let vault = Config::load(dirs)?.vault;
+    let sight = Sight::of(&dirs.data, asker, &vault);
+    anyhow::ensure!(!matches!(sight, Sight::Nothing), UNTOLD);
     anyhow::ensure!(
-        Sight::of(&dirs.data, asker, &vault).everything(),
+        sight.everything(),
         "this reaches all of your notes at once, and some are under a floor this tool does not \
          meet: run it yourself in a terminal"
     );

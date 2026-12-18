@@ -85,13 +85,16 @@ fn find(vault: &Vault, sight: &Sight, target: &str) -> anyhow::Result<Item> {
             Some(id) => i.id == Some(id),
             None => rel_key(&i.rel) == target,
         })
-        .with_context(|| format!("no note in the inbox is {target}"))
+        .with_context(|| {
+            let none = format!("no note in the inbox is {target}");
+            sight.none(&none).to_string()
+        })
 }
 
 pub fn list(vault: &Vault, sight: &Sight) -> anyhow::Result<()> {
     let items = items(vault, sight);
     if items.is_empty() {
-        println!("the inbox is empty");
+        println!("{}", sight.none("the inbox is empty"));
     }
     for i in &items {
         let f = &i.facts;

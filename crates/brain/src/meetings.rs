@@ -155,7 +155,7 @@ fn all(dirs: &Dirs, config: &Config, sight: &Sight) -> Vec<Meeting> {
 pub fn list(dirs: &Dirs, config: &Config, sight: &Sight) {
     let meetings = all(dirs, config, sight);
     if meetings.is_empty() {
-        println!("no meetings yet");
+        println!("{}", sight.none("no meetings yet"));
     }
     for (i, meeting) in meetings.iter().enumerate() {
         println!("{}", meeting.line(i + 1));
@@ -168,7 +168,10 @@ pub fn open(dirs: &Dirs, config: &Config, sight: &Sight, n: u32) -> anyhow::Resu
     let meeting = usize::try_from(n)
         .ok()
         .and_then(|n| meetings.get(n.checked_sub(1)?))
-        .with_context(|| format!("there is no meeting {n}; `brain meetings` lists them"))?;
+        .with_context(|| {
+            let none = format!("there is no meeting {n}; `brain meetings` lists them");
+            sight.none(&none).to_string()
+        })?;
     // Debug builds only, so no installed brain can be told to run something on a transcript.
     let instead = cfg!(debug_assertions)
         .then(|| std::env::var_os("BRAIN_OPEN"))

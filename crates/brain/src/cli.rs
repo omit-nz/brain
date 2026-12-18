@@ -1439,7 +1439,7 @@ fn slips_cmd(
                 })
                 .collect();
             if lines.is_empty() {
-                lines.push("no unread asks".into());
+                lines.push(sight.none("no unread asks").into());
             }
             println!("{}", terminal(&lines.join("\n")));
         }
