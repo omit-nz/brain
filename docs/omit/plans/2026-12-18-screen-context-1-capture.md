@@ -280,7 +280,7 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 
 ### Task 6p: the `Probe` trait, `FakeProbe` and the catalogue
 
-Split out of T6a (walked 18 Dec) so the OS probes start before the store: `crates/brain-platform/src/screen/{mod,probe,catalogue}.rs` exactly as T6a's Interfaces and Modify line give them (`Frontmost`, `Privacy`, `Probe` with `password_focused` and `window_id`, `FakeProbe` with `calls` and `panics`, the catalogue as data). No store, no gate. T6a then builds on it and changes no signature.
+Split out of T6a (walked 18 Dec) so the OS probes start before the store: `crates/brain-platform/src/screen/{mod,probe,catalogue}.rs` exactly as T6a's Interfaces and Modify line give them (`Frontmost`, `Privacy`, `Probe` with `password_present` and `window_id`, `FakeProbe` with `calls` and `panics`, the catalogue as data). No store, no gate. T6a then builds on it and changes no signature.
 
 | Test | Shows |
 |---|---|
@@ -388,7 +388,7 @@ Split out of T6a (walked 18 Dec) so the OS probes start before the store: `crate
 
 | Test (macOS CI, behind fakes of the OS calls) | Shows |
 |---|---|
-| `an_ax_secure_text_field_is_password_focused` | |
+| `an_ax_secure_text_field_is_password_present` | |
 | `secure_input_gates` | |
 | `a_chrome_family_address_comes_from_applescript` | `osascript` stubbed through `BRAIN_OSASCRIPT`, read in debug builds only |
 | `a_hung_applescript_is_killed_and_gates` | a stub that never answers: killed with its process group at 2 s, the window gated `NoAddress` |
