@@ -23,8 +23,8 @@ pub use pad::{pad, padded_len, unpad};
 pub use payload::{Clear, OP, Payload, Position, Sealed, SignedOp};
 pub use receipt::{RECEIPT, Receipt};
 pub use roster::{
-    ActorKind, Anchor, Computer, Device, Folder, FolderOp, Held, Listing, Logged, Member, Op,
-    Person, Proposable, Proposal, Removed, Role, Team, TeamOp, log_keys,
+    ActorKind, Anchor, Computer, Device, Folder, FolderOp, Held, Listing, Logged, MOST_DEVICES,
+    Member, Op, Person, Proposable, Proposal, Removed, Role, Team, TeamOp, log_keys,
 };
 pub use seal::{
     BackCtx, FileCtx, WrapCtx, WrapKind, open_back_link, open_file, open_payload, seal_back_link,
