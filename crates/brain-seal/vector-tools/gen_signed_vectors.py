@@ -1,4 +1,5 @@
-"""Builds the signed-receipt and signed-welcome vectors of crates/brain-seal/DESIGN.md.
+"""Builds the signed-receipt and signed-welcome vectors of crates/brain-seal/DESIGN.md, and the hash
+of the identity that signs them.
 
 The layouts are written here from DESIGN.md, not taken from the crate. Keys come from the device
 seed by HKDF-SHA256 (Python's hmac and hashlib); Ed25519 and ML-DSA-65 are OpenSSL 4.1 or later,
@@ -70,6 +71,18 @@ def sign_identity(work, domain, message):
     return b"\x01" + ed + ml
 
 
+def identity_hash(work):
+    """The SHA-256 of an identity's 1984 bytes: its Ed25519 key, then its ML-DSA-65 key."""
+    keys = []
+    for name, size in (("ed.pem", 32), ("ml.pem", 1952)):
+        der = subprocess.run(
+            ["openssl", "pkey", "-in", os.path.join(work, name), "-pubout", "-outform", "DER"],
+            check=True, capture_output=True,
+        ).stdout
+        keys.append(der[-size:])
+    return hashlib.sha256(b"".join(keys)).hexdigest()
+
+
 def receipt_body(accepted_ms):
     """device | log | removal_seq | accepted_ms (option) | deleted | left | waiting | at_ms."""
     option = b"\x00" if accepted_ms is None else b"\x01" + struct.pack(">Q", accepted_ms)
@@ -93,6 +106,8 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
         body = receipt_body(1000)
         signature = sign_identity(work, b"brain receipt v1", body)
+        # Both keys are written to `work` by the signing above.
+        print(f"identity.encoded.sha256 = {identity_hash(work)}")
         print(f"receipt.body = {body.hex()}")
         print(f"receipt.signature = {signature.hex()}")
         show("receipt.signed", body + signature)

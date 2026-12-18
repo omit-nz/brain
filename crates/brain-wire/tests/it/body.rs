@@ -367,11 +367,15 @@ fn a_hostile_body_is_refused() {
     let option = [&A[..], &[1, 2]].concat();
     assert_eq!(Listed::from_bytes(&option), Err(Refused::Malformed));
     let receipt = |len: u32| [&n(len)[..], &vec![0; len as usize]].concat();
-    assert!(ReceiptBody::from_bytes(&receipt(8192)).is_ok());
+    let most = MOST_RECEIPT_BYTES as u32;
+    assert!(ReceiptBody::from_bytes(&receipt(most)).is_ok());
     assert_eq!(
-        ReceiptBody::from_bytes(&receipt(8193)),
+        ReceiptBody::from_bytes(&receipt(most + 1)),
         Err(Refused::TooLarge)
     );
     // Refused on its count, before its bytes are read.
-    assert_eq!(ReceiptBody::from_bytes(&n(8193)), Err(Refused::TooLarge));
+    assert_eq!(
+        ReceiptBody::from_bytes(&n(most + 1)),
+        Err(Refused::TooLarge)
+    );
 }
