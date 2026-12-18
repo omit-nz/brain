@@ -1,16 +1,20 @@
 //! Joining: a new computer asks, an owner approves with two codes typed on the two computers.
 
+use std::fmt;
+
 use brain_seal::DeviceSeed;
+use brain_seal::codes::JoinCode;
 use brain_seal::join::Welcome;
 use brain_wire::Id;
 
-use crate::keys::Access;
+use crate::keys::{Access, Keys};
 use crate::state::State;
 use crate::transport::{Offline, Transport};
 
-/// What an invite says, as one pasted string. `log` names a partner's folder; `inviter` is the
-/// SHA-256 of the inviter's `IdentityPublic`, which the challenge carries.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What an invite says, as one pasted string. `log` names a partner's folder; `inviter` is
+/// `IdentityPublic::hash` of the inviter's identity, which the challenge carries. It does not print
+/// its ticket.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Invite {
     pub relay: String,
     pub org: Id,
@@ -18,6 +22,19 @@ pub struct Invite {
     pub ticket: String,
     pub inviter: [u8; 32],
     pub genesis: [u8; 32],
+}
+
+impl fmt::Debug for Invite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Invite")
+            .field("relay", &self.relay)
+            .field("org", &self.org)
+            .field("log", &self.log)
+            .field("ticket", &"<ticket>")
+            .field("inviter", &self.inviter)
+            .field("genesis", &self.genesis)
+            .finish()
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -39,13 +56,12 @@ pub struct Joining {
     _state: (),
 }
 
-/// Where a joining computer's request stands.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Where a joining computer's request stands. No `Debug` or `Clone`: it holds a code.
 pub enum Polled {
     Waiting,
     /// The approver has answered: the code to show, which the approver types.
     Challenged {
-        approve_code: String,
+        approve_code: JoinCode,
     },
     Welcomed,
 }
@@ -85,10 +101,11 @@ pub struct Approving {
 }
 
 /// What an approval needs again after a restart: the request number and the ephemeral seed, which
-/// is all the secret store keeps of it.
+/// is all the secret store keeps of it. No `Debug` or `Clone`: it holds a seed.
 #[non_exhaustive]
 pub struct Pending {
     pub request: u64,
+    pub ephemeral: DeviceSeed,
 }
 
 /// Where an approval ends: the welcome sent, or, where a second owner must say yes, a request held
@@ -99,19 +116,24 @@ pub enum Approved {
 }
 
 impl Approving {
-    /// Opens request `n`, which the joiner made.
+    /// Opens request `n`, which the joiner made. The inviter signs with the identity `keys` hold.
     pub fn open(
         transport: &dyn Transport,
         access: &Access,
+        keys: &Keys,
         n: u64,
     ) -> Result<Approving, JoinError> {
-        let _ = (transport, access, n);
+        let _ = (transport, access, keys, n);
         todo!("Task 10")
     }
 
     /// Answers with the inviter's signed challenge and returns the finish code to show.
-    pub fn challenge(&mut self, transport: &dyn Transport) -> Result<String, JoinError> {
-        let _ = transport;
+    pub fn challenge(
+        &mut self,
+        transport: &dyn Transport,
+        keys: &Keys,
+    ) -> Result<JoinCode, JoinError> {
+        let _ = (transport, keys);
         todo!("Task 10")
     }
 
@@ -121,19 +143,23 @@ impl Approving {
         self,
         transport: &dyn Transport,
         state: &State,
+        keys: &Keys,
         code: &str,
     ) -> Result<Approved, JoinError> {
-        let _ = (transport, state, code);
+        let _ = (transport, state, keys, code);
         todo!("Task 10")
     }
 
-    /// Sends the welcome once the `AddDevice` is approved, across a restart.
+    /// Sends the welcome once the `AddDevice` is approved, across a restart: the relay is reached
+    /// with `access` and the welcome is signed with the identity `keys` hold.
     pub fn resume(
         transport: &dyn Transport,
         state: &State,
+        access: &Access,
+        keys: &Keys,
         pending: Pending,
     ) -> Result<Welcome, JoinError> {
-        let _ = (transport, state, pending);
+        let _ = (transport, state, access, keys, pending);
         todo!("Task 10")
     }
 }

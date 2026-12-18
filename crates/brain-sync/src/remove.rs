@@ -19,7 +19,7 @@ pub struct Removal {
 /// What the auditor finds wrong in the team log and the folder logs together.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Finding {
-    /// A folder still lists a computer the team has removed.
+    /// A folder still lists a computer the team has removed. `folder` is `Folder::log` of it.
     FolderListsRemoved { folder: Id, device: Id },
     /// A folder lacks a grant for a computer that should hold it.
     MissingGrant { folder: Id, device: Id },
