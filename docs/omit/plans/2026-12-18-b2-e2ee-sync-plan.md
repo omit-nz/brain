@@ -457,14 +457,14 @@ Tables: `log(epoch, access_version, head_seq, head_hash)`, `entries(seq primary 
 
 **Interfaces:**
 - Consumes: `route`, `object_name`, `handle`, `Then`, `pending`, `Ticket::verify`, `Ticket::ended`.
-- Produces: class `Log`, bindings `LOG` (Durable Object) and `BLOBS` (R2), variable `TICKET_KEY`.
+- Produces: class `Log`, bindings `LOG` (Durable Object) and `BLOBS` (R2), variable `TICKET_KEY` (the ticket signer's Ed25519 public key, 32 bytes in unpadded base64url). On staging the Worker and the bucket are both named `brain-relay-staging`.
 
 - [ ] **Step 1:** Front Worker order: rate limit by address, verify the ticket header against `TICKET_KEY` and that its org equals the path's, then `id_from_name(object_name(..))`. No object is created for a request that fails any of these. A genuine ticket past its end still reads the team log, opens the socket and posts a receipt, so a computer whose tickets stopped can still learn it was removed; the access list is what admits it. These checks are a library function, with a refusal test each, and so is the rule that a report is accepted only from the Worker's own objects.
 - [ ] **Step 2:** Bind `transactionSync` with a `wasm_bindgen` extern over `storage().as_raw()`, run `handle` inside it and throw on a `StoreError` so the write rolls back, then performs `PutBlobs` (`put(key, body).sha256(..)` for each, six at a time, then `record_blobs`), `GetBlobs` or `Socket`, and sends what `pending` holds. A report or a `Cut` that has not been acknowledged is kept and retried on a Durable Object alarm, so a restart loses none; both are accepted only from the Worker's own objects. Sockets are taken with `accept_web_socket`, so the object hibernates; each socket's challenge and its one proven key (a later `Prove` replaces it) are kept in its serialized attachment, never only in memory, and pings are answered by `set_websocket_auto_response` without waking it. A head report is accepted only from the Worker's own objects. The address rate limit leaves room for a first sync of 10,000 notes.
-- [ ] **Step 3:** `wrangler.toml`: the R2 bucket binding, the rate limit binding, `TICKET_KEY` set as a secret and never in the file, `[observability] enabled = false`, `workers_dev = false`, `preview_urls = false`, no route, `new_sqlite_classes = ["Log"]`.
+- [ ] **Step 3:** `wrangler.toml`: the R2 bucket binding, the rate limit binding, `TICKET_KEY` set as a secret and never in the file, the Worker name and bucket above, `[observability] enabled = false`, `workers_dev = false`, `preview_urls = false`, no route, `new_sqlite_classes = ["Log"]`.
 - [ ] **Step 4:** Add `cargo clippy -p brain-relay --target wasm32-unknown-unknown --locked -- -D warnings` and a `worker-build --release` of the crate to the `wasm` job. Run both locally.
 - [ ] **Step 5:** Commit `feat: the team sync relay Worker`.
-- [ ] **Step 6:** After the staging yes (Handoffs): deploy and run the two Task 6 Live check items with a throwaway route that is removed in the same session. Ledger both.
+- [ ] **Step 6:** After the staging yes (Handoffs): deploy, giving the custom domain `relay-staging.brain.omit.nz` on the deploy command and not in the file, and run the two Task 6 Live check items with a throwaway route that is removed in the same session. Ledger both.
 
 ### Task 7: The client's log sync
 
@@ -678,7 +678,7 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
   - `turning_sync_off_keeps_every_file`.
   - `leaving_forgets_the_keys_keeps_the_files_and_allows_a_new_join` (`leave` asks in a window, finishes a verified wipe first and sets `sync.db` aside, so no folder mapping or high-water mark outlives the team; leaving while offline keeps the copies, and `docs/limits.md` says so; it is also the way out of a copied seed or an abandoned join, and a partner whose last folder is wiped forgets its seed the same way).
 - [ ] **Step 2:** They fail.
-- [ ] **Step 3:** Implement. The tool description is tied to the existing sharing wording; the server instructions gain no line (they are at their limit). `mint_ticket` reads the signing key from standard input and prints a ticket.
+- [ ] **Step 3:** Implement. The tool description is tied to the existing sharing wording; the server instructions gain no line (they are at their limit). `mint_ticket` reads the signing key (the 32 byte Ed25519 seed in unpadded base64url) from standard input and prints a ticket.
 - [ ] **Step 4:** `scripts/test.sh -p brain --features team-sync`, then `scripts/test.sh`, pass.
 - [ ] **Step 5:** Commit `feat: share a folder with a team, end to end encrypted`.
 
