@@ -10,7 +10,7 @@ use ed25519_dalek::SigningKey;
 use zeroize::Zeroizing;
 
 /// The bytes of a `Keys` before its relay address: five fixed fields and the address's length.
-const _ENCODED: usize = 32 + 16 + 32 + 32 + 32 + 4;
+const ENCODED: usize = 32 + 16 + 32 + 32 + 32 + 4;
 
 /// The item `Keys` is kept as, and the second item the ticket is kept as.
 pub const KEYS_ITEM: &str = "keys";
@@ -67,12 +67,40 @@ impl Keys {
     /// inviter hash and the machine hash, each its raw bytes, then the relay address after a u32
     /// big endian length.
     pub fn encode(&self) -> Zeroizing<Vec<u8>> {
-        todo!("Task 9")
+        let relay = self.relay.as_bytes();
+        let mut out = Zeroizing::new(Vec::with_capacity(ENCODED + relay.len()));
+        out.extend_from_slice(&*self.seed.to_bytes());
+        out.extend_from_slice(&self.org.0);
+        out.extend_from_slice(&self.genesis);
+        out.extend_from_slice(&self.inviter);
+        out.extend_from_slice(&self.machine);
+        out.extend_from_slice(
+            &u32::try_from(relay.len())
+                .expect("under 4 GiB")
+                .to_be_bytes(),
+        );
+        out.extend_from_slice(relay);
+        out
     }
 
+    /// The keys these bytes spell, with none left over, or why they are not keys.
     pub fn decode(bytes: &[u8]) -> io::Result<Keys> {
-        let _ = bytes;
-        todo!("Task 9")
+        let bad = || io::Error::new(io::ErrorKind::InvalidData, "not a team's keys");
+        let (fixed, rest) = bytes.split_at_checked(ENCODED - 4).ok_or_else(bad)?;
+        let (len, relay) = rest.split_at_checked(4).ok_or_else(bad)?;
+        let len = u32::from_be_bytes(len.try_into().expect("four bytes")) as usize;
+        if relay.len() != len {
+            return Err(bad());
+        }
+        let at = |from: usize, to: usize| &fixed[from..to];
+        Ok(Keys {
+            seed: DeviceSeed::from_bytes(at(0, 32).try_into().expect("32 bytes")),
+            org: Id(at(32, 48).try_into().expect("16 bytes")),
+            genesis: at(48, 80).try_into().expect("32 bytes"),
+            inviter: at(80, 112).try_into().expect("32 bytes"),
+            machine: at(112, 144).try_into().expect("32 bytes"),
+            relay: String::from_utf8(relay.to_vec()).map_err(|_| bad())?,
+        })
     }
 
     pub fn save(&self, secrets: &dyn Secrets) -> io::Result<()> {
