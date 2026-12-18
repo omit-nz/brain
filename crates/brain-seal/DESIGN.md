@@ -339,3 +339,10 @@ receipt.unaccepted.length = 0d6b
 receipt.unaccepted.start = 5151515151515151515151515151515133333333333333333333333333333333000000000000000900000000030000000200000001000000000001e240018181
 receipt.unaccepted.sha256 = 67228e87a98aae8a60c3c3031c6d27a222f3913194dfe082631f3abef45e3ddd
 ```
+
+## Joining
+
+Three messages of a join are signed by an identity: the inviter's challenge under
+`brain challenge v1`, the inviter's welcome under `brain welcome v1`, and the joiner's proof that it
+typed the finish code under `brain done v1`. Each domain is used for nothing else. What each one
+covers, and how, is not written here yet.

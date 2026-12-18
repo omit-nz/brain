@@ -4,6 +4,8 @@
 
 mod changes;
 mod codec;
+pub mod codes;
+pub mod join;
 mod keys;
 mod pad;
 mod payload;

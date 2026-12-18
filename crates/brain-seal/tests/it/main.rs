@@ -1,4 +1,5 @@
 mod control;
+mod join;
 mod keys;
 mod payload;
 mod receipt;

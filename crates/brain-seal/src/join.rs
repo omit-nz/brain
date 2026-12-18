@@ -1,0 +1,71 @@
+//! The messages of joining that brain-seal signs and seals: the challenge an inviter signs, the
+//! reveal a joiner seals to the approver's ephemeral key, the welcome the inviter signs and seals
+//! to the joiner, and the proof of a good `done`. The relay sees none of their contents.
+
+use crate::codes::JoinCode;
+use crate::{Device, Id, IdentityKey, IdentityPublic, IdentitySignature, Result};
+
+/// The domain of an inviter's challenge.
+pub const CHALLENGE: &[u8] = b"brain challenge v1";
+
+/// The domain of an inviter's welcome.
+pub const WELCOME: &[u8] = b"brain welcome v1";
+
+/// The domain of a joiner's proof that it typed the finish code.
+pub const DONE: &[u8] = b"brain done v1";
+
+/// The approver's answer to a request: the inviter's public key, which the joiner checks against
+/// the invite, the approver's number and the inviter's signature. It travels sealed to the
+/// joiner's ephemeral key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Challenge {
+    pub inviter: IdentityPublic,
+    pub nonce: [u8; 16],
+    pub signature: IdentitySignature,
+}
+
+/// What a joiner reveals once the challenge verifies: the `Device` it will be listed as, the name
+/// the person went by before, if any, and its number, which the commitment covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reveal {
+    pub device: Device,
+    pub old_name: Option<String>,
+    pub nonce: [u8; 16],
+}
+
+/// Where the team log stands when the inviter has added the joiner: its head, the SHA-256 of the
+/// joiner's identity and the request number, so an earlier welcome cannot be replayed. A partner's
+/// welcome has its folder's head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Welcome {
+    pub team_seq: u64,
+    pub team_hash: [u8; 32],
+    pub joiner: [u8; 32],
+    pub request: u64,
+}
+
+/// The joiner's proof that it typed the finish code, over the organisation, the request number,
+/// the challenge's number and the finish code.
+pub fn done_proof(
+    key: &IdentityKey,
+    org: Id,
+    request: u64,
+    nonce: &[u8; 16],
+    finish: &JoinCode,
+) -> IdentitySignature {
+    let _ = (key, org, request, nonce, finish);
+    todo!("Task 10")
+}
+
+/// Holds only if `joiner` made `proof` for this request and this finish code.
+pub fn verify_done(
+    joiner: &IdentityPublic,
+    org: Id,
+    request: u64,
+    nonce: &[u8; 16],
+    finish: &JoinCode,
+    proof: &IdentitySignature,
+) -> Result<()> {
+    let _ = (joiner, org, request, nonce, finish, proof);
+    todo!("Task 10")
+}
