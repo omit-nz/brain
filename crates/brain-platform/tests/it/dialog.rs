@@ -90,6 +90,23 @@ fn a_window_of_words_is_refused_not_given_a_file() {
     }
 }
 
+/// A stand-in program is given the window's words as arguments, so a window of words is refused
+/// before it can reach one. The variable is set for this test's process alone: nextest runs each
+/// test in its own.
+#[cfg(debug_assertions)]
+#[test]
+fn a_window_of_words_is_refused_before_a_stand_in_gets_its_arguments() {
+    // SAFETY: nothing else in this process reads or writes the environment.
+    unsafe { std::env::set_var("BRAIN_TEST_DIALOG", "/usr/bin/true") };
+    let err = ask(&Ask::Show {
+        title: "Your kit",
+        text: "WORDS TO COPY DOWN",
+        done: "Done",
+    })
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+}
+
 #[test]
 fn a_window_is_supported_on_macos_only() {
     assert_eq!(supported(), cfg!(target_os = "macos"));
