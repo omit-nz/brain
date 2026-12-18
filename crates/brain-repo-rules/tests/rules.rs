@@ -1309,6 +1309,30 @@ fn the_release_checks_what_an_update_checks() {
     }
 }
 
+/// SQLCipher's licence asks a binary release to carry its notice, so what a release packs brain
+/// into takes it: the archive, which the package is built from, and the `.mcpb`.
+fn packs_the_notice(workflow: &str) -> Result<(), String> {
+    for copy in [
+        r#"cp NOTICE LICENSE "$dir/""#,
+        r#"cp NOTICE LICENSE "$ext/""#,
+    ] {
+        if !workflow.lines().any(|l| l.trim() == copy) {
+            return Err(format!("no line reads {copy}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_release_carries_the_notice() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert_eq!(packs_the_notice(&workflow), Ok(()));
+    for into in ["$dir/", "$ext/"] {
+        let planted = workflow.replace(&format!("cp NOTICE LICENSE \"{into}\""), "true");
+        assert!(packs_the_notice(&planted).is_err(), "{into} passed");
+    }
+}
+
 /// A command file has the assistant put a person's answers on a command line, where a shell
 /// still runs `$(...)` and backticks inside double quotes.
 #[test]

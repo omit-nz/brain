@@ -76,6 +76,7 @@ fn a_wrong_key_is_an_error_naming_the_file() {
     let refused = |key: &[u8]| format!("{:#}", db::open_keyed(&path, STEPS, key).unwrap_err());
     let wrong = refused(&OTHER);
     assert!(wrong.contains(&path.display().to_string()), "{wrong}");
+    assert!(wrong.contains("the key does not open it"), "{wrong}");
     assert!(!wrong.to_lowercase().contains("a5a5"), "{wrong}");
 
     // A key of the wrong length is refused, not padded or cut.
@@ -83,6 +84,24 @@ fn a_wrong_key_is_an_error_naming_the_file() {
     assert!(short.contains("32 bytes"), "{short}");
 
     drop(db::open_keyed(&path, STEPS, &KEY).unwrap());
+}
+
+#[test]
+fn a_locked_store_is_not_called_a_wrong_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("keyed.db");
+    let holder = db::open_keyed(&path, STEPS, &KEY).unwrap();
+    holder
+        .execute_batch(
+            "PRAGMA locking_mode = EXCLUSIVE;
+             INSERT INTO heron_sightings (place) VALUES ('the reed bed')",
+        )
+        .unwrap();
+
+    // Waits out the busy timeout before it says so.
+    let said = format!("{:#}", db::open_keyed(&path, STEPS, &KEY).unwrap_err());
+    assert!(said.contains("locked"), "{said}");
+    assert!(!said.contains("the key does not open it"), "{said}");
 }
 
 #[test]

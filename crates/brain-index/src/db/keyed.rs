@@ -4,7 +4,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 use anyhow::{Context, anyhow};
-use rusqlite::Connection;
+use rusqlite::{Connection, ErrorCode};
 use zeroize::Zeroizing;
 
 use super::{Durability, Migrations, connect, settle};
@@ -28,8 +28,12 @@ fn unlock(conn: &Connection, key: &[u8]) -> anyhow::Result<()> {
         "a key is {KEY_BYTES} bytes, not {}",
         key.len()
     );
-    // The `x'..'` form is the key itself, so no key is derived from it on every open. Built in one
-    // allocation that is zeroed when dropped.
+    // Without SQLCipher `PRAGMA key` does nothing, and the file would be written in plain text.
+    conn.query_row("PRAGMA cipher_version", [], |_| Ok(()))
+        .context("this build has no SQLCipher")?;
+    // The `x'..'` form is the key itself, so no key is derived from it on every open. This buffer
+    // is one allocation, zeroed when dropped; the copies rusqlite and SQLite make of the
+    // statement are not.
     let start = "PRAGMA key = \"x'";
     let end = "'\"";
     let mut sql = Zeroizing::new(String::with_capacity(
@@ -44,5 +48,39 @@ fn unlock(conn: &Connection, key: &[u8]) -> anyhow::Result<()> {
     conn.execute_batch(&sql)
         .map_err(|_| anyhow!("SQLite refused the key"))?;
     conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
-        .context("the key does not open it")
+        .map_err(|e| match e.sqlite_error_code() {
+            Some(ErrorCode::NotADatabase) => {
+                anyhow::Error::new(e).context("the key does not open it")
+            }
+            _ => e.into(),
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+    use rusqlite::limits::Limit;
+
+    use super::{KEY_BYTES, unlock};
+    use crate::db::open_memory;
+
+    /// What `unlock` says on a connection that refuses any statement longer than `bytes`.
+    fn refused_past(bytes: i32) -> String {
+        let conn: Connection = open_memory().unwrap();
+        conn.set_limit(Limit::SQLITE_LIMIT_SQL_LENGTH, bytes)
+            .unwrap();
+        format!("{:#}", unlock(&conn, &[0x5a; KEY_BYTES]).unwrap_err())
+    }
+
+    #[test]
+    fn a_refused_key_statement_passes_no_sqlite_error_on() {
+        // Long enough for the cipher check, too short for the key.
+        assert_eq!(refused_past(40), "SQLite refused the key");
+    }
+
+    #[test]
+    fn no_key_is_given_before_the_cipher_is_seen() {
+        let said = refused_past(10);
+        assert!(said.starts_with("this build has no SQLCipher"), "{said}");
+    }
 }
