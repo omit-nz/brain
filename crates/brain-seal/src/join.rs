@@ -2,8 +2,9 @@
 //! reveal a joiner seals to the approver's ephemeral key, the welcome the inviter signs and seals
 //! to the joiner, and the proof of a good `done`. The relay sees none of their contents.
 
+use crate::codec::{Canonical, Reader, Writer};
 use crate::codes::JoinCode;
-use crate::{Device, Id, IdentityKey, IdentityPublic, IdentitySignature, Result};
+use crate::{Device, Id, IdentityKey, IdentityPublic, IdentitySignature, Result, verify_identity};
 
 /// The domain of an inviter's challenge.
 pub const CHALLENGE: &[u8] = b"brain challenge v1";
@@ -42,6 +43,57 @@ pub struct Welcome {
     pub team_hash: [u8; 32],
     pub joiner: [u8; 32],
     pub request: u64,
+}
+
+impl Canonical for Welcome {
+    fn write(&self, w: &mut Writer) {
+        w.u64(self.team_seq)
+            .raw(&self.team_hash)
+            .raw(&self.joiner)
+            .u64(self.request);
+    }
+
+    fn read(r: &mut Reader) -> Result<Self> {
+        Ok(Welcome {
+            team_seq: r.u64()?,
+            team_hash: r.array()?,
+            joiner: r.array()?,
+            request: r.u64()?,
+        })
+    }
+}
+
+/// A welcome and the inviter's signature over its encoding. It travels sealed to the joiner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedWelcome {
+    pub welcome: Welcome,
+    pub signature: IdentitySignature,
+}
+
+impl SignedWelcome {
+    pub fn sign(welcome: Welcome, key: &IdentityKey) -> SignedWelcome {
+        let signature = key.sign(WELCOME, &welcome.to_bytes());
+        SignedWelcome { welcome, signature }
+    }
+
+    /// Holds only if `inviter`'s two halves both signed this welcome.
+    pub fn verify(&self, inviter: &IdentityPublic) -> Result<()> {
+        verify_identity(inviter, WELCOME, &self.welcome.to_bytes(), &self.signature)
+    }
+}
+
+impl Canonical for SignedWelcome {
+    fn write(&self, w: &mut Writer) {
+        self.welcome.write(w);
+        self.signature.write(w);
+    }
+
+    fn read(r: &mut Reader) -> Result<Self> {
+        Ok(SignedWelcome {
+            welcome: Canonical::read(r)?,
+            signature: Canonical::read(r)?,
+        })
+    }
 }
 
 /// The joiner's proof that it typed the finish code, over the organisation, the request number,

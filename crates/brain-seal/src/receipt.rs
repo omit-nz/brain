@@ -2,7 +2,7 @@
 //! proof, and the relay reads it only sealed.
 
 use crate::codec::{Canonical, Reader, Writer};
-use crate::{Id, IdentitySignature, Result};
+use crate::{Id, IdentityKey, IdentityPublic, IdentitySignature, Result, verify_identity};
 
 /// The domain of a receipt's signature.
 pub const RECEIPT: &[u8] = b"brain receipt v1";
@@ -21,6 +21,26 @@ pub struct Receipt {
     pub waiting: u32,
     pub at_ms: u64,
     pub signature: IdentitySignature,
+}
+
+impl Receipt {
+    /// The receipt with `signature` replaced by `key`'s signature over every other field.
+    pub fn sign(self, key: &IdentityKey) -> Receipt {
+        let signature = key.sign(RECEIPT, &self.body());
+        Receipt { signature, ..self }
+    }
+
+    /// Holds only if `signer`'s two halves both signed every field but the signature.
+    pub fn verify(&self, signer: &IdentityPublic) -> Result<()> {
+        verify_identity(signer, RECEIPT, &self.body(), &self.signature)
+    }
+
+    /// What the signature covers: the encoding of the receipt without its last field.
+    fn body(&self) -> Vec<u8> {
+        let mut bytes = self.to_bytes();
+        bytes.truncate(bytes.len() - self.signature.to_bytes().len());
+        bytes
+    }
 }
 
 impl Canonical for Receipt {
