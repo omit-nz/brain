@@ -20,6 +20,9 @@ use self_update::http_client::{HttpClient, HttpResponse};
 use self_update::version::{bump_is_compatible, bump_is_greater, cmp_versions};
 use self_update::{Release, ReleaseAsset, ReleaseSource};
 
+/// The macOS app bundle a release folder may hold.
+const BUNDLE: &str = "Brain.app";
+
 /// The protocol a release speaks; it changes when two brains of different releases can no longer
 /// work together, never with an ordinary version bump.
 pub const PROTOCOL: u32 = 1;
@@ -56,6 +59,27 @@ pub fn host_target() -> anyhow::Result<&'static str> {
 /// The install: one release folder, replaced whole by each update.
 pub fn install_dir(bin: &Path) -> PathBuf {
     bin.join("brain-current")
+}
+
+/// The installed brain: the app bundle's binary when the install holds one, else the one at its
+/// root. Every path brain writes or runs for itself comes from here.
+pub fn program(bin: &Path) -> PathBuf {
+    installed_binary(bin, exe_name())
+}
+
+/// The installed tray, beside `program`.
+pub fn tray_program(bin: &Path) -> PathBuf {
+    installed_binary(bin, format!("brain-tray{EXE_SUFFIX}"))
+}
+
+fn installed_binary(bin: &Path, name: String) -> PathBuf {
+    let install = install_dir(bin);
+    let bundle = install.join(BUNDLE);
+    if bundle.is_dir() {
+        bundle.join("Contents/MacOS").join(name)
+    } else {
+        install.join(name)
+    }
 }
 
 /// Whether this process runs the brain inside `install`. Both paths are canonicalized, so a link
