@@ -107,7 +107,8 @@ record! {
 }
 
 impl Head {
-    /// Moves to `entry`, when it is the next one. Its signature is the caller's to check.
+    /// Moves to `entry`, when it is the next one. Its signature, organisation and log are the
+    /// caller's to check.
     pub fn extend(&mut self, entry: &Entry) -> Result<(), Refused> {
         if self.seq.checked_add(1) != Some(entry.seq) || entry.prev != self.hash {
             return Err(Refused::Conflict);
