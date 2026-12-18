@@ -272,3 +272,10 @@ fn an_unknown_tag_a_false_count_and_a_bad_string_are_refused() {
     option.truncate(at + 1);
     assert_eq!(Member::from_bytes(&option).map(drop), Err(Error::Malformed));
 }
+
+/// The cap `AddDevice` enforces keeps a control entry under the relay's entry limit; the relay's
+/// side of the same fact is `brain_wire::MOST_DEVICES`, pinned equal in brain-sync.
+#[test]
+fn a_team_holds_at_most_two_hundred_computers() {
+    assert_eq!(brain_seal::MOST_DEVICES, 200);
+}
