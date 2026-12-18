@@ -3,9 +3,15 @@
 //! The logic is a native library over a `Sql` it is handed, so it is tested without a Worker; the
 //! Worker shell around it builds for wasm32 alone.
 
+pub mod front;
 pub mod handle;
+pub mod join;
+pub mod recovery;
 pub mod route;
 pub mod sql;
+
+#[cfg(target_arch = "wasm32")]
+mod shell;
 
 #[cfg(feature = "testing")]
 pub mod testing;
