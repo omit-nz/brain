@@ -9,6 +9,7 @@ The maintainer's calls, recommendation first; the spec is written as if each is 
 1. **Keys in the data protection keychain, with a provisioning profile.** `Brain.app` carries a Developer ID profile and `keychain-access-groups`, so the screen store's key and end-to-end sync's device key are readable by brain alone, after first unlock, never in iCloud. Costs one App ID and one profile in the developer portal. Alternative: the login keychain, no profile, no accessibility class.
 2. **The indicator is a helper process.** `brain-tray`, a second binary in the release, shows the tray; the daemon captures only while it holds its lock. The `brain` binary stays free of GUI libraries, which matters on headless Linux. Alternative: the menu bar spec's Swift app on macOS and nothing elsewhere.
 3. **Windows and Linux start at login too.** A per-user Task Scheduler task on Windows and a `systemd --user` unit plus an XDG autostart entry for the tray on Linux, as launchd does on macOS. Without them a person on those OSes runs `brain daemon` by hand, which is a command.
+4. **Wayland waits.** On a Wayland session capture stays off and `brain status` says so, until a Wayland desktop is in the real-screen check; X11 sessions, including XWayland apps on an X11 desktop, are covered. No CI runner or cloud session has a Wayland desktop to check against. Alternative: build the AT-SPI probe for Wayland now and check it on a desktop the maintainer runs.
 
 ## Vision
 
@@ -20,28 +21,28 @@ The maintainer's calls, recommendation first; the spec is written as if each is 
 
 ## Container check
 
-Kept: the port's store, capture loop, gates, scrub and `Probe` trait (the port has the trait and a fake only; the macOS probe is new code from the port's source); the menu bar spec's menu, deletes, 90 day expiry, one capturer, read guard and canary; brain hours and its rules; `brain_platform::fs::Lock` (`crates/brain-platform/src/fs.rs:514-516`) for the indicator's liveness; `brain_platform::dialog` for the one window. New, each for a named gap: the app bundle (a bare binary cannot carry a profile or a stable identity for permissions), `brain-tray` (brain has no indicator anywhere), and a dialog and login start on Windows and Linux (`dialog.rs:47-49` and `service.rs:13` are macOS only). No new store: segments go where the port put them.
+Kept: the port's store, capture loop, gates, scrub and `Probe` trait (the port has the trait and a fake only; the macOS probe is new code from the port's source); the menu bar spec's menu, deletes, 90 day expiry, one capturer, read guard and canary; brain hours and its rules; `brain_platform::fs::Lock` (`crates/brain-platform/src/fs.rs:514-516`) for the indicator's liveness; `brain_platform::dialog` for the one window. Not kept: the menu bar spec's read guard (a hook refusing tool calls that name the screen folder), since the store is encrypted under a key in no file and a path match guards nothing a shell cannot rename around. `brain.db` is not the segment store: its migration copies and backups would keep segments a delete never reaches. New, each for a named gap: the app bundle (a bare binary cannot carry a profile or a stable identity for permissions), `brain-tray` (brain has no indicator anywhere), and a dialog and login start on Windows and Linux (`dialog.rs:47-49` and `service.rs:13` are macOS only). No new store: segments go where the port put them.
 
 ## Done means
 
-1. With screen context on, on macOS 14 or later, Windows 11 and Linux on X11 (Wayland with accessibility on), every active minute becomes segments in the encrypted store, and any window text read (part 2) is held in memory only.
-2. Nothing brain writes (store, logs, temp files, crash output) holds a pixel, window text or OCR text. The OS paging memory to disk is outside brain's control and said in `docs/limits.md`.
+1. With screen context on, on macOS 14 or later, Windows 11 and Linux on X11, every active minute becomes segments in the encrypted store, and any window text read (part 2) is held in memory only.
+2. Nothing brain writes (store, logs, temp files, crash output) holds a pixel, window text or OCR text. The OS paging memory to disk is outside brain's control and said in the README's privacy section.
 3. A gated window (section 3) is never read beyond its metadata.
-4. Capture runs only while `brain-tray` holds its lock.
-5. "Mark this moment" and the shortcut record a mark on the current stretch in under a second.
+4. Capture runs only while `brain-tray` holds its lock; turning on starts the tray, and it starts at every login after.
+5. "Mark this moment" and the shortcut record a mark in under a second; the daemon puts it on the stretch it falls in.
 6. On macOS brain is one signed, notarised, stapled `Brain.app`; permissions and keychain items survive an update; an install of the last bare-binary release updates into it.
 7. The real-screen check (section 7) passes on a Mac, a Windows machine and a Linux machine.
 
 ## Not goals
 
-Deciding what a stretch becomes, entries and the search door (part 2). OCR on Linux, pixels on Wayland. Search over raw segments (menu bar call 5 stands). Calls from the tray.
+Deciding what a stretch becomes, entries and the search door (part 2). Reading window text or pixels: part 1 has no code that can (part 2 adds it). Wayland (open question 4). OCR on Linux. Search over raw segments (menu bar call 5 stands). Calls from the tray.
 
 ## How it works
 
 ### 1. The app bundle (first; shared with end-to-end sync)
 
 - `Brain.app/Contents/MacOS/brain` (the same binary, identifier `nz.omit.brain`), `Contents/MacOS/brain-tray`, the runtime library in `Contents/Frameworks/`, `embedded.provisionprofile`, `LSUIElement`. Minimum macOS 14 (window capture uses `SCScreenshotManager`).
-- **The bridge release.** The installed updater checks `brain` and `lib/<runtime>` at the release folder's root (`crates/brain/src/update.rs:217-235`) and restarts the daemon from the root binary, so the first bundle release carries both layouts: the root copies for the old updater, the bundle for the new. The root binary, on its first start beside a `Brain.app`, points `~/.local/bin/brain` and the launch agent into the bundle and restarts from it, once. `brain.pkg` installs the bundle; the Claude Desktop extension keeps its own signed copy of the binary. The new updater checks the bundle with `codesign --verify --strict --deep` against the team requirement, and a later release drops the root copies. `~/.local/bin/brain` links into the bundle.
+- **The bridge release.** The installed updater checks `brain` and `lib/<runtime>` at the release folder's root (`crates/brain/src/update.rs:217-235`) and restarts the daemon from the root binary, so the first bundle release carries both layouts: the root copies for the old updater, the bundle for the new. The root binary, on its first start beside a `Brain.app`, points `~/.local/bin/brain` and the launch agent into the bundle and restarts from it, once. `brain.pkg` installs the bundle; the Claude Desktop extension keeps its own signed copy of the binary. The new updater checks the bundle with `codesign --verify --strict --deep` against the team requirement, and refuses a bundle with code inside it signed by anyone else. A later release drops the root library, and the root `brain` stays for good as a link into the bundle: every MCP door and hook a connect registered holds that path (`connect::installed`, `plugin/hooks.json`), so it keeps working, while everything written from the bundle release on names the bundle's binary.
 - **The launch.** The spike (below) decides between the launch agent running the bundle's binary with `AssociatedBundleIdentifiers` and starting the bundle through LaunchServices (the port's last commit); the route that makes macOS charge `Brain.app` for Screen Recording wins.
 - **Signing.** Inside out, hardened runtime, the entitlements, notarised, stapled. `sign-macos.sh` refuses a profile that expires within 180 days, since an expired profile stops the bundle from launching and with it the update that would replace it, and `brain status` says so from 30 days before an installed profile lapses.
 - **Spike, on a Mac from a signed build, before the slice merges:** first grant charged to `Brain.app`; grants and the keychain item survive an update; the item reads with no prompt after an update and while locked; a program signed by the same team but another identifier cannot read it.
@@ -88,25 +89,46 @@ All of it in `brain-platform`, one module per OS, behind the port's `Probe`.
 | Pixels, OCR | ScreenCaptureKit, Vision | `Windows.Graphics.Capture`, `Windows.Media.Ocr` (none without an installed OCR language) | none | none |
 | Key | data protection keychain | DPAPI | Secret Service | Secret Service (all through `brain_platform::secret`, end-to-end sync's Task 9) |
 | Permission | Accessibility, Screen Recording (macOS 15 asks again from time to time; the tray says when it lapsed), Automation per Chrome-family browser | none | none | the desktop's accessibility switch |
-| Login start | launchd | Task Scheduler at logon | `systemd --user`, XDG autostart for the tray | same |
+| Login start | two launch agents, daemon and tray | two Task Scheduler tasks at logon | `systemd --user` unit, XDG autostart for the tray | none (question 4) |
 | Out of backups | `NSURLIsExcludedFromBackupKey` | said in the README | said in the README | same |
 
-- **The key on Windows and Linux** keeps the store from other users and from an offline copy, not from the person's own programs: DPAPI and Secret Service answer any program of the same user. On macOS only brain reads it. Said in `docs/limits.md`.
+- **The key on Windows and Linux** keeps the store from other users and from an offline copy, not from the person's own programs: DPAPI and Secret Service answer any program of the same user. On macOS only brain reads it. Said in `docs/limits.md`, pinned by a test that reads the key from a second program of the same user.
 - **No Secret Service, no tray host, no accessibility bus:** capture stays off and `brain status` says why. Stock GNOME has no tray host; with the AppIndicator extension (Ubuntu ships it) it has one. `brain-tray` needs GTK 3 and libayatana-appindicator on Linux; `brain` needs neither.
-- **Wayland browsers** expose their address only with accessibility on; until the probe spike shows a browser's address and private state there, its windows are gated.
+- **Wayland** (question 4): capture stays off and `brain status` says so; the Wayland column is where a later slice starts.
 
 ### 5. The tray, the mark and the shortcut
 
 - `brain-tray` is a binary crate with no platform code of its own: the tray and the shortcut live in `brain-platform` behind a `gui` feature that only `brain-tray` turns on, and releases build `brain` and `brain-tray` in separate cargo runs, so `brain` links no GUI library and the rule that platform code lives in one crate (`crates/brain-repo-rules/tests/source.rs:436`) holds. It holds `tray.lock` in the data folder (`brain_platform::fs::Lock`, freed by the OS when it dies). The daemon checks it before every sample; quitting or crashing the tray stops capture until it is back. It talks to the daemon only through `brain screen` commands, so every action has one implementation.
-- **Menu:** the menu bar spec's ("The menu bar item"): state line, pause for an hour, until tomorrow, resume, the three deletes, "Don't record" and "Not recorded", "Turn off screen context...", plus **Mark this moment**. The Swift app of the menu bar spec, `nz.omit.brain.menu`, is not built.
-- **Mark this moment** and **the shortcut** (the `global-hotkey` crate; Control Option Command K on macOS, Control Alt Shift K elsewhere; none on Wayland, where the tray item is the way) set the current stretch's mark: "the person said this matters". Part 2 keeps a marked stretch. A mark on a gated window marks nothing, and the icon shows that once. A tag is added later by asking the agent, so no text box is needed.
+- **Starting it.** The tray runs only while screen context is on. The yes registers its login item beside the daemon's (section 4's table) and starts it at once; `off` removes the item and the tray quits. A tray that crashed is started again by the item (launchd and Task Scheduler restart it; on Linux the daemon's `brain status` says so and the next login starts it).
+- **Menu**, from the menu bar spec, each item one `brain screen` command:
+
+```
+Screen context is recording          (paused: "... is paused until 15:40", then Resume)
+Mark this moment                     brain screen mark
+Pause for an hour                    brain screen pause --for 1h
+Pause until tomorrow                 brain screen pause --until tomorrow
+--
+Delete last 15 minutes               brain screen forget --last 15m
+Delete last hour                     brain screen forget --last 1h
+Delete today                         brain screen forget --today
+--
+Don't record <frontmost app>         brain screen never --app <id>
+Don't record <site>                  brain screen never --site <host>   (browser in front only)
+Not recorded                       > brain screen again --app|--site, one line each
+--
+Turn off screen context...           brain screen off (asks whether to delete it all)
+```
+ The Swift app of the menu bar spec, `nz.omit.brain.menu`, is not built.
+- **Mark this moment** and **the shortcut** (the `global-hotkey` crate; Control Option Command K on macOS, Control Alt Shift K elsewhere; a key another app holds is said once in the tray, and the menu item still works) record a mark: `brain screen mark` writes the time into the store at once, and the daemon puts it on the stretch that time falls in at its next sample or when the stretch closes, so only the daemon writes a stretch. "The person said this matters". Part 2 keeps a marked stretch. A mark on a gated window marks nothing, and the icon shows that once. A tag is added later by asking the agent, so no text box is needed.
 - **Not in the tray:** the menu bar spec's "Client hours this week" is the `hours` agent tool, which exists; "Record a call..." stays `brain meet` in a terminal until its own spec.
 
 ### 6. Turning on, seeing, deleting
 
 - **Turning on:** one window, "Let brain keep a private record of what is on your screen, on this computer only? You can pause or delete any of it from the tray." Windows and Linux get the window brain lacks today through `brain_platform::dialog`, as end-to-end sync's plan builds it (its Task 9b); whichever lands first builds it to that interface. With no way to ask, it stays off. Part 2 asks its own question before any text is read.
 - **Deleting:** the tray's three deletes and `off --delete` remove segments and any waiting text in the span in one transaction. `brain screen` commands as the menu bar spec, none printing screen text.
-- **Read guard and canary:** the menu bar spec's, unchanged; the canary also scans every file under the data and temp folders for a window text and an OCR canary after a run.
+- **Canary:** the menu bar spec's, for what part 1 holds: a made-up title, address and app name go through capture, and afterwards no MCP tool, hook or command but `brain screen state` shows them and no file under the data or temp folders holds them in plain text. Part 2 adds the text canary.
+- **Never list writers:** `brain screen never` takes `--app`, `--site`, `--client <id>` (an id brain hours' directory names) and `--folder <name>`; `again` takes the same. One `never` table in the store holds all four kinds.
+- **Older history** (menu bar calls 1 and 4): once, after the yes, the port's source's segments (metadata only, closed rows) are copied in, keyed by their source row id, so a rerun copies nothing. The source is never written; closed rows there are never edited, so a later change to the source has nothing to follow. Its client list is not copied: brain hours' directory is the one list.
 
 ### 7. The real-screen check
 
@@ -116,10 +138,10 @@ On a Mac, a Windows machine and a Linux machine, through the real install path, 
 
 A. The bundle (section 1), with its spike. First.
 1. The store: SQLCipher, `open_keyed`, the port's store without text tables, the one-door rule and canary.
-2. Capture core: stretches, gates, text in memory, the fake probe; every OS in CI.
-3. macOS probe and permissions; one capturer; moving older history (menu bar calls 1 and 4).
+2. Capture core: stretches, gates, marks, the fake probe; every OS in CI.
+3. macOS probe and permissions; one capturer; older history.
 4. Windows probe, dialog and login start.
-5. Linux probe, dialog and login start.
+5. Linux (X11) probe, dialog and login start.
 6. `brain-tray`, the mark and the shortcut.
 7. The real-screen check.
 
