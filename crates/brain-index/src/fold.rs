@@ -126,9 +126,9 @@ pub struct Read {
 /// `brain`. A file is read unless `brain.made` is there and `brain.db` says its name is folded;
 /// then only what it holds against reading or recording is taken. A stub's newest copy is read
 /// only when `brain.db` does not say so, which is a `brain.db` that was lost, as is one that
-/// holds nothing once `brain.made` is there. Called only by the holder of `writer.lock`. A fold
-/// that fails before its rows are in `brain.db` leaves it, and every earlier release's file, as
-/// they were.
+/// holds nothing once `brain.made` is there. A record `files::lost` marks fails the fold closed.
+/// Called only by the holder of `writer.lock`. A fold that fails before its rows are in `brain.db`
+/// leaves it, and every earlier release's file, as they were.
 pub fn truth(
     data: &Path,
     now: Timestamp,
@@ -192,7 +192,11 @@ fn fold(
             Found::Stub | Found::Nothing => {}
         }
     }
-    if sources.is_empty() && unreadable.is_empty() {
+    // A record found gone, whether or not a copy took its place.
+    let gone = legacy
+        .iter()
+        .any(|l| data.join(files::lost(l.file)).exists());
+    if sources.is_empty() && unreadable.is_empty() && !gone {
         return Ok(Held::default());
     }
 
@@ -274,6 +278,15 @@ fn fold(
         kept.extend(read);
         all_read &= all;
     }
+    // A file set aside for an older copy may still read what was said against recording since.
+    for l in legacy
+        .iter()
+        .filter(|l| data.join(files::lost(l.file)).exists())
+    {
+        for name in copies::set_aside(data, l.file) {
+            kept.extend(salvage(&data.join(name), |fence| old_name(l, fence))?.0);
+        }
+    }
     put(&tx, kept)?;
     mark_folded(&tx, "main")?;
     for l in &unreadable {
@@ -283,7 +296,8 @@ fn fold(
         shut(&tx)?;
     }
     let today = now.to_zoned(TimeZone::system()).date();
-    let lost = (upgraded && new)
+    let lost = gone
+        || (upgraded && new)
         || sources.iter().any(|(_, lock)| lock.is_none())
         || not_taken(data, &tx)?
             .iter()
@@ -300,6 +314,11 @@ fn fold(
         // fold takes the vaults from their file again, sharing what they shared before whatever
         // the set aside `brain.db` recorded.
         store::stop_sharing(&tx)?;
+    }
+    // Neither a set aside `brain.db` nor the copy beside the words ever held what such a record
+    // was told, so neither vouches for it.
+    if gone {
+        shut(&tx)?;
     }
     if let Some(was) = was {
         store::widen_gap(&tx, &was)?;
@@ -322,6 +341,10 @@ fn fold(
     }
     written.clear();
     abort_at("fold-committed");
+    // What they marked is in `brain.db` now.
+    for l in legacy {
+        remove(&data.join(files::lost(l.file)))?;
+    }
     for l in unreadable {
         copies::move_aside_existing(data, l.file, now)?;
     }
@@ -945,6 +968,12 @@ fn found(conn: &Connection) -> rusqlite::Result<Found> {
         Some("999") => Found::Stub,
         Some(_) => Found::Records,
     })
+}
+
+/// Whether the file at `path` holds an earlier release's record, not yet folded into a stub.
+pub(crate) fn holds_records(path: &Path) -> bool {
+    db::open_read_only(path)
+        .is_ok_and(|c| c.is_some_and(|c| matches!(found(&c), Ok(Found::Records))))
 }
 
 /// Whether nothing was ever kept at `path`: no file, or one that is no release's.

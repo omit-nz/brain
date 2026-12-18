@@ -1,7 +1,8 @@
 //! Readies the record files in a data folder before a writer's first pass: an index of a release
 //! before the store becomes a store and a new index, keeping every id and every vector and
-//! writing no note, and every namespace of both files is brought up to date. One decision list,
-//! rows in order; a run cut short anywhere is finished by the next.
+//! writing no note, the records of a release before `brain.db` are folded into it and `cache.db`,
+//! and every namespace of both files is brought up to date. One decision list, rows in order; a
+//! run cut short anywhere is finished by the next.
 
 use std::collections::HashMap;
 use std::fs;
@@ -13,10 +14,12 @@ use brain_note::{Entry, Note, Vault, rel_key};
 use brain_platform::dialog;
 use brain_platform::fs::{Privacy, file_id, remove, tighten_private_file, write_atomic};
 use jiff::Timestamp;
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
+use crate::copies::{Copied, Restored};
 use crate::db::{self, Durability};
 use crate::embed::{RECIPE, input};
 use crate::reindex::{abort_at, insert, new_vault, sha256, stat};
@@ -49,11 +52,12 @@ pub fn ready(data: &Path, vault: &Vault, now: Timestamp) -> anyhow::Result<Optio
     ready_with(data, vault, now, &[], &[])
 }
 
-/// Makes the store and the index in `data` when either is missing, from the old index and the
-/// vault, brings every namespace of both files up to date, `extra_brain` and `extra_cache` with
-/// them, and clears what an older release or a cut run left. Called only by the holder of
-/// `writer.lock`, before its first pass. `Some` when it built either file from an older release's
-/// index; a new vault's files are made, not upgraded.
+/// Makes the store and the index in `data` when either is missing, from the records of a release
+/// before `brain.db`, the old index and the vault, brings every namespace of both files up to
+/// date, `extra_brain` and `extra_cache` with them, and clears what an older release or a cut run
+/// left. Called only by the holder of `writer.lock`, before its first pass. `Some` when it built
+/// either file from an older release's index; a new vault's files are made, not upgraded. An
+/// error when a record of an earlier release could not be taken yet, and then no door may write.
 pub fn ready_with(
     data: &Path,
     vault: &Vault,
@@ -104,29 +108,39 @@ pub fn ready_with(
             }
         }
     }
-    // A release before `files::BRAIN` kept the store in `files::STORE`, which only the Stage A
-    // upgrade folds in: until then nothing is made over it, not even from an older index left
-    // beside it, whose notes that store already holds.
-    if !at(files::BRAIN).is_file()
-        && (at(files::STORE).exists()
-            || at(files::MADE).exists()
-            || copies::has_any(&at(files::COPIES)))
-    {
-        bail!("pre-Phase-0 {} awaits Stage A upgrade", files::STORE);
+    // A record of a release before `brain.db` that is gone comes back before it is folded.
+    let legacy: Vec<fold::Legacy> = [fold::STORE, fold::TRANSCRIPTS, fold::ACTIVITY]
+        .into_iter()
+        .chain(extra_brain.iter().filter_map(|e| e.legacy))
+        .collect();
+    for record in &legacy {
+        restore_legacy(data, record, now)?;
     }
-    // U2. A store from an earlier release is migrated here, the one place a writer starts, so no
-    // reader or writer finds it behind.
-    if !at(files::BRAIN).is_file() {
+    // U2. With no store of an earlier release to fold, one is made from the vault, and from an
+    // older index when there is one.
+    if !at(files::BRAIN).is_file() && !fold::holds_records(&at(files::STORE)) {
         let (records, ids_kept) = build_store(data, vault, old, had, now, &brain)?;
         let u = up.get_or_insert_with(Upgraded::default);
         (u.records, u.ids_kept) = (records, ids_kept);
-    } else {
-        for migrations in &brain {
-            drop(db::open(&at(files::BRAIN), migrations, Durability::Full)?);
-        }
-        made(data)?;
     }
+    // Stage A: what an earlier release recorded goes into `brain.db`, and its names are left
+    // refusing that release.
+    let held = fold::truth(data, now, &brain, &legacy)?;
+    if !fold::retire(data, held, now)? {
+        bail!(
+            "brain has not finished upgrading its record: a file an earlier release wrote could \
+             not be taken yet. Nothing is lost, and the next start tries again."
+        );
+    }
+    // A store from an earlier release is migrated here, the one place a writer starts, so no
+    // reader or writer finds it behind. Only now may the doors write.
+    for migrations in &brain {
+        drop(db::open(&at(files::BRAIN), migrations, Durability::Full)?);
+    }
+    made(data)?;
     store::ensure_due_indexes(&store::Store::open(data)?.conn);
+    // Stage B: what the old caches held goes into `cache.db`, once.
+    fold::cache(data, vault, now, extra_cache)?;
     // U3. The index is a cache: one SQLite cannot read is cleared, never carried from, and one no
     // pass finished is built again.
     if copies::unreadable(&at(files::CACHE)) {
@@ -174,6 +188,57 @@ pub fn ready_with(
         }
     }
     Ok(up.filter(|_| old))
+}
+
+/// Brings back a record of a release before `brain.db` that its marker or its copies show was
+/// made and that is gone, empty or unreadable, from the newest copy that reads whole; one with
+/// none is only set aside. `files::lost` marks it until a fold has failed closed for it: a copy
+/// lacks every delete and every no said after it was made.
+fn restore_legacy(data: &Path, record: &fold::Legacy<'_>, now: Timestamp) -> anyhow::Result<()> {
+    let made = record.made.is_some_and(|m| data.join(m).exists());
+    if !made
+        && !record
+            .copies
+            .is_some_and(|d| copies::has_any(&data.join(d)))
+    {
+        return Ok(());
+    }
+    let path = data.join(record.file);
+    if path.try_exists()? && fs::metadata(&path)?.len() > 0 && !copies::unreadable(&path) {
+        return Ok(());
+    }
+    let mark = files::lost(record.file);
+    write_atomic(data, Path::new(&mark), b"", Privacy::Private)?;
+    copies::move_aside_existing(data, record.file, now)?;
+    let today: Date = now.to_zoned(TimeZone::system()).date();
+    let restored = match record.copies {
+        Some(dir) => {
+            let spec = Copied {
+                file: record.file,
+                dir,
+                label: record.file,
+            };
+            copies::restore(data, &spec, &[record.steps], |conn, copy_day| {
+                // Only the store shares anything.
+                if record.file == files::STORE {
+                    store::mark_restored(conn, copy_day, today)?;
+                }
+                Ok(())
+            })?
+        }
+        None => Restored::Fresh,
+    };
+    match restored {
+        Restored::FromCopy(day) => {
+            eprintln!("brain restored {} from its copy of {day}", record.file)
+        }
+        Restored::Fresh => eprintln!(
+            "brain could not bring back {}, which an earlier release wrote",
+            record.file
+        ),
+    }
+    abort_at("legacy-restored");
+    Ok(())
 }
 
 /// Whether the database at `path` names the steps run in it, but none of the store's. One that
@@ -294,12 +359,16 @@ fn build_store(
     {
         fold::mark_folded(&tx, "store")?;
     }
-    // Built from the vault and any old index here, so no store of a release before it waits to
-    // be folded in.
-    tx.execute(
-        "INSERT INTO store.meta(key, value) VALUES ('legacy_folded', '1')",
-        [],
-    )?;
+    // With no old cache here, none waits to be taken.
+    if [files::TRANSCRIPTS, files::VERDICTS, files::INDEX_2]
+        .iter()
+        .all(|file| fold::never_used(&data.join(file)))
+    {
+        tx.execute(
+            "INSERT INTO store.meta(key, value) VALUES ('legacy_folded', '1')",
+            [],
+        )?;
+    }
     let silent = notes.iter().filter(|r| r.note.silent).count();
     if old && silent > 0 {
         tx.execute(
@@ -321,7 +390,6 @@ fn build_store(
     }
     db::seal(conn, &built, &data.join(files::BRAIN))?;
     abort_at("store-renamed");
-    made(data)?;
     Ok((notes.len(), kept))
 }
 

@@ -37,6 +37,7 @@ mod sessions;
 mod setup;
 mod share;
 mod slips;
+mod stage_a;
 mod tls;
 mod tutorial;
 mod update;

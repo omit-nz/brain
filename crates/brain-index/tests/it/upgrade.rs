@@ -5,14 +5,15 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use brain_index::HashEmbedder;
+use brain_index::people::{Name, Scope, Verdict, acknowledge_loss, may_record};
 use brain_index::store::Updating;
-use brain_index::upgrade::ready;
-use brain_index::{Index, db, files};
+use brain_index::upgrade::{Carry, ExtraFold, Upgraded, ready, ready_with};
+use brain_index::{Index, activity, db, files, sessions, store};
 use brain_note::{Note, Place, Vault};
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 use rusqlite::{Connection, params};
 
-use crate::Fixture;
+use crate::{Fixture, fold};
 
 const ONE: &str = "0193b000-0000-7000-8000-000000000001";
 const TWO: &str = "0193b000-0000-7000-8000-000000000002";
@@ -300,14 +301,14 @@ fn a_pass_after_the_upgrade_changes_no_record() {
 }
 
 /// Runs `ready` in a child that `point` stops.
-fn cut(f: &Fixture, point: &str) {
+pub(crate) fn cut(f: &Fixture, point: &str) {
+    cut_in(f, "upgrade::upgrade_child", point);
+}
+
+/// Runs the ignored test `child` over the folders of `f`, and stops it at `point`.
+fn cut_in(f: &Fixture, child: &str, point: &str) {
     let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "upgrade::upgrade_child",
-            "--exact",
-            "--ignored",
-            "--nocapture",
-        ])
+        .args([child, "--exact", "--ignored", "--nocapture"])
         .env("BRAIN_TEST_VAULT", f.vault.path())
         .env("BRAIN_TEST_DATA", f.data.path())
         .env("BRAIN_TEST_ABORT_AT", point)
@@ -1088,14 +1089,13 @@ fn a_fresh_home_creates_only_brain_db_and_cache_db() {
 /// Something done to the file or folder at a path.
 type Change = fn(&Path);
 
-/// A release before `brain.db` kept its record in `store.db`, which only the Stage A upgrade folds
-/// in: until then a writer refuses the folder and makes nothing. The stores a reader of this
-/// release may already have made on a new folder are not that.
+/// A release before `brain.db` kept its record in `store.db`: a writer folds it, and makes nothing
+/// over it, not even from an older index left beside it, whose notes that store already holds.
 #[test]
-fn pre_phase0_store_db_is_not_overwritten_before_stage_a() {
-    let plant: [(&str, Change); 3] = [
+fn a_pre_phase0_store_is_folded_not_overwritten() {
+    let plant: [(&str, Change); 4] = [
         ("store.db", |data| {
-            let store = brain_index::store::MIGRATIONS;
+            let store = brain_index::store::LEGACY_STORE_MIGRATIONS;
             drop(db::open(&data.join(files::STORE), store, db::Durability::Full).unwrap());
         }),
         ("store.made", |data| {
@@ -1105,40 +1105,48 @@ fn pre_phase0_store_db_is_not_overwritten_before_stage_a() {
             fs::create_dir(data.join(files::COPIES)).unwrap();
             fs::write(data.join(files::COPIES).join("1.2026-12-01.db"), "").unwrap();
         }),
+        ("old index beside store.db", |data| {
+            let store = brain_index::store::LEGACY_STORE_MIGRATIONS;
+            drop(db::open(&data.join(files::STORE), store, db::Durability::Full).unwrap());
+        }),
     ];
     for (what, plant) in plant {
         let f = Fixture::new();
-        f.put("a.md", "alpha\n");
+        if what == "old index beside store.db" {
+            with_six(&f);
+        } else {
+            f.put("a.md", "alpha\n");
+        }
         plant(f.data.path());
-        let before = data_names(&f);
-        let err = ready(f.data.path(), &f.vault(), crate::now()).unwrap_err();
-        assert_eq!(
-            format!("{err:#}"),
-            "pre-Phase-0 store.db awaits Stage A upgrade",
-            "{what}"
+        // A row only the planted store holds.
+        let store = data_file(&f, files::STORE);
+        if store.exists() {
+            Connection::open(&store)
+                .unwrap()
+                .execute("INSERT INTO meta(key, value) VALUES ('kept', 'there')", [])
+                .unwrap();
+        }
+        let planted = store.exists();
+
+        upgrade(&f);
+
+        let kept: i64 = one(
+            &f.store(),
+            "SELECT count(*) FROM meta WHERE key = 'kept'",
+            [],
         );
-        assert_eq!(data_names(&f), before, "{what}");
+        assert_eq!(kept, i64::from(planted), "{what}");
+        assert!(data_file(&f, files::BRAIN_MADE).exists(), "{what}");
+        assert!(fold::is_stub(&store), "{what}");
+        assert!(!data_file(&f, files::OLD_INDEX).exists(), "{what}");
+        assert!(!f.fts("alpha").is_empty(), "{what}");
     }
-    // Once this release's record is here, a store.db beside it is not its upgrade to wait for.
+    // Once this release's record is here, an empty store.db beside it holds nothing to fold.
     let f = Fixture::new();
     f.put("a.md", "alpha\n");
     upgrade(&f);
     fs::write(data_file(&f, files::STORE), "").unwrap();
     upgrade(&f);
-    // An index with notes left by a release before the store is not upgraded from over the store
-    // that release's successor made.
-    let f = Fixture::new();
-    with_six(&f);
-    let store = brain_index::store::MIGRATIONS;
-    drop(db::open(&data_file(&f, files::STORE), store, db::Durability::Full).unwrap());
-    let before = data_names(&f);
-    let err = ready(f.data.path(), &f.vault(), crate::now()).unwrap_err();
-    assert_eq!(
-        format!("{err:#}"),
-        "pre-Phase-0 store.db awaits Stage A upgrade",
-        "old index beside store.db"
-    );
-    assert_eq!(data_names(&f), before, "old index beside store.db");
     for live in [files::HOURS, "activity.db", "transcripts.db"] {
         let f = Fixture::new();
         f.put("a.md", "alpha\n");
@@ -1644,4 +1652,646 @@ fn a_rebuild_scrubs_what_is_set_aside_before_marking_the_mirror() {
         .query_row("SELECT count(*) FROM session_exchanges", [], |r| r.get(0))
         .unwrap();
     assert_eq!(held, 0);
+}
+
+// Stage A through a writer's start: what a release before `brain.db` left, folded by `ready_with`.
+
+/// A writer's start with the namespaces the daemon adds, and what each takes of an old file.
+fn start_at(data: &Path, vault: &Vault) -> anyhow::Result<Option<Upgraded>> {
+    let carry: &Carry = &fold::carry_verdicts;
+    ready_with(
+        data,
+        vault,
+        crate::now(),
+        &[ExtraFold {
+            migrations: fold::BRAIN_HOURS,
+            carry_on_rebuild: None,
+            legacy: Some(fold::HOURS),
+        }],
+        &[ExtraFold {
+            migrations: fold::CACHE_VERDICTS,
+            carry_on_rebuild: Some(carry),
+            legacy: Some(fold::VERDICTS),
+        }],
+    )
+}
+
+fn start(f: &Fixture) -> Option<Upgraded> {
+    start_at(f.data.path(), &f.vault()).unwrap()
+}
+
+/// Run only as a child of the crash tests of `start`.
+#[test]
+#[ignore]
+fn start_child() {
+    let vault = std::env::var_os("BRAIN_TEST_VAULT").unwrap();
+    let data = std::env::var_os("BRAIN_TEST_DATA").unwrap();
+    start_at(Path::new(&data), &Vault::open(Path::new(&vault)).unwrap()).unwrap();
+}
+
+/// The releases whose data folder a writer starts on. 0.10.0, 0.11.1 and 0.12.0 leave what 0.9.0
+/// leaves, with the store's two partial indexes: no step was added after it.
+const RELEASES: [&str; 6] = ["0.6.0", "0.8.0", "0.9.0", "0.10.0", "0.11.1", "0.12.0"];
+
+fn two_notes() -> [(&'static str, String); 2] {
+    [
+        ("a.md", format!("---\nid: {ONE}\n---\nalpha\n")),
+        ("b.md", format!("---\nid: {TWO}\n---\nbeta\n")),
+    ]
+}
+
+fn put_notes(f: &Fixture) {
+    for (rel, text) in two_notes() {
+        f.put(rel, &text);
+    }
+}
+
+/// Runs `sql` in a database at `path` made by `steps`, in the form a release before `brain.db`
+/// wrote: its count of steps in `meta`, and no names.
+fn released_file(path: &Path, steps: &db::Migrations, n: usize, sql: &str) {
+    let c = Connection::open(path).unwrap();
+    c.execute_batch("PRAGMA journal_mode = WAL").unwrap();
+    for (_, step) in &steps.steps[..n] {
+        c.execute_batch(step).unwrap();
+    }
+    c.execute_batch(&format!(
+        "INSERT INTO meta(key, value) VALUES ('schema_version', '{n}'); {sql}"
+    ))
+    .unwrap();
+}
+
+/// `store.db` as a release left it for the vault of `f`: the record this build makes of the same
+/// vault, in that release's tables, sharing the whole vault, with `store.made` beside it.
+fn released_store(f: &Fixture) {
+    let scratch = tempfile::tempdir().unwrap();
+    ready(scratch.path(), &f.vault(), crate::now()).unwrap();
+    let path = data_file(f, files::STORE);
+    released_file(&path, store::LEGACY_STORE_MIGRATIONS, 3, "");
+    let c = Connection::open(&path).unwrap();
+    let made = scratch.path().join(files::BRAIN);
+    c.execute("ATTACH DATABASE ?1 AS made", [made.to_str().unwrap()])
+        .unwrap();
+    for table in ["vaults", "sources", "notes", "ids", "history"] {
+        c.execute(
+            &format!("INSERT INTO main.{table} SELECT * FROM made.{table}"),
+            [],
+        )
+        .unwrap();
+    }
+    c.execute("UPDATE vaults SET shared_folder = ''", [])
+        .unwrap();
+    fs::write(data_file(f, files::MADE), "").unwrap();
+}
+
+/// The data folder of `f` as `release` left it, for a vault of two notes.
+fn released(f: &Fixture, release: &str) {
+    let (activity, transcripts) = match release {
+        "0.6.0" => (2, 1),
+        "0.8.0" => (4, 1),
+        _ => (5, 2),
+    };
+    if release == "0.6.0" {
+        let notes = two_notes();
+        old_brain(f, &[(notes[0].0, &notes[0].1), (notes[1].0, &notes[1].1)]);
+    } else {
+        put_notes(f);
+        released_store(f);
+        released_file(
+            &data_file(f, files::INDEX_2),
+            db::INDEX_MIGRATIONS,
+            2,
+            "INSERT INTO meta(key, value) VALUES ('model', 'hash');",
+        );
+        drop(fold::old_verdicts(f));
+    }
+    drop(fold::old(f, files::ACTIVITY, activity));
+    let said = fold::old(f, files::TRANSCRIPTS, transcripts);
+    fold::said(&said, "u1", "s1", "/work/a", "the quokka said once");
+    if !matches!(release, "0.6.0" | "0.8.0") {
+        drop(fold::old(f, files::HOURS, 1));
+    }
+    if !matches!(release, "0.6.0" | "0.8.0" | "0.9.0") {
+        Connection::open(data_file(f, files::STORE))
+            .unwrap()
+            .execute_batch(
+                "CREATE INDEX notes_review ON notes(review) WHERE review IS NOT NULL;
+                 CREATE INDEX notes_said ON notes(said) WHERE said IS NOT NULL;",
+            )
+            .unwrap();
+    }
+}
+
+fn brain_column(f: &Fixture, sql: &str) -> Vec<String> {
+    fold::column(&f.store(), sql)
+}
+
+fn cache_column(f: &Fixture, sql: &str) -> Vec<String> {
+    fold::column(&Connection::open(f.db()).unwrap(), sql)
+}
+
+fn notice(f: &Fixture, kind: &str) -> bool {
+    !brain_column(
+        f,
+        &format!("SELECT value FROM meta WHERE key = 'notice.{kind}'"),
+    )
+    .is_empty()
+}
+
+fn archived_index_copies(f: &Fixture) -> Vec<String> {
+    fs::read_dir(data_file(f, files::LEGACY_ARCHIVE))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(files::INDEX_2))
+        .collect()
+}
+
+/// What holds of the folder of `release` once a start has finished it.
+fn upgraded_whole(f: &Fixture, release: &str, what: &str) {
+    let what = format!("{release}: {what}");
+    assert!(data_file(f, files::BRAIN_MADE).exists(), "{what}");
+    assert_eq!(legacy_folded(f).as_deref(), Some("1"), "{what}");
+    for name in fold::NAMES {
+        let path = data_file(f, name);
+        assert!(fold::is_stub(&path), "{what}: {name} is no stub");
+        assert!(
+            fs::metadata(&path).unwrap().len() <= 64 * 1024,
+            "{what}: {name}"
+        );
+    }
+    assert!(!data_file(f, files::MADE).exists(), "{what}");
+    assert!(archived_index_copies(f).is_empty(), "{what}");
+    assert_eq!(
+        record_ids(f),
+        [
+            ("a.md".to_string(), ONE.to_string()),
+            ("b.md".to_string(), TWO.to_string())
+        ],
+        "{what}"
+    );
+    // 0.6.0 kept no record of what was shared, so nothing is.
+    let shared: Option<String> = one(&f.store(), "SELECT shared_folder FROM vaults", []);
+    let was = (release != "0.6.0").then(String::new);
+    assert_eq!(shared, was, "{what}: sharing");
+    assert!(!notice(f, store::FENCE_LOSS), "{what}");
+    assert!(!fold::paused(&f.store()), "{what}");
+    assert_eq!(
+        brain_column(f, "SELECT value FROM session_meta WHERE key = 'switch'"),
+        ["on"],
+        "{what}"
+    );
+    assert_eq!(
+        cache_column(
+            f,
+            "SELECT text FROM session_exchanges_fts WHERE session_exchanges_fts MATCH 'quokka'"
+        ),
+        ["the quokka said once"],
+        "{what}"
+    );
+    assert_eq!(
+        brain_column(f, "SELECT CAST(n AS TEXT) FROM activity_counts"),
+        ["4"],
+        "{what}"
+    );
+    let verdicts = cache_column(f, "SELECT label FROM reflex_verdicts");
+    let hours = brain_column(f, "SELECT name FROM clients");
+    match release {
+        "0.6.0" => assert!(verdicts.is_empty() && hours.is_empty(), "{what}"),
+        "0.8.0" => {
+            assert_eq!(verdicts, ["right"], "{what}");
+            assert!(hours.is_empty(), "{what}");
+        }
+        _ => {
+            assert_eq!(verdicts, ["right"], "{what}");
+            assert_eq!(hours, ["Client One"], "{what}");
+        }
+    }
+    let indexes = brain_column(
+        f,
+        "SELECT name FROM sqlite_master WHERE name IN ('notes_review', 'notes_said')",
+    );
+    assert_eq!(indexes.len(), 2, "{what}");
+    assert!(Index::open(f.data.path()).is_ok(), "{what}");
+    assert_eq!(f.fts("alpha"), ["a.md"], "{what}");
+}
+
+#[test]
+fn a_folder_of_each_release_upgrades() {
+    for release in RELEASES {
+        let f = Fixture::new();
+        released(&f, release);
+        start(&f);
+        upgraded_whole(&f, release, "first start");
+        start(&f);
+        upgraded_whole(&f, release, "second start");
+    }
+}
+
+#[test]
+fn a_cut_upgrade_through_ready_with_finishes() {
+    for point in [
+        "fold-before-commit",
+        "fold-before-seal",
+        "fold-committed",
+        "stub:store.db",
+        "stubbed:store.db",
+        "stubs-done",
+        "legacy-added",
+        "cache-sealed",
+        "legacy-folded",
+    ] {
+        let f = Fixture::new();
+        released(&f, "0.9.0");
+        cut_in(&f, "upgrade::start_child", point);
+        start(&f);
+        upgraded_whole(&f, "0.9.0", point);
+    }
+}
+
+/// `ready` names no hours, so an `hours.db` is a record the fold did not take: the start stops
+/// there, with the doors still shut, whether the store came from a fold or from the vault.
+#[test]
+fn a_record_the_start_did_not_take_holds_brain_made() {
+    for with_store in [true, false] {
+        let f = Fixture::new();
+        put_notes(&f);
+        if with_store {
+            released_store(&f);
+        }
+        drop(fold::old(&f, files::HOURS, 1));
+
+        let err = ready(f.data.path(), &f.vault(), crate::now()).unwrap_err();
+
+        let said = format!("{err:#}");
+        assert!(
+            said.contains("has not finished upgrading"),
+            "{with_store}: {said}"
+        );
+        assert!(!data_file(&f, files::BRAIN_MADE).exists(), "{with_store}");
+        assert!(!fold::is_stub(&data_file(&f, files::HOURS)), "{with_store}");
+        start(&f);
+        assert_eq!(
+            brain_column(&f, "SELECT name FROM clients"),
+            ["Client One"],
+            "{with_store}"
+        );
+        assert!(data_file(&f, files::BRAIN_MADE).exists(), "{with_store}");
+    }
+}
+
+/// A store that was made and is gone, with no copy to bring back: what each old cache holds is
+/// still taken, though the record of the notes is made from the vault.
+#[test]
+fn a_lost_store_still_takes_what_each_old_cache_holds() {
+    for file in [files::TRANSCRIPTS, files::VERDICTS, files::INDEX_2] {
+        let f = Fixture::new();
+        put_notes(&f);
+        fs::write(data_file(&f, files::MADE), "").unwrap();
+        // The hash of a note's text, by which its vector is kept.
+        let scratch = tempfile::tempdir().unwrap();
+        ready(scratch.path(), &f.vault(), crate::now()).unwrap();
+        let hash: String = one(
+            &Connection::open(scratch.path().join(files::CACHE)).unwrap(),
+            "SELECT hex(text_hash) FROM notes ORDER BY text_hash LIMIT 1",
+            [],
+        );
+        match file {
+            files::TRANSCRIPTS => {
+                let said = fold::old(&f, file, 2);
+                fold::said(&said, "u1", "s1", "/work/a", "the quokka said once");
+            }
+            files::VERDICTS => drop(fold::old_verdicts(&f)),
+            _ => released_file(
+                &data_file(&f, file),
+                db::INDEX_MIGRATIONS,
+                2,
+                &format!(
+                    "INSERT INTO meta(key, value) VALUES ('model', 'hash');
+                     INSERT INTO vectors VALUES ('hash', 1, x'{hash}', x'00', '2026-01-01');"
+                ),
+            ),
+        }
+
+        start(&f);
+
+        match file {
+            files::TRANSCRIPTS => assert_eq!(
+                cache_column(&f, "SELECT uuid FROM session_exchanges"),
+                ["u1"]
+            ),
+            files::VERDICTS => assert_eq!(
+                cache_column(&f, "SELECT label FROM reflex_verdicts"),
+                ["right"]
+            ),
+            _ => assert_eq!(
+                cache_column(&f, "SELECT hex(text_hash) FROM vectors"),
+                [hash]
+            ),
+        }
+    }
+}
+
+fn sam() -> [Name; 1] {
+    [Name::new("Sam Example").unwrap()]
+}
+
+fn recording(f: &Fixture) -> Verdict {
+    may_record(
+        &store::Store::open(f.data.path()).unwrap(),
+        &sam(),
+        Scope::Record,
+    )
+}
+
+/// What a start that could not be sure leaves: nobody is recorded until the person answers,
+/// past sessions are paused, nothing is shared and the gap is open. Answering it holds.
+fn assert_failed_closed(f: &Fixture, what: &str) {
+    assert_eq!(recording(f), Verdict::Declined, "{what}");
+    assert!(notice(f, store::FENCE_LOSS), "{what}");
+    assert!(fold::paused(&f.store()), "{what}");
+    let shared: Option<String> = one(&f.store(), "SELECT shared_folder FROM vaults", []);
+    assert_eq!(shared, None, "{what}");
+    assert!(
+        !brain_column(f, "SELECT value FROM meta WHERE key = 'restored.gap'").is_empty(),
+        "{what}"
+    );
+    let left: Vec<String> = data_names(f)
+        .into_iter()
+        .filter(|n| n.ends_with(".lost"))
+        .collect();
+    assert!(left.is_empty(), "{what}: {left:?}");
+    assert!(acknowledge_loss(&store::Store::open(f.data.path()).unwrap()).unwrap());
+    start(f);
+    assert_eq!(recording(f), Verdict::Allow, "{what}: said again");
+}
+
+/// `store.db` as it is now, kept as the daily copy of `days` ago.
+fn daily_copy(f: &Fixture, file: &str, dir: &str, days: i64) -> String {
+    let day = crate::today() - jiff::Span::new().days(days);
+    fs::create_dir_all(data_file(f, dir)).unwrap();
+    let to = data_file(f, dir).join(format!("1.{day}.db"));
+    Connection::open(data_file(f, file))
+        .unwrap()
+        .execute("VACUUM INTO ?1", [to.to_str().unwrap()])
+        .unwrap();
+    day.to_string()
+}
+
+fn lose(f: &Fixture, file: &str) {
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(data_file(f, &format!("{file}{end}")));
+    }
+}
+
+/// A copy from before someone said no does not hold it, so what comes back from one records
+/// nobody until the person answers. With a whole set aside `brain.db` there too, which would
+/// vouch for a lost `brain.db`, it still does: that one never held what `store.db` was told.
+#[test]
+fn a_legacy_store_restored_from_an_old_copy_fails_closed() {
+    for set_aside in [false, true] {
+        let f = Fixture::new();
+        put_notes(&f);
+        released_store(&f);
+        let copied = daily_copy(&f, files::STORE, files::COPIES, 10);
+        Connection::open(data_file(&f, files::STORE))
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO people VALUES ('p1', 'Sam Example', 'person', 'user', 't');
+                 INSERT INTO person_names
+                 VALUES ('p1:samexample', 'p1', 'Sam Example', 'samexample', 'user');
+                 INSERT INTO person_facts
+                 VALUES ('f1', 'p1', 'record', 'told', 'declined', '2026-01-01T00:00:00Z', '');",
+            )
+            .unwrap();
+        lose(&f, files::STORE);
+        if set_aside {
+            let aside = data_file(&f, "brain.db.unreadable-1");
+            for m in [
+                store::MIGRATIONS,
+                sessions::BRAIN_SESSIONS_MIGRATIONS,
+                activity::BRAIN_ACTIVITY_MIGRATIONS,
+                fold::BRAIN_HOURS,
+            ] {
+                drop(db::open(&aside, m, db::Durability::Normal).unwrap());
+            }
+        }
+
+        start(&f);
+
+        let gap = brain_column(&f, "SELECT value FROM meta WHERE key = 'restored.gap'");
+        assert!(gap[0].starts_with(&copied), "{set_aside}: {gap:?}");
+        assert_eq!(record_ids(&f)[0].1, ONE, "{set_aside}");
+        assert_failed_closed(&f, &format!("set aside {set_aside}"));
+    }
+}
+
+/// A damaged record gives way to a copy, and what still reads of who said no since is kept.
+#[test]
+fn a_damaged_legacy_store_keeps_what_it_still_says_over_its_copy() {
+    let f = Fixture::new();
+    put_notes(&f);
+    released_store(&f);
+    daily_copy(&f, files::STORE, files::COPIES, 10);
+    let path = data_file(&f, files::STORE);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO people VALUES ('p1', 'Sam Example', 'person', 'user', 't');
+             INSERT INTO person_names
+             VALUES ('p1:samexample', 'p1', 'Sam Example', 'samexample', 'user');
+             INSERT INTO person_facts
+             VALUES ('f1', 'p1', 'record', 'told', 'declined', '2026-01-01T00:00:00Z', '');",
+        )
+        .unwrap();
+    fold::break_table(&path, "history");
+
+    start(&f);
+
+    assert!(acknowledge_loss(&store::Store::open(f.data.path()).unwrap()).unwrap());
+    assert_eq!(recording(&f), Verdict::Declined);
+}
+
+/// What an earlier release set aside and then answered for itself is not said again: only a
+/// record found gone now is read from what was set aside.
+#[test]
+fn a_healthy_folder_takes_nothing_from_an_older_set_aside_store() {
+    let f = Fixture::new();
+    put_notes(&f);
+    released_store(&f);
+    let aside = data_file(&f, "store.db.unreadable-1");
+    released_file(
+        &aside,
+        store::LEGACY_STORE_MIGRATIONS,
+        3,
+        "INSERT INTO people VALUES ('p1', 'Sam Example', 'person', 'user', 't');
+         INSERT INTO person_names
+         VALUES ('p1:samexample', 'p1', 'Sam Example', 'samexample', 'user');
+         INSERT INTO person_facts
+         VALUES ('f1', 'p1', 'record', 'told', 'declined', '2026-01-01T00:00:00Z', '');",
+    );
+
+    start(&f);
+
+    assert_eq!(recording(&f), Verdict::Allow);
+    assert!(!notice(&f, store::FENCE_LOSS));
+}
+
+/// A `brain.db` lost after the upgrade, where no store was ever folded, still holds a record of
+/// every note before the first pass.
+#[test]
+fn a_lost_brain_db_beside_the_stubs_is_built_from_the_vault() {
+    let f = Fixture::new();
+    released(&f, "0.6.0");
+    start(&f);
+    lose(&f, files::BRAIN);
+    fs::remove_dir_all(data_file(&f, files::BRAIN_COPIES)).unwrap();
+
+    start(&f);
+
+    assert_eq!(record_ids(&f).len(), 2);
+}
+
+/// The marker or the copies show there was a store, so its absence is a loss and not a new
+/// install.
+#[test]
+fn a_store_with_only_its_marker_or_copies_is_lost_not_fresh() {
+    let inputs: [(&str, Change); 3] = [
+        ("marker only", |data| {
+            fs::write(data.join(files::MADE), "").unwrap()
+        }),
+        ("copies only", |data| {
+            fs::create_dir(data.join(files::COPIES)).unwrap();
+            fs::write(data.join(files::COPIES).join("1.2026-12-01.db"), GARBAGE).unwrap();
+        }),
+        ("empty file", |data| {
+            fs::write(data.join(files::MADE), "").unwrap();
+            fs::write(data.join(files::STORE), "").unwrap();
+        }),
+    ];
+    for (what, plant) in inputs {
+        let f = Fixture::new();
+        put_notes(&f);
+        plant(f.data.path());
+
+        start(&f);
+
+        // Each note keeps the id its file holds.
+        assert_eq!(record_ids(&f)[1].1, TWO, "{what}");
+        assert_failed_closed(&f, what);
+    }
+    let f = Fixture::new();
+    put_notes(&f);
+    start(&f);
+    assert_eq!(recording(&f), Verdict::Allow);
+    assert!(!fold::paused(&f.store()));
+    assert!(!data_file(&f, files::LEGACY_ARCHIVE).exists());
+}
+
+/// A record SQLite cannot read, with daily copies beside it, is set aside and the newest copy that
+/// reads takes its place; with none that reads, the start still finishes. The bytes are kept.
+#[test]
+fn an_unreadable_legacy_file_with_copies_never_fails_every_start() {
+    for (file, dir) in [
+        (files::STORE, files::COPIES),
+        (files::HOURS, files::HOURS_COPIES),
+    ] {
+        for whole in [true, false] {
+            let what = format!("{file}, a whole copy: {whole}");
+            let f = Fixture::new();
+            released(&f, "0.9.0");
+            if whole {
+                daily_copy(&f, file, dir, 1);
+            } else {
+                fs::create_dir(data_file(&f, dir)).unwrap();
+                fs::write(data_file(&f, dir).join("1.2026-12-01.db"), GARBAGE).unwrap();
+            }
+            lose(&f, file);
+            fs::write(data_file(&f, file), GARBAGE).unwrap();
+
+            start(&f);
+
+            let aside: Vec<String> = data_names(&f)
+                .into_iter()
+                .filter(|n| n.starts_with(&format!("{file}.unreadable-")))
+                .collect();
+            assert_eq!(aside.len(), 1, "{what}: {aside:?}");
+            assert_eq!(
+                fs::read(data_file(&f, &aside[0])).unwrap(),
+                GARBAGE,
+                "{what}"
+            );
+            assert!(data_file(&f, files::BRAIN_MADE).exists(), "{what}");
+            let clients = brain_column(&f, "SELECT name FROM clients");
+            let kept = whole || file == files::STORE;
+            assert_eq!(clients.is_empty(), !kept, "{what}");
+            assert!(fold::paused(&f.store()), "{what}");
+            start(&f);
+        }
+    }
+}
+
+/// Hours switched off stay off: the copy that comes back says so.
+#[test]
+fn a_lost_hours_record_is_restored_with_hours_still_off() {
+    let f = Fixture::new();
+    released(&f, "0.9.0");
+    Connection::open(data_file(&f, files::HOURS))
+        .unwrap()
+        .execute("UPDATE settings SET value = 'off' WHERE key = 'hours'", [])
+        .unwrap();
+    daily_copy(&f, files::HOURS, files::HOURS_COPIES, 3);
+    fs::write(data_file(&f, files::HOURS_MADE), "").unwrap();
+    lose(&f, files::HOURS);
+
+    start(&f);
+
+    assert_eq!(
+        brain_column(&f, "SELECT value FROM settings WHERE key = 'hours'"),
+        ["off"]
+    );
+    assert_eq!(brain_column(&f, "SELECT name FROM clients"), ["Client One"]);
+    assert!(fold::paused(&f.store()));
+    assert!(notice(&f, store::FENCE_LOSS));
+}
+
+/// The copy is in place and nothing has read it: the next start still knows it was one.
+#[test]
+fn a_restore_cut_before_the_fold_still_fails_closed() {
+    let f = Fixture::new();
+    put_notes(&f);
+    released_store(&f);
+    daily_copy(&f, files::STORE, files::COPIES, 10);
+    lose(&f, files::STORE);
+
+    cut_in(&f, "upgrade::start_child", "legacy-restored");
+    assert!(data_file(&f, files::STORE).exists(), "cut too early");
+    start(&f);
+
+    assert_failed_closed(&f, "cut");
+}
+
+/// Who said no may be in a `store.db` nothing can read, marker or not: each note keeps the id its
+/// file holds, and nobody is recorded until the person answers.
+#[test]
+fn a_folder_whose_store_cannot_be_read_is_walked_again_and_keeps_note_ids() {
+    for marked in [true, false] {
+        let f = Fixture::new();
+        put_notes(&f);
+        if marked {
+            fs::write(data_file(&f, files::MADE), "").unwrap();
+        }
+        fs::write(data_file(&f, files::STORE), GARBAGE).unwrap();
+
+        start(&f);
+
+        assert_eq!(
+            record_ids(&f),
+            [
+                ("a.md".to_string(), ONE.to_string()),
+                ("b.md".to_string(), TWO.to_string())
+            ],
+            "{marked}"
+        );
+        assert_eq!(recording(&f), Verdict::Declined, "{marked}");
+        assert!(fold::paused(&f.store()), "{marked}");
+    }
 }

@@ -42,6 +42,12 @@ pub const WRITER_LOCK: &str = "writer.lock";
 /// Held by the daemon alone, for as long as it serves.
 pub const DAEMON_LOCK: &str = "daemon.lock";
 
+/// The name that says the record `file` of a release before `BRAIN` was found gone, until a fold
+/// has failed closed for it.
+pub fn lost(file: &str) -> String {
+    format!("{file}.lost")
+}
+
 /// The name `file` is built under before it is put in place whole.
 pub fn building(file: &str) -> String {
     format!("{file}.building")
