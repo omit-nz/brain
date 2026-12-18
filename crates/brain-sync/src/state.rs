@@ -4,8 +4,9 @@
 //! its merge base, and the person's yes, the wipe and the refusals that must outlive a restart.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use brain_index::db::{self, Durability, Migrations};
 use brain_wire::{Entry, Head, Id, Wire};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -17,6 +18,9 @@ pub const MIGRATIONS: &Migrations = &Migrations {
 
 /// How many times in a row a log may get the same refusal before it stops.
 pub const STOP_AFTER: u32 = 5;
+
+/// How long a write of the mark hook waits for `sync.db`.
+const MARK_WAIT: Duration = Duration::from_millis(50);
 
 const OFF: &str = "off";
 
@@ -51,6 +55,14 @@ impl State {
     pub fn open(path: &Path) -> Result<State> {
         let conn = db::open(path, MIGRATIONS, Durability::Full)?;
         Ok(State { conn })
+    }
+
+    /// `open` for the hook that marks a write brain made: a write waits at most 50 ms for the file,
+    /// so a first sync holding it leaves the mark dropped and the save unheld.
+    pub fn open_for_mark(path: &Path) -> Result<State> {
+        let state = State::open(path)?;
+        state.conn.busy_timeout(MARK_WAIT)?;
+        Ok(state)
     }
 
     /// A write that is all of its statements or none.
@@ -103,18 +115,39 @@ impl State {
         seq.map_or(Ok(0), count)
     }
 
-    /// Moves the applied cursor forward to `seq`; it never goes back.
+    /// Moves the applied cursor forward to `seq`; it never goes back, and it does not pass a file
+    /// whose row is not marked written.
     pub fn set_cursor(&self, log: Id, seq: u64) -> Result<()> {
         self.write(|tx| set_cursor(tx, log, seq))
     }
 
     /// Keeps a control entry of a log. One already held at its sequence stays as it was.
-    pub fn put_control(&self, entry: &Entry) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR IGNORE INTO control(log, seq, entry) VALUES (?1, ?2, ?3)",
-            params![entry.log.hex(), int(entry.seq)?, entry.to_bytes()],
-        )?;
-        Ok(())
+    pub fn put_control(&self, entry: &Entry) -> Result<bool> {
+        self.write(|tx| {
+            let bytes = entry.to_bytes();
+            tx.execute(
+                "INSERT OR IGNORE INTO control(log, seq, entry) VALUES (?1, ?2, ?3)",
+                params![entry.log.hex(), int(entry.seq)?, bytes],
+            )?;
+            let held: Vec<u8> = tx.query_row(
+                "SELECT entry FROM control WHERE log = ?1 AND seq = ?2",
+                params![entry.log.hex(), int(entry.seq)?],
+                |r| r.get(0),
+            )?;
+            Ok(held == bytes)
+        })
+    }
+
+    /// Drops everything held of `log` but its folder: its head, its cursor, its control entries
+    /// and its file rows, in one transaction. A fork is driven out by this and a pull from the
+    /// start (`reset`), and so is a removed computer's way back in.
+    pub fn forget_log(&self, log: Id) -> Result<()> {
+        self.write(|tx| {
+            for table in ["logs", "control", "files"] {
+                tx.execute(&format!("DELETE FROM {table} WHERE log = ?1"), [log.hex()])?;
+            }
+            Ok(())
+        })
     }
 
     /// The control entries held of `log`, in log order.
@@ -170,13 +203,14 @@ impl State {
     }
 
     /// Folds the write-ahead log into the file and empties it, so a cleared merge base or a
-    /// dropped row leaves it too.
+    /// dropped row leaves it too. A reader still holding an older snapshot keeps the log, and then
+    /// this is an error: the text a wipe meant to forget is still in it.
     pub fn forget_wal(&self) -> Result<()> {
-        self.conn
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
-                r.get::<_, i64>(0)
-            })
-            .context("emptying the write-ahead log")?;
+        if !db::wal_emptied(&self.conn, "main").context("emptying the write-ahead log")? {
+            bail!(
+                "a reader holds the write-ahead log, so text that was deleted may still be in it"
+            );
+        }
         Ok(())
     }
 
@@ -200,14 +234,17 @@ impl State {
     }
 
     /// Counts a refusal of `status` for `log`: the same one again adds to the count and another
-    /// starts it at 1. The log stops at `STOP_AFTER`. Returns the count.
+    /// starts it at 1. The log stops at `STOP_AFTER` and stays stopped, its count as it was, until
+    /// `restart`. Returns the count.
     pub fn record_refusal(&self, log: Id, status: u16) -> Result<u32> {
         self.write(|tx| {
             tx.execute(
                 "INSERT INTO refusals(log, status, count, stopped) VALUES (?1, ?2, 1, 0)
                  ON CONFLICT(log) DO UPDATE SET
-                     count = CASE WHEN status = excluded.status THEN count + 1 ELSE 1 END,
-                     status = excluded.status",
+                     count = CASE WHEN stopped = 1 THEN count
+                                  WHEN status = excluded.status THEN count + 1
+                                  ELSE 1 END,
+                     status = CASE WHEN stopped = 1 THEN status ELSE excluded.status END",
                 params![log.hex(), status],
             )?;
             let n: u32 = tx.query_row(
@@ -216,7 +253,7 @@ impl State {
                 |r| r.get(0),
             )?;
             tx.execute(
-                "UPDATE refusals SET stopped = ?2 WHERE log = ?1",
+                "UPDATE refusals SET stopped = stopped OR ?2 WHERE log = ?1",
                 params![log.hex(), n >= STOP_AFTER],
             )?;
             Ok(n)
@@ -253,6 +290,14 @@ impl State {
 }
 
 fn set_cursor(tx: &Transaction<'_>, log: Id, seq: u64) -> Result<()> {
+    let unwritten: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM files WHERE log = ?1 AND written = 0 AND version <= ?2)",
+        params![log.hex(), int(seq)?],
+        |r| r.get(0),
+    )?;
+    if unwritten {
+        bail!("the cursor of a log does not pass a file that is not written yet");
+    }
     tx.execute(
         "INSERT INTO logs(log, cursor) VALUES (?1, ?2)
          ON CONFLICT(log) DO UPDATE SET cursor = max(cursor, excluded.cursor)",
