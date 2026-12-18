@@ -31,6 +31,10 @@ use crate::sessions::left_out;
 const STATE: &str = "memory-trim.json";
 /// Held by whoever reads the answer and acts on it.
 const LOCK: &str = "memory-trim.lock";
+
+pub fn lock(dirs: &Dirs) -> PathBuf {
+    dirs.data.join(LOCK)
+}
 /// The folder of copies, in the data folder.
 const COPIES: &str = "memory-trim";
 /// How many copies of one file are kept: the first, and the newest after it.
@@ -452,6 +456,20 @@ impl Trimmer {
         }
         Ok(None)
     }
+}
+
+/// One pass after `brain memory add` wrote a line, where there is a yes for the followed folder.
+/// Says what it moved.
+pub fn after_add(dirs: &Dirs) -> anyhow::Result<Option<String>> {
+    let Some(followed) = Config::load(dirs)?.memory.projects else {
+        return Ok(None);
+    };
+    let _held = Lock::acquire(&dirs.data.join(LOCK))?;
+    let state = State::read(dirs)?;
+    if state.on == Some(true) && state.folder.as_ref() == Some(&followed) {
+        return Ok(trimmed(dirs, &followed)?.said());
+    }
+    Ok(None)
 }
 
 /// `brain memory trim on`: the yes, typed, and one pass now.

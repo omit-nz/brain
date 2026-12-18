@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -36,7 +36,6 @@ use crate::import::{self, Archive, Blocklist, Ledger, Left, VaultId, Written};
 use crate::inbox::{self, Dest};
 use crate::mcp;
 use crate::meetings;
-use crate::memory_trim;
 use crate::misses;
 use crate::offer;
 use crate::open;
@@ -48,6 +47,7 @@ use crate::setup::{self, SetupArgs};
 use crate::share;
 use crate::slips;
 use crate::usage;
+use crate::{memory_add, memory_trim};
 
 #[derive(Parser)]
 #[command(
@@ -514,11 +514,45 @@ enum MemoryAction {
     Unfollow,
     /// One pass now; the daemon makes one every minute.
     Run,
+    /// Write a memory (its words on standard input) and its line in an index of its folder.
+    Add {
+        /// What the memory is about.
+        #[arg(long = "type", value_enum)]
+        kind: MemoryKind,
+        /// The file name, without `.md`.
+        #[arg(long)]
+        name: String,
+        /// The one line that says what it holds, and goes in the index.
+        #[arg(long)]
+        description: String,
+        /// The index to add the line to: a markdown file in the `memory` folder it goes in.
+        #[arg(long)]
+        index: PathBuf,
+    },
     /// Keep each followed memory index under what Claude Code loads.
     Trim {
         #[command(subcommand)]
         action: TrimAction,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum MemoryKind {
+    User,
+    Feedback,
+    Project,
+    Reference,
+}
+
+impl MemoryKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            MemoryKind::User => "user",
+            MemoryKind::Feedback => "feedback",
+            MemoryKind::Project => "project",
+            MemoryKind::Reference => "reference",
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -966,6 +1000,29 @@ fn memory_cmd(dirs: &Dirs, clock: &dyn Clock, action: MemoryAction) -> anyhow::R
             Config::edit(dirs, |config| config.memory.on(Some(found)))?
         }
         MemoryAction::Run => Config::load(dirs)?,
+        MemoryAction::Add {
+            kind,
+            name,
+            description,
+            index,
+        } => {
+            let mut body = String::new();
+            std::io::stdin()
+                .read_to_string(&mut body)
+                .context("reading the memory from standard input")?;
+            let memory = memory_add::Memory {
+                kind: kind.as_str(),
+                name: &name,
+                description: &description,
+                index: &index,
+                body: &body,
+            };
+            println!(
+                "{}",
+                terminal(&memory_add::add(dirs, &memory, clock.now())?)
+            );
+            return Ok(());
+        }
         MemoryAction::Trim { action } => {
             let said = match action {
                 TrimAction::On => memory_trim::on(dirs, clock)?,

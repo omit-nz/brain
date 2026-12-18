@@ -24,6 +24,7 @@ mod listen;
 mod mcp;
 #[cfg(unix)]
 mod meetings;
+mod memory_add;
 mod memory_trim;
 mod misses;
 mod offer;
