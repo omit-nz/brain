@@ -619,6 +619,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "brain-sync"
+version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "brain-index",
+ "brain-note",
+ "brain-platform",
+ "brain-seal",
+ "brain-sync",
+ "brain-wire",
+ "diffy",
+ "ed25519-dalek",
+ "jiff",
+ "rusqlite",
+ "tempfile",
+ "thiserror 2.0.21",
+ "unicode-normalization",
+ "zeroize",
+]
+
+[[package]]
 name = "brain-usage"
 version = "0.9.0"
 dependencies = [
@@ -1222,6 +1243,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6184e33543162437515c2e2b48714794e37845ec9851711914eec9d308f6ebe8"
 
 [[package]]
+name = "diffy"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e3dc2f773b6aaa63b1a7684b8589f670a8a0146a510b74d23a401c882364b49"
+dependencies = [
+ "hashbrown 0.17.2",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1272,7 +1302,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users 0.5.3",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
