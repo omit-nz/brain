@@ -65,6 +65,15 @@ check "a profile ending in a newline: no blank line added" "$(sed -n 2p "$home/.
 rm -rf "$home"
 
 home=$(mktemp -d)
+inside="$home/Library/Application Support/nz.omit.brain/bin/brain-current/Brain.app/Contents/MacOS"
+mkdir -p "$inside"
+: >"$inside/brain"
+chmod 755 "$inside/brain"
+run
+check "a bundle: brain links into it" "$(readlink "$home/.local/bin/brain")" "$inside/brain"
+rm -rf "$home"
+
+home=$(mktemp -d)
 run
 run
 check "second run: still one PATH line" "$(count "$home/.zprofile")" 1

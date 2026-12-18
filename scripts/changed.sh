@@ -6,7 +6,7 @@ base=$1
 case $2 in
   meet) set -- plugins/meet ;;
   pkg)
-    set -- pkg scripts/build-pkg.sh scripts/sign-macos.sh scripts/sign-macos.test.sh crates/brain/src/keys/team_id \
+    set -- pkg scripts/build-pkg.sh scripts/bundle-macos.sh scripts/sign-macos.sh scripts/sign-macos.test.sh crates/brain/src/keys/team_id \
       Cargo.lock ':(glob)**/Cargo.toml' rust-toolchain.toml rust-toolchain .cargo .gitattributes
     ;;
   *)

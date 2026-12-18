@@ -136,6 +136,31 @@ fn start_writes_the_agent_and_bootstraps_it() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn the_launch_agent_runs_program() {
+    let s = Setup::new(true);
+    s.h.init();
+    let current = s.h.home.path().join("data/bin/brain-current");
+    let inside = current.join("Brain.app/Contents/MacOS");
+    fs::create_dir_all(&inside).unwrap();
+    fs::write(inside.join("brain"), "binary new").unwrap();
+    assert!(s.brain(&["start"]).status.success());
+    let agent = s
+        .user
+        .path()
+        .join("Library/LaunchAgents/nz.omit.brain.plist");
+    let plist = fs::read_to_string(agent).unwrap();
+    assert!(
+        plist.contains("Brain.app/Contents/MacOS/brain</string>"),
+        "{plist}"
+    );
+    assert!(
+        plist.contains("<key>AssociatedBundleIdentifiers</key>\n  <string>nz.omit.brain</string>"),
+        "{plist}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn stop_boots_out_and_disables() {
     let s = Setup::new(true);
     s.h.init();

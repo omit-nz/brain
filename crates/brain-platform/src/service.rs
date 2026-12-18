@@ -5,7 +5,7 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::fs::{Privacy, create_dir_private, write_atomic};
+use crate::fs::{Privacy, create_dir_private, is_link, write_atomic};
 
 pub const LABEL: &str = "nz.omit.brain";
 
@@ -38,6 +38,13 @@ fn xml(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+fn unxml(s: &str) -> String {
+    s.replace("&quot;", "\"")
+        .replace("&gt;", ">")
+        .replace("&lt;", "<")
+        .replace("&amp;", "&")
+}
+
 /// The agent's property list: runs `exe daemon` at login and again after a crash, never after a
 /// clean exit, with its output in `log`.
 pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
@@ -48,6 +55,15 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
             s(h)
         )
     });
+    // The login item of a program inside Brain.app names the bundle, so macOS charges it.
+    let bundle = if exe
+        .parent()
+        .is_some_and(|d| d.ends_with("Brain.app/Contents/MacOS"))
+    {
+        format!("  <key>AssociatedBundleIdentifiers</key>\n  <string>{LABEL}</string>\n")
+    } else {
+        String::new()
+    };
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -55,7 +71,7 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
 <dict>
   <key>Label</key>
   <string>{LABEL}</string>
-  <key>ProgramArguments</key>
+{bundle}  <key>ProgramArguments</key>
   <array>
     <string>{exe}</string>
     <string>daemon</string>
@@ -83,6 +99,79 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
 
 fn agent() -> PathBuf {
     Path::new("Library/LaunchAgents").join(format!("{LABEL}.plist"))
+}
+
+/// Points `~/.local/bin/brain` and the login item of `home` at `to`, where each runs `from`, a
+/// resolved path; anything that runs something else is left. launchd reads the item again at the
+/// next login or `brain start`. `usable` is asked only when something runs `from`, and nothing
+/// moves unless it says yes: `Ok(false)`. A step that fails does not keep the other back.
+pub fn repoint(
+    home: &Path,
+    from: &Path,
+    to: &Path,
+    usable: impl FnOnce() -> bool,
+) -> io::Result<bool> {
+    let runs_from = |path: &Path| path.canonicalize().is_ok_and(|p| p == from);
+    let link = home.join(".local/bin/brain");
+    let linked = is_link(&link) && runs_from(&link);
+    let rel = agent();
+    let item = match std::fs::read_to_string(home.join(&rel)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        read => read.map(|found| moved_item(&found, to, runs_from)),
+    };
+    if !linked && matches!(item, Ok(None)) {
+        return Ok(true);
+    }
+    if !usable() {
+        return Ok(false);
+    }
+    let link_moved = if linked { relink(&link, to) } else { Ok(()) };
+    if let Some(item) = item? {
+        write_atomic(home, &rel, item.as_bytes(), Privacy::Normal)?;
+    }
+    link_moved.map(|()| true)
+}
+
+/// The login item `found` pointed at `to`, when its program is one `runs_from` knows.
+fn moved_item(found: &str, to: &Path, runs_from: impl Fn(&Path) -> bool) -> Option<String> {
+    let old = found
+        .split_once("<key>ProgramArguments</key>")
+        .and_then(|(_, rest)| rest.split_once("<string>"))
+        .and_then(|(_, rest)| rest.split_once("</string>"))
+        .map(|(program, _)| program)
+        .filter(|program| runs_from(Path::new(&unxml(program))))?;
+    let mut moved = found.replacen(
+        &format!("<string>{old}</string>"),
+        &format!("<string>{}</string>", xml(&to.to_string_lossy())),
+        1,
+    );
+    if !moved.contains("<key>AssociatedBundleIdentifiers</key>") {
+        moved = moved.replacen(
+            "<key>ProgramArguments</key>",
+            &format!(
+                "<key>AssociatedBundleIdentifiers</key>\n  <string>{LABEL}</string>\n  \
+                 <key>ProgramArguments</key>"
+            ),
+            1,
+        );
+    }
+    Some(moved)
+}
+
+/// Swaps the link in one rename, through a name of this process's own, since doors started at
+/// once all move it.
+#[cfg(unix)]
+fn relink(link: &Path, to: &Path) -> io::Result<()> {
+    let next = link.with_extension(format!("next-{}", std::process::id()));
+    crate::fs::remove(&next)?;
+    std::os::unix::fs::symlink(to, &next)?;
+    crate::fs::replace_file(&next, link)
+}
+
+/// Windows releases hold no bundle and make no link.
+#[cfg(not(unix))]
+fn relink(_: &Path, _: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 /// The person's one login item and the `launchctl` that loads it, named by the paths the caller

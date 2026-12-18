@@ -5,6 +5,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[path = "source/program.rs"]
+mod program;
+
 /// The crates in layer order; each may depend only on crates before it.
 const LAYERS: &[&str] = &[
     "brain-report",

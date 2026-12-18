@@ -48,6 +48,8 @@ use brain_platform::dirs::Dirs;
 use clap::Parser;
 
 fn main() -> ExitCode {
+    // Before anything else: a root binary beside Brain.app is only the way into it.
+    brain::update::enter_bundle();
     // A hook, and the call recorder's questions about people, are taken before anything that
     // could exit another way or load a model.
     let mut args = std::env::args_os().skip(1);

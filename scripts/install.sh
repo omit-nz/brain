@@ -80,9 +80,11 @@ if ! mv "$stage/brain" "$dest"; then
   die "could not move the new release into place; nothing changed"
 fi
 
+brain="$dest/Brain.app/Contents/MacOS/brain"
+[ -x "$brain" ] || brain="$dest/brain"
 mkdir -p "$HOME/.local/bin"
-ln -sfn "$dest/brain" "$HOME/.local/bin/brain"
-"$dest/brain" --version
+ln -sfn "$brain" "$HOME/.local/bin/brain"
+"$brain" --version
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;
   *) echo "Add $HOME/.local/bin to your PATH to run brain." ;;
