@@ -6,7 +6,7 @@
 
 **Architecture:** `brain-screen` (new crate, in `LAYERS` between `brain-hours` and `brain-release`) holds the store, stretches, gates and marks as plain Rust tested with the port's fake probe. Probes, dialog, login start, the tray and the shortcut live in `brain-platform`, the last two behind a `gui` feature only `brain-tray` enables. `brain-tray` (new binary crate, in `LAYERS` beside `brain`) holds `tray.lock` and acts only through `brain screen` commands.
 
-**Tech Stack:** Rust 2024; rusqlite `bundled-sqlcipher-vendored-openssl` with `functions`; `keyring-core` with the three store crates (the sync plan's Task 9); `objc2` 0.6 family (macOS); `windows` (Windows, UI Automation); `x11rb`, `atspi` (Linux); `tray-icon`, `global-hotkey` (feature `gui`).
+**Tech Stack:** Rust 2024; rusqlite `bundled-sqlcipher-vendored-openssl` with `functions`; `keyring-core` with the three store crates (the sync plan's Task 9); `objc2` 0.6 family (macOS); `windows` (Windows, UI Automation); `x11rb`, `atspi` (Linux); `tray-icon` 0.28 (its `ksni` backend on Linux, no GTK), `global-hotkey` 0.11 (feature `gui`).
 
 **Spec:** `docs/omit/specs/2026-12-18-screen-context-1-capture-design.md`. Written against `origin/main` at `d7186f09`; cites are symbols, with lines only where a symbol is ambiguous.
 
@@ -95,7 +95,7 @@ A PR whose numstat passes 800 is cut before review, at a module boundary.
 
 ## Library contract
 
-Filled before T1a starts; one table per crate at its pinned version, read from the crate's source. See the tables at the end of this plan.
+One table per crate at its pinned version, read from the crate's source: the tables at the end of this plan. Rulings taken from them: `tray-icon` with `default-features = false, features = ["ksni"]` on Linux, so no GTK or libayatana; `brain-tray` checks for a `org.kde.StatusNotifierWatcher` owner itself, since the crate reports none; `brain-tray` detects Wayland itself, since `global-hotkey` registers without error there; `IsSecureEventInputEnabled` is a raw extern in `brain-platform`; UI Automation needs the `windows` crate beside the existing `windows-sys`.
 
 ---
 
@@ -377,7 +377,7 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 | `a_second_tray_exits` | headless: the lock is taken before any GUI call |
 | `quitting_the_tray_frees_the_lock` | headless |
 | `each_menu_item_runs_its_command` | the spec's list, words and commands |
-| `no_tray_host_says_why` | Linux |
+| `no_tray_host_says_why` | Linux: no `org.kde.StatusNotifierWatcher` owner on the session bus |
 | `brain_links_no_gui_crate` | as the Global Constraint |
 | `the_install_carries_brain_tray` | `install.test.sh` and the Windows script |
 
@@ -403,3 +403,207 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 - [ ] Step 3: commit `test: a real-screen check for screen capture on three machines`.
 
 ## Library contract tables
+
+
+Read from each crate's own source at the pinned version. Source column is `crate-version/path:line`. Nothing was built or run. "Not found" says what was looked at.
+
+Pins (newest stable on crates.io on 2026-12-18 unless noted):
+
+| Crate | Pin | Note |
+|---|---|---|
+| tray-icon | 0.28.0 | disk had 0.25.1; 0.28 differs (muda 0.22, ksni backend, no libxdo) |
+| muda | 0.22.3 | via tray-icon 0.28.0 |
+| global-hotkey | 0.11.0 | |
+| atspi | 0.30.0 | with atspi-connection 0.14.0, atspi-common 0.14.0, atspi-proxies 0.14.0 |
+| x11rb | 0.14.0 | with x11rb-protocol 0.14.0 |
+| keyring-core | 1.1.0 | disk had 1.0.1; apple store 1.0.3 asks for `1.1` |
+| apple-native-keyring-store | 1.0.3 | 1.0.3 exists; disk had 1.0.2 |
+| windows-native-keyring-store | 1.1.0 | newest |
+| zbus-secret-service-keyring-store | 1.0.1 | newest |
+| objc2-app-kit, objc2-application-services, objc2-core-graphics, objc2-carbon | 0.3.2 | all newest |
+| windows | 0.101.0 | newest; Cargo.lock has only windows-core 0.62.2 and windows-sys 0.61.2; 0.62.2 checked too, same items |
+| windows-sys | 0.61.2 (repo), newest is 0.101.0 | repo pin at `crates/brain-platform/Cargo.toml:24` |
+| rusqlite | 0.41.1 (workspace), newest is 0.44.0 | 0.44 not read |
+| zeroize | 1.9.2 | already in Cargo.lock |
+
+### tray-icon 0.28.0 (with muda 0.22.3, libappindicator 0.10.0, libappindicator-sys 0.10.0, ksni 0.3.9)
+
+| Question | Answer | Source |
+|---|---|---|
+| macOS: which thread | Create the tray on the main thread, with an event loop already running on it (not just created). Creating it elsewhere returns `Error::NotMainThread`. | tray-icon-0.28.0/src/lib.rs:21; src/platform_impl/macos/mod.rs:45; src/error.rs:25-26 |
+| Windows: which thread | The thread that creates the tray owns a hidden window and must run a message loop. Any thread works, not only main. | tray-icon-0.28.0/README.md:12; src/lib.rs:17; src/platform_impl/windows/mod.rs:141 (CreateWindowExW on the calling thread) |
+| Linux: which thread | AppIndicator backend (default): a GTK event loop must run on the creating thread. The ksni backend runs its own worker thread and needs no GTK loop. | tray-icon-0.28.0/README.md:12; src/lib.rs:17-18; src/platform_impl/ksni/mod.rs:51-53, 58-62 |
+| Linux: default features | `default = ["libappindicator"]`; that pulls `dirs`, `libappindicator`, and `muda-gtk3` (so muda's `gtk3`, which pulls the `gtk` 0.19 crate). | tray-icon-0.28.0/Cargo.toml:48-57; muda-0.22.3/Cargo.toml:58-62 |
+| Linux: build time | GTK 3 development files (pkg-config finds `gtk+-3.0`): Debian `libgtk-3-dev`. The appindicator library is not needed to build. | tray-icon-0.28.0/README.md:30-45; src/lib.rs:25-38; libappindicator-sys-0.10.0/src/lib.rs:13-16 (loaded at run time, not linked) |
+| Linux: run time | `libayatana-appindicator3.so.1` or `libappindicator3.so.1`, tried in that order, opened with dlopen on first use. If neither opens, `libappindicator-sys` panics (does not return an error). Both names accepted, so ayatana is fine. | libappindicator-sys-0.10.0/src/lib.rs:13-52 (panic at :42 and :50) |
+| libxdo via muda | Gone in this version. muda 0.22.3 has no `libxdo` feature and no xdo reference in its Cargo.toml, build.rs or src. (muda 0.20.0, which tray-icon 0.25.1 used, had it on by default: `libxdo-dev`.) | muda-0.22.3/Cargo.toml:56-70 (features are common-controls-v6, gtk3, gtk4, serde, snapshot); muda-0.20.0/README.md:26,52 |
+| `ksni` feature, what it is | `ksni = ["dep:ksni", "muda-snapshot"]`: the StatusNotifierItem D-Bus backend, Linux and BSD only, ksni 0.3.x with `async-io` and `blocking`. | tray-icon-0.28.0/Cargo.toml:49-52, 107-113 |
+| `ksni` feature, what it drops | With `default-features = false, features = ["ksni"]` the build drops `libappindicator`, `dirs`, GTK 3 and the dlopen of appindicator; so no `libgtk-3-dev` and no libayatana at run time. It adds zbus (async-io). If both features are on, ksni wins and cargo warns. At least one of the two must be on or the build fails. | tray-icon-0.28.0/README.md:27-28, 33-34; build.rs:1-20; src/lib.rs:127-138; src/platform_impl/mod.rs:11-30 |
+| No tray host (appindicator) | Silent. `TrayIcon::new` returns `Ok`; the C library gives no signal and the icon just does not show. Nothing in the crate reports a missing host. | tray-icon-0.28.0/src/platform_impl/gtk/mod.rs:25-58 |
+| No tray host (ksni) | Silent. tray-icon calls `assume_sni_available(true)`, which turns "watcher missing" and "won't show" into a callback (`Tray::watcher_offline`) instead of an error. `spawn()` errors only on a D-Bus connection failure (`Error::Dbus`) or, without that assumption, `Error::Watcher` / `Error::WontShow`. | tray-icon-0.28.0/src/platform_impl/ksni/mod.rs:51-53; ksni-0.3.9/src/blocking.rs:69-84, 116; ksni-0.3.9/src/lib.rs:373-398 |
+| Detecting "no host" ourselves | Not found in tray-icon. brain would have to ask D-Bus whether `org.kde.StatusNotifierWatcher` has an owner (ksni's name for it, ksni-0.3.9/src/blocking.rs:69). | looked at: tray-icon-0.28.0/src and README.md |
+| Windows with no taskbar | Window stays alive and re-registers on the `TaskbarCreated` message. No error. | tray-icon-0.28.0/src/platform_impl/windows/mod.rs:51-54, 167-174 |
+
+### global-hotkey 0.11.0
+
+| Question | Answer | Source |
+|---|---|---|
+| macOS thread | Create the manager on the main thread; an event loop must run on the main thread. Uses Carbon `RegisterEventHotKey` on the application event target. | global-hotkey-0.11.0/README.md:12; src/platform_impl/macos/mod.rs:51-76, 130-135 |
+| Windows thread | Create the manager on a thread that runs a win32 message loop (need not be main); it makes a hidden window on that thread. | global-hotkey-0.11.0/README.md:11; src/platform_impl/windows/mod.rs:51-70 |
+| Linux thread | No loop needed from the caller: the manager spawns its own thread that opens an X connection, polls every 50 ms. | global-hotkey-0.11.0/src/platform_impl/x11/mod.rs:32-39, 229-233, 328 |
+| Key already taken, macOS | `Err(Error::AlreadyRegistered(hotkey))` when `RegisterEventHotKey` returns `eventHotKeyExistsErr`; registered with `kEventHotKeyExclusive` so another app holding it exclusively also fails. Other OS status gives `FailedToRegister`. | global-hotkey-0.11.0/src/platform_impl/macos/mod.rs:130-146; src/error.rs:17-22 |
+| Key already taken, Windows | `Err(Error::AlreadyRegistered)` when `RegisterHotKey` fails with `ERROR_HOTKEY_ALREADY_REGISTERED`; any other failure is `Error::OsError`. | global-hotkey-0.11.0/src/platform_impl/windows/mod.rs:98-114 |
+| Key already taken, X11 | `Err(Error::AlreadyRegistered)` when `grab_key` is refused with an X `Access` error (another client holds the grab), or when this manager already has the same key and modifiers. | global-hotkey-0.11.0/src/platform_impl/x11/mod.rs:140-185 |
+| Wayland | Not supported. README says "Linux (X11 Only)". The code always opens an X connection; with no `DISPLAY` the worker thread exits and, because `new()` and `register()` ignore a dead thread, `register()` still returns `Ok(())` and the key never fires. Under XWayland the connection may succeed but grabs only see keys while an X client is focused (that last part is general X behaviour, not stated in the crate). | global-hotkey-0.11.0/README.md:7; src/platform_impl/x11/mod.rs:32-39, 43-52, 229-233 |
+| What brain must do on Linux | Check `WAYLAND_DISPLAY` / `XDG_SESSION_TYPE` itself and skip the shortcut on Wayland; do not trust `Ok` from `register` there. The spec already says none on Wayland. | derived from the rows above |
+| Linux deps | Pure Rust: `x11rb` 0.13.1 with feature `xkb` (a second copy beside our x11rb 0.14, as 0.13 and 0.14 do not unify) plus `xkeysym`. No system library, no `-dev` package. | global-hotkey-0.11.0/Cargo.toml:105-111 |
+| Other | Features are only `serde` and `tracing`. Unsupported OSes get a no-op backend. | global-hotkey-0.11.0/Cargo.toml:45-47; src/platform_impl/mod.rs:6-30 |
+
+### atspi 0.30.0 (atspi-connection 0.14.0, atspi-common 0.14.0, atspi-proxies 0.14.0)
+
+| Question | Answer | Source |
+|---|---|---|
+| Missing accessibility bus | `AccessibilityConnection::new().await` returns `Err(AtspiError)`. Steps: session bus (`zbus::Connection::session`), then `org.a11y.Bus.GetAddress` on it, then parse and connect to that address. A failure in any step is `AtspiError::Zbus(String)` (a debug-formatted zbus error); a bad address string is also a zbus error. Not a panic. | atspi-connection-0.14.0/src/lib.rs:52-82, 103-110; atspi-common-0.14.0/src/error.rs:5, 55, 164-176 |
+| Is the desktop's accessibility switch on | `atspi::connection::read_session_accessibility().await` reads `IsEnabled` on the session bus, `Err(AtspiError::Zbus)` if there is no session bus. `set_session_accessibility(true)` writes it. | atspi-connection-0.14.0/src/lib.rs:432-470 |
+| Focused accessible | No "get focused" call exists in atspi (not found: looked at atspi-connection src/lib.rs, atspi-proxies src/accessible.rs, src/registry.rs, collection.rs). Two routes: (1) walk down from `connection.root_accessible_on_registry()` with `AccessibleProxy::get_children()` and `get_state()`: pick the child application's window whose `StateSet` has `State::Active`, descend to a node with `State::Focused`; (2) register for `object:state-changed:focused` and window `Activate` events with `register_event` and read `event_stream()`, caching the last focus. | atspi-connection-0.14.0/src/lib.rs:195, 316, 389; atspi-proxies-0.14.0/src/accessible.rs:78, 159; atspi-common-0.14.0/src/state.rs:31 (Active), :64 (Focused) |
+| Role of an accessible, password role | `AccessibleProxy::get_role().await -> Role`; the password role is `Role::PasswordText`. Also `Role::Entry` is the plain text box. | atspi-proxies-0.14.0/src/accessible.rs:140; atspi-common-0.14.0/src/role.rs:14, 94-96 |
+| Other reads | name: `AccessibleProxy::name()`; text: `TextProxy::get_text(start, end)`; interfaces: `get_interfaces()`; application: `get_application()`. | atspi-proxies-0.14.0/src/accessible.rs:40, 89, 222; src/text.rs:94 |
+| Async runtime | atspi is async only. Its zbus dependency is `zbus 5.5` with feature `async-io` always on, so it works with no tokio at all (zbus runs its own executor thread); a sync `Probe` can drive it with any `block_on` (for example `async-io`'s or `futures-lite`'s). The `tokio` feature of atspi only adds `zbus/tokio`; with both on, zbus picks tokio when a tokio runtime drives the calling thread and async-io otherwise. | atspi-0.30.0/Cargo.toml:52-64, 82-86; atspi-connection-0.14.0/Cargo.toml:76-79; zbus-5.19.0/README.md:116-134 (read from the zbus on disk); atspi-0.30.0/README.md:20-33 |
+| Default features | `connection`, `proxies`, `p2p`, `wrappers`. `p2p` adds peer-to-peer connections to apps (more tasks and sockets); turn off with `default-features = false, features = ["connection", "proxies", "wrappers"]` unless wanted. | atspi-0.30.0/Cargo.toml:54-64; atspi-connection-0.14.0/Cargo.toml:40-47 |
+| System packages | None to build (pure Rust). To run: a session D-Bus and the AT-SPI bus launcher (Debian `at-spi2-core`). | looked at: atspi-0.30.0/Cargo.toml (no -sys crate, no build.rs) |
+| In Cargo.lock | Not in the repo's Cargo.lock today (no atspi, zbus, async-io). | grep of Cargo.lock |
+
+### x11rb 0.14.0
+
+| Question | Answer | Source |
+|---|---|---|
+| Default features, system deps | No default features. `RustConnection` is pure Rust and needs no libxcb. `XCBConnection` needs `allow-unsafe-code`; do not use it. | x11rb-0.14.0/Cargo.toml (no `default` entry; features start at :41); src/lib.rs:101-103, 147 |
+| Missing display at connect | `RustConnection::connect(None)` returns `Err(ConnectError)`. With `DISPLAY` unset: `ConnectError::DisplayParsingError(DisplayParsingError::DisplayNotSet)`. With a display name that cannot be reached: `ConnectError::IoError(io::Error)` (the last attempted address' error). Wayland-only sessions normally have `DISPLAY` unset, so the first case. | x11rb-0.14.0/src/rust_connection/mod.rs:112-158; x11rb-protocol-0.14.0/src/parse_display/mod.rs:51-54; src/errors.rs:82-96, 126-166 |
+| Read `_NET_ACTIVE_WINDOW` | Intern the atom with `intern_atom(conn, false, b"_NET_ACTIVE_WINDOW")`, then `get_property(false, root, atom, AtomEnum::WINDOW, 0, 1)` on the root window (`conn.setup().roots[screen].root`, `screen` from `connect`); the reply's `value32()` first item is the window id (0 means none). | x11rb-0.14.0/src/protocol/xproto.rs:650 (intern_atom), :833 and :4012 (get_property); src/rust_connection/mod.rs:112 (returns screen) |
+| Read `_NET_WM_NAME` | Intern `_NET_WM_NAME` and `UTF8_STRING`, `get_property(false, window, name_atom, utf8_atom, 0, len_in_4_byte_units)`; the title is the reply's `value` bytes as UTF-8. Fall back to `WM_NAME` (`AtomEnum::WM_NAME`, type `STRING`) when the property is empty. `x11rb::atom_manager!` groups the interns in one round trip. | x11rb-0.14.0/src/protocol/xproto.rs:833, 4012; src/x11_utils.rs:10-60 |
+| Idle (XScreenSaver) | Cargo feature `screensaver` (`screensaver = ["x11rb-protocol/screensaver"]`; also in `all-extensions`). Call `x11rb::protocol::screensaver::query_info(&conn, root)`; reply field `ms_since_user_input`. The server may lack the extension; check with `query_extension` (xproto.rs:3089) or treat an X error as "no idle signal". | x11rb-0.14.0/Cargo.toml:56, 117; src/protocol/screensaver.rs:51; x11rb-protocol-0.14.0/src/protocol/screensaver.rs:425 |
+| Class of the active window | `x11rb::properties::WmClass::get(conn, window)` gives WM_CLASS (instance, class) for an app id. | x11rb-0.14.0/src/properties.rs:99-107 |
+
+### keyring-core 1.1.0 and the three stores
+
+keyring-core:
+
+| Question | Answer | Source |
+|---|---|---|
+| Entry points | `set_default_store(Arc<CredentialStore>)`, then `Entry::new(service, user)` or `Entry::new_with_modifiers(...)`, `set_secret(&[u8])`, `get_secret() -> Vec<u8>`, `delete_credential()`. With no default store set, `Entry::new` returns `Error::NoDefaultStore`. | keyring-core-1.1.0/src/lib.rs:65-68, 107, 209, 264, 434, 479, 556 |
+| Errors | `PlatformFailure`, `NoStorageAccess`, `NoEntry`, `BadEncoding`, `TooLong`, `Invalid`, `Ambiguous`, `NoDefaultStore`, `NotSupportedByStore`. | keyring-core-1.1.0/src/error.rs:27-75 |
+| Stores' keyring-core ask | apple store wants `1.1`; windows and zbus stores want `1`. One keyring-core 1.1.0 satisfies all. | apple-native-keyring-store-1.0.3/Cargo.toml:71-72; windows-native-keyring-store-1.1.0/Cargo.toml:59-60; zbus-secret-service-keyring-store-1.0.1/Cargo.toml:61-62 |
+
+apple-native-keyring-store 1.0.3 (feature `protected`):
+
+| Question | Answer | Source |
+|---|---|---|
+| Features | `keychain` (legacy login keychain) and `protected` (data protection keychain; `protected = ["security-framework/OSX_10_15"]`). No defaults; on macOS at least one is required. | apple-native-keyring-store-1.0.3/Cargo.toml:47-49; src/lib.rs:29-40 |
+| Data protection route | Every call sets `use_protected_keychain()` (kSecUseDataProtectionKeychain). | src/protected.rs:244-251, 278-282 |
+| Entitlement | Needs a code-signed app with a provisioning profile. Unsigned: `PlatformFailure` carrying OSStatus -34018 ("required entitlement isn't present"). | src/protected.rs:4-8, 608; README.md:15 |
+| Access policy | Entry modifier `access-policy`, case-insensitive: `after-first-unlock`, `after-first-unlock-this-device-only`, `when-unlocked` (default), `when-unlocked-this-device-only`, `when-passcode-set-this-device-only`, `require-user-presence` (adds biometry/passcode on every read). Applied at write time through `SecAccessControl` with the matching protection mode. Reads while locked need `after-first-unlock...`; the default `when-unlocked` fails while locked. | src/protected.rs:99-142, 440-474, 560-595, 244-277 |
+| Cloud sync | Store configuration key `cloud-sync` (`"true"` or `"false"`, default false) through `Store::new_with_configuration(&HashMap)`; `Store::new()` is local (not iCloud). `cloud-sync=true` also forbids an `access-policy` modifier (error `Invalid`). For a never-leaves-this-Mac secret use `Store::new()` and `access-policy` ending `-this-device-only`. | src/protected.rs:10-20, 381-404, 466-474 |
+| Access group | Configuration key `access-group`; default is the app's own group. | src/protected.rs:394-405 |
+| Other errors | -25300 is `NoEntry`; -25291 and -25292 are `NoStorageAccess`; all else `PlatformFailure`. | src/protected.rs:604-611 |
+| Direct security-framework needed | Not for the above: the store already depends on `security-framework` 3.7 (optional, on with `keychain` or `protected`). Name `security-framework` directly only for options the store does not expose. | apple-native-keyring-store-1.0.3/Cargo.toml:77-79; src/protected.rs:85 |
+
+windows-native-keyring-store 1.1.0:
+
+| Question | Answer | Source |
+|---|---|---|
+| Persistence | Entry modifier `persistence` with `Session`, `Local` or `Enterprise` (case-insensitive). Default is `Enterprise`. `Local` maps to `CRED_PERSIST_LOCAL_MACHINE`, so ask for `Local` to keep the item on this machine and out of roaming profiles. Applied only when the secret is written. | windows-native-keyring-store-1.1.0/src/lib.rs:31-45; src/utils.rs:25-29, 41-52; src/store.rs:116-128 |
+| Backing store | Windows Credential Manager (`CredWriteW`, generic credentials). The crate says nothing about DPAPI; it links Microsoft's `CREDENTIALW` page. Credential Manager encrypts per user; that fact is Microsoft's, not read here. | src/utils.rs:13-15, 168; src/lib.rs:35 (link) |
+| Dependencies | `windows-sys` 0.61.2 (same as the repo), `zeroize` 1, feature `search` (regex) default on. | windows-native-keyring-store-1.1.0/Cargo.toml:40-42, 66-74 |
+| Store lifetime | `CredentialPersistence::UntilDelete`. | src/store.rs:167-168 |
+
+zbus-secret-service-keyring-store 1.0.1:
+
+| Question | Answer | Source |
+|---|---|---|
+| Features | None of its own and no default: pick exactly one of `rt-async-io-crypto-rust`, `rt-async-io-crypto-openssl`, `rt-tokio-crypto-rust`, `rt-tokio-crypto-openssl` (also bare `crypto-*` forms). Take `rt-async-io-crypto-rust` for a pure Rust build with no OpenSSL. | zbus-secret-service-keyring-store-1.0.1/Cargo.toml:41-47; src/lib.rs:54-62 |
+| Store creation with no Secret Service | `Store::new()` connects at once and returns `Err(Error::PlatformFailure(..))`. Cause: no session bus gives `secret_service::Error::Unavailable`; a bus with no provider gives a zbus error from `open_session`; both are wrapped as `PlatformFailure`. | src/store.rs:31-37, 48-60; src/service.rs:24-28; src/errors.rs:24-26; secret-service-5.2.0/src/blocking/mod.rs:43-58; src/util.rs:151-159; src/session.rs:173-181; src/error.rs:27, 43 |
+| Locked collection or dismissed prompt | `Error::NoStorageAccess` (`Locked`, `NoResult`, `Prompt`). | src/errors.rs:11-17, 28-30 |
+| Configuration | `new_with_configuration` accepts only an empty map, else `NotSupportedByStore`. | src/store.rs:39-46 |
+| Headless | Known trouble; start gnome-keyring unlocked with a password in CI. | src/lib.rs:64-88 |
+
+### objc2 family (macOS)
+
+| Need | Where | Answer | Source |
+|---|---|---|---|
+| Frontmost app | objc2-app-kit 0.3.2, features `NSWorkspace` and `NSRunningApplication` | `NSWorkspace::sharedWorkspace().frontmostApplication() -> Option<Retained<NSRunningApplication>>`; then `bundleIdentifier()`, `localizedName()`, `processIdentifier()` (pid, -1 if none). Features pull the needed objc2-foundation features. | objc2-app-kit-0.3.2/src/generated/NSWorkspace.rs:48-50, 295-298; src/generated/NSRunningApplication.rs:134-141, 159-161; Cargo.toml:1215-1221, 1984-1996 |
+| Accessibility trusted | objc2-application-services 0.3.2, feature `AXUIElement` (on by default) | `AXIsProcessTrusted() -> bool` (unsafe fn); `AXIsProcessTrustedWithOptions(Option<&CFDictionary>)` with `kAXTrustedCheckOptionPrompt` to show the system prompt. | objc2-application-services-0.3.2/src/generated/HIServices/AXUIElement.rs:42-66; mod.rs:118-126 |
+| AXUIElement calls | same crate and feature (`AXError` feature also needed for the value call) | `AXUIElement::new_system_wide()` (AXUIElementCreateSystemWide), `new_application(pid)`, `copy_attribute_value(&CFString, NonNull<*const CFType>) -> AXError`, `AXUIElementSetMessagingTimeout`. | AXUIElement.rs:318-325, 1316-1341; mod.rs:176-204 |
+| Attribute and role names | same crate | Not exported as constants. `AXAttributeConstants.rs` holds only the `AXMenuItemModifiers` bitflags and `AXRoleConstants.rs` holds nothing, because those names are C macros. Build the CFStrings ourselves: `"AXFocusedUIElement"`, `"AXRole"`, `"AXSubrole"`, `"AXValue"`, `"AXTitle"`, `"AXURL"`, `"AXSecureTextField"` (names are Apple's, not read from this source). | objc2-application-services-0.3.2/src/generated/HIServices/AXAttributeConstants.rs (one `pub` item); AXRoleConstants.rs (none) |
+| Idle seconds | objc2-core-graphics 0.3.2, features `CGEventSource` and `CGEventTypes` | `CGEventSource::seconds_since_last_event_type(CGEventSourceStateID::CombinedSessionState, CGEventType)`; there is no `kCGAnyInputEventType` constant, so pass `CGEventType(!0)` (the field is a public `u32`). Per-type values (`MouseMoved`, `KeyDown`...) also exist. | objc2-core-graphics-0.3.2/src/generated/CGEventSource.rs:134-146; CGEventTypes.rs:209-228, 598-601; Cargo.toml:121-122 |
+| Session lock | objc2-core-graphics 0.3.2, feature `CGSession` | `CGSessionCopyCurrentDictionary() -> Option<CFRetained<CFDictionary>>` exists; its keys (`kCGSessionOnConsoleKey`, `CGSSessionScreenIsLocked`) are not exported, so use string keys we write ourselves (names are Apple's, not read here). Notification name `kCGNotifyGUIConsoleSessionChanged` is exported. | objc2-core-graphics-0.3.2/src/generated/CGSession.rs:8-22; Cargo.toml:182 |
+| Secure event input | objc2-carbon 0.3.2 | Not covered. The crate is an empty shell: `src/generated/mod.rs` holds only the `#[link(name = "Carbon", kind = "framework")]` line and no symbols. `IsSecureEventInputEnabled` needs a raw `extern "C" { fn IsSecureEventInputEnabled() -> bool; }` linked to `Carbon` (or `HIToolbox`). Same for objc2-core-graphics: no match for `SecureEventInput` anywhere in these crates. | objc2-carbon-0.3.2/src/generated/mod.rs:1-21, src/lib.rs (18 lines); grep of objc2-core-graphics-0.3.2/src and objc2-app-kit-0.3.2/src |
+| Workspace rule | Raw `extern` and `unsafe` here sit in `brain-platform` only, per the repo's one-crate rule for platform code. | spec section 5 |
+
+### windows 0.101.0 and windows-sys 0.61.2
+
+Feature names are the same in `windows` 0.62.2 (checked: `GetForegroundWindow`, `GetFocusedElement`, `CurrentIsPassword`, `UIA_IsPasswordPropertyId`, `WTSRegisterSessionNotification` all present). `windows-core` 0.62.2 is already in Cargo.lock, so pinning `windows` 0.62 would share it; 0.101 adds a second copy.
+
+| Need | `windows` feature(s) and call | `windows-sys` 0.61 alone? | Source |
+|---|---|---|---|
+| Foreground window | `Win32_UI_WindowsAndMessaging` (+ `Win32_Foundation`): `GetForegroundWindow`, `GetWindowTextW`, `GetWindowThreadProcessId` | Yes, same feature names | windows-0.101.0/src/Windows/Win32/UI/WindowsAndMessaging/mod.rs:947-949, 1300, 1306; windows-sys-0.61.2/src/Windows/Win32/UI/WindowsAndMessaging/mod.rs:155, 225-226 |
+| Last input time | `Win32_UI_Input_KeyboardAndMouse`: `GetLastInputInfo(*mut LASTINPUTINFO)` (`cbSize`, `dwTime`); compare against `GetTickCount` (`Win32_System_SystemInformation`) | Yes | windows-0.101.0/src/Windows/Win32/UI/Input/KeyboardAndMouse/mod.rs:103, 588-593; windows-sys-0.61.2/src/Windows/Win32/UI/Input/KeyboardAndMouse/mod.rs:20 |
+| UI Automation, focused element | `Win32_UI_Accessibility` (+ `Win32_System_Com`): `CoInitializeEx`, `CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)`, `IUIAutomation::GetFocusedElement() -> IUIAutomationElement` | No. `windows-sys` has the `CUIAutomation` class id and the property id constants, but no `IUIAutomation` or `IUIAutomationElement` type or methods (no match in its Accessibility module); you would hand-write the vtables. Use `windows`. | windows-0.101.0/src/Windows/Win32/UI/Accessibility/mod.rs:921, 7304, 7344; System/Com/mod.rs:117, 338, 1747, 1835; windows-sys-0.61.2/src/Windows/Win32/UI/Accessibility/mod.rs:284 (only the GUID) |
+| IsPassword | Same feature: `IUIAutomationElement::CurrentIsPassword() -> BOOL` (no extra features), or `UIA_IsPasswordPropertyId` through `GetCurrentPropertyValue`, which also needs `Win32_Foundation`, `Win32_System_Com`, `Win32_System_Ole`, `Win32_System_Variant`. Prefer `CurrentIsPassword`. | No for the method; the constant is in windows-sys (`UIA_IsPasswordPropertyId` = 30019) | windows-0.101.0/src/Windows/Win32/UI/Accessibility/mod.rs:10571, 10414-10416, 22249; windows-sys-0.61.2/.../Accessibility/mod.rs:1365 |
+| Element name and process | `CurrentName() -> BSTR`, `CurrentProcessId()`, `CurrentControlType()` on `IUIAutomationElement` | No | windows-0.101.0/.../Accessibility/mod.rs:10481, 10487, 10499 |
+| Session lock notification | `Win32_System_RemoteDesktop`: `WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION)`; then in the window procedure `WM_WTSSESSION_CHANGE` (689, in `Win32_UI_WindowsAndMessaging`) with `wParam` `WTS_SESSION_LOCK` (7) or `WTS_SESSION_UNLOCK` (8). Needs a window on a message-pumping thread, like the tray's. Also `WTSUnRegisterSessionNotification` on exit. | Yes (`wtsapi32.dll`; constants in WindowsAndMessaging) | windows-0.101.0/src/Windows/Win32/System/RemoteDesktop/mod.rs:277-280, 10642-10643; UI/WindowsAndMessaging/mod.rs:7443, 7614-7620; windows-sys-0.61.2/src/Windows/Win32/System/RemoteDesktop/mod.rs:45; UI/WindowsAndMessaging/mod.rs:3866, 4025 |
+| Verdict | Everything but UI Automation is reachable with the repo's `windows-sys` 0.61 by adding the feature names above to `crates/brain-platform/Cargo.toml:24`. UI Automation needs the `windows` crate (COM). Part 2's `Windows.Graphics.Capture` and `Windows.Media.Ocr` are also `windows`-crate (WinRT) only, features `Graphics_Capture` and `Media_Ocr`. | | windows-0.101.0/Cargo.toml (feature table); windows-sys-0.61.2/Cargo.toml:184, 235, 259, 266, 277 |
+
+### SQLCipher through rusqlite
+
+| Question | Answer | Source |
+|---|---|---|
+| Workspace version | `rusqlite = { version = "0.41", features = ["bundled", "functions"] }`, locked at 0.41.1 with libsqlite3-sys 0.39.1. Newest on crates.io is 0.44.0 (not read; do not mix this contract's feature facts with it without re-reading). | `Cargo.toml:15`; `Cargo.lock` (rusqlite 0.41.1, libsqlite3-sys 0.39.1); rusqlite-0.41.1/Cargo.toml |
+| Feature chain | `bundled-sqlcipher-vendored-openssl` = `libsqlite3-sys/bundled-sqlcipher-vendored-openssl` + `bundled-sqlcipher`; `bundled-sqlcipher` = `libsqlite3-sys/bundled-sqlcipher` + `bundled`; `bundled` = `modern_sqlite`. So `bundled` is already implied and can be dropped from the list; keep `functions`. In libsqlite3-sys: `bundled-sqlcipher` = `bundled` + `sqlcipher-src`; the vendored one adds `openssl-sys/vendored`. | rusqlite-0.41.1/Cargo.toml:82-85, 90-97; libsqlite3-sys-0.39.1/Cargo.toml:43-54 |
+| What gets compiled | SQLCipher 4.19.0 (SQLite 3.53.4, libtomcrypt 1.18.2 inside `sqlcipher-src` 419.0.6) from the vendored source, with `SQLITE_HAS_CODEC`; crypto from OpenSSL built by `openssl-src` 300.6.1 (OpenSSL 3.6.3). With the vendored feature the system crypto and the macOS Security framework path are not used. | libsqlite3-sys-0.39.1/build.rs:141-143, 190-196, 254-257; sqlcipher-src-419.0.6+sqlcipher-4.19.0-sqlite-3.53.4-libtomcrypt-1.18.2/src/lib.rs:11-28 |
+| Non-vendored fallback | `bundled-sqlcipher` alone needs a system libcrypto (via `OPENSSL_DIR`, `OPENSSL_LIB_DIR`, `OPENSSL_INCLUDE_DIR`) and on macOS uses the Security framework; on Windows without the vendored feature it panics asking for `OPENSSL_DIR`. | libsqlite3-sys-0.39.1/build.rs:203-270; rusqlite-0.41.1/README.md:170-171 |
+| Build needs, all OSes | A C compiler, `make` and `perl` (OpenSSL's Configure is a perl script; override with `OPENSSL_SRC_PERL` or `PERL`). | openssl-src-300.6.1+3.6.3/src/lib.rs:62-76, 157-160, 637-640; openssl-sys-0.9.118/Cargo.toml:44 |
+| Build needs, Windows MSVC | `perl` on PATH (OpenSSL needs a full perl such as Strawberry Perl; a perl without the OpenSSL Configure modules fails), `nmake.exe` from the MSVC tools, and optionally `nasm` for the assembly routines: found on PATH it is used, else `no-asm`; `OPENSSL_RUST_USE_NASM=1` forces it, `0` forbids it. Skipping nasm costs speed only. | openssl-src-300.6.1+3.6.3/src/lib.rs:157-160, 285-290, 641-655; README.md:22-37 |
+| Build needs, Linux | `perl`, `make`, a C compiler. On Debian the `perl` package suffices; Fedora needs `perl-FindBin perl-IPC-Cmd` (its error text). | openssl-sys-0.9.118/build/main.rs:338 |
+| Runner images | Whether the hosted windows-2025 image has perl and nasm preinstalled is not in any source read here; check in the first CI run and, if absent, install Strawberry Perl. | not found in source |
+| Licence notice | Binary distribution must reproduce notices. SQLCipher (Zetetic, BSD 3-clause): keep the copyright line "Copyright (c) 2025, ZETETIC LLC", the three conditions and the disclaimer in documentation shipped with the binary; the name may not be used to endorse. libtomcrypt inside it is public domain (or WTFPL). SQLite itself is public domain. OpenSSL 3.x is Apache-2.0: ship the licence text and any NOTICE. `sqlcipher-src` declares `MIT AND BSD-3-Clause AND blessing AND WTFPL`; `openssl-src` `MIT/Apache-2.0` (the wrapper; the OpenSSL source it carries has `LICENSE.txt`, Apache-2.0). Put all texts in `THIRD_PARTY` style notice shipped in the package and the Brain.app. | sqlcipher-src-419.0.6+sqlcipher-4.19.0-sqlite-3.53.4-libtomcrypt-1.18.2/sqlcipher/LICENSE-sqlcipher:1-22, sqlcipher/LICENSE-libtomcrypt:1-8, Cargo.toml:43; openssl-src-300.6.1+3.6.3/openssl/LICENSE.txt:1-12, Cargo.toml:117; libsqlite3-sys-0.39.1/Cargo.toml:34 |
+| Key | The opener must set the key before anything else reads the file; wrong key reads fail at first query. Not read from source here (SQLCipher's `PRAGMA key`). | not found; looked at rusqlite-0.41.1/README.md and libsqlite3-sys-0.39.1/build.rs only |
+
+### zeroize
+
+| Question | Answer | Source |
+|---|---|---|
+| Version in Cargo.lock | 1.9.2 (with `zeroize_derive` 1.5.0). Only transitive today: no `crates/*/Cargo.toml` names it, so `brain-platform` adds `zeroize = "1"` (default `alloc` gives `Zeroizing<Vec<u8>>`). windows-native-keyring-store 1.1.0 already depends on `zeroize` 1. | `Cargo.lock:4311-4317`; windows-native-keyring-store-1.1.0/Cargo.toml:73-74 |
+
+### Findings the spec and plan should absorb
+
+1. tray-icon 0.28.0 builds with the `ksni` backend and no GTK: `default-features = false, features = ["ksni"]` drops `libgtk-3-dev` at build and `libayatana-appindicator` at run time, and GNOME's AppIndicator extension speaks the same StatusNotifierItem protocol. The spec's "brain-tray needs GTK 3 and libayatana-appindicator" holds only for the default backend. Taken: see the Library contract rulings.
+2. With the default backend, a missing appindicator library panics inside `tray-icon` on first use (libappindicator-sys 0.10.0 `lib.rs:42`), it is not an error; brain-tray should probe by trying `dlopen` of both names first, or catch the panic, to meet "no tray host: capture stays off and `brain status` says why".
+3. Neither tray backend reports a missing tray host. brain-tray needs its own check (D-Bus name owner of `org.kde.StatusNotifierWatcher`).
+4. global-hotkey returns `Ok` from `register` on a Linux session with no X display (its thread exits silently), so Wayland must be detected by brain.
+5. `IsSecureEventInputEnabled` is not in any objc2 crate: raw extern. AX attribute and role names are not exported either: write the CFStrings.
+6. apple-native-keyring-store 1.0.3 `protected` already calls the data protection keychain, so the plan's Library contract entry `security-framework` is reached through it; a direct `security-framework` dependency is not required for Task 3.
+7. UI Automation needs the `windows` crate beside `windows-sys`; `windows` 0.101.0 is newest but only `windows-core` 0.62.2 is in the lock.
+8. rusqlite: `bundled-sqlcipher-vendored-openssl` already implies `bundled`; replace it, keep `functions`.
+
+### Build packages per CI job
+
+Jobs that build the whole workspace with the `brain-tray` crate (its `gui` feature on) on Linux: the `test` job on `ubuntu-24.04` (`cargo clippy --workspace --all-targets`, `cargo nextest run --workspace`, `cargo test --doc --workspace`) and the release `build` job on `ubuntu-24.04` when it builds `brain-tray` in its own cargo run. Jobs that build only `brain` (`pkg`, release `build` for `brain`, `verify`, `upgrade`, `wasm`) need none of the GUI packages; they still need `perl` and `make` for the vendored OpenSSL (present on the stock images, not read here).
+
+Linux apt packages, for any Linux job that compiles the `gui` feature with the default tray backend:
+
+- `pkg-config`
+- `libgtk-3-dev` (pulls glib, gdk, gdk-pixbuf, pango, cairo and atk dev files that the `gtk` crate links against)
+- `perl`, `make`, `build-essential` (SQLCipher with vendored OpenSSL; normally already installed)
+
+Linux apt packages, only for a job that runs a test or the live check that starts the tray (run time, not build time):
+
+- `libayatana-appindicator3-1` (the default backend's dlopen target; without it the process panics)
+- `xvfb` (an X display for x11rb and global-hotkey)
+- `dbus-x11` or `dbus-user-session` (a session bus for atspi, zbus and the secret service)
+- `at-spi2-core` (the accessibility bus launcher atspi reaches through `org.a11y.Bus`)
+- `gnome-keyring` and `libsecret-1-0` (a Secret Service for the store key tests)
+- a StatusNotifierWatcher plus host for the tray: not found in any crate source; choose when writing the live check
+
+If the tray moves to `features = ["ksni"]`: drop `libgtk-3-dev` and `libayatana-appindicator3-1` from the lists above; keep the rest.
+
+Windows jobs: no apt; need `perl` on PATH for OpenSSL and `nmake` (from the MSVC tools); `nasm` optional. macOS jobs: the Xcode tools only (`make`, `perl`, `clang` are on the image).

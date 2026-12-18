@@ -93,7 +93,7 @@ All of it in `brain-platform`, one module per OS, behind the port's `Probe`.
 | Out of backups | `NSURLIsExcludedFromBackupKey` | said in the README | said in the README | same |
 
 - **The key on Windows and Linux** keeps the store from other users and from an offline copy, not from the person's own programs: DPAPI and Secret Service answer any program of the same user. On macOS only brain reads it. Said in `docs/limits.md`, pinned by a test that reads the key from a second program of the same user.
-- **No Secret Service, no tray host, no accessibility bus:** capture stays off and `brain status` says why. Stock GNOME has no tray host; with the AppIndicator extension (Ubuntu ships it) it has one. `brain-tray` needs GTK 3 and libayatana-appindicator on Linux; `brain` needs neither.
+- **No Secret Service, no tray host, no accessibility bus:** capture stays off and `brain status` says why. Stock GNOME has no tray host; with the AppIndicator extension (Ubuntu ships it) it has one, and `brain-tray` asks D-Bus for one itself, since the tray crate stays silent without it. On Linux `brain-tray` uses the tray crate's StatusNotifierItem backend over D-Bus, so it needs no GTK; `brain` needs no GUI library at all.
 - **Wayland** (question 4): capture stays off and `brain status` says so; the Wayland column is where a later slice starts.
 
 ### 5. The tray, the mark and the shortcut
