@@ -2,18 +2,22 @@
 //! does no input or output, opens no database and depends on no other part of brain. It has not
 //! been independently audited. `DESIGN.md` writes down every byte.
 
+mod changes;
 mod codec;
 mod keys;
 mod pad;
+mod payload;
 mod roster;
 mod seal;
 
+pub use changes::{Act, CHANGES, Change, Changes, MOST_CHANGES, SignedChanges};
 pub use codec::{Canonical, Reader, Writer};
 pub use keys::{
     DeviceSeed, EpochKey, IdentityKey, IdentityPublic, IdentitySignature, WrapPublic, WrapSecret,
     verify_identity,
 };
 pub use pad::{pad, padded_len, unpad};
+pub use payload::{Clear, OP, Payload, Position, Sealed, SignedOp};
 pub use roster::{ActorKind, Device, FolderOp, Held, Member, Op, Proposable, Role, TeamOp};
 pub use seal::{
     BackCtx, FileCtx, WrapCtx, WrapKind, open_back_link, open_file, open_payload, seal_back_link,
