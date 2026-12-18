@@ -154,6 +154,19 @@ All five must hold in Task 13 for the demo to pass.
 4. Idle, sync uses near no CPU and adds no timer of its own; a CI test with an injected clock and a wake counter fails the build if it does. The daemon keeps its one second wake, and nothing in sync makes it answer more slowly than that.
 5. No window after setup unless asked for, conflict copies only when two computers changed the same version, status in `brain status`, cryptography off the daemon's loop.
 
+## Requirement: one door to the notes
+
+Set by the maintainer on 19 December: an organisation's default becomes cloud sync with end-to-end encryption, and in that default a session reaches notes only through the `brain` binary, never the files.
+
+**This plan does not meet it yet.** Encryption hides the notes from the relay and does nothing on the person's own computer: a synced folder holds ordinary Markdown files (Task 8), and any session running as that person can read and write them. What the plan gives towards it: sync itself reads and writes only through `brain`, what arrives from a teammate reaches a search inside the note fence, and an agent's write made through `brain` is labelled (Task 11). None of that stops a direct file read or write.
+
+**What meeting it takes, none of it in the tasks or dates below:**
+1. A `brain` tool or command for every read and write a session does by hand today.
+2. A hook in each harness that refuses a direct read or write under a synced folder and names the `brain` call to use. The write half is being built outside this plan; reads need the same.
+3. The words used for it. A hook stops a session that goes through the harness's file tools. It does not stop a shell command, another harness or other software running as the person, so nothing may say the files cannot be reached. A boundary that holds against those means notes encrypted on disk or owned by another system user, which changes how the person opens their own notes, and is not designed here.
+
+`VISION.md` principle 5 is local first. This requirement keeps a full copy on each computer, but a default that syncs, and notes a person's own tools are steered away from, are for the maintainer to reconcile with it. `VISION.md` is not edited.
+
 ## Handoffs
 
 - Maintainer: the staging deploy in Task 6 is agreed (18 December). It still needs a route, an R2 bucket and a ticket signing key held outside the repository.
@@ -213,6 +226,8 @@ Also decided: the relay checks no owner signature on access writes; the publishe
 Open:
 
 15. Revoking a stolen owner computer. With two or more owners, another owner removes it at once with the kit, which holds against a thief using brain itself (Tasks 3, 14 and 16). A thief running altered software can do more: write log keys nobody else can open, or write an access list that leaves everyone else and the recovery key out, and then nothing revokes it. With one owner, the stolen computer also vetoes recovery. Recommended: the cure is a new team (create, invite, join, share from surviving copies), whose keys and logs the stolen computer is not in; it is written down and tested in Task 16, about 2 hours, with no date moved. The other way, revoking in place, needs one pinned recovery key per log, a recovery that removes every other Admin in one step, a veto signed by the kit, a kit-signed rekey that voids only the stolen computer's entries, a sweep of folder members not in the team, and room in each log kept for that rekey: about 24 hours, a weak estimate, after the demo, with 30 December at risk. Neither blocks Tasks 2 or 2b; the second would add an interface change later.
+
+16. One door to the notes (see the Requirement section). Is a refusal by the harness enough, or must the files be out of a session's reach on the computer itself? Recommended: the refusal first, said as exactly that; the harder boundary as its own design.
 
 ## Estimates and order
 
