@@ -2,8 +2,12 @@
 //! what carries a request. A thread holds each as a trait object, so each stays one and keeps its
 //! signatures. What a fake of each does is tested where the fakes are written (`testing`).
 
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, TryRecvError};
+use std::thread;
 use std::time::Duration;
 
+use brain_sync::testing::FakePushes;
 use brain_sync::{Offline, Pushes, Transport, Waiter, Woken};
 use brain_wire::{Prove, Request, Response, ServerMsg};
 
@@ -19,6 +23,47 @@ fn a_waiter_is_shared_between_a_thread_that_waits_and_one_that_wakes() {
 fn a_socket_is_proven_to_and_then_read_through_a_trait_object() {
     let _ = |pushes: &dyn Pushes, proof: Prove| -> Result<(), Offline> { pushes.prove(proof) };
     let _ = |pushes: &dyn Pushes| -> Result<ServerMsg, Offline> { pushes.next() };
+}
+
+#[test]
+fn a_socket_can_be_closed_from_a_thread_that_does_not_hold_it_in_next() {
+    fn shared<T: ?Sized + Send + Sync>() {}
+    shared::<dyn Pushes>();
+    let _ = |pushes: &dyn Pushes| pushes.close();
+}
+
+#[test]
+fn a_close_ends_a_next_that_is_blocked() {
+    let pushes = FakePushes::default();
+    let (ended, ends) = mpsc::channel();
+    let socket = &pushes;
+    thread::scope(|scope| {
+        scope.spawn(move || ended.send(socket.next().map(|_| ())).unwrap());
+        while pushes.blocked.load(Ordering::SeqCst) == 0 {
+            assert_eq!(
+                ends.try_recv(),
+                Err(TryRecvError::Empty),
+                "next ended unblocked"
+            );
+            thread::yield_now();
+        }
+        pushes.close();
+        let end = ends.recv_timeout(Duration::from_secs(10));
+        // A close that did not wake the thread must fail here, not leave the scope waiting on it.
+        pushes.push(Err(Offline));
+        assert_eq!(end, Ok(Err(Offline)));
+    });
+}
+
+#[test]
+fn a_next_after_a_close_is_offline_whatever_is_queued() {
+    let pushes = FakePushes::default();
+    pushes.push(Ok(ServerMsg::Challenge([7; 32])));
+    assert!(matches!(pushes.next(), Ok(ServerMsg::Challenge(_))));
+    pushes.push(Ok(ServerMsg::Challenge([8; 32])));
+    pushes.close();
+    assert_eq!(pushes.next().map(|_| ()), Err(Offline));
+    assert_eq!(pushes.next().map(|_| ()), Err(Offline));
 }
 
 #[test]
