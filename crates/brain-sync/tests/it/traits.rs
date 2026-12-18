@@ -22,6 +22,13 @@ fn a_socket_is_proven_to_and_then_read_through_a_trait_object() {
 }
 
 #[test]
+fn a_socket_can_be_closed_from_a_thread_that_does_not_hold_it_in_next() {
+    fn shared<T: ?Sized + Send + Sync>() {}
+    shared::<dyn Pushes>();
+    let _ = |pushes: &dyn Pushes| pushes.close();
+}
+
+#[test]
 fn a_transport_that_cannot_reach_the_relay_says_offline() {
     let _ = |transport: &dyn Transport, req: Request| -> Result<Response, Offline> {
         transport.send(req)
