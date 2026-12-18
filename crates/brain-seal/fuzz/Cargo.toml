@@ -36,3 +36,10 @@ path = "fuzz_targets/unpad.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "unwrap"
+path = "fuzz_targets/unwrap.rs"
+test = false
+doc = false
+bench = false

@@ -1,6 +1,7 @@
 use brain_seal::testing;
 use brain_seal::{
-    DeviceSeed, EpochKey, Error, IdentityKey, IdentityPublic, IdentitySignature, verify_identity,
+    DeviceSeed, EpochKey, Error, IdentityKey, IdentityPublic, IdentitySignature, WrapSecret,
+    verify_identity,
 };
 use ed25519_dalek::SigningKey;
 use sha2::{Digest, Sha256};
@@ -61,6 +62,7 @@ fn two_organisations_share_no_public_key() {
     let (one, two) = (a.identity(org()).public(), b.identity([9; 16]).public());
     assert_ne!(one.ed25519, two.ed25519);
     assert_ne!(one.ml_dsa, two.ml_dsa);
+    assert_ne!(a.wrap_key(org()).1, b.wrap_key([9; 16]).1);
     let (access_one, access_two) = (a.access(org()), b.access([9; 16]));
     assert_ne!(access_one.verifying_key(), access_two.verifying_key());
     // The relay sees the access key, so it must not be the identity key.
@@ -229,6 +231,7 @@ fn keys_zero_on_drop() {
     fn zeroed<T: ZeroizeOnDrop>() {}
     zeroed::<EpochKey>();
     zeroed::<DeviceSeed>();
+    zeroed::<WrapSecret>();
     zeroed::<IdentityKey>();
     zeroed::<SigningKey>();
 }
@@ -242,8 +245,15 @@ fn secrets_do_not_print() {
         format!("{seed:?}"),
         format!("{:?}", seed.identity(org())),
         format!("{epoch:?}"),
+        format!("{:?}", seed.wrap_key(org()).0),
     ];
-    assert_eq!(shown, ["DeviceSeed(..)", "IdentityKey(..)", "EpochKey(..)"]);
+    let hidden = [
+        "DeviceSeed(..)",
+        "IdentityKey(..)",
+        "EpochKey(..)",
+        "WrapSecret(..)",
+    ];
+    assert_eq!(shown, hidden);
     for text in &shown {
         assert!(!text.contains(&hex(&bytes)) && !text.contains(&format!("{bytes:?}")));
     }

@@ -17,6 +17,7 @@ chacha20poly1305 = { version = "0.11", default-features = false, features = ["al
 ed25519-dalek.workspace = true
 getrandom = { version = "0.4", features = ["sys_rng"] }
 hkdf = "0.13"
+hpke = { version = "0.15.3", default-features = false, features = ["alloc", "chacha", "getrandom", "mlkem", "x25519"] }
 ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
 sha2.workspace = true
 subtle = "2"

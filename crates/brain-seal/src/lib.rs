@@ -7,12 +7,13 @@ mod pad;
 mod seal;
 
 pub use keys::{
-    DeviceSeed, EpochKey, IdentityKey, IdentityPublic, IdentitySignature, verify_identity,
+    DeviceSeed, EpochKey, IdentityKey, IdentityPublic, IdentitySignature, WrapPublic, WrapSecret,
+    verify_identity,
 };
 pub use pad::{pad, padded_len, unpad};
 pub use seal::{
-    BackCtx, FileCtx, open_back_link, open_file, open_payload, seal_back_link, seal_file,
-    seal_payload,
+    BackCtx, FileCtx, WrapCtx, WrapKind, open_back_link, open_file, open_payload, seal_back_link,
+    seal_file, seal_payload, unwrap, wrap,
 };
 
 /// An organisation, a log or a file: 16 random bytes.
@@ -33,6 +34,8 @@ pub enum Error {
     Open,
     #[error("not signed by this key")]
     Signature,
+    #[error("the key encapsulation was refused")]
+    Decapsulation,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -40,7 +43,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Seals with the random bytes chosen by the caller, so a vector can be driven.
 #[cfg(feature = "testing")]
 pub mod testing {
-    pub use crate::keys::verify_ml_dsa;
+    pub use crate::keys::{verify_ml_dsa, wrap_pair};
+    pub use crate::seal::open_hpke;
     pub use crate::seal::{
         aead_seal, seal_back_link_with as seal_back_link, seal_file_with as seal_file,
         seal_payload_with as seal_payload,
