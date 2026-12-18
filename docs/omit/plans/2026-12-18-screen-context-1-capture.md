@@ -279,7 +279,7 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 
 **Interfaces:**
 - `Frontmost { bundle_id: String, name: String, pid: i32 }` (the port's).
-- `Probe` (the port's minus `window_text` and `ocr_window`, plus `password_focused(&mut self, &Frontmost) -> bool` and `window_id(&mut self, &Frontmost) -> Option<u64>`). T6a owns the trait; T7a, T8, T9 implement it and add no method.
+- `Probe` (the port's minus `window_text` and `ocr_window`, plus `password_focused(&mut self, &Frontmost) -> bool` and `window_id(&mut self, &Frontmost) -> Option<u64>`). T6a owns the trait; T7a, T8, T9, T9x, T9w implement it and add no method.
 - `Context { on: bool, paused_until: Option<i64>, tray_held: bool, other_capturer: bool }`, read by the job before any probe call: `on` and pauses from the store, `tray_held` from `Lock::is_held(files::TRAY_LOCK)`, `other_capturer` from `brain_platform::screen::other_capturer() -> bool` (false on every OS until T7b; a free function, not a `Probe` method).
 - `Rules::load(store: &Store, directory: &brain_hours::Directory) -> Result<Rules, Unreadable>`; `Unreadable { what: &'static str }` names the source (`never`, `catalogue`, `directory`).
 - `fn read(probe: &mut dyn Probe, ctx: &Context, rules: &Rules) -> Result<Window, Gated>` reads and gates in stages, stopping at the first gate, as the port's `read` does:
