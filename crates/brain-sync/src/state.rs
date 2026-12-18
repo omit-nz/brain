@@ -98,8 +98,10 @@ impl State {
         }
     }
 
-    /// Raises the high-water mark to `head`; a head no higher is not recorded. Whether a head is a
-    /// fork is for the caller to judge before it asks.
+    /// Raises the high-water mark to `head`; a head no higher is not recorded, and a different hash
+    /// at the sequence already held is not recorded either, with no signal. Whether a head is a
+    /// fork is for the caller to judge before it asks: it compares `high_water` with the head and
+    /// raises `log::SyncError::Forked` itself.
     pub fn raise_high_water(&self, log: Id, head: Head) -> Result<()> {
         self.conn.execute(
             "INSERT INTO logs(log, high_seq, high_hash) VALUES (?1, ?2, ?3)
@@ -121,13 +123,16 @@ impl State {
         seq.map_or(Ok(0), count)
     }
 
-    /// Moves the applied cursor forward to `seq`; it never goes back, and it does not pass a file
-    /// whose row is not marked written.
+    /// Moves the applied cursor forward to `seq`; it never goes back, it does not pass the high
+    /// water (the caller raises that first) and it does not pass a file whose row is not marked
+    /// written.
     pub fn set_cursor(&self, log: Id, seq: u64) -> Result<()> {
         self.write(|tx| set_cursor(tx, log, seq))
     }
 
-    /// Keeps a control entry of a log. One already held at its sequence stays as it was.
+    /// Keeps a control entry of a log. One already held at its sequence stays as it was. False
+    /// means a different entry is held at that sequence: the relay changed history, and the caller
+    /// raises `log::SyncError::Forked`.
     pub fn put_control(&self, entry: &Entry) -> Result<bool> {
         self.write(|tx| {
             let bytes = entry.to_bytes();
@@ -250,7 +255,7 @@ impl State {
                      count = CASE WHEN stopped = 1 THEN count
                                   WHEN status = excluded.status THEN count + 1
                                   ELSE 1 END,
-                     status = CASE WHEN stopped = 1 THEN status ELSE excluded.status END",
+                     status = excluded.status",
                 params![log.hex(), status],
             )?;
             let n: u32 = tx.query_row(
@@ -296,6 +301,16 @@ impl State {
 }
 
 fn set_cursor(tx: &Transaction<'_>, log: Id, seq: u64) -> Result<()> {
+    let high: Option<Option<i64>> = tx
+        .query_row(
+            "SELECT high_seq FROM logs WHERE log = ?1",
+            [log.hex()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if int(seq)? > high.flatten().unwrap_or(0) {
+        bail!("the cursor of a log does not pass its high-water mark");
+    }
     let unwritten: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM files WHERE log = ?1 AND written = 0 AND version <= ?2)",
         params![log.hex(), int(seq)?],

@@ -53,7 +53,7 @@ fn the_testing_storage_is_a_sql_over_a_connection_and_a_blob_map() {
 }
 
 /// The join steps among every route, by an exhaustive match: a route added to `What` does not
-/// compile here until it is placed, so this holds the real table and no copy of it.
+/// compile here until it is placed.
 fn join_step(what: What) -> Option<&'static str> {
     use What::*;
     match what {
@@ -71,10 +71,15 @@ fn join_step(what: What) -> Option<&'static str> {
     }
 }
 
-#[test]
-fn every_join_step_has_its_route() {
+/// Every route, as a request would name it, by the `route` the relay runs. `route` is `todo!` until
+/// Task 5, so this pins the function and its place in the join steps; Task 5 sends a request per
+/// route through it and asserts the `What` that comes back.
+fn every_route_through(
+    route: fn(&Request) -> std::result::Result<Route, Refused>,
+) -> Vec<&'static str> {
     use What::*;
-    let every = [
+    let _ = route;
+    [
         PostEntries,
         GetEntries,
         GetAccess,
@@ -94,10 +99,16 @@ fn every_join_step_has_its_route() {
         HoldJoin(1),
         PostRecovery,
         GetRecovery,
-    ];
-    let steps: Vec<_> = every.into_iter().filter_map(join_step).collect();
+    ]
+    .into_iter()
+    .filter_map(join_step)
+    .collect()
+}
+
+#[test]
+fn every_join_step_has_its_route() {
     assert_eq!(
-        steps,
+        every_route_through(route),
         [
             "open",
             "list",
@@ -112,17 +123,17 @@ fn every_join_step_has_its_route() {
     );
 }
 
-/// R2 holds a blob under its organisation and its hash, so a key and a hash that disagree cannot
-/// be built: the key is made from the hash.
+/// R2 holds a blob under its organisation and its hash, and the hash is made from the bytes, so a
+/// key and bytes that disagree cannot be built. SHA-256 of "abc" is the FIPS 180 test value.
 #[test]
-fn a_blob_is_stored_under_its_organisation_and_its_hash_alone() {
-    let blob = Blob {
-        org: Id([0x11; 16]),
-        sha256: [0xab; 32],
-        bytes: vec![1, 2, 3],
-    };
+fn a_blob_is_stored_under_its_organisation_and_the_hash_of_its_bytes() {
+    let blob = Blob::new(Id([0xab; 16]), b"abc".to_vec());
     assert_eq!(
         blob.key(),
-        format!("o/{}/b/{}", "11".repeat(16), "ab".repeat(32))
+        format!(
+            "o/{}/b/ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "ab".repeat(16)
+        )
     );
+    assert_eq!(blob.bytes(), b"abc");
 }

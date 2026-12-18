@@ -6,12 +6,14 @@ fn the_script_does_not_depend_on_the_text() {
         title: "one",
         text: "first text",
         yes: "Share",
-    });
+    })
+    .unwrap();
     let b = osascript_args(&Ask::Confirm {
         title: "two\" & do shell script \"x",
         text: "second",
         yes: "Go",
-    });
+    })
+    .unwrap();
     assert_eq!(a[0], "-e");
     assert_eq!(a[1], b[1], "nothing a caller passes reaches the script");
     assert_eq!(a[a.len() - 3..], ["one", "first text", "Share"]);
@@ -88,6 +90,24 @@ fn a_window_of_words_is_refused_not_given_a_file() {
         let err = osascript_command(window).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
     }
+}
+
+/// The file builder has no script for a window of words, and says so rather than panicking, so no
+/// caller can reach a panic through it.
+#[test]
+fn the_file_builder_has_no_args_for_a_window_of_words() {
+    let show = Ask::Show {
+        title: "Your kit",
+        text: "WORDS TO COPY DOWN",
+        done: "Done",
+    };
+    let take = Ask::Type {
+        title: "Your code",
+        text: "type it",
+        ok: "Continue",
+    };
+    assert_eq!(osascript_args(&show), None);
+    assert_eq!(osascript_args(&take), None);
 }
 
 /// A stand-in program is given the window's words as arguments, so a window of words is refused

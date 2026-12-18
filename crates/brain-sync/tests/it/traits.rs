@@ -35,3 +35,10 @@ fn a_transport_that_cannot_reach_the_relay_says_offline() {
     };
     assert_eq!(Offline.to_string(), "the relay could not be reached");
 }
+
+/// The roster that enforces the cap of computers is brain-seal's and the relay seam's constant is
+/// brain-wire's, and neither imports the other, so brain-sync, which sees both, holds them equal.
+#[test]
+fn the_cap_of_computers_is_the_same_number_to_the_roster_and_the_wire() {
+    assert_eq!(brain_seal::MOST_DEVICES, brain_wire::MOST_DEVICES);
+}

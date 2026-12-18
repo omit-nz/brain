@@ -24,7 +24,7 @@ pub struct MemoryBlobs {
 }
 
 impl MemoryBlobs {
-    /// Puts a blob, refusing bytes whose SHA-256 is not the one the blob names.
+    /// Puts a blob under its key.
     pub fn put(&mut self, blob: &Blob) -> Result<()> {
         let _ = blob;
         todo!("Task 5")
