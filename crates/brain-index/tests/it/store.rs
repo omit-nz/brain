@@ -3002,6 +3002,10 @@ fn withheld_note_scrubs_confirmed_words_from_copies_v_backups_unreadable_and_leg
     for rel in [&unreadable_3, &corrupt] {
         assert_eq!(fs::read(at(rel)).unwrap(), spoiled, "{rel} changed");
     }
+    let held_left: i64 = held
+        .query_row("SELECT count(*) FROM confirmed_words", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held_left, 1, "the file another holds open was replaced");
     drop((held, idle));
 
     #[cfg(unix)]

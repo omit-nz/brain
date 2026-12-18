@@ -2885,64 +2885,116 @@ fn a_forget_takes_what_it_can_find_in_a_file_no_rebuild_mends() {
     }
 }
 
-/// A rebuild another holds back says nothing of the file, so the forget fails.
+/// Without an index a rebuild reads no row, so the delete is what meets the damage.
 #[test]
-fn a_forget_fails_when_a_rebuild_is_held() {
+fn a_forget_says_a_set_aside_file_its_delete_cannot_read() {
     let f = Fixture::new();
-    let kept = kept_word(&f);
-    let beside = with_end(&kept, &format!(".tmp.scrub.{}", std::process::id()));
-    // The first arrival is the kept file's own open.
-    let (_dir, _gate, held) = at_gate("BRAIN_TEST_OPEN_EXISTING_GATE", 1, move || {
-        let c = Connection::open(beside).unwrap();
-        c.execute_batch("BEGIN IMMEDIATE").unwrap();
-        c
-    });
-
-    let done = forget_one(&f);
-
-    drop(held.join().unwrap());
-    assert!(done.is_err(), "{done:?}");
-}
-
-/// A log left beside the kept file would be read over the file that takes its place, and bring
-/// back what was forgotten.
-#[test]
-fn a_forget_leaves_no_log_over_the_file_it_replaces() {
-    let f = Fixture::new();
-    let kept = kept_word(&f);
-    assert!(fs::metadata(with_end(&kept, "-wal")).unwrap().len() > 0);
+    let aside = data_file(&f, &format!("{}.unreadable-1700000000", files::BRAIN));
+    Connection::open(&aside)
+        .unwrap()
+        .execute_batch(&format!(
+            "PRAGMA page_size = 4096;
+             CREATE TABLE confirmed_words(note TEXT, words TEXT);
+             INSERT INTO confirmed_words VALUES ('{ONE}', 'the quokka words');"
+        ))
+        .unwrap();
+    // The second page is the table's only one.
+    let mut spoiled = fs::read(&aside).unwrap();
+    assert_eq!(spoiled.len(), 8192);
+    spoiled[4096..].fill(0xAB);
+    fs::write(&aside, &spoiled).unwrap();
 
     let done = forget_one(&f).unwrap();
 
-    assert_eq!(done.changed, 1);
-    assert!(!with_end(&kept, "-wal").exists());
-    let after = Connection::open(&kept).unwrap();
-    let left: i64 = one(&after, "SELECT count(*) FROM confirmed_words", []);
-    assert_eq!(left, 0);
+    assert_eq!((done.changed, done.skipped_unreadable), (0, 1));
+    assert_eq!(fs::read(&aside).unwrap(), spoiled);
 }
 
-/// Another look at the temporary keeps its log from going at the close; a file later put under
-/// that name would be read through it. Windows removes no file another holds open.
-#[cfg(unix)]
+/// Put in another's place, a file held open could not be replaced on Windows, and elsewhere
+/// its holder would read and write on in a file that is gone.
 #[test]
-fn a_forget_leaves_no_log_of_its_temporary() {
-    let f = Fixture::new();
-    let kept = kept_word(&f);
-    let beside = with_end(&kept, &format!(".tmp.scrub.{}", std::process::id()));
-    let looked = beside.clone();
-    // The first arrival is the kept file's own open.
-    let (_dir, _gate, held) = at_gate("BRAIN_TEST_OPEN_EXISTING_GATE", 1, move || {
-        let c = Connection::open(looked).unwrap();
-        let words: i64 = one(&c, "SELECT count(*) FROM confirmed_words", []);
-        assert_eq!(words, 1);
-        c
-    });
+fn a_forget_changes_a_file_another_holds_open() {
+    for damaged in [kept_word, set_aside_word] {
+        let f = Fixture::new();
+        let path = damaged(&f);
+        out_of_step(&path, "confirmed_words", "confirmed_words_by_note");
+        let holder = Connection::open(&path).unwrap();
+        let words = "SELECT count(*) FROM confirmed_words NOT INDEXED";
+        assert_eq!(one::<i64>(&holder, words, []), 1);
 
-    let done = forget_one(&f).unwrap();
+        let done = forget_one(&f).unwrap();
 
-    let _held = held.join().unwrap();
-    assert_eq!(done.changed, 1);
-    assert!(!with_end(&beside, "-wal").exists());
+        assert_eq!((done.changed, done.skipped_unreadable), (1, 0));
+        assert_eq!(one::<i64>(&holder, words, []), 0, "{}", path.display());
+        let log = with_end(&path, "-wal");
+        assert_eq!(fs::metadata(log).unwrap().len(), 0, "{}", path.display());
+    }
+}
+
+/// A file another is writing cannot be judged: the forget fails, and names it for the person.
+#[test]
+fn a_forget_fails_on_a_file_another_is_writing() {
+    for damaged in [kept_word, set_aside_word] {
+        let f = Fixture::new();
+        let path = damaged(&f);
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch("DROP TABLE confirmed_words; BEGIN IMMEDIATE")
+            .unwrap();
+
+        let done = forget_one(&f);
+
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let warnings = brain_index::scrub::warnings(&done);
+        assert!(
+            warnings.len() == 1 && warnings[0].contains(&name),
+            "{done:?}"
+        );
+        assert!(done.is_err(), "{done:?}");
+    }
+}
+
+/// Two forgets may run at once: one that finds the file being written waits its turn.
+#[test]
+fn a_forget_waits_for_a_file_another_is_writing_briefly() {
+    for damaged in [kept_word, set_aside_word] {
+        let f = Fixture::new();
+        let path = damaged(&f);
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let held = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            writer.execute_batch("COMMIT").unwrap();
+        });
+
+        let done = forget_one(&f);
+
+        held.join().unwrap();
+        assert_eq!(done.unwrap().changed, 1, "{}", path.display());
+        assert_eq!(words_left(&path), 0, "{}", path.display());
+    }
+}
+
+/// A file with nothing to take out is not rebuilt: it and its log stay as they were found.
+#[test]
+fn a_forget_leaves_a_file_with_nothing_to_take_as_it_was() {
+    for damaged in [kept_word, set_aside_word] {
+        let f = Fixture::new();
+        let path = damaged(&f);
+        let log = with_end(&path, "-wal");
+        let found = (fs::read(&path).unwrap(), fs::read(&log).unwrap());
+        assert!(!found.1.is_empty());
+        let other = uuid::Uuid::now_v7();
+
+        let done = brain_index::scrub::confirmed_words(f.data.path(), &[other]).unwrap();
+
+        assert_eq!(done, brain_index::scrub::ScrubOutcome::default());
+        assert!(
+            (fs::read(&path).unwrap(), fs::read(&log).unwrap()) == found,
+            "{}",
+            path.display()
+        );
+    }
 }
 
 /// One gone between the look for targets and its open holds nothing to tell of.
@@ -2958,20 +3010,6 @@ fn a_forget_says_nothing_of_a_kept_file_gone_before_its_open() {
 
     held.join().unwrap();
     assert_eq!(done, brain_index::scrub::ScrubOutcome::default());
-}
-
-/// Two forgets may run at once, each in a temporary of its own.
-#[test]
-fn a_forget_leaves_another_processs_temporary_alone() {
-    let f = Fixture::new();
-    let kept = kept_word(&f);
-    let theirs = with_end(&kept, ".tmp.scrub");
-    fs::write(&theirs, "another's").unwrap();
-
-    let done = forget_one(&f).unwrap();
-
-    assert_eq!(done.changed, 1);
-    assert_eq!(fs::read(&theirs).unwrap(), b"another's");
 }
 
 /// A `store.db` with an index out of step, which its first rebuild is made to leave faulted.

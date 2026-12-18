@@ -358,6 +358,23 @@ fn a_copy_is_counted_with_what_a_removal_takes_out_of_it() {
     assert_ne!(kept(&copy, "directory_version"), before);
 }
 
+/// The store a start set aside is changed in one transaction of the scrub's own, which what
+/// hours keep together has to fit inside.
+#[test]
+fn a_removal_reaches_a_store_that_was_set_aside() {
+    let dir = seeded();
+    assert!(store::copy_today(dir.path(), day(0)).unwrap());
+    let aside = dir.path().join(format!("{}.unreadable-1", files::BRAIN));
+    fs::copy(copies(dir.path()).pop().unwrap(), &aside).unwrap();
+
+    Hours::open(dir.path())
+        .unwrap()
+        .client_remove("acme")
+        .unwrap();
+
+    assert_eq!(names(&aside), ["Kept Co"]);
+}
+
 /// A copy made while hours were on never turns them back on without the person's yes.
 #[test]
 fn hours_off_stays_off_in_brain_copies() {

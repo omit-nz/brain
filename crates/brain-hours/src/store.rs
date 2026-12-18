@@ -223,9 +223,11 @@ impl Hours {
             if !db::has_table(conn, table)? {
                 return Ok(0);
             }
-            let change = conn.unchecked_transaction()?;
-            let changed = work(&change)?;
-            change.commit()?;
+            // A savepoint, since the scrub may hold a transaction around it. One left open is
+            // undone when the scrub closes the file.
+            conn.execute_batch("SAVEPOINT together")?;
+            let changed = work(conn)?;
+            conn.execute_batch("RELEASE together")?;
             Ok(changed)
         });
         Ok(scrub::tell(done, &self.conn, "main")?.changed)

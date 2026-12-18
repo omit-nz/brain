@@ -385,16 +385,11 @@ pub fn open_memory() -> anyhow::Result<Connection> {
 }
 
 /// Puts the database `conn` built at `built` in place of `to`: everything written moves into the
-/// file, and the connection closes.
+/// file, the connection closes, and a `-wal` or `-shm` left beside either name goes first, since a
+/// stale log beside a renamed-in database would be read as its own.
 pub fn seal(conn: Connection, built: &Path, to: &Path) -> anyhow::Result<()> {
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
     conn.close().map_err(|(_, e)| e)?;
-    put_in_place(built, to)
-}
-
-/// Puts the closed database at `built` in place of `to`. A `-wal` or `-shm` left beside either
-/// name goes first, since a stale log beside a renamed-in database would be read as its own.
-pub(crate) fn put_in_place(built: &Path, to: &Path) -> anyhow::Result<()> {
     remove_logs(to)?;
     remove_logs(built)?;
     replace_file(built, to).with_context(|| format!("putting {} in place", to.display()))
