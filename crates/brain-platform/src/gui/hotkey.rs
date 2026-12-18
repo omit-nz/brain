@@ -1,13 +1,15 @@
 //! The one shortcut that works from any app, to mark this moment.
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
-use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use global_hotkey::{Error, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shortcut {
     Held,
-    /// Another app holds the key, or the system would not give it.
-    Refused,
+    /// Another app holds the key.
+    Taken,
+    /// The system would not give it for any other reason.
+    Failed,
     /// This session cannot deliver it, so it was not asked for.
     Skipped,
 }
@@ -35,11 +37,19 @@ pub fn x11_session(var: impl Fn(&str) -> Option<String>) -> bool {
 }
 
 /// Asks `register` for the key, unless a press could never be `heard`.
-pub fn claim(heard: bool, register: impl FnOnce(HotKey) -> bool) -> Shortcut {
-    match heard.then(|| register(key())) {
-        Some(true) => Shortcut::Held,
-        Some(false) => Shortcut::Refused,
-        None => Shortcut::Skipped,
+pub fn claim(heard: bool, register: impl FnOnce(HotKey) -> Shortcut) -> Shortcut {
+    if heard {
+        register(key())
+    } else {
+        Shortcut::Skipped
+    }
+}
+
+/// What the system's no to the key means.
+pub fn refusal(error: &Error) -> Shortcut {
+    match error {
+        Error::AlreadyRegistered(_) => Shortcut::Taken,
+        _ => Shortcut::Failed,
     }
 }
 
@@ -48,17 +58,26 @@ pub fn claim(heard: bool, register: impl FnOnce(HotKey) -> bool) -> Shortcut {
 pub(super) fn grab() -> (Shortcut, Option<GlobalHotKeyManager>) {
     let heard = !cfg!(target_os = "linux") || x11_session(|name| std::env::var(name).ok());
     let mut manager = None;
-    let shortcut = claim(heard, |key| {
-        GlobalHotKeyManager::new().is_ok_and(|made| manager.insert(made).register(key).is_ok())
+    let shortcut = claim(heard, |key| match GlobalHotKeyManager::new() {
+        Ok(made) => match manager.insert(made).register(key) {
+            Ok(()) => Shortcut::Held,
+            Err(e) => refusal(&e),
+        },
+        Err(_) => Shortcut::Failed,
     });
     (shortcut, manager)
+}
+
+/// A release arrives too, and is no press.
+pub fn counts(state: HotKeyState) -> bool {
+    state == HotKeyState::Pressed
 }
 
 /// Whether the key went down since this was last asked.
 pub(super) fn pressed() -> bool {
     GlobalHotKeyEvent::receiver()
         .try_iter()
-        .filter(|event| event.state() == HotKeyState::Pressed)
+        .filter(|event| counts(event.state()))
         .count()
         > 0
 }

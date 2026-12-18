@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use brain_platform::gui::{App, Entry, Face, Shortcut, Step, claim, x11_session};
-use brain_tray::{Controller, LIMIT, Tray};
+use brain_tray::{Controller, FLASH, LIMIT, Tray};
 
 use super::{Stub, lines, stub};
 
@@ -10,7 +10,7 @@ fn the_shortcut_registers() {
     let mut asked = None;
     let got = claim(true, |key| {
         asked = Some(key.into_string());
-        true
+        Shortcut::Held
     });
     assert_eq!(got, Shortcut::Held);
     let want = if cfg!(target_os = "macos") {
@@ -57,15 +57,15 @@ fn watch(tray: &mut Tray, time: Duration) -> Vec<Step> {
 #[test]
 fn a_taken_shortcut_is_said_once_and_the_menu_item_still_marks() {
     let brain: &'static Stub = Box::leak(Box::new(stub("on\n")));
-    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT);
+    let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
     let said = |tray: &Tray| {
         tray.menu()
             .iter()
-            .filter(|e| matches!(e, Entry::Text(t) if t.contains("shortcut")))
+            .filter(|e| matches!(e, Entry::Text(t) if t == "Another app holds the shortcut"))
             .count()
     };
-    tray.shortcut(claim(true, |_| false));
-    tray.shortcut(Shortcut::Refused);
+    tray.shortcut(claim(true, |_| Shortcut::Taken));
+    tray.shortcut(Shortcut::Taken);
     assert_eq!(said(&tray), 1, "before the first answer");
     watch(&mut tray, Duration::from_millis(300));
     assert_eq!(said(&tray), 1, "after the menu was read");
@@ -79,27 +79,45 @@ fn a_taken_shortcut_is_said_once_and_the_menu_item_still_marks() {
     assert_eq!(said(&tray), 1, "after the next read");
 }
 
+/// The next face the icon is told to show.
+fn face(tray: &mut Tray) -> Face {
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end {
+        match tray.tick() {
+            Step::Face(face) => return face,
+            _ => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    panic!("the icon never changed");
+}
+
 #[test]
 fn a_mark_flashes_a_tick_and_a_gated_mark_a_cross() {
-    for (gated, face) in [(false, Face::Tick), (true, Face::Cross)] {
+    let flash = Duration::from_millis(100);
+    for (gated, want) in [(false, Face::Tick), (true, Face::Cross)] {
         let mut brain = stub("on\n");
         brain.gated = gated;
         let brain: &'static Stub = Box::leak(Box::new(brain));
-        let mut tray = Tray::new(Controller::new(brain), || true, LIMIT);
-        let faces = |steps: Vec<Step>| {
-            steps
-                .into_iter()
-                .filter_map(|s| match s {
-                    Step::Face(face) => Some(face),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
+        let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, flash);
         tray.pressed();
-        assert_eq!(faces(watch(&mut tray, Duration::from_millis(500))), [face]);
-        assert_eq!(
-            faces(watch(&mut tray, Duration::from_secs(1))),
-            [Face::Ring]
-        );
+        assert_eq!(face(&mut tray), want);
+        let flashed = Instant::now();
+        assert_eq!(face(&mut tray), Face::Ring);
+        assert!(flashed.elapsed() >= flash);
+    }
+}
+
+#[test]
+fn a_session_with_no_shortcut_says_so_once() {
+    let brain: &'static Stub = Box::leak(Box::new(stub("on\n")));
+    for (got, note) in [
+        (Shortcut::Skipped, "This session has no shortcut"),
+        (Shortcut::Failed, "The shortcut could not be set up"),
+    ] {
+        let mut tray = Tray::new(Controller::new(brain), || true, LIMIT, FLASH);
+        tray.shortcut(got);
+        watch(&mut tray, Duration::from_millis(300));
+        let said = tray.menu().iter();
+        assert_eq!(said.filter(|e| **e == Entry::Text(note.into())).count(), 1);
     }
 }

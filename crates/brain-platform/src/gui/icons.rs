@@ -10,29 +10,37 @@ use super::Face;
 const SIDE: u32 = 32;
 
 pub(super) fn draw(face: Face) -> io::Result<Icon> {
-    let pixels = (0..SIDE * SIDE)
-        .flat_map(|i| {
-            let at = ((i % SIDE) as f32, (i / SIDE) as f32);
-            let (colour, inside) = match face {
-                Face::Ring => {
-                    let middle = (SIDE as f32 - 1.0) / 2.0;
-                    let from = (at.0 - middle).hypot(at.1 - middle);
-                    ([128, 128, 128], (7.0..=13.0).contains(&from))
-                }
-                Face::Tick => (
-                    [46, 160, 67],
-                    near(at, (6.0, 17.0), (13.0, 24.0)) || near(at, (13.0, 24.0), (26.0, 8.0)),
-                ),
-                Face::Cross => (
-                    [207, 34, 46],
-                    near(at, (7.0, 7.0), (24.0, 24.0)) || near(at, (24.0, 7.0), (7.0, 24.0)),
-                ),
-            };
-            let [r, g, b] = colour;
-            [r, g, b, if inside { 255 } else { 0 }]
-        })
+    let [r, g, b] = match face {
+        Face::Ring => [128, 128, 128],
+        Face::Tick => [46, 160, 67],
+        Face::Cross => [207, 34, 46],
+    };
+    let pixels = mask(face)
+        .into_iter()
+        .flat_map(|inside| [r, g, b, if inside { 255 } else { 0 }])
         .collect();
     Icon::from_rgba(pixels, SIDE, SIDE).map_err(io::Error::other)
+}
+
+/// Which pixels of `face` are painted, row by row: its shape, without its colour.
+pub fn mask(face: Face) -> Vec<bool> {
+    (0..SIDE * SIDE)
+        .map(|i| {
+            let at = ((i % SIDE) as f32, (i / SIDE) as f32);
+            match face {
+                Face::Ring => {
+                    let middle = (SIDE as f32 - 1.0) / 2.0;
+                    (7.0..=13.0).contains(&(at.0 - middle).hypot(at.1 - middle))
+                }
+                Face::Tick => {
+                    near(at, (6.0, 17.0), (13.0, 24.0)) || near(at, (13.0, 24.0), (26.0, 8.0))
+                }
+                Face::Cross => {
+                    near(at, (7.0, 7.0), (24.0, 24.0)) || near(at, (24.0, 7.0), (7.0, 24.0))
+                }
+            }
+        })
+        .collect()
 }
 
 /// Whether `at` is on a stroke from `a` to `b`.

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use brain_platform::fs::Lock;
 use brain_platform::gui::{App, Entry, Step};
-use brain_tray::{Brain, Controller, Ended, Installed, LIMIT, Tray, start};
+use brain_tray::{Brain, Controller, Ended, FLASH, Installed, LIMIT, Tray, start};
 
 /// A `brain` that answers from made-up lines and records what it was asked to run.
 #[derive(Default)]
@@ -78,13 +78,13 @@ fn said(menu: &[(String, Vec<String>)]) -> Vec<String> {
         .collect()
 }
 
-fn click(controller: &mut Controller<&Stub>, words: &str) -> bool {
+fn click(controller: &mut Controller<&Stub>, words: &str) {
     let menu = lines(&controller.menu(), "");
     let (_, args) = menu
         .iter()
         .find(|(w, _)| w == words)
         .unwrap_or_else(|| panic!("no line {words}"));
-    controller.click(args)
+    controller.click(args);
 }
 
 #[test]
@@ -257,7 +257,7 @@ fn quitting_the_tray_frees_the_lock() {
         || true,
         || {
             let brain: &'static Stub = Box::leak(Box::new(stub("on\n")));
-            let mut tray = Tray::new(Controller::new(brain), || true, Duration::ZERO);
+            let mut tray = Tray::new(Controller::new(brain), || true, Duration::ZERO, FLASH);
             drive(&mut tray, Some(&words("tray off")), &lock);
             Ok(tray.ended())
         },
@@ -278,7 +278,7 @@ fn no_tray_host_frees_the_lock() {
         || true,
         || {
             let brain: &'static Stub = Box::leak(Box::new(stub("on\n")));
-            let mut tray = Tray::new(Controller::new(brain), || false, Duration::ZERO);
+            let mut tray = Tray::new(Controller::new(brain), || false, Duration::ZERO, FLASH);
             drive(&mut tray, None, &lock);
             Ok(tray.ended())
         },
@@ -339,7 +339,7 @@ fn leaked(slow: Duration) -> Controller<&'static Stub> {
 #[test]
 fn a_slow_brain_does_not_delay_the_icon() {
     let asked = Instant::now();
-    let tray = Tray::new(leaked(Duration::from_secs(3)), || true, LIMIT);
+    let tray = Tray::new(leaked(Duration::from_secs(3)), || true, LIMIT, FLASH);
     assert!(asked.elapsed() < Duration::from_secs(1));
     assert_eq!(
         tray.menu()[0],
@@ -354,7 +354,12 @@ fn a_slow_host_probe_does_not_stall_the_icon() {
         std::thread::sleep(Duration::from_secs(3));
         true
     };
-    let mut tray = Tray::new(leaked(Duration::ZERO), slow, Duration::from_millis(1));
+    let mut tray = Tray::new(
+        leaked(Duration::ZERO),
+        slow,
+        Duration::from_millis(1),
+        FLASH,
+    );
     std::thread::sleep(Duration::from_millis(50));
     let ticked = Instant::now();
     tray.tick();

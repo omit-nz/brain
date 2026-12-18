@@ -1,6 +1,8 @@
 #[cfg(all(target_os = "linux", feature = "gui"))]
 mod gui;
 mod ipc;
+#[cfg(feature = "gui")]
+mod shortcut;
 
 use std::cell::RefCell;
 use std::fs;

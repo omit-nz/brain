@@ -11,8 +11,11 @@ enum Screen {
     Unknown,
 }
 
+/// The command a mark runs, from the menu or the shortcut.
+pub(crate) const MARK: &str = "screen mark";
+
 /// What came of a clicked line.
-pub(crate) enum Clicked {
+pub enum Clicked {
     Quit,
     /// A mark, and whether it was recorded.
     Marked(bool),
@@ -25,7 +28,7 @@ pub struct Controller<B> {
     login: bool,
 }
 
-fn words(command: &str) -> Vec<String> {
+pub(crate) fn words(command: &str) -> Vec<String> {
     command.split(' ').map(str::to_string).collect()
 }
 
@@ -54,18 +57,14 @@ impl<B: Brain> Controller<B> {
         Controller { brain, login: true }
     }
 
-    /// Runs a clicked line. True when the tray should quit.
-    pub fn click(&mut self, args: &[String]) -> bool {
-        matches!(self.run(args), Clicked::Quit)
-    }
-
-    pub(crate) fn run(&mut self, args: &[String]) -> Clicked {
+    /// Runs a clicked line.
+    pub fn click(&mut self, args: &[String]) -> Clicked {
         let mut args = args.to_vec();
         if args == ["screen", "off"] && self.brain.delete_too() {
             args.push("--delete".into());
         }
         let ran = self.brain.run(&args).is_some();
-        if args.starts_with(&words("screen mark")) {
+        if args.starts_with(&words(MARK)) {
             return Clicked::Marked(ran);
         }
         if !ran {
@@ -138,12 +137,12 @@ impl<B: Brain> Controller<B> {
                 item("Resume", "screen resume"),
             ],
         };
-        menu.push(item("Mark this moment", "screen mark"));
+        menu.push(item("Mark this moment", MARK));
         let tags: Vec<Entry> = self
             .lines("screen tags")
             .iter()
             .take(5)
-            .map(|tag| valued(tag, "screen mark --tag"))
+            .map(|tag| valued(tag, &format!("{MARK} --tag")))
             .collect();
         if !tags.is_empty() {
             menu.push(Entry::Sub {

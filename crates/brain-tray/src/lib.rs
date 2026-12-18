@@ -12,15 +12,15 @@ use std::time::{Duration, Instant};
 use brain_platform::fs::Lock;
 use brain_platform::gui::{App, Entry, Face, Shortcut, Step};
 
-use menu::Clicked;
+use menu::{MARK, words};
 
 pub use installed::{Installed, LIMIT};
-pub use menu::Controller;
+pub use menu::{Clicked, Controller};
 
 /// How often the menu is read again when nobody clicked.
 const REFRESH: Duration = Duration::from_secs(10);
 /// How long a tick or a cross stays on the icon.
-const FLASH: Duration = Duration::from_secs(1);
+pub const FLASH: Duration = Duration::from_secs(1);
 
 /// The `brain` the menu runs, and the one question the tray asks itself.
 pub trait Brain: Send {
@@ -70,8 +70,9 @@ pub struct Tray {
     /// Dropped with the tray, which ends the host's thread.
     _watching: Sender<()>,
     shown: Vec<Entry>,
-    /// The shortcut was refused, which the menu says.
-    refused: bool,
+    /// Why there is no shortcut, which the menu says.
+    note: Option<&'static str>,
+    flash: Duration,
     flashed: Option<Instant>,
     ended: Ended,
 }
@@ -81,6 +82,7 @@ impl Tray {
         mut controller: Controller<B>,
         host: impl Fn() -> bool + Send + 'static,
         host_every: Duration,
+        flash: Duration,
     ) -> Tray {
         // The icon shows at once: the lock is already held, and a command may be slow.
         let shown = controller.unread();
@@ -102,7 +104,7 @@ impl Tray {
                     return;
                 }
                 match clicked.recv_timeout(REFRESH) {
-                    Ok(args) => match controller.run(&args) {
+                    Ok(args) => match controller.click(&args) {
                         Clicked::Quit => {
                             let _ = send.send(Update::Quit);
                             return;
@@ -122,7 +124,8 @@ impl Tray {
             updates,
             _watching: watching,
             shown,
-            refused: false,
+            note: None,
+            flash,
             flashed: None,
             ended: Ended::Quit,
         }
@@ -130,8 +133,7 @@ impl Tray {
 
     /// `menu` with what the tray itself has to say, under its first line.
     fn noted(&self, mut menu: Vec<Entry>) -> Vec<Entry> {
-        if self.refused {
-            let note = "The shortcut is not available. Another app may hold it.";
+        if let Some(note) = self.note {
             menu.insert(1.min(menu.len()), Entry::Text(note.into()));
         }
         menu
@@ -149,19 +151,25 @@ impl App for Tray {
     }
 
     fn shortcut(&mut self, shortcut: Shortcut) {
-        if shortcut == Shortcut::Refused && !self.refused {
-            self.refused = true;
+        let note = match shortcut {
+            Shortcut::Held => None,
+            Shortcut::Taken => Some("Another app holds the shortcut"),
+            Shortcut::Failed => Some("The shortcut could not be set up"),
+            Shortcut::Skipped => Some("This session has no shortcut"),
+        };
+        if self.note.is_none() && note.is_some() {
+            self.note = note;
             let shown = std::mem::take(&mut self.shown);
             self.shown = self.noted(shown);
         }
     }
 
     fn pressed(&mut self) {
-        self.clicked(&["screen".into(), "mark".into()]);
+        self.clicked(&words(MARK));
     }
 
     fn tick(&mut self) -> Step {
-        if self.flashed.is_some_and(|at| at.elapsed() >= FLASH) {
+        if self.flashed.is_some_and(|at| at.elapsed() >= self.flash) {
             self.flashed = None;
             return Step::Face(Face::Ring);
         }
