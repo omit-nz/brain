@@ -9,14 +9,16 @@ repository.workspace = true
 publish = false
 
 [features]
-# Seals with a chosen nonce and builds a key from bytes, for vectors and fuzzing. Never on in a release.
+# Seals with a chosen nonce, for vectors and fuzzing. Never on in a release.
 testing = []
 
 [dependencies]
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
+# 0.4, not the workspace's 0.3: ml-dsa's rand_core 0.10 asks for 0.4's SysRng, and hpke takes it too.
 getrandom = "0.4"
 hkdf = "0.13"
-sha2.workspace = true
+# The zeroize feature clears the hash state of every HKDF, which holds the key it was keyed with.
+sha2 = { workspace = true, features = ["zeroize"] }
 subtle = "2"
 thiserror.workspace = true
 zeroize = { version = "1", features = ["derive"] }
