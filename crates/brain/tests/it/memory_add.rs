@@ -501,6 +501,7 @@ fn a_description_with_yaml_in_it_reads_back_and_still_covers() {
         ("colon", "use tabs: not spaces"),
         ("hash", "# is not a comment here"),
         ("quote", "the \"quoted\" one"),
+        ("slash", "a back\\slash and a caf\u{e9}"),
     ] {
         let (ok, _, why) = run(&h, &folder, name, description, "x", &t);
         assert!(ok, "{why}");
@@ -548,9 +549,9 @@ fn a_stem_that_only_starts_with_the_type_and_a_topic_in_another_case_route_right
 fn an_empty_or_many_word_topic_is_refused() {
     let h = home();
     let folder = Folder::routed();
-    for topic in ["", "  ", "ui design"] {
+    for topic in ["", "  ", "ui design", "ui_design", "ui-design"] {
         let why = refused(&h, &folder, "x", "x", "x", &["--topic", topic]);
-        assert!(why.contains("one word"), "{topic}: {why}");
+        assert!(why.contains("one word"), "{topic:?}: {why}");
     }
 }
 
@@ -642,11 +643,17 @@ fn a_directory_named_like_a_memory_does_not_stop_an_add() {
 fn the_index_line_carries_todays_date() {
     let h = home();
     let folder = Folder::routed();
+    // Either side of a midnight that passes during the run.
+    let before = SystemClock.today();
     let (ok, _, why) = run_as(&h, &folder, "reference", "dated", "dated", "x", &[]);
     assert!(ok, "{why}");
-    let today = SystemClock.today();
+    let after = SystemClock.today();
     let index = folder.read("_index_reference.md");
-    assert!(index.trim_end().ends_with(&format!("({today})")), "{index}");
+    let index = index.trim_end();
+    assert!(
+        index.ends_with(&format!("({before})")) || index.ends_with(&format!("({after})")),
+        "{index}"
+    );
 }
 
 #[test]
@@ -669,4 +676,31 @@ fn an_add_does_not_trim_a_folder_other_than_the_one_the_yes_was_for() {
             .starts_with(&long)
     );
     assert_eq!(fs::read_to_string(other.index()).unwrap(), other_long);
+}
+
+#[test]
+fn an_index_that_cannot_be_read_is_named_not_skipped() {
+    let h = home();
+    let folder = Folder::routed();
+    // Two reference indexes, one of them not a file: adding must not land silently in the other.
+    fs::create_dir(folder.dir().join("_index_reference_odd.md")).unwrap();
+    let (ok, _, why) = run_as(&h, &folder, "reference", "x", "x", "x", &[]);
+    assert!(!ok);
+    assert!(!folder.dir().join("x.md").exists());
+    assert!(why.contains("_index_reference_odd.md"), "{why}");
+    assert!(why.contains("cannot be read"), "{why}");
+}
+
+#[test]
+fn a_trim_that_fails_after_a_good_write_is_a_warning_not_a_failure() {
+    let h = home();
+    let folder = Folder::new("");
+    followed_with_long_index(&folder, &h);
+    h.run(&["memory", "trim", "on"]);
+    fs::write(h.home.path().join("data/memory-trim.json"), "not json").unwrap();
+    let (ok, said, why) = run(&h, &folder, "kept", "kept", "x", &["--every-session"]);
+    assert!(ok, "{why}");
+    assert!(said.contains("the trim after it did not run"), "{said}");
+    assert!(folder.read("MEMORY.md").contains("(kept.md)"));
+    assert!(folder.dir().join("kept.md").exists());
 }

@@ -55,8 +55,8 @@ pub fn add(dirs: &Dirs, memory: &Memory<'_>, now: Timestamp) -> anyhow::Result<S
     }
     let (title, description) = (title.trim(), description.trim());
     let topic = topic.map(str::trim);
-    if topic.is_some_and(|t| t.is_empty() || t.contains(char::is_whitespace)) {
-        bail!("the topic is one word");
+    if topic.is_some_and(|t| t.is_empty() || !t.chars().all(char::is_alphanumeric)) {
+        bail!("the topic is one word of letters and digits");
     }
     if title.is_empty() || title.contains(['\n', '\r', '[', ']']) {
         bail!("the title is one line, not empty, and has no square brackets");
@@ -177,9 +177,8 @@ fn route(
         if is_link(&path) {
             continue;
         }
-        let Ok(text) = fs::read_to_string(&path) else {
-            continue;
-        };
+        let text = fs::read_to_string(&path)
+            .with_context(|| format!("{}: an index that cannot be read", path.display()))?;
         let first = text.lines().next().unwrap_or_default().to_lowercase();
         indexes.push((stem.to_lowercase(), first, path));
     }
@@ -263,11 +262,14 @@ fn covered(
         if there.eq_ignore_ascii_case(&file) {
             return Ok(Some(there));
         }
+        let is_index = path == index || there == EVERY_SESSION || there.starts_with("_index_");
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
+            Err(e) if is_index => {
+                return Err(e).with_context(|| format!("{there}: an index that cannot be read"));
+            }
             Err(_) => continue,
         };
-        let is_index = path == index || there == EVERY_SESSION || there.starts_with("_index_");
         if is_index {
             if text.contains(&pointing) {
                 return Ok(Some(format!("a line of {there} pointing at {file}")));
