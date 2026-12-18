@@ -35,7 +35,8 @@ impl FileCtx {
     }
 }
 
-/// The place a back link belongs: the log and the new epoch.
+/// The place a back link belongs: the log and the new epoch. The epoch of the old key follows it
+/// as the last field of the place, and is stored in the link.
 #[derive(Debug, Clone, Copy)]
 pub struct BackCtx {
     pub org: Id,
@@ -44,12 +45,14 @@ pub struct BackCtx {
 }
 
 impl BackCtx {
-    fn bytes(&self) -> Vec<u8> {
-        [&self.org[..], &self.log, &self.epoch.to_be_bytes()].concat()
+    fn bytes(&self, from_epoch: u32) -> Vec<u8> {
+        let (epoch, from_epoch) = (self.epoch.to_be_bytes(), from_epoch.to_be_bytes());
+        [&self.org[..], &self.log, &epoch, &from_epoch].concat()
     }
 }
 
-/// What one seal is under, derived from the epoch key, the seal's random bytes and its place.
+/// What one seal is under, derived from the epoch key, the seal's random bytes and its place. The
+/// HKDF info is the label, the suite byte and the place.
 struct Derived {
     key: Zeroizing<[u8; 32]>,
     /// A file's nonce. A payload and a back link use their stored random bytes instead.
@@ -61,9 +64,9 @@ fn derive(epoch: &EpochKey, salt: &[u8], label: &[u8], place: &[u8]) -> Derived 
     let hkdf = Hkdf::<Sha256>::new(Some(salt), &epoch.0);
     let mut out = Zeroizing::new([0u8; 56]);
     let mut commitment = [0u8; 32];
-    hkdf.expand_multi_info(&[label, place], &mut *out)
+    hkdf.expand_multi_info(&[label, &[SUITE], place], &mut *out)
         .expect("56 bytes is a valid length");
-    hkdf.expand_multi_info(&[COMMIT, label, place], &mut commitment)
+    hkdf.expand_multi_info(&[COMMIT, label, &[SUITE], place], &mut commitment)
         .expect("32 bytes is a valid length");
     let (key, nonce) = out.split_at(32);
     Derived {
@@ -80,48 +83,55 @@ pub fn aead_seal(key: &[u8; 32], nonce: &[u8; 24], aad: &[u8], plain: &[u8]) -> 
         .expect("sealing cannot fail")
 }
 
-/// The suite, the random bytes and the commitment, then the ciphertext. All three and the place
-/// are associated data.
-fn seal(derived: &Derived, nonce: &[u8; 24], random: &[u8], place: &[u8], plain: &[u8]) -> Vec<u8> {
-    let mut out = [&[SUITE][..], random, &derived.commitment].concat();
-    let aad = [&out[..], place].concat();
-    out.extend(aead_seal(&derived.key, nonce, &aad, plain));
+/// The suite, `front` (what a layout stores between the suite and the random bytes), the random
+/// bytes and the commitment, then the ciphertext. `aad` is what the layout binds, and the
+/// commitment is checked before anything is decrypted.
+fn seal(
+    derived: &Derived,
+    nonce: &[u8; 24],
+    front: &[u8],
+    random: &[u8],
+    aad: &[u8],
+    plain: &[u8],
+) -> Vec<u8> {
+    let mut out = [&[SUITE][..], front, random, &derived.commitment].concat();
+    out.extend(aead_seal(&derived.key, nonce, aad, plain));
     out
 }
 
-/// The parts of a sealed value whose random part is `N` bytes.
-struct Sealed<'a, const N: usize> {
+/// The parts of a sealed value: `P` bytes of front, `N` random bytes, the commitment and the rest.
+struct Sealed<'a, const P: usize, const N: usize> {
+    front: &'a [u8; P],
     random: &'a [u8; N],
     commitment: &'a [u8; 32],
-    front: &'a [u8],
     ciphertext: &'a [u8],
 }
 
-impl<'a, const N: usize> Sealed<'a, N> {
+impl<'a, const P: usize, const N: usize> Sealed<'a, P, N> {
     fn parse(sealed: &'a [u8]) -> Result<Self> {
         let (&suite, rest) = sealed.split_first().ok_or(Error::Malformed)?;
         if suite != SUITE {
             return Err(Error::Suite);
         }
+        let (front, rest) = rest.split_first_chunk().ok_or(Error::Malformed)?;
         let (random, rest) = rest.split_first_chunk().ok_or(Error::Malformed)?;
         let (commitment, ciphertext) = rest.split_first_chunk().ok_or(Error::Malformed)?;
         Ok(Sealed {
+            front,
             random,
             commitment,
-            front: &sealed[..sealed.len() - ciphertext.len()],
             ciphertext,
         })
     }
 
     /// Checks the commitment before anything is decrypted.
-    fn open(&self, derived: &Derived, nonce: &[u8; 24], place: &[u8]) -> Result<Vec<u8>> {
+    fn open(&self, derived: &Derived, nonce: &[u8; 24], aad: &[u8]) -> Result<Vec<u8>> {
         if !bool::from(derived.commitment.ct_eq(self.commitment)) {
             return Err(Error::Commitment);
         }
-        let aad = [self.front, place].concat();
         let sealed = Payload {
             msg: self.ciphertext,
-            aad: &aad,
+            aad,
         };
         XChaCha20Poly1305::new((&*derived.key).into())
             .decrypt(&XNonce::from(*nonce), sealed)
@@ -139,9 +149,20 @@ pub fn seal_file_with(
     file_nonce: [u8; 32],
     plain: &[u8],
 ) -> Vec<u8> {
+    seal_file_raw(epoch, ctx, file_nonce, &pad(plain))
+}
+
+/// Seals `padded` as it is, so a test can seal what `pad` never makes.
+pub fn seal_file_raw(
+    epoch: &EpochKey,
+    ctx: &FileCtx,
+    file_nonce: [u8; 32],
+    padded: &[u8],
+) -> Vec<u8> {
     let place = ctx.bytes();
     let derived = derive(epoch, &file_nonce, FILE, &place);
-    seal(&derived, &derived.nonce, &file_nonce, &place, &pad(plain))
+    let aad = [&[SUITE][..], &file_nonce, &place].concat();
+    seal(&derived, &derived.nonce, &[], &file_nonce, &aad, padded)
 }
 
 /// Opens a blob whose SHA-256 is `expected`, the hash the signed payload names.
@@ -154,28 +175,11 @@ pub fn open_file(
     if <[u8; 32]>::from(Sha256::digest(blob)) != expected {
         return Err(Error::Hash);
     }
-    let sealed = Sealed::<32>::parse(blob)?;
+    let sealed = Sealed::<0, 32>::parse(blob)?;
     let place = ctx.bytes();
     let derived = derive(epoch, sealed.random, FILE, &place);
-    unpad(&sealed.open(&derived, &derived.nonce, &place)?)
-}
-
-/// A payload or a back link: the stored random bytes are its nonce.
-fn seal_with_nonce(
-    epoch: &EpochKey,
-    nonce: [u8; 24],
-    label: &[u8],
-    place: &[u8],
-    plain: &[u8],
-) -> Vec<u8> {
-    let derived = derive(epoch, &nonce, label, place);
-    seal(&derived, &nonce, &nonce, place, plain)
-}
-
-fn open_with_nonce(epoch: &EpochKey, label: &[u8], place: &[u8], bytes: &[u8]) -> Result<Vec<u8>> {
-    let sealed = Sealed::<24>::parse(bytes)?;
-    let derived = derive(epoch, sealed.random, label, place);
-    sealed.open(&derived, sealed.random, place)
+    let aad = [&[SUITE][..], sealed.random, &place].concat();
+    unpad(&sealed.open(&derived, &derived.nonce, &aad)?)
 }
 
 /// Seals the padded `plain` to the entry whose header bytes are `header`.
@@ -189,24 +193,56 @@ pub fn seal_payload_with(
     header: &[u8],
     plain: &[u8],
 ) -> Vec<u8> {
-    seal_with_nonce(epoch, nonce, META, header, &pad(plain))
+    seal_payload_raw(epoch, nonce, header, &pad(plain))
+}
+
+/// Seals `padded` as it is, so a test can seal what `pad` never makes. The stored random bytes are
+/// the nonce.
+pub fn seal_payload_raw(
+    epoch: &EpochKey,
+    nonce: [u8; 24],
+    header: &[u8],
+    padded: &[u8],
+) -> Vec<u8> {
+    let derived = derive(epoch, &nonce, META, header);
+    let aad = [&[SUITE][..], &nonce, header].concat();
+    seal(&derived, &nonce, &[], &nonce, &aad, padded)
 }
 
 pub fn open_payload(epoch: &EpochKey, header: &[u8], sealed: &[u8]) -> Result<Vec<u8>> {
-    unpad(&open_with_nonce(epoch, META, header, sealed)?)
+    let sealed = Sealed::<0, 24>::parse(sealed)?;
+    let derived = derive(epoch, sealed.random, META, header);
+    let aad = [&[SUITE][..], sealed.random, header].concat();
+    unpad(&sealed.open(&derived, sealed.random, &aad)?)
 }
 
-/// Seals the previous epoch's key under the new one, so a computer given `new` can read back.
-pub fn seal_back_link(new: &EpochKey, ctx: &BackCtx, old: &EpochKey) -> Vec<u8> {
-    seal_back_link_with(new, random(), ctx, &old.0)
+/// Seals `old`, the key of epoch `from_epoch`, under the new one, so a computer given `new` can
+/// read back. The suite byte and the place are its associated data; the old key is not padded.
+pub fn seal_back_link(new: &EpochKey, ctx: &BackCtx, from_epoch: u32, old: &EpochKey) -> Vec<u8> {
+    seal_back_link_with(new, random(), ctx, from_epoch, &old.0)
 }
 
-pub fn seal_back_link_with(new: &EpochKey, nonce: [u8; 24], ctx: &BackCtx, old: &[u8]) -> Vec<u8> {
-    seal_with_nonce(new, nonce, BACK, &ctx.bytes(), old)
+pub fn seal_back_link_with(
+    new: &EpochKey,
+    nonce: [u8; 24],
+    ctx: &BackCtx,
+    from_epoch: u32,
+    old: &[u8],
+) -> Vec<u8> {
+    let place = ctx.bytes(from_epoch);
+    let derived = derive(new, &nonce, BACK, &place);
+    let aad = [&[SUITE][..], &place].concat();
+    let front = from_epoch.to_be_bytes();
+    seal(&derived, &nonce, &front, &nonce, &aad, old)
 }
 
-pub fn open_back_link(new: &EpochKey, ctx: &BackCtx, sealed: &[u8]) -> Result<EpochKey> {
-    let old = Zeroizing::new(open_with_nonce(new, BACK, &ctx.bytes(), sealed)?);
-    let old = old.as_slice().try_into().map_err(|_| Error::Malformed)?;
-    Ok(EpochKey(old))
+/// The epoch of the old key and the key.
+pub fn open_back_link(new: &EpochKey, ctx: &BackCtx, link: &[u8]) -> Result<(u32, EpochKey)> {
+    let sealed = Sealed::<4, 24>::parse(link)?;
+    let from_epoch = u32::from_be_bytes(*sealed.front);
+    let place = ctx.bytes(from_epoch);
+    let derived = derive(new, sealed.random, BACK, &place);
+    let aad = [&[SUITE][..], &place].concat();
+    let old = Zeroizing::new(sealed.open(&derived, sealed.random, &aad)?);
+    Ok((from_epoch, EpochKey::try_from(old.as_slice())?))
 }
