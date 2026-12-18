@@ -1820,6 +1820,28 @@ fn a_removed_note_leaves_the_traces_while_the_daemon_runs() {
     until("the note purged", || held() == 0, || d.stderr());
 }
 
+/// The daemon's purge has no terminal to say it on.
+#[test]
+fn a_purge_the_daemon_makes_leaves_a_notice_of_a_kept_file_it_cannot_reach() {
+    let h = Home::new();
+    h.init();
+    h.put(
+        "a.md",
+        "---\nid: 0195f2e0-0000-7000-8000-000000000001\n---\nbody\n",
+    );
+    let d = Daemon::start(&h);
+    wait_for_notes(&h, &d, 1);
+    super::sessions::unreadable_sources(&h);
+
+    fs::remove_file(h.vault.path().join("a.md")).unwrap();
+
+    until(
+        "the notice",
+        || super::sessions::told_of_sources(&h),
+        || d.stderr(),
+    );
+}
+
 /// The traces of a note the session brief showed, counted by note.
 fn traced(h: &Home) -> i64 {
     let db = h.home.path().join("data").join(brain_reflex::TRACES);

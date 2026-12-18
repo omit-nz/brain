@@ -1168,6 +1168,59 @@ fn a_kept_file_that_cannot_be_scrubbed_does_not_stop_a_delete() {
     assert!(mirror_complete(t.dir.path()));
 }
 
+/// A delete an assistant asks for has no terminal to say it on, whether or not the scrub fails
+/// on another file.
+#[test]
+fn a_delete_that_cannot_reach_a_kept_file_leaves_a_notice() {
+    for another_fails in [false, true] {
+        let mut t = Store::new();
+        t.take("a.jsonl", vec![ex("u1", "s1", 20, "the qzvx7word shelf")]);
+        let archive = t.path().join(files::LEGACY_ARCHIVE);
+        fs::create_dir(&archive).unwrap();
+        fs::write(archive.join("odd.db"), "not a database ".repeat(400)).unwrap();
+        if another_fails {
+            Connection::open(archive.join("stray.db"))
+                .unwrap()
+                .execute_batch("CREATE TABLE exchanges(x); CREATE TABLE records(x)")
+                .unwrap();
+        }
+
+        t.s.delete(&Which::Session("s1".into()), &Default::default(), at(28))
+            .unwrap();
+
+        let told = count(
+            t.dir.path(),
+            files::BRAIN,
+            "SELECT count(*) FROM meta WHERE key = 'notice.unscrubbed' AND instr(value, 'odd.db')",
+        );
+        assert_eq!(told, 1, "another fails: {another_fails}");
+    }
+}
+
+/// Every delete looks over the kept files again, and one already named is not named twice.
+#[test]
+fn a_second_delete_does_not_name_the_same_kept_file_twice() {
+    let mut t = Store::new();
+    t.take("a.jsonl", vec![ex("u1", "s1", 20, "the qzvx7word shelf")]);
+    t.take("b.jsonl", vec![ex("u2", "s2", 21, "the kvmk9word shelf")]);
+    let archive = t.path().join(files::LEGACY_ARCHIVE);
+    fs::create_dir(&archive).unwrap();
+    fs::write(archive.join("odd.db"), "not a database ".repeat(400)).unwrap();
+
+    for session in ["s1", "s2"] {
+        t.s.delete(&Which::Session(session.into()), &Default::default(), at(28))
+            .unwrap();
+    }
+
+    let named = count(
+        t.dir.path(),
+        files::BRAIN,
+        "SELECT (length(value) - length(replace(value, 'odd.db', ''))) / length('odd.db')
+         FROM meta WHERE key = 'notice.unscrubbed'",
+    );
+    assert_eq!(named, 1);
+}
+
 /// A copy owed after a held search database is tried again while a kept file cannot be scrubbed.
 #[test]
 fn a_copy_owed_stays_owed_while_a_kept_file_cannot_be_scrubbed() {

@@ -219,7 +219,7 @@ impl Hours {
         table: &str,
         work: impl Fn(&Connection) -> rusqlite::Result<usize>,
     ) -> anyhow::Result<usize> {
-        let outcome = scrub::in_every_target(&self.data, |conn| {
+        let done = scrub::in_every_target(&self.data, |conn| {
             if !db::has_table(conn, table)? {
                 return Ok(0);
             }
@@ -227,8 +227,8 @@ impl Hours {
             let changed = work(&change)?;
             change.commit()?;
             Ok(changed)
-        })?;
-        Ok(outcome.changed)
+        });
+        Ok(scrub::tell(done, &self.conn, "main")?.changed)
     }
 
     /// Refuses an id no client has.

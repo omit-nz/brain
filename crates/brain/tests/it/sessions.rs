@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use brain_index::files::{BRAIN, LEGACY_ARCHIVE};
 use brain_index::sessions::project_name;
 use brain_platform::clock::{Clock, SystemClock};
 use serde_json::{Value, json};
@@ -749,6 +750,56 @@ fn a_delete_purges_the_calls_that_named_it() {
     assert_eq!(named(), 1);
     h.run(&["transcripts", "delete", "--session", "s1", "--apply"]);
     assert_eq!(named(), 0);
+}
+
+/// A kept `verdicts.db` whose sources cannot be read, which only a purge of verdicts looks at,
+/// so no other scrub of the same removal can be the one that tells of it.
+pub(super) fn unreadable_sources(h: &Home) {
+    let archive = h.home.path().join("data").join(LEGACY_ARCHIVE);
+    fs::create_dir_all(&archive).unwrap();
+    let path = archive.join("verdicts.db.1");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE verdicts(id INTEGER PRIMARY KEY);
+         CREATE TABLE verdict_sources(verdict_id, source);",
+    )
+    .unwrap();
+    let number = |sql: &str| -> usize {
+        let n: i64 = conn.query_row(sql, [], |r| r.get(0)).unwrap();
+        usize::try_from(n).unwrap()
+    };
+    let size = number("PRAGMA page_size");
+    let root = number("SELECT rootpage FROM sqlite_master WHERE name = 'verdict_sources'");
+    drop(conn);
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[(root - 1) * size..root * size].fill(0xff);
+    fs::write(&path, bytes).unwrap();
+}
+
+/// Whether the person is still to be told of that file.
+pub(super) fn told_of_sources(h: &Home) -> bool {
+    let told: i64 = rusqlite::Connection::open(h.home.path().join("data").join(BRAIN))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM meta
+             WHERE key = 'notice.unscrubbed' AND instr(value, 'verdicts.db.1')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    told == 1
+}
+
+#[test]
+fn a_delete_says_a_kept_verdicts_file_its_purge_cannot_reach() {
+    let h = ready();
+    session(&h, "-work-kiln", "s1", &glaze("s1", "celadon"));
+    h.run(&["transcripts", "run"]);
+    unreadable_sources(&h);
+
+    delete_s1(&h);
+
+    assert!(told_of_sources(&h));
 }
 
 /// A session asking brain is not shown what it said itself, and is shown another session's work.
