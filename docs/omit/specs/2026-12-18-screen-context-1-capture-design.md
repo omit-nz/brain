@@ -8,7 +8,7 @@ The maintainer's calls, recommendation first; the spec is written as if each is 
 
 1. **Keys in the data protection keychain, with a provisioning profile.** `Brain.app` carries a Developer ID profile and `keychain-access-groups`, so the screen store's key and end-to-end sync's device key are readable by brain alone, after first unlock, never in iCloud. Costs one App ID and one profile in the developer portal. Alternative: the login keychain, no profile, no accessibility class. **Walked 18 Dec: taken.**
 2. **The indicator is a helper process.** `brain-tray`, a second binary in the release, shows the tray; the daemon captures only while it holds its lock. The `brain` binary stays free of GUI libraries, which matters on headless Linux. Alternative: the menu bar spec's Swift app on macOS and nothing elsewhere. **Walked 18 Dec: taken, and the tray installs and starts with brain by default, not only after the screen yes, unless the person turns the icon off (section 5).** Roles for who may do what in which folder (for companies) go to their own spec.
-3. **Windows and Linux start at login too.** A per-user Task Scheduler task on Windows and a `systemd --user` unit plus an XDG autostart entry for the tray on Linux, as launchd does on macOS. Without them a person on those OSes runs `brain daemon` by hand, which is a command.
+3. **Windows and Linux start at login too.** A per-user Task Scheduler task on Windows and a `systemd --user` unit plus an XDG autostart entry for the tray on Linux, as launchd does on macOS. Without them a person on those OSes runs `brain daemon` by hand, which is a command. **Walked 18 Dec: taken, with "Start brain at login" in the tray to turn it off and an uninstall in the tray (section 6).**
 4. **Wayland waits.** On a Wayland session capture stays off and `brain status` says so, until a Wayland desktop is in the real-screen check; X11 sessions, including XWayland apps on an X11 desktop, are covered. No CI runner or cloud session has a Wayland desktop to check against. Alternative: build the AT-SPI probe for Wayland now and check it on a desktop the maintainer runs.
 
 ## Vision
@@ -117,6 +117,10 @@ Don't record <site>                  brain screen never --site <host>   (browser
 Not recorded                       > brain screen again --app|--site, one line each
 --
 Turn off screen context...           brain screen off (asks whether to delete it all)
+--
+Start brain at login              [x] brain start | brain stop
+Hide this icon                       brain tray off
+Uninstall brain...                   brain uninstall (one yes)
 ```
  The Swift app of the menu bar spec, `nz.omit.brain.menu`, is not built.
 - **Mark this moment** and **the shortcut** (the `global-hotkey` crate; Control Option Command K on macOS, Control Alt Shift K elsewhere; a key another app holds is said once in the tray, and the menu item still works) record a mark: `brain screen mark` writes the time into the store at once, and the daemon puts it on the stretch that time falls in at its next sample or when the stretch closes, so only the daemon writes a stretch. "The person said this matters". Part 2 keeps a marked stretch. A mark on a gated window marks nothing, and the icon shows that once. A tag is added later by asking the agent, so no text box is needed.
@@ -131,6 +135,8 @@ Turn off screen context...           brain screen off (asks whether to delete it
 - **Never list writers:** `brain screen never` takes `--app`, `--site`, `--client <id>` (an id brain hours' directory names) and `--folder <name>`; `again` takes the same. One `never` table in the store holds all four kinds.
 - **Older history** (menu bar calls 1 and 4): once, after the yes, the port's source's segments (metadata only, closed rows) are copied in, keyed by their source row id, so a rerun copies nothing. The source is never written; closed rows there are never edited, so a later change to the source has nothing to follow. Its client list is not copied: brain hours' directory is the one list.
 
+- **Uninstall** (walked 18 Dec): "Uninstall brain..." in the tray, and `brain uninstall` for power users, asks one yes and then removes the program (`Brain.app`, the root copies, `~/.local/bin/brain`, the Windows install folder), both login items, and every MCP door, hook and plugin folder `connect` registered. It leaves the notes folder and brain's data folder (the screen store stays encrypted, its key kept, so a reinstall reads it). A step that fails is said and the rest still run.
+
 ### 7. The real-screen check
 
 On a Mac, a Windows machine and a Linux machine, through the real install path, with made-up pages (a payment page, a password page, a private window). Counts only, each step asserting it was reached: turn on, segments rise; the password and private windows keep app and times only; mark a stretch, the mark is there; delete the last 15 minutes, the span is empty; quit the tray, segments stop, restart, they rise. Part 2's check adds the text canary. On Linux the check starts Xvfb, an AT-SPI bus, a tray host and a key store first.
@@ -144,6 +150,7 @@ A. The bundle (section 1), with its spike. First.
 4. Windows probe, dialog and login start.
 5. Linux (X11) probe, dialog and login start.
 6. `brain-tray`, the mark and the shortcut.
+6b. Uninstall.
 7. The real-screen check.
 
 3, 4, 5 and 6 run side by side once 2 is in; 3 needs A.

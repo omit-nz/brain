@@ -85,6 +85,7 @@ Each row is one PR, in order; rows on one line of the order column run side by s
 | after 6c | T9 Linux probe | 650 | Linux cloud | Linux CI under Xvfb |
 | after 6c, 2a | T10a `brain-tray` | 600 | Linux cloud | three CI jobs, each machine |
 | after 10a | T10b the shortcut | 300 | Linux cloud | three CI jobs, each machine |
+| after 10a, 1c | T12 uninstall | 450 | Linux cloud | three CI jobs, each machine |
 | last | T11 the real-screen check | 300 | this lane | the Mac, the Windows machine, a Linux cloud session |
 
 A PR whose numstat passes 800 is cut before review, at a module boundary.
@@ -445,6 +446,23 @@ The sync plan's Task 9, taken whole if it has landed; otherwise built here to it
 | `a_taken_shortcut_is_said_once_and_the_menu_item_still_marks` | |
 
 - [ ] Step 1 to 3 as T1a.
+
+### Task 12: uninstall
+
+Walked 18 Dec: one click removes brain and leaves the person's files.
+
+**Files:** Create `crates/brain/src/uninstall.rs` (`brain uninstall`: one `dialog` yes, then `service::stop` for both items, the doors through `connect`'s existing remove path, the program files through `update::program` and `update::tray_program`, each step said and the rest still run; on Windows the running `.exe` is removed by a scheduled delete after exit); modify `crates/brain/src/cli.rs` (the subcommand only), `crates/brain-tray/src/main.rs` (the menu line), README.
+**Test:** Create `crates/brain/tests/it/uninstall.rs` with its `mod` line.
+
+| Test | Shows |
+|---|---|
+| `uninstall_removes_the_program_items_and_doors` | made-up install in a scratch `HOME`, stubbed service and connect: none left |
+| `uninstall_leaves_notes_and_the_data_folder` | a byte-for-byte compare of the notes folder and data folder before and after |
+| `uninstall_asks_once_and_a_no_changes_nothing` | |
+| `a_failed_step_is_said_and_the_rest_run` | |
+| `uninstall_never_touches_the_real_install_from_a_scratch_home` | the owner check, as T2a |
+
+- [ ] Step 1 to 3 as T1a. Live check on each machine: uninstall, reinstall, the notes and screen history are there.
 
 ### Task 11: the real-screen check
 
