@@ -42,6 +42,9 @@ pub const WRITER_LOCK: &str = "writer.lock";
 /// Held by the daemon alone, for as long as it serves.
 pub const DAEMON_LOCK: &str = "daemon.lock";
 
+/// Held by `brain-tray` while its icon shows; screen context records only while it is held.
+pub const TRAY_LOCK: &str = "tray.lock";
+
 /// The name `file` is built under before it is put in place whole.
 pub fn building(file: &str) -> String {
     format!("{file}.building")

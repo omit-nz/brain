@@ -10,18 +10,30 @@ repository.workspace = true
 [features]
 # Counts the writes that flush to disk, for a test in another crate to read.
 count-syncs = []
+# The tray. Only brain-tray turns it on, so brain links no GUI library.
+gui = ["dep:tray-icon", "dep:zbus", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "windows-sys/Win32_UI_WindowsAndMessaging"]
 
 [dependencies]
 anyhow.workspace = true
 directories.workspace = true
 jiff.workspace = true
 tempfile.workspace = true
+# ksni speaks StatusNotifierItem over D-Bus, so Linux needs no GTK.
+tray-icon = { version = "=0.28.0", default-features = false, features = ["ksni"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["process", "fs", "event", "net"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_System_IO", "Win32_System_Pipes"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder", "NSRunningApplication"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDate", "NSObjCRuntime", "NSRunLoop", "NSString"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"], optional = true }
 
 [[test]]
 name = "it"

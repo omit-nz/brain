@@ -77,6 +77,16 @@ pub fn orphaned(_: i32) -> bool {
     false
 }
 
+/// Keeps `command` from opening a console window on Windows when a program with none runs it.
+pub fn no_window(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        // CREATE_NO_WINDOW
+        std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000);
+    }
+    command
+}
+
 /// A command for an AI tool found on PATH. Rust looks for `name.exe` alone on Windows, so a tool
 /// npm installs as `name.cmd` (Codex, Gemini CLI) is found here.
 pub fn tool(program: impl AsRef<OsStr>) -> Command {

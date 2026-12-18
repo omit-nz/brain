@@ -58,12 +58,14 @@ jobs:
           echo "TARGET=$target" >>"$GITHUB_ENV"
           echo "EXE=$exe" >>"$GITHUB_ENV"
       - run: cargo build --release --locked -p brain
+      # A run of its own: built with brain, its gui feature would be unified into brain too.
+      - run: cargo build --release --locked -p brain-tray
       - name: Pack
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/pack/brain-$VERSION"
           mkdir -p "$dir/lib"
-          cp "target/release/$EXE" "$dir/"
+          cp "target/release/$EXE" "target/release/${EXE/brain/brain-tray}" "$dir/"
           scripts/fetch-ort.sh "$TARGET" "$dir/lib" >/dev/null
           if [ "$TARGET" = x86_64-pc-windows-msvc ]; then
             python3 -I scripts/windows-runtime.py "$dir"
@@ -410,10 +412,11 @@ jobs:
           grep -q 'source=Notarized Developer ID' "$RUNNER_TEMP/spctl.txt"
           xcrun stapler validate brain.pkg
           developer_id="anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team\""
-          for f in "signed/brain-$version/brain" "signed/brain-$version/lib/libonnxruntime.dylib"; do
+          for f in "signed/brain-$version/brain" "signed/brain-$version/brain-tray" "signed/brain-$version/lib/libonnxruntime.dylib"; do
             codesign --verify --strict --test-requirement="=notarized" "$f"
           done
           codesign --verify --strict "-R=identifier \"nz.omit.brain\" and $developer_id" "signed/brain-$version/brain"
+          codesign --verify --strict "-R=identifier \"nz.omit.brain.tray\" and $developer_id" "signed/brain-$version/brain-tray"
           codesign --verify --strict "-R=$developer_id" "signed/brain-$version/lib/libonnxruntime.dylib"
           for f in *.tar.gz *.mcpb brain.pkg; do
             gh attestation verify "$f" -R "$GITHUB_REPOSITORY" --bundle "brain-$version.sigstore.json" \

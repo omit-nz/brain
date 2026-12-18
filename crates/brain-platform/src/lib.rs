@@ -7,6 +7,8 @@ pub mod dialog;
 pub mod dirs;
 pub mod editor;
 pub mod fs;
+#[cfg(feature = "gui")]
+pub mod gui;
 pub mod ipc;
 pub mod process;
 pub mod screen;

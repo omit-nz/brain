@@ -25,6 +25,8 @@ setup() {
   mkdir -p "$box/bin" "$box/brain-$version/lib"
   printf 'brain' >"$box/brain-$version/brain"
   chmod 755 "$box/brain-$version/brain"
+  printf 'tray' >"$box/brain-$version/brain-tray"
+  chmod 755 "$box/brain-$version/brain-tray"
   printf 'runtime' >"$box/brain-$version/lib/libonnxruntime.dylib"
   identity_team=$team
   notary=Accepted
@@ -96,6 +98,11 @@ a_run_with_every_secret_signs_notarises_and_staples() {
   local lib brain zip pkg staple
   lib=$(at "codesign --force --options runtime --timestamp .*--sign Developer ID Application: Someone ($team) .*/lib/libonnxruntime.dylib$")
   brain=$(at "codesign --force --options runtime --timestamp .*--sign Developer ID Application: Someone ($team) -i nz.omit.brain .*/brain-$version/brain$")
+  if [ -z "$(at "codesign --force --options runtime .* -i nz.omit.brain.tray .*/brain-$version/brain-tray$")" ] \
+    || ! grep -qxF "codesign --verify --strict -R=identifier \"nz.omit.brain.tray\" and $developer_id $box/brain-$version/brain-tray" "$box/log"; then
+    fail "${FUNCNAME[0]}" "brain-tray was not signed and checked"
+    return
+  fi
   zip=$(at "xcrun notarytool submit .*notarise.zip ")
   pkg=$(at "xcrun notarytool submit $box/out/brain.pkg ")
   staple=$(at "xcrun stapler staple $box/out/brain.pkg")
@@ -108,7 +115,7 @@ a_run_with_every_secret_signs_notarises_and_staples() {
     fail "${FUNCNAME[0]}" "the signatures were not checked against the team"
   elif ! grep -q "^productsign --timestamp --keychain .* --sign Developer ID Installer: Someone ($team) " "$box/log"; then
     fail "${FUNCNAME[0]}" "brain.pkg was not signed with the Installer identity"
-  elif [ "$(tar -tzf "$box/out/brain-$version-aarch64-apple-darwin.tar.gz" | sort | tr '\n' ' ')" != "brain-$version/ brain-$version/brain brain-$version/lib/ brain-$version/lib/libonnxruntime.dylib " ]; then
+  elif [ "$(tar -tzf "$box/out/brain-$version-aarch64-apple-darwin.tar.gz" | sort | tr '\n' ' ')" != "brain-$version/ brain-$version/brain brain-$version/brain-tray brain-$version/lib/ brain-$version/lib/libonnxruntime.dylib " ]; then
     fail "${FUNCNAME[0]}" "the archive holds $(tar -tzf "$box/out/brain-$version-aarch64-apple-darwin.tar.gz" | tr '\n' ' ')"
   elif ! pkgutil --expand "$box/out/brain.pkg" "$box/expanded" 2>/dev/null; then
     fail "${FUNCNAME[0]}" "brain.pkg is not a package"

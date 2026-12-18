@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Signs a macOS release folder with omit's Developer ID and makes the two assets people install
 # from: the update archive and brain.pkg. brain and its runtime library are signed with the
-# hardened runtime and notarised; the archive packs those bytes; brain.pkg holds the same folder,
+# hardened runtime and notarised, and so is brain-tray; the archive packs those bytes; brain.pkg holds the same folder,
 # signed with the Developer ID Installer identity, notarised and stapled. Every identity must be
 # omit's team (crates/brain/src/keys/team_id), and both files must meet what an installed brain
 # asks of an update (the_release_checks_what_an_update_checks keeps the two the same).
 #
 # Usage: scripts/sign-macos.sh <release-folder> <version> <out-dir>
-# The release folder is named brain-<version> and holds brain and lib/libonnxruntime.dylib.
+# The release folder is named brain-<version> and holds brain, brain-tray and lib/libonnxruntime.dylib.
 # The secrets come in the environment: MACOS_APP_CERT_P12 and MACOS_INSTALLER_CERT_P12 (base64
 # .p12 files) with MACOS_APP_CERT_PASSWORD and MACOS_INSTALLER_CERT_PASSWORD, and the notary API
 # key as NOTARY_KEY_P8 (PEM), NOTARY_KEY_ID and NOTARY_ISSUER_ID. A missing one fails the release.
@@ -22,6 +22,7 @@ version=$2
 out=$3
 test "$(basename "$release")" = "brain-$version" || { echo "the release folder must be named brain-$version" >&2; exit 2; }
 test -x "$release/brain"
+test -x "$release/brain-tray"
 test -f "$release/lib/libonnxruntime.dylib"
 
 for name in MACOS_APP_CERT_P12 MACOS_APP_CERT_PASSWORD MACOS_INSTALLER_CERT_P12 MACOS_INSTALLER_CERT_PASSWORD \
@@ -92,8 +93,10 @@ notarise() {
 lib="$release/lib/libonnxruntime.dylib"
 codesign --force --options runtime --timestamp --keychain "$kc" --sign "$app" "$lib"
 codesign --force --options runtime --timestamp --keychain "$kc" --sign "$app" -i nz.omit.brain "$release/brain"
+codesign --force --options runtime --timestamp --keychain "$kc" --sign "$app" -i nz.omit.brain.tray "$release/brain-tray"
 codesign --verify --strict "-R=$developer_id" "$lib"
 codesign --verify --strict "-R=identifier \"nz.omit.brain\" and $developer_id" "$release/brain"
+codesign --verify --strict "-R=identifier \"nz.omit.brain.tray\" and $developer_id" "$release/brain-tray"
 ditto -c -k --keepParent "$release" "$work/notarise.zip"
 notarise "$work/notarise.zip"
 

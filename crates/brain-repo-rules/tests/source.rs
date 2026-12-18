@@ -5,6 +5,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[path = "source/gui.rs"]
+mod gui;
+
 /// The crates in layer order; each may depend only on crates before it.
 const LAYERS: &[&str] = &[
     "brain-report",
@@ -15,6 +18,7 @@ const LAYERS: &[&str] = &[
     "brain-release",
     "brain-serve",
     "brain-reflex",
+    "brain-tray",
     "brain",
     "brain-usage",
 ];
