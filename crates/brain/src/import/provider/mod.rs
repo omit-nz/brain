@@ -39,7 +39,7 @@ impl Provider {
 
     /// What a connected tool of this provider is as a caller, which the floor of its history
     /// names.
-    pub fn caller(self) -> &'static str {
+    pub const fn caller(self) -> &'static str {
         match self {
             Provider::ChatGpt => "openai",
             Provider::Claude => "anthropic",
