@@ -9,6 +9,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -20,40 +21,28 @@ jobs:
           $client = (Get-ChildItem tc -Recurse -Filter 'tunnel-client*.exe' | Select-Object -First 1).FullName
           curl.exe -V
 
-          $pass = ConvertTo-SecureString ('Aa1!' + [guid]::NewGuid().ToString('N').Substring(0, 10)) -AsPlainText -Force
-          New-LocalUser -Name other -Password $pass | Out-Null
-          Add-LocalGroupMember -Group Users -Member other
-          $other = New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\other", $pass)
-          function AsOther($sock) {
-              $p = Start-Process curl.exe -Credential $other -WorkingDirectory C:\ -Wait -PassThru `
-                  -ArgumentList "-sS --max-time 10 -o NUL -w %{http_code} --unix-socket $sock http://localhost/healthz" `
-                  -RedirectStandardOutput "$env:RUNNER_TEMP\o.txt" -RedirectStandardError "$env:RUNNER_TEMP\e.txt"
-              "exit=$($p.ExitCode) http=$(Get-Content o.txt -Raw) $(Get-Content e.txt -Raw)"
-          }
-
-          Set-Content key.txt 'not-a-real-key' -NoNewline
-          foreach ($case in 'open', 'locked') {
-              $dir = "C:\probe-$case"
-              New-Item -ItemType Directory $dir | Out-Null
-              if ($case -eq 'open') {
-                  icacls $dir /grant 'Everyone:(OI)(CI)F' | Out-Null
-              } else {
-                  $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
-                  $acl = New-Object Security.AccessControl.DirectorySecurity
-                  $acl.SetAccessRuleProtection($true, $false)
-                  $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($me, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
-                  Set-Acl -LiteralPath $dir -AclObject $acl
+          New-Item -ItemType Directory bin | Out-Null
+          Copy-Item C:\Windows\System32\cmd.exe bin\brain.exe
+          $env:Path = "$env:RUNNER_TEMP\bin;$env:Path"
+          foreach ($name in 'plain box', ('Zo' + [char]0x00EB + ' box')) {
+              $env:USERPROFILE = "$env:RUNNER_TEMP\$name"
+              New-Item -ItemType Directory $env:USERPROFILE | Out-Null
+              Set-Content "$env:USERPROFILE\.openai-tunnel-key" ('sk-' + ('x' * 24)) -NoNewline
+              $sock = "$env:USERPROFILE\.openai-tunnel\health.sock"
+              foreach ($start in 1, 2) {
+                  $p = Start-Process pwsh -PassThru -RedirectStandardOutput o.txt -RedirectStandardError e.txt -ArgumentList `
+                      "-NoProfile -File `"$env:GITHUB_WORKSPACE\scripts\chatgpt-tunnel.ps1`" tunnel_00000000000000000000000000000000 `"$client`""
+                  $code = ''
+                  for ($i = 0; $i -lt 40 -and $code -ne '200' -and -not $p.HasExited; $i++) {
+                      Start-Sleep -Milliseconds 500
+                      $code = curl.exe -s --max-time 5 -o NUL -w '%{http_code}' --unix-socket $sock http://localhost/healthz
+                  }
+                  $tc = @(Get-Process tunnel-client* -ErrorAction SilentlyContinue)
+                  "== '$name' start $start healthz=$code exited=$($p.HasExited)"
+                  "tcp listeners: $(@($tc | ForEach-Object { Get-NetTCPConnection -State Listen -OwningProcess $_.Id -ErrorAction SilentlyContinue } | ForEach-Object LocalPort) -join ' ')"
+                  if ($code -ne '200') { Get-Content o.txt, e.txt -Tail 15 }
+                  $tc | Stop-Process -Force
+                  $p | Wait-Process -Timeout 20
+                  "socket file left: $(Test-Path -LiteralPath $sock)"
               }
-              $sock = "$dir\h.sock"
-              $p = Start-Process $client -PassThru -RedirectStandardOutput "$case.out" -RedirectStandardError "$case.err" -ArgumentList `
-                  "run --control-plane.tunnel-id tunnel_00000000000000000000000000000000 --control-plane.api-key file:$env:RUNNER_TEMP\key.txt --embedded-mcp-stub --health.unix-socket $sock"
-              for ($i = 0; $i -lt 60 -and -not (Test-Path $sock) -and -not $p.HasExited; $i++) { Start-Sleep -Milliseconds 500 }
-              "== $case socket=$(Test-Path $sock) exited=$($p.HasExited)"
-              "tcp listeners: $(@(Get-NetTCPConnection -State Listen -OwningProcess $p.Id -ErrorAction SilentlyContinue | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)" }) -join ' ')"
-              "owner: $(curl.exe -sS --max-time 10 -o NUL -w '%{http_code}' --unix-socket $sock http://localhost/healthz 2>&1)"
-              "other user: $(AsOther $sock)"
-              icacls $sock
-              if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
-              "-- log"
-              Get-Content "$case.out", "$case.err" -TotalCount 25
           }
