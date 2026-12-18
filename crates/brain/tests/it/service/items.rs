@@ -7,7 +7,7 @@ use brain_platform::service::{self, Item, Service};
 
 #[cfg(target_os = "macos")]
 use super::uid;
-use super::{Setup, newer_release, update_from};
+use super::{Setup, TOOL, newer_release, update_from};
 
 /// The call that lets the daemon start at login.
 pub(super) fn loaded_call() -> String {
@@ -319,6 +319,8 @@ fn the_tray_item_is_a_second_item() {
     let exe = Path::new("/opt/brain-tray");
     let unit = service::unit(Item::Tray, exe, None).unwrap();
     assert!(unit.contains("PartOf=graphical-session.target\n"), "{unit}");
+    assert!(unit.contains("After=graphical-session.target\n"), "{unit}");
+    assert!(unit.contains("\nRestartSec=10\n"), "{unit}");
     assert!(
         unit.contains("WantedBy=graphical-session.target\n"),
         "{unit}"
@@ -341,4 +343,109 @@ fn a_daemon_takes_its_home_as_an_argument() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{said}");
     assert!(said.contains("brain is not set up yet"), "{said}");
+}
+
+#[test]
+fn a_brain_home_spelled_another_way_is_still_its_own() {
+    let s = Setup::new(true);
+    s.h.init();
+    assert!(s.brain(&["start"]).status.success());
+    let out =
+        s.h.brain()
+            .env("BRAIN_HOME", format!("{}/./", s.h.home.path().display()))
+            .env("HOME", s.user.path())
+            .env("USERPROFILE", s.user.path())
+            .env(TOOL, s.stub.path())
+            .arg("stop")
+            .output()
+            .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn a_second_start_rewrites_the_item_for_a_moved_binary() {
+    let s = Setup::new(true);
+    for exe in ["first-brain", "moved-brain"] {
+        items(&s, None)
+            .start(Item::Daemon, &s.h.home.path().join(exe), Path::new("log"))
+            .unwrap();
+    }
+    let item = item_text(s.user.path(), Item::Daemon);
+    assert!(item.contains("moved-brain"), "{item}");
+    assert!(!item.contains("first-brain"), "{item}");
+}
+
+/// Windows cannot move a folder a program runs from, so both are ended before the swap; one that
+/// then fails must not leave them ended.
+#[test]
+fn a_failed_swap_starts_again_what_it_ended() {
+    let s = Setup::new(true);
+    register(&s, Some(s.h.home.path()), Item::Daemon);
+    register(&s, Some(s.h.home.path()), Item::Tray);
+    let before = s.stub.calls().len();
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_release(releases.path());
+    let name = format!(
+        "brain-9.9.9-{}.tar.gz",
+        brain::update::host_target().unwrap()
+    );
+    let unsigned = releases.path().join(format!("unsigned-{name}"));
+    fs::rename(&unsigned, releases.path().join(&name)).unwrap();
+    let out = update_from(&s, releases.path(), &hex);
+    assert_eq!(out.status.code(), Some(1));
+    let calls = s.stub.calls().split_off(before);
+    for item in [Item::Daemon, Item::Tray] {
+        assert_eq!(
+            calls.contains(&restart_call(item)),
+            cfg!(windows),
+            "{calls:?}"
+        );
+    }
+}
+
+#[test]
+fn a_scratch_brains_update_restarts_no_one_elses_daemon() {
+    let s = Setup::new(true);
+    register(&s, None, Item::Daemon);
+    let before = s.stub.calls().len();
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_release(releases.path());
+    let out = update_from(&s, releases.path(), &hex);
+    ok(&out);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("belongs to another brain"), "{said}");
+    assert_eq!(s.stub.calls().len(), before, "{:?}", s.stub.calls());
+}
+
+#[test]
+fn an_update_says_when_it_cannot_read_the_login_item() {
+    let s = Setup::new(true);
+    let item = item_file(s.user.path(), Item::Daemon);
+    fs::create_dir_all(&item).unwrap();
+    let releases = tempfile::tempdir().unwrap();
+    let hex = newer_release(releases.path());
+    let out = update_from(&s, releases.path(), &hex);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("did not restart"), "{said}");
+    assert!(said.contains(&item.display().to_string()), "{said}");
+}
+
+#[cfg(windows)]
+#[test]
+fn stop_after_the_item_is_gone_clears_the_file() {
+    let s = Setup::new(true);
+    register(&s, None, Item::Daemon);
+    // As a task deleted by hand answers.
+    fs::write(
+        s.stub.path(),
+        "@if \"%1\"==\"/delete\" exit /b 1\r\n@if \"%1\"==\"/query\" exit /b 1\r\n@exit /b 0\r\n",
+    )
+    .unwrap();
+    items(&s, None).stop(Item::Daemon).unwrap();
+    assert!(!item_file(s.user.path(), Item::Daemon).exists());
 }

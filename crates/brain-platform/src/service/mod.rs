@@ -15,26 +15,12 @@ pub use launchd::{LABEL, plist};
 pub use schtasks::task_xml;
 pub use systemd::unit;
 
-/// Whether this system runs brain as a service.
-pub const SUPPORTED: bool = cfg!(any(
-    target_os = "macos",
-    target_os = "windows",
-    target_os = "linux"
-));
-
 /// What a "not installed" message tells a person to do: the signed package on macOS, the install
 /// script where there is no package yet.
 pub const HOW_TO_INSTALL: &str = if cfg!(target_os = "macos") {
     "install brain from brain.pkg"
 } else {
     "install brain with scripts/install.sh"
-};
-
-/// What a message tells a person to do to get the daemon running here.
-pub const HOW_TO_START: &str = if SUPPORTED {
-    "run brain start"
-} else {
-    "run brain daemon in a terminal"
 };
 
 /// What a login item runs.
@@ -88,7 +74,7 @@ pub fn tool() -> PathBuf {
             if let Some(stub) = std::env::var_os("BRAIN_SYSTEMCTL") {
                 return stub.into();
             }
-            "systemctl".into()
+            "/usr/bin/systemctl".into()
         }
     }
 }
@@ -165,20 +151,17 @@ impl Service {
         restarted.map_err(|e| io::Error::other(format!("{e}; `brain start` tries again")))
     }
 
-    /// Ends the item before an update on Windows, which will not move a folder a program runs from.
-    pub fn end_for_update(&self, item: Item) -> io::Result<()> {
-        if let Os::Schtasks = OS
-            && self.has(item)?
-        {
-            schtasks::end(self, item)?;
-        }
-        Ok(())
+    /// Ends the item before an update on Windows, which will not move a folder a program runs
+    /// from, and says whether it did.
+    pub fn end_for_update(&self, item: Item) -> io::Result<bool> {
+        let ends = matches!(OS, Os::Schtasks) && self.has(item)?;
+        Ok(ends && schtasks::end(self, item))
     }
 
     /// Whether this home has the item, refusing one that is another brain's.
     fn has(&self, item: Item) -> io::Result<bool> {
         let (root, rel) = self.place(item);
-        if !SUPPORTED || !root.join(rel).try_exists()? {
+        if !root.join(rel).try_exists()? {
             return Ok(false);
         }
         self.check_owner(item)?;

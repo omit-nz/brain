@@ -1830,21 +1830,19 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
     );
     looking();
     let trust = update::release_trust();
-    let items = [Item::Tray, Item::Daemon];
-    let mut ended = false;
+    let mut ended = Vec::new();
     let newer = update::newer(
         || source.clone(),
         &trust,
         &current,
         version,
         || {
-            ended = true;
-            login::end_for_update(&items);
+            ended = login::end_for_update(&[Item::Tray, Item::Daemon]);
         },
     );
-    // Whether or not the swap worked, what was ended is started again.
-    if ended && newer.is_err() {
-        login::restart_after_update(&items);
+    // A swap that did not happen leaves what was ended to be started again.
+    if !matches!(newer, Ok(Some(_))) {
+        login::restart_after_update(&ended);
     }
     let newer = newer?;
     let installed = newer.unwrap_or_else(|| version.to_string());

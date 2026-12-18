@@ -129,16 +129,22 @@ pub(super) fn load(service: &Service, item: Item) -> io::Result<()> {
 pub(super) fn unload(service: &Service, item: Item) -> io::Result<()> {
     // A task that is not running has nothing to end.
     let _ = service.run(&["/end", "/tn", name(item)]);
-    service.run(&["/delete", "/tn", name(item), "/f"])?;
+    let deleted = service.run(&["/delete", "/tn", name(item), "/f"]);
+    // One deleted by hand leaves only its file to clear.
+    if deleted.is_err() && service.run(&["/query", "/tn", name(item)]).is_ok() {
+        return deleted;
+    }
     remove(&service.file(item))
 }
 
-pub(super) fn end(service: &Service, item: Item) -> io::Result<()> {
-    if service.run(&["/query", "/tn", name(item)]).is_ok() {
-        // Ending one that is not running fails, and leaves nothing to do.
+/// Whether there was a task to end. Ending one that is not running fails, and leaves nothing
+/// to do.
+pub(super) fn end(service: &Service, item: Item) -> bool {
+    let there = service.run(&["/query", "/tn", name(item)]).is_ok();
+    if there {
         let _ = service.run(&["/end", "/tn", name(item)]);
     }
-    Ok(())
+    there
 }
 
 pub(super) fn restart(service: &Service, item: Item) -> io::Result<bool> {

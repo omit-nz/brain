@@ -62,7 +62,7 @@ pub(crate) fn stop() -> anyhow::Result<()> {
 /// The installed brain starts its own daemon; a build run from anywhere else leaves it to the
 /// person, so a dev build never registers a login item.
 pub(crate) fn start_daemon(dirs: &Dirs) {
-    if service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin)) {
+    if update::runs_from(&update::install_dir(&dirs.bin)) {
         match start(dirs) {
             Ok(log) => println!("{}", terminal(&started(&log))),
             Err(e) => eprintln!(
@@ -78,7 +78,7 @@ pub(crate) fn start_daemon(dirs: &Dirs) {
 /// After a change to a brain that already had a config: restarts a daemon that is loaded and
 /// starts none, so one the person stopped stays stopped. Says whether it restarted one.
 pub(crate) fn restart_daemon(dirs: &Dirs) -> bool {
-    if !(service::SUPPORTED && update::runs_from(&update::install_dir(&dirs.bin))) {
+    if !update::runs_from(&update::install_dir(&dirs.bin)) {
         start_daemon(dirs);
         return false;
     }
@@ -104,14 +104,16 @@ fn say_not_restarted(what: &str, e: &anyhow::Error) {
     );
 }
 
-/// Ends what runs from the install, where an update cannot move it otherwise. Only said when it
-/// fails: the update then says what stopped it.
-pub(crate) fn end_for_update(which: &[Item]) {
-    for &item in which {
-        if let Err(e) = items().and_then(|items| Ok(items.end_for_update(item)?)) {
-            eprintln!("{}", terminal(&format!("{e:#}")));
-        }
-    }
+/// Ends what runs from the install, where an update cannot move it otherwise, and returns what it
+/// ended. A failure is only said: the update then says what stopped it.
+pub(crate) fn end_for_update(which: &[Item]) -> Vec<Item> {
+    let ended = |item| {
+        items()
+            .and_then(|items| Ok(items.end_for_update(item)?))
+            .inspect_err(|e| eprintln!("{}", terminal(&format!("{e:#}"))))
+            .unwrap_or(false)
+    };
+    which.iter().copied().filter(|&item| ended(item)).collect()
 }
 
 /// Restarts each of `which` that is loaded, after an update.

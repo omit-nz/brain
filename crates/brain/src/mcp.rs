@@ -145,14 +145,10 @@ fn left_stopped(dirs: &Dirs, what: &str) -> String {
     let installed = update::install_dir(&dirs.bin)
         .join(update::exe_name())
         .is_file();
-    if !service::SUPPORTED || !installed {
-        let how = if service::SUPPORTED {
-            service::HOW_TO_INSTALL
-        } else {
-            service::HOW_TO_START
-        };
+    if !installed {
         return format!(
-            "{what} Do not start it yourself, and give no command unless the person asks how to turn it back on; then they can {how}."
+            "{what} Do not start it yourself, and give no command unless the person asks how to turn it back on; then they can {}.",
+            service::HOW_TO_INSTALL
         );
     }
     if offer::updating_declined(&dirs.data) {

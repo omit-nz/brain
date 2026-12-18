@@ -302,38 +302,6 @@ fn a_brain_replaces_and_stops_its_own_login_item() {
     }
 }
 
-#[cfg(target_os = "macos")]
-#[test]
-fn a_scratch_brains_update_restarts_no_one_elses_daemon() {
-    let s = Setup::new(true);
-    own_agent(&s);
-    let releases = tempfile::tempdir().unwrap();
-    let hex = newer_release(releases.path());
-    let out = update_from(&s, releases.path(), &hex);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "{stdout}");
-    assert!(!stdout.contains("restarted the daemon"), "{stdout}");
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("belongs to another brain"), "{said}");
-    assert!(s.stub.calls().is_empty(), "{:?}", s.stub.calls());
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn an_update_says_when_it_cannot_read_the_login_item() {
-    let s = Setup::new(true);
-    let (agent, _) = own_agent(&s);
-    fs::remove_file(&agent).unwrap();
-    fs::create_dir(&agent).unwrap();
-    let releases = tempfile::tempdir().unwrap();
-    let hex = newer_release(releases.path());
-    let out = update_from(&s, releases.path(), &hex);
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{said}");
-    assert!(said.contains("did not restart"), "{said}");
-    assert!(said.contains(&agent.display().to_string()), "{said}");
-}
-
 /// A login item that cannot be looked at is said, not taken for none: the daemon would keep
 /// running the old release with nothing said.
 #[cfg(target_os = "macos")]
@@ -418,27 +386,6 @@ fn the_persons_own_brain_may_change_a_scratch_brains_item() {
     let out =
         s.h.brain()
             .env_remove("BRAIN_HOME")
-            .env("HOME", s.user.path())
-            .env(TOOL, s.stub.path())
-            .arg("stop")
-            .output()
-            .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn a_brain_home_spelled_another_way_is_still_its_own() {
-    let s = Setup::new(true);
-    s.h.init();
-    assert!(s.brain(&["start"]).status.success());
-    let out =
-        s.h.brain()
-            .env("BRAIN_HOME", format!("{}/./", s.h.home.path().display()))
             .env("HOME", s.user.path())
             .env(TOOL, s.stub.path())
             .arg("stop")

@@ -481,11 +481,8 @@ fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Optio
     let trust = update::release_trust();
     // The daemon replaces itself; the tray is another process, running the old release.
     let tray = [Item::Tray];
-    let mut ended = false;
-    let before = || {
-        ended = true;
-        login::end_for_update(&tray);
-    };
+    let mut ended = Vec::new();
+    let before = || ended = login::end_for_update(&tray);
     let installed = match from_dir {
         Some(dir) => {
             let source = || update::LocalDir(dir.to_path_buf());
@@ -493,9 +490,12 @@ fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Optio
         }
         None => update::newer(|| update::GitHub, &trust, &current, version, before),
     };
-    if ended || matches!(installed, Ok(Some(_))) {
-        login::restart_after_update(&tray);
-    }
+    let again = if matches!(installed, Ok(Some(_))) {
+        &tray[..]
+    } else {
+        &ended
+    };
+    login::restart_after_update(again);
     installed
         .map_err(|e| {
             eprintln!("{}", terminal(&format!("update failed: {e:#}")));
