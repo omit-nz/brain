@@ -1886,25 +1886,31 @@ fn a_folder_of_each_release_upgrades() {
     }
 }
 
-#[test]
-fn a_cut_upgrade_through_ready_with_finishes() {
-    for point in [
-        "fold-before-commit",
-        "fold-before-seal",
-        "fold-committed",
-        "stub:store.db",
-        "stubbed:store.db",
-        "stubs-done",
-        "legacy-added",
-        "cache-sealed",
-        "legacy-folded",
-    ] {
+/// A start cut at each of `points` is finished by the next.
+fn finishes_when_cut_at(points: [&str; 3]) {
+    for point in points {
         let f = Fixture::new();
         released(&f, "0.9.0");
         cut_in(&f, "upgrade::start_child", point);
         start(&f);
         upgraded_whole(&f, "0.9.0", point);
     }
+}
+
+// Three tests, not one over every point: a slow Windows runner takes over ten seconds a point.
+#[test]
+fn an_upgrade_cut_in_the_fold_finishes() {
+    finishes_when_cut_at(["fold-before-commit", "fold-before-seal", "fold-committed"]);
+}
+
+#[test]
+fn an_upgrade_cut_at_a_stub_finishes() {
+    finishes_when_cut_at(["stub:store.db", "stubbed:store.db", "stubs-done"]);
+}
+
+#[test]
+fn an_upgrade_cut_after_the_stubs_finishes() {
+    finishes_when_cut_at(["legacy-added", "cache-sealed", "legacy-folded"]);
 }
 
 /// `ready` names no hours, so an `hours.db` is a record the fold did not take: the start stops

@@ -1281,6 +1281,30 @@ fn a_start_that_fails_over_a_folder_that_has_gone_waits_for_it() {
     assert!(!d.stderr().contains(NOT_STARTED), "{}", d.stderr());
 }
 
+/// A record SQLite calls whole with a table of the release's gone stops every start on purpose,
+/// so the daemon stays up to say which and to take the release that reads it.
+#[test]
+fn a_record_the_fold_cannot_take_leaves_the_daemon_up_and_is_said() {
+    let h = Home::new();
+    h.init();
+    fs::remove_dir_all(h.home.path().join("data")).unwrap();
+    let hours = stage_a::data(&h).join(files::HOURS);
+    stage_a::hours(&hours);
+    rusqlite::Connection::open(&hours)
+        .unwrap()
+        .execute_batch("DROP TABLE clients")
+        .unwrap();
+    let mut d = Daemon::start(&h);
+
+    until(
+        "the failed start",
+        || d.stderr().contains(NOT_STARTED),
+        || d.stderr(),
+    );
+    assert!(d.stderr().contains("clients"), "{}", d.stderr());
+    assert!(d.child.try_wait().unwrap().is_none(), "{}", d.stderr());
+}
+
 /// A daemon killed leaves its socket behind, and one refusing beside a held lock reads as a
 /// daemon too busy to answer.
 #[cfg(unix)]
