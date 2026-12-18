@@ -387,8 +387,8 @@ fn clock_allows(sources: &[Source]) -> Vec<String> {
 }
 
 /// Every dependency of a manifest, of any kind and for any target, renamed or not, as the table
-/// it is in and the package it names.
-fn dependencies(m: &toml::Table) -> Vec<(&'static str, &str)> {
+/// it is in, the name it is given, the package it names and its spec.
+fn dependency_specs(m: &toml::Table) -> Vec<(&'static str, &str, &str, &toml::Value)> {
     let targets = m.get("target").and_then(|t| t.as_table());
     let tables = std::iter::once(m).chain(
         targets
@@ -401,11 +401,19 @@ fn dependencies(m: &toml::Table) -> Vec<(&'static str, &str)> {
             let deps = table.get(kind).and_then(|d| d.as_table());
             for (key, spec) in deps.into_iter().flatten() {
                 let package = spec.get("package").and_then(|p| p.as_str());
-                out.push((kind, package.unwrap_or(key)));
+                out.push((kind, key.as_str(), package.unwrap_or(key), spec));
             }
         }
     }
     out
+}
+
+/// Every dependency of a manifest, as the table it is in and the package it names.
+fn dependencies(m: &toml::Table) -> Vec<(&'static str, &str)> {
+    dependency_specs(m)
+        .into_iter()
+        .map(|(kind, _, package, _)| (kind, package))
+        .collect()
 }
 
 /// Every crate is in `LAYERS` (or is this rules crate), and every dependency of any kind, renamed
@@ -659,6 +667,125 @@ fn brain_seal_depends_on_no_brain_crate() {
         assert!(
             !brain_dependencies(&[manifest(SEAL, &renamed)]).is_empty(),
             "{table}"
+        );
+    }
+}
+
+/// `brain-seal`'s `testing` feature seals with a chosen nonce, which a release must never do. It
+/// is turned on in a dev-dependency alone: not in another kind of dependency, not forwarded by a
+/// feature, and not by one of `brain-seal`'s own features.
+fn testing_outside_dev_dependencies(manifests: &[(String, toml::Table)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, m) in manifests {
+        let mut names = Vec::new();
+        for (kind, key, package, spec) in dependency_specs(m) {
+            if package != SEAL {
+                continue;
+            }
+            names.push(key);
+            let features = spec.get("features").and_then(|f| f.as_array());
+            let on = features.is_some_and(|f| f.iter().any(|f| f.as_str() == Some("testing")));
+            if on && kind != "dev-dependencies" {
+                out.push(format!("{name} turns {SEAL}'s testing on in its {kind}"));
+            }
+        }
+        let features = m.get("features").and_then(|f| f.as_table());
+        for (feature, list) in features.into_iter().flatten() {
+            for item in list
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|i| i.as_str())
+            {
+                let forwarded = item
+                    .strip_suffix("/testing")
+                    .map(|dep| dep.trim_end_matches('?'))
+                    .is_some_and(|dep| names.contains(&dep));
+                let own = name == SEAL && item == "testing";
+                if forwarded || own {
+                    out.push(format!(
+                        "{name}: feature {feature} turns {SEAL}'s testing on"
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn brain_seal_testing_is_for_dev_dependencies_alone() {
+    let mut manifests = repo_manifests();
+    let workspace: toml::Table = fs::read_to_string(root().join("Cargo.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    // The root's `[workspace.dependencies]` are dependencies of whoever inherits them.
+    manifests.push((
+        "workspace".into(),
+        workspace["workspace"].as_table().unwrap().clone(),
+    ));
+    assert_eq!(
+        testing_outside_dev_dependencies(&manifests),
+        Vec::<String>::new()
+    );
+
+    let on = "{ path = \"../brain-seal\", features = [\"testing\"] }";
+    for text in [
+        format!("[dependencies]\nbrain-seal = {on}\n"),
+        format!("[build-dependencies]\nbrain-seal = {on}\n"),
+        format!("[target.'cfg(unix)'.dependencies]\nbrain-seal = {on}\n"),
+        "[dependencies]\nseal = { package = \"brain-seal\", features = [\"testing\"] }\n".into(),
+        "[dependencies]\nbrain-seal = { workspace = true, features = [\"a\", \"testing\"] }\n"
+            .into(),
+        "[dependencies.brain-seal]\nworkspace = true\nfeatures = [\"testing\"]\n".into(),
+        "[dependencies]\nbrain-seal = { path = \"../brain-seal\", optional = true }\n\
+         [features]\nsync = [\"brain-seal/testing\"]\n"
+            .into(),
+        "[dependencies]\nbrain-seal = { path = \"../brain-seal\", optional = true }\n\
+         [features]\nsync = [\"brain-seal?/testing\"]\n"
+            .into(),
+        "[dependencies]\nseal = { package = \"brain-seal\", path = \"../brain-seal\" }\n\
+         [features]\nsync = [\"seal/testing\"]\n"
+            .into(),
+        "[features]\ndefault = [\"testing\"]\ntesting = []\n".into(),
+    ] {
+        let seal = text.contains("testing = []");
+        let name = if seal { SEAL } else { "brain-sync" };
+        assert_eq!(
+            testing_outside_dev_dependencies(&[manifest(name, &text)]).len(),
+            1,
+            "{text}"
+        );
+    }
+    let workspace =
+        "[dependencies]\nbrain-seal = { path = \"crates/brain-seal\", features = [\"testing\"] }\n";
+    assert_eq!(
+        testing_outside_dev_dependencies(&[manifest("workspace", workspace)]).len(),
+        1
+    );
+
+    for text in [
+        format!("[dev-dependencies]\nbrain-seal = {on}\n"),
+        format!("[target.'cfg(unix)'.dev-dependencies]\nbrain-seal = {on}\n"),
+        "[dependencies]\nbrain-seal = { path = \"../brain-seal\" }\n".into(),
+        "[dependencies]\nbrain-seal = { path = \"../brain-seal\", features = [\"other\"] }\n"
+            .into(),
+        "[dependencies]\nother = { path = \"../other\", features = [\"testing\"] }\n".into(),
+        "[dependencies]\nbrain-seal = { path = \"../brain-seal\", optional = true }\n\
+         [features]\nsync = [\"brain-seal\"]\nother = [\"other/testing\"]\n"
+            .into(),
+        "[features]\ntesting = []\n".into(),
+    ] {
+        let name = if text.starts_with("[features]") {
+            SEAL
+        } else {
+            "brain-sync"
+        };
+        assert_eq!(
+            testing_outside_dev_dependencies(&[manifest(name, &text)]),
+            Vec::<String>::new(),
+            "{text}"
         );
     }
 }
