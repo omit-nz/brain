@@ -452,7 +452,7 @@ Tables: `log(epoch, access_version, head_seq, head_hash)`, `entries(seq primary 
 ### Task 6: The Worker and its probes
 
 **Files:**
-- Create: `crates/brain-relay/src/shell.rs`, `crates/brain-relay/wrangler.toml`
+- Create: `crates/brain-relay/src/shell.rs`, `crates/brain-relay/wrangler.toml`, `crates/brain-wire/examples/mint_ticket.rs` (reads the signing key, the 32 byte Ed25519 seed in unpadded base64url, from standard input and prints a ticket)
 - Modify: `crates/brain-relay/src/lib.rs`, `crates/brain-relay/Cargo.toml` (`worker` under the wasm32 target), `.github/workflows/ci.yml` (the `wasm` job)
 
 **Interfaces:**
@@ -632,7 +632,7 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
 ### Task 11: Create a team, share a folder, keep it synced
 
 **Files:**
-- Create: `crates/brain/src/sync.rs`, `crates/brain/src/sync_http.rs`, `crates/brain-wire/examples/mint_ticket.rs`
+- Create: `crates/brain/src/sync.rs`, `crates/brain/src/sync_http.rs`
 - Create: `crates/brain/src/sync_actor.rs`
 - Modify: `crates/brain/src/cli.rs`, `crates/brain/src/daemon.rs`, `crates/brain/src/mcp.rs`, `crates/brain/src/post_write.rs`, `crates/brain/src/capture.rs`, `crates/brain-platform/src/dialog.rs`, `crates/brain-repo-rules/tests/source.rs`, `crates/brain/Cargo.toml`, `crates/brain/tests/it/mcp.rs`, `docs/commands.md`, `docs/features.md`
 - Create: `crates/brain/tests/it/sync.rs`
@@ -679,7 +679,7 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
   - `turning_sync_off_keeps_every_file`.
   - `leaving_forgets_the_keys_keeps_the_files_and_allows_a_new_join` (`leave` asks in a window, finishes a verified wipe first, posts any waiting receipt, naming in the window one it cannot post, and sets `sync.db` aside, so no folder mapping or high-water mark outlives the team; leaving while offline keeps the copies, and `docs/limits.md` says so; it is also the way out of a copied seed or an abandoned join, and a partner whose last folder is wiped forgets its seed the same way).
 - [ ] **Step 2:** They fail.
-- [ ] **Step 3:** Implement. The tool description is tied to the existing sharing wording; the server instructions gain no line (they are at their limit). `mint_ticket` reads the signing key (the 32 byte Ed25519 seed in unpadded base64url) from standard input and prints a ticket.
+- [ ] **Step 3:** Implement. The tool description is tied to the existing sharing wording; the server instructions gain no line (they are at their limit).
 - [ ] **Step 4:** `scripts/test.sh -p brain --features team-sync`, then `scripts/test.sh`, pass.
 - [ ] **Step 5:** Commit `feat: share a folder with a team, end to end encrypted`.
 
