@@ -1,7 +1,5 @@
 //! The rows of synced files, and the marks of what brain's own hook or capture wrote.
 
-#![allow(unused)]
-
 use anyhow::{Result, bail, ensure};
 use brain_wire::Id;
 use rusqlite::{OptionalExtension, params};
@@ -66,57 +64,115 @@ pub struct FileRow {
 impl State {
     /// Records every row, unwritten, in one transaction: a row of a file already held replaces it.
     pub fn intend(&self, log: Id, rows: &[Intent]) -> Result<()> {
-        let _ = (log, rows);
-        todo!("Task 8")
+        self.write(|tx| {
+            let mut put = tx.prepare(
+                "INSERT OR REPLACE INTO files
+                 (log, file, path, version, body_hash, replaces_hash, body, origin, written)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
+            )?;
+            for row in rows {
+                put.execute(params![
+                    log.hex(),
+                    row.file.hex(),
+                    row.path,
+                    int(row.version)?,
+                    row.body_hash,
+                    row.replaces_hash,
+                    row.body,
+                    row.origin.name(),
+                ])?;
+            }
+            Ok(())
+        })
     }
 
     /// Marks the rows of `files` written in one transaction, and moves the applied cursor to
     /// `cursor` when given: the caller gives none when a file was refused. A file with no row marks
     /// none of them.
     pub fn written(&self, log: Id, files: &[Id], cursor: Option<u64>) -> Result<()> {
-        let _ = (log, files, cursor);
-        todo!("Task 8")
+        self.write(|tx| {
+            let mut mark =
+                tx.prepare("UPDATE files SET written = 1 WHERE log = ?1 AND file = ?2")?;
+            for file in files {
+                let marked = mark.execute(params![log.hex(), file.hex()])?;
+                ensure!(
+                    marked == 1,
+                    "no row for file {} to mark written",
+                    file.hex()
+                );
+            }
+            if let Some(seq) = cursor {
+                set_cursor(tx, log, seq)?;
+            }
+            Ok(())
+        })
     }
 
     pub fn file(&self, log: Id, file: Id) -> Result<Option<FileRow>> {
-        let _ = (log, file);
-        todo!("Task 8")
+        let mut stmt = self
+            .conn
+            .prepare(&format!("{SELECT_FILE} WHERE log = ?1 AND file = ?2"))?;
+        stmt.query_row([log.hex(), file.hex()], row)
+            .optional()?
+            .map(FileRow::try_from)
+            .transpose()
     }
 
     /// Every row of `log`, in file order.
     pub fn files(&self, log: Id) -> Result<Vec<FileRow>> {
-        let _ = (log);
-        todo!("Task 8")
+        let mut stmt = self
+            .conn
+            .prepare(&format!("{SELECT_FILE} WHERE log = ?1 ORDER BY file"))?;
+        let rows = stmt.query_map([log.hex()], row)?;
+        rows.map(|r| FileRow::try_from(r?)).collect()
     }
 
     /// Drops a file's row, merge base and all.
     pub fn forget_file(&self, log: Id, file: Id) -> Result<()> {
-        let _ = (log, file);
-        todo!("Task 8")
+        self.conn.execute(
+            "DELETE FROM files WHERE log = ?1 AND file = ?2",
+            [log.hex(), file.hex()],
+        )?;
+        Ok(())
     }
 
     /// Clears a file's plaintext merge base and keeps the row.
     pub fn clear_merge_base(&self, log: Id, file: Id) -> Result<()> {
-        let _ = (log, file);
-        todo!("Task 8")
+        self.conn.execute(
+            "UPDATE files SET body = NULL WHERE log = ?1 AND file = ?2",
+            [log.hex(), file.hex()],
+        )?;
+        Ok(())
     }
 
     /// Notes that brain's own hook or capture wrote `path` with this hash. A path has one mark:
     /// a later write replaces it.
     pub fn record_agent_write(&self, path: &str, hash: [u8; 32]) -> Result<()> {
-        let _ = (path, hash);
-        todo!("Task 8")
+        self.conn.execute(
+            "INSERT INTO agent_writes(path, hash) VALUES (?1, ?2)
+             ON CONFLICT(path) DO UPDATE SET hash = excluded.hash",
+            params![path, hash],
+        )?;
+        Ok(())
     }
 
     pub fn is_agent_write(&self, path: &str, hash: [u8; 32]) -> Result<bool> {
-        let _ = (path, hash);
-        todo!("Task 8")
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM agent_writes WHERE path = ?1 AND hash = ?2",
+                params![path, hash],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
     }
 
     /// Drops the mark of `path`, once the pass that labelled the file has pushed it.
     pub fn forget_agent_write(&self, path: &str) -> Result<()> {
-        let _ = (path);
-        todo!("Task 8")
+        self.conn
+            .execute("DELETE FROM agent_writes WHERE path = ?1", [path])?;
+        Ok(())
     }
 }
 
