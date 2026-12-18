@@ -55,6 +55,12 @@ const IDLE_PER_PASS: u32 = 50;
 /// When a pass failed, or missed a note it will call gone on the next, the next pass comes this
 /// soon.
 const RETRY: Duration = Duration::from_secs(6);
+/// A start that failed is tried again this often. It may copy every record file first, so not as
+/// often as a pass.
+const START_RETRY: Duration = Duration::from_secs(60);
+/// A check for a release that failed, while no start goes through, is made again this often:
+/// there is nothing else the daemon can do, and one made before the network is up asks nobody.
+const CHECK_RETRY: Duration = Duration::from_secs(3600);
 /// How long the watcher holds an event, so what one save does in a burst (a temporary file, a
 /// rename) is one pass. It counts from the first event and never waits for quiet: a longer one
 /// only delays every save. What a pass catches halfway, the event of the next step puts right.
@@ -477,13 +483,17 @@ pub fn purge(dirs: &Dirs, ids: impl Iterator<Item = String>) -> bool {
 }
 
 /// Installs a newer signed release over the install this daemon runs from, through the same
-/// checks `brain update` makes, and returns its version. A failure leaves this version running; a
-/// brain run from anywhere but its install (a dev build) never replaces anything.
-fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Option<String> {
+/// checks `brain update` makes, and returns its version. A failure is said and leaves this version
+/// running; a brain run from anywhere but its install (a dev build) never replaces anything.
+fn update_self(
+    dirs: &Dirs,
+    clock: &dyn Clock,
+    from_dir: Option<&Path>,
+) -> Result<Option<String>, ()> {
     let current = update::install_dir(&dirs.bin);
     if !update::runs_from(&current) {
         eprintln!("update: this brain was not run from its install, so it never updates itself");
-        return None;
+        return Ok(None);
     }
     let version = env!("CARGO_PKG_VERSION");
     let installed = match from_dir {
@@ -498,13 +508,10 @@ fn update_self(dirs: &Dirs, clock: &dyn Clock, from_dir: Option<&Path>) -> Optio
             version,
         ),
     };
-    installed
-        .map_err(|e| {
-            eprintln!("{}", terminal(&format!("update failed: {e:#}")));
-            usage::count(&dirs.data, clock.today(), Event::ErrorUpdate, None);
-        })
-        .ok()
-        .flatten()
+    installed.map_err(|e| {
+        eprintln!("{}", terminal(&format!("update failed: {e:#}")));
+        usage::count(&dirs.data, clock.today(), Event::ErrorUpdate, None);
+    })
 }
 
 /// Runs the daemon until it installs a newer release, then runs that release in its place with
@@ -547,6 +554,9 @@ fn serve(
     // The daemon's own first: it runs while it waits for the writer's.
     let _daemon = wait_for(&dirs.data.join(brain_index::files::DAEMON_LOCK))?;
     let _lock = wait_for(&writer_lock(dirs))?;
+    // A dead daemon's socket, beside a held lock, reads as a daemon busy for as long as this one
+    // serves nothing.
+    let _ = ipc::clear(&dirs.data);
     // A vault on a disk not yet mounted at login is waited for, not exited on, so launchd never
     // restarts the daemon into the same failure every few seconds.
     let root = Config::load(dirs)?.vault;
@@ -573,11 +583,48 @@ fn serve(
     // no events, and the passes by the clock carry on.
     let (tx, rx) = mpsc::channel();
     let mut watch: Held<Debouncer<notify::RecommendedWatcher, NoCache>> = Held::new();
-    let (vault, mut idx, provider, reranker) = match start(dirs, &root, &**clock) {
-        // Moved while this started: the wait above finds it.
-        Err(_) if !root.is_dir() => return Ok(None),
-        started => started?,
+    let mut last_update: Option<Instant> = None;
+    let mut start_said = None;
+    let start_retry = test_ms("BRAIN_TEST_START_RETRY_MS").unwrap_or(START_RETRY);
+    let check_retry = test_ms("BRAIN_TEST_CHECK_RETRY_MS").unwrap_or(CHECK_RETRY);
+    let mut next_check = Instant::now();
+    // The writer's start upgrades the record. One that fails is tried again rather than exited on:
+    // only macOS restarts the daemon, and only a running one takes the release that mends it.
+    let (vault, mut idx) = loop {
+        let vault = match Vault::open(&root) {
+            // Moved while this started: the wait above finds it.
+            Err(_) if !root.is_dir() => return Ok(None),
+            vault => vault?,
+        };
+        wait_at_gate("BRAIN_TEST_START_GATE");
+        let e = match writer_index(dirs, &vault, clock.now()) {
+            Ok(idx) => break (vault, idx),
+            Err(e) => e,
+        };
+        // Moved, or another folder named: the next look finds it.
+        if !root.is_dir() || another_vault(dirs, &root) {
+            return Ok(None);
+        }
+        let said = format!("brain did not start, and tries again: {e:#}");
+        if start_said.as_ref() != Some(&said) {
+            eprintln!("{}", terminal(&said));
+        }
+        start_said = Some(said);
+        if Instant::now() >= next_check {
+            let wait = match update_self(dirs, &**clock, from_dir) {
+                Ok(Some(v)) => return Ok(Some(v)),
+                // One that answered is the day's, for the loop below too.
+                Ok(None) => {
+                    last_update = Some(Instant::now());
+                    UPDATE_EVERY
+                }
+                Err(()) => check_retry,
+            };
+            next_check = Instant::now() + wait;
+        }
+        std::thread::sleep(start_retry);
     };
+    let (provider, reranker) = load_models();
     // Every session on this computer asks these two models, so none loads its own. Served until
     // this returns, which is before the daemon lock is let go.
     // One slot for the host and the rechecks, so both score on whatever scores best now.
@@ -617,10 +664,7 @@ fn serve(
                 Arc::clone(&scores),
             )
         }),
-        _ => {
-            let _ = ipc::clear(&dirs.data);
-            None
-        }
+        _ => None,
     };
     let mut passes = 0u64;
     let mut due = true;
@@ -636,7 +680,6 @@ fn serve(
     let mut slipping: Option<JoinHandle<()>> = None;
     let slips_every = test_ms("BRAIN_TEST_SLIPS_EVERY_MS").unwrap_or(slips::EVERY);
     let mut last_send: Option<Instant> = None;
-    let mut last_update: Option<Instant> = None;
     let mut last_follow: Option<Instant> = None;
     let mut follow_said = None;
     let mut trimmer = Trimmer::default();
@@ -667,9 +710,7 @@ fn serve(
     let mut doubted = true;
     loop {
         let mut events = Vec::new();
-        // An unreadable config is a passing state, not another vault.
-        if Config::load(dirs).is_ok_and(|c| c.vault != root) {
-            eprintln!("the vault has changed; starting over on it");
+        if another_vault(dirs, &root) {
             return Ok(None);
         }
         // Before any pass: a folder that moved is followed, not read as gone.
@@ -824,7 +865,7 @@ fn serve(
                 && last_update.is_none_or(|t: Instant| t.elapsed() >= UPDATE_EVERY)
             {
                 last_update = Some(Instant::now());
-                if let Some(v) = update_self(dirs, &**clock, from_dir) {
+                if let Ok(Some(v)) = update_self(dirs, &**clock, from_dir) {
                     return Ok(Some(v));
                 }
             }
@@ -987,6 +1028,16 @@ fn serve(
     }
 }
 
+/// Whether the config now names a notes folder other than `root`, said when it does.
+fn another_vault(dirs: &Dirs, root: &Path) -> bool {
+    // An unreadable config is a passing state, not another vault.
+    let other = Config::load(dirs).is_ok_and(|c| c.vault != root);
+    if other {
+        eprintln!("the vault has changed; starting over on it");
+    }
+    other
+}
+
 /// Every event waiting, onto `events`. A test can make the watch deaf, and then only errors come.
 fn take_queued(rx: &Receiver<DebounceEventResult>, events: &mut Vec<DebounceEventResult>) {
     events.extend(rx.try_iter());
@@ -1068,13 +1119,6 @@ fn forget_held(scores: &Mutex<Scores>) {
 /// The reranker and how many workers it was loaded with.
 type Scorer = (Arc<dyn Reranker>, usize);
 
-type Service = (
-    Vault,
-    Index,
-    Option<Arc<dyn EmbeddingProvider>>,
-    Option<Scorer>,
-);
-
 /// How long background work waits for a person's request to the models.
 const YIELD: Duration = Duration::from_millis(10);
 
@@ -1112,11 +1156,8 @@ fn build_reranker(workers: usize) -> anyhow::Result<Arc<dyn Reranker>> {
     Ok(Arc::new(LocalReranker::load(workers)?))
 }
 
-/// What the daemon serves the notes folder at `root` with: the vault, its index and the models.
-fn start(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> anyhow::Result<Service> {
-    let vault = Vault::open(root)?;
-    wait_at_gate("BRAIN_TEST_START_GATE");
-    let idx = writer_index(dirs, &vault, clock.now())?;
+/// The models the daemon serves with, each left out when it cannot be loaded.
+fn load_models() -> (Option<Arc<dyn EmbeddingProvider>>, Option<Scorer>) {
     let provider = embed::load()
         .map_err(|e| {
             eprintln!(
@@ -1128,7 +1169,7 @@ fn start(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> anyhow::Result<Service>
         })
         .ok()
         .map(Arc::<dyn EmbeddingProvider>::from);
-    Ok((vault, idx, provider, load_reranker()))
+    (provider, load_reranker())
 }
 
 /// A watch of the notes folder at `root`, feeding `tx`.

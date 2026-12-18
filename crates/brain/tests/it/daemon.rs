@@ -11,13 +11,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use brain_index::activity::Activity;
+use brain_index::files;
 use brain_platform::clock::{Clock, SystemClock};
+#[cfg(unix)]
+use brain_platform::ipc::{self, ConnectError};
 use brain_report::{Door, Event};
 use serde_json::{Value, json};
 
 use super::Home;
 use super::import::link_dir;
 use super::mcp::Mcp;
+use super::stage_a;
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -979,19 +983,30 @@ fn updating_daemon(
     releases: &std::path::Path,
     hex: &str,
 ) -> Reaped {
-    let child = crate::confined(exe, h.user.path())
+    Reaped(updating(h, exe, releases, hex).spawn().unwrap())
+}
+
+fn updating(
+    h: &Home,
+    exe: &std::path::Path,
+    releases: &std::path::Path,
+    hex: &str,
+) -> std::process::Command {
+    let mut daemon = crate::confined(exe, h.user.path());
+    daemon
         .args(["daemon", "--from-dir", releases.to_str().unwrap()])
         .env("BRAIN_HOME", h.home.path())
         .env("BRAIN_TEST_RELEASE_KEY", hex)
         .env("BRAIN_TEST_BACKSTOP_MS", "2000")
         .env("BRAIN_TEST_EMBEDDER", "1")
+        .env("BRAIN_TEST_START_RETRY_MS", "100")
+        // Holds nothing until a test writes it.
+        .env("BRAIN_TEST_START_GATE", start_gate(h))
         .env("LL_ORT_DIR", ort_dir(h))
         .env_remove("ORT_DYLIB_PATH")
         .env_remove("LL_MODELS_DIR")
-        .stderr(std::fs::File::create(h.home.path().join("daemon.err")).unwrap())
-        .spawn()
-        .unwrap();
-    Reaped(child)
+        .stderr(std::fs::File::create(h.home.path().join("daemon.err")).unwrap());
+    daemon
 }
 
 /// A test that panics drops its daemon without reaching its own kill.
@@ -1088,6 +1103,304 @@ fn a_daemon_outside_the_install_never_updates() {
     drop(d);
     assert!(alive);
     assert!(std::fs::read(&exe).unwrap() == before);
+}
+
+fn start_gate(h: &Home) -> PathBuf {
+    h.home.path().join("start-gate")
+}
+
+/// Puts a file where the fold keeps its copies, so every start fails until it is removed.
+fn block_the_fold(h: &Home) -> PathBuf {
+    let archive = stage_a::data(h).join(files::LEGACY_ARCHIVE);
+    fs::write(&archive, "").unwrap();
+    archive
+}
+
+/// What the daemon says of a start that failed.
+const NOT_STARTED: &str = "brain did not start, and tries again";
+
+#[cfg(unix)]
+#[test]
+fn a_fold_that_fails_still_updates() {
+    let (h, exe) = installed_home();
+    block_the_fold(&h);
+    let (dir, hex) = releases(7);
+    let d = updating_daemon(&h, &exe, dir.path(), &hex);
+    assert_runs_9_9_9(&h, d, dir.path());
+}
+
+#[test]
+fn a_fold_that_fails_is_retried_without_exiting() {
+    let h = Home::new();
+    h.init();
+    // A data folder as an earlier release left it: nothing of brain.db's yet.
+    fs::remove_dir_all(h.home.path().join("data")).unwrap();
+    stage_a::hours(&stage_a::data(&h).join(files::HOURS));
+    let obstacle = block_the_fold(&h);
+    let mut d = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "100")]);
+    until(
+        "the failed start",
+        || d.stderr().contains(NOT_STARTED),
+        || d.stderr(),
+    );
+    assert!(d.child.try_wait().unwrap().is_none(), "{}", d.stderr());
+
+    fs::remove_file(obstacle).unwrap();
+
+    d.wait_for_passes(1);
+    let brain = stage_a::data(&h).join(files::BRAIN);
+    assert_eq!(
+        stage_a::column(&brain, "SELECT name FROM clients"),
+        ["Acme Ltd"]
+    );
+}
+
+/// Holds the daemon's next start at the gate, and lets the one held there go.
+fn next_start(h: &Home) {
+    let gate = start_gate(h);
+    let waiting = gate.with_extension("waiting");
+    fs::remove_file(&waiting).ok();
+    fs::write(&gate, "").unwrap();
+    until("the held start", || waiting.exists(), String::new);
+}
+
+fn said(h: &Home) -> String {
+    fs::read_to_string(h.home.path().join("daemon.err")).unwrap()
+}
+
+#[test]
+fn a_failing_fold_is_said_once_and_a_failed_check_is_made_again_once_the_start_goes_through() {
+    let (h, exe) = installed_home();
+    let obstacle = block_the_fold(&h);
+    let (dir, hex) = releases(8);
+    let d = updating_daemon(&h, &exe, dir.path(), &hex);
+    stderr_with(&h, "update failed");
+    // Each hold is one more start, so by the fourth three have failed since the check.
+    for _ in 0..4 {
+        next_start(&h);
+    }
+    let err = said(&h);
+    assert_eq!(err.matches(NOT_STARTED).count(), 1, "{err}");
+    assert_eq!(err.matches("update failed").count(), 1, "{err}");
+
+    // The check that failed used up no day, and the one made after this start does.
+    fs::remove_file(obstacle).unwrap();
+    fs::remove_file(start_gate(&h).with_extension("waiting")).unwrap();
+    stderr_with(&h, "pass 1:");
+    wake_pass(&h, 2);
+    let err = said(&h);
+    drop(d);
+    assert_eq!(err.matches("update failed").count(), 2, "{err}");
+}
+
+/// A daemon started at login before the network is up has nothing else to do but ask again.
+#[cfg(unix)]
+#[test]
+fn a_check_that_failed_is_made_again_within_the_hour_while_the_start_fails() {
+    let (h, exe) = installed_home();
+    block_the_fold(&h);
+    let (dir, hex) = releases(7);
+    let published = h.user.path().join("published");
+    let d = Reaped(
+        updating(&h, &exe, &published, &hex)
+            .env("BRAIN_TEST_CHECK_RETRY_MS", "200")
+            .spawn()
+            .unwrap(),
+    );
+    stderr_with(&h, "update failed");
+    fs::rename(dir.path(), &published).unwrap();
+    assert_runs_9_9_9(&h, d, &published);
+}
+
+#[test]
+fn a_check_that_answered_waits_the_day_while_the_start_fails() {
+    let (h, exe) = installed_home();
+    let obstacle = block_the_fold(&h);
+    let published = tempfile::tempdir().unwrap();
+    let publish = |version| {
+        super::update::archive(published.path(), version, &[super::update::key(7)]);
+    };
+    publish(env!("CARGO_PKG_VERSION"));
+    let (_, hex) = releases(7);
+    let mut d = Reaped(
+        updating(&h, &exe, published.path(), &hex)
+            .env("BRAIN_TEST_CHECK_RETRY_MS", "200")
+            .spawn()
+            .unwrap(),
+    );
+    next_start(&h);
+    next_start(&h);
+    publish("9.9.9");
+    // Longer than a failed check waits.
+    std::thread::sleep(Duration::from_millis(500));
+    next_start(&h);
+    next_start(&h);
+    fs::remove_file(obstacle).unwrap();
+    fs::remove_file(start_gate(&h).with_extension("waiting")).unwrap();
+    stderr_with(&h, "pass 1:");
+    wake_pass(&h, 2);
+    let alive = d.try_wait().unwrap().is_none();
+    let err = said(&h);
+    assert!(alive, "{err}");
+    assert!(!err.contains("Downloading"), "{err}");
+}
+
+/// A start may copy every record file, so one that fails is not tried again at once.
+#[test]
+fn a_failed_start_waits_before_it_is_tried_again() {
+    let h = Home::new();
+    h.init();
+    block_the_fold(&h);
+    let gate = h.user.path().join("start-gate");
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_START_RETRY_MS", "600000"),
+            ("BRAIN_TEST_START_GATE", gate.to_str().unwrap()),
+        ],
+    );
+    until(
+        "the failed start",
+        || d.stderr().contains(NOT_STARTED),
+        || d.stderr(),
+    );
+    fs::write(&gate, "").unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+
+    assert!(!gate.with_extension("waiting").exists(), "{}", d.stderr());
+}
+
+#[test]
+fn a_daemon_retrying_a_failed_start_starts_over_on_another_vault() {
+    let h = Home::new();
+    h.init();
+    block_the_fold(&h);
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "100")]);
+    until(
+        "the failed start",
+        || d.stderr().contains(NOT_STARTED),
+        || d.stderr(),
+    );
+    let other = tempfile::tempdir().unwrap();
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let changed: String = config
+        .lines()
+        .map(|l| match l.starts_with("vault = ") {
+            true => format!("vault = {:?}\n", other.path().to_str().unwrap()),
+            false => format!("{l}\n"),
+        })
+        .collect();
+    assert_ne!(changed, config, "{config}");
+    fs::write(&path, changed).unwrap();
+
+    until(
+        "the new vault",
+        || d.stderr().contains("the vault has changed"),
+        || d.stderr(),
+    );
+}
+
+#[test]
+fn a_daemon_retrying_a_failed_start_waits_for_a_folder_that_goes_away() {
+    let h = Home::new();
+    h.init();
+    block_the_fold(&h);
+    // Long enough that the folder goes between two starts, not during one.
+    let mut d = Daemon::start_with(&h, &[("BRAIN_TEST_START_RETRY_MS", "2000")]);
+    until(
+        "the failed start",
+        || d.stderr().contains(NOT_STARTED),
+        || d.stderr(),
+    );
+    fs::remove_dir_all(h.vault.path()).unwrap();
+
+    until(
+        "the wait for the folder",
+        || d.stderr().contains("no vault at"),
+        || d.stderr(),
+    );
+    assert!(d.child.try_wait().unwrap().is_none(), "{}", d.stderr());
+}
+
+/// A folder that went while the start ran is waited for at once, not called a failed start.
+#[test]
+fn a_start_that_fails_over_a_folder_that_has_gone_waits_for_it() {
+    let h = Home::new();
+    h.init();
+    block_the_fold(&h);
+    let gate = h.user.path().join("start-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_START_RETRY_MS", "600000"),
+            ("BRAIN_TEST_START_GATE", gate.to_str().unwrap()),
+        ],
+    );
+    until("the held start", || waiting.exists(), || d.stderr());
+    fs::remove_dir_all(h.vault.path()).unwrap();
+    fs::remove_file(&waiting).unwrap();
+
+    until(
+        "the wait for the folder",
+        || d.stderr().contains("no vault at"),
+        || d.stderr(),
+    );
+    assert!(!d.stderr().contains(NOT_STARTED), "{}", d.stderr());
+}
+
+/// A record SQLite calls whole with a table of the release's gone stops every start on purpose,
+/// so the daemon stays up to say which and to take the release that reads it.
+#[test]
+fn a_record_the_fold_cannot_take_leaves_the_daemon_up_and_is_said() {
+    let h = Home::new();
+    h.init();
+    fs::remove_dir_all(h.home.path().join("data")).unwrap();
+    let hours = stage_a::data(&h).join(files::HOURS);
+    stage_a::hours(&hours);
+    rusqlite::Connection::open(&hours)
+        .unwrap()
+        .execute_batch("DROP TABLE clients")
+        .unwrap();
+    let mut d = Daemon::start(&h);
+
+    until(
+        "the failed start",
+        || d.stderr().contains(NOT_STARTED),
+        || d.stderr(),
+    );
+    assert!(d.stderr().contains("clients"), "{}", d.stderr());
+    assert!(d.child.try_wait().unwrap().is_none(), "{}", d.stderr());
+}
+
+/// A daemon killed leaves its socket behind, and one refusing beside a held lock reads as a
+/// daemon too busy to answer.
+#[cfg(unix)]
+#[test]
+fn a_daemon_that_cannot_start_takes_away_a_dead_daemons_socket() {
+    let h = Home::new();
+    h.init();
+    let data = stage_a::data(&h);
+    let dial = || ipc::connect(&data, Duration::from_secs(1), Duration::from_secs(1));
+    let first = Daemon::start(&h);
+    until("a served socket", || dial().is_ok(), || first.stderr());
+    drop(first);
+    assert!(
+        matches!(dial(), Err(ConnectError::Refused)),
+        "no socket left"
+    );
+
+    block_the_fold(&h);
+    let d = Daemon::start(&h);
+    until(
+        "the failed start",
+        || d.stderr().contains(NOT_STARTED),
+        || d.stderr(),
+    );
+
+    assert!(matches!(dial(), Err(ConnectError::NotFound)));
 }
 
 /// Saves a note and waits for the pass it wakes, `pass N:` in the daemon's stderr.
