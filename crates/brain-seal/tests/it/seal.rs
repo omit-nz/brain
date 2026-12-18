@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use zeroize::ZeroizeOnDrop;
 
 fn key(n: u8) -> EpochKey {
-    EpochKey::from_bytes([n; 32])
+    EpochKey::from_bytes(&[n; 32])
 }
 
 fn file() -> FileCtx {
@@ -166,7 +166,7 @@ fn is_as_written(name: &str, sealed: &[u8]) {
 
 #[test]
 fn the_published_vectors_open() {
-    let k = EpochKey::from_bytes(array("epoch_key"));
+    let k = EpochKey::from_bytes(&array("epoch_key"));
     let ctx = FileCtx {
         org: array("org"),
         log: array("log"),
@@ -245,4 +245,20 @@ fn a_length_near_the_top_of_u64_pads_without_overflow() {
         let padded = padded_len(n);
         assert!(padded >= n && padded >= 4096, "{n} became {padded}");
     }
+}
+
+#[test]
+fn an_epoch_key_leaves_as_bytes_and_comes_back() {
+    let (k, ctx) = (EpochKey::random(), file());
+    let blob = seal_file(&k, &ctx, b"a note");
+    let bytes = k.to_bytes();
+    let back = EpochKey::from_bytes(&bytes);
+    assert_eq!(open_as_listed(&back, &ctx, &blob).unwrap(), b"a note");
+    // What an unwrapped key is: a slice, taken only at 32 bytes.
+    let again = EpochKey::try_from(&bytes[..]).unwrap();
+    assert_eq!(open_as_listed(&again, &ctx, &blob).unwrap(), b"a note");
+    for bad in [&bytes[..31], &[bytes.as_slice(), &[0]].concat()[..], &[]] {
+        assert_eq!(EpochKey::try_from(bad).err(), Some(Error::Malformed));
+    }
+    assert_eq!(*key(5).to_bytes(), [5; 32]);
 }

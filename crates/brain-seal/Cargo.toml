@@ -9,7 +9,7 @@ repository.workspace = true
 publish = false
 
 [features]
-# Seals with a chosen nonce and builds a key from bytes, for vectors and fuzzing. Never on in a release.
+# Seals with a chosen nonce, for vectors and fuzzing. Never on in a release.
 testing = []
 
 [dependencies]

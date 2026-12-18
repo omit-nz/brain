@@ -2,7 +2,9 @@
 
 use std::fmt;
 
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+use crate::Error;
 
 /// The key one epoch of a log is sealed under.
 #[derive(Zeroize, ZeroizeOnDrop)]
@@ -13,9 +15,23 @@ impl EpochKey {
         EpochKey(random())
     }
 
-    #[cfg(feature = "testing")]
-    pub fn from_bytes(bytes: [u8; 32]) -> EpochKey {
-        EpochKey(bytes)
+    /// For a wrap to another computer: the key leaves `brain-seal` only as a wrap.
+    pub fn to_bytes(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(self.0)
+    }
+
+    /// A key that arrived as a wrap.
+    pub fn from_bytes(bytes: &[u8; 32]) -> EpochKey {
+        EpochKey(*bytes)
+    }
+}
+
+/// What an unwrapped key is: a slice of exactly 32 bytes.
+impl TryFrom<&[u8]> for EpochKey {
+    type Error = Error;
+
+    fn try_from(bytes: &[u8]) -> Result<EpochKey, Error> {
+        Ok(EpochKey(bytes.try_into().map_err(|_| Error::Malformed)?))
     }
 }
 

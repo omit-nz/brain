@@ -12,5 +12,5 @@ libfuzzer_sys::fuzz_target!(|blob: &[u8]| {
     };
     // The hash the bytes really have, so what is inside them is read.
     let hash = Sha256::digest(blob).into();
-    let _ = open_file(&EpochKey::from_bytes([1; 32]), &ctx, blob, hash);
+    let _ = open_file(&EpochKey::from_bytes(&[1; 32]), &ctx, blob, hash);
 });
