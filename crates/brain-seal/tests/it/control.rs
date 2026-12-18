@@ -273,19 +273,21 @@ fn an_unknown_tag_a_false_count_and_a_bad_string_are_refused() {
     assert_eq!(Member::from_bytes(&option).map(drop), Err(Error::Malformed));
 }
 
-/// The cap `AddDevice` enforces is the one of computers in a team; the relay's side of the same
-/// fact is pinned equal in brain-sync.
+/// The cap `AddDevice` enforces is the one of computers in a team, at the number the plan states.
 #[test]
 fn a_team_holds_at_most_two_hundred_computers() {
     assert_eq!(brain_seal::MOST_DEVICES, 200);
 }
 
-/// A folder `Create` carries every `Member` whole, so its size is the arithmetic of one `Member`:
-/// 16 for the device, 4 and 4 for "desk", 1984 for the identity (32 and 1952), 1216 for the wrap,
-/// 32 for the access key, 9 for the right (tag and 8) and 9 for not_after (tag and 8), 3274 in all.
-/// The `Create` of one member named "f" adds 1 for the tag, 4 and 1 for the name and 4 for the
-/// count, 3284. `MOST_ENTRY_BYTES` of brain-wire is 524288, so the size of a `Create` is bounded
-/// by its own cap, not by `MOST_DEVICES`.
+/// One encoded `Member`, without the clear wrap its `Create` is sealed with: 16 for the device, 4
+/// and 4 for "desk", 1984 for the identity (32 and 1952), 1216 for the wrap, 32 for the access
+/// key, 9 for the right (tag and 8) and 9 for not_after (tag and 8), 3274 in all for this fixture
+/// (a Read, Write, Admin or Recover right is 1 byte and no not_after is 1 byte, so a member runs
+/// from 3258 to 3274 plus the name). Sealing a `Create` adds one clear wrap a member, 1173 bytes,
+/// so the real ceiling of a `Create` is below the entry limit (`MOST_ENTRY_BYTES` of brain-wire,
+/// 524288) divided by 3274, not equal to it. The `Create` of one member named "f" adds 1 for the
+/// tag, 4 and 1 for the name and 4 for the count, 3284. The cap on members of a folder is Task
+/// 3's, not `MOST_DEVICES`.
 #[test]
 fn a_member_in_a_folder_create_takes_3274_bytes() {
     assert_eq!(member().to_bytes().len(), 3274);
