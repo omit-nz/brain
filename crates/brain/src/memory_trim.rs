@@ -32,9 +32,6 @@ const STATE: &str = "memory-trim.json";
 /// Held by whoever reads the answer and acts on it.
 const LOCK: &str = "memory-trim.lock";
 
-pub fn lock(dirs: &Dirs) -> PathBuf {
-    dirs.data.join(LOCK)
-}
 /// The folder of copies, in the data folder.
 const COPIES: &str = "memory-trim";
 /// How many copies of one file are kept: the first, and the newest after it.
@@ -48,6 +45,10 @@ const QUESTION: &str = "Claude Code only loads the start of a project's memory i
     into files beside the index, which a session reads only when it looks. brain keeps a copy \
     first.";
 const YES: &str = "Move older lines";
+
+pub fn lock(dirs: &Dirs) -> PathBuf {
+    dirs.data.join(LOCK)
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]

@@ -3,7 +3,6 @@
 //! memory's type and topic route to, or to `MEMORY.md` when the caller says every session needs it.
 
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -55,6 +54,10 @@ pub fn add(dirs: &Dirs, memory: &Memory<'_>, now: Timestamp) -> anyhow::Result<S
         );
     }
     let (title, description) = (title.trim(), description.trim());
+    let topic = topic.map(str::trim);
+    if topic.is_some_and(|t| t.is_empty() || t.contains(char::is_whitespace)) {
+        bail!("the topic is one word");
+    }
     if title.is_empty() || title.contains(['\n', '\r', '[', ']']) {
         bail!("the title is one line, not empty, and has no square brackets");
     }
@@ -76,19 +79,18 @@ pub fn add(dirs: &Dirs, memory: &Memory<'_>, now: Timestamp) -> anyhow::Result<S
         );
     }
     let file = format!("{name}.md");
+    // A JSON string is a YAML string: a description with `: ` or a leading `#` still reads back.
+    let quoted = serde_json::to_string(description)?;
     let memory_file = format!(
-        "---\nname: {name}\ndescription: {description}\nmetadata:\n  type: {kind}\n  modified: {now}\n---\n\n{}\n",
+        "---\nname: {name}\ndescription: {quoted}\nmetadata:\n  type: {kind}\n  modified: {now}\n---\n\n{}\n",
         body.trim_end()
     );
-    if holds_secret(&memory_file) {
+    if holds_secret(&memory_file) || holds_secret(title) {
         bail!("the memory looks like it holds a key or password, so it is not written");
     }
 
     let index = route(&dir, kind, topic, every_session)?;
     let index_name = index.file_name().unwrap_or_default().to_string_lossy();
-    if *index_name == file {
-        bail!("`{name}` is the index's own name");
-    }
     let day = now.to_zoned(jiff::tz::TimeZone::system()).date();
     let line = format!("- [{title}]({file}): {description} ({day})\n");
     {
@@ -99,8 +101,7 @@ pub fn add(dirs: &Dirs, memory: &Memory<'_>, now: Timestamp) -> anyhow::Result<S
             && (old.lines().count() >= LOAD_LINES || old.len() + line.len() > LOAD_BYTES)
         {
             bail!(
-                "{}: it is over what Claude Code loads, so no line goes there; add without --every-session",
-                index.display()
+                "{index_name}: it is over what Claude Code loads, so no line goes there; add without --every-session"
             );
         }
         if let Some(covers) = covered(&dir, &index, name, description)? {
@@ -125,22 +126,23 @@ pub fn add(dirs: &Dirs, memory: &Memory<'_>, now: Timestamp) -> anyhow::Result<S
             Privacy::Normal,
         );
         if let Err(e) = added {
-            remove(&dir.join(&file))?;
-            return Err(e).with_context(|| {
-                format!(
-                    "{}: changed while it was read; nothing was written",
-                    index.display()
-                )
-            });
+            let undone = remove(&dir.join(&file));
+            let why = format!("{index_name}: changed while it was read; nothing was added");
+            return match undone {
+                Ok(()) => Err(e).context(why),
+                Err(u) => Err(e).context(format!("{why}; and {file} could not be removed: {u}")),
+            };
         }
     }
-    let mut said = format!(
-        "memory add: wrote {file} and added its line to {}",
-        index.display()
-    );
-    if let Some(trimmed) = memory_trim::after_add(dirs)? {
-        said.push('\n');
-        said.push_str(&trimmed);
+    let mut said = format!("memory add: wrote {file} and added its line to {index_name}");
+    match memory_trim::after_add(dirs) {
+        Ok(Some(trimmed)) => {
+            said.push('\n');
+            said.push_str(&trimmed);
+        }
+        Ok(None) => {}
+        // The memory and its line are in; a retry would be refused as covered.
+        Err(e) => said.push_str(&format!("\nthe trim after it did not run: {e:#}")),
     }
     Ok(said)
 }
@@ -156,9 +158,6 @@ fn route(
 ) -> anyhow::Result<PathBuf> {
     let every = dir.join(EVERY_SESSION);
     if every_session {
-        if topic.is_some() {
-            bail!("a line for every session has no topic");
-        }
         if is_link(&every) || !every.is_file() {
             bail!("{}: no such index", every.display());
         }
@@ -178,10 +177,10 @@ fn route(
         if is_link(&path) {
             continue;
         }
-        let first = fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| t.lines().next().map(str::to_lowercase))
-            .unwrap_or_default();
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let first = text.lines().next().unwrap_or_default().to_lowercase();
         indexes.push((stem.to_lowercase(), first, path));
     }
     indexes.sort();
@@ -266,10 +265,7 @@ fn covered(
         }
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(e) if e.kind() == ErrorKind::InvalidData || e.kind() == ErrorKind::NotFound => {
-                continue;
-            }
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+            Err(_) => continue,
         };
         let is_index = path == index || there == EVERY_SESSION || there.starts_with("_index_");
         if is_index {
@@ -292,5 +288,9 @@ fn said(text: &str) -> Option<String> {
         .lines()
         .take_while(|l| *l != "---")
         .find_map(|l| l.strip_prefix("description:"))
-        .map(|d| d.trim().trim_matches(['"', '\'']).to_string())
+        .map(|d| d.trim())
+        .map(|d| match serde_json::from_str::<String>(d) {
+            Ok(unquoted) => unquoted,
+            Err(_) => d.trim_matches(['"', '\'']).to_string(),
+        })
 }
