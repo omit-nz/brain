@@ -114,14 +114,24 @@ impl Daemon {
             .count()
     }
 
-    /// The passes once start-up is over. A file made just before the watch may be reported after
-    /// the first pass, which makes one more and no others.
+    /// The passes once start-up is over: their count once none has been added for 3 s. macOS may
+    /// report a change made before the watch after the first pass, and more than once, so how
+    /// many passes start-up makes is not fixed.
     fn settled(&self) -> usize {
         self.wait_for_passes(1);
-        std::thread::sleep(Duration::from_secs(3));
-        let passes = self.passes();
-        assert!(passes <= 2, "{}", self.stderr());
-        passes
+        let deadline = Instant::now() + LIMIT;
+        loop {
+            let passes = self.passes();
+            std::thread::sleep(Duration::from_secs(3));
+            if self.passes() == passes {
+                return passes;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the passes never stopped:\n{}",
+                self.stderr()
+            );
+        }
     }
 
     /// Waits for a line, then lets routine passes go by. A pass that finds nothing says nothing,
@@ -444,15 +454,38 @@ fn a_note_put_back_just_after_a_miss_is_not_called_gone() {
     assert_eq!(gone, 0, "{}", d.stderr());
 }
 
+/// A late report's pass, stood in for by a save made while start-up settles.
+#[test]
+fn start_up_is_not_over_while_passes_still_come() {
+    let h = Home::new();
+    h.init();
+    let d = Daemon::watching(&h);
+    d.wait_for_passes(1);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_secs(1));
+            h.put("late.md", &note_with_id(1, "saved while start-up settles"));
+        });
+        assert_eq!(d.settled(), d.passes(), "{}", d.stderr());
+    });
+}
+
 #[test]
 fn the_watcher_does_not_walk_a_linked_folder() {
     let h = Home::new();
     h.init();
+    // Two links in each folder to the next and none back, so no walk sees a loop: one that
+    // follows links has 2^24 paths to go through and does not end. Much deeper and the system
+    // refuses the path first.
     let elsewhere = tempfile::tempdir().unwrap();
-    for n in 0..5000 {
-        fs::write(elsewhere.path().join(format!("f{n}.md")), "elsewhere").unwrap();
+    let folder = |n: usize| elsewhere.path().join(format!("d{n}"));
+    fs::create_dir(folder(24)).unwrap();
+    for n in (0..24).rev() {
+        fs::create_dir(folder(n)).unwrap();
+        link_dir(&folder(n + 1), &folder(n).join("a"));
+        link_dir(&folder(n + 1), &folder(n).join("b"));
     }
-    link_dir(elsewhere.path(), &h.vault.path().join("linked"));
+    link_dir(&folder(0), &h.vault.path().join("linked"));
     let started = Instant::now();
     let d = Daemon::watching(&h);
     d.wait_for_passes(1);
@@ -464,7 +497,7 @@ fn the_watcher_does_not_walk_a_linked_folder() {
     assert_eq!(notes(&h), 0);
     // macOS reports nothing from behind a link either way; the Linux run is what holds this.
     let settled = d.settled();
-    fs::write(elsewhere.path().join("new.md"), "written through the link").unwrap();
+    fs::write(folder(0).join("new.md"), "written through the link").unwrap();
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(d.passes(), settled, "{}", d.stderr());
     h.put("a.md", &note_with_id(1, "a note in the vault"));
