@@ -468,10 +468,10 @@ pub fn report(
     Ok(kept.map(|s| s.id).unwrap_or_default())
 }
 
-/// Whether `asker` may read `slip`: the person reads every one, anyone else the rows no stricter
-/// than itself, about a post it may read.
+/// Whether `asker` may read `slip`: a row no stricter than itself, about a post it may read, which
+/// for the person is every one.
 pub fn may_read(sight: &Sight, asker: &Asker, slip: &Slip) -> bool {
-    asker.is_person() || (readable(slip.by.as_ref(), asker) && sight.sees(Path::new(&slip.rel)))
+    readable(slip.by.as_ref(), asker) && sight.sees(Path::new(&slip.rel))
 }
 
 /// A slip as `brain slips --json` lists it.

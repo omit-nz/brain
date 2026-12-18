@@ -5,7 +5,7 @@
 //! floor) takes the person at a terminal, who types `yes` and the label of what they allow.
 
 use std::io::{BufRead, IsTerminal, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 pub use brain_index::Asker;
@@ -70,10 +70,9 @@ impl Sight {
 /// Whether every part of `rel` is a name its folder lists, byte for byte.
 fn listed(root: &Path, rel: &Path) -> bool {
     let mut at = root.to_path_buf();
+    // No folder lists `.`, `..` or a root, so a path holding one is not listed.
     rel.components().all(|part| {
-        let Component::Normal(name) = part else {
-            return false;
-        };
+        let name = part.as_os_str();
         let held = std::fs::read_dir(&at)
             .is_ok_and(|mut entries| entries.any(|e| e.is_ok_and(|e| e.file_name() == name)));
         at.push(name);

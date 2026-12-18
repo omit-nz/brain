@@ -380,3 +380,30 @@ fn a_tool_of_the_provider_that_wrote_a_history_is_the_one_that_finds_it() {
         }
     }
 }
+
+/// An index of another notes folder holds that folder's floors, so an import trusts none of them.
+#[test]
+fn an_import_writes_nothing_into_a_vault_the_index_does_not_hold() {
+    let h = Home::with_floors();
+    h.init();
+    let other = tempfile::tempdir().unwrap();
+    let other = other.path().canonicalize().unwrap();
+    let path = h.home.path().join("config/config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let kept: Vec<&str> = config
+        .lines()
+        .filter(|line| !line.starts_with("vault = "))
+        .collect();
+    fs::write(
+        &path,
+        format!("vault = {}\n{}", serde_json::json!(other), kept.join("\n")),
+    )
+    .unwrap();
+    let src = tempfile::tempdir().unwrap();
+    let zip = export_about(src.path(), "claude", "ferns");
+    h.brain()
+        .args(["import", "claude", zip.to_str().unwrap()])
+        .assert()
+        .failure();
+    assert!(!other.join("ai-history").exists());
+}

@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
 use brain_index::Asker;
-use brain_note::floor::{self, Floor};
+use brain_note::floor::{self, Floor, caller_satisfies};
 use brain_note::guard::Rules;
 use brain_note::under;
 use brain_platform::dirs::Dirs;
@@ -394,7 +394,8 @@ impl Config {
     /// refused nothing, with a config or none.
     pub fn admit(dirs: &Dirs, asker: &Asker, what: &str, closed: &str) -> anyhow::Result<()> {
         if !asker.is_person() {
-            anyhow::ensure!(asker.meets(&Config::load(dirs)?.floor(what)), "{closed}");
+            let floor = Config::load(dirs)?.floor(what);
+            anyhow::ensure!(caller_satisfies(&floor, asker.caller()), "{closed}");
         }
         Ok(())
     }

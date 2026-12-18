@@ -41,11 +41,6 @@ impl Asker {
         }
     }
 
-    /// Whether this asker meets `floor`: the person always does.
-    pub fn meets(&self, floor: &Floor) -> bool {
-        self.is_person() || caller_satisfies(floor, self.caller())
-    }
-
     /// Has `index` answer as this asker: the one call every door makes before it reads.
     pub fn apply(&self, index: &Index) -> anyhow::Result<()> {
         match self {

@@ -635,6 +635,26 @@ fn a_caller_below_reads_counts_of_gaps_misses_and_calls_and_no_word_of_them() {
         shell(&h, &["misses", "cases"]),
         "1 miss reported; the cases hold what was asked, which is for the person at a terminal\n"
     );
+    // One the person reports is counted to no caller below them.
+    owner(
+        &h,
+        &[
+            "misses",
+            "report",
+            "--query",
+            "wombatquery",
+            "--kind",
+            "missing",
+            "--expected",
+            "the fee",
+            "--truth",
+            "monthly",
+            "--source",
+            "retainers/fees.md",
+        ],
+    );
+    assert_eq!(shell(&h, &["misses"]), "1 miss reported\n");
+    assert!(shell(&h, &["misses", "cases"]).starts_with("1 miss reported;"));
     assert_eq!(
         shell(&h, &["calls"]),
         "report_miss: 1\nroom_list: 1\nsearch_my_brain: 1\n"
@@ -978,10 +998,12 @@ fn a_tick_posts_nothing_while_the_index_is_being_made() {
         let cache = h.home.path().join("data").join(brain_index::files::CACHE);
         let away = cache.with_extension("away");
         fs::rename(&cache, &away).unwrap();
-        owner(
+        let told = owner(
             &h,
             &["--now", "2026-12-06T07:24:36Z", "unread-asks", "tick"],
         );
+        let said = if floors { "0 unread" } else { "2 unread" };
+        assert!(told.starts_with(said), "floors {floors}: {told}");
         let posted = slips_in(&h, "slips-inbox").len();
         assert_eq!(posted, if floors { 0 } else { 2 }, "floors {floors}");
         fs::rename(&away, &cache).unwrap();
@@ -990,6 +1012,9 @@ fn a_tick_posts_nothing_while_the_index_is_being_made() {
             &["--now", "2026-12-06T07:34:36Z", "unread-asks", "tick"],
         );
         assert_eq!(slips_in(&h, "slips-inbox").len(), 2, "floors {floors}");
+        // brain raised them for no one in particular, so a caller below the floors reads them.
+        let listed = shell(&h, &["unread-asks"]);
+        assert_eq!(listed.lines().count(), 2, "floors {floors}: {listed}");
     }
 }
 
@@ -1330,39 +1355,17 @@ fn a_memory_pass_copies_nothing_floored_into_a_vault_the_index_does_not_hold() {
     );
 }
 
-/// A floor stays on a memory the person no longer has brain show at each session.
+/// With no floor anywhere a pass asks the index nothing, so one that is being made holds up no
+/// copy.
 #[test]
-fn a_memory_floor_holds_its_copy_after_the_index_is_delisted() {
+fn a_memory_pass_with_nothing_floored_needs_no_index() {
     let claude = Claude::new();
-    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory")
-        .canonicalize()
-        .unwrap();
-    let h = indexing(&[&secret]);
-    set(&h, secret.to_str().unwrap());
-    let path = h.home.path().join("config/config.toml");
-    let config = fs::read_to_string(&path).unwrap();
-    let kept: Vec<&str> = config
-        .lines()
-        .filter(|line| !line.starts_with("indexes = "))
-        .collect();
-    fs::write(&path, kept.join("\n")).unwrap();
+    memory_fact(&claude, "-work-open", "peonymemory");
+    let h = firm();
     follow(&h, &claude);
-    assert!(copy_floor(&h, "-retainers-work").is_some());
-}
-
-/// Two listed or followed folders that are both gone are not the same folder.
-#[test]
-fn a_gone_memory_takes_no_floor_of_another_gone_one() {
-    let claude = Claude::new();
-    let secret = memory_fact(&claude, "-retainers-work", "quokkamemory");
-    let open = memory_fact(&claude, "-work-open", "peonymemory");
-    let h = indexing(&[&secret]);
-    set(&h, secret.to_str().unwrap());
-    follow(&h, &claude);
-    fs::remove_dir_all(&secret).unwrap();
-    fs::remove_dir_all(&open).unwrap();
-    memory_fact(&claude, "-work-third", "tulipmemory");
+    fs::remove_file(h.home.path().join("data").join(brain_index::files::CACHE)).unwrap();
+    memory_fact(&claude, "-work-next", "tulipmemory");
     let out = person(&h, &["memory", "run"], "");
     assert!(out.status.success(), "{}", said(&out));
-    assert_eq!(copy_floor(&h, "-work-open"), None, "{}", said(&out));
+    assert!(copied(&h, "-work-next", "fees.md"), "{}", said(&out));
 }

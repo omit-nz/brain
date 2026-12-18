@@ -21,7 +21,6 @@ use super::{
     Source, Written,
     follow::{project_behind, source_of},
 };
-use crate::config::Config;
 use crate::floor_cmd;
 
 /// The folder in `left_out` that leaves out what is at `path` in the project `name`: by the
@@ -105,7 +104,6 @@ fn floors_of_memories(
     all: &[Source],
 ) -> anyhow::Result<BTreeMap<String, Floor>> {
     let store = Store::open(&dirs.data)?;
-    let listed = Config::load(dirs)?.session.indexes;
     let read = all
         .iter()
         .filter_map(|s| s.dst_rel.parent()?.file_name())
@@ -120,24 +118,11 @@ fn floors_of_memories(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .map(|name| {
-            let memory = followed.join(&name).join("memory");
-            Ok((name, floor_of_memory(&store, &listed, &memory)?))
+            // The store reads a path through its links, so however the person listed the folder.
+            let (floor, _) = store.outside_floor(&followed.join(&name).join("memory"))?;
+            Ok((name, floor))
         })
         .collect()
-}
-
-/// The floor on the memory folder `memory`, by the path brain found it at and by every path the
-/// person listed it under.
-fn floor_of_memory(store: &Store, listed: &[PathBuf], memory: &Path) -> anyhow::Result<Floor> {
-    let real = memory.canonicalize().ok();
-    let same = listed
-        .iter()
-        .filter(|index| real.is_some() && index.canonicalize().ok() == real);
-    same.map(PathBuf::as_path)
-        .chain([memory])
-        .try_fold(Floor::open(), |all, at| {
-            Ok(strictest(&all, &store.outside_floor(at)?.0))
-        })
 }
 
 /// Gives the vault folder `rel` the floor `wanted`, unless it is held that high already.
