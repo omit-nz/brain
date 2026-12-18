@@ -44,7 +44,7 @@ What a team member sees of a folder they were not granted: nothing. Not that it 
 - **A folder log starts only with a current owner.** The relay takes its first commit only if the key that signed the request is Admin on the team log now.
 - **Changes are pushed, never polled.** The team log's object is the team's object: each computer keeps one hibernating WebSocket to it. A log object tells it its head and which keys may read it. A computer proves its access key by signing the socket's challenge, is told `(log, head)` for every log that lists it, and afterwards is pushed only those. That one exchange is also how a computer coming back catches up. A push is only a hint: nothing is believed until the pulled entries verify.
 - **Work goes in batches.** One entry carries up to 200 changes under one signature, and blobs go up and come down many to a request.
-- **Conflicts** keep a stable file id and a base version. A conflict becomes a visible copy; appends merge in Task 15.
+- **Conflicts** keep a stable file id and a base version. A conflict becomes a visible copy; edits that do not overlap, and appends, merge in Task 15.
 
 Differences from the 17 December design, each for the maintainer to accept or refuse (see Calls):
 
@@ -122,6 +122,7 @@ Spec: none in the repository, so the question is asked here. Could something bra
 - Passkey unlock: the design calls it a convenience; the recovery kit and a second owner cover recovery. Decided (Calls 3).
 - Streaming AEAD, attachments, presigned upload URLs, folder snapshots: this version syncs Markdown up to 1 MiB a file; a larger file is left out and named in status.
 - MLS, Keyhive, CRDTs: the design says skip them.
+- Removing superseded blobs from R2, and pruning a log: every save stores the whole note again, and a log is replayed from its first entry. A first sync skips the old versions (Task 7).
 - An inbox workflow: appends by several writers to one note merge (Task 15); there is no separate inbox note or queue (Calls 8).
 - More than 200 devices in a team: `AddDevice` refuses the next one (removed computers do not count), which keeps every control entry under the relay's entry limit.
 - A relay check of an owner's signature on access writes: the access list only gates ciphertext, and the key and the identity come from one seed, so it would guard little and prevent nothing the relay's operator can do.
@@ -198,7 +199,7 @@ Decided on 18 December:
 5. A write is labelled `Agent` when a brain hook or `capture` recorded it, and `Unrecorded` otherwise. Nothing says a person typed it.
 6. Only owners add devices.
 7. The relay's access lists show, in plain view, one random public key per computer with its right and expiry in each log, so the dashboard shows how many computers and admins each log has and which logs share a computer, though no name. Task 13 records what they show.
-8. Appends merge into one note, with no separate inbox queue. The note sits in a folder the person put in sync.
+8. Appends merge into one note, with no separate inbox queue. Edits to different lines merge too (Task 15). The note sits in a folder the person put in sync.
 9. Wipe on removal deletes only the copies received that still match what sync last wrote; originals, and files changed or added since, are left. The `accept` window says so in plain words, that yes is the consent, and the receipt cites it. This bends `VISION.md` principle 6, accepted on the record: keeping a company's data safe outranks keeping company data on an employee's computer. `VISION.md` is not edited.
 10. The daemon's one second wake is the slowest it may answer. Sync adds no timer of its own.
 11. A team removal is one step: the relay cuts the key from every log (Task 5). No second access table. Slots and the folder cap are gone.
@@ -476,7 +477,7 @@ Tables: `log(epoch, access_version, head_seq, head_hash)`, `entries(seq primary 
   - `struct Local { file: Id, base: Option<u64>, path: String, body: Option<Vec<u8>>, moved: bool, actor: ActorKind }`: what the folder says, in plaintext. `push` seals each body under the log's current epoch, uploads the blobs in batches on eight parallel requests, then commits entries of up to 200 changes.
   - `changes` holds 1 to 200. `struct Applied { seq: u64, device: Id, actor: ActorKind, change: Change, body: Option<Vec<u8>> }` (the opened file); `struct Access { key: SigningKey, ticket: String }`; `struct Offline;`.
   - `struct State` over `sync.db` (`Durability::Full`): high-water `Head` and applied cursor per log, control entries, `folders(log, path)`, file records `(log, file, path, version, body_hash, body, origin)` where `origin` is `Local` or `Received`, and the agent write marks of Task 11; also the consent recorded per folder (Task 14), the wipe-started mark, whether sync is `off`, and a log stopped after five refusals with its count.
-  - `struct Keys { seed: DeviceSeed, org: Id, genesis: [u8; 32], relay: String, machine: [u8; 32] }` (for a partner, `genesis` is the hash of its folder's first entry), kept together in the secret store (Task 9), so losing `sync.db` loses no trust anchor; `fn pull(&State, &dyn Transport, &Access, &Keys, log: Id) -> Result<Vec<Applied>, SyncError>` returns everything after the applied cursor, page by page, and does not move it; `fn push(.., &Keys, changes: &[Local]) -> Result<Vec<u64>, SyncError>` returns `Conflict` on 409 or a new epoch, never resealing by itself, and the caller pulls, applies, recomputes its changes and tries again, at most 5 times.
+  - `struct Keys { seed: DeviceSeed, org: Id, genesis: [u8; 32], relay: String, machine: [u8; 32] }` (for a partner, `genesis` is the hash of its folder's first entry), kept together in the secret store (Task 9), so losing `sync.db` loses no trust anchor; `fn pull(&State, &dyn Transport, &Access, &Keys, log: Id) -> Result<Vec<Applied>, SyncError>` returns everything after the applied cursor, and does not move it; it reads every page first and then fetches a blob only for the last `Put` of each file, so superseded versions are never downloaded; `fn push(.., &Keys, changes: &[Local]) -> Result<Vec<u64>, SyncError>` returns `Conflict` on 409 or a new epoch, never resealing by itself, and the caller pulls, applies, recomputes its changes and tries again, at most 5 times.
   - `enum SyncError { Conflict, Offline, ClockWrong, TicketExpired, Forked, Removed, Refused(u16) }`.
 
 - [ ] **Step 1: Write the failing tests**, with a `Transport` that calls `brain_relay::handle` in process (dev dependency of `brain`, so these tests live in the sync_log test of `brain`; pure chain cases stay in `brain-sync`):
@@ -487,6 +488,7 @@ Tables: `log(epoch, access_version, head_seq, head_hash)`, `entries(seq primary 
   - `one_change_that_does_not_open_is_named_and_the_others_apply`.
   - `a_blob_the_relay_will_not_serve_is_retried_and_moves_no_cursor`.
   - `a_413_leaves_one_file_out_and_names_it`; `a_429_arms_one_retry`; `the_same_refusal_five_times_stops`.
+  - `a_first_sync_fetches_only_each_files_last_version`.
   - `a_death_between_pull_and_apply_loses_nothing`; `a_push_that_got_409_ends_with_the_teammates_entry_on_disk`.
   - `the_default_build_has_no_team_sync`, in `brain-repo-rules`: the feature is not among `brain`'s default features and `brain-sync` is an optional dependency behind it.
   - `a_clock_two_minutes_off_says_clock_wrong`.
@@ -752,27 +754,29 @@ The receipt is signed by the removed computer and sealed under the last log key 
 - [ ] **Step 4:** Tests pass.
 - [ ] **Step 5:** Commit `feat: removing a person rotates the keys and wipes their copies`.
 
-### Task 15: Multiplayer append
+### Task 15: Merging two writers
 
 **Files:**
 - Create: `crates/brain-sync/src/merge.rs`
-- Modify: `crates/brain-sync/src/folder.rs`
+- Modify: `crates/brain-sync/src/folder.rs`, `crates/brain-sync/Cargo.toml` (`diffy` 0.5, a line based three way merge)
 - Create: `crates/brain-sync/tests/it/merge.rs`
 
-This version merges one case: both sides only added at the end. Anything else is a conflict copy. A three way merge waits for the maintainer's research.
+Two cases merge: both sides only added at the end, and both changed different lines of the same base. Anything else is a conflict copy. The merge is by line over the base `sync.db` holds, so it needs no history from the relay and no change to the wire. No CRDT: the research of 18 December was checked, and its character level and block level layers are not built.
 
 **Interfaces:**
-- Produces: `fn merge(base: &str, first: &str, second: &str) -> Option<String>`, `first` being the version the log took first; `Some` only when both start with `base`.
+- Produces: `fn merge(base: &str, first: &str, second: &str) -> Option<String>`, `first` being the version the log took first. When both start with `base`, the two additions follow it in that order (a line based merge alone would call this a conflict). Otherwise the line based three way merge, `None` when it conflicts.
 
 - [ ] **Step 1: Write the failing tests**
-  - `two_appends_to_one_note_both_land_in_log_order`.
-  - `an_edit_that_is_not_an_append_is_a_conflict_copy`, on either side.
+  - `two_appends_to_one_note_both_land_in_log_order`, a base with no final newline included.
+  - `edits_to_different_lines_both_land`: two front matter keys apart, two list items apart, two rows of a table apart.
+  - `edits_to_the_same_or_touching_lines_are_a_conflict_copy`.
+  - `no_merge_loses_a_line_either_side_added`.
   - `many_agents_appending_leave_no_conflict_copy`: five writers, twenty appends each, one note, every line once.
   - `a_merge_is_the_same_on_every_computer`.
 - [ ] **Step 2:** They fail.
 - [ ] **Step 3:** Implement; a merge is pushed as a `Put` on the first version, by the computer whose push got the 409 and no other.
 - [ ] **Step 4:** Tests pass.
-- [ ] **Step 5:** Commit `feat: appends to one note merge`.
+- [ ] **Step 5:** Commit `feat: two writers of one note merge`.
 
 ### Task 16: Second owner and recovery
 
