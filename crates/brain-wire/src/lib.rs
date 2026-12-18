@@ -1,12 +1,14 @@
 //! What a computer and the team sync relay both check, and neither of them decrypts: entries of a
-//! signed log and why one was not taken. It links no cipher, reads no
-//! clock and makes no randomness: callers pass both.
+//! signed log, signed requests and tickets. It links no cipher, reads no clock and makes no
+//! randomness: callers pass both.
 
 #[macro_use]
 mod codec;
 mod entry;
 mod id;
 mod refused;
+mod request;
+mod ticket;
 
 use ed25519_dalek::{Signature, VerifyingKey};
 
@@ -14,6 +16,10 @@ pub use codec::{Reader, Wire};
 pub use entry::{Entry, Head, SUITE};
 pub use id::Id;
 pub use refused::{Code, Refused};
+pub use request::{
+    FRESH_MS, Method, Request, Response, SIGNATURE_HEADER, sign_request, verify_request,
+};
+pub use ticket::{TICKET_HEADER, Ticket};
 
 /// How a raw key and signature are checked, everywhere: strictly, so a signature holds for one
 /// message and no small order key holds for any.

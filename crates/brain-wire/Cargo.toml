@@ -1,6 +1,6 @@
 [package]
 name = "brain-wire"
-description = "What a computer and the team sync relay both check and neither decrypts: log entries and their one encoding."
+description = "What a computer and the team sync relay both check and neither decrypts: log entries, signed requests and tickets."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+base64.workspace = true
 ed25519-dalek.workspace = true
 sha2.workspace = true
 thiserror.workspace = true

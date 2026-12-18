@@ -2,6 +2,7 @@
 //! openssl, so a change to an encoding fails here.
 
 mod entry;
+mod request;
 
 use ed25519_dalek::SigningKey;
 
