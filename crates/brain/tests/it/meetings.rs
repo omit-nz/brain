@@ -206,17 +206,53 @@ fn retry_needs_a_terminal_with_floors_on() {
         };
         h.init();
         install(&h, "meet", MEET);
-        let shell = |action: &str| h.brain().args(["meet", action]).output().unwrap();
-        let out = shell("retry");
+        let shell = |args: &[&str]| h.brain().arg("meet").args(args).output().unwrap();
+        let out = shell(&["retry"]);
         assert_eq!(out.status.success(), !floors, "floors {floors}: {out:?}");
         assert_eq!(last_notes(&h).is_none(), floors, "floors {floors}");
         if floors {
             assert!(said(&out).contains("run it in a terminal"), "{out:?}");
+            // brain takes its own `--no-ai` out before it looks for what was asked.
+            let out = shell(&["--no-ai", "retry"]);
+            assert!(!out.status.success(), "{out:?}");
+            assert!(said(&out).contains("run it in a terminal"), "{out:?}");
+            assert_eq!(last_notes(&h), None);
             ran(&meet(&h, &["retry"], ""));
             assert_eq!(last_notes(&h).unwrap(), held(&h));
-            ran(&shell("check"));
+            ran(&shell(&["check"]));
         }
     }
+}
+
+/// Runs what follows it with a real terminal on stdin and leaves stdout and stderr as they are.
+const STDIN_TERMINAL: &str = "import pty, subprocess, sys
+_, end = pty.openpty()
+sys.exit(subprocess.call(sys.argv[1:], stdin=end))";
+
+/// A tool's shell can inherit a terminal on stdin while it captures what is printed: that is not
+/// the person, here as everywhere brain asks who they are.
+#[test]
+fn retry_is_refused_where_only_stdin_is_a_terminal() {
+    let h = Home::with_floors();
+    h.init();
+    install(&h, "meet", MEET);
+    let brain = h.command();
+    let mut shell = std::process::Command::new("python3");
+    shell
+        .args(["-I", "-c", STDIN_TERMINAL])
+        .arg(brain.get_program())
+        .args(["meet", "retry"])
+        .current_dir(h.vault.path());
+    for (name, value) in brain.get_envs() {
+        match value {
+            Some(value) => shell.env(name, value),
+            None => shell.env_remove(name),
+        };
+    }
+    let out = shell.output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(said(&out).contains("run it in a terminal"), "{out:?}");
+    assert_eq!(last_notes(&h), None);
 }
 
 #[test]
