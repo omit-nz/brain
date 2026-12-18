@@ -1007,7 +1007,7 @@ pub(crate) fn faultless(path: &Path) -> anyhow::Result<bool> {
 }
 
 /// `done`, or `false` when it failed by what SQLite says of the file.
-fn unless_faulted(done: anyhow::Result<bool>) -> anyhow::Result<bool> {
+pub(crate) fn unless_faulted(done: anyhow::Result<bool>) -> anyhow::Result<bool> {
     match done {
         Err(e) if e.downcast_ref().is_some_and(of_the_file) => Ok(false),
         done => done,

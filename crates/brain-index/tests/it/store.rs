@@ -2905,10 +2905,8 @@ fn withheld_note_scrubs_confirmed_words_from_copies_v_backups_unreadable_and_leg
         "PRAGMA journal_mode = WAL; CREATE TABLE session_exchanges(x); INSERT INTO session_exchanges VALUES ('said');",
     )
     .unwrap();
-    let idle_log = fs::metadata(format!("{}-wal", set_aside.display()))
-        .unwrap()
-        .len();
-    assert!(idle_log > 0);
+    let idle_log = format!("{}-wal", set_aside.display());
+    assert!(fs::metadata(&idle_log).unwrap().len() > 0);
     drop(words_db(&at(files::HOURS), &rows));
 
     let headerless = format!("{copies}/2.2026-12-12.db");
@@ -2975,13 +2973,12 @@ fn withheld_note_scrubs_confirmed_words_from_copies_v_backups_unreadable_and_leg
             "{rel} left rollback mode"
         );
     }
-    assert_eq!(
-        fs::metadata(format!("{}-wal", set_aside.display()))
-            .unwrap()
-            .len(),
-        idle_log,
-        "a target the scrub left alone was checkpointed"
-    );
+    // Nothing to take here, but an earlier run may have left its removal in the log.
+    assert_eq!(fs::metadata(&idle_log).unwrap().len(), 0);
+    let said: String = idle
+        .query_row("SELECT x FROM session_exchanges", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(said, "said");
     assert!(
         has_words(&at(files::HOURS), &target_id),
         "a live store was scrubbed"
@@ -3002,6 +2999,10 @@ fn withheld_note_scrubs_confirmed_words_from_copies_v_backups_unreadable_and_leg
     for rel in [&unreadable_3, &corrupt] {
         assert_eq!(fs::read(at(rel)).unwrap(), spoiled, "{rel} changed");
     }
+    let held_left: i64 = held
+        .query_row("SELECT count(*) FROM confirmed_words", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held_left, 1, "the file another holds open was replaced");
     drop((held, idle));
 
     #[cfg(unix)]

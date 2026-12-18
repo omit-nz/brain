@@ -6,18 +6,18 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use brain_platform::fs::is_folder;
-use rusqlite::{Connection, ErrorCode};
+use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
 use crate::db::{self, PlainTarget};
 use crate::files;
-use crate::fold::{self, of_the_file};
+use crate::fold::{self, of_the_file, unless_faulted};
 use crate::store::{self, Store};
 
 /// A removal that could not change everything: the first failure, after the rest was done, and
-/// what the person is told of the kept files it did reach.
+/// what the person is told of each file it could not take everything out of.
 #[derive(Debug)]
 pub struct ScrubError {
     pub error: anyhow::Error,
@@ -160,11 +160,11 @@ fn files_in(dir: &Path) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-/// Runs `work` on every target in `data`, which says how many rows it changed. A target SQLite
-/// cannot read is deleted where brain makes copies; where brain keeps it, it is said, as is a
-/// damaged one no rebuild mends. A target that fails otherwise, locked or not writable, does not
-/// stop the rest: the first such failure is the `ScrubError` returned once they are done, with
-/// what is to be said of them.
+/// Runs `work` on every target in `data`, which says how many rows it changed and begins no
+/// transaction of its own, since it may be inside one. A target SQLite cannot read is deleted
+/// where brain makes copies; where brain keeps it, it is said, as is a damaged one no rebuild
+/// mends. A target that fails otherwise, held or not writable, is said too and does not stop the
+/// rest: the first such failure is the `ScrubError` returned once they are done.
 pub fn in_every_target(
     data: &Path,
     mut work: impl FnMut(&Connection) -> rusqlite::Result<usize>,
@@ -172,33 +172,32 @@ pub fn in_every_target(
     let mut outcome = ScrubOutcome::default();
     let mut failed = None;
     for (path, deletable) in walk_sqlite_targets(data) {
-        match scrub(&path, &mut work) {
-            Ok((changed, whole)) => {
-                outcome.changed += changed;
-                if whole {
-                    continue;
-                }
-                if deletable {
-                    if let Err(e) = db::clear(&path) {
-                        failed.get_or_insert(e);
-                    }
-                    continue;
-                }
-                let shown = path.strip_prefix(data).unwrap_or(&path);
-                let shown = shown.display().to_string().replace(['\r', '\n'], "");
-                let warning = format!(
-                    "brain could not take everything out of {shown} in its data folder, a file \
-                     it keeps and cannot read whole. It may still hold what you have asked to \
-                     have removed, now or later, until you delete it."
-                );
-                eprintln!("{warning}");
+        let reached = scrub(&path, &mut work).and_then(|(changed, whole)| {
+            outcome.changed += changed;
+            if !whole && deletable {
+                db::clear(&path)?;
+            }
+            Ok(whole || deletable)
+        });
+        let why = match reached {
+            Ok(true) => continue,
+            Ok(false) => {
                 outcome.skipped_unreadable += 1;
-                outcome.warnings.push(warning);
+                "a file it keeps and cannot read whole. It may still hold what you have asked to \
+                 have removed, now or later, until you delete it."
             }
             Err(e) => {
                 failed.get_or_insert(e.context(format!("scrubbing {}", path.display())));
+                "which brain could not change. It may still hold what you have asked to have \
+                 removed."
             }
-        }
+        };
+        let shown = path.strip_prefix(data).unwrap_or(&path);
+        let shown = shown.display().to_string().replace(['\r', '\n'], "");
+        let warning =
+            format!("brain could not take everything out of {shown} in its data folder, {why}");
+        eprintln!("{warning}");
+        outcome.warnings.push(warning);
     }
     match failed {
         Some(error) => Err(ScrubError {
@@ -209,6 +208,11 @@ pub fn in_every_target(
         None => Ok(outcome),
     }
 }
+
+/// A change to a WAL store lands in its log, and the old page stays in the file until the log is
+/// written back. An earlier run may have committed and got no further, so every target is
+/// checkpointed, changed or not.
+const LOG_KEPT: &str = "another connection keeps its log, so what was taken out may still be in it";
 
 /// The rows `work` changed in the target at `path`, and whether it reached every row there may
 /// be: not where SQLite cannot read the file, or still faults it with its indexes rebuilt.
@@ -229,58 +233,43 @@ fn scrub(
         let changed = change(&conn, work)?;
         return Ok((changed.unwrap_or(0), changed.is_some()));
     }
-    drop(conn);
-    if let Some(done) = in_a_rebuilt_copy(path, work)? {
+    if let Some(done) = change_rebuilt(&conn, work)? {
         return Ok(done);
     }
     // It cannot be rebuilt. What its indexes still find goes, and it is said all the same.
-    Ok((change(&db::open_copy(path)?, work)?.unwrap_or(0), false))
+    Ok((change(&conn, work)?.unwrap_or(0), false))
 }
 
-/// `work` done in a rebuilt copy of the file at `path`, which takes its place only when there was
-/// something to change, and whether SQLite then faults none of it. `None` when it cannot be
-/// rebuilt or read.
-fn in_a_rebuilt_copy(
-    path: &Path,
+/// `work` on the file behind `conn` once its indexes are rebuilt, and whether SQLite then faults
+/// none of it: what a rebuild does not mend may keep a row from the delete too. `None` when it
+/// cannot be rebuilt or read. It is one transaction on the file itself, kept only when there was
+/// something to take out. One brain may not write fails here even with nothing to take out: with
+/// no rebuild, nothing says an index of it does not hide a row. No rebuilt copy takes the file's
+/// place: Windows replaces no file that another holds open, and elsewhere the holder would go on
+/// with one that is gone.
+fn change_rebuilt(
+    conn: &Connection,
     work: &mut impl FnMut(&Connection) -> rusqlite::Result<usize>,
 ) -> anyhow::Result<Option<(usize, bool)>> {
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(format!(".tmp.scrub.{}", std::process::id()));
-    let beside = PathBuf::from(beside);
-    match db::copy_pages(path, &beside) {
-        Ok(()) => {}
-        // Gone bad since it was kept: said, like any other that cannot be read.
-        Err(e) if e.downcast_ref().is_some_and(of_the_file) => return Ok(None),
-        Err(e) => return Err(e),
-    }
-    let done = in_a_rebuilt(&beside, work);
-    if matches!(done, Ok(Some((n, _))) if n > 0) {
-        db::put_in_place(&beside, path)?;
-    } else {
-        db::clear(&beside)?;
-    }
-    done
-}
-
-/// `work` on the copy at `path` once its indexes are rebuilt, since a delete looks rows up
-/// through them, and whether SQLite then faults none of it: what a rebuild does not mend may
-/// keep a row from the delete too.
-fn in_a_rebuilt(
-    path: &Path,
-    work: &mut impl FnMut(&Connection) -> rusqlite::Result<usize>,
-) -> anyhow::Result<Option<(usize, bool)>> {
-    let PlainTarget::Open(conn) = db::open_plain_for_scrub(path)? else {
+    let rebuilt = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .and_then(|tx| tx.execute_batch("REINDEX").map(|()| tx));
+    let tx = match rebuilt {
+        Ok(tx) => tx,
+        Err(e) if of_the_file(&e) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let Some(changed) = readable(work(&tx))? else {
         return Ok(None);
     };
-    match conn.execute_batch("REINDEX") {
-        Ok(()) => {
-            let changed = change(&conn, work)?;
-            drop(conn);
-            changed.map(|n| Ok((n, fold::faultless(path)?))).transpose()
-        }
-        Err(e) if of_the_file(&e) => Ok(None),
-        Err(e) => Err(e.into()),
+    let check = tx.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0));
+    let whole = unless_faulted(check.map(|said| said == "ok").map_err(Into::into))?;
+    if changed > 0 {
+        tx.commit()?;
+    } else {
+        tx.rollback()?;
     }
+    ensure!(db::clear_log(conn)?, LOG_KEPT);
+    Ok(Some((changed, whole)))
 }
 
 /// The rows `work` changed through `conn`, or `None` when SQLite cannot read them.
@@ -288,15 +277,17 @@ fn change(
     conn: &Connection,
     work: &mut impl FnMut(&Connection) -> rusqlite::Result<usize>,
 ) -> anyhow::Result<Option<usize>> {
-    // A change to a WAL store lands in its log until a checkpoint writes it back over the old
-    // page, so the words leave the file only then; SQLite does nothing here in rollback mode.
-    let changed = work(conn).and_then(|n| {
-        if n > 0 {
-            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-        }
-        Ok(n)
-    });
-    match changed {
+    let done = work(conn).and_then(|n| Ok((n, db::clear_log(conn)?)));
+    let Some((changed, cleared)) = readable(done)? else {
+        return Ok(None);
+    };
+    ensure!(cleared, LOG_KEPT);
+    Ok(Some(changed))
+}
+
+/// `done`, or `None` when SQLite cannot read what was asked of the file.
+fn readable<T>(done: rusqlite::Result<T>) -> anyhow::Result<Option<T>> {
+    match done {
         Err(e)
             if matches!(
                 e.sqlite_error_code(),
@@ -305,7 +296,7 @@ fn change(
         {
             Ok(None)
         }
-        changed => Ok(Some(changed?)),
+        done => Ok(Some(done?)),
     }
 }
 
