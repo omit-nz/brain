@@ -227,6 +227,7 @@ record! {
     /// clock.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Receipts {
+        /// `(arrived_ms, receipt)`.
         pub receipts: Vec<(u64, ReceiptBody)>,
         pub removed: Vec<KeyAt>,
         pub first_refused: Vec<KeyAt>,
