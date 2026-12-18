@@ -2,6 +2,12 @@
 
 brain 0.12.0 and earlier keep their records in `store.db`, `hours.db`, `transcripts.db` and `activity.db`. The first start of a later release moves what they hold into `brain.db` and `cache.db`, keeps a copy of each file in `legacy-pre-brain-db/`, and leaves a stub under each old name that every earlier release refuses. So putting an earlier release back is not enough: the old files have to be put back first. These are the steps for that, on one machine. The normal way out of a bad release is still a newer one (`docs/release.md`, Rolling back).
 
+## When the upgrade does not finish
+
+Some damage stops the upgrade at every start, on purpose: a file that reads as whole and is missing a table its release wrote, or, with `brain.db` lost too, a kept copy damaged since it was checked. Nothing is lost. The daemon stays up, says why in its log (`brain did not start, and tries again`; on macOS the log is `~/Library/Logs/brain/daemon.log`), tries again every minute, and installs a newer release that mends it by itself.
+
+To go back instead, take the steps below. They replace only what was stubbed, so a file the upgrade never reached stays as it is. With no `legacy-pre-brain-db` folder nothing was replaced, and the earlier release runs on the data folder as it is. If the earlier release cannot read a file the steps put back, older numbered copies of it are in `legacy-pre-brain-db`.
+
 ## What going back loses
 
 Everything the new release recorded after the upgrade, including what you took back with it: a deleted session, a left out folder, sharing off, sessions off, hours off, a declined person. The old files hold those as they were before. All of it stays in `brain.db`, which an earlier release cannot read. Your notes are never written by these steps.
@@ -22,7 +28,7 @@ The data folder is `~/Library/Application Support/nz.omit.brain` on macOS, `~/.l
 ```sh
 set -eu
 cd "$1"
-[ -d legacy-pre-brain-db ] || { echo "no legacy-pre-brain-db here: not an upgraded data folder" >&2; exit 1; }
+[ -d legacy-pre-brain-db ] || { echo "no legacy-pre-brain-db here: the upgrade replaced nothing" >&2; exit 1; }
 aside=$(mktemp -d before-going-back.XXXXXX)
 # The newest copy of a name is the one with the highest number.
 newest() {
