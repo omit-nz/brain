@@ -347,6 +347,38 @@ fn an_import_never_writes_a_floor_looser_than_the_one_accepted() {
     assert_eq!(floor["providers"], toml::Value::from(vec!["google"]));
 }
 
+/// A floor accepted looser than the history is wished, whose file is gone, is not written back as
+/// it stood.
+#[test]
+fn an_import_narrows_a_looser_accepted_floor_to_the_one_it_wishes() {
+    let h = Home::with_floors();
+    h.init();
+    fs::create_dir_all(h.vault.path().join("ai-history/claude")).unwrap();
+    let mut set = h.command();
+    set.args([
+        "floor",
+        "set",
+        "ai-history/claude",
+        "--min-tier",
+        "consumer",
+    ])
+    .env("BRAIN_TEST_TERMINAL", "1");
+    let out = assert_cmd::Command::from_std(set)
+        .write_stdin("yes ai-history/claude\n")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    fs::remove_file(floor_file(&h, "claude")).unwrap();
+    imported(&h, "claude", "peonybudget");
+    let floor = floor_held(&h, "claude");
+    assert_eq!(floor["min_tier"].as_str(), Some("consumer"), "{floor}");
+    assert_eq!(floor["providers"], toml::Value::from(vec!["anthropic"]));
+}
+
 #[test]
 fn a_floor_file_already_in_a_history_folder_is_left_as_it_is() {
     let h = Home::with_floors();

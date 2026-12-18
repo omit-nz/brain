@@ -227,17 +227,18 @@ fn file_text(floor: &Floor) -> anyhow::Result<String> {
 }
 
 /// Writes the floor file of the vault folder `rel`, unless it holds one already: a file there is
-/// the person's, whatever it says. What was accepted for the folder is written back, and `wish`
-/// only where nothing was, so a deleted file never comes back looser. Returns what was written,
+/// the person's, whatever it says. What is written is the strictest of `wish` and what was accepted
+/// for the folder, so a deleted file never comes back looser than either. Returns what was written,
 /// which `accept_floor` takes.
 pub fn give(index: &Index, vault: &Vault, rel: &str, wish: Floor) -> anyhow::Result<Option<Floor>> {
     let file = Path::new(rel).join(FILE);
     if std::fs::symlink_metadata(vault.root.join(&file)).is_ok() {
         return Ok(None);
     }
+    let accepted = index.accepted_floor(rel)?.unwrap_or_default();
     let floor = Floor {
         id: Some(uuid::Uuid::now_v7().to_string()),
-        ..index.accepted_floor(rel)?.unwrap_or(wish)
+        ..floor::strictest(&accepted, &wish)
     };
     write_atomic(
         &vault.root,
