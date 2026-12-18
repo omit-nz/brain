@@ -5,7 +5,7 @@
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brain_sync::testing::FakePushes;
 use brain_sync::{Offline, Pushes, Transport, Waiter, Woken};
@@ -50,6 +50,36 @@ fn a_close_ends_a_next_that_is_blocked() {
         pushes.close();
         let end = ends.recv_timeout(Duration::from_secs(10));
         // A close that did not wake the thread must fail here, not leave the scope waiting on it.
+        pushes.push(Err(Offline));
+        assert_eq!(end, Ok(Err(Offline)));
+    });
+}
+
+/// The lock `close` takes is what a `next` between its check and its wait relies on. The hook runs
+/// in that window and starts a closer; if `close` did not need the lock it would finish while the
+/// hook waits and `next` would then wait for a wake that has already gone. The hook gives the
+/// closer 200 ms to finish, which it only uses up when the lock holds it back.
+#[test]
+fn a_close_that_lands_between_the_check_and_the_wait_still_ends_next() {
+    let pushes = FakePushes::default();
+    let (ended, ends) = mpsc::channel();
+    let (start, started) = mpsc::channel::<()>();
+    *pushes.in_window.lock().unwrap() = Some(Box::new(move |fake| {
+        let _ = start.send(());
+        let until = Instant::now() + Duration::from_millis(200);
+        while !fake.is_closed() && Instant::now() < until {
+            thread::yield_now();
+        }
+    }));
+    let socket = &pushes;
+    thread::scope(|scope| {
+        scope.spawn(move || ended.send(socket.next().map(|_| ())).unwrap());
+        scope.spawn(move || {
+            started.recv().unwrap();
+            socket.close();
+        });
+        let end = ends.recv_timeout(Duration::from_secs(10));
+        // A close that was lost must fail here, not leave the scope waiting on `next`.
         pushes.push(Err(Offline));
         assert_eq!(end, Ok(Err(Offline)));
     });

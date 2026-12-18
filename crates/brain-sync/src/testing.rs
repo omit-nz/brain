@@ -38,15 +38,25 @@ pub struct FakePushes {
     pub queue: Mutex<Vec<Result<ServerMsg, Offline>>>,
     /// How many threads are blocked in `next`, so a test closes only once one is.
     pub blocked: AtomicUsize,
+    /// Run by `next` after it has found the queue empty and not closed and before it waits, so a
+    /// test can land a `close` in the one place a lost wake could happen.
+    pub in_window: Mutex<Option<Window>>,
     closed: AtomicBool,
     arrived: Condvar,
 }
+
+/// What `FakePushes::in_window` holds.
+pub type Window = Box<dyn Fn(&FakePushes) + Send + Sync>;
 
 impl FakePushes {
     /// Queues what the next `next` returns.
     pub fn push(&self, msg: Result<ServerMsg, Offline>) {
         self.queue.lock().expect("lock").push(msg);
         self.arrived.notify_all();
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 }
 
@@ -64,6 +74,9 @@ impl Pushes for FakePushes {
             }
             if !queue.is_empty() {
                 return queue.remove(0);
+            }
+            if let Some(window) = self.in_window.lock().expect("lock").as_ref() {
+                window(self);
             }
             self.blocked.fetch_add(1, Ordering::SeqCst);
             queue = self.arrived.wait(queue).expect("lock");
