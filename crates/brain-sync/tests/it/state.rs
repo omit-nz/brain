@@ -32,6 +32,13 @@ fn other_entry(log: Id, seq: u64, payload: u8) -> Entry {
     entry
 }
 
+fn head(seq: u64, byte: u8) -> Head {
+    Head {
+        seq,
+        hash: [byte; 32],
+    }
+}
+
 #[test]
 fn a_state_keeps_what_it_was_told_across_a_reopen() {
     let dir = tempfile::tempdir().unwrap();
@@ -66,10 +73,6 @@ fn a_high_water_mark_only_rises() {
     let dir = tempfile::tempdir().unwrap();
     let state = open(dir.path());
     assert_eq!(state.high_water(LOG).unwrap(), None);
-    let head = |seq, byte| Head {
-        seq,
-        hash: [byte; 32],
-    };
     state.raise_high_water(LOG, head(5, 1)).unwrap();
     state.raise_high_water(LOG, head(3, 2)).unwrap();
     assert_eq!(state.high_water(LOG).unwrap(), Some(head(5, 1)));
@@ -83,10 +86,28 @@ fn an_applied_cursor_only_moves_forward() {
     let dir = tempfile::tempdir().unwrap();
     let state = open(dir.path());
     assert_eq!(state.cursor(LOG).unwrap(), 0);
+    state.raise_high_water(LOG, head(9, 1)).unwrap();
     state.set_cursor(LOG, 8).unwrap();
     state.set_cursor(LOG, 4).unwrap();
     assert_eq!(state.cursor(LOG).unwrap(), 8);
     assert_eq!(state.cursor(OTHER).unwrap(), 0);
+}
+
+/// A cursor past every head seen is a log applied further than it is known to go.
+#[test]
+fn the_cursor_does_not_pass_the_high_water() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    assert!(state.set_cursor(LOG, 1).is_err(), "no head seen yet");
+    state.raise_high_water(LOG, head(2, 1)).unwrap();
+    assert!(state.set_cursor(LOG, 3).is_err());
+    assert_eq!(state.cursor(LOG).unwrap(), 0);
+    state.set_cursor(LOG, 2).unwrap();
+    assert_eq!(state.cursor(LOG).unwrap(), 2);
+    assert!(
+        state.set_cursor(OTHER, 1).is_err(),
+        "another log's head does not count"
+    );
 }
 
 #[test]
@@ -203,10 +224,6 @@ fn a_different_entry_at_a_held_sequence_is_not_taken() {
 fn a_different_hash_at_the_high_water_is_not_taken() {
     let dir = tempfile::tempdir().unwrap();
     let state = open(dir.path());
-    let head = |seq, byte| Head {
-        seq,
-        hash: [byte; 32],
-    };
     state.raise_high_water(LOG, head(5, 1)).unwrap();
     state.raise_high_water(LOG, head(5, 2)).unwrap();
     assert_eq!(state.high_water(LOG).unwrap(), Some(head(5, 1)));
@@ -228,6 +245,7 @@ fn unwritten_row(dir: &Path, version: i64, written: i64) {
 fn the_cursor_does_not_pass_a_file_that_is_not_on_disk_yet() {
     let dir = tempfile::tempdir().unwrap();
     let state = open(dir.path());
+    state.raise_high_water(LOG, head(9, 1)).unwrap();
     unwritten_row(dir.path(), 3, 0);
     state.set_cursor(LOG, 2).unwrap();
     assert!(state.set_cursor(LOG, 3).is_err());
@@ -242,10 +260,6 @@ fn the_cursor_does_not_pass_a_file_that_is_not_on_disk_yet() {
 fn a_log_is_forgotten_whole_and_a_fork_is_driven_out() {
     let dir = tempfile::tempdir().unwrap();
     let state = open(dir.path());
-    let head = |seq, byte| Head {
-        seq,
-        hash: [byte; 32],
-    };
     for log in [LOG, OTHER] {
         state.raise_high_water(log, head(5, 1)).unwrap();
         state.set_cursor(log, 4).unwrap();
