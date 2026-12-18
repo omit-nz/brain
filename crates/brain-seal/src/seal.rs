@@ -1,5 +1,6 @@
-//! What an epoch key seals: a file is a suite byte, the random bytes of this seal, a commitment to
-//! the key and an XChaCha20-Poly1305 ciphertext with its tag.
+//! What an epoch key seals: files, the sealed part of a payload and the link back to the epoch
+//! before. All three are a suite byte, the random bytes of this seal, a commitment to the key and
+//! an XChaCha20-Poly1305 ciphertext with its tag.
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -14,6 +15,8 @@ use crate::{EpochKey, Error, Id, Result, pad, unpad};
 const SUITE: u8 = 1;
 
 const FILE: &[u8] = b"brain/v1/file";
+const META: &[u8] = b"brain/v1/meta";
+const BACK: &[u8] = b"brain/v1/back";
 const COMMIT: &[u8] = b"brain/v1/commit";
 
 /// The place a file blob belongs. None of it is stored in the blob.
@@ -32,9 +35,24 @@ impl FileCtx {
     }
 }
 
+/// The place a back link belongs: the log and the new epoch.
+#[derive(Debug, Clone, Copy)]
+pub struct BackCtx {
+    pub org: Id,
+    pub log: Id,
+    pub epoch: u32,
+}
+
+impl BackCtx {
+    fn bytes(&self) -> Vec<u8> {
+        [&self.org[..], &self.log, &self.epoch.to_be_bytes()].concat()
+    }
+}
+
 /// What one seal is under, derived from the epoch key, the seal's random bytes and its place.
 struct Derived {
     key: Zeroizing<[u8; 32]>,
+    /// A file's nonce. A payload and a back link use their stored random bytes instead.
     nonce: [u8; 24],
     commitment: [u8; 32],
 }
@@ -140,4 +158,55 @@ pub fn open_file(
     let place = ctx.bytes();
     let derived = derive(epoch, sealed.random, FILE, &place);
     unpad(&sealed.open(&derived, &derived.nonce, &place)?)
+}
+
+/// A payload or a back link: the stored random bytes are its nonce.
+fn seal_with_nonce(
+    epoch: &EpochKey,
+    nonce: [u8; 24],
+    label: &[u8],
+    place: &[u8],
+    plain: &[u8],
+) -> Vec<u8> {
+    let derived = derive(epoch, &nonce, label, place);
+    seal(&derived, &nonce, &nonce, place, plain)
+}
+
+fn open_with_nonce(epoch: &EpochKey, label: &[u8], place: &[u8], bytes: &[u8]) -> Result<Vec<u8>> {
+    let sealed = Sealed::<24>::parse(bytes)?;
+    let derived = derive(epoch, sealed.random, label, place);
+    sealed.open(&derived, sealed.random, place)
+}
+
+/// Seals the padded `plain` to the entry whose header bytes are `header`.
+pub fn seal_payload(epoch: &EpochKey, header: &[u8], plain: &[u8]) -> Vec<u8> {
+    seal_payload_with(epoch, random(), header, plain)
+}
+
+pub fn seal_payload_with(
+    epoch: &EpochKey,
+    nonce: [u8; 24],
+    header: &[u8],
+    plain: &[u8],
+) -> Vec<u8> {
+    seal_with_nonce(epoch, nonce, META, header, &pad(plain))
+}
+
+pub fn open_payload(epoch: &EpochKey, header: &[u8], sealed: &[u8]) -> Result<Vec<u8>> {
+    unpad(&open_with_nonce(epoch, META, header, sealed)?)
+}
+
+/// Seals the previous epoch's key under the new one, so a computer given `new` can read back.
+pub fn seal_back_link(new: &EpochKey, ctx: &BackCtx, old: &EpochKey) -> Vec<u8> {
+    seal_back_link_with(new, random(), ctx, &old.0)
+}
+
+pub fn seal_back_link_with(new: &EpochKey, nonce: [u8; 24], ctx: &BackCtx, old: &[u8]) -> Vec<u8> {
+    seal_with_nonce(new, nonce, BACK, &ctx.bytes(), old)
+}
+
+pub fn open_back_link(new: &EpochKey, ctx: &BackCtx, sealed: &[u8]) -> Result<EpochKey> {
+    let old = Zeroizing::new(open_with_nonce(new, BACK, &ctx.bytes(), sealed)?);
+    let old = old.as_slice().try_into().map_err(|_| Error::Malformed)?;
+    Ok(EpochKey(old))
 }

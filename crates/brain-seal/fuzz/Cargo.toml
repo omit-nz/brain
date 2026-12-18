@@ -24,6 +24,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "open_payload"
+path = "fuzz_targets/open_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "unpad"
 path = "fuzz_targets/unpad.rs"
 test = false

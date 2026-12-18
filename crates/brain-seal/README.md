@@ -14,5 +14,6 @@ With a nightly toolchain and `cargo-fuzz`, from this folder:
 
 ```sh
 cargo +nightly fuzz run open_file
+cargo +nightly fuzz run open_payload
 cargo +nightly fuzz run unpad
 ```
