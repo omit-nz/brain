@@ -128,6 +128,36 @@ pub fn replace_unchanged(
     })
 }
 
+/// One file of a `replace_unchanged_batch`: what `replace_unchanged` takes for a single file.
+pub struct BatchWrite<'a> {
+    pub rel: &'a Path,
+    pub unchanged: &'a dyn Fn(Option<&[u8]>) -> bool,
+    pub bytes: &'a [u8],
+}
+
+/// `replace_unchanged` over many files, with one result each: a file whose check refuses is left
+/// as it was, and the others are written. Every file reported written is durable under its name
+/// when this returns, without one flush for each.
+pub fn replace_unchanged_batch(
+    root: &Path,
+    writes: &[BatchWrite<'_>],
+    privacy: Privacy,
+) -> Vec<io::Result<()>> {
+    let _ = (root, writes, privacy);
+    todo!("Task 8")
+}
+
+/// Removes `rel` only when `unchanged` accepts the bytes it holds, after checking that no part of
+/// the path above it is a link.
+pub fn remove_unchanged(
+    root: &Path,
+    rel: &Path,
+    unchanged: &dyn Fn(&[u8]) -> bool,
+) -> io::Result<()> {
+    let _ = (root, rel, unchanged);
+    todo!("Task 14")
+}
+
 #[cfg(any(test, feature = "count-syncs"))]
 thread_local! {
     static SYNCS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };

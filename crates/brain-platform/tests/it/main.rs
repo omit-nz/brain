@@ -1,3 +1,4 @@
+mod fs_frozen;
 mod ipc;
 mod secret;
 
