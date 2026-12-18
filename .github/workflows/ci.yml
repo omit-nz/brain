@@ -15,6 +15,8 @@ permissions:
 env:
   # Panics still name their line, and a debug build without the rest is smaller to link and cache.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # .cargo/config.toml caps a developer's machine; a runner uses all its cores.
+  CARGO_BUILD_JOBS: default
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
