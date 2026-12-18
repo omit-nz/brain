@@ -319,6 +319,25 @@ fn every_dependency_is_from_crates_io() {
     }
 }
 
+/// A published test vector is somebody else's file, so NOTICE names it and says whose it is.
+#[test]
+fn every_copied_test_vector_is_named_in_notice() {
+    let root = root();
+    let notice = fs::read_to_string(root.join("NOTICE")).unwrap();
+    for manifest in crate_manifests() {
+        let vectors = manifest.with_file_name("tests/it/vectors");
+        for file in fs::read_dir(&vectors).into_iter().flatten() {
+            let rel = file.unwrap().path();
+            let rel = rel
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            assert!(notice.contains(&rel), "NOTICE does not name {rel}");
+        }
+    }
+}
+
 /// Fuzz targets are outside the workspace, so only a step of their own sees a change to the library
 /// that breaks one.
 #[test]
