@@ -47,13 +47,57 @@ pub enum Excluded {
     TooLarge,
 }
 
-/// What changed in `folder` since sync last wrote it: new, edited, moved and deleted files.
+/// What a pass over a folder knows that no log holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Here {
+    /// The save folder, relative to the vault, which `excluded` never lets through.
+    pub save: PathBuf,
+    /// This computer's name, for a conflict copy. The caller takes it from the folder's members.
+    pub computer: String,
+}
+
+/// Why a pass left a file alone, for status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    Excluded(Excluded),
+    /// It cannot be looked at or read.
+    Unreadable,
+    /// This system cannot write a file of that name.
+    CannotWrite,
+}
+
+/// A file a pass neither sent nor wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOut {
+    /// Relative to the folder. A path from a teammate that `safe_path` refuses is as it was sent,
+    /// left out as `Excluded::Outside`.
+    pub path: PathBuf,
+    pub why: Why,
+}
+
+/// What `local_changes` found: what to send, and what it will not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changed {
+    pub changes: Vec<Local>,
+    pub left_out: Vec<LeftOut>,
+}
+
+/// What `apply` did beyond writing: the copies it made, and what it would not write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Arrived {
+    pub conflicts: Vec<Conflict>,
+    pub left_out: Vec<LeftOut>,
+}
+
+/// What changed in `folder` since sync last wrote it: new, edited, moved and deleted files, and
+/// which files it leaves out.
 pub fn local_changes(
     state: &State,
     vault: &Vault,
     folder: &Path,
-) -> Result<Vec<Local>, FolderError> {
-    let _ = (state, vault, folder);
+    here: &Here,
+) -> Result<Changed, FolderError> {
+    let _ = (state, vault, folder, here);
     todo!("Task 8")
 }
 
@@ -62,15 +106,17 @@ pub fn local_changes(
 /// was refused, so a pull of control entries alone writes no file and still moves it. A held pull
 /// has no changes and its `cursor` is the one the log already had, so `apply` writes nothing and
 /// the cursor stays. It fails when `log::pull` did not raise the high water to `pulled.cursor`,
-/// because `State::written` refuses a cursor above it. Returns what became a conflict copy.
+/// because `State::written` refuses a cursor above it. Returns what became a conflict copy and what
+/// it left out.
 pub fn apply(
     state: &State,
     vault: &Vault,
     folder: &Path,
     log: Id,
     pulled: &Pulled,
-) -> Result<Vec<Conflict>, FolderError> {
-    let _ = (state, vault, folder, log, pulled);
+    here: &Here,
+) -> Result<Arrived, FolderError> {
+    let _ = (state, vault, folder, log, pulled, here);
     todo!("Task 8")
 }
 
