@@ -12,7 +12,7 @@ use brain_wire::{Head, Id, JoinDone, JoinOpened, JoinRequest, JoinReveal, JoinSt
 use zeroize::Zeroizing;
 
 use crate::keys::{Access, Keys};
-use crate::log::{Relay, SyncError};
+use crate::log::{Relay, SyncError, now_ms};
 use crate::state::State;
 use crate::transport::{Offline, Transport};
 
@@ -91,8 +91,13 @@ impl Joining {
         seed: DeviceSeed,
         name: &str,
     ) -> Result<Joining, JoinError> {
-        let org = invite.org;
-        let log = invite.log.unwrap_or(org);
+        // The relay takes join requests on the team log alone.
+        if invite.log.is_some() {
+            return Err(JoinError::Refused(
+                "joining one folder is not supported yet",
+            ));
+        }
+        let (org, log) = (invite.org, invite.org);
         let access = Access {
             key: seed.access(org.0),
             ticket: invite.ticket.clone(),
@@ -136,7 +141,8 @@ impl Joining {
             let Some(challenged) = &held.challenged else {
                 return Ok(Polled::Waiting);
             };
-            self.answer(transport, &challenged.challenge.sealed)?;
+            let revealed = held.reveal.is_some();
+            self.answer(transport, &challenged.challenge.sealed, revealed)?;
         }
         if held.welcome.is_some() {
             return Ok(Polled::Welcomed);
@@ -158,6 +164,11 @@ impl Joining {
             return Err(JoinError::Mismatch);
         }
         let held = self.held(transport)?;
+        // The relay ends a request by its own clock; this one, with a minute between them, holds
+        // it to that.
+        if now_ms() >= held.expires_ms.saturating_add(SKEW_MS) {
+            return Err(JoinError::Expired);
+        }
         let sealed = held.welcome.ok_or(NOT_WELCOMED)?.sealed;
         let (secret, _) = self.seed.wrap_key(self.org.0);
         let plain = open(&secret, WrapKind::Welcome, self.org, self.log, &sealed)?;
@@ -170,14 +181,6 @@ impl Joining {
         if welcome.joiner != self.device.identity.hash() || welcome.request != self.n {
             return Err(BAD_WELCOME);
         }
-        // The team's history must run through this head from the first pull on.
-        let head = Head {
-            seq: welcome.team_seq,
-            hash: welcome.team_hash,
-        };
-        state
-            .raise_high_water(self.log, head)
-            .map_err(|_| JoinError::Refused("the sync state could not be written"))?;
         let proof = done_proof(
             &self.seed.identity(self.org.0),
             self.org.0,
@@ -192,6 +195,14 @@ impl Joining {
         relay(transport, &self.access, self.org, self.log)
             .tell(&format!("join/{}/done", self.n), &done)
             .map_err(refused)?;
+        // The team's history must run through this head from the first pull on.
+        let head = Head {
+            seq: welcome.team_seq,
+            hash: welcome.team_hash,
+        };
+        state
+            .raise_high_water(self.log, head)
+            .map_err(|_| JoinError::Refused("the sync state could not be written"))?;
         Ok(welcome)
     }
 }
@@ -218,8 +229,14 @@ impl Joining {
         }
     }
 
-    /// Verifies the challenge against the invite and only then reveals.
-    fn answer(&mut self, transport: &dyn Transport, sealed: &[u8]) -> Result<(), JoinError> {
+    /// Verifies the challenge against the invite and only then reveals. `revealed` says the relay
+    /// holds the reveal already, so only its reply was lost.
+    fn answer(
+        &mut self,
+        transport: &dyn Transport,
+        sealed: &[u8],
+        revealed: bool,
+    ) -> Result<(), JoinError> {
         let plain = open(
             &self.reply_secret,
             WrapKind::Challenge,
@@ -232,21 +249,23 @@ impl Joining {
         challenge
             .verify(&self.asked(), self.inviter)
             .map_err(|_| JoinError::NotTheInviter)?;
-        let reveal = Reveal {
-            device: self.device.clone(),
-            old_name: None,
-            number: self.number.clone(),
-        };
-        let sealed = seal(
-            &challenge.reply,
-            WrapKind::Reveal,
-            self.org,
-            self.log,
-            &reveal.to_bytes(),
-        )?;
-        relay(transport, &self.access, self.org, self.log)
-            .tell(&format!("join/{}/reveal", self.n), &JoinReveal { sealed })
-            .map_err(refused)?;
+        if !revealed {
+            let reveal = Reveal {
+                device: self.device.clone(),
+                old_name: None,
+                number: self.number.clone(),
+            };
+            let sealed = seal(
+                &challenge.reply,
+                WrapKind::Reveal,
+                self.org,
+                self.log,
+                &reveal.to_bytes(),
+            )?;
+            relay(transport, &self.access, self.org, self.log)
+                .tell(&format!("join/{}/reveal", self.n), &JoinReveal { sealed })
+                .map_err(refused)?;
+        }
         self.answered = Some((challenge.inviter, challenge.number));
         Ok(())
     }
@@ -389,6 +408,9 @@ impl Approving {
         todo!("Task 10")
     }
 }
+
+/// How far two clocks may be apart.
+const SKEW_MS: u64 = 60_000;
 
 const NOT_WELCOMED: JoinError = JoinError::Refused("the approver has not answered yet");
 const BAD_WELCOME: JoinError = JoinError::Refused("the welcome is not for this request");

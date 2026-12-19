@@ -7,7 +7,7 @@ mod read;
 mod relay;
 mod replay;
 
-pub(crate) use relay::Relay;
+pub(crate) use relay::{Relay, now_ms};
 
 use brain_seal::{ActorKind, Change};
 use brain_wire::Id;
