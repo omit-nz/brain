@@ -355,3 +355,23 @@ fn the_hook_that_marks_a_write_does_not_wait_for_a_busy_file() {
     busy.execute_batch("COMMIT").unwrap();
     state.set_off(true).unwrap();
 }
+
+#[test]
+fn a_mark_never_makes_or_migrates_the_file() {
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join("sync.db");
+    assert!(State::open_for_mark(&db).is_err());
+    assert!(!db.exists());
+    // A file that lacks the table is left as it was.
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch("CREATE TABLE before (x)")
+        .unwrap();
+    let state = State::open_for_mark(&db).unwrap();
+    assert!(state.record_agent_write("a.md", [1; 32]).is_err());
+    let tables: i64 = Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(tables, 1);
+}

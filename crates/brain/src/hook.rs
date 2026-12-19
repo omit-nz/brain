@@ -119,15 +119,14 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         }
         (Format::Antigravity, Some("stop")) => within("stop", format, antigravity_stop),
         (Format::Antigravity, Some("post-write")) => within("post-write", format, || {
-            post_write::stage_antigravity(&Dirs::resolve()?, &payload()?)?;
-            Ok((None, None))
+            let (dirs, payload) = (Dirs::resolve()?, payload()?);
+            post_write::stage_antigravity(&dirs, &payload)?;
+            Ok((None, after_write(dirs, payload)))
         }),
         // Nothing here records anything yet, and a hook that did not speak is no failure.
         (Format::Antigravity, _) => within("unknown", format, || Ok((None, None))),
         // Not a point of the reflex engine: it records nothing.
-        (Format::ClaudeCode, Some("post-write")) => {
-            within("post-write", format, || Ok((post_write()?, None)))
-        }
+        (Format::ClaudeCode, Some("post-write")) => within("post-write", format, post_write),
         (Format::ClaudeCode, word) => match word.and_then(Point::parse) {
             Some(point) => within(point.as_str(), format, move || Ok((run(point)?, None))),
             None => ExitCode::SUCCESS,
@@ -182,9 +181,21 @@ fn payload() -> std::io::Result<String> {
     Ok(payload)
 }
 
-fn post_write() -> anyhow::Result<Option<String>> {
-    let dirs = Dirs::resolve()?;
-    post_write::say(&dirs, &payload()?)
+fn post_write() -> anyhow::Result<Said> {
+    let (dirs, payload) = (Dirs::resolve()?, payload()?);
+    let said = post_write::say(&dirs, &payload)?;
+    Ok((said, after_write(dirs, payload)))
+}
+
+/// What a post-write hook still does once its words are out.
+fn after_write(dirs: Dirs, payload: String) -> Option<After> {
+    #[cfg(feature = "team-sync")]
+    return Some(Box::new(move || post_write::mark(&dirs, &payload)));
+    #[cfg(not(feature = "team-sync"))]
+    {
+        let _ = (dirs, payload);
+        None
+    }
 }
 
 fn run(point: Point) -> anyhow::Result<Option<String>> {
