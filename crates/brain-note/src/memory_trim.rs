@@ -10,8 +10,8 @@ use jiff::civil::Date;
 const REMINDER_LINES: usize = 160;
 const REMINDER_BYTES: usize = 20_000;
 /// What Claude Code 2.1.337 loads of an index.
-const LOAD_LINES: usize = 200;
-const LOAD_BYTES: usize = 25_000;
+pub const LOAD_LINES: usize = 200;
+pub const LOAD_BYTES: usize = 25_000;
 /// An index over either of these is trimmed: soon enough that a session is not asked first.
 pub const MOST_LINES: usize = REMINDER_LINES - 5;
 pub const MOST_BYTES: usize = REMINDER_BYTES - 1_000;

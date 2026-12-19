@@ -445,6 +445,7 @@ dependencies = [
  "tungstenite",
  "unicode-normalization",
  "uuid",
+ "yaml-rust2",
  "zip",
  "zipsign-api",
 ]
