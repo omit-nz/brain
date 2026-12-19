@@ -14,7 +14,9 @@ use brain_seal::{
     FileCtx, Folder, FolderOp, Held, Member, Op, Payload, Position, Proposable, Sealed,
     SignedChanges, SignedOp, Team, TeamOp, seal_file, seal_payload,
 };
-use brain_sync::{Access, Keys, Offline, Pulled, SkipReason, State, SyncError, Transport, pull};
+use brain_sync::{
+    Access, Keys, Local, Offline, Pulled, SkipReason, State, SyncError, Transport, pull, push,
+};
 use brain_wire::{
     AccessState, AccessWrite, Code, Commit, Entry, Got, Head, Id, Listed, MOST_BLOB_BYTES, Method,
     Page, Request, Response, Right, SIGNATURE_HEADER, SUITE, Stored, TICKET_HEADER, Want, Wire,
@@ -201,6 +203,28 @@ impl Computer {
             .written(FOLDER, &[], Some(folder.cursor))
             .unwrap();
         Ok(folder)
+    }
+
+    fn push(&self, relay: &Relay, changes: &[Local]) -> Result<brain_sync::Pushed, SyncError> {
+        push(
+            &self.state,
+            relay,
+            &self.access,
+            FOLDER,
+            &self.keys,
+            changes,
+        )
+    }
+}
+
+fn put(file: u8, path: &str, body: &str) -> Local {
+    Local {
+        file: Id([file; 16]),
+        base: None,
+        path: path.into(),
+        body: Some(body.as_bytes().to_vec()),
+        moved: false,
+        actor: ActorKind::Agent,
     }
 }
 
@@ -524,6 +548,46 @@ fn commit(
 }
 
 #[test]
+fn two_clients_converge_and_a_race_is_rebased() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    w.second.sync(&w.relay).unwrap();
+
+    let made = w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
+    assert_eq!(made.seqs, [2]);
+    assert!(made.left_out.is_empty());
+    let late = w.second.push(&w.relay, &[put(2, "b.md", "two")]);
+    assert_eq!(late.unwrap_err(), SyncError::Conflict);
+
+    let brought = w.second.sync(&w.relay).unwrap();
+    assert_eq!(bodies(&brought), ["one"]);
+    assert_eq!(brought.applied[0].device, Id(w.first.id));
+    w.second.push(&w.relay, &[put(2, "b.md", "two")]).unwrap();
+    // The writer's own change comes back to it too, since it has not applied it yet.
+    assert_eq!(bodies(&w.first.sync(&w.relay).unwrap()), ["one", "two"]);
+}
+
+#[test]
+fn ten_thousand_changes_go_in_at_most_two_hundred_requests() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    let changes: Vec<Local> = (0..10_000u32)
+        .map(|n| {
+            let mut change = put(0, "n.md", "a line");
+            change.file = Id(u128::from(n).to_be_bytes());
+            change
+        })
+        .collect();
+    w.relay.sent.lock().unwrap().clear();
+
+    let made = w.first.push(&w.relay, &changes).unwrap();
+
+    assert_eq!(made.seqs.len(), 50);
+    let sent = w.relay.sent.lock().unwrap().len();
+    assert!(sent <= 200, "{sent} requests");
+}
+
+#[test]
 fn an_entry_that_does_not_open_or_is_not_authorised_applies_nothing_and_later_entries_still_apply()
 {
     let w = World::new();
@@ -619,6 +683,54 @@ fn one_change_that_does_not_open_is_named_and_the_others_apply() {
 }
 
 #[test]
+fn a_blob_the_relay_will_not_serve_is_retried_and_moves_no_cursor() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    w.second.sync(&w.relay).unwrap();
+    w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
+    let taken = std::mem::take(&mut w.relay.blobs.lock().unwrap().objects);
+
+    let pulled = w.second.sync(&w.relay);
+
+    assert_eq!(pulled.unwrap_err(), SyncError::Refused(404));
+    assert_eq!(w.second.state.cursor(FOLDER).unwrap(), 1);
+    w.relay.blobs.lock().unwrap().objects = taken;
+    assert_eq!(bodies(&w.second.sync(&w.relay).unwrap()), ["one"]);
+}
+
+#[test]
+fn a_413_leaves_one_file_out_and_names_it() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    // Above a small blob and a commit of two changes, below the large blob.
+    w.relay.most_bytes.store(20_000, Ordering::SeqCst);
+    let changes = [
+        put(1, "a.md", "small"),
+        put(2, "big.md", &"x".repeat(30_000)),
+        put(3, "c.md", "small too"),
+    ];
+
+    let made = w.first.push(&w.relay, &changes).unwrap();
+
+    assert_eq!(made.left_out, [Id([2; 16])]);
+    assert_eq!(made.seqs, [2]);
+    assert_eq!(w.first.state.stopped(FOLDER).unwrap(), None);
+}
+
+#[test]
+fn a_429_is_returned_for_one_retry_and_the_retry_goes_through() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    w.relay.next.store(429, Ordering::SeqCst);
+    let change = [put(1, "a.md", "one")];
+
+    let refused = w.first.push(&w.relay, &change);
+
+    assert_eq!(refused.unwrap_err(), SyncError::Refused(429));
+    assert_eq!(w.first.push(&w.relay, &change).unwrap().seqs, [2]);
+}
+
+#[test]
 fn a_first_sync_fetches_only_each_files_last_version_and_the_one_before_when_it_does_not_open() {
     let w = World::new();
     w.first.sync(&w.relay).unwrap();
@@ -639,6 +751,19 @@ fn a_first_sync_fetches_only_each_files_last_version_and_the_one_before_when_it_
 }
 
 #[test]
+fn a_death_between_pull_and_apply_loses_nothing() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    w.second.sync(&w.relay).unwrap();
+    w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
+
+    let lost = w.second.pull_log(&w.relay, FOLDER).unwrap();
+
+    assert_eq!(w.second.pull_log(&w.relay, FOLDER).unwrap(), lost);
+    assert_eq!(bodies(&lost), ["one"]);
+}
+
+#[test]
 fn a_clock_two_minutes_off_says_clock_wrong() {
     let w = World::new();
     w.relay.ahead_ms.store(120_000, Ordering::SeqCst);
@@ -646,6 +771,111 @@ fn a_clock_two_minutes_off_says_clock_wrong() {
     let pulled = w.first.sync(&w.relay);
 
     assert_eq!(pulled.unwrap_err(), SyncError::ClockWrong);
+}
+
+#[test]
+fn a_computer_removed_while_saves_went_on_still_learns_it() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    w.second.sync(&w.relay).unwrap();
+    let team_entries = w.entries(ORG);
+    let team_key = brain_seal::log_keys(
+        &team_entries
+            .iter()
+            .map(|e| {
+                (
+                    e,
+                    e.header_bytes(),
+                    Payload::from_bytes(&e.payload).unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+            .iter()
+            .map(|(e, header, payload)| brain_seal::Logged {
+                position: Position {
+                    org: e.org.0,
+                    log: e.log.0,
+                    seq: e.seq,
+                    prev: e.prev,
+                    epoch: e.epoch,
+                },
+                hash: e.hash(),
+                header,
+                payload,
+            })
+            .collect::<Vec<_>>(),
+        &w.first.keys.seed,
+        ORG.0,
+        &Anchor::Pinned(w.first.keys.genesis),
+    )
+    .unwrap()
+    .remove(0)
+    .1;
+    let last = team_entries.last().unwrap();
+    let position = Position {
+        org: ORG.0,
+        log: ORG.0,
+        seq: last.seq + 1,
+        prev: last.hash(),
+        epoch: 1,
+    };
+    let op = SignedOp::new(
+        Op::Team(TeamOp::Change(Proposable::RemoveDevice {
+            device: w.second.id,
+        })),
+        w.first.id,
+        &w.first.keys.seed.identity(ORG.0),
+        &position,
+        &Clear::default(),
+    );
+    let removal = entry(
+        &w.first,
+        position,
+        Vec::new(),
+        &team_key,
+        Clear::default(),
+        |_| Sealed::Op(op),
+    );
+    commit(&w.relay, &w.first, vec![removal], None);
+    w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
+
+    let pulled = w.second.pull_log(&w.relay, ORG);
+
+    assert_eq!(pulled.unwrap_err(), SyncError::Removed);
+}
+
+#[test]
+fn an_epoch_the_relay_raised_alone_is_caught_up_by_an_owner() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    w.second.sync(&w.relay).unwrap();
+    for epoch in 2..=6 {
+        let now: AccessState = get(&w.relay, &w.first, FOLDER, "access");
+        let write = Commit {
+            entries: Vec::new(),
+            access: Some(AccessWrite {
+                replaces: now.version,
+                epoch,
+                keys: now.keys,
+            }),
+        };
+        let reply = send(
+            &w.relay,
+            &w.first,
+            FOLDER,
+            "entries",
+            Method::Post,
+            write.to_bytes(),
+        );
+        assert_eq!(reply.status, 200);
+    }
+
+    w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
+
+    let epochs: Vec<u32> = w.entries(FOLDER).iter().map(|e| e.epoch).collect();
+    assert_eq!(epochs, [1, 6, 6]);
+    // The other computer reads the catch up from its own wrap.
+    assert_eq!(bodies(&w.second.sync(&w.relay).unwrap()), ["one"]);
 }
 
 /// `log_keys` gives no key for a rotation whose back link is bad. Where a good one later starts
@@ -699,4 +929,19 @@ fn a_new_epoch_whose_back_link_holds_another_key_is_skipped() {
 
     let skipped: Vec<_> = pulled.skipped.iter().map(|s| (s.seq, s.why)).collect();
     assert_eq!(skipped, [(2, SkipReason::AuthorRefused)]);
+}
+
+#[test]
+fn sync_state_is_a_file_of_its_own() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
+
+    let made: Vec<String> = std::fs::read_dir(w.first._dir.path())
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .filter(|name| !name.starts_with(brain_index::files::SYNC))
+        .collect();
+
+    assert!(made.is_empty(), "{made:?}");
 }

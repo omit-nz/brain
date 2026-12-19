@@ -30,6 +30,11 @@ impl Relay<'_> {
         read(&reply)
     }
 
+    /// A post whose reply says nothing a caller reads.
+    pub fn tell(&self, what: &str, body: &impl Wire) -> Result<(), SyncError> {
+        self.send_raw(Method::Post, what, body.to_bytes()).map(drop)
+    }
+
     fn send<T: Wire>(&self, method: Method, what: &str, body: Vec<u8>) -> Result<T, SyncError> {
         read(&self.send_raw(method, what, body)?)
     }

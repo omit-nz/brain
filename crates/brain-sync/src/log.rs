@@ -2,6 +2,7 @@
 //! batches. Nothing here writes a folder; `folder` does.
 
 mod pull;
+mod push;
 mod read;
 mod relay;
 mod replay;
@@ -141,8 +142,13 @@ pub fn push(
     keys: &Keys,
     changes: &[Local],
 ) -> Result<Pushed, SyncError> {
-    let _ = (state, transport, access, log, keys, changes);
-    todo!("Task 7")
+    let relay = Relay {
+        transport,
+        access,
+        org: keys.org,
+        log,
+    };
+    counted(state, log, || push::push(state, &relay, keys, changes))
 }
 
 /// `sync.db` could not be read or written: said as that, with every cause.
