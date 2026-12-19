@@ -299,6 +299,53 @@ mod words {
             .any(|w| w == needle.as_bytes())
     }
 
+    /// A Return nobody aimed at a yes window must not say yes. `zenity`'s is run below.
+    #[test]
+    fn a_yes_window_defaults_to_not_now() {
+        let [ask, ..] = asks(TITLE, TEXT);
+        let mac = osascript_window(&ask);
+        assert!(
+            mac.args[3].contains("defaultButton: 'Not now'"),
+            "{}",
+            mac.args[3]
+        );
+
+        let windows = powershell_window(&ask);
+        let script = decoded(windows.args.last().unwrap());
+        let not_now = script
+            .find("$f.AcceptButton = $no\n")
+            .expect("Not now is the accept button");
+        assert!(
+            not_now > script.find("$f.AcceptButton = $ok\n").unwrap(),
+            "{script}"
+        );
+        assert!(
+            script.contains("$no.Select()"),
+            "a focused button takes Enter: {script}"
+        );
+    }
+
+    /// The script behind `-EncodedCommand`: base64 of UTF-16, little endian.
+    fn decoded(coded: &str) -> String {
+        const ALPHABET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let (mut bytes, mut held, mut bits) = (Vec::new(), 0u32, 0);
+        for c in coded.trim_end_matches('=').chars() {
+            held = held << 6 | ALPHABET.find(c).expect("base64") as u32;
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                bytes.push((held >> bits) as u8);
+            }
+        }
+        let units: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| u16::from_le_bytes(b))
+            .collect();
+        String::from_utf16(&units).unwrap()
+    }
+
     /// What another account's `ps` shows of a window is its program and fixed arguments: every
     /// word of the title and text goes to the process on standard input, and nothing names a file.
     #[test]
@@ -478,6 +525,16 @@ mod zenity {
     /// Runs the window with a `zenity` that keeps its arguments and input, and exits with
     /// `text_exit` from the text window and `entry_exit` from the entry, which prints a code.
     fn run(ask: &Ask<'_>, text_exit: i32, entry_exit: i32) -> (Option<i32>, String, String) {
+        run_saying(ask, "shown", text_exit, entry_exit)
+    }
+
+    /// The text window prints `text_says`, as `zenity` prints the label of an extra button.
+    fn run_saying(
+        ask: &Ask<'_>,
+        text_says: &str,
+        text_exit: i32,
+        entry_exit: i32,
+    ) -> (Option<i32>, String, String) {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("log");
         let zenity = dir.path().join("zenity");
@@ -485,7 +542,7 @@ mod zenity {
             &zenity,
             format!(
                 "#!/bin/sh\nprintf '%s|' \"$@\" >> '{log}'\ncase \"$1\" in\n\
-                 --text-info) cat >> '{log}'; echo shown; exit {text_exit} ;;\n\
+                 --text-info) cat >> '{log}'; echo '{text_says}'; exit {text_exit} ;;\n\
                  *) echo 4817-2290; exit {entry_exit} ;;\nesac\n",
                 log = log.display()
             ),
@@ -542,6 +599,32 @@ mod zenity {
         {
             let (code, _, log) = run(&TYPE, text_exit, entry_exit);
             assert_eq!(code, Some(want), "{text_exit} {entry_exit}: {log}");
+        }
+    }
+
+    /// Enter presses OK in a text window, so OK is the no, and only the extra button, which
+    /// prints its label and exits 1, is the yes.
+    #[test]
+    fn a_question_is_a_yes_only_from_its_own_button() {
+        let ask = Ask::Confirm {
+            title: "Join Dana's team",
+            text: "Join?",
+            yes: "Join",
+        };
+        for (says, exit, want) in [
+            ("Join", 1, 0),
+            ("", 0, 3),
+            ("", 1, 3),
+            ("", 5, 3),
+            ("", 255, 2),
+        ] {
+            let (code, said, log) = run_saying(&ask, says, exit, 0);
+            assert_eq!(code, Some(want), "{says:?} {exit}: {log}");
+            assert_eq!(said, "", "the label is not the window's output");
+            assert!(
+                log.contains("|--ok-label=Not now|--cancel-label=Close|--extra-button=Join|"),
+                "{log}"
+            );
         }
     }
 
