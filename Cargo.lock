@@ -432,6 +432,7 @@ dependencies = [
  "rmcp",
  "rusqlite",
  "rustls",
+ "rustls-platform-verifier",
  "schemars",
  "self_update",
  "serde",
