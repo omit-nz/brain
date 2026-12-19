@@ -16,6 +16,10 @@ fn an_unentitled_binary_is_refused_and_never_told_there_is_no_secret() {
     ] {
         let err = refused.expect_err("an unsigned binary reached the keychain");
         assert!(
+            err.to_string().starts_with("the Keychain refused: "),
+            "{err}"
+        );
+        assert!(
             err.to_string().contains("entitlement"),
             "not the reason: {err}"
         );

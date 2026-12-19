@@ -65,18 +65,23 @@ jobs:
       # test, and the default build above is the one that ships.
       - run: cargo clippy --workspace --all-targets --locked --features team-sync -- -D warnings
       - run: cargo nextest run -p brain --locked --features team-sync
-      # The secret store no other step reaches: a Secret Service, in a keyring made here and locked
-      # by the test.
+      # The secret store no other step reaches: a Secret Service, first with a keyring made here,
+      # which the test locks, then with none. Each has its files and control socket in a folder of
+      # its own, set before the bus starts so that a service the bus starts has it too.
       - if: matrix.os == 'ubuntu-24.04'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq dbus gnome-keyring
-          dbus-run-session -- bash -ec '
-            printf scratch | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-            BRAIN_TEST_THROWAWAY_KEYRING=1 cargo nextest run -p brain-platform --locked \
-              --run-ignored only --no-tests fail \
-              -E "test(a_secret_service_keeps_secrets_and_a_locked_one_is_refused)"
-          '
+          throwaway() {
+            scratch=$(mktemp -d)
+            env CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+              HOME="$scratch" XDG_DATA_HOME="$scratch" XDG_RUNTIME_DIR="$scratch" \
+              BRAIN_TEST_THROWAWAY_KEYRING=1 dbus-run-session -- bash -ec "$1"
+          }
+          run="cargo nextest run -p brain-platform --locked --run-ignored only --no-tests fail -E"
+          throwaway "printf scratch | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            $run 'test(a_secret_service_keeps_secrets_and_a_locked_one_is_refused)'"
+          throwaway "$run 'test(a_secret_service_with_no_default_keyring_is_refused)'"
       # A release build has no file that stands in for the store, asked for or not.
       - if: matrix.os == 'ubuntu-24.04'
         run: >

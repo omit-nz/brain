@@ -7,9 +7,9 @@ use std::sync::{Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-/// The thread of a call that was not answered in time. While it runs, no other is started: each
-/// would add one more waiter, and perhaps one more window.
-pub(super) type Overdue = Mutex<Option<JoinHandle<()>>>;
+/// The threads of the calls that were not answered in time. While one runs, no other call is
+/// started: each would add one more waiter, and perhaps one more window.
+pub(super) type Overdue = Mutex<Vec<JoinHandle<()>>>;
 
 /// What `call` answers within `limit`, run on a thread of its own, or an error. A call given up on
 /// goes on by itself and may still take effect.
@@ -25,8 +25,12 @@ pub(super) fn within<T: Send + 'static>(
             "the secret store has not answered: a window may be waiting",
         )
     };
-    if held().as_ref().is_some_and(|thread| !thread.is_finished()) {
-        return Err(unanswered());
+    {
+        let mut waiting = held();
+        waiting.retain(|thread| !thread.is_finished());
+        if !waiting.is_empty() {
+            return Err(unanswered());
+        }
     }
     let (answer, answered) = mpsc::sync_channel(1);
     // Nothing receives the answer of a call given up on.
@@ -34,7 +38,7 @@ pub(super) fn within<T: Send + 'static>(
     match answered.recv_timeout(limit) {
         Ok(answer) => answer,
         Err(mpsc::RecvTimeoutError::Timeout) => {
-            *held() = Some(thread);
+            held().push(thread);
             Err(unanswered())
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -46,7 +50,8 @@ pub(super) fn within<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use std::io;
-    use std::sync::mpsc;
+    use std::sync::mpsc::{self, Sender};
+    use std::thread;
     use std::time::{Duration, Instant};
 
     use super::{Overdue, within};
@@ -101,6 +106,73 @@ mod tests {
         while within(&overdue, LIMIT, || Ok(())).is_err() {
             assert!(begun.elapsed() < Duration::from_secs(30), "still refused");
             std::thread::yield_now();
+        }
+    }
+
+    /// A call that answers once it is let go, given up on after `limit`. It says `started` once it
+    /// runs and `ended` once it is over.
+    fn hung(
+        overdue: &Overdue,
+        limit: Duration,
+        started: &Sender<()>,
+        ended: &Sender<()>,
+        held: mpsc::Receiver<()>,
+    ) -> io::Result<()> {
+        let (started, ended) = (started.clone(), ended.clone());
+        within(overdue, limit, move || {
+            let _ = started.send(());
+            let _ = held.recv_timeout(Duration::from_secs(30));
+            let _ = ended.send(());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_later_call_given_up_on_does_not_hide_an_earlier_one() {
+        let overdue = Overdue::default();
+        let (started, running) = mpsc::channel();
+        let (ended, over) = mpsc::channel();
+        let (release_first, first_held) = mpsc::channel();
+        let (release_second, second_held) = mpsc::channel();
+        thread::scope(|s| {
+            // Both are let through before either is given up on, the second given up on last.
+            let first = s.spawn(|| {
+                hung(
+                    &overdue,
+                    Duration::from_secs(1),
+                    &started,
+                    &ended,
+                    first_held,
+                )
+            });
+            running.recv().unwrap();
+            let second = s.spawn(|| {
+                hung(
+                    &overdue,
+                    Duration::from_secs(2),
+                    &started,
+                    &ended,
+                    second_held,
+                )
+            });
+            running.recv().unwrap();
+            assert!(first.join().unwrap().is_err());
+            assert!(second.join().unwrap().is_err());
+        });
+
+        release_second.send(()).unwrap();
+        over.recv().unwrap();
+        // Long enough for that thread to end, with the first still hung.
+        let begun = Instant::now();
+        while begun.elapsed() < Duration::from_millis(200) {
+            assert!(within(&overdue, LIMIT, || Ok(())).is_err());
+            thread::yield_now();
+        }
+        release_first.send(()).unwrap();
+        over.recv().unwrap();
+        while within(&overdue, LIMIT, || Ok(())).is_err() {
+            assert!(begun.elapsed() < Duration::from_secs(30), "still refused");
+            thread::yield_now();
         }
     }
 }

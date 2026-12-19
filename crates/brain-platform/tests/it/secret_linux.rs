@@ -1,5 +1,5 @@
-//! What is Linux's own. The Secret Service test locks the default keyring, so it is ignored, and
-//! CI's Linux job runs it in a throwaway one.
+//! What is Linux's own. The tests of a real Secret Service use its default keyring, and one locks
+//! it, so they are ignored, and CI's Linux job runs them in throwaway ones.
 
 use std::collections::HashMap;
 use std::os::unix::net::UnixListener;
@@ -61,11 +61,7 @@ fn asks_a_silent_bus() {
 #[test]
 #[ignore = "locks the default keyring: CI's Linux job runs it in a throwaway one"]
 fn a_secret_service_keeps_secrets_and_a_locked_one_is_refused() {
-    assert_eq!(
-        std::env::var("BRAIN_TEST_THROWAWAY_KEYRING").as_deref(),
-        Ok("1"),
-        "this test locks the default keyring"
-    );
+    assert_throwaway();
     crate::secret::round_trip();
     crate::secret::two_folders();
 
@@ -115,4 +111,42 @@ fn a_secret_service_keeps_secrets_and_a_locked_one_is_refused() {
         begun.elapsed() < Duration::from_secs(10),
         "a window was waited on"
     );
+}
+
+#[test]
+#[ignore = "needs a Secret Service where no keyring was made: CI's Linux job runs it in one"]
+fn a_secret_service_with_no_default_keyring_is_refused() {
+    assert_throwaway();
+    let home = tempfile::tempdir().unwrap();
+    let dirs = Dirs::from_home(home.path());
+    let answers = [
+        ("store", secret::store(&dirs, "seed", b"not kept")),
+        ("load", secret::load(&dirs, "seed").map(drop)),
+        ("forget", secret::forget(&dirs, "seed")),
+    ];
+    for (call, answer) in answers {
+        let err = answer.expect_err(call);
+        assert!(
+            err.to_string().contains("no default keyring"),
+            "{call}: {err}"
+        );
+    }
+}
+
+/// These tests use the default keyring as their own and one locks it, so they run only where the
+/// keyring is made for them. A new session bus does not move the keyring files: they are under the
+/// home folder.
+fn assert_throwaway() {
+    assert_eq!(
+        std::env::var("BRAIN_TEST_THROWAWAY_KEYRING").as_deref(),
+        Ok("1"),
+        "this test is for a throwaway keyring"
+    );
+    for home in ["HOME", "XDG_DATA_HOME"] {
+        let held = std::env::var_os(home).map(std::path::PathBuf::from);
+        assert!(
+            held.is_some_and(|held| held.starts_with(std::env::temp_dir())),
+            "{home} is not a temporary folder: this may be your own keyring"
+        );
+    }
 }

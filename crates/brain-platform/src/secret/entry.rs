@@ -1,14 +1,21 @@
-//! What a `keyring` entry's answer means on Windows and Linux. A store that is refused or absent
-//! is an error: only "no entry" is no secret, and only once the store is shown to be one that
-//! would have answered with it.
+//! What a `keyring` entry's answer means, on every system. A store that is refused or absent is
+//! an error: only "no entry" is no secret, and only once the store is shown to be one that would
+//! have answered with it.
 
 use std::io;
+#[cfg(any(windows, target_os = "macos", test))]
+use std::sync::{Mutex, PoisonError};
 
 use keyring_core::{Entry, Error};
 use zeroize::Zeroizing;
 
 pub(super) fn refused(e: Error) -> io::Error {
-    io::Error::other(format!("the secret store refused: {e}"))
+    let store = if cfg!(target_os = "macos") {
+        "the Keychain"
+    } else {
+        "the secret store"
+    };
+    io::Error::other(format!("{store} refused: {e}"))
 }
 
 pub(super) fn store(entry: &Entry, secret: &[u8]) -> io::Result<()> {
@@ -36,12 +43,44 @@ pub(super) fn forget(entry: &Entry, may_look: impl FnOnce() -> io::Result<()>) -
     }
 }
 
-/// Whether the store takes a write, asked of an entry nothing is kept under. A store that refuses
-/// writes is not believed when it says there is nothing to read.
-#[cfg(any(windows, test))]
-pub(super) fn takes_a_write(probe: &Entry) -> io::Result<()> {
-    store(probe, b"probe")?;
-    forget(probe, || Ok(()))
+/// `load` on the store whose entries `item` makes, where only a write shows that the store may be
+/// looked in: the Keychain and the Credential Manager.
+#[cfg(any(windows, target_os = "macos", test))]
+pub(super) fn load_probed(
+    account: &str,
+    item: impl Fn(&str) -> io::Result<Entry>,
+) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    load(&item(account)?, || reachable(&item))
+}
+
+/// `forget`, as `load_probed` is `load`.
+#[cfg(any(windows, target_os = "macos", test))]
+pub(super) fn forget_probed(
+    account: &str,
+    item: impl Fn(&str) -> io::Result<Entry>,
+) -> io::Result<()> {
+    forget(&item(account)?, || reachable(&item))
+}
+
+/// Whether the store takes a write, asked of an entry nothing is kept under, which `item` makes.
+/// A read or a delete that may not look can answer "no entry": a Mac user with no desktop login
+/// gets that from both, and only a write is refused. A Windows network logon is documented to be
+/// refused all three, and brain does not rest on that. So nothing is taken to be missing until a
+/// write is accepted.
+#[cfg(any(windows, target_os = "macos", test))]
+fn reachable(item: impl FnOnce(&str) -> io::Result<Entry>) -> io::Result<()> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _held = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let probe = item(&probe_account())?;
+    store(&probe, b"probe")?;
+    forget(&probe, || Ok(()))
+}
+
+/// An account no secret is kept under: an account name of brain's own starts with a folder hash.
+/// Each process has its own, so one never deletes another's between its write and its delete.
+#[cfg(any(windows, target_os = "macos", test))]
+pub(super) fn probe_account() -> String {
+    format!("never-stored/{}", std::process::id())
 }
 
 #[cfg(test)]
@@ -53,7 +92,7 @@ mod tests {
     use keyring_core::api::{CredentialApi, CredentialStoreApi};
     use keyring_core::{Entry, Error, mock};
 
-    use super::{forget, load, store, takes_a_write};
+    use super::{forget, forget_probed, load, load_probed, reachable, store};
 
     fn entry() -> Entry {
         mock::Store::new()
@@ -172,12 +211,39 @@ mod tests {
     #[test]
     fn a_probe_passes_only_where_the_store_writes_and_deletes() {
         let clean = entry();
-        takes_a_write(&clean).unwrap();
-        assert!(load(&clean, looks).unwrap().is_none(), "the probe was left");
-        assert!(takes_a_write(&unreachable_store(false)).is_err());
-        assert!(takes_a_write(&unreachable_store(true)).is_err());
-        let probe = || takes_a_write(&unreachable_store(false));
+        let mut asked = None;
+        reachable(|account| {
+            asked = Some(account.to_string());
+            Ok(clean)
+        })
+        .unwrap();
+        let ours = format!("never-stored/{}", std::process::id());
+        assert_eq!(asked, Some(ours));
+        assert!(reachable(|_| Ok(unreachable_store(false))).is_err());
+        assert!(reachable(|_| Ok(unreachable_store(true))).is_err());
+        let probe = || reachable(|_| Ok(unreachable_store(false)));
         assert!(load(&unreachable_store(false), probe).is_err());
         assert!(forget(&unreachable_store(false), probe).is_err());
+    }
+
+    /// The delete itself may answer "no entry" in a session that may not look.
+    #[test]
+    fn a_probed_store_that_takes_no_write_holds_nothing_back_as_missing() {
+        let unreachable = |_: &str| Ok(unreachable_store(false));
+        assert!(load_probed("account", unreachable).is_err());
+        assert!(forget_probed("account", unreachable).is_err());
+        let store = mock::Store::new().unwrap();
+        let item = |account: &str| Ok(store.build("service", account, None).unwrap());
+        assert!(load_probed("account", item).unwrap().is_none());
+        forget_probed("account", item).unwrap();
+    }
+
+    #[test]
+    fn a_probe_leaves_nothing_behind() {
+        let store = mock::Store::new().unwrap();
+        let item = |account: &str| Ok(store.build("service", account, None).unwrap());
+        reachable(item).unwrap();
+        let left = item(&super::probe_account()).unwrap();
+        assert!(load(&left, looks).unwrap().is_none(), "the probe was left");
     }
 }

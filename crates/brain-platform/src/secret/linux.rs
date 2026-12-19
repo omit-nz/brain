@@ -23,7 +23,7 @@ use super::{SERVICE, entry, hash_of_id};
 /// A service started by the first call to it has this long to come up.
 const LIMIT: Duration = Duration::from_secs(30);
 
-static OVERDUE: Overdue = Overdue::new(None);
+static OVERDUE: Overdue = Overdue::new(Vec::new());
 
 /// What `call` makes of the account's entry, once the keyring is seen to need no window.
 fn on<T: Send + 'static>(
@@ -41,7 +41,8 @@ fn on<T: Send + 'static>(
 }
 
 /// That there is a default keyring, and that neither it nor an item of this account is locked. A
-/// locked keyring may name none of its items, so this is asked even where nothing is found.
+/// locked keyring may name none of its items, so this is asked even where nothing is found, and
+/// before the search, which KeePassXC can answer with a window where all it holds is locked.
 fn unlocked(account: &str) -> io::Result<()> {
     let refused = |what: &str, e: secret_service::Error| {
         io::Error::other(format!("the Secret Service refused: {what}{e}"))

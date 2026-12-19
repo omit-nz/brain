@@ -12,7 +12,7 @@ use crate::dirs::Dirs;
 
 #[cfg(any(target_os = "linux", test))]
 mod deadline;
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 mod entry;
 #[cfg(debug_assertions)]
 mod file;
@@ -34,6 +34,8 @@ use windows as system;
 /// scratch `BRAIN_HOME` never reads the real seed.
 pub const SERVICE: &str = "nz.omit.brain.sync";
 
+/// On Linux a `store` or `forget` that was given up on can still take effect, once the window it
+/// waited on is answered.
 pub fn store(dirs: &Dirs, name: &str, secret: &[u8]) -> io::Result<()> {
     #[cfg(debug_assertions)]
     if file::asked() {

@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::{Mutex, PoisonError};
 
 use keyring_core::Entry;
 use keyring_core::api::CredentialStoreApi;
@@ -14,9 +13,6 @@ use windows_sys::Win32::System::Registry::{
 use zeroize::Zeroizing;
 
 use super::{SERVICE, entry, hash_of_id};
-
-/// An account no secret is kept under: an account name of brain's own starts with a folder hash.
-const NEVER_STORED: &str = "never-stored";
 
 fn item(account: &str) -> io::Result<Entry> {
     let local = HashMap::from([("persistence", "Local")]);
@@ -30,25 +26,11 @@ pub(super) fn store(account: &str, secret: &[u8]) -> io::Result<()> {
 }
 
 pub(super) fn load(account: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    entry::load(&item(account)?, reachable)
+    entry::load_probed(account, item)
 }
 
 pub(super) fn forget(account: &str) -> io::Result<()> {
-    entry::forget(&item(account)?, reachable)
-}
-
-/// A logon with no credential set, as a network logon, is documented to be refused on a read and
-/// a delete as on a write. brain does not rest on that, since a Mac's keychain answers those "no
-/// entry": nothing is taken to be missing until a write is accepted.
-fn reachable() -> io::Result<()> {
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let _held = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-    entry::takes_a_write(&item(&probe())?)
-}
-
-/// Each process has its own, so one never deletes another's between its write and its delete.
-fn probe() -> String {
-    format!("{NEVER_STORED}/{}", std::process::id())
+    entry::forget_probed(account, item)
 }
 
 pub(super) fn machine_hash() -> [u8; 32] {
@@ -85,11 +67,12 @@ fn machine_guid() -> io::Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NEVER_STORED, forget, item, load, probe, store};
+    use super::super::entry::probe_account;
+    use super::{forget, item, load, store};
 
     #[test]
     fn a_credential_stays_on_this_computer() {
-        let account = format!("{NEVER_STORED}/local-{}", std::process::id());
+        let account = format!("never-stored/local-{}", std::process::id());
         store(&account, b"a made-up secret").unwrap();
         let held = item(&account).unwrap().get_attributes();
         forget(&account).unwrap();
@@ -99,11 +82,12 @@ mod tests {
     /// Something left where the probe writes is gone once the probe has run.
     #[test]
     fn nothing_is_taken_to_be_missing_before_a_write_is_accepted() {
-        let absent = format!("{NEVER_STORED}/absent-{}", std::process::id());
+        let absent = format!("never-stored/absent-{}", std::process::id());
+        let probe = probe_account();
         for call in [|a: &str| load(a).map(drop), forget] {
-            store(&probe(), b"left here").unwrap();
+            store(&probe, b"left here").unwrap();
             call(&absent).unwrap();
-            assert!(load(&probe()).unwrap().is_none(), "no write was asked");
+            assert!(load(&probe).unwrap().is_none(), "no write was asked");
         }
     }
 }
