@@ -637,11 +637,7 @@ dependencies = [
  "brain-wire",
  "diffy",
  "ed25519-dalek",
-<<<<<<< HEAD
  "getrandom 0.3.4",
-=======
- "getrandom 0.4.3",
->>>>>>> origin/feat/sync-folder-recovery
  "jiff",
  "rusqlite",
  "sha2 0.11.1",

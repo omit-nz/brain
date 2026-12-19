@@ -138,6 +138,7 @@ pub(super) fn pull(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<Pull
                     applied.push(Some(Applied {
                         seq,
                         device: Id(signed.changes.device),
+                        at_ms: signed.changes.at_ms,
                         change,
                         body: None,
                     }));
