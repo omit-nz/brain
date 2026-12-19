@@ -43,6 +43,8 @@ struct Relay {
     ahead_ms: AtomicI64,
     /// Answered to the next request instead of the relay.
     next: AtomicU16,
+    /// Answered to the next commit instead of the relay.
+    next_commit: AtomicU16,
     /// A POST with a longer body is answered 413; 0 for none.
     most_bytes: AtomicUsize,
     /// The epoch `GET /access` claims in place of the log's; 0 for none.
@@ -62,7 +64,10 @@ impl Transport for Relay {
             .lock()
             .unwrap()
             .push((req.method, req.path.clone()));
-        let next = self.next.swap(0, Ordering::SeqCst);
+        let mut next = self.next.swap(0, Ordering::SeqCst);
+        if next == 0 && req.method == Method::Post && req.path.ends_with("/entries") {
+            next = self.next_commit.swap(0, Ordering::SeqCst);
+        }
         if next != 0 {
             return Ok(reply(next, Code::Rate.to_bytes()));
         }
@@ -1285,6 +1290,15 @@ fn a_received_note_edited_and_sent_is_edited() {
         base: Some(row().version),
         ..put(1, "b.md", "two")
     };
+    // Marked before the commit is sent: a death once the relay has it must not leave the note
+    // one a wipe deletes.
+    w.relay.next_commit.store(429, Ordering::SeqCst);
+    let version = row().version;
+    let refused = w.first.push(&w.relay, std::slice::from_ref(&edited));
+    assert_eq!(refused.unwrap_err(), SyncError::Refused(429));
+    assert_eq!((row().origin, row().version), (Origin::Edited, version));
+    assert!(row().written);
+
     w.first.push(&w.relay, &[edited]).unwrap();
     assert_eq!(row().origin, Origin::Edited);
 }

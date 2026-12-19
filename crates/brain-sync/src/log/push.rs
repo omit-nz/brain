@@ -401,6 +401,7 @@ impl Writer<'_> {
         let sent = if entries.is_empty() {
             Err(SyncError::Refused(413))
         } else {
+            self.mark_edited(&ready[..taken])?;
             self.send(entries, None)
         };
         match sent {
@@ -425,6 +426,42 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// A received note about to be sent with a new body is this computer's work too. Marked
+    /// before the commit, so a death once the relay has it leaves no note for a wipe to delete.
+    fn mark_edited(&self, taken: &[Ready<'_>]) -> Result<(), SyncError> {
+        let log = self.relay.log;
+        for Ready { local, change, .. } in taken {
+            if !matches!(change.act, Act::Put { .. } | Act::Canary { .. }) {
+                continue;
+            }
+            let (Some(row), Some(body)) = (
+                self.state.file(log, local.file).map_err(store)?,
+                &local.body,
+            ) else {
+                continue;
+            };
+            if row.origin != Origin::Received
+                || row.body_hash == <[u8; 32]>::from(Sha256::digest(body))
+            {
+                continue;
+            }
+            let edited = Intent {
+                file: row.file,
+                path: row.path,
+                version: row.version,
+                body_hash: row.body_hash,
+                replaces_hash: row.replaces_hash,
+                body: row.body,
+                origin: Origin::Edited,
+            };
+            self.state.intend(log, &[edited]).map_err(store)?;
+            if row.written {
+                self.state.written(log, &[row.file], None).map_err(store)?;
+            }
+        }
+        Ok(())
+    }
+
     /// What a commit the relay accepted made of each file, so the next pass sends none of it
     /// again. `replaces_hash` is the body's own, so a death between the two calls still settles on
     /// the next pull.
@@ -434,6 +471,7 @@ impl Writer<'_> {
         for (chunk, &version) in taken.chunks(MOST_CHANGES).zip(seqs) {
             for Ready { local, change, .. } in chunk {
                 let held = self.state.file(log, local.file).map_err(store)?;
+                let origin = held.as_ref().map_or(Origin::Local, |row| row.origin);
                 let body = match change.act {
                     Act::Put { .. } | Act::Canary { .. } => local.body.clone(),
                     Act::Move { .. } => held.as_ref().and_then(|row| row.body.clone()),
@@ -449,14 +487,6 @@ impl Writer<'_> {
                         Some(row) => row.body_hash,
                         None => continue,
                     },
-                };
-                // A received note sent with a new body is this computer's work too.
-                let origin = match &held {
-                    Some(row) if row.origin == Origin::Received && row.body_hash != hash => {
-                        Origin::Edited
-                    }
-                    Some(row) => row.origin,
-                    None => Origin::Local,
                 };
                 rows.push(Intent {
                     file: local.file,
