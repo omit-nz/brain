@@ -1,7 +1,5 @@
 //! Conflict copies, names that collide, and what a death part way through a pass leaves behind.
 
-use std::fs;
-
 use brain_sync::folder::Why;
 use brain_sync::{Intent, Origin};
 use brain_wire::Id;
@@ -208,6 +206,7 @@ fn a_copy_recorded_but_not_marked_does_not_hold_the_cursor() {
 #[cfg(unix)]
 #[test]
 fn a_file_that_cannot_be_written_stays_unwritten_and_moves_no_cursor() {
+    use std::fs;
     use std::os::unix::fs::PermissionsExt;
     let p = pass();
     let locked = p.folder.join("locked");
