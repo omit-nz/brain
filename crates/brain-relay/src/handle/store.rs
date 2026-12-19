@@ -10,7 +10,7 @@ use crate::sql::{Result, Row, Sql, StoreError, Value};
 /// The largest integer a Durable Object binds without loss.
 pub(crate) const MOST_INTEGER: u64 = (1 << 53) - 1;
 
-const TABLES: [&str; 12] = [
+const TABLES: [&str; 13] = [
     "CREATE TABLE IF NOT EXISTS log(one INTEGER PRIMARY KEY CHECK(one = 1), org TEXT NOT NULL, id TEXT NOT NULL, \
      epoch INTEGER NOT NULL, access_version INTEGER NOT NULL, head_seq INTEGER NOT NULL, \
      head_hash BLOB NOT NULL)",
@@ -32,6 +32,9 @@ const TABLES: [&str; 12] = [
     "CREATE TABLE IF NOT EXISTS readers(log TEXT NOT NULL, key BLOB NOT NULL, rights BLOB NOT NULL, \
      not_after INTEGER, PRIMARY KEY(log, key))",
     "CREATE INDEX IF NOT EXISTS readers_key ON readers(key)",
+    "CREATE TABLE IF NOT EXISTS joins(n INTEGER PRIMARY KEY AUTOINCREMENT, key BLOB NOT NULL, \
+     request BLOB NOT NULL, opened_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL, \
+     refused INTEGER NOT NULL, challenged BLOB, reveal BLOB, welcome BLOB, done BLOB)",
 ];
 
 /// Whether this object has its tables. Only a write that was allowed makes them, so a refused
