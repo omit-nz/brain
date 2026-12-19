@@ -100,6 +100,12 @@ impl DeviceSeed {
         wrap_pair(&self.derive(org, b"brain/v1/wrap-key"))
     }
 
+    /// The number an approver picks for request `request`, from the one seed it keeps of it.
+    pub(crate) fn join_number(&self, org: Id, request: u64) -> Zeroizing<[u8; 32]> {
+        let info = [&b"brain/v1/join/number"[..], &request.to_be_bytes()].concat();
+        self.derive(org, &info)
+    }
+
     /// The key a computer signs relay requests with, apart from its identity.
     pub fn access(&self, org: Id) -> SigningKey {
         SigningKey::from_bytes(&self.derive(org, b"brain/v1/access"))
