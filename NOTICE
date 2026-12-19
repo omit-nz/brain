@@ -41,6 +41,17 @@ brain-serve's tests (crates/brain-serve/tests/fixtures/bge-small-tokenizer.json)
 tokenizer of BAAI/bge-small-en-v1.5 (https://huggingface.co/BAAI/bge-small-en-v1.5), by the Beijing
 Academy of Artificial Intelligence, under the MIT License.
 
+brain-seal's tests (crates/brain-seal/tests/it/vectors/acvp-ml-dsa-65.json) carry one case of the
+ML-DSA-65 signature verification vectors of the Automated Cryptographic Validation Protocol server
+(https://github.com/usnistgov/ACVP-Server), from the National Institute of Standards and Technology.
+NIST provides it as a public service, as is and with no warranty; software developed by NIST
+employees is not subject to copyright in the United States (see the License section of that
+README).
+
+brain-seal's tests (crates/brain-seal/tests/it/vectors/rust-hpke-x-wing.json) carry one entry of the
+test vectors of rust-hpke (https://github.com/rozbb/rust-hpke, test-vectors/pq-6433c8f.json),
+Copyright (c) 2020 Michael Rosenberg, under the MIT License below (the project is MIT or Apache-2.0).
+
 The MIT License
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
