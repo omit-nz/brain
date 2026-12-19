@@ -15,7 +15,7 @@ use brain_wire::Id;
 
 use super::Conflict;
 use super::local::new_id;
-use super::names::{Shared, conflict_name, fold, in_vault, numbered, sha, shared, spells};
+use super::names::{Shared, conflict_name, fold, in_vault, key, numbered, sha, shared, spells};
 use super::{Arrived, Excluded, FolderError, Here, LeftOut, Why, excluded, safe_path};
 use crate::log::{Applied, Pulled};
 use crate::merge::merge;
@@ -39,9 +39,26 @@ struct Last {
 struct Write {
     intent: Intent,
     rel: PathBuf,
-    /// A merge of the person's edit and the arriving version, written in place of the row's body,
-    /// and what the file must still hold for it to be written.
-    merged: Option<(Vec<u8>, [u8; 32])>,
+    merged: Option<Merged>,
+}
+
+/// A merge of the person's edit and the arriving version, written in place of that version.
+struct Merged {
+    text: Vec<u8>,
+    /// What the file must still hold for it to be written.
+    edit: [u8; 32],
+    /// The arriving version, which the row keeps as its merge base once the text is written.
+    arrived: Vec<u8>,
+}
+
+impl Write {
+    /// What the file must hold for this write: none when there is to be no file.
+    fn before(&self) -> Option<[u8; 32]> {
+        match &self.merged {
+            Some(merged) => Some(merged.edit),
+            None => self.intent.replaces_hash,
+        }
+    }
 }
 
 /// Writes a pull in three steps: `State::intend` records every row, `replace_unchanged_batch`
@@ -181,21 +198,36 @@ fn read(at: &Path) -> std::io::Result<Option<Vec<u8>>> {
     }
 }
 
+/// Whether `row` was recorded for a merge that is not marked written: it still holds the base the
+/// person's edit was made on, so its body is not what `body_hash` names, and `replaces_hash` names
+/// the merged text.
+fn merging(row: &FileRow) -> bool {
+    !row.written && row.body.as_deref().is_some_and(|b| sha(b) != row.body_hash)
+}
+
 /// The person's unsent edit `now` and the arriving `body` merged over the row's merge base, the
-/// version the log took first going first. Only a row on disk as it says has a base the edit was
-/// made on, and only text merges. The merge is the person's new edit: the next pass sends it as a
-/// `Put` on the arriving version, and only this computer, whose edit the log did not take, makes it.
+/// version the log took first going first. Only a row that holds the base the edit was made on
+/// merges, and only text. The merge is the person's new edit: the next pass sends it as a `Put` on
+/// the arriving version, and only this computer, whose edit the log did not take, makes it.
 fn merged(row: &FileRow, body: &[u8], now: &[u8]) -> Option<Vec<u8>> {
-    let base = row.body.as_deref().filter(|_| row.written)?;
+    let died = merging(row);
+    // A death after the write left the merge itself on disk.
+    if died && row.replaces_hash == Some(sha(now)) {
+        return (sha(body) == row.body_hash).then(|| now.to_vec());
+    }
+    let base = row.body.as_deref().filter(|_| row.written || died)?;
     let text = |bytes| std::str::from_utf8(bytes).ok();
-    merge(text(base)?, text(body)?, text(now)?).map(String::into_bytes)
+    let made = merge(text(base)?, text(body)?, text(now)?)?.into_bytes();
+    // After a death the file must still be the edit that merge was made of.
+    (row.written || row.replaces_hash == Some(sha(&made))).then_some(made)
 }
 
 /// Whether the file of `row` still holds what sync put there: an unwritten row's file may hold
 /// what it held before, or nothing after a power cut, and neither is an edit of the person's.
 fn left_by_sync(row: &FileRow, now: &[u8]) -> bool {
     let held = sha(now);
-    held == row.body_hash || (!row.written && (now.is_empty() || Some(held) == row.replaces_hash))
+    held == row.body_hash
+        || (!row.written && (now.is_empty() || (!merging(row) && Some(held) == row.replaces_hash)))
 }
 
 /// The hidden name a file has between the two steps of a rename of its case.
@@ -511,7 +543,7 @@ impl Run<'_> {
                 || sha(now) == new_hash
                 || row.as_ref().is_some_and(|row| {
                     sha(now) == row.body_hash
-                        || (!row.written && Some(sha(now)) == row.replaces_hash)
+                        || (!row.written && !merging(row) && Some(sha(now)) == row.replaces_hash)
                 })
         };
         let edited = now.as_deref().filter(|now| !ours(now));
@@ -522,31 +554,46 @@ impl Run<'_> {
         if let (Some(now), None) = (edited, &merged) {
             self.keep_copy(file, &path, now, last.at_ms)?;
         }
-        // A merge still holds this computer's text, so the row stays what it was.
+        // A merge that adds to the arriving version holds this computer's text.
         let origin = match (&merged, &row) {
-            (Some(text), Some(row)) if *text != body => row.origin,
+            (Some(text), Some(row)) if *text != body => match row.origin {
+                Origin::Received => Origin::Edited,
+                kept => kept,
+            },
             _ => origin,
         };
         self.names.insert(fold(&path), file);
-        let intent = Intent {
+        let mut intent = Intent {
             file,
             path,
             version: last.seq,
             body_hash: new_hash,
-            // A merge is the person's edit on top of this version, so nothing it replaces is
-            // sync's: a death before it is marked leaves a conflict copy, never a lost edit.
-            replaces_hash: if merged.is_some() {
-                None
-            } else {
-                now.as_deref().map(sha)
-            },
+            replaces_hash: now.as_deref().map(sha),
             body: Some(body),
             origin,
         };
+        let merged = merged
+            .zip(now.as_deref())
+            .zip(row)
+            .map(|((text, now), row)| {
+                // The agent that wrote the edit is still the writer of what it became.
+                let mark = key(&rel);
+                if self.state.is_agent_write(&mark, sha(now))? {
+                    self.state.record_agent_write(&mark, sha(&text))?;
+                }
+                let arrived = intent.body.take().unwrap_or_default();
+                intent.replaces_hash = Some(sha(&text));
+                intent.body = row.body;
+                Ok::<_, FolderError>(Merged {
+                    text,
+                    edit: sha(now),
+                    arrived,
+                })
+            })
+            .transpose()?;
         if merged.is_none() && now.as_deref().map(sha) == Some(new_hash) {
             self.settled.push(intent);
         } else {
-            let merged = merged.zip(now.as_deref().map(sha));
             self.writes.push(Write {
                 intent,
                 rel,
@@ -666,10 +713,7 @@ impl Run<'_> {
             .writes
             .iter()
             .map(|w| {
-                let before = match &w.merged {
-                    Some((_, edit)) => Some(*edit),
-                    None => w.intent.replaces_hash,
-                };
+                let before = w.before();
                 move |now: Option<&[u8]>| now.map(sha) == before
             })
             .collect();
@@ -681,7 +725,7 @@ impl Run<'_> {
                 rel: &w.rel,
                 unchanged,
                 bytes: match &w.merged {
-                    Some((bytes, _)) => bytes,
+                    Some(merged) => &merged.text,
                     None => w.intent.body.as_deref().unwrap_or_default(),
                 },
             })
@@ -698,8 +742,7 @@ impl Run<'_> {
                     refused = true;
                     // A file saved under the batch is copied by the next pass and is not named.
                     let now = read(&self.vault.root.join(&write.rel));
-                    let saved =
-                        now.is_ok_and(|n| n.as_deref().map(sha) != write.intent.replaces_hash);
+                    let saved = now.is_ok_and(|n| n.as_deref().map(sha) != write.before());
                     if !saved {
                         left_out.push(LeftOut {
                             path: write.intent.path.clone().into(),
@@ -709,6 +752,21 @@ impl Run<'_> {
                 }
             }
         }
+        // A merged row takes the arriving version as its base before it is marked written.
+        let arrived: Vec<Intent> = self
+            .writes
+            .iter()
+            .filter(|w| done.contains(&w.intent.file))
+            .filter_map(|w| {
+                let merged = w.merged.as_ref()?;
+                Some(Intent {
+                    replaces_hash: None,
+                    body: Some(merged.arrived.clone()),
+                    ..w.intent.clone()
+                })
+            })
+            .collect();
+        self.state.intend(self.log, &arrived)?;
         let cursor = (!refused && !self.held).then_some(cursor);
         self.state.written(self.log, &done, cursor)?;
         Ok(Arrived {

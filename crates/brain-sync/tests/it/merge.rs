@@ -1,10 +1,12 @@
 //! Two writers of one note: appends, and edits to different lines, merge; anything else is a
 //! conflict copy.
 
+use brain_seal::ActorKind;
+use brain_sync::folder::Why;
 use brain_sync::merge::merge;
 use brain_sync::{Intent, Origin};
 
-use crate::pass::{Pass, pass, put, sha};
+use crate::pass::{Pass, deleted, pass, put, sha};
 use crate::support::{FILE, LOG};
 
 const COPY: &str = "a (conflict, Desk, 2026-12-19 1234).md";
@@ -304,28 +306,129 @@ fn a_merge_is_the_same_on_every_computer() {
     assert!(here.changes().is_empty() && there.changes().is_empty());
 }
 
+const BOTH: &str = "- a\n- theirs\n- mine\n";
+
+/// A pass that recorded its merge of `- mine` and `- theirs` and died, leaving `on_disk`.
+fn died_merging(on_disk: &str) -> Pass {
+    let p = pass();
+    p.arrive(vec![put(1, FILE, "a.md", "- a\n")]);
+    let row = Intent {
+        file: FILE,
+        path: "a.md".into(),
+        version: 2,
+        body_hash: sha("- a\n- theirs\n"),
+        replaces_hash: Some(sha(BOTH)),
+        body: Some("- a\n".into()),
+        origin: Origin::Edited,
+    };
+    p.state.intend(LOG, &[row]).unwrap();
+    p.write("a.md", on_disk);
+    assert!(p.changes().is_empty(), "an unwritten row sends nothing");
+    p
+}
+
 #[test]
-fn a_death_before_a_merge_is_marked_leaves_a_conflict_copy_and_no_lost_edit() {
-    for on_disk in ["- a\n- mine\n", "- a\n- theirs\n- mine\n"] {
-        let p = pass();
-        p.arrive(vec![put(1, FILE, "a.md", "- a\n")]);
-        // The merge's row was recorded, and the file holds the edit or the merge, never marked.
-        let row = Intent {
-            file: FILE,
-            path: "a.md".into(),
-            version: 2,
-            body_hash: sha("- a\n- theirs\n"),
-            replaces_hash: None,
-            body: Some("- a\n- theirs\n".into()),
-            origin: Origin::Received,
-        };
-        p.state.intend(LOG, &[row]).unwrap();
-        p.write("a.md", on_disk);
-        assert!(p.changes().is_empty(), "an unwritten row sends nothing");
-        p.arrive(vec![put(2, FILE, "a.md", "- a\n- theirs\n")]);
-        assert_eq!(p.read("a.md"), "- a\n- theirs\n");
-        assert_eq!(p.read(COPY), on_disk);
+fn a_death_before_or_after_a_merge_is_written_makes_no_conflict_copy() {
+    for on_disk in ["- a\n- mine\n", BOTH] {
+        let p = died_merging(on_disk);
+        let got = p.arrive(vec![put(2, FILE, "a.md", "- a\n- theirs\n")]);
+        assert!(got.conflicts.is_empty(), "{on_disk:?}");
+        assert_eq!(p.files(), ["a.md"]);
+        assert_eq!(p.read("a.md"), BOTH);
+        assert_eq!(sent(&p), (Some(2), BOTH.to_string()));
     }
+}
+
+#[test]
+fn a_merge_edited_again_after_a_death_is_a_conflict_copy() {
+    let on_disk = "- a\n- theirs\n- mine\n- more\n";
+    let p = died_merging(on_disk);
+    p.arrive(vec![put(2, FILE, "a.md", "- a\n- theirs\n")]);
+    assert_eq!(p.read("a.md"), "- a\n- theirs\n");
+    assert_eq!(p.read(COPY), on_disk);
+}
+
+#[test]
+fn a_teammates_delete_keeps_an_unfinished_merge() {
+    let p = died_merging(BOTH);
+    p.arrive(vec![deleted(3, FILE)]);
+    assert_eq!(p.read("a.md"), BOTH);
+}
+
+#[test]
+fn a_merged_received_note_is_edited() {
+    let p = edited_while("a\n\nb\n", "a mine\n\nb\n", "a\n\nb theirs\n");
+    let row = p.state.file(LOG, FILE).unwrap().unwrap();
+    assert_eq!(row.origin, Origin::Edited);
+    assert_eq!(row.body.as_deref(), Some(b"a\n\nb theirs\n".as_slice()));
+}
+
+#[test]
+fn a_merged_agent_write_is_still_the_agents() {
+    let p = pass();
+    p.arrive(vec![put(1, FILE, "a.md", "- a\n")]);
+    p.write("a.md", "- a\n- mine\n");
+    p.state
+        .record_agent_write("team/a.md", sha("- a\n- mine\n"))
+        .unwrap();
+    p.arrive(vec![put(2, FILE, "a.md", "- a\n- theirs\n")]);
+    assert_eq!(p.changes()[0].actor, ActorKind::Agent);
+}
+
+#[test]
+fn a_note_moved_and_edited_by_a_teammate_is_a_conflict_copy() {
+    let p = pass();
+    p.arrive(vec![put(1, FILE, "a.md", "- a\n")]);
+    p.write("a.md", "- a\n- mine\n");
+    p.arrive(vec![put(2, FILE, "b.md", "- a\n- theirs\n")]);
+    assert_eq!(p.read("b.md"), "- a\n- theirs\n");
+    assert_eq!(p.read("a.md"), "- a\n- mine\n");
+}
+
+#[test]
+fn a_note_with_no_merge_base_is_a_conflict_copy() {
+    let p = pass();
+    p.arrive(vec![put(1, FILE, "a.md", "- a\n")]);
+    p.state.clear_merge_base(LOG, FILE).unwrap();
+    p.write("a.md", "- a\n- mine\n");
+    let got = p.arrive(vec![put(2, FILE, "a.md", "- a\n- theirs\n")]);
+    assert_eq!(got.conflicts.len(), 1);
+}
+
+#[test]
+fn lines_ending_in_carriage_returns_merge() {
+    let got = merge("a\r\n", "a\r\nb\r\n", "a\r\nc\r\n");
+    assert_eq!(got.as_deref(), Some("a\r\nb\r\nc\r\n"));
+}
+
+#[test]
+fn a_line_both_keep_is_there_once_with_or_without_a_final_newline() {
+    let base = "one\ntwo\nthree\nfour\nfive";
+    let got = merge(
+        base,
+        "ONE\ntwo\nthree\nfour\nfive",
+        "one\ntwo\nthree\nfour\nFIVE",
+    );
+    assert_eq!(got.as_deref(), Some("ONE\ntwo\nthree\nfour\nFIVE"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_merge_the_disk_refuses_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = pass();
+    p.arrive(vec![put(1, FILE, "s/a.md", "- a\n")]);
+    p.write("s/a.md", "- a\n- mine\n");
+    let folder = p.folder.join("s");
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    // As root the folder takes the write and there is nothing to see.
+    if std::fs::write(folder.join("probe"), "").is_ok() {
+        return;
+    }
+    let got = p.arrive(vec![put(2, FILE, "s/a.md", "- a\n- theirs\n")]);
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(got.left_out[0].why, Why::CannotWrite);
+    assert_eq!(p.read("s/a.md"), "- a\n- mine\n");
 }
 
 #[test]
