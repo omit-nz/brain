@@ -382,6 +382,18 @@ Who may write:
   role names one the team has, and the last owner is neither demoted nor left
   without a computer.
 
+A second yes:
+
+- `proposal`: a `Propose` holds at least one change, each possible now, and is named by its entry's
+  hash. An `Approve` or a `Withdraw` names pending ones, each once, and takes all or none. A
+  proposal also lapses when one of its changes can no longer be made.
+  It also lapses when its proposer is no longer an owner's computer. It holds at most 32 changes,
+  and one computer has at most 8 pending.
+- `approver`: a computer of an owner who did not propose it and whom none of its changes
+  is about, or the recovery kit where the team has no such owner.
+- `withdrawer`: the proposer, or an owner whom none of its changes is about.
+- A computer added by an approved proposal is unconfirmed, and its adder is the proposer.
+
 ## The receipt of a wipe
 
 A computer that is removed from a team deletes the copies it received and posts one receipt of
