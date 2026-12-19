@@ -4,6 +4,7 @@
 mod access;
 mod commits;
 mod cuts;
+mod front;
 mod later;
 mod reads;
 mod routes;
