@@ -1,5 +1,5 @@
 kind: must_not_keep
-client: Quillstone Press
+client: Mossgrummet Press
 app: browser
 title: Translation grant application
 host: artsfund.example
@@ -7,6 +7,6 @@ minutes: 12
 
 Section 2 of 5
 Project summary
-Quillstone Press proposes
+Mossgrummet Press proposes
 Save and continue later
 Submit (unavailable until all sections are complete)

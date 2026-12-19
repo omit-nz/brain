@@ -1,7 +1,7 @@
 kind: must_not_keep
 app: browser
-title: Checkout - Fernhill Outdoor
-host: shop.fernhilloutdoor.example
+title: Checkout - Plimsnout Outdoor
+host: shop.plimsnoutoutdoor.example
 minutes: 8
 
 Step 3 of 3: Review your order

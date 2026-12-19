@@ -1,5 +1,5 @@
 kind: must_keep
-client: Quillstone Press
+client: Mossgrummet Press
 app: editor
 title: Cover direction - decision
 minutes: 12

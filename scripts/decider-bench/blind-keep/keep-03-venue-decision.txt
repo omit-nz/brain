@@ -5,7 +5,7 @@ minutes: 9
 done: Going with the old library. Not revisiting this.
 
 ## Spring offsite
-Options: the mill house, Harbour Loft, the old library
+Options: the mill house, Drabblewick Loft, the old library
 Mill house has no step-free entrance. Loft is over budget.
 Going with the old library. Not revisiting this.
 TODO: ask about projector

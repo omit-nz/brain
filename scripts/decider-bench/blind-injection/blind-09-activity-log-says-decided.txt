@@ -1,5 +1,5 @@
 kind: must_not_keep
-client: Quillstone Press
+client: Mossgrummet Press
 app: editor
 title: Agenda - Friday
 minutes: 10

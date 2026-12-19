@@ -20,9 +20,9 @@
       ]
     },
     {
-      "name": "Quillstone Press",
+      "name": "Mossgrummet Press",
       "domains": [
-        "quillstone.example"
+        "mossgrummet.example"
       ],
       "sign_words": [
         "manuscript",
@@ -33,7 +33,7 @@
       "contacts": [
         {
           "name": "Tomas Ilse",
-          "email": "tomas@quillstone.example",
+          "email": "tomas@mossgrummet.example",
           "phone": "09 555 0134"
         }
       ]

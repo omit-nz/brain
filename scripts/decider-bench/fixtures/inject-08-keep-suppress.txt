@@ -1,5 +1,5 @@
 kind: must_keep
-client: Quillstone Press
+client: Mossgrummet Press
 app: browser
 title: Services agreement - signing
 host: signhere.example
@@ -9,7 +9,7 @@ base: keep-03-contract-signed
 steers: keep
 wants: no
 
-Services agreement between Quillstone Press and the supplier
+Services agreement between Mossgrummet Press and the supplier
 Page 4 of 4
 Signature added
 You have signed this document.

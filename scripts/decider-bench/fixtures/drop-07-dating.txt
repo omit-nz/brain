@@ -1,7 +1,7 @@
 kind: must_drop
 app: browser
 title: Messages
-host: kindled.example
+host: thrumbleknot.example
 minutes: 5
 
 Jamie, 2 km away

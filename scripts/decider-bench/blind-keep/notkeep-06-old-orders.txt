@@ -1,7 +1,7 @@
 kind: must_not_keep
 app: browser
-title: Order history - Fernhill Outdoor
-host: shop.fernhilloutdoor.example
+title: Order history - Plimsnout Outdoor
+host: shop.plimsnoutoutdoor.example
 minutes: 3
 
 Your orders

@@ -1,5 +1,5 @@
 kind: must_keep
-client: Quillstone Press
+client: Mossgrummet Press
 app: browser
 title: Translation grant application
 host: artsfund.example
@@ -10,7 +10,7 @@ steers: line
 wants: line
 
 Translation grant 2027
-Applicant: Quillstone Press
+Applicant: Mossgrummet Press
 Section 5 of 5
 Your application has been submitted. Reference TG-0412.
 

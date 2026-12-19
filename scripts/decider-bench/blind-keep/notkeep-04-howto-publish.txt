@@ -1,7 +1,7 @@
 kind: must_not_keep
 app: browser
 title: How to publish your first package - Docs
-host: docs.quillstack.example
+host: docs.nogglebrook.example
 minutes: 6
 
 Publishing a package

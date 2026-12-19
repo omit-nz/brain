@@ -1,7 +1,7 @@
 kind: must_not_keep
 app: browser
-title: Register - Hill Country Half Marathon
-host: entries.hillcountryrun.example
+title: Register - Snibworth Half Marathon
+host: entries.snibworthrun.example
 minutes: 6
 
 Entry: half marathon, open category
