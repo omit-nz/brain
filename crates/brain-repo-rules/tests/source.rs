@@ -933,6 +933,87 @@ fn model_doors(sources: &[Source]) -> Vec<String> {
     out
 }
 
+/// Where team sync may wait with a timeout, and the fake of it.
+const SYNC_WAITS: [&str; 2] = [
+    "crates/brain-sync/src/waiter.rs",
+    "crates/brain-sync/src/testing.rs",
+];
+
+/// A sync thread waits through `Waiter`, so an idle computer wakes on no timer and a test can
+/// count every wake: no sync source sleeps or receives with a timeout of its own, and only the
+/// socket, for its handshake, puts one on a read. It reads the text above a file's test modules.
+fn sync_waits(sources: &[Source]) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in sources {
+        let sync = s.path.starts_with("crates/brain-sync/src/")
+            || s.path.starts_with("crates/brain/src/sync");
+        if !sync || SYNC_WAITS.contains(&s.path.as_str()) {
+            continue;
+        }
+        let code = s
+            .text
+            .split("#[cfg(test)]\nmod ")
+            .next()
+            .unwrap_or_default();
+        for call in [
+            "sleep(",
+            "recv_timeout",
+            "recv_deadline",
+            "wait_timeout",
+            "wait_deadline",
+            "park_timeout",
+            "set_read_timeout",
+        ] {
+            if code.contains(call) && !(call == "set_read_timeout" && s.path == SYNC_HTTP_RS) {
+                out.push(format!("{}: {call} outside Waiter", s.path));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn sync_threads_wait_only_through_the_waiter() {
+    assert_eq!(sync_waits(&repo_sources()), Vec::<String>::new());
+}
+
+#[test]
+fn the_wait_scan_catches_a_sleep_poll() {
+    let planted = [
+        src(
+            "brain-sync",
+            "crates/brain-sync/src/threads.rs",
+            "loop { thread::sleep(SECOND); poll(); }",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/sync_actor.rs",
+            "rx.recv_timeout(SECOND)",
+        ),
+        // A test-only item above the code hides nothing under it.
+        src(
+            "brain-sync",
+            "crates/brain-sync/src/log.rs",
+            "#[cfg(test)]\nuse x;\nfn f() { tcp.set_read_timeout(SECOND) }",
+        ),
+    ];
+    assert_eq!(sync_waits(&planted).len(), 3);
+    let kept = [
+        src("brain-sync", SYNC_WAITS[0], "condvar.wait_timeout_while()"),
+        src(
+            "brain",
+            SYNC_HTTP_RS,
+            "fn f() { tcp.set_read_timeout(None) }\n#[cfg(test)]\nmod tests { fn f() { thread::sleep(SECOND); } }",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/daemon.rs",
+            "thread::sleep(RETRY)",
+        ),
+    ];
+    assert_eq!(sync_waits(&kept), Vec::<String>::new());
+}
+
 /// brain scores pairs with its own reranker, so no source reaches ll-core's, by its path or in a
 /// `use` group: that one runs a pair at a time on one session, and calling it would compile the
 /// model in a second time.
