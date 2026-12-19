@@ -23,9 +23,17 @@ brain-wire = { path = "../brain-wire" }
 # A line based three way merge (Task 15).
 diffy = "0.5"
 ed25519-dalek.workspace = true
+<<<<<<< HEAD
 getrandom.workspace = true
 jiff.workspace = true
 rusqlite.workspace = true
+=======
+# The id of a file first seen on this disk.
+getrandom = "0.4"
+jiff.workspace = true
+rusqlite.workspace = true
+# What a file holds, as `sync.db` records it.
+>>>>>>> origin/feat/sync-folder-recovery
 sha2.workspace = true
 thiserror.workspace = true
 # Compares file names on NFC and case folded forms (Task 8).

@@ -1,8 +1,13 @@
+mod arrive;
+mod excluded;
 mod files;
 mod frozen;
 mod frozen_2;
 mod keys;
 mod log;
+mod local;
+mod pass;
+mod recovery;
 mod state;
 mod support;
 mod traits;
