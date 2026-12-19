@@ -246,6 +246,8 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
     h
 }
 
+// The feature adds `team_sync`; Task 20 rewrites this for that build.
+#[cfg(not(feature = "team-sync"))]
 #[test]
 fn the_server_lists_the_twenty_one_tools() {
     let h = indexed(&[]);
@@ -443,6 +445,8 @@ fn the_instructions_say_search_company_reads_the_shared_folder() {
     assert!(said.contains("share_off"), "{said}");
 }
 
+// The feature adds `team_sync`; Task 20 rewrites this for that build.
+#[cfg(not(feature = "team-sync"))]
 #[test]
 fn no_instruction_says_a_team_can_read_notes() {
     let h = indexed(&[]);
@@ -1905,6 +1909,8 @@ fn a_name_starting_with_a_dash_still_serves() {
 }
 
 /// Nothing is shared between people yet, so nothing an AI or a person reads says a team sees it.
+// The feature adds `team_sync`; Task 20 rewrites this for that build.
+#[cfg(not(feature = "team-sync"))]
 #[test]
 fn no_help_or_tool_speaks_of_a_team() {
     let h = indexed(&[]);

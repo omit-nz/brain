@@ -12,7 +12,8 @@ use brain_note::Vault;
 use brain_note::sharing::named_private;
 use brain_platform::dialog;
 use brain_platform::dirs::Dirs;
-use brain_sync::keys::TICKET_ITEM;
+use brain_platform::fs::{Privacy, remove, write_atomic};
+use brain_sync::keys::{KEYS_ITEM, TICKET_ITEM};
 use brain_sync::{Access, Keys, Secrets, State, Transport};
 use brain_wire::Id;
 use schemars::JsonSchema;
@@ -69,11 +70,11 @@ pub const AT_A_TERMINAL: &str = "nothing is sent until this person says yes: ask
 pub fn team_sync(dirs: &Dirs, args: &TeamSync) -> Result<String> {
     let request = match args.action {
         Action::Status => {
-            let lines = status_lines(dirs)?;
-            return Ok(match lines.is_empty() {
-                true => "This computer is in no team.".into(),
-                false => lines.join("\n"),
-            });
+            let mut lines = status_lines(dirs)?;
+            if !db(dirs).try_exists()? {
+                lines.insert(0, "This computer is in no team.".into());
+            }
+            return Ok(lines.join("\n"));
         }
         Action::Off | Action::On => {
             let off = args.action == Action::Off;
@@ -134,9 +135,7 @@ pub fn status_lines(dirs: &Dirs) -> Result<Vec<String>> {
         for (log, path) in state.folders()? {
             let mut line = format!("Synced folder: {}", path.display());
             if let Some(n) = state.stopped(log)? {
-                line += &format!(
-                    " (stopped after {n} refusals; the reset action starts it again)"
-                );
+                line += &format!(" (stopped after {n} refusals; the reset action starts it again)");
             }
             lines.push(line);
         }
@@ -216,7 +215,12 @@ pub fn safe_name<'a>(vault: &Vault, name: &'a str) -> Result<&'a str> {
         "{name:?} is always private"
     );
     let layout = &vault.layout;
-    for kept in [&layout.memory, &layout.archive, &layout.private, &layout.inbox] {
+    for kept in [
+        &layout.memory,
+        &layout.archive,
+        &layout.private,
+        &layout.inbox,
+    ] {
         let first = kept.components().next().map(|c| c.as_os_str());
         ensure!(
             !first.is_some_and(|f| f.eq_ignore_ascii_case(name)),
@@ -245,9 +249,10 @@ pub fn fresh_path(parent: &Path, name: &str) -> PathBuf {
 /// The log synced into `path`, and the folder as `sync.db` holds it.
 pub fn log_of(state: &State, path: &Path) -> Result<Option<(Id, PathBuf)>> {
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    Ok(state.folders()?.into_iter().find(|(_, folder)| {
-        folder.canonicalize().unwrap_or_else(|_| folder.clone()) == path
-    }))
+    Ok(state
+        .folders()?
+        .into_iter()
+        .find(|(_, folder)| folder.canonicalize().unwrap_or_else(|_| folder.clone()) == path))
 }
 
 /// This computer's name, as the team shows it.
@@ -290,6 +295,30 @@ impl Net {
         self.secrets.as_ref()
     }
 
+    // The three below are `Keys::load`, `save` and `forget` until Task 9 fills those in: the same
+    // item, encoded as `Keys::encode` has it.
+
+    /// The keys held, or none. A seed copied from another computer is refused.
+    pub fn keys(&self) -> Result<Option<Keys>> {
+        let Some(held) = self.secrets.load(KEYS_ITEM)? else {
+            return Ok(None);
+        };
+        let keys = Keys::decode(&held)?;
+        ensure!(
+            keys.machine == self.machine(),
+            "this computer's team keys were copied from another computer; leave the team and join again"
+        );
+        Ok(Some(keys))
+    }
+
+    pub fn save_keys(&self, keys: &Keys) -> Result<()> {
+        Ok(self.secrets.store(KEYS_ITEM, &keys.encode()?)?)
+    }
+
+    pub fn forget_keys(&self) -> Result<()> {
+        Ok(self.secrets.forget(KEYS_ITEM)?)
+    }
+
     pub fn transport(&self, relay: &str) -> Result<Box<dyn Transport>> {
         Ok(Box::new(crate::sync_http::Https::new(relay)?))
     }
@@ -299,10 +328,9 @@ impl Net {
             .secrets
             .load(TICKET_ITEM)?
             .context("this computer holds no ticket")?;
-        let ticket = Zeroizing::new(String::from_utf8(held.to_vec())?);
         Ok(Access {
             key: keys.seed.access(keys.org.0),
-            ticket: ticket.to_string(),
+            ticket: String::from_utf8(held.to_vec())?,
         })
     }
 
@@ -337,7 +365,7 @@ struct FolderSecrets(PathBuf);
 
 impl Secrets for FolderSecrets {
     fn store(&self, name: &str, secret: &[u8]) -> io::Result<()> {
-        std::fs::write(self.0.join(name), secret)
+        write_atomic(&self.0, Path::new(name), secret, Privacy::Private)
     }
 
     fn load(&self, name: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
@@ -349,10 +377,7 @@ impl Secrets for FolderSecrets {
     }
 
     fn forget(&self, name: &str) -> io::Result<()> {
-        match std::fs::remove_file(self.0.join(name)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
+        remove(&self.0.join(name))
     }
 }
 
@@ -380,6 +405,8 @@ mod frozen {
 
 #[cfg(test)]
 mod tests {
+    use brain_platform::fs::create_dir_private;
+
     use super::*;
 
     fn vault() -> (tempfile::TempDir, Vault) {
@@ -392,8 +419,20 @@ mod tests {
     fn a_folder_name_with_a_parent_step_or_named_private_is_refused() {
         let (_dir, vault) = vault();
         for bad in [
-            "..", ".", "", "a/b", "a\\b", "../x", ".hidden", "private", "Private", "inbox",
-            "0-inbox", " lead", "tab\there", "c:",
+            "..",
+            ".",
+            "",
+            "a/b",
+            "a\\b",
+            "../x",
+            ".hidden",
+            "private",
+            "Private",
+            "inbox",
+            "0-inbox",
+            " lead",
+            "tab\there",
+            "c:",
         ] {
             assert!(safe_name(&vault, bad).is_err(), "{bad:?}");
         }
@@ -408,8 +447,14 @@ mod tests {
     fn a_received_folder_never_takes_in_notes_already_there() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(fresh_path(dir.path(), "Plans"), dir.path().join("Plans"));
-        std::fs::create_dir(dir.path().join("Plans")).unwrap();
-        std::fs::write(dir.path().join("Plans 2"), "a file").unwrap();
+        create_dir_private(&dir.path().join("Plans")).unwrap();
+        write_atomic(
+            dir.path(),
+            Path::new("Plans 2"),
+            b"a file",
+            Privacy::Private,
+        )
+        .unwrap();
         assert_eq!(fresh_path(dir.path(), "Plans"), dir.path().join("Plans 3"));
     }
 
@@ -418,9 +463,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = State::open(&dir.path().join("sync.db")).unwrap();
         let synced = dir.path().join("plans");
-        std::fs::create_dir_all(synced.join("inner")).unwrap();
+        create_dir_private(&synced.join("inner")).unwrap();
         state.set_folder(Id([1; 16]), &synced).unwrap();
-        for path in [synced.join("inner"), dir.path().to_path_buf(), synced.clone()] {
+        for path in [
+            synced.join("inner"),
+            dir.path().to_path_buf(),
+            synced.clone(),
+        ] {
             assert!(not_overlapping(&state, &path).is_err(), "{path:?}");
         }
         assert!(not_overlapping(&state, &dir.path().join("other")).is_ok());
