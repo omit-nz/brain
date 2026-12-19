@@ -899,6 +899,8 @@ fn the_folder_scan_catches_a_case_sensitive_compare() {
 }
 
 const USAGE_RS: &str = "crates/brain/src/usage.rs";
+/// Team sync's one door to its relay.
+const SYNC_HTTP_RS: &str = "crates/brain/src/sync_http.rs";
 
 /// No code calls a model: no API host or endpoint, no file that names the `claude` program (by
 /// name, by a path ending in it, or as its npm package) and a flag that prints an answer, and no
@@ -921,8 +923,11 @@ fn model_doors(sources: &[Source]) -> Vec<String> {
         {
             out.push(format!("{}: runs claude to print an answer", s.path));
         }
-        if s.path != USAGE_RS && s.text.contains("reqwest") {
-            out.push(format!("{}: an HTTP client outside {USAGE_RS}", s.path));
+        if s.path != USAGE_RS && s.path != SYNC_HTTP_RS && s.text.contains("reqwest") {
+            out.push(format!(
+                "{}: an HTTP client outside {USAGE_RS} and {SYNC_HTTP_RS}",
+                s.path
+            ));
         }
     }
     out
@@ -1263,8 +1268,14 @@ fn no_model_endpoint_in_sources() {
             "crates/brain/src/h.rs",
             "Command::new(\"npx\").args([\"@anthropic-ai/claude-code\", \"--print\", q])",
         ),
+        // A third file with a client, beside the two that may have one.
+        src(
+            "brain",
+            "crates/brain/src/sync.rs",
+            "reqwest::blocking::Client::new()",
+        ),
     ];
-    assert_eq!(model_doors(&planted).len(), 8);
+    assert_eq!(model_doors(&planted).len(), 9);
     let kept = [
         src(
             "brain",
@@ -1272,6 +1283,11 @@ fn no_model_endpoint_in_sources() {
             "Command::new(\"claude\").args([\"mcp\", \"add\"])",
         ),
         src("brain", USAGE_RS, "reqwest::blocking::Client::builder()"),
+        src(
+            "brain",
+            SYNC_HTTP_RS,
+            "reqwest::blocking::Client::builder()",
+        ),
     ];
     assert_eq!(model_doors(&kept), Vec::<String>::new());
 }
