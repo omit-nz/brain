@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -405,7 +405,12 @@ enum InboxAction {
 enum RoomAction {
     /// Write a post into a room.
     Post {
-        text: String,
+        /// The post; give `--stdin` instead to keep it out of the process's arguments.
+        #[arg(required_unless_present = "stdin")]
+        text: Option<String>,
+        /// Read the post from stdin, where no other user on the machine can see it in `ps`.
+        #[arg(long, conflicts_with = "text")]
+        stdin: bool,
         #[arg(long, default_value = room::DEFAULT_ROOM)]
         room: String,
         /// One line; the text's first line unless given.
@@ -1570,12 +1575,31 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
     match action {
         RoomAction::Post {
             text,
+            stdin: _,
             room: name,
             title,
             author,
             kind,
         } => {
             let author = author.unwrap_or_else(|| config.me.clone());
+            let text = match text {
+                Some(t) => t,
+                None => {
+                    let mut bytes = Vec::new();
+                    std::io::stdin()
+                        .take(brain_note::MAX_NOTE_BYTES + 1)
+                        .read_to_end(&mut bytes)
+                        .context("reading the post from stdin")?;
+                    // Measured before the trim and the decode, which could hide a cut.
+                    anyhow::ensure!(
+                        bytes.len() as u64 <= brain_note::MAX_NOTE_BYTES,
+                        "a post is at most 2 MiB"
+                    );
+                    let t = String::from_utf8(bytes).context("the post on stdin is not UTF-8")?;
+                    // A file saved with a byte order mark would hide its address line.
+                    t.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(t)
+                }
+            };
             let p = room::post(
                 &vault,
                 &dirs.data,
