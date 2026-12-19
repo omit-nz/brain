@@ -179,7 +179,7 @@ pub fn confirm(
     let rel = PathBuf::from(&noted.path);
     ensure!(
         vault.layout.place(&rel) == Place::Kept,
-        "{} is not a kept note, so brain would never ask about it again",
+        "{} is not a kept note, so brain would never ask about it again until it is one",
         noted.path
     );
     ensure!(

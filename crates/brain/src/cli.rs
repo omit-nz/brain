@@ -130,13 +130,13 @@ enum Command {
     },
     /// Write a note that corrects another note, which is left as it is.
     Correct {
-        /// The note's id, its path in the vault, or a title only it has.
+        /// The note's id, its path in the vault, or its title.
         target: String,
         text: String,
     },
     /// Record that a note is still true, so it is asked about later. Only when the person says so.
     Confirm {
-        /// The note's id, its path in the vault, or a title only it has; or `fence_loss` for
+        /// The note's id, its path in the vault, or its title; or `fence_loss` for
         /// that notice.
         target: String,
     },
@@ -256,7 +256,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Print a note, by its id, its path in the vault, or a title only it has.
+    /// Print a note, by its id, its path in the vault, or its title.
     Show { target: String },
     /// Copy another brain's notes into this vault.
     Import {

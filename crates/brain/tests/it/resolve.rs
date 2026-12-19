@@ -1,5 +1,5 @@
 //! One name for a note: `show`, `correct` and `confirm` take an id, a vault path, a path
-//! without `.md`, or a title only one note has.
+//! without `.md`, or a title, where its newest correction wins.
 
 use std::fs;
 
@@ -127,6 +127,15 @@ fn a_title_a_note_and_its_correction_share_names_the_correction() {
     let second = corrected(&h, "2026-11-30", "Kiln", "Wednesday");
     assert_eq!(h.run(&["show", "Kiln"]), read(&h, &second));
     assert!(h.run(&["show", "Kiln.md"]).contains("fires on Monday"));
+}
+
+/// Earlier releases titled a correction `Correction: X`, so the chain passes another title.
+#[test]
+fn a_correction_of_an_old_releases_correction_wins_the_title() {
+    let old = "---\ntitle: \"Correction: Heron Bins\"\ncorrects: 0195f2e0-0000-7000-8000-0000000000d1\n---\nTuesday\n";
+    let h = home(&[(NOTE, TEXT), ("0-inbox/old.md", old)]);
+    let newest = corrected(&h, "2026-11-30", "0-inbox/old.md", "Wednesday");
+    assert_eq!(h.run(&["show", "Heron Bins"]), read(&h, &newest));
 }
 
 #[test]

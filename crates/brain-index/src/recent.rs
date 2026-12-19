@@ -263,9 +263,9 @@ pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
         .collect()
 }
 
-/// The notes of `paths` that stand now. Those that declare one another, directly or through others
-/// of `paths`, are one note's history, and the newest that none of them declares stands for it: a
-/// correction over what it corrects, and the later of two corrections of one note.
+/// The notes of `paths` that stand now. Two that declare one another, or declare a common note,
+/// directly or through notes of any name, are one note's history, and the newest that none of them
+/// declares stands for it: a correction over what it corrects, and the later of two corrections.
 pub(crate) fn standing<'a>(notes: &[Named], paths: &[&'a str]) -> Vec<&'a str> {
     let at: HashMap<&str, usize> = notes
         .iter()
@@ -273,29 +273,47 @@ pub(crate) fn standing<'a>(notes: &[Named], paths: &[&'a str]) -> Vec<&'a str> {
         .filter(|(_, n)| n.seen)
         .map(|(i, n)| (n.path.as_str(), i))
         .collect();
-    let places: Vec<Option<usize>> = paths.iter().map(|p| at.get(p).copied()).collect();
     let declared = declarations(notes);
-    let among = |i: usize| places.iter().position(|p| *p == Some(i));
+    let mut names: HashMap<usize, Vec<usize>> = HashMap::new();
+    for &(over, target) in &declared {
+        if !declared.contains(&(target, over)) && notes[over].seen && notes[target].seen {
+            names.entry(over).or_default().push(target);
+        }
+    }
+    let places: Vec<Option<usize>> = paths.iter().map(|p| at.get(p).copied()).collect();
+    // Each path's note and every note it declares, directly or through others.
+    let reached: Vec<HashSet<usize>> = places
+        .iter()
+        .map(|&place| {
+            let mut seen = HashSet::new();
+            let mut left: Vec<usize> = place.into_iter().collect();
+            while let Some(i) = left.pop() {
+                if seen.insert(i) {
+                    left.extend(names.get(&i).into_iter().flatten());
+                }
+            }
+            seen
+        })
+        .collect();
     // Each path's history, by the first path found in it.
     let mut history: Vec<usize> = (0..paths.len()).collect();
-    let mut overtaken = vec![false; paths.len()];
-    for &(over, target) in &declared {
-        let (Some(over_at), Some(target_at)) = (among(over), among(target)) else {
-            continue;
-        };
-        if declared.contains(&(target, over)) {
-            continue;
-        }
-        overtaken[target_at] = true;
-        let (from, to) = (history[over_at], history[target_at]);
-        history.iter_mut().for_each(|h| {
-            if *h == from {
-                *h = to;
+    for i in 0..paths.len() {
+        for j in 0..i {
+            if !reached[i].is_disjoint(&reached[j]) {
+                let (from, to) = (history[i], history[j]);
+                history.iter_mut().for_each(|h| {
+                    if *h == from {
+                        *h = to;
+                    }
+                });
             }
-        });
+        }
     }
+    let overtaken = |i: usize| {
+        places[i].is_some_and(|p| (0..paths.len()).any(|j| j != i && reached[j].contains(&p)))
+    };
     let mut stands: HashMap<usize, usize> = HashMap::new();
-    for i in (0..paths.len()).filter(|&i| !overtaken[i]) {
+    for i in (0..paths.len()).filter(|&i| !overtaken(i)) {
         let held = stands.entry(history[i]).or_insert(i);
         if places[i].map(|p| rank(&notes[p])) > places[*held].map(|p| rank(&notes[p])) {
             *held = i;
@@ -310,7 +328,67 @@ pub(crate) fn standing<'a>(notes: &[Named], paths: &[&'a str]) -> Vec<&'a str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{about_past, latest};
+    use super::{Named, about_past, latest, standing};
+
+    /// A note at `path`, written at `ns`, that declares it corrects `corrects`.
+    fn note(path: &str, ns: i64, corrects: Option<&str>) -> Named {
+        Named {
+            path: path.into(),
+            id: None,
+            said: None,
+            corrects: corrects.map(Into::into),
+            supersedes: None,
+            seen: true,
+            file_ns: ns * 1_000_000,
+        }
+    }
+
+    #[test]
+    fn a_superseding_note_stands_for_what_it_supersedes() {
+        let mut new = note("new.md", 2, None);
+        new.supersedes = Some("old.md".into());
+        let notes = [note("old.md", 1, None), new];
+        assert_eq!(standing(&notes, &["new.md", "old.md"]), ["new.md"]);
+    }
+
+    #[test]
+    fn a_history_runs_through_a_note_of_another_name() {
+        let notes = [
+            note("a.md", 1, None),
+            note("between.md", 2, Some("a.md")),
+            note("c.md", 3, Some("between.md")),
+        ];
+        assert_eq!(standing(&notes, &["a.md", "c.md"]), ["c.md"]);
+    }
+
+    #[test]
+    fn one_note_declaring_two_of_a_name_does_not_join_them() {
+        let mut over = note("over.md", 3, None);
+        over.supersedes = Some("a.md\nb.md".into());
+        let notes = [note("a.md", 1, None), note("b.md", 2, None), over];
+        assert_eq!(standing(&notes, &["a.md", "b.md"]), ["a.md", "b.md"]);
+    }
+
+    #[test]
+    fn notes_that_declare_each_other_or_a_circle_all_stand() {
+        let pair = [note("a.md", 1, Some("b.md")), note("b.md", 2, Some("a.md"))];
+        assert_eq!(standing(&pair, &["a.md", "b.md"]), ["a.md", "b.md"]);
+        let circle = [
+            note("a.md", 1, Some("c.md")),
+            note("b.md", 2, Some("a.md")),
+            note("c.md", 3, Some("b.md")),
+        ];
+        let all = ["a.md", "b.md", "c.md"];
+        assert_eq!(standing(&circle, &all), all);
+    }
+
+    #[test]
+    fn a_hidden_correction_stands_for_nothing() {
+        let mut fix = note("fix.md", 2, Some("a.md"));
+        fix.seen = false;
+        let notes = [note("a.md", 1, None), fix];
+        assert_eq!(standing(&notes, &["a.md"]), ["a.md"]);
+    }
 
     #[test]
     fn only_the_trigger_phrases_trigger() {

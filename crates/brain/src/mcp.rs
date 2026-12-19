@@ -737,7 +737,7 @@ fn fenced(miss: &Unresolved) -> String {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct CorrectArgs {
-    /// The wrong or replaced note: its id, its path in the vault, or a title only it has.
+    /// The wrong or replaced note: its id, its path in the vault, or its title.
     #[serde(serialize_with = "calls::counted")]
     target: String,
     /// What is true now, with whatever of that note still holds.
@@ -747,7 +747,7 @@ struct CorrectArgs {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct ConfirmArgs {
-    /// The note's id, path in the vault or title only it has, or `fence_loss` for that notice.
+    /// The note's id, path in the vault or title, or `fence_loss` for that notice.
     #[serde(serialize_with = "calls::counted")]
     target: String,
 }
