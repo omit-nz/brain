@@ -67,9 +67,11 @@ pub(crate) fn take(
         Ok(taken) => {
             if let Some(taken) = taken {
                 store::ensure(db)?;
+                // Only a commit that carries a list changes who is in the team.
                 let before = store::access_list(db)?;
+                let before = taken.access.is_some().then_some(before);
                 write(db, now_ms, route, taken)?;
-                cut::committed(db, now_ms, route, &before)?;
+                cut::committed(db, now_ms, route, before.as_deref())?;
             }
             signed.remember(db, now_ms)?;
             Ok(Then::Reply(brain_wire::Response {
@@ -311,5 +313,5 @@ fn write(db: &dyn Sql, now_ms: u64, route: &Route, taken: Taken) -> Result<()> {
     if let Some(access) = &taken.access {
         store::replace_access(db, now_ms, &access.keys)?;
     }
-    store::set_state(db, route.log, &taken.state)
+    store::set_state(db, route.org, route.log, &taken.state)
 }
