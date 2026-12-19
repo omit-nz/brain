@@ -1,13 +1,14 @@
 //! The network side of team sync: requests over HTTPS and the one WebSocket to the team object,
 //! with the TLS settings every other request of brain uses. `https` only (loopback `http` in a
 //! debug build), no redirects, a 30 second timeout; the socket's TCP keepalive is the kernel's, so
-//! a quiet socket wakes no thread.
+//! a quiet socket wakes no thread. Neither goes through a proxy: the socket has no way to, and a
+//! computer whose requests arrived while its socket never did would read as half working.
 
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use brain_platform::clock::{Clock, SystemClock};
@@ -26,6 +27,8 @@ use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long each of a relay's addresses is given to take the socket's connection.
+const CONNECT_EACH: Duration = Duration::from_secs(10);
 /// The most bytes taken of one reply; the relay's pages and blob batches are far under it.
 const MOST_REPLY: u64 = 8 * 1024 * 1024;
 /// The most bytes of one push: a head for each of thousands of logs.
@@ -39,7 +42,7 @@ const KEEPALIVE_EVERY: Duration = Duration::from_secs(10);
 fn origin(relay: &str) -> Result<Url> {
     let url = Url::parse(relay).context("the relay address is not a URL")?;
     let host = url.host_str().context("the relay address names no host")?;
-    let loopback = matches!(host, "127.0.0.1" | "[::1]" | "localhost");
+    let loopback = matches!(host, "127.0.0.1" | "[::1]");
     ensure!(
         url.scheme() == "https" || (cfg!(debug_assertions) && loopback && url.scheme() == "http"),
         "a relay is reached over https"
@@ -68,6 +71,7 @@ impl Https {
             base: url.as_str().trim_end_matches('/').to_string(),
             client: reqwest::blocking::Client::builder()
                 .timeout(TIMEOUT)
+                .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
         })
@@ -81,6 +85,11 @@ impl Transport for Https {
             Method::Post => reqwest::Method::POST,
             Method::Delete => reqwest::Method::DELETE,
         };
+        // Anything else would change the host the signature and ticket are sent to.
+        if !req.path.starts_with('/') {
+            return Err(Offline);
+        }
+        let started = Instant::now();
         let mut out = self
             .client
             .request(method, format!("{}{}", self.base, req.path));
@@ -89,11 +98,19 @@ impl Transport for Https {
         }
         let reply = out.body(req.body).send().map_err(|_| Offline)?;
         let status = reply.status().as_u16();
+        // The client's timeout is for each read, so a reply sent in drips is ended here.
+        let mut reply = reply.take(MOST_REPLY + 1);
         let mut body = Vec::new();
-        reply
-            .take(MOST_REPLY + 1)
-            .read_to_end(&mut body)
-            .map_err(|_| Offline)?;
+        let mut chunk = [0; 16 * 1024];
+        loop {
+            match reply.read(&mut chunk).map_err(|_| Offline)? {
+                0 => break,
+                n => body.extend_from_slice(&chunk[..n]),
+            }
+            if started.elapsed() > TIMEOUT {
+                return Err(Offline);
+            }
+        }
         if body.len() as u64 > MOST_REPLY {
             return Err(Offline);
         }
@@ -104,7 +121,12 @@ impl Transport for Https {
 /// The TLS the socket uses, which is what reqwest uses: the system's own trust and the
 /// post-quantum hybrid offered first.
 fn tls() -> Result<rustls::ClientConfig, rustls::Error> {
-    Ok(rustls::ClientConfig::builder()
+    // As reqwest picks it, so another crate turning on a second provider cannot panic this.
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+    Ok(rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
         .with_platform_verifier()?
         .with_no_client_auth())
 }
@@ -150,7 +172,7 @@ fn dial(url: &Url) -> Result<TcpStream> {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let mut last = None;
     for address in (host, port).to_socket_addrs()? {
-        match TcpStream::connect_timeout(&address, TIMEOUT) {
+        match TcpStream::connect_timeout(&address, CONNECT_EACH) {
             Ok(tcp) => {
                 SockRef::from(&tcp).set_tcp_keepalive(
                     &TcpKeepalive::new()
@@ -208,7 +230,8 @@ fn upgrade(relay: &str, org: Id, access: &Access) -> Result<(WebSocket<Stream>, 
     Ok((socket, handle))
 }
 
-/// The team object's socket. One thread reads it, and answers its challenge between reads.
+/// The team object's socket. One thread reads it, and answers its challenge between reads; no
+/// other can, since a read holds it for as long as the relay says nothing.
 pub struct Socket {
     socket: Mutex<WebSocket<Stream>>,
     /// The connection under `socket`, so `close` needs no lock a blocked read holds.
@@ -362,11 +385,8 @@ mod tests {
 
     #[test]
     fn nothing_listening_is_offline() {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        let https = Https::new(&format!("http://{port}")).unwrap();
+        // Port 1 is privileged and unused, so no other test can take it.
+        let https = Https::new("http://127.0.0.1:1").unwrap();
         assert_eq!(https.send(post()), Err(Offline));
     }
 
@@ -377,6 +397,7 @@ mod tests {
         }
         for bad in [
             "http://relay.example",
+            "http://localhost:8787",
             "ftp://relay.example",
             "relay.example",
             "https://user:word@relay.example",
@@ -388,6 +409,31 @@ mod tests {
     }
 
     #[test]
+    fn a_path_that_would_change_the_host_is_not_sent() {
+        let https = Https::new("http://127.0.0.1:1").unwrap();
+        let mut req = post();
+        req.path = "@relay.example/v1".to_string();
+        assert_eq!(https.send(req), Err(Offline));
+    }
+
+    #[test]
+    fn an_https_relay_gets_tls_on_the_socket() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let relay = format!("https://{}", listener.local_addr().unwrap());
+        let (sent, first) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap();
+            sent.send(byte[0]).unwrap();
+        });
+        let refused = Socket::connect(&relay, Id([1; 16]), &access());
+        assert!(matches!(refused, Err(Offline)));
+        // A TLS handshake record, so nothing of the request went in the clear.
+        assert_eq!(first.recv().unwrap(), 0x16);
+    }
+
+    #[test]
     fn the_socket_uses_the_shared_tls_settings() {
         let offered = tls().unwrap().crypto_provider().kx_groups[0].name();
         assert_eq!(offered, rustls::NamedGroup::X25519MLKEM768);
@@ -395,10 +441,12 @@ mod tests {
 
     /// A relay's socket that challenges, checks the answer, pushes `Heads` and then waits for the
     /// client to leave.
-    fn team_object() -> (String, mpsc::Receiver<Request>) {
+    /// Dropping the returned sender lets the stub close its end.
+    fn team_object() -> (String, mpsc::Receiver<Request>, mpsc::Sender<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let relay = format!("http://{}", listener.local_addr().unwrap());
         let (asked, got) = mpsc::channel();
+        let (held, release) = mpsc::channel::<()>();
         thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let mut seen = None;
@@ -427,14 +475,16 @@ mod tests {
             socket
                 .send(Message::binary(ServerMsg::Heads(Vec::new()).to_bytes()))
                 .unwrap();
-            while socket.read().is_ok() {}
+            // Reads nothing more and keeps the connection, so only the client can end its read.
+            let _ = release.recv();
+            drop(socket);
         });
-        (relay, got)
+        (relay, got, held)
     }
 
     #[test]
     fn the_socket_is_signed_proven_pushed_to_and_closed_from_another_thread() {
-        let (relay, asked) = team_object();
+        let (relay, asked, held) = team_object();
         let org = Id([1; 16]);
         let access = access();
         let socket = Arc::new(Socket::connect(&relay, org, &access).unwrap());
@@ -446,6 +496,8 @@ mod tests {
         assert_eq!(upgrade.headers[1].1, "a-ticket");
         let now = now_ms().unwrap();
         verify_request(&upgrade, now).unwrap();
+        // Left set, the handshake's timeout would end a quiet socket every half minute.
+        assert_eq!(socket.tcp.read_timeout().unwrap(), None);
         let ServerMsg::Challenge(challenge) = socket.next().unwrap() else {
             panic!("no challenge first");
         };
@@ -461,6 +513,7 @@ mod tests {
         socket.close();
         assert_eq!(reader.join().unwrap(), Err(Offline));
         assert_eq!(socket.next(), Err(Offline));
+        drop(held);
     }
 
     #[test]
