@@ -58,11 +58,11 @@ fn a_pull_says_how_far_it_read_what_it_skipped_and_whether_it_is_held() {
     };
 }
 
-/// A compile check, with nothing to run: an exhaustive match on the real enum, so an eighth
-/// variant does not compile here until it is placed, and a caller that handles seven learns of it
+/// A compile check, with nothing to run: an exhaustive match on the real enum, so a ninth
+/// variant does not compile here until it is placed, and a caller that handles eight learns of it
 /// then.
 #[test]
-fn an_eighth_way_for_a_sync_to_fail_does_not_compile_until_it_is_placed() {
+fn a_ninth_way_for_a_sync_to_fail_does_not_compile_until_it_is_placed() {
     let _ = |error: SyncError| match error {
         SyncError::Conflict
         | SyncError::Offline
@@ -71,6 +71,10 @@ fn an_eighth_way_for_a_sync_to_fail_does_not_compile_until_it_is_placed() {
         | SyncError::Forked
         | SyncError::Removed
         | SyncError::Refused(_) => (),
+        // `sync.db` failed, with what it said: this computer's fault, not the relay's.
+        SyncError::Store(said) => {
+            let _: String = said;
+        }
     };
 }
 
