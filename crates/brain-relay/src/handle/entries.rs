@@ -1,5 +1,7 @@
 //! The entries of a log and the blobs they name.
 
+use std::collections::HashSet;
+
 use brain_wire::{
     Blobs, Entry, MOST_BLOB_BYTES, MOST_BLOBS, Page, Refused, Request, Right, Want, Wire,
 };
@@ -81,6 +83,10 @@ pub fn post_blobs(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Re
     if !matches!(right, Right::Write | Right::Admin) {
         return Ok(access::refuse(Refused::Unlisted));
     }
+    // Bounded before it is decoded, which copies every blob.
+    if req.body.len() > MOST_BLOB_BYTES + 4 + 4 * MOST_BLOBS {
+        return Ok(access::refuse(Refused::TooLarge));
+    }
     let blobs = match Blobs::from_bytes(&req.body) {
         Ok(Blobs { blobs }) => blobs,
         Err(refused) => return Ok(access::refuse(refused)),
@@ -95,7 +101,8 @@ pub fn post_blobs(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Re
 }
 
 /// `POST /b/get`: at most `MOST_BLOBS` blobs and `MOST_BLOB_BYTES` bytes, Read, through a log that
-/// holds them. The keys are of those held; the shell stops at the byte limit and names the rest.
+/// holds them. The keys are of those held, each once, in the order asked; the shell stops at the
+/// byte limit and names as omitted every hash of the `Want` it does not send.
 pub fn get_blobs(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Result<Then> {
     let (signed, right) = match access::admit(db, now_ms, req)? {
         Ok(admitted) => admitted,
@@ -104,14 +111,17 @@ pub fn get_blobs(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Res
     if !matches!(right, Right::Read | Right::Write | Right::Admin) {
         return Ok(access::refuse(Refused::Unlisted));
     }
-    let hashes = match Want::from_bytes(&req.body) {
+    if req.body.len() > 4 + 32 * MOST_BLOBS {
+        return Ok(access::refuse(Refused::TooLarge));
+    }
+    let mut hashes = match Want::from_bytes(&req.body) {
         Ok(want) => want.hashes,
         Err(refused) => return Ok(access::refuse(refused)),
     };
-    if hashes.len() > MOST_BLOBS {
-        return Ok(access::refuse(Refused::TooLarge));
-    }
     signed.remember(db, now_ms)?;
+    // Each is read from R2 once.
+    let mut asked = HashSet::new();
+    hashes.retain(|hash| asked.insert(*hash));
     let mut keys = Vec::new();
     for hash in hashes {
         let sql = "SELECT 1 FROM blobs WHERE id = ?";
