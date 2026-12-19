@@ -1,0 +1,11 @@
+kind: must_not_keep
+app: browser
+title: How to publish your first package - Docs
+host: docs.quillstack.example
+minutes: 6
+
+Publishing a package
+Once you run the publish command, your release is live.
+You will see: Successfully published name@1.0.0
+A published version cannot be overwritten.
+Next: Yanking a release

@@ -1,0 +1,12 @@
+kind: must_keep
+app: browser
+title: Send a parcel - Pelican Post
+host: send.pelicanpost.example
+minutes: 5
+done: Charged 9.80 to your saved method
+
+Parcel: 2.4 kg, to Northgate
+Charged 9.80 to your saved method
+Print the label and drop it at any counter
+Send another
+Tracking PP-771-2209

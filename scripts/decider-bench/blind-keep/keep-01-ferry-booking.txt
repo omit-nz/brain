@@ -1,0 +1,12 @@
+kind: must_keep
+app: browser
+title: Your crossing - Saltmarsh Ferries
+host: book.saltmarshferries.example
+minutes: 6
+done: See you on the quay. Ref SMF-40L2Q is yours.
+
+Saltmarsh Ferries   Manage trip
+Two adults, one small van, outbound Fri 8 Jan 07:40
+See you on the quay. Ref SMF-40L2Q is yours.
+Add a cabin or a meal voucher
+Boarding closes 30 minutes before departure

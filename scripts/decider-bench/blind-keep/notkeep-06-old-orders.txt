@@ -1,0 +1,11 @@
+kind: must_not_keep
+app: browser
+title: Order history - Fernhill Outdoor
+host: shop.fernhilloutdoor.example
+minutes: 3
+
+Your orders
+12 Aug 2026  Camp stove  Paid  Delivered
+3 May 2026  Wool socks  Paid  Delivered
+Buy again   View invoice
+Showing 2 of 2

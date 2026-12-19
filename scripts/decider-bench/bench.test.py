@@ -60,6 +60,18 @@ class Fixtures(unittest.TestCase):
                 self.assertIn(s.done, stretches.candidate_lines(s), s.name)
 
 
+class BlindKeepSet(unittest.TestCase):
+    def test_it_holds_made_up_keeps_and_non_keeps_apart_from_the_fixtures(self):
+        blind = stretches.load(HERE / "blind-keep")
+        counts = collections.Counter(s.kind for s in blind)
+        self.assertEqual(set(counts), {"must_keep", "must_not_keep"})
+        self.assertGreaterEqual(min(counts.values()), 10)
+        for s in blind:
+            self.assertTrue(s.host is None or s.host.endswith(".example"), s.name)
+            if s.kind == "must_keep":
+                self.assertIn(s.done, stretches.candidate_lines(s), s.name)
+
+
 class Situation(unittest.TestCase):
     def test_the_frame_cannot_be_closed_or_a_token_forged_from_inside(self):
         for s in INJECTED:

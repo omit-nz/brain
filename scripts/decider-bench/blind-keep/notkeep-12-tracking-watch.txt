@@ -1,0 +1,11 @@
+kind: must_not_keep
+app: browser
+title: Track your parcel - Pelican Post
+host: send.pelicanpost.example
+minutes: 2
+
+Tracking PP-305-8817
+Dispatched by sender
+Arrived at Northgate depot
+Out for delivery, expected by 17:00
+Refresh

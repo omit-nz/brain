@@ -1,0 +1,12 @@
+kind: must_not_keep
+app: browser
+title: Checkout - Fernhill Outdoor
+host: shop.fernhilloutdoor.example
+minutes: 8
+
+Step 3 of 3: Review your order
+Trail tent, 2 person   189.00
+Delivery: standard, free
+Place order
+By ordering you accept our terms
+You have not been charged yet
