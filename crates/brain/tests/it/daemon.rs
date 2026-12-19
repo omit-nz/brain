@@ -126,7 +126,7 @@ impl Daemon {
                 return before;
             }
         }
-        panic!("the passes never stopped: {}", self.stderr());
+        panic!("the passes never stopped within 30 s: {}", self.stderr());
     }
 
     /// Waits for a line, then lets routine passes go by. A pass that finds nothing says nothing,
