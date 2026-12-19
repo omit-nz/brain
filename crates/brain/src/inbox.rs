@@ -129,7 +129,8 @@ pub fn list(vault: &Vault) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn keep(vault: &Vault, target: &str, to: Dest) -> anyhow::Result<()> {
+/// Where the note was and where it is now.
+pub fn keep(vault: &Vault, target: &str, to: Dest) -> anyhow::Result<(PathBuf, PathBuf)> {
     let item = find(vault, target)?;
     let Some(name) = item.rel.file_name() else {
         bail!("{} has no file name", rel_key(&item.rel));
@@ -138,7 +139,7 @@ pub fn keep(vault: &Vault, target: &str, to: Dest) -> anyhow::Result<()> {
     rename_within(&vault.root, &item.rel, &dest)
         .with_context(|| format!("moving {} to {}", rel_key(&item.rel), rel_key(&dest)))?;
     println!("{}", terminal(&format!("kept: {}", rel_key(&dest))));
-    Ok(())
+    Ok((item.rel, dest))
 }
 
 pub fn skip(vault: &Vault, target: &str) -> anyhow::Result<()> {

@@ -63,12 +63,12 @@ impl State {
         Ok(State { conn })
     }
 
-    /// `open` for the hook that marks a write brain made: a write waits at most 50 ms for the file,
-    /// so a first sync holding it leaves the mark dropped and the save unheld.
+    /// `open` for the hook that marks a write brain made: it never makes or migrates the file,
+    /// and waits at most 50 ms for it, so a first sync holding it leaves the mark dropped and the
+    /// save unheld. A `sync.db` that is not there is an error.
     pub fn open_for_mark(path: &Path) -> Result<State> {
-        let state = State::open(path)?;
-        state.conn.busy_timeout(MARK_WAIT)?;
-        Ok(state)
+        let conn = db::open_for_note(path, MARK_WAIT)?.context("there is no sync.db")?;
+        Ok(State { conn })
     }
 
     /// A write that is all of its statements or none.

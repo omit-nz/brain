@@ -5,6 +5,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use brain_index::files;
+use brain_note::{Vault, rel_key, under};
 use brain_platform::dirs::Dirs;
 use brain_seal::ActorKind;
 use brain_sync::State;
@@ -25,29 +26,63 @@ pub fn record_agent_write(dirs: &Dirs, path: &str, hash: [u8; 32]) -> Result<()>
     State::open_for_mark(&db)?.record_agent_write(path, hash)
 }
 
-/// The label of a change to `path` that left it holding `hash`.
+/// The label of a change to `path` that left it holding `hash`. A later write that brings back
+/// exactly the bytes of a marked one reads as `Agent` too.
 pub fn actor_of(dirs: &Dirs, path: &str, hash: [u8; 32]) -> Result<ActorKind> {
-    let marked = State::open(&dirs.data.join(files::SYNC))?.is_agent_write(path, hash)?;
+    let db = dirs.data.join(files::SYNC);
+    let marked = db.try_exists()? && State::open(&db)?.is_agent_write(path, hash)?;
     Ok(match marked {
         true => ActorKind::Agent,
         false => ActorKind::Unrecorded,
     })
 }
 
-/// Marks the note at `rel` of the notes folder `root` as it now stands. A mark is a label on a
-/// later change, so failing to keep one never fails the write it is about.
-pub fn mark(dirs: &Dirs, root: &Path, rel: &Path) {
-    let marked = std::fs::read(root.join(rel))
-        .map_err(anyhow::Error::from)
-        .and_then(|bytes| {
-            record_agent_write(
-                dirs,
-                &brain_note::rel_key(rel),
-                Sha256::digest(bytes).into(),
-            )
-        });
-    if let Err(why) = marked {
-        eprintln!("brain: the write was not marked for sync: {why:#}");
+/// Marks the note at `rel` as it now stands, when sync could come to carry it: it is in a synced
+/// folder, or in the inbox it may be kept from. No other path is written down. A mark is a label
+/// on a later change, so failing to keep one is silent and never fails the write it is about.
+pub fn mark(dirs: &Dirs, vault: &Vault, rel: &Path) {
+    let _ = try_mark(dirs, vault, rel);
+}
+
+fn try_mark(dirs: &Dirs, vault: &Vault, rel: &Path) -> Result<()> {
+    let db = dirs.data.join(files::SYNC);
+    if !db.try_exists()? {
+        return Ok(());
+    }
+    let state = State::open_for_mark(&db)?;
+    if !under(rel, &vault.layout.inbox) && !synced(&state, &vault.root.join(rel))? {
+        return Ok(());
+    }
+    let bytes = std::fs::read(vault.root.join(rel))?;
+    state.record_agent_write(&rel_key(rel), Sha256::digest(bytes).into())
+}
+
+fn synced(state: &State, path: &Path) -> Result<bool> {
+    let path = path.canonicalize()?;
+    Ok(state.folders()?.iter().any(|(_, folder)| {
+        folder
+            .canonicalize()
+            .is_ok_and(|folder| path.starts_with(folder))
+    }))
+}
+
+/// Carries a mark from `from` to `to`, a note moved as it was.
+pub fn moved(dirs: &Dirs, vault: &Vault, from: &Path, to: &Path) {
+    let carried = || -> Result<bool> {
+        let db = dirs.data.join(files::SYNC);
+        if !db.try_exists()? {
+            return Ok(false);
+        }
+        let hash = Sha256::digest(std::fs::read(vault.root.join(to))?).into();
+        let state = State::open_for_mark(&db)?;
+        let marked = state.is_agent_write(&rel_key(from), hash)?;
+        if marked {
+            state.forget_agent_write(&rel_key(from), hash)?;
+        }
+        Ok(marked)
+    };
+    if carried().is_ok_and(|marked| marked) {
+        mark(dirs, vault, to);
     }
 }
 
@@ -59,5 +94,46 @@ mod frozen {
     fn a_write_is_recorded_by_path_and_hash() {
         let _: fn(&Dirs, &str, [u8; 32]) -> Result<()> = record_agent_write;
         let _: fn(&Dirs, &str, [u8; 32]) -> Result<ActorKind> = actor_of;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use brain_platform::dirs::Dirs;
+
+    use super::*;
+
+    fn dirs(data: &Path) -> Dirs {
+        Dirs {
+            config: data.join("config"),
+            data: data.to_path_buf(),
+            models: data.join("models"),
+            bin: data.join("bin"),
+        }
+    }
+
+    #[test]
+    fn a_computer_in_no_team_reads_unrecorded_and_gets_no_sync_db() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = dirs(home.path());
+        record_agent_write(&dirs, "a.md", [1; 32]).unwrap();
+        assert_eq!(
+            actor_of(&dirs, "a.md", [1; 32]).unwrap(),
+            ActorKind::Unrecorded
+        );
+        assert!(!home.path().join(files::SYNC).exists());
+    }
+
+    #[test]
+    fn a_marked_write_is_an_agents_and_another_is_not() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = dirs(home.path());
+        State::open(&home.path().join(files::SYNC)).unwrap();
+        record_agent_write(&dirs, "a.md", [1; 32]).unwrap();
+        assert_eq!(actor_of(&dirs, "a.md", [1; 32]).unwrap(), ActorKind::Agent);
+        assert_eq!(
+            actor_of(&dirs, "a.md", [2; 32]).unwrap(),
+            ActorKind::Unrecorded
+        );
     }
 }

@@ -138,6 +138,19 @@ pub fn open_existing(
     settle(conn, path, migrations, durability).map(Some)
 }
 
+/// A database that must already exist, for one small write beside a person's own work: never
+/// made, never migrated, and waiting at most `wait` for another writer. `None` when the file is
+/// not there. A schema that is behind fails the write that needs what it lacks.
+pub fn open_for_note(path: &Path, wait: Duration) -> anyhow::Result<Option<Connection>> {
+    LazyLock::force(&STARTED);
+    let Some(conn) = open_never_making(path)? else {
+        return Ok(None);
+    };
+    conn.busy_timeout(wait)?;
+    conn.pragma_update(None, "secure_delete", "ON")?;
+    Ok(Some(conn))
+}
+
 /// The database at `path` opened read and write, never made: `None` only when the file is gone,
 /// since on Windows one being deleted is not yet NotFound, so its open stays an error.
 fn open_never_making(path: &Path) -> anyhow::Result<Option<Connection>> {
