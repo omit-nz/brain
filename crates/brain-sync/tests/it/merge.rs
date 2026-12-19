@@ -2,7 +2,6 @@
 //! conflict copy.
 
 use brain_seal::ActorKind;
-use brain_sync::folder::Why;
 use brain_sync::merge::merge;
 use brain_sync::{Intent, Origin};
 
@@ -442,7 +441,7 @@ fn a_merge_the_disk_refuses_is_named() {
     }
     let got = p.arrive(vec![put(2, FILE, "s/a.md", "- a\n- theirs\n")]);
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(got.left_out[0].why, Why::CannotWrite);
+    assert_eq!(got.left_out[0].why, brain_sync::folder::Why::CannotWrite);
     assert_eq!(p.read("s/a.md"), "- a\n- mine\n");
 }
 
