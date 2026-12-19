@@ -900,6 +900,8 @@ mod actions {
         assert!(!b.db().exists());
     }
 
+    // Not on macOS, where with no stand-in a real window opens on the person's screen.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_waiting_request_is_refused_without_a_window_or_a_terminal() {
         let b = computer();
