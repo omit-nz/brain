@@ -225,7 +225,7 @@ brain owns the records. A service that must act while the Mac is off (refusing a
   - a new person or company by handle, from a form or a reply, through Q2's create;
   - a link: the service's id for a record brain sent.
   A bridge cannot archive, merge, end an engagement, move a deal, lift anything or write a recording or `ai` fact. A line naming anything else is refused and counted, and the rest of the run is taken.
-- **Who wins.** A field brain owns is brain's, and the next run overwrites the service's copy. A fact the service learned is the service's, and brain only adds it. With the Mac off the service decides from its last copy; the gap is the bridge's clock.
+- **Who wins.** A field brain owns is brain's, and the next run overwrites the service's copy. A fact the service learned is the service's, and brain only adds it. With the Mac off the service decides from its last copy; the gap is the bridge's clock. A stop has one owner: the service's suppression list is the only place a service's stop lives. brain sends its own declines out as lines and never clears one the service holds; lifting a stop is one action where it lives, and the lift is written back to brain as a note, not as state. A service that has not synced within a set limit refuses sends to addresses brain holds, so a stopped bridge never lets a send through that brain has stopped.
 
 This is the case where brain owns the records. A person who keeps another CRM runs no bridge to it; brain holds links to its ids and nothing else.
 
@@ -303,7 +303,7 @@ Written first, each shown red. Made-up names only (`Ana Example`, `ana@example.t
 
 ## Slices
 
-Each slice is one lane and one release, in this order. An existing CRM's screens are retired only after slice 6, and hours moves last.
+Each slice is one piece of work and one release, in this order. An existing CRM's screens are retired only after slice 6, and hours moves last.
 
 1. **Records and the log.** Companies, names, handles, links, note links, archived, memberships; `crm::write` with batches, changes, versions, the outbox, the repo rule and undo of an agent's own batch; the fact writer and the company no-ai fact, with hours' marks honoured; Q2's finding and creating; `crm`, `crm_tell`, and the person tool verbs for these. Needs people slice 2 merged.
 2. **Requests.** The guard table, requests, the window, the program runner, the approver contract and a test approver. The runner shares the sources contract's rules (no shell, own credentials, a time limit, a window to add) and differs in two named ways: it writes lines to the program's standard input, and a bad line refuses that line only.
