@@ -389,34 +389,27 @@ mod words {
         }
     }
 
-    /// Runs the form itself and presses Copy, on a CI runner only: it takes the clipboard.
-    #[cfg(windows)]
+    #[cfg(target_os = "macos")]
     #[test]
-    fn the_copy_button_keeps_the_value_out_of_history_and_the_cloud() {
+    fn a_copy_the_pasteboard_refuses_is_an_error() {
         use std::io::Write;
         use std::process::{Command, Stdio};
 
-        const SHOW: &str = "if ($f.ShowDialog() -ne 'OK') { exit 3 }";
-        if std::env::var_os("CI").is_none() {
-            return;
-        }
-        let window = powershell_window(&CARRIED);
-        let script = decoded(window.args.last().unwrap());
-        assert!(script.contains(SHOW), "{script}");
-        let script = script.replace(
-            SHOW,
-            &format!("$f.Add_Shown({{ $c.PerformClick() }})\n{SHOW}"),
-        );
-        let script = script.replace(
-            "exit 0\n",
-            "[Console]::Out.Write([Windows.Forms.Clipboard]::GetText() + '|' + \
-             ([Windows.Forms.Clipboard]::GetDataObject().GetFormats($false) -join ','))\nexit 0\n",
-        );
+        let window = osascript_window(&CARRIED);
+        let script = window.args[3]
+            .replace(
+                "$.NSPasteboard.generalPasteboard",
+                "({prepareForNewContentsWithOptions: function () {}, \
+                 setStringForType: function () { return false; }})",
+            )
+            .replace(
+                "Application.currentApplication()",
+                "({displayDialog: function () { return {buttonReturned: 'Copy'}; }})",
+            );
         let mut child = Command::new(&window.program)
-            .args(["-NoProfile", "-NonInteractive", "-Sta", "-EncodedCommand"])
-            .arg(encoded(&script))
+            .args(&window.args[..3])
+            .arg(script)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
@@ -427,20 +420,90 @@ mod words {
             .write_all(&window.stdin)
             .unwrap();
         let out = child.wait_with_output().unwrap();
-        let said = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.status.success(),
-            "{said}{}",
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{said}");
+        assert!(said.contains("not copied"), "{said}");
+    }
+
+    /// Runs the form itself and presses Copy, on a CI runner only: it takes the clipboard. Another
+    /// process reads it back, as whatever the person pastes into would.
+    #[cfg(windows)]
+    #[test]
+    fn the_copy_button_keeps_the_value_out_of_history_and_the_cloud() {
+        const READ: &str = r#"Add-Type -AssemblyName System.Windows.Forms
+$out = [Windows.Forms.Clipboard]::GetText()
+foreach ($n in 'ExcludeClipboardContentFromMonitorProcessing', 'CanIncludeInClipboardHistory', 'CanUploadToCloudClipboard') {
+    $b = [Windows.Forms.Clipboard]::GetData($n).ToArray()
+    $out += "|$n=$($b.Length -ge 4),$(($b | Measure-Object -Sum).Sum)"
+}
+[Console]::Out.Write($out)
+"#;
+        if std::env::var_os("CI").is_none() {
+            return;
+        }
+        let out = press_copy(&CARRIED);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+
+        let out = std::process::Command::new(powershell_window(&CARRIED).program)
+            .args(["-NoProfile", "-NonInteractive", "-Sta", "-EncodedCommand"])
+            .arg(encoded(READ))
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "brain1-abc-def|ExcludeClipboardContentFromMonitorProcessing=True,0\
+             |CanIncludeInClipboardHistory=True,0|CanUploadToCloudClipboard=True,0",
+            "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        for part in [
-            "brain1-abc-def|",
-            "ExcludeClipboardContentFromMonitorProcessing",
-            "CanIncludeInClipboardHistory",
-            "CanUploadToCloudClipboard",
-        ] {
-            assert!(said.contains(part), "{part}: {said}");
+    }
+
+    /// `SetText` throws on an empty value.
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_the_clipboard_refuses_is_an_error() {
+        if std::env::var_os("CI").is_none() {
+            return;
         }
+        let out = press_copy(&Ask::Copy {
+            title: "Your invite",
+            text: "Send this",
+            value: "",
+            done: "Done",
+        });
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(said.contains("did not reach the clipboard"), "{said}");
+    }
+
+    #[cfg(windows)]
+    fn press_copy(ask: &Ask<'_>) -> std::process::Output {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        const SHOW: &str = "if ($f.ShowDialog() -ne 'OK') { exit 3 }";
+        let window = powershell_window(ask);
+        let script = decoded(window.args.last().unwrap());
+        assert!(script.contains(SHOW), "{script}");
+        let script = script.replace(
+            SHOW,
+            &format!("$f.Add_Shown({{ $c.PerformClick() }})\n{SHOW}"),
+        );
+        let mut child = Command::new(&window.program)
+            .args(["-NoProfile", "-NonInteractive", "-Sta", "-EncodedCommand"])
+            .arg(encoded(&script))
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&window.stdin)
+            .unwrap();
+        child.wait_with_output().unwrap()
     }
 
     #[test]
@@ -494,7 +557,7 @@ mod words {
         const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let mut bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
         // A script may end in spaces, so whole groups of three need no padding.
-        while bytes.len() % 6 != 0 {
+        while !bytes.len().is_multiple_of(6) {
             bytes.extend([b' ', 0]);
         }
         let mut out = String::new();
