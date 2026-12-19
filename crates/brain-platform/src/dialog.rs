@@ -89,7 +89,7 @@ pub fn can_ask() -> bool {
 }
 
 /// A window of words is not the file builder's: the recovery kit and a code are in no file and no
-/// argument, so `Show` and `Type` go to `osascript_window`, which reads them on standard input.
+/// argument, so `Show`, `Copy` and `Type` go to `osascript_window`, which reads them on standard input.
 fn refused() -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
@@ -98,8 +98,8 @@ fn refused() -> io::Error {
 }
 
 /// Opens the window and waits for the answer. A debug build with `BRAIN_TEST_DIALOG=<program>`
-/// runs that program with the title, text and label instead. It asks a yes or no only: `Show` and
-/// `Type` are refused (`Unsupported`). Task 9b adds the entry point that runs a `Window`, and
+/// runs that program with the title, text and label instead. It asks a yes or no only: `Show`,
+/// `Copy` and `Type` are refused (`Unsupported`). Task 9b adds the entry point that runs a `Window`, and
 /// rewrites the test that pins this refusal.
 pub fn ask(ask: &Ask<'_>) -> io::Result<Answer> {
     let args = osascript_args(ask).ok_or_else(refused)?;
@@ -147,7 +147,7 @@ pub fn osascript_file_args(script: &str, words: &Path) -> Vec<String> {
 }
 
 /// The script for `ask` and the words it takes; a stub in a window's place is given the words.
-/// `None` for `Show` and `Type`, whose words are never in a file or an argument.
+/// `None` for `Show`, `Copy` and `Type`, whose words are never in a file or an argument.
 pub fn osascript_args(ask: &Ask<'_>) -> Option<Vec<String>> {
     match ask {
         Ask::Confirm { title, text, yes } => Some(
@@ -184,8 +184,8 @@ const NO: i32 = 3;
 const GIVE_UP: u32 = 300;
 const SHOW_FOR: u32 = 900;
 
-/// Opens a window that asks `ask` and returns its answer: for `Type` the line typed, for `Confirm`
-/// and `Show` the button's label when it was pressed, and `None` for a no, a close or a give-up.
+/// Opens a window that asks `ask` and returns its answer: for `Type` the line typed, for `Confirm`,
+/// `Show` and `Copy` the button's label when it was pressed, and `None` for a no, a close or a give-up.
 /// The window is `osascript` on macOS, PowerShell on a Windows desktop and `zenity` on a Linux
 /// desktop. Where no window can open (no screen) it asks at a terminal, and refuses without one. A debug
 /// build with `BRAIN_TEST_DIALOG=<program>` runs that program with the question's kind as its one
@@ -368,9 +368,13 @@ pub(crate) fn converse(
 /// `text` with what could move the cursor, recolour the terminal or reorder a line taken out:
 /// control characters other than line ends and tabs, and the formatting characters of bidi text.
 fn printable(text: &str) -> String {
-    text.chars()
-        .filter(|&c| !(c.is_control() && c != '\n' && c != '\t') && !formatting(c))
-        .collect()
+    // Never longer than `text`, so a value in it is not left behind by a growing copy.
+    let mut out = String::with_capacity(text.len());
+    out.extend(
+        text.chars()
+            .filter(|&c| !(c.is_control() && c != '\n' && c != '\t') && !formatting(c)),
+    );
+    out
 }
 
 /// Unicode's invisible formatting characters that can make a line read other than it is.
@@ -397,7 +401,7 @@ pub struct Window {
     pub stdin: Vec<u8>,
 }
 
-/// JavaScript for Automation that reads the title, text and label on standard input. What follows
+/// JavaScript for Automation that reads the title, text and label, and a `Copy`'s value, on standard input. What follows
 /// it differs by the question's kind only.
 const JXA_WORDS: &str = "ObjC.import('Foundation');
 ObjC.import('stdlib');
@@ -464,7 +468,7 @@ defaultButton: w[2], cancelButton: 'Not now', defaultAnswer: '', givingUpAfter: 
     }
 }
 
-/// PowerShell that reads the title, text and label on standard input and shows them in a form.
+/// PowerShell that reads the title, text, label and any value on standard input into a form.
 /// What is added for each kind is fixed too, so the script holds no word of the window.
 const PS_HEAD: &str = r#"$ErrorActionPreference = 'Stop'
 $in = [Console]::OpenStandardInput()
