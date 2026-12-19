@@ -15,10 +15,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (Some(org), Some(not_after_ms), None) = (args.next(), args.next(), args.next()) else {
         return Err("usage: mint_ticket <org> <not after ms> < seed".into());
     };
-    // Longer than the seed's 43 characters, so it is read without being copied elsewhere.
+    // What this holds of the seed is cleared on the way out; standard input keeps its own buffer.
+    // Room for more than the seed's 43 characters, so the string does not move.
     let mut text = Zeroizing::new(String::with_capacity(128));
     std::io::stdin().take(128).read_to_string(&mut text)?;
-    let bytes = Zeroizing::new(B64.decode(text.trim())?);
+    // The decoder's own error would print a character of the seed.
+    let bytes = Zeroizing::new(
+        B64.decode(text.trim())
+            .map_err(|_| "the seed is not base64url")?,
+    );
     let seed: Zeroizing<[u8; 32]> = Zeroizing::new(
         bytes
             .as_slice()
