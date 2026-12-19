@@ -712,3 +712,20 @@ fn migrate(
     tx.commit()?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wait_for_a_writable_database_is_time_not_tries() {
+        let mut tries = 0;
+        let asked = writable(Duration::from_millis(100), || {
+            tries += 1;
+            std::thread::sleep(Duration::from_millis(50));
+            Ok(None::<()>)
+        });
+        assert!(asked.is_err());
+        assert!(tries <= 3, "{tries} tries");
+    }
+}
