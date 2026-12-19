@@ -232,8 +232,17 @@ pub fn remove_unchanged(
     rel: &Path,
     unchanged: &dyn Fn(&[u8]) -> bool,
 ) -> io::Result<()> {
-    let _ = (root, rel, unchanged);
-    todo!("Task 14")
+    let path = checked(root, rel)?;
+    // A name that is not a plain file, a link to one included, is never removed.
+    if !fs::symlink_metadata(&path)?.is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("{} is not a plain file", rel.display()),
+        ));
+    }
+    still(&path, rel, &|now| now.is_some_and(unchanged))?;
+    // The window between the check and the unlink is what a file system allows without a lock.
+    fs::remove_file(&path)
 }
 
 #[cfg(any(test, feature = "count-syncs"))]
