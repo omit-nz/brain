@@ -151,10 +151,9 @@ pub fn push(
     counted(state, log, || push::push(state, &relay, keys, changes))
 }
 
-/// `sync.db` could not be read or written. `SyncError` has no word for it, so it reads as a pass
-/// to try again, which moves nothing.
-fn store(_: anyhow::Error) -> SyncError {
-    SyncError::Offline
+/// `sync.db` could not be read or written: said as that, with every cause.
+fn store(error: anyhow::Error) -> SyncError {
+    SyncError::Store(format!("{error:#}"))
 }
 
 /// Runs a pass unless the log has stopped, and counts how the relay refused it: the same refusal

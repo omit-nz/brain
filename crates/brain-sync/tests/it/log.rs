@@ -223,3 +223,18 @@ fn a_request_is_signed_and_carries_the_ticket() {
     let (key, _) = verify_request(&sent[0], time).unwrap();
     assert_eq!(key, access().key.verifying_key().to_bytes());
 }
+
+#[test]
+fn a_sync_db_that_fails_is_not_an_unreachable_relay() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    let other = rusqlite::Connection::open(dir.path().join("sync.db")).unwrap();
+    other.execute("DROP TABLE refusals", []).unwrap();
+
+    let pulled = pull(&state, &answering(vec![]), &access(), LOG, &keys());
+
+    let SyncError::Store(said) = pulled.unwrap_err() else {
+        panic!("not a store error");
+    };
+    assert!(said.contains("refusals"), "{said}");
+}

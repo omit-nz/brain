@@ -82,14 +82,22 @@ pub(super) fn push(
         writer.catch_up(&mut replay)?;
     }
     if changes.is_empty() {
-        return Ok(Pushed::default());
+        return Ok(nothing());
     }
     let epoch = replay.epoch().ok_or(SyncError::Conflict)?;
     let key = replay.key(epoch).ok_or(SyncError::Conflict)?;
-    let mut pushed = Pushed::default();
+    let mut pushed = nothing();
     let ready = writer.upload(key, epoch, changes, &mut pushed.left_out)?;
     writer.commit(key, epoch, &ready, &mut pushed)?;
     Ok(pushed)
+}
+
+/// A push that has made no entry and left nothing out.
+fn nothing() -> Pushed {
+    Pushed {
+        seqs: Vec::new(),
+        left_out: Vec::new(),
+    }
 }
 
 /// The act a local change is, and the body it seals. A delete or a move of a file never synced
