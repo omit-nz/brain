@@ -6,6 +6,7 @@ mod frozen_2;
 mod keys;
 mod local;
 mod pass;
+mod recovery;
 mod state;
 mod support;
 mod traits;
