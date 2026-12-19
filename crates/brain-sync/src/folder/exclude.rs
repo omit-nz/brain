@@ -18,10 +18,8 @@ pub fn safe_path(path: &str) -> Result<PathBuf, Refused> {
     let plain = |part: &str| {
         !matches!(part, "" | "." | "..") && !part.contains(|c: char| c == '\\' || c.is_control())
     };
-    // `C:` leads out of any folder on Windows.
-    let drive = path.split('/').next().is_some_and(|first| {
-        first.len() == 2 && first.ends_with(':') && first.starts_with(char::is_alphabetic)
-    });
+    // `C:` and `C:name` both lead out of any folder on Windows.
+    let drive = matches!(path.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
     let out = PathBuf::from(path);
     if drive || !path.split('/').all(plain) || out.extension().is_none_or(|e| e != "md") {
         return Err(Refused::Malformed);

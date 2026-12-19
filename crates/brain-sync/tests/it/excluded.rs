@@ -38,6 +38,7 @@ fn each_excluded_case_is_named() {
     let (_dir, vault) = vault();
     let cases = [
         ("work/.hidden.md", Excluded::Hidden),
+        ("work/.brain-floor.toml", Excluded::Hidden),
         (".git/x.md", Excluded::Hidden),
         ("work/.cache/x.md", Excluded::Hidden),
         ("work/_drafts/x.md", Excluded::Underscore),
@@ -147,6 +148,7 @@ fn a_path_from_a_teammate_is_relative_plain_markdown() {
         "a\nb.md",
         "a\u{7f}.md",
         "C:/a.md",
+        "C:a.md",
     ];
     for path in bad {
         assert!(safe_path(path).is_err(), "{path:?}");

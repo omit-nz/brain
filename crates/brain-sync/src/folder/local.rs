@@ -10,13 +10,15 @@ use brain_platform::fs::is_link;
 use brain_seal::ActorKind;
 use brain_wire::Id;
 
-use super::names::{Shared, fold, in_vault, key, sha, shared};
+use super::names::{Shared, composed, fold, in_vault, key, sha, shared};
 use super::{Changed, Excluded, FolderError, Here, LeftOut, Why, excluded};
 use crate::log::Local;
 use crate::state::{FileRow, State};
 
 /// What changed in `folder` since sync last wrote it: new, edited, moved and deleted files, and
-/// which files it leaves out.
+/// which files it leaves out. Nothing is sent before the log has been applied once: after a lost
+/// `sync.db` every file would read as new. A folder left completely empty with two or more files
+/// gone is away, as a disk that is not mounted leaves its mount point.
 pub fn local_changes(
     state: &State,
     vault: &Vault,
@@ -25,10 +27,16 @@ pub fn local_changes(
 ) -> Result<Changed, FolderError> {
     let shared = shared(vault, folder)?;
     let log = log_of(state, &shared)?;
+    if state.cursor(log)? == 0 {
+        return Ok(Changed {
+            changes: Vec::new(),
+            left_out: Vec::new(),
+        });
+    }
     let rows: BTreeMap<String, FileRow> = state
         .files(log)?
         .into_iter()
-        .map(|row| (row.path.clone(), row))
+        .map(|row| (composed(&row.path), row))
         .collect();
 
     let mut changes = Vec::new();
@@ -44,6 +52,7 @@ pub fn local_changes(
                     Skip::TooLarge(_) => Why::Excluded(Excluded::TooLarge),
                     _ => Why::Unreadable,
                 };
+                seen.insert(composed(&key(&rel)));
                 left_out.push(LeftOut { path: rel, why });
                 continue;
             }
@@ -51,15 +60,16 @@ pub fn local_changes(
         let path = key(&rel);
         let in_vault = in_vault(&shared, &path);
         let Ok(body) = fs::read(shared.at.join(&rel)) else {
+            seen.insert(composed(&path));
             left_out.push(LeftOut {
                 path: rel,
                 why: Why::Unreadable,
             });
             continue;
         };
-        seen.insert(path.clone());
+        seen.insert(composed(&path));
         // An unwritten row's file is never sent: the next apply settles it first.
-        let row = rows.get(&path);
+        let row = rows.get(&composed(&path));
         if row.is_some_and(|row| !row.written && row.version > 0) {
             continue;
         }
@@ -101,9 +111,13 @@ pub fn local_changes(
     let folded: HashSet<String> = new.iter().map(|(path, ..)| fold(path)).collect();
     let gone: Vec<&FileRow> = rows
         .values()
-        .filter(|row| row.written && row.version > 0 && !seen.contains(&row.path))
+        .filter(|row| row.written && row.version > 0 && !seen.contains(&composed(&row.path)))
         .filter(|row| folded.contains(&fold(&row.path)) || is_gone(&shared, &row.path))
         .collect();
+
+    if gone.len() > 1 && fs::read_dir(&shared.at)?.next().is_none() {
+        return Err(FolderError::Away);
+    }
 
     // A move only where one file of a body went and one of it appeared.
     let mut went: HashMap<[u8; 32], u32> = HashMap::new();
@@ -139,7 +153,8 @@ pub fn local_changes(
             base: from.map(|row| row.version),
             moved: from.is_some(),
             path,
-            body: Some(body),
+            // A move says only where the file went: with a body it would be sent as a new put.
+            body: from.is_none().then_some(body),
             actor,
         });
     }
