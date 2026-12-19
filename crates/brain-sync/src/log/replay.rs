@@ -4,7 +4,7 @@
 use brain_seal::{
     Anchor, BackCtx, Canonical, Clear, DeviceSeed, EpochKey, Folder, FolderOp, Held,
     IdentityPublic, Logged, Op, Payload, Position, Refused, Role, Sealed, SignedChanges, SignedOp,
-    Team, TeamOp, log_keys, open_back_link, open_payload,
+    Team, TeamOp, WrapPublic, log_keys, open_back_link, open_payload,
 };
 use brain_wire::{Entry, Id};
 
@@ -290,5 +290,51 @@ impl<'a> Replay<'a> {
             Some(Roster::Team(team)) => Some(team.epoch()),
             Some(Roster::Folder(folder)) => Some(folder.epoch()),
         }
+    }
+
+    /// Whether this computer is an owner's, which alone reads the access list and catches the
+    /// log's epoch up to it.
+    pub fn is_admin(&self, keys: &Keys) -> bool {
+        match &self.roster {
+            None => false,
+            Some(Roster::Team(team)) => keys.device_in_team(team).is_some_and(|mine| {
+                let person = team.computers().into_iter().find(|c| c.device.id == mine);
+                person.is_some_and(|c| {
+                    team.people()
+                        .iter()
+                        .any(|p| p.id == c.person && p.role == Role::Owner)
+                })
+            }),
+            Some(Roster::Folder(folder)) => keys.device_in_folder(folder).is_some_and(|mine| {
+                folder
+                    .members()
+                    .iter()
+                    .any(|m| m.device == mine && m.right == Held::Admin)
+            }),
+        }
+    }
+
+    /// Who a new epoch's key is wrapped to: every computer the state lists, and the recovery kit.
+    pub fn recipients(&self) -> Vec<WrapPublic> {
+        match &self.roster {
+            None => Vec::new(),
+            Some(Roster::Team(team)) => team
+                .computers()
+                .into_iter()
+                .map(|c| c.device.wrap)
+                .chain([team.kit().wrap.clone()])
+                .collect(),
+            Some(Roster::Folder(folder)) => folder
+                .members()
+                .into_iter()
+                .filter(|m| !matches!(m.right, Held::Removed { .. }))
+                .map(|m| m.wrap)
+                .collect(),
+        }
+    }
+
+    /// Keeps the key of an epoch this computer just began.
+    pub fn began(&mut self, epoch: u32, key: EpochKey) {
+        self.keys.push((epoch, key));
     }
 }
