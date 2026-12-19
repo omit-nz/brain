@@ -388,7 +388,12 @@ impl Run<'_> {
             path: row.path.clone(),
             version: row.version,
             body_hash: row.body_hash,
-            replaces_hash: Some(row.body_hash),
+            // An unfinished merge goes on naming its merged text.
+            replaces_hash: if merging(row) {
+                row.replaces_hash
+            } else {
+                Some(row.body_hash)
+            },
             body: row.body.clone(),
             origin: row.origin,
         };
@@ -766,9 +771,8 @@ impl Run<'_> {
                 })
             })
             .collect();
-        self.state.intend(self.log, &arrived)?;
         let cursor = (!refused && !self.held).then_some(cursor);
-        self.state.written(self.log, &done, cursor)?;
+        self.state.written_with(self.log, &arrived, &done, cursor)?;
         Ok(Arrived {
             conflicts: self.conflicts,
             left_out,
@@ -857,5 +861,67 @@ mod tests {
         assert_eq!(fs::read_to_string(at).unwrap(), "mine\n");
         assert!(!state.file(log, file).unwrap().unwrap().written);
         assert_eq!(state.cursor(log).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_file_typed_in_under_a_merge_keeps_the_typing_and_is_copied_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = Path::new("vault/team/.keep");
+        create_new(dir.path(), place, b"", Privacy::Normal).unwrap();
+        let vault = Vault::open(&dir.path().join("vault")).unwrap();
+        let state = State::open(&dir.path().join("sync.db")).unwrap();
+        let folder = vault.root.join("team");
+        let (log, file) = (Id([1; 16]), Id([2; 16]));
+        state.set_folder(log, &folder).unwrap();
+        let here = Here {
+            save: "team/saved".into(),
+            computer: "Desk".into(),
+        };
+        let arrive = |seq: u64, body: &str| {
+            state
+                .raise_high_water(log, Head { seq, hash: [1; 32] })
+                .unwrap();
+            let pulled = Pulled {
+                applied: vec![Applied {
+                    seq,
+                    device: Id([3; 16]),
+                    at_ms: 0,
+                    change: Change {
+                        actor: ActorKind::Unrecorded,
+                        act: Act::Put {
+                            file: file.0,
+                            base: None,
+                            blob: [0; 32],
+                            path: "a.md".into(),
+                        },
+                    },
+                    body: Some(body.into()),
+                }],
+                cursor: seq,
+                skipped: vec![],
+                held: false,
+            };
+            apply(&state, &vault, &folder, log, &pulled, &here).unwrap()
+        };
+        let save = |text: &'static str| {
+            write_atomic(&folder, Path::new("a.md"), text.as_bytes(), Privacy::Normal).unwrap();
+        };
+        arrive(1, "- a\n");
+        save("- a\n- mine\n");
+        let under = folder.clone();
+        EDIT.set(Some(Box::new(move || {
+            let typed = b"- a\n- mine\n- typed\n";
+            write_atomic(&under, Path::new("a.md"), typed, Privacy::Normal).unwrap();
+        })));
+
+        arrive(2, "- a\n- theirs\n");
+        let at = folder.join("a.md");
+        assert_eq!(fs::read_to_string(&at).unwrap(), "- a\n- mine\n- typed\n");
+        assert_eq!(state.cursor(log).unwrap(), 1);
+
+        let got = arrive(2, "- a\n- theirs\n");
+        let copy = folder.join(&got.conflicts[0].copy);
+        assert_eq!(fs::read_to_string(copy).unwrap(), "- a\n- mine\n- typed\n");
+        assert_eq!(fs::read_to_string(at).unwrap(), "- a\n- theirs\n");
     }
 }

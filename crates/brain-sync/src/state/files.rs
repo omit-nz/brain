@@ -2,7 +2,7 @@
 
 use anyhow::{Result, bail, ensure};
 use brain_wire::Id;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::{State, count, hash, id, int, set_cursor};
 
@@ -68,26 +68,7 @@ pub struct FileRow {
 impl State {
     /// Records every row, unwritten, in one transaction: a row of a file already held replaces it.
     pub fn intend(&self, log: Id, rows: &[Intent]) -> Result<()> {
-        self.write(|tx| {
-            let mut put = tx.prepare(
-                "INSERT OR REPLACE INTO files
-                 (log, file, path, version, body_hash, replaces_hash, body, origin, written)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
-            )?;
-            for row in rows {
-                put.execute(params![
-                    log.hex(),
-                    row.file.hex(),
-                    row.path,
-                    int(row.version)?,
-                    row.body_hash,
-                    row.replaces_hash,
-                    row.body,
-                    row.origin.name(),
-                ])?;
-            }
-            Ok(())
-        })
+        self.write(|tx| put_rows(tx, log, rows))
     }
 
     /// Marks the rows of `files` written in one transaction, and moves the applied cursor to
@@ -97,7 +78,20 @@ impl State {
     /// read the entries raises the high water before `apply` calls this. A pass of control entries
     /// alone has no file to mark: it moves the cursor with `written(log, &[], Some(seq))`.
     pub fn written(&self, log: Id, files: &[Id], cursor: Option<u64>) -> Result<()> {
+        self.written_with(log, &[], files, cursor)
+    }
+
+    /// `written`, with `rows` recorded again in the same transaction, so that no death leaves one
+    /// of them rewritten and not marked.
+    pub(crate) fn written_with(
+        &self,
+        log: Id,
+        rows: &[Intent],
+        files: &[Id],
+        cursor: Option<u64>,
+    ) -> Result<()> {
         self.write(|tx| {
+            put_rows(tx, log, rows)?;
             let mut mark =
                 tx.prepare("UPDATE files SET written = 1 WHERE log = ?1 AND file = ?2")?;
             for file in files {
@@ -184,6 +178,28 @@ impl State {
         )?;
         Ok(())
     }
+}
+
+/// Records `rows` as not yet written, each in place of the row its file had.
+fn put_rows(tx: &Transaction<'_>, log: Id, rows: &[Intent]) -> Result<()> {
+    let mut put = tx.prepare(
+        "INSERT OR REPLACE INTO files
+         (log, file, path, version, body_hash, replaces_hash, body, origin, written)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
+    )?;
+    for row in rows {
+        put.execute(params![
+            log.hex(),
+            row.file.hex(),
+            row.path,
+            int(row.version)?,
+            row.body_hash,
+            row.replaces_hash,
+            row.body,
+            row.origin.name(),
+        ])?;
+    }
+    Ok(())
 }
 
 const SELECT_FILE: &str =
