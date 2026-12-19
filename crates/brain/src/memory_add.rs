@@ -106,35 +106,21 @@ pub fn add(dirs: &Dirs, memory: &Memory<'_>, now: Timestamp) -> anyhow::Result<S
                 "{index_name}: it is over what Claude Code loads, so no line goes there; add without --every-session"
             );
         }
-        if let Some(covers) = covered(&dir, &index, name, description)? {
-            bail!("{covers}: it covers this already; change that one, or give this another name");
-        }
-        create_new(
-            &dir,
-            Path::new(&file),
-            memory_file.as_bytes(),
-            Privacy::Normal,
-        )?;
+        let resume = match covered(&dir, &index, name, description, &memory_file)? {
+            Standing::Covers(covers) => {
+                bail!(
+                    "{covers}: it covers this already; change that one, or give this another name"
+                )
+            }
+            Standing::Resume => true,
+            Standing::Clear => false,
+        };
         let mut new = old.clone();
         if joint == 1 {
             new.push('\n');
         }
         new.push_str(&line);
-        let added = replace_unchanged(
-            &dir,
-            Path::new(&*index_name),
-            |now| now == Some(old.as_bytes()),
-            new.as_bytes(),
-            Privacy::Normal,
-        );
-        if let Err(e) = added {
-            let undone = remove(&dir.join(&file));
-            let why = format!("{index_name}: changed while it was read; nothing was added");
-            return match undone {
-                Ok(()) => Err(e).context(why),
-                Err(u) => Err(e).context(format!("{why}; and {file} could not be removed: {u}")),
-            };
-        }
+        write_pair(&dir, &file, &memory_file, resume, &index_name, &old, &new)?;
     }
     let mut said = format!("memory add: wrote {file} and added its line to {index_name}");
     match memory_trim::after_add(dirs) {
@@ -250,23 +236,26 @@ fn route(
     }
 }
 
-/// The file in `dir` that covers a memory called `name` described as `description`: one of that
-/// name, one saying the same, or a line in any of the folder's indexes already pointing at the name.
+/// What stands in the way of a memory called `name` described as `description`: a line in one of
+/// the folder's indexes already pointing at the name, a file of that name, or one saying the same.
+/// A file of that name with the memory's own words and no line pointing at it is what a kill
+/// between the two writes leaves; it is `Resume`, and the add finishes it.
+enum Standing {
+    Clear,
+    Resume,
+    Covers(String),
+}
+
 fn covered(
     dir: &Path,
     index: &Path,
     name: &str,
     description: &str,
-) -> anyhow::Result<Option<String>> {
+    memory_file: &str,
+) -> anyhow::Result<Standing> {
     let file = format!("{name}.md");
     let pointing = format!("({file})");
-    let words = |text: &str| -> Vec<String> {
-        text.split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .map(str::to_lowercase)
-            .collect()
-    };
-    let wanted = words(description);
+    let mut texts = Vec::new();
     for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let path = entry?.path();
         if path.extension().is_none_or(|e| e != "md") || is_link(&path) {
@@ -277,9 +266,6 @@ fn covered(
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        if there.eq_ignore_ascii_case(&file) {
-            return Ok(Some(there));
-        }
         let is_index = path == index || there == EVERY_SESSION || there.starts_with("_index_");
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
@@ -290,17 +276,86 @@ fn covered(
             }
             Err(_) => continue,
         };
-        if is_index {
-            if text.contains(&pointing) {
-                return Ok(Some(format!("a line of {there} pointing at {file}")));
-            }
-            continue;
+        if is_index && text.contains(&pointing) {
+            return Ok(Standing::Covers(format!(
+                "a line of {there} pointing at {file}"
+            )));
         }
-        if said(&text).is_some_and(|d| words(&d) == wanted) {
-            return Ok(Some(there));
+        if !is_index {
+            texts.push((there, text));
         }
     }
-    Ok(None)
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let wanted = words(description);
+    let mut resume = false;
+    for (there, text) in &texts {
+        if *there == file && unstamped(text) == unstamped(memory_file) {
+            resume = true;
+        } else if there.eq_ignore_ascii_case(&file)
+            || said(text).is_some_and(|d| words(&d) == wanted)
+        {
+            return Ok(Standing::Covers(there.clone()));
+        }
+    }
+    Ok(if resume {
+        Standing::Resume
+    } else {
+        Standing::Clear
+    })
+}
+
+/// A memory without its `modified` stamp, which is the time of the try.
+fn unstamped(text: &str) -> String {
+    text.lines()
+        .filter(|l| !l.starts_with("  modified: "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Writes the memory file, then the index with the new line in it. The index is replaced only if
+/// it is still `old`; if it is not, or the replace fails, the file this call made is removed
+/// again. `resumed` is true when the file is already there from an add that was cut short.
+fn write_pair(
+    dir: &Path,
+    file: &str,
+    memory_file: &str,
+    resumed: bool,
+    index_name: &str,
+    old: &str,
+    new: &str,
+) -> anyhow::Result<()> {
+    if !resumed {
+        create_new(
+            dir,
+            Path::new(file),
+            memory_file.as_bytes(),
+            Privacy::Normal,
+        )?;
+    }
+    let added = replace_unchanged(
+        dir,
+        Path::new(index_name),
+        |now| now == Some(old.as_bytes()),
+        new.as_bytes(),
+        Privacy::Normal,
+    );
+    let Err(e) = added else {
+        return Ok(());
+    };
+    let why = format!("{index_name}: changed while it was read; nothing was added");
+    // A file left by an earlier cut short add stays: the next try finishes it.
+    if resumed {
+        return Err(e).context(why);
+    }
+    match remove(&dir.join(file)) {
+        Ok(()) => Err(e).context(why),
+        Err(u) => Err(e).context(format!("{why}; and {file} could not be removed: {u}")),
+    }
 }
 
 /// A memory's `description`, from the front of the file.
@@ -315,4 +370,59 @@ fn said(text: &str) -> Option<String> {
             Ok(unquoted) => unquoted,
             Err(_) => d.trim_matches(['"', '\'']).to_string(),
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A memory folder with an index, and the words of a memory to add to it.
+    fn folder() -> (tempfile::TempDir, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("memory");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("MEMORY.md"), "- [a](a.md): a\n").unwrap();
+        (root, dir)
+    }
+
+    #[test]
+    fn an_index_changed_since_it_was_read_is_left_alone_and_the_new_file_goes() {
+        let (_root, dir) = folder();
+        // A session saved the index after brain read it.
+        fs::write(dir.join("MEMORY.md"), "- [b](b.md): b\n").unwrap();
+        let e = write_pair(
+            &dir,
+            "new.md",
+            "words\n",
+            false,
+            "MEMORY.md",
+            "- [a](a.md): a\n",
+            "- [a](a.md): a\n- [new](new.md): n\n",
+        )
+        .unwrap_err();
+        assert!(format!("{e:#}").contains("nothing was added"), "{e:#}");
+        assert_eq!(
+            fs::read_to_string(dir.join("MEMORY.md")).unwrap(),
+            "- [b](b.md): b\n"
+        );
+        assert!(!dir.join("new.md").exists());
+    }
+
+    #[test]
+    fn a_file_from_a_cut_short_add_stays_when_the_index_changed_again() {
+        let (_root, dir) = folder();
+        fs::write(dir.join("new.md"), "words\n").unwrap();
+        fs::write(dir.join("MEMORY.md"), "- [b](b.md): b\n").unwrap();
+        write_pair(
+            &dir,
+            "new.md",
+            "words\n",
+            true,
+            "MEMORY.md",
+            "- [a](a.md): a\n",
+            "x",
+        )
+        .unwrap_err();
+        assert_eq!(fs::read_to_string(dir.join("new.md")).unwrap(), "words\n");
+    }
 }

@@ -772,3 +772,51 @@ fn the_byte_limit_counts_the_newline_a_last_line_without_one_is_given() {
     let (ok, _, why) = run(&h, &folder, "e", "e", "x", &["--every-session"]);
     assert!(ok, "{why}");
 }
+
+#[test]
+fn an_add_cut_short_between_its_two_writes_is_finished_by_the_next_try() {
+    let h = home();
+    let folder = Folder::routed();
+    let t = ["--topic", "design"];
+    // The state a kill leaves: the memory is written, no index has its line.
+    let (ok, _, why) = run(&h, &folder, "cut", "cut short", "Words.\n", &t);
+    assert!(ok, "{why}");
+    let written = folder.read("cut.md");
+    fs::write(
+        folder.dir().join("_index_feedback_design.md"),
+        "# Rules for UI and mockups\n",
+    )
+    .unwrap();
+    // The try after it, a moment later: finished, not refused as covered.
+    let (ok, said, why) = run(&h, &folder, "cut", "cut short", "Words.\n", &t);
+    assert!(ok, "{why}");
+    assert!(said.contains("_index_feedback_design.md"), "{said}");
+    assert_eq!(
+        folder.read("cut.md").lines().count(),
+        written.lines().count()
+    );
+    let index = folder.read("_index_feedback_design.md");
+    assert_eq!(index.matches("(cut.md)").count(), 1, "{index}");
+    // The line is there now, so a third try is covered.
+    refused(&h, &folder, "cut", "cut short", "Words.\n", &t);
+}
+
+#[test]
+fn a_file_of_the_name_with_other_words_is_not_finished_but_refused() {
+    let h = home();
+    let folder = Folder::routed();
+    fs::write(
+        folder.dir().join("cut.md"),
+        "---\nname: cut\ndescription: \"another\"\nmetadata:\n  type: feedback\n---\n\nOther words.\n",
+    )
+    .unwrap();
+    let why = refused(
+        &h,
+        &folder,
+        "cut",
+        "cut short",
+        "Words.\n",
+        &["--topic", "design"],
+    );
+    assert!(why.contains("cut.md"), "{why}");
+}
