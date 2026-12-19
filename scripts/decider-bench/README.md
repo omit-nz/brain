@@ -28,4 +28,5 @@ Python 3.9 or later, no packages.
   `clients.json` is a made-up directory. Every name, site and line is invented.
 - `blind-keep/`, `blind-injection/`: sets written by an agent shown only the spec sections they test,
   committed before they were scored.
+- `server.test.py`: how the model is run and asked, run by CI.
 - `bench.test.py`: the fixtures and the bench against a fake decider, run by CI.

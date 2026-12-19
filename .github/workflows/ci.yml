@@ -219,6 +219,7 @@ jobs:
       - run: python3 -I scripts/clearing-rollback-check.test.py
       - run: python3 -I scripts/perf-bench.test.py
       - run: python3 -I scripts/decider-bench/bench.test.py
+      - run: python3 -I scripts/decider-bench/server.test.py
       - run: sh scripts/rerun-unacquired.test.sh
 
   gitleaks:

@@ -6,6 +6,7 @@ import math
 import os
 import pathlib
 import platform
+import re
 import secrets
 import socket
 import subprocess
@@ -178,11 +179,13 @@ class Server:
                 },
             )
             return answer["answers"]["q"]["noul"]
-        prompt = self.card["prompt"].replace("{situation}", situation)
+        # Both slots in one pass, so text that spells a slot's name is never filled in turn.
+        slots = {"situation": situation, "question": question}
+        prompt = re.sub(r"\{(situation|question)\}", lambda slot: slots[slot[1]], self.card["prompt"])
         answer = self.request(
             "/completion",
             {
-                "prompt": prompt.replace("{question}", question),
+                "prompt": prompt,
                 "n_predict": 1,
                 "n_probs": 200,
                 "cache_prompt": True,
