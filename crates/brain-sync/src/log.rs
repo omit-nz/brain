@@ -34,6 +34,8 @@ pub struct Local {
 pub struct Applied {
     pub seq: u64,
     pub device: Id,
+    /// The clock of the computer that wrote it, from its payload. It orders nothing.
+    pub at_ms: u64,
     pub change: Change,
     pub body: Option<Vec<u8>>,
 }
@@ -151,7 +153,8 @@ fn store(error: anyhow::Error) -> SyncError {
 }
 
 /// Runs a pass unless the log has stopped, and counts how the relay refused it: the same refusal
-/// five times in a row stops the log, which then sends nothing until it is restarted.
+/// five times in a row stops the log, which then sends nothing until it is restarted. A 429, which
+/// the caller retries, and a 404, which a blob not served yet answers, are not counted.
 fn counted<T>(
     state: &State,
     log: Id,
@@ -163,7 +166,7 @@ fn counted<T>(
     let done = pass();
     match &done {
         Ok(_) => state.clear_refusals(log).map_err(store)?,
-        Err(SyncError::Refused(status)) => {
+        Err(SyncError::Refused(status)) if !matches!(status, 404 | 429) => {
             state.record_refusal(log, *status).map_err(store)?;
         }
         Err(_) => {}

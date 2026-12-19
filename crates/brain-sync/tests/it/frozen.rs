@@ -5,8 +5,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use brain_note::Vault;
+use brain_seal::Change;
 use brain_sync::folder::{
-    Conflict, Excluded, FolderError, apply, excluded, local_changes, safe_path,
+    Conflict, Excluded, FolderError, Here, apply, excluded, local_changes, safe_path,
 };
 use brain_sync::keys::{Access, Keys, Secrets, SystemSecrets};
 use brain_sync::merge::merge;
@@ -19,6 +20,7 @@ use brain_wire::{Id, Refused};
 type Pulling = Result<Pulled, SyncError>;
 type Pushing = Result<Pushed, SyncError>;
 type Applying = Result<Vec<Conflict>, FolderError>;
+type Changed = Result<Vec<Local>, FolderError>;
 
 #[test]
 fn a_log_is_pulled_and_pushed_through_a_transport() {
@@ -45,6 +47,18 @@ fn a_pull_says_how_far_it_read_what_it_skipped_and_whether_it_is_held() {
             held,
         } = pulled;
         (applied, cursor, skipped, held)
+    };
+    // Every field of an applied change is named too.
+    let _ = |applied: Applied| {
+        let Applied {
+            seq,
+            device,
+            at_ms,
+            change,
+            body,
+        } = applied;
+        let _: (u64, Id, u64) = (seq, device, at_ms);
+        let _: (Change, Option<Vec<u8>>) = (change, body);
     };
     let _ = |skipped: Skipped| -> (u64, Option<Id>, SkipReason) {
         let Skipped { seq, file, why } = skipped;
@@ -80,8 +94,14 @@ fn a_ninth_way_for_a_sync_to_fail_does_not_compile_until_it_is_placed() {
 
 #[test]
 fn a_folder_is_read_and_written_by_its_keepers() {
-    let _: fn(&State, &Vault, &Path) -> Result<Vec<Local>, FolderError> = local_changes;
-    let _: fn(&State, &Vault, &Path, Id, &Pulled) -> Applying = apply;
+    let _ = |here: Here| -> (PathBuf, String) {
+        let Here { save, computer } = here;
+        (save, computer)
+    };
+    fn is_value<T: Clone + std::fmt::Debug + Eq>() {}
+    is_value::<Here>();
+    let _: fn(&State, &Vault, &Path, &Here) -> Changed = local_changes;
+    let _: fn(&State, &Vault, &Path, Id, &Pulled, &Here) -> Applying = apply;
     let _: fn(&str) -> Result<PathBuf, Refused> = safe_path;
     let _: fn(&Vault, &Path, &Path, &[u8]) -> Option<Excluded> = excluded;
 }
