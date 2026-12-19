@@ -2,12 +2,13 @@
 //! another that asks, over the world `sync_log` builds.
 
 use std::sync::Mutex;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
 use std::time::Duration;
 
 use brain_seal::codes::{Number, commit as commitment_to};
-use brain_seal::join::{Asked as Request0, Challenge, Reveal, SignedWelcome, Welcome};
+use brain_seal::join::{Asked as JoinAsked, Challenge, Reveal, SignedWelcome, Welcome};
 use brain_seal::{
     Anchor, Canonical, Device, DeviceSeed, JoinSeed, Logged, Op, Payload, Position, Proposable,
     Role, Sealed, Team, TeamOp, WrapCtx, WrapKind, log_keys, open_payload, unwrap, wrap,
@@ -17,8 +18,8 @@ use brain_sync::join::{
 };
 use brain_sync::{Access, Keys, Offline, State, Transport, pull};
 use brain_wire::{
-    AccessState, Entry, JoinDone, JoinOpened, JoinRefuse, JoinRequest, JoinReveal, JoinState,
-    JoinWelcome, Joins, Method, Page, Request, Response, Wire,
+    AccessState, Entry, JoinChallenge, JoinDone, JoinOpened, JoinRefuse, JoinRequest, JoinReveal,
+    JoinState, JoinWelcome, Joins, Method, Page, Request, Response, Wire,
 };
 
 use crate::sync_log::{
@@ -576,8 +577,22 @@ struct Meddled<'a, F> {
 impl<F: Fn(&Request, &mut Vec<u8>) + Send + Sync> Transport for Meddled<'_, F> {
     fn send(&self, req: Request) -> Result<Response, Offline> {
         let mut reply = self.relay.send(req.clone())?;
-        (self.change)(&req, &mut reply.body);
+        if reply.status == 200 {
+            (self.change)(&req, &mut reply.body);
+        }
         Ok(reply)
+    }
+}
+
+/// Ends request 1 when dropped, so that a test that fails on the joiner's side does not leave the
+/// approver waiting for the relay to end it.
+struct Ends<'a>(&'a Relay);
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        let admin = Computer::new(1);
+        let body = JoinRefuse.to_bytes();
+        send(self.0, &admin, ORG, "join/1/refuse", Method::Post, body);
     }
 }
 
@@ -599,6 +614,7 @@ fn a_swapped_reply_key_gives_a_code_mismatch() {
     let relay = &world.relay;
     let (theirs, swapped) = JoinSeed::random().reply_key(ORG.0);
     let asked: Mutex<Option<Vec<u8>>> = Mutex::default();
+    let resealed = AtomicBool::new(false);
     // The approver is shown a key of the relay's own.
     let to_approver = Meddled {
         relay,
@@ -606,6 +622,7 @@ fn a_swapped_reply_key_gives_a_code_mismatch() {
             if req.method == Method::Get && req.path.ends_with("/join") {
                 let mut joins = Joins::from_bytes(body).unwrap();
                 for join in &mut joins.open {
+                    *asked.lock().unwrap() = Some(join.request.reply.clone());
                     join.request.reply = swapped.0.to_vec();
                 }
                 *body = joins.to_bytes();
@@ -628,13 +645,13 @@ fn a_swapped_reply_key_gives_a_code_mismatch() {
                 let real = brain_seal::WrapPublic(Box::new(real.try_into().unwrap()));
                 *sealed = wrap(&real, &ctx, &plain).unwrap();
                 *body = held.to_bytes();
-            } else {
-                *asked.lock().unwrap() = Some(held.request.reply.clone());
+                resealed.store(true, Ordering::Relaxed);
             }
         },
     };
     thread::scope(|scope| {
         scope.spawn(move || {
+            let _ends = Ends(relay);
             let mut joining = Joining::start(&to_joiner, &invite, seed(), "laptop").unwrap();
             let refused = loop {
                 match joining.poll(&to_joiner) {
@@ -646,14 +663,19 @@ fn a_swapped_reply_key_gives_a_code_mismatch() {
             let admin = Computer::new(1);
             let joins: Joins = get(relay, &admin, ORG, "join");
             assert!(joins.open[0].reveal.is_none());
-            let body = JoinRefuse.to_bytes();
-            send(relay, &admin, ORG, "join/1/refuse", Method::Post, body);
         });
         let n = first_open(relay, first);
         let mut approving = Approving::open(&to_approver, &first.access, &first.keys, n).unwrap();
         let waited = approving.challenge(&to_approver, &first.keys);
         assert!(matches!(waited, Err(JoinError::Expired)));
     });
+    assert!(resealed.load(Ordering::Relaxed), "nothing was swapped");
+
+    // A joiner that reveals anyway: it committed to its own reply key, and the approver was shown
+    // another.
+    let world = World::new();
+    let approved = by_hand_joiner(&world, |_| {}, true);
+    assert!(matches!(approved, Err(JoinError::Mismatch)));
 }
 
 #[test]
@@ -666,6 +688,8 @@ fn a_join_finished_too_late_adds_nothing() {
     let relay = &world.relay;
     thread::scope(|scope| {
         scope.spawn(move || {
+            // No proof is sent, so this is also how the request ends.
+            let _ends = Ends(relay);
             let dir = tempfile::tempdir().unwrap();
             let state = State::open(&dir.path().join("sync.db")).unwrap();
             let mut joining = Joining::start(relay, &invite, seed(), "laptop").unwrap();
@@ -686,10 +710,6 @@ fn a_join_finished_too_late_adds_nothing() {
             let finished = joining.finish(&late, &state, &code);
             assert!(matches!(finished, Err(JoinError::Expired)));
             assert_eq!(state.high_water(ORG).unwrap(), None);
-            // No proof was sent, so the request ends without one.
-            let admin = Computer::new(1);
-            let body = JoinRefuse.to_bytes();
-            send(relay, &admin, ORG, "join/1/refuse", Method::Post, body);
         });
         let (approving, code) = answer(&world, &spoken, Whose::Existing(PERSON));
         let approved = approving.approve(relay, &first.state, &first.keys, &code);
@@ -698,14 +718,21 @@ fn a_join_finished_too_late_adds_nothing() {
     assert_eq!(team(&world).computers().len(), 2);
 }
 
-/// Asks to join as a computer whose record `pick` has changed, done by hand because `Joining`
-/// draws its own id and keys, and gives what the approver says to it.
-fn picking(world: &World, pick: impl FnOnce(&mut Device) + Send) -> Result<Approved, JoinError> {
-    let (approve, _finish, spoken) = pair();
+/// Asks to join by hand, because `Joining` draws its own id and keys: `pick` changes the
+/// computer's record, and with `swapped` the approver is shown another reply key than the one
+/// committed to. Gives what the approver says to it.
+fn by_hand_joiner(
+    world: &World,
+    pick: fn(&mut Device),
+    swapped: bool,
+) -> Result<Approved, JoinError> {
+    let (approve, finish, spoken) = pair();
+    let (over, ended) = channel::<()>();
     let relay = &world.relay;
     let first = &world.first;
     thread::scope(|scope| {
         scope.spawn(move || {
+            let _finish = finish;
             let new = Computer::new(7);
             let mut device = new.device();
             device.computer = "desk".into();
@@ -713,9 +740,14 @@ fn picking(world: &World, pick: impl FnOnce(&mut Device) + Send) -> Result<Appro
             let number = Number::random();
             let (secret, reply) = JoinSeed::random().reply_key(ORG.0);
             let commitment = commitment_to(&device, &reply, None, &number);
+            let (secret, shown) = if swapped {
+                JoinSeed::random().reply_key(ORG.0)
+            } else {
+                (secret, reply.clone())
+            };
             let request = JoinRequest {
                 commitment,
-                reply: reply.0.to_vec(),
+                reply: shown.0.to_vec(),
             };
             let body = request.to_bytes();
             let opened = send(relay, &new, ORG, "join", Method::Post, body);
@@ -736,45 +768,160 @@ fn picking(world: &World, pick: impl FnOnce(&mut Device) + Send) -> Result<Appro
                 old_name: None,
                 number,
             };
-            let asked = Request0 {
+            let asked = JoinAsked {
                 org: ORG.0,
                 log: ORG.0,
                 request: n,
                 commitment,
-                reply,
+                reply: shown,
             };
             let opener = new.access.key.verifying_key().to_bytes();
-            let codes = reveal.check(&asked, &opener, &challenge.number).unwrap();
-            approve.send(codes.approve.text().to_owned()).unwrap();
+            // A swapped key has no codes to read out: the commitment does not match it.
+            if let Ok(codes) = reveal.check(&asked, &opener, &challenge.number) {
+                approve.send(codes.approve.text().to_owned()).unwrap();
+            }
             let ctx = sealed_as(WrapKind::Reveal);
             let sealed = wrap(&challenge.reply, &ctx, &reveal.to_bytes()).unwrap();
             let body = JoinReveal { sealed }.to_bytes();
-            send(
-                relay,
-                &new,
-                ORG,
-                &format!("{path}/reveal"),
-                Method::Post,
-                body,
-            );
+            let at = format!("{path}/reveal");
+            send(relay, &new, ORG, &at, Method::Post, body);
+            // A computer that was let in is welcomed: end the request then, so that the test
+            // fails at once instead of waiting for a proof.
+            while ended.try_recv() == Err(TryRecvError::Empty) {
+                let joins: Joins = get(relay, &Computer::new(1), ORG, "join");
+                if joins.open.iter().any(|join| join.welcome.is_some()) {
+                    drop(Ends(relay));
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
         });
-        let (approving, code) = answer(world, &spoken, Whose::Existing(PERSON));
+        let _over = over;
+        let n = first_open(relay, first);
+        let mut approving = Approving::open(relay, &first.access, &first.keys, n).unwrap();
+        approving.whose(Whose::Existing(PERSON));
+        approving.challenge(relay, &first.keys)?;
+        let code = spoken.approve.recv().unwrap();
         approving.approve(relay, &first.state, &first.keys, &code)
     })
 }
 
 #[test]
 fn a_joiner_that_picks_a_listed_id_or_key_is_refused() {
-    let listed_id = |device: &mut Device| device.id = Computer::new(1).id;
-    let listed_key = |device: &mut Device| {
-        device.identity = Computer::new(1).device().identity;
-    };
-    for pick in [listed_id as fn(&mut Device), listed_key] {
+    let picks: [fn(&mut Device); 4] = [
+        |device| device.id = Computer::new(1).id,
+        |device| device.identity = Computer::new(1).device().identity,
+        |device| device.wrap = Computer::new(1).device().wrap,
+        // The recovery kit's id.
+        |device| device.id = Computer::new(3).id,
+    ];
+    for pick in picks {
         let world = World::new();
         world.first.sync(&world.relay).unwrap();
         let before = team(&world).computers().len();
-        let approved = picking(&world, pick);
-        assert!(matches!(approved, Err(JoinError::Refused(_))));
+        let approved = by_hand_joiner(&world, pick, false);
+        assert!(
+            matches!(approved, Err(JoinError::Refused("the relay refused"))),
+            "{:?}",
+            approved.map(|_| ())
+        );
         assert_eq!(team(&world).computers().len(), before);
     }
+
+    // A listed access key cannot even ask: the relay refuses the request it signs.
+    let world = World::new();
+    world.first.sync(&world.relay).unwrap();
+    let (_, reply) = JoinSeed::random().reply_key(ORG.0);
+    let request = JoinRequest {
+        commitment: [0; 32],
+        reply: reply.0.to_vec(),
+    };
+    let body = request.to_bytes();
+    let asked = send(&world.relay, &world.first, ORG, "join", Method::Post, body);
+    assert_ne!(asked.status, 200);
+}
+
+/// A wrap is its suite byte, X-Wing's encapsulated key, then the text and its tag.
+const WRAPPED: usize = 1 + 1120 + 16;
+
+#[test]
+fn every_join_message_is_sealed_with_x_wing() {
+    let world = World::new();
+    let first = &world.first;
+    first.sync(&world.relay).unwrap();
+    let invite = invite(&world);
+    let (approve, finish, spoken) = pair();
+    let relay = &world.relay;
+    let posted: Mutex<Vec<(String, Vec<u8>)>> = Mutex::default();
+    let kept = |req: &Request, _: &mut Vec<u8>| {
+        if req.method == Method::Post {
+            let mut posted = posted.lock().unwrap();
+            posted.push((req.path.clone(), req.body.clone()));
+        }
+    };
+    let seen = Meddled {
+        relay,
+        change: kept,
+    };
+    thread::scope(|scope| {
+        let seen = &seen;
+        scope.spawn(move || {
+            let dir = tempfile::tempdir().unwrap();
+            let state = State::open(&dir.path().join("sync.db")).unwrap();
+            let mut joining = Joining::start(seen, &invite, seed(), "laptop").unwrap();
+            approve.send(challenged(&mut joining, seen)).unwrap();
+            let code = finish.recv().unwrap();
+            welcomed(&mut joining, seen);
+            joining.finish(seen, &state, &code).unwrap();
+        });
+        let n = first_open(relay, first);
+        let mut approving = Approving::open(seen, &first.access, &first.keys, n).unwrap();
+        approving.whose(Whose::Existing(PERSON));
+        let code = approving.challenge(seen, &first.keys).unwrap();
+        spoken.finish.send(code.text().to_owned()).unwrap();
+        let code = spoken.approve.recv().unwrap();
+        approving
+            .approve(seen, &first.state, &first.keys, &code)
+            .unwrap();
+    });
+    let sealed = |step: &str| {
+        let posted = posted.lock().unwrap();
+        let (_, body) = posted
+            .iter()
+            .find(|(path, _)| path.ends_with(step))
+            .unwrap();
+        body.clone()
+    };
+    let challenge = JoinChallenge::from_bytes(&sealed("/challenge"))
+        .unwrap()
+        .sealed;
+    let reveal = JoinReveal::from_bytes(&sealed("/reveal")).unwrap().sealed;
+    let welcome = JoinWelcome::from_bytes(&sealed("/welcome")).unwrap().sealed;
+
+    // The joiner holds the key its welcome is sealed to.
+    let (secret, _) = seed().wrap_key(ORG.0);
+    let plain = unwrap(&secret, &sealed_as(WrapKind::Welcome), &welcome).unwrap();
+    assert_eq!(welcome.len(), WRAPPED + plain.len());
+
+    // The other two are sealed to keys made for this request, so they are held to the length of
+    // a message of the same shape.
+    let (_, reply) = JoinSeed::random().reply_key(ORG.0);
+    let asked = JoinAsked {
+        org: ORG.0,
+        log: ORG.0,
+        request: 1,
+        commitment: [0; 32],
+        reply: reply.clone(),
+    };
+    let inviter = first.keys.seed.identity(ORG.0);
+    let shape = Challenge::sign(&asked, reply, Number::random(), &inviter);
+    assert_eq!(challenge.len(), WRAPPED + shape.to_bytes().len());
+    let mut device = Computer::new(SEED[0]).device();
+    device.computer = "laptop".into();
+    let shape = Reveal {
+        device,
+        old_name: None,
+        number: Number::random(),
+    };
+    assert_eq!(reveal.len(), WRAPPED + shape.to_bytes().len());
 }
