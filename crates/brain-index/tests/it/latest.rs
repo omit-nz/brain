@@ -2,6 +2,7 @@
 //! another one corrects or supersedes. Ranking needs the cross-encoder, so ONNX Runtime.
 
 use brain_index::{Found, Hit, Query, Scope, is_gap};
+use brain_platform::clock::SystemClock;
 use jiff::civil::{Date, date};
 
 use super::Fixture;
@@ -177,11 +178,12 @@ fn an_undated_note_shows_first_seen_and_is_never_latest() {
         "notes/watering.md",
         "watering decision: water the tomatoes at dusk, every day.\n",
     );
+    let (_, day) = f.pass_on(&mut f.index(), &SystemClock);
     let latest = ask(&f, "latest decision on watering");
     assert_eq!(paths(&latest), ["watering.md", "notes/watering.md"]);
     let undated = hit(&latest, "notes/watering.md");
     assert_eq!(undated.said, None);
-    assert_eq!(undated.first_seen, super::today());
+    assert_eq!(undated.first_seen, day);
 }
 
 #[test]
@@ -191,11 +193,12 @@ fn a_restored_folder_does_not_read_as_news() {
     f.put("a.md", text);
     words(&f, "quince");
     f.put("restored/a.md", text);
+    let (_, day) = f.pass_on(&mut f.index(), &SystemClock);
     let found = words(&f, "quince");
     let copy = hit(&found, "restored/a.md");
     assert_eq!(copy.said, Some(date(2026, 3, 2)));
     assert_eq!(copy.changed, None);
-    assert_eq!(copy.first_seen, super::today());
+    assert_eq!(copy.first_seen, day);
 }
 
 #[test]
@@ -204,7 +207,8 @@ fn changed_is_the_day_brain_saw_the_words_change() {
     f.put("a.md", "quince cuttings go in the shade house\n");
     words(&f, "quince");
     f.put("a.md", "quince cuttings go in the glasshouse\n");
-    assert_eq!(words(&f, "quince").hits[0].changed, Some(super::today()));
+    let (_, day) = f.pass_on(&mut f.index(), &SystemClock);
+    assert_eq!(words(&f, "quince").hits[0].changed, Some(day));
 }
 
 const OLD_ID: &str = "0195f2e0-0000-7000-8000-0000000000d1";
