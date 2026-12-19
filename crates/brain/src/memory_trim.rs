@@ -31,7 +31,6 @@ use crate::sessions::left_out;
 const STATE: &str = "memory-trim.json";
 /// Held by whoever reads the answer and acts on it.
 const LOCK: &str = "memory-trim.lock";
-
 /// The folder of copies, in the data folder.
 const COPIES: &str = "memory-trim";
 /// How many copies of one file are kept: the first, and the newest after it.

@@ -791,10 +791,7 @@ fn an_add_cut_short_between_its_two_writes_is_finished_by_the_next_try() {
     let (ok, said, why) = run(&h, &folder, "cut", "cut short", "Words.\n", &t);
     assert!(ok, "{why}");
     assert!(said.contains("_index_feedback_design.md"), "{said}");
-    assert_eq!(
-        folder.read("cut.md").lines().count(),
-        written.lines().count()
-    );
+    assert_eq!(folder.read("cut.md"), written);
     let index = folder.read("_index_feedback_design.md");
     assert_eq!(index.matches("(cut.md)").count(), 1, "{index}");
     // The line is there now, so a third try is covered.
@@ -819,4 +816,56 @@ fn a_file_of_the_name_with_other_words_is_not_finished_but_refused() {
         &["--topic", "design"],
     );
     assert!(why.contains("cut.md"), "{why}");
+}
+
+#[test]
+fn a_memory_whose_line_the_trim_moved_away_is_covered_not_finished() {
+    let h = home();
+    let folder = Folder::routed();
+    let t = ["--topic", "design"];
+    let (ok, _, why) = run(&h, &folder, "moved", "moved away", "Words.\n", &t);
+    assert!(ok, "{why}");
+    // The trim took the line out of the index and into a file of its own.
+    fs::write(
+        folder.dir().join("_index_feedback_design.md"),
+        "# Rules for UI and mockups\n",
+    )
+    .unwrap();
+    fs::write(
+        folder.dir().join("_brain_feedback.md"),
+        "- [A title](moved.md): moved away (2026-01-01)\n",
+    )
+    .unwrap();
+    let why = refused(&h, &folder, "moved", "moved away", "Words.\n", &t);
+    assert!(why.contains("_brain_feedback.md"), "{why}");
+}
+
+#[test]
+fn the_same_name_and_description_with_other_words_is_covered_not_finished() {
+    let h = home();
+    let folder = Folder::routed();
+    let t = ["--topic", "design"];
+    let (ok, _, why) = run(
+        &h,
+        &folder,
+        "same",
+        "same description",
+        "First words.\n",
+        &t,
+    );
+    assert!(ok, "{why}");
+    fs::write(
+        folder.dir().join("_index_feedback_design.md"),
+        "# Rules for UI and mockups\n",
+    )
+    .unwrap();
+    let why = refused(
+        &h,
+        &folder,
+        "same",
+        "same description",
+        "Other words.\n",
+        &t,
+    );
+    assert!(why.contains("same.md"), "{why}");
 }

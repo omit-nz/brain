@@ -168,7 +168,7 @@ fn route(
         indexes.push((stem.to_lowercase(), path));
     }
     indexes.sort();
-    // Only the indexes of this type are read: one that cannot be read stops an add for its type.
+    // Only the indexes of this type are read here for their first line; `covered` reads them all.
     let mut of_kind = Vec::new();
     for (stem, path) in &indexes {
         if stem == kind || stem.starts_with(&format!("{kind}_")) {
@@ -266,7 +266,8 @@ fn covered(
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let is_index = path == index || there == EVERY_SESSION || there.starts_with("_index_");
+        // The `_` files are the indexes and what the trim moved lines into: a line may be in any.
+        let is_index = path == index || there == EVERY_SESSION || there.starts_with('_');
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(e) if is_index => {
@@ -347,7 +348,7 @@ fn write_pair(
     let Err(e) = added else {
         return Ok(());
     };
-    let why = format!("{index_name}: changed while it was read; nothing was added");
+    let why = format!("{index_name}: not replaced, so nothing was added");
     // A file left by an earlier cut short add stays: the next try finishes it.
     if resumed {
         return Err(e).context(why);
