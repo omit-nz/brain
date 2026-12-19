@@ -1386,7 +1386,7 @@ fn a_pull_fetches_its_blobs_side_by_side() {
             file[..2].copy_from_slice(&n.to_be_bytes());
             Local {
                 file: Id(file),
-                ..put(0, &format!("{n}.md"), &format!("note {n}"))
+                ..put(0, &format!("{n}.md"), &format!("note {n} ").repeat(600))
             }
         })
         .collect();
@@ -1397,4 +1397,6 @@ fn a_pull_fetches_its_blobs_side_by_side() {
 
     assert_eq!(bodies(&pulled).len(), 1001);
     assert_eq!(w.relay.fetching.0.lock().unwrap().1, 3);
+    // Too large for one reply each, so what the relay left out was asked for again.
+    assert!(w.relay.wanted.lock().unwrap().len() > 1001);
 }
