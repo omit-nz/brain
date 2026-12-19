@@ -333,6 +333,12 @@ impl<'a> Replay<'a> {
         }
     }
 
+    /// The key of the latest epoch this computer holds, the last one it can seal for.
+    pub fn last_key(&self) -> Option<(u32, EpochKey)> {
+        let (epoch, key) = self.keys.iter().max_by_key(|(epoch, _)| *epoch)?;
+        Some((*epoch, EpochKey::from_bytes(&key.to_bytes())))
+    }
+
     /// Keeps the key of an epoch this computer just began.
     pub fn began(&mut self, epoch: u32, key: EpochKey) {
         self.keys.push((epoch, key));
