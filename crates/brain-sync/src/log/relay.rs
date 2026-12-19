@@ -8,7 +8,7 @@ use super::SyncError;
 use crate::keys::Access;
 use crate::transport::Transport;
 
-pub(super) struct Relay<'a> {
+pub(crate) struct Relay<'a> {
     pub transport: &'a dyn Transport,
     pub access: &'a Access,
     pub org: Id,
