@@ -69,7 +69,7 @@ pub struct RecoveryCode {
 
 impl RecoveryCode {
     /// The kit in groups of four, which a person writes down and types back.
-    pub fn to_text(&self) -> String {
+    pub fn to_text(&self) -> Zeroizing<String> {
         let mut w = Writer::default();
         w.u8(KIT_VERSION)
             .raw(&*self.seed.to_bytes())
@@ -81,7 +81,7 @@ impl RecoveryCode {
         let check = digest(KIT, &bytes);
         bytes.extend_from_slice(&check[..CHECK]);
         let plain = Zeroizing::new(BASE32_NOPAD.encode(&bytes));
-        grouped(&plain)
+        Zeroizing::new(grouped(&plain))
     }
 
     /// The kit from what was typed, ignoring case, spaces and dashes, or why it is not one.

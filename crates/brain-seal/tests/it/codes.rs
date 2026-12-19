@@ -176,7 +176,7 @@ fn same(a: &RecoveryCode, b: &RecoveryCode) -> bool {
 
 #[test]
 fn a_kit_is_the_text_design_writes_and_reads_back() {
-    assert_eq!(kit().to_text(), text("kit"));
+    assert_eq!(*kit().to_text(), text("kit"));
     assert!(same(&RecoveryCode::parse(&text("kit")).unwrap(), &kit()));
 }
 

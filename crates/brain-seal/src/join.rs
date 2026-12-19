@@ -227,35 +227,37 @@ impl Canonical for SignedWelcome {
 }
 
 /// What a `done` signs.
-fn done_message(org: Id, request: u64, number: &Number, finish: &JoinCode) -> Vec<u8> {
+fn done_message(org: Id, log: Id, request: u64, number: &Number, finish: &JoinCode) -> Vec<u8> {
     let mut w = Writer::default();
-    w.raw(&org).u64(request);
+    w.raw(&org).raw(&log).u64(request);
     number.write(&mut w);
     w.bytes(finish.normalised().as_bytes());
     w.into_bytes()
 }
 
-/// The joiner's proof that it typed the finish code, over the organisation, the request number,
-/// the approver's number and the finish code.
+/// The joiner's proof that it typed the finish code, over the organisation, the log the request is
+/// on, the request number, the approver's number and the finish code.
 pub fn done_proof(
     key: &IdentityKey,
     org: Id,
+    log: Id,
     request: u64,
     number: &Number,
     finish: &JoinCode,
 ) -> IdentitySignature {
-    key.sign(DONE, &done_message(org, request, number, finish))
+    key.sign(DONE, &done_message(org, log, request, number, finish))
 }
 
 /// Holds only if `joiner` made `proof` for this request and this finish code.
 pub fn verify_done(
     joiner: &IdentityPublic,
     org: Id,
+    log: Id,
     request: u64,
     number: &Number,
     finish: &JoinCode,
     proof: &IdentitySignature,
 ) -> Result<()> {
-    let message = done_message(org, request, number, finish);
+    let message = done_message(org, log, request, number, finish);
     verify_identity(joiner, DONE, &message, proof)
 }

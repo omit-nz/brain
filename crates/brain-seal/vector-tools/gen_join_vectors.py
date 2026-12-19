@@ -113,7 +113,7 @@ if __name__ == "__main__":
     print(f"join.approver_reply.sha256 = {hashlib.sha256(approver_reply()).hexdigest()}")
 
     with tempfile.TemporaryDirectory() as work:
-        done = ORG + struct.pack(">Q", REQUEST) + approver_number() + string(code(b"brain join finish v1"))
+        done = ORG + LOG + struct.pack(">Q", REQUEST) + approver_number() + string(code(b"brain join finish v1"))
         proof = sign_identity(work, b"brain done v1", done)
         inviter = public_keys(work)
         print(f"done = {done.hex()}")

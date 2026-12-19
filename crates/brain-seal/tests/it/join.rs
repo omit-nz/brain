@@ -279,6 +279,7 @@ fn a_done_made_elsewhere_verifies() {
         verify_done(
             &key().public(),
             ORG,
+            LOG,
             4,
             &approver(),
             &finish_code(),
@@ -294,7 +295,7 @@ fn a_done_made_elsewhere_verifies() {
 
 #[test]
 fn a_done_made_here_signs_what_the_other_program_signed() {
-    let proof = done_proof(&key(), ORG, 4, &approver(), &finish_code());
+    let proof = done_proof(&key(), ORG, LOG, 4, &approver(), &finish_code());
     assert_eq!(proof.ed25519, done_elsewhere().ed25519);
 }
 
@@ -311,10 +312,27 @@ fn a_done_holds_only_for_every_part_it_signed() {
     )
     .approve;
     for wrong in [
-        verify_done(&public, [0x23; 16], 4, &approver(), &finish_code(), &proof),
-        verify_done(&public, ORG, 5, &approver(), &finish_code(), &proof),
-        verify_done(&public, ORG, 4, &joiner_number(), &finish_code(), &proof),
-        verify_done(&public, ORG, 4, &approver(), &approve, &proof),
+        verify_done(&public, ORG, ORG, 4, &approver(), &finish_code(), &proof),
+        verify_done(
+            &public,
+            [0x23; 16],
+            LOG,
+            4,
+            &approver(),
+            &finish_code(),
+            &proof,
+        ),
+        verify_done(&public, ORG, LOG, 5, &approver(), &finish_code(), &proof),
+        verify_done(
+            &public,
+            ORG,
+            LOG,
+            4,
+            &joiner_number(),
+            &finish_code(),
+            &proof,
+        ),
+        verify_done(&public, ORG, LOG, 4, &approver(), &approve, &proof),
     ] {
         assert_eq!(wrong, Err(Error::Signature));
     }
