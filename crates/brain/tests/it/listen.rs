@@ -945,11 +945,17 @@ fn descriptors_of_a_listener_of(count: usize) -> usize {
         hold(&h, r, "lane", "s1");
         post_in(&h, r, "manager", "one");
     }
-    let l = Listener::start(&h, Some("s1"), &[]);
+    // No timed re-read: each one drops the watch and opens another, and on macOS the watch's own
+    // descriptors come and go with it.
+    let l = Listener::start(&h, Some("s1"), &[("BRAIN_TEST_REREAD_MS", "600000")]);
     // Each room's first read is done, and its descriptors closed, once its line is.
     for _ in 0..count {
         assert!(l.next(BOUND).is_some());
     }
+    // A post heard now came through the watch that is in place, after any watch opened again for
+    // what was made before the listener started.
+    post_in(&h, &rooms[0], "manager", "two");
+    assert!(l.next(BOUND).is_some());
     open_descriptors(l.child.id())
 }
 
