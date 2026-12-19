@@ -23,6 +23,7 @@ pub const STOP_AFTER: u32 = 5;
 const MARK_WAIT: Duration = Duration::from_millis(50);
 
 const OFF: &str = "off";
+const RESETS: &str = "resets";
 
 mod files;
 mod wipe;
@@ -242,6 +243,27 @@ impl State {
             params![OFF, off],
         )?;
         Ok(())
+    }
+
+    /// Counts a folder set aside, so that a running sync sees it and starts over.
+    pub fn count_reset(&self) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings(key, value) VALUES (?1, 1)
+             ON CONFLICT(key) DO UPDATE SET value = value + 1",
+            params![RESETS],
+        )?;
+        Ok(())
+    }
+
+    /// How many folders have been set aside.
+    pub fn resets(&self) -> Result<i64> {
+        let value: Option<i64> = self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [RESETS], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(value.unwrap_or(0))
     }
 
     pub fn is_off(&self) -> Result<bool> {

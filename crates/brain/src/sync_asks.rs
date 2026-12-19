@@ -442,14 +442,17 @@ fn invite(net: &Net) -> Result<String> {
     };
     let text = Zeroizing::new(encode_invite(&invite));
     invite.ticket.zeroize();
-    dialog::typed(&Ask::Copy {
+    let shown = dialog::typed(&Ask::Copy {
         title: "Your invite",
         text: "Copy this invite and send it to the person joining. Then ask brain to approve \
                their computer.",
         value: &text,
         done: "Done",
     })?;
-    Ok("an invite was shown".into())
+    Ok(match shown {
+        Some(_) => "an invite was shown".into(),
+        None => "not now: the invite was closed".into(),
+    })
 }
 
 /// An invite as one string a person pastes: `brain1-`, then the relay address, the organisation,
@@ -638,7 +641,7 @@ fn approve(dirs: &Dirs, net: &Net) -> Result<String> {
         finish.text()
     );
     let Some(code) = typed("Approve a computer", &asked)? else {
-        // Told at once, so that the joiner does not wait at its code window for nothing.
+        // Ended, so that a joiner waiting for the welcome, or continuing later, hears at once.
         approving.decline(transport.as_ref())?;
         return Ok("not now: nothing was added".into());
     };
@@ -772,6 +775,8 @@ fn reset(dirs: &Dirs, folder: &str) -> Result<String> {
     // Forgotten before the files move: with nothing held of them, none reads as deleted.
     state.forget_log(log)?;
     state.restart(log)?;
+    // Counted before the move, so that a move that fails is filled again too.
+    state.count_reset()?;
     rename_within(
         parent,
         Path::new(held.file_name().context("a synced folder has a name")?),
