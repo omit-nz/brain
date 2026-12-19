@@ -748,7 +748,7 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
   - A folder log stopped by five refusals is started again by `reset`; `off` is undone by `on`, an action of `team_sync`.
   - `post_write` waits at most 50 ms for `sync.db` and otherwise drops its mark, which then reads `Unrecorded`.
   - Every sync thread waits through `Waiter`, and a source rule refuses a direct sleep or timed receive in the sync modules.
-  - The WebSocket client uses the same TLS settings as the other requests (`crates/brain/src/tls.rs`).
+  - The WebSocket client uses the TLS settings the other requests use (the system's trust, the post-quantum hybrid offered first), built in `sync_http.rs`. Neither the requests nor the socket goes through a proxy, and `docs/limits.md` says so.
   - A granted folder waits until `accept`: a window names the folder and the local path, by default a new empty folder. The name from a teammate must be one safe component and not a private, memory or archive folder.
   - `ticket` stores a new ticket over an expired one. `reset` is the way out of `Forked`: a window shows both heads and, on yes, sets the folder aside and pulls it afresh.
   - `mcp.rs` tests: `the_server_lists_the_twenty_one_tools`, `no_instruction_says_a_team_can_read_notes` and `no_help_or_tool_speaks_of_a_team` keep guarding the default build and are compiled out under the feature. Task 20 rewrites them.
