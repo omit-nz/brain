@@ -1,8 +1,9 @@
 //! The commitment, the two codes, the names and the recovery kit's text.
 
 use brain_seal::codes::{
-    JoinCode, Number, RecoveryCode, check_name, commit, computer_name, join_codes,
+    JoinCode, JoinCodes, Number, RecoveryCode, check_name, commit, computer_name,
 };
+use brain_seal::join::{Asked, Reveal};
 use brain_seal::{Device, DeviceSeed, Error, JoinSeed, WrapPublic};
 
 use sha2::{Digest, Sha256};
@@ -29,6 +30,29 @@ fn approver() -> Number {
     Number::for_request(&JoinSeed::from_bytes(&[0xa1; 32]), ORG, LOG, 4)
 }
 
+/// The codes as the joiner comes by them: its own reveal checked against its own request.
+pub fn codes_of(
+    org: [u8; 16],
+    device: &Device,
+    reply: &WrapPublic,
+    new: &Number,
+    approver: &Number,
+) -> JoinCodes {
+    let reveal = Reveal {
+        device: device.clone(),
+        old_name: None,
+        number: new.clone(),
+    };
+    let asked = Asked {
+        org,
+        log: LOG,
+        request: 4,
+        commitment: commit(device, reply, None, new),
+        reply: reply.clone(),
+    };
+    reveal.check(&asked, &device.access, approver).unwrap()
+}
+
 fn text(name: &str) -> String {
     String::from_utf8(vector(name)).unwrap()
 }
@@ -39,7 +63,7 @@ fn grouped(code: &str) -> String {
 
 #[test]
 fn the_approvers_number_comes_from_its_seed() {
-    assert_eq!(approver().to_bytes(), array("join.approver_number"));
+    assert_eq!(*approver().to_bytes(), array::<32>("join.approver_number"));
     let seed = JoinSeed::from_bytes(&[0xa1; 32]);
     assert_ne!(Number::for_request(&seed, ORG, LOG, 5), approver());
     assert_ne!(Number::for_request(&seed, ORG, ORG, 4), approver());
@@ -94,7 +118,7 @@ fn a_commitment_covers_every_part() {
 
 #[test]
 fn the_two_codes_are_the_ones_design_writes() {
-    let codes = join_codes(ORG, &joiner(), &reply(0x93), &number(0x91), &approver());
+    let codes = codes_of(ORG, &joiner(), &reply(0x93), &number(0x91), &approver());
     assert_eq!(codes.approve.text(), grouped(&text("join.approve_code")));
     assert_eq!(codes.finish.text(), grouped(&text("join.finish_code")));
 }
@@ -103,7 +127,7 @@ fn the_two_codes_are_the_ones_design_writes() {
 fn the_codes_change_with_every_part() {
     let of = |org, device: &Device, key: u8, new: u8, seed: u8| {
         let approver = Number::from_bytes(&[seed; 32]).unwrap();
-        let codes = join_codes(org, device, &reply(key), &number(new), &approver);
+        let codes = codes_of(org, device, &reply(key), &number(new), &approver);
         (
             codes.approve.text().to_owned(),
             codes.finish.text().to_owned(),
@@ -134,9 +158,21 @@ fn a_digit_typed_for_a_letter_reads_as_the_letter() {
 }
 
 #[test]
+fn a_typed_code_takes_a_digit_for_its_letter() {
+    let approver = approver();
+    let (shown, code) = (0..=255u8)
+        .map(|n| codes_of(ORG, &joiner(), &reply(0x93), &number(n), &approver).approve)
+        .map(|code| (code.text().to_owned(), code))
+        .find(|(shown, _)| shown.contains(['O', 'I', 'B']))
+        .unwrap();
+    let typed = shown.replace('O', "0").replace('I', "1").replace('B', "8");
+    assert_ne!(typed, shown);
+    assert!(code.matches(&typed));
+}
+
+#[test]
 fn a_typed_code_matches_however_it_is_spaced_or_cased() {
-    let code: JoinCode =
-        join_codes(ORG, &joiner(), &reply(0x93), &number(0x91), &approver()).approve;
+    let code: JoinCode = codes_of(ORG, &joiner(), &reply(0x93), &number(0x91), &approver()).approve;
     let shown = code.text().to_owned();
     let plain = shown.replace('-', "");
     assert_eq!(plain.len(), 8);
@@ -145,6 +181,8 @@ fn a_typed_code_matches_however_it_is_spaced_or_cased() {
         plain.clone(),
         plain.to_lowercase(),
         format!("  {} {}\n", &plain[..4], &plain[4..]),
+        format!("{}\u{2013}{}", &plain[..4], &plain[4..]),
+        format!("{}\u{2212}{}", &plain[..4], &plain[4..]),
     ] {
         assert!(code.matches(&typed));
     }
@@ -210,6 +248,33 @@ fn a_kit_with_a_mistake_is_refused() {
     }
 }
 
+#[test]
+fn a_kit_with_bits_or_bytes_left_over_is_refused() {
+    // A kit whose last character has bits past the last byte, which must be zero.
+    let plain = (1..=5)
+        .map(|n| {
+            let mut kit = kit();
+            kit.relay = "x".repeat(n);
+            kit.to_text().replace('-', "")
+        })
+        .find(|plain| plain.len() % 8 != 0)
+        .unwrap();
+    assert!(RecoveryCode::parse(&plain).is_ok());
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let (head, last) = plain.split_at(plain.len() - 1);
+    let at = alphabet.find(last).unwrap();
+    let flipped = format!("{head}{}", &alphabet[at ^ 1..][..1]);
+    assert_eq!(RecoveryCode::parse(&flipped).err(), Some(Error::Malformed));
+    let bytes = data_encoding::BASE32_NOPAD
+        .decode(text("kit").replace('-', "").as_bytes())
+        .unwrap();
+    let longer = [&bytes[..bytes.len() - 4], &[0]].concat();
+    assert_eq!(
+        RecoveryCode::parse(&texted(&longer)).err(),
+        Some(Error::Malformed)
+    );
+}
+
 /// The kit's text for `body`, with the check `DESIGN.md` writes.
 fn texted(body: &[u8]) -> String {
     let framed = [&[12][..], b"brain kit v1", body].concat();
@@ -264,6 +329,8 @@ fn a_persons_name_is_one_clean_line() {
         "Zoë",
         "می\u{200c}شود",
         "क\u{94d}\u{200d}ष",
+        "\u{d1c}\u{d4b}\u{d23}\u{d4d}\u{200d}",
+        "\u{d1c}\u{d4b}\u{d23}\u{d4d}\u{200d} Lane",
         "R2-D2",
         &"a".repeat(60),
     ] {
@@ -291,6 +358,23 @@ fn a_persons_name_is_one_clean_line() {
         "\u{ffa0}",
         "\u{2800}",
         "A\u{200d}da",
+        "A \u{200d} B",
+        "Zo\u{eb}\u{200d} Lane",
+        "\u{634}\u{200d}a",
+        "a\u{200d}\u{634}",
+        "\u{634}\u{200d}7",
+        "\u{634}\u{200d}.\u{634}",
+        "\u{634}\u{200c}\u{200c}\u{634}",
+        "\u{d23}\u{200d}",
+        "\u{d23}\u{d4d}\u{200d}\u{200d}",
+        "\u{d23}\u{d4d}\u{200d}a",
+        "Ada\u{17b4}",
+        "Ada\u{2065}",
+        "Ada\u{fff0}",
+        "Ada\u{e0080}",
+        "Ada\u{e0fff}",
+        "Ada\u{16fe4}",
+        "Ada\u{1d159}",
         "می\u{200c}",
         "\u{200c}می",
         "A\u{34f}da",

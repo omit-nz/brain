@@ -9,6 +9,11 @@ use crate::{Error, IdentityPublic, IdentitySignature, Result, WrapPublic};
 pub struct Writer(Vec<u8>);
 
 impl Writer {
+    /// Room for `bytes`, so that writing that many never moves a secret.
+    pub(crate) fn with_capacity(bytes: usize) -> Writer {
+        Writer(Vec::with_capacity(bytes))
+    }
+
     pub fn raw(&mut self, bytes: &[u8]) -> &mut Self {
         self.0.extend_from_slice(bytes);
         self

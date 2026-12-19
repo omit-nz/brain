@@ -431,18 +431,18 @@ finish      = SHA-256(framed("brain join finish v1", code body)), first 5 bytes
 ```
 
 The approver gets the codes of a request only from a reveal whose commitment is the request's and
-whose `Device.access` is the opener's key (`Reveal::check`). It lists the committed `Device` as it
+whose `Device.access` is the opener's key (`Reveal::check`). The joiner gets its own the same way,
+from its own reveal and request and the challenge's number. It lists the committed `Device` as it
 is: the name is inside both codes, so a computer name already in the team is not changed by the
 approver.
 
 A code is its 5 bytes in base32 (RFC 4648, upper case, no padding): 8 characters, shown as two
 groups of four with a dash between. Its one normalised spelling is the 8 characters. What a person
 types matches with whitespace and dashes removed, lower case read as upper case, and 0, 1 and 8
-read as O, I and B, since none of the three is in the alphabet. The approve code is
-shown by the joiner and typed on the approver; the finish code goes the other way.
-
-The approver checks the reveal's commitment and that the reveal's `Device.access` is the key that
-opened the request. A wrong approve code ends the request.
+read as O, I and B, since none of the three is in the alphabet. L is in it, so it is never read as
+I. A dash is U+002D, U+2010 to U+2015 or U+2212, since an editor rewrites one as another. The
+approve code is shown by the joiner and typed on the approver; the finish code goes the other way.
+A wrong approve code ends the request.
 
 The approver keeps one secret for a request, a fresh 32 byte *join seed*, which is no computer's
 device seed and shares no label with one. Both of its keys are HKDF-SHA256 with the join seed as
@@ -479,8 +479,10 @@ A reveal comes from whoever holds a ticket, so reading one refuses a `Device.com
 as the team spells a computer name (lower case letters, digits and single dashes inside, at most
 30) and an old name that is not a person's name: 1 to 60 characters, with a letter or number, no
 space at either end, no control or format character but the two joiners, no line end, variation
-selector, combining grapheme joiner, Hangul filler or blank braille pattern, and no joiner at an
-end or beside an ASCII letter or digit.
+selector, combining grapheme joiner, Hangul or Khitan filler, Khmer inherent vowel, code point reserved
+as ignorable, blank braille pattern or null notehead, and no joiner at an end or beside an ASCII
+character, a space or another joiner, except that one after the Malayalam virama (U+0D4D) may end
+a word. A joiner between two other letters and a long run of combining marks are not refused.
 
 ### The proof of `done`
 
@@ -501,7 +503,8 @@ kit bytes = kit body | first 4 bytes of SHA-256(framed("brain kit v1", kit body)
 ```
 
 The text is the kit in base32 (RFC 4648, upper case, no padding) in groups of four with dashes
-between, the last group possibly shorter. Reading it removes whitespace and dashes, reads
+between, the last group possibly shorter. Reading it removes whitespace and dashes (as for a
+code), reads
 lower case as upper case and 0, 1 and 8 as O, I and B, and refuses any other character, nonzero trailing bits, another version,
 a check that does not hold, an empty relay address and any byte left over. The check finds a typing
 mistake; it is no defence against a kit someone else made.

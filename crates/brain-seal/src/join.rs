@@ -1,6 +1,8 @@
 //! The messages of joining that brain-seal signs and seals: the challenge an inviter signs, the
-//! reveal a joiner seals to the approver's ephemeral key, the welcome the inviter signs and seals
-//! to the joiner, and the proof of a good `done`. The relay sees none of their contents.
+//! reveal a joiner seals to the approver's ephemeral key, the welcome the inviter signs, which is
+//! sealed to the joiner, and the proof of a good `done`. The relay sees none of their contents.
+
+use zeroize::Zeroizing;
 
 use crate::codec::{Canonical, Reader, Writer};
 use crate::codes::{JoinCode, JoinCodes, Number, check_name, commit, computer_name, join_codes};
@@ -42,14 +44,14 @@ pub struct Challenge {
     pub signature: IdentitySignature,
 }
 
-/// The bytes the inviter signs.
+/// The bytes the inviter signs, which hold the approver's number.
 fn challenged(
     asked: &Asked,
     inviter: &IdentityPublic,
     reply: &WrapPublic,
     number: &Number,
-) -> Vec<u8> {
-    let mut w = Writer::default();
+) -> Zeroizing<Vec<u8>> {
+    let mut w = Writer::with_capacity(8192);
     w.raw(&asked.org)
         .raw(&asked.log)
         .u64(asked.request)
@@ -58,7 +60,7 @@ fn challenged(
     inviter.write(&mut w);
     reply.write(&mut w);
     number.write(&mut w);
-    w.into_bytes()
+    Zeroizing::new(w.into_bytes())
 }
 
 impl Challenge {
@@ -116,7 +118,7 @@ impl Reveal {
     /// The codes of the request this reveal answers, once it is shown to be what was committed to
     /// before the approver's number existed, and to be of the key that opened the request. The
     /// codes are safe to compare with what a person types only after both, so there is no other
-    /// way from a reveal to them.
+    /// way to them: a joiner checks its own reveal against its own request.
     pub fn check(&self, asked: &Asked, opener: &[u8; 32], approver: &Number) -> Result<JoinCodes> {
         let old = self.old_name.as_deref();
         if commit(&self.device, &asked.reply, old, &self.number) != asked.commitment {
@@ -227,12 +229,18 @@ impl Canonical for SignedWelcome {
 }
 
 /// What a `done` signs.
-fn done_message(org: Id, log: Id, request: u64, number: &Number, finish: &JoinCode) -> Vec<u8> {
-    let mut w = Writer::default();
+fn done_message(
+    org: Id,
+    log: Id,
+    request: u64,
+    number: &Number,
+    finish: &JoinCode,
+) -> Zeroizing<Vec<u8>> {
+    let mut w = Writer::with_capacity(128);
     w.raw(&org).raw(&log).u64(request);
     number.write(&mut w);
     w.bytes(finish.normalised().as_bytes());
-    w.into_bytes()
+    Zeroizing::new(w.into_bytes())
 }
 
 /// The joiner's proof that it typed the finish code, over the organisation, the log the request is
