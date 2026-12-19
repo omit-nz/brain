@@ -44,3 +44,17 @@ path = "fuzz_targets/unwrap.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "team_apply"
+path = "fuzz_targets/team_apply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "folder_apply"
+path = "fuzz_targets/folder_apply.rs"
+test = false
+doc = false
+bench = false
