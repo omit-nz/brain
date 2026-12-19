@@ -38,7 +38,7 @@ pub(super) fn team(state: &State, keys: &Keys) -> Result<Option<brain_seal::Team
         replay.step(entry);
     }
     Ok(match replay.roster {
-        Some(Roster::Team(team)) => Some(team),
+        Some(Roster::Team(team)) => Some(*team),
         _ => None,
     })
 }
@@ -153,7 +153,12 @@ pub(super) fn pull(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<Pull
     }
     state.raise_high_water(log, first).map_err(store)?;
     if replay.roster.is_none() {
-        return Err(SyncError::Forked);
+        // With no key at all this computer was never given the log; with one, its start is bad.
+        return Err(if replay.holds_a_key() {
+            SyncError::Forked
+        } else {
+            SyncError::Removed
+        });
     }
     if !replay.lists(keys) {
         return Err(SyncError::Removed);
