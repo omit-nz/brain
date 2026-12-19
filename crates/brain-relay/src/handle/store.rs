@@ -10,8 +10,8 @@ use crate::sql::{Result, Row, Sql, StoreError, Value};
 /// The largest integer a Durable Object binds without loss.
 pub(crate) const MOST_INTEGER: u64 = (1 << 53) - 1;
 
-const TABLES: [&str; 11] = [
-    "CREATE TABLE IF NOT EXISTS log(one INTEGER PRIMARY KEY CHECK(one = 1), id TEXT NOT NULL, \
+const TABLES: [&str; 12] = [
+    "CREATE TABLE IF NOT EXISTS log(one INTEGER PRIMARY KEY CHECK(one = 1), org TEXT NOT NULL, id TEXT NOT NULL, \
      epoch INTEGER NOT NULL, access_version INTEGER NOT NULL, head_seq INTEGER NOT NULL, \
      head_hash BLOB NOT NULL)",
     "CREATE TABLE IF NOT EXISTS entries(seq INTEGER PRIMARY KEY, bytes BLOB NOT NULL)",
@@ -31,6 +31,7 @@ const TABLES: [&str; 11] = [
      head_hash BLOB NOT NULL, access_version INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS readers(log TEXT NOT NULL, key BLOB NOT NULL, rights BLOB NOT NULL, \
      not_after INTEGER, PRIMARY KEY(log, key))",
+    "CREATE INDEX IF NOT EXISTS readers_key ON readers(key)",
 ];
 
 /// Whether this object has its tables. Only a write that was allowed makes them, so a refused
@@ -133,8 +134,9 @@ pub(crate) fn state(db: &dyn Sql) -> Result<Option<State>> {
     }))
 }
 
-pub(crate) fn set_state(db: &dyn Sql, id: Id, state: &State) -> Result<()> {
+pub(crate) fn set_state(db: &dyn Sql, org: Id, id: Id, state: &State) -> Result<()> {
     let args = [
+        text(org),
         text(id),
         int(state.epoch.into()),
         int(state.version),
@@ -142,8 +144,8 @@ pub(crate) fn set_state(db: &dyn Sql, id: Id, state: &State) -> Result<()> {
         blob(&state.head.hash),
     ];
     db.exec(
-        "INSERT OR REPLACE INTO log(one, id, epoch, access_version, head_seq, head_hash) \
-         VALUES(1, ?, ?, ?, ?, ?)",
+        "INSERT OR REPLACE INTO log(one, org, id, epoch, access_version, head_seq, head_hash) \
+         VALUES(1, ?, ?, ?, ?, ?, ?)",
         &args,
     )?;
     Ok(())
@@ -215,11 +217,12 @@ pub(crate) fn as_id(value: &Value) -> Result<Id> {
     }
 }
 
-/// This object's log, once it is made.
-pub(crate) fn log_id(db: &dyn Sql) -> Result<Option<Id>> {
+/// This object's organisation and log, once it is made.
+pub(crate) fn ids(db: &dyn Sql) -> Result<Option<(Id, Id)>> {
     if !made(db)? {
         return Ok(None);
     }
-    let row = first(db, "SELECT id FROM log", &[])?;
-    row.map(|row| as_id(&row[0])).transpose()
+    let row = first(db, "SELECT org, id FROM log", &[])?;
+    row.map(|row| Ok((as_id(&row[0])?, as_id(&row[1])?)))
+        .transpose()
 }

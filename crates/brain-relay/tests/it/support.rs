@@ -103,8 +103,8 @@ impl Log {
             .unwrap();
         self.conn
             .execute(
-                "INSERT INTO log VALUES(1, ?1, 1, 1, 0, zeroblob(32))",
-                [self.id.hex()],
+                "INSERT INTO log VALUES(1, ?1, ?2, 1, 1, 0, zeroblob(32))",
+                [ORG.hex(), self.id.hex()],
             )
             .unwrap();
         for listed in keys {
@@ -239,7 +239,8 @@ impl Log {
     /// Every row of every table, to see that nothing changed.
     pub fn rows(&self) -> i64 {
         [
-            "log", "entries", "access", "blobs", "nonces", "removed", "outbox",
+            "log", "entries", "access", "blobs", "nonces", "removed", "outbox", "cut", "seen",
+            "readers", "refused",
         ]
         .iter()
         .map(|t| self.count(t))
