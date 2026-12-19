@@ -16,13 +16,6 @@ fn seqs(page: &Page) -> Vec<u64> {
     page.entries.iter().map(|e| e.seq).collect()
 }
 
-fn removed(until_seq: u64) -> Right {
-    Right::Removed {
-        until_seq,
-        hash: [0; 32],
-    }
-}
-
 /// Puts `bytes` as `n` and returns the status, filing what was taken as R2 would.
 fn upload(log: &Log, r2: &mut MemoryBlobs, n: u8, blobs: Vec<Vec<u8>>) -> u16 {
     let body = Blobs { blobs }.to_bytes();
@@ -71,7 +64,7 @@ fn entries_come_in_pages() {
 fn a_removed_key_reads_up_to_its_last_entry_and_no_further() {
     let log = Log::new(FOLDER);
     log.make(1, &[listed(2, Right::Read)]);
-    let keys = [listed(1, Right::Admin), listed(2, removed(2))];
+    let keys = [listed(1, Right::Admin), listed(2, log.removed(2))];
     let entries = log.entries(1, 1, 1);
     assert_eq!(log.commit(1, entries, Some(write(1, 1, &keys))), 200);
     assert_eq!(log.commit(1, log.entries(1, 1, 1), None), 200);
@@ -103,20 +96,12 @@ fn a_blob_is_read_only_through_a_log_that_holds_it() {
     log.make(1, &[listed(2, Right::Read)]);
     let mut r2 = MemoryBlobs::default();
     assert_eq!(upload(&log, &mut r2, 1, vec![b"sealed".to_vec()]), 200);
-    let held = *r2
-        .objects
-        .keys()
-        .next()
-        .unwrap()
-        .as_bytes()
-        .first()
-        .unwrap();
-    assert_eq!(held, b'o');
-    let hash = brain_relay::Blob::new(ORG, b"sealed".to_vec()).sha256();
-    let Then::GetBlobs(keys) = fetch(&log, 2, vec![hash, [9; 32]]) else {
+    let blob = brain_relay::Blob::new(ORG, b"sealed".to_vec());
+    let hash = blob.sha256();
+    let Then::GetBlobs(keys) = fetch(&log, 2, vec![hash, [9; 32], hash]) else {
         panic!("no keys");
     };
-    assert_eq!(keys.len(), 1);
+    assert_eq!(keys, [blob.key()]);
     assert_eq!(r2.get(&keys[0]), Some(&b"sealed"[..]));
     let other = Log::new(ORG);
     other.make(1, &[]);
@@ -126,7 +111,7 @@ fn a_blob_is_read_only_through_a_log_that_holds_it() {
 #[test]
 fn a_reader_stores_no_blob_and_a_removed_key_stores_and_reads_none() {
     let log = Log::new(FOLDER);
-    log.make(1, &[listed(2, Right::Read), listed(3, removed(1))]);
+    log.make(1, &[listed(2, Right::Read), listed(3, log.removed(1))]);
     let mut r2 = MemoryBlobs::default();
     assert_eq!(upload(&log, &mut r2, 2, vec![b"x".to_vec()]), 403);
     assert_eq!(upload(&log, &mut r2, 3, vec![b"x".to_vec()]), 403);
@@ -144,13 +129,20 @@ fn too_many_blobs_or_bytes_are_413() {
     assert_eq!(upload(&log, &mut r2, 1, vec![vec![0; 2_097_152]]), 200);
     let over = vec![vec![0; 1_048_576], vec![0; 1_048_577]];
     assert_eq!(upload(&log, &mut r2, 1, over), 413);
+    assert_eq!(status(&fetch(&log, 1, vec![[0; 32]; 500])), 200);
     assert_eq!(status(&fetch(&log, 1, vec![[0; 32]; 501])), 413);
+    // A body past what any taken request could be is not decoded.
+    let junk = vec![0xff; 2_097_152 + 4 + 2000 + 1];
+    for (what, tail) in [(What::PostBlobs, "/b"), (What::GetBlobs, "/b/get")] {
+        let then = log.call(1, what, Method::Post, tail, junk.clone());
+        assert_eq!(status(&then), 413, "{tail}");
+    }
 }
 
 #[test]
 fn only_an_admin_reads_receipts_and_only_a_removed_key_posts_one() {
     let log = Log::new(FOLDER);
-    let others = [listed(2, Right::Write), listed(3, removed(1))];
+    let others = [listed(2, Right::Write), listed(3, log.removed(1))];
     log.make(1, &others);
     let get = |n| status(&log.call(n, What::GetRemoved, Method::Get, "/removed", Vec::new()));
     let post = |n| status(&log.call(n, What::PostRemoved, Method::Post, "/removed", Vec::new()));
@@ -172,7 +164,7 @@ fn any_listed_key_opens_the_socket_and_no_other() {
         &[
             listed(2, Right::Read),
             listed(3, Right::Recover),
-            listed(4, removed(1)),
+            listed(4, log.removed(1)),
             expired,
         ],
     );
@@ -183,4 +175,17 @@ fn any_listed_key_opens_the_socket_and_no_other() {
     for n in [5, 9] {
         assert_eq!(status(&open(n)), 403, "{n}");
     }
+}
+
+#[test]
+fn a_page_holds_a_thousand_entries_at_most() {
+    let log = Log::new(FOLDER);
+    log.make(1, &[]);
+    assert_eq!(log.commit(1, log.entries(1, 1, 999), None), 200);
+    let all = page(&log, 1, 0);
+    assert_eq!((all.entries.len(), all.more), (1000, false));
+    assert_eq!(log.commit(1, log.entries(1, 1, 1), None), 200);
+    let first = page(&log, 1, 0);
+    assert_eq!((first.entries.len(), first.more), (1000, true));
+    assert_eq!(seqs(&page(&log, 1, 1000)), [1001]);
 }
