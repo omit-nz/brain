@@ -352,7 +352,9 @@ A reader replays a log in order and judges each control entry by the state the e
 left. An entry it refuses changes nothing, and the log goes on. Each refusal names its rule.
 
 - `position`: the entry is of this organisation and log, and later than the last one taken. The
-  very next one names that entry's hash as `prev`.
+  very next one names that entry's hash as `prev`. A genesis is entry 1 with a zero `prev`. The
+  caller checks the whole hash chain and passes every control entry: an entry it leaves out is
+  only a gap to these rules.
 - `unlisted`, `signature`: the signer is listed in the state, and both halves of its signature hold.
 - `epoch`: a `NewEpoch` has its entry's epoch, higher than the log's. Every other entry has the
   log's epoch, which starts at 1.
