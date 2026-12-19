@@ -280,18 +280,63 @@ fn a_computer_granted_after_rotations_reads_the_folder_from_the_start() {
     assert_eq!(served.read(2, &folder_pin()).unwrap(), served.made(3));
 }
 
-/// A relay that drops the revoke of a writer cannot have what follows believed.
+/// An entry that holds no operation, as a file entry does.
+fn put_file(served: &mut Served) {
+    let seq = served.entries.len() as u64 + 1;
+    let position = Position {
+        org: ORG,
+        log: served.log,
+        seq,
+        prev: hash_of(served.log, seq - 1),
+        epoch: served.epoch(),
+    };
+    let payload = Payload {
+        clear: Clear::default(),
+        sealed: seal_payload(served.key(), &header(seq), b"a file"),
+    };
+    let hash = hash_of(served.log, seq);
+    served.entries.push((position, hash, payload));
+}
+
+/// A reader keeps the control entries only, so the file entries between them are not replayed.
 #[test]
-fn a_log_with_an_entry_left_out_or_changed_is_refused() {
+fn keys_replay_over_the_control_entries_of_a_log_with_files_between() {
     let mut served = folder();
+    put_file(&mut served);
     rotate_folder(&mut served, &[1, 99]);
-    rotate_folder(&mut served, &[1, 99]);
-    let gap = served.entries.remove(1);
+    put_file(&mut served);
+    let grant = FolderOp::Grant {
+        member: member(2, Held::Read),
+    };
+    let clear = served.wraps(&[2]);
+    served.put(1, Op::Folder(grant), clear);
+    served.entries.retain(|e| !e.2.clear.wraps.is_empty());
+    assert_eq!(served.entries.len(), 3);
+    assert_eq!(served.read(2, &folder_pin()).unwrap(), served.made(2));
+    assert_eq!(served.read(99, &folder_pin()).unwrap(), served.made(2));
+}
+
+#[test]
+fn entries_out_of_order_off_the_chain_or_of_another_log_are_refused() {
     let position = Err(Refused::Rule("position"));
-    assert_eq!(served.read(1, &folder_pin()), position);
-    served.entries.insert(1, gap);
-    served.entries[2].0.prev = [5; 32];
-    assert_eq!(served.read(1, &folder_pin()), position);
+    let served = || {
+        let mut served = folder();
+        rotate_folder(&mut served, &[1, 99]);
+        rotate_folder(&mut served, &[1, 99]);
+        served
+    };
+    let mut off = served();
+    off.entries[2].0.prev = [5; 32];
+    assert_eq!(off.read(1, &folder_pin()), position);
+    let mut swapped = served();
+    swapped.entries.swap(1, 2);
+    assert_eq!(swapped.read(1, &folder_pin()), position);
+    let mut other = served();
+    other.entries[2].0.log = [8; 16];
+    assert_eq!(other.read(1, &folder_pin()), position);
+    let mut headless = served();
+    headless.entries.remove(0);
+    assert_eq!(headless.read(1, &folder_pin()), position);
 }
 
 #[test]

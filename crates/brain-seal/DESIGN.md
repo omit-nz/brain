@@ -410,8 +410,9 @@ no view of the team log after its first entry.
 - A batch of changes is taken from a computer with `Write` or `Admin` (`not a writer`), under the
   log's epoch, with an empty clear part.
 
-A computer rebuilds a log's keys from the whole log and its seed: entry 1 onward, each naming the
-one before (`position`). A key from a clear wrap that opens with its wrap key, or from a back link,
+A computer rebuilds a log's keys from its seed and the log's control entries, in order from entry 1
+(`position`). File entries may be left out; neighbouring entries are held to the hash chain, and the
+caller checks the whole chain as entries arrive. A key from a clear wrap that opens with its wrap key, or from a back link,
 is a candidate only if the entry it came with is an operation sealed under it, so a writer's junk
 adds at most one an entry. The log is then verified forward: a candidate counts only once it opens
 an entry's `SignedOp` and that operation is taken, and from then no other key is tried for its

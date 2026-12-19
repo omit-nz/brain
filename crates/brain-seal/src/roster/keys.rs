@@ -99,18 +99,20 @@ fn open<'a>(
         .find_map(|key| operation(entry, key).map(|op| (key, op)))
 }
 
-/// Holds only for a whole log: entry 1 onward, each naming the one before. A gap could hide a
-/// removal, and the entries after it would then be believed.
-fn whole(entries: &[Logged], org: Id) -> Result<(), Refused> {
+/// Holds for entries of one log in order, from entry 1. A reader keeps the control entries only,
+/// so the file entries between them are gaps; neighbours are held to the chain, and the caller
+/// checks the rest of it as entries arrive.
+fn in_order(entries: &[Logged], org: Id) -> Result<(), Refused> {
     let mut before: Option<&Logged> = None;
     for entry in entries {
         let at = &entry.position;
         let follows = match before {
             None => (at.org, at.seq, at.prev) == (org, 1, [0; 32]),
             Some(last) => {
+                let next = last.position.seq.checked_add(1) == Some(at.seq);
                 (at.org, at.log) == (last.position.org, last.position.log)
-                    && last.position.seq.checked_add(1) == Some(at.seq)
-                    && at.prev == last.hash
+                    && at.seq > last.position.seq
+                    && (!next || at.prev == last.hash)
             }
         };
         if !follows {
@@ -177,7 +179,8 @@ fn links(entry: &Logged, new: &EpochKey, from: u32, known: &Keys, org: Id) -> bo
         .is_some_and(|(epoch, key)| epoch == from && key.to_bytes() == old.to_bytes())
 }
 
-/// Every epoch key `seed`'s computer can read from `entries`, which are a whole log in order.
+/// Every epoch key `seed`'s computer can read from `entries`: a log's control entries in order,
+/// from its first, with or without the file entries between them.
 /// First every clear wrap and back link gives a candidate, then the log is verified forward: a
 /// candidate counts only once it opens its entry's `SignedOp` and the operation verifies and is
 /// authorised. A team log's anchor is `Pinned` on its genesis hash. A folder log's first entry
@@ -191,7 +194,7 @@ pub fn log_keys(
     org: Id,
     anchor: &Anchor,
 ) -> Result<Vec<(u32, EpochKey)>, Refused> {
-    whole(entries, org)?;
+    in_order(entries, org)?;
     let candidates = candidates(entries, seed, org);
     let Some((first, rest)) = entries.split_first() else {
         return Ok(Vec::new());
