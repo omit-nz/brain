@@ -46,9 +46,13 @@ impl Blob {
     /// `o/{org}/b/{sha256}`, both in lowercase hex, so one organisation's blobs can be counted and
     /// deleted by their prefix.
     pub fn key(&self) -> String {
-        let hash: String = self.sha256.iter().map(|b| format!("{b:02x}")).collect();
-        format!("o/{}/b/{hash}", self.org.hex())
+        blob_key(self.org, &self.sha256)
     }
+}
+
+fn blob_key(org: Id, sha256: &[u8; 32]) -> String {
+    let hash: String = sha256.iter().map(|b| format!("{b:02x}")).collect();
+    format!("o/{}/b/{hash}", org.hex())
 }
 
 /// What the shell does next with a request the library has judged.
@@ -79,7 +83,13 @@ pub fn handle(
     }
     match route.what {
         What::PostEntries => entries::post_entries(db, now_ms, route, req, creator_is_team_admin),
+        What::GetEntries => entries::get_entries(db, now_ms, route, req),
         What::GetAccess => access::get_access(db, now_ms, route, req),
+        What::PostBlobs => entries::post_blobs(db, now_ms, route, req),
+        What::GetBlobs => entries::get_blobs(db, now_ms, route, req),
+        What::PostRemoved => removed::post_receipt(db, now_ms, route, req),
+        What::GetRemoved => removed::get_receipts(db, now_ms, route, req),
+        What::Socket => access::open_socket(db, now_ms, req),
         // Nothing is taken on these yet.
         _ => Ok(match access::signed(db, now_ms, req)? {
             Ok(_) => access::refuse(Refused::Unlisted),
