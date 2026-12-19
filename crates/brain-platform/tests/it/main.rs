@@ -1,4 +1,6 @@
+mod fs_frozen;
 mod ipc;
+mod secret;
 
 use std::cell::RefCell;
 use std::fs;

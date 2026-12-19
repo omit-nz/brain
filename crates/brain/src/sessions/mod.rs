@@ -28,8 +28,8 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 
+pub use self::source::{DEFAULT_ROOTS, TranscriptSource, sources};
 use self::source::{SessionFile, listed};
-pub use self::source::{TranscriptSource, sources};
 use crate::cli::{self, plural};
 use crate::config::Config;
 use crate::import::left_out_by;

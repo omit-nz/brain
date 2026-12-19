@@ -746,6 +746,27 @@ fn a_request_taken_and_open_when_brain_stopped_is_said_lost_once() {
 
 #[cfg(unix)]
 #[test]
+fn what_came_of_a_request_is_kept_before_it_is_said() {
+    let h = two();
+    // The record is refused, and the refusal is said where the write is made.
+    rusqlite::Connection::open(h.store_db())
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON meta WHEN NEW.key = 'share.result'
+             BEGIN SELECT RAISE(ABORT, 'record refused'); END",
+        )
+        .unwrap();
+    fs::create_dir_all(requests(&h)).unwrap();
+    fs::write(requests(&h).join("share.taking"), "{}").unwrap();
+    let d = asking(&h, &window(&h, "exit 1"), &[]);
+    wait_said(&d, "was lost");
+    let said = d.stderr();
+    let (before, _) = said.split_once("was lost").unwrap();
+    assert!(before.contains("record refused"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_dropped_request_says_why_even_when_it_cannot_be_cleared_away() {
     use std::os::unix::fs::PermissionsExt;
     let h = two();
