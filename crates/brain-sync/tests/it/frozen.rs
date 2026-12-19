@@ -109,6 +109,12 @@ fn a_folder_is_read_and_written_by_its_keepers() {
 
 #[test]
 fn a_pass_says_what_it_left_out_and_why() {
+    fn is_value<T: Clone + std::fmt::Debug + Eq>() {}
+    is_value::<LeftOut>();
+    is_value::<Changed>();
+    is_value::<Arrived>();
+    fn is_copy<T: Copy + std::fmt::Debug + Eq>() {}
+    is_copy::<Why>();
     let _ = |changed: Changed| {
         let Changed { changes, left_out } = changed;
         let _: (Vec<Local>, Vec<LeftOut>) = (changes, left_out);

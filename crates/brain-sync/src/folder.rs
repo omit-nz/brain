@@ -69,7 +69,8 @@ pub enum Why {
 /// A file a pass neither sent nor wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeftOut {
-    /// Relative to the folder.
+    /// Relative to the folder. A path from a teammate that `safe_path` refuses is as it was sent,
+    /// left out as `Excluded::Outside`.
     pub path: PathBuf,
     pub why: Why,
 }
@@ -88,7 +89,8 @@ pub struct Arrived {
     pub left_out: Vec<LeftOut>,
 }
 
-/// What changed in `folder` since sync last wrote it: new, edited, moved and deleted files.
+/// What changed in `folder` since sync last wrote it: new, edited, moved and deleted files, and
+/// which files it leaves out.
 pub fn local_changes(
     state: &State,
     vault: &Vault,
