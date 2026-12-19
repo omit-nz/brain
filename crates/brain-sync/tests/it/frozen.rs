@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use brain_note::Vault;
+use brain_seal::Change;
 use brain_sync::folder::{
     Conflict, Excluded, FolderError, Here, apply, excluded, local_changes, safe_path,
 };
@@ -57,7 +58,7 @@ fn a_pull_says_how_far_it_read_what_it_skipped_and_whether_it_is_held() {
             body,
         } = applied;
         let _: (u64, Id, u64) = (seq, device, at_ms);
-        let _ = (change, body);
+        let _: (Change, Option<Vec<u8>>) = (change, body);
     };
     let _ = |skipped: Skipped| -> (u64, Option<Id>, SkipReason) {
         let Skipped { seq, file, why } = skipped;
@@ -97,6 +98,8 @@ fn a_folder_is_read_and_written_by_its_keepers() {
         let Here { save, computer } = here;
         (save, computer)
     };
+    fn is_value<T: Clone + std::fmt::Debug + Eq>() {}
+    is_value::<Here>();
     let _: fn(&State, &Vault, &Path, &Here) -> Changed = local_changes;
     let _: fn(&State, &Vault, &Path, Id, &Pulled, &Here) -> Applying = apply;
     let _: fn(&str) -> Result<PathBuf, Refused> = safe_path;
