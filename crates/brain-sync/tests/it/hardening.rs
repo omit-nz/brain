@@ -403,3 +403,57 @@ fn a_file_that_cannot_be_read_is_named_and_holds_the_cursor() {
     assert_eq!(got.left_out[0].why, Why::Unreadable);
     assert_eq!(p.state.cursor(LOG).unwrap(), 1);
 }
+
+#[test]
+fn a_file_stranded_by_a_dead_rename_shows_beside_a_new_one_of_its_old_name() {
+    let p = pass();
+    let by = format!(".brain-rename-{}", FILE.hex());
+    died_moving(&p, &by);
+    p.write("a.md", "new\n");
+    p.arrive(vec![]);
+    assert_eq!(p.read("a (2).md"), "one\n");
+    assert!(!p.files().contains(&by));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rename_that_cannot_be_finished_is_named_and_stops_no_other() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = pass();
+    p.arrive(vec![put(1, FILE, "s/a.md", "one\n")]);
+    let folder = p.folder.join("s");
+    let by = folder.join(format!(".brain-rename-{}", FILE.hex()));
+    let row = p.state.file(LOG, FILE).unwrap().unwrap();
+    let unsettled = Intent {
+        file: FILE,
+        path: row.path,
+        version: row.version,
+        body_hash: row.body_hash,
+        replaces_hash: Some(row.body_hash),
+        body: row.body,
+        origin: row.origin,
+    };
+    p.state.intend(LOG, &[unsettled]).unwrap();
+    fs::rename(folder.join("a.md"), by).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+    // As root the folder takes the write and there is nothing to see.
+    if fs::write(folder.join("probe"), "").is_ok() {
+        return;
+    }
+    let got = p.arrive(vec![put(2, FILE_2, "b.md", "two\n")]);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(got.left_out[0].path.to_str(), Some("s/a.md"));
+    assert_eq!(p.read("b.md"), "two\n");
+}
+
+// macOS keeps one of the two forms, so it cannot hold this pair.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_second_unicode_form_beside_a_note_is_not_sent_as_its_edit() {
+    let p = pass();
+    p.arrive(vec![put(1, FILE, "caf\u{e9}.md", "one\n")]);
+    p.write("cafe\u{301}.md", "other\n");
+    let sent = p.changes();
+    assert_eq!((sent.len(), sent[0].base), (1, None));
+    assert_ne!(sent[0].file, FILE);
+}

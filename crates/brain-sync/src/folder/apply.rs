@@ -209,7 +209,9 @@ impl Run<'_> {
                 self.unsettle(&row)?;
                 archive(&self.vault.root, &rel, &self.vault.layout.archive)?;
             }
-            Some(now) => self.record_copy(&row.path, &now)?,
+            Some(now) => {
+                self.record_copy(&row.path, &now)?;
+            }
         }
         self.state.forget_file(self.log, file)?;
         Ok(())
@@ -269,17 +271,39 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Gives back its old name to a file a death left under the name a rename goes by.
+    /// Gives back a name to each file a death left under the one a rename goes by.
     fn settle_renames(&mut self) -> Result<(), FolderError> {
-        for row in self.rows.values().filter(|row| !row.written) {
-            let from = in_vault(&self.shared, &row.path);
-            let by = from.with_file_name(by_name(row.file));
-            let held = fs::symlink_metadata(self.vault.root.join(&by)).is_ok();
-            if held && read(&self.vault.root.join(&from))?.is_none() {
-                rename_within(&self.vault.root, &by, &from)?;
+        let unwritten: Vec<FileRow> = self
+            .rows
+            .values()
+            .filter(|row| !row.written)
+            .cloned()
+            .collect();
+        for row in unwritten {
+            match self.give_back(&row) {
+                Err(FolderError::Io(_)) => self.failed(&row.path),
+                done => done?,
             }
         }
         Ok(())
+    }
+
+    /// The old name, or where a new file has taken it, a numbered one: never left hidden.
+    fn give_back(&mut self, row: &FileRow) -> Result<(), FolderError> {
+        let by = in_vault(&self.shared, &row.path).with_file_name(by_name(row.file));
+        let Some(body) = read(&self.vault.root.join(&by))? else {
+            return Ok(());
+        };
+        let mut n = 1;
+        loop {
+            let path = numbered(&row.path, n);
+            match rename_within(&self.vault.root, &by, &in_vault(&self.shared, &path)) {
+                Ok(()) if n == 1 => return Ok(()),
+                Ok(()) => return self.record_copy(&path, &body).map(drop),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => n += 1,
+                Err(e) => return Err(e.into()),
+            }
+        }
     }
 
     /// Frees the name `file` held.
@@ -307,7 +331,7 @@ impl Run<'_> {
 
     /// Records `body`, this computer's own text, at `path` as a file no log entry holds yet. A row already made for it, by a
     /// pass that died, is that row.
-    fn record_copy(&mut self, path: &str, body: &[u8]) -> Result<(), FolderError> {
+    fn record_copy(&mut self, path: &str, body: &[u8]) -> Result<bool, FolderError> {
         let held = sha(body);
         let found = self
             .rows
@@ -315,13 +339,13 @@ impl Run<'_> {
             .find(|row| row.path == path && row.body_hash == held);
         let file = match found {
             // Already sent: there is nothing left to record.
-            Some(row) if row.version > 0 && row.written => return Ok(()),
+            Some(row) if row.version > 0 && row.written => return Ok(false),
             Some(row) => row.file,
             None => new_id()?,
         };
         self.record(file, path, 0, body, Origin::Local)?;
         self.names.insert(fold(path), file);
-        Ok(())
+        Ok(true)
     }
 
     /// Whether a part of the way to `path` is a file, or `path` itself a folder.
@@ -500,7 +524,9 @@ impl Run<'_> {
                     Ok(()) => {}
                 }
             }
-            Some(now) => self.record_copy(&row.path, &now)?,
+            Some(now) => {
+                self.record_copy(&row.path, &now)?;
+            }
             None => {}
         }
         Ok(())
@@ -527,7 +553,9 @@ impl Run<'_> {
             Some(now) if left_by_sync(row, &now) => {
                 archive(&self.vault.root, from, &self.vault.layout.archive)?;
             }
-            Some(now) => self.record_copy(&row.path, &now)?,
+            Some(now) => {
+                self.record_copy(&row.path, &now)?;
+            }
             None => {}
         }
         Ok(())
@@ -558,12 +586,13 @@ impl Run<'_> {
                 Err(e) => return Err(e.into()),
             }
         };
-        self.record_copy(&copy, now)?;
-        self.conflicts.push(Conflict {
-            file,
-            kept: path.into(),
-            copy: copy.into(),
-        });
+        if self.record_copy(&copy, now)? {
+            self.conflicts.push(Conflict {
+                file,
+                kept: path.into(),
+                copy: copy.into(),
+            });
+        }
         Ok(())
     }
 
