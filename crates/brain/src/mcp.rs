@@ -1884,6 +1884,29 @@ fn answered<T: serde::de::DeserializeOwned>(
         .map_err(|e| ErrorData::internal_error(format!("the updated brain's reply: {e}"), None))
 }
 
+/// Every tool this build serves: team sync's only with the `team-sync` feature.
+fn tools() -> rmcp::handler::server::router::tool::ToolRouter<Server> {
+    #[cfg(feature = "team-sync")]
+    return Server::tool_router() + Server::team_router();
+    #[cfg(not(feature = "team-sync"))]
+    Server::tool_router()
+}
+
+#[cfg(feature = "team-sync")]
+#[tool_router(router = team_router)]
+impl Server {
+    #[tool(
+        description = "Share a folder of this person's notes with their team, end to end encrypted, or create, join or manage the team. Ask them in chat first; a window on their screen then asks them to say yes, and nothing is sent until they do. Codes, the recovery kit, invites and tickets are only ever shown and typed in that window, never in chat."
+    )]
+    async fn team_sync(
+        &self,
+        Parameters(a): Parameters<crate::sync::TeamSync>,
+    ) -> Result<String, String> {
+        self.blocking("team_sync", a, |s, a| crate::sync::team_sync(&s.dirs, &a))
+            .await
+    }
+}
+
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
@@ -2179,7 +2202,7 @@ pub fn run(
     };
     let server = Server {
         state: Arc::new(state),
-        tool_router: Server::tool_router(),
+        tool_router: tools(),
     };
     let state = server.state.clone();
     // A configured server whose vault is gone is refused here, not at its first call. One whose

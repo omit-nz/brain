@@ -308,6 +308,49 @@ enum Command {
     /// session joined, which wakes it.
     #[command(hide = true)]
     Listen,
+    /// Team sync: each action that sends asks first in a window, or at this terminal.
+    #[cfg(feature = "team-sync")]
+    #[command(hide = true)]
+    Sync {
+        #[command(subcommand)]
+        action: SyncAction,
+    },
+}
+
+#[cfg(feature = "team-sync")]
+#[derive(Subcommand)]
+enum SyncAction {
+    /// Make a team, with its recovery kit.
+    Create,
+    /// Show an invite to send to a person joining.
+    Invite,
+    /// Ask to join a team, with the invite you were sent.
+    Join,
+    /// Approve a computer asking to join.
+    Approve,
+    /// Share a folder of your notes with people of the team.
+    Share {
+        folder: String,
+        /// A person the folder is shared with; repeat for each.
+        #[arg(long = "with", required = true)]
+        people: Vec<String>,
+    },
+    /// Keep a folder a teammate shared with you.
+    Accept,
+    /// Replace an expired ticket.
+    Ticket,
+    /// Set a folder aside and pull it afresh.
+    Reset { folder: String },
+    /// Stop syncing; every file stays.
+    Off,
+    /// Sync again.
+    On,
+    /// Leave the team, keeping every file.
+    Leave,
+    /// What sync is doing.
+    Status,
+    /// Answer each waiting request here, in a window or at this terminal.
+    Answer,
 }
 
 #[derive(Args)]
@@ -706,6 +749,37 @@ fn reader(dirs: &Dirs, config: &Config, asking: Option<&str>) -> anyhow::Result<
     Ok(idx)
 }
 
+/// `brain sync`: the `team_sync` tool's actions, and `answer`, which asks about each waiting one.
+#[cfg(feature = "team-sync")]
+fn team_sync(dirs: &Dirs, action: SyncAction) -> anyhow::Result<()> {
+    use crate::sync::{Action, TeamSync};
+    let (action, folder, people) = match action {
+        SyncAction::Answer => return crate::sync_asks::serve(dirs),
+        SyncAction::Create => (Action::Create, None, None),
+        SyncAction::Invite => (Action::Invite, None, None),
+        SyncAction::Join => (Action::Join, None, None),
+        SyncAction::Approve => (Action::Approve, None, None),
+        SyncAction::Share { folder, people } => (Action::Share, Some(folder), Some(people)),
+        SyncAction::Accept => (Action::Accept, None, None),
+        SyncAction::Ticket => (Action::Ticket, None, None),
+        SyncAction::Reset { folder } => (Action::Reset, Some(folder), None),
+        SyncAction::Off => (Action::Off, None, None),
+        SyncAction::On => (Action::On, None, None),
+        SyncAction::Leave => (Action::Leave, None, None),
+        SyncAction::Status => (Action::Status, None, None),
+    };
+    let said = crate::sync::team_sync(
+        dirs,
+        &TeamSync {
+            action,
+            folder,
+            people,
+        },
+    )?;
+    println!("{}", terminal(&said));
+    Ok(())
+}
+
 /// Whether brain has a command of its own called `name`, which no extension may take over.
 pub fn is_command(name: &str) -> bool {
     use clap::CommandFactory;
@@ -898,6 +972,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Show { target } => show(dirs, &target, asking),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
         Command::Status { json } => status(dirs, clock.now(), json),
+        #[cfg(feature = "team-sync")]
+        Command::Sync { action } => team_sync(dirs, action),
         Command::Update { check, from_dir } => match from_dir {
             Some(dir) => update(dirs, check, update::LocalDir(dir)),
             None => update(dirs, check, update::GitHub),
