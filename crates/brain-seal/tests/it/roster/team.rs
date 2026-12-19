@@ -295,3 +295,39 @@ fn a_wrong_number_of_wraps_is_refused_whatever_the_change() {
         assert_eq!(log.send(&pc(1), op, wraps), refused("wraps"));
     }
 }
+
+/// With Admin on the relay an unvouched computer could rewrite who reads the team log.
+#[test]
+fn an_unconfirmed_owner_computer_reads_and_no_more() {
+    let mut log = TeamLog::new();
+    log.ok(&pc(1), change(add(ADA, &pc(4))), 1);
+    let right = |log: &TeamLog| {
+        let listed = log.team.access_list();
+        let found = listed.iter().find(|l| l.key == pc(4).device.access);
+        found.unwrap().right
+    };
+    assert_eq!(right(&log), Held::Read);
+    let confirm = TeamOp::Confirm {
+        device: pc(4).device.id,
+    };
+    log.ok(&pc(1), confirm, 0);
+    assert_eq!(right(&log), Held::Admin);
+}
+
+/// An owner nobody has confirmed a computer of cannot act, so is not counted as one.
+#[test]
+fn an_owner_with_an_unconfirmed_computer_only_is_not_counted() {
+    let mut log = TeamLog::new();
+    log.ok(&pc(1), change(add(BO, &pc(2))), 1);
+    log.ok(&pc(1), change(role(BO, Role::Owner)), 0);
+    assert_eq!(
+        log.send(&pc(1), change(remove(&pc(1))), 0),
+        refused("last owner")
+    );
+    assert_eq!(
+        log.send(&pc(1), change(role(ADA, Role::Member)), 0),
+        refused("last owner")
+    );
+    // No second yes is waited for that nobody could give.
+    log.ok(&pc(1), change(add(CY, &pc(3))), 1);
+}
