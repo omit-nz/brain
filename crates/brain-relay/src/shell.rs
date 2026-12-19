@@ -22,15 +22,13 @@ use brain_wire::{
     verify_request,
 };
 
-use crate::carry::{approval, fetch as fetch_blobs, store as store_blobs};
+use crate::carry::store as store_blobs;
+use crate::carry::{AT_ONCE, approval, approved, fetch as fetch_blobs, read_within};
 use crate::edge::{body_cap, changed, front, retry_after_ms, send_now};
 use crate::route::{Route, What, object_name, route};
 use crate::sql::{self, Row, Sql, StoreError, Value};
 use crate::{Blob, Then, acked, cut, handle, is_admin, owner, pending, prove, record_blobs};
 use crate::{take_report, visible};
-
-/// R2 operations in flight at once.
-const AT_ONCE: usize = 6;
 
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
@@ -83,22 +81,27 @@ async fn carried(mut req: Request, env: &Env, route: &Route, stub: Stub) -> Resu
             .with_body(Some(js_sys::Uint8Array::from(body).into()));
         let asked = Request::new_with_init(&url, &init)?;
         let mut answer = stub.fetch_with_request(asked).await?;
-        if answer.status_code() != 200 {
-            return Ok(Err(answer));
+        let status = answer.status_code();
+        let body = if status == 200 {
+            answer.bytes().await?
+        } else {
+            Vec::new()
+        };
+        match approved(status, &body) {
+            Some(approval) => Ok(Ok(approval?)),
+            None => Ok(Err(answer)),
         }
-        let approved = Stored::from_bytes(&answer.bytes().await?)?;
-        Ok(Ok(approved))
     };
     let bucket = env.bucket("BLOBS")?;
     let out = if route.what == What::PostBlobs {
-        let put = async |blobs: &[Blob]| -> std::result::Result<(), Stop> {
-            for some in blobs.chunks(AT_ONCE) {
-                // R2 refuses bytes that do not match the hash they are filed under.
-                try_join_all(some.iter().map(|blob| {
-                    bucket
-                        .put(blob.key(), blob.bytes().to_vec())
-                        .sha256(blob.sha256().to_vec())
-                        .execute()
+        let put = async |blobs: Vec<Blob>| -> std::result::Result<(), Stop> {
+            let mut blobs = blobs.into_iter().peekable();
+            while blobs.peek().is_some() {
+                // R2 refuses bytes that do not match the hash they are filed under. Each blob
+                // is handed over, so none is copied to be put.
+                try_join_all(blobs.by_ref().take(AT_ONCE).map(|blob| {
+                    let (key, sha256) = (blob.key(), blob.sha256().to_vec());
+                    bucket.put(key, blob.into_bytes()).sha256(sha256).execute()
                 }))
                 .await?;
             }
@@ -130,33 +133,19 @@ async fn carried(mut req: Request, env: &Env, route: &Route, stub: Stub) -> Resu
     }
 }
 
-/// Reads `AT_ONCE` objects together and asks for no more once one does not fit, so a reply holds
-/// no more than the limit.
 async fn read_blobs(bucket: &Bucket, keys: Vec<String>) -> Result<Vec<(String, Vec<u8>)>> {
-    let (mut read, mut bytes) = (Vec::new(), 0);
-    for some in keys.chunks(AT_ONCE) {
-        let objects = try_join_all(some.iter().map(|key| bucket.get(key).execute())).await?;
-        let mut full = false;
-        for (key, object) in some.iter().zip(objects) {
-            let Some(object) = object else {
-                continue;
-            };
-            if bytes as u64 + object.size() > MOST_BLOB_BYTES as u64 {
-                full = true;
-                continue;
-            }
-            let Some(body) = object.body() else {
-                continue;
-            };
-            let blob = body.bytes().await?;
-            bytes += blob.len();
-            read.push((key.clone(), blob));
-        }
-        if full {
-            break;
-        }
-    }
-    Ok(read)
+    read_within(
+        keys,
+        async |some: &[String]| {
+            try_join_all(some.iter().map(|key| bucket.get(key).execute())).await
+        },
+        |object| object.size(),
+        async |object| match object.body() {
+            Some(body) => body.bytes().await.map(Some),
+            None => Ok(None),
+        },
+    )
+    .await
 }
 
 fn ticket_key(env: &Env) -> Result<VerifyingKey> {
@@ -207,7 +196,10 @@ fn refused(why: brain_wire::Refused) -> Result<Response> {
 
 /// The body, read no further than `cap`.
 async fn body_of(req: &mut Request, cap: usize) -> Result<Option<Vec<u8>>> {
-    let mut body = Vec::new();
+    // Sized once from what the request says, and never past `cap`.
+    let said = req.headers().get("content-length")?;
+    let said = said.and_then(|length| length.parse::<usize>().ok());
+    let mut body = Vec::with_capacity(said.unwrap_or(0).min(cap));
     // A request with no body has no stream.
     if let Ok(mut stream) = req.stream() {
         while let Some(chunk) = stream.next().await {
@@ -302,8 +294,8 @@ impl DurableObject for Log {
     }
 
     async fn fetch(&self, req: Request) -> Result<Response> {
-        // Only another object of this Worker reaches a path under `/_/`: the front Worker
-        // forwards nothing but the routes of `/v1/`.
+        // Only this Worker's own code reaches a path under `/_/`, another object or the front
+        // Worker: the front forwards nothing a caller sends but the routes of `/v1/`.
         match req.path().strip_prefix("/_/") {
             Some(what) => {
                 let what = what.to_owned();
@@ -473,7 +465,10 @@ impl Log {
         }
         match then {
             Then::Reply(answer) => reply(answer),
-            _ => self.accept(),
+            Then::Socket => self.accept(),
+            Then::PutBlobs(_) | Then::GetBlobs(_) => {
+                Err(Error::RustError("a blob request got no approval".into()))
+            }
         }
     }
 
@@ -495,7 +490,8 @@ impl Log {
         Ok(answer.status_code() == 200 && answer.bytes().await? == [1])
     }
 
-    /// What another object of this Worker says: a log's report, a cut, or the question above.
+    /// What this Worker's own code says: another object's report, cut or question above, or the
+    /// front Worker's blobs to record.
     async fn told(&self, what: &str, mut req: Request) -> Result<Response> {
         let Some(body) = body_of(&mut req, MOST_BLOB_BYTES).await? else {
             return refused(brain_wire::Refused::TooLarge);

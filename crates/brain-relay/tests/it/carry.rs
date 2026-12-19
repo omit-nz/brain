@@ -5,7 +5,7 @@ use std::convert::Infallible;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
-use brain_relay::carry::{approval, fetch, store};
+use brain_relay::carry::{AT_ONCE, approval, approved, fetch, read_within, store};
 use brain_relay::{Blob, Then, What};
 use brain_wire::{Blobs, Got, Method, Refused, Response, Right, Stored, Want, Wire};
 
@@ -57,8 +57,8 @@ fn post(log: &Log, n: u8, blobs: &[&[u8]], puts: bool) -> (Option<u16>, Vec<Stri
         done.borrow_mut().push("ask".to_string());
         Ok::<_, Failed>(asked(log, n, What::PostBlobs, "/b", body))
     };
-    let put = async |blobs: &[Blob]| {
-        for blob in blobs {
+    let put = async |blobs: Vec<Blob>| {
+        for blob in &blobs {
             let text = String::from_utf8_lossy(blob.bytes()).into_owned();
             done.borrow_mut().push(format!("put {text}"));
         }
@@ -130,23 +130,30 @@ fn a_blob_the_object_did_not_name_is_not_put() {
         blobs: vec![b"named".to_vec(), b"other".to_vec()],
     }
     .to_bytes();
+    let held = Blob::new(ORG, b"named".to_vec()).sha256();
+    // The second hash is of no blob in the body.
     let named = Stored {
-        hashes: vec![Blob::new(ORG, b"named".to_vec()).sha256()],
+        hashes: vec![held, [7; 32]],
     };
+    let recorded = RefCell::new(Vec::new());
     let put = RefCell::new(Vec::new());
     let out = now(store(
         ORG,
         body,
         async |_: &[u8]| Ok::<_, Failed>(Ok::<_, u16>(named.clone())),
-        async |blobs: &[Blob]| {
+        async |blobs: Vec<Blob>| {
             put.borrow_mut()
                 .extend(blobs.iter().map(|b| b.bytes().to_vec()));
             Ok(())
         },
-        async |_: &Stored| Ok(()),
+        async |stored: &Stored| {
+            recorded.borrow_mut().extend(stored.hashes.clone());
+            Ok(())
+        },
     ));
-    assert!(out.is_ok());
+    assert!(matches!(out, Ok(Ok(Stored { hashes })) if hashes == [held]));
     assert_eq!(put.into_inner(), [b"named".to_vec()]);
+    assert_eq!(recorded.into_inner(), [held]);
 }
 
 /// `POST /b/get` by key `n` for `hashes`, over a bucket holding `bytes`: the reply and the keys
@@ -200,7 +207,7 @@ fn a_key_cut_after_the_approval_finishes_that_request() {
             log.conn.execute("DELETE FROM access", []).unwrap();
             Ok::<_, Failed>(approved)
         },
-        async |blobs: &[Blob]| {
+        async |blobs: Vec<Blob>| {
             *puts.borrow_mut() += blobs.len();
             Ok(())
         },
@@ -213,4 +220,54 @@ fn a_key_cut_after_the_approval_finishes_that_request() {
     assert!(matches!(out, Ok(Ok(_))));
     assert_eq!((puts.into_inner(), held(&log)), (1, 1));
     assert_eq!(post(&log, 1, &[b"next"], true).0, Some(403));
+}
+
+#[test]
+fn only_a_200_from_the_object_is_an_approval() {
+    let named = Stored {
+        hashes: vec![[3; 32]],
+    };
+    let body = named.to_bytes();
+    assert_eq!(approved(200, &body), Some(Ok(named)));
+    for status in [201, 204, 403, 500] {
+        assert_eq!(approved(status, &body), None);
+    }
+    assert!(matches!(approved(200, b"x"), Some(Err(_))));
+}
+
+/// Reads keys naming their own size, `None` for one the bucket lacks: what was read, and how many
+/// keys were asked for.
+fn read(sizes: &[Option<usize>]) -> (Vec<usize>, usize) {
+    let keys = (0..sizes.len()).map(|i| i.to_string()).collect();
+    let asked = RefCell::new(0);
+    let out = now(read_within(
+        keys,
+        async |some: &[String]| {
+            *asked.borrow_mut() += some.len();
+            Ok::<_, Failed>(
+                some.iter()
+                    .map(|k| sizes[k.parse::<usize>().unwrap()])
+                    .collect(),
+            )
+        },
+        |size: &usize| *size as u64,
+        async |size: usize| Ok(Some(vec![0; size])),
+    ))
+    .unwrap();
+    let read = out.iter().map(|(key, _)| key.parse().unwrap()).collect();
+    (read, asked.into_inner())
+}
+
+#[test]
+fn a_reply_reads_no_more_than_fits_and_asks_for_no_more_after_that() {
+    let most = brain_wire::MOST_BLOB_BYTES;
+    // What exactly fills the reply is read; a key the bucket lacks is passed over.
+    assert_eq!(read(&[Some(most - 1), None, Some(1)]), (vec![0, 2], 3));
+    // One that does not fit is left out, a smaller one read with it still goes, and the next
+    // group is not asked for.
+    let mut sizes = vec![Some(most), Some(1), Some(0)];
+    sizes.resize(AT_ONCE * 2, Some(0));
+    let (got, asked) = read(&sizes);
+    assert_eq!(asked, AT_ONCE);
+    assert_eq!(got, [0, 2, 3, 4, 5]);
 }

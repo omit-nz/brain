@@ -7,10 +7,19 @@
 
 use std::collections::HashSet;
 
-use brain_wire::{Blobs, Got, Id, Refused, Stored, Want, Wire};
+use brain_wire::{Blobs, Got, Id, MOST_BLOB_BYTES, Refused, Stored, Want, Wire};
 
 use crate::edge::got;
 use crate::handle::{Then, blob_key};
+
+/// R2 operations in flight at once.
+pub const AT_ONCE: usize = 6;
+
+/// The object's answer to a blob request: an approval only with status 200, and `None` for what
+/// is to be passed on to the caller.
+pub fn approved(status: u16, body: &[u8]) -> Option<Result<Stored, Refused>> {
+    (status == 200).then(|| Stored::from_bytes(body))
+}
 
 /// What the object tells the front Worker it has approved: the hashes of the blobs to store, or of
 /// those the log holds and the caller may read. `None` when the answer is not about blobs.
@@ -42,7 +51,7 @@ pub async fn store<R, E: From<Refused>>(
     org: Id,
     body: Vec<u8>,
     ask: impl AsyncFnOnce(&[u8]) -> Result<Result<Stored, R>, E>,
-    put: impl AsyncFnOnce(&[crate::Blob]) -> Result<(), E>,
+    put: impl AsyncFnOnce(Vec<crate::Blob>) -> Result<(), E>,
     record: impl AsyncFnOnce(&Stored) -> Result<(), E>,
 ) -> Result<Result<Stored, R>, E> {
     let approved = match ask(&body).await? {
@@ -58,9 +67,13 @@ pub async fn store<R, E: From<Refused>>(
         .filter(|blob| wanted.remove(&blob.sha256()))
         .collect();
     drop(body);
-    put(&blobs).await?;
-    record(&approved).await?;
-    Ok(Ok(approved))
+    // What is recorded is what was put, whatever else the approval names.
+    let stored = Stored {
+        hashes: blobs.iter().map(crate::Blob::sha256).collect(),
+    };
+    put(blobs).await?;
+    record(&stored).await?;
+    Ok(Ok(stored))
 }
 
 /// `POST /b/get`: asks, then reads what was approved. `read` returns, for each key it gets to, the
@@ -83,4 +96,37 @@ pub async fn fetch<R, E: From<Refused>>(
         .filter_map(|(key, bytes)| Some((hash_of_key(&key)?, Some(bytes))))
         .unzip();
     Ok(Ok(got(&asked, &held, found)))
+}
+
+/// Reads `AT_ONCE` objects together and asks for no more once one does not fit, so a reply holds
+/// no more than the limit. `open` finds the objects of some keys, `size` is known before the bytes
+/// are read, and `bytes` reads them.
+pub async fn read_within<O, E>(
+    keys: Vec<String>,
+    mut open: impl AsyncFnMut(&[String]) -> Result<Vec<Option<O>>, E>,
+    size: impl Fn(&O) -> u64,
+    mut bytes: impl AsyncFnMut(O) -> Result<Option<Vec<u8>>, E>,
+) -> Result<Vec<(String, Vec<u8>)>, E> {
+    let (mut read, mut held) = (Vec::new(), 0);
+    for some in keys.chunks(AT_ONCE) {
+        let mut full = false;
+        for (key, object) in some.iter().zip(open(some).await?) {
+            let Some(object) = object else {
+                continue;
+            };
+            if held + size(&object) > MOST_BLOB_BYTES as u64 {
+                full = true;
+                continue;
+            }
+            let Some(blob) = bytes(object).await? else {
+                continue;
+            };
+            held += blob.len() as u64;
+            read.push((key.clone(), blob));
+        }
+        if full {
+            break;
+        }
+    }
+    Ok(read)
 }

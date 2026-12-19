@@ -31,6 +31,10 @@ impl Blob {
         }
     }
 
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+
     pub fn org(&self) -> Id {
         self.org
     }
@@ -59,7 +63,7 @@ pub(crate) fn blob_key(org: Id, sha256: &[u8; 32]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Then {
     Reply(Response),
-    /// Put these in R2, then `record_blobs` and reply.
+    /// Approved to store: the front Worker puts them in R2, and then they are recorded.
     PutBlobs(Vec<Blob>),
     /// Read these R2 keys and reply with what is there.
     GetBlobs(Vec<String>),
