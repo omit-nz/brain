@@ -4,6 +4,7 @@
 use std::io;
 
 use brain_platform::dirs::Dirs;
+use brain_platform::secret;
 use brain_seal::{DeviceSeed, Folder, Team};
 use brain_wire::Id;
 use ed25519_dalek::SigningKey;
@@ -47,18 +48,15 @@ pub struct SystemSecrets<'a>(pub &'a Dirs);
 
 impl Secrets for SystemSecrets<'_> {
     fn store(&self, name: &str, secret: &[u8]) -> io::Result<()> {
-        let _ = (name, secret);
-        todo!("Task 9")
+        secret::store(self.0, name, secret)
     }
 
     fn load(&self, name: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-        let _ = name;
-        todo!("Task 9")
+        secret::load(self.0, name)
     }
 
     fn forget(&self, name: &str) -> io::Result<()> {
-        let _ = name;
-        todo!("Task 9")
+        secret::forget(self.0, name)
     }
 }
 
@@ -143,19 +141,28 @@ impl Keys {
     }
 
     pub fn save(&self, secrets: &dyn Secrets) -> io::Result<()> {
-        let _ = secrets;
-        todo!("Task 9")
+        secrets.store(KEYS_ITEM, &self.encode()?)
     }
 
     /// The keys held, or none. A computer in no team has none, and a seed copied from another
     /// computer is refused here.
     pub fn load(secrets: &dyn Secrets) -> io::Result<Option<Keys>> {
-        let _ = secrets;
-        todo!("Task 9")
+        let Some(held) = secrets.load(KEYS_ITEM)? else {
+            return Ok(None);
+        };
+        let keys = Keys::decode(&held)?;
+        if keys.machine != secret::machine_hash() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "these keys were copied from another computer: join again",
+            ));
+        }
+        Ok(Some(keys))
     }
 
+    /// The ticket first, so the seed is the last thing to go.
     pub fn forget(secrets: &dyn Secrets) -> io::Result<()> {
-        let _ = secrets;
-        todo!("Task 9")
+        secrets.forget(TICKET_ITEM)?;
+        secrets.forget(KEYS_ITEM)
     }
 }
