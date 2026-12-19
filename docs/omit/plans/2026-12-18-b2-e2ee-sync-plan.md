@@ -776,6 +776,19 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
   - Sync state is lines in `brain status`, the surface brain already has; the same actions exist as CLI commands. A new grant, a removal and a sync problem are also listed by `due`, so the assistant can raise them without the person asking for status.
   - The daemon syncs on its own threads, never on the loop's thread: at start, on every reconnect, after a save, and when the socket says a head moved. A start and a reconnect run a full pass, local changes included, so an edit made offline is sent. A failed send arms one retry. There is no polling timer. The socket is in `sync_http.rs` (`tungstenite`, new; kernel TCP keepalive through `socket2`, so a quiet socket wakes no thread). When it drops it reconnects with a backoff that stops growing at 5 minutes, then proves its keys again and pulls what moved. A refusal on the socket or on a pull makes it pull the team log.
 
+**Built as three pieces side by side**, each a draft PR into `feat/sync-demo`, starting from `8d221bc7`. A piece touches only its own files; a clash of `mod` lines is resolved at the merge.
+
+- **P1, the pass and the daemon:** new `crates/brain/src/sync_pass.rs`, `daemon.rs`, `post_write.rs` if needed, the status lines, and joining the three.
+- **P2, the library half:** new `crates/brain-sync/src/team.rs` with its `mod` line in `lib.rs`, and new `crates/brain/tests/it/sync_team.rs` over the in process relay of `sync_log.rs`. It may change the visibility of items in `log/push.rs`, nothing else there. It sends nothing before `Founding::commit`, writes the kit nowhere, and leaves the check of a folder's name and path to P3. Its first push, within its first hour, is `team.rs` with these signatures as `todo!` (`p` is the transport, state, access and keys; every error is `SyncError`):
+  - `team::found(relay: &str, ticket: &str, computer: &str, person: &str) -> Result<Founding, SyncError>`
+  - `Founding::kit(&self) -> &str`
+  - `Founding::commit(self, transport, state) -> Result<Keys, SyncError>`; the caller saves the keys and the ticket.
+  - `team::share(p, path: &Path, name: &str, people: &[String]) -> Result<Id, SyncError>`
+  - `team::offered(p) -> Result<Vec<(Id, String)>, SyncError>`: granted logs with no folder here yet, with their names.
+  - `team::accept(state, log: Id, path: &Path) -> Result<(), SyncError>`
+  - `team::owner_pass(p) -> Result<(), SyncError>`
+- **P3, the actions and windows:** `crates/brain/src/sync.rs`, new `sync_asks.rs`, `cli.rs`, `mcp.rs`, `tests/it/sync.rs`, `docs/commands.md`, `docs/features.md`. It merges P2's first push and calls those signatures; invite, join and approve use `join.rs`. It does not touch `daemon.rs`: it exposes `sync_asks::serve(dirs: &Dirs)` and P1 calls it.
+
 - [ ] **Step 1: Write the failing tests**
   - `no_request_is_sent_before_the_yes`, for every action that sends (create, invite, join, approve, share, accept, ticket, reset; Tasks 14, 16 and 17 add a row for each action they add): a refused window leaves the transport log empty.
   - `creating_a_team_shows_the_recovery_kit_once_and_waits_for_three_of_its_groups_back`: no share is possible before; the kit is in no file afterwards.
