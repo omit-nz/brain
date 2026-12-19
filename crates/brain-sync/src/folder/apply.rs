@@ -101,6 +101,7 @@ pub fn apply(
         names: HashMap::new(),
         writes: Vec::new(),
         settled: Vec::new(),
+        held_merges: Vec::new(),
         conflicts: Vec::new(),
         left_out: Vec::new(),
         held: false,
@@ -182,6 +183,9 @@ struct Run<'a> {
     writes: Vec<Write>,
     /// Rows whose file already holds what they say.
     settled: Vec<Intent>,
+    /// Rows whose file already holds their merge. They are recorded only as they are marked
+    /// written, so a death leaves the row that was there and the merge is made again.
+    held_merges: Vec<Intent>,
     conflicts: Vec<Conflict>,
     left_out: Vec<LeftOut>,
     /// A file could not be handled, so the cursor stays and the pull is read again.
@@ -577,6 +581,11 @@ impl Run<'_> {
             body: Some(body),
             origin,
         };
+        if merged.is_some() && merged == now {
+            intent.replaces_hash = None;
+            self.held_merges.push(intent);
+            return Ok(());
+        }
         let merged = merged
             .zip(now.as_deref())
             .zip(row)
@@ -758,7 +767,8 @@ impl Run<'_> {
             }
         }
         // A merged row takes the arriving version as its base before it is marked written.
-        let arrived: Vec<Intent> = self
+        done.extend(self.held_merges.iter().map(|i| i.file));
+        let mut arrived: Vec<Intent> = self
             .writes
             .iter()
             .filter(|w| done.contains(&w.intent.file))
@@ -771,6 +781,7 @@ impl Run<'_> {
                 })
             })
             .collect();
+        arrived.extend(self.held_merges);
         let cursor = (!refused && !self.held).then_some(cursor);
         self.state.written_with(self.log, &arrived, &done, cursor)?;
         Ok(Arrived {
