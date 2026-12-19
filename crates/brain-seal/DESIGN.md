@@ -385,6 +385,21 @@ A second yes:
 - `withdrawer`: the proposer, or an owner whom none of its changes is about.
 - A computer added by an approved proposal is unconfirmed, and its adder is the proposer.
 
+A folder log follows the rules above for `position`, `signature`, `epoch` and `back link`, and takes
+no view of the team log after its first entry.
+
+- `Create` is at epoch 1 and lists at most 100 computers (`full`), each once, one wrap each. Its
+  signer is listed in it as an admin (`creator`) and was once an owner's computer in the team log. A
+  signer the team log does not list yet holds the log. A partner instead pins the entry's hash
+  (`pinned`).
+- `not an admin`: only an admin writes control entries, and the recovery key only a `Grant` or a
+  `NewEpoch` (`recovery key`). A folder that lists a recovery key keeps one.
+- A `Grant` to a listed computer replaces its right and has no wrap. To a new or revoked one it has
+  one. A computer's keys never change under its id (`listed`).
+- A `NewEpoch` wraps to every computer not revoked.
+- A batch of changes is taken from a computer with `Write` or `Admin` (`not a writer`), under the
+  log's epoch, with an empty clear part.
+
 ## The receipt of a wipe
 
 A computer that is removed from a team deletes the copies it received and posts one receipt of

@@ -366,6 +366,21 @@ impl Team {
         Ok(())
     }
 
+    /// The identity of a computer that was ever an owner's, which may have made a folder.
+    pub(super) fn owner_identity(&self, device: Id) -> Option<&IdentityPublic> {
+        let found = self.ever_owners.iter().find(|(id, _)| *id == device);
+        found.map(|(_, identity)| identity)
+    }
+
+    /// Whether the team log ever listed `device`.
+    pub(super) fn knows(&self, device: Id) -> bool {
+        let listed = self.computers.iter().map(|c| &c.device);
+        listed
+            .chain(&self.retired)
+            .chain([&self.kit])
+            .any(|d| d.id == device)
+    }
+
     fn computer(&self, device: Id) -> Option<&Computer> {
         self.computers.iter().find(|c| c.device.id == device)
     }
