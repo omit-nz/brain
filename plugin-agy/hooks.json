@@ -1,21 +1,21 @@
 {
   "brain": {
     "SessionStart": [
-      { "type": "command", "command": "'{{brain}}' hook --door antigravity session-start", "timeout": 10 }
+      { "type": "command", "command": "'{{brain}}' hook --door antigravity{{caller}} session-start", "timeout": 10 }
     ],
     "PreInvocation": [
-      { "type": "command", "command": "'{{brain}}' hook --door antigravity prompt", "timeout": 5 }
+      { "type": "command", "command": "'{{brain}}' hook --door antigravity{{caller}} prompt", "timeout": 5 }
     ],
     "PostToolUse": [
       {
         "matcher": "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
         "hooks": [
-          { "type": "command", "command": "'{{brain}}' hook --door antigravity post-write", "timeout": 5 }
+          { "type": "command", "command": "'{{brain}}' hook --door antigravity{{caller}} post-write", "timeout": 5 }
         ]
       }
     ],
     "Stop": [
-      { "type": "command", "command": "'{{brain}}' hook --door antigravity stop", "timeout": 5 }
+      { "type": "command", "command": "'{{brain}}' hook --door antigravity{{caller}} stop", "timeout": 5 }
     ]
   }
 }

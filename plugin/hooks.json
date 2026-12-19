@@ -1,19 +1,19 @@
 {
   "hooks": {
     "SessionStart": [
-      { "hooks": [{ "type": "command", "command": "'{{brain}}' hook session-start || true", "timeout": 5 }] }
+      { "hooks": [{ "type": "command", "command": "'{{brain}}' hook{{caller}} session-start || true", "timeout": 5 }] }
     ],
     "UserPromptSubmit": [
-      { "hooks": [{ "type": "command", "command": "'{{brain}}' hook prompt || true", "timeout": 5 }] }
+      { "hooks": [{ "type": "command", "command": "'{{brain}}' hook{{caller}} prompt || true", "timeout": 5 }] }
     ],
     "Stop": [
-      { "hooks": [{ "type": "command", "command": "'{{brain}}' hook stop || true", "timeout": 5 }] }
+      { "hooks": [{ "type": "command", "command": "'{{brain}}' hook{{caller}} stop || true", "timeout": 5 }] }
     ],
     "SessionEnd": [
-      { "hooks": [{ "type": "command", "command": "'{{brain}}' hook session-end || true", "timeout": 5 }] }
+      { "hooks": [{ "type": "command", "command": "'{{brain}}' hook{{caller}} session-end || true", "timeout": 5 }] }
     ],
     "PostToolUse": [
-      { "matcher": "Write|Edit", "hooks": [{ "type": "command", "command": "'{{brain}}' hook post-write || true", "timeout": 5 }] }
+      { "matcher": "Write|Edit", "hooks": [{ "type": "command", "command": "'{{brain}}' hook{{caller}} post-write || true", "timeout": 5 }] }
     ]
   }
 }
