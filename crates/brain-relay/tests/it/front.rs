@@ -252,6 +252,13 @@ fn a_join_has_its_own_tighter_limit_by_address() {
 }
 
 #[test]
+fn the_config_binds_the_join_limit_at_five_a_minute() {
+    let config = include_str!("../../wrangler.toml");
+    let binding = "name = \"JOIN_LIMIT\"\nnamespace_id = \"20003\"\n\n  [ratelimits.simple]\n  limit = 5\n  period = 60\n";
+    assert!(config.contains(binding));
+}
+
+#[test]
 fn new_debt_is_sent_at_once_and_old_debt_keeps_its_alarm() {
     // Nothing owed sets nothing.
     assert!(!send_now(None, None, false));
