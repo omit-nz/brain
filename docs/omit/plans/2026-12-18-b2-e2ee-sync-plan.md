@@ -492,7 +492,7 @@ Tables: `log(epoch, access_version, head_seq, head_hash)`, `entries(seq primary 
 **Interfaces:**
 - Consumes: Tasks 1, 2, 3, 5.
 - Produces:
-  - `trait Transport { fn send(&self, req: Request) -> Result<Response, Offline>; }`
+  - `trait Transport: Sync { fn send(&self, req: Request) -> Result<Response, Offline>; }` (`Sync`, so `push` can upload on eight threads); `push` returns `struct Pushed { seqs: Vec<u64>, left_out: Vec<Id> }`, the second the files whose one change the relay answered 413, which the caller names from the changes it passed in: nothing about them is stored, since the next pass meets the same answer
   - In `brain-seal/src/changes.rs`: `struct Changes { device: Id, at_ms: u64, changes: Vec<Change> }`, `struct Change { actor: ActorKind, act: Act }`, `enum Act { Put { file: Id, base: Option<u64>, blob: [u8; 32], path: String }, Move { file: Id, base: u64, path: String }, Delete { file: Id, base: u64 }, Canary { file: Id, blob: [u8; 32] } }`, signed by the computer's identity over the body and its `Position`.
   - `struct Local { file: Id, base: Option<u64>, path: String, body: Option<Vec<u8>>, moved: bool, actor: ActorKind }`: what the folder says, in plaintext. `push` seals each body under the log's current epoch, uploads the blobs in batches on eight parallel requests, then commits entries of up to 200 changes, as many entries in one `Commit` as the 2097152 byte limit holds. An owner whose `GET /access` shows a later epoch than its roster writes one `NewEpoch` at that epoch.
   - `changes` holds 1 to 200. `struct Applied { seq: u64, device: Id, change: Change, body: Option<Vec<u8>> }` (the opened file); `struct Access { key: SigningKey, ticket: String }`; `struct Offline;`.
