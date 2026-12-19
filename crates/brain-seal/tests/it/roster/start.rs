@@ -98,6 +98,33 @@ fn an_entry_that_is_not_signed_for_its_place_by_a_listed_computer_is_refused() {
 }
 
 #[test]
+fn a_genesis_is_the_first_entry_and_no_entry_of_another_log_is_taken() {
+    let good = genesis(&pc(1), &pc(99));
+    for (seq, prev) in [(2, [0; 32]), (1, [1; 32])] {
+        let mut position = good.position;
+        (position.seq, position.prev) = (seq, prev);
+        let op = good.op.op.clone();
+        let signed = SignedOp::new(op, good.op.by, &pc(1).key, &position, &good.clear);
+        let taken = Team::from_genesis(&signed, &position, &good.clear, good.hash);
+        assert_eq!(taken.map(drop), Err(Refused::Rule("position")));
+    }
+    let mut log = TeamLog::new();
+    for foreign in [0, 1] {
+        let mut e = log.entry(&pc(1), rotate(2), clear(2, Some(1)));
+        match foreign {
+            0 => e.position.org = [9; 16],
+            _ => e.position.log = [9; 16],
+        }
+        e.op = SignedOp::new(e.op.op, e.op.by, &pc(1).key, &e.position, &e.clear);
+        assert_eq!(log.apply(&e), refused("position"));
+    }
+    let mut other_suite = clear(2, Some(1));
+    other_suite.back.as_mut().unwrap()[0] = 2;
+    let e = log.entry(&pc(1), rotate(2), other_suite);
+    assert_eq!(log.apply(&e), refused("back link"));
+}
+
+#[test]
 fn an_entry_at_an_old_seq_or_off_the_chain_is_refused() {
     let mut log = TeamLog::new();
     let first = log.entry(&pc(1), rotate(2), clear(2, Some(1)));

@@ -44,10 +44,11 @@ pub(super) fn epoch(
     if !right {
         return rule("epoch");
     }
-    // The link's layout: the suite byte, then the epoch of the key it holds.
-    let from = clear.back.as_ref().map(|back| back.get(1..5));
+    // The link's layout: suite byte 1, then the epoch of the key it holds.
+    let from = clear.back.as_ref().map(|back| back.get(..5));
+    let expected = [&[1][..], &current.to_be_bytes()].concat();
     let linked = match (starts, from) {
-        (Some(_), Some(from)) => from == Some(&current.to_be_bytes()[..]),
+        (Some(_), Some(from)) => from == Some(&expected[..]),
         (None, None) => true,
         _ => false,
     };
