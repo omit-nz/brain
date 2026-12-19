@@ -16,7 +16,9 @@ use sha2::{Digest, Sha256};
 fn the_machine_hash_is_this_machines_and_holds_still() {
     let hash = secret::machine_hash();
     assert_eq!(hash, secret::machine_hash());
-    let id = std::fs::read_to_string("/etc/machine-id").unwrap();
+    let id = std::fs::read_to_string("/etc/machine-id")
+        .or_else(|_| std::fs::read_to_string("/var/lib/dbus/machine-id"))
+        .unwrap();
     assert_eq!(hash, <[u8; 32]>::from(Sha256::digest(id.trim())));
 }
 
