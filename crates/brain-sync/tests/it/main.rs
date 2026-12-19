@@ -2,6 +2,7 @@ mod files;
 mod frozen;
 mod frozen_2;
 mod keys;
+mod log;
 mod state;
 mod support;
 mod threads;

@@ -292,6 +292,18 @@ impl State {
             .optional()?)
     }
 
+    /// The refusal that stopped `log`, if it has stopped.
+    pub(crate) fn stopped_status(&self, log: Id) -> Result<Option<u16>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT status FROM refusals WHERE log = ?1 AND stopped = 1",
+                [log.hex()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// Starts a stopped log again (`reset`).
     pub fn restart(&self, log: Id) -> Result<()> {
         self.conn
