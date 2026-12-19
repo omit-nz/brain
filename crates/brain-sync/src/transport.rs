@@ -8,7 +8,8 @@ use brain_wire::{Prove, Request, Response, ServerMsg};
 #[error("the relay could not be reached")]
 pub struct Offline;
 
-pub trait Transport {
+/// Shared by the threads that upload blobs side by side.
+pub trait Transport: Sync {
     fn send(&self, req: Request) -> Result<Response, Offline>;
 }
 
