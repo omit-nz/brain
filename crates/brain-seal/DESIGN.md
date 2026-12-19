@@ -399,7 +399,7 @@ no view of the team log after its first entry.
 
 - `Create` is entry 1 with a zero `prev`, at epoch 1, and lists at most 100 computers (`full`), each once, one wrap each. Its
   signer is listed in it as an admin, with the keys the team log has for it (`creator`), and was once
-  an owner's computer there. A signer the reader does not yet see as one holds the log. A partner instead pins the entry's hash
+  a confirmed owner's computer there. A signer the reader does not yet see as one holds the log. A partner instead pins the entry's hash
   (`pinned`).
 - `not an admin`: only an admin writes control entries, and the recovery key only a `Grant` or a
   `NewEpoch` (`recovery key`). A folder that lists a recovery key keeps one, and every folder
