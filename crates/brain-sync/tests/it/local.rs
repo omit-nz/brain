@@ -34,7 +34,10 @@ fn left(path: &str, why: Excluded) -> LeftOut {
 }
 
 fn deletes(changes: &[Local]) -> usize {
-    changes.iter().filter(|c| c.body.is_none()).count()
+    changes
+        .iter()
+        .filter(|c| c.body.is_none() && !c.moved)
+        .count()
 }
 
 #[test]
@@ -166,6 +169,7 @@ fn a_rename_is_one_move() {
         ),
         (FILE, Some(1), "b.md", true)
     );
+    assert!(found[0].body.is_none(), "a move is not an upload");
 }
 
 #[test]
@@ -218,4 +222,32 @@ fn a_write_brain_made_is_labelled_an_agents() {
         .unwrap();
     let actors: Vec<_> = p.changes().iter().map(|c| c.actor).collect();
     assert_eq!(actors, [ActorKind::Agent, ActorKind::Unrecorded]);
+}
+
+#[test]
+fn nothing_is_sent_before_the_log_was_applied() {
+    let p = pass();
+    p.state.forget_log(LOG).unwrap();
+    p.write("a.md", "a\n");
+    assert!(p.changes().is_empty());
+}
+
+#[test]
+fn a_folder_emptied_of_two_files_is_away() {
+    let p = pass();
+    synced(&p, FILE, "a.md", "a\n", 1);
+    synced(&p, FILE_2, "b.md", "b\n", 1);
+    fs::remove_file(p.folder.join("a.md")).unwrap();
+    fs::remove_file(p.folder.join("b.md")).unwrap();
+    let got = local_changes(&p.state, &p.vault, &p.folder, &p.here);
+    assert!(matches!(got, Err(FolderError::Away)), "{got:?}");
+}
+
+#[test]
+fn a_skipped_file_beside_a_new_one_of_its_folded_name_is_not_deleted() {
+    let p = pass();
+    synced(&p, FILE, "a.md", "a\n", 1);
+    p.write("a.md", &"a".repeat(3 << 20));
+    p.write("other.md", "other\n");
+    assert_eq!(deletes(&p.changes()), 0);
 }

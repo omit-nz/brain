@@ -17,6 +17,8 @@ use crate::support::LOG;
 pub const AT: u64 = 1_797_683_640_000;
 
 pub struct Pass {
+    // Holds the folder for the test's life. Only the Unix tests read it.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub dir: tempfile::TempDir,
     pub vault: Vault,
     pub state: State,
@@ -31,6 +33,13 @@ pub fn pass() -> Pass {
     let state = State::open(&dir.path().join("sync.db")).unwrap();
     let folder = vault.root.join("team");
     state.set_folder(LOG, &folder).unwrap();
+    // The log has been applied once, as it has by the time a folder is read.
+    let head = Head {
+        seq: 1,
+        hash: [1; 32],
+    };
+    state.raise_high_water(LOG, head).unwrap();
+    state.written(LOG, &[], Some(1)).unwrap();
     let here = Here {
         save: "team/saved".into(),
         computer: "Desk".into(),
