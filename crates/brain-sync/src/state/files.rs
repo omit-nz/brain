@@ -6,12 +6,14 @@ use rusqlite::{OptionalExtension, params};
 
 use super::{State, count, hash, id, int, set_cursor};
 
-/// Whether sync created a file on this disk, or found it there. Only a `Received` file is ever
-/// deleted by a wipe.
+/// Whose text a file holds: found or written here, received by sync, or received and then edited
+/// here. Only a `Received` file is ever deleted by a wipe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
     Local,
     Received,
+    /// Received, then changed on this computer and sent from here.
+    Edited,
 }
 
 impl Origin {
@@ -19,6 +21,7 @@ impl Origin {
         match self {
             Origin::Local => "Local",
             Origin::Received => "Received",
+            Origin::Edited => "Edited",
         }
     }
 
@@ -26,6 +29,7 @@ impl Origin {
         match name {
             "Local" => Ok(Origin::Local),
             "Received" => Ok(Origin::Received),
+            "Edited" => Ok(Origin::Edited),
             other => bail!("sync.db holds an origin {other:?}"),
         }
     }
@@ -128,6 +132,20 @@ impl State {
             .prepare(&format!("{SELECT_FILE} WHERE log = ?1 ORDER BY file"))?;
         let rows = stmt.query_map([log.hex()], row)?;
         rows.map(|r| FileRow::try_from(r?)).collect()
+    }
+
+    /// Makes a `Received` row `Edited` in one statement, leaving whether it is written as it was.
+    pub(crate) fn mark_edited(&self, log: Id, file: Id) -> Result<()> {
+        self.conn.execute(
+            "UPDATE files SET origin = ?3 WHERE log = ?1 AND file = ?2 AND origin = ?4",
+            [
+                log.hex().as_str(),
+                file.hex().as_str(),
+                Origin::Edited.name(),
+                Origin::Received.name(),
+            ],
+        )?;
+        Ok(())
     }
 
     /// Drops a file's row, merge base and all.
