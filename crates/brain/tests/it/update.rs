@@ -11,7 +11,7 @@ use self_update::http_client::{HttpClient, HttpResponse};
 use self_update::{Release, ReleaseAsset, ReleaseSource};
 use zipsign_api::SigningKey;
 
-const NEW: &str = "9.9.9";
+pub(crate) const NEW: &str = "9.9.9";
 
 pub(crate) fn key(seed: u8) -> SigningKey {
     SigningKey::from_bytes(&[seed; 32])
@@ -67,14 +67,14 @@ pub(super) fn archive_of(
 }
 
 /// One entry of a release folder.
-enum Entry<'a> {
+pub(crate) enum Entry<'a> {
     File(&'a [u8]),
     #[cfg(target_os = "macos")]
     Link(&'a Path),
 }
 
 /// `archive`, holding `entries` (paths inside the release folder).
-fn archive_with(
+pub(crate) fn archive_with(
     dir: &Path,
     version: &str,
     signers: &[SigningKey],
@@ -185,7 +185,7 @@ fn install_and_update(
 }
 
 /// `install_and_update`, checking the release against `trust`.
-fn install_and_update_with(
+pub(crate) fn install_and_update_with(
     archive: &Path,
     trust: &update::Trust,
 ) -> (tempfile::TempDir, anyhow::Result<String>) {
@@ -211,7 +211,7 @@ fn install_and_update_with(
     (root, r)
 }
 
-fn installed(root: &Path) -> (String, String) {
+pub(crate) fn installed(root: &Path) -> (String, String) {
     let current = root.join("brain-current");
     (
         fs::read_to_string(current.join(update::exe_name())).unwrap(),
@@ -748,6 +748,8 @@ fn both(requirement: &str) -> update::Code {
     update::Code {
         brain: requirement.to_string(),
         runtime: requirement.to_string(),
+        tray: requirement.to_string(),
+        library: requirement.to_string(),
     }
 }
 
@@ -768,6 +770,12 @@ fn the_shipped_trust_on_macos_asks_for_brains_developer_id() {
         format!(r#"identifier "nz.omit.brain" and {DEVELOPER_ID}"#)
     );
     assert_eq!(code.runtime, DEVELOPER_ID);
+    for (asked, id) in [(&code.tray, "tray"), (&code.library, "runtime")] {
+        assert_eq!(
+            *asked,
+            format!(r#"identifier "nz.omit.brain.{id}" and {DEVELOPER_ID}"#)
+        );
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -898,6 +906,8 @@ fn a_brain_with_another_identifier_is_refused() {
     let code = |brain: &str| update::Code {
         brain: brain.to_string(),
         runtime: "anchor apple".to_string(),
+        tray: brain.to_string(),
+        library: brain.to_string(),
     };
     let (root, err) = update_to(
         &apple_signed(),

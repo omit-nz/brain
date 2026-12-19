@@ -136,6 +136,8 @@ fn stage(
     Ok(())
 }
 
+/// The folder a staged plugin holds, named for the plugin, not the binary.
+const PLUGIN: &str = "brain";
 /// Antigravity's plugin, staged here for `agy plugin install` to copy: its folder is the plugin.
 pub(crate) const AGY_FOLDER: &str = "agy-plugin";
 
@@ -159,7 +161,7 @@ const AGY_FILES: [(&str, &str); 3] = [
 pub fn write_antigravity(dirs: &Dirs, exe: &Path, caller: Option<&str>) -> anyhow::Result<PathBuf> {
     let folder = staged(AGY_FOLDER, caller);
     stage(dirs, exe, &folder, &AGY_FILES, caller)?;
-    Ok(dirs.data.join(folder).join("brain"))
+    Ok(dirs.data.join(folder).join(PLUGIN))
 }
 
 /// Takes `caller`'s staged folders away: the seat it was pinned for has been replaced.
@@ -184,7 +186,7 @@ pub fn legacy_written_antigravity(dirs: &Dirs) -> bool {
 fn shared(dirs: &Dirs, base: &str) -> bool {
     let folder = dirs.data.join(base);
     if floors_enabled() {
-        folder.join("brain").is_dir()
+        folder.join(PLUGIN).is_dir()
     } else {
         folder.is_dir()
     }
