@@ -1,12 +1,17 @@
 //! A log as the client keeps it: pulled, verified and applied in order, and pushed in sealed
 //! batches. Nothing here writes a folder; `folder` does.
 
+mod pull;
+mod read;
+mod relay;
+
 use brain_seal::{ActorKind, Change};
 use brain_wire::Id;
 
 use crate::keys::{Access, Keys};
 use crate::state::State;
 use crate::transport::Transport;
+use relay::Relay;
 
 /// What the folder says of one file, in plaintext. `push` seals each body under the log's current
 /// epoch, uploads the blobs in batches on eight parallel requests, then commits entries of up to
@@ -105,8 +110,13 @@ pub fn pull(
     log: Id,
     keys: &Keys,
 ) -> Result<Pulled, SyncError> {
-    let _ = (state, transport, access, log, keys);
-    todo!("Task 7")
+    let relay = Relay {
+        transport,
+        access,
+        org: keys.org,
+        log,
+    };
+    counted(state, log, || pull::pull(state, &relay, keys))
 }
 
 /// What a push made, and which of the changes passed to it the relay would not take.
@@ -132,4 +142,30 @@ pub fn push(
 ) -> Result<Pushed, SyncError> {
     let _ = (state, transport, access, log, keys, changes);
     todo!("Task 7")
+}
+
+/// `sync.db` could not be read or written: said as that, with every cause.
+fn store(error: anyhow::Error) -> SyncError {
+    SyncError::Store(format!("{error:#}"))
+}
+
+/// Runs a pass unless the log has stopped, and counts how the relay refused it: the same refusal
+/// five times in a row stops the log, which then sends nothing until it is restarted.
+fn counted<T>(
+    state: &State,
+    log: Id,
+    pass: impl FnOnce() -> Result<T, SyncError>,
+) -> Result<T, SyncError> {
+    if let Some(status) = state.stopped_status(log).map_err(store)? {
+        return Err(SyncError::Refused(status));
+    }
+    let done = pass();
+    match &done {
+        Ok(_) => state.clear_refusals(log).map_err(store)?,
+        Err(SyncError::Refused(status)) => {
+            state.record_refusal(log, *status).map_err(store)?;
+        }
+        Err(_) => {}
+    }
+    done
 }

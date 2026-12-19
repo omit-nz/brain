@@ -1,0 +1,67 @@
+//! One log at the relay: each request signed with the access key, and each answer that is not a
+//! success turned into the error a caller acts on.
+
+use brain_platform::clock::{Clock, SystemClock};
+use brain_wire::{Code, Id, Method, Request, SIGNATURE_HEADER, TICKET_HEADER, Wire, sign_request};
+
+use super::SyncError;
+use crate::keys::Access;
+use crate::transport::Transport;
+
+pub(super) struct Relay<'a> {
+    pub transport: &'a dyn Transport,
+    pub access: &'a Access,
+    pub org: Id,
+    pub log: Id,
+}
+
+/// This computer's time in milliseconds, which signs a request and dates a batch.
+pub(super) fn now_ms() -> u64 {
+    u64::try_from(SystemClock.now().as_millisecond()).unwrap_or(0)
+}
+
+impl Relay<'_> {
+    pub fn get<T: Wire>(&self, what: &str) -> Result<T, SyncError> {
+        self.send(Method::Get, what, Vec::new())
+    }
+
+    fn send<T: Wire>(&self, method: Method, what: &str, body: Vec<u8>) -> Result<T, SyncError> {
+        read(&self.send_raw(method, what, body)?)
+    }
+
+    fn send_raw(&self, method: Method, what: &str, body: Vec<u8>) -> Result<Vec<u8>, SyncError> {
+        let mut request = Request {
+            method,
+            path: format!("/v1/o/{}/l/{}/{what}", self.org.hex(), self.log.hex()),
+            headers: Vec::new(),
+            body,
+        };
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce).expect("the system has randomness");
+        let signature = sign_request(&self.access.key, &request, now_ms(), nonce);
+        request.headers = vec![
+            (SIGNATURE_HEADER.to_string(), signature),
+            (TICKET_HEADER.to_string(), self.access.ticket.clone()),
+        ];
+        let reply = self
+            .transport
+            .send(request)
+            .map_err(|_| SyncError::Offline)?;
+        match reply.status {
+            200..=299 => Ok(reply.body),
+            401 => Err(match Code::from_bytes(&reply.body) {
+                Ok(Code::Clock) => SyncError::ClockWrong,
+                Ok(Code::Ticket) => SyncError::TicketExpired,
+                _ => SyncError::Refused(401),
+            }),
+            409 => Err(SyncError::Conflict),
+            500..=599 => Err(SyncError::Offline),
+            status => Err(SyncError::Refused(status)),
+        }
+    }
+}
+
+/// A success whose body does not read is a relay that does not speak this protocol.
+fn read<T: Wire>(body: &[u8]) -> Result<T, SyncError> {
+    T::from_bytes(body).map_err(|_| SyncError::Refused(400))
+}
