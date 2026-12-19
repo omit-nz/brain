@@ -9,6 +9,11 @@ use crate::{Error, IdentityPublic, IdentitySignature, Result, WrapPublic};
 pub struct Writer(Vec<u8>);
 
 impl Writer {
+    /// Room for `bytes`, so that writing that many never moves a secret.
+    pub(crate) fn with_capacity(bytes: usize) -> Writer {
+        Writer(Vec::with_capacity(bytes))
+    }
+
     pub fn raw(&mut self, bytes: &[u8]) -> &mut Self {
         self.0.extend_from_slice(bytes);
         self
@@ -39,6 +44,10 @@ impl Writer {
         self
     }
 
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+
     /// 0, or 1 and the value.
     pub fn option<T>(&mut self, value: Option<&T>, write: fn(&mut Self, &T)) -> &mut Self {
         match value {
@@ -55,6 +64,18 @@ impl Writer {
 pub struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
+        Reader(bytes)
+    }
+
+    /// Holds only when every byte was read.
+    pub(crate) fn end(&self) -> Result<()> {
+        if !self.0.is_empty() {
+            return Err(Error::Malformed);
+        }
+        Ok(())
+    }
+
     pub fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         let (head, rest) = self.0.split_at_checked(n).ok_or(Error::Malformed)?;
         self.0 = rest;
@@ -121,11 +142,9 @@ pub trait Canonical: Sized {
     }
 
     fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let mut r = Reader(bytes);
+        let mut r = Reader::new(bytes);
         let value = Self::read(&mut r)?;
-        if !r.0.is_empty() {
-            return Err(Error::Malformed);
-        }
+        r.end()?;
         Ok(value)
     }
 }

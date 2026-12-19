@@ -14,6 +14,7 @@ testing = []
 
 [dependencies]
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
+data-encoding = "2"
 ed25519-dalek.workspace = true
 # 0.4, not the workspace's 0.3: ml-dsa's rand_core 0.10 asks for 0.4's SysRng, and hpke takes 0.4
 # too. Unifying it with the workspace breaks ML-DSA signing.

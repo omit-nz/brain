@@ -2,9 +2,9 @@
 
 use std::fmt;
 
-use brain_seal::DeviceSeed;
 use brain_seal::codes::JoinCode;
 use brain_seal::join::Welcome;
+use brain_seal::{DeviceSeed, JoinSeed};
 use brain_wire::Id;
 
 use crate::keys::{Access, Keys};
@@ -100,12 +100,14 @@ pub struct Approving {
     _state: (),
 }
 
-/// What an approval needs again after a restart: the request number and the ephemeral seed, which
-/// is all the secret store keeps of it. No `Debug` or `Clone`: it holds a seed.
+/// What an approval needs again after a restart, and all the secret store keeps of it: the request
+/// number, the join seed its reply key and number are made from, and the request's commitment, which
+/// the reveal is checked against again. No `Debug` or `Clone`: it holds a seed.
 #[non_exhaustive]
 pub struct Pending {
     pub request: u64,
-    pub ephemeral: DeviceSeed,
+    pub ephemeral: JoinSeed,
+    pub commitment: [u8; 32],
 }
 
 /// Where an approval ends: the welcome sent, or, where a second owner must say yes, a request held
