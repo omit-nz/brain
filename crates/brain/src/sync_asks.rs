@@ -442,12 +442,13 @@ fn invite(net: &Net) -> Result<String> {
     };
     let text = Zeroizing::new(encode_invite(&invite));
     invite.ticket.zeroize();
-    let shown = Zeroizing::new(format!(
-        "Copy this invite and send it to the person joining:\n\n{}\n\nThen ask brain to \
-         approve their computer.",
-        *text
-    ));
-    show("Your invite", &shown)?;
+    dialog::typed(&Ask::Copy {
+        title: "Your invite",
+        text: "Copy this invite and send it to the person joining. Then ask brain to approve \
+               their computer.",
+        value: &text,
+        done: "Done",
+    })?;
     Ok("an invite was shown".into())
 }
 
