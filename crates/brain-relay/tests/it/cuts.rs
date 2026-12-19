@@ -139,6 +139,8 @@ fn a_key_removed_from_a_folder_is_told_its_head_up_to_its_last_entry() {
 fn one_team_removal_cuts_every_log_that_lists_the_key() {
     let all = Team::new();
     all.remove();
+    // Not at once: the folder takes the key until the cut reaches it.
+    assert_eq!(writes(&all.folder, 2), 200);
     all.deliver();
     assert_eq!(writes(&all.folder, 2), 403);
     assert_eq!(writes(&all.team, 2), 403);

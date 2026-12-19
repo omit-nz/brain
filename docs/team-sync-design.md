@@ -13,7 +13,8 @@ Team sync is planned to share folders of Markdown between the computers of a tea
 | how many computers each log and the organisation have, which computers share which folders and which are admins | the contents of any file |
 | when access changes, epoch numbers, entry counts and sequence numbers | plaintext hashes |
 | padded sizes and the number of key wraps in each control entry | client clocks |
-| request times and network addresses | any key that opens anything |
+| request times, network addresses and each computer's clock: a request carries its time, which the relay checks against its own and does not store | any key that opens anything |
+| which computer's key made each request and wrote each entry, so that computer's addresses and active times across its folders, and how often it writes to each | |
 
 Planned: a member sees every person and computer in the team, and nothing of a folder they were not granted: not that it exists, not when it is written, not how many there are.
 
@@ -78,17 +79,17 @@ The key wrap is checked against a published vector of the rust-hpke repository.
 
 These run today, against the code in this repository.
 
-- The relay links no cipher that could open what it stores: `cargo test -p brain-repo-rules the_relay_never_links_a_decryptor`, or read the output of `cargo tree -p brain-relay -e normal,build,dev --target all --all-features`.
+- The relay links none of the listed crates that could open what it stores: `cargo test -p brain-repo-rules the_relay_never_links_a_decryptor`, or read the output of `cargo tree -p brain-relay -e normal,build,dev --target all --all-features`.
 - The sealed bytes are the ones written down: `cargo test -p brain-seal the_published_vectors_open`.
 - What the relay takes and refuses: `cargo test -p brain-relay`.
 
-A deployed relay runs whatever its operator deployed. These checks say what the code does, not what a server runs. The design therefore keeps the server from reading anything even when it runs other code.
+A deployed relay runs whatever its operator deployed. These checks say what the code does, not what a server runs. The design therefore keeps the contents of files, and their names and paths, out of the server's reach whatever code it runs. It can still see everything in the first column above.
 
 ## Limits
 
 - Planned: key wraps and identity signatures are post-quantum hybrid. The relay's access keys, request signatures, entry signatures and tickets are Ed25519 alone.
 - Planned: the post-quantum libraries have had no independent audit. If ML-KEM or ML-DSA is broken, what remains is the X25519 and Ed25519 half.
-- Planned: removing a computer asks it to delete the copies it received. It may never do so, and nothing reaches copies made elsewhere.
+- Planned: removing a computer asks it to delete the copies it received that it has not changed since. It may never do so, and nothing reaches copies made elsewhere.
 - Planned: a computer that leaves while offline keeps its copies.
 - Planned: a removal takes effect log by log.
 - Planned: a removed member's ticket stays valid until it ends. It can fill join requests, but stores no blob and makes no log. Anyone holding a team ticket can keep all five join requests open and stop every join until the ticket ends; a limit by address slows this and does not stop it.

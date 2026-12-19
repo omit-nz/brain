@@ -20,7 +20,7 @@ omit looks at usage, never at notes. brain sends one report a day of counts of i
 
 ## Team sync (planned)
 
-No release syncs anything yet. `docs/team-sync-design.md` says what the planned relay will see and never see, every byte it will store, how to check that yourself, and what the design does not protect against. Its cryptography has not been independently audited.
+No release syncs anything yet. `docs/team-sync-design.md` says what the planned relay will see and never see, the bytes of what computers seal, how to check that yourself, and what the design does not protect against. Its cryptography has not been independently audited.
 
 ## Not done yet
 

@@ -135,10 +135,16 @@ fn rust_files(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
     }
 }
 
+/// Also the names a Worker would reach the runtime's own ciphers by, which link no crate.
+const OPENING: &[&str] = &["decrypt", "crypto.subtle", "unwrapkey", "derivebits"];
+
 fn naming_decrypt(files: &[(PathBuf, String)]) -> Vec<String> {
     files
         .iter()
-        .filter(|(_, text)| text.to_lowercase().contains("decrypt"))
+        .filter(|(_, text)| {
+            let text = text.to_lowercase();
+            OPENING.iter().any(|name| text.contains(name))
+        })
         .map(|(path, _)| path.display().to_string())
         .collect()
 }
@@ -153,4 +159,6 @@ fn neither_the_relay_nor_the_wire_names_a_decryption() {
     assert_eq!(naming_decrypt(&files), Vec::<String>::new());
     let planted = [(PathBuf::from("a.rs"), "fn Decrypt() {}".to_string())];
     assert_eq!(naming_decrypt(&planted).len(), 1);
+    let bound = "#[wasm_bindgen(js_namespace = crypto.subtle)]".to_string();
+    assert_eq!(naming_decrypt(&[(PathBuf::from("b.rs"), bound)]).len(), 1);
 }
