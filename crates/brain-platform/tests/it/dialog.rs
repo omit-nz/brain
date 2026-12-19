@@ -319,22 +319,33 @@ mod words {
     };
 
     /// A `displayDialog` window's words cannot be selected, so a value to carry to another
-    /// computer sits in a field and has a button. The script runs against a stand-in `app`, so no
-    /// window opens and no clipboard is touched.
+    /// computer sits in a field and has a button. The script runs against a stand-in `app` and a
+    /// pasteboard of this test's own, so no window opens and the clipboard is not touched. Another
+    /// process reads it back: the value pastes, and clipboard managers are told to leave it.
     #[cfg(target_os = "macos")]
     #[test]
-    fn the_copy_button_puts_the_value_on_the_clipboard_and_done_does_not() {
+    fn the_copy_button_puts_a_concealed_value_on_the_clipboard_and_done_does_not() {
         use std::io::Write;
         use std::process::{Command, Stdio};
 
+        const GENERAL: &str = "$.NSPasteboard.generalPasteboard";
         for (pressed, copied) in [("Copy", true), ("Done", false)] {
             let window = osascript_window(&CARRIED);
-            let script = window.args[3].replace(
+            let name = format!("brain-test-{}-{pressed}", std::process::id());
+            let board = format!("$.NSPasteboard.pasteboardWithName('{name}')");
+            assert!(window.args[3].contains(GENERAL), "{}", window.args[3]);
+            assert!(
+                window.args[3].contains(
+                    "prepareForNewContentsWithOptions($.NSPasteboardContentsCurrentHostOnly)"
+                ),
+                "the value stays on this computer: {}",
+                window.args[3]
+            );
+            let script = window.args[3].replace(GENERAL, &board).replace(
                 "Application.currentApplication()",
                 &format!(
                     "({{displayDialog: function (t, o) {{ console.log('field:' + o.defaultAnswer); \
-                     return {{buttonReturned: '{pressed}'}}; }}, \
-                     setTheClipboardTo: function (v) {{ console.log('clipboard:' + v); }}}})"
+                     return {{buttonReturned: '{pressed}'}}; }}}})"
                 ),
             );
             let mut child = Command::new(&window.program)
@@ -354,7 +365,81 @@ mod words {
             let said = String::from_utf8_lossy(&out.stderr);
             assert!(out.status.success(), "{said}");
             assert!(said.contains("field:brain1-abc-def"), "{said}");
-            assert_eq!(said.contains("clipboard:brain1-abc-def"), copied, "{said}");
+
+            let read = format!(
+                "ObjC.import('AppKit'); const b = {board}; \
+                 const s = b.stringForType($.NSPasteboardTypeString); \
+                 const t = ObjC.deepUnwrap(b.types) || []; b.releaseGlobally; \
+                 (s.isNil() ? '' : s.js) + '|' + t.includes('org.nspasteboard.ConcealedType')"
+            );
+            let out = Command::new(&window.program)
+                .args(["-l", "JavaScript", "-e", &read])
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim_end(),
+                if copied {
+                    "brain1-abc-def|true"
+                } else {
+                    "|false"
+                },
+                "{pressed}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    /// Runs the form itself and presses Copy, on a CI runner only: it takes the clipboard.
+    #[cfg(windows)]
+    #[test]
+    fn the_copy_button_keeps_the_value_out_of_history_and_the_cloud() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        const SHOW: &str = "if ($f.ShowDialog() -ne 'OK') { exit 3 }";
+        if std::env::var_os("CI").is_none() {
+            return;
+        }
+        let window = powershell_window(&CARRIED);
+        let script = decoded(window.args.last().unwrap());
+        assert!(script.contains(SHOW), "{script}");
+        let script = script.replace(
+            SHOW,
+            &format!("$f.Add_Shown({{ $c.PerformClick() }})\n{SHOW}"),
+        );
+        let script = script.replace(
+            "exit 0\n",
+            "[Console]::Out.Write([Windows.Forms.Clipboard]::GetText() + '|' + \
+             ([Windows.Forms.Clipboard]::GetDataObject().GetFormats($false) -join ','))\nexit 0\n",
+        );
+        let mut child = Command::new(&window.program)
+            .args(["-NoProfile", "-NonInteractive", "-Sta", "-EncodedCommand"])
+            .arg(encoded(&script))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&window.stdin)
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        for part in [
+            "brain1-abc-def|",
+            "ExcludeClipboardContentFromMonitorProcessing",
+            "CanIncludeInClipboardHistory",
+            "CanUploadToCloudClipboard",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
         }
     }
 
@@ -364,7 +449,9 @@ mod words {
         for part in [
             "$e.ReadOnly = $true",
             "$e.Text = $w[3]",
-            "$c.Add_Click({ [Windows.Forms.Clipboard]::SetText($w[3]) })",
+            "[Windows.Forms.Clipboard]::SetDataObject($d, $true)",
+            "catch { $script:failed = $true }",
+            "if ($script:failed) { throw",
         ] {
             assert!(script.contains(part), "{part}: {script}");
         }
@@ -400,6 +487,22 @@ mod words {
             script.contains("$no.Select()"),
             "a focused button takes Enter: {script}"
         );
+    }
+
+    #[cfg(windows)]
+    fn encoded(script: &str) -> String {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        // A script may end in spaces, so whole groups of three need no padding.
+        while bytes.len() % 6 != 0 {
+            bytes.extend([b' ', 0]);
+        }
+        let mut out = String::new();
+        for c in bytes.chunks(3) {
+            let n = u32::from(c[0]) << 16 | u32::from(c[1]) << 8 | u32::from(c[2]);
+            out.extend([18, 12, 6, 0].map(|at| char::from(ALPHABET[(n >> at & 63) as usize])));
+        }
+        out
     }
 
     /// The script behind `-EncodedCommand`: base64 of UTF-16, little endian.
@@ -723,5 +826,26 @@ mod zenity {
             "{log}"
         );
         assert!(!log.contains("--entry"), "{log}");
+    }
+
+    /// The value is read from standard input by the window, and is no argument of `zenity`.
+    #[test]
+    fn a_value_to_copy_is_no_argument_of_zenity() {
+        let (code, _, log) = run(
+            &Ask::Copy {
+                title: "Your invite",
+                text: "Send this",
+                value: "brain1-abc-def",
+                done: "Done",
+            },
+            0,
+            0,
+        );
+        assert_eq!(code, Some(0), "{log}");
+        let (args, read) = log
+            .split_once("Your invite\n")
+            .expect("the words were read");
+        assert!(!args.contains("brain1"), "{log}");
+        assert!(read.contains("brain1-abc-def"), "{log}");
     }
 }
