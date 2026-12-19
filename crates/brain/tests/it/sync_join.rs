@@ -6,18 +6,19 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::Duration;
 
-use brain_seal::join::{SignedWelcome, Welcome};
+use brain_seal::codes::{Number, commit as commitment_to};
+use brain_seal::join::{Asked as Request0, Challenge, Reveal, SignedWelcome, Welcome};
 use brain_seal::{
-    Anchor, Canonical, Device, DeviceSeed, Logged, Op, Payload, Position, Proposable, Role, Sealed,
-    Team, TeamOp, WrapCtx, WrapKind, log_keys, open_payload, wrap,
+    Anchor, Canonical, Device, DeviceSeed, JoinSeed, Logged, Op, Payload, Position, Proposable,
+    Role, Sealed, Team, TeamOp, WrapCtx, WrapKind, log_keys, open_payload, unwrap, wrap,
 };
 use brain_sync::join::{
     Approved, Approving, Invite, JoinError, Joining, Pending, Polled, Whose, open_requests,
 };
 use brain_sync::{Access, Keys, Offline, State, Transport, pull};
 use brain_wire::{
-    AccessState, Entry, JoinDone, JoinRefuse, JoinWelcome, Joins, Method, Page, Request, Response,
-    Wire,
+    AccessState, Entry, JoinDone, JoinOpened, JoinRefuse, JoinRequest, JoinReveal, JoinState,
+    JoinWelcome, Joins, Method, Page, Request, Response, Wire,
 };
 
 use crate::sync_log::{
@@ -564,4 +565,216 @@ fn a_waiting_proposal_is_withdrawn_once_its_request_has_ended() {
     });
     assert!(team(&world).pending().is_empty());
     assert_eq!(team(&world).computers().len(), 3);
+}
+
+/// The relay as a computer reaches it where its answers are changed on the way.
+struct Meddled<'a, F> {
+    relay: &'a Relay,
+    change: F,
+}
+
+impl<F: Fn(&Request, &mut Vec<u8>) + Send + Sync> Transport for Meddled<'_, F> {
+    fn send(&self, req: Request) -> Result<Response, Offline> {
+        let mut reply = self.relay.send(req.clone())?;
+        (self.change)(&req, &mut reply.body);
+        Ok(reply)
+    }
+}
+
+/// The context every message of a join is sealed under here.
+fn sealed_as(kind: WrapKind) -> WrapCtx {
+    WrapCtx {
+        kind,
+        org: ORG.0,
+        log: ORG.0,
+        epoch: 0,
+    }
+}
+
+#[test]
+fn a_swapped_reply_key_gives_a_code_mismatch() {
+    let world = World::new();
+    let first = &world.first;
+    let invite = invite(&world);
+    let relay = &world.relay;
+    let (theirs, swapped) = JoinSeed::random().reply_key(ORG.0);
+    let asked: Mutex<Option<Vec<u8>>> = Mutex::default();
+    // The approver is shown a key of the relay's own.
+    let to_approver = Meddled {
+        relay,
+        change: |req: &Request, body: &mut Vec<u8>| {
+            if req.method == Method::Get && req.path.ends_with("/join") {
+                let mut joins = Joins::from_bytes(body).unwrap();
+                for join in &mut joins.open {
+                    join.request.reply = swapped.0.to_vec();
+                }
+                *body = joins.to_bytes();
+            }
+        },
+    };
+    // And the joiner the challenge, sealed again to its own.
+    let to_joiner = Meddled {
+        relay,
+        change: |req: &Request, body: &mut Vec<u8>| {
+            if req.method != Method::Get || !req.path.ends_with("/join/1") {
+                return;
+            }
+            let mut held = JoinState::from_bytes(body).unwrap();
+            if let Some(challenged) = &mut held.challenged {
+                let sealed = &mut challenged.challenge.sealed;
+                let ctx = sealed_as(WrapKind::Challenge);
+                let plain = unwrap(&theirs, &ctx, sealed).unwrap();
+                let real = asked.lock().unwrap().clone().unwrap();
+                let real = brain_seal::WrapPublic(Box::new(real.try_into().unwrap()));
+                *sealed = wrap(&real, &ctx, &plain).unwrap();
+                *body = held.to_bytes();
+            } else {
+                *asked.lock().unwrap() = Some(held.request.reply.clone());
+            }
+        },
+    };
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            let mut joining = Joining::start(&to_joiner, &invite, seed(), "laptop").unwrap();
+            let refused = loop {
+                match joining.poll(&to_joiner) {
+                    Ok(Polled::Waiting) => thread::sleep(Duration::from_millis(10)),
+                    other => break other.map(|_| ()),
+                }
+            };
+            assert!(matches!(refused, Err(JoinError::NotTheInviter)));
+            let admin = Computer::new(1);
+            let joins: Joins = get(relay, &admin, ORG, "join");
+            assert!(joins.open[0].reveal.is_none());
+            let body = JoinRefuse.to_bytes();
+            send(relay, &admin, ORG, "join/1/refuse", Method::Post, body);
+        });
+        let n = first_open(relay, first);
+        let mut approving = Approving::open(&to_approver, &first.access, &first.keys, n).unwrap();
+        let waited = approving.challenge(&to_approver, &first.keys);
+        assert!(matches!(waited, Err(JoinError::Expired)));
+    });
+}
+
+#[test]
+fn a_join_finished_too_late_adds_nothing() {
+    let world = World::new();
+    let first = &world.first;
+    first.sync(&world.relay).unwrap();
+    let invite = invite(&world);
+    let (approve, finish, spoken) = pair();
+    let relay = &world.relay;
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            let dir = tempfile::tempdir().unwrap();
+            let state = State::open(&dir.path().join("sync.db")).unwrap();
+            let mut joining = Joining::start(relay, &invite, seed(), "laptop").unwrap();
+            approve.send(challenged(&mut joining, relay)).unwrap();
+            let code = finish.recv().unwrap();
+            welcomed(&mut joining, relay);
+            // By this computer's clock the request ended long ago.
+            let late = Meddled {
+                relay,
+                change: |req: &Request, body: &mut Vec<u8>| {
+                    if req.method == Method::Get && req.path.ends_with("/join/1") {
+                        let mut held = JoinState::from_bytes(body).unwrap();
+                        held.expires_ms = 0;
+                        *body = held.to_bytes();
+                    }
+                },
+            };
+            let finished = joining.finish(&late, &state, &code);
+            assert!(matches!(finished, Err(JoinError::Expired)));
+            assert_eq!(state.high_water(ORG).unwrap(), None);
+            // No proof was sent, so the request ends without one.
+            let admin = Computer::new(1);
+            let body = JoinRefuse.to_bytes();
+            send(relay, &admin, ORG, "join/1/refuse", Method::Post, body);
+        });
+        let (approving, code) = answer(&world, &spoken, Whose::Existing(PERSON));
+        let approved = approving.approve(relay, &first.state, &first.keys, &code);
+        assert!(matches!(approved, Err(JoinError::Expired)));
+    });
+    assert_eq!(team(&world).computers().len(), 2);
+}
+
+/// Asks to join as a computer whose record `pick` has changed, done by hand because `Joining`
+/// draws its own id and keys, and gives what the approver says to it.
+fn picking(world: &World, pick: impl FnOnce(&mut Device) + Send) -> Result<Approved, JoinError> {
+    let (approve, _finish, spoken) = pair();
+    let relay = &world.relay;
+    let first = &world.first;
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            let new = Computer::new(7);
+            let mut device = new.device();
+            device.computer = "desk".into();
+            pick(&mut device);
+            let number = Number::random();
+            let (secret, reply) = JoinSeed::random().reply_key(ORG.0);
+            let commitment = commitment_to(&device, &reply, None, &number);
+            let request = JoinRequest {
+                commitment,
+                reply: reply.0.to_vec(),
+            };
+            let body = request.to_bytes();
+            let opened = send(relay, &new, ORG, "join", Method::Post, body);
+            let n = JoinOpened::from_bytes(&opened.body).unwrap().n;
+            let path = format!("join/{n}");
+            let challenged = loop {
+                let held: JoinState = get(relay, &new, ORG, &path);
+                if let Some(challenged) = held.challenged {
+                    break challenged;
+                }
+                thread::sleep(Duration::from_millis(10));
+            };
+            let sealed = &challenged.challenge.sealed;
+            let plain = unwrap(&secret, &sealed_as(WrapKind::Challenge), sealed).unwrap();
+            let challenge = Challenge::from_bytes(&plain).unwrap();
+            let reveal = Reveal {
+                device,
+                old_name: None,
+                number,
+            };
+            let asked = Request0 {
+                org: ORG.0,
+                log: ORG.0,
+                request: n,
+                commitment,
+                reply,
+            };
+            let opener = new.access.key.verifying_key().to_bytes();
+            let codes = reveal.check(&asked, &opener, &challenge.number).unwrap();
+            approve.send(codes.approve.text().to_owned()).unwrap();
+            let ctx = sealed_as(WrapKind::Reveal);
+            let sealed = wrap(&challenge.reply, &ctx, &reveal.to_bytes()).unwrap();
+            let body = JoinReveal { sealed }.to_bytes();
+            send(
+                relay,
+                &new,
+                ORG,
+                &format!("{path}/reveal"),
+                Method::Post,
+                body,
+            );
+        });
+        let (approving, code) = answer(world, &spoken, Whose::Existing(PERSON));
+        approving.approve(relay, &first.state, &first.keys, &code)
+    })
+}
+
+#[test]
+fn a_joiner_that_picks_a_listed_id_or_key_is_refused() {
+    let listed_id = |device: &mut Device| device.id = Computer::new(1).id;
+    let listed_key = |device: &mut Device| {
+        device.identity = Computer::new(1).device().identity;
+    };
+    for pick in [listed_id as fn(&mut Device), listed_key] {
+        let world = World::new();
+        world.first.sync(&world.relay).unwrap();
+        let before = team(&world).computers().len();
+        let approved = picking(&world, pick);
+        assert!(matches!(approved, Err(JoinError::Refused(_))));
+        assert_eq!(team(&world).computers().len(), before);
+    }
 }
