@@ -246,6 +246,8 @@ pub(crate) fn indexed(notes: &[(&str, &str)]) -> Home {
     h
 }
 
+// The feature adds `team_sync`; Task 20 rewrites this for that build.
+#[cfg(not(feature = "team-sync"))]
 #[test]
 fn the_server_lists_the_twenty_one_tools() {
     let h = indexed(&[]);
@@ -443,6 +445,8 @@ fn the_instructions_say_search_company_reads_the_shared_folder() {
     assert!(said.contains("share_off"), "{said}");
 }
 
+// The feature adds `team_sync`; Task 20 rewrites this for that build.
+#[cfg(not(feature = "team-sync"))]
 #[test]
 fn no_instruction_says_a_team_can_read_notes() {
     let h = indexed(&[]);
@@ -1905,6 +1909,8 @@ fn a_name_starting_with_a_dash_still_serves() {
 }
 
 /// Nothing is shared between people yet, so nothing an AI or a person reads says a team sees it.
+// The feature adds `team_sync`; Task 20 rewrites this for that build.
+#[cfg(not(feature = "team-sync"))]
 #[test]
 fn no_help_or_tool_speaks_of_a_team() {
     let h = indexed(&[]);
@@ -2117,7 +2123,8 @@ fn no_tool_can_flood_a_session() {
     let (company, _) = m.text("search_company", json!({"query": "quokka"}));
     assert!(company.contains("<note "), "{company}");
     let huge = "&".repeat(100_000);
-    let calls = [
+    #[allow(unused_mut)]
+    let mut calls = vec![
         ("search_my_brain", json!({"query": "quokka", "limit": 20})),
         ("search_company", json!({"query": "quokka", "limit": 20})),
         ("search_my_brain", json!({"query": huge})),
@@ -2170,6 +2177,17 @@ fn no_tool_can_flood_a_session() {
             json!({"room": "accented", "post": huge, "owes": huge, "what": huge}),
         ),
     ];
+    #[cfg(feature = "team-sync")]
+    calls.extend([
+        ("team_sync", json!({"action": "status"})),
+        ("team_sync", json!({"action": "share", "folder": huge})),
+        (
+            "team_sync",
+            json!({"action": "share", "folder": "long", "people": [huge, huge]}),
+        ),
+        ("team_sync", json!({"action": "reset", "folder": huge})),
+        ("team_sync", json!({"action": "status"})),
+    ]);
     let listed = m.request("tools/list", json!({}));
     for tool in listed["result"]["tools"].as_array().unwrap() {
         let name = tool["name"].as_str().unwrap();

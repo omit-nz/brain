@@ -3,20 +3,22 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result};
 use brain_index::files;
 use brain_index::store::Store;
 use brain_platform::dirs::Dirs;
-use brain_sync::keys::TICKET_ITEM;
 use brain_sync::pass::SyncPass;
 use brain_sync::threads::{Link, Threads, Waiters};
-use brain_sync::{Access, Keys, Offline, Pushes, Secrets, State, SystemSecrets};
+use brain_sync::{Access, Keys, Offline, Pushes, State};
 use brain_wire::{Id, Prove};
 use sha2::{Digest, Sha256};
 
 use crate::out::terminal;
+use crate::sync::Net;
+use crate::sync_asks;
 use crate::sync_http::{Https, Socket};
 
 /// A socket that stayed up this long starts the backoff over.
@@ -115,6 +117,8 @@ impl<H> Running<H> {
         let done = read().and_then(|wanted| {
             let Some((stamp, setup)) = wanted else {
                 self.held = None;
+                // Keys are saved after `sync.db` is last written when a team is made or joined.
+                self.again = Some(now + AGAIN);
                 return Ok(());
             };
             if self.held.as_ref().is_none_or(|(held, _)| *held != stamp) {
@@ -148,11 +152,53 @@ impl Running {
         );
     }
 
+    /// A window was answered: what it saved may not show in `sync.db`.
+    pub fn look_again(&mut self) {
+        self.seen = None;
+    }
+
     /// A note was saved, moved or removed.
     pub fn saved(&self) {
         if let Some((_, Started(Some(threads)))) = &self.held {
             threads.saved();
         }
+    }
+}
+
+/// The thread that asks about waiting requests in windows. A join waits there for minutes, so it
+/// is never the daemon's loop.
+#[derive(Default)]
+pub struct Asking {
+    thread: Option<JoinHandle<()>>,
+    /// The queue as it was when last asked about: one that could not be asked is not asked
+    /// again until it changes.
+    asked: Vec<PathBuf>,
+}
+
+impl Asking {
+    /// Called on the daemon's own wakes.
+    /// Whether a window has been answered since the last call.
+    pub fn turn(&mut self, dirs: &Dirs) -> bool {
+        if self.thread.as_ref().is_some_and(|t| !t.is_finished()) {
+            return false;
+        }
+        let answered = self.thread.take().is_some();
+        let waiting: Vec<PathBuf> = match sync_asks::waiting(dirs) {
+            Ok(waiting) => waiting.into_iter().map(|(path, _)| path).collect(),
+            Err(_) => return answered,
+        };
+        if waiting.is_empty() || waiting == self.asked {
+            self.asked = waiting;
+            return answered;
+        }
+        self.asked = waiting;
+        let dirs = dirs.clone();
+        self.thread = Some(thread::spawn(move || {
+            if let Err(e) = sync_asks::serve(&dirs) {
+                eprintln!("{}", terminal(&format!("sync: {e:#}")));
+            }
+        }));
+        answered
     }
 }
 
@@ -167,14 +213,12 @@ fn read(dirs: &Dirs, vault: &Path) -> Result<Option<(Stamp, Setup)>> {
     if State::open(&dirs.data.join(files::SYNC))?.is_off()? {
         return Ok(None);
     }
-    let secrets = SystemSecrets(dirs);
-    let Some(keys) = Keys::load(&secrets)? else {
+    let net = Net::of(dirs);
+    let Some(keys) = net.keys()? else {
         return Ok(None);
     };
-    let ticket = secrets
-        .load(TICKET_ITEM)?
-        .context("this computer holds no ticket")?;
-    let ticket = String::from_utf8(ticket.to_vec()).context("the ticket is not text")?;
+    let ticket = net.access(&keys)?.ticket;
+    let folders = State::open(&dirs.data.join(files::SYNC))?.folders()?;
     let store = Store::open(&dirs.data)?;
     let id = store
         .vault_id(vault)?
@@ -184,6 +228,11 @@ fn read(dirs: &Dirs, vault: &Path) -> Result<Option<(Stamp, Setup)>> {
     stamp.update(&*keys.encode()?);
     stamp.update(&ticket);
     stamp.update(save.as_os_str().as_encoded_bytes());
+    // A folder newly shared or accepted is synced by the full pass a restart asks for.
+    for (log, folder) in folders {
+        stamp.update(log.0);
+        stamp.update(folder.as_os_str().as_encoded_bytes());
+    }
     let setup = Setup { keys, ticket, save };
     Ok(Some((stamp.finalize().into(), setup)))
 }

@@ -81,7 +81,15 @@ impl<T: Transport> SyncPass<T> {
         if work.full || work.team || work.moved.contains_key(&self.keys.org) {
             done = self.told(relay, None, self.team_log(&state, relay));
         }
-        for (log, folder) in state.folders()? {
+        let folders = state.folders()?;
+        // A head of a log with no folder here: read once, so that the folder can be offered.
+        for log in work.moved.keys() {
+            let mapped = folders.iter().any(|(held, _)| held == log);
+            if *log != self.keys.org && !mapped && state.control(*log)?.is_empty() {
+                done &= self.told(relay, None, self.learn(&state, relay, *log));
+            }
+        }
+        for (log, folder) in folders {
             if relay.stop.load(Ordering::SeqCst) {
                 return Ok(false);
             }
@@ -116,6 +124,14 @@ impl<T: Transport> SyncPass<T> {
         let pulled = pull(state, relay, &self.access, org, &self.keys)?;
         if !pulled.held {
             state.set_cursor(org, pulled.cursor)?;
+        }
+        Ok(())
+    }
+
+    fn learn(&self, state: &State, relay: &Until<'_, T>, log: Id) -> Result<()> {
+        if pull(state, relay, &self.access, log, &self.keys)?.held {
+            self.team_log(state, relay)?;
+            pull(state, relay, &self.access, log, &self.keys)?;
         }
         Ok(())
     }

@@ -266,3 +266,870 @@ fn a_path_spelled_in_another_case_is_marked_as_the_disk_spells_it() {
     hook(&h, &h.vault.path().join("plans/agreed.md"));
     assert!(marked(&db, "plans/Agreed.md", b"one\n"));
 }
+
+/// The team sync actions and their windows, as the binary runs them: a window stand-in that the
+/// test answers in Rust, a secret store in a folder (a debug build's `BRAIN_TEST_SECRETS`), and a
+/// relay on loopback that is either the in process relay of `sync_log` or a listener that counts.
+#[cfg(unix)]
+mod actions {
+    use std::fs;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::process::Child;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use brain_seal::DeviceSeed;
+    use brain_sync::{Keys, State, Transport};
+    use brain_wire::{Head, Method, Request, ServerMsg, Ticket, Wire};
+    use ed25519_dalek::SigningKey;
+    use serde_json::json;
+    use tungstenite::Message;
+
+    use super::super::Home;
+    use super::super::mcp::Mcp;
+    use crate::sync_log::{ORG, Relay};
+
+    /// A relay address whose listener counts the connections made to it and answers none.
+    struct Counted {
+        addr: String,
+        hits: Arc<AtomicUsize>,
+    }
+
+    fn counted() -> Counted {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let seen = hits.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                seen.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+        Counted { addr, hits }
+    }
+
+    /// The in process relay behind a loopback HTTP/1.1 listener, one request a connection.
+    struct Served {
+        addr: String,
+        relay: Arc<Relay>,
+    }
+
+    fn served() -> Served {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        let relay = Arc::new(Relay::default());
+        let held = relay.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let relay = held.clone();
+                thread::spawn(move || match asks_socket(&stream) {
+                    true => push_heads(&relay, stream),
+                    false => answer_http(&relay, stream),
+                });
+            }
+        });
+        Served { addr, relay }
+    }
+
+    fn asks_socket(stream: &TcpStream) -> bool {
+        let mut first = [0; 200];
+        loop {
+            let n = stream.peek(&mut first).unwrap_or(0);
+            let line = &first[..n];
+            if n == 0 || n == first.len() || line.contains(&b'\n') {
+                return String::from_utf8_lossy(line)
+                    .split("\r\n")
+                    .next()
+                    .is_some_and(|l| l.contains("/socket "));
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The relay's socket as far as these tests need it: a challenge whose answer is not checked,
+    /// then every log's head after each commit. The heads say nothing but which log it is.
+    fn push_heads(relay: &Relay, stream: TcpStream) {
+        let Ok(mut socket) = tungstenite::accept(stream) else {
+            return;
+        };
+        let challenge = ServerMsg::Challenge([7; 32]).to_bytes();
+        if socket.send(Message::binary(challenge)).is_err() || socket.read().is_err() {
+            return;
+        }
+        let mut told = None;
+        loop {
+            let commits = commits(relay);
+            if told != Some(commits) {
+                told = Some(commits);
+                let logs = relay.logs.lock().unwrap();
+                let heads = logs.keys().map(|log| (*log, Head::default())).collect();
+                drop(logs);
+                let message = Message::binary(ServerMsg::Heads(heads).to_bytes());
+                if socket.send(message).is_err() {
+                    return;
+                }
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn commits(relay: &Relay) -> usize {
+        let sent = relay.sent.lock().unwrap();
+        sent.iter()
+            .filter(|(method, path)| *method == Method::Post && path.ends_with("/entries"))
+            .count()
+    }
+
+    fn answer_http(relay: &Relay, stream: TcpStream) {
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            return;
+        }
+        let mut parts = line.split_whitespace();
+        let method = match parts.next() {
+            Some("GET") => Method::Get,
+            Some("POST") => Method::Post,
+            Some("DELETE") => Method::Delete,
+            _ => return,
+        };
+        let path = parts.next().unwrap_or("/").to_string();
+        let (mut headers, mut length) = (Vec::new(), 0);
+        loop {
+            let mut header = String::new();
+            reader.read_line(&mut header).unwrap();
+            let header = header.trim_end();
+            if header.is_empty() {
+                break;
+            }
+            let (name, value) = header.split_once(':').unwrap();
+            let (name, value) = (name.trim().to_ascii_lowercase(), value.trim().to_string());
+            if name == "content-length" {
+                length = value.parse().unwrap();
+            }
+            headers.push((name, value));
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        let mut out = stream;
+        let reply = relay
+            .send(Request {
+                method,
+                path,
+                headers,
+                body,
+            })
+            .unwrap();
+        let head = format!(
+            "HTTP/1.1 {} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            reply.status,
+            reply.body.len()
+        );
+        let _ = out.write_all(head.as_bytes());
+        let _ = out.write_all(&reply.body);
+    }
+
+    /// A ticket for the relay's organisation, ending in a year.
+    fn ticket() -> String {
+        let year = super::super::sync_log::now_ms() + 365 * 24 * 3600 * 1000;
+        Ticket {
+            org: ORG,
+            not_after_ms: year,
+        }
+        .sign(&SigningKey::from_bytes(&[3; 32]))
+    }
+
+    /// An invite to the relay's organisation, as one string: `brain1-`, then the relay address,
+    /// the organisation, the inviter and the genesis hash in hex, then the ticket.
+    fn invite(relay: &str) -> String {
+        let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        format!(
+            "brain1-{}-{}-{}-{}-{}",
+            hex(relay.as_bytes()),
+            hex(&ORG.0),
+            hex(&[2; 32]),
+            hex(&[1; 32]),
+            ticket()
+        )
+    }
+
+    /// One window the binary opened: its kind and text.
+    #[derive(Debug)]
+    struct Asked {
+        kind: String,
+        text: String,
+    }
+
+    /// The window stand-in: each window's words land in `asked.N`, and it waits for `answer.N`,
+    /// whose first line is `no` for a no and otherwise the answer.
+    struct Windows {
+        dir: PathBuf,
+        program: PathBuf,
+        next: usize,
+    }
+
+    impl Windows {
+        fn new(h: &Home) -> Windows {
+            let dir = h.user.path().join("windows");
+            fs::create_dir_all(&dir).unwrap();
+            let program = h.user.path().join("window");
+            let d = dir.display();
+            let script = format!(
+                "#!/bin/sh\nd='{d}'\nn=$(ls \"$d\" | grep -c '^asked\\.')\n\
+                 {{ echo \"$1\"; cat; }} > \"$d/asking.$n\"\nmv \"$d/asking.$n\" \"$d/asked.$n\"\n\
+                 until [ -e \"$d/answer.$n\" ] || [ ! -d \"$d\" ]; do sleep 0.05; done\n\
+                 a=$(cat \"$d/answer.$n\")\n[ \"$a\" = no ] && exit 1\nprintf '%s\\n' \"$a\"\nexit 0\n"
+            );
+            fs::write(&program, script).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            Windows {
+                dir,
+                program,
+                next: 0,
+            }
+        }
+
+        /// The next window, once it opens, or `None` when `child` ends first.
+        fn next(&mut self, child: &mut Child) -> Option<Asked> {
+            let path = self.dir.join(format!("asked.{}", self.next));
+            let began = Instant::now();
+            while !path.exists() {
+                if child.try_wait().unwrap().is_some() && !path.exists() {
+                    return None;
+                }
+                assert!(
+                    began.elapsed() < Duration::from_secs(60),
+                    "no window opened"
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+            let words = fs::read_to_string(&path).unwrap();
+            let (kind, rest) = words.split_once('\n').unwrap();
+            let mut parts = rest.split('\u{1f}');
+            let _title = parts.next();
+            let text = parts.next().unwrap_or_default().to_string();
+            Some(Asked {
+                kind: kind.to_string(),
+                text,
+            })
+        }
+
+        fn answer(&mut self, said: &str) {
+            fs::write(self.dir.join(format!("answer.{}", self.next)), said).unwrap();
+            self.next += 1;
+        }
+    }
+
+    /// A computer of the tests: a home, its windows and its secrets folder.
+    struct Box_ {
+        h: Home,
+        windows: Windows,
+        secrets: PathBuf,
+    }
+
+    fn computer() -> Box_ {
+        let h = Home::new();
+        h.init();
+        let windows = Windows::new(&h);
+        let secrets = h.user.path().join("secrets");
+        fs::create_dir_all(&secrets).unwrap();
+        Box_ {
+            h,
+            windows,
+            secrets,
+        }
+    }
+
+    impl Box_ {
+        fn sync(&self, args: &[&str]) -> std::process::Command {
+            let mut c = self.h.command();
+            c.arg("sync")
+                .args(args)
+                .env("BRAIN_TEST_DIALOG", &self.windows.program)
+                .env("BRAIN_TEST_SECRETS", &self.secrets);
+            c
+        }
+
+        fn run(&self, args: &[&str]) -> std::process::Output {
+            self.sync(args).output().unwrap()
+        }
+
+        /// `brain sync answer`, running while the test answers its windows.
+        fn answering(&self) -> Child {
+            self.sync(&["answer"])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        }
+
+        /// Keys as a computer in a team holds them, reaching `relay`.
+        fn in_team(&self, relay: &str) {
+            let keys = Keys {
+                seed: DeviceSeed::from_bytes(&[5; 32]),
+                org: ORG,
+                genesis: [1; 32],
+                inviter: [2; 32],
+                machine: [0; 32],
+                relay: relay.to_string(),
+            };
+            fs::write(self.secrets.join("keys"), &*keys.encode().unwrap()).unwrap();
+            fs::write(self.secrets.join("ticket"), ticket()).unwrap();
+            State::open(&self.db()).unwrap();
+        }
+
+        fn db(&self) -> PathBuf {
+            self.h
+                .home
+                .path()
+                .join("data")
+                .join(brain_index::files::SYNC)
+        }
+
+        fn every_file(&self) -> Vec<(PathBuf, Vec<u8>)> {
+            let mut out = Vec::new();
+            for root in [self.h.home.path(), self.h.vault.path()] {
+                walk(root, &mut out);
+            }
+            out
+        }
+    }
+
+    fn walk(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if let Ok(bytes) = fs::read(&path) {
+                out.push((path, bytes));
+            }
+        }
+    }
+
+    fn ok(out: &std::process::Output) -> String {
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn finished(child: Child) -> std::process::Output {
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        out
+    }
+
+    /// Answers every window of `child` with what `said` makes of it, until it ends.
+    fn answered(b: &mut Box_, mut child: Child, mut said: impl FnMut(&Asked) -> String) {
+        while let Some(asked) = b.windows.next(&mut child) {
+            let answer = said(&asked);
+            b.windows.answer(&answer);
+        }
+        finished(child);
+    }
+
+    /// The code a window shows, on a line of its own after its first words.
+    fn code_in(asked: &Asked) -> String {
+        asked.text.split("\n\n").nth(1).unwrap().to_string()
+    }
+
+    /// A daemon of one computer, killed when dropped.
+    struct Running(Child);
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn daemon(b: &Box_) -> Running {
+        let log = fs::File::create(b.h.user.path().join("daemon.log")).unwrap();
+        let child =
+            b.h.command()
+                .arg("daemon")
+                .env("BRAIN_TEST_DIALOG", &b.windows.program)
+                .env("BRAIN_TEST_SECRETS", &b.secrets)
+                .stdout(std::process::Stdio::null())
+                .stderr(log)
+                .spawn()
+                .unwrap();
+        Running(child)
+    }
+
+    fn arrives(b: &Box_, path: &Path, body: &str) {
+        let began = Instant::now();
+        while fs::read_to_string(path).ok().as_deref() != Some(body) {
+            let log = b.h.user.path().join("daemon.log");
+            assert!(
+                began.elapsed() < Duration::from_secs(60),
+                "{path:?} never held {body:?}: {}",
+                fs::read_to_string(log).unwrap_or_default()
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    #[test]
+    fn two_homes_share_a_folder_end_to_end() {
+        let relay = served();
+        let (mut a, mut b) = (computer(), computer());
+        let plans = a.h.vault.path().join("plans");
+        fs::create_dir_all(&plans).unwrap();
+        fs::write(plans.join("first.md"), "one\n").unwrap();
+
+        ok(&a.run(&["create"]));
+        let child = a.answering();
+        let mut kit = Vec::new();
+        answered(&mut a, child, |asked| match asked.kind.as_str() {
+            "type" if asked.text.contains("relay") => relay.addr.clone(),
+            "type" if asked.text.contains("ticket") => ticket(),
+            "confirm" => "Create".into(),
+            "show" => {
+                kit = kit_groups(&asked.text);
+                "Done".into()
+            }
+            _ => {
+                let wanted = groups_asked(&asked.text);
+                wanted
+                    .iter()
+                    .map(|n| kit[n - 1].clone())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }
+        });
+
+        ok(&a.run(&["invite"]));
+        let child = a.answering();
+        let mut invite = String::new();
+        answered(&mut a, child, |asked| {
+            let found = asked
+                .text
+                .split_whitespace()
+                .find(|w| w.starts_with("brain1-"));
+            match found {
+                Some(found) => {
+                    invite = found.to_string();
+                    "Done".into()
+                }
+                None => "Make".into(),
+            }
+        });
+
+        // Both sit at their windows at once: each types the code the other shows.
+        ok(&b.run(&["join"]));
+        ok(&a.run(&["approve"]));
+        let mut joiner = b.answering();
+        let asked = b.windows.next(&mut joiner).unwrap();
+        assert_eq!(asked.kind, "type", "{asked:?}");
+        b.windows.answer(&invite);
+        b.windows.next(&mut joiner).unwrap();
+        b.windows.answer("Join");
+        let mut approver = a.answering();
+        a.windows.next(&mut approver).unwrap();
+        a.windows.answer("Dana");
+        let finish = a.windows.next(&mut approver).unwrap();
+        let approve = b.windows.next(&mut joiner).unwrap();
+        a.windows.answer(&code_in(&approve));
+        b.windows.answer(&code_in(&finish));
+        finished(joiner);
+        finished(approver);
+
+        ok(&a.run(&["share", "plans", "--with", "Dana"]));
+        let child = a.answering();
+        answered(&mut a, child, |_| "Share".into());
+        let theirs = b.h.vault.path().join("plans");
+        let one = daemon(&a);
+        let two = daemon(&b);
+        // The folder is offered once the second daemon has heard of its log.
+        let began = Instant::now();
+        loop {
+            thread::sleep(Duration::from_secs(1));
+            ok(&b.run(&["accept"]));
+            if theirs.exists() {
+                break;
+            }
+            let mut child = b.answering();
+            if b.windows.next(&mut child).is_some() {
+                b.windows.answer("Accept");
+            }
+            finished(child);
+            if theirs.exists() {
+                break;
+            }
+            assert!(began.elapsed() < Duration::from_secs(60), "never offered");
+        }
+        arrives(&b, &theirs.join("first.md"), "one\n");
+
+        fs::write(plans.join("first.md"), "two\n").unwrap();
+        arrives(&b, &theirs.join("first.md"), "two\n");
+        fs::write(theirs.join("first.md"), "three\n").unwrap();
+        arrives(&a, &plans.join("first.md"), "three\n");
+        drop((one, two));
+    }
+
+    #[test]
+    fn no_request_is_sent_before_the_yes() {
+        let relay = counted();
+        // Each action as it is asked for, after which every window is refused.
+        let actions: &[&[&str]] = &[
+            &["create"],
+            &["invite"],
+            &["join"],
+            &["approve"],
+            &["share", "plans", "--with", "Dana"],
+            &["accept"],
+            &["ticket"],
+            &["reset", "plans"],
+            &["leave"],
+        ];
+        for action in actions {
+            let mut b = computer();
+            fs::create_dir_all(b.h.vault.path().join("plans")).unwrap();
+            if action[0] != "create" && action[0] != "join" {
+                b.in_team(&relay.addr);
+            }
+            if action[0] == "reset" {
+                State::open(&b.db())
+                    .unwrap()
+                    .set_folder(brain_wire::Id([4; 16]), &b.h.vault.path().join("plans"))
+                    .unwrap();
+            }
+            let said = ok(&b.run(action));
+            assert!(said.contains("nothing is sent"), "{action:?}: {said}");
+            let mut child = b.answering();
+            let mut windows = 0;
+            while let Some(asked) = b.windows.next(&mut child) {
+                windows += 1;
+                // Create and join first take what is typed, then ask the yes that names it.
+                let said = match (action[0], asked.kind.as_str()) {
+                    ("create", "type") if asked.text.contains("relay") => relay.addr.clone(),
+                    ("create", "type") => ticket(),
+                    ("join", "type") => invite(&relay.addr),
+                    _ => "no".to_string(),
+                };
+                b.windows.answer(&said);
+            }
+            let _ = child.wait_with_output().unwrap();
+            assert_eq!(relay.hits.load(Ordering::SeqCst), 0, "{action:?} sent");
+            if action[0] != "accept" {
+                assert!(windows > 0, "{action:?} opened no window");
+            }
+        }
+    }
+
+    #[test]
+    fn an_action_names_no_code_and_waits_for_the_window() {
+        let b = computer();
+        let said = ok(&b.run(&["create"]));
+        assert!(said.contains("nothing is sent"), "{said}");
+        let status = ok(&b.run(&["status"]));
+        assert!(status.contains("create"), "{status}");
+    }
+
+    #[test]
+    fn a_folder_name_with_a_parent_step_or_named_private_is_refused() {
+        let b = computer();
+        b.in_team(&counted().addr);
+        for bad in ["../outside", "private", "inbox", "a/b"] {
+            let out = b.run(&["share", bad, "--with", "Dana"]);
+            assert!(!out.status.success(), "{bad}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn a_nested_or_overlapping_folder_is_refused() {
+        let b = computer();
+        b.in_team(&counted().addr);
+        let vault = b.h.vault.path();
+        for rel in ["plans", "plans/inner", "outer/plans2"] {
+            fs::create_dir_all(vault.join(rel)).unwrap();
+        }
+        let state = State::open(&b.db()).unwrap();
+        state
+            .set_folder(brain_wire::Id([4; 16]), &vault.join("plans"))
+            .unwrap();
+        state
+            .set_folder(brain_wire::Id([5; 16]), &vault.join("outer/plans2"))
+            .unwrap();
+        // One inside, one around, the same one.
+        for folder in ["plans/inner", "outer", "plans"] {
+            let out = b.run(&["share", folder, "--with", "Dana"]);
+            assert!(!out.status.success(), "{folder}: {out:?}");
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(said.contains("synced folder"), "{folder}: {said}");
+        }
+    }
+
+    #[test]
+    fn turning_sync_off_keeps_every_file() {
+        let b = computer();
+        b.in_team(&counted().addr);
+        let vault = b.h.vault.path();
+        fs::create_dir_all(vault.join("plans")).unwrap();
+        fs::write(vault.join("plans/a.md"), "one\n").unwrap();
+        State::open(&b.db())
+            .unwrap()
+            .set_folder(brain_wire::Id([4; 16]), &vault.join("plans"))
+            .unwrap();
+        let before = b.every_file();
+        ok(&b.run(&["off"]));
+        assert!(State::open(&b.db()).unwrap().is_off().unwrap());
+        let notes: Vec<_> = before
+            .iter()
+            .filter(|(p, _)| p.starts_with(vault))
+            .collect();
+        for (path, bytes) in notes {
+            assert_eq!(&fs::read(path).unwrap(), bytes, "{path:?}");
+        }
+        assert!(ok(&b.run(&["status"])).contains("off"));
+        ok(&b.run(&["on"]));
+        assert!(!State::open(&b.db()).unwrap().is_off().unwrap());
+    }
+
+    #[test]
+    fn off_and_status_on_a_computer_in_no_team_make_no_sync_db() {
+        let b = computer();
+        let said = ok(&b.run(&["status"]));
+        assert!(said.contains("no team"), "{said}");
+        assert!(!b.run(&["off"]).status.success());
+        assert!(!b.db().exists());
+    }
+
+    #[test]
+    fn a_waiting_request_is_refused_without_a_window_or_a_terminal() {
+        let b = computer();
+        ok(&b.run(&["leave"]));
+        // No window stand-in and no terminal: the request stays for a later answer.
+        let out =
+            b.h.command()
+                .args(["sync", "answer"])
+                .env("BRAIN_TEST_SECRETS", &b.secrets)
+                .output()
+                .unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        assert!(ok(&b.run(&["status"])).contains("leave"));
+    }
+
+    #[test]
+    fn an_expired_ticket_is_replaced_from_a_window() {
+        let mut b = computer();
+        let relay = counted();
+        b.in_team(&relay.addr);
+        fs::write(b.secrets.join("ticket"), "expired.ticket").unwrap();
+        ok(&b.run(&["ticket"]));
+        let mut child = b.answering();
+        let asked = b.windows.next(&mut child).unwrap();
+        assert_eq!(asked.kind, "type", "{asked:?}");
+        let new = ticket();
+        b.windows.answer(&new);
+        let out = finished(child);
+        assert_eq!(fs::read_to_string(b.secrets.join("ticket")).unwrap(), new);
+        // The ticket is in no reply, no status and no request left behind.
+        assert!(!String::from_utf8_lossy(&out.stdout).contains(&new));
+        assert!(!ok(&b.run(&["status"])).contains(&new));
+        assert_eq!(relay.hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_ticket_for_another_team_is_refused() {
+        let mut b = computer();
+        b.in_team(&counted().addr);
+        let before = fs::read_to_string(b.secrets.join("ticket")).unwrap();
+        ok(&b.run(&["ticket"]));
+        let mut child = b.answering();
+        b.windows.next(&mut child).unwrap();
+        let other = Ticket {
+            org: brain_wire::Id([1; 16]),
+            not_after_ms: u64::MAX,
+        }
+        .sign(&SigningKey::from_bytes(&[3; 32]));
+        b.windows.answer(&other);
+        let _ = child.wait_with_output().unwrap();
+        assert_eq!(
+            fs::read_to_string(b.secrets.join("ticket")).unwrap(),
+            before
+        );
+        assert!(ok(&b.run(&["status"])).contains("another team"));
+    }
+
+    #[test]
+    fn leaving_forgets_the_keys_keeps_the_files_and_allows_a_new_join() {
+        let mut b = computer();
+        b.in_team(&counted().addr);
+        let vault = b.h.vault.path();
+        fs::create_dir_all(vault.join("plans")).unwrap();
+        fs::write(vault.join("plans/a.md"), "one\n").unwrap();
+        State::open(&b.db())
+            .unwrap()
+            .set_folder(brain_wire::Id([4; 16]), &vault.join("plans"))
+            .unwrap();
+        ok(&b.run(&["leave"]));
+        let mut child = b.answering();
+        let asked = b.windows.next(&mut child).unwrap();
+        assert_eq!(asked.kind, "confirm");
+        assert!(asked.text.contains("keeps every file"), "{asked:?}");
+        b.windows.answer("Leave");
+        finished(child);
+        assert!(!b.secrets.join("keys").exists());
+        assert!(!b.secrets.join("ticket").exists());
+        assert_eq!(
+            fs::read_to_string(vault.join("plans/a.md")).unwrap(),
+            "one\n"
+        );
+        // `sync.db` is set aside, so no folder mapping outlives the team.
+        assert!(!b.db().exists());
+        let data = b.h.home.path().join("data");
+        assert!(
+            fs::read_dir(&data)
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with("sync.db.left-")),
+        );
+        assert!(ok(&b.run(&["status"])).contains("no team"));
+        // A new join can be asked for.
+        ok(&b.run(&["join"]));
+    }
+
+    #[test]
+    fn nothing_opens_a_window_unasked() {
+        let b = computer();
+        b.in_team(&counted().addr);
+        // With no request waiting, answering opens no window.
+        let out = b.run(&["answer"]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(fs::read_dir(&b.windows.dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn no_tool_reply_holds_a_code_or_the_kit() {
+        let mut b = computer();
+        let relay = counted();
+        b.in_team(&relay.addr);
+        let mut server = Mcp::start_with(
+            &b.h,
+            &[
+                ("BRAIN_TEST_DIALOG", b.windows.program.to_str().unwrap()),
+                ("BRAIN_TEST_SECRETS", b.secrets.to_str().unwrap()),
+            ],
+        );
+        let (text, err) = server.text("team_sync", json!({"action": "invite"}));
+        assert!(!err, "{text}");
+        let mut child = b.answering();
+        let asked = b.windows.next(&mut child).unwrap();
+        assert_eq!(asked.kind, "confirm");
+        b.windows.answer("Make");
+        let shown = b.windows.next(&mut child).unwrap();
+        assert_eq!(shown.kind, "show", "{shown:?}");
+        let invite = shown
+            .text
+            .split_whitespace()
+            .find(|w| w.starts_with("brain1-"))
+            .unwrap()
+            .to_string();
+        b.windows.answer("Done");
+        let out = finished(child);
+        let (status, err) = server.text("team_sync", json!({"action": "status"}));
+        assert!(!err, "{status}");
+        for said in [
+            text,
+            status,
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        ] {
+            assert!(!said.contains(&invite), "{said}");
+            assert!(!said.contains(&ticket()[..20]), "{said}");
+        }
+        // The invite holds the ticket, which is in no file but the secret store.
+        for (path, bytes) in b.every_file() {
+            if !path.starts_with(&b.secrets) && !path.starts_with(&b.windows.dir) {
+                let text = String::from_utf8_lossy(&bytes);
+                assert!(!text.contains(&invite), "{path:?}");
+            }
+        }
+        assert_eq!(relay.hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn creating_a_team_shows_the_recovery_kit_once_and_waits_for_three_of_its_groups_back() {
+        let relay = served();
+        let mut b = computer();
+        fs::create_dir_all(b.h.vault.path().join("plans")).unwrap();
+        ok(&b.run(&["create"]));
+        let mut child = b.answering();
+        let mut kit = None;
+        let mut shown = 0;
+        while let Some(asked) = b.windows.next(&mut child) {
+            let said = match asked.kind.as_str() {
+                "type" if asked.text.contains("relay") => relay.addr.clone(),
+                "type" if asked.text.contains("ticket") => ticket(),
+                "confirm" => "Create".to_string(),
+                "show" => {
+                    shown += 1;
+                    kit = Some(asked.text.clone());
+                    "Done".to_string()
+                }
+                // Asked for groups back: the first try is wrong, the second right.
+                "type" => {
+                    let kit = kit.as_deref().unwrap();
+                    let wanted = groups_asked(&asked.text);
+                    if shown == 1 {
+                        "wrong wrong wrong".to_string()
+                    } else {
+                        let groups = kit_groups(kit);
+                        wanted
+                            .iter()
+                            .map(|n| groups[n - 1].clone())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    }
+                }
+                other => panic!("{other}: {asked:?}"),
+            };
+            // No share is possible before the kit is back.
+            if asked.kind == "show" {
+                assert!(!b.secrets.join("keys").exists());
+            }
+            b.windows.answer(&said);
+        }
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(shown, 2, "the kit is shown again after a wrong answer only");
+        assert!(b.secrets.join("keys").exists());
+        assert!(!relay.relay.sent.lock().unwrap().is_empty());
+        // The kit is in no file afterwards.
+        let kit = kit.unwrap();
+        let groups = kit_groups(&kit);
+        assert!(groups.len() > 3, "{kit}");
+        let (spaced, dashed) = (groups.join(" "), groups.join("-"));
+        let middle = groups[1..groups.len() - 1].concat();
+        for (path, bytes) in b.every_file() {
+            if path.starts_with(&b.windows.dir) {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&bytes);
+            for form in [&spaced, &dashed, &middle] {
+                assert!(!text.contains(form.as_str()), "{path:?}");
+            }
+        }
+    }
+
+    /// The groups a window asks for, as numbers from one.
+    fn groups_asked(text: &str) -> Vec<usize> {
+        let asked = text.split("groups").nth(1).unwrap();
+        asked
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|n| n.parse().ok())
+            .take(3)
+            .collect()
+    }
+
+    /// The kit as the window shows it: the lines between the blank lines, in groups.
+    fn kit_groups(text: &str) -> Vec<String> {
+        let lines = text.split("\n\n").nth(1).unwrap();
+        lines.split_whitespace().map(str::to_string).collect()
+    }
+}
