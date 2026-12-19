@@ -15,7 +15,7 @@ use brain_note::Vault;
 use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::dialog::{self, Ask};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, create_dir_private, remove, rename_within, write_atomic};
+use brain_platform::fs::{Lock, Privacy, create_dir_private, remove, rename_within, write_atomic};
 use brain_seal::DeviceSeed;
 use brain_sync::SyncError;
 use brain_sync::join::{Approved, Approving, Invite, Joining, Polled, Whose, open_requests};
@@ -96,8 +96,26 @@ pub fn leave(dirs: &Dirs, request: &Request) -> Result<()> {
     Ok(())
 }
 
-/// The requests waiting for an answer, oldest first. One that cannot be read is skipped.
+/// The requests waiting for an answer, oldest first. One older than a day waits no more.
 pub fn waiting(dirs: &Dirs) -> Result<Vec<(PathBuf, Request)>> {
+    let mut queued = queued(dirs)?;
+    queued.retain(|(path, _)| !stale(path));
+    Ok(queued)
+}
+
+/// Whether the request at `path`, whose name starts with when it was left, is over a day old.
+fn stale(path: &Path) -> bool {
+    let left = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.split_once('-'))
+        .and_then(|(nanos, _)| nanos.parse::<i128>().ok());
+    let now = SystemClock.now().as_nanosecond();
+    left.is_none_or(|left| now - left > STALE.as_nanos() as i128)
+}
+
+/// Every request left, oldest first. One that cannot be read is skipped.
+fn queued(dirs: &Dirs) -> Result<Vec<(PathBuf, Request)>> {
     let mut held = match fs::read_dir(folder(dirs)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         read => read?
@@ -132,10 +150,28 @@ fn record(dirs: &Dirs, said: &str) -> Result<()> {
     )?)
 }
 
+/// Held while requests are asked about, so that two processes never ask at once.
+const SERVING: &str = "sync.lock";
+/// A request nobody answered for this long is dropped unasked.
+const STALE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
 /// Asks about every waiting request, oldest first, and does each the person says yes to. A
 /// request is gone once asked about, whatever the answer; one that could not be asked (no window
 /// and no terminal) stays, and that is the error.
 pub fn serve(dirs: &Dirs) -> Result<()> {
+    let Some(_one) = Lock::try_acquire(&dirs.data.join(REQUESTS).join(SERVING))? else {
+        bail!("brain is already asking about a request: answer that window first");
+    };
+    for (path, request) in queued(dirs)? {
+        if stale(&path) {
+            remove(&path)?;
+            let word = request.word();
+            record(
+                dirs,
+                &format!("the last {word} waited over a day and was dropped"),
+            )?;
+        }
+    }
     let net = Net::of(dirs);
     for (path, request) in waiting(dirs)? {
         let done = answer(dirs, &net, &request);
@@ -182,7 +218,7 @@ fn confirm(title: &str, text: &str, yes: &'static str) -> Result<bool> {
     Ok(dialog::typed(&Ask::Confirm { title, text, yes })?.is_some())
 }
 
-fn typed(title: &str, text: &str) -> Result<Option<impl Deref<Target = String>>> {
+fn typed(title: &str, text: &str) -> Result<Option<impl Deref<Target = String> + use<>>> {
     Ok(dialog::typed(&Ask::Type {
         title,
         text,
@@ -399,6 +435,10 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 const POLL: std::time::Duration = std::time::Duration::from_secs(3);
 /// How long the joiner waits, its code typed, for the owner to type theirs.
 const WELCOME_WAIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// How long the joiner waits for an owner to answer: the relay's 30 minutes, by this clock.
+const CHALLENGE_WAIT: std::time::Duration = std::time::Duration::from_secs(31 * 60);
+/// How often a finish code is asked for before the join is given up.
+const CODE_TRIES: u32 = 3;
 
 fn join(dirs: &Dirs, net: &Net) -> Result<String> {
     ensure!(net.keys()?.is_none(), "this computer is already in a team");
@@ -422,10 +462,12 @@ fn join(dirs: &Dirs, net: &Net) -> Result<String> {
     let seed_bytes = seed.to_bytes();
     let mut joining = Joining::start(transport.as_ref(), &invite, seed, &computer)?;
     let timer = Timer::default();
+    let until = Instant::now() + CHALLENGE_WAIT;
     let code = loop {
         match joining.poll(transport.as_ref())? {
             Polled::Challenged { approve_code } => break approve_code,
             Polled::Waiting | Polled::Welcomed => {
+                ensure!(Instant::now() < until, "no owner answered in time");
                 timer.wait(Some(POLL));
             }
         }
@@ -435,8 +477,22 @@ fn join(dirs: &Dirs, net: &Net) -> Result<String> {
          their screen shows.",
         code.text()
     );
-    let Some(finish) = typed("Join the team", &asked)? else {
-        return Ok("not now: the request ends on its own".into());
+    let mut tries = 0;
+    let finish = loop {
+        let again = if tries == 0 {
+            ""
+        } else {
+            "That is not the code their screen shows.\n\n"
+        };
+        let prompt = format!("{again}{asked}");
+        let Some(finish) = typed("Join the team", &prompt)? else {
+            return Ok("not now: the request ends on its own".into());
+        };
+        tries += 1;
+        // The last one goes on, and `finish` says why the join ended.
+        if joining.finishes(&finish) || tries == CODE_TRIES {
+            break finish;
+        }
     };
     // Both sides show a code at once, so this one may be typed before the owner has finished.
     let until = Instant::now() + WELCOME_WAIT;
@@ -472,15 +528,27 @@ fn approve(dirs: &Dirs, net: &Net) -> Result<String> {
     let transport = net.transport(&keys.relay)?;
     let access = net.access(&keys)?;
     let state = State::open(&sync::db(dirs))?;
+    // The newest, since an older one left unanswered was likely given up on.
+    let now = u64::try_from(SystemClock.now().as_millisecond()).unwrap_or_default();
     let Some(request) = open_requests(transport.as_ref(), &access, &keys)?
         .into_iter()
-        .find(|r| !r.answered)
+        .filter(|r| !r.answered && r.expires_ms > now)
+        .max_by_key(|r| r.opened_ms)
     else {
         return Ok("no computer is asking to join".into());
     };
     let mut approving = Approving::open(transport.as_ref(), &access, &keys, request.n)?;
     approving.whose(Whose::New(name.clone()));
     let finish = approving.challenge(transport.as_ref(), &keys)?;
+    let computer = printable(approving.computer().unwrap_or_default());
+    let text = format!(
+        "The computer asking to join calls itself {computer:?}.\n\nAdd it as {name:?}? It reads \
+         the team's list of people and computers, and gets no folder until one is shared with \
+         them."
+    );
+    if !confirm("Add this computer?", &text, "Add")? {
+        return Ok("not now: nothing was added".into());
+    }
     let asked = format!(
         "Tell {name:?} this code:\n\n{}\n\nThen type the code their screen shows. The \
          computer joins once you continue.",
