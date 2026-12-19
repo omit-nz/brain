@@ -1,7 +1,10 @@
 //! The relay's interface as the plan freezes it. These pin names, signatures and the constants the
 //! plan states; the behaviour comes with Tasks 5, 6, 10, 14 and 16, and nothing here calls it.
 
+mod access;
 mod later;
+mod routes;
+mod support;
 
 use brain_relay::handle::access::get_access;
 use brain_relay::handle::entries::{get_blobs, get_entries, post_blobs, post_entries};
