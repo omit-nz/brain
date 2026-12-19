@@ -590,8 +590,9 @@ fn join(dirs: &Dirs, net: &Net) -> Result<String> {
         machine: net.machine(),
         relay: invite.relay.clone(),
     };
-    net.save_keys(&keys)?;
+    // The ticket first: keys with no ticket would be a computer in a team it cannot reach.
     net.secrets().store(TICKET_ITEM, invite.ticket.as_bytes())?;
+    net.save_keys(&keys)?;
     new.keep();
     Ok("this computer joined the team".into())
 }
@@ -637,7 +638,9 @@ fn approve(dirs: &Dirs, net: &Net) -> Result<String> {
         finish.text()
     );
     let Some(code) = typed("Approve a computer", &asked)? else {
-        return Ok("not now: the request ends on its own".into());
+        // Told at once, so that the joiner does not wait at its code window for nothing.
+        approving.decline(transport.as_ref())?;
+        return Ok("not now: nothing was added".into());
     };
     match approving.approve(transport.as_ref(), &state, &keys, &code)? {
         Approved::Welcome(_) => Ok(format!("{name}'s computer joined the team")),
