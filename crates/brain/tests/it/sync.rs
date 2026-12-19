@@ -392,11 +392,24 @@ mod actions {
         .sign(&SigningKey::from_bytes(&[3; 32]))
     }
 
-    /// One window the binary opened: its kind, title and text.
+    /// An invite to the relay's organisation, as one string: `brain1-`, then the relay address,
+    /// the organisation, the inviter and the genesis hash in hex, then the ticket.
+    fn invite(relay: &str) -> String {
+        let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        format!(
+            "brain1-{}-{}-{}-{}-{}",
+            hex(relay.as_bytes()),
+            hex(&ORG.0),
+            hex(&[2; 32]),
+            hex(&[1; 32]),
+            ticket()
+        )
+    }
+
+    /// One window the binary opened: its kind and text.
     #[derive(Debug)]
     struct Asked {
         kind: String,
-        title: String,
         text: String,
     }
 
@@ -437,17 +450,19 @@ mod actions {
                 if child.try_wait().unwrap().is_some() && !path.exists() {
                     return None;
                 }
-                assert!(began.elapsed() < Duration::from_secs(60), "no window opened");
+                assert!(
+                    began.elapsed() < Duration::from_secs(60),
+                    "no window opened"
+                );
                 thread::sleep(Duration::from_millis(20));
             }
             let words = fs::read_to_string(&path).unwrap();
             let (kind, rest) = words.split_once('\n').unwrap();
             let mut parts = rest.split('\u{1f}');
-            let title = parts.next().unwrap_or_default().to_string();
+            let _title = parts.next();
             let text = parts.next().unwrap_or_default().to_string();
             Some(Asked {
                 kind: kind.to_string(),
-                title,
                 text,
             })
         }
@@ -517,7 +532,11 @@ mod actions {
         }
 
         fn db(&self) -> PathBuf {
-            self.h.home.path().join("data").join(brain_index::files::SYNC)
+            self.h
+                .home
+                .path()
+                .join("data")
+                .join(brain_index::files::SYNC)
         }
 
         fn every_file(&self) -> Vec<(PathBuf, Vec<u8>)> {
@@ -588,14 +607,14 @@ mod actions {
                 let said = match (action[0], asked.kind.as_str()) {
                     ("create", "type") if asked.text.contains("relay") => relay.addr.clone(),
                     ("create", "type") => ticket(),
-                    ("join", "type") => format!("brain1-not-an-invite-{}", relay.addr),
+                    ("join", "type") => invite(&relay.addr),
                     _ => "no".to_string(),
                 };
                 b.windows.answer(&said);
             }
             let _ = child.wait_with_output().unwrap();
             assert_eq!(relay.hits.load(Ordering::SeqCst), 0, "{action:?} sent");
-            if !matches!(action[0], "join" | "accept") {
+            if action[0] != "accept" {
                 assert!(windows > 0, "{action:?} opened no window");
             }
         }
@@ -658,7 +677,10 @@ mod actions {
         let before = b.every_file();
         ok(&b.run(&["off"]));
         assert!(State::open(&b.db()).unwrap().is_off().unwrap());
-        let notes: Vec<_> = before.iter().filter(|(p, _)| p.starts_with(vault)).collect();
+        let notes: Vec<_> = before
+            .iter()
+            .filter(|(p, _)| p.starts_with(vault))
+            .collect();
         for (path, bytes) in notes {
             assert_eq!(&fs::read(path).unwrap(), bytes, "{path:?}");
         }
@@ -681,13 +703,12 @@ mod actions {
         let b = computer();
         ok(&b.run(&["leave"]));
         // No window stand-in and no terminal: the request stays for a later answer.
-        let out = b
-            .h
-            .command()
-            .args(["sync", "answer"])
-            .env("BRAIN_TEST_SECRETS", &b.secrets)
-            .output()
-            .unwrap();
+        let out =
+            b.h.command()
+                .args(["sync", "answer"])
+                .env("BRAIN_TEST_SECRETS", &b.secrets)
+                .output()
+                .unwrap();
         assert!(!out.status.success(), "{out:?}");
         assert!(ok(&b.run(&["status"])).contains("leave"));
     }
@@ -727,7 +748,10 @@ mod actions {
         .sign(&SigningKey::from_bytes(&[3; 32]));
         b.windows.answer(&other);
         let _ = child.wait_with_output().unwrap();
-        assert_eq!(fs::read_to_string(b.secrets.join("ticket")).unwrap(), before);
+        assert_eq!(
+            fs::read_to_string(b.secrets.join("ticket")).unwrap(),
+            before
+        );
         assert!(ok(&b.run(&["status"])).contains("another team"));
     }
 
@@ -751,7 +775,10 @@ mod actions {
         finished(child);
         assert!(!b.secrets.join("keys").exists());
         assert!(!b.secrets.join("ticket").exists());
-        assert_eq!(fs::read_to_string(vault.join("plans/a.md")).unwrap(), "one\n");
+        assert_eq!(
+            fs::read_to_string(vault.join("plans/a.md")).unwrap(),
+            "one\n"
+        );
         // `sync.db` is set aside, so no folder mapping outlives the team.
         assert!(!b.db().exists());
         let data = b.h.home.path().join("data");
@@ -806,7 +833,11 @@ mod actions {
         let out = finished(child);
         let (status, err) = server.text("team_sync", json!({"action": "status"}));
         assert!(!err, "{status}");
-        for said in [text, status, String::from_utf8_lossy(&out.stdout).into_owned()] {
+        for said in [
+            text,
+            status,
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        ] {
             assert!(!said.contains(&invite), "{said}");
             assert!(!said.contains(&ticket()[..20]), "{said}");
         }

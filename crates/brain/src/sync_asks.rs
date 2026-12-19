@@ -6,20 +6,21 @@
 
 use std::fs;
 use std::io;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use brain_note::Vault;
+use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::dialog::{self, Ask};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, remove, write_atomic};
+use brain_platform::fs::{Privacy, create_dir_private, remove, rename_within, write_atomic};
 use brain_seal::DeviceSeed;
 use brain_sync::join::{Approved, Approving, Invite, Joining, Polled, Whose, open_requests};
 use brain_sync::keys::TICKET_ITEM;
-use brain_sync::{Keys, Secrets, State, Timer, Transport, Waiter, team};
+use brain_sync::{Keys, State, Timer, Waiter, team};
 use brain_wire::{Id, Ticket};
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
 
 use crate::config::Config;
 use crate::share::REQUESTS;
@@ -80,7 +81,7 @@ pub fn leave(dirs: &Dirs, request: &Request) -> Result<()> {
     }
     let name = format!(
         "{:020}-{}.json",
-        jiff::Timestamp::now().as_nanosecond(),
+        SystemClock.now().as_nanosecond(),
         request.word()
     );
     let rel = Path::new(REQUESTS).join(FOLDER).join(name);
@@ -129,30 +130,13 @@ fn record(dirs: &Dirs, said: &str) -> Result<()> {
     )?)
 }
 
-/// Asks one question and returns what was answered: `None` for a no, a close or a give-up.
-pub trait Asker {
-    fn ask(&self, ask: &Ask<'_>) -> io::Result<Option<Zeroizing<String>>>;
-}
-
-/// The system's own window, or a terminal prompt where none can open.
-pub struct Windows;
-
-impl Asker for Windows {
-    fn ask(&self, ask: &Ask<'_>) -> io::Result<Option<Zeroizing<String>>> {
-        dialog::typed(ask)
-    }
-}
-
 /// Asks about every waiting request, oldest first, and does each the person says yes to. A
 /// request is gone once asked about, whatever the answer; one that could not be asked (no window
 /// and no terminal) stays, and that is the error.
 pub fn serve(dirs: &Dirs) -> Result<()> {
-    serve_with(dirs, &Windows, &Net::of(dirs))
-}
-
-pub fn serve_with(dirs: &Dirs, asker: &dyn Asker, net: &Net) -> Result<()> {
+    let net = Net::of(dirs);
     for (path, request) in waiting(dirs)? {
-        let done = answer(dirs, asker, net, &request);
+        let done = answer(dirs, &net, &request);
         if let Err(e) = &done
             && e.chain()
                 .any(|c| c.downcast_ref::<io::Error>().is_some_and(unasked))
@@ -174,36 +158,38 @@ fn unasked(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::Unsupported
 }
 
-fn answer(dirs: &Dirs, w: &dyn Asker, net: &Net, request: &Request) -> Result<String> {
+fn answer(dirs: &Dirs, net: &Net, request: &Request) -> Result<String> {
     match request {
-        Request::Create => create(dirs, w, net),
-        Request::Invite => invite(w, net),
-        Request::Join => join(dirs, w, net),
-        Request::Approve => approve(dirs, w, net),
-        Request::Share { folder, people } => share(dirs, w, net, folder, people),
-        Request::Accept => accept(dirs, w, net),
-        Request::Ticket => ticket(w, net),
-        Request::Reset { folder } => reset(dirs, w, folder),
-        Request::Leave => leave_team(dirs, w, net),
+        Request::Create => create(dirs, net),
+        Request::Invite => invite(net),
+        Request::Join => join(dirs, net),
+        Request::Approve => approve(dirs, net),
+        Request::Share { folder, people } => share(dirs, net, folder, people),
+        Request::Accept => accept(dirs, net),
+        Request::Ticket => ticket(net),
+        Request::Reset { folder } => reset(dirs, folder),
+        Request::Leave => leave_team(dirs, net),
     }
 }
 
 const NOT_NOW: &str = "not now: nothing was sent";
 
-fn confirm(w: &dyn Asker, title: &str, text: &str, yes: &'static str) -> Result<bool> {
-    Ok(w.ask(&Ask::Confirm { title, text, yes })?.is_some())
+/// Each window is the system's own, or a terminal prompt where none can open (`dialog::typed`),
+/// so what is typed is zeroed when dropped.
+fn confirm(title: &str, text: &str, yes: &'static str) -> Result<bool> {
+    Ok(dialog::typed(&Ask::Confirm { title, text, yes })?.is_some())
 }
 
-fn typed(w: &dyn Asker, title: &str, text: &str) -> Result<Option<Zeroizing<String>>> {
-    Ok(w.ask(&Ask::Type {
+fn typed(title: &str, text: &str) -> Result<Option<impl Deref<Target = String>>> {
+    Ok(dialog::typed(&Ask::Type {
         title,
         text,
         ok: "Continue",
     })?)
 }
 
-fn show(w: &dyn Asker, title: &str, text: &str) -> Result<bool> {
-    Ok(w.ask(&Ask::Show {
+fn show(title: &str, text: &str) -> Result<bool> {
+    Ok(dialog::typed(&Ask::Show {
         title,
         text,
         done: "Done",
@@ -213,46 +199,44 @@ fn show(w: &dyn Asker, title: &str, text: &str) -> Result<bool> {
 
 /// The keys of the team this computer is in.
 fn keys(net: &Net) -> Result<Keys> {
-    Keys::load(net.secrets())?.context("this computer is in no team")
+    net.keys()?.context("this computer is in no team")
 }
 
-fn ticket_text(net: &Net) -> Result<Zeroizing<String>> {
+fn ticket_text(net: &Net) -> Result<String> {
     let held = net
         .secrets()
         .load(TICKET_ITEM)?
         .context("this computer holds no ticket")?;
-    Ok(Zeroizing::new(String::from_utf8(held.to_vec())?))
+    Ok(String::from_utf8(held.to_vec())?)
 }
 
-fn create(dirs: &Dirs, w: &dyn Asker, net: &Net) -> Result<String> {
-    ensure!(
-        Keys::load(net.secrets())?.is_none(),
-        "this computer is already in a team"
-    );
+fn create(dirs: &Dirs, net: &Net) -> Result<String> {
+    ensure!(net.keys()?.is_none(), "this computer is already in a team");
     let config = Config::load(dirs)?;
     let computer = sync::computer_name();
-    let Some(relay) = typed(w, "Create a team", "Type the address of the team's relay.")? else {
+    let Some(relay) = typed("Create a team", "Type the address of the team's relay.")? else {
         return Ok(NOT_NOW.into());
     };
-    let Some(ticket) = typed(w, "Create a team", "Paste the team's ticket.")? else {
+    let Some(ticket) = typed("Create a team", "Paste the team's ticket.")? else {
         return Ok(NOT_NOW.into());
     };
-    let org = Ticket::org_unverified(&ticket).map_err(|_| anyhow::anyhow!("not a ticket"))?;
+    let (relay, ticket) = (relay.trim(), ticket.trim());
+    Ticket::org_unverified(ticket).map_err(|_| anyhow::anyhow!("that is not a ticket"))?;
     let text = format!(
         "Create a team on the relay at {}?\n\nThe relay learns this computer's public keys and a \
          random team number. It never learns your name, {:?}, this computer's name, {:?}, or \
          any note.",
-        printable(&relay),
+        printable(relay),
         printable(&config.me),
         printable(&computer)
     );
-    if !confirm(w, "Create a team?", &text, "Create")? {
+    if !confirm("Create a team?", &text, "Create")? {
         return Ok(NOT_NOW.into());
     }
-    let founding = team::found(&relay, &ticket, &computer, &config.me)?;
+    let founding = team::found(relay, ticket, &computer, &config.me)?;
     // Shown, then three of its groups typed back, before the team exists: a closed window
     // leaves no team without its kit.
-    let kit = Zeroizing::new(founding.kit().to_string());
+    let kit = founding.kit().to_string();
     let groups: Vec<&str> = kit.split_whitespace().collect();
     loop {
         let text = format!(
@@ -261,7 +245,7 @@ fn create(dirs: &Dirs, w: &dyn Asker, net: &Net) -> Result<String> {
              it once and keeps no copy.",
             groups.join(" ")
         );
-        if !show(w, "Your recovery kit", &text)? {
+        if !show("Your recovery kit", &text)? {
             return Ok("not now: no team was made".into());
         }
         let wanted = three(groups.len());
@@ -272,7 +256,7 @@ fn create(dirs: &Dirs, w: &dyn Asker, net: &Net) -> Result<String> {
             wanted[1] + 1,
             wanted[2] + 1
         );
-        let Some(back) = typed(w, "Your recovery kit", &asked)? else {
+        let Some(back) = typed("Your recovery kit", &asked)? else {
             return Ok("not now: no team was made".into());
         };
         let back: Vec<&str> = back.split_whitespace().collect();
@@ -285,10 +269,11 @@ fn create(dirs: &Dirs, w: &dyn Asker, net: &Net) -> Result<String> {
             break;
         }
     }
-    let transport = net.transport(&relay)?;
+    let transport = net.transport(relay)?;
     let state = State::open(&sync::db(dirs))?;
-    let keys = founding.commit(transport.as_ref(), &state)?;
-    keys.save(net.secrets())?;
+    let mut keys = founding.commit(transport.as_ref(), &state)?;
+    keys.machine = net.machine();
+    net.save_keys(&keys)?;
     net.secrets().store(TICKET_ITEM, ticket.as_bytes())?;
     Ok("the team is made".into())
 }
@@ -312,11 +297,11 @@ fn three(count: usize) -> [usize; 3] {
     [picked[0], picked[1], picked[2]]
 }
 
-fn invite(w: &dyn Asker, net: &Net) -> Result<String> {
+fn invite(net: &Net) -> Result<String> {
     let keys = keys(net)?;
     let text = "Make an invite? Whoever you give it to can ask to join the team, and you approve \
                 each computer with two codes. Send it the way you would send a password.";
-    if !confirm(w, "Invite to the team?", text, "Make")? {
+    if !confirm("Invite to the team?", text, "Make")? {
         return Ok(NOT_NOW.into());
     }
     let identity = keys.seed.identity(keys.org.0).public().hash();
@@ -324,17 +309,17 @@ fn invite(w: &dyn Asker, net: &Net) -> Result<String> {
         relay: keys.relay.clone(),
         org: keys.org,
         log: None,
-        ticket: ticket_text(net)?.to_string(),
+        ticket: ticket_text(net)?,
         inviter: identity,
         genesis: keys.genesis,
     };
-    let text = Zeroizing::new(encode_invite(&invite));
+    let text = encode_invite(&invite);
     let shown = format!(
         "Copy this invite and send it to the person joining:\n\n{}\n\nThen ask brain to \
          approve their computer.",
-        text.as_str()
+        text
     );
-    show(w, "Your invite", &shown)?;
+    show("Your invite", &shown)?;
     Ok("an invite was shown".into())
 }
 
@@ -386,7 +371,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn unhex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return None;
     }
     (0..text.len())
@@ -398,12 +383,9 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 /// How long a join waits between asks of the relay while the other computer answers.
 const POLL: std::time::Duration = std::time::Duration::from_secs(3);
 
-fn join(dirs: &Dirs, w: &dyn Asker, net: &Net) -> Result<String> {
-    ensure!(
-        Keys::load(net.secrets())?.is_none(),
-        "this computer is already in a team"
-    );
-    let Some(pasted) = typed(w, "Join a team", "Paste the invite you were sent.")? else {
+fn join(dirs: &Dirs, net: &Net) -> Result<String> {
+    ensure!(net.keys()?.is_none(), "this computer is already in a team");
+    let Some(pasted) = typed("Join a team", "Paste the invite you were sent.")? else {
         return Ok(NOT_NOW.into());
     };
     let invite = decode_invite(&pasted)?;
@@ -414,7 +396,7 @@ fn join(dirs: &Dirs, w: &dyn Asker, net: &Net) -> Result<String> {
         printable(&invite.relay),
         printable(&computer)
     );
-    if !confirm(w, "Join the team?", &text, "Join")? {
+    if !confirm("Join the team?", &text, "Join")? {
         return Ok(NOT_NOW.into());
     }
     let transport = net.transport(&invite.relay)?;
@@ -432,10 +414,11 @@ fn join(dirs: &Dirs, w: &dyn Asker, net: &Net) -> Result<String> {
         }
     };
     let asked = format!(
-        "Read this code to the owner approving this computer:\n\n{code}\n\nThen type the code \
-         their screen shows."
+        "Read this code to the owner approving this computer:\n\n{}\n\nThen type the code \
+         their screen shows.",
+        code.text()
     );
-    let Some(finish) = typed(w, "Join the team", &asked)? else {
+    let Some(finish) = typed("Join the team", &asked)? else {
         return Ok("not now: the request ends on its own".into());
     };
     let welcome = joining.finish(transport.as_ref(), &state, &finish)?;
@@ -448,55 +431,48 @@ fn join(dirs: &Dirs, w: &dyn Asker, net: &Net) -> Result<String> {
         machine: net.machine(),
         relay: invite.relay.clone(),
     };
-    keys.save(net.secrets())?;
+    net.save_keys(&keys)?;
     net.secrets().store(TICKET_ITEM, invite.ticket.as_bytes())?;
     Ok("this computer joined the team".into())
 }
 
-fn approve(dirs: &Dirs, w: &dyn Asker, net: &Net) -> Result<String> {
+fn approve(dirs: &Dirs, net: &Net) -> Result<String> {
     let keys = keys(net)?;
+    // Asked before the relay is: even the list of requests is fetched only after the yes.
+    let text = "Approve a computer asking to join the team? Approve it only if you invited it and \
+                its person is with you or on a call.\n\nType the name of the person whose \
+                computer it is, as the team knows them.";
+    let Some(name) = typed("Approve a computer?", text)? else {
+        return Ok(NOT_NOW.into());
+    };
+    let name = printable(name.trim());
     let transport = net.transport(&keys.relay)?;
     let access = net.access(&keys)?;
     let state = State::open(&sync::db(dirs))?;
-    // Listing reads; nothing is sent about a request before the yes.
     let Some(request) = open_requests(transport.as_ref(), &access, &keys)?
         .into_iter()
         .find(|r| !r.answered)
     else {
         return Ok("no computer is asking to join".into());
     };
-    let text = "A computer is asking to join the team. Approve it only if you invited it and its \
-                person is with you or on a call.\n\nType the name of the person whose computer it \
-                is, as the team knows them.";
-    let Some(name) = typed(w, "Approve a computer?", text)? else {
-        return Ok(NOT_NOW.into());
-    };
-    let name = printable(&name);
     let mut approving = Approving::open(transport.as_ref(), &access, &keys, request.n)?;
     approving.whose(Whose::New(name.clone()));
     let finish = approving.challenge(transport.as_ref(), &keys)?;
     let asked = format!(
-        "Tell {name:?} this code:\n\n{finish}\n\nThen type the code their screen shows. The \
-         computer joins once you continue."
+        "Tell {name:?} this code:\n\n{}\n\nThen type the code their screen shows. The \
+         computer joins once you continue.",
+        finish.text()
     );
-    let Some(code) = typed(w, "Approve a computer", &asked)? else {
+    let Some(code) = typed("Approve a computer", &asked)? else {
         return Ok("not now: the request ends on its own".into());
     };
     match approving.approve(transport.as_ref(), &state, &keys, &code)? {
         Approved::Welcome(_) => Ok(format!("{name}'s computer joined the team")),
-        Approved::Waiting(_) => Ok(format!(
-            "{name}'s computer waits for a second owner's yes"
-        )),
+        Approved::Waiting(_) => Ok(format!("{name}'s computer waits for a second owner's yes")),
     }
 }
 
-fn share(
-    dirs: &Dirs,
-    w: &dyn Asker,
-    net: &Net,
-    folder: &str,
-    people: &[String],
-) -> Result<String> {
+fn share(dirs: &Dirs, net: &Net, folder: &str, people: &[String]) -> Result<String> {
     let keys = keys(net)?;
     let vault = Vault::open(&Config::load(dirs)?.vault)?;
     let path = vault.root.join(folder);
@@ -514,12 +490,12 @@ fn share(
         printable(folder),
         names.join(", ")
     );
-    if !confirm(w, "Share this folder?", &text, "Share")? {
+    if !confirm("Share this folder?", &text, "Share")? {
         return Ok(NOT_NOW.into());
     }
     let transport = net.transport(&keys.relay)?;
     let access = net.access(&keys)?;
-    let p = team::Parts {
+    let p = team::Party {
         transport: transport.as_ref(),
         state: &state,
         access: &access,
@@ -529,13 +505,13 @@ fn share(
     Ok(format!("{folder:?} is shared"))
 }
 
-fn accept(dirs: &Dirs, w: &dyn Asker, net: &Net) -> Result<String> {
+fn accept(dirs: &Dirs, net: &Net) -> Result<String> {
     let keys = keys(net)?;
     let vault = Vault::open(&Config::load(dirs)?.vault)?;
     let state = State::open(&sync::db(dirs))?;
     let transport = net.transport(&keys.relay)?;
     let access = net.access(&keys)?;
-    let p = team::Parts {
+    let p = team::Party {
         transport: transport.as_ref(),
         state: &state,
         access: &access,
@@ -548,7 +524,7 @@ fn accept(dirs: &Dirs, w: &dyn Asker, net: &Net) -> Result<String> {
     let mut kept = Vec::new();
     for (log, name) in offered {
         let Ok(name) = sync::safe_name(&vault, &name) else {
-            kept.push(format!("a folder with a name brain will not use was left"));
+            kept.push("a folder with a name brain will not use was left".to_string());
             continue;
         };
         let path = sync::fresh_path(&vault.root, name);
@@ -557,10 +533,10 @@ fn accept(dirs: &Dirs, w: &dyn Asker, net: &Net) -> Result<String> {
             name,
             printable(&path.display().to_string())
         );
-        if !confirm(w, "Accept a shared folder?", &text, "Accept")? {
+        if !confirm("Accept a shared folder?", &text, "Accept")? {
             continue;
         }
-        fs::create_dir_all(&path)?;
+        create_dir_private(&path)?;
         team::accept(&state, log, &path)?;
         kept.push(format!("{name:?} is kept at {}", path.display()));
     }
@@ -570,9 +546,9 @@ fn accept(dirs: &Dirs, w: &dyn Asker, net: &Net) -> Result<String> {
     })
 }
 
-fn ticket(w: &dyn Asker, net: &Net) -> Result<String> {
+fn ticket(net: &Net) -> Result<String> {
     let keys = keys(net)?;
-    let Some(new) = typed(w, "A new ticket", "Paste the team's new ticket.")? else {
+    let Some(new) = typed("A new ticket", "Paste the team's new ticket.")? else {
         return Ok(NOT_NOW.into());
     };
     let org = Ticket::org_unverified(new.trim()).map_err(|_| anyhow::anyhow!("not a ticket"))?;
@@ -581,7 +557,7 @@ fn ticket(w: &dyn Asker, net: &Net) -> Result<String> {
     Ok("the new ticket is kept".into())
 }
 
-fn reset(dirs: &Dirs, w: &dyn Asker, folder: &str) -> Result<String> {
+fn reset(dirs: &Dirs, folder: &str) -> Result<String> {
     let vault = Vault::open(&Config::load(dirs)?.vault)?;
     let path = vault.root.join(folder);
     let state = State::open(&sync::db(dirs))?;
@@ -599,7 +575,7 @@ fn reset(dirs: &Dirs, w: &dyn Asker, folder: &str) -> Result<String> {
             None => String::new(),
         }
     );
-    if !confirm(w, "Pull this folder afresh?", &text, "Set aside")? {
+    if !confirm("Pull this folder afresh?", &text, "Set aside")? {
         return Ok(NOT_NOW.into());
     }
     let aside = sync::fresh_path(
@@ -609,8 +585,13 @@ fn reset(dirs: &Dirs, w: &dyn Asker, folder: &str) -> Result<String> {
             held.file_name().unwrap_or_default().to_string_lossy()
         ),
     );
-    fs::rename(&held, &aside)?;
-    fs::create_dir_all(&held)?;
+    let parent = held.parent().context("a synced folder has a parent")?;
+    rename_within(
+        parent,
+        Path::new(held.file_name().context("a synced folder has a name")?),
+        Path::new(aside.file_name().context("a folder set aside has a name")?),
+    )?;
+    create_dir_private(&held)?;
     state.forget_log(log)?;
     state.restart(log)?;
     state.set_folder(log, &held)?;
@@ -620,28 +601,29 @@ fn reset(dirs: &Dirs, w: &dyn Asker, folder: &str) -> Result<String> {
     ))
 }
 
-fn leave_team(dirs: &Dirs, w: &dyn Asker, net: &Net) -> Result<String> {
+fn leave_team(dirs: &Dirs, net: &Net) -> Result<String> {
     let text = "Leave the team?\n\nbrain forgets this computer's team keys and stops syncing. It \
                 keeps every file: your synced folders stay as they are now. To come back, join \
                 again.";
-    if !confirm(w, "Leave the team?", text, "Leave")? {
+    if !confirm("Leave the team?", text, "Leave")? {
         return Ok(NOT_NOW.into());
     }
-    Keys::forget(net.secrets())?;
+    net.forget_keys()?;
     net.secrets().forget(TICKET_ITEM)?;
-    let db = sync::db(dirs);
-    if db.try_exists()? {
-        let aside = db.with_file_name(format!(
-            "{}.left-{}",
-            brain_index::files::SYNC,
-            jiff::Timestamp::now().as_millisecond()
-        ));
-        fs::rename(&db, &aside)?;
-        for end in ["-wal", "-shm"] {
-            let side = PathBuf::from(format!("{}{end}", db.display()));
-            if side.exists() {
-                fs::rename(&side, format!("{}{end}", aside.display()))?;
-            }
+    // Set aside, never deleted, with the two files SQLite keeps beside it.
+    let aside = format!(
+        "{}.left-{}",
+        brain_index::files::SYNC,
+        SystemClock.now().as_millisecond()
+    );
+    for end in ["", "-wal", "-shm"] {
+        let from = format!("{}{end}", brain_index::files::SYNC);
+        if fs::symlink_metadata(dirs.data.join(&from)).is_ok() {
+            rename_within(
+                &dirs.data,
+                Path::new(&from),
+                Path::new(&format!("{aside}{end}")),
+            )?;
         }
     }
     Ok("this computer left the team and kept every file".into())
