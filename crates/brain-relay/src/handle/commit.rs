@@ -8,7 +8,7 @@ use brain_wire::{
 };
 
 use super::Then;
-use super::access::{self, Signed, live};
+use super::access::{self, live};
 use super::store::{self, MOST_INTEGER, State};
 use crate::route::Route;
 use crate::sql::{Result, Sql};
@@ -26,6 +26,12 @@ impl From<Refused> for No {
 }
 
 type Judged<T> = Result<std::result::Result<T, No>>;
+
+/// Who signed the request, and what a made log lets them do.
+struct Signer {
+    key: [u8; 32],
+    held: Option<Right>,
+}
 
 /// What is left to write once every check has passed; none for a byte identical resend.
 struct Taken {
@@ -47,7 +53,16 @@ pub(crate) fn take(
     };
     let state = store::state(db)?;
     let may_create = creator_is_team_admin || route.log == route.org;
-    match judge(db, now_ms, route, req, &signed, state, may_create)? {
+    // What the signer may do on a log that is made. A log not made yet lists no one.
+    let held = match state {
+        Some(_) => access::right_of(db, now_ms, &signed.key)?,
+        None => None,
+    };
+    let signer = Signer {
+        key: signed.key,
+        held,
+    };
+    match judge(db, now_ms, route, req, &signer, state, may_create)? {
         Ok(taken) => {
             if let Some(taken) = taken {
                 store::ensure(db)?;
@@ -60,8 +75,8 @@ pub(crate) fn take(
             }))
         }
         Err(no) => {
-            // A listed signer's refused commit is not taken later either.
-            if state.is_some() && access::right_of(db, now_ms, &signed.key)?.is_some() {
+            // A writer's refused commit is not taken later either. No other key writes a row.
+            if writes(held) {
                 signed.remember(db, now_ms)?;
             }
             Ok(refused(no, state))
@@ -116,13 +131,13 @@ fn judge(
     now_ms: u64,
     route: &Route,
     req: &Request,
-    signed: &Signed,
+    by: &Signer,
     state: Option<State>,
     may_create: bool,
 ) -> Judged<Option<Taken>> {
     // A log that is made judges its signer before the body is read. So a signer who lost the
     // right gets 403, also for a resend of what it wrote while it had it.
-    if state.is_some() && !writes(access::right_of(db, now_ms, &signed.key)?) {
+    if state.is_some() && !writes(by.held) {
         return Ok(Err(Refused::Unlisted.into()));
     }
     let commit = match parse(&req.body) {
@@ -132,14 +147,16 @@ fn judge(
     // The first commit is judged by its own list: there is no other yet.
     let incoming: &[Listed] = commit.access.as_ref().map_or(&[], |a| &a.keys);
     let signer = match state {
-        Some(_) => access::right_of(db, now_ms, &signed.key)?,
-        None => {
-            right_in(incoming, now_ms, &signed.key).filter(|r| *r == Right::Admin && may_create)
-        }
+        Some(_) => by.held,
+        None => right_in(incoming, now_ms, &by.key).filter(|r| *r == Right::Admin && may_create),
     };
     let may_change = commit.access.is_none() || signer == Some(Right::Admin);
     if !writes(signer) || !may_change {
         return Ok(Err(Refused::Unlisted.into()));
+    }
+    // A log starts with its first entry, never with a list alone.
+    if state.is_none() && commit.entries.is_empty() {
+        return Ok(Err(Refused::Malformed.into()));
     }
     for entry in &commit.entries {
         if entry.org != route.org || entry.log != route.log {
@@ -182,7 +199,7 @@ fn judge(
         // An entry under a raised epoch is by a key the new list still lets write. The signer is
         // excepted: a computer removing itself writes the `NewEpoch` of its own removal.
         let dropped = entry.epoch > now.epoch
-            && entry.author != signed.key
+            && entry.author != by.key
             && !writes(right_in(incoming, now_ms, &entry.author));
         if !writes(author) || dropped {
             return Ok(Err(Refused::Unlisted.into()));
@@ -226,6 +243,14 @@ fn ends_match(db: &dyn Sql, write: &AccessWrite, head: u64, entries: &[Entry]) -
 
 /// Whether this commit is already in the log, byte for byte, list included.
 fn resent(db: &dyn Sql, state: &State, commit: &Commit) -> Result<bool> {
+    // Held entries are a resend only in the order they are held in.
+    if commit
+        .entries
+        .windows(2)
+        .any(|pair| pair[0].seq.checked_add(1) != Some(pair[1].seq))
+    {
+        return Ok(false);
+    }
     for entry in &commit.entries {
         let sql = "SELECT 1 FROM entries WHERE seq = ? AND bytes = ?";
         let args = [store::int(entry.seq), store::blob(&entry.to_bytes())];
@@ -250,6 +275,9 @@ fn check_access(
     now_ms: u64,
     most_seq: u64,
 ) -> std::result::Result<(), No> {
+    if write.epoch == 0 {
+        return Err(Refused::Malformed.into());
+    }
     if write.replaces != now.version || write.epoch < now.epoch {
         return Err(No::Behind);
     }
