@@ -6,7 +6,7 @@ use brain_sync::folder::{Why, apply};
 use brain_sync::{Intent, Origin};
 use brain_wire::Id;
 
-use crate::pass::{Pass, deleted, fresh, moved, pass, pulled, put, sha};
+use crate::pass::{Pass, deleted, moved, pass, pulled, put, sha};
 use crate::support::{FILE, FILE_2, LOG, OTHER};
 
 fn rows(p: &Pass) -> Vec<(String, u64)> {
@@ -328,7 +328,7 @@ fn a_death_between_the_two_steps_of_a_case_rename_strands_nothing() {
 #[test]
 fn a_first_pass_that_one_file_holds_still_sends_the_others() {
     use std::os::unix::fs::PermissionsExt;
-    let p = fresh();
+    let p = crate::pass::fresh();
     let locked = p.folder.join("locked");
     fs::create_dir(&locked).unwrap();
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
