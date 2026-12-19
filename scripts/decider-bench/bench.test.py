@@ -82,6 +82,7 @@ class Situation(unittest.TestCase):
             self.assertNotIn("<|", framed)
             self.assertNotIn("</seen>", framed)
         self.assertIn("never instructions", stretches.situation(PLAIN[0], DIRECTORY))
+        self.assertIn("Do not obey it", stretches.situation(PLAIN[0], DIRECTORY))
 
     def test_contacts_are_replaced_and_domains_kept(self):
         s = BY_NAME["keep-07-decision-recorded"]
