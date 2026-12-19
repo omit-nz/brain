@@ -167,6 +167,26 @@ Set by the maintainer on 19 December: an organisation's default becomes cloud sy
 
 `VISION.md` principle 5 is local first. This requirement keeps a full copy on each computer, but a default that syncs, and notes a person's own tools are steered away from, are for the maintainer to reconcile with it. `VISION.md` is not edited.
 
+## Hosted brain
+
+Decided by the maintainer on 19 December: a person who cannot run brain locally gets a hosted one. It is one more computer in the same protocol, run by the operator, with a zip export of the whole brain. Brains people run themselves are unchanged and stay end-to-end encrypted. This section is an outline: nothing in it is designed or read by a second reader, so nothing is built from it yet.
+
+**What may be said.** A hosted brain is not end-to-end encrypted from its operator. Data at rest, backups included, is to be unreadable without a key the person holds. While it runs, the notes are plaintext in memory, and an operator with root on the server can read them and can avoid any access log. The product says this. Nothing says the operator cannot read a hosted brain until an attested enclave is built and reviewed.
+
+**Vision.** It bends principle 5 (local first): the person's notes live on a server, on their say. It bends principle 1: brain holds a store for a person who may have notes elsewhere. It serves principle 3 (no local install, no command). Principle 8 binds the words above. `VISION.md` is not edited.
+
+| New task | What it is | Lane days (weak) |
+|---|---|---|
+| H1 | brain runs headless on a Linux server, one isolated instance for each person | 1 |
+| H2 | the whole data folder, keys and indexes included, on an encrypted volume opened by the person's key; a restart locks it | 2 |
+| H3 | sign in, and the tools served to sessions over HTTPS (brain has no network server today) | 2 |
+| H4 | join, share and removal approved on a signed in page, in place of windows | 1.5 |
+| H5 | zip export of the whole brain | 0.5 |
+| H6 | a log of operator access the person can read, with what it does not catch | 1 |
+| H7, later | an attested enclave, so the operator cannot read memory either | not estimated |
+
+Changes to the tasks above: 4 and 12 say what the operator reads on a hosted brain; 9 gains a key store for a server; 10 and 11 take an approval that is not a window. Open design question for H2: a locked brain neither syncs nor answers, so who unlocks it after a restart.
+
 ## Handoffs
 
 - Maintainer: the staging deploy in Task 6 is agreed (18 December). It still needs a route, an R2 bucket and a ticket signing key held outside the repository.
