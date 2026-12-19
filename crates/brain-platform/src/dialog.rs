@@ -177,7 +177,8 @@ const SHOW_FOR: u32 = 900;
 
 /// Opens a window that asks `ask` and returns its answer: for `Type` the line typed, for `Confirm`
 /// and `Show` the button's label when it was pressed, and `None` for a no, a close or a give-up.
-/// Where no window can open (no screen) it asks at a terminal, and refuses without one. A debug
+/// The window is `osascript` on macOS, PowerShell on a Windows desktop and `zenity` on a Linux
+/// desktop. Where no window can open (no screen) it asks at a terminal, and refuses without one. A debug
 /// build with `BRAIN_TEST_DIALOG=<program>` runs that program with the question's kind as its one
 /// argument and the words on standard input; it answers on standard output, and exit 1 is a no.
 pub fn typed(ask: &Ask<'_>) -> io::Result<Option<Zeroizing<String>>> {
@@ -200,9 +201,13 @@ pub fn typed(ask: &Ask<'_>) -> io::Result<Option<Zeroizing<String>>> {
 
 /// The window builder for this computer's screen, or `None` where there is none to open on.
 fn screen() -> Option<fn(&Ask<'_>) -> Window> {
-    if cfg!(target_os = "macos") {
-        return Some(osascript_window);
-    }
+    #[cfg(target_os = "macos")]
+    return Some(osascript_window);
+    #[cfg(windows)]
+    return windows_desktop().then_some(powershell_window as fn(&Ask<'_>) -> Window);
+    #[cfg(target_os = "linux")]
+    return linux_desktop().then_some(zenity_window as fn(&Ask<'_>) -> Window);
+    #[allow(unreachable_code)]
     None
 }
 
@@ -410,16 +415,203 @@ defaultButton: w[2], cancelButton: 'Not now', defaultAnswer: '', givingUpAfter: 
     }
 }
 
-/// The PowerShell window of `ask`, for Windows.
+/// PowerShell that reads the title, text and label on standard input and shows them in a form.
+/// What is added for each kind is fixed too, so the script holds no word of the window.
+const PS_HEAD: &str = r#"$ErrorActionPreference = 'Stop'
+$in = [Console]::OpenStandardInput()
+$buf = New-Object IO.MemoryStream
+$in.CopyTo($buf)
+$w = [Text.Encoding]::UTF8.GetString($buf.ToArray()).Split([char]0x1f)
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+[Windows.Forms.Application]::EnableVisualStyles()
+$f = New-Object Windows.Forms.Form
+$f.Text = $w[0]
+$f.StartPosition = 'CenterScreen'
+$f.TopMost = $true
+$f.FormBorderStyle = 'FixedDialog'
+$f.MaximizeBox = $false
+$f.MinimizeBox = $false
+$f.AutoSize = $true
+$f.AutoSizeMode = 'GrowAndShrink'
+$f.Padding = New-Object Windows.Forms.Padding 12
+$p = New-Object Windows.Forms.FlowLayoutPanel
+$p.FlowDirection = 'TopDown'
+$p.WrapContents = $false
+$p.AutoSize = $true
+$f.Controls.Add($p)
+$l = New-Object Windows.Forms.Label
+$l.Text = $w[1]
+$l.UseMnemonic = $false
+$l.AutoSize = $true
+$l.MaximumSize = New-Object Drawing.Size 480, 0
+$l.Margin = New-Object Windows.Forms.Padding 0, 0, 0, 12
+$p.Controls.Add($l)
+"#;
+
+const PS_ENTRY: &str = r#"$e = New-Object Windows.Forms.TextBox
+$e.Width = 480
+$e.Margin = New-Object Windows.Forms.Padding 0, 0, 0, 12
+$p.Controls.Add($e)
+"#;
+
+const PS_BUTTONS: &str = r#"$row = New-Object Windows.Forms.FlowLayoutPanel
+$row.FlowDirection = 'RightToLeft'
+$row.AutoSize = $true
+$row.Width = 480
+$p.Controls.Add($row)
+$ok = New-Object Windows.Forms.Button
+$ok.Text = $w[2]
+$ok.UseMnemonic = $false
+$ok.AutoSize = $true
+$ok.DialogResult = 'OK'
+$row.Controls.Add($ok)
+$f.AcceptButton = $ok
+"#;
+
+const PS_NOT_NOW: &str = r#"$no = New-Object Windows.Forms.Button
+$no.Text = 'Not now'
+$no.AutoSize = $true
+$no.DialogResult = 'Cancel'
+$row.Controls.Add($no)
+$f.CancelButton = $no
+"#;
+
+/// Not now, a close and the give-up all leave with `NO`; a script error leaves with 1.
+const PS_SHOW: &str = r#"$t = New-Object Windows.Forms.Timer
+$t.Interval = [int]$giveUp * 1000
+$t.Add_Tick({ $t.Stop(); $f.DialogResult = 'Cancel'; $f.Close() })
+$t.Start()
+$f.Add_Shown({ $f.Activate() })
+if ($f.ShowDialog() -ne 'OK') { exit 3 }
+"#;
+
+const PS_ANSWER: &str = r#"$out = [Console]::OpenStandardOutput()
+$bytes = [Text.Encoding]::UTF8.GetBytes($e.Text)
+$out.Write($bytes, 0, $bytes.Length)
+$out.Flush()
+"#;
+
+/// The PowerShell window of `ask`, for Windows. The script goes in `-EncodedCommand`, so no
+/// quoting of a command line can change it, and it reads the words on standard input.
 pub fn powershell_window(ask: &Ask<'_>) -> Window {
-    let _ = ask;
-    todo!("Task 9b")
+    let (give_up, entry, not_now, answer) = match ask {
+        Ask::Confirm { .. } => (GIVE_UP, "", PS_NOT_NOW, ""),
+        Ask::Show { .. } => (SHOW_FOR, "", "", ""),
+        Ask::Type { .. } => (GIVE_UP, PS_ENTRY, PS_NOT_NOW, PS_ANSWER),
+    };
+    let script = format!(
+        "$giveUp = {give_up}\n{PS_HEAD}{entry}{PS_BUTTONS}{not_now}{PS_SHOW}{answer}exit 0\n"
+    );
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    Window {
+        program: Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        args: [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Sta",
+            "-EncodedCommand",
+            &base64(&utf16),
+        ]
+        .map(str::to_string)
+        .to_vec(),
+        stdin: words(ask),
+    }
 }
+
+/// Standard base64 with padding, as `-EncodedCommand` takes it.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(ALPHABET[(n >> (18 - 6 * i) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// What the `zenity` window runs: the title and text are shown from standard input in a text
+/// window, whose own title is a fixed word, and the button labels, brain's own fixed words, are
+/// the script's arguments. For `Type` a second window takes the line, with a fixed prompt.
+/// Not now, a close and the give-up (`zenity` exits 1 or 5) leave with `NO`.
+const ZENITY: &str = r#"answered() { case $1 in 0) ;; 1|5) exit 3 ;; *) exit 2 ;; esac; }
+zenity --text-info --title=brain --width=520 --height=360 --timeout="$2" \
+    --ok-label="$1" --cancel-label='Not now' ${3:+"$3"} >/dev/null
+answered $?
+[ "$4" = type ] || exit 0
+zenity --entry --title=brain --text='Type it here:' --timeout="$2"
+answered $?
+"#;
 
 /// The `zenity` window of `ask`, for a Linux desktop.
 pub fn zenity_window(ask: &Ask<'_>) -> Window {
-    let _ = ask;
-    todo!("Task 9b")
+    let (title, text, label) = parts(ask);
+    let (give_up, check) = match ask {
+        Ask::Show { .. } => (SHOW_FOR, "--checkbox=I have copied them down"),
+        _ => (GIVE_UP, ""),
+    };
+    let args = vec![
+        "-c".to_string(),
+        ZENITY.to_string(),
+        "brain-window".to_string(),
+        label.to_string(),
+        give_up.to_string(),
+        check.to_string(),
+        kind(ask).to_string(),
+    ];
+    Window {
+        program: PathBuf::from("/bin/sh"),
+        args,
+        stdin: format!("{title}\n\n{text}\n").into_bytes(),
+    }
+}
+
+/// Whether a Linux desktop is here to open a `zenity` window on.
+#[cfg(target_os = "linux")]
+fn linux_desktop() -> bool {
+    let set = |var| std::env::var_os(var).is_some_and(|v| !v.is_empty());
+    (set("DISPLAY") || set("WAYLAND_DISPLAY"))
+        && std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| dir.join("zenity").is_file())
+        })
+}
+
+/// Whether this process runs on a desktop a person sees, not in a service or over SSH, whose
+/// window stations are not visible.
+#[cfg(windows)]
+fn windows_desktop() -> bool {
+    use windows_sys::Win32::System::StationsAndDesktops::{
+        GetProcessWindowStation, GetUserObjectInformationW, UOI_FLAGS, USEROBJECTFLAGS,
+    };
+    const WSF_VISIBLE: u32 = 1;
+    // SAFETY: the station handle is the process's own and is not closed; the flags are written
+    // into a struct of the size passed.
+    unsafe {
+        let station = GetProcessWindowStation();
+        if station.is_null() {
+            return false;
+        }
+        let mut flags: USEROBJECTFLAGS = std::mem::zeroed();
+        let mut needed = 0;
+        let read = GetUserObjectInformationW(
+            station,
+            UOI_FLAGS,
+            (&raw mut flags).cast(),
+            size_of::<USEROBJECTFLAGS>() as u32,
+            &mut needed,
+        );
+        read != 0 && flags.dwFlags & WSF_VISIBLE != 0
+    }
 }
 
 #[cfg(test)]
@@ -494,6 +686,19 @@ mod tests {
             assert!(!shown.contains(c), "{shown:?}");
         }
         assert!(shown.contains("Dana [2Jowner\n"), "{shown:?}");
+    }
+
+    #[test]
+    fn base64_is_the_standard_alphabet_with_padding() {
+        for (plain, coded) in [
+            ("", ""),
+            ("M", "TQ=="),
+            ("Ma", "TWE="),
+            ("Man", "TWFu"),
+            ("\u{fb}\u{ff}\u{fe}", "w7vDv8O+"),
+        ] {
+            assert_eq!(base64(plain.as_bytes()), coded, "{plain:?}");
+        }
     }
 
     #[test]

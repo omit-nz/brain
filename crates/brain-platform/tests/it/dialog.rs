@@ -257,7 +257,7 @@ mod frozen {
 /// Words that must reach a window and no argument of its process: a teammate's name, a code and
 /// a line of the recovery kit.
 mod words {
-    use brain_platform::dialog::{Ask, Window, osascript_window};
+    use brain_platform::dialog::{Ask, Window, osascript_window, powershell_window, zenity_window};
 
     const TITLE: &str = "Join Dana Fox's team";
     const TEXT: &str = "Type the code 4817-2290 that Dana sent you\nKIT WORD ORBIT";
@@ -286,7 +286,11 @@ mod words {
 
     /// Each backend's window as it is built for the same three questions.
     fn backends() -> Vec<(&'static str, Build)> {
-        vec![("osascript", osascript_window)]
+        vec![
+            ("osascript", osascript_window),
+            ("powershell", powershell_window),
+            ("zenity", zenity_window),
+        ]
     }
 
     fn contains(haystack: &[u8], needle: &str) -> bool {
@@ -314,6 +318,8 @@ mod words {
                     );
                     assert!(contains(&window.stdin, word), "{name}: {word} is not read");
                 }
+                // PowerShell's script is an encoded argument, where `contains` sees no word: that it
+                // is the same for other words is what shows none of them is in it.
                 assert_eq!(
                     window.args,
                     build(other).args,
@@ -456,5 +462,106 @@ mod stand_in {
         })
         .unwrap();
         assert!(answer.is_none());
+    }
+}
+
+/// The `zenity` window's script run against a stand-in `zenity` on `PATH`: the words reach it on
+/// standard input, the line typed is the answer, and a cancel or a give-up is a no.
+#[cfg(unix)]
+mod zenity {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+
+    use brain_platform::dialog::{Ask, zenity_window};
+
+    /// Runs the window with a `zenity` that keeps its arguments and input, and exits with
+    /// `text_exit` from the text window and `entry_exit` from the entry, which prints a code.
+    fn run(ask: &Ask<'_>, text_exit: i32, entry_exit: i32) -> (Option<i32>, String, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let zenity = dir.path().join("zenity");
+        std::fs::write(
+            &zenity,
+            format!(
+                "#!/bin/sh\nprintf '%s|' \"$@\" >> '{log}'\ncase \"$1\" in\n\
+                 --text-info) cat >> '{log}'; echo shown; exit {text_exit} ;;\n\
+                 *) echo 4817-2290; exit {entry_exit} ;;\nesac\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&zenity, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let window = zenity_window(ask);
+        let mut child = Command::new(&window.program)
+            .args(&window.args)
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&window.stdin)
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8(out.stdout).unwrap(),
+            std::fs::read_to_string(&log).unwrap_or_default(),
+        )
+    }
+
+    const TYPE: Ask<'static> = Ask::Type {
+        title: "Join Dana's team",
+        text: "Type the code Dana sent",
+        ok: "Continue",
+    };
+
+    #[test]
+    fn the_line_typed_is_the_answer_and_the_words_came_on_standard_input() {
+        let (code, said, log) = run(&TYPE, 0, 0);
+        assert_eq!(code, Some(0), "{log}");
+        assert_eq!(said, "4817-2290\n", "only the entry's line is printed");
+        assert!(
+            log.contains("--ok-label=Continue|--cancel-label=Not now|Join Dana's team\n\nType the code Dana sent\n"),
+            "{log}"
+        );
+        assert!(
+            log.contains("--entry|--title=brain|--text=Type it here:|"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn a_cancel_or_a_give_up_is_a_no_and_a_failure_is_not() {
+        for (text_exit, entry_exit, want) in
+            [(1, 0, 3), (5, 0, 3), (0, 1, 3), (0, 5, 3), (255, 0, 2)]
+        {
+            let (code, _, log) = run(&TYPE, text_exit, entry_exit);
+            assert_eq!(code, Some(want), "{text_exit} {entry_exit}: {log}");
+        }
+    }
+
+    #[test]
+    fn words_to_copy_down_ask_for_a_tick_and_take_no_line() {
+        let (code, said, log) = run(
+            &Ask::Show {
+                title: "Your kit",
+                text: "orbit lamp",
+                done: "Done",
+            },
+            0,
+            0,
+        );
+        assert_eq!(code, Some(0));
+        assert_eq!(said, "");
+        assert!(
+            log.contains("|--checkbox=I have copied them down|"),
+            "{log}"
+        );
+        assert!(!log.contains("--entry"), "{log}");
     }
 }
