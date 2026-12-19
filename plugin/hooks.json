@@ -12,6 +12,9 @@
     "SessionEnd": [
       { "hooks": [{ "type": "command", "command": "'{{brain}}' hook{{caller}} session-end || true", "timeout": 5 }] }
     ],
+    "PreToolUse": [
+      { "matcher": "Write|Edit|Bash", "hooks": [{ "type": "command", "command": "'{{brain}}' hook{{caller}} pre-write || true", "timeout": 5 }] }
+    ],
     "PostToolUse": [
       { "matcher": "Write|Edit", "hooks": [{ "type": "command", "command": "'{{brain}}' hook{{caller}} post-write || true", "timeout": 5 }] }
     ]

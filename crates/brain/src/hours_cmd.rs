@@ -376,6 +376,7 @@ mod tests {
                 meetings: Default::default(),
                 review: Default::default(),
                 guards: Default::default(),
+                hand_writes: Default::default(),
                 rooms: Default::default(),
                 hours: Default::default(),
                 rerank: Default::default(),

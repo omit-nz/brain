@@ -25,6 +25,7 @@ use crate::daemon::test_ms;
 use crate::offer;
 use crate::out::terminal;
 use crate::post_write;
+use crate::pre_write;
 use crate::push;
 use crate::room_watch;
 
@@ -128,6 +129,9 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
         (Format::ClaudeCode, Some("post-write")) => {
             within("post-write", format, || Ok((post_write()?, None)))
         }
+        (Format::ClaudeCode, Some("pre-write")) => {
+            within("pre-write", format, || Ok((pre_write()?, None)))
+        }
         (Format::ClaudeCode, word) => match word.and_then(Point::parse) {
             Some(point) => within(point.as_str(), format, move || Ok((run(point)?, None))),
             None => ExitCode::SUCCESS,
@@ -185,6 +189,34 @@ fn payload() -> std::io::Result<String> {
 fn post_write() -> anyhow::Result<Option<String>> {
     let dirs = Dirs::resolve()?;
     post_write::say(&dirs, &payload()?)
+}
+
+/// A refusal, when the call writes by hand where brain keeps notes.
+fn pre_write() -> anyhow::Result<Option<String>> {
+    let dirs = Dirs::resolve()?;
+    let config = Config::find(&dirs)?;
+    let home = std::env::home_dir().context("this computer names no home folder")?;
+    let hand = config.as_ref().map(|c| &c.hand_writes);
+    let guard = pre_write::Guard::new(
+        &home,
+        config.as_ref().map(|c| c.vault.as_path()),
+        hand.map_or(&[][..], |h| &h.folders),
+        hand.map_or(&[][..], |h| &h.except),
+    );
+    let decision = pre_write::decide(
+        &guard,
+        &payload()?,
+        |p| std::path::Path::new(p).is_file(),
+        pre_write::resolved,
+    );
+    Ok(match decision {
+        pre_write::Decision::Pass => None,
+        pre_write::Decision::Counted(kind) => {
+            pre_write::count(&dirs.data, kind);
+            None
+        }
+        pre_write::Decision::Deny(kind) => Some(pre_write::deny_json(kind)),
+    })
 }
 
 fn run(point: Point) -> anyhow::Result<Option<String>> {
