@@ -636,6 +636,8 @@ Two parts. The terminal prompt, for Windows and Linux, comes first and is part o
 - Create: `crates/brain-sync/src/join.rs`, `crates/brain-seal/src/join.rs`, `crates/brain-seal/src/codes.rs` (the cryptography of joining), `crates/brain-relay/src/join.rs`
 - Create: `crates/brain-sync/tests/it/join.rs`, `crates/brain/tests/it/sync_join.rs`
 
+Ruled after the cold read of the layouts (19 December): `Reveal::check` in `brain-seal` compares the commitment and `Device.access` with the request and only then returns the codes, so no caller can skip either; an approver's per request seed is a `JoinSeed` with its own labels (`brain/v1/join/reply`, and `brain/v1/join/number` with the log and the request), the done message carries the log, and the approver keeps the request's commitment beside that seed; a reveal refuses at decode a name `check_name` refuses, and `check_name` also refuses a name with no letter or number, the Hangul fillers, U+2800, U+034F, variation selectors, every format character but the two joiners, and a joiner at either end or beside an ASCII letter or digit; the approver lists the committed `Device` as it is; typed codes and kits read 0 as O, 1 and L as I, and 8 as B; the kit text is returned zeroized.
+
 Ports the branch's `join.rs` message store (five open requests, expiry; the 4 KiB message cap becomes 16384 bytes) and `approval.rs` with `codes.rs` (commit, challenge, reveal, two typed codes, the recovery code, name checks).
 
 **Interfaces:**
