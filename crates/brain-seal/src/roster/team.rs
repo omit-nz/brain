@@ -178,7 +178,10 @@ impl Team {
             hash,
         };
         next.note_owners();
-        next.lapse(position.seq);
+        // Only a change to who is listed can leave a pending one impossible.
+        if matches!(team_op, TeamOp::Change(_) | TeamOp::Approve { .. }) {
+            next.lapse(position.seq);
+        }
         *self = next;
         Ok(())
     }
