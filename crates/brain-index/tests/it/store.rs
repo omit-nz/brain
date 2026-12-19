@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use brain_index::callers::NewCaller;
@@ -14,6 +15,7 @@ use brain_index::store::{self, Door, MIGRATIONS, Store, Updating};
 use brain_index::{Index, activity, files, sessions, upgrade};
 use brain_note::Vault;
 use brain_note::floor::Tier;
+use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::fs::FileId;
 use rusqlite::Connection;
 use rusqlite::types::Value;
@@ -3192,6 +3194,39 @@ fn copy_holds(copy: &Path, words: &str) -> bool {
         .any(|w| w == words.as_bytes())
 }
 
+/// Makes the day's first copy and says where it is. The day is read once: a second read can fall
+/// past midnight and name a copy that was never made, which opening would make empty.
+fn daily_copy(data: &Path, clock: &dyn Clock) -> PathBuf {
+    let today = clock.today();
+    assert!(store::copy_today(data, today).unwrap());
+    data.join(files::BRAIN_COPIES).join(format!("1.{today}.db"))
+}
+
+/// A clock that passes midnight between one read of the day and the next.
+#[derive(Default)]
+struct Midnight(AtomicBool);
+
+impl Clock for Midnight {
+    fn now(&self) -> jiff::Timestamp {
+        crate::now()
+    }
+
+    fn today(&self) -> jiff::civil::Date {
+        match self.0.swap(true, Ordering::Relaxed) {
+            false => jiff::civil::date(2026, 11, 30),
+            true => jiff::civil::date(2026, 12, 1),
+        }
+    }
+}
+
+#[test]
+fn a_daily_copy_made_at_midnight_is_the_one_named() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    pass(&f);
+    assert!(daily_copy(f.data.path(), &Midnight::default()).is_file());
+}
+
 /// The words of a confirmed note a pass withholds or forgets leave the daily copies too, bytes
 /// and all, once the pass commits.
 #[test]
@@ -3203,12 +3238,7 @@ fn reindex_withheld_note_scrubs_confirmed_words_from_brain_copies() {
     let mut idx = f.index();
     f.pass(&mut idx);
     let (a, b) = (f.record_of(memory).unwrap(), f.record_of("b.md").unwrap());
-    assert!(store::copy_today(f.data.path(), crate::today()).unwrap());
-    let copy = f
-        .data
-        .path()
-        .join(files::BRAIN_COPIES)
-        .join(format!("1.{}.db", crate::today()));
+    let copy = daily_copy(f.data.path(), &SystemClock);
     let words_of = |id: &str| -> i64 {
         one(
             &Connection::open(&copy).unwrap(),
