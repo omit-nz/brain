@@ -134,10 +134,18 @@ pub fn prove(challenge: [u8; 32], proof: &Prove) -> Option<[u8; 32]> {
 /// the team object. A key removed from the team is told the team log's head up to its removal and
 /// nothing of any other log; one removed from a folder, that folder's head up to there.
 pub fn visible(db: &dyn Sql, now_ms: u64, proven: [u8; 32]) -> Result<Vec<(Id, Head)>> {
-    let Some(team) = store::log_id(db)? else {
+    let Some((_, team)) = store::ids(db)? else {
         return Ok(Vec::new());
     };
-    if let Some(Right::Removed { until_seq, .. }) = right_of(db, now_ms, &proven)? {
+    // Whether the key left the team is asked before whether its entry has ended: a removed key
+    // is never told of another log, ended or not.
+    let listed = store::listed(db, &proven)?.map(|listed| listed.right);
+    let gone = matches!(listed, Some(Right::Removed { .. })) || cut::holds(db, &proven)?;
+    let right = right_of(db, now_ms, &proven)?;
+    if gone && right != Some(Right::Recover) {
+        let Some(Right::Removed { until_seq, .. }) = right else {
+            return Ok(Vec::new());
+        };
         let head = Head {
             seq: until_seq,
             hash: store::hash_at(db, until_seq)?,
