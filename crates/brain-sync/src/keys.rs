@@ -124,8 +124,7 @@ impl Keys {
     }
 
     /// This computer's id in a team: its computers, and the ones it removed, since a removed
-    /// computer still signs its receipt. Task 3 gives `Team` a body and adds the test that goes red
-    /// when `removed()` is not chained, as only `device_among` has one now.
+    /// computer still signs its receipt.
     pub fn device_in_team(&self, team: &Team) -> Option<brain_seal::Id> {
         let computers = team.computers();
         let removed = team.removed();
