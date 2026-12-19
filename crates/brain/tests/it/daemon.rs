@@ -114,14 +114,12 @@ impl Daemon {
             .count()
     }
 
-    /// The passes once start-up is over. A file made just before the watch may be reported after
-    /// the first pass, which makes one more and no others.
+    /// The passes once start-up is over, which is when no more come. macOS can report what was
+    /// made just before the watch after the first pass, in as many batches as it likes, each one
+    /// more pass.
     fn settled(&self) -> usize {
         self.wait_for_passes(1);
-        std::thread::sleep(Duration::from_secs(3));
-        let passes = self.passes();
-        assert!(passes <= 2, "{}", self.stderr());
-        passes
+        unchanged_for(Duration::from_secs(3), || self.passes(), || self.stderr())
     }
 
     /// Waits for a line, then lets routine passes go by. A pass that finds nothing says nothing,
@@ -177,6 +175,19 @@ fn until_stalled<P: PartialEq + std::fmt::Debug>(
             log()
         );
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// What `read` says once it has said the same `quiet` apart, given up on after `LIMIT`.
+fn unchanged_for(quiet: Duration, read: impl Fn() -> usize, log: impl Fn() -> String) -> usize {
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        let before = read();
+        std::thread::sleep(quiet);
+        if read() == before {
+            return before;
+        }
+        assert!(Instant::now() < deadline, "{}", log());
     }
 }
 
@@ -375,6 +386,17 @@ fn a_save_is_heard_without_a_long_debounce() {
         .min()
         .unwrap();
     assert!(quickest < Duration::from_millis(400), "{quickest:?}");
+}
+
+/// Start-up is over when the passes stop, however many late reports each made one.
+#[test]
+fn start_up_is_over_when_the_passes_stop_however_many_there_were() {
+    let reads = std::cell::Cell::new(0);
+    let passes = || {
+        reads.set(reads.get() + 1);
+        reads.get().min(5)
+    };
+    assert_eq!(unchanged_for(Duration::ZERO, passes, String::new), 5);
 }
 
 /// Editors that empty a note before writing it, or move it aside first, are read halfway by a
