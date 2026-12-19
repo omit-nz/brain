@@ -388,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn the_socket_offers_the_hybrid_first() {
+    fn the_socket_uses_the_shared_tls_settings() {
         let offered = tls().unwrap().crypto_provider().kx_groups[0].name();
         assert_eq!(offered, rustls::NamedGroup::X25519MLKEM768);
     }
