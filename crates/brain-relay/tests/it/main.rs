@@ -2,6 +2,7 @@
 //! plan states; the behaviour comes with Tasks 5, 6, 10, 14 and 16, and nothing here calls it.
 
 mod access;
+mod carry;
 mod commits;
 mod cuts;
 mod front;
