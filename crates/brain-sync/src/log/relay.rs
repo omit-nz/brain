@@ -25,6 +25,11 @@ impl Relay<'_> {
         self.send(Method::Get, what, Vec::new())
     }
 
+    pub fn post<T: Wire>(&self, what: &str, body: &impl Wire) -> Result<T, SyncError> {
+        let reply = self.send_raw(Method::Post, what, body.to_bytes())?;
+        read(&reply)
+    }
+
     fn send<T: Wire>(&self, method: Method, what: &str, body: Vec<u8>) -> Result<T, SyncError> {
         read(&self.send_raw(method, what, body)?)
     }
