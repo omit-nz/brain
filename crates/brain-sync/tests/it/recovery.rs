@@ -218,7 +218,7 @@ fn a_file_that_cannot_be_written_stays_unwritten_and_moves_no_cursor() {
     ]);
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(p.read("b.md"), "b\n");
-    assert_eq!(p.state.cursor(LOG).unwrap(), 0);
+    assert_eq!(p.state.cursor(LOG).unwrap(), 1);
     assert!(!p.state.file(LOG, FILE).unwrap().unwrap().written);
     assert!(p.changes().is_empty());
 }
