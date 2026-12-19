@@ -12,18 +12,23 @@ use brain_sync::keys::{Access, Keys, Secrets, SystemSecrets};
 use brain_sync::merge::merge;
 use brain_sync::testing::{FakePushes, FakeTransport, InjectedWaiter, MemorySecrets};
 use brain_sync::{
-    Applied, Local, Pulled, SkipReason, Skipped, State, SyncError, Transport, pull, push,
+    Applied, Local, Pulled, Pushed, SkipReason, Skipped, State, SyncError, Transport, pull, push,
 };
 use brain_wire::{Id, Refused};
 
 type Pulling = Result<Pulled, SyncError>;
-type Pushed = Result<Vec<u64>, SyncError>;
+type Pushing = Result<Pushed, SyncError>;
 type Applying = Result<Vec<Conflict>, FolderError>;
 
 #[test]
 fn a_log_is_pulled_and_pushed_through_a_transport() {
     let _: fn(&State, &dyn Transport, &Access, Id, &Keys) -> Pulling = pull;
-    let _: fn(&State, &dyn Transport, &Access, Id, &Keys, &[Local]) -> Pushed = push;
+    let _: fn(&State, &dyn Transport, &Access, Id, &Keys, &[Local]) -> Pushing = push;
+    // A push says which entries it made and which files the relay would not take.
+    let _ = |pushed: Pushed| {
+        let Pushed { seqs, left_out } = pushed;
+        let _: (Vec<u64>, Vec<Id>) = (seqs, left_out);
+    };
 }
 
 /// A pull reports how far it read, so a pass of control entries or of skipped ones still moves the

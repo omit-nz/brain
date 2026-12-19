@@ -106,8 +106,16 @@ pub fn pull(
     todo!("Task 7")
 }
 
-/// Seals and sends `changes`, returning the sequence of each entry made. `Conflict` on a 409 or a
-/// new epoch, never resealing by itself.
+/// What a push made. The caller names what was left out from the changes it passed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pushed {
+    /// The sequence of each entry made.
+    pub seqs: Vec<u64>,
+    /// The file of each change the relay answered 413 to on its own. The rest were committed.
+    pub left_out: Vec<Id>,
+}
+
+/// Seals and sends `changes`. `Conflict` on a 409 or a new epoch, never resealing by itself.
 pub fn push(
     state: &State,
     transport: &dyn Transport,
@@ -115,7 +123,7 @@ pub fn push(
     log: Id,
     keys: &Keys,
     changes: &[Local],
-) -> Result<Vec<u64>, SyncError> {
+) -> Result<Pushed, SyncError> {
     let _ = (state, transport, access, log, keys, changes);
     todo!("Task 7")
 }
