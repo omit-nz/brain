@@ -53,9 +53,9 @@ fn every_route_refuses_the_unsigned_and_the_unlisted() {
         (What::GetRecovery, Method::Get, "/recovery"),
     ] {
         let mut req = log.request(9, method, tail, Vec::new());
-        // The team log takes a first commit from anyone listed in it, which 9 is not.
-        let refused = status(&log.serve(what, &req).unwrap());
-        assert!(refused == 403 || refused == 400, "{tail}: {refused}");
+        let then = log.serve(what, &req).unwrap();
+        assert_eq!(status(&then), 403, "{tail}");
+        assert_eq!(Code::from_bytes(&body(then)).unwrap(), Code::Unlisted);
         req.headers.retain(|(name, _)| name != SIGNATURE_HEADER);
         assert_eq!(status(&log.serve(what, &req).unwrap()), 401, "{tail}");
     }
