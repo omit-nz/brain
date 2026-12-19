@@ -65,7 +65,7 @@ fn two_edits_of_one_version_keep_both() {
     let found = p.changes();
     assert_eq!(found.len(), 1, "the copy goes out as a new file");
     assert_eq!((found[0].path.as_str(), found[0].base), (COPY, None));
-    assert_eq!(origin(&p, found[0].file), Origin::Received);
+    assert_eq!(origin(&p, found[0].file), Origin::Local);
 }
 
 #[test]

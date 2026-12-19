@@ -133,6 +133,8 @@ pub fn local_changes(
         if went[&row.body_hash] == 1 && came.get(&row.body_hash) == Some(&1) {
             moved.insert(row.body_hash, row);
         } else {
+            // A removed or archived note leaves no copy of its text behind.
+            state.clear_merge_base(log, row.file)?;
             changes.push(Local {
                 file: row.file,
                 base: Some(row.version),

@@ -76,7 +76,13 @@ pub(super) fn conflict_name(path: &str, computer: &str, at_ms: u64) -> String {
     let at = at
         .to_zoned(jiff::tz::TimeZone::UTC)
         .strftime("%Y-%m-%d %H%M");
-    beside(path, &format!(" (conflict, {}, {at})", reduced(computer)))
+    let add = format!(" (conflict, {}, {at})", reduced(computer));
+    // Room under 255 bytes for the addition and for a number after it.
+    let (folders, name) = path.rsplit_once('/').map_or(("", path), |(f, n)| (f, n));
+    let stem = name.strip_suffix(".md").unwrap_or(name);
+    let stem = &stem[..stem.floor_char_boundary(240usize.saturating_sub(add.len()))];
+    let slash = if folders.is_empty() { "" } else { "/" };
+    format!("{folders}{slash}{stem}{add}.md")
 }
 
 /// A computer's name as a part of a file name.

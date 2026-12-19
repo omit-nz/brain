@@ -3,6 +3,7 @@ mod excluded;
 mod files;
 mod frozen;
 mod frozen_2;
+mod hardening;
 mod keys;
 mod local;
 mod pass;
