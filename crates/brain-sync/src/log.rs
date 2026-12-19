@@ -16,7 +16,7 @@ use crate::transport::Transport;
 use relay::Relay;
 
 /// What the folder says of one file, in plaintext. `push` seals each body under the log's current
-/// epoch, uploads the blobs in batches on eight parallel requests, then commits entries of up to
+/// epoch, uploads the blobs in batches on twenty parallel requests, then commits entries of up to
 /// `brain_seal::MOST_CHANGES` changes, as many entries in one commit as `brain_wire::MOST_BLOB_BYTES`
 /// holds.
 #[derive(Debug, Clone, PartialEq, Eq)]

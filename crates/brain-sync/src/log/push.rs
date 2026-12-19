@@ -11,14 +11,11 @@ use brain_wire::{
 };
 use sha2::{Digest, Sha256};
 
-use super::relay::{Relay, now_ms};
+use super::relay::{PARALLEL, Relay, now_ms};
 use super::replay::{Replay, Roster, Step, position};
 use super::{Local, Pushed, SyncError, read, store};
 use crate::keys::Keys;
 use crate::state::{Intent, Origin, State};
-
-/// How many uploads of blobs run side by side.
-const PARALLEL: usize = 8;
 
 /// The furthest past the log's epoch the relay's is followed: the relay is not trusted, and an
 /// epoch near the last one would leave a log with no key to move to.

@@ -6,7 +6,7 @@ use brain_seal::{Act, Anchor, FileCtx, open_file};
 use brain_wire::{Entry, Got, Id, MOST_BLOBS, Want};
 use sha2::{Digest, Sha256};
 
-use super::relay::Relay;
+use super::relay::{PARALLEL, Relay};
 use super::replay::{Replay, Roster, Step};
 use super::{Applied, Pulled, SkipReason, Skipped, SyncError, read, store};
 use crate::keys::Keys;
@@ -230,10 +230,9 @@ fn fetch(relay: &Relay<'_>, puts: &[Put]) -> Result<HashMap<[u8; 32], Vec<u8>>, 
     want.dedup();
     let mut got = HashMap::new();
     while !want.is_empty() {
-        let hashes = want.iter().copied().take(MOST_BLOBS).collect();
-        let reply: Got = relay.post("b/get", &Want { hashes })?;
         let before = want.len();
-        for blob in reply.blobs {
+        let replies = side_by_side(relay, &want)?;
+        for blob in replies.into_iter().flat_map(|got| got.blobs) {
             let hash: [u8; 32] = Sha256::digest(&blob).into();
             if let Ok(at) = want.binary_search(&hash) {
                 want.remove(at);
@@ -245,4 +244,22 @@ fn fetch(relay: &Relay<'_>, puts: &[Put]) -> Result<HashMap<[u8; 32], Vec<u8>>, 
         }
     }
     Ok(got)
+}
+
+/// Asks for `want` on up to `PARALLEL` requests at once, each naming its own hashes.
+fn side_by_side(relay: &Relay<'_>, want: &[[u8; 32]]) -> Result<Vec<Got>, SyncError> {
+    std::thread::scope(|scope| {
+        let running: Vec<_> = want
+            .chunks(MOST_BLOBS)
+            .take(PARALLEL)
+            .map(|hashes| {
+                let hashes = hashes.to_vec();
+                scope.spawn(move || relay.post("b/get", &Want { hashes }))
+            })
+            .collect();
+        running
+            .into_iter()
+            .map(|fetch| fetch.join().expect("a fetch does not panic"))
+            .collect()
+    })
 }
