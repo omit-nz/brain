@@ -34,56 +34,93 @@ impl Keys {
     }
 }
 
-/// Every key that a clear wrap to `seed`'s computer, or a back link under one, might be. Anyone
-/// who writes entries can add to these, so none counts yet.
+/// The operation `entry` holds, if `key` is what it was sealed under.
+fn operation(entry: &Logged, key: &EpochKey) -> Option<SignedOp> {
+    let plain = open_payload(key, entry.header, &entry.payload.sealed).ok()?;
+    match Sealed::from_bytes(&plain).ok()? {
+        Sealed::Op(op) => Some(op),
+        Sealed::Changes(_) => None,
+    }
+}
+
+/// The keys that clear wraps to `seed`'s computer, and back links under those, give. Anyone who
+/// writes entries can put either in one, so a key is kept only if the entry it came with is an
+/// operation sealed under it: at most one for each entry, whatever a writer stuffs in.
 fn candidates(entries: &[Logged], seed: &DeviceSeed, org: Id) -> Keys {
     let secret = seed.wrap_key(org).0;
     let mut keys = Keys::default();
-    for entry in entries {
+    // From the newest back, so the key a link holds is known before its entries are reached.
+    for entry in entries.iter().rev() {
+        let epoch = entry.position.epoch;
         let ctx = WrapCtx {
             kind: WrapKind::LogKey,
             org,
             log: entry.position.log,
-            epoch: entry.position.epoch,
+            epoch,
         };
-        for wrapped in &entry.payload.clear.wraps {
-            let key = unwrap(&secret, &ctx, wrapped)
-                .and_then(|bytes| EpochKey::try_from(bytes.as_slice()));
-            if let Ok(key) = key {
-                keys.add(ctx.epoch, key);
-            }
+        let own = entry.payload.clear.wraps.iter().find_map(|wrapped| {
+            let bytes = unwrap(&secret, &ctx, wrapped).ok()?;
+            let key = EpochKey::try_from(bytes.as_slice()).ok()?;
+            operation(entry, &key).map(|_| key)
+        });
+        if let Some(key) = own {
+            keys.add(epoch, key);
         }
-    }
-    // A link holds an older key, so from the newest back each key is found before it is needed.
-    for entry in entries.iter().rev() {
         let Some(link) = &entry.payload.clear.back else {
             continue;
         };
         let ctx = BackCtx {
             org,
             log: entry.position.log,
-            epoch: entry.position.epoch,
+            epoch,
         };
-        let found: Vec<_> = keys
-            .of(ctx.epoch)
-            .filter_map(|key| open_back_link(key, &ctx, link).ok())
-            .collect();
-        for (from, old) in found {
+        let older = keys
+            .of(epoch)
+            .find(|key| operation(entry, key).is_some())
+            .and_then(|key| open_back_link(key, &ctx, link).ok());
+        if let Some((from, old)) = older {
             keys.add(from, old);
         }
     }
     keys
 }
 
-/// The operation of `entry` and the candidate that opened it, if it holds one and a key does.
-fn open<'a>(entry: &Logged, keys: &'a Keys) -> Option<(&'a EpochKey, SignedOp)> {
-    keys.of(entry.position.epoch).find_map(|key| {
-        let plain = open_payload(key, entry.header, &entry.payload.sealed).ok()?;
-        match Sealed::from_bytes(&plain).ok()? {
-            Sealed::Op(op) => Some((key, op)),
-            Sealed::Changes(_) => None,
+/// The operation of `entry` and the key that opened it. Once a key of the epoch has counted no
+/// other is tried: a log has one key an epoch.
+fn open<'a>(
+    entry: &Logged,
+    known: &'a Keys,
+    candidates: &'a Keys,
+) -> Option<(&'a EpochKey, SignedOp)> {
+    let epoch = entry.position.epoch;
+    let settled = known.of(epoch).next().is_some();
+    let keys = if settled { known } else { candidates };
+    keys.of(epoch)
+        .find_map(|key| operation(entry, key).map(|op| (key, op)))
+}
+
+/// Holds for entries of one log in order, from entry 1. A reader keeps the control entries only,
+/// so the file entries between them are gaps; neighbours are held to the chain, and the caller
+/// checks the rest of it as entries arrive.
+fn in_order(entries: &[Logged], org: Id) -> Result<(), Refused> {
+    let mut before: Option<&Logged> = None;
+    for entry in entries {
+        let at = &entry.position;
+        let follows = match before {
+            None => (at.org, at.seq, at.prev) == (org, 1, [0; 32]),
+            Some(last) => {
+                let next = last.position.seq.checked_add(1) == Some(at.seq);
+                (at.org, at.log) == (last.position.org, last.position.log)
+                    && at.seq > last.position.seq
+                    && (!next || at.prev == last.hash)
+            }
+        };
+        if !follows {
+            return rule("position");
         }
-    })
+        before = Some(entry);
+    }
+    Ok(())
 }
 
 /// A log's state while it is read.
@@ -126,11 +163,11 @@ impl State {
     }
 }
 
-/// Whether `entry`'s back link opens under `new` to the key already known for the epoch before. A
-/// reader that does not hold that key has nothing to hold the link to.
+/// Whether `entry`'s back link opens under `new` to the key already counted for the epoch before,
+/// which every reader of a log holds by the time it reaches a `NewEpoch`.
 fn links(entry: &Logged, new: &EpochKey, from: u32, known: &Keys, org: Id) -> bool {
     let Some(old) = known.of(from).next() else {
-        return true;
+        return false;
     };
     let ctx = BackCtx {
         org,
@@ -142,46 +179,49 @@ fn links(entry: &Logged, new: &EpochKey, from: u32, known: &Keys, org: Id) -> bo
         .is_some_and(|(epoch, key)| epoch == from && key.to_bytes() == old.to_bytes())
 }
 
-/// Every epoch key `seed`'s computer can read from `entries`, which are a whole log in order.
+/// Every epoch key `seed`'s computer can read from `entries`: a log's control entries in order,
+/// from its first, with or without the file entries between them.
 /// First every clear wrap and back link gives a candidate, then the log is verified forward: a
 /// candidate counts only once it opens its entry's `SignedOp` and the operation verifies and is
 /// authorised. A team log's anchor is `Pinned` on its genesis hash. A folder log's first entry
 /// signed by a computer the `Team` anchor does not list yet is `Refused::NotYet`, so the caller
-/// pulls the team log again and reads this log once more.
+/// pulls the team log again and reads this log once more. `apply` holds no key, so this is the one
+/// place a back link is held to the key before it. The caller checks that each `hash` is of its
+/// header and payload.
 pub fn log_keys(
     entries: &[Logged],
     seed: &DeviceSeed,
     org: Id,
     anchor: &Anchor,
 ) -> Result<Vec<(u32, EpochKey)>, Refused> {
+    in_order(entries, org)?;
     let candidates = candidates(entries, seed, org);
     let Some((first, rest)) = entries.split_first() else {
         return Ok(Vec::new());
     };
     // With no key for the first entry this computer was never given the log.
-    let Some((key, op)) = open(first, &candidates) else {
+    let mut known = Keys::default();
+    let Some((key, op)) = open(first, &known, &candidates) else {
         return Ok(Vec::new());
     };
-    if first.position.org != org {
-        return rule("position");
-    }
     let mut state = State::first(first, &op, anchor)?;
-    let mut known = Keys::default();
     known.add(first.position.epoch, EpochKey::from_bytes(&key.to_bytes()));
     for entry in rest {
-        let Some((key, op)) = open(entry, &candidates) else {
+        let Some((key, op)) = open(entry, &known, &candidates) else {
             continue;
         };
+        // Its own copy, so `known` can take it.
+        let key = EpochKey::from_bytes(&key.to_bytes());
         let rotates = matches!(
             op.op,
             Op::Team(TeamOp::NewEpoch { .. }) | Op::Folder(FolderOp::NewEpoch { .. })
         );
-        if rotates && !links(entry, key, state.epoch(), &known, org) {
+        if rotates && !links(entry, &key, state.epoch(), &known, org) {
             continue;
         }
         // A refused entry changes nothing and the log goes on.
         if state.apply(entry, &op).is_ok() {
-            known.add(entry.position.epoch, EpochKey::from_bytes(&key.to_bytes()));
+            known.add(entry.position.epoch, key);
         }
     }
     let mut keys = known.0;
