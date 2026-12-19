@@ -441,3 +441,44 @@ fn an_entry_and_a_batch_at_the_limit_are_taken() {
     entries[0].sign(&key(1));
     assert_eq!(log.commit(1, entries, None), 413);
 }
+
+#[test]
+fn a_refused_commit_of_a_key_that_cannot_write_leaves_no_nonce() {
+    let log = Log::new(FOLDER);
+    log.make(1, &[listed(2, Right::Read), listed(3, Right::Recover)]);
+    let kept = log.count("nonces");
+    assert_eq!(log.commit(2, log.entries(2, 1, 1), None), 403);
+    assert_eq!(log.commit(3, log.entries(3, 1, 1), None), 403);
+    assert_eq!(log.count("nonces"), kept);
+}
+
+#[test]
+fn epoch_zero_is_never_an_epoch() {
+    let log = Log::new(FOLDER);
+    let keys = [listed(1, Right::Admin)];
+    let first = log.commit(1, log.entries(1, 1, 1), Some(write(0, 0, &keys)));
+    assert_eq!(first, 400);
+    log.make(1, &[]);
+    assert_eq!(log.commit(1, Vec::new(), Some(write(1, 0, &keys))), 400);
+}
+
+#[test]
+fn a_log_is_not_made_without_an_entry() {
+    let log = Log::new(FOLDER);
+    let mine = Some(write(0, 1, &[listed(1, Right::Admin)]));
+    assert_eq!(log.commit(1, Vec::new(), mine), 400);
+    assert_eq!(log.count("sqlite_master"), 0);
+}
+
+#[test]
+fn held_entries_sent_out_of_their_order_are_not_a_resend() {
+    let log = Log::new(FOLDER);
+    log.make(1, &[]);
+    let two = log.entries(1, 1, 2);
+    assert_eq!(log.commit(1, two.clone(), None), 200);
+    assert_eq!(log.commit(1, two.clone(), None), 200);
+    let twice = vec![two[0].clone(), two[0].clone()];
+    assert_eq!(log.commit(1, twice, None), 409);
+    let swapped = vec![two[1].clone(), two[0].clone()];
+    assert_eq!(log.commit(1, swapped, None), 409);
+}

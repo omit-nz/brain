@@ -51,6 +51,12 @@ fn page(db: &dyn Sql, after: u64, until: u64) -> Result<Page> {
          LIMIT 1001",
         &range,
     )?;
+    if sizes.is_empty() {
+        return Ok(Page {
+            entries: Vec::new(),
+            more: false,
+        });
+    }
     let (mut taken, mut bytes, mut last) = (0, 0, after);
     for row in sizes.iter().take(1000) {
         bytes += store::as_u64(&row[1])?;
@@ -87,17 +93,25 @@ pub fn post_blobs(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Re
     if req.body.len() > MOST_BLOB_BYTES + 4 + 4 * MOST_BLOBS {
         return Ok(access::refuse(Refused::TooLarge));
     }
+    // The count leads, so too many are refused before one is copied.
+    let count = req.body.first_chunk().map(|n| u32::from_be_bytes(*n));
+    if count.is_some_and(|n| n as usize > MOST_BLOBS) {
+        return Ok(access::refuse(Refused::TooLarge));
+    }
     let blobs = match Blobs::from_bytes(&req.body) {
         Ok(Blobs { blobs }) => blobs,
         Err(refused) => return Ok(access::refuse(refused)),
     };
     let bytes: usize = blobs.iter().map(Vec::len).sum();
-    if blobs.len() > MOST_BLOBS || bytes > MOST_BLOB_BYTES {
+    if bytes > MOST_BLOB_BYTES {
         return Ok(access::refuse(Refused::TooLarge));
     }
     signed.remember(db, now_ms)?;
+    let mut sent = HashSet::new();
     let blobs = blobs.into_iter().map(|bytes| Blob::new(route.org, bytes));
-    Ok(Then::PutBlobs(blobs.collect()))
+    Ok(Then::PutBlobs(
+        blobs.filter(|blob| sent.insert(blob.sha256())).collect(),
+    ))
 }
 
 /// `POST /b/get`: at most `MOST_BLOBS` blobs and `MOST_BLOB_BYTES` bytes, Read, through a log that
