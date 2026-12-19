@@ -27,19 +27,25 @@ pub struct Pass {
 }
 
 pub fn pass() -> Pass {
+    let p = fresh();
+    // The log has been applied once, as it has by the time a folder is read.
+    let head = Head {
+        seq: 1,
+        hash: [1; 32],
+    };
+    p.state.raise_high_water(LOG, head).unwrap();
+    p.state.written(LOG, &[], Some(1)).unwrap();
+    p
+}
+
+/// A pass over a shared folder whose log nothing was applied of yet.
+pub fn fresh() -> Pass {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir_all(dir.path().join("vault/team")).unwrap();
     let vault = Vault::open(&dir.path().join("vault")).unwrap();
     let state = State::open(&dir.path().join("sync.db")).unwrap();
     let folder = vault.root.join("team");
     state.set_folder(LOG, &folder).unwrap();
-    // The log has been applied once, as it has by the time a folder is read.
-    let head = Head {
-        seq: 1,
-        hash: [1; 32],
-    };
-    state.raise_high_water(LOG, head).unwrap();
-    state.written(LOG, &[], Some(1)).unwrap();
     let here = Here {
         save: "team/saved".into(),
         computer: "Desk".into(),
