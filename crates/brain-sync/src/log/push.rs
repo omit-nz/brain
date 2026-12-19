@@ -440,23 +440,8 @@ impl Writer<'_> {
             ) else {
                 continue;
             };
-            if row.origin != Origin::Received
-                || row.body_hash == <[u8; 32]>::from(Sha256::digest(body))
-            {
-                continue;
-            }
-            let edited = Intent {
-                file: row.file,
-                path: row.path,
-                version: row.version,
-                body_hash: row.body_hash,
-                replaces_hash: row.replaces_hash,
-                body: row.body,
-                origin: Origin::Edited,
-            };
-            self.state.intend(log, &[edited]).map_err(store)?;
-            if row.written {
-                self.state.written(log, &[row.file], None).map_err(store)?;
+            if row.body_hash != <[u8; 32]>::from(Sha256::digest(body)) {
+                self.state.mark_edited(log, local.file).map_err(store)?;
             }
         }
         Ok(())

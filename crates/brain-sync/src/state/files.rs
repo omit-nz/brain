@@ -134,6 +134,20 @@ impl State {
         rows.map(|r| FileRow::try_from(r?)).collect()
     }
 
+    /// Makes a `Received` row `Edited` in one statement, leaving whether it is written as it was.
+    pub(crate) fn mark_edited(&self, log: Id, file: Id) -> Result<()> {
+        self.conn.execute(
+            "UPDATE files SET origin = ?3 WHERE log = ?1 AND file = ?2 AND origin = ?4",
+            [
+                log.hex().as_str(),
+                file.hex().as_str(),
+                Origin::Edited.name(),
+                Origin::Received.name(),
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Drops a file's row, merge base and all.
     pub fn forget_file(&self, log: Id, file: Id) -> Result<()> {
         self.conn.execute(
