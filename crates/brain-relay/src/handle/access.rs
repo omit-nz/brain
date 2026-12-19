@@ -58,6 +58,32 @@ pub(crate) fn signed(
     })
 }
 
+/// A signed request by a key this log lists, and what that key may do.
+pub(crate) fn admit(
+    db: &dyn Sql,
+    now_ms: u64,
+    req: &Request,
+) -> Result<std::result::Result<(Signed, Right), Refused>> {
+    let signed = match signed(db, now_ms, req)? {
+        Ok(signed) => signed,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    let right = right_of(db, now_ms, &signed.key)?;
+    Ok(right.map(|right| (signed, right)).ok_or(Refused::Unlisted))
+}
+
+/// `GET /socket`: any listed key, a removed or recovery one included, since the socket is how it
+/// learns of that. What it is told waits for its proof.
+pub(crate) fn open_socket(db: &dyn Sql, now_ms: u64, req: &Request) -> Result<Then> {
+    Ok(match admit(db, now_ms, req)? {
+        Ok((signed, _)) => {
+            signed.remember(db, now_ms)?;
+            Then::Socket
+        }
+        Err(refused) => refuse(refused),
+    })
+}
+
 /// The reply that says why something was not taken.
 pub(crate) fn refuse(refused: Refused) -> Then {
     reply(refused.status(), &refused.code())
@@ -71,12 +97,12 @@ pub(crate) fn reply<T: Wire>(status: u16, body: &T) -> Then {
 /// `GET /access`, Admin: the list as it stands.
 pub fn get_access(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Result<Then> {
     let _ = route;
-    let signed = match signed(db, now_ms, req)? {
-        Ok(signed) => signed,
+    let (signed, right) = match admit(db, now_ms, req)? {
+        Ok(admitted) => admitted,
         Err(refused) => return Ok(refuse(refused)),
     };
-    let admin = right_of(db, now_ms, &signed.key)? == Some(Right::Admin);
-    let Some(state) = store::state(db)?.filter(|_| admin) else {
+    let state = store::state(db)?.filter(|_| right == Right::Admin);
+    let Some(state) = state else {
         return Ok(refuse(Refused::Unlisted));
     };
     signed.remember(db, now_ms)?;
