@@ -56,3 +56,20 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 # off sccache can cache workspace crates too. Opt back in for one shell with
 # CARGO_PROFILE_DEV_INCREMENTAL=true.
 incremental = false
+
+# Signature and key arithmetic and hashing, optimised in dev builds too: unoptimised,
+# one read of a team log of a few hundred entries takes seconds, and sync's tests time out.
+[profile.dev.package.ml-dsa]
+opt-level = 3
+[profile.dev.package.module-lattice]
+opt-level = 3
+[profile.dev.package.keccak]
+opt-level = 3
+[profile.dev.package.sha3]
+opt-level = 3
+[profile.dev.package.shake]
+opt-level = 3
+[profile.dev.package.ml-kem]
+opt-level = 3
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
