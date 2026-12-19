@@ -729,6 +729,19 @@ mod actions {
         b.windows.answer(&invite);
         b.windows.next(&mut joiner).unwrap();
         b.windows.answer("Join");
+        // The approver is asked only once the request has reached the relay.
+        let began = Instant::now();
+        while !relay
+            .relay
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, path)| *method == Method::Post && path.ends_with("/join"))
+        {
+            assert!(began.elapsed() < Duration::from_secs(60), "no join request");
+            thread::sleep(Duration::from_millis(20));
+        }
         let mut approver = a.answering();
         a.windows.next(&mut approver).unwrap();
         a.windows.answer("Dana");
