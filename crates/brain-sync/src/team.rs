@@ -176,8 +176,11 @@ fn send_first(
     };
     if let Err(error) = relay.tell("entries", &commit) {
         // Only the reply may be lost: the entry is read back before this is called a failure.
-        if !landed(relay, &entry) {
-            return Err(error);
+        match landed(relay, &entry) {
+            Some(true) => {}
+            Some(false) => return Err(error),
+            // Nothing says whether the team is there.
+            None => return Err(SyncError::Offline),
         }
     }
     if !state.put_control(&entry).map_err(store)? {
@@ -187,14 +190,18 @@ fn send_first(
     state.set_cursor(relay.log, head.seq).map_err(store)
 }
 
-/// Whether the relay serves `entry` as the first of its log.
-fn landed(relay: &Relay<'_>, entry: &Entry) -> bool {
+/// Whether the relay serves `entry` as the first of its log. None where it could not say.
+fn landed(relay: &Relay<'_>, entry: &Entry) -> Option<bool> {
     let page: Result<Page, _> = relay.get("entries?after=0");
-    page.is_ok_and(|page| {
-        page.entries
-            .first()
-            .is_some_and(|e| e.hash() == entry.hash())
-    })
+    match page {
+        Ok(page) => Some(
+            page.entries
+                .first()
+                .is_some_and(|e| e.hash() == entry.hash()),
+        ),
+        Err(SyncError::Offline | SyncError::Refused(500..)) => None,
+        Err(_) => Some(false),
+    }
 }
 
 fn store(error: anyhow::Error) -> SyncError {

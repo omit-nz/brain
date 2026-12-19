@@ -81,7 +81,10 @@ impl<T: Transport> SyncPass<T> {
         let mut done = true;
         if work.full || work.team || work.moved.contains_key(&self.keys.org) {
             done = self.told(relay, None, self.team_log(&state, relay));
-            done &= self.told(relay, None, self.owners(&state, relay));
+            // With the team log unread there is nothing to bring the folders in step with.
+            if done {
+                done = self.told(relay, None, self.owners(&state, relay));
+            }
         }
         let folders = state.folders()?;
         // A head of a log with no folder here: read once, so that the folder can be offered.
@@ -138,7 +141,7 @@ impl<T: Transport> SyncPass<T> {
             access: &self.access,
             keys: &self.keys,
         };
-        Ok(owner_pass(&party)?)
+        owner_pass(&party).context("bringing a shared folder's members in step")
     }
 
     fn learn(&self, state: &State, relay: &Until<'_, T>, log: Id) -> Result<()> {
