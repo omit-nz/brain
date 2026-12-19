@@ -465,6 +465,8 @@ mod actions {
     struct Asked {
         kind: String,
         text: String,
+        /// What a `copy` window offers to carry to another computer.
+        value: String,
     }
 
     /// The window stand-in: each window's words land in `asked.N`, and it waits for `answer.N`,
@@ -515,9 +517,12 @@ mod actions {
             let mut parts = rest.split('\u{1f}');
             let _title = parts.next();
             let text = parts.next().unwrap_or_default().to_string();
+            let _label = parts.next();
+            let value = parts.next().unwrap_or_default().to_string();
             Some(Asked {
                 kind: kind.to_string(),
                 text,
+                value,
             })
         }
 
@@ -708,13 +713,10 @@ mod actions {
         let child = a.answering();
         let mut invite = String::new();
         answered(&mut a, child, |asked| {
-            let found = asked
-                .text
-                .split_whitespace()
-                .find(|w| w.starts_with("brain1-"));
+            let found = (asked.kind == "copy").then_some(&asked.value);
             match found {
                 Some(found) => {
-                    invite = found.to_string();
+                    invite = found.clone();
                     "Done".into()
                 }
                 None => "Make".into(),
@@ -1144,13 +1146,10 @@ mod actions {
         assert_eq!(asked.kind, "confirm");
         b.windows.answer("Make");
         let shown = b.windows.next(&mut child).unwrap();
-        assert_eq!(shown.kind, "show", "{shown:?}");
-        let invite = shown
-            .text
-            .split_whitespace()
-            .find(|w| w.starts_with("brain1-"))
-            .unwrap()
-            .to_string();
+        assert_eq!(shown.kind, "copy", "an invite can be copied: {shown:?}");
+        let invite = shown.value;
+        assert!(invite.starts_with("brain1-"), "{invite}");
+        assert!(!shown.text.contains(&invite), "shown once, in the field");
         b.windows.answer("Done");
         let out = finished(child);
         let (status, err) = server.text("team_sync", json!({"action": "status"}));
