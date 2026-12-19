@@ -4,7 +4,7 @@
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, bail, ensure};
 use brain_platform::clock::{Clock, SystemClock};
@@ -495,10 +495,18 @@ pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<()> {
 }
 
 /// Folds the log into the file behind `conn` and empties it; false when another connection kept
-/// it, and with it the pages of what was deleted. Nothing happens in rollback mode.
+/// it, and with it the pages of what was deleted. Nothing happens in rollback mode. While another
+/// connection checkpoints, SQLite answers busy at once, past the busy handler, so it is asked
+/// again until `BUSY_MS` is spent.
 pub(crate) fn clear_log(conn: &Connection) -> rusqlite::Result<bool> {
-    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-    Ok(busy == 0)
+    let until = Instant::now() + Duration::from_millis(BUSY_MS);
+    loop {
+        let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        if busy == 0 || Instant::now() >= until {
+            return Ok(busy == 0);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Switching to WAL takes an exclusive lock, and SQLite answers a second connection switching at
