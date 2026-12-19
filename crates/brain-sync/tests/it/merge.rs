@@ -21,7 +21,6 @@ fn edited_while(base: &str, mine: &str, theirs: &str) -> Pass {
     p
 }
 
-/// What the next pass of `p` sends for `FILE`: its base and body.
 fn sent(p: &Pass) -> (Option<u64>, String) {
     let found = p.changes();
     assert_eq!(found.len(), 1, "{found:?}");
@@ -261,7 +260,6 @@ fn many_agents_appending_leave_no_conflict_copy() {
     }
     assert_eq!(log.lines().count(), 101);
 
-    // The same through the folder: each arriving append over this computer's own leaves one file.
     let p = pass();
     p.arrive(vec![put(1, FILE, "a.md", "# Inbox\n")]);
     let mut on_log = String::from("# Inbox\n");
@@ -365,11 +363,19 @@ fn a_teammates_delete_keeps_an_unfinished_merge() {
 }
 
 #[test]
-fn a_merged_received_note_is_edited() {
-    let p = edited_while("a\n\nb\n", "a mine\n\nb\n", "a\n\nb theirs\n");
-    let row = p.state.file(LOG, FILE).unwrap().unwrap();
-    assert_eq!(row.origin, Origin::Edited);
-    assert_eq!(row.body.as_deref(), Some(b"a\n\nb theirs\n".as_slice()));
+fn a_merged_received_note_is_edited_and_an_adopted_one_stays_local() {
+    for (adopted, want) in [(false, Origin::Edited), (true, Origin::Local)] {
+        let p = pass();
+        if adopted {
+            p.write("a.md", "a\n\nb\n");
+        }
+        p.arrive(vec![put(1, FILE, "a.md", "a\n\nb\n")]);
+        p.write("a.md", "a mine\n\nb\n");
+        p.arrive(vec![put(2, FILE, "a.md", "a\n\nb theirs\n")]);
+        let row = p.state.file(LOG, FILE).unwrap().unwrap();
+        assert_eq!(row.origin, want);
+        assert_eq!(row.body.as_deref(), Some(b"a\n\nb theirs\n".as_slice()));
+    }
 }
 
 #[test]
@@ -455,8 +461,8 @@ fn an_addition_that_only_begins_like_the_other_is_not_taken_for_it() {
 fn a_rename_over_an_unfinished_merge_keeps_the_merged_text() {
     let p = died_merging(BOTH);
     p.arrive(vec![put(2, FILE, "A.md", "- a\n- theirs\n")]);
-    assert_eq!(p.read("A.md"), "- a\n- theirs\n");
-    assert!(p.files().iter().any(|f| p.read(f) == BOTH));
+    assert_eq!(p.files(), ["A.md"]);
+    assert_eq!(p.read("A.md"), BOTH);
 }
 
 #[test]
