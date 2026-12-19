@@ -49,7 +49,7 @@ fn every_route_refuses_the_unsigned_and_the_unlisted() {
         (What::PostRemoved, Method::Post, "/removed"),
         (What::GetRemoved, Method::Get, "/removed"),
         (What::Socket, Method::Get, "/socket"),
-        (What::PostJoin, Method::Post, "/join"),
+        (What::GetJoinList, Method::Get, "/join"),
         (What::GetRecovery, Method::Get, "/recovery"),
     ] {
         let mut req = log.request(9, method, tail, Vec::new());
