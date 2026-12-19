@@ -17,12 +17,14 @@ use brain_platform::dialog::{self, Ask};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, create_dir_private, remove, rename_within, write_atomic};
 use brain_seal::DeviceSeed;
+use brain_seal::codes::hides;
 use brain_sync::SyncError;
 use brain_sync::join::{Approved, Approving, Invite, Joining, Polled, Whose, open_requests};
 use brain_sync::keys::TICKET_ITEM;
 use brain_sync::{Keys, State, Timer, Waiter, team};
 use brain_wire::{Id, Ticket};
 use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::config::Config;
 use crate::share::REQUESTS;
@@ -53,6 +55,7 @@ pub enum Request {
         folder: String,
     },
     Leave,
+    On,
 }
 
 impl Request {
@@ -68,6 +71,7 @@ impl Request {
             Request::Ticket => "ticket",
             Request::Reset { .. } => "reset",
             Request::Leave => "leave",
+            Request::On => "on",
         }
     }
 }
@@ -93,6 +97,21 @@ pub fn leave(dirs: &Dirs, request: &Request) -> Result<()> {
         &serde_json::to_vec(request)?,
         Privacy::Private,
     )?;
+    Ok(())
+}
+
+/// Drops each request over a day old unasked, and says so in the last result.
+pub fn drop_stale(dirs: &Dirs) -> Result<()> {
+    for (path, request) in queued(dirs)? {
+        if stale(&path) {
+            remove(&path)?;
+            let word = request.word();
+            record(
+                dirs,
+                &format!("the last {word} waited over a day and was dropped"),
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -162,16 +181,7 @@ pub fn serve(dirs: &Dirs) -> Result<()> {
     let Some(_one) = Lock::try_acquire(&dirs.data.join(REQUESTS).join(SERVING))? else {
         bail!("brain is already asking about a request: answer that window first");
     };
-    for (path, request) in queued(dirs)? {
-        if stale(&path) {
-            remove(&path)?;
-            let word = request.word();
-            record(
-                dirs,
-                &format!("the last {word} waited over a day and was dropped"),
-            )?;
-        }
-    }
+    drop_stale(dirs)?;
     let net = Net::of(dirs);
     for (path, request) in waiting(dirs)? {
         let done = answer(dirs, &net, &request);
@@ -207,10 +217,57 @@ fn answer(dirs: &Dirs, net: &Net, request: &Request) -> Result<String> {
         Request::Ticket => ticket(net),
         Request::Reset { folder } => reset(dirs, folder),
         Request::Leave => leave_team(dirs, net),
+        Request::On => turn_on(dirs),
     }
 }
 
 const NOT_NOW: &str = "not now: nothing was sent";
+
+/// Held by a sync pass while it runs, and by what moves a synced folder or `sync.db` aside.
+const PASSING: &str = "pass.lock";
+
+pub fn passing(dirs: &Dirs) -> Result<Lock> {
+    Ok(Lock::acquire(&dirs.data.join(REQUESTS).join(PASSING))?)
+}
+
+fn turn_on(dirs: &Dirs) -> Result<String> {
+    let text = "Turn team sync on?\n\nWhat you changed in synced folders since it was turned off \
+                is sent to the team.";
+    if !confirm("Turn team sync on?", text, "Turn on")? {
+        return Ok(NOT_NOW.into());
+    }
+    let db = sync::db(dirs);
+    ensure!(db.try_exists()?, "this computer is in no team");
+    State::open(&db)?.set_off(false)?;
+    Ok("team sync is on".into())
+}
+
+/// A `sync.db` that was not there before a team was asked for, removed again unless the team
+/// was made or joined.
+struct NewDb(Option<PathBuf>);
+
+impl NewDb {
+    fn of(dirs: &Dirs) -> Result<NewDb> {
+        let db = sync::db(dirs);
+        Ok(NewDb((!db.try_exists()?).then_some(db)))
+    }
+
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for NewDb {
+    fn drop(&mut self) {
+        let Some(db) = &self.0 else { return };
+        for end in ["", "-wal", "-shm"] {
+            let mut path = db.clone().into_os_string();
+            path.push(end);
+            // Left behind, it says only that a team was asked for.
+            let _ = remove(Path::new(&path));
+        }
+    }
+}
 
 /// Each window is the system's own, or a terminal prompt where none can open (`dialog::typed`),
 /// so what is typed is zeroed when dropped.
@@ -259,12 +316,14 @@ fn create(dirs: &Dirs, net: &Net) -> Result<String> {
         return Ok(NOT_NOW.into());
     };
     let (relay, ticket) = (relay.trim(), ticket.trim());
+    // As the relay will be reached, so a look-alike name shows as what it is.
+    let shown = crate::sync_http::origin(relay)?;
     Ticket::org_unverified(ticket).map_err(|_| anyhow::anyhow!("that is not a ticket"))?;
     let text = format!(
         "Create a team on the relay at {}?\n\nThe relay learns this computer's public keys and a \
          random team number. It never learns your name, {:?}, this computer's name, {:?}, or \
          any note.",
-        printable(relay),
+        printable(shown.as_str()),
         printable(&config.me),
         printable(&computer)
     );
@@ -274,20 +333,26 @@ fn create(dirs: &Dirs, net: &Net) -> Result<String> {
     let founding = team::found(relay, ticket, &computer, &config.me)?;
     // Shown, then three of its groups typed back, before the team exists: a closed window
     // leaves no team without its kit.
-    let kit = founding.kit().to_string();
+    let kit = Zeroizing::new(founding.kit().to_string());
     // Groups of four apart by dashes, shown eight to a line.
     let groups: Vec<&str> = kit
         .split(['-', ' ', '\n'])
         .filter(|g| !g.is_empty())
         .collect();
-    let lines: Vec<String> = groups.chunks(8).map(|row| row.join(" ")).collect();
+    let lines = Zeroizing::new(
+        groups
+            .chunks(8)
+            .map(|row| row.join(" "))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
     loop {
-        let text = format!(
+        let text = Zeroizing::new(format!(
             "Write down this recovery kit and keep it somewhere safe, away from this computer. \
              With it a lost team can be recovered; without it, it cannot.\n\n{}\n\nbrain shows \
              it once and keeps no copy.",
-            lines.join("\n")
-        );
+            *lines
+        ));
         if !show("Your recovery kit", &text)? {
             return Ok("not now: no team was made".into());
         }
@@ -313,6 +378,7 @@ fn create(dirs: &Dirs, net: &Net) -> Result<String> {
         }
     }
     let transport = net.transport(relay)?;
+    let new = NewDb::of(dirs)?;
     let state = State::open(&sync::db(dirs))?;
     // Saved before anything is sent, so no team is made whose seed is nowhere.
     let mut keys = founding.keys();
@@ -320,19 +386,22 @@ fn create(dirs: &Dirs, net: &Net) -> Result<String> {
     net.secrets().store(TICKET_ITEM, ticket.as_bytes())?;
     net.save_keys(&keys)?;
     if let Err(error) = founding.commit(transport.as_ref(), &state) {
-        // Only a refusal says the team is not at the relay: after anything else it may stand
-        // there, and the seed is all that reaches it.
+        // Only a refusal says the team is not at the relay: after anything else, a server's
+        // own error included, it may stand there, and the seed is all that reaches it.
         if matches!(
             error,
-            SyncError::Refused(_)
+            SyncError::Refused(..500)
                 | SyncError::Conflict
                 | SyncError::TicketExpired
                 | SyncError::ClockWrong
         ) {
             net.forget_keys()?;
+        } else {
+            new.keep();
         }
         return Err(error.into());
     }
+    new.keep();
     Ok("the team is made".into())
 }
 
@@ -363,7 +432,7 @@ fn invite(net: &Net) -> Result<String> {
         return Ok(NOT_NOW.into());
     }
     let identity = keys.seed.identity(keys.org.0).public().hash();
-    let invite = Invite {
+    let mut invite = Invite {
         relay: keys.relay.clone(),
         org: keys.org,
         log: None,
@@ -371,12 +440,13 @@ fn invite(net: &Net) -> Result<String> {
         inviter: identity,
         genesis: keys.genesis,
     };
-    let text = encode_invite(&invite);
-    let shown = format!(
+    let text = Zeroizing::new(encode_invite(&invite));
+    invite.ticket.zeroize();
+    let shown = Zeroizing::new(format!(
         "Copy this invite and send it to the person joining:\n\n{}\n\nThen ask brain to \
          approve their computer.",
-        text
-    );
+        *text
+    ));
     show("Your invite", &shown)?;
     Ok("an invite was shown".into())
 }
@@ -454,16 +524,18 @@ fn join(dirs: &Dirs, net: &Net) -> Result<String> {
     };
     let invite = decode_invite(&pasted)?;
     let computer = sync::computer_name();
+    let shown = crate::sync_http::origin(&invite.relay)?;
     let text = format!(
         "Ask to join the team on the relay at {}?\n\nThe relay learns this computer's public \
          keys. The team's owner sees this computer's name, {:?}, and approves it with two codes.",
-        printable(&invite.relay),
+        printable(shown.as_str()),
         printable(&computer)
     );
     if !confirm("Join the team?", &text, "Join")? {
         return Ok(NOT_NOW.into());
     }
     let transport = net.transport(&invite.relay)?;
+    let new = NewDb::of(dirs)?;
     let state = State::open(&sync::db(dirs))?;
     let seed = DeviceSeed::random();
     let seed_bytes = seed.to_bytes();
@@ -496,10 +568,10 @@ fn join(dirs: &Dirs, net: &Net) -> Result<String> {
             return Ok("not now: the request ends on its own".into());
         };
         tries += 1;
-        // The last one goes on, and `finish` says why the join ended.
-        if joining.finishes(&finish) || tries == CODE_TRIES {
+        if joining.finishes(&finish) {
             break finish;
         }
+        ensure!(tries < CODE_TRIES, "the code did not match");
     };
     // Both sides show a code at once, so this one may be typed before the owner has finished.
     let until = Instant::now() + WELCOME_WAIT;
@@ -519,6 +591,7 @@ fn join(dirs: &Dirs, net: &Net) -> Result<String> {
     };
     net.save_keys(&keys)?;
     net.secrets().store(TICKET_ITEM, invite.ticket.as_bytes())?;
+    new.keep();
     Ok("this computer joined the team".into())
 }
 
@@ -526,8 +599,8 @@ fn approve(dirs: &Dirs, net: &Net) -> Result<String> {
     let keys = keys(net)?;
     // Asked before the relay is: even the list of requests is fetched only after the yes.
     let text = "Approve a computer asking to join the team? Approve it only if you invited it and \
-                its person is with you or on a call.\n\nType the name of the person whose \
-                computer it is, as the team knows them.";
+                its person is with you or on a call.\n\nType a name for the person whose \
+                computer it is, one nobody in the team has yet.";
     let Some(name) = typed("Approve a computer?", text)? else {
         return Ok(NOT_NOW.into());
     };
@@ -554,6 +627,7 @@ fn approve(dirs: &Dirs, net: &Net) -> Result<String> {
          them."
     );
     if !confirm("Add this computer?", &text, "Add")? {
+        approving.decline(transport.as_ref())?;
         return Ok("not now: nothing was added".into());
     }
     let asked = format!(
@@ -572,6 +646,8 @@ fn approve(dirs: &Dirs, net: &Net) -> Result<String> {
 
 fn share(dirs: &Dirs, net: &Net, folder: &str, people: &[String]) -> Result<String> {
     let keys = keys(net)?;
+    // Checked again: the request file was left some time ago.
+    let folder = &sync::shareable(dirs, folder)?;
     let vault = Vault::open(&Config::load(dirs)?.vault)?;
     let path = vault.root.join(folder);
     let state = State::open(&sync::db(dirs))?;
@@ -619,10 +695,11 @@ fn accept(dirs: &Dirs, net: &Net) -> Result<String> {
     if offered.is_empty() {
         return Ok("no folder waits to be accepted".into());
     }
-    let mut kept = Vec::new();
+    // The result reaches the AI, so no name a teammate chose is in it.
+    let (mut kept, mut left) = (0, 0);
     for (log, name) in offered {
         let Ok(name) = sync::safe_name(&vault, &name) else {
-            kept.push("a folder with a name brain will not use was left".to_string());
+            left += 1;
             continue;
         };
         let path = sync::fresh_path(&vault.root, name);
@@ -636,11 +713,14 @@ fn accept(dirs: &Dirs, net: &Net) -> Result<String> {
         }
         create_dir_private(&path)?;
         team::accept(&state, log, &path)?;
-        kept.push(format!("{name:?} is kept at {}", path.display()));
+        kept += 1;
     }
-    Ok(match kept.is_empty() {
-        true => NOT_NOW.into(),
-        false => kept.join("; "),
+    Ok(match (kept, left) {
+        (0, 0) => NOT_NOW.into(),
+        (kept, 0) => format!("{kept} shared folder(s) accepted; status lists them"),
+        (kept, left) => {
+            format!("{kept} shared folder(s) accepted, {left} left for a name brain will not use")
+        }
     })
 }
 
@@ -667,7 +747,7 @@ fn reset(dirs: &Dirs, folder: &str) -> Result<String> {
     let text = format!(
         "Set {:?} aside and pull it afresh?\n\nThis computer holds the folder up to {head}{}. \
          Its files are moved to a folder beside it, and nothing in it is deleted or sent.",
-        printable(folder),
+        printable(&held.display().to_string()),
         match stopped {
             Some(n) => format!(", and it stopped after {n} refusals"),
             None => String::new(),
@@ -676,6 +756,7 @@ fn reset(dirs: &Dirs, folder: &str) -> Result<String> {
     if !confirm("Pull this folder afresh?", &text, "Set aside")? {
         return Ok(NOT_NOW.into());
     }
+    let _passing = passing(dirs)?;
     let aside = sync::fresh_path(
         held.parent().context("a synced folder has a parent")?,
         &format!(
@@ -684,14 +765,15 @@ fn reset(dirs: &Dirs, folder: &str) -> Result<String> {
         ),
     );
     let parent = held.parent().context("a synced folder has a parent")?;
+    // Forgotten before the files move: with nothing held of them, none reads as deleted.
+    state.forget_log(log)?;
+    state.restart(log)?;
     rename_within(
         parent,
         Path::new(held.file_name().context("a synced folder has a name")?),
         Path::new(aside.file_name().context("a folder set aside has a name")?),
     )?;
     create_dir_private(&held)?;
-    state.forget_log(log)?;
-    state.restart(log)?;
     state.set_folder(log, &held)?;
     Ok(format!(
         "{folder:?} was set aside at {} and is pulled afresh",
@@ -706,8 +788,9 @@ fn leave_team(dirs: &Dirs, net: &Net) -> Result<String> {
     if !confirm("Leave the team?", text, "Leave")? {
         return Ok(NOT_NOW.into());
     }
-    net.forget_keys()?;
-    // Set aside, never deleted, with the two files SQLite keeps beside it.
+    let _passing = passing(dirs)?;
+    // Set aside, never deleted, with the two files SQLite keeps beside it. Before the keys go:
+    // where it cannot be moved, this computer is still in the team.
     let aside = format!(
         "{}.left-{}",
         brain_index::files::SYNC,
@@ -723,16 +806,14 @@ fn leave_team(dirs: &Dirs, net: &Net) -> Result<String> {
             )?;
         }
     }
+    net.forget_keys()?;
     Ok("this computer left the team and kept every file".into())
 }
 
 /// `text` with control and formatting characters taken out, as a name a teammate wrote is before
 /// a window shows it.
 pub fn printable(text: &str) -> String {
-    text.chars()
-        .filter(|c| !c.is_control())
-        .filter(|c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'))
-        .collect()
+    text.chars().filter(|&c| !hides(c)).collect()
 }
 
 /// Checks a request's words can be left at all: nothing here sends.
