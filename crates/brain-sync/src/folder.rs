@@ -9,8 +9,11 @@ use crate::log::{Local, Pulled};
 use crate::state::State;
 
 mod exclude;
+mod local;
+mod names;
 
 pub use exclude::{excluded, safe_path};
+pub use local::local_changes;
 
 /// Why a folder could not be read or written.
 #[derive(Debug, thiserror::Error)]
@@ -91,18 +94,6 @@ pub struct Changed {
 pub struct Arrived {
     pub conflicts: Vec<Conflict>,
     pub left_out: Vec<LeftOut>,
-}
-
-/// What changed in `folder` since sync last wrote it: new, edited, moved and deleted files, and
-/// which files it leaves out.
-pub fn local_changes(
-    state: &State,
-    vault: &Vault,
-    folder: &Path,
-    here: &Here,
-) -> Result<Changed, FolderError> {
-    let _ = (state, vault, folder, here);
-    todo!("Task 8")
 }
 
 /// Writes a pull in three steps: `State::intend` records every row, `replace_unchanged_batch`
