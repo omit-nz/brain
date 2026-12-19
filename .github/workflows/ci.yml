@@ -70,6 +70,10 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo nextest run --workspace --locked
+      # Team sync is off by default until its review is recorded, so the feature is its own lint and
+      # test, and the default build above is the one that ships.
+      - run: cargo clippy --workspace --all-targets --locked --features team-sync -- -D warnings
+      - run: cargo nextest run -p brain --locked --features team-sync
       # The dropped-asks proof needs the brain nextest just built, so it runs here, not in scripts.
       - if: matrix.os != 'windows-2025'
         run: python3 -I scripts/slips-replay.test.py target/debug/brain
@@ -79,6 +83,10 @@ jobs:
           cargo tree --locked --color never -p brain -e normal,features -i rustls |
             grep -F 'rustls feature "prefer-post-quantum"' >/dev/null
       - run: cargo test --doc --workspace --locked
+      # The fuzz targets build outside the workspace, so only a step of their own sees a change to
+      # the library that breaks one.
+      - if: matrix.os == 'ubuntu-24.04'
+        run: cargo check --locked --manifest-path crates/brain-seal/fuzz/Cargo.toml
       # The release's own step, against this runner's Visual Studio.
       - if: matrix.os == 'windows-2025'
         run: |
