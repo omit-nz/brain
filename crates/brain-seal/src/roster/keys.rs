@@ -58,13 +58,16 @@ fn candidates(entries: &[Logged], seed: &DeviceSeed, org: Id) -> Keys {
             log: entry.position.log,
             epoch,
         };
-        let own = entry.payload.clear.wraps.iter().find_map(|wrapped| {
-            let bytes = unwrap(&secret, &ctx, wrapped).ok()?;
-            let key = EpochKey::try_from(bytes.as_slice()).ok()?;
-            operation(entry, &key).map(|_| key)
-        });
-        if let Some(key) = own {
-            keys.add(epoch, key);
+        // A key already found for this entry saves opening its wraps, each an X-Wing operation.
+        if !keys.of(epoch).any(|key| operation(entry, key).is_some()) {
+            let own = entry.payload.clear.wraps.iter().find_map(|wrapped| {
+                let bytes = unwrap(&secret, &ctx, wrapped).ok()?;
+                let key = EpochKey::try_from(bytes.as_slice()).ok()?;
+                operation(entry, &key).map(|_| key)
+            });
+            if let Some(key) = own {
+                keys.add(epoch, key);
+            }
         }
         let Some(link) = &entry.payload.clear.back else {
             continue;
