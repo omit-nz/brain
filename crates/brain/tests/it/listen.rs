@@ -399,7 +399,9 @@ const TOOK: &str = "Another session following squads as lane no longer hears it.
 #[test]
 fn room_join_with_a_live_listener_pushes() {
     let h = home();
-    let l = Listener::start(&h, Some("s1"), &[]);
+    // Timed re-reads close together, so the post is heard however late the system reports it:
+    // what this holds is that a join reaches a listener already running.
+    let l = Listener::start(&h, Some("s1"), &[("BRAIN_TEST_REREAD_MS", "500")]);
     let (text, err) = server(&h, "s1").text("room_join", json!({"room": "squads"}));
     assert!(!err, "{text}");
     assert!(text.ends_with(JOINED), "{text}");
