@@ -190,6 +190,68 @@ fn a_pushed_head_of_another_log_reads_no_folder() {
 }
 
 #[test]
+fn a_pushed_head_applies_and_reads_no_unsettled_file() {
+    let w = World::new();
+    let first = Home::new(&w.first, &w.relay);
+    let second = Home::new(&w.second, &w.relay);
+    first.run(full()).unwrap();
+    first.write("a.md", "one\n");
+    first.run(saved()).unwrap();
+
+    // The second has read no team log yet, so the folder's first pull is held.
+    second.write("half.md", "still being writ");
+    second
+        .run(Work {
+            moved: [(FOLDER, brain_wire::Head::default())].into(),
+            ..Work::default()
+        })
+        .unwrap();
+
+    assert_eq!(second.read("a.md").as_deref(), Some("one\n"));
+    assert_eq!(second.pass.transport.commits.load(Ordering::SeqCst), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_change_that_could_not_be_written_is_left_for_the_retry() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let w = World::new();
+    let first = Home::new(&w.first, &w.relay);
+    let second = Home::new(&w.second, &w.relay);
+    first.run(full()).unwrap();
+    second.run(full()).unwrap();
+    first.write("a.md", "one\n");
+    first.run(saved()).unwrap();
+
+    let mode = |m| fs::set_permissions(&second.folder, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    let refused = second.run(full());
+    mode(0o700);
+
+    assert_eq!(refused, Err(Unsent));
+    second.run(full()).unwrap();
+    assert_eq!(second.read("a.md").as_deref(), Some("one\n"));
+}
+
+static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[test]
+fn a_file_the_relay_will_not_take_is_named() {
+    let w = World::new();
+    let mut first = Home::new(&w.first, &w.relay);
+    first.pass.say = |said| SAID.lock().unwrap().push(said.into());
+    first.run(full()).unwrap();
+    first.write("big.md", &"much ".repeat(2000));
+    w.relay.most_bytes.store(4000, Ordering::SeqCst);
+
+    first.run(saved()).unwrap();
+
+    let said = SAID.lock().unwrap().join("\n");
+    assert!(said.contains("would not take big.md"), "{said}");
+}
+
+#[test]
 fn sync_that_is_off_or_stopping_sends_nothing() {
     let w = World::new();
     let first = Home::new(&w.first, &w.relay);
@@ -200,6 +262,10 @@ fn sync_that_is_off_or_stopping_sends_nothing() {
 
     w.first.state.set_off(true).unwrap();
     first.run(full()).unwrap();
+    w.first.state.set_off(false).unwrap();
+    fs::remove_file(w.first.dir().join(brain_index::files::SYNC)).unwrap();
+    first.run(full()).unwrap();
+    assert!(!w.first.dir().join(brain_index::files::SYNC).exists());
 
     assert!(w.relay.sent.lock().unwrap().is_empty());
 }

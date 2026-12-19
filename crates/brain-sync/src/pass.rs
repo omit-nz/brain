@@ -4,13 +4,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use brain_note::{Vault, rel_key};
 use brain_seal::ActorKind;
 use brain_wire::{Id, Request, Response};
 use sha2::{Digest, Sha256};
 
-use crate::folder::{Here, apply, local_changes};
+use crate::folder::{Arrived, Here, apply, local_changes};
 use crate::log::{self, Local, SyncError, pull, push};
 use crate::threads::{Passes, Unsent, Work};
 use crate::{Access, FolderError, Keys, Offline, State, Transport};
@@ -57,7 +57,9 @@ impl<T: Transport + Send> Passes for SyncPass<T> {
             Ok(true) => Ok(()),
             Ok(false) => Err(Unsent),
             Err(e) => {
-                (self.say)(&format!("sync: {e:#}"));
+                if !stop.load(Ordering::SeqCst) {
+                    (self.say)(&format!("sync: {e:#}"));
+                }
                 Err(Unsent)
             }
         }
@@ -67,33 +69,43 @@ impl<T: Transport + Send> Passes for SyncPass<T> {
 impl<T: Transport> SyncPass<T> {
     /// Whether everything asked for was done. One folder that fails holds back no other.
     fn pass(&self, work: &Work, relay: &Until<'_, T>) -> Result<bool> {
+        // Gone once the team is left: opening it would make it again.
+        if !self.db.try_exists()? {
+            return Ok(true);
+        }
         let state = State::open(&self.db)?;
         if state.is_off()? {
             return Ok(true);
         }
         let mut done = true;
         if work.full || work.team || work.moved.contains_key(&self.keys.org) {
-            done = self.told(None, self.team_log(&state, relay));
+            done = self.told(relay, None, self.team_log(&state, relay));
         }
         for (log, folder) in state.folders()? {
             if relay.stop.load(Ordering::SeqCst) {
                 return Ok(false);
             }
-            if work.full || work.saved || work.moved.contains_key(&log) {
-                let synced = self.folder(&state, relay, log, &folder);
+            // Files are read only once they have settled, which a pushed head does not wait for.
+            let reads = work.full || work.saved;
+            if reads || work.moved.contains_key(&log) {
+                let synced = self.folder(&state, relay, log, &folder, reads);
                 if let Err(e) = &synced
                     && refused(e)
                 {
-                    done &= self.told(None, self.team_log(&state, relay));
+                    done &= self.told(relay, None, self.team_log(&state, relay));
                 }
-                done &= self.told(Some(&folder), synced);
+                done &= self.told(relay, Some(&folder), synced);
             }
         }
         Ok(done)
     }
 
-    fn told(&self, folder: Option<&Path>, done: Result<()>) -> bool {
+    /// Says what failed, unless it failed because the threads are ending.
+    fn told(&self, relay: &Until<'_, T>, folder: Option<&Path>, done: Result<()>) -> bool {
         let Err(e) = done else { return true };
+        if relay.stop.load(Ordering::SeqCst) {
+            return false;
+        }
         let what = folder.map_or_else(|| "the team".into(), |f| f.display().to_string());
         (self.say)(&format!("sync: {what}: {e:#}"));
         false
@@ -108,7 +120,15 @@ impl<T: Transport> SyncPass<T> {
         Ok(())
     }
 
-    fn folder(&self, state: &State, relay: &Until<'_, T>, log: Id, folder: &Path) -> Result<()> {
+    /// One folder. `reads` says its own files are read and sent too.
+    fn folder(
+        &self,
+        state: &State,
+        relay: &Until<'_, T>,
+        log: Id,
+        folder: &Path,
+        reads: bool,
+    ) -> Result<()> {
         let vault = Vault::open(&self.vault)?;
         for _ in 0..TRIES {
             let pulled = pull(state, relay, &self.access, log, &self.keys)?;
@@ -120,22 +140,51 @@ impl<T: Transport> SyncPass<T> {
                 save: self.save.clone(),
                 computer: self.computer(state)?,
             };
-            let done = apply(state, &vault, folder, log, &pulled, &here)
-                .and_then(|_| local_changes(state, &vault, folder, &here));
-            let changes = match done {
+            let arrived = match apply(state, &vault, folder, log, &pulled, &here) {
                 // Nothing is sent for a folder that is away, and its return is a save.
                 Err(FolderError::Away) => return Ok(()),
-                done => done?.changes,
+                arrived => arrived?,
+            };
+            self.arrived(&arrived);
+            // A file that could not be written holds the cursor, so it is tried again.
+            ensure!(
+                state.cursor(log)? >= pulled.cursor,
+                "a teammate's change could not be written yet"
+            );
+            if !reads {
+                return Ok(());
+            }
+            let changes = match local_changes(state, &vault, folder, &here) {
+                Err(FolderError::Away) => return Ok(()),
+                changed => changed?.changes,
             };
             if changes.is_empty() {
                 return Ok(());
             }
             match push(state, relay, &self.access, log, &self.keys, &changes) {
                 Err(SyncError::Conflict) => {}
-                pushed => return self.unmark(state, &vault, folder, &changes, &pushed?.left_out),
+                pushed => {
+                    let left_out = pushed?.left_out;
+                    for local in changes.iter().filter(|c| left_out.contains(&c.file)) {
+                        (self.say)(&format!("sync: the relay would not take {}", local.path));
+                    }
+                    return self.unmark(state, &vault, folder, &changes, &left_out);
+                }
             }
         }
         Err(SyncError::Conflict).context("the folder kept moving")
+    }
+
+    /// What a person should hear of a pull that was applied.
+    fn arrived(&self, arrived: &Arrived) {
+        for conflict in &arrived.conflicts {
+            let copy = conflict.copy.display();
+            (self.say)(&format!("sync: two versions, the other kept as {copy}"));
+        }
+        for left in &arrived.left_out {
+            let path = left.path.display();
+            (self.say)(&format!("sync: {path} was not written: {:?}", left.why));
+        }
     }
 
     /// The name the team knows this computer by, for a conflict copy.
