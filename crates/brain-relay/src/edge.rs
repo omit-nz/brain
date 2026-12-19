@@ -61,7 +61,8 @@ pub fn body_cap(what: What) -> usize {
         | What::PostWelcome(_)
         | What::PostDone(_)
         | What::PostRefuse(_)
-        | What::HoldJoin(_) => MESSAGE_CAP + 64,
+        | What::HoldJoin(_)
+        | What::PostRecovery => MESSAGE_CAP + 64,
         // A read sends nothing.
         What::GetEntries
         | What::GetAccess
@@ -70,7 +71,7 @@ pub fn body_cap(what: What) -> usize {
         | What::GetJoinList
         | What::GetJoin(_)
         | What::GetRecovery => 0,
-        _ => MOST_BLOB_BYTES,
+        What::PostEntries => MOST_BLOB_BYTES,
     }
 }
 
@@ -131,6 +132,13 @@ pub fn changed(before: &[(Id, Head)], after: &[(Id, Head)]) -> Vec<(Id, Head)> {
         .filter(|head| !before.contains(head))
         .copied()
         .collect()
+}
+
+/// Whether the alarm is set for now, given the newest queued message before a request and after
+/// it, and whether an alarm is set. New debt is sent at once; old debt keeps the alarm it has, so
+/// a retry keeps its delay, and gets one if it has none.
+pub fn send_now(newest_before: Option<u64>, newest: Option<u64>, alarm_set: bool) -> bool {
+    newest.is_some() && (newest > newest_before || !alarm_set)
 }
 
 /// How long after the nth failure in a row a delivery is tried again: 1 s, doubling to 60 s.

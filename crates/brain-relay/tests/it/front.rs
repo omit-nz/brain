@@ -6,7 +6,7 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use brain_relay::edge::{
-    body_cap, changed, check, front, got, hash_of_key, limit_key, retry_after_ms,
+    body_cap, changed, check, front, got, hash_of_key, limit_key, retry_after_ms, send_now,
 };
 use brain_relay::{Blob, What};
 use brain_wire::{Head, Id, Method, Refused, Request, TICKET_HEADER, Ticket};
@@ -109,11 +109,16 @@ fn a_body_is_read_no_further_than_the_most_a_route_takes() {
     assert_eq!(body_cap(What::PostJoin), 16_384 + 64);
     assert_eq!(body_cap(What::PostRefuse(1)), 16_384 + 64);
     assert_eq!(body_cap(What::PostRemoved), 8192 + 4);
+    assert_eq!(body_cap(What::PostRecovery), 16_384 + 64);
+    assert_eq!(body_cap(What::HoldJoin(1)), 16_384 + 64);
     for read in [
         What::GetEntries,
         What::Socket,
         What::GetAccess,
+        What::GetRemoved,
+        What::GetJoinList,
         What::GetJoin(1),
+        What::GetRecovery,
     ] {
         assert_eq!(body_cap(read), 0, "{read:?}");
     }
@@ -244,4 +249,17 @@ fn a_join_has_its_own_tighter_limit_by_address() {
         fronted(&read, &["JOIN_LIMIT"]),
         (Ok(What::GetEntries), vec![("RELAY_LIMIT", network)])
     );
+}
+
+#[test]
+fn new_debt_is_sent_at_once_and_old_debt_keeps_its_alarm() {
+    // Nothing owed sets nothing.
+    assert!(!send_now(None, None, false));
+    assert!(!send_now(Some(3), None, false));
+    // A message queued by this request goes now, also past a retry's delay.
+    assert!(send_now(None, Some(1), false));
+    assert!(send_now(Some(3), Some(4), true));
+    // One queued before keeps its alarm, and gets one when a failure left it none.
+    assert!(!send_now(Some(4), Some(4), true));
+    assert!(send_now(Some(4), Some(4), false));
 }
