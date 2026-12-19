@@ -659,6 +659,8 @@ Tables: `log(epoch, access_version, head_seq, head_hash)`, `entries(seq primary 
 
 Not the `keyring` crate: its default feature uses the old macOS file keychain (keyring-4.2.0/src/v1.rs:111), which has no access policy. After first unlock, not when unlocked, because the daemon syncs while the screen is locked.
 
+On macOS a binary without the entitlement is refused on store and delete, but its read answers "no entry", so a plain load would say this computer never joined. The macOS store turns that answer into a refusal, and so does any other reader of the protected store.
+
 - [ ] **Step 1: Write the failing tests** `a_secret_comes_back_and_is_forgotten`, `two_data_folders_never_share_a_secret`, `a_release_build_with_no_secret_store_refuses`, `a_copied_seed_pauses_sync`. An owner-only file backs them only in debug builds with `BRAIN_TEST_SECRETS=1`.
 - [ ] **Step 2:** They fail.
 - [ ] **Step 3:** Implement.
