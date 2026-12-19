@@ -9,6 +9,7 @@ use brain_wire::{
 
 use super::Then;
 use super::access::{self, live};
+use super::cut;
 use super::store::{self, MOST_INTEGER, State};
 use crate::route::Route;
 use crate::sql::{Result, Sql};
@@ -66,7 +67,9 @@ pub(crate) fn take(
         Ok(taken) => {
             if let Some(taken) = taken {
                 store::ensure(db)?;
+                let before = store::access_list(db)?;
                 write(db, now_ms, route, taken)?;
+                cut::committed(db, now_ms, route, &before)?;
             }
             signed.remember(db, now_ms)?;
             Ok(Then::Reply(brain_wire::Response {

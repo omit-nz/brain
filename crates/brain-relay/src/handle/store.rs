@@ -187,12 +187,39 @@ pub(crate) fn replace_access(db: &dyn Sql, now_ms: u64, keys: &[Listed]) -> Resu
             &args,
         )?;
         if let Right::Removed { until_seq, .. } = listed.right {
-            let args = [blob(&listed.key), int(until_seq), int(now_ms)];
-            db.exec(
-                "INSERT OR IGNORE INTO removed(key, until_seq, at) VALUES(?, ?, ?)",
-                &args,
-            )?;
+            note_removed(db, now_ms, &listed.key, until_seq)?;
         }
     }
     Ok(())
+}
+
+/// Records when a key was first made `Removed` at `until_seq`.
+pub(crate) fn note_removed(
+    db: &dyn Sql,
+    now_ms: u64,
+    key: &[u8; 32],
+    until_seq: u64,
+) -> Result<()> {
+    let args = [blob(key), int(until_seq), int(now_ms)];
+    db.exec(
+        "INSERT OR IGNORE INTO removed(key, until_seq, at) VALUES(?, ?, ?)",
+        &args,
+    )?;
+    Ok(())
+}
+
+pub(crate) fn as_id(value: &Value) -> Result<Id> {
+    match value {
+        Value::Text(text) => Id::parse(text).map_err(|_| corrupt()),
+        _ => Err(corrupt()),
+    }
+}
+
+/// This object's log, once it is made.
+pub(crate) fn log_id(db: &dyn Sql) -> Result<Option<Id>> {
+    if !made(db)? {
+        return Ok(None);
+    }
+    let row = first(db, "SELECT id FROM log", &[])?;
+    row.map(|row| as_id(&row[0])).transpose()
 }
