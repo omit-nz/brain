@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
 
-use brain_index::{db, files, scrub};
+use brain_index::{db, files, fold, scrub};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::types::Value;
 use rusqlite::{Connection, params, params_from_iter};
@@ -16,6 +16,20 @@ pub const LEGACY_VERDICTS_MIGRATIONS: &db::Migrations = &db::Migrations {
         "0001_verdicts",
         include_str!("../migrations/0001_verdicts.sql"),
     )],
+};
+
+/// What `cache.db` takes of the verdicts file of a release before it.
+pub const LEGACY: fold::Legacy<'static> = fold::Legacy {
+    file: files::VERDICTS,
+    steps: LEGACY_VERDICTS_MIGRATIONS,
+    copies: None,
+    made: None,
+    tables: &[
+        ("reflex_meta", "meta"),
+        ("reflex_verdicts", "verdicts"),
+        ("reflex_verdict_sources", "verdict_sources"),
+        ("reflex_picks", "picks"),
+    ],
 };
 
 /// The verdicts namespace of `files::CACHE`.

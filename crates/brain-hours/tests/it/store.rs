@@ -344,3 +344,47 @@ fn hours_off_stays_off_in_brain_copies() {
     let listed = h.directory().unwrap();
     assert_eq!(listed.client("acme").unwrap().name, "Acme Ltd");
 }
+
+fn run_steps(migrations: &db::Migrations) -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    for (_, sql) in migrations.steps {
+        conn.execute_batch(sql).unwrap();
+    }
+    conn
+}
+
+fn tables_of(conn: &Connection) -> Vec<String> {
+    conn.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite~_%' ESCAPE '~'
+         ORDER BY name",
+    )
+    .unwrap()
+    .query_map([], |r| r.get(0))
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
+}
+
+/// A table the fold is not told of is left in the archive, rows and all.
+#[test]
+fn legacy_names_every_table_of_the_file() {
+    let legacy = brain_hours::LEGACY;
+    let mut named: Vec<String> = legacy
+        .tables
+        .iter()
+        .map(|(_, old)| old.to_string())
+        .collect();
+    named.sort();
+    assert_eq!(named, tables_of(&run_steps(legacy.steps)));
+}
+
+#[test]
+fn legacy_targets_exist_in_the_new_namespace() {
+    let there = tables_of(&run_steps(brain_hours::BRAIN_HOURS_MIGRATIONS));
+    for (new, old) in brain_hours::LEGACY.tables {
+        assert!(
+            there.iter().any(|t| t == new),
+            "{old} goes to no table {new}"
+        );
+    }
+}
