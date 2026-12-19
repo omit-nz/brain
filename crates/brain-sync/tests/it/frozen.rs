@@ -12,18 +12,24 @@ use brain_sync::keys::{Access, Keys, Secrets, SystemSecrets};
 use brain_sync::merge::merge;
 use brain_sync::testing::{FakePushes, FakeTransport, InjectedWaiter, MemorySecrets};
 use brain_sync::{
-    Applied, Local, Pulled, SkipReason, Skipped, State, SyncError, Transport, pull, push,
+    Applied, Local, Pulled, Pushed, SkipReason, Skipped, State, SyncError, Transport, pull, push,
 };
 use brain_wire::{Id, Refused};
 
 type Pulling = Result<Pulled, SyncError>;
-type Pushed = Result<Vec<u64>, SyncError>;
+type Pushing = Result<Pushed, SyncError>;
 type Applying = Result<Vec<Conflict>, FolderError>;
 
 #[test]
 fn a_log_is_pulled_and_pushed_through_a_transport() {
     let _: fn(&State, &dyn Transport, &Access, Id, &Keys) -> Pulling = pull;
-    let _: fn(&State, &dyn Transport, &Access, Id, &Keys, &[Local]) -> Pushed = push;
+    let _: fn(&State, &dyn Transport, &Access, Id, &Keys, &[Local]) -> Pushing = push;
+    // A push says which entries it made and which files the relay would not take. Every field is
+    // named, so a third does not compile here until it is placed.
+    let _ = |pushed: Pushed| {
+        let Pushed { seqs, left_out } = pushed;
+        let _: (Vec<u64>, Vec<Id>) = (seqs, left_out);
+    };
 }
 
 /// A pull reports how far it read, so a pass of control entries or of skipped ones still moves the
@@ -52,11 +58,11 @@ fn a_pull_says_how_far_it_read_what_it_skipped_and_whether_it_is_held() {
     };
 }
 
-/// A compile check, with nothing to run: an exhaustive match on the real enum, so an eighth
-/// variant does not compile here until it is placed, and a caller that handles seven learns of it
+/// A compile check, with nothing to run: an exhaustive match on the real enum, so a ninth
+/// variant does not compile here until it is placed, and a caller that handles eight learns of it
 /// then.
 #[test]
-fn an_eighth_way_for_a_sync_to_fail_does_not_compile_until_it_is_placed() {
+fn a_ninth_way_for_a_sync_to_fail_does_not_compile_until_it_is_placed() {
     let _ = |error: SyncError| match error {
         SyncError::Conflict
         | SyncError::Offline
@@ -65,6 +71,10 @@ fn an_eighth_way_for_a_sync_to_fail_does_not_compile_until_it_is_placed() {
         | SyncError::Forked
         | SyncError::Removed
         | SyncError::Refused(_) => (),
+        // `sync.db` failed, with what it said: this computer's fault, not the relay's.
+        SyncError::Store(said) => {
+            let _: String = said;
+        }
     };
 }
 
