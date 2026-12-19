@@ -5,9 +5,9 @@ use brain_wire::{
     verify_request,
 };
 
-use super::{Then, store};
+use super::{Then, cut, store};
 use crate::route::Route;
-use crate::sql::{Result, Sql};
+use crate::sql::{Result, Sql, Value};
 
 /// Whether a list entry still counts: at `not_after` it has ended.
 pub(crate) fn live(listed: &Listed, now_ms: u64) -> bool {
@@ -16,9 +16,11 @@ pub(crate) fn live(listed: &Listed, now_ms: u64) -> bool {
 
 /// What `key` may do in this log now, or none when it is not listed or has expired.
 pub(crate) fn right_of(db: &dyn Sql, now_ms: u64, key: &[u8; 32]) -> Result<Option<Right>> {
-    Ok(store::listed(db, key)?
-        .filter(|listed| live(listed, now_ms))
-        .map(|listed| listed.right))
+    let listed = store::listed(db, key)?;
+    if listed.as_ref().is_some_and(|listed| !live(listed, now_ms)) {
+        return Ok(None);
+    }
+    cut::after_cut(db, key, listed.map(|listed| listed.right))
 }
 
 /// A request whose signature holds and whose nonce is new.
@@ -39,7 +41,8 @@ impl Signed {
     }
 }
 
-/// Checks the request's signature, before storage is touched, and its nonce. The inner `Err` is the refusal to reply.
+/// Checks the request's signature, before storage is touched, and its nonce. The inner `Err` is
+/// the refusal to reply.
 pub(crate) fn signed(
     db: &dyn Sql,
     now_ms: u64,
@@ -124,12 +127,48 @@ pub fn is_admin(db: &dyn Sql, now_ms: u64, key: &[u8; 32]) -> Result<bool> {
 
 /// The key a socket proved, or none when the signature is not over this challenge.
 pub fn prove(challenge: [u8; 32], proof: &Prove) -> Option<[u8; 32]> {
-    let _ = (challenge, proof);
-    todo!("Task 5")
+    proof.verify(challenge).ok().map(|()| proof.key)
 }
 
-/// The logs a proven key may read and where each one's head is: all the socket is told.
+/// The logs a proven key may read and where each one's head is: all the socket is told. Asked of
+/// the team object. A key removed from the team is told the team log's head up to its removal and
+/// nothing of any other log; one removed from a folder, that folder's head up to there.
 pub fn visible(db: &dyn Sql, now_ms: u64, proven: [u8; 32]) -> Result<Vec<(Id, Head)>> {
-    let _ = (db, now_ms, proven);
-    todo!("Task 5")
+    let Some(team) = store::log_id(db)? else {
+        return Ok(Vec::new());
+    };
+    if let Some(Right::Removed { until_seq, .. }) = right_of(db, now_ms, &proven)? {
+        let head = Head {
+            seq: until_seq,
+            hash: store::hash_at(db, until_seq)?,
+        };
+        return Ok(vec![(team, head)]);
+    }
+    let sql = "SELECT readers.log, readers.rights, readers.not_after, seen.head_seq, \
+               seen.head_hash FROM readers JOIN seen ON seen.log = readers.log \
+               WHERE readers.key = ? ORDER BY readers.log";
+    let mut heads = Vec::new();
+    for row in db.exec(sql, &[store::blob(&proven)])? {
+        let ended = match &row[2] {
+            Value::Null => false,
+            end => now_ms >= store::as_u64(end)?,
+        };
+        if ended {
+            continue;
+        }
+        let mut head = Head {
+            seq: store::as_u64(&row[3])?,
+            hash: store::as_array(&row[4])?,
+        };
+        if let Right::Removed { until_seq, hash } = store::read(&row[1])?
+            && until_seq < head.seq
+        {
+            head = Head {
+                seq: until_seq,
+                hash,
+            };
+        }
+        heads.push((store::as_id(&row[0])?, head));
+    }
+    Ok(heads)
 }
