@@ -546,9 +546,13 @@ fn rename_through(from: &Path, to: &Path) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{
         MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
     };
-    // Absolute, so that std's own long path form applies.
+    // The folder's canonical form is the long path form, which a raw call needs past 260
+    // characters.
     let wide = |p: &Path| -> io::Result<Vec<u16>> {
-        let full = std::path::absolute(p)?;
+        let full = match (p.parent(), p.file_name()) {
+            (Some(folder), Some(name)) => folder.canonicalize()?.join(name),
+            _ => std::path::absolute(p)?,
+        };
         Ok(full.as_os_str().encode_wide().chain([0]).collect())
     };
     let (from, to) = (wide(from)?, wide(to)?);
