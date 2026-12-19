@@ -18,6 +18,10 @@ The answers below follow what NIST SP 800-218 v1.1 (the Secure Software Developm
 
 omit looks at usage, never at notes. brain sends one report a day of counts of its own use, signed with a key made for each install, and never note text, titles, questions or paths. `docs/usage.md` lists every field; `brain usage off` stops it.
 
+## Team sync (planned)
+
+No release syncs anything yet. `docs/team-sync-design.md` says what the planned relay will see and never see, every byte it will store, how to check that yourself, and what the design does not protect against. Its cryptography has not been independently audited.
+
 ## Not done yet
 
 - Reproducible builds and a published SBOM (later).
