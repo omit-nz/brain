@@ -12,6 +12,8 @@ use crate::{EpochKey, Error, Id, IdentityKey, IdentityPublic, IdentitySignature,
 pub const OP: &[u8] = b"brain op v1";
 
 /// Where an entry sits. `epoch` is the entry header's, which wraps and back links are bound to.
+/// `owner_set` is the header's too: the owner set number a control entry was written under, and
+/// none on any other entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Position {
     pub org: Id,
@@ -19,6 +21,7 @@ pub struct Position {
     pub seq: u64,
     pub prev: [u8; 32],
     pub epoch: u32,
+    pub owner_set: Option<u64>,
 }
 
 impl Canonical for Position {
@@ -27,7 +30,10 @@ impl Canonical for Position {
             .raw(&self.log)
             .u64(self.seq)
             .raw(&self.prev)
-            .u32(self.epoch);
+            .u32(self.epoch)
+            .option(self.owner_set.as_ref(), |w, number| {
+                w.u64(*number);
+            });
     }
 
     fn read(r: &mut Reader) -> Result<Self> {
@@ -37,16 +43,20 @@ impl Canonical for Position {
             seq: r.u64()?,
             prev: r.array()?,
             epoch: r.u32()?,
+            owner_set: r.option(Reader::u64)?,
         })
     }
 }
 
 /// The part of a payload anyone may read: anonymous wraps of the log's key, one for each new
 /// recipient, and on a `NewEpoch` the previous key sealed under the new one. It names no one.
+/// `cosigned` is, on an `Approve`, a second owner's `CoSigned` wrapped to the computer that will
+/// send it (`WrapKind::Signatures`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Clear {
     pub wraps: Vec<Vec<u8>>,
     pub back: Option<Vec<u8>>,
+    pub cosigned: Option<Vec<u8>>,
 }
 
 impl Clear {
@@ -72,7 +82,11 @@ impl Clear {
             .collect::<Result<_>>()?;
         let ctx = BackCtx { org, log, epoch };
         let back = previous.map(|(from, old)| seal_back_link(key, &ctx, from, old));
-        Ok(Clear { wraps, back })
+        Ok(Clear {
+            wraps,
+            back,
+            cosigned: None,
+        })
     }
 }
 
@@ -85,12 +99,16 @@ impl Canonical for Clear {
         w.option(self.back.as_ref(), |w, back| {
             w.bytes(back);
         });
+        w.option(self.cosigned.as_ref(), |w, cosigned| {
+            w.bytes(cosigned);
+        });
     }
 
     fn read(r: &mut Reader) -> Result<Self> {
         Ok(Clear {
             wraps: (0..r.count()?).map(|_| r.bytes()).collect::<Result<_>>()?,
             back: r.option(Reader::bytes)?,
+            cosigned: r.option(Reader::bytes)?,
         })
     }
 }

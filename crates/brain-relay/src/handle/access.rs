@@ -115,6 +115,8 @@ pub fn get_access(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Re
         version: state.version,
         epoch: state.epoch,
         keys,
+        // The owner set the log holds is the relay's to keep (Task 5); none is held yet.
+        owners: None,
     };
     Ok(reply(200, &state))
 }

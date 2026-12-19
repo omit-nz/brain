@@ -154,6 +154,7 @@ impl Log {
     /// An entry signed by `author` that follows `head`.
     pub fn entry(&self, author: u8, epoch: u32, head: Head, payload: &[u8]) -> Entry {
         let mut entry = Entry {
+            owner_set: None,
             suite: SUITE,
             org: ORG,
             log: self.id,
@@ -184,6 +185,7 @@ impl Log {
     /// Posts a commit signed by `n` and, when it is taken, follows the head.
     pub fn commit(&self, n: u8, entries: Vec<Entry>, access: Option<AccessWrite>) -> u16 {
         let body = Commit {
+            owners: None,
             entries: entries.clone(),
             access,
         }

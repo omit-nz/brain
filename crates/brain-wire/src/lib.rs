@@ -8,6 +8,7 @@ mod codec;
 mod body;
 mod entry;
 mod id;
+mod owners;
 mod refused;
 mod request;
 mod ticket;
@@ -23,6 +24,7 @@ pub use body::{
 pub use codec::{Reader, Wire};
 pub use entry::{Entry, Head, SUITE};
 pub use id::Id;
+pub use owners::{Endorsed, Endorsement, OWNERS, OwnerSet, Sets, WantSets};
 pub use refused::{Code, Refused};
 pub use request::{
     FRESH_MS, MOST_BLOB_BYTES, MOST_BLOBS, MOST_ENTRY_BYTES, MOST_RECEIPT_BYTES, Method, Request,
@@ -44,12 +46,15 @@ pub(crate) fn verify_raw(
 
 tagged! {
     /// What an access list lets a key do in a log. A removed key reads up to `until_seq`; `hash`
-    /// is that entry's, so it can be told a head that ends there.
+    /// is that entry's, so it can be told a head that ends there. `Dropped` is a key an owner set
+    /// removed, with no end yet: it writes nothing and reads nothing until an Admin's access write
+    /// makes it `Removed` at or after the head where the set landed.
     pub enum Right {
         Read = 0,
         Write = 1,
         Admin = 2,
         Recover = 3,
         Removed { until_seq: u64, hash: [u8; 32] } = 4,
+        Dropped = 5,
     }
 }

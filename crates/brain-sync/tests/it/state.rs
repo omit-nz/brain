@@ -17,6 +17,7 @@ fn entry(log: Id, seq: u64) -> Entry {
 /// An entry of `log` at `seq` whose payload, and so whose bytes and hash, is `payload`'s.
 fn other_entry(log: Id, seq: u64, payload: u8) -> Entry {
     let mut entry = Entry {
+        owner_set: None,
         suite: brain_wire::SUITE,
         org: Id([7; 16]),
         log,

@@ -26,6 +26,7 @@ const META: &[u8] = b"brain/v1/meta";
 const BACK: &[u8] = b"brain/v1/back";
 const COMMIT: &[u8] = b"brain/v1/commit";
 const WRAP: &[u8] = b"brain/v1/wrap";
+const EPOCH: &[u8] = b"brain/v1/epoch";
 
 /// The place a file blob belongs. None of it is stored in the blob.
 #[derive(Debug, Clone, Copy)]
@@ -82,6 +83,20 @@ fn derive(epoch: &EpochKey, salt: &[u8], label: &[u8], place: &[u8]) -> Derived 
         nonce: nonce.try_into().expect("24 bytes"),
         commitment,
     }
+}
+
+/// A `NewEpoch`'s or a `Void`'s commitment to the new key of a log: 32 bytes of HKDF-SHA256 with
+/// no salt, the key as input and the info `brain/v1/commit`, `brain/v1/epoch`, the suite byte, the
+/// organisation, the log and the epoch.
+pub fn epoch_commitment(key: &EpochKey, org: Id, log: Id, epoch: u32) -> [u8; 32] {
+    let mut commitment = [0u8; 32];
+    Hkdf::<Sha256>::new(None, &key.0)
+        .expand_multi_info(
+            &[COMMIT, EPOCH, &[SUITE], &org, &log, &epoch.to_be_bytes()],
+            &mut commitment,
+        )
+        .expect("32 bytes is a valid length");
+    commitment
 }
 
 /// XChaCha20-Poly1305, the one AEAD everything here is sealed with.
@@ -265,6 +280,8 @@ pub enum WrapKind {
     Challenge = 1,
     Reveal = 2,
     Welcome = 3,
+    /// A second owner's signatures over an owner set, to the computer that will send them.
+    Signatures = 4,
 }
 
 /// The place a wrap belongs, bound into its HPKE info.

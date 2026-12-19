@@ -7,6 +7,7 @@ mod codec;
 pub mod codes;
 pub mod join;
 mod keys;
+mod owners;
 mod pad;
 mod payload;
 mod receipt;
@@ -19,6 +20,10 @@ pub use keys::{
     DeviceSeed, EpochKey, IdentityKey, IdentityPublic, IdentitySignature, WrapPublic, WrapSecret,
     verify_identity,
 };
+pub use owners::{
+    Approval, CoSigned, OWNERS, OwnerSet, SetEntry, VOID, Void, VoidApproval, VoidAt, VoidRequest,
+    open_set, seal_set,
+};
 pub use pad::{pad, padded_len, unpad};
 pub use payload::{Clear, OP, Payload, Position, Sealed, SignedOp};
 pub use receipt::{RECEIPT, Receipt};
@@ -27,8 +32,8 @@ pub use roster::{
     Member, Op, Person, Proposable, Proposal, Removed, Role, Team, TeamOp, log_keys,
 };
 pub use seal::{
-    BackCtx, FileCtx, WrapCtx, WrapKind, open_back_link, open_file, open_payload, seal_back_link,
-    seal_file, seal_payload, unwrap, wrap,
+    BackCtx, FileCtx, WrapCtx, WrapKind, epoch_commitment, open_back_link, open_file, open_payload,
+    seal_back_link, seal_file, seal_payload, unwrap, wrap,
 };
 
 /// An organisation, a log or a file: 16 random bytes.

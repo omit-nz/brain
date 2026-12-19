@@ -96,6 +96,8 @@ fn refused(no: No, state: Option<State>) -> Then {
             let conflicted = Conflicted {
                 head: state.map(|s| s.head).unwrap_or_default(),
                 version: state.map_or(0, |s| s.version),
+                // The owner set the log holds is the relay's to keep (Task 5); none is held yet.
+                owners: None,
             };
             access::reply(Refused::Conflict.status(), &conflicted)
         }

@@ -17,6 +17,7 @@ fn an_admin_reads_the_access_list_as_it_stands() {
     let then = log.call(1, What::GetAccess, Method::Get, "/access", Vec::new());
     keys.sort_by_key(|listed| listed.key);
     let state = AccessState {
+        owners: None,
         version: 1,
         epoch: 1,
         keys,

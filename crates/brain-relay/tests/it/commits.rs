@@ -111,6 +111,7 @@ fn an_entry_on_a_stale_head_gets_409_with_the_head() {
     let head = log.head.get();
     let stale = log.entry(1, 1, Default::default(), b"other");
     let commit = Commit {
+        owners: None,
         entries: vec![stale],
         access: None,
     };
@@ -123,7 +124,14 @@ fn an_entry_on_a_stale_head_gets_409_with_the_head() {
     );
     assert_eq!(status(&then), 409);
     let conflicted = Conflicted::from_bytes(&body(then)).unwrap();
-    assert_eq!(conflicted, Conflicted { head, version: 1 });
+    assert_eq!(
+        conflicted,
+        Conflicted {
+            owners: None,
+            head,
+            version: 1
+        }
+    );
 }
 
 #[test]
@@ -254,6 +262,7 @@ fn a_failed_second_write_leaves_no_row() {
     log.make(1, &[]);
     let before = log.rows();
     let commit = Commit {
+        owners: None,
         entries: log.entries(1, 1, 2),
         access: None,
     };
@@ -304,6 +313,7 @@ fn a_replayed_nonce_is_refused() {
     let mut log = Log::new(FOLDER);
     log.make(1, &[]);
     let commit = Commit {
+        owners: None,
         entries: log.entries(1, 1, 1),
         access: None,
     };
@@ -343,6 +353,7 @@ fn an_unsigned_or_unlisted_request_writes_nothing() {
     log.make(1, &[]);
     let before = log.rows();
     let commit = Commit {
+        owners: None,
         entries: log.entries(9, 1, 1),
         access: None,
     }
@@ -411,6 +422,7 @@ fn a_refused_commit_of_a_listed_key_is_not_taken_later() {
     entries[0].blobs.push([7; 32]);
     entries[0].sign(&key(1));
     let commit = Commit {
+        owners: None,
         entries,
         access: None,
     };
