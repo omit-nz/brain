@@ -84,7 +84,13 @@ fn a_window_of_words_is_refused_not_given_a_file() {
         text: "type it",
         ok: "Continue",
     };
-    for window in [&show, &take] {
+    let carry = Ask::Copy {
+        title: "Your invite",
+        text: "send it",
+        value: "brain1-secret",
+        done: "Done",
+    };
+    for window in [&show, &take, &carry] {
         let err = ask(window).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
         let err = osascript_command(window).unwrap_err();
@@ -262,7 +268,7 @@ mod words {
     const TITLE: &str = "Join Dana Fox's team";
     const TEXT: &str = "Type the code 4817-2290 that Dana sent you\nKIT WORD ORBIT";
 
-    fn asks(title: &'static str, text: &'static str) -> [Ask<'static>; 3] {
+    fn asks(title: &'static str, text: &'static str) -> [Ask<'static>; 4] {
         [
             Ask::Confirm {
                 title,
@@ -278,6 +284,12 @@ mod words {
                 title,
                 text,
                 ok: "Continue",
+            },
+            Ask::Copy {
+                title,
+                text,
+                value: text,
+                done: "Done",
             },
         ]
     }
@@ -297,6 +309,71 @@ mod words {
         haystack
             .windows(needle.len())
             .any(|w| w == needle.as_bytes())
+    }
+
+    const CARRIED: Ask<'static> = Ask::Copy {
+        title: "Your invite",
+        text: "Send this",
+        value: "brain1-abc-def",
+        done: "Done",
+    };
+
+    /// A `displayDialog` window's words cannot be selected, so a value to carry to another
+    /// computer sits in a field and has a button. The script runs against a stand-in `app`, so no
+    /// window opens and no clipboard is touched.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_copy_button_puts_the_value_on_the_clipboard_and_done_does_not() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        for (pressed, copied) in [("Copy", true), ("Done", false)] {
+            let window = osascript_window(&CARRIED);
+            let script = window.args[3].replace(
+                "Application.currentApplication()",
+                &format!(
+                    "({{displayDialog: function (t, o) {{ console.log('field:' + o.defaultAnswer); \
+                     return {{buttonReturned: '{pressed}'}}; }}, \
+                     setTheClipboardTo: function (v) {{ console.log('clipboard:' + v); }}}})"
+                ),
+            );
+            let mut child = Command::new(&window.program)
+                .args(&window.args[..3])
+                .arg(script)
+                .stdin(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(&window.stdin)
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{said}");
+            assert!(said.contains("field:brain1-abc-def"), "{said}");
+            assert_eq!(said.contains("clipboard:brain1-abc-def"), copied, "{said}");
+        }
+    }
+
+    #[test]
+    fn the_windows_form_offers_the_value_in_a_field_with_a_copy_button() {
+        let script = decoded(powershell_window(&CARRIED).args.last().unwrap());
+        for part in [
+            "$e.ReadOnly = $true",
+            "$e.Text = $w[3]",
+            "$c.Add_Click({ [Windows.Forms.Clipboard]::SetText($w[3]) })",
+        ] {
+            assert!(script.contains(part), "{part}: {script}");
+        }
+        let [_, show, ..] = asks(TITLE, TEXT);
+        let kit = decoded(powershell_window(&show).args.last().unwrap());
+        assert!(
+            !kit.contains("Clipboard"),
+            "the kit is never copied out: {kit}"
+        );
     }
 
     /// A Return nobody aimed at a yes window must not say yes. `zenity`'s is run below.

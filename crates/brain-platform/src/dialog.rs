@@ -45,6 +45,15 @@ pub enum Ask<'a> {
         text: &'a str,
         done: &'static str,
     },
+    /// A value the person carries to another computer, such as an invite: shown where it can be
+    /// selected, with a button that copies it where the system has one. Never for a secret that
+    /// must not leave the screen, such as the recovery kit, which is `Show`.
+    Copy {
+        title: &'a str,
+        text: &'a str,
+        value: &'a str,
+        done: &'static str,
+    },
     /// A line the person types, such as a code. `typed` takes the answer, which is never an
     /// argument of the window's process.
     Type {
@@ -109,7 +118,7 @@ pub fn ask(ask: &Ask<'_>) -> io::Result<Answer> {
 }
 
 /// What `osascript` is run with for `ask`, and the file its words are in until that is dropped.
-/// `Show` and `Type` are refused: their words are never in a file.
+/// `Show`, `Copy` and `Type` are refused: their words are never in a file.
 pub fn osascript_command(ask: &Ask<'_>) -> io::Result<(Vec<String>, tempfile::NamedTempFile)> {
     let args = osascript_args(ask).ok_or_else(refused)?;
     let spaced: Vec<String> = args[2..]
@@ -146,7 +155,7 @@ pub fn osascript_args(ask: &Ask<'_>) -> Option<Vec<String>> {
                 .map(str::to_string)
                 .to_vec(),
         ),
-        Ask::Show { .. } | Ask::Type { .. } => None,
+        Ask::Show { .. } | Ask::Copy { .. } | Ask::Type { .. } => None,
     }
 }
 
@@ -216,15 +225,24 @@ fn kind(ask: &Ask<'_>) -> &'static str {
     match ask {
         Ask::Confirm { .. } => "confirm",
         Ask::Show { .. } => "show",
+        Ask::Copy { .. } => "copy",
         Ask::Type { .. } => "type",
     }
 }
 
-/// The title, text and button label, apart by the unit separator, which is taken out of each.
+/// The title, text and button label, then the value of a `Copy`, apart by the unit separator,
+/// which is taken out of each.
 fn words(ask: &Ask<'_>) -> Vec<u8> {
     let (title, text, label) = parts(ask);
+    let value = match *ask {
+        Ask::Copy { value, .. } => Some(value),
+        _ => None,
+    };
     [title, text, label]
+        .into_iter()
+        .chain(value)
         .map(|word| word.replace(SEPARATOR, " "))
+        .collect::<Vec<_>>()
         .join(SEPARATOR)
         .into_bytes()
 }
@@ -232,7 +250,10 @@ fn words(ask: &Ask<'_>) -> Vec<u8> {
 fn parts<'a>(ask: &'a Ask<'_>) -> (&'a str, &'a str, &'static str) {
     match *ask {
         Ask::Confirm { title, text, yes } => (title, text, yes),
-        Ask::Show { title, text, done } => (title, text, done),
+        Ask::Show { title, text, done }
+        | Ask::Copy {
+            title, text, done, ..
+        } => (title, text, done),
         Ask::Type { title, text, ok } => (title, text, ok),
     }
 }
@@ -299,9 +320,14 @@ pub(crate) fn converse(
     output: &mut impl Write,
 ) -> io::Result<Option<Zeroizing<String>>> {
     let (title, text, label) = parts(ask);
+    let text = match ask {
+        Ask::Copy { value, .. } => format!("{text}\n\n{value}"),
+        _ => text.to_string(),
+    };
     let prompt = match ask {
         Ask::Confirm { .. } => format!("{label}? Type yes, or press Enter for not now: "),
         Ask::Show { .. } => format!("Press Enter when you have copied it down ({label}): "),
+        Ask::Copy { .. } => format!("Press Enter when you have copied it ({label}): "),
         Ask::Type { .. } => {
             format!("Type it and press Enter ({label}), or press Enter for not now: ")
         }
@@ -310,7 +336,7 @@ pub(crate) fn converse(
         output,
         "\n{}\n\n{}\n\n{prompt}",
         printable(&title.replace('\n', " ")),
-        printable(text)
+        printable(&text)
     )?;
     output.flush()?;
     let mut line = Zeroizing::new(String::new());
@@ -326,7 +352,7 @@ pub(crate) fn converse(
                 .any(|w| said.eq_ignore_ascii_case(w));
             yes.then(|| Zeroizing::new(label.to_string()))
         }
-        Ask::Show { .. } => Some(Zeroizing::new(label.to_string())),
+        Ask::Show { .. } | Ask::Copy { .. } => Some(Zeroizing::new(label.to_string())),
         Ask::Type { .. } => (!said.is_empty()).then(|| Zeroizing::new(said.to_string())),
     })
 }
@@ -396,6 +422,12 @@ defaultButton: 'Not now', cancelButton: 'Not now', givingUpAfter: {GIVE_UP}}});{
         Ask::Show { .. } => format!(
             "r = app.displayDialog(w[1], {{withTitle: w[0], buttons: [w[2]], \
 defaultButton: w[2], givingUpAfter: {SHOW_FOR}}});{JXA_END}    return '';"
+        ),
+        Ask::Copy { .. } => format!(
+            "r = app.displayDialog(w[1], {{withTitle: w[0], defaultAnswer: w[3], \
+buttons: [w[2], 'Copy'], defaultButton: 'Copy', givingUpAfter: {SHOW_FOR}}});{JXA_END}    \
+if (r.buttonReturned === 'Copy') app.setTheClipboardTo(w[3]);
+    return '';"
         ),
         Ask::Type { .. } => format!(
             "r = app.displayDialog(w[1], {{withTitle: w[0], buttons: ['Not now', w[2]], \
@@ -483,6 +515,25 @@ const PS_DEFAULT_NO: &str = r#"$f.AcceptButton = $no
 $f.Add_Shown({ $no.Select() })
 "#;
 
+/// The value of a `Copy` in a field it can be selected in.
+const PS_VALUE: &str = r#"$e = New-Object Windows.Forms.TextBox
+$e.ReadOnly = $true
+$e.Text = $w[3]
+$e.Width = 480
+$e.Margin = New-Object Windows.Forms.Padding 0, 0, 0, 12
+$p.Controls.Add($e)
+"#;
+
+const PS_COPY: &str = r#"$c = New-Object Windows.Forms.Button
+$c.Text = 'Copy'
+$c.AutoSize = $true
+$c.DialogResult = 'OK'
+$c.Add_Click({ [Windows.Forms.Clipboard]::SetText($w[3]) })
+$row.Controls.Add($c)
+$f.AcceptButton = $c
+$f.Add_Shown({ $c.Select() })
+"#;
+
 /// Not now, a close and the give-up all leave with `NO`; a script error leaves with 1.
 const PS_SHOW: &str = r#"$t = New-Object Windows.Forms.Timer
 $t.Interval = [int]$giveUp * 1000
@@ -504,6 +555,7 @@ pub fn powershell_window(ask: &Ask<'_>) -> Window {
     let (give_up, entry, not_now, default, answer) = match ask {
         Ask::Confirm { .. } => (GIVE_UP, "", PS_NOT_NOW, PS_DEFAULT_NO, ""),
         Ask::Show { .. } => (SHOW_FOR, "", "", "", ""),
+        Ask::Copy { .. } => (SHOW_FOR, PS_VALUE, PS_COPY, "", ""),
         Ask::Type { .. } => (GIVE_UP, PS_ENTRY, PS_NOT_NOW, "", PS_ANSWER),
     };
     let script = format!(
@@ -574,6 +626,7 @@ pub fn zenity_window(ask: &Ask<'_>) -> Window {
     let (title, text, label) = parts(ask);
     let (give_up, check) = match ask {
         Ask::Show { .. } => (SHOW_FOR, "--checkbox=I have copied them down"),
+        Ask::Copy { .. } => (SHOW_FOR, ""),
         _ => (GIVE_UP, ""),
     };
     let args = vec![
@@ -585,10 +638,15 @@ pub fn zenity_window(ask: &Ask<'_>) -> Window {
         check.to_string(),
         kind(ask).to_string(),
     ];
+    // A text window's words can be selected and copied, so a `Copy` needs no button here.
+    let value = match ask {
+        Ask::Copy { value, .. } => format!("\n{value}\n"),
+        _ => String::new(),
+    };
     Window {
         program: PathBuf::from("/bin/sh"),
         args,
-        stdin: format!("{title}\n\n{text}\n").into_bytes(),
+        stdin: format!("{title}\n\n{text}\n{value}").into_bytes(),
     }
 }
 
