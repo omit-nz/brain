@@ -39,7 +39,7 @@ const KEEPALIVE_EVERY: Duration = Duration::from_secs(10);
 
 /// The relay's address as given: a scheme, a host and a port, and nothing more. `http` is for a
 /// loopback relay in a debug build.
-fn origin(relay: &str) -> Result<Url> {
+pub(crate) fn origin(relay: &str) -> Result<Url> {
     let url = Url::parse(relay).context("the relay address is not a URL")?;
     let host = url.host_str().context("the relay address names no host")?;
     let loopback = matches!(host, "127.0.0.1" | "[::1]");

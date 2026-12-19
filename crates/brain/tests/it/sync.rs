@@ -756,12 +756,13 @@ mod actions {
         let finish = a.windows.next(&mut approver).unwrap();
         let approve = b.windows.next(&mut joiner).unwrap();
         assert_eq!(commits(&relay.relay), before, "added before the code");
-        a.windows.answer(&code_in(&approve));
-        // A mistyped code is asked for again, and the join goes on.
+        // A mistyped code is asked for again, and the joiner may continue before the owner.
         b.windows.answer("0000-0000");
         let again = b.windows.next(&mut joiner).unwrap();
         assert!(again.text.contains("not the code"), "{again:?}");
         b.windows.answer(&code_in(&finish));
+        thread::sleep(Duration::from_secs(1));
+        a.windows.answer(&code_in(&approve));
         finished(joiner);
         finished(approver);
 
@@ -795,6 +796,25 @@ mod actions {
         arrives(&b, &theirs.join("first.md"), "two\n");
         fs::write(theirs.join("first.md"), "three\n").unwrap();
         arrives(&a, &plans.join("first.md"), "three\n");
+
+        // A folder of one note set aside sends no delete: it comes back, and stays with the other.
+        ok(&b.run(&["reset", "plans"]));
+        let child = b.answering();
+        answered(&mut b, child, |_| "Set aside".into());
+        arrives(&b, &theirs.join("first.md"), "three\n");
+        fs::write(plans.join("second.md"), "more\n").unwrap();
+        arrives(&b, &theirs.join("second.md"), "more\n");
+        assert_eq!(
+            fs::read_to_string(plans.join("first.md")).unwrap(),
+            "three\n"
+        );
+        // No reply holds what only a window showed.
+        for home in [&a, &b] {
+            let said = ok(&home.run(&["status"]));
+            assert!(!said.contains(&invite), "{said}");
+            assert!(!said.contains(&code_in(&finish)), "{said}");
+            assert!(!said.contains(&code_in(&approve)), "{said}");
+        }
         drop((one, two));
     }
 
@@ -823,6 +843,40 @@ mod actions {
         assert!(!old.exists());
         assert!(ok(&b.run(&["status"])).contains("over a day"));
         assert!(b.secrets.join("keys").exists());
+    }
+
+    #[test]
+    fn a_team_the_relay_refuses_leaves_no_keys_and_no_state() {
+        let relay = served();
+        relay.relay.next.store(403, Ordering::SeqCst);
+        let mut b = computer();
+        ok(&b.run(&["create"]));
+        let mut child = b.answering();
+        let mut kit = Vec::new();
+        while let Some(asked) = b.windows.next(&mut child) {
+            let said = match asked.kind.as_str() {
+                "type" if asked.text.contains("relay") => relay.addr.clone(),
+                "type" if asked.text.contains("ticket") => ticket(),
+                "confirm" => "Create".into(),
+                "show" => {
+                    kit = kit_groups(&asked.text);
+                    "Done".into()
+                }
+                _ => {
+                    let wanted = groups_asked(&asked.text);
+                    wanted
+                        .iter()
+                        .map(|n| kit[n - 1].clone())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                }
+            };
+            b.windows.answer(&said);
+        }
+        finished(child);
+        assert!(!relay.relay.sent.lock().unwrap().is_empty());
+        assert!(!b.db().exists());
+        assert!(!b.secrets.join("keys").exists());
     }
 
     #[test]
@@ -920,9 +974,9 @@ mod actions {
 
     #[test]
     fn turning_sync_off_keeps_every_file() {
-        let b = computer();
+        let mut b = computer();
         b.in_team(&counted().addr);
-        let vault = b.h.vault.path();
+        let vault = b.h.vault.path().to_path_buf();
         fs::create_dir_all(vault.join("plans")).unwrap();
         fs::write(vault.join("plans/a.md"), "one\n").unwrap();
         State::open(&b.db())
@@ -934,13 +988,17 @@ mod actions {
         assert!(State::open(&b.db()).unwrap().is_off().unwrap());
         let notes: Vec<_> = before
             .iter()
-            .filter(|(p, _)| p.starts_with(vault))
+            .filter(|(p, _)| p.starts_with(&vault))
             .collect();
         for (path, bytes) in notes {
             assert_eq!(&fs::read(path).unwrap(), bytes, "{path:?}");
         }
         assert!(ok(&b.run(&["status"])).contains("off"));
+        // Turning it on again sends, so it waits for a yes.
         ok(&b.run(&["on"]));
+        assert!(State::open(&b.db()).unwrap().is_off().unwrap());
+        let child = b.answering();
+        answered(&mut b, child, |_| "Turn on".into());
         assert!(!State::open(&b.db()).unwrap().is_off().unwrap());
     }
 

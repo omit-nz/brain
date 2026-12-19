@@ -13,6 +13,7 @@ use brain_note::sharing::named_private;
 use brain_platform::dialog;
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, remove, write_atomic};
+use brain_seal::codes::hides;
 use brain_sync::keys::{KEYS_ITEM, TICKET_ITEM};
 use brain_sync::{Access, Keys, Secrets, State, Transport};
 use brain_wire::Id;
@@ -76,16 +77,18 @@ pub fn team_sync(dirs: &Dirs, args: &TeamSync) -> Result<String> {
             }
             return Ok(lines.join("\n"));
         }
-        Action::Off | Action::On => {
-            let off = args.action == Action::Off;
+        // Off stops sending, which needs no yes; on starts it again, which does.
+        Action::Off => {
             let db = db(dirs);
             ensure!(db.try_exists()?, "this computer is in no team");
-            State::open(&db)?.set_off(off)?;
-            return Ok(match off {
-                true => "Team sync is off. Every file stays where it is; turn it on to sync again.",
-                false => "Team sync is on.",
-            }
-            .into());
+            State::open(&db)?.set_off(true)?;
+            return Ok(
+                "Team sync is off. Every file stays where it is; turn it on to sync again.".into(),
+            );
+        }
+        Action::On => {
+            ensure!(db(dirs).try_exists()?, "this computer is in no team");
+            Request::On
         }
         Action::Create => Request::Create,
         Action::Invite => Request::Invite,
@@ -133,7 +136,8 @@ pub fn status_lines(dirs: &Dirs) -> Result<Vec<String>> {
             lines.push("Team sync is off; every file stays where it is.".into());
         }
         for (log, path) in state.folders()? {
-            let mut line = format!("Synced folder: {}", path.display());
+            // Quoted and escaped: a teammate chose its name.
+            let mut line = format!("Synced folder: {:?}", path.display().to_string());
             if let Some(n) = state.stopped(log)? {
                 line += &format!(" (stopped after {n} refusals; the reset action starts it again)");
             }
@@ -163,7 +167,7 @@ pub fn db(dirs: &Dirs) -> PathBuf {
 /// The folder `typed` names, relative to the vault, when it can be shared: a folder of the vault
 /// that `share::resolve` takes, not the whole vault, and neither inside, around nor the same as a
 /// synced folder.
-fn shareable(dirs: &Dirs, typed: &str) -> Result<String> {
+pub(crate) fn shareable(dirs: &Dirs, typed: &str) -> Result<String> {
     let vault = Vault::open(&Config::load(dirs)?.vault)?;
     let store = Store::open(&dirs.data)?;
     let save = match store.vault_id(&vault.root)? {
@@ -199,14 +203,16 @@ pub fn not_overlapping(state: &State, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `name` when it is one safe folder name: one component, no parent step, nothing hidden, no
-/// control character, and not a private, inbox, memory or archive folder.
+/// `name` when it is one safe folder name: one component with a letter or number in it, no
+/// parent step, nothing hidden or never synced, no character that changes how a line reads, and
+/// not a private, inbox, memory or archive folder.
 pub fn safe_name<'a>(vault: &Vault, name: &'a str) -> Result<&'a str> {
     let refused = || anyhow::anyhow!("{name:?} is not a folder name brain will sync");
     let one = !name.is_empty()
-        && !name.starts_with('.')
+        && !name.starts_with(['.', '_'])
         && !name.contains(['/', '\\', ':'])
-        && !name.chars().any(char::is_control)
+        && !name.chars().any(hides)
+        && name.chars().any(char::is_alphanumeric)
         && name.trim() == name
         && name.len() <= 255;
     ensure!(one, refused());
@@ -427,6 +433,10 @@ mod tests {
             "0-inbox",
             " lead",
             "tab\there",
+            "Plans\u{2029}Press Accept",
+            "Pl\u{ad}ans",
+            "_drafts",
+            "---",
             "c:",
         ] {
             assert!(safe_name(&vault, bad).is_err(), "{bad:?}");
