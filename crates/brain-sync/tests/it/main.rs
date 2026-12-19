@@ -5,6 +5,7 @@ mod frozen;
 mod frozen_2;
 mod keys;
 mod local;
+mod merge;
 mod pass;
 mod recovery;
 mod state;
