@@ -209,11 +209,16 @@ fn note_with_id(n: usize, body: &str) -> String {
     format!("---\nid: 0195f2e0-0000-7000-8000-{n:012x}\n---\n{body}\n")
 }
 
-/// Turns the note into bytes that are not text, in one step, so no pass sees it half written.
+/// Saves a note in one step, so no pass sees it half written.
+fn put_whole(h: &Home, rel: &str, bytes: impl AsRef<[u8]>) {
+    let staged = h.home.path().join("staged");
+    fs::write(&staged, bytes).unwrap();
+    fs::rename(staged, h.vault.path().join(rel)).unwrap();
+}
+
+/// Turns the note into bytes that are not text.
 fn make_unreadable(h: &Home, rel: &str) {
-    let bad = h.home.path().join("unreadable");
-    std::fs::write(&bad, [0xff, 0xfe, 0x00]).unwrap();
-    std::fs::rename(bad, h.vault.path().join(rel)).unwrap();
+    put_whole(h, rel, [0xff, 0xfe, 0x00]);
 }
 
 /// Paths of a search's hits, sorted.
@@ -729,7 +734,9 @@ fn a_watch_that_reports_one_save_to_no_one_is_opened_again_once() {
         ],
     );
     d.wait_for_passes(1);
-    h.put("n.md", &note_with_id(1, "a note about pelicans"));
+    // A pass that caught the note created and not yet written would open the watch again for it,
+    // and once more, rightly, for the words that the new watch did not report either.
+    put_whole(&h, "n.md", note_with_id(1, "a note about pelicans"));
     wait_for_notes(&h, &d, 1);
     until(
         "the watch to be opened again",
