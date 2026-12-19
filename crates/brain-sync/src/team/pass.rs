@@ -4,10 +4,10 @@
 use std::cell::Cell;
 
 use brain_seal::{Device, Folder, FolderOp, Held, Member, Op, Role, Team, WrapPublic};
-use brain_wire::Id;
+use brain_wire::{AccessState, Id};
 
 use super::{Party, folder_of, member, owner_computer, read_team, store};
-use crate::log::{self, Roster, SyncError};
+use crate::log::{self, Relay, Roster, SyncError};
 
 /// How many times one log's pass pulls again after the relay says it moved on.
 const MOST_CONFLICTS: u32 = 5;
@@ -58,12 +58,16 @@ fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
             return Some(revoke(m.device));
         }
     }
+    // A computer listed as removed is never granted again: the team read here may be older than
+    // the removal, and a relay chooses how old.
     let kit = team.kit();
-    if held(kit.id).is_none_or(|m| m.right != Held::Recover) {
-        return Some(grant(kit, Held::Recover, held(kit.id)));
+    let listed = held(kit.id);
+    if listed.is_none_or(|m| is_listed(m) && m.right != Held::Recover) {
+        return Some(grant(kit, Held::Recover, listed));
     }
+    // Only a kit the team replaced goes: one it has not heard of yet may be newer than its view.
     for m in members.iter().filter(|m| is_listed(m)) {
-        if m.right == Held::Recover && m.device != kit.id {
+        if m.right == Held::Recover && team.retired().iter().any(|old| old.id == m.device) {
             return Some(revoke(m.device));
         }
     }
@@ -77,7 +81,7 @@ fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
     for c in &computers {
         let at = held(c.device.id);
         match role(c.person) {
-            Some(Role::Owner) if at.is_none_or(|m| m.right != Held::Admin) => {
+            Some(Role::Owner) if at.is_none_or(|m| is_listed(m) && m.right != Held::Admin) => {
                 return Some(grant(&c.device, Held::Admin, at));
             }
             Some(Role::Member) => {
@@ -100,12 +104,19 @@ fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
     None
 }
 
-/// Commits each change `log` needs, one a commit, pulling again when the relay says the log moved
-/// on, at most five times.
-pub(super) fn folder_pass(p: &Party<'_>, team: &Team, log: Id) -> Result<(), SyncError> {
+/// Commits each change `log` needs, one a commit, at most five times over a log that moved on.
+/// The folder's control entries are pulled before the team log, so that the team a plan is made
+/// from is no older than what the folder says.
+pub(super) fn folder_pass(p: &Party<'_>, log: Id) -> Result<(), SyncError> {
     let mut conflicts = 0;
     loop {
-        let Some(folder) = folder_of(p.state, p.keys, Some(team), log) else {
+        let pull = || log::pull_control(p.state, p.transport, p.access, log, p.keys);
+        let held = pull()?;
+        let team = read_team(p)?;
+        if held {
+            pull()?;
+        }
+        let Some(folder) = folder_of(p.state, p.keys, Some(&team), log) else {
             return Ok(());
         };
         let mine = p.keys.device_in_folder(&folder);
@@ -113,21 +124,20 @@ pub(super) fn folder_pass(p: &Party<'_>, team: &Team, log: Id) -> Result<(), Syn
             .members()
             .iter()
             .any(|m| Some(m.device) == mine && m.right == Held::Admin);
-        let Some(wanted) = plan(team, &folder).filter(|_| admin) else {
+        if !admin {
             return Ok(());
+        }
+        let Some(wanted) = plan(&team, &folder) else {
+            return finish_rotation(p, log, folder.epoch());
         };
         // The change is made again on the state the commit is chained onto, which may be newer.
-        let stale = Cell::new(false);
         let make = |roster: &Roster| {
             let Roster::Folder(folder) = roster else {
                 return Err(SyncError::Conflict);
             };
-            match plan(team, folder) {
+            match plan(&team, folder) {
                 Some(plan) if plan.rotate == wanted.rotate => Ok((Op::Folder(plan.op), plan.to)),
-                _ => {
-                    stale.set(true);
-                    Err(SyncError::Conflict)
-                }
+                _ => Err(SyncError::Conflict),
             }
         };
         let done = log::commit_control(
@@ -141,14 +151,35 @@ pub(super) fn folder_pass(p: &Party<'_>, team: &Team, log: Id) -> Result<(), Syn
         );
         match done {
             Ok(_) => {}
-            Err(SyncError::Conflict) if conflicts < MOST_CONFLICTS => {
-                conflicts += 1;
-                if !stale.get() {
-                    log::pull(p.state, p.transport, p.access, log, p.keys)?;
-                }
-            }
+            Err(SyncError::Conflict) if conflicts < MOST_CONFLICTS => conflicts += 1,
             Err(error) => return Err(error),
         }
+    }
+}
+
+/// A removal that raised the relay's epoch and was cut before the log said so: every push is
+/// refused until an admin writes the new key.
+fn finish_rotation(p: &Party<'_>, log: Id, epoch: u32) -> Result<(), SyncError> {
+    let relay = Relay {
+        transport: p.transport,
+        access: p.access,
+        org: p.keys.org,
+        log,
+    };
+    let listed: AccessState = relay.get("access")?;
+    if listed.epoch <= epoch {
+        return Ok(());
+    }
+    // A control commit writes the missing key before it asks what to commit, which is nothing.
+    let written = Cell::new(false);
+    let nothing = |_: &Roster| {
+        written.set(true);
+        Err(SyncError::Conflict)
+    };
+    let done = log::commit_control(p.state, p.transport, p.access, log, p.keys, false, &nothing);
+    match done {
+        Err(SyncError::Conflict) if written.get() => Ok(()),
+        done => done.map(drop),
     }
 }
 
@@ -166,7 +197,7 @@ pub fn owner_pass(p: &Party<'_>) -> Result<(), SyncError> {
         if log == p.keys.org || p.state.stopped(log).map_err(store)?.is_some() {
             continue;
         }
-        match folder_pass(p, &team, log) {
+        match folder_pass(p, log) {
             Ok(()) | Err(SyncError::Removed) => {}
             Err(error) => {
                 first.get_or_insert(error);

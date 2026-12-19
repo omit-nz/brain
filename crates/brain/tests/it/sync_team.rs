@@ -2,17 +2,22 @@
 //! folder shared with some of it, taken on a teammate's computer, and the owner pass that keeps
 //! each folder's members in step with the team log.
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
 use brain_seal::codes::RecoveryCode;
 use brain_seal::{
-    Anchor, Canonical, Clear, Device, EpochKey, FolderOp, Held, Logged, Op, Payload, Position,
-    Proposable, Role, Sealed, SignedOp, Team, TeamOp, log_keys, open_payload, seal_payload,
+    Anchor, Canonical, Clear, Device, EpochKey, FolderOp, Held, Logged, Member, Op, Payload,
+    Position, Proposable, Role, Sealed, SignedOp, Team, TeamOp, WrapPublic, log_keys, open_payload,
+    seal_payload,
 };
 use brain_sync::team::{self, Party};
-use brain_sync::{State, SyncError, pull};
-use brain_wire::{AccessState, Entry, Id, Listed, Method, Page, Right, SUITE, Ticket};
+use brain_sync::{Offline, State, SyncError, Transport, pull};
+use brain_wire::{
+    AccessState, Code, Entry, Id, Listed, Method, Page, Request, Response, Right, SUITE, Ticket,
+};
 use ed25519_dalek::SigningKey;
 
-use crate::sync_log::{Computer, ORG, Relay, World, commit, get, now_ms, opened};
+use crate::sync_log::{Computer, ORG, Relay, World, commit, get, now_ms, opened, put};
 
 const BEA: [u8; 16] = [5; 16];
 const CY: [u8; 16] = [8; 16];
@@ -243,7 +248,8 @@ fn founding_sends_nothing_until_commit_and_the_kit_is_in_no_file() {
 
     let dir = tempfile::tempdir().unwrap();
     let state = State::open(&dir.path().join(brain_index::files::SYNC)).unwrap();
-    let keys = founding.commit(&relay, &state).unwrap();
+    let keys = founding.keys();
+    founding.commit(&relay, &state).unwrap();
     assert_eq!(keys.org, ORG);
     assert_eq!(keys.genesis, kit.genesis);
     assert_eq!(keys.relay, "https://relay.invalid");
@@ -428,6 +434,29 @@ fn keys_of(world: &World, log: Id) -> Vec<(u32, EpochKey)> {
 
 /// Revokes `computer` from `log` alone, as the first computer, by hand.
 fn revoke_from_folder(world: &World, log: Id, computer: &Computer) {
+    let gone = computer.access.key.verifying_key().to_bytes();
+    let op = FolderOp::Revoke {
+        device: computer.id,
+    };
+    folder_by_hand(world, log, op, &[], |keys, made| {
+        for listed in keys.iter_mut().filter(|l| l.key == gone) {
+            listed.right = Right::Removed {
+                until_seq: made.seq,
+                hash: made.hash(),
+            };
+        }
+    });
+}
+
+/// Writes one folder operation as the first computer, its key wrapped to `to`, `list` changing
+/// the relay's list of keys to match.
+fn folder_by_hand(
+    world: &World,
+    log: Id,
+    op: FolderOp,
+    to: &[WrapPublic],
+    list: impl Fn(&mut Vec<Listed>, &Entry),
+) {
     let first = &world.first;
     let page: Page = get(&world.relay, first, log, "entries?after=0");
     let before = page.entries.last().unwrap();
@@ -440,11 +469,13 @@ fn revoke_from_folder(world: &World, log: Id, computer: &Computer) {
         prev: before.hash(),
         epoch: *epoch,
     };
-    let clear = Clear::default();
+    let clear = if to.is_empty() {
+        Clear::default()
+    } else {
+        Clear::new(ORG.0, log.0, *epoch, key, None, to).unwrap()
+    };
     let op = SignedOp::new(
-        Op::Folder(FolderOp::Revoke {
-            device: computer.id,
-        }),
+        Op::Folder(op),
         first.id,
         &first.keys.seed.identity(ORG.0),
         &position,
@@ -470,20 +501,8 @@ fn revoke_from_folder(world: &World, log: Id, computer: &Computer) {
     .to_bytes();
     made.sign(&first.access.key);
     let now = access(world, log);
-    let gone = computer.access.key.verifying_key().to_bytes();
-    let keys = now
-        .keys
-        .into_iter()
-        .map(|mut l| {
-            if l.key == gone {
-                l.right = Right::Removed {
-                    until_seq: made.seq,
-                    hash: made.hash(),
-                };
-            }
-            l
-        })
-        .collect();
+    let mut keys = now.keys;
+    list(&mut keys, &made);
     commit(
         &world.relay,
         first,
@@ -554,6 +573,11 @@ fn an_approved_kit_reaches_every_folder() {
         &[kit.device()],
     );
     team::owner_pass(&party(w, &w.first)).unwrap();
+    assert_eq!(
+        access(w, log).epoch,
+        2,
+        "the old kit's key opens nothing new"
+    );
     for log in [crate::sync_log::FOLDER, log] {
         assert_eq!(right_of(w, log, &kit), Some(Right::Recover));
         assert!(matches!(
@@ -572,4 +596,371 @@ fn the_owner_pass_on_a_members_computer_writes_nothing() {
     let before = posts(&w.relay);
     team::owner_pass(&party(w, &t.bea)).unwrap();
     assert_eq!(posts(&w.relay), before);
+}
+
+/// The relay, losing the reply to the first commit it takes.
+struct LosesAReply<'a> {
+    relay: &'a Relay,
+    lost: AtomicBool,
+}
+
+impl Transport for LosesAReply<'_> {
+    fn send(&self, req: Request) -> Result<Response, Offline> {
+        let commit = req.method == Method::Post && req.path.ends_with("/entries");
+        let reply = self.relay.send(req)?;
+        if commit && !self.lost.swap(true, Ordering::SeqCst) {
+            return Err(Offline);
+        }
+        Ok(reply)
+    }
+}
+
+#[test]
+fn a_commit_whose_reply_is_lost_still_makes_the_team_and_the_folder_once() {
+    let relay = Relay::default();
+    let founding = team::found("https://relay.invalid", &ticket(ORG), "desk", "Ada").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let state = State::open(&dir.path().join(brain_index::files::SYNC)).unwrap();
+    let lossy = LosesAReply {
+        relay: &relay,
+        lost: AtomicBool::new(false),
+    };
+    founding.commit(&lossy, &state).unwrap();
+
+    let t = team3();
+    let w = &t.world;
+    let lossy = LosesAReply {
+        relay: &w.relay,
+        lost: AtomicBool::new(false),
+    };
+    let mut p = party(w, &w.first);
+    p.transport = &lossy;
+    let log = team::share(&p, dir.path(), "plans", &["Bea".into()]).unwrap();
+    assert_eq!(
+        w.first.state.folder(log).unwrap().as_deref(),
+        Some(dir.path())
+    );
+    assert_eq!(right_of(w, log, &t.bea), Some(Right::Write));
+}
+
+#[test]
+fn a_share_refuses_a_name_two_people_have_and_a_person_no_computer_reaches() {
+    let t = team3();
+    let w = &t.world;
+    let dir = tempfile::tempdir().unwrap();
+    let waiting = teammate(w, 20);
+    let unconfirmed = Proposable::AddDevice {
+        person: [21; 16],
+        name: "Dee".into(),
+        device: waiting.device(),
+    };
+    by_hand(w, TeamOp::Change(unconfirmed), &[waiting.device()]);
+    let other_cy = teammate(w, 22);
+    add(w, [23; 16], "Cy", &other_cy);
+    let before = posts(&w.relay);
+    for (name, status) in [("Dee", 412), ("Cy", 409)] {
+        let shared = team::share(&party(w, &w.first), dir.path(), "plans", &[name.into()]);
+        assert_eq!(shared, Err(SyncError::Refused(status)), "{name}");
+    }
+    assert_eq!(posts(&w.relay), before);
+}
+
+#[test]
+fn an_unconfirmed_computer_is_given_no_key() {
+    let t = team3();
+    let w = &t.world;
+    let bea3 = teammate(w, 24);
+    let unconfirmed = Proposable::AddDevice {
+        person: BEA,
+        name: "Bea".into(),
+        device: bea3.device(),
+    };
+    by_hand(w, TeamOp::Change(unconfirmed), &[bea3.device()]);
+    let (log, _dir) = share(&t, &["Bea"]);
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert_eq!(right_of(w, log, &bea3), None);
+}
+
+#[test]
+fn an_owner_computer_revoked_from_a_folder_alone_is_not_granted_again() {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Bea"]);
+    revoke_from_folder(w, log, &w.second);
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert!(matches!(
+        right_of(w, log, &w.second),
+        Some(Right::Removed { .. })
+    ));
+}
+
+#[test]
+fn a_demoted_owner_is_left_a_writer() {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Bea"]);
+    // As a demotion leaves a folder: a member's computer still listed as an admin of it.
+    let device = t.bea.device();
+    let key = t.bea.access.key.verifying_key().to_bytes();
+    let grant = FolderOp::Grant {
+        member: Member {
+            device: device.id,
+            computer: device.computer,
+            identity: device.identity,
+            wrap: device.wrap,
+            access: device.access,
+            right: Held::Admin,
+            not_after: None,
+        },
+    };
+    folder_by_hand(w, log, grant, &[], |keys, _| {
+        for listed in keys.iter_mut().filter(|l| l.key == key) {
+            listed.right = Right::Admin;
+        }
+    });
+    assert_eq!(right_of(w, log, &t.bea), Some(Right::Admin));
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert_eq!(right_of(w, log, &t.bea), Some(Right::Write));
+}
+
+#[test]
+fn a_rotation_writes_a_new_key_the_removed_computer_cannot_open() {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Bea"]);
+    let remove = Proposable::RemoveDevice { device: t.bea2.id };
+    by_hand(w, TeamOp::Change(remove), &[]);
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert_eq!(keys_of(w, log).len(), 2, "both epochs open to the owner");
+}
+
+/// The relay, taking the first commit and refusing every one after it.
+struct OneCommit<'a> {
+    relay: &'a Relay,
+    commits: AtomicUsize,
+}
+
+impl Transport for OneCommit<'_> {
+    fn send(&self, req: Request) -> Result<Response, Offline> {
+        let commit = req.method == Method::Post && req.path.ends_with("/entries");
+        if commit && self.commits.fetch_add(1, Ordering::SeqCst) > 0 {
+            return Err(Offline);
+        }
+        self.relay.send(req)
+    }
+}
+
+#[test]
+fn a_rotation_cut_after_the_removal_is_finished_by_the_next_pass() {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Bea"]);
+    // Every log is settled first, so the removal is the only change left to make.
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    let remove = Proposable::RemoveDevice { device: t.bea2.id };
+    by_hand(w, TeamOp::Change(remove), &[]);
+    let cut = OneCommit {
+        relay: &w.relay,
+        commits: AtomicUsize::new(0),
+    };
+    let mut p = party(w, &w.first);
+    p.transport = &cut;
+    assert!(team::owner_pass(&p).is_err());
+    assert_eq!(access(w, log).epoch, 2);
+    assert_eq!(keys_of(w, log).len(), 1, "the new key was not written");
+
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert_eq!(keys_of(w, log).len(), 2);
+}
+
+/// The relay, answering the first commit as one made on a head the log has moved past.
+struct OneConflict<'a> {
+    relay: &'a Relay,
+    done: AtomicBool,
+}
+
+impl Transport for OneConflict<'_> {
+    fn send(&self, req: Request) -> Result<Response, Offline> {
+        let commit = req.method == Method::Post && req.path.ends_with("/entries");
+        if commit && !self.done.swap(true, Ordering::SeqCst) {
+            return Ok(Response {
+                status: 409,
+                body: brain_wire::Wire::to_bytes(&Code::Conflict),
+            });
+        }
+        self.relay.send(req)
+    }
+}
+
+#[test]
+fn an_owner_pass_refused_as_late_pulls_again_and_commits() {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Bea"]);
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    let remove = Proposable::RemoveDevice { device: t.bea2.id };
+    by_hand(w, TeamOp::Change(remove), &[]);
+    let late = OneConflict {
+        relay: &w.relay,
+        done: AtomicBool::new(false),
+    };
+    let mut p = party(w, &w.first);
+    p.transport = &late;
+    team::owner_pass(&p).unwrap();
+    assert!(late.done.load(Ordering::SeqCst));
+    assert!(matches!(
+        right_of(w, log, &t.bea2),
+        Some(Right::Removed { .. })
+    ));
+}
+
+#[test]
+fn a_grant_whose_reply_is_lost_is_not_made_twice() {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Bea"]);
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    let bea3 = teammate(w, 10);
+    add(w, BEA, "Bea", &bea3);
+    let lossy = LosesAReply {
+        relay: &w.relay,
+        lost: AtomicBool::new(false),
+    };
+    let mut p = party(w, &w.first);
+    p.transport = &lossy;
+    let _ = team::owner_pass(&p);
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert_eq!(right_of(w, log, &bea3), Some(Right::Write));
+    let before = posts(&w.relay);
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert_eq!(posts(&w.relay), before);
+}
+
+/// Adds `computers` for one person, confirmed, many entries a commit.
+fn add_many(world: &World, person: [u8; 16], name: &str, computers: &[Computer]) {
+    let by = &world.first;
+    let page: Page = get(&world.relay, by, ORG, "entries?after=0");
+    let mut before = page.entries.last().unwrap().clone();
+    let mut after = team(world);
+    for batch in computers.chunks(10) {
+        let mut entries = Vec::new();
+        for computer in batch {
+            let device = computer.device();
+            let added = Proposable::AddDevice {
+                person,
+                name: name.into(),
+                device: device.clone(),
+            };
+            let confirm = TeamOp::Confirm {
+                device: computer.id,
+            };
+            for (op, wraps) in [(TeamOp::Change(added), vec![device]), (confirm, vec![])] {
+                let made = world.control(&before, Op::Team(op), by, by, &wraps);
+                let (signed, clear) = opened(&world.team_key, &made);
+                after
+                    .apply(&signed, &position(&made), &clear, made.hash())
+                    .unwrap();
+                before = made.clone();
+                entries.push(made);
+            }
+        }
+        let keys = after
+            .access_list()
+            .into_iter()
+            .map(|l| Listed {
+                key: l.key,
+                right: match l.right {
+                    Held::Read => Right::Read,
+                    Held::Write => Right::Write,
+                    Held::Admin => Right::Admin,
+                    Held::Recover => Right::Recover,
+                    Held::Removed { .. } => unreachable!("nothing is removed here"),
+                },
+                not_after: l.not_after,
+            })
+            .collect();
+        let now: AccessState = get(&world.relay, by, ORG, "access");
+        commit(
+            &world.relay,
+            by,
+            entries,
+            Some((now.version, now.epoch, keys)),
+        );
+    }
+}
+
+#[test]
+fn a_folder_shared_with_over_a_hundred_computers_reaches_every_one() {
+    let t = team3();
+    let w = &t.world;
+    let many: Vec<Computer> = (100..200).map(|n| teammate(w, n)).collect();
+    add_many(w, [30; 16], "Eli", &many);
+    let (log, _dir) = share(&t, &["Eli"]);
+    for computer in &many {
+        assert_eq!(right_of(w, log, computer), Some(Right::Write));
+    }
+}
+
+#[test]
+fn an_owner_pass_sees_a_grant_it_has_not_pulled_and_revokes_it() {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Bea"]);
+    w.second.sync(&w.relay).unwrap();
+    reads(w, &w.second, log).unwrap();
+    let bea3 = teammate(w, 10);
+    add(w, BEA, "Bea", &bea3);
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert_eq!(right_of(w, log, &bea3), Some(Right::Write));
+    let remove = Proposable::RemoveDevice { device: bea3.id };
+    by_hand(w, TeamOp::Change(remove), &[]);
+
+    team::owner_pass(&party(w, &w.second)).unwrap();
+    assert!(matches!(
+        right_of(w, log, &bea3),
+        Some(Right::Removed { .. })
+    ));
+}
+
+#[test]
+fn a_recovery_key_the_team_does_not_know_is_not_revoked() {
+    let t = team3();
+    let w = &t.world;
+    let (log, _dir) = share(&t, &["Bea"]);
+    // As a kit replaced since this computer last read the team.
+    let newer = teammate(w, 14);
+    let device = newer.device();
+    let key = newer.access.key.verifying_key().to_bytes();
+    let grant = FolderOp::Grant {
+        member: Member {
+            device: device.id,
+            computer: device.computer,
+            identity: device.identity,
+            wrap: device.wrap.clone(),
+            access: device.access,
+            right: Held::Recover,
+            not_after: None,
+        },
+    };
+    folder_by_hand(w, log, grant, &[device.wrap], |keys, _| {
+        keys.push(Listed {
+            key,
+            right: Right::Recover,
+            not_after: None,
+        });
+    });
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert_eq!(right_of(w, log, &newer), Some(Right::Recover));
+    assert_eq!(right_of(w, log, &w.kit), Some(Right::Recover));
+}
+
+#[test]
+fn an_owner_pass_fetches_no_file() {
+    let t = team3();
+    let w = &t.world;
+    w.second.sync(&w.relay).unwrap();
+    w.second.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
+    w.relay.wanted.lock().unwrap().clear();
+    team::owner_pass(&party(w, &w.first)).unwrap();
+    assert!(w.relay.wanted.lock().unwrap().is_empty());
 }

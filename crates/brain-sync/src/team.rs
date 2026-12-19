@@ -14,7 +14,7 @@ use brain_seal::{
     Logged, Member, Op, Payload, Position, Role, Sealed, SignedOp, Team, TeamOp, WrapPublic,
     log_keys, open_payload, seal_payload,
 };
-use brain_wire::{AccessWrite, Commit, Entry, Head, Id, Listed, Right, SUITE, Ticket};
+use brain_wire::{AccessWrite, Commit, Entry, Head, Id, Listed, Page, Right, SUITE, Ticket};
 use ed25519_dalek::SigningKey;
 use zeroize::Zeroizing;
 
@@ -38,6 +38,10 @@ const KIT_NAME: &str = "recovery-kit";
 const BAD_INPUT: SyncError = SyncError::Refused(400);
 const NOT_ALLOWED: SyncError = SyncError::Refused(403);
 const NO_SUCH: SyncError = SyncError::Refused(404);
+/// A name two people have, or a folder already mapped elsewhere.
+const TAKEN: SyncError = SyncError::Refused(409);
+/// A person with no confirmed computer, whom a share would not reach.
+const NOT_YET: SyncError = SyncError::Refused(412);
 
 /// What a team call works on: the transport, `sync.db`, the access this computer presents and its
 /// keys.
@@ -170,12 +174,34 @@ fn send_first(
             keys,
         }),
     };
-    relay.tell("entries", &commit)?;
+    if let Err(error) = relay.tell("entries", &commit) {
+        // Only the reply may be lost: the entry is read back before this is called a failure.
+        match landed(relay, &entry) {
+            Some(true) => {}
+            Some(false) => return Err(error),
+            // Nothing says whether the team is there.
+            None => return Err(SyncError::Offline),
+        }
+    }
     if !state.put_control(&entry).map_err(store)? {
         return Err(SyncError::Forked);
     }
     state.raise_high_water(relay.log, head).map_err(store)?;
     state.set_cursor(relay.log, head.seq).map_err(store)
+}
+
+/// Whether the relay serves `entry` as the first of its log. None where it could not say.
+fn landed(relay: &Relay<'_>, entry: &Entry) -> Option<bool> {
+    let page: Result<Page, _> = relay.get("entries?after=0");
+    match page {
+        Ok(page) => Some(
+            page.entries
+                .first()
+                .is_some_and(|e| e.hash() == entry.hash()),
+        ),
+        Err(SyncError::Offline | SyncError::Refused(500..)) => None,
+        Err(_) => Some(false),
+    }
 }
 
 fn store(error: anyhow::Error) -> SyncError {
@@ -246,9 +272,22 @@ impl Founding {
         &self.kit
     }
 
-    /// Sends the team log's first commit. The caller saves the keys and the ticket, and sets
-    /// `Keys::machine` from the system, which this crate does not read.
-    pub fn commit(self, transport: &dyn Transport, state: &State) -> Result<Keys, SyncError> {
+    /// This computer's keys of the team. The caller sets `Keys::machine` from the system,
+    /// which this crate does not read.
+    pub fn keys(&self) -> Keys {
+        Keys {
+            inviter: self.seed.identity(self.org.0).public().hash(),
+            seed: DeviceSeed::from_bytes(&self.seed.to_bytes()),
+            org: self.org,
+            genesis: self.genesis.hash(),
+            machine: [0; 32],
+            relay: self.relay.clone(),
+        }
+    }
+
+    /// Sends the team log's first commit, and may be called again after a failure. The caller
+    /// saves `keys` and the ticket before this, so that no team is left whose seed was lost.
+    pub fn commit(&self, transport: &dyn Transport, state: &State) -> Result<(), SyncError> {
         let access = Access {
             key: self.seed.access(self.org.0),
             ticket: self.ticket.to_string(),
@@ -259,16 +298,7 @@ impl Founding {
             org: self.org,
             log: self.org,
         };
-        let genesis = self.genesis.hash();
-        send_first(state, &relay, self.genesis, self.listed)?;
-        Ok(Keys {
-            inviter: self.seed.identity(self.org.0).public().hash(),
-            seed: self.seed,
-            org: self.org,
-            genesis,
-            machine: [0; 32],
-            relay: self.relay,
-        })
+        send_first(state, &relay, self.genesis.clone(), self.listed.clone())
     }
 }
 
@@ -306,7 +336,19 @@ pub fn share(p: &Party<'_>, path: &Path, name: &str, people: &[String]) -> Resul
     let everyone = team.people();
     let mut named = Vec::new();
     for wanted in people {
-        let person = everyone.iter().find(|p| p.name == *wanted).ok_or(NO_SUCH)?;
+        let mut of_name = everyone.iter().filter(|p| p.name == *wanted);
+        let person = of_name.next().ok_or(NO_SUCH)?;
+        // Two people of one name: which was meant is not for this to guess.
+        if of_name.next().is_some() {
+            return Err(TAKEN);
+        }
+        let reached = team
+            .computers()
+            .iter()
+            .any(|c| c.confirmed && c.person == person.id);
+        if !reached {
+            return Err(NOT_YET);
+        }
         if !named.contains(&person.id) {
             named.push(person.id);
         }
@@ -383,7 +425,7 @@ pub fn share(p: &Party<'_>, path: &Path, name: &str, people: &[String]) -> Resul
     p.state.set_folder(log, path).map_err(store)?;
     // The folder stands and is mapped: a grant that fails here is made by the next owner pass.
     if past_the_cap {
-        let _ = folder_pass(p, &team, log);
+        let _ = folder_pass(p, log);
     }
     Ok(log)
 }
@@ -437,6 +479,15 @@ fn folder_of(state: &State, keys: &Keys, team: Option<&Team>, log: Id) -> Option
     folder.filter(|f| keys.device_in_folder(f).is_some())
 }
 
+/// Whether `folder` lists this computer and has not removed it.
+fn lists_still(folder: &Folder, keys: &Keys) -> bool {
+    let mine = keys.device_in_folder(folder);
+    folder
+        .members()
+        .iter()
+        .any(|m| Some(m.device) == mine && !matches!(m.right, Held::Removed { .. }))
+}
+
 /// The folder logs this computer is granted and has no folder for yet, each with its name. A log
 /// is known here once the daemon has pulled it, which it does for every log the socket names.
 pub fn offered(p: &Party<'_>) -> Result<Vec<(Id, String)>, SyncError> {
@@ -447,7 +498,9 @@ pub fn offered(p: &Party<'_>) -> Result<Vec<(Id, String)>, SyncError> {
         if log == org || p.state.folder(log).map_err(store)?.is_some() {
             continue;
         }
-        if let Some(folder) = folder_of(p.state, p.keys, team.as_ref(), log) {
+        if let Some(folder) = folder_of(p.state, p.keys, team.as_ref(), log)
+            && lists_still(&folder, p.keys)
+        {
             offered.push((log, folder.name().to_string()));
         }
     }
@@ -458,12 +511,14 @@ pub fn offered(p: &Party<'_>) -> Result<Vec<(Id, String)>, SyncError> {
 /// their consent to the wipe of what it received should this computer be removed. A log not read
 /// here is `Refused(404)`, and one already in another folder `Refused(409)`.
 pub fn accept(state: &State, log: Id, path: &Path) -> Result<(), SyncError> {
-    if state.control(log).map_err(store)?.is_empty() {
+    let held = state.control(log).map_err(store)?;
+    // The team log is read here too, and is no folder.
+    if held.first().is_none_or(|e| e.log == e.org) {
         return Err(NO_SUCH);
     }
     match state.folder(log).map_err(store)? {
         Some(held) if held == path => return Ok(()),
-        Some(_) => return Err(SyncError::Refused(409)),
+        Some(_) => return Err(TAKEN),
         None => {}
     }
     state.set_folder(log, path).map_err(store)?;
