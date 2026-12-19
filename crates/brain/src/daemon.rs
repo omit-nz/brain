@@ -653,6 +653,8 @@ fn serve(
     let mut owed = Vec::new();
     let retries_every = test_ms("BRAIN_TEST_RETRIES_EVERY_MS").unwrap_or(BACKSTOP);
     let mut rekeyed = false;
+    #[cfg(feature = "team-sync")]
+    let mut sync = crate::sync_run::Running::default();
     // A doubt may be left by an earlier daemon, so the first pass that goes through takes it back.
     let mut doubted = true;
     loop {
@@ -662,6 +664,8 @@ fn serve(
             eprintln!("the vault has changed; starting over on it");
             return Ok(None);
         }
+        #[cfg(feature = "team-sync")]
+        sync.turn(dirs, &vault.root);
         // Before any pass: a folder that moved is followed, not read as gone.
         let away = !is_folder(&vault.root);
         if away {
@@ -738,6 +742,10 @@ fn serve(
                     // command holds the ledger.
                     if !rekeyed {
                         rekeyed = import::rekey_if_free(dirs, &vault);
+                    }
+                    #[cfg(feature = "team-sync")]
+                    if found {
+                        sync.saved();
                     }
                     routine = r.removed == 0;
                     let wait = backstop(took, std::mem::replace(&mut took_before, took));
