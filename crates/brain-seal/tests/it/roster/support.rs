@@ -2,7 +2,8 @@
 //! of an entry holds junk of the right shape: the roster counts wraps and cannot open them.
 
 use brain_seal::{
-    Clear, Device, DeviceSeed, Id, IdentityKey, Op, Position, Refused, SignedOp, Team, TeamOp,
+    Clear, Device, DeviceSeed, Id, IdentityKey, Op, Position, Proposable, Refused, Role, SignedOp,
+    Team, TeamOp,
 };
 use sha2::{Digest, Sha256};
 
@@ -28,7 +29,36 @@ pub fn pc(n: u8) -> Pc {
 }
 
 pub const ADA: Id = [0xa0; 16];
+pub const BO: Id = [0xb0; 16];
 pub const CY: Id = [0xc0; 16];
+
+pub fn add(person: Id, pc: &Pc) -> Proposable {
+    Proposable::AddDevice {
+        person,
+        name: "name".into(),
+        device: pc.device.clone(),
+    }
+}
+
+pub fn remove(pc: &Pc) -> Proposable {
+    Proposable::RemoveDevice {
+        device: pc.device.id,
+    }
+}
+
+pub fn role(person: Id, role: Role) -> Proposable {
+    Proposable::SetRole { person, role }
+}
+
+pub fn kit(pc: &Pc) -> Proposable {
+    Proposable::ReplaceRecovery {
+        device: pc.device.clone(),
+    }
+}
+
+pub fn change(proposable: Proposable) -> TeamOp {
+    TeamOp::Change(proposable)
+}
 
 /// The wraps a `NewEpoch` to `n` recipients carries, with a back link from `from`.
 pub fn clear(wraps: usize, from: Option<u32>) -> Clear {
@@ -107,6 +137,27 @@ impl TeamLog {
 
     pub fn ok(&mut self, by: &Pc, op: TeamOp, wraps: usize) -> [u8; 32] {
         self.send(by, op, wraps).expect("an authorised operation")
+    }
+
+    /// Adds `new` for `person` and confirms it, in a team with one owner.
+    pub fn join(&mut self, person: Id, new: &Pc) {
+        self.ok(&pc(1), change(add(person, new)), 1);
+        self.ok(
+            &pc(1),
+            TeamOp::Confirm {
+                device: new.device.id,
+            },
+            0,
+        );
+    }
+
+    /// Ada on computer 1 and Bo on computer 2 both own the team, and Cy on 3 is a member.
+    pub fn two_owners() -> TeamLog {
+        let mut log = TeamLog::new();
+        log.join(BO, &pc(2));
+        log.join(CY, &pc(3));
+        log.ok(&pc(1), change(role(BO, Role::Owner)), 0);
+        log
     }
 }
 

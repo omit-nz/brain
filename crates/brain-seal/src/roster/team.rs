@@ -56,7 +56,6 @@ pub struct Proposal {
 /// Who signed an entry.
 #[derive(Debug, Clone, Copy)]
 enum Signer {
-    #[expect(dead_code, reason = "read by the computer changes, the next branch")]
     Owner {
         device: Id,
         person: Id,
@@ -74,12 +73,10 @@ pub struct Team {
     last: Last,
     people: Vec<Person>,
     computers: Vec<Computer>,
-    #[expect(dead_code, reason = "read by the computer changes, the next branch")]
     /// Each unconfirmed computer and the computer that added it.
     adders: Vec<(Id, Id)>,
     kit: Device,
     removed: Vec<Removed>,
-    #[expect(dead_code, reason = "read by the computer changes, the next branch")]
     /// Removed computers and replaced kits, whose ids and keys are never listed again.
     retired: Vec<Device>,
     /// Every computer that was ever an owner's, which may have made a folder.
@@ -170,7 +167,7 @@ impl Team {
 
         // Checked whole on a copy, so a refused entry changes nothing.
         let mut next = self.clone();
-        let recipients = next.take(team_op)?;
+        let recipients = next.take(signer, team_op, position.seq)?;
         check::wraps(clear, recipients)?;
         next.last = Last {
             seq: position.seq,
@@ -200,7 +197,7 @@ impl Team {
     }
 
     /// Who may write what: owners everything, members nothing, and the recovery kit only what
-    /// gets a team back.
+    /// gets a team back. With two or more owners some changes also wait for a second yes.
     fn authorise(&self, signer: Signer, op: &TeamOp) -> Result<(), Refused> {
         match (signer, op) {
             (_, TeamOp::Genesis { .. }) => rule("genesis"),
@@ -213,23 +210,148 @@ impl Team {
                 Ok(())
             }
             (Signer::Kit, _) => rule("recovery key"),
+            (Signer::Owner { device, person, .. }, TeamOp::Change(change))
+                if self.owners() >= 2 && self.needs_second(change, device, person) =>
+            {
+                rule("second yes")
+            }
             (Signer::Owner { .. }, _) => Ok(()),
         }
     }
 
+    fn needs_second(&self, change: &Proposable, by: Id, by_person: Id) -> bool {
+        match change {
+            Proposable::AddDevice { .. } | Proposable::ReplaceRecovery { .. } => true,
+            Proposable::SetRole { person, role } => {
+                *role == Role::Owner || self.role(*person) == Some(Role::Owner)
+            }
+            Proposable::RemoveDevice { device } => self.computer(*device).is_some_and(|target| {
+                self.role(target.person) == Some(Role::Owner)
+                    && target.person != by_person
+                    // Its adder takes back a computer nobody has confirmed.
+                    && !self.adders.contains(&(*device, by))
+            }),
+        }
+    }
+
     /// Writes an authorised operation into the state and says how many new recipients it has.
-    fn take(&mut self, op: &TeamOp) -> Result<usize, Refused> {
+    fn take(&mut self, signer: Signer, op: &TeamOp, seq: u64) -> Result<usize, Refused> {
         match op {
+            TeamOp::Change(change) => {
+                let adder = match signer {
+                    Signer::Owner { device, .. } => Some(device),
+                    Signer::Member | Signer::Kit => None,
+                };
+                self.change(change, adder, seq)
+            }
             TeamOp::NewEpoch { epoch } => {
                 self.epoch = *epoch;
                 Ok(self.computers.len() + 1)
             }
-            TeamOp::Change(_) | TeamOp::Confirm { .. } => todo!("Task 3: changes"),
+            TeamOp::Confirm { device } => {
+                if !matches!(signer, Signer::Owner { device: by, confirmed: true, .. } if by != *device)
+                {
+                    return rule("confirm");
+                }
+                let unconfirmed = self
+                    .computers
+                    .iter_mut()
+                    .find(|c| c.device.id == *device && !c.confirmed);
+                let Some(computer) = unconfirmed else {
+                    return rule("confirm");
+                };
+                computer.confirmed = true;
+                self.adders.retain(|(added, _)| added != device);
+                Ok(0)
+            }
             TeamOp::Propose { .. } | TeamOp::Approve { .. } | TeamOp::Withdraw { .. } => {
                 todo!("Task 3: proposals")
             }
             TeamOp::Genesis { .. } => rule("genesis"),
         }
+    }
+
+    /// One change, written alone or approved. `adder` is the computer that asked for it, none for
+    /// the recovery kit, whose additions are born confirmed.
+    fn change(
+        &mut self,
+        change: &Proposable,
+        adder: Option<Id>,
+        seq: u64,
+    ) -> Result<usize, Refused> {
+        match change {
+            Proposable::AddDevice {
+                person,
+                name,
+                device,
+            } => {
+                if self.computers.len() >= MOST_DEVICES {
+                    return rule("full");
+                }
+                self.unlisted(device)?;
+                if self.role(*person).is_none() {
+                    self.people.push(Person {
+                        id: *person,
+                        name: name.clone(),
+                        role: Role::Member,
+                    });
+                }
+                self.computers.push(Computer {
+                    person: *person,
+                    device: device.clone(),
+                    confirmed: adder.is_none(),
+                });
+                self.adders.extend(adder.map(|by| (device.id, by)));
+                Ok(1)
+            }
+            Proposable::RemoveDevice { device } => {
+                if *device == self.kit.id {
+                    return rule("recovery key");
+                }
+                let Some(at) = self.computers.iter().position(|c| c.device.id == *device) else {
+                    return rule("unknown computer");
+                };
+                let gone = self.computers.remove(at);
+                self.adders.retain(|(added, _)| added != device);
+                self.removed.push(Removed {
+                    person: gone.person,
+                    device: gone.device.id,
+                    access: gone.device.access,
+                    until_seq: seq,
+                });
+                self.retired.push(gone.device);
+                Ok(0)
+            }
+            Proposable::SetRole { person, role } => {
+                let Some(found) = self.people.iter_mut().find(|p| p.id == *person) else {
+                    return rule("unknown person");
+                };
+                found.role = *role;
+                if self.owners() == 0 {
+                    return rule("last owner");
+                }
+                Ok(0)
+            }
+            Proposable::ReplaceRecovery { device } => {
+                self.unlisted(device)?;
+                self.retired
+                    .push(std::mem::replace(&mut self.kit, device.clone()));
+                Ok(1)
+            }
+        }
+    }
+
+    /// Refuses a record sharing an id or a key with one the team lists or ever listed.
+    fn unlisted(&self, new: &Device) -> Result<(), Refused> {
+        let listed = self.computers.iter().map(|c| &c.device);
+        if listed
+            .chain(&self.retired)
+            .chain([&self.kit])
+            .any(|old| shares(old, new))
+        {
+            return rule("listed");
+        }
+        Ok(())
     }
 
     fn computer(&self, device: Id) -> Option<&Computer> {
@@ -238,6 +360,15 @@ impl Team {
 
     fn role(&self, person: Id) -> Option<Role> {
         self.people.iter().find(|p| p.id == person).map(|p| p.role)
+    }
+
+    /// The owners: people with the role and a computer to use it from.
+    fn owners(&self) -> usize {
+        self.people
+            .iter()
+            .filter(|p| p.role == Role::Owner)
+            .filter(|p| self.computers.iter().any(|c| c.person == p.id))
+            .count()
     }
 
     fn note_owners(&mut self) {

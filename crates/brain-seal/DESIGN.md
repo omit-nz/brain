@@ -358,7 +358,22 @@ left. An entry it refuses changes nothing, and the log goes on. Each refusal nam
   log's epoch, which starts at 1.
 - `back link`: a `NewEpoch`, and no other entry, has a back link, and it links the log's epoch.
 - `wraps`: the clear part holds one wrap for each new recipient. A `NewEpoch` of a team log wraps
-  to every computer not removed and to the recovery kit.
+  to every computer not removed and to the recovery kit; a genesis to the kit and the first
+  computer; adding a computer or replacing the kit to the new one.
+
+Who may write:
+
+- `not an owner`: a member writes nothing.
+- `recovery key`: the kit only adds a computer to a person who is an owner, replaces itself and
+  approves. It is never removed, only replaced.
+- `second yes`: with two or more owners (people with the role and a computer), adding a computer, a
+  new kit, a change of who is an owner and the removal of another owner's computer are not written
+  alone, unless the kit signs them. An adder takes back its unconfirmed computer alone.
+- `confirm`: a confirmed owner computer confirms another. The first computer and those the kit adds
+  are born confirmed.
+- `listed`: no id or key is listed twice, or again after it was removed.
+- `full`, `unknown computer`, `unknown person`, `last owner`: 200 computers at most, a removal or a
+  role names one the team has, and the last owner is not demoted.
 
 ## The receipt of a wipe
 
