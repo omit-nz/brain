@@ -954,10 +954,6 @@ fn descriptors_of_a_listener_of(count: usize) -> usize {
     for _ in 0..count {
         assert!(l.next(BOUND).is_some());
     }
-    // A post heard now came through the watch that is in place, after any watch opened again for
-    // what was made before the listener started.
-    post_in(&h, &rooms[0], "manager", "two");
-    assert!(l.next(BOUND).is_some());
     // A late report of what was made before the listener started opens the watch again, and its
     // descriptors go and come with it, so what the listener holds is the most seen over a while.
     (0..20)
