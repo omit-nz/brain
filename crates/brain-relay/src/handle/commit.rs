@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use brain_wire::{
-    AccessWrite, Commit, Conflicted, Entry, Listed, MOST_BLOB_BYTES, MOST_ENTRY_BYTES, Refused,
-    Request, Right, Wire,
+    AccessWrite, Commit, Conflicted, Entry, Listed, MOST_BLOB_BYTES, MOST_BLOBS, MOST_ENTRY_BYTES,
+    Refused, Request, Right, Wire,
 };
 
 use super::Then;
@@ -59,13 +59,25 @@ pub(crate) fn take(
                 body: Vec::new(),
             }))
         }
-        Err(No::Refused(refused)) => Ok(access::refuse(refused)),
-        Err(No::Behind) => {
+        Err(no) => {
+            // A listed signer's refused commit is not taken later either.
+            if state.is_some() && access::right_of(db, now_ms, &signed.key)?.is_some() {
+                signed.remember(db, now_ms)?;
+            }
+            Ok(refused(no, state))
+        }
+    }
+}
+
+fn refused(no: No, state: Option<State>) -> Then {
+    match no {
+        No::Refused(refused) => access::refuse(refused),
+        No::Behind => {
             let conflicted = Conflicted {
                 head: state.map(|s| s.head).unwrap_or_default(),
                 version: state.map_or(0, |s| s.version),
             };
-            Ok(access::reply(Refused::Conflict.status(), &conflicted))
+            access::reply(Refused::Conflict.status(), &conflicted)
         }
     }
 }
@@ -78,7 +90,7 @@ fn parse(body: &[u8]) -> std::result::Result<Commit, Refused> {
     if commit
         .entries
         .iter()
-        .any(|entry| entry.to_bytes().len() > MOST_ENTRY_BYTES)
+        .any(|entry| entry.to_bytes().len() > MOST_ENTRY_BYTES || entry.blobs.len() > MOST_BLOBS)
     {
         return Err(Refused::TooLarge);
     }
@@ -108,15 +120,22 @@ fn judge(
     state: Option<State>,
     may_create: bool,
 ) -> Judged<Option<Taken>> {
+    // A log that is made judges its signer before the body is read. So a signer who lost the
+    // right gets 403, also for a resend of what it wrote while it had it.
+    if state.is_some() && !writes(access::right_of(db, now_ms, &signed.key)?) {
+        return Ok(Err(Refused::Unlisted.into()));
+    }
     let commit = match parse(&req.body) {
         Ok(commit) => commit,
         Err(refused) => return Ok(Err(refused.into())),
     };
     // The first commit is judged by its own list: there is no other yet.
-    let first: &[Listed] = commit.access.as_ref().map_or(&[], |a| &a.keys);
+    let incoming: &[Listed] = commit.access.as_ref().map_or(&[], |a| &a.keys);
     let signer = match state {
         Some(_) => access::right_of(db, now_ms, &signed.key)?,
-        None => right_in(first, now_ms, &signed.key).filter(|r| *r == Right::Admin && may_create),
+        None => {
+            right_in(incoming, now_ms, &signed.key).filter(|r| *r == Right::Admin && may_create)
+        }
     };
     let may_change = commit.access.is_none() || signer == Some(Right::Admin);
     if !writes(signer) || !may_change {
@@ -150,6 +169,7 @@ fn judge(
         next.version += 1;
     }
     let mut epoch = now.epoch;
+    let made = store::made(db)?;
     for entry in &commit.entries {
         if next.head.extend(entry).is_err() || entry.epoch < epoch || entry.epoch > next.epoch {
             return Ok(Err(No::Behind));
@@ -157,22 +177,51 @@ fn judge(
         epoch = entry.epoch;
         let author = match state {
             Some(_) => access::right_of(db, now_ms, &entry.author)?,
-            None => right_in(first, now_ms, &entry.author),
+            None => right_in(incoming, now_ms, &entry.author),
         };
-        if !writes(author) {
+        // An entry under a raised epoch is by a key the new list still lets write. The signer is
+        // excepted: a computer removing itself writes the `NewEpoch` of its own removal.
+        let dropped = entry.epoch > now.epoch
+            && entry.author != signed.key
+            && !writes(right_in(incoming, now_ms, &entry.author));
+        if !writes(author) || dropped {
             return Ok(Err(Refused::Unlisted.into()));
         }
         for hash in &entry.blobs {
-            if !store::holds(db, hash)? {
+            let sql = "SELECT 1 FROM blobs WHERE id = ?";
+            if !made || store::first(db, sql, &[store::blob(hash)])?.is_none() {
                 return Ok(Err(Refused::NotFound.into()));
             }
         }
+    }
+    if let Some(write) = &commit.access
+        && !ends_match(db, write, now.head.seq, &commit.entries)?
+    {
+        return Ok(Err(Refused::Malformed.into()));
     }
     Ok(Ok(Some(Taken {
         state: next,
         entries: commit.entries,
         access: commit.access,
     })))
+}
+
+/// Whether each `Removed` right names the hash of the entry it ends at, held or in this commit,
+/// so a removed key is never told a head no entry has.
+fn ends_match(db: &dyn Sql, write: &AccessWrite, head: u64, entries: &[Entry]) -> Result<bool> {
+    for listed in &write.keys {
+        let Right::Removed { until_seq, hash } = listed.right else {
+            continue;
+        };
+        let held = match until_seq.checked_sub(head + 1) {
+            Some(n) => entries.get(n as usize).map_or([0; 32], Entry::hash),
+            None => store::hash_at(db, until_seq)?,
+        };
+        if hash != held {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether this commit is already in the log, byte for byte, list included.

@@ -3,6 +3,8 @@
 
 use brain_wire::{Head, Id, Listed, Right, Wire};
 
+use sha2::{Digest, Sha256};
+
 use crate::sql::{Result, Row, Sql, StoreError, Value};
 
 /// The largest integer a Durable Object binds without loss.
@@ -93,10 +95,16 @@ pub(crate) fn first(db: &dyn Sql, sql: &str, args: &[Value]) -> Result<Option<Ro
     Ok(db.exec(sql, args)?.into_iter().next())
 }
 
-/// Whether the log holds the blob. A log with no tables holds none.
-pub(crate) fn holds(db: &dyn Sql, hash: &[u8; 32]) -> Result<bool> {
-    let sql = "SELECT 1 FROM blobs WHERE id = ?";
-    Ok(made(db)? && first(db, sql, &[blob(hash)])?.is_some())
+/// The hash of the entry at `seq`; zeros for none.
+pub(crate) fn hash_at(db: &dyn Sql, seq: u64) -> Result<[u8; 32]> {
+    if !made(db)? {
+        return Ok([0; 32]);
+    }
+    let sql = "SELECT bytes FROM entries WHERE seq = ?";
+    Ok(match first(db, sql, &[int(seq)])? {
+        Some(row) => Sha256::digest(as_bytes(&row[0])?).into(),
+        None => [0; 32],
+    })
 }
 
 /// Where the log is. It is made by its first commit.

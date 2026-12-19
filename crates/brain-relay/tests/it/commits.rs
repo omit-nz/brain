@@ -30,7 +30,7 @@ fn a_first_commit_without_a_current_owners_proof_is_refused() {
     log.team_admin = false;
     let mine = Some(write(0, 1, &[listed(1, Right::Admin)]));
     assert_eq!(log.commit(1, log.entries(1, 1, 1), mine), 403);
-    assert_eq!(log.rows(), 0);
+    assert_eq!(log.count("sqlite_master"), 0);
 }
 
 #[test]
@@ -130,7 +130,7 @@ fn an_entry_on_a_stale_head_gets_409_with_the_head() {
 fn a_commit_with_one_bad_entry_writes_nothing() {
     let log = Log::new(FOLDER);
     log.make(1, &[]);
-    let before = log.rows();
+    let before = (log.count("entries"), log.count("access"));
     let mut entries = log.entries(1, 1, 2);
     entries[1].payload.push(0);
     let grant = Some(write(
@@ -138,8 +138,22 @@ fn a_commit_with_one_bad_entry_writes_nothing() {
         1,
         &[listed(1, Right::Admin), listed(2, Right::Write)],
     ));
-    assert_eq!(log.commit(1, entries, grant), 401);
-    assert_eq!(log.rows(), before);
+    assert_eq!(log.commit(1, entries, grant.clone()), 401);
+    let good = log.entries(1, 1, 1).remove(0);
+    let mut head = log.head.get();
+    head.extend(&good).unwrap();
+    let unlisted = log.entry(9, 1, head, b"sealed");
+    let gap = log.entry(1, 1, log.head.get(), b"again");
+    let mut blobless = log.entry(1, 1, head, b"sealed");
+    blobless.blobs.push([7; 32]);
+    blobless.sign(&key(1));
+    for (second, status) in [(unlisted, 403), (gap, 409), (blobless, 404)] {
+        let entries = vec![good.clone(), second];
+        assert_eq!(log.commit(1, entries, grant.clone()), status);
+        assert_eq!((log.count("entries"), log.count("access")), before);
+    }
+    // Neither was the version moved.
+    assert_eq!(log.commit(1, Vec::new(), grant), 200);
 }
 
 #[test]
@@ -160,6 +174,9 @@ fn the_same_bytes_again_are_accepted() {
     assert_eq!(log.commit(1, entries.clone(), access.clone()), 200);
     assert_eq!(log.commit(1, entries.clone(), access), 200);
     assert_eq!(log.count("entries"), 1);
+    // Still taken once the head has moved on.
+    assert_eq!(log.commit(1, log.entries(1, 1, 1), None), 200);
+    assert_eq!(log.commit(1, entries.clone(), None), 200);
     // The same entries with another list are not that commit.
     let other = [listed(1, Right::Admin), listed(2, Right::Write)];
     assert_eq!(log.commit(1, entries, Some(write(0, 1, &other))), 409);
@@ -262,13 +279,7 @@ fn an_expired_or_removed_key_is_refused_at_once() {
         not_after: Some(NOW + 10),
         ..listed(2, Right::Write)
     };
-    let gone = listed(
-        3,
-        Right::Removed {
-            until_seq: 1,
-            hash: [0; 32],
-        },
-    );
+    let gone = listed(3, log.removed(1));
     log.make(1, &[until, gone]);
     assert_eq!(log.commit(3, log.entries(3, 1, 1), None), 403);
     assert_eq!(log.commit(2, log.entries(2, 1, 1), None), 200);
@@ -348,4 +359,85 @@ fn an_unsigned_or_unlisted_request_writes_nothing() {
     assert_eq!(status(&then), 403);
     assert_eq!(log.rows(), before);
     assert_eq!(public(9).len(), 32);
+}
+
+#[test]
+fn a_removed_right_names_the_hash_of_the_entry_it_ends_at() {
+    let log = Log::new(FOLDER);
+    log.make(1, &[]);
+    let lie = |until_seq| {
+        let right = Right::Removed {
+            until_seq,
+            hash: [7; 32],
+        };
+        Some(write(1, 1, &[listed(1, Right::Admin), listed(2, right)]))
+    };
+    assert_eq!(log.commit(1, Vec::new(), lie(1)), 400);
+    assert_eq!(log.commit(1, log.entries(1, 1, 1), lie(2)), 400);
+    assert_eq!(log.commit(1, Vec::new(), lie(0)), 400);
+    let keys = [
+        listed(1, Right::Admin),
+        listed(2, log.removed(2)),
+        listed(3, log.removed(0)),
+    ];
+    assert_eq!(
+        log.commit(1, log.entries(1, 1, 1), Some(write(1, 1, &keys))),
+        200
+    );
+}
+
+#[test]
+fn a_key_the_new_list_drops_writes_nothing_under_the_new_epoch_unless_it_commits() {
+    let log = Log::new(FOLDER);
+    log.make(1, &[listed(2, Right::Write), listed(4, Right::Admin)]);
+    let keys = [listed(1, Right::Admin)];
+    let theirs = log.entry(2, 2, log.head.get(), b"late");
+    let drop = Some(write(1, 2, &keys));
+    assert_eq!(log.commit(1, vec![theirs], drop.clone()), 403);
+    // Under the outgoing epoch it stands.
+    let before = log.entry(2, 1, log.head.get(), b"last");
+    assert_eq!(log.commit(1, vec![before], drop), 200);
+    // A computer removing itself writes the new epoch.
+    let own = log.entry(1, 3, log.head.get(), b"rotate");
+    let without = Some(write(2, 3, &[listed(4, Right::Admin)]));
+    assert_eq!(log.commit(1, vec![own], without), 200);
+}
+
+#[test]
+fn a_refused_commit_of_a_listed_key_is_not_taken_later() {
+    let log = Log::new(FOLDER);
+    log.make(1, &[]);
+    let mut entries = log.entries(1, 1, 1);
+    entries[0].blobs.push([7; 32]);
+    entries[0].sign(&key(1));
+    let commit = Commit {
+        entries,
+        access: None,
+    };
+    let req = log.request(1, Method::Post, "/entries", commit.to_bytes());
+    assert_eq!(status(&log.serve(What::PostEntries, &req).unwrap()), 404);
+    log.atomically(|db| brain_relay::record_blobs(db, &[[7; 32]]))
+        .unwrap();
+    assert_eq!(status(&log.serve(What::PostEntries, &req).unwrap()), 401);
+}
+
+#[test]
+fn an_entry_and_a_batch_at_the_limit_are_taken() {
+    let log = Log::new(FOLDER);
+    log.make(1, &[]);
+    let overhead = log.entry(1, 1, log.head.get(), &[]).to_bytes().len();
+    let mut head = log.head.get();
+    let mut entry = |len: usize| {
+        let entry = log.entry(1, 1, head, &vec![0; len - overhead]);
+        head.extend(&entry).unwrap();
+        entry
+    };
+    // Four bytes count the entries and one says there is no access write.
+    let last = 2_097_152 - 5 - 3 * 524_288;
+    let entries = vec![entry(524_288), entry(524_288), entry(524_288), entry(last)];
+    assert_eq!(log.commit(1, entries, None), 200);
+    let mut entries = log.entries(1, 1, 1);
+    entries[0].blobs = vec![[7; 32]; 501];
+    entries[0].sign(&key(1));
+    assert_eq!(log.commit(1, entries, None), 413);
 }
