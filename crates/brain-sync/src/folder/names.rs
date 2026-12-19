@@ -42,9 +42,17 @@ pub(super) fn fold(path: &str) -> String {
         .collect()
 }
 
-/// `path` inside the shared folder, spelled from the vault.
+/// `path` inside the shared folder, spelled from the vault. A part at a time: the vault's root
+/// is a verbatim path on Windows, where a `/` left in a joined name is no separator.
 pub(super) fn in_vault(shared: &Shared, path: &str) -> PathBuf {
-    shared.rel.join(path)
+    let mut rel = shared.rel.clone();
+    rel.extend(path.split('/'));
+    rel
+}
+
+/// The one Unicode form of a name, so that a disk that hands back another is not read as a move.
+pub(super) fn composed(path: &str) -> String {
+    path.nfc().collect()
 }
 
 /// The spelling of `rel` that `State`'s marks use.

@@ -6,11 +6,14 @@ use std::path::PathBuf;
 use brain_note::Vault;
 use brain_sync::folder::{Changed, Here, local_changes};
 use brain_sync::{Local, State};
+use brain_wire::Head;
 use sha2::{Digest, Sha256};
 
 use crate::support::LOG;
 
 pub struct Pass {
+    // Holds the folder for the test's life. Only the Unix tests read it.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub dir: tempfile::TempDir,
     pub vault: Vault,
     pub state: State,
@@ -25,6 +28,13 @@ pub fn pass() -> Pass {
     let state = State::open(&dir.path().join("sync.db")).unwrap();
     let folder = vault.root.join("team");
     state.set_folder(LOG, &folder).unwrap();
+    // The log has been applied once, as it has by the time a folder is read.
+    let head = Head {
+        seq: 1,
+        hash: [1; 32],
+    };
+    state.raise_high_water(LOG, head).unwrap();
+    state.written(LOG, &[], Some(1)).unwrap();
     let here = Here {
         save: "team/saved".into(),
         computer: "Desk".into(),
