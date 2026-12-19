@@ -41,6 +41,8 @@ mod share;
 mod slips;
 #[cfg(feature = "team-sync")]
 mod sync_log;
+#[cfg(feature = "team-sync")]
+mod sync_remove;
 mod tls;
 mod tutorial;
 mod update;

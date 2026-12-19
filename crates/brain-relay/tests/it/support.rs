@@ -240,7 +240,7 @@ impl Log {
     pub fn rows(&self) -> i64 {
         [
             "log", "entries", "access", "blobs", "nonces", "removed", "outbox", "cut", "seen",
-            "readers", "refused",
+            "readers", "refused", "receipts",
         ]
         .iter()
         .map(|t| self.count(t))

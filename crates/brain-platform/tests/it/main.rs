@@ -1,4 +1,6 @@
+mod fs_batch;
 mod fs_frozen;
+mod fs_remove;
 mod ipc;
 mod secret;
 

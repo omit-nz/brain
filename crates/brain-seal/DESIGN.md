@@ -422,6 +422,12 @@ domain of its signature is `brain receipt v1`, and it covers every field but its
 the receipt's encoding without its last 3374 bytes, so a receipt cannot be moved to another
 computer, log or removal, or have a count changed.
 
+It is sealed as the sealed part of a payload is, with the place `brain receipt v1 | org (16) |
+log (16) | epoch (u32)` in the header's stead, and posted with that epoch in front in the clear:
+`epoch (u32) | payload envelope`. A reader opens it with its key of that epoch and refuses one whose
+`log` is not the log it was posted to. A signed receipt is 3443 bytes, so it pads to 4096 and posts
+as 4173 bytes, under the relay's 8192.
+
 The vectors are built by the same separate program. The device is `51`, the log `33`, the removal
 at seq 9, 3 files deleted, 2 left, 1 waiting, at 123456 ms, with the fake signature of the section
 above. `receipt` was accepted at 1000 ms and `receipt.unaccepted` never was.

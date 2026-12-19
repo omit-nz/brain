@@ -6,6 +6,7 @@ mod commits;
 mod cuts;
 mod later;
 mod reads;
+mod receipts;
 mod routes;
 mod support;
 

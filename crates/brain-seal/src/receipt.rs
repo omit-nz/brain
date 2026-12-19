@@ -2,7 +2,10 @@
 //! proof, and the relay reads it only sealed.
 
 use crate::codec::{Canonical, Reader, Writer};
-use crate::{Id, IdentityKey, IdentityPublic, IdentitySignature, Result, verify_identity};
+use crate::{
+    EpochKey, Error, Id, IdentityKey, IdentityPublic, IdentitySignature, Result, open_payload,
+    seal_payload, verify_identity,
+};
 
 /// The domain of a receipt's signature.
 pub const RECEIPT: &[u8] = b"brain receipt v1";
@@ -35,12 +38,43 @@ impl Receipt {
         verify_identity(signer, RECEIPT, &self.body(), &self.signature)
     }
 
+    /// The receipt sealed under the key of `epoch` of its log in `org`, the epoch in front in the
+    /// clear, so an owner knows which key opens it and the relay reads nothing else.
+    pub fn seal(&self, org: Id, epoch: u32, key: &EpochKey) -> Vec<u8> {
+        let sealed = seal_payload(key, &place(org, self.log, epoch), &self.to_bytes());
+        [&epoch.to_be_bytes()[..], &sealed].concat()
+    }
+
+    /// Opens what `seal` made for `log` in `org` with the key `key` gives for its epoch. Its
+    /// signature is the caller's to check, against the computer the log lists under `device`.
+    pub fn open<'k>(
+        org: Id,
+        log: Id,
+        sealed: &[u8],
+        key: impl Fn(u32) -> Option<&'k EpochKey>,
+    ) -> Result<Receipt> {
+        let (epoch, sealed) = sealed.split_first_chunk::<4>().ok_or(Error::Malformed)?;
+        let epoch = u32::from_be_bytes(*epoch);
+        let key = key(epoch).ok_or(Error::Open)?;
+        let plain = open_payload(key, &place(org, log, epoch), sealed)?;
+        let receipt = Receipt::from_bytes(&plain)?;
+        if receipt.log != log {
+            return Err(Error::Open);
+        }
+        Ok(receipt)
+    }
+
     /// What the signature covers: the encoding of the receipt without its last field.
     fn body(&self) -> Vec<u8> {
         let mut bytes = self.to_bytes();
         bytes.truncate(bytes.len() - self.signature.to_bytes().len());
         bytes
     }
+}
+
+/// What a sealed receipt is bound to: the domain, the organisation, the log and the epoch.
+fn place(org: Id, log: Id, epoch: u32) -> Vec<u8> {
+    [RECEIPT, &org, &log, &epoch.to_be_bytes()].concat()
 }
 
 impl Canonical for Receipt {
