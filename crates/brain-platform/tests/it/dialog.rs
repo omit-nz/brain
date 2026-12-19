@@ -253,3 +253,208 @@ mod frozen {
         assert_eq!(window.stdin, b"words");
     }
 }
+
+/// Words that must reach a window and no argument of its process: a teammate's name, a code and
+/// a line of the recovery kit.
+mod words {
+    use brain_platform::dialog::{Ask, Window, osascript_window};
+
+    const TITLE: &str = "Join Dana Fox's team";
+    const TEXT: &str = "Type the code 4817-2290 that Dana sent you\nKIT WORD ORBIT";
+
+    fn asks(title: &'static str, text: &'static str) -> [Ask<'static>; 3] {
+        [
+            Ask::Confirm {
+                title,
+                text,
+                yes: "Join",
+            },
+            Ask::Show {
+                title,
+                text,
+                done: "Done",
+            },
+            Ask::Type {
+                title,
+                text,
+                ok: "Continue",
+            },
+        ]
+    }
+
+    type Build = fn(&Ask<'_>) -> Window;
+
+    /// Each backend's window as it is built for the same three questions.
+    fn backends() -> Vec<(&'static str, Build)> {
+        vec![("osascript", osascript_window)]
+    }
+
+    fn contains(haystack: &[u8], needle: &str) -> bool {
+        haystack
+            .windows(needle.len())
+            .any(|w| w == needle.as_bytes())
+    }
+
+    /// What another account's `ps` shows of a window is its program and fixed arguments: every
+    /// word of the title and text goes to the process on standard input, and nothing names a file.
+    #[test]
+    fn the_words_of_a_window_are_in_no_file_and_no_argument() {
+        for (name, build) in backends() {
+            let other = asks("another title", "another text");
+            for (ask, other) in asks(TITLE, TEXT).iter().zip(other.iter()) {
+                let window = build(ask);
+                for word in ["Dana", "4817-2290", "ORBIT", "Join Dana"] {
+                    assert!(
+                        !window.args.iter().any(|a| a.contains(word)),
+                        "{name}: {word} is an argument"
+                    );
+                    assert!(
+                        !window.program.to_string_lossy().contains(word),
+                        "{name}: {word} names the program"
+                    );
+                    assert!(contains(&window.stdin, word), "{name}: {word} is not read");
+                }
+                assert_eq!(
+                    window.args,
+                    build(other).args,
+                    "{name}: the arguments do not depend on the words"
+                );
+                for arg in &window.args {
+                    assert!(
+                        !std::path::Path::new(arg).is_file(),
+                        "{name}: {arg} names a file"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The terminal prompt refuses when standard input or output is not a terminal, such as a tool
+/// call's pipes, before it prints a word or reads a byte. The test runs itself again as a child
+/// whose standard input and output are pipes, with a code waiting on standard input.
+mod terminal {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+
+    use brain_platform::dialog::{Ask, terminal_prompt};
+
+    const CHILD: &str = "BRAIN_TEST_PROMPT_CHILD";
+    const WAITING: &str = "4817-2290\n";
+
+    #[test]
+    fn a_code_prompt_without_a_terminal_is_refused() {
+        if std::env::var_os(CHILD).is_some() {
+            return refused_here();
+        }
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "dialog::terminal::a_code_prompt_without_a_terminal_is_refused",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(WAITING.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(said.contains("1 passed"), "the child ran no test: {said}");
+        assert!(!said.contains("Join Dana"), "a word was printed: {said}");
+    }
+
+    fn refused_here() {
+        for ask in [
+            Ask::Type {
+                title: "Join Dana's team",
+                text: "Type the code",
+                ok: "Continue",
+            },
+            Ask::Show {
+                title: "Join Dana's team",
+                text: "KIT WORD ORBIT",
+                done: "Done",
+            },
+            Ask::Confirm {
+                title: "Join Dana's team",
+                text: "Join?",
+                yes: "Join",
+            },
+        ] {
+            let err = terminal_prompt(&ask).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::Unsupported, "{err}");
+        }
+        let mut left = String::new();
+        std::io::stdin().read_to_string(&mut left).unwrap();
+        assert_eq!(left, WAITING, "the prompt read what was waiting");
+    }
+}
+
+/// A stand-in in a window's place is told which question it is and given the words on standard
+/// input, and answers on standard output.
+#[cfg(all(unix, debug_assertions))]
+mod stand_in {
+    use std::os::unix::fs::PermissionsExt;
+
+    use brain_platform::dialog::{Ask, typed};
+
+    #[test]
+    fn a_stand_in_reads_the_words_and_answers_on_standard_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let got = dir.path().join("got");
+        let program = dir.path().join("stub");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nprintf '%s|' \"$@\" > '{0}'\ncat >> '{0}'\nprintf '4817-2290\\n'\n",
+                got.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: nothing else in this process reads or writes the environment.
+        unsafe { std::env::set_var("BRAIN_TEST_DIALOG", &program) };
+        let answer = typed(&Ask::Type {
+            title: "Join Dana's team",
+            text: "Type the code",
+            ok: "Continue",
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(answer.as_str(), "4817-2290");
+        assert_eq!(
+            std::fs::read_to_string(&got).unwrap(),
+            "type|Join Dana's team\u{1f}Type the code\u{1f}Continue"
+        );
+    }
+
+    #[test]
+    fn a_stand_in_that_says_no_is_no_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("stub");
+        std::fs::write(&program, "#!/bin/sh\ncat > /dev/null\nexit 1\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: nothing else in this process reads or writes the environment.
+        unsafe { std::env::set_var("BRAIN_TEST_DIALOG", &program) };
+        let answer = typed(&Ask::Show {
+            title: "Your kit",
+            text: "KIT WORD ORBIT",
+            done: "Done",
+        })
+        .unwrap();
+        assert!(answer.is_none());
+    }
+}
