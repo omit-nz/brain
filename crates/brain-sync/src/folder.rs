@@ -18,8 +18,9 @@ pub use local::local_changes;
 /// Why a folder could not be read or written.
 #[derive(Debug, thiserror::Error)]
 pub enum FolderError {
-    /// The folder is not there (an unmounted disk, a renamed folder): nothing is sent for it.
-    #[error("the folder is away")]
+    /// The folder is not there (an unmounted disk, a renamed folder), or was found completely
+    /// empty with notes gone: nothing is sent for it.
+    #[error("the folder is away, or was found empty")]
     Away,
     #[error("{0}")]
     Io(#[from] std::io::Error),
@@ -77,7 +78,7 @@ pub enum Why {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeftOut {
     /// Relative to the folder. A path from a teammate that `safe_path` refuses is as it was sent,
-    /// left out as `Excluded::Outside`.
+    /// its control characters replaced, and left out as `Excluded::Outside`.
     pub path: PathBuf,
     pub why: Why,
 }

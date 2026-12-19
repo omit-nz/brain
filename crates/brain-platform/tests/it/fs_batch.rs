@@ -93,7 +93,9 @@ fn a_batch_keeps_a_notes_mode() {
 fn a_name_is_one_this_system_can_hold() {
     assert!(can_name("Plan (2).md"));
     assert!(!can_name(&"a".repeat(256)));
-    for windows_only in ["a:b.md", "what?.md", "CON.md", "lpt1.md", "dot.", "space "] {
+    for windows_only in [
+        "a:b.md", "what?.md", "CON.md", "lpt1.md", "dot.", "space ", "PRIVAT~1",
+    ] {
         assert_eq!(can_name(windows_only), !cfg!(windows), "{windows_only}");
     }
 }

@@ -23,4 +23,5 @@ What brain does not handle yet, each tied by name to the test that pins it.
 
 ## Team sync (planned, not in a release)
 
-- A folder's floor file is hidden, so it will not be synced: a floor set on a shared folder will not travel to a teammate. (`each_excluded_case_is_named`)
+- A folder's floor is not carried: the floor file is hidden and stays behind, while the notes under it are synced and arrive without it. (`each_excluded_case_is_named`)
+- Emptying a shared folder by hand will send no delete: a folder found completely empty, with two or more notes gone, is read as a disk that is not mounted. (`a_folder_emptied_of_two_files_is_away`)

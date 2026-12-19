@@ -222,7 +222,15 @@ pub fn can_name(name: &str) -> bool {
             && stem.is_ascii()
             && (stem[..3].eq_ignore_ascii_case("com") || stem[..3].eq_ignore_ascii_case("lpt"))
             && stem.ends_with(|c: char| c.is_ascii_digit()));
-    !device && !name.ends_with(['.', ' ']) && !name.contains(['<', '>', ':', '"', '|', '?', '*'])
+    // `PRIVAT~1` is another name of some folder where short names are on.
+    let short = name
+        .split('~')
+        .skip(1)
+        .any(|after| after.starts_with(|c: char| c.is_ascii_digit()));
+    !device
+        && !short
+        && !name.ends_with(['.', ' '])
+        && !name.contains(['<', '>', ':', '"', '|', '?', '*'])
 }
 
 /// Removes `rel` only when `unchanged` accepts the bytes it holds, after checking that no part of
