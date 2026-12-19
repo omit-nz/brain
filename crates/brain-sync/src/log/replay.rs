@@ -12,7 +12,7 @@ use super::{SkipReason, SyncError};
 use crate::keys::Keys;
 
 /// The state of one log, of either kind.
-pub(super) enum Roster {
+pub(crate) enum Roster {
     Team(Box<Team>),
     Folder(Box<Folder>),
 }
