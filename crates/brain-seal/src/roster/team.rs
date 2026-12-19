@@ -373,17 +373,21 @@ impl Team {
         self.people.iter().find(|p| p.id == person).map(|p| p.role)
     }
 
-    /// The owners: people with the role and a computer to use it from.
+    /// The owners: people with the role and a confirmed computer to use it from.
     fn owners(&self) -> usize {
         self.people
             .iter()
             .filter(|p| p.role == Role::Owner)
-            .filter(|p| self.computers.iter().any(|c| c.person == p.id))
+            .filter(|p| {
+                self.computers
+                    .iter()
+                    .any(|c| c.person == p.id && c.confirmed)
+            })
             .count()
     }
 
     fn note_owners(&mut self) {
-        for c in &self.computers {
+        for c in self.computers.iter().filter(|c| c.confirmed) {
             let owner = self
                 .people
                 .iter()
@@ -404,7 +408,7 @@ impl Team {
         };
         let computers = self.computers.iter().map(|c| {
             let right = match self.role(c.person) {
-                Some(Role::Owner) => Held::Admin,
+                Some(Role::Owner) if c.confirmed => Held::Admin,
                 _ => Held::Read,
             };
             listing(c.device.access, right)
