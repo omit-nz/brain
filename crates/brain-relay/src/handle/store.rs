@@ -10,7 +10,7 @@ use crate::sql::{Result, Row, Sql, StoreError, Value};
 /// The largest integer a Durable Object binds without loss.
 pub(crate) const MOST_INTEGER: u64 = (1 << 53) - 1;
 
-const TABLES: [&str; 12] = [
+const TABLES: [&str; 13] = [
     "CREATE TABLE IF NOT EXISTS log(one INTEGER PRIMARY KEY CHECK(one = 1), org TEXT NOT NULL, id TEXT NOT NULL, \
      epoch INTEGER NOT NULL, access_version INTEGER NOT NULL, head_seq INTEGER NOT NULL, \
      head_hash BLOB NOT NULL)",
@@ -23,6 +23,9 @@ const TABLES: [&str; 12] = [
      PRIMARY KEY(key, until_seq))",
     "CREATE TABLE IF NOT EXISTS refused(key BLOB NOT NULL, until_seq INTEGER NOT NULL, at INTEGER NOT NULL, \
      PRIMARY KEY(key, until_seq))",
+    // One receipt a removed key: a second replaces the first.
+    "CREATE TABLE IF NOT EXISTS receipts(key BLOB PRIMARY KEY, arrived INTEGER NOT NULL, \
+     body BLOB NOT NULL)",
     "CREATE TABLE IF NOT EXISTS cut(key BLOB PRIMARY KEY, head_seq INTEGER NOT NULL, \
      version INTEGER NOT NULL, restored INTEGER NOT NULL, at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, \
