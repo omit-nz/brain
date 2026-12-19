@@ -44,8 +44,9 @@ mod sync;
 #[allow(dead_code)] // `actor_of` until the sync pass calls it
 mod sync_actor;
 #[cfg(feature = "team-sync")]
-#[allow(dead_code)] // until Task 11 calls it
 mod sync_http;
+#[cfg(feature = "team-sync")]
+mod sync_run;
 #[cfg(feature = "team-sync")]
 #[allow(dead_code)] // until Task 12 calls it
 mod sync_verify;
