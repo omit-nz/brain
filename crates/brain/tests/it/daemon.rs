@@ -108,7 +108,7 @@ impl Daemon {
         }
     }
 
-    /// A watching daemon that says each report of its watcher that would wake it.
+    /// A watching daemon that says each report of its watcher, and each that woke its loop.
     fn reporting(h: &Home) -> Daemon {
         Daemon::start_with(
             h,
@@ -162,15 +162,13 @@ impl Daemon {
         };
         // Polled closer than `until` does: a test releases the daemon on this line while the report
         // is still on its way to the loop.
-        let deadline = Instant::now() + LIMIT;
-        while held().is_none() {
-            assert!(
-                Instant::now() < deadline,
-                "no report of {name}:\n{}",
-                self.stderr()
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        until_stalled(
+            Duration::from_millis(5),
+            &format!("report of {name}"),
+            || held().is_some(),
+            || "not watched",
+            || self.stderr(),
+        );
         held().unwrap()
     }
 
@@ -226,12 +224,19 @@ fn settled_on(stderr: impl Fn() -> String) -> usize {
 }
 
 pub(crate) fn until(what: &str, done: impl Fn() -> bool, log: impl Fn() -> String) {
-    until_stalled(what, done, || "not watched", log);
+    until_stalled(
+        Duration::from_millis(100),
+        what,
+        done,
+        || "not watched",
+        log,
+    );
 }
 
 /// `until`, for work that takes as long as the machine makes it: `LIMIT` runs from the last time
 /// `progress` changed. Each change is printed, so a run nextest kills still shows how far it got.
 fn until_stalled<P: PartialEq + std::fmt::Debug>(
+    every: Duration,
     what: &str,
     done: impl Fn() -> bool,
     progress: impl Fn() -> P,
@@ -251,7 +256,7 @@ fn until_stalled<P: PartialEq + std::fmt::Debug>(
             "no {what} within {LIMIT:?}, last progress {seen:?}:\n{}",
             log()
         );
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(every);
     }
 }
 
@@ -419,6 +424,9 @@ fn hidden_folders_do_not_wake_it() {
     let h = Home::new();
     h.init();
     h.put("a.md", &note_with_id(1, "seeded"));
+    // Made before the watch opens: inotify watches a later folder only once it has seen it made,
+    // and can miss what is written in it meanwhile.
+    h.put(".obsidian/seed", "workspace");
     let d = Daemon::reporting(&h);
     d.settled();
     for n in 0..50 {
@@ -1430,6 +1438,7 @@ fn a_gap_recheck_waits_for_the_pending_embeddings() {
         .unwrap();
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
     until_stalled(
+        Duration::from_millis(100),
         "a recheck",
         || d.stderr().contains("recheck"),
         || {
