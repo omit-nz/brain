@@ -6,6 +6,7 @@ use brain_seal::codes::JoinCode;
 use brain_seal::join::Welcome;
 use brain_seal::{DeviceSeed, JoinSeed};
 use brain_wire::Id;
+use zeroize::Zeroizing;
 
 use crate::keys::{Access, Keys};
 use crate::state::State;
@@ -95,6 +96,16 @@ impl Joining {
     }
 }
 
+/// Whose computer is joining, as the owner says in the window that takes the code. Nothing the
+/// joiner sends decides it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Whose {
+    /// A person the team already holds, by id.
+    Existing(brain_seal::Id),
+    /// Someone new, by the name the team will know them by.
+    New(String),
+}
+
 /// An owner approving a request.
 pub struct Approving {
     _state: (),
@@ -102,12 +113,46 @@ pub struct Approving {
 
 /// What an approval needs again after a restart, and all the secret store keeps of it: the request
 /// number, the join seed its reply key and number are made from, and the request's commitment, which
-/// the reveal is checked against again. No `Debug` or `Clone`: it holds a seed.
+/// the reveal is checked against again. Only a team log request waits for a second owner, so it
+/// names no log. No `Debug` or `Clone`: it holds a seed.
 #[non_exhaustive]
 pub struct Pending {
     pub request: u64,
     pub ephemeral: JoinSeed,
     pub commitment: [u8; 32],
+}
+
+/// The version of a `Pending`'s bytes.
+const PENDING: u8 = 1;
+
+impl Pending {
+    /// For the secret store: the version, the request number big endian, the seed and the
+    /// commitment, 73 bytes.
+    pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
+        let mut out = Zeroizing::new(Vec::with_capacity(1 + 8 + 32 + 32));
+        out.push(PENDING);
+        out.extend_from_slice(&self.request.to_be_bytes());
+        out.extend_from_slice(&*self.ephemeral.to_bytes());
+        out.extend_from_slice(&self.commitment);
+        out
+    }
+
+    /// Refuses a version it does not know, and any other length.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Pending, JoinError> {
+        let bad = || JoinError::Refused("not a waiting approval of this version");
+        let (&version, rest) = bytes.split_first().ok_or_else(bad)?;
+        let (request, rest) = rest.split_first_chunk::<8>().ok_or_else(bad)?;
+        let (seed, rest) = rest.split_first_chunk::<32>().ok_or_else(bad)?;
+        let commitment = rest.try_into().map_err(|_| bad())?;
+        if version != PENDING {
+            return Err(bad());
+        }
+        Ok(Pending {
+            request: u64::from_be_bytes(*request),
+            ephemeral: JoinSeed::from_bytes(seed),
+            commitment,
+        })
+    }
 }
 
 /// Where an approval ends: the welcome sent, or, where a second owner must say yes, a request held
@@ -126,6 +171,12 @@ impl Approving {
         n: u64,
     ) -> Result<Approving, JoinError> {
         let _ = (transport, access, keys, n);
+        todo!("Task 10")
+    }
+
+    /// Says whose computer this is. `approve` without it is `Refused`.
+    pub fn whose(&mut self, whose: Whose) {
+        let _ = whose;
         todo!("Task 10")
     }
 

@@ -8,7 +8,7 @@ use brain_note::Vault;
 use brain_seal::codes::JoinCode;
 use brain_seal::join::Welcome;
 use brain_seal::{Folder, JoinSeed, Receipt, Team};
-use brain_sync::join::{Approved, Approving, Invite, JoinError, Joining, Pending, Polled};
+use brain_sync::join::{Approved, Approving, Invite, JoinError, Joining, Pending, Polled, Whose};
 use brain_sync::keys::{Access, Keys};
 use brain_sync::recovery;
 use brain_sync::remove::{Finding, Removal, audit, remove_device, remove_from_folder};
@@ -124,4 +124,28 @@ fn a_recovery_is_started_vetoed_and_released() {
     let _ = recovery::veto;
     let _ = recovery::release;
     let _: fn(&dyn Transport, &Access) -> Result<RecoveryState> = recovery::status;
+}
+
+/// The bytes the secret store keeps, and a later version or a cut one refused.
+#[test]
+fn a_waiting_approval_has_one_spelling_in_the_secret_store() {
+    let mut bytes = vec![1, 0, 0, 0, 0, 0, 0, 0, 4];
+    bytes.extend([0xa1; 32]);
+    bytes.extend([0xc0; 32]);
+    let pending = Pending::from_bytes(&bytes).unwrap();
+    assert_eq!(pending.request, 4);
+    assert_eq!(*pending.ephemeral.to_bytes(), [0xa1; 32]);
+    assert_eq!(pending.commitment, [0xc0; 32]);
+    assert_eq!(*pending.to_bytes(), bytes);
+    let mut later = bytes.clone();
+    later[0] = 2;
+    for wrong in [&later[..], &bytes[..72], &[&bytes[..], &[0]].concat(), &[]] {
+        assert!(Pending::from_bytes(wrong).is_err());
+    }
+}
+
+#[test]
+fn an_owner_says_whose_computer_is_joining() {
+    let _: fn(&mut Approving, Whose) = Approving::whose;
+    let _ = [Whose::Existing([1; 16]), Whose::New("Ada".into())];
 }
