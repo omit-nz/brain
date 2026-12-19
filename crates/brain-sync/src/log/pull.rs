@@ -43,7 +43,13 @@ pub(super) fn team(state: &State, keys: &Keys) -> Result<Option<brain_seal::Team
     })
 }
 
-pub(super) fn pull(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<Pulled, SyncError> {
+/// With no `files`, the control entries alone are taken: nothing is fetched or applied.
+pub(super) fn pull(
+    state: &State,
+    relay: &Relay<'_>,
+    keys: &Keys,
+    files: bool,
+) -> Result<Pulled, SyncError> {
     let log = relay.log;
     let high = state.high_water(log).map_err(store)?;
     let cursor = state.cursor(log).map_err(store)?;
@@ -163,6 +169,10 @@ pub(super) fn pull(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<Pull
     state.raise_high_water(log, head).map_err(store)?;
     if !replay.lists(keys) {
         return Err(SyncError::Removed);
+    }
+
+    if !files {
+        return Ok(unmoved(false));
     }
 
     // The last put of each file, and the one before only where that does not open.
