@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 use brain_index::files;
 use brain_index::store::Store;
 use brain_platform::dirs::Dirs;
+use brain_platform::fs::file_id;
 use brain_sync::pass::SyncPass;
 use brain_sync::threads::{Link, Passes, Threads, Unsent, Waiters, Work};
 use brain_sync::{Access, Keys, Offline, Pushes, State};
@@ -245,10 +246,20 @@ fn read(dirs: &Dirs, vault: &Path) -> Result<Option<(Stamp, Setup)>> {
     // A folder newly shared or accepted is synced by the full pass a restart asks for.
     for (log, folder) in folders {
         stamp.update(log.0);
-        stamp.update(folder.as_os_str().as_encoded_bytes());
+        stamp_folder(&mut stamp, &folder);
     }
     let setup = Setup { keys, ticket, save };
     Ok(Some((stamp.finalize().into(), setup)))
+}
+
+/// A folder's path, and which folder is there: a reset puts a new one at the same path, which
+/// only a full pass fills again.
+fn stamp_folder(stamp: &mut Sha256, folder: &Path) {
+    stamp.update(folder.as_os_str().as_encoded_bytes());
+    if let Ok(Some(id)) = file_id(folder) {
+        stamp.update(id.file.to_le_bytes());
+        stamp.update(id.birth_ns.to_le_bytes());
+    }
 }
 
 fn start(dirs: &Dirs, vault: &Path, setup: Setup) -> Result<Started> {
@@ -283,8 +294,26 @@ mod tests {
     use std::rc::Rc;
 
     use anyhow::bail;
+    use brain_platform::fs::{create_dir_private, rename_within};
 
     use super::*;
+
+    #[test]
+    fn a_new_folder_at_the_same_path_is_stamped_anew() {
+        let dir = tempfile::tempdir().unwrap();
+        let plans = dir.path().join("plans");
+        let stamped = || {
+            let mut stamp = Sha256::new();
+            stamp_folder(&mut stamp, &plans);
+            Stamp::from(stamp.finalize())
+        };
+        create_dir_private(&plans).unwrap();
+        let before = stamped();
+        assert_eq!(before, stamped());
+        rename_within(dir.path(), Path::new("plans"), Path::new("set aside")).unwrap();
+        create_dir_private(&plans).unwrap();
+        assert_ne!(before, stamped());
+    }
 
     /// Counts how many are running.
     struct Held(Rc<Cell<u32>>);
