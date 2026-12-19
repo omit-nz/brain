@@ -343,6 +343,8 @@ fn a_death_before_or_after_a_merge_is_written_makes_no_conflict_copy() {
         assert_eq!(p.files(), ["a.md"]);
         assert_eq!(p.read("a.md"), BOTH);
         assert_eq!(sent(&p), (Some(2), BOTH.to_string()));
+        let row = p.state.file(LOG, FILE).unwrap().unwrap();
+        assert_eq!(row.origin, Origin::Edited, "and stays edited");
     }
 }
 
@@ -450,31 +452,19 @@ fn an_addition_that_only_begins_like_the_other_is_not_taken_for_it() {
 }
 
 #[test]
-fn a_merged_note_that_was_edited_here_stays_edited() {
-    let p = pass();
-    let base = "a\n\nb\n";
-    let row = Intent {
-        file: FILE,
-        path: "a.md".into(),
-        version: 1,
-        body_hash: sha(base),
-        replaces_hash: None,
-        body: Some(base.into()),
-        origin: Origin::Edited,
-    };
-    p.state.intend(LOG, &[row]).unwrap();
-    p.state.written(LOG, &[FILE], None).unwrap();
-    p.write("a.md", "a mine\n\nb\n");
-    p.arrive(vec![put(2, FILE, "a.md", "a\n\nb theirs\n")]);
-    assert_eq!(p.read("a.md"), "a mine\n\nb theirs\n");
-    let row = p.state.file(LOG, FILE).unwrap().unwrap();
-    assert_eq!(row.origin, Origin::Edited);
-}
-
-#[test]
 fn a_rename_over_an_unfinished_merge_keeps_the_merged_text() {
     let p = died_merging(BOTH);
     p.arrive(vec![put(2, FILE, "A.md", "- a\n- theirs\n")]);
     assert_eq!(p.read("A.md"), "- a\n- theirs\n");
     assert!(p.files().iter().any(|f| p.read(f) == BOTH));
+}
+
+#[test]
+fn a_teammate_going_back_to_the_base_leaves_the_edit_to_be_sent() {
+    let p = edited_while("- a\n", "- a\n- mine\n", "- a\n");
+    assert_eq!(p.files(), ["a.md"]);
+    assert_eq!(sent(&p), (Some(2), "- a\n- mine\n".to_string()));
+    let row = p.state.file(LOG, FILE).unwrap().unwrap();
+    assert!(row.written);
+    assert_eq!(row.replaces_hash, None, "nothing here is sync's to replace");
 }
