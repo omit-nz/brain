@@ -1,3 +1,4 @@
+mod arrive;
 mod excluded;
 mod files;
 mod frozen;

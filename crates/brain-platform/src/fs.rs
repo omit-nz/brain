@@ -205,6 +205,26 @@ fn still(path: &Path, rel: &Path, unchanged: &dyn Fn(Option<&[u8]>) -> bool) -> 
     )))
 }
 
+/// Whether this system can hold a file or folder named `name`: at most 255 bytes, and on Windows
+/// none of the characters, endings and device names it keeps for itself.
+pub fn can_name(name: &str) -> bool {
+    if name.len() > 255 {
+        return false;
+    }
+    if !cfg!(windows) {
+        return true;
+    }
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    let device = ["con", "prn", "aux", "nul"]
+        .iter()
+        .any(|d| stem.eq_ignore_ascii_case(d))
+        || (stem.len() == 4
+            && stem.is_ascii()
+            && (stem[..3].eq_ignore_ascii_case("com") || stem[..3].eq_ignore_ascii_case("lpt"))
+            && stem.ends_with(|c: char| c.is_ascii_digit()));
+    !device && !name.ends_with(['.', ' ']) && !name.contains(['<', '>', ':', '"', '|', '?', '*'])
+}
+
 /// Removes `rel` only when `unchanged` accepts the bytes it holds, after checking that no part of
 /// the path above it is a link.
 pub fn remove_unchanged(

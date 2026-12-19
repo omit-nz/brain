@@ -1,17 +1,17 @@
 //! A shared folder on disk: what changed in it, and what arrives into it.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use brain_note::Vault;
 use brain_wire::Id;
 
-use crate::log::{Local, Pulled};
-use crate::state::State;
+use crate::log::Local;
 
+mod apply;
 mod exclude;
 mod local;
 mod names;
 
+pub use apply::apply;
 pub use exclude::{excluded, safe_path};
 pub use local::local_changes;
 
@@ -94,23 +94,4 @@ pub struct Changed {
 pub struct Arrived {
     pub conflicts: Vec<Conflict>,
     pub left_out: Vec<LeftOut>,
-}
-
-/// Writes a pull in three steps: `State::intend` records every row, `replace_unchanged_batch`
-/// writes the files, `State::written` marks them and moves the cursor to `pulled.cursor` when none
-/// was refused, so a pull of control entries alone writes no file and still moves it. A held pull
-/// has no changes and its `cursor` is the one the log already had, so `apply` writes nothing and
-/// the cursor stays. It fails when `log::pull` did not raise the high water to `pulled.cursor`,
-/// because `State::written` refuses a cursor above it. Returns what became a conflict copy and what
-/// it left out.
-pub fn apply(
-    state: &State,
-    vault: &Vault,
-    folder: &Path,
-    log: Id,
-    pulled: &Pulled,
-    here: &Here,
-) -> Result<Arrived, FolderError> {
-    let _ = (state, vault, folder, log, pulled, here);
-    todo!("Task 8")
 }
