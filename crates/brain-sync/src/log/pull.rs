@@ -49,22 +49,21 @@ pub(super) fn pull(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<Pull
     let cursor = state.cursor(log).map_err(store)?;
     // The entry at the high water is read again, so a head gone back or changed is seen.
     let after = high.map_or(0, |high| cursor.min(high.seq.saturating_sub(1)));
-    let new = read::entries(relay, after)?;
-    let head = read::chain(&new, keys.org, log, after, high)?;
+    let (new, head) = read::entries(relay, after, high)?;
 
-    let held_back = |state: &State| {
-        if let Some(head) = head {
-            state.raise_high_water(log, head).map_err(store)?;
-        }
-        Ok(Pulled {
-            applied: Vec::new(),
-            cursor,
-            skipped: Vec::new(),
-            held: true,
-        })
+    let unmoved = |held| Pulled {
+        applied: Vec::new(),
+        cursor,
+        skipped: Vec::new(),
+        held,
     };
-    let Some(first) = head else {
-        return held_back(state);
+    // An empty log has nothing to hold back.
+    let Some(head) = head else {
+        return Ok(unmoved(false));
+    };
+    let held_back = |state: &State| {
+        state.raise_high_water(log, head).map_err(store)?;
+        Ok(unmoved(true))
     };
 
     let mut control = state.control(log).map_err(store)?;
@@ -129,15 +128,16 @@ pub(super) fn pull(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<Pull
                                 blob,
                             });
                         }
-                        // Nothing put before a delete is worth fetching.
+                        // Nothing put before a delete is worth fetching or applying.
                         Act::Delete { file, .. } => {
-                            puts.remove(&Id(*file));
+                            drop_puts(&mut applied, puts.remove(&Id(*file)));
                         }
                         Act::Move { .. } => {}
                     }
                     applied.push(Some(Applied {
                         seq,
                         device: Id(signed.changes.device),
+                        at_ms: signed.changes.at_ms,
                         change,
                         body: None,
                     }));
@@ -146,12 +146,7 @@ pub(super) fn pull(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<Pull
         }
     }
 
-    for entry in taken {
-        if !state.put_control(entry).map_err(store)? {
-            return Err(SyncError::Forked);
-        }
-    }
-    state.raise_high_water(log, first).map_err(store)?;
+    // Before anything is kept: a pull that finds the history changed writes nothing.
     if replay.roster.is_none() {
         // With no key at all this computer was never given the log; with one, its start is bad.
         return Err(if replay.holds_a_key() {
@@ -160,6 +155,12 @@ pub(super) fn pull(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<Pull
             SyncError::Removed
         });
     }
+    for entry in taken.into_iter().filter(|entry| entry.seq > after) {
+        if !state.put_control(entry).map_err(store)? {
+            return Err(SyncError::Forked);
+        }
+    }
+    state.raise_high_water(log, head).map_err(store)?;
     if !replay.lists(keys) {
         return Err(SyncError::Removed);
     }
@@ -202,16 +203,23 @@ pub(super) fn pull(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<Pull
             }
         }
         for file in opened {
-            puts.remove(&file);
+            drop_puts(&mut applied, puts.remove(&file));
         }
     }
 
     Ok(Pulled {
         applied: applied.into_iter().flatten().collect(),
-        cursor: first.seq,
+        cursor: head.seq,
         skipped,
         held: false,
     })
+}
+
+/// Takes the changes of puts that a later change made pointless out of what is applied.
+fn drop_puts(applied: &mut [Option<Applied>], puts: Option<Vec<Put>>) {
+    for put in puts.into_iter().flatten() {
+        applied[put.at] = None;
+    }
 }
 
 /// Every blob the puts name, asked for again while the relay leaves some out. One it will not

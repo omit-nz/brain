@@ -132,14 +132,14 @@ fn a_create_names_the_folder_and_lists_its_computers() {
 }
 
 #[test]
-fn a_create_by_a_computer_that_was_never_an_owners_is_refused() {
+fn a_create_by_a_computer_that_was_never_an_owners_is_not_taken() {
     let mut team = TeamLog::new();
     team.join(CY, &pc(3));
     let anchor = Anchor::Team(&team.team);
     let by_member = start(3, vec![member(3, Held::Admin)], &anchor);
-    assert_eq!(by_member.map(drop), rule("not an owner"));
+    assert_eq!(by_member.map(drop), Err(Refused::NotYet));
     let by_kit = start(99, vec![member(99, Held::Admin)], &anchor);
-    assert_eq!(by_kit.map(drop), rule("not an owner"));
+    assert_eq!(by_kit.map(drop), Err(Refused::NotYet));
 }
 
 #[test]
@@ -368,4 +368,144 @@ fn a_batch_under_another_epoch_or_with_a_clear_part_is_refused() {
     assert_eq!(check(2, Clear::default()), rule("epoch"));
     assert_eq!(check(1, clear(1, None)), rule("wraps"));
     assert_eq!(check(1, Clear::default()), Ok(()));
+}
+
+#[test]
+fn a_create_is_entry_one_of_its_own_team_with_the_teams_keys() {
+    let team = TeamLog::new().team;
+    let anchor = Anchor::Team(&team);
+    for copy in 0..2 {
+        let mut mine = member(1, Held::Admin);
+        match copy {
+            0 => mine.wrap = pc(5).device.wrap,
+            _ => mine.access = pc(5).device.access,
+        }
+        let made = start(1, vec![mine], &anchor);
+        assert_eq!(made.map(drop), rule("creator"), "{copy}");
+    }
+    let good = entry(LOG, 1, 1, &pc(1), create_op(members()), clear(4, None));
+    for (seq, prev, org) in [(2, [0; 32], ORG), (1, [1; 32], ORG), (1, [0; 32], [9; 16])] {
+        let mut at = good.position;
+        (at.seq, at.prev, at.org) = (seq, prev, org);
+        let signed = SignedOp::new(good.op.op.clone(), good.op.by, &pc(1).key, &at, &good.clear);
+        let made = Folder::create(&signed, &at, &good.clear, good.hash, &anchor);
+        assert_eq!(made.map(drop), rule("position"));
+    }
+}
+
+#[test]
+fn a_batch_signed_by_another_key_or_out_of_its_place_is_refused() {
+    let log = FolderLog::new();
+    let changes = Changes {
+        device: pc(2).device.id,
+        at_ms: 1,
+        changes: vec![Change {
+            actor: ActorKind::Agent,
+            act: Act::Delete {
+                file: [1; 16],
+                base: 1,
+            },
+        }],
+    };
+    let at = log.entry(2, FolderOp::NewEpoch { epoch: 2 }, 0).position;
+    let at = brain_seal::Position { epoch: 1, ..at };
+    let none = Clear::default();
+    let sign = |by: u8, at| SignedChanges::new(changes.clone(), &pc(by).key, at, &none);
+    let check = |signed: &SignedChanges, at| log.folder.verify_changes(signed, at, &none);
+    assert_eq!(check(&sign(2, &at), &at), Ok(()));
+    assert_eq!(check(&sign(1, &at), &at), rule("signature"));
+    for half in [0, 1] {
+        let mut broken = sign(2, &at);
+        match half {
+            0 => broken.signature.ed25519[0] ^= 1,
+            _ => broken.signature.ml_dsa[0] ^= 1,
+        }
+        assert_eq!(check(&broken, &at), rule("signature"));
+    }
+    let taken = brain_seal::Position { seq: 1, ..at };
+    assert_eq!(check(&sign(2, &taken), &taken), rule("position"));
+    let elsewhere = brain_seal::Position { log: [8; 16], ..at };
+    assert_eq!(check(&sign(2, &elsewhere), &elsewhere), rule("position"));
+}
+
+#[test]
+fn a_revoke_ends_an_end_date_and_keeps_the_revoked_keys_taken() {
+    let mut log = FolderLog::new();
+    let mut partner = member(4, Held::Write);
+    partner.not_after = Some(10);
+    log.send(1, FolderOp::Grant { member: partner }, 1).unwrap();
+    assert_eq!(log.folder.access_list()[4].not_after, Some(10));
+    log.send(1, revoke(4), 0).unwrap();
+    assert_eq!(log.folder.access_list()[4].not_after, None);
+    for copy in 0..3 {
+        let mut thief = member(5, Held::Read);
+        match copy {
+            0 => thief.identity = pc(4).device.identity,
+            1 => thief.wrap = pc(4).device.wrap,
+            _ => thief.access = pc(4).device.access,
+        }
+        let grant = FolderOp::Grant { member: thief };
+        assert_eq!(log.send(1, grant, 1), rule("listed"), "{copy}");
+    }
+    for copy in 0..2 {
+        let mut changed = member(4, Held::Read);
+        match copy {
+            0 => changed.wrap = pc(6).device.wrap,
+            _ => changed.access = pc(6).device.access,
+        }
+        let grant = FolderOp::Grant { member: changed };
+        assert_eq!(log.send(1, grant, 1), rule("listed"), "{copy}");
+    }
+}
+
+#[test]
+fn a_folder_entry_keeps_its_epoch_and_back_link_whatever_it_does() {
+    let mut log = FolderLog::new();
+    for op in [grant(4, Held::Read), revoke(3)] {
+        let wraps = usize::from(matches!(op, FolderOp::Grant { .. }));
+        let body = Op::Folder(op.clone());
+        let late = entry(LOG, log.seq + 1, 2, &pc(1), body, clear(wraps, None));
+        assert_eq!(log.apply(&late), rule("epoch"));
+        let body = Op::Folder(op);
+        let linked = entry(LOG, log.seq + 1, 1, &pc(1), body, clear(wraps, Some(1)));
+        assert_eq!(log.apply(&linked), rule("back link"));
+    }
+    for from in [None, Some(0)] {
+        let body = Op::Folder(FolderOp::NewEpoch { epoch: 2 });
+        let e = entry(LOG, log.seq + 1, 2, &pc(1), body, clear(4, from));
+        assert_eq!(log.apply(&e), rule("back link"));
+    }
+    let mut broken = log.entry(1, revoke(3), 0);
+    broken.op.signature.ml_dsa[0] ^= 1;
+    assert_eq!(log.apply(&broken), rule("signature"));
+}
+
+#[test]
+fn a_folder_keeps_someone_who_can_write_its_members() {
+    let anchor = Anchor::Pinned(hash_of(LOG, 1));
+    let folder = start(1, vec![member(1, Held::Admin)], &anchor).unwrap();
+    let mut log = FolderLog { folder, seq: 1 };
+    assert_eq!(log.send(1, revoke(1), 0), rule("last admin"));
+    assert_eq!(log.send(1, grant(1, Held::Write), 0), rule("last admin"));
+}
+
+#[test]
+fn a_folder_lists_no_more_than_it_can_rotate_for() {
+    let mut log = FolderLog::new();
+    let many = |n: u16| {
+        let tag = n.to_be_bytes();
+        let mut new = member(5, Held::Read);
+        new.device[..2].copy_from_slice(&tag);
+        new.identity.ed25519[..2].copy_from_slice(&tag);
+        new.wrap.0[..2].copy_from_slice(&tag);
+        new.access[..2].copy_from_slice(&tag);
+        FolderOp::Grant { member: new }
+    };
+    // Four are listed already.
+    for n in 0..396 {
+        log.send(1, many(1000 + n), 1).unwrap();
+    }
+    assert_eq!(log.send(1, many(2000), 1), rule("full"));
+    log.send(1, revoke(3), 0).unwrap();
+    log.send(1, many(2000), 1).unwrap();
 }

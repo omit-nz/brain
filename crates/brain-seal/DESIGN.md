@@ -352,7 +352,9 @@ A reader replays a log in order and judges each control entry by the state the e
 left. An entry it refuses changes nothing, and the log goes on. Each refusal names its rule.
 
 - `position`: the entry is of this organisation and log, and later than the last one taken. The
-  very next one names that entry's hash as `prev`.
+  very next one names that entry's hash as `prev`. A genesis is entry 1 with a zero `prev`. The
+  caller checks the whole hash chain and passes every control entry: an entry it leaves out is
+  only a gap to these rules.
 - `unlisted`, `signature`: the signer is listed in the state, and both halves of its signature hold.
 - `epoch`: a `NewEpoch` has its entry's epoch, higher than the log's. Every other entry has the
   log's epoch, which starts at 1.
@@ -369,18 +371,23 @@ Who may write:
 - `second yes`: with two or more owners (people with the role and a computer), adding a computer, a
   new kit, a change of who is an owner and the removal of another owner's computer are not written
   alone, unless the kit signs them. An adder takes back its unconfirmed computer alone.
+- `unconfirmed`: a computer nobody has confirmed writes nothing, so whoever was added cannot
+  remove its adder or replace the kit before it is vouched for.
 - `confirm`: a confirmed owner computer confirms another. The first computer and those the kit adds
   are born confirmed.
 - `listed`: no id or key is listed twice, or again after it was removed.
 - `full`, `unknown computer`, `unknown person`, `last owner`: 200 computers at most, a removal or a
-  role names one the team has, and the last owner is not demoted.
+  role names one the team has, and the last owner is neither demoted nor left
+  without a computer.
 
 A second yes:
 
 - `proposal`: a `Propose` holds at least one change, each possible now, and is named by its entry's
   hash. An `Approve` or a `Withdraw` names pending ones, each once, and takes all or none. A
   proposal also lapses when one of its changes can no longer be made.
-- `approver`: a confirmed computer of an owner who did not propose it and whom none of its changes
+  It also lapses when its proposer is no longer an owner's computer. It holds at most 32 changes,
+  and one computer has at most 8 pending.
+- `approver`: a computer of an owner who did not propose it and whom none of its changes
   is about, or the recovery kit where the team has no such owner.
 - `withdrawer`: the proposer, or an owner whom none of its changes is about.
 - A computer added by an approved proposal is unconfirmed, and its adder is the proposer.
@@ -388,23 +395,30 @@ A second yes:
 A folder log follows the rules above for `position`, `signature`, `epoch` and `back link`, and takes
 no view of the team log after its first entry.
 
-- `Create` is at epoch 1 and lists at most 100 computers (`full`), each once, one wrap each. Its
-  signer is listed in it as an admin (`creator`) and was once an owner's computer in the team log. A
-  signer the team log does not list yet holds the log. A partner instead pins the entry's hash
+- `Create` is entry 1 with a zero `prev`, at epoch 1, and lists at most 100 computers (`full`), each once, one wrap each. Its
+  signer is listed in it as an admin, with the keys the team log has for it (`creator`), and was once
+  an owner's computer there. A signer the reader does not yet see as one holds the log. A partner instead pins the entry's hash
   (`pinned`).
 - `not an admin`: only an admin writes control entries, and the recovery key only a `Grant` or a
-  `NewEpoch` (`recovery key`). A folder that lists a recovery key keeps one.
+  `NewEpoch` (`recovery key`). A folder that lists a recovery key keeps one, and every folder
+  keeps an admin or a recovery key (`last admin`). A new kit is granted before the old is revoked.
+- A folder lists at most 400 computers that are not revoked (`full`), so a `NewEpoch` fits one
+  entry.
 - A `Grant` to a listed computer replaces its right and has no wrap. To a new or revoked one it has
   one. A computer's keys never change under its id (`listed`).
 - A `NewEpoch` wraps to every computer not revoked.
 - A batch of changes is taken from a computer with `Write` or `Admin` (`not a writer`), under the
   log's epoch, with an empty clear part.
 
-A computer rebuilds a log's keys from the log and its seed. Every clear wrap that opens with its
-wrap key, and every back link that opens under such a key, is a candidate. The log is then verified
-forward: a candidate counts only once it opens an entry's `SignedOp` and that operation is taken.
-A reader that holds the key of the epoch before a `NewEpoch` skips the entry unless its link opens
-to that key. A log whose first entry opens under no candidate was never given to the computer.
+A computer rebuilds a log's keys from its seed and the log's control entries, in order from entry 1
+(`position`). File entries may be left out; neighbouring entries are held to the hash chain, and the
+caller checks the whole chain as entries arrive. A key from a clear wrap that opens with its wrap key, or from a back link,
+is a candidate only if the entry it came with is an operation sealed under it, so a writer's junk
+adds at most one an entry. The log is then verified forward: a candidate counts only once it opens
+an entry's `SignedOp` and that operation is taken, and from then no other key is tried for its
+epoch. A `NewEpoch` whose back link does not open to the key of the epoch before is skipped. `apply`
+holds no key and does not check this. A log whose first entry opens under no candidate was never
+given to the computer.
 
 ## The receipt of a wipe
 

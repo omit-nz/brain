@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, AtomicU16, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU16, AtomicU32, AtomicUsize, Ordering};
 
 use brain_platform::clock::{Clock, SystemClock};
 use brain_relay::sql::Sql;
@@ -11,11 +11,12 @@ use brain_relay::testing::{MemoryBlobs, SqliteSql};
 use brain_relay::{Then, handle, is_admin, record_blobs, route};
 use brain_seal::{
     Act, ActorKind, Anchor, Canonical, Change, Changes, Clear, Device, DeviceSeed, EpochKey,
-    FileCtx, Folder, FolderOp, Held, Member, Op, Payload, Position, Proposable, Sealed,
+    FileCtx, Folder, FolderOp, Held, Member, Op, Payload, Position, Proposable, Role, Sealed,
     SignedChanges, SignedOp, Team, TeamOp, seal_file, seal_payload,
 };
 use brain_sync::{
-    Access, Keys, Local, Offline, Pulled, SkipReason, State, SyncError, Transport, pull, push,
+    Access, Keys, Local, Offline, Origin, Pulled, SkipReason, State, SyncError, Transport, pull,
+    push,
 };
 use brain_wire::{
     AccessState, AccessWrite, Code, Commit, Entry, Got, Head, Id, Listed, MOST_BLOB_BYTES, Method,
@@ -44,7 +45,11 @@ struct Relay {
     next: AtomicU16,
     /// A POST with a longer body is answered 413; 0 for none.
     most_bytes: AtomicUsize,
+    /// The epoch `GET /access` claims in place of the log's; 0 for none.
+    claims_epoch: AtomicU32,
     sent: Mutex<Vec<(Method, String)>>,
+    /// Every blob hash asked for.
+    wanted: Mutex<Vec<[u8; 32]>>,
 }
 
 fn reply(status: u16, body: Vec<u8>) -> Response {
@@ -93,6 +98,7 @@ impl Transport for Relay {
                 let held = self.blobs.lock().unwrap();
                 let (mut blobs, mut size) = (Vec::new(), 0);
                 let mut omitted = Want::from_bytes(&req.body).unwrap().hashes;
+                self.wanted.lock().unwrap().extend(&omitted);
                 for blob in keys.iter().filter_map(|key| held.get(key)) {
                     if size + blob.len() > MOST_BLOB_BYTES {
                         break;
@@ -107,6 +113,12 @@ impl Transport for Relay {
             Then::Socket => unreachable!("no socket is opened here"),
         };
         conn.execute_batch("COMMIT").unwrap();
+        let claimed = self.claims_epoch.load(Ordering::SeqCst);
+        if claimed != 0 && req.method == Method::Get && req.path.ends_with("/access") {
+            let mut state = AccessState::from_bytes(&answer.body).unwrap();
+            state.epoch = claimed;
+            return Ok(reply(200, state.to_bytes()));
+        }
         Ok(answer)
     }
 }
@@ -243,6 +255,10 @@ struct World {
     relay: Relay,
     first: Computer,
     second: Computer,
+    /// The recovery kit, which signs but never calls the relay.
+    kit: Computer,
+    /// The team's epoch 1 key.
+    team_key: EpochKey,
     /// The folder's epoch 1 key, for a test that writes what no client would.
     key: EpochKey,
 }
@@ -367,6 +383,8 @@ impl World {
             relay,
             first,
             second,
+            kit,
+            team_key,
             key,
         }
     }
@@ -415,6 +433,74 @@ impl World {
         spoil(&mut made);
         made.sign(&by.access.key);
         commit(&self.relay, by, vec![made], None);
+    }
+
+    /// The next entry of `log`: `op` signed by `signer`, committed under `author`'s access key.
+    fn control(
+        &self,
+        before: &Entry,
+        op: Op,
+        signer: &Computer,
+        author: &Computer,
+        wraps: &[Device],
+    ) -> Entry {
+        let position = Position {
+            org: ORG.0,
+            log: before.log.0,
+            seq: before.seq + 1,
+            prev: before.hash(),
+            epoch: 1,
+        };
+        let key = if before.log == ORG {
+            &self.team_key
+        } else {
+            &self.key
+        };
+        let clear = if wraps.is_empty() {
+            Clear::default()
+        } else {
+            let wraps: Vec<_> = wraps.iter().map(|d| d.wrap.clone()).collect();
+            Clear::new(ORG.0, before.log.0, 1, key, None, &wraps).unwrap()
+        };
+        let identity = signer.keys.seed.identity(ORG.0);
+        let op = SignedOp::new(op, signer.id, &identity, &position, &clear);
+        entry(author, position, Vec::new(), key, clear, |_| Sealed::Op(op))
+    }
+
+    /// Rotates the folder's key, as the first computer, and writes the new access list.
+    fn rotate(&self) {
+        let next = EpochKey::random();
+        let head = self.head();
+        let position = Position {
+            org: ORG.0,
+            log: FOLDER.0,
+            seq: head.seq + 1,
+            prev: head.hash,
+            epoch: 2,
+        };
+        let wraps = [
+            self.first.device().wrap,
+            self.second.device().wrap,
+            self.kit.device().wrap,
+        ];
+        let clear = Clear::new(ORG.0, FOLDER.0, 2, &next, Some((1, &self.key)), &wraps).unwrap();
+        let op = SignedOp::new(
+            Op::Folder(FolderOp::NewEpoch { epoch: 2 }),
+            self.first.id,
+            &self.first.keys.seed.identity(ORG.0),
+            &position,
+            &clear,
+        );
+        let rotation = entry(&self.first, position, Vec::new(), &next, clear, |_| {
+            Sealed::Op(op)
+        });
+        let now: AccessState = get(&self.relay, &self.first, FOLDER, "access");
+        commit(
+            &self.relay,
+            &self.first,
+            vec![rotation],
+            Some((now.version, 2, now.keys)),
+        );
     }
 
     /// Uploads `body` sealed for `file` under `key`, as a put that says nothing yet.
@@ -746,6 +832,9 @@ fn a_first_sync_fetches_only_each_files_last_version_and_the_one_before_when_it_
     let pulled = w.second.sync(&w.relay).unwrap();
 
     assert_eq!(bodies(&pulled), ["newer", "before"]);
+    assert_eq!(pulled.applied.len(), 2);
+    let superseded = w.entries(FOLDER)[1].blobs[0];
+    assert!(!w.relay.wanted.lock().unwrap().contains(&superseded));
     assert_eq!(pulled.skipped.len(), 1);
     assert_eq!(pulled.skipped[0].seq, 5);
 }
@@ -932,16 +1021,337 @@ fn a_new_epoch_whose_back_link_holds_another_key_is_skipped() {
 }
 
 #[test]
+fn a_put_that_a_delete_follows_is_neither_fetched_nor_applied() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    let (put, blob) = w.blob(1, "gone", &w.key);
+    w.write(&w.first, vec![put], vec![blob], |_| {});
+    let delete = Change {
+        actor: ActorKind::Agent,
+        act: Act::Delete {
+            file: [1; 16],
+            base: 2,
+        },
+    };
+    w.write(&w.first, vec![delete], Vec::new(), |_| {});
+
+    let pulled = w.second.sync(&w.relay).unwrap();
+
+    assert_eq!(pulled.applied.len(), 1);
+    assert!(matches!(pulled.applied[0].change.act, Act::Delete { .. }));
+    assert!(w.relay.wanted.lock().unwrap().is_empty());
+}
+
+/// The control entries are kept and the file entries between them are not, so what a second pull
+/// judges by has gaps.
+#[test]
+fn a_log_with_a_file_entry_between_two_control_entries_is_pulled_twice() {
+    let w = World::new();
+    let (put, blob) = w.blob(1, "one", &w.key);
+    w.write(&w.first, vec![put], vec![blob], |_| {});
+    w.rotate();
+
+    let once = w.second.sync(&w.relay).unwrap();
+    let twice = w.second.sync(&w.relay).unwrap();
+
+    assert_eq!(bodies(&once), ["one"]);
+    assert_eq!((once.cursor, twice.cursor), (3, 3));
+    assert!(twice.applied.is_empty() && twice.skipped.is_empty() && !twice.held);
+}
+
+#[test]
+fn a_folder_read_before_the_team_log_is_held_and_released_by_it() {
+    let w = World::new();
+    let (put, blob) = w.blob(1, "waiting", &w.key);
+    w.write(&w.first, vec![put], vec![blob], |_| {});
+
+    let held = w.second.pull_log(&w.relay, FOLDER).unwrap();
+    assert!(held.held && held.applied.is_empty());
+    assert_eq!(held.cursor, 0);
+
+    let released = w.second.sync(&w.relay).unwrap();
+    assert!(!released.held);
+    assert_eq!(bodies(&released), ["waiting"]);
+}
+
+#[test]
+fn a_signer_the_folder_does_not_list_applies_nothing() {
+    let mut w = World::new();
+    let (put, blob) = w.blob(1, "stranger", &w.key);
+    w.second.id = [42; 16];
+    w.write(&w.second, vec![put], vec![blob], |_| {});
+
+    let pulled = w.first.sync(&w.relay).unwrap();
+
+    assert!(pulled.applied.is_empty());
+    let skipped: Vec<_> = pulled.skipped.iter().map(|s| (s.seq, s.why)).collect();
+    assert_eq!(skipped, [(2, SkipReason::UnknownSigner)]);
+}
+
+/// Serves one log as given, as a relay that checks nothing would.
+struct Served(Vec<Entry>);
+
+impl Transport for Served {
+    fn send(&self, req: Request) -> Result<Response, Offline> {
+        let after: usize = req.path.rsplit_once("after=").unwrap().1.parse().unwrap();
+        let page = Page {
+            entries: self.0[after..].to_vec(),
+            more: false,
+        };
+        Ok(reply(200, page.to_bytes()))
+    }
+}
+
+fn skipped_in(by: &Computer, log: Id, entries: Vec<Entry>) -> Vec<(u64, SkipReason)> {
+    by.state.forget_log(log).unwrap();
+    let pulled = pull(&by.state, &Served(entries), &by.access, log, &by.keys).unwrap();
+    pulled.skipped.iter().map(|s| (s.seq, s.why)).collect()
+}
+
+#[test]
+fn a_member_that_may_only_write_changes_no_member() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    let mut log = w.entries(FOLDER);
+    let revoke = Op::Folder(FolderOp::Revoke { device: w.first.id });
+    log.push(w.control(&log[0], revoke, &w.second, &w.second, &[]));
+
+    assert_eq!(
+        skipped_in(&w.first, FOLDER, log),
+        [(2, SkipReason::AuthorRefused)]
+    );
+}
+
+/// The kit's `Approve` is the one operation another computer commits, and it must be an owner's.
+#[test]
+fn an_approval_by_the_recovery_kit_is_taken_only_from_an_owners_computer() {
+    let w = World::new();
+    let [other, added] = [Computer::new(4), Computer::new(5)];
+    let person = [2; 16];
+    let add = |device: &Computer| Proposable::AddDevice {
+        person,
+        name: "another".into(),
+        device: device.device(),
+    };
+    let mut log = w.entries(ORG);
+    let ops = [
+        (TeamOp::Change(add(&other)), vec![other.device()]),
+        (
+            TeamOp::Change(Proposable::SetRole {
+                person,
+                role: Role::Owner,
+            }),
+            Vec::new(),
+        ),
+        (
+            TeamOp::Propose {
+                ops: vec![add(&added)],
+            },
+            Vec::new(),
+        ),
+    ];
+    for (op, wraps) in ops {
+        let next = w.control(
+            log.last().unwrap(),
+            Op::Team(op),
+            &w.first,
+            &w.first,
+            &wraps,
+        );
+        log.push(next);
+    }
+    let approve = Op::Team(TeamOp::Approve {
+        proposals: vec![log[4].hash()],
+    });
+
+    for (author, skipped) in [
+        (&w.first, Vec::new()),
+        (&w.kit, vec![(6, SkipReason::AuthorRefused)]),
+    ] {
+        let mut served = log.clone();
+        served.push(w.control(&log[4], approve.clone(), &w.kit, author, &[added.device()]));
+
+        assert_eq!(skipped_in(&w.second, ORG, served), skipped);
+    }
+}
+
+#[test]
+fn a_control_entry_unlike_the_one_kept_is_forked_and_raises_nothing() {
+    let w = World::new();
+    let mut other = w.entries(ORG).remove(0);
+    other.signature = [0; 64];
+    w.second.state.put_control(&other).unwrap();
+
+    let pulled = w.second.pull_log(&w.relay, ORG);
+
+    assert_eq!(pulled.unwrap_err(), SyncError::Forked);
+    assert_eq!(w.second.state.high_water(ORG).unwrap(), None);
+}
+
+#[test]
 fn sync_state_is_a_file_of_its_own() {
     let w = World::new();
+    let dir = w.first._dir.path();
+    for name in [brain_index::files::BRAIN, brain_index::files::CACHE] {
+        let conn = Connection::open(dir.join(name)).unwrap();
+        conn.execute_batch("CREATE TABLE kept(n)").unwrap();
+    }
+    std::fs::write(dir.join("config.toml"), "kept = true\n").unwrap();
+    let others = || {
+        let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .filter(|name| !name.starts_with(brain_index::files::SYNC))
+            .map(|name| (name.clone(), std::fs::read(dir.join(name)).unwrap()))
+            .collect();
+        files.sort();
+        files
+    };
+    let before = others();
+
     w.first.sync(&w.relay).unwrap();
     w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
 
-    let made: Vec<String> = std::fs::read_dir(w.first._dir.path())
-        .unwrap()
-        .map(|f| f.unwrap().file_name().into_string().unwrap())
-        .filter(|name| !name.starts_with(brain_index::files::SYNC))
-        .collect();
+    assert_eq!(others(), before);
+    assert_eq!(before.len(), 3);
+}
 
-    assert!(made.is_empty(), "{made:?}");
+#[test]
+fn a_push_records_what_it_committed() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    let row = |file: u8| w.first.state.file(FOLDER, Id([file; 16])).unwrap();
+
+    w.first
+        .push(&w.relay, &[put(1, "a.md", "one"), put(2, "b.md", "two")])
+        .unwrap();
+
+    let made = row(1).unwrap();
+    assert_eq!((made.version, made.written), (2, true));
+    assert_eq!(made.body.as_deref(), Some(b"one".as_slice()));
+    assert_eq!(made.replaces_hash, Some(made.body_hash));
+    assert_eq!(made.origin, Origin::Local);
+
+    let moved = Local {
+        base: Some(2),
+        body: None,
+        moved: true,
+        ..put(1, "c.md", "")
+    };
+    let deleted = Local {
+        base: Some(2),
+        body: None,
+        ..put(2, "b.md", "")
+    };
+    w.first.push(&w.relay, &[moved, deleted]).unwrap();
+
+    let kept = row(1).unwrap();
+    assert_eq!((kept.version, kept.path.as_str()), (3, "c.md"));
+    assert_eq!(kept.body, made.body);
+    assert_eq!(kept.body_hash, made.body_hash);
+    assert_eq!(row(2), None);
+}
+
+#[test]
+fn a_change_left_out_gets_no_row_and_a_push_with_nothing_to_send_ends() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    w.relay.most_bytes.store(20_000, Ordering::SeqCst);
+
+    let big = w
+        .first
+        .push(&w.relay, &[put(1, "big.md", &"x".repeat(30_000))])
+        .unwrap();
+    let never_synced = Local {
+        body: None,
+        ..put(2, "gone.md", "")
+    };
+    let none = w.first.push(&w.relay, &[never_synced]).unwrap();
+
+    assert_eq!((big.seqs, big.left_out), (vec![], vec![Id([1; 16])]));
+    assert_eq!((none.seqs, none.left_out), (vec![], vec![]));
+    assert!(w.first.state.files(FOLDER).unwrap().is_empty());
+}
+
+#[test]
+fn a_push_past_a_teammates_unapplied_entry_is_a_conflict() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    w.second.sync(&w.relay).unwrap();
+    w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
+    // Its own entry past the cursor holds nothing back.
+    w.first.push(&w.relay, &[put(2, "b.md", "two")]).unwrap();
+    // Pulled and never applied.
+    w.second.pull_log(&w.relay, FOLDER).unwrap();
+
+    let pushed = w.second.push(&w.relay, &[put(3, "c.md", "three")]);
+
+    assert_eq!(pushed.unwrap_err(), SyncError::Conflict);
+    assert_eq!(w.entries(FOLDER).len(), 3);
+}
+
+#[test]
+fn a_folder_is_not_written_before_the_team_log_is_read() {
+    let w = World::new();
+    w.second.sync(&w.relay).unwrap();
+    w.second.state.forget_log(ORG).unwrap();
+
+    let pushed = w.second.push(&w.relay, &[put(1, "a.md", "one")]);
+
+    assert_eq!(pushed.unwrap_err(), SyncError::Conflict);
+}
+
+#[test]
+fn an_epoch_far_past_the_logs_is_not_followed() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    w.relay.claims_epoch.store(66, Ordering::SeqCst);
+
+    let pushed = w.first.push(&w.relay, &[put(1, "a.md", "one")]);
+
+    assert_eq!(pushed.unwrap_err(), SyncError::Refused(400));
+    assert_eq!(w.entries(FOLDER).len(), 1);
+}
+
+#[test]
+fn a_revoked_computer_learns_it_from_the_folder_and_fetches_and_sends_nothing() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    w.second.sync(&w.relay).unwrap();
+    w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
+    let log = w.entries(FOLDER);
+    let revoke = Op::Folder(FolderOp::Revoke {
+        device: w.second.id,
+    });
+    let revoke = w.control(log.last().unwrap(), revoke, &w.first, &w.first, &[]);
+    let now: AccessState = get(&w.relay, &w.first, FOLDER, "access");
+    let gone = w.second.device().access;
+    let keys = now
+        .keys
+        .into_iter()
+        .map(|mut listed| {
+            if listed.key == gone {
+                listed.right = Right::Removed {
+                    until_seq: revoke.seq,
+                    hash: revoke.hash(),
+                };
+            }
+            listed
+        })
+        .collect();
+    commit(
+        &w.relay,
+        &w.first,
+        vec![revoke],
+        Some((now.version, now.epoch, keys)),
+    );
+    w.relay.sent.lock().unwrap().clear();
+
+    let pulled = w.second.pull_log(&w.relay, FOLDER);
+
+    assert_eq!(pulled.unwrap_err(), SyncError::Removed);
+    let pushed = w.second.push(&w.relay, &[put(2, "b.md", "two")]);
+    assert_eq!(pushed.unwrap_err(), SyncError::Removed);
+    let sent = w.relay.sent.lock().unwrap();
+    assert!(sent.iter().all(|(method, _)| *method == Method::Get));
 }

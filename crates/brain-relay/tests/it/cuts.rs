@@ -481,3 +481,52 @@ fn an_unacknowledged_cut_survives_a_restart() {
     assert_eq!(owed(&all.team), before);
     assert_eq!(before.len(), 1);
 }
+
+#[test]
+fn a_recovery_key_dropped_after_a_removal_reads_nothing() {
+    let all = Team::new();
+    let entries = all.folder.entries(1, 1, 1);
+    assert_eq!(all.folder.commit(1, entries, None), 200);
+    let order = Cut {
+        key: public(3),
+        restore: false,
+        version: 9,
+    };
+    all.folder.atomically(|db| cut(db, NOW, &order)).unwrap();
+    let keys = [listed(1, Right::Admin), listed(2, Right::Write)];
+    let without = Some(write(1, 1, &keys));
+    assert_eq!(all.folder.commit(1, Vec::new(), without), 200);
+    assert_eq!(reads(&all.folder, 3), Err(403));
+}
+
+#[test]
+fn an_ended_key_listed_again_is_not_uncut() {
+    let all = Team::new();
+    all.remove();
+    all.deliver();
+    let ended = Listed {
+        not_after: Some(NOW),
+        ..listed(2, Right::Read)
+    };
+    all.team_write(2, &[ended]);
+    assert!(owed(&all.team).is_empty());
+    all.deliver();
+    assert_eq!(writes(&all.folder, 2), 403);
+}
+
+#[test]
+fn a_cut_owed_already_is_not_owed_twice() {
+    let all = Team::new();
+    let keys = [listed(1, Right::Admin), listed(2, Right::Write)];
+    assert_eq!(
+        all.folder.commit(1, Vec::new(), Some(write(1, 1, &keys))),
+        200
+    );
+    let report = Report::from_bytes(&owed(&all.folder)[0].2).unwrap();
+    all.remove();
+    let cuts = owed(&all.team).len();
+    for _ in 0..3 {
+        all.team.atomically(|db| take_report(db, &report)).unwrap();
+    }
+    assert_eq!(owed(&all.team).len(), cuts);
+}

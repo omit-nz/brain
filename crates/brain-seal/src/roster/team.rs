@@ -82,7 +82,7 @@ pub struct Team {
     /// Removed computers and replaced kits, whose ids and keys are never listed again.
     retired: Vec<Device>,
     /// Every computer that was ever an owner's, which may have made a folder.
-    ever_owners: Vec<(Id, IdentityPublic)>,
+    ever_owners: Vec<Device>,
     pending: Vec<Proposal>,
 }
 
@@ -108,7 +108,8 @@ impl Team {
         else {
             return rule("kind");
         };
-        if position.log != position.org {
+        let start = (position.seq, position.prev) == (1, [0; 32]);
+        if position.log != position.org || !start {
             return rule("position");
         }
         if op.by != first.id {
@@ -141,12 +142,13 @@ impl Team {
             kit: recovery.clone(),
             removed: Vec::new(),
             retired: Vec::new(),
-            ever_owners: vec![(first.id, first.identity.clone())],
+            ever_owners: vec![first.clone()],
             pending: Vec::new(),
         })
     }
 
-    /// Takes the next entry in log order, or says why not and changes nothing.
+    /// Takes the next entry in log order, or says why not and changes nothing. The caller checks
+    /// the hash chain and leaves no control entry out: a gap is all this can see of one.
     pub fn apply(
         &mut self,
         op: &SignedOp,
@@ -213,6 +215,13 @@ impl Team {
                 Ok(())
             }
             (Signer::Kit, _) => rule("recovery key"),
+            // Until another owner computer vouches for it, it could be anyone's.
+            (
+                Signer::Owner {
+                    confirmed: false, ..
+                },
+                _,
+            ) => rule("unconfirmed"),
             (Signer::Owner { device, person, .. }, TeamOp::Change(change))
                 if self.owners() >= 2 && self.needs_second(change, device, person) =>
             {
@@ -258,8 +267,7 @@ impl Team {
                 Ok(self.computers.len() + 1)
             }
             TeamOp::Confirm { device } => {
-                if !matches!(signer, Signer::Owner { device: by, confirmed: true, .. } if by != *device)
-                {
+                if !matches!(signer, Signer::Owner { device: by, .. } if by != *device) {
                     return rule("confirm");
                 }
                 let unconfirmed = self
@@ -324,6 +332,9 @@ impl Team {
                     return rule("unknown computer");
                 };
                 let gone = self.computers.remove(at);
+                if self.owners() == 0 {
+                    return rule("last owner");
+                }
                 self.adders.retain(|(added, _)| added != device);
                 self.removed.push(Removed {
                     person: gone.person,
@@ -366,19 +377,9 @@ impl Team {
         Ok(())
     }
 
-    /// The identity of a computer that was ever an owner's, which may have made a folder.
-    pub(super) fn owner_identity(&self, device: Id) -> Option<&IdentityPublic> {
-        let found = self.ever_owners.iter().find(|(id, _)| *id == device);
-        found.map(|(_, identity)| identity)
-    }
-
-    /// Whether the team log ever listed `device`.
-    pub(super) fn knows(&self, device: Id) -> bool {
-        let listed = self.computers.iter().map(|c| &c.device);
-        listed
-            .chain(&self.retired)
-            .chain([&self.kit])
-            .any(|d| d.id == device)
+    /// A computer that was ever an owner's, which may have made a folder.
+    pub(super) fn owner_device(&self, device: Id) -> Option<&Device> {
+        self.ever_owners.iter().find(|d| d.id == device)
     }
 
     fn computer(&self, device: Id) -> Option<&Computer> {
@@ -404,9 +405,8 @@ impl Team {
                 .people
                 .iter()
                 .any(|p| p.id == c.person && p.role == Role::Owner);
-            if owner && !self.ever_owners.iter().any(|(id, _)| *id == c.device.id) {
-                self.ever_owners
-                    .push((c.device.id, c.device.identity.clone()));
+            if owner && !self.ever_owners.iter().any(|d| d.id == c.device.id) {
+                self.ever_owners.push(c.device.clone());
             }
         }
     }

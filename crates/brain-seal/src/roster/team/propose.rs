@@ -5,6 +5,11 @@ use crate::roster::check::rule;
 use crate::roster::{Proposable, Role};
 use crate::{Id, Refused};
 
+/// The most changes one proposal holds, and the most one computer has pending. Every reader tries
+/// each pending change again after every entry, so neither is left to the writer.
+const MOST_OPS: usize = 32;
+const MOST_PENDING: usize = 8;
+
 impl Team {
     /// Holds a set of changes for a second yes, if every one could be made now.
     pub(super) fn propose(
@@ -14,7 +19,8 @@ impl Team {
         seq: u64,
         hash: [u8; 32],
     ) -> Result<usize, Refused> {
-        if ops.is_empty() {
+        let pending = self.pending.iter().filter(|p| p.by == by).count();
+        if ops.is_empty() || ops.len() > MOST_OPS || pending >= MOST_PENDING {
             return rule("proposal");
         }
         let mut trial = self.clone();
@@ -40,9 +46,7 @@ impl Team {
         let proposals = self.named(hashes)?;
         for proposal in &proposals {
             let may = match signer {
-                Signer::Owner {
-                    person, confirmed, ..
-                } => confirmed && self.may_approve(person, proposal),
+                Signer::Owner { person, .. } => self.may_approve(person, proposal),
                 Signer::Kit => !self.computers.iter().any(|c| {
                     c.confirmed
                         && self.role(c.person) == Some(Role::Owner)
@@ -82,12 +86,17 @@ impl Team {
         Ok(0)
     }
 
-    /// Drops every proposal holding a change that can no longer be made.
+    /// Drops every proposal holding a change that can no longer be made, and every one whose
+    /// proposer is no longer an owner's computer: it asks with an authority it has lost.
     pub(super) fn lapse(&mut self, seq: u64) {
         let pending = std::mem::take(&mut self.pending);
         let kept = pending
             .into_iter()
             .filter(|proposal| {
+                let proposer = self.person_of(proposal.by);
+                if proposer.and_then(|p| self.role(p)) != Some(Role::Owner) {
+                    return false;
+                }
                 let mut trial = self.clone();
                 proposal
                     .ops
@@ -128,12 +137,8 @@ impl Team {
         })
     }
 
-    /// Whose computer `device` is, or was.
+    /// Whose computer `device` is.
     fn person_of(&self, device: Id) -> Option<Id> {
-        let now = self.computer(device).map(|c| c.person);
-        now.or_else(|| {
-            let gone = self.removed.iter().find(|r| r.device == device);
-            gone.map(|r| r.person)
-        })
+        self.computer(device).map(|c| c.person)
     }
 }

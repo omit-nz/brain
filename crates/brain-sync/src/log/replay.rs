@@ -106,7 +106,7 @@ impl<'a> Replay<'a> {
         if entry.verify().is_err() {
             return Step::Skip(SkipReason::BadSignature);
         }
-        let Some(payload) = payload(entry) else {
+        let Ok(payload) = Payload::from_bytes(&entry.payload) else {
             return Step::Skip(SkipReason::DoesNotOpen);
         };
         let sealed = self
