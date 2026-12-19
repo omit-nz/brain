@@ -701,6 +701,21 @@ mod actions {
         }
     }
 
+    /// Waits for the `n`th join request to reach the relay, which the approver is asked after.
+    fn asked_to_join(relay: &Relay, n: usize) {
+        let began = Instant::now();
+        let joins = || {
+            let sent = relay.sent.lock().unwrap();
+            sent.iter()
+                .filter(|(method, path)| *method == Method::Post && path.ends_with("/join"))
+                .count()
+        };
+        while joins() < n {
+            assert!(began.elapsed() < Duration::from_secs(60), "no join request");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn two_homes_share_a_folder_end_to_end() {
         let relay = served();
@@ -744,6 +759,29 @@ mod actions {
             }
         });
 
+        // An approve cancelled at its code window ends the request: the joiner, continuing with
+        // the right code, is told rather than left to wait.
+        ok(&b.run(&["join"]));
+        ok(&a.run(&["approve"]));
+        let mut joiner = b.answering();
+        b.windows.next(&mut joiner).unwrap();
+        b.windows.answer(&invite);
+        b.windows.next(&mut joiner).unwrap();
+        b.windows.answer("Join");
+        asked_to_join(&relay.relay, 1);
+        let mut approver = a.answering();
+        a.windows.next(&mut approver).unwrap();
+        a.windows.answer("Dana");
+        a.windows.next(&mut approver).unwrap();
+        a.windows.answer("Add");
+        let finish = a.windows.next(&mut approver).unwrap();
+        b.windows.next(&mut joiner).unwrap();
+        a.windows.answer("no");
+        finished(approver);
+        b.windows.answer(&code_in(&finish));
+        finished(joiner);
+        assert!(ok(&b.run(&["status"])).contains("refused"));
+
         // Both sit at their windows at once: each types the code the other shows.
         ok(&b.run(&["join"]));
         ok(&a.run(&["approve"]));
@@ -753,19 +791,7 @@ mod actions {
         b.windows.answer(&invite);
         b.windows.next(&mut joiner).unwrap();
         b.windows.answer("Join");
-        // The approver is asked only once the request has reached the relay.
-        let began = Instant::now();
-        while !relay
-            .relay
-            .sent
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(method, path)| *method == Method::Post && path.ends_with("/join"))
-        {
-            assert!(began.elapsed() < Duration::from_secs(60), "no join request");
-            thread::sleep(Duration::from_millis(20));
-        }
+        asked_to_join(&relay.relay, 2);
         let mut approver = a.answering();
         a.windows.next(&mut approver).unwrap();
         a.windows.answer("Dana");
@@ -813,6 +839,7 @@ mod actions {
         // A folder of one note set aside sends no delete: it comes back, and stays with the other.
         ok(&b.run(&["reset", "plans"]));
         settled(&mut b, "Set aside");
+        assert_eq!(State::open(&b.db()).unwrap().resets().unwrap(), 1);
         arrives(&b, &theirs.join("first.md"), "three\n");
         fs::write(plans.join("second.md"), "more\n").unwrap();
         arrives(&b, &theirs.join("second.md"), "more\n");
