@@ -12,7 +12,7 @@ Team sync is planned to share folders of Markdown between the computers of a tea
 | one public key per computer, the same in every log that lists it, with a right and an end date | who a key belongs to |
 | how many computers each log and the organisation have, which computers share which folders and which are admins | the contents of any file |
 | when access changes, epoch numbers, entry counts and sequence numbers | plaintext hashes |
-| padded sizes and the number of key wraps in each control entry | client clocks |
+| padded sizes and the number of key wraps in each control entry | the times written inside sealed changes |
 | request times, network addresses and each computer's clock: a request carries its time, which the relay checks against its own and does not store | any key that opens anything |
 | which computer's key made each request and wrote each entry, so that computer's addresses and active times across its folders, and how often it writes to each | |
 
