@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use brain_note::Vault;
 use brain_seal::Change;
 use brain_sync::folder::{
-    Conflict, Excluded, FolderError, Here, apply, excluded, local_changes, safe_path,
+    Arrived, Changed, Conflict, Excluded, FolderError, Here, LeftOut, Why, apply, excluded,
+    local_changes, safe_path,
 };
 use brain_sync::keys::{Access, Keys, Secrets, SystemSecrets};
 use brain_sync::merge::merge;
@@ -19,8 +20,8 @@ use brain_wire::{Id, Refused};
 
 type Pulling = Result<Pulled, SyncError>;
 type Pushing = Result<Pushed, SyncError>;
-type Applying = Result<Vec<Conflict>, FolderError>;
-type Changed = Result<Vec<Local>, FolderError>;
+type Applying = Result<Arrived, FolderError>;
+type Reading = Result<Changed, FolderError>;
 
 #[test]
 fn a_log_is_pulled_and_pushed_through_a_transport() {
@@ -100,10 +101,35 @@ fn a_folder_is_read_and_written_by_its_keepers() {
     };
     fn is_value<T: Clone + std::fmt::Debug + Eq>() {}
     is_value::<Here>();
-    let _: fn(&State, &Vault, &Path, &Here) -> Changed = local_changes;
+    let _: fn(&State, &Vault, &Path, &Here) -> Reading = local_changes;
     let _: fn(&State, &Vault, &Path, Id, &Pulled, &Here) -> Applying = apply;
     let _: fn(&str) -> Result<PathBuf, Refused> = safe_path;
     let _: fn(&Vault, &Path, &Path, &[u8]) -> Option<Excluded> = excluded;
+}
+
+#[test]
+fn a_pass_says_what_it_left_out_and_why() {
+    let _ = |changed: Changed| {
+        let Changed { changes, left_out } = changed;
+        let _: (Vec<Local>, Vec<LeftOut>) = (changes, left_out);
+    };
+    let _ = |arrived: Arrived| {
+        let Arrived {
+            conflicts,
+            left_out,
+        } = arrived;
+        let _: (Vec<Conflict>, Vec<LeftOut>) = (conflicts, left_out);
+    };
+    let _ = |left_out: LeftOut| {
+        let LeftOut { path, why } = left_out;
+        let _: (PathBuf, Why) = (path, why);
+    };
+    let _ = |why: Why| match why {
+        Why::Excluded(excluded) => {
+            let _: Excluded = excluded;
+        }
+        Why::Unreadable | Why::CannotWrite => (),
+    };
 }
 
 #[test]

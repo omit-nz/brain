@@ -56,13 +56,45 @@ pub struct Here {
     pub computer: String,
 }
 
+/// Why a pass left a file alone, for status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    Excluded(Excluded),
+    /// It cannot be looked at or read.
+    Unreadable,
+    /// This system cannot write a file of that name.
+    CannotWrite,
+}
+
+/// A file a pass neither sent nor wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOut {
+    /// Relative to the folder.
+    pub path: PathBuf,
+    pub why: Why,
+}
+
+/// What `local_changes` found: what to send, and what it will not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changed {
+    pub changes: Vec<Local>,
+    pub left_out: Vec<LeftOut>,
+}
+
+/// What `apply` did beyond writing: the copies it made, and what it would not write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Arrived {
+    pub conflicts: Vec<Conflict>,
+    pub left_out: Vec<LeftOut>,
+}
+
 /// What changed in `folder` since sync last wrote it: new, edited, moved and deleted files.
 pub fn local_changes(
     state: &State,
     vault: &Vault,
     folder: &Path,
     here: &Here,
-) -> Result<Vec<Local>, FolderError> {
+) -> Result<Changed, FolderError> {
     let _ = (state, vault, folder, here);
     todo!("Task 8")
 }
@@ -72,7 +104,8 @@ pub fn local_changes(
 /// was refused, so a pull of control entries alone writes no file and still moves it. A held pull
 /// has no changes and its `cursor` is the one the log already had, so `apply` writes nothing and
 /// the cursor stays. It fails when `log::pull` did not raise the high water to `pulled.cursor`,
-/// because `State::written` refuses a cursor above it. Returns what became a conflict copy.
+/// because `State::written` refuses a cursor above it. Returns what became a conflict copy and what
+/// it left out.
 pub fn apply(
     state: &State,
     vault: &Vault,
@@ -80,7 +113,7 @@ pub fn apply(
     log: Id,
     pulled: &Pulled,
     here: &Here,
-) -> Result<Vec<Conflict>, FolderError> {
+) -> Result<Arrived, FolderError> {
     let _ = (state, vault, folder, log, pulled, here);
     todo!("Task 8")
 }
