@@ -100,6 +100,21 @@ pub fn leave(dirs: &Dirs, request: &Request) -> Result<()> {
     Ok(())
 }
 
+/// Drops each request over a day old unasked, and says so in the last result.
+pub fn drop_stale(dirs: &Dirs) -> Result<()> {
+    for (path, request) in queued(dirs)? {
+        if stale(&path) {
+            remove(&path)?;
+            let word = request.word();
+            record(
+                dirs,
+                &format!("the last {word} waited over a day and was dropped"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// The requests waiting for an answer, oldest first. One older than a day waits no more.
 pub fn waiting(dirs: &Dirs) -> Result<Vec<(PathBuf, Request)>> {
     let mut queued = queued(dirs)?;
@@ -166,16 +181,7 @@ pub fn serve(dirs: &Dirs) -> Result<()> {
     let Some(_one) = Lock::try_acquire(&dirs.data.join(REQUESTS).join(SERVING))? else {
         bail!("brain is already asking about a request: answer that window first");
     };
-    for (path, request) in queued(dirs)? {
-        if stale(&path) {
-            remove(&path)?;
-            let word = request.word();
-            record(
-                dirs,
-                &format!("the last {word} waited over a day and was dropped"),
-            )?;
-        }
-    }
+    drop_stale(dirs)?;
     let net = Net::of(dirs);
     for (path, request) in waiting(dirs)? {
         let done = answer(dirs, &net, &request);
@@ -380,16 +386,18 @@ fn create(dirs: &Dirs, net: &Net) -> Result<String> {
     net.secrets().store(TICKET_ITEM, ticket.as_bytes())?;
     net.save_keys(&keys)?;
     if let Err(error) = founding.commit(transport.as_ref(), &state) {
-        // Only a refusal says the team is not at the relay: after anything else it may stand
-        // there, and the seed is all that reaches it.
+        // Only a refusal says the team is not at the relay: after anything else, a server's
+        // own error included, it may stand there, and the seed is all that reaches it.
         if matches!(
             error,
-            SyncError::Refused(_)
+            SyncError::Refused(..500)
                 | SyncError::Conflict
                 | SyncError::TicketExpired
                 | SyncError::ClockWrong
         ) {
             net.forget_keys()?;
+        } else {
+            new.keep();
         }
         return Err(error.into());
     }
@@ -560,10 +568,10 @@ fn join(dirs: &Dirs, net: &Net) -> Result<String> {
             return Ok("not now: the request ends on its own".into());
         };
         tries += 1;
-        // The last one goes on, and `finish` says why the join ended.
-        if joining.finishes(&finish) || tries == CODE_TRIES {
+        if joining.finishes(&finish) {
             break finish;
         }
+        ensure!(tries < CODE_TRIES, "the code did not match");
     };
     // Both sides show a code at once, so this one may be typed before the owner has finished.
     let until = Instant::now() + WELCOME_WAIT;
@@ -591,8 +599,8 @@ fn approve(dirs: &Dirs, net: &Net) -> Result<String> {
     let keys = keys(net)?;
     // Asked before the relay is: even the list of requests is fetched only after the yes.
     let text = "Approve a computer asking to join the team? Approve it only if you invited it and \
-                its person is with you or on a call.\n\nType the name of the person whose \
-                computer it is, as the team knows them.";
+                its person is with you or on a call.\n\nType a name for the person whose \
+                computer it is, one nobody in the team has yet.";
     let Some(name) = typed("Approve a computer?", text)? else {
         return Ok(NOT_NOW.into());
     };
@@ -619,6 +627,7 @@ fn approve(dirs: &Dirs, net: &Net) -> Result<String> {
          them."
     );
     if !confirm("Add this computer?", &text, "Add")? {
+        approving.decline(transport.as_ref())?;
         return Ok("not now: nothing was added".into());
     }
     let asked = format!(

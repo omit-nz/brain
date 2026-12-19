@@ -184,6 +184,9 @@ impl Asking {
             return false;
         }
         let answered = self.thread.take().is_some();
+        if let Err(e) = sync_asks::drop_stale(dirs) {
+            eprintln!("{}", terminal(&format!("sync: {e:#}")));
+        }
         let waiting: Vec<PathBuf> = match sync_asks::waiting(dirs) {
             Ok(waiting) => waiting.into_iter().map(|(path, _)| path).collect(),
             Err(_) => return answered,
