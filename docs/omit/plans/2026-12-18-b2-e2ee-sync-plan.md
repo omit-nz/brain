@@ -782,7 +782,7 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
 - **P2, the library half:** new `crates/brain-sync/src/team.rs` with its `mod` line in `lib.rs`, and new `crates/brain/tests/it/sync_team.rs` over the in process relay of `sync_log.rs`. It may change the visibility of items in `log/push.rs`, nothing else there. It sends nothing before `Founding::commit`, writes the kit nowhere, and leaves the check of a folder's name and path to P3. Its first push, within its first hour, is `team.rs` with these signatures as `todo!` (`p` is the transport, state, access and keys; every error is `SyncError`):
   - `team::found(relay: &str, ticket: &str, computer: &str, person: &str) -> Result<Founding, SyncError>`
   - `Founding::kit(&self) -> &str`
-  - `Founding::commit(self, transport, state) -> Result<Keys, SyncError>`; the caller saves the keys and the ticket.
+  - `Founding::keys(&self) -> Keys` and `Founding::commit(&self, transport, state) -> Result<(), SyncError>`; the caller saves the keys and the ticket before it commits, so a lost reply does not lose the seed.
   - `team::share(p, path: &Path, name: &str, people: &[String]) -> Result<Id, SyncError>`
   - `team::offered(p) -> Result<Vec<(Id, String)>, SyncError>`: granted logs with no folder here yet, with their names.
   - `team::accept(state, log: Id, path: &Path) -> Result<(), SyncError>`
