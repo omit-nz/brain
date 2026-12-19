@@ -3,10 +3,14 @@
 use std::path::{Path, PathBuf};
 
 use brain_note::Vault;
-use brain_wire::{Id, Refused};
+use brain_wire::Id;
 
 use crate::log::{Local, Pulled};
 use crate::state::State;
+
+mod exclude;
+
+pub use exclude::{excluded, safe_path};
 
 /// Why a folder could not be read or written.
 #[derive(Debug, thiserror::Error)]
@@ -117,18 +121,5 @@ pub fn apply(
     here: &Here,
 ) -> Result<Arrived, FolderError> {
     let _ = (state, vault, folder, log, pulled, here);
-    todo!("Task 8")
-}
-
-/// A path from a teammate: relative, normal components only, ends `.md`, no control characters.
-pub fn safe_path(path: &str) -> Result<PathBuf, Refused> {
-    let _ = path;
-    todo!("Task 8")
-}
-
-/// The one rule of what is never synced, used on what is sent and on what arrives. The save
-/// folder is config, so it is passed in. It refuses whatever the vault walk skips.
-pub fn excluded(vault: &Vault, save: &Path, rel: &Path, body: &[u8]) -> Option<Excluded> {
-    let _ = (vault, save, rel, body);
     todo!("Task 8")
 }
