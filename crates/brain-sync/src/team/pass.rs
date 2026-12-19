@@ -65,12 +65,10 @@ fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
     if listed.is_none_or(|m| is_listed(m) && m.right != Held::Recover) {
         return Some(grant(kit, Held::Recover, listed));
     }
-    // An older kit goes only once the team's own is listed, so a stale team removes neither.
-    if listed.is_some_and(|m| m.right == Held::Recover) {
-        for m in members.iter().filter(|m| is_listed(m)) {
-            if m.right == Held::Recover && m.device != kit.id {
-                return Some(revoke(m.device));
-            }
+    // Only a kit the team replaced goes: one it has not heard of yet may be newer than its view.
+    for m in members.iter().filter(|m| is_listed(m)) {
+        if m.right == Held::Recover && team.retired().iter().any(|old| old.id == m.device) {
+            return Some(revoke(m.device));
         }
     }
     let people = team.people();
@@ -107,13 +105,17 @@ fn plan(team: &Team, folder: &Folder) -> Option<Plan> {
 }
 
 /// Commits each change `log` needs, one a commit, at most five times over a log that moved on.
-/// The team log and the folder's are pulled before each plan, so none is made from what was
-/// held before.
+/// The folder's control entries are pulled before the team log, so that the team a plan is made
+/// from is no older than what the folder says.
 pub(super) fn folder_pass(p: &Party<'_>, log: Id) -> Result<(), SyncError> {
     let mut conflicts = 0;
     loop {
+        let pull = || log::pull_control(p.state, p.transport, p.access, log, p.keys);
+        let held = pull()?;
         let team = read_team(p)?;
-        log::pull(p.state, p.transport, p.access, log, p.keys)?;
+        if held {
+            pull()?;
+        }
         let Some(folder) = folder_of(p.state, p.keys, Some(&team), log) else {
             return Ok(());
         };

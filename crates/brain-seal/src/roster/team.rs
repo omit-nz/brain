@@ -465,6 +465,11 @@ impl Team {
         self.removed.clone()
     }
 
+    /// Every removed computer and replaced kit.
+    pub fn retired(&self) -> &[Device] {
+        &self.retired
+    }
+
     /// The recovery kit's computer.
     pub fn kit(&self) -> &Device {
         &self.kit

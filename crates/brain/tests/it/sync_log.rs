@@ -244,7 +244,11 @@ impl Computer {
         Ok(folder)
     }
 
-    fn push(&self, relay: &Relay, changes: &[Local]) -> Result<brain_sync::Pushed, SyncError> {
+    pub(crate) fn push(
+        &self,
+        relay: &Relay,
+        changes: &[Local],
+    ) -> Result<brain_sync::Pushed, SyncError> {
         push(
             &self.state,
             relay,
@@ -256,7 +260,7 @@ impl Computer {
     }
 }
 
-fn put(file: u8, path: &str, body: &str) -> Local {
+pub(crate) fn put(file: u8, path: &str, body: &str) -> Local {
     Local {
         file: Id([file; 16]),
         base: None,
