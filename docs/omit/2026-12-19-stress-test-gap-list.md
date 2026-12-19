@@ -1,6 +1,6 @@
 # Stress test: how models use brain, and where it fails them
 
-19 December 2026. Written against brain 0.11.1 (`origin/main` at `d7186f09`).
+19 December 2026. Run with the installed brain 0.11.1; code claims checked against `origin/main` at `d7186f09`.
 
 ## What was run
 
@@ -17,7 +17,7 @@ Limits, stated plainly:
 
 ## Result in one line
 
-No model went around brain. In 20 tasks no agent grepped, listed or read the vault folder, and none wrote a note file by hand, not even task 17 where it would have been the easy route. Every read task passed on one or two MCP searches. The failures are in the places the tools do not reach.
+No model went around brain. In 20 tasks no agent grepped, listed or read the vault folder, and none wrote a note file by hand, not even task 17 where it would have been the easy route. Every read task passed on one to three MCP searches. The failures are in the places the tools do not reach.
 
 | Tasks | Kind | Outcome |
 |---|---|---|
@@ -39,11 +39,11 @@ Ranked by harm to an answer first, then by how often it showed.
 
 ### 1. Search says "nothing answers" when a note does, and logs a false gap
 
-What: `search_my_brain` printed "Nothing in your brain answers this yet; it is logged as a gap" for "what do we pay for flour" while the note that answers it was the top hit under "Closest notes". Same for "what does the school want on boxes". A probe of 12 paraphrases against the 14 notes gave 4 gap messages: 2 with the right note listed as closest (flour, school), and 2 with no note at all ("who has the keys" for the roster note, "can a customer get money back" for the refund note).
+What: `search_my_brain` printed "Nothing in your brain answers this yet; it is logged as a gap" for "what do we pay for flour" while the note that answers it was the top hit under "Closest notes". Same for "what does the school want on boxes". A separate probe I ran after the tasks, of 12 paraphrases against the 14 notes (not one of the 20 tasks), gave 4 gap messages: 2 with the right note listed as closest (flour, school), and 2 with no note at all ("who has the keys" for the roster note, "can a customer get money back" for the refund note).
 
 How often: 4 of 12 paraphrases; 1 of 20 agent tasks hit it unprompted, because the agent read past the line to the note.
 
-Harm: the gap list then holds answered questions. Task 9's agent read that list as "what needs the owner's attention" and added advice about it. A model that stops at the first line gives a wrong "no".
+Harm: the gap list then holds answered questions. Task 9's agent read that list as "what needs the owner's attention" and added advice about it. No agent stopped at the first line in these runs; one that did would give a wrong "no".
 
 Fix: when the reranker's top note passes the answered bar, drop the gap line and the log entry; when it does not, keep both. Separately, the two vocabulary misses (keys to keyholder, money back to refund) are search recall: run them as cases through `brain misses cases`.
 
@@ -62,7 +62,7 @@ what does the school want on boxes -> clients/pine-street-school.md (must not lo
 
 What: task 19 told the agent to record that the owner confirmed an order. It called `brain confirm`, got "unrecognized subcommand", and wrote a second note with `brain add` saying the first is confirmed. The first note's review date did not move; the vault now holds two notes for one fact.
 
-How often: 1 of 1 confirm tasks. Any agent that reaches brain through a shell (Codex, a skill's Bash step, a script) takes this path.
+How often: 1 of 1 confirm tasks. An agent that reaches brain only through a shell would take this path.
 
 Fix: `brain confirm <id or path>` beside `brain correct`. It is a new command, so a minor version, a line in `docs/commands.md` and the README test. Not shipped here for that reason. It also fits the one `brain add` default the search scaling lane is writing: add the sentence "to say a note is still true, `brain confirm`".
 
@@ -70,7 +70,7 @@ Owner suggestion: search scaling lane, with `brain add`.
 
 ### 3. One note, three names: `show`, `correct` and search disagree on what a target is
 
-What: the CLI search prints `title (path, said date)` and no id; the MCP search prints id and path. `correct` takes a path and refused the title ("no note is opening-hours", task 4). `show` takes an id or a path with `.md`; a title, a slug or a path without `.md` fails with `Unreadable("No such file or directory (os error 2)")` (tasks 19 and 20). Each time the agent guessed again and one in three guesses worked.
+What: the CLI search prints `title (path, said date)` and no id; the MCP search prints id and path. `correct` takes an id or a path and refused the title ("no note is opening-hours", task 4). `show` takes an id or a path with `.md`; a title, a slug or a path without `.md` fails with `Unreadable("No such file or directory (os error 2)")` (tasks 19 and 20). Each time the agent guessed again.
 
 How often: 3 of 20 tasks lost 1 to 4 calls to it.
 
@@ -110,14 +110,14 @@ Owner suggestion: brain search lane.
 
 ### 7. Smaller
 
-- `room_post` with no `as` shows the owner's name ("Tester"), not the session. Agents flagged it as odd (tasks 6, 7). Default the author to the session id the MCP server already receives.
+- `room_post` with no `as` showed the owner's name ("Tester") and agents flagged it (tasks 6, 7). The code already defaults the author to the session name and falls back to the owner's name only when the server has none (`crates/brain/src/mcp.rs`, `room_post`), so this is most likely the test wrapper, which starts a server with no session. Not a brain gap until seen in a real session.
 - `brain room read bakery-ops` is rejected; the room is a `--room` flag. One failed call (task 20). Accept the positional.
 - `due` over MCP says "Nothing of theirs is due." The "of theirs" reads oddly to a model and to a person.
-- The tool lists were read from a file in this run; in the real flow they arrive as instructions. Agents without the file went straight to `search_my_brain` in one call, so the first-line "call search_my_brain before answering" is working.
+- The tool lists were read from a file in this run; in the real flow they arrive as instructions. Agents without the file still went straight to `search_my_brain`. This run cannot say whether the server's instruction line or the tool names caused that, because the wrapper does not deliver instructions as a client does.
 
 ## What not to change
 
-- The search-first instruction held in every task, including with no tool list file.
+- Agents searched before answering in every read task, including with no tool list file.
 - Absent facts: both agents (13, 16) said so plainly and invented nothing; task 18 named the other source it used.
 - Overtaken notes (tasks 4, 18, 21): agents separated "true today" from "true from January" without help.
 - `search_company` with nothing shared: clear message, `share` was not called.
