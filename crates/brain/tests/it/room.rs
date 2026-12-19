@@ -1449,3 +1449,71 @@ fn read_shows_the_session_beside_the_author_and_unstamped_where_there_is_none() 
     assert!(out.contains("manager [0a1b2c3d]  signed"), "{out}");
     assert!(out.contains("[unstamped]"), "{out}");
 }
+
+/// `brain --now T room post <args>` with `input` on stdin.
+fn post_stdin(h: &Home, args: &[&str], input: impl Into<Vec<u8>>) -> std::process::Output {
+    let mut all = vec!["--now", T, "room", "post"];
+    all.extend_from_slice(args);
+    h.brain().args(&all).write_stdin(input).output().unwrap()
+}
+
+#[test]
+fn room_post_stdin_reads_the_text() {
+    let h = home();
+    let out = post_stdin(
+        &h,
+        &["--stdin", "--as", "bo"],
+        "Release go\nship it tonight\n",
+    );
+    assert!(out.status.success(), "{out:?}");
+    let rel = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(rel.trim(), "rooms/squads/20261126T080000Z-release-go.md");
+    assert!(read(&h, rel.trim()).contains("ship it tonight"));
+}
+
+#[test]
+fn room_post_text_dash_is_posted_as_given() {
+    let h = home();
+    let rel = room(&h, T, &["post", "-", "--as", "bo"]);
+    let note = read(&h, rel.trim());
+    assert!(note.ends_with("---\n-\n"), "{note}");
+}
+
+#[test]
+fn room_post_stdin_with_text_is_refused() {
+    let h = home();
+    let out = post_stdin(&h, &["x", "--stdin"], "y");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(files(&h.vault.path().join("rooms")).is_empty());
+}
+
+#[test]
+fn room_post_without_text_or_stdin_is_refused() {
+    let h = home();
+    let out = post_stdin(&h, &["--as", "bo"], "");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(files(&h.vault.path().join("rooms")).is_empty());
+}
+
+#[test]
+fn room_post_stdin_empty_posts_nothing() {
+    let h = home();
+    for input in ["", "  \n"] {
+        let out = post_stdin(&h, &["--stdin"], input);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("empty"),
+            "{out:?}"
+        );
+    }
+    assert!(files(&h.vault.path().join("rooms")).is_empty());
+}
+
+#[test]
+fn room_post_stdin_over_the_note_cap_posts_nothing() {
+    let h = home();
+    let big = vec![b'a'; brain_note::MAX_NOTE_BYTES as usize + 1];
+    let out = post_stdin(&h, &["--stdin"], big);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(files(&h.vault.path().join("rooms")).is_empty());
+}
