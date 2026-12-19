@@ -122,7 +122,7 @@ fn an_older_head_or_a_changed_entry_at_a_seen_sequence_is_forked_and_writes_noth
 }
 
 #[test]
-fn a_chain_with_a_gap_or_a_break_or_another_log_is_forked() {
+fn a_reply_that_is_no_log_is_refused_and_forked_only_where_it_touches_what_was_seen() {
     let good = chain(3, 1);
     let mut other_log = good.clone();
     other_log[1].log = ORG;
@@ -134,11 +134,34 @@ fn a_chain_with_a_gap_or_a_break_or_another_log_is_forked() {
     ];
     for (name, entries) in cases {
         let dir = tempfile::tempdir().unwrap();
+        let state = open(dir.path());
         let transport = answering(vec![page(&entries, false)]);
+        let pulled = pull(&state, &transport, &access(), LOG, &keys());
+        assert_eq!(pulled.unwrap_err(), SyncError::Refused(400), "{name}");
 
-        let pulled = pull(&open(dir.path()), &transport, &access(), LOG, &keys());
-
+        state.restart(LOG).unwrap();
+        state.raise_high_water(LOG, head_of(&good[..2])).unwrap();
+        state.set_cursor(LOG, 0).unwrap();
+        let transport = answering(vec![page(&entries, false)]);
+        let pulled = pull(&state, &transport, &access(), LOG, &keys());
         assert_eq!(pulled.unwrap_err(), SyncError::Forked, "{name}");
+    }
+}
+
+#[test]
+fn a_relay_whose_pages_never_move_on_is_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = chain(2, 1);
+    let cases = [
+        vec![page(&good, true), page(&good, true)],
+        vec![page(&[], true)],
+    ];
+    for replies in cases {
+        let transport = answering(replies);
+        let state = open(dir.path());
+        state.restart(LOG).unwrap();
+        let pulled = pull(&state, &transport, &access(), LOG, &keys());
+        assert_eq!(pulled.unwrap_err(), SyncError::Refused(400));
     }
 }
 
@@ -203,6 +226,23 @@ fn the_same_refusal_five_times_stops() {
 
     assert_eq!(state.stopped(LOG).unwrap(), Some(5));
     assert_eq!(paths(&transport).len(), 5, "a stopped log sends nothing");
+}
+
+#[test]
+fn a_refusal_that_passes_never_stops_the_log() {
+    for status in [404, 429] {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(dir.path());
+        let transport = answering((0..6).map(|_| refusal(status, Code::Unlisted)).collect());
+
+        for _ in 0..6 {
+            let pulled = pull(&state, &transport, &access(), LOG, &keys());
+            assert_eq!(pulled.unwrap_err(), SyncError::Refused(status));
+        }
+
+        assert_eq!(state.stopped(LOG).unwrap(), None, "{status}");
+        assert_eq!(paths(&transport).len(), 6);
+    }
 }
 
 #[test]

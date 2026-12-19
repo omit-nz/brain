@@ -11,7 +11,7 @@ pub(super) fn pull(state: &State, relay: &Relay<'_>, keys: &Keys) -> Result<Pull
     let cursor = state.cursor(log).map_err(store)?;
     // The entry at the high water is read again, so a head gone back or changed is seen.
     let after = high.map_or(0, |high| cursor.min(high.seq.saturating_sub(1)));
-    let new = read::entries(relay, after)?;
-    read::chain(&new, keys.org, log, after, high)?;
+    read::entries(relay, after, high)?;
+    let _ = keys;
     todo!("Task 7: the entries judged against the roster")
 }
