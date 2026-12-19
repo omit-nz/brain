@@ -208,6 +208,13 @@ fn no_merge_loses_a_line_either_side_added() {
         };
         merged += 1;
         let lines: Vec<&str> = out.lines().collect();
+        for kept in base
+            .iter()
+            .filter(|l| first.contains(l) && second.contains(l))
+        {
+            let count = lines.iter().filter(|l| **l == kept).count();
+            assert_eq!(count, 1, "seed {seed}: kept {kept:?} in {out:?}");
+        }
         for added in first.iter().chain(&second).filter(|l| !base.contains(l)) {
             let count = lines.iter().filter(|l| **l == added).count();
             assert_eq!(count, 1, "seed {seed}: {added:?} in {out:?}");
@@ -462,4 +469,12 @@ fn a_merged_note_that_was_edited_here_stays_edited() {
     assert_eq!(p.read("a.md"), "a mine\n\nb theirs\n");
     let row = p.state.file(LOG, FILE).unwrap().unwrap();
     assert_eq!(row.origin, Origin::Edited);
+}
+
+#[test]
+fn a_rename_over_an_unfinished_merge_keeps_the_merged_text() {
+    let p = died_merging(BOTH);
+    p.arrive(vec![put(2, FILE, "A.md", "- a\n- theirs\n")]);
+    assert_eq!(p.read("A.md"), "- a\n- theirs\n");
+    assert!(p.files().iter().any(|f| p.read(f) == BOTH));
 }
