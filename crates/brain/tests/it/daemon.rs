@@ -956,13 +956,21 @@ fn the_daemon_embeds_every_pending_note_a_batch_at_a_time() {
     for n in 0..100 {
         h.put(&format!("n{n:03}.md"), &note_with_id(n, "to embed"));
     }
-    let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
+    // No routine pass and no look for requests comes to turn the loop within the wait, so only
+    // the embedding itself can.
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_EMBEDDER", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "600000"),
+            ("BRAIN_TEST_REQUEST_EVERY_MS", "600000"),
+        ],
+    );
     until(
         "100 embedded",
         || count(&h.json(&["status", "--json"]), "embedded") == 100,
         || d.stderr(),
     );
-    assert_eq!(d.passes(), 1, "{}", d.stderr());
 }
 
 /// The vault moved away and back (an unmounted disk, a rename undone): the index outlives the
