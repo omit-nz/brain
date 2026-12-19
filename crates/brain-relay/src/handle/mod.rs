@@ -1,6 +1,7 @@
 //! A request, checked and answered, against the storage of one log.
 
 pub mod access;
+mod commit;
 pub mod cut;
 pub mod entries;
 pub mod removed;
@@ -72,8 +73,8 @@ pub fn handle(
     req: &Request,
     creator_is_team_admin: bool,
 ) -> Result<Then> {
-    let _ = creator_is_team_admin;
     match route.what {
+        What::PostEntries => entries::post_entries(db, now_ms, route, req, creator_is_team_admin),
         What::GetAccess => access::get_access(db, now_ms, route, req),
         // Nothing is taken on these yet.
         _ => Ok(match access::signed(db, now_ms, req)? {
