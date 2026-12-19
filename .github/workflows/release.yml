@@ -137,6 +137,7 @@ jobs:
           NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
           NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
           NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          MACOS_PROVISION_PROFILE: ${{ secrets.MACOS_PROVISION_PROFILE }}
         run: |
           set -euo pipefail
           version=${GITHUB_REF_NAME#v}
@@ -415,6 +416,10 @@ jobs:
           done
           codesign --verify --strict "-R=identifier \"nz.omit.brain\" and $developer_id" "signed/brain-$version/brain"
           codesign --verify --strict "-R=$developer_id" "signed/brain-$version/lib/libonnxruntime.dylib"
+          bundle="signed/brain-$version/Brain.app"
+          codesign --verify --strict --deep "-R=identifier \"nz.omit.brain\" and $developer_id" "$bundle"
+          codesign --verify --strict "-R=$developer_id" "$bundle/Contents/Frameworks/libonnxruntime.dylib"
+          xcrun stapler validate "$bundle"
           for f in *.tar.gz *.mcpb brain.pkg; do
             gh attestation verify "$f" -R "$GITHUB_REPOSITORY" --bundle "brain-$version.sigstore.json" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
