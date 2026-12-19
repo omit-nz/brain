@@ -14,6 +14,8 @@ count-syncs = []
 # team sync, so that build links none of the three stores.
 secret = [
     "dep:keyring-core",
+    "dep:libc",
+    "dep:sha2",
     "dep:apple-native-keyring-store",
     "dep:windows-native-keyring-store",
     "dep:zbus-secret-service-keyring-store",
@@ -28,9 +30,11 @@ zeroize = "1"
 # Not the `keyring` crate: its default feature uses the old macOS file keychain, which has no
 # access policy. One store crate a system, each behind `secret`.
 keyring-core = { version = "1.1", optional = true }
+sha2 = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1.0.3", features = ["protected"], optional = true }
+libc = { version = "0.2", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"], optional = true }
@@ -43,6 +47,7 @@ windows-native-keyring-store = { version = "1.1", default-features = false, opti
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_System_IO", "Win32_System_Pipes"] }
 
 [dev-dependencies]
+sha2.workspace = true
 brain-platform = { path = ".", features = ["secret"] }
 
 [[test]]

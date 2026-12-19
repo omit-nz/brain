@@ -1,0 +1,62 @@
+//! The live check of the secret store on a Mac: signed as `Brain.app`'s main executable, it
+//! stores, reads and forgets a made-up secret under a data folder no install has.
+//!
+//! `keychain_probe` does a whole round. `keychain_probe keep` leaves the item, `read` reads it
+//! (from the next build too), `read <seconds>` waits first, for a locked screen, and `forget`
+//! takes it away.
+
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use brain_platform::dirs::Dirs;
+use brain_platform::secret;
+
+const NAME: &str = "probe";
+const SECRET: &[u8] = b"a made-up secret for the probe";
+
+fn main() -> ExitCode {
+    let dirs = Dirs::from_home(Path::new("/brain-keychain-probe"));
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let done = match args[..] {
+        [] => round(&dirs),
+        ["keep"] => secret::store(&dirs, NAME, SECRET).map(|()| println!("kept")),
+        ["read"] => read(&dirs),
+        ["read", seconds] => match seconds.parse() {
+            Ok(seconds) => {
+                std::thread::sleep(Duration::from_secs(seconds));
+                read(&dirs)
+            }
+            Err(e) => Err(std::io::Error::other(e)),
+        },
+        ["forget"] => secret::forget(&dirs, NAME).map(|()| println!("forgotten")),
+        _ => Err(std::io::Error::other("keep, read [seconds] or forget")),
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            println!("failed: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn read(dirs: &Dirs) -> std::io::Result<()> {
+    match secret::load(dirs, NAME)? {
+        Some(held) if held.as_slice() == SECRET => println!("read: the secret"),
+        Some(_) => println!("read: something else"),
+        None => println!("read: nothing"),
+    }
+    Ok(())
+}
+
+fn round(dirs: &Dirs) -> std::io::Result<()> {
+    secret::forget(dirs, NAME)?;
+    read(dirs)?;
+    secret::store(dirs, NAME, b"an older one")?;
+    secret::store(dirs, NAME, SECRET)?;
+    read(dirs)?;
+    secret::forget(dirs, NAME)?;
+    read(dirs)
+}
