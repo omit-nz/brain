@@ -1,4 +1,5 @@
-//! Writing a log: catch its epoch up, seal each file, upload the blobs, then commit the changes.
+//! Writing a log: catch its epoch up, seal each file, upload the blobs, then commit the changes and
+//! record what each accepted commit made.
 
 use brain_seal::{
     Act, Canonical, Change, Changes, Clear, EpochKey, FileCtx, FolderOp, IdentityKey, MOST_CHANGES,
@@ -11,17 +12,21 @@ use brain_wire::{
 use sha2::{Digest, Sha256};
 
 use super::relay::{Relay, now_ms};
-use super::replay::{Replay, Roster, position};
-use super::{Local, Pushed, SyncError, store};
+use super::replay::{Replay, Roster, Step, position};
+use super::{Local, Pushed, SyncError, read, store};
 use crate::keys::Keys;
-use crate::state::State;
+use crate::state::{Intent, Origin, State};
 
 /// How many uploads of blobs run side by side.
 const PARALLEL: usize = 8;
 
+/// The furthest past the log's epoch the relay's is followed: the relay is not trusted, and an
+/// epoch near the last one would leave a log with no key to move to.
+const MOST_EPOCHS_AHEAD: u32 = 64;
+
 /// One change with its file already sealed.
-struct Ready {
-    file: Id,
+struct Ready<'a> {
+    local: &'a Local,
     change: Change,
     blob: Option<[u8; 32]>,
 }
@@ -56,6 +61,11 @@ pub(super) fn push(
     } else {
         super::pull::team(state, keys)?
     };
+    // A team computer that has not read the team log cannot judge a folder yet.
+    let first = held.first().map(|entry| entry.hash());
+    if log != keys.org && team.is_none() && first != Some(keys.genesis) {
+        return Err(SyncError::Conflict);
+    }
     let anchor = match &team {
         Some(team) => brain_seal::Anchor::Team(team),
         None => brain_seal::Anchor::Pinned(keys.genesis),
@@ -70,6 +80,10 @@ pub(super) fn push(
         Some(Roster::Folder(folder)) => keys.device_in_folder(folder),
         None => return Err(SyncError::Conflict),
     };
+    if !replay.lists(keys) {
+        return Err(SyncError::Removed);
+    }
+    nothing_unread(state, relay, head)?;
     let mut writer = Writer {
         state,
         relay,
@@ -78,18 +92,34 @@ pub(super) fn push(
         device: device.ok_or(SyncError::Removed)?,
         head,
     };
+    let mut pushed = nothing();
     if replay.is_admin(keys) {
-        writer.catch_up(&mut replay)?;
+        pushed.seqs.extend(writer.catch_up(&mut replay)?);
     }
     if changes.is_empty() {
-        return Ok(nothing());
+        return Ok(pushed);
     }
     let epoch = replay.epoch().ok_or(SyncError::Conflict)?;
     let key = replay.key(epoch).ok_or(SyncError::Conflict)?;
-    let mut pushed = nothing();
     let ready = writer.upload(key, epoch, changes, &mut pushed.left_out)?;
     writer.commit(key, epoch, &ready, &mut pushed)?;
     Ok(pushed)
+}
+
+/// The changes are made on the head, so nothing another computer wrote may be unapplied before
+/// it: `Conflict` sends the caller to pull and apply first. This computer's own entries past the
+/// cursor are what it has just pushed.
+fn nothing_unread(state: &State, relay: &Relay<'_>, head: Head) -> Result<(), SyncError> {
+    let cursor = state.cursor(relay.log).map_err(store)?;
+    if cursor >= head.seq {
+        return Ok(());
+    }
+    let (unread, _) = read::entries(relay, cursor, Some(head))?;
+    let own = relay.access.key.verifying_key().to_bytes();
+    if unread.iter().any(|entry| entry.author != own) {
+        return Err(SyncError::Conflict);
+    }
+    Ok(())
 }
 
 /// A push that has made no entry and left nothing out.
@@ -179,7 +209,9 @@ impl Writer<'_> {
         entry
     }
 
-    fn send(&mut self, entries: Vec<Entry>) -> Result<(), SyncError> {
+    /// Commits `entries`. A control entry among them is kept before the high water passes it, so
+    /// a death between the two never leaves a head whose key change is not held.
+    fn send(&mut self, entries: Vec<Entry>, control: Option<&Entry>) -> Result<(), SyncError> {
         let last = entries.last().map(|e| Head {
             seq: e.seq,
             hash: e.hash(),
@@ -189,6 +221,11 @@ impl Writer<'_> {
             access: None,
         };
         self.relay.tell("entries", &commit)?;
+        if let Some(entry) = control
+            && !self.state.put_control(entry).map_err(store)?
+        {
+            return Err(SyncError::Forked);
+        }
         if let Some(head) = last {
             self.state
                 .raise_high_water(self.relay.log, head)
@@ -198,12 +235,16 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// Writes one `NewEpoch` at the relay's epoch where it is past the log's, however far.
-    fn catch_up(&mut self, replay: &mut Replay<'_>) -> Result<(), SyncError> {
+    /// Writes one `NewEpoch` at the relay's epoch where it is past the log's, and returns its
+    /// sequence.
+    fn catch_up(&mut self, replay: &mut Replay<'_>) -> Result<Option<u64>, SyncError> {
         let listed: AccessState = self.relay.get("access")?;
         let Some(ours) = replay.epoch().filter(|ours| listed.epoch > *ours) else {
-            return Ok(());
+            return Ok(None);
         };
+        if listed.epoch - ours > MOST_EPOCHS_AHEAD {
+            return Err(SyncError::Refused(400));
+        }
         let old = replay.key(ours).ok_or(SyncError::Conflict)?;
         let new = EpochKey::random();
         let (org, log, epoch) = (self.keys.org, self.relay.log, listed.epoch);
@@ -229,25 +270,26 @@ impl Writer<'_> {
                 clear,
             }
         });
-        self.send(vec![entry.clone()])?;
+        // Judged as every reader will judge it, before it is in the log for good.
         replay.began(epoch, new);
-        replay.step(&entry);
-        if !self.state.put_control(&entry).map_err(store)? {
-            return Err(SyncError::Forked);
+        if !matches!(replay.step(&entry), Step::Control) {
+            return Err(SyncError::Conflict);
         }
-        Ok(())
+        let seq = entry.seq;
+        self.send(vec![entry.clone()], Some(&entry))?;
+        Ok(Some(seq))
     }
 
     /// Seals each body and uploads the blobs, as many to a request as it holds and `PARALLEL`
     /// requests side by side. The changes keep their order. A blob the relay finds too large on
     /// its own leaves its file out.
-    fn upload(
+    fn upload<'c>(
         &self,
         key: &EpochKey,
         epoch: u32,
-        changes: &[Local],
+        changes: &'c [Local],
         left_out: &mut Vec<Id>,
-    ) -> Result<Vec<Ready>, SyncError> {
+    ) -> Result<Vec<Ready<'c>>, SyncError> {
         let mut ready: Vec<Ready> = Vec::new();
         let mut wave: Vec<Batch> = Vec::new();
         let mut batch: Batch = Vec::new();
@@ -279,7 +321,7 @@ impl Writer<'_> {
                 batch.push((ready.len(), sealed));
             }
             ready.push(Ready {
-                file: local.file,
+                local,
                 change: Change {
                     actor: local.actor,
                     act,
@@ -290,7 +332,7 @@ impl Writer<'_> {
         wave.extend((!batch.is_empty()).then_some(batch));
         refused.extend(side_by_side(self.relay, wave)?);
         refused.sort_unstable();
-        left_out.extend(refused.iter().map(|at| ready[*at].file));
+        left_out.extend(refused.iter().map(|at| ready[*at].local.file));
         let mut at = 0;
         ready.retain(|_| {
             at += 1;
@@ -299,7 +341,7 @@ impl Writer<'_> {
         Ok(ready)
     }
 
-    fn changes_entry(&self, key: &EpochKey, epoch: u32, chunk: &[Ready]) -> Entry {
+    fn changes_entry(&self, key: &EpochKey, epoch: u32, chunk: &[Ready<'_>]) -> Entry {
         let blobs = chunk.iter().filter_map(|r| r.blob).collect();
         self.entry(epoch, blobs, |entry| {
             let changes = Changes {
@@ -324,9 +366,12 @@ impl Writer<'_> {
         &mut self,
         key: &EpochKey,
         epoch: u32,
-        ready: &[Ready],
+        ready: &[Ready<'_>],
         pushed: &mut Pushed,
     ) -> Result<(), SyncError> {
+        if ready.is_empty() {
+            return Ok(());
+        }
         let start = self.head;
         let mut entries: Vec<Entry> = Vec::new();
         let mut size = 0;
@@ -338,7 +383,8 @@ impl Writer<'_> {
             if !entries.is_empty() && size + bytes + 64 > MOST_BLOB_BYTES {
                 break;
             }
-            if bytes > MOST_ENTRY_BYTES && chunk.len() > 1 {
+            // A single change too large goes alone, for the relay to refuse.
+            if bytes > MOST_ENTRY_BYTES && (!entries.is_empty() || chunk.len() > 1) {
                 break;
             }
             self.head = Head {
@@ -355,12 +401,15 @@ impl Writer<'_> {
         let sent = if entries.is_empty() {
             Err(SyncError::Refused(413))
         } else {
-            self.send(entries)
+            self.send(entries, None)
         };
         match sent {
-            Ok(()) => pushed.seqs.extend(seqs),
+            Ok(()) => {
+                self.record(&ready[..taken], &seqs)?;
+                pushed.seqs.extend(seqs);
+            }
             Err(SyncError::Refused(413)) if ready.len() == 1 => {
-                pushed.left_out.push(ready[0].file);
+                pushed.left_out.push(ready[0].local.file);
                 return Ok(());
             }
             Err(SyncError::Refused(413)) => {
@@ -374,5 +423,47 @@ impl Writer<'_> {
             self.commit(key, epoch, &ready[taken..], pushed)?;
         }
         Ok(())
+    }
+
+    /// What a commit the relay accepted made of each file, so the next pass sends none of it
+    /// again. `replaces_hash` is the body's own, so a death between the two calls still settles on
+    /// the next pull.
+    fn record(&self, taken: &[Ready<'_>], seqs: &[u64]) -> Result<(), SyncError> {
+        let log = self.relay.log;
+        let mut rows = Vec::new();
+        for (chunk, &version) in taken.chunks(MOST_CHANGES).zip(seqs) {
+            for Ready { local, change, .. } in chunk {
+                let held = self.state.file(log, local.file).map_err(store)?;
+                let origin = held.as_ref().map_or(Origin::Local, |row| row.origin);
+                let body = match change.act {
+                    Act::Put { .. } | Act::Canary { .. } => local.body.clone(),
+                    Act::Move { .. } => held.as_ref().and_then(|row| row.body.clone()),
+                    Act::Delete { .. } => {
+                        self.state.forget_file(log, local.file).map_err(store)?;
+                        continue;
+                    }
+                };
+                // A move of a file whose merge base was cleared keeps the hash of its row.
+                let hash = match &body {
+                    Some(body) => Sha256::digest(body).into(),
+                    None => match held {
+                        Some(row) => row.body_hash,
+                        None => continue,
+                    },
+                };
+                rows.push(Intent {
+                    file: local.file,
+                    path: local.path.clone(),
+                    version,
+                    body_hash: hash,
+                    replaces_hash: Some(hash),
+                    body,
+                    origin,
+                });
+            }
+        }
+        let files: Vec<Id> = rows.iter().map(|row| row.file).collect();
+        self.state.intend(log, &rows).map_err(store)?;
+        self.state.written(log, &files, None).map_err(store)
     }
 }
