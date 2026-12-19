@@ -1,8 +1,12 @@
 //! The entries of a log and the blobs they name.
 
-use brain_wire::Request;
+use std::collections::HashSet;
 
-use super::Then;
+use brain_wire::{
+    Blobs, Entry, MOST_BLOB_BYTES, MOST_BLOBS, Page, Refused, Request, Right, Want, Wire,
+};
+
+use super::{Blob, Then, access, blob_key, commit, store};
 use crate::route::Route;
 use crate::sql::{Result, Sql};
 
@@ -15,25 +19,115 @@ pub fn post_entries(
     req: &Request,
     creator_is_team_admin: bool,
 ) -> Result<Then> {
-    let _ = (db, now_ms, route, req, creator_is_team_admin);
-    todo!("Task 5")
+    commit::take(db, now_ms, route, req, creator_is_team_admin)
 }
 
-/// `GET /entries?after={seq}`, a page of entries.
+/// `GET /entries?after={seq}`, a page of entries. A removed key's ends at its last.
 pub fn get_entries(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Result<Then> {
-    let _ = (db, now_ms, route, req);
-    todo!("Task 5")
+    let _ = route;
+    let (signed, right) = match access::admit(db, now_ms, req)? {
+        Ok(admitted) => admitted,
+        Err(refused) => return Ok(access::refuse(refused)),
+    };
+    let until = match right {
+        Right::Read | Right::Write | Right::Admin => i64::MAX as u64,
+        Right::Removed { until_seq, .. } => until_seq,
+        Right::Recover => return Ok(access::refuse(Refused::Unlisted)),
+    };
+    let after = req.path.rsplit_once("?after=").map(|(_, after)| after);
+    let Some(after) = after.and_then(|after| after.parse::<u64>().ok()) else {
+        return Ok(access::refuse(Refused::Malformed));
+    };
+    signed.remember(db, now_ms)?;
+    Ok(access::reply(200, &page(db, after, until)?))
+}
+
+/// The entries past `after`, as many as `MOST_BLOB_BYTES` holds and never none. Their sizes are
+/// read first, so a page never holds more in memory than it sends.
+fn page(db: &dyn Sql, after: u64, until: u64) -> Result<Page> {
+    let range = [store::int(after), store::int(until)];
+    let sizes = db.exec(
+        "SELECT seq, length(bytes) FROM entries WHERE seq > ? AND seq <= ? ORDER BY seq \
+         LIMIT 1001",
+        &range,
+    )?;
+    let (mut taken, mut bytes, mut last) = (0, 0, after);
+    for row in sizes.iter().take(1000) {
+        bytes += store::as_u64(&row[1])?;
+        if taken > 0 && bytes > MOST_BLOB_BYTES as u64 {
+            break;
+        }
+        taken += 1;
+        last = store::as_u64(&row[0])?;
+    }
+    let rows = db.exec(
+        "SELECT bytes FROM entries WHERE seq > ? AND seq <= ? ORDER BY seq",
+        &[store::int(after), store::int(last)],
+    )?;
+    let entries = rows
+        .iter()
+        .map(|row| store::read::<Entry>(&row[0]))
+        .collect::<Result<_>>()?;
+    Ok(Page {
+        entries,
+        more: sizes.len() > taken,
+    })
 }
 
 /// `POST /b`: at most `MOST_BLOBS` blobs and `MOST_BLOB_BYTES` bytes, Write.
 pub fn post_blobs(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Result<Then> {
-    let _ = (db, now_ms, route, req);
-    todo!("Task 5")
+    let (signed, right) = match access::admit(db, now_ms, req)? {
+        Ok(admitted) => admitted,
+        Err(refused) => return Ok(access::refuse(refused)),
+    };
+    if !matches!(right, Right::Write | Right::Admin) {
+        return Ok(access::refuse(Refused::Unlisted));
+    }
+    // Bounded before it is decoded, which copies every blob.
+    if req.body.len() > MOST_BLOB_BYTES + 4 + 4 * MOST_BLOBS {
+        return Ok(access::refuse(Refused::TooLarge));
+    }
+    let blobs = match Blobs::from_bytes(&req.body) {
+        Ok(Blobs { blobs }) => blobs,
+        Err(refused) => return Ok(access::refuse(refused)),
+    };
+    let bytes: usize = blobs.iter().map(Vec::len).sum();
+    if blobs.len() > MOST_BLOBS || bytes > MOST_BLOB_BYTES {
+        return Ok(access::refuse(Refused::TooLarge));
+    }
+    signed.remember(db, now_ms)?;
+    let blobs = blobs.into_iter().map(|bytes| Blob::new(route.org, bytes));
+    Ok(Then::PutBlobs(blobs.collect()))
 }
 
 /// `POST /b/get`: at most `MOST_BLOBS` blobs and `MOST_BLOB_BYTES` bytes, Read, through a log that
-/// holds them.
+/// holds them. The keys are of those held, each once, in the order asked; the shell stops at the
+/// byte limit and names as omitted every hash of the `Want` it does not send.
 pub fn get_blobs(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Result<Then> {
-    let _ = (db, now_ms, route, req);
-    todo!("Task 5")
+    let (signed, right) = match access::admit(db, now_ms, req)? {
+        Ok(admitted) => admitted,
+        Err(refused) => return Ok(access::refuse(refused)),
+    };
+    if !matches!(right, Right::Read | Right::Write | Right::Admin) {
+        return Ok(access::refuse(Refused::Unlisted));
+    }
+    if req.body.len() > 4 + 32 * MOST_BLOBS {
+        return Ok(access::refuse(Refused::TooLarge));
+    }
+    let mut hashes = match Want::from_bytes(&req.body) {
+        Ok(want) => want.hashes,
+        Err(refused) => return Ok(access::refuse(refused)),
+    };
+    signed.remember(db, now_ms)?;
+    // Each is read from R2 once.
+    let mut asked = HashSet::new();
+    hashes.retain(|hash| asked.insert(*hash));
+    let mut keys = Vec::new();
+    for hash in hashes {
+        let sql = "SELECT 1 FROM blobs WHERE id = ?";
+        if store::first(db, sql, &[store::blob(&hash)])?.is_some() {
+            keys.push(blob_key(route.org, &hash));
+        }
+    }
+    Ok(Then::GetBlobs(keys))
 }

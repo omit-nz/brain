@@ -1,0 +1,483 @@
+//! A team removal reaching every log, and what a socket is told.
+
+use brain_relay::{Sql, What, acked, cut, pending, prove, take_report, visible};
+use brain_wire::{Cut, Head, Id, Listed, Method, Page, Prove, Report, Right, Want, Wire};
+
+use crate::support::{FOLDER, Log, NOW, ORG, body, key, listed, public, status, write};
+
+/// The team object and one folder log. Key 1 owns both, 2 is a member of both and 3 is the kit.
+struct Team {
+    team: Log,
+    folder: Log,
+}
+
+impl Team {
+    fn new() -> Team {
+        let team = Log::new(ORG);
+        team.make(1, &[listed(2, Right::Read), listed(3, Right::Recover)]);
+        let folder = Log::new(FOLDER);
+        folder.make(1, &[listed(2, Right::Write), listed(3, Right::Recover)]);
+        let all = Team { team, folder };
+        all.deliver();
+        all
+    }
+
+    /// What the shells do: every owed report and cut, taken and acknowledged.
+    fn deliver(&self) {
+        for from in [&self.folder, &self.team] {
+            for (id, dest, body) in owed(from) {
+                if dest == ORG {
+                    let report = Report::from_bytes(&body).unwrap();
+                    self.team.atomically(|db| take_report(db, &report)).unwrap();
+                } else {
+                    assert_eq!(dest, FOLDER);
+                    let order = Cut::from_bytes(&body).unwrap();
+                    self.folder.atomically(|db| cut(db, NOW, &order)).unwrap();
+                }
+                from.atomically(|db| acked(db, id)).unwrap();
+            }
+        }
+    }
+
+    /// A new list on the team log, by key 1, with one entry.
+    fn team_write(&self, version: u64, others: &[Listed]) {
+        let mut keys = vec![listed(1, Right::Admin), listed(3, Right::Recover)];
+        keys.extend_from_slice(others);
+        let entries = self.team.entries(1, 1, 1);
+        let access = Some(write(version, 1, &keys));
+        assert_eq!(self.team.commit(1, entries, access), 200);
+    }
+
+    /// Removes key 2 from the team, at the entry that says so.
+    fn remove(&self) {
+        self.team_write(1, &[listed(2, self.team.removed(2))]);
+    }
+
+    fn sees(&self, n: u8) -> Vec<(Id, u64)> {
+        let heads = self
+            .team
+            .atomically(|db| visible(db, self.team.now, public(n)))
+            .unwrap();
+        heads.iter().map(|(log, head)| (*log, head.seq)).collect()
+    }
+}
+
+fn owed(log: &Log) -> Vec<(u64, Id, Vec<u8>)> {
+    log.atomically(|db: &dyn Sql| pending(db)).unwrap()
+}
+
+/// Key `n` writing to the folder.
+fn writes(folder: &Log, n: u8) -> u16 {
+    folder.commit(n, folder.entries(n, 1, 1), None)
+}
+
+#[test]
+fn a_socket_is_told_only_of_logs_its_proven_keys_may_read() {
+    let all = Team::new();
+    assert_eq!(all.sees(2), [(ORG, 1), (FOLDER, 1)]);
+    assert_eq!(all.sees(9), []);
+    let challenge = [4; 32];
+    let proof = Prove::sign(&key(2), challenge);
+    assert_eq!(prove(challenge, &proof), Some(public(2)));
+    assert_eq!(prove([5; 32], &proof), None);
+    let forged = Prove {
+        key: public(1),
+        ..proof
+    };
+    assert_eq!(prove(challenge, &forged), None);
+}
+
+#[test]
+fn a_recover_key_is_told_the_logs_that_list_it() {
+    assert_eq!(Team::new().sees(3), [(ORG, 1), (FOLDER, 1)]);
+}
+
+#[test]
+fn an_access_write_that_drops_a_key_stops_its_pushes() {
+    let all = Team::new();
+    let keys = [listed(1, Right::Admin)];
+    assert_eq!(
+        all.folder.commit(1, Vec::new(), Some(write(1, 1, &keys))),
+        200
+    );
+    all.deliver();
+    assert_eq!(all.sees(2), [(ORG, 1)]);
+}
+
+#[test]
+fn an_expired_key_is_pushed_nothing() {
+    let mut all = Team::new();
+    let ending = Listed {
+        not_after: Some(NOW + 10),
+        ..listed(4, Right::Read)
+    };
+    let keys = [listed(1, Right::Admin), ending];
+    assert_eq!(
+        all.folder.commit(1, Vec::new(), Some(write(1, 1, &keys))),
+        200
+    );
+    all.deliver();
+    assert_eq!(all.sees(4), [(FOLDER, 1)]);
+    all.team.now = NOW + 10;
+    assert_eq!(all.sees(4), []);
+}
+
+#[test]
+fn a_key_removed_from_a_folder_is_told_its_head_up_to_its_last_entry() {
+    let all = Team::new();
+    let keys = [listed(1, Right::Admin), listed(2, all.folder.removed(1))];
+    let entries = all.folder.entries(1, 1, 1);
+    assert_eq!(all.folder.commit(1, entries, Some(write(1, 1, &keys))), 200);
+    all.deliver();
+    assert_eq!(all.sees(2), [(ORG, 1), (FOLDER, 1)]);
+    assert_eq!(writes(&all.folder, 1), 200);
+    all.deliver();
+    assert_eq!(all.sees(2), [(ORG, 1), (FOLDER, 1)]);
+}
+
+#[test]
+fn one_team_removal_cuts_every_log_that_lists_the_key() {
+    let all = Team::new();
+    all.remove();
+    all.deliver();
+    assert_eq!(writes(&all.folder, 2), 403);
+    assert_eq!(writes(&all.team, 2), 403);
+    assert_eq!(writes(&all.folder, 1), 200);
+}
+
+#[test]
+fn a_removed_computer_learns_of_its_removal_on_an_open_socket() {
+    let all = Team::new();
+    all.remove();
+    all.deliver();
+    let hash = |log: &Log| {
+        let head = log.atomically(|db| visible(db, NOW, public(2))).unwrap();
+        assert_eq!(head.len(), 1);
+        head[0]
+    };
+    let at_removal = hash(&all.team);
+    assert_eq!(at_removal, (ORG, all.team.head.get()));
+    // Nothing later is told, on the open socket or at the next proof.
+    assert_eq!(writes(&all.team, 1), 200);
+    assert_eq!(hash(&all.team), at_removal);
+}
+
+#[test]
+fn a_cut_that_fails_is_retried_until_acknowledged() {
+    let all = Team::new();
+    all.remove();
+    let first = owed(&all.team);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].1, FOLDER);
+    // Neither sent nor acknowledged: it is still owed, from storage.
+    assert_eq!(owed(&all.team), first);
+    all.team.atomically(|db| acked(db, first[0].0)).unwrap();
+    assert!(owed(&all.team).is_empty());
+}
+
+#[test]
+fn a_stale_access_write_does_not_bring_a_cut_key_back() {
+    let all = Team::new();
+    all.remove();
+    all.deliver();
+    let stale = [listed(1, Right::Admin), listed(2, Right::Admin)];
+    assert_eq!(
+        all.folder.commit(1, Vec::new(), Some(write(1, 1, &stale))),
+        200
+    );
+    assert_eq!(writes(&all.folder, 2), 403);
+    let without = [listed(1, Right::Admin)];
+    assert_eq!(
+        all.folder
+            .commit(1, Vec::new(), Some(write(2, 1, &without))),
+        200
+    );
+    assert_eq!(writes(&all.folder, 2), 403);
+    assert!(
+        !all.folder
+            .atomically(|db| brain_relay::is_admin(db, NOW, &public(2)))
+            .unwrap()
+    );
+}
+
+#[test]
+fn a_log_reported_after_the_removal_is_cut_too() {
+    let all = Team::new();
+    let keys = [listed(1, Right::Admin)];
+    assert_eq!(
+        all.folder.commit(1, Vec::new(), Some(write(1, 1, &keys))),
+        200
+    );
+    all.deliver();
+    all.remove();
+    all.deliver();
+    let again = [listed(1, Right::Admin), listed(2, Right::Write)];
+    assert_eq!(
+        all.folder.commit(1, Vec::new(), Some(write(2, 1, &again))),
+        200
+    );
+    all.deliver();
+    all.deliver();
+    assert_eq!(writes(&all.folder, 2), 403);
+    assert!(owed(&all.team).is_empty());
+}
+
+#[test]
+fn a_key_listed_again_on_the_team_log_is_uncut() {
+    let all = Team::new();
+    all.remove();
+    all.deliver();
+    all.team_write(2, &[listed(2, Right::Read)]);
+    all.deliver();
+    all.deliver();
+    // Told at once, with no write to the folder first.
+    assert_eq!(all.sees(2), [(ORG, 3), (FOLDER, 1)]);
+    assert_eq!(writes(&all.folder, 2), 200);
+}
+
+#[test]
+fn a_late_cut_does_not_undo_a_restore() {
+    let all = Team::new();
+    all.remove();
+    let late = owed(&all.team);
+    all.team_write(2, &[listed(2, Right::Read)]);
+    all.deliver();
+    let order = Cut::from_bytes(&late[0].2).unwrap();
+    all.folder.atomically(|db| cut(db, NOW, &order)).unwrap();
+    assert_eq!(writes(&all.folder, 2), 200);
+}
+
+#[test]
+fn a_recover_key_is_never_cut() {
+    let all = Team::new();
+    let keys = [listed(1, Right::Admin), listed(3, all.team.removed(2))];
+    let entries = all.team.entries(1, 1, 1);
+    assert_eq!(all.team.commit(1, entries, Some(write(1, 1, &keys))), 200);
+    // Nor by any later commit, with a list or without.
+    assert_eq!(writes(&all.team, 1), 200);
+    assert_eq!(
+        all.team.commit(1, Vec::new(), Some(write(2, 1, &keys))),
+        200
+    );
+    assert!(owed(&all.team).is_empty());
+    assert_eq!(all.team.count("cut"), 0);
+    // A cut that reaches a log listing it as the recovery key changes nothing there.
+    let order = Cut {
+        key: public(3),
+        restore: false,
+        version: 9,
+    };
+    all.folder.atomically(|db| cut(db, NOW, &order)).unwrap();
+    assert_eq!(all.folder.count("removed"), 0);
+    let socket = all.folder.call(
+        3,
+        What::GetEntries,
+        Method::Get,
+        "/entries?after=0",
+        Vec::new(),
+    );
+    assert_eq!(status(&socket), 403);
+}
+
+#[test]
+fn a_removed_owner_makes_no_log() {
+    let all = Team::new();
+    all.team_write(1, &[listed(2, Right::Admin)]);
+    let is_admin = |n| {
+        all.team
+            .atomically(|db| brain_relay::is_admin(db, NOW, &public(n)))
+            .unwrap()
+    };
+    assert!(is_admin(2));
+    all.team_write(2, &[listed(2, all.team.removed(3))]);
+    assert!(!is_admin(2));
+    // So the shell's question before a folder's first commit answers no.
+    let mut folder = Log::new(Id([8; 16]));
+    folder.team_admin = is_admin(2);
+    let mine = Some(write(0, 1, &[listed(2, Right::Admin)]));
+    assert_eq!(folder.commit(2, folder.entries(2, 1, 1), mine), 403);
+}
+
+#[test]
+fn a_late_older_report_never_lowers_a_head_or_restores_a_reader() {
+    let all = Team::new();
+    let keys = [listed(1, Right::Admin), listed(2, Right::Write)];
+    let entries = all.folder.entries(1, 1, 1);
+    assert_eq!(all.folder.commit(1, entries, None), 200);
+    let old = owed(&all.folder);
+    assert_eq!(
+        all.folder
+            .commit(1, Vec::new(), Some(write(1, 1, &keys[..1]))),
+        200
+    );
+    all.deliver();
+    let report = Report::from_bytes(&old[0].2).unwrap();
+    all.team.atomically(|db| take_report(db, &report)).unwrap();
+    assert_eq!(all.sees(2), [(ORG, 1)]);
+    assert_eq!(all.sees(1), [(ORG, 1), (FOLDER, 2)]);
+    let behind = Report {
+        access_version: 9,
+        head: Head::default(),
+        ..report
+    };
+    all.team.atomically(|db| take_report(db, &behind)).unwrap();
+    assert_eq!(all.sees(1), [(ORG, 1), (FOLDER, 2)]);
+}
+
+/// Key `n` reading the folder: the last entry it is sent, or the refusal.
+fn reads(folder: &Log, n: u8) -> Result<u64, u16> {
+    let then = folder.call(
+        n,
+        What::GetEntries,
+        Method::Get,
+        "/entries?after=0",
+        Vec::new(),
+    );
+    match status(&then) {
+        200 => Ok(Page::from_bytes(&body(then))
+            .unwrap()
+            .entries
+            .last()
+            .map_or(0, |e| e.seq)),
+        refused => Err(refused),
+    }
+}
+
+#[test]
+fn a_member_is_told_nothing_of_a_folder_it_was_not_granted() {
+    let all = Team::new();
+    all.team_write(1, &[listed(2, Right::Read), listed(4, Right::Read)]);
+    all.deliver();
+    assert_eq!(all.sees(4), [(ORG, 2)]);
+}
+
+#[test]
+fn a_late_cut_gives_nothing_to_a_key_the_folder_dropped() {
+    let all = Team::new();
+    let keys = [listed(1, Right::Admin)];
+    assert_eq!(
+        all.folder.commit(1, Vec::new(), Some(write(1, 1, &keys))),
+        200
+    );
+    // The team has not heard of the drop, so the folder is still owed a cut.
+    all.remove();
+    assert_eq!(writes(&all.folder, 1), 200);
+    all.deliver();
+    assert_eq!(reads(&all.folder, 2), Err(403));
+    assert_eq!(all.folder.count("removed"), 0);
+}
+
+#[test]
+fn a_cut_never_raises_what_a_folder_removal_left() {
+    let all = Team::new();
+    let gone = [listed(1, Right::Admin), listed(2, all.folder.removed(1))];
+    assert_eq!(
+        all.folder.commit(1, Vec::new(), Some(write(1, 1, &gone))),
+        200
+    );
+    assert_eq!(writes(&all.folder, 1), 200);
+    all.remove();
+    all.deliver();
+    let stale = [listed(1, Right::Admin), listed(2, Right::Write)];
+    assert_eq!(
+        all.folder.commit(1, Vec::new(), Some(write(2, 1, &stale))),
+        200
+    );
+    assert_eq!(reads(&all.folder, 2), Ok(1));
+}
+
+#[test]
+fn an_uncut_reaches_a_log_that_dropped_the_key_from_its_report() {
+    let all = Team::new();
+    let keys = [listed(1, Right::Admin)];
+    assert_eq!(
+        all.folder.commit(1, Vec::new(), Some(write(1, 1, &keys))),
+        200
+    );
+    all.remove();
+    // The drop reaches the team before the cut reaches the folder.
+    let report = Report::from_bytes(&owed(&all.folder)[0].2).unwrap();
+    all.team.atomically(|db| take_report(db, &report)).unwrap();
+    all.deliver();
+    all.team_write(2, &[listed(2, Right::Read)]);
+    all.deliver();
+    let again = [listed(1, Right::Admin), listed(2, Right::Write)];
+    assert_eq!(
+        all.folder.commit(1, Vec::new(), Some(write(2, 1, &again))),
+        200
+    );
+    assert_eq!(writes(&all.folder, 2), 200);
+}
+
+#[test]
+fn a_cut_key_is_told_nothing_of_a_folder() {
+    let mut all = Team::new();
+    let ending = Listed {
+        not_after: Some(NOW + 10),
+        ..listed(2, all.team.removed(2))
+    };
+    all.team_write(1, &[ending]);
+    // Before the folder has taken its cut, and after its listing has ended.
+    assert_eq!(all.sees(2), [(ORG, 2)]);
+    all.team.now = NOW + 10;
+    assert_eq!(all.sees(2), []);
+}
+
+#[test]
+fn a_removed_computer_that_missed_the_push_is_told_on_reconnect() {
+    let all = Team::new();
+    all.remove();
+    all.deliver();
+    assert_eq!(writes(&all.team, 1), 200);
+    // A stale write that leaves it out altogether does not hide its removal.
+    all.team_write(2, &[]);
+    assert_eq!(all.sees(2), [(ORG, 2)]);
+}
+
+#[test]
+fn a_cut_log_stops_a_removed_key_at_its_head_and_so_does_every_other() {
+    let all = Team::new();
+    let second = Log::new(Id([7; 16]));
+    second.make(1, &[listed(2, Right::Read)]);
+    for (id, _, body) in owed(&second) {
+        let report = Report::from_bytes(&body).unwrap();
+        all.team.atomically(|db| take_report(db, &report)).unwrap();
+        second.atomically(|db| acked(db, id)).unwrap();
+    }
+    all.remove();
+    assert_eq!(owed(&all.team).len(), 2);
+    let order = Cut::from_bytes(&owed(&all.team)[0].2).unwrap();
+    for folder in [&all.folder, &second] {
+        folder.atomically(|db| cut(db, NOW, &order)).unwrap();
+        assert_eq!(writes(folder, 1), 200);
+        assert_eq!(reads(folder, 2), Ok(1));
+        let want = Want { hashes: Vec::new() }.to_bytes();
+        let then = folder.call(2, What::GetBlobs, Method::Post, "/b/get", want);
+        assert_eq!(status(&then), 403);
+    }
+}
+
+#[test]
+fn a_folder_owes_one_report_however_often_it_is_written() {
+    let all = Team::new();
+    for _ in 0..3 {
+        assert_eq!(writes(&all.folder, 1), 200);
+    }
+    assert_eq!(owed(&all.folder).len(), 1);
+}
+
+#[test]
+fn an_unacknowledged_cut_survives_a_restart() {
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("relay-restart.db");
+    let _ = std::fs::remove_file(&path);
+    let mut all = Team::new();
+    all.remove();
+    let before = owed(&all.team);
+    all.team
+        .conn
+        .backup("main", &path, None::<fn(rusqlite::backup::Progress)>)
+        .expect("the storage is copied to disk");
+    all.team.conn = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(owed(&all.team), before);
+    assert_eq!(before.len(), 1);
+}
