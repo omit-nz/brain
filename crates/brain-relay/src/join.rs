@@ -10,12 +10,12 @@ use crate::handle::Then;
 use crate::handle::access::{refuse as refusal, reply, right_of, signed};
 use crate::handle::store::{self, as_array, as_u64, blob, int, read};
 use crate::route::What;
-use crate::sql::{Result, Sql, Value};
+use crate::sql::{Result, Sql, StoreError, Value};
 
 /// The most requests open at once on a team log.
 pub const MOST_OPEN: usize = 5;
 
-/// The most one join message may be.
+/// The most the body of one join step may be, the four bytes of a sealed part's length included.
 pub const MESSAGE_CAP: usize = 16384;
 
 /// How long an approver may hold a request open while a second owner is asked.
@@ -57,9 +57,18 @@ pub(crate) fn serve(db: &dyn Sql, now_ms: u64, what: What, req: &Request) -> Res
     if req.body.len() > MESSAGE_CAP {
         return Ok(refusal(Refused::TooLarge));
     }
+    if matches!(what, What::GetJoinList | What::GetJoin(_)) && !req.body.is_empty() {
+        return Ok(refusal(Refused::Malformed));
+    }
+    // A joiner makes a new seed for every join, so a key the log lists never opens one.
+    if what == What::PostJoin && store::listed(db, &signed.key)?.is_some() {
+        return Ok(refusal(Refused::Unlisted));
+    }
     let then = step(db, now_ms, signed.key, what, &req.body)?;
     if matches!(&then, Then::Reply(reply) if reply.status == 200) {
         signed.remember(db, now_ms)?;
+        let old = int(now_ms.saturating_sub(KEPT_MS));
+        db.exec("DELETE FROM joins WHERE expires_ms <= ?", &[old])?;
     }
     Ok(then)
 }
@@ -138,6 +147,19 @@ fn live(found: Option<JoinState>, now_ms: u64) -> std::result::Result<JoinState,
     Ok(state)
 }
 
+/// The live request `n`, refused to an Admin other than the one that challenged it.
+fn challenged_by(
+    found: Option<JoinState>,
+    now_ms: u64,
+    signer: [u8; 32],
+) -> std::result::Result<JoinState, Refused> {
+    let state = live(found, now_ms)?;
+    match &state.challenged {
+        Some(challenged) if challenged.by != signer => Err(Refused::Unlisted),
+        _ => Ok(state),
+    }
+}
+
 /// The live request `n` for the key that opened it. Another's and one never made read alike.
 fn own(
     db: &dyn Sql,
@@ -170,8 +192,6 @@ pub fn open(db: &dyn Sql, now_ms: u64, signer: [u8; 32], request: &JoinRequest) 
     if request.reply.len() != REPLY_LEN {
         return Ok(refusal(Refused::Malformed));
     }
-    let old = int(now_ms.saturating_sub(KEPT_MS));
-    db.exec("DELETE FROM joins WHERE expires_ms <= ?", &[old])?;
     let sql = "SELECT count(*) FROM joins WHERE refused = 0 AND done IS NULL AND expires_ms > ?";
     let open = store::first(db, sql, &[int(now_ms)])?;
     let open = open.map_or(Ok(0), |row| as_u64(&row[0]))?;
@@ -187,17 +207,18 @@ pub fn open(db: &dyn Sql, now_ms: u64, signer: [u8; 32], request: &JoinRequest) 
     let sql = "INSERT INTO joins(key, request, opened_ms, expires_ms, refused) \
                VALUES(?, ?, ?, ?, 0) RETURNING n";
     let row = db.exec(sql, &args)?;
-    let n = row.first().map_or(Ok(0), |row| as_u64(&row[0]))?;
+    let none = || StoreError("a join was not given a number".into());
+    let n = as_u64(&row.first().ok_or_else(none)?[0])?;
     Ok(reply(200, &JoinOpened { n }))
 }
 
-/// `GET /join/{n}`, only to the key that opened request `n`. A refused request is told as one, so
-/// the joiner can say so; one that ran out is gone.
+/// `GET /join/{n}`, only to the key that opened request `n`. A refused request is told as one for
+/// as long as it is held, so the joiner can say so; one that ran out is gone.
 pub fn state(db: &dyn Sql, now_ms: u64, signer: [u8; 32], n: u64) -> Result<Then> {
     let found = find(db, n)?.filter(|state| state.key == signer);
     Ok(match found {
         None => refusal(Refused::Unlisted),
-        Some(state) if now_ms >= state.expires_ms => refusal(Refused::Gone),
+        Some(state) if !state.refused && now_ms >= state.expires_ms => refusal(Refused::Gone),
         Some(state) => reply(200, &state),
     })
 }
@@ -262,7 +283,8 @@ pub fn reveal(
     keep(db, "reveal", n, &|| reveal.to_bytes())
 }
 
-/// An Admin's welcome.
+/// The welcome, from the Admin that challenged: the reveal is sealed to its reply key, so no
+/// other can make one the joiner takes. It leaves the joiner time to type the finish code.
 pub fn welcome(
     db: &dyn Sql,
     now_ms: u64,
@@ -270,14 +292,18 @@ pub fn welcome(
     n: u64,
     welcome: &JoinWelcome,
 ) -> Result<Then> {
-    let _ = signer;
-    let state = match live(find(db, n)?, now_ms) {
+    let state = match challenged_by(find(db, n)?, now_ms, signer) {
         Ok(state) => state,
         Err(refused) => return Ok(refusal(refused)),
     };
     if state.reveal.is_none() || state.welcome.is_some() {
         return Ok(refusal(Refused::Conflict));
     }
+    expire_at(
+        db,
+        n,
+        state.expires_ms.max(now_ms.saturating_add(ANSWERED_MS)),
+    )?;
     keep(db, "welcome", n, &|| welcome.to_bytes())
 }
 
@@ -293,7 +319,8 @@ pub fn done(db: &dyn Sql, now_ms: u64, signer: [u8; 32], n: u64, done: &JoinDone
     keep(db, "done", n, &|| done.to_bytes())
 }
 
-/// An Admin ending a request.
+/// An Admin ending a request. One whose joiner has said `done` is finished: refusing it would
+/// hide the `done` from the approver.
 pub fn refuse(
     db: &dyn Sql,
     now_ms: u64,
@@ -301,24 +328,29 @@ pub fn refuse(
     n: u64,
     refuse: JoinRefuse,
 ) -> Result<Then> {
-    let _ = (now_ms, signer, refuse);
-    if find(db, n)?.is_none() {
-        return Ok(refusal(Refused::NotFound));
+    let _ = (signer, refuse);
+    let state = match live(find(db, n)?, now_ms) {
+        Ok(state) => state,
+        Err(refused) => return Ok(refusal(refused)),
+    };
+    if state.done.is_some() {
+        return Ok(refusal(Refused::Conflict));
     }
     db.exec("UPDATE joins SET refused = 1 WHERE n = ?", &[int(n)])?;
     Ok(taken())
 }
 
-/// `POST /join/{n}/hold`, Admin: keeps a challenged request open for `HOLD_MS`.
+/// `POST /join/{n}/hold`, from the Admin that challenged, once the joiner has revealed: keeps the
+/// request open until `HOLD_MS` after the challenge, however often it is asked.
 pub fn hold(db: &dyn Sql, now_ms: u64, signer: [u8; 32], n: u64, hold: JoinHold) -> Result<Then> {
-    let _ = (signer, hold);
-    let state = match live(find(db, n)?, now_ms) {
+    let _ = hold;
+    let state = match challenged_by(find(db, n)?, now_ms, signer) {
         Ok(state) => state,
         Err(refused) => return Ok(refusal(refused)),
     };
-    if state.challenged.is_none() {
+    let (Some(challenged), Some(_), None) = (state.challenged, state.reveal, state.welcome) else {
         return Ok(refusal(Refused::Conflict));
-    }
-    expire_at(db, n, now_ms.saturating_add(HOLD_MS))?;
+    };
+    expire_at(db, n, challenged.at_ms.saturating_add(HOLD_MS))?;
     Ok(taken())
 }

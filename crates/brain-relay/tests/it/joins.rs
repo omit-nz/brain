@@ -13,11 +13,16 @@ const ADMIN: u8 = 1;
 const MEMBER: u8 = 2;
 const JOINER: u8 = 7;
 const STRANGER: u8 = 8;
+const OTHER_ADMIN: u8 = 3;
 const MINUTE: u64 = 60_000;
 
 fn team() -> Log {
     let log = Log::new(ORG);
-    log.seed(&[listed(ADMIN, Right::Admin), listed(MEMBER, Right::Write)]);
+    log.seed(&[
+        listed(ADMIN, Right::Admin),
+        listed(MEMBER, Right::Write),
+        listed(OTHER_ADMIN, Right::Admin),
+    ]);
     log
 }
 
@@ -266,7 +271,10 @@ fn a_held_request_stays_open_for_a_day() {
         poll(&log, JOINER, n).unwrap().expires_ms,
         log.now + 60 * MINUTE
     );
+    assert_eq!(hold(&log, ADMIN, n), 200);
     assert_eq!(welcome(&log, ADMIN, n), 200);
+    // Only the wait for a second owner is held: a welcomed request is past it.
+    assert_eq!(hold(&log, ADMIN, n), 409);
 }
 
 #[test]
@@ -352,4 +360,152 @@ fn a_join_request_sent_twice_is_taken_once() {
     assert_eq!(status(&log.serve(What::PostJoin, &req).unwrap()), 200);
     assert_eq!(status(&log.serve(What::PostJoin, &req).unwrap()), 401);
     assert_eq!(log.count("joins"), 1);
+}
+
+/// A request that the joiner has revealed to, ready for a welcome or a hold.
+fn revealed(log: &Log) -> u64 {
+    let n = open(log, JOINER);
+    assert_eq!(challenge(log, ADMIN, n), 200);
+    assert_eq!(reveal(log, JOINER, n), 200);
+    n
+}
+
+#[test]
+fn only_the_admin_that_challenged_welcomes_or_holds() {
+    let log = team();
+    let n = revealed(&log);
+    assert_eq!(welcome(&log, OTHER_ADMIN, n), 403);
+    assert_eq!(hold(&log, OTHER_ADMIN, n), 403);
+    assert_eq!(welcome(&log, ADMIN, n), 200);
+    // Any Admin may still end a request.
+    assert_eq!(refuse(&log, OTHER_ADMIN, n), 200);
+}
+
+#[test]
+fn a_late_welcome_leaves_the_joiner_time_to_say_done() {
+    let mut log = team();
+    let n = revealed(&log);
+    log.now += 9 * MINUTE;
+    assert_eq!(welcome(&log, ADMIN, n), 200);
+    log.now += 9 * MINUTE;
+    assert_eq!(done(&log, JOINER, n), 200);
+
+    let n = revealed(&log);
+    assert_eq!(hold(&log, ADMIN, n), 200);
+    log.now += 24 * 60 * MINUTE - 1;
+    assert_eq!(welcome(&log, ADMIN, n), 200);
+    log.now += 9 * MINUTE;
+    assert_eq!(done(&log, JOINER, n), 200);
+}
+
+#[test]
+fn holding_again_does_not_keep_a_request_for_ever() {
+    let mut log = team();
+    let n = open(&log, JOINER);
+    challenge(&log, ADMIN, n);
+    assert_eq!(hold(&log, ADMIN, n), 409, "nothing is revealed yet");
+    reveal(&log, JOINER, n);
+    let ends = log.now + 24 * 60 * MINUTE;
+    assert_eq!(hold(&log, ADMIN, n), 200);
+    log.now += 23 * 60 * MINUTE;
+    assert_eq!(hold(&log, ADMIN, n), 200);
+    assert_eq!(poll(&log, JOINER, n).unwrap().expires_ms, ends);
+}
+
+#[test]
+fn a_finished_or_ended_request_cannot_be_refused() {
+    let mut log = team();
+    let n = revealed(&log);
+    welcome(&log, ADMIN, n);
+    done(&log, JOINER, n);
+    assert_eq!(refuse(&log, ADMIN, n), 409);
+    assert_eq!(list(&log).len(), 1);
+
+    let n = open(&log, STRANGER);
+    log.now += 30 * MINUTE;
+    assert_eq!(refuse(&log, ADMIN, n), 410);
+}
+
+#[test]
+fn a_refused_request_reads_as_refused_after_its_time_and_is_not_listed() {
+    let mut log = team();
+    let n = open(&log, JOINER);
+    refuse(&log, ADMIN, n);
+    open(&log, STRANGER);
+    log.now += 31 * MINUTE;
+    assert!(poll(&log, JOINER, n).unwrap().refused);
+    assert!(list(&log).is_empty(), "nor is one that ran out");
+}
+
+#[test]
+fn a_listed_key_opens_no_join_and_a_read_takes_no_body() {
+    let log = team();
+    for key in [ADMIN, MEMBER] {
+        assert_eq!(post(&log, key, What::PostJoin, "/join", request()), 403);
+    }
+    let then = log.call(ADMIN, What::GetJoinList, Method::Get, "/join", vec![1]);
+    assert_eq!(status(&then), 400);
+    let n = open(&log, JOINER);
+    let then = log.call(
+        JOINER,
+        What::GetJoin(n),
+        Method::Get,
+        &format!("/join/{n}"),
+        vec![1],
+    );
+    assert_eq!(status(&then), 400);
+}
+
+#[test]
+fn an_unsigned_or_old_join_step_is_refused() {
+    let mut log = team();
+    let n = open(&log, JOINER);
+    for (what, method, tail) in [
+        (What::PostJoin, Method::Post, "/join".to_owned()),
+        (What::GetJoin(n), Method::Get, format!("/join/{n}")),
+        (
+            What::PostReveal(n),
+            Method::Post,
+            format!("/join/{n}/reveal"),
+        ),
+        (What::PostDone(n), Method::Post, format!("/join/{n}/done")),
+    ] {
+        let mut unsigned = log.request(JOINER, method, &tail, request());
+        unsigned.headers.clear();
+        assert_eq!(status(&log.serve(what, &unsigned).unwrap()), 401, "{tail}");
+        let old = log.request(JOINER, method, &tail, request());
+        log.now += 2 * MINUTE;
+        assert_eq!(status(&log.serve(what, &old).unwrap()), 401, "{tail}");
+    }
+}
+
+#[test]
+fn an_admin_whose_time_has_ended_moves_no_join() {
+    let log = Log::new(ORG);
+    let mut ended = listed(ADMIN, Right::Admin);
+    ended.not_after = Some(log.now);
+    log.seed(&[ended, listed(OTHER_ADMIN, Right::Admin)]);
+    let n = open(&log, JOINER);
+    assert_eq!(challenge(&log, ADMIN, n), 403);
+    assert_eq!(refuse(&log, ADMIN, n), 403);
+}
+
+#[test]
+fn a_step_sent_twice_is_taken_once() {
+    let log = team();
+    let n = open(&log, JOINER);
+    let body = JoinChallenge {
+        sealed: vec![6; 40],
+    }
+    .to_bytes();
+    let tail = format!("/join/{n}/challenge");
+    let req = log.request(ADMIN, Method::Post, &tail, body);
+    assert_eq!(
+        status(&log.serve(What::PostChallenge(n), &req).unwrap()),
+        200
+    );
+    assert_eq!(
+        status(&log.serve(What::PostChallenge(n), &req).unwrap()),
+        401
+    );
 }
