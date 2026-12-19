@@ -73,6 +73,8 @@ fn a_folder() -> Folder {
     });
     let at = Position {
         epoch: 1,
+        seq: 1,
+        prev: [0; 32],
         ..position()
     };
     let clear = Clear {

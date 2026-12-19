@@ -9,6 +9,10 @@ use crate::{Clear, Id, IdentityPublic, Position, Refused, SignedChanges, SignedO
 /// relay takes no entry over 524288 bytes. The rest are granted one an entry.
 const MOST_CREATED: usize = 100;
 
+/// The most computers a folder lists at once. A `NewEpoch` wraps to each in one entry, 1173 bytes
+/// a wrap, so past this the folder could no longer rotate and a `Revoke` would shut no one out.
+const MOST_LISTED: usize = 400;
+
 /// What a folder log's first entry is judged against.
 pub enum Anchor<'a> {
     /// The team log, whose owners' computers may make a folder. A signer it does not list yet
@@ -40,21 +44,29 @@ fn is_listed(member: &Member) -> bool {
 }
 
 /// The signer of a `Create`: the identity the team log knows, or behind a pin the one it lists.
+/// The log must list that computer as an admin, with the keys the team has for it.
 fn creator<'a>(
     by: Id,
     listed: Option<&'a Member>,
     hash: [u8; 32],
     anchor: &'a Anchor,
-) -> Result<&'a IdentityPublic, Refused> {
+) -> Result<(&'a IdentityPublic, bool), Refused> {
+    let admin = listed.filter(|m| m.right == Held::Admin);
     match anchor {
-        Anchor::Team(team) => match team.owner_identity(by) {
-            Some(identity) => Ok(identity),
-            None if team.knows(by) => rule("not an owner"),
+        // A computer the reader does not see as an owner's may have been made one since, so it
+        // holds the log rather than being refused: no reader skips what another takes.
+        Anchor::Team(team) => match team.owner_device(by) {
+            Some(known) => {
+                let same = admin.is_some_and(|m| {
+                    (&m.identity, &m.wrap, m.access) == (&known.identity, &known.wrap, known.access)
+                });
+                Ok((&known.identity, same))
+            }
             None => Err(Refused::NotYet),
         },
         Anchor::Pinned(pin) if *pin != hash => rule("pinned"),
         Anchor::Pinned(_) => match listed {
-            Some(member) => Ok(&member.identity),
+            Some(member) => Ok((&member.identity, admin.is_some())),
             None => rule("creator"),
         },
     }
@@ -73,13 +85,14 @@ impl Folder {
             return rule("kind");
         };
         let another_team = matches!(anchor, Anchor::Team(team) if team.org() != position.org);
-        if position.log == position.org || another_team {
+        let start = (position.seq, position.prev) == (1, [0; 32]);
+        if position.log == position.org || another_team || !start {
             return rule("position");
         }
         let listed = members.iter().find(|m| m.device == op.by);
-        let identity = creator(op.by, listed, hash, anchor)?;
+        let (identity, as_known) = creator(op.by, listed, hash, anchor)?;
         op.verify(identity, position, clear)?;
-        if !listed.is_some_and(|m| m.right == Held::Admin && m.identity == *identity) {
+        if !as_known {
             return rule("creator");
         }
         check::epoch(1, None, position, clear)?;
@@ -143,6 +156,13 @@ impl Folder {
         if self.has_kit() && !next.has_kit() {
             return rule("recovery key");
         }
+        if !next
+            .members
+            .iter()
+            .any(|m| matches!(m.right, Held::Admin | Held::Recover))
+        {
+            return rule("last admin");
+        }
         next.last = Last {
             seq: position.seq,
             hash,
@@ -186,6 +206,10 @@ impl Folder {
             .filter(|(i, _)| Some(*i) != at);
         if others.into_iter().any(|(_, other)| shares(other, member)) {
             return rule("listed");
+        }
+        let new = !at.is_some_and(|at| is_listed(&self.members[at]));
+        if new && self.members.iter().filter(|m| is_listed(m)).count() >= MOST_LISTED {
+            return rule("full");
         }
         let Some(at) = at else {
             self.members.push(member.clone());

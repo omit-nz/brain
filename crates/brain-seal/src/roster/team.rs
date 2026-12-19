@@ -82,7 +82,7 @@ pub struct Team {
     /// Removed computers and replaced kits, whose ids and keys are never listed again.
     retired: Vec<Device>,
     /// Every computer that was ever an owner's, which may have made a folder.
-    ever_owners: Vec<(Id, IdentityPublic)>,
+    ever_owners: Vec<Device>,
     pending: Vec<Proposal>,
 }
 
@@ -142,7 +142,7 @@ impl Team {
             kit: recovery.clone(),
             removed: Vec::new(),
             retired: Vec::new(),
-            ever_owners: vec![(first.id, first.identity.clone())],
+            ever_owners: vec![first.clone()],
             pending: Vec::new(),
         })
     }
@@ -377,19 +377,9 @@ impl Team {
         Ok(())
     }
 
-    /// The identity of a computer that was ever an owner's, which may have made a folder.
-    pub(super) fn owner_identity(&self, device: Id) -> Option<&IdentityPublic> {
-        let found = self.ever_owners.iter().find(|(id, _)| *id == device);
-        found.map(|(_, identity)| identity)
-    }
-
-    /// Whether the team log ever listed `device`.
-    pub(super) fn knows(&self, device: Id) -> bool {
-        let listed = self.computers.iter().map(|c| &c.device);
-        listed
-            .chain(&self.retired)
-            .chain([&self.kit])
-            .any(|d| d.id == device)
+    /// A computer that was ever an owner's, which may have made a folder.
+    pub(super) fn owner_device(&self, device: Id) -> Option<&Device> {
+        self.ever_owners.iter().find(|d| d.id == device)
     }
 
     fn computer(&self, device: Id) -> Option<&Computer> {
@@ -415,9 +405,8 @@ impl Team {
                 .people
                 .iter()
                 .any(|p| p.id == c.person && p.role == Role::Owner);
-            if owner && !self.ever_owners.iter().any(|(id, _)| *id == c.device.id) {
-                self.ever_owners
-                    .push((c.device.id, c.device.identity.clone()));
+            if owner && !self.ever_owners.iter().any(|d| d.id == c.device.id) {
+                self.ever_owners.push(c.device.clone());
             }
         }
     }
