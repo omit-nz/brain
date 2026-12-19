@@ -238,13 +238,21 @@ fn words(ask: &Ask<'_>) -> Vec<u8> {
         Ask::Copy { value, .. } => Some(value),
         _ => None,
     };
-    [title, text, label]
-        .into_iter()
-        .chain(value)
-        .map(|word| word.replace(SEPARATOR, " "))
-        .collect::<Vec<_>>()
-        .join(SEPARATOR)
-        .into_bytes()
+    let words = [title, text, label].into_iter().chain(value);
+    // Sized whole, so no half-built copy of a value is left behind in memory.
+    let mut out = String::with_capacity(words.clone().map(|w| w.len() + SEPARATOR.len()).sum());
+    for (i, word) in words.enumerate() {
+        if i > 0 {
+            out.push_str(SEPARATOR);
+        }
+        for (j, part) in word.split(SEPARATOR).enumerate() {
+            if j > 0 {
+                out.push(' ');
+            }
+            out.push_str(part);
+        }
+    }
+    out.into_bytes()
 }
 
 fn parts<'a>(ask: &'a Ask<'_>) -> (&'a str, &'a str, &'static str) {
@@ -320,10 +328,10 @@ pub(crate) fn converse(
     output: &mut impl Write,
 ) -> io::Result<Option<Zeroizing<String>>> {
     let (title, text, label) = parts(ask);
-    let text = match ask {
+    let text = Zeroizing::new(match ask {
         Ask::Copy { value, .. } => format!("{text}\n\n{value}"),
         _ => text.to_string(),
-    };
+    });
     let prompt = match ask {
         Ask::Confirm { .. } => format!("{label}? Type yes, or press Enter for not now: "),
         Ask::Show { .. } => format!("Press Enter when you have copied it down ({label}): "),
@@ -336,7 +344,7 @@ pub(crate) fn converse(
         output,
         "\n{}\n\n{}\n\n{prompt}",
         printable(&title.replace('\n', " ")),
-        printable(&text)
+        *Zeroizing::new(printable(&text))
     )?;
     output.flush()?;
     let mut line = Zeroizing::new(String::new());
@@ -411,6 +419,15 @@ const JXA_END: &str = "
     if (r.gaveUp) { $.exit(3); }
 ";
 
+/// Copies `w[3]` to this computer's clipboard only, marked so clipboard managers do not keep it.
+const JXA_COPY: &str = r#"
+        ObjC.import('AppKit');
+        const board = $.NSPasteboard.generalPasteboard;
+        board.prepareForNewContentsWithOptions($.NSPasteboardContentsCurrentHostOnly);
+        board.setStringForType('', 'org.nspasteboard.ConcealedType');
+        if (!board.setStringForType(w[3], $.NSPasteboardTypeString)) throw new Error('not copied');
+"#;
+
 /// The macOS window of `ask` that shows or takes words: `osascript` reads them on standard input,
 /// never from a file or an argument.
 pub fn osascript_window(ask: &Ask<'_>) -> Window {
@@ -426,7 +443,7 @@ defaultButton: w[2], givingUpAfter: {SHOW_FOR}}});{JXA_END}    return '';"
         Ask::Copy { .. } => format!(
             "r = app.displayDialog(w[1], {{withTitle: w[0], defaultAnswer: w[3], \
 buttons: [w[2], 'Copy'], defaultButton: 'Copy', givingUpAfter: {SHOW_FOR}}});{JXA_END}    \
-if (r.buttonReturned === 'Copy') app.setTheClipboardTo(w[3]);
+if (r.buttonReturned === 'Copy') {{{JXA_COPY}    }}
     return '';"
         ),
         Ask::Type { .. } => format!(
@@ -528,7 +545,16 @@ const PS_COPY: &str = r#"$c = New-Object Windows.Forms.Button
 $c.Text = 'Copy'
 $c.AutoSize = $true
 $c.DialogResult = 'OK'
-$c.Add_Click({ [Windows.Forms.Clipboard]::SetText($w[3]) })
+$c.Add_Click({
+    try {
+        $d = New-Object Windows.Forms.DataObject
+        $d.SetText($w[3])
+        foreach ($n in 'ExcludeClipboardContentFromMonitorProcessing', 'CanIncludeInClipboardHistory', 'CanUploadToCloudClipboard') {
+            $d.SetData($n, (New-Object IO.MemoryStream (,(New-Object byte[] 4))))
+        }
+        [Windows.Forms.Clipboard]::SetDataObject($d, $true)
+    } catch { $script:failed = $true }
+})
 $row.Controls.Add($c)
 $f.AcceptButton = $c
 $f.Add_Shown({ $c.Select() })
@@ -541,6 +567,7 @@ $t.Add_Tick({ $t.Stop(); $f.DialogResult = 'Cancel'; $f.Close() })
 $t.Start()
 $f.Add_Shown({ $f.Activate() })
 if ($f.ShowDialog() -ne 'OK') { exit 3 }
+if ($script:failed) { throw 'the value did not reach the clipboard' }
 "#;
 
 const PS_ANSWER: &str = r#"$out = [Console]::OpenStandardOutput()
@@ -639,14 +666,18 @@ pub fn zenity_window(ask: &Ask<'_>) -> Window {
         kind(ask).to_string(),
     ];
     // A text window's words can be selected and copied, so a `Copy` needs no button here.
-    let value = match ask {
-        Ask::Copy { value, .. } => format!("\n{value}\n"),
-        _ => String::new(),
+    let value: &[&str] = match ask {
+        Ask::Copy { value, .. } => &["\n", value, "\n"],
+        _ => &[],
     };
     Window {
         program: PathBuf::from("/bin/sh"),
         args,
-        stdin: format!("{title}\n\n{text}\n{value}").into_bytes(),
+        // `concat` sizes the whole first, so the value is copied once.
+        stdin: [&[title, "\n\n", text, "\n"], value]
+            .concat()
+            .concat()
+            .into_bytes(),
     }
 }
 
