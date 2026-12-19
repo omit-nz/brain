@@ -15,6 +15,11 @@ const KEY_BYTES: usize = 32;
 /// `open`, for a database encrypted under `key`, 32 random bytes. Its durability is `Normal`, so
 /// no migration copy is ever written: a copy would keep what a delete in the store never reaches.
 pub fn open_keyed(path: &Path, migrations: &Migrations, key: &[u8]) -> anyhow::Result<Connection> {
+    anyhow::ensure!(
+        key.len() == KEY_BYTES,
+        "a key is {KEY_BYTES} bytes, not {}",
+        key.len()
+    );
     let conn = connect(path)?;
     unlock(&conn, key).with_context(|| format!("unlocking {}", path.display()))?;
     settle(conn, path, migrations, Durability::Normal)
@@ -23,11 +28,6 @@ pub fn open_keyed(path: &Path, migrations: &Migrations, key: &[u8]) -> anyhow::R
 /// Gives `conn` its key, before any other statement, and reads the database with it: SQLCipher
 /// takes any key without complaint and refuses a wrong one only at the first read.
 fn unlock(conn: &Connection, key: &[u8]) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        key.len() == KEY_BYTES,
-        "a key is {KEY_BYTES} bytes, not {}",
-        key.len()
-    );
     // Without SQLCipher `PRAGMA key` does nothing, and the file would be written in plain text.
     conn.query_row("PRAGMA cipher_version", [], |_| Ok(()))
         .context("this build has no SQLCipher")?;

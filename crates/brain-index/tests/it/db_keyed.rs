@@ -68,6 +68,15 @@ fn a_keyed_store_is_unreadable_without_its_key() {
 }
 
 #[test]
+fn a_short_key_leaves_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("keyed.db");
+    let err = db::open_keyed(&path, STEPS, &KEY[..31]).unwrap_err();
+    assert!(format!("{err:#}").contains("32 bytes"), "{err:#}");
+    assert!(files(dir.path()).is_empty());
+}
+
+#[test]
 fn a_wrong_key_is_an_error_naming_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("keyed.db");
