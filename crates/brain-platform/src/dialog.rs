@@ -391,7 +391,7 @@ pub fn osascript_window(ask: &Ask<'_>) -> Window {
     let dialog = match ask {
         Ask::Confirm { .. } => format!(
             "r = app.displayDialog(w[1], {{withTitle: w[0], buttons: ['Not now', w[2]], \
-defaultButton: w[2], cancelButton: 'Not now', givingUpAfter: {GIVE_UP}}});{JXA_END}    return '';"
+defaultButton: 'Not now', cancelButton: 'Not now', givingUpAfter: {GIVE_UP}}});{JXA_END}    return '';"
         ),
         Ask::Show { .. } => format!(
             "r = app.displayDialog(w[1], {{withTitle: w[0], buttons: [w[2]], \
@@ -477,6 +477,12 @@ $row.Controls.Add($no)
 $f.CancelButton = $no
 "#;
 
+/// A yes or no takes Return as Not now: the accept button and the focused one, since a focused
+/// button takes Return whatever the form's accept button is.
+const PS_DEFAULT_NO: &str = r#"$f.AcceptButton = $no
+$f.Add_Shown({ $no.Select() })
+"#;
+
 /// Not now, a close and the give-up all leave with `NO`; a script error leaves with 1.
 const PS_SHOW: &str = r#"$t = New-Object Windows.Forms.Timer
 $t.Interval = [int]$giveUp * 1000
@@ -495,13 +501,13 @@ $out.Flush()
 /// The PowerShell window of `ask`, for Windows. The script goes in `-EncodedCommand`, so no
 /// quoting of a command line can change it, and it reads the words on standard input.
 pub fn powershell_window(ask: &Ask<'_>) -> Window {
-    let (give_up, entry, not_now, answer) = match ask {
-        Ask::Confirm { .. } => (GIVE_UP, "", PS_NOT_NOW, ""),
-        Ask::Show { .. } => (SHOW_FOR, "", "", ""),
-        Ask::Type { .. } => (GIVE_UP, PS_ENTRY, PS_NOT_NOW, PS_ANSWER),
+    let (give_up, entry, not_now, default, answer) = match ask {
+        Ask::Confirm { .. } => (GIVE_UP, "", PS_NOT_NOW, PS_DEFAULT_NO, ""),
+        Ask::Show { .. } => (SHOW_FOR, "", "", "", ""),
+        Ask::Type { .. } => (GIVE_UP, PS_ENTRY, PS_NOT_NOW, "", PS_ANSWER),
     };
     let script = format!(
-        "$giveUp = {give_up}\n{PS_HEAD}{entry}{PS_BUTTONS}{not_now}{PS_SHOW}{answer}exit 0\n"
+        "$giveUp = {give_up}\n{PS_HEAD}{entry}{PS_BUTTONS}{not_now}{default}{PS_SHOW}{answer}exit 0\n"
     );
     let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
@@ -543,8 +549,18 @@ fn base64(bytes: &[u8]) -> String {
 /// What the `zenity` window runs: the title and text are shown from standard input in a text
 /// window, whose own title is a fixed word, and the button labels, brain's own fixed words, are
 /// the script's arguments. For `Type` a second window takes the line, with a fixed prompt.
-/// Not now, a close and the give-up (`zenity` exits 1 or 5) leave with `NO`.
+/// Not now, a close and the give-up (`zenity` exits 1 or 5) leave with `NO`. Return presses OK in a
+/// text window, so a yes or no has Not now as OK and the yes as a button of its own, which exits 1
+/// and prints its label.
 const ZENITY: &str = r#"answered() { case $1 in 0) ;; 1|5) exit 3 ;; *) exit 2 ;; esac; }
+if [ "$4" = confirm ]; then
+    said=$(zenity --text-info --title=brain --width=520 --height=360 --timeout="$2" \
+        --ok-label='Not now' --cancel-label=Close --extra-button="$1")
+    status=$?
+    [ "$said" = "$1" ] && exit 0
+    answered $status
+    exit 3
+fi
 zenity --text-info --title=brain --width=520 --height=360 --timeout="$2" \
     --ok-label="$1" --cancel-label='Not now' ${3:+"$3"} >/dev/null
 answered $?
