@@ -2897,7 +2897,12 @@ fn a_captured_payload_with_real_looking_text_is_caught() {
 
 /// The daemon tests whose body waits on the system's watcher, by the way each one says so.
 fn waits_on_a_report(source: &str) -> std::collections::BTreeSet<String> {
-    const MARKS: [&str; 3] = ["Daemon::watching", "Daemon::reporting", "wait_for_report"];
+    const MARKS: [&str; 4] = [
+        "Daemon::watching",
+        "Daemon::reporting",
+        "wait_for_report",
+        "wait_for_wake",
+    ];
     source
         .split("\n#[test]\n")
         .skip(1)
@@ -2930,6 +2935,10 @@ fn a_report_waiting_test_is_found_by_how_it_starts_its_daemon() {
 #[test]
 fn every_daemon_test_that_waits_on_a_report_runs_alone() {
     let read = |path: &str| fs::read_to_string(root().join(path)).unwrap();
+    assert!(
+        read(".config/nextest.toml").contains("'''\nthreads-required = \"num-test-threads\""),
+        "the daemon group takes every test thread"
+    );
     assert_eq!(
         waits_on_a_report(&read("crates/brain/tests/it/daemon.rs")),
         run_alone(&read(".config/nextest.toml")),

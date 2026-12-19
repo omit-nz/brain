@@ -1139,9 +1139,8 @@ fn open_watch(
                 .with_event_kinds(EventKindMask::CORE)
                 .with_follow_symlinks(false),
         );
-    let said = root.to_path_buf();
     let heard = move |result: DebounceEventResult| {
-        let lines = heard_lines(&said, &result);
+        let lines = heard_lines(&result);
         match late_report() {
             // Said first, so a test can act while the report is still on its way to the loop.
             Some(late) => {
@@ -1165,20 +1164,18 @@ fn open_watch(
 // What a test asks a debug build to say of its watcher, and to delay. A release build says and
 // delays nothing, and holds none of the words.
 
-/// One line for each path of each event in `result` that matters, with how long the debouncer
-/// held it.
+/// One line for each path of each event in `result`, whether or not it matters, with how long the
+/// debouncer held it.
 #[cfg(debug_assertions)]
-fn heard_lines(root: &Path, result: &DebounceEventResult) -> Vec<String> {
+fn heard_lines(result: &DebounceEventResult) -> Vec<String> {
     if std::env::var_os("BRAIN_TEST_SAY_REPORTS").is_none() {
         return Vec::new();
     }
     let mut lines = Vec::new();
     for event in result.iter().flatten() {
-        if matters(root, &Ok(vec![event.clone()])) {
-            let held = event.time.elapsed().as_millis();
-            for path in &event.paths {
-                lines.push(format!("reported after {held} ms: {}", path.display()));
-            }
+        let held = event.time.elapsed().as_millis();
+        for path in &event.paths {
+            lines.push(format!("reported after {held} ms: {}", path.display()));
         }
     }
     lines
@@ -1212,7 +1209,7 @@ fn late_report() -> Option<Duration> {
 }
 
 #[cfg(not(debug_assertions))]
-fn heard_lines(_: &Path, _: &DebounceEventResult) -> Vec<String> {
+fn heard_lines(_: &DebounceEventResult) -> Vec<String> {
     Vec::new()
 }
 

@@ -160,11 +160,17 @@ impl Daemon {
                     .then(|| ms.parse().unwrap())
             })
         };
-        until(
-            &format!("report of {name}"),
-            || held().is_some(),
-            || self.stderr(),
-        );
+        // Polled closer than `until` does: a test releases the daemon on this line while the report
+        // is still on its way to the loop.
+        let deadline = Instant::now() + LIMIT;
+        while held().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "no report of {name}:\n{}",
+                self.stderr()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
         held().unwrap()
     }
 
@@ -414,7 +420,7 @@ fn hidden_folders_do_not_wake_it() {
     h.init();
     h.put("a.md", &note_with_id(1, "seeded"));
     let d = Daemon::reporting(&h);
-    d.wait_for_passes(1);
+    d.settled();
     for n in 0..50 {
         h.put(&format!(".obsidian/w{n}.md"), "workspace");
         fs::rename(
@@ -423,8 +429,8 @@ fn hidden_folders_do_not_wake_it() {
         )
         .unwrap();
     }
-    // Longer than the debounce, so the hidden writes are not reported with the visible one.
-    std::thread::sleep(Duration::from_millis(500));
+    // The visible note waits for the last hidden write to be reported, so that no report holds both.
+    d.wait_for_report(".obsidian/r49.md");
     h.put("b.md", &note_with_id(2, "a visible note"));
     d.wait_for_wake("b.md");
     let hidden = |p: &PathBuf| p.components().any(|c| c.as_os_str() == ".obsidian");
