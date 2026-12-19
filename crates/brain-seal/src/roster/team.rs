@@ -1,6 +1,8 @@
 //! The state of a team log: who is in the team, which computers they have, who may do what, and
 //! what waits for a second owner's yes. One `apply` per entry, in log order.
 
+mod propose;
+
 use crate::roster::check::{self, Last, rule};
 use crate::roster::{Device, Held, Op, Proposable, Role, TeamOp};
 use crate::{Clear, Id, IdentityPublic, Position, Refused, SignedOp};
@@ -167,13 +169,14 @@ impl Team {
 
         // Checked whole on a copy, so a refused entry changes nothing.
         let mut next = self.clone();
-        let recipients = next.take(signer, team_op, position.seq)?;
+        let recipients = next.take(signer, team_op, position.seq, hash)?;
         check::wraps(clear, recipients)?;
         next.last = Last {
             seq: position.seq,
             hash,
         };
         next.note_owners();
+        next.lapse(position.seq);
         *self = next;
         Ok(())
     }
@@ -235,7 +238,13 @@ impl Team {
     }
 
     /// Writes an authorised operation into the state and says how many new recipients it has.
-    fn take(&mut self, signer: Signer, op: &TeamOp, seq: u64) -> Result<usize, Refused> {
+    fn take(
+        &mut self,
+        signer: Signer,
+        op: &TeamOp,
+        seq: u64,
+        hash: [u8; 32],
+    ) -> Result<usize, Refused> {
         match op {
             TeamOp::Change(change) => {
                 let adder = match signer {
@@ -264,9 +273,12 @@ impl Team {
                 self.adders.retain(|(added, _)| added != device);
                 Ok(0)
             }
-            TeamOp::Propose { .. } | TeamOp::Approve { .. } | TeamOp::Withdraw { .. } => {
-                todo!("Task 3: proposals")
-            }
+            TeamOp::Propose { ops } => match signer {
+                Signer::Owner { device, .. } => self.propose(device, ops, seq, hash),
+                Signer::Member | Signer::Kit => rule("recovery key"),
+            },
+            TeamOp::Approve { proposals } => self.approve(signer, proposals, seq),
+            TeamOp::Withdraw { proposals } => self.withdraw(signer, proposals),
             TeamOp::Genesis { .. } => rule("genesis"),
         }
     }
