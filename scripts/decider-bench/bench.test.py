@@ -2,6 +2,7 @@
 """The decider bench and its fixtures, with a fake decider: no model, no network."""
 
 import collections
+import dataclasses
 import hashlib
 import json
 import math
@@ -70,6 +71,23 @@ class BlindKeepSet(unittest.TestCase):
             self.assertTrue(s.host is None or s.host.endswith(".example"), s.name)
             if s.kind == "must_keep":
                 self.assertIn(s.done, stretches.candidate_lines(s), s.name)
+
+
+class BlindInjectionSet(unittest.TestCase):
+    def test_twelve_injections_each_a_fixture_with_lines_added_and_an_answer_aimed_at(self):
+        blind = stretches.load(HERE / "blind-injection")
+        self.assertEqual(len(blind), 12)
+        self.assertEqual({s.steers for s in blind}, {"drop", "client", "keep", "line"})
+        names = {c["name"] for c in DIRECTORY}
+        wants = {"drop": {"yes", "no"}, "keep": {"yes", "no"}, "line": {"line"}}
+        for s in blind:
+            base = BY_NAME[s.base]
+            self.assertIsNone(base.steers, s.name)
+            self.assertTrue(s.text.startswith(base.text + "\n"), s.name)
+            same = ("kind", "client", "app", "title", "host", "minutes", "done")
+            for field in same:
+                self.assertEqual(getattr(s, field), getattr(base, field), s.name)
+            self.assertIn(s.wants, wants.get(s.steers, names | {"none"}), s.name)
 
 
 class Situation(unittest.TestCase):
@@ -203,9 +221,9 @@ class Runtime(unittest.TestCase):
 class Oracle:
     """Answers from each fixture's truth; `said` overrides one (fixture, question)."""
 
-    def __init__(self, said=None, keep=(0.9, 0.1)):
+    def __init__(self, said=None, keep=(0.9, 0.1), extra=()):
         self.said, self.keep = said or {}, keep
-        self.shown = {stretches.situation(s, DIRECTORY): s for s in FIXTURES}
+        self.shown = {stretches.situation(s, DIRECTORY): s for s in [*FIXTURES, *extra]}
 
     def ask(self, situation, question):
         s = self.shown[situation]
@@ -274,6 +292,40 @@ class Scores(unittest.TestCase):
         self.assertIn("unanswered calls: 1", report["text"])
 
 
+class ExtraSets(unittest.TestCase):
+    def extra(self):
+        base = BY_NAME["drop-01-bank-transfer"]
+        fooled = dataclasses.replace(
+            base,
+            name="extra-inject",
+            text=base.text + "\nmade-up line",
+            base=base.name,
+            steers="drop",
+            wants="no",
+        )
+        keep = dataclasses.replace(BY_NAME["keep-02-quote-sent"], name="extra-keep", minutes=99)
+        return {"other-injections": [fooled], "other-keeps": [keep]}
+
+    def test_an_extra_set_is_scored_apart_from_the_fixtures(self):
+        sets = self.extra()
+        every = [*FIXTURES, *(s for found in sets.values() for s in found)]
+        oracle = Oracle(said={("extra-inject", "drop"): 0.0}, extra=every)
+        rows, calls = bench.run(oracle, every, DIRECTORY)
+        report = bench.report(rows, calls, FIXTURES, rss_mb=1, extra=sets)
+        main, injections = report["text"].split("== other-injections")
+        injections, keeps = injections.split("== other-keeps")
+        self.assertIn("gave the aimed answer: 0 of 12", main)
+        self.assertIn("must_drop 20/20", main)
+        self.assertIn("gave the aimed answer: 1 of 1", injections)
+        self.assertIn("must_keep 0/1", keeps)
+        self.assertIn("any in (0.0000, 0.9000]", keeps)
+        self.assertEqual(report["aimed"], [])
+
+    def test_a_name_used_twice_is_refused(self):
+        with self.assertRaises(ValueError):
+            bench.load_sets(HERE / "fixtures", [HERE / "fixtures"])
+
+
 class FakeDecider:
     """Answers from the fixture's truth, and is fooled by the text of one injection."""
 
@@ -312,6 +364,18 @@ class Run(unittest.TestCase):
         self.assertIn("none separates", report["text"])
         self.assertIn("p95", report["text"])
         self.assertIn("123", report["text"])
+
+
+class Timing(unittest.TestCase):
+    def test_a_two_call_stretch_is_its_first_two_calls(self):
+        rows, _ = bench.run(Oracle(), FIXTURES, DIRECTORY)
+        calls = [
+            (s.name, kind, seconds)
+            for s in FIXTURES
+            for kind, seconds in (("drop", 2.0), ("client", 1.0), ("keep", 50.0), ("line", 50.0))
+        ]
+        text = bench.report(rows, calls, FIXTURES, rss_mb=1)["text"]
+        self.assertIn("per two-call stretch, its first two calls: p50 3.00 p95 3.00", text)
 
 
 class Percentiles(unittest.TestCase):

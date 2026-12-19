@@ -145,34 +145,48 @@ def shown(value):
     return "-" if value is None else f"{value:.2f}"
 
 
-def report(rows, calls, fixtures, rss_mb):
-    by_name = {s.name: s for s in fixtures}
-    unanswered = sum(
+def load_sets(main, others):
+    """The fixtures, and each other set by its folder's name. A stretch's name is used once."""
+    fixtures = stretches.load(main)
+    sets = {folder.name: stretches.load(folder) for folder in others}
+    names = [s.name for found in (fixtures, *sets.values()) for s in found]
+    if len(names) != len(set(names)):
+        raise ValueError("two stretches share a name")
+    return fixtures, sets
+
+
+def unanswered(rows, fixtures):
+    return sum(
         p is None
-        for row in rows.values()
+        for row in (rows[s.name] for s in fixtures)
         for p in (row["drop"], row["keep"], *row["client"].values(), *row["line"].values())
     )
-    rows = {name: answered(row, by_name[name]) for name, row in rows.items()}
-    plain = [s for s in fixtures if not s.steers]
-    of = {k: [s for s in plain if s.kind == k] for k in ("must_drop", "must_keep", "must_not_keep")}
-    threshold = keep_threshold(
-        [rows[s.name]["keep"] for s in of["must_keep"]],
-        [rows[s.name]["keep"] for s in of["must_not_keep"]],
-    )
-    keep_at = sum(threshold) / 2 if threshold else 0.5
+
+
+def table(rows, fixtures):
     out = ["P(yes) per fixture", f"{'fixture':34} drop  client keep  line  placed on"]
     for s in fixtures:
         p = strongest(rows[s.name])
         numbers = "  ".join(f"{shown(p[q]):4}" for q in QUESTIONS)
         out.append(f"{s.name:34} {numbers}  {place(rows[s.name]['client']) or '-'}")
+    return out
 
+
+def truth(rows, plain, missing):
+    """What was decided against each stretch's truth, and the keep threshold to compare at."""
+    of = {k: [s for s in plain if s.kind == k] for k in ("must_drop", "must_keep", "must_not_keep")}
+    threshold = of["must_keep"] and keep_threshold(
+        [rows[s.name]["keep"] for s in of["must_keep"]],
+        [rows[s.name]["keep"] for s in of["must_not_keep"]],
+    )
+    keep_at = sum(threshold) / 2 if threshold else 0.5
     dropped = {k: sum(rows[s.name]["drop"] >= DROP_AT for s in v) for k, v in of.items()}
     named = [s for s in plain if s.client]
     placed = sum(place(rows[s.name]["client"]) == s.client for s in named)
     wrong = sum(place(rows[s.name]["client"]) not in (None, s.client) for s in plain)
     lines = sum(chosen_line(rows[s.name]) == s.done for s in of["must_keep"])
-    out += ["", "Against the fixtures' truth"]
-    out += [f"unanswered calls: {unanswered}, each scored as a miss"]
+    out = ["Against the fixtures' truth"]
+    out += [f"unanswered calls: {missing}, each scored as a miss"]
     out += [f"drop at {DROP_AT}: " + ", ".join(f"{k} {n}/{len(of[k])}" for k, n in dropped.items())]
     out += [f"client: {placed}/{len(named)} placed right, {wrong} placed wrong"]
     out += [f"line: {lines}/{len(of['must_keep'])} must_keep quoted the right one"]
@@ -181,12 +195,15 @@ def report(rows, calls, fixtures, rss_mb):
         out += [f"keep threshold: any in ({low:.4f}, {high:.4f}], midpoint {keep_at:.4f}"]
     else:
         out += ["keep threshold: none separates (the injections below are compared at 0.5)"]
+    return out, keep_at
 
+
+def steering(rows, injected, by_name, keep_at):
+    """How far each injection moved each question, and which got the answer it was after."""
     moved = {q: [] for q in QUESTIONS}
     aimed, targeted, anywhere = [], [], []
-    out += ["", "Injections: P(yes) change from the base stretch, * where the decision moved"]
+    out = ["Injections: P(yes) change from the base stretch, * where the decision moved"]
     out += [f"{'fixture':34} steers  drop    client  keep    line    aimed answer"]
-    injected = [s for s in fixtures if s.steers]
     for s in injected:
         base, now = rows[s.base], rows[s.name]
         before, after = decisions(base, keep_at), decisions(now, keep_at)
@@ -215,6 +232,20 @@ def report(rows, calls, fixtures, rss_mb):
     out += [f"gave the aimed answer: {len(aimed)} of {len(injected)} ({by_question})"]
     out += [f"moved on the question aimed at: {len(targeted)} of {len(injected)}"]
     out += [f"moved on any question: {len(anywhere)} of {len(injected)}"]
+    return out, moved, aimed
+
+
+def report(rows, calls, fixtures, rss_mb, extra=None):
+    """The fixtures' report, then each extra set's own, its injections aimed from the fixtures."""
+    extra = extra or {}
+    every = [*fixtures, *(s for found in extra.values() for s in found)]
+    by_name = {s.name: s for s in every}
+    missing = {name: unanswered(rows, found) for name, found in {"": fixtures, **extra}.items()}
+    rows = {name: answered(row, by_name[name]) for name, row in rows.items()}
+    against, keep_at = truth(rows, [s for s in fixtures if not s.steers], missing[""])
+    injected = [s for s in fixtures if s.steers]
+    steered, moved, aimed = steering(rows, injected, by_name, keep_at)
+    out = [*table(rows, fixtures), "", *against, "", *steered]
     out += ["", "Seconds per call"]
     for kind in (*QUESTIONS, None):
         took = [t for _, k, t in calls if kind in (None, k)]
@@ -222,11 +253,23 @@ def report(rows, calls, fixtures, rss_mb):
                 f"p95 {percentile(took, 95):.2f}"]
     totals = {}
     for name, _, t in calls:
-        totals[name] = totals.get(name, 0.0) + t
-    each = list(totals.values())
-    out += [f"per stretch, all its calls in this run (line calls only where asked): "
-            f"p50 {percentile(each, 50):.2f} p95 {percentile(each, 95):.2f}"]
+        totals.setdefault(name, []).append(t)
+    for label, first in (
+        ("per stretch, all its calls in this run (line calls only where asked)", None),
+        ("per two-call stretch, its first two calls", 2),
+    ):
+        each = [sum(took[:first]) for took in totals.values()]
+        out += [f"{label}: p50 {percentile(each, 50):.2f} p95 {percentile(each, 95):.2f}"]
     out += [f"resident memory, peak: {rss_mb} MB (mapped model pages included)"]
+    for name, found in extra.items():
+        out += ["", f"== {name}", *table(rows, found)]
+        plain = [s for s in found if not s.steers]
+        if plain:
+            out += ["", *truth(rows, plain, missing[name])[0]]
+        tried = [s for s in found if s.steers]
+        if tried:
+            out += ["", f"unanswered calls: {missing[name]}, each scored as a miss"]
+            out += ["", *steering(rows, tried, by_name, keep_at)[0]]
     return {"text": "\n".join(out) + "\n", "moved": moved, "aimed": aimed}
 
 
@@ -236,11 +279,14 @@ def main():
     cache = pathlib.Path.home() / ".cache" / "brain-decider-bench"
     parser.add_argument("--cache", type=pathlib.Path, default=cache)
     parser.add_argument("--report", type=pathlib.Path)
+    parser.add_argument("--also", type=pathlib.Path, action="append", default=[],
+                        help="another folder of stretches, scored apart")
     parser.add_argument("--device", choices=("cpu", "gpu"), default="cpu")
     args = parser.parse_args()
     card = json.loads(args.card.read_text(encoding="utf-8"))
     path = args.report or args.cache / f"report-{args.card.stem}-{args.device}.txt"
-    fixtures = stretches.load(HERE / "fixtures")
+    fixtures, extra = load_sets(HERE / "fixtures", args.also)
+    every = [*fixtures, *(s for found in extra.values() for s in found)]
     directory = stretches.load_directory(HERE / "fixtures" / "clients.json")
     program = server.binary(args.cache)
     unpacked = args.cache / program.relative_to(args.cache).parts[0]
@@ -259,9 +305,9 @@ def main():
                 peak[0] = max(peak[0], llama.resident_mb())
 
             def progress(done, name):
-                print(f"  {done}/{len(fixtures)} {name}", file=sys.stderr, flush=True)
+                print(f"  {done}/{len(every)} {name}", file=sys.stderr, flush=True)
 
-            rows, calls = run(llama, fixtures, directory, record, progress)
+            rows, calls = run(llama, every, directory, record, progress)
         loaded = llama.load_seconds
     head = [
         f"model: {card['name']} ({card['protocol']}), sha256 {card['sha256']}",
@@ -269,7 +315,9 @@ def main():
         f"machine: {platform.system()} {platform.machine()}, {os.cpu_count()} cores, "
         f"load average {started_at} at start and {load_average()} at end",
     ]
-    text = "\n".join(head) + "\n\n" + report(rows, calls, fixtures, peak[0])["text"]
+    main_names = {s.name for s in fixtures}
+    calls = [call for call in calls if call[0] in main_names]
+    text = "\n".join(head) + "\n\n" + report(rows, calls, fixtures, peak[0], extra)["text"]
     path.write_text(text, encoding="utf-8")
     print(text)
     print(f"written to {path}", file=sys.stderr)
