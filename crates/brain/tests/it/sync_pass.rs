@@ -272,7 +272,7 @@ fn a_file_the_relay_will_not_take_is_named() {
 #[test]
 fn sync_that_is_off_or_stopping_sends_nothing() {
     let w = World::new();
-    let first = Home::new(&w.first, &w.relay);
+    let mut first = Home::new(&w.first, &w.relay);
     w.relay.sent.lock().unwrap().clear();
 
     let stopped = first.pass.run(&full(), &AtomicBool::new(true));
@@ -281,9 +281,12 @@ fn sync_that_is_off_or_stopping_sends_nothing() {
     w.first.state.set_off(true).unwrap();
     first.run(full()).unwrap();
     w.first.state.set_off(false).unwrap();
-    fs::remove_file(w.first.dir().join(brain_index::files::SYNC)).unwrap();
+    // As after leave, which moves `sync.db` aside: a pass must not make it again. The real one
+    // stays, held open by this test, which Windows does not let go of.
+    let left = w.first.dir().join("left.db");
+    first.pass.db = left.clone();
     first.run(full()).unwrap();
-    assert!(!w.first.dir().join(brain_index::files::SYNC).exists());
+    assert!(!left.exists());
 
     assert!(w.relay.sent.lock().unwrap().is_empty());
 }
