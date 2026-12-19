@@ -366,9 +366,11 @@ left. An entry it refuses changes nothing, and the log goes on. Each refusal nam
 Who may write:
 
 - `not an owner`: a member writes nothing.
+- An owner, for every rule here, is a person with the role and a confirmed computer. The relay
+  list gives Admin to a confirmed owner computer and Read to one not yet confirmed.
 - `recovery key`: the kit only adds a computer to a person who is an owner, replaces itself and
   approves. It is never removed, only replaced.
-- `second yes`: with two or more owners (people with the role and a computer), adding a computer, a
+- `second yes`: with two or more owners (as above), adding a computer, a
   new kit, a change of who is an owner and the removal of another owner's computer are not written
   alone, unless the kit signs them. An adder takes back its unconfirmed computer alone.
 - `unconfirmed`: a computer nobody has confirmed writes nothing, so whoever was added cannot
