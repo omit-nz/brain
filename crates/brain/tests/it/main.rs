@@ -50,6 +50,8 @@ mod sync;
 mod sync_join;
 #[cfg(feature = "team-sync")]
 mod sync_log;
+#[cfg(feature = "team-sync")]
+mod sync_pass;
 mod tls;
 mod tutorial;
 mod update;
