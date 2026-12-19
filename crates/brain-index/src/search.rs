@@ -349,8 +349,8 @@ const fn over(items: &'static str) -> FtsConfig {
     FtsConfig::new("notes_fts", "notes_content", items, "id", "path", WEIGHTS)
 }
 
-const MINE: FtsConfig = over("(SELECT * FROM notes WHERE path NOT LIKE 'rooms/%')");
-const MINE_AND_ROOMS: FtsConfig = over("notes");
+const MINE: FtsConfig = over("(SELECT * FROM visible_notes WHERE path NOT LIKE 'rooms/%')");
+const MINE_AND_ROOMS: FtsConfig = over("visible_notes");
 const SHARED: FtsConfig = over("(SELECT * FROM shared_notes WHERE path NOT LIKE 'rooms/%')");
 const SHARED_AND_ROOMS: FtsConfig = over("shared_notes");
 

@@ -45,22 +45,26 @@ pub struct SessionFile<'a> {
     pub nested: bool,
 }
 
+const CLAUDE_CODE: &str = ".claude/projects";
+const CODEX: &str = ".codex/sessions";
+const ANTIGRAVITY: &str = ".gemini/antigravity-cli/brain";
+
+/// The three folders, under the home folder, every consumer tool's sessions are read from.
+pub const DEFAULT_ROOTS: [&str; 3] = [CLAUDE_CODE, CODEX, ANTIGRAVITY];
+
 /// Every folder session files are read from: Claude Code's, whether or not it is there yet, and
 /// Codex's and Antigravity's where they are. No variable that moves a tool's folder is read.
 pub fn sources() -> anyhow::Result<Vec<TranscriptSource>> {
     let home = std::env::home_dir().context("this computer names no home folder")?;
-    let mut found = vec![TranscriptSource::claude_code(home.join(".claude/projects"))];
+    let mut found = vec![TranscriptSource::claude_code(home.join(CLAUDE_CODE))];
     found.extend(
-        [
-            (Tool::Codex, ".codex/sessions"),
-            (Tool::Antigravity, ".gemini/antigravity-cli/brain"),
-        ]
-        .into_iter()
-        .map(|(tool, folder)| TranscriptSource {
-            tool,
-            root: home.join(folder),
-        })
-        .filter(|source| source.root.is_dir()),
+        [(Tool::Codex, CODEX), (Tool::Antigravity, ANTIGRAVITY)]
+            .into_iter()
+            .map(|(tool, folder)| TranscriptSource {
+                tool,
+                root: home.join(folder),
+            })
+            .filter(|source| source.root.is_dir()),
     );
     Ok(found)
 }

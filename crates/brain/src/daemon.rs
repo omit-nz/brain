@@ -164,17 +164,14 @@ fn share_turn(
 
 /// Keeps what came of a request for the person to be told, with no window waiting any more.
 fn keep(dirs: &Dirs, outcome: anyhow::Result<&str>, now: jiff::Timestamp) {
-    let outcome = outcome.map_or_else(
-        |e| {
-            eprintln!("{}", terminal(&format!("share: {e:#}")));
-            share::failed(&e)
-        },
-        str::to_string,
-    );
+    let held = outcome
+        .as_ref()
+        .map_or_else(share::failed, |o| o.to_string());
     // One commit: a stop between the two would be told next serve as a window left unanswered.
-    let result = share::result(&outcome, now);
+    let result = share::result(&held, now);
     let kept = Store::open(&dirs.data).and_then(|s| s.set_metas(&share::closed(&result)));
-    if let Err(e) = kept {
+    // Kept before it is said, so whoever reads the line finds it.
+    for e in [kept.err(), outcome.err()].into_iter().flatten() {
         eprintln!("{}", terminal(&format!("share: {e:#}")));
     }
 }
@@ -1350,6 +1347,11 @@ fn report(done: anyhow::Result<()>) {
 /// or removal, which can bring or take a folder of notes (Windows reports a folder moved in as
 /// one creation); nothing inside a hidden folder does.
 fn matters(root: &Path, result: &DebounceEventResult) -> bool {
+    matters_with(brain_note::floor::floors_enabled(), root, result)
+}
+
+/// `matters` with the gate given: a floor file's edit counts only while floors are on.
+fn matters_with(floors: bool, root: &Path, result: &DebounceEventResult) -> bool {
     let Ok(events) = result else {
         return true;
     };
@@ -1359,11 +1361,19 @@ fn matters(root: &Path, result: &DebounceEventResult) -> bool {
                 let Ok(rel) = p.strip_prefix(root) else {
                     return true;
                 };
-                let hidden = rel.components().any(
+                // A folder's floor file is the one hidden name that counts: it changes who may read.
+                let floor = floors && p.file_name().is_some_and(|n| n == brain_note::floor::FILE);
+                let shown = if floor {
+                    rel.parent().unwrap_or(rel)
+                } else {
+                    rel
+                };
+                let hidden = shown.components().any(
                     |c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')),
                 );
                 !hidden
-                    && (p.extension().is_some_and(|x| x == "md")
+                    && (floor
+                        || p.extension().is_some_and(|x| x == "md")
                         || matches!(
                             e.kind,
                             EventKind::Create(_)
@@ -1377,6 +1387,40 @@ fn matters(root: &Path, result: &DebounceEventResult) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn saved(path: &str) -> DebounceEventResult {
+        use notify::event::{DataChange, ModifyKind};
+        let event = notify::Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)))
+            .add_path(Path::new("/v").join(path));
+        Ok(vec![notify_debouncer_full::DebouncedEvent::new(
+            event,
+            std::time::Instant::now(),
+        )])
+    }
+
+    #[test]
+    fn a_floor_file_edit_matters_as_the_gate_says() {
+        // Whatever the gate says, a note's edit wakes the daemon.
+        assert!(matters(Path::new("/v"), &saved("retainers/case.md")));
+        assert_eq!(
+            matters(Path::new("/v"), &saved("retainers/.brain-floor.toml")),
+            brain_note::floor::floors_enabled()
+        );
+    }
+
+    #[test]
+    fn a_floor_file_edit_matters_only_with_floors_on_and_another_hidden_file_never_does() {
+        let root = Path::new("/v");
+        for on in [true, false] {
+            assert_eq!(
+                matters_with(on, root, &saved("retainers/.brain-floor.toml")),
+                on
+            );
+            assert_eq!(matters_with(on, root, &saved(".brain-floor.toml")), on);
+            assert!(!matters_with(on, root, &saved(".hidden/.brain-floor.toml")));
+            assert!(!matters_with(on, root, &saved("retainers/.other")));
+        }
+    }
 
     #[test]
     fn the_core_ml_thread_is_told_to_stop_when_the_loop_ends() {

@@ -19,6 +19,7 @@ use brain_reflex::{Env, Point, REGISTRY, Standing, TRACE_WAIT, fire, fire_said};
 use serde_json::{Value, json};
 
 use crate::brief;
+use crate::callers;
 use crate::config::Config;
 use crate::daemon::test_ms;
 use crate::offer;
@@ -50,17 +51,36 @@ impl Format {
     }
 }
 
-/// `--door <claude-code|codex|antigravity>` or `--door=...` wherever it stands, and the first word
-/// that is not a flag. Any flag this does not know, or a door it does not know, is no point at all.
-fn parse(args: Vec<OsString>) -> (Format, Option<String>) {
+/// What a hook's arguments say.
+struct Parsed {
+    format: Format,
+    /// The point, none when anything in the arguments is unknown.
+    point: Option<String>,
+    /// The id `--caller` carries: the plugin brain staged for one tool says who that tool is.
+    caller: Option<String>,
+}
+
+/// `--door <claude-code|codex|antigravity>` or `--door=...` and `--caller <id>` or `--caller=...`
+/// wherever they stand, and the first word that is not a flag. Any flag this does not know, or a
+/// door it does not know, is no point at all.
+fn parse(args: Vec<OsString>) -> Parsed {
     let mut args = args.into_iter().filter_map(|a| a.into_string().ok());
-    let (mut format, mut point, mut known) = (Format::ClaudeCode, None, true);
+    let (mut format, mut point, mut known, mut caller) = (Format::ClaudeCode, None, true, None);
     while let Some(arg) = args.next() {
         let door = match arg.strip_prefix("--door=") {
             Some(door) => Some(door.to_string()),
             None if arg == "--door" => args.next(),
             None => None,
         };
+        let id = match arg.strip_prefix("--caller=") {
+            Some(id) => Some(id.to_string()),
+            None if arg == "--caller" => args.next(),
+            None => None,
+        };
+        if id.is_some() || arg == "--caller" {
+            caller = id.filter(|id| !id.is_empty());
+            continue;
+        }
         match door.as_deref() {
             Some("antigravity") => format = Format::Antigravity,
             Some("claude-code" | "codex") => {}
@@ -70,7 +90,11 @@ fn parse(args: Vec<OsString>) -> (Format, Option<String>) {
             None => point = point.or(Some(arg)),
         }
     }
-    (format, point.filter(|_| known))
+    Parsed {
+        format,
+        point: point.filter(|_| known),
+        caller,
+    }
 }
 
 /// What a hook has to do once its words are out, and so not before: marks that posts are seen.
@@ -80,7 +104,14 @@ type After = Box<dyn FnOnce() + Send>;
 type Said = (Option<String>, Option<After>);
 
 pub fn main(args: Vec<OsString>) -> ExitCode {
-    let (format, word) = parse(args);
+    let Parsed {
+        format,
+        point: word,
+        caller,
+    } = parse(args);
+    if let Ok(dirs) = Dirs::resolve() {
+        callers::say_if_unknown(&dirs.data, caller.as_deref(), "hook");
+    }
     match (format, word.as_deref()) {
         (Format::Antigravity, Some(w @ ("session-start" | "prompt"))) => {
             let point = Point::parse(w).expect("a point");
@@ -297,5 +328,42 @@ fn env(dirs: &Dirs, config: &Config) -> Env {
         indexes: config.session.indexes.clone(),
         clock: Arc::new(SystemClock),
         trace_wait: widened().unwrap_or(TRACE_WAIT),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::{Format, parse};
+
+    fn args(words: &[&str]) -> Vec<OsString> {
+        words.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn the_caller_flag_is_read_wherever_it_stands_and_does_not_hide_the_point() {
+        for words in [
+            &["--caller", "abc", "session-start"][..],
+            &["--caller=abc", "session-start"],
+            &["session-start", "--caller", "abc"],
+            &["--door", "codex", "--caller", "abc", "session-start"],
+        ] {
+            let parsed = parse(args(words));
+            assert_eq!(parsed.caller.as_deref(), Some("abc"), "{words:?}");
+            assert_eq!(parsed.point.as_deref(), Some("session-start"), "{words:?}");
+        }
+        let none = parse(args(&["session-start"]));
+        assert_eq!(none.caller, None);
+        // An empty caller is no caller, and any other flag is still no point.
+        assert_eq!(parse(args(&["--caller=", "prompt"])).caller, None);
+        assert_eq!(
+            parse(args(&["--caller", "abc", "--verbose", "prompt"])).point,
+            None
+        );
+        assert!(
+            parse(args(&["--door", "antigravity", "--caller", "abc", "stop"])).format
+                == Format::Antigravity
+        );
     }
 }
