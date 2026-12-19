@@ -2,8 +2,9 @@
 //! and a folder they share.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU16, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
 use brain_platform::clock::{Clock, SystemClock};
 use brain_relay::sql::Sql;
@@ -50,6 +51,10 @@ struct Relay {
     sent: Mutex<Vec<(Method, String)>>,
     /// Every blob hash asked for.
     wanted: Mutex<Vec<[u8; 32]>>,
+    /// Holds each blob fetch until this many are in flight at once, or two seconds pass.
+    gather: AtomicUsize,
+    /// How many blob fetches are in flight, and the most there have been.
+    fetching: (Mutex<(usize, usize)>, Condvar),
 }
 
 fn reply(status: u16, body: Vec<u8>) -> Response {
@@ -69,6 +74,19 @@ impl Transport for Relay {
         let most = self.most_bytes.load(Ordering::SeqCst);
         if most != 0 && req.method == Method::Post && req.body.len() > most {
             return Ok(reply(413, Code::TooLarge.to_bytes()));
+        }
+        let gather = self.gather.load(Ordering::SeqCst);
+        if gather != 0 && req.path.ends_with("/b/get") {
+            let (count, arrived) = &self.fetching;
+            let mut held = count.lock().unwrap();
+            held.0 += 1;
+            held.1 = held.1.max(held.0);
+            arrived.notify_all();
+            let wait = Duration::from_secs(2);
+            let (mut held, _) = arrived
+                .wait_timeout_while(held, wait, |held| held.1 < gather)
+                .unwrap();
+            held.0 -= 1;
         }
         let now = now_ms().saturating_add_signed(self.ahead_ms.load(Ordering::SeqCst));
         let route = route(&req).expect("a path of the relay's");
@@ -1354,4 +1372,29 @@ fn a_revoked_computer_learns_it_from_the_folder_and_fetches_and_sends_nothing() 
     assert_eq!(pushed.unwrap_err(), SyncError::Removed);
     let sent = w.relay.sent.lock().unwrap();
     assert!(sent.iter().all(|(method, _)| *method == Method::Get));
+}
+
+#[test]
+fn a_pull_fetches_its_blobs_side_by_side() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    w.second.sync(&w.relay).unwrap();
+    // Three requests' worth of blobs.
+    let changes: Vec<Local> = (0..1001u16)
+        .map(|n| {
+            let mut file = [0; 16];
+            file[..2].copy_from_slice(&n.to_be_bytes());
+            Local {
+                file: Id(file),
+                ..put(0, &format!("{n}.md"), &format!("note {n}"))
+            }
+        })
+        .collect();
+    w.first.push(&w.relay, &changes).unwrap();
+    w.relay.gather.store(3, Ordering::SeqCst);
+
+    let pulled = w.second.pull_log(&w.relay, FOLDER).unwrap();
+
+    assert_eq!(bodies(&pulled).len(), 1001);
+    assert_eq!(w.relay.fetching.0.lock().unwrap().1, 3);
 }
