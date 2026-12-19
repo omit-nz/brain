@@ -65,7 +65,7 @@ fn two_edits_of_one_version_keep_both() {
     let found = p.changes();
     assert_eq!(found.len(), 1, "the copy goes out as a new file");
     assert_eq!((found[0].path.as_str(), found[0].base), (COPY, None));
-    assert_eq!(origin(&p, found[0].file), Origin::Received);
+    assert_eq!(origin(&p, found[0].file), Origin::Local);
 }
 
 #[test]
@@ -105,7 +105,12 @@ fn a_lost_sync_db_overwrites_nothing() {
     ]);
     assert_eq!(got.conflicts.len(), 1);
     assert_eq!(p.read(COPY), "differs\n");
-    assert!(p.changes().iter().all(|c| c.body.is_some()));
+    let sent = p.changes();
+    assert_eq!(sent.len(), 1, "only the copy, and no delete");
+    assert_eq!(
+        (sent[0].path.as_str(), sent[0].body.is_some()),
+        (COPY, true)
+    );
 }
 
 #[test]
@@ -139,6 +144,8 @@ fn a_newer_version_over_an_unwritten_row_sends_no_old_text() {
     let got = p.arrive(vec![put(3, FILE, "a.md", "newest\n")]);
     assert!(got.conflicts.is_empty());
     assert_eq!(p.read("a.md"), "newest\n");
+    assert_eq!(p.files(), ["a.md"]);
+    assert!(p.changes().is_empty());
 }
 
 #[test]
@@ -162,6 +169,9 @@ fn a_death_between_the_conflict_copy_and_the_intent_loses_no_edit() {
     p.arrive(vec![put(2, FILE, "a.md", "theirs\n")]);
     assert_eq!(p.files(), [COPY, "a.md"], "the copy is used again");
     assert_eq!(p.read(COPY), "mine\n");
+    assert_eq!(p.read("a.md"), "theirs\n");
+    let sent = p.changes();
+    assert_eq!((sent.len(), sent[0].path.as_str()), (1, COPY));
 }
 
 #[test]
@@ -212,6 +222,9 @@ fn a_file_that_cannot_be_written_stays_unwritten_and_moves_no_cursor() {
     let locked = p.folder.join("locked");
     fs::create_dir(&locked).unwrap();
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    if fs::write(locked.join("probe"), "").is_ok() {
+        return;
+    }
     p.arrive(vec![
         put(1, FILE, "locked/a.md", "a\n"),
         put(2, FILE_2, "b.md", "b\n"),
@@ -235,6 +248,8 @@ fn names_that_fold_together_both_survive() {
     assert_eq!(p.files().len(), 4, "{:?}", p.files());
     assert_eq!(p.read("Plan.md"), "one\n");
     assert_eq!(p.read("plan (2).md"), "two\n");
+    assert_eq!(p.read("caf\u{e9}.md"), "composed\n");
+    assert_eq!(p.read("cafe\u{301} (2).md"), "decomposed\n");
     // A later version keeps the number it was given.
     p.arrive(vec![put(5, FILE_2, "plan.md", "two again\n")]);
     assert_eq!(p.read("plan (2).md"), "two again\n");

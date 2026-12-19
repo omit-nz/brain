@@ -79,7 +79,10 @@ fn an_adopted_file_is_local() {
 fn an_excluded_path_is_never_written() {
     let p = pass();
     let secret = format!("key {}{}", "AKIA", "Q".repeat(16));
+    let over = "a".repeat((1 << 20) + 1);
     let cases = [
+        ("big.md", over.as_str(), Excluded::TooLarge),
+        ("_archive/a.md", "x", Excluded::Underscore),
         (".hidden.md", "x", Excluded::Hidden),
         (".git/a.md", "x", Excluded::Hidden),
         ("_drafts/a.md", "x", Excluded::Underscore),
