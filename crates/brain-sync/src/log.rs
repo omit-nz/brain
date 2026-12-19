@@ -35,6 +35,8 @@ pub struct Local {
 pub struct Applied {
     pub seq: u64,
     pub device: Id,
+    /// The clock of the computer that wrote it, from its payload. It orders nothing.
+    pub at_ms: u64,
     pub change: Change,
     pub body: Option<Vec<u8>>,
 }
