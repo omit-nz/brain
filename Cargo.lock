@@ -595,6 +595,7 @@ version = "0.9.0"
 dependencies = [
  "brain-seal",
  "chacha20poly1305",
+ "data-encoding",
  "ed25519-dalek",
  "getrandom 0.4.3",
  "hkdf",

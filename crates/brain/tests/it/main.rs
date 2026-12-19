@@ -42,6 +42,8 @@ mod slips;
 #[cfg(feature = "team-sync")]
 mod sync;
 #[cfg(feature = "team-sync")]
+mod sync_join;
+#[cfg(feature = "team-sync")]
 mod sync_log;
 mod tls;
 mod tutorial;

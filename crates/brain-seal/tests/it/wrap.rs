@@ -241,6 +241,38 @@ fn a_wrap_is_the_layout_in_design() {
     assert_eq!(*unwrap(&secret, &ctx(), &ours).unwrap(), [5; 32]);
 }
 
+/// The kind byte of each join message is the one DESIGN.md writes: 1, 2 and 3.
+#[test]
+fn each_join_wrap_has_the_kind_design_writes() {
+    let (secret, public) = device(1);
+    let key = <XWingRejectNonContrib as hpke::Kem>::PublicKey::from_bytes(&public.0[..]).unwrap();
+    for (kind, byte) in [
+        (WrapKind::Challenge, 1),
+        (WrapKind::Reveal, 2),
+        (WrapKind::Welcome, 3),
+    ] {
+        let info = [
+            b"brain/v1/wrap".as_slice(),
+            &[1, byte],
+            &[2; 16],
+            &[3; 16],
+            &7u32.to_be_bytes(),
+        ]
+        .concat();
+        let (enc, ct) = single_shot_seal::<ChaCha20Poly1305, HkdfSha256, XWingRejectNonContrib>(
+            &OpModeS::Base,
+            &key,
+            &info,
+            &[5; 32],
+            &[],
+        )
+        .unwrap();
+        let ours = [&[1][..], &enc.to_bytes(), &ct].concat();
+        let place = WrapCtx { kind, ..ctx() };
+        assert_eq!(*unwrap(&secret, &place, &ours).unwrap(), [5; 32]);
+    }
+}
+
 #[test]
 fn a_seed_gives_the_same_wrap_key_every_time() {
     let (_, public) = DeviceSeed::from_bytes(&array("device_seed")).wrap_key(array("org"));

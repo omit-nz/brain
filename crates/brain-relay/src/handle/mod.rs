@@ -5,7 +5,7 @@ mod commit;
 pub mod cut;
 pub mod entries;
 pub mod removed;
-mod store;
+pub(crate) mod store;
 
 use brain_wire::{Id, Refused, Request, Response};
 use sha2::{Digest, Sha256};
@@ -90,6 +90,15 @@ pub fn handle(
         What::PostRemoved => removed::post_receipt(db, now_ms, route, req),
         What::GetRemoved => removed::get_receipts(db, now_ms, route, req),
         What::Socket => access::open_socket(db, now_ms, req),
+        What::PostJoin
+        | What::GetJoinList
+        | What::GetJoin(_)
+        | What::PostChallenge(_)
+        | What::PostReveal(_)
+        | What::PostWelcome(_)
+        | What::PostDone(_)
+        | What::PostRefuse(_)
+        | What::HoldJoin(_) => crate::join::serve(db, now_ms, route.what, req),
         // Nothing is taken on these yet.
         _ => Ok(match access::signed(db, now_ms, req)? {
             Ok(_) => access::refuse(Refused::Unlisted),

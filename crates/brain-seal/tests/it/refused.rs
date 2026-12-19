@@ -1,8 +1,8 @@
 //! What the roster says when it will not take an entry, and the one rule of its frozen interface
 //! that has a body already.
 
-use brain_seal::codes::{JoinCodes, Number, commit, join_codes};
-use brain_seal::join::{Challenge, Reveal};
+use brain_seal::codes::{JoinCodes, Number, commit};
+use brain_seal::join::{Asked, Reveal};
 use brain_seal::{
     Act, ActorKind, Anchor, Change, Changes, Clear, Device, DeviceSeed, EpochKey, Error, Folder,
     FolderOp, Held, Id, Logged, Member, Op, Position, Refused, SignedChanges, SignedOp, Team,
@@ -111,13 +111,9 @@ fn reading_the_keys_of_a_log_can_hold_it() {
     let _: fn(&[Logged], &DeviceSeed, Id, &Anchor) -> Keys = log_keys;
 }
 
-/// The layouts of a challenge, a reveal and the numbers in a commitment are Task 10's, so nothing
-/// outside this crate can name one yet: a value of no size has no field to name.
+/// The two signatures of a commitment and the codes, which Task 10 filled in without changing.
 #[test]
-fn the_layouts_of_joining_are_not_frozen_yet() {
-    assert_eq!(size_of::<Challenge>(), 0);
-    assert_eq!(size_of::<Reveal>(), 0);
-    assert_eq!(size_of::<Number>(), 0);
+fn the_commitment_and_the_codes_keep_their_signatures() {
     let _: fn(&Device, &WrapPublic, Option<&str>, &Number) -> [u8; 32] = commit;
-    let _: fn(Id, &Device, &WrapPublic, &Number, &Number) -> JoinCodes = join_codes;
+    let _: fn(&Reveal, &Asked, &[u8; 32], &Number) -> brain_seal::Result<JoinCodes> = Reveal::check;
 }
