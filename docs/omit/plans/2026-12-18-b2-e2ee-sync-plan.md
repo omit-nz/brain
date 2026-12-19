@@ -632,7 +632,7 @@ Tables: `log(epoch, access_version, head_seq, head_hash)`, `entries(seq primary 
   - `a_death_before_an_updates_write_sends_the_old_text_to_nobody`; `an_empty_file_left_by_a_power_cut_is_written_again_and_never_sent`.
   - `a_lost_sync_db_overwrites_nothing`: a fresh pull over an existing folder keeps every differing file as a conflict copy and sends no delete.
   - `a_canary_entry_writes_no_file`.
-  - `an_unreadable_sync_db_is_set_aside_and_rebuilt_by_pull`: never deleted, and no note is sent again as new.
+  - The unreadable `sync.db` is Task 11's: the daemon opens it and can say so in `status`.
   - `removing_or_archiving_a_note_clears_its_merge_base_from_sync_db`.
   - One test each for a synced copy that is then edited, removed, restored and moved on the receiving computer.
 - [ ] **Step 2:** They fail.
@@ -780,6 +780,7 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
   - `no_tool_reply_holds_a_code_or_the_kit`.
   - `a_save_is_not_held_by_a_slow_relay`, a first sync of 10,000 notes running.
   - `a_pushed_head_is_pulled_at_once`; `a_dropped_socket_reconnects_and_catches_up`; `an_edit_made_offline_is_sent_on_reconnect`; `a_push_that_got_409_ends_with_the_teammates_entry_on_disk` (pull, apply, recompute, push again, at most 5 times).
+  - `an_unreadable_sync_db_is_set_aside_and_rebuilt_by_pull`: never deleted, and no note is sent again as new. Hooks open `sync.db` too, so a file another process holds is left in place and `status` says so.
   - `a_member_learns_nothing_of_an_ungranted_folder`: an owner makes, writes and grants a second folder to someone else; the member's team log, socket messages, `status` and `due` are byte for byte what they were.
   - `the_real_client_speaks_to_a_stub_server`: one loopback test drives `Https` and the socket.
   - `an_idle_sync_makes_no_request_and_no_timer_wakeup`, with the injected `Waiter` moved a day forward and every wake counted; the source rule's planted `thread::sleep` poll turns it red.
