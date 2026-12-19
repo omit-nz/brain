@@ -12,9 +12,14 @@ on:
 permissions:
   contents: read
 
+env:
+  # Panics still name their line, and a debug build without the rest is smaller to link and cache.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A cancelled job saves no compile cache, and pushes to main are what save it.
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   test:
@@ -33,6 +38,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Toolchain
         run: rustup show active-toolchain || rustup toolchain install
+      # Only main saves: a branch's copy would evict the one every pull request and the queue read.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'measure-279-warm-cache' }}
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
         with:
           tool: cargo-nextest
@@ -96,6 +105,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Toolchain
         run: rustup show active-toolchain || rustup toolchain install
+      # Only main saves: a branch's copy would evict the one every pull request and the queue read.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'measure-279-warm-cache' }}
       - run: cargo build --locked -p brain
       - name: Build, check and install
         run: |
@@ -155,6 +168,10 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustup target add wasm32-unknown-unknown
+      # Only main saves: a branch's copy would evict the one every pull request and the queue read.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'measure-279-warm-cache' }}
       # The only lint that sees the Worker shell, which builds for wasm32 alone.
       - run: cargo clippy -p brain-usage --target wasm32-unknown-unknown --locked -- -D warnings
       - run: cargo build -p brain-usage --target wasm32-unknown-unknown --release --locked
