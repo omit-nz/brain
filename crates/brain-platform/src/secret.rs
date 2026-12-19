@@ -35,9 +35,14 @@ pub fn machine_hash() -> [u8; 32] {
     system::machine_hash()
 }
 
-/// The data folder's hash and the item's name.
+/// The data folder's hash and the item's name. The folder is resolved, so every spelling of it
+/// names the same items.
 fn account(dirs: &Dirs, name: &str) -> String {
-    let folder = Sha256::digest(dirs.data.as_os_str().as_encoded_bytes());
+    let data = dirs
+        .data
+        .canonicalize()
+        .unwrap_or_else(|_| dirs.data.clone());
+    let folder = Sha256::digest(data.as_os_str().as_encoded_bytes());
     let folder: String = folder[..16].iter().map(|b| format!("{b:02x}")).collect();
     format!("{folder}/{name}")
 }
@@ -62,5 +67,27 @@ mod system {
 
     pub(super) fn machine_hash() -> [u8; 32] {
         todo!("Task 9")
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::account;
+    use crate::dirs::Dirs;
+
+    #[test]
+    fn one_folder_has_one_account_however_it_is_spelled() {
+        let of = |data: &str| {
+            let mut dirs = Dirs::from_home(Path::new("/"));
+            dirs.data = PathBuf::from(data);
+            account(&dirs, "seed")
+        };
+        let plain = of("/private/tmp");
+        for spelled in ["/tmp", "/private//tmp", "/private/./tmp", "/private/tmp/"] {
+            assert_eq!(of(spelled), plain, "{spelled}");
+        }
+        assert_ne!(of("/private/var"), plain);
     }
 }

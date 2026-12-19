@@ -22,11 +22,11 @@ fn main() -> ExitCode {
     let done = match args[..] {
         [] => round(&dirs),
         ["keep"] => secret::store(&dirs, NAME, SECRET).map(|()| println!("kept")),
-        ["read"] => read(&dirs),
+        ["read"] => read(&dirs, Some(SECRET)),
         ["read", seconds] => match seconds.parse() {
             Ok(seconds) => {
                 std::thread::sleep(Duration::from_secs(seconds));
-                read(&dirs)
+                read(&dirs, Some(SECRET))
             }
             Err(e) => Err(std::io::Error::other(e)),
         },
@@ -42,21 +42,28 @@ fn main() -> ExitCode {
     }
 }
 
-fn read(dirs: &Dirs) -> std::io::Result<()> {
-    match secret::load(dirs, NAME)? {
-        Some(held) if held.as_slice() == SECRET => println!("read: the secret"),
+/// Reads and says what is there, and fails when that is not `want`.
+fn read(dirs: &Dirs, want: Option<&[u8]>) -> std::io::Result<()> {
+    let held = secret::load(dirs, NAME)?;
+    let held = held.as_ref().map(|held| held.as_slice());
+    match held {
+        Some(held) if held == SECRET => println!("read: the secret"),
         Some(_) => println!("read: something else"),
         None => println!("read: nothing"),
     }
-    Ok(())
+    if held == want {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("not what was expected"))
+    }
 }
 
 fn round(dirs: &Dirs) -> std::io::Result<()> {
     secret::forget(dirs, NAME)?;
-    read(dirs)?;
+    read(dirs, None)?;
     secret::store(dirs, NAME, b"an older one")?;
     secret::store(dirs, NAME, SECRET)?;
-    read(dirs)?;
+    read(dirs, Some(SECRET))?;
     secret::forget(dirs, NAME)?;
-    read(dirs)
+    read(dirs, None)
 }

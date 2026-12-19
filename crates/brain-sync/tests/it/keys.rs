@@ -151,3 +151,47 @@ fn a_copied_seed_pauses_sync() {
         "nothing is lost"
     );
 }
+
+/// A test binary has no keychain entitlement, so what shows `SystemSecrets` reaches the keychain
+/// is that all three are refused.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_system_secrets_of_an_unentitled_binary_are_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let dirs = brain_platform::dirs::Dirs::from_home(home.path());
+    let secrets = brain_sync::keys::SystemSecrets(&dirs);
+    assert!(secrets.store(KEYS_ITEM, b"not kept").is_err());
+    assert!(secrets.load(KEYS_ITEM).is_err());
+    assert!(secrets.forget(KEYS_ITEM).is_err());
+}
+
+/// A store that will not forget the ticket.
+#[cfg(target_os = "macos")]
+struct TicketStays(MemorySecrets);
+
+#[cfg(target_os = "macos")]
+impl Secrets for TicketStays {
+    fn store(&self, name: &str, secret: &[u8]) -> std::io::Result<()> {
+        self.0.store(name, secret)
+    }
+
+    fn load(&self, name: &str) -> std::io::Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
+        self.0.load(name)
+    }
+
+    fn forget(&self, name: &str) -> std::io::Result<()> {
+        if name == TICKET_ITEM {
+            return Err(std::io::Error::other("the ticket stays"));
+        }
+        self.0.forget(name)
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_forget_that_cannot_drop_the_ticket_keeps_the_seed() {
+    let secrets = TicketStays(MemorySecrets::default());
+    keys_of_this_computer().save(&secrets).unwrap();
+    assert!(Keys::forget(&secrets).is_err());
+    assert!(secrets.load(KEYS_ITEM).unwrap().is_some());
+}

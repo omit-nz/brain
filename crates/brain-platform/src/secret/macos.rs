@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::sync::{Mutex, PoisonError};
 
 use apple_native_keyring_store::protected::Store;
 use keyring_core::api::CredentialStoreApi;
@@ -13,7 +14,7 @@ use zeroize::Zeroizing;
 
 use super::SERVICE;
 
-/// An account nothing is kept under: an account name of brain's own starts with a folder hash.
+/// An account no secret is kept under: an account name of brain's own starts with a folder hash.
 const NEVER_STORED: &str = "never-stored";
 
 /// After first unlock, since the daemon syncs while the screen is locked, and on this device
@@ -36,14 +37,28 @@ pub(super) fn store(account: &str, secret: &[u8]) -> io::Result<()> {
 pub(super) fn load(account: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
     match entry(account)?.get_secret() {
         Ok(secret) => Ok(Some(Zeroizing::new(secret))),
-        // A read that may not look also answers "no entry". A delete says it was refused.
-        Err(Error::NoEntry) => forget(NEVER_STORED).map(|()| None),
+        Err(Error::NoEntry) => reachable().map(|()| None),
         Err(e) => Err(refused(e)),
     }
 }
 
 pub(super) fn forget(account: &str) -> io::Result<()> {
     match entry(account)?.delete_credential() {
+        Ok(()) => Ok(()),
+        Err(Error::NoEntry) => reachable(),
+        Err(e) => Err(refused(e)),
+    }
+}
+
+/// Whether the keychain takes a write. A read or a delete that may not look can answer "no
+/// entry": a user with no desktop login gets that from both, and only a write is refused.
+fn reachable() -> io::Result<()> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _held = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    // Each process has its own, so one never deletes another's between its write and its delete.
+    let probe = entry(&format!("{NEVER_STORED}/{}", std::process::id()))?;
+    probe.set_secret(b"probe").map_err(refused)?;
+    match probe.delete_credential() {
         Ok(()) | Err(Error::NoEntry) => Ok(()),
         Err(e) => Err(refused(e)),
     }
