@@ -584,7 +584,7 @@ Tables: `log(epoch, access_version, head_seq, head_hash)`, `entries(seq primary 
   - `a_blob_the_relay_will_not_serve_is_retried_and_moves_no_cursor`.
   - `a_413_leaves_one_file_out_and_names_it`; `a_429_arms_one_retry`; `the_same_refusal_five_times_stops`.
   - `a_first_sync_fetches_only_each_files_last_version`, and the one before when the last does not open.
-  - `a_death_between_pull_and_apply_loses_nothing`; `a_push_that_got_409_ends_with_the_teammates_entry_on_disk`.
+  - `a_death_between_pull_and_apply_loses_nothing`; the 409 carried through to the disk is Task 11's, which owns the retry and the folder pass.
   - `the_default_build_has_no_team_sync`, in `brain-repo-rules`: the feature is not among `brain`'s default features and `brain-sync` is an optional dependency behind it.
   - `a_clock_two_minutes_off_says_clock_wrong`.
   - `a_computer_removed_while_saves_went_on_still_learns_it_and_wipes`.
@@ -779,7 +779,7 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
   - `two_homes_share_a_folder_end_to_end`: a note saved in one appears in the other; an agent's write through `capture` or the post-write hook carries `ActorKind::Agent`, a bare edit of the file `Unrecorded`.
   - `no_tool_reply_holds_a_code_or_the_kit`.
   - `a_save_is_not_held_by_a_slow_relay`, a first sync of 10,000 notes running.
-  - `a_pushed_head_is_pulled_at_once`; `a_dropped_socket_reconnects_and_catches_up`; `an_edit_made_offline_is_sent_on_reconnect`.
+  - `a_pushed_head_is_pulled_at_once`; `a_dropped_socket_reconnects_and_catches_up`; `an_edit_made_offline_is_sent_on_reconnect`; `a_push_that_got_409_ends_with_the_teammates_entry_on_disk` (pull, apply, recompute, push again, at most 5 times).
   - `a_member_learns_nothing_of_an_ungranted_folder`: an owner makes, writes and grants a second folder to someone else; the member's team log, socket messages, `status` and `due` are byte for byte what they were.
   - `the_real_client_speaks_to_a_stub_server`: one loopback test drives `Https` and the socket.
   - `an_idle_sync_makes_no_request_and_no_timer_wakeup`, with the injected `Waiter` moved a day forward and every wake counted; the source rule's planted `thread::sleep` poll turns it red.
