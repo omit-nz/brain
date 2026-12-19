@@ -1553,3 +1553,36 @@ fn room_post_stdin_over_the_note_cap_posts_nothing() {
         assert!(files(&h.vault.path().join("rooms")).is_empty());
     }
 }
+
+#[test]
+fn room_post_stdin_stops_reading_at_the_cap() {
+    use std::io::Write;
+    let h = home();
+    let mut child = h
+        .command()
+        .args(["--now", T, "room", "post", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // Past the cap, and the pipe stays open: only a bounded read can end.
+    let mut stdin = child.stdin.take().unwrap();
+    stdin
+        .write_all(&vec![b'a'; brain_note::MAX_NOTE_BYTES as usize + 1])
+        .unwrap();
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if started.elapsed().as_secs() >= 30 {
+            let _ = child.kill();
+            panic!("it kept reading past the cap");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    drop(stdin);
+    assert_eq!(status.code(), Some(1));
+    assert!(files(&h.vault.path().join("rooms")).is_empty());
+}

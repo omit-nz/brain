@@ -48,6 +48,7 @@ Codebase care:
   - `room_post_stdin_empty_posts_nothing`: stdin `""` and stdin `"  \n"` each exit 1 with `empty` in stderr; the room has no post.
   - `room_post_stdin_over_the_note_cap_posts_nothing`: three inputs each exit 1 with `at most 2 MiB`, no post: `MAX_NOTE_BYTES + 1` bytes; text then whitespace across the cut then a tail; a run of a two-byte character past the cap.
   - `room_post_stdin_not_utf8_posts_nothing`: exit 1, no post.
+  - `room_post_stdin_stops_reading_at_the_cap`: `MAX_NOTE_BYTES + 1` bytes with stdin left open; brain exits 1 within 30 s, which only a bounded read can do.
   - `room_post_stdin_drops_a_leading_byte_order_mark`: a BOM then `For ana: ...` is copied to lane-ana.
 
   Run `scripts/test.sh -E 'test(room_post_stdin) | test(room_post_text_dash) | test(room_post_without)'`. Expected: the stdin tests FAIL (`--stdin` is unknown); the dash, both-given and neither-given tests already pass and pin the shape.
