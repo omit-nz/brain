@@ -295,7 +295,7 @@ pub fn computer_name(raw: &str, taken: &[String]) -> String {
 /// Whether a character can change how the line it sits in reads, or shows as nothing: a control,
 /// a line or paragraph end, any format character but the two joiners, a variation selector, a
 /// filler or the blank braille pattern.
-fn hides(c: char) -> bool {
+pub fn hides(c: char) -> bool {
     c.is_control()
         || matches!(c,
             // Format characters (Unicode category Cf), without U+200C and U+200D.

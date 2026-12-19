@@ -2,6 +2,7 @@
 //! computer is in a team.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
@@ -11,7 +12,7 @@ use brain_index::files;
 use brain_index::store::Store;
 use brain_platform::dirs::Dirs;
 use brain_sync::pass::SyncPass;
-use brain_sync::threads::{Link, Threads, Waiters};
+use brain_sync::threads::{Link, Passes, Threads, Unsent, Waiters, Work};
 use brain_sync::{Access, Keys, Offline, Pushes, State};
 use brain_wire::{Id, Prove};
 use sha2::{Digest, Sha256};
@@ -202,6 +203,16 @@ impl Asking {
     }
 }
 
+/// A pass that runs only while no folder or `sync.db` is being set aside.
+struct Alone(SyncPass<Https>, Dirs);
+
+impl Passes for Alone {
+    fn run(&self, work: &Work, stop: &AtomicBool) -> Result<(), Unsent> {
+        let _passing = sync_asks::passing(&self.1).map_err(|_| Unsent)?;
+        self.0.run(work, stop)
+    }
+}
+
 struct Setup {
     keys: Keys,
     ticket: String,
@@ -258,6 +269,7 @@ fn start(dirs: &Dirs, vault: &Path, setup: Setup) -> Result<Started> {
         save,
         say: |said| eprintln!("{}", terminal(said)),
     };
+    let pass = Alone(pass, dirs.clone());
     let threads = Threads::start(Arc::new(pass), Arc::new(link), Waiters::default())?;
     Ok(Started(Some(threads)))
 }
