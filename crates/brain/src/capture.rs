@@ -137,7 +137,7 @@ pub fn correct(
     target: &str,
     text: &str,
 ) -> anyhow::Result<(Written, Noted)> {
-    let noted = index.resolve(target)?;
+    let noted = index.resolve(target, today)?;
     let stem = Path::new(&noted.path)
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
@@ -175,7 +175,7 @@ pub fn confirm(
     days: i64,
     target: &str,
 ) -> anyhow::Result<(Noted, Date)> {
-    let noted = index.resolve(target)?;
+    let noted = index.resolve(target, today)?;
     let rel = PathBuf::from(&noted.path);
     ensure!(
         vault.layout.place(&rel) == Place::Kept,

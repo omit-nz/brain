@@ -913,7 +913,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             println!("{}", terminal(&said));
             Ok(())
         }
-        Command::Show { target } => show(dirs, &target, asking),
+        Command::Show { target } => show(dirs, &*clock, &target, asking),
         Command::Share { folder } => share_folder(dirs, &folder, clock.now()),
         Command::Status { json } => status(dirs, clock.now(), json),
         Command::Update { check, from_dir } => match from_dir {
@@ -1835,10 +1835,10 @@ fn due(
     Ok(())
 }
 
-fn show(dirs: &Dirs, target: &str, asking: Option<&str>) -> anyhow::Result<()> {
+fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
-    let resolved = reader(dirs, &config, asking).and_then(|idx| idx.resolve(target));
+    let resolved = reader(dirs, &config, asking).and_then(|idx| idx.resolve(target, clock.today()));
     let path = match resolved {
         Ok(noted) => noted.path,
         // The person is also shown a file they name that the index does not hold, or cannot yet.

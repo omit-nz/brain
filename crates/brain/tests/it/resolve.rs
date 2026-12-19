@@ -111,6 +111,44 @@ fn a_title_two_notes_have_takes_neither_and_lists_both() {
     assert_eq!(read(&h, NOTE), TEXT);
 }
 
+/// `correct` run on `day`, then an index: the new note's vault path.
+fn corrected(h: &Home, day: &str, target: &str, text: &str) -> String {
+    let now = format!("{day}T00:00:00Z");
+    let rel = h.run(&["--now", &now, "correct", target, text]);
+    h.run(&["index"]);
+    rel.trim().to_string()
+}
+
+#[test]
+fn a_title_a_note_and_its_correction_share_names_the_correction() {
+    let h = home(&[("Kiln.md", "---\ntitle: Kiln\n---\nfires on Monday\n")]);
+    let first = corrected(&h, "2026-11-29", "Kiln", "Tuesday");
+    assert_eq!(h.run(&["show", "Kiln"]), read(&h, &first));
+    let second = corrected(&h, "2026-11-30", "Kiln", "Wednesday");
+    assert_eq!(h.run(&["show", "Kiln"]), read(&h, &second));
+    assert!(h.run(&["show", "Kiln.md"]).contains("fires on Monday"));
+}
+
+#[test]
+fn the_newest_of_two_corrections_of_one_note_wins() {
+    let h = home(&[(NOTE, TEXT)]);
+    corrected(&h, "2026-11-29", ID, "Tuesday");
+    let newest = corrected(&h, "2026-11-30", ID, "Wednesday");
+    assert_eq!(h.run(&["show", "Heron Bins"]), read(&h, &newest));
+}
+
+#[test]
+fn a_correction_does_not_settle_a_title_another_note_has() {
+    let other = "---\ntitle: Heron Bins\n---\nanother street\n";
+    let h = home(&[(NOTE, TEXT), ("3-permanent/other.md", other)]);
+    let fix = corrected(&h, "2026-11-29", ID, "Tuesday");
+    let said = refused(&h, &["confirm", "Heron Bins"]);
+    assert!(said.contains("2 notes go by Heron Bins"), "{said}");
+    assert!(said.contains(&fix), "{said}");
+    assert!(said.contains("3-permanent/other.md"), "{said}");
+    assert!(!said.contains(NOTE), "{said}");
+}
+
 #[test]
 fn no_match_says_what_was_tried_and_lists_near_notes() {
     let h = home(&[

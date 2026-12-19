@@ -193,10 +193,8 @@ fn only(found: &[usize]) -> Option<usize> {
     }
 }
 
-/// Which note each overtaken note is overtaken by, by path: the newest of those that declare it.
-/// Names are resolved over every note, so they mean the same in each view, and a mark stands only
-/// when the view holds both its notes.
-pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
+/// Every declaration in `notes`, as the declaring note's place and the place of the one it names.
+fn declarations(notes: &[Named]) -> HashSet<(usize, usize)> {
     let mut exact: HashMap<String, Vec<usize>> = HashMap::new();
     let mut files: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, n) in notes.iter().enumerate() {
@@ -234,6 +232,19 @@ pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
             }
         }
     }
+    declared
+}
+
+/// Of one day's notes the later written wins, then by path.
+fn rank(n: &Named) -> (Option<Date>, (i64, Option<uuid::Uuid>), &str) {
+    (n.said, n.written(), &n.path)
+}
+
+/// Which note each overtaken note is overtaken by, by path: the newest of those that declare it.
+/// Names are resolved over every note, so they mean the same in each view, and a mark stands only
+/// when the view holds both its notes.
+pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
+    let declared = declarations(notes);
     let mut marks: HashMap<usize, usize> = HashMap::new();
     for &(over, target) in &declared {
         // A pair naming each other marks neither, and so does a note naming itself.
@@ -241,16 +252,59 @@ pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
         if mutual || !(notes[over].seen && notes[target].seen) {
             continue;
         }
-        // Of one day's notes the later written wins, then by path.
-        let rank = |i: usize| (notes[i].said, notes[i].written(), &notes[i].path);
         let held = marks.entry(target).or_insert(over);
-        if rank(over) > rank(*held) {
+        if rank(&notes[over]) > rank(&notes[*held]) {
             *held = over;
         }
     }
     marks
         .into_iter()
         .map(|(target, over)| (notes[target].path.as_str(), notes[over].path.as_str()))
+        .collect()
+}
+
+/// The notes of `paths` that stand now. Those that declare one another, directly or through others
+/// of `paths`, are one note's history, and the newest that none of them declares stands for it: a
+/// correction over what it corrects, and the later of two corrections of one note.
+pub(crate) fn standing<'a>(notes: &[Named], paths: &[&'a str]) -> Vec<&'a str> {
+    let at: HashMap<&str, usize> = notes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.seen)
+        .map(|(i, n)| (n.path.as_str(), i))
+        .collect();
+    let places: Vec<Option<usize>> = paths.iter().map(|p| at.get(p).copied()).collect();
+    let declared = declarations(notes);
+    let among = |i: usize| places.iter().position(|p| *p == Some(i));
+    // Each path's history, by the first path found in it.
+    let mut history: Vec<usize> = (0..paths.len()).collect();
+    let mut overtaken = vec![false; paths.len()];
+    for &(over, target) in &declared {
+        let (Some(over_at), Some(target_at)) = (among(over), among(target)) else {
+            continue;
+        };
+        if declared.contains(&(target, over)) {
+            continue;
+        }
+        overtaken[target_at] = true;
+        let (from, to) = (history[over_at], history[target_at]);
+        history.iter_mut().for_each(|h| {
+            if *h == from {
+                *h = to;
+            }
+        });
+    }
+    let mut stands: HashMap<usize, usize> = HashMap::new();
+    for i in (0..paths.len()).filter(|&i| !overtaken[i]) {
+        let held = stands.entry(history[i]).or_insert(i);
+        if places[i].map(|p| rank(&notes[p])) > places[*held].map(|p| rank(&notes[p])) {
+            *held = i;
+        }
+    }
+    // A history that declares itself round has no newest, so all of it stands.
+    (0..paths.len())
+        .filter(|&i| stands.get(&history[i]).is_none_or(|&s| s == i))
+        .map(|i| paths[i])
         .collect()
 }
 

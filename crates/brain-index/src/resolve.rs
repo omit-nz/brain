@@ -1,11 +1,12 @@
 //! The note a person or a model names: by id or vault path, or by a path without `.md` or a title
-//! that only one note answers to. Read through `known`, so a caller is never shown a note it may not read.
+//! that only one note answers to, a correction
+//! standing for what it corrects. Read through `known`, so a caller is never shown a note it may not read.
 
 use std::fmt;
 
 use brain_note::norm::fold;
 
-use crate::{Index, Noted};
+use crate::{Index, Noted, recent};
 
 /// How many near notes a miss lists.
 const NEAR: usize = 5;
@@ -60,7 +61,7 @@ impl std::error::Error for Unresolved {}
 
 impl Index {
     /// The indexed note `target` names; an `Unresolved` error when it names none or several.
-    pub fn resolve(&self, target: &str) -> anyhow::Result<Noted> {
+    pub fn resolve(&self, target: &str, today: jiff::civil::Date) -> anyhow::Result<Noted> {
         if let Some(noted) = self.lookup(target)? {
             return Ok(noted);
         }
@@ -79,7 +80,7 @@ impl Index {
         let wanted = fold(target);
         // Every note the name could mean, so no way of naming one outranks another. A blank name
         // means none, and a room post is another session's message, which no title names.
-        let same: Vec<&str> = notes
+        let mut same: Vec<&str> = notes
             .iter()
             .filter(|(path, title, post)| {
                 // Stripped before it is folded: how a word lowercases depends on what follows.
@@ -91,6 +92,9 @@ impl Index {
             })
             .map(|(path, ..)| path.as_str())
             .collect();
+        if same.len() > 1 {
+            same = recent::standing(&self.named("notes", today)?, &same);
+        }
         if let [path] = same[..] {
             return self.held(path);
         }
