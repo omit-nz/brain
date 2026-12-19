@@ -1,7 +1,6 @@
 //! Joining: a new computer asks, an owner approves with two codes typed on the two computers.
 
 use std::fmt;
-use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use brain_seal::codes::{JoinCode, JoinCodes, Number, check_name, commit, computer_name};
@@ -21,7 +20,7 @@ use crate::keys::{Access, Keys};
 use crate::log::{Make, Relay, Roster, SyncError, commit_control, now_ms, pull};
 use crate::state::State;
 use crate::transport::{Offline, Transport};
-use crate::waiter::{Waiter, Woken};
+use crate::waiter::{Timer, Waiter};
 
 /// What an invite says, as one pasted string. `log` names a partner's folder; `inviter` is
 /// `IdentityPublic::hash` of the inviter's identity, which the challenge carries. It does not print
@@ -661,7 +660,7 @@ impl Request {
         limit: Duration,
         there: impl Fn(&JoinState) -> bool,
     ) -> Result<JoinState, JoinError> {
-        let pause = Pause::default();
+        let pause = Timer::default();
         let limit = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
         let until = now_ms().saturating_add(limit);
         loop {
@@ -907,34 +906,6 @@ fn owners(team: &Team) -> usize {
 
 /// How long an approver waits between two reads of a request.
 const PAUSE: Duration = Duration::from_secs(1);
-
-/// The waiter of an approver's reads. Nothing wakes it early: the request's end bounds the loop.
-#[derive(Default)]
-struct Pause {
-    woken: Mutex<bool>,
-    wake: Condvar,
-}
-
-impl Waiter for Pause {
-    fn wait(&self, timeout: Option<Duration>) -> Woken {
-        let timeout = timeout.unwrap_or(PAUSE);
-        let woken = self.woken.lock().expect("no holder panics");
-        let (mut woken, _) = self
-            .wake
-            .wait_timeout_while(woken, timeout, |woken| !*woken)
-            .expect("no holder panics");
-        if std::mem::take(&mut *woken) {
-            Woken::Signalled
-        } else {
-            Woken::TimedOut
-        }
-    }
-
-    fn wake(&self) {
-        *self.woken.lock().expect("no holder panics") = true;
-        self.wake.notify_one();
-    }
-}
 
 /// How far two clocks may be apart.
 const SKEW_MS: u64 = 60_000;
