@@ -153,3 +153,55 @@ fn a_payload_of_another_shape_passes() {
         passed(&out);
     }
 }
+
+/// A `..` below a folder that is not there yet still names the folder above it.
+#[test]
+fn a_path_with_two_dots_is_judged_where_it_lands() {
+    let h = Home::new();
+    h.init();
+    let project = h.user.path().join(".claude/projects/-shop");
+    refused(&write(&h, &project.join("other/../memory/x.md")));
+    refused(&write(&h, &h.vault.path().join("new/../a.md")));
+    passed(&write(&h, &h.vault.path().join("new/../../a.md")));
+}
+
+#[test]
+fn a_count_it_cannot_read_is_left_as_it_is() {
+    let h = Home::new();
+    h.init();
+    let counts = h.home.path().join("data/hand-edits.json");
+    fs::write(&counts, "{\"memory\": 41").unwrap();
+    passed(&pre_write(
+        &h,
+        "Edit",
+        json!({"file_path": memory(&h).join("x.md")}),
+    ));
+    assert_eq!(fs::read_to_string(&counts).unwrap(), "{\"memory\": 41");
+}
+
+#[test]
+fn a_config_that_does_not_parse_leaves_the_memory_folders_kept() {
+    let h = Home::new();
+    h.init();
+    fs::write(h.home.path().join("config/config.toml"), "not = [toml").unwrap();
+    refused(&write(&h, &memory(&h).join("x.md")));
+    refused(&bash(&h, "rm ~/.claude/projects/-shop/memory/x.md"));
+}
+
+#[test]
+fn a_vault_reached_through_a_link_is_kept_under_both_names() {
+    let h = Home::new();
+    let notes = h.vault.path().join("notes");
+    fs::create_dir(&notes).unwrap();
+    let via = h.user.path().join("via");
+    super::import::link_dir(h.vault.path(), &via);
+    let linked = via.join("notes");
+    h.init_at(&linked);
+    h.set_up();
+    let real = notes.canonicalize().unwrap();
+    for folder in [linked.as_path(), real.as_path()] {
+        refused(&write(&h, &folder.join("a.md")));
+        let text = folder.to_str().unwrap().replace('\\', "/");
+        refused(&bash(&h, &format!("rm '{text}/a.md'")));
+    }
+}

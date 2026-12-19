@@ -194,7 +194,11 @@ fn post_write() -> anyhow::Result<Option<String>> {
 /// A refusal, when the call writes by hand where brain keeps notes.
 fn pre_write() -> anyhow::Result<Option<String>> {
     let dirs = Dirs::resolve()?;
-    let config = Config::find(&dirs)?;
+    // A config that cannot be read still leaves the memory folders kept.
+    let config = Config::find(&dirs).unwrap_or_else(|e| {
+        eprintln!("{}", terminal(&format!("brain: hook pre-write: {e:#}")));
+        None
+    });
     let home = std::env::home_dir().context("this computer names no home folder")?;
     let hand = config.as_ref().map(|c| &c.hand_writes);
     let guard = pre_write::Guard::new(
