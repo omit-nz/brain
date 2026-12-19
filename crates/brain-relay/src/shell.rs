@@ -22,7 +22,7 @@ use brain_wire::{
     Wire, verify_request,
 };
 
-use crate::edge::{body_cap, changed, front, got, hash_of_key, retry_after_ms};
+use crate::edge::{body_cap, changed, front, got, hash_of_key, retry_after_ms, send_now};
 use crate::route::{Route, What, object_name, route};
 use crate::sql::{self, Row, Sql, StoreError, Value};
 use crate::{Blob, Then, acked, cut, handle, is_admin, owner, pending, prove, record_blobs};
@@ -205,7 +205,11 @@ impl DurableObject for Log {
     }
 
     async fn alarm(&self) -> Result<Response> {
-        self.deliver().await?;
+        // An error left to the runtime is retried a few times and then dropped, with no alarm
+        // for what is still owed.
+        if self.deliver().await.is_err() {
+            self.retry().await?;
+        }
         Response::empty()
     }
 
@@ -269,7 +273,8 @@ impl Log {
     fn pushing<T>(&self, write: impl FnOnce(&dyn Sql) -> sql::Result<T>) -> Result<T> {
         let mut watched: Watched = Vec::new();
         for socket in self.state.get_websockets() {
-            if let (_, Some(key)) = proven(&socket)? {
+            // A socket whose attachment does not read is told nothing and stops no write.
+            if let Ok((_, Some(key))) = proven(&socket) {
                 let before = self.transaction(|db| visible(db, now_ms(), key))?;
                 watched.push((socket, key, before));
             }
@@ -288,11 +293,38 @@ impl Log {
         Ok(out)
     }
 
-    /// Sets the alarm when something is owed and none is set, so a retry keeps its delay.
-    async fn schedule(&self) -> Result<()> {
+    /// The newest queued message.
+    fn newest_owed(&self) -> Result<Option<u64>> {
+        Ok(self.transaction(pending)?.last().map(|(id, _, _)| *id))
+    }
+
+    /// Before a write that may owe a message: sets an alarm if none is, so what commits is sent
+    /// even if nothing after the commit runs. Returns the newest message already owed.
+    async fn arm(&self) -> Result<Option<u64>> {
         let storage = self.state.storage();
-        if !self.transaction(pending)?.is_empty() && storage.get_alarm().await?.is_none() {
+        if storage.get_alarm().await?.is_none() {
             storage.set_alarm(0).await?;
+        }
+        self.newest_owed()
+    }
+
+    /// Sets the alarm for what is owed, as `send_now` says, `before` being what `arm` returned.
+    async fn schedule(&self, before: Option<u64>) -> Result<()> {
+        let storage = self.state.storage();
+        let set = storage.get_alarm().await?.is_some();
+        if send_now(before, self.newest_owed()?, set) {
+            storage.set_alarm(0).await?;
+        }
+        Ok(())
+    }
+
+    /// Tries again after the delay, unless new debt set an alarm while this run was on its way.
+    async fn retry(&self) -> Result<()> {
+        let failures = self.failures.get().saturating_add(1);
+        self.failures.set(failures);
+        let storage = self.state.storage();
+        if storage.get_alarm().await?.is_none() {
+            storage.set_alarm(retry_after_ms(failures) as i64).await?;
         }
         Ok(())
     }
@@ -317,10 +349,15 @@ impl Log {
         let run = |db: &dyn Sql| handle(db, now_ms(), &route, &request, admin);
         // Only a commit changes what a socket may be told.
         let then = match route.what {
-            What::PostEntries => self.pushing(run)?,
+            What::PostEntries => {
+                let before = self.arm().await?;
+                let then = self.pushing(run)?;
+                self.schedule(before).await?;
+                then
+            }
+            // No other route queues a message.
             _ => self.transaction(run)?,
         };
-        self.schedule().await?;
         match then {
             Then::Reply(answer) => reply(answer),
             Then::PutBlobs(blobs) => {
@@ -357,13 +394,16 @@ impl Log {
             return refused(brain_wire::Refused::TooLarge);
         };
         let bad = |_| Error::RustError("another object sent what does not read".into());
+        let before;
         match what {
             "report" => {
                 let report = Report::from_bytes(&body).map_err(bad)?;
+                before = self.arm().await?;
                 self.pushing(|db| take_report(db, &report))?;
             }
             "cut" => {
                 let order = Cut::from_bytes(&body).map_err(bad)?;
+                before = self.arm().await?;
                 self.pushing(|db| cut(db, now_ms(), &order))?;
             }
             "admin" => {
@@ -375,7 +415,7 @@ impl Log {
             }
             _ => return refused(brain_wire::Refused::NotFound),
         }
-        self.schedule().await?;
+        self.schedule(before).await?;
         Response::empty()
     }
 
@@ -409,15 +449,12 @@ impl Log {
                 _ => failed = true,
             }
         }
+        // What was queued while these were on their way set its own alarm.
         if failed {
-            let failures = self.failures.get().saturating_add(1);
-            self.failures.set(failures);
-            let after = retry_after_ms(failures) as i64;
-            return self.state.storage().set_alarm(after).await;
+            return self.retry().await;
         }
         self.failures.set(0);
-        // Something may have been owed while these were on their way.
-        self.schedule().await
+        Ok(())
     }
 
     async fn put(&self, blobs: Vec<Blob>) -> Result<Response> {
@@ -454,7 +491,7 @@ impl Log {
                 let (Some(hash), Some(object)) = (hash_of_key(key), object) else {
                     continue;
                 };
-                if bytes + object.size() as usize > MOST_BLOB_BYTES {
+                if bytes as u64 + object.size() > MOST_BLOB_BYTES as u64 {
                     full = true;
                     continue;
                 }
