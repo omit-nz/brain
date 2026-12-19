@@ -201,6 +201,28 @@ impl Log {
         status
     }
 
+    /// `Removed` after entry `until_seq`, with that entry's hash: the one held, or the one
+    /// `entries(1, 1, ..)` will write there.
+    pub fn removed(&self, until_seq: u64) -> Right {
+        let held: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT bytes FROM entries WHERE seq = ?1",
+                [until_seq as i64],
+                |row| row.get(0),
+            )
+            .ok();
+        let ahead = until_seq.saturating_sub(self.head.get().seq) as usize;
+        let hash = match held {
+            Some(bytes) => Entry::from_bytes(&bytes).unwrap().hash(),
+            None => self
+                .entries(1, 1, ahead)
+                .last()
+                .map_or([0; 32], Entry::hash),
+        };
+        Right::Removed { until_seq, hash }
+    }
+
     /// The first commit: one entry by `admin` and the list it makes.
     pub fn make(&self, admin: u8, others: &[Listed]) {
         let mut keys = vec![listed(admin, Right::Admin)];
