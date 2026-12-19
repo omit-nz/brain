@@ -1,8 +1,11 @@
 //! A team removal cutting a key from every log that lists it, and the reports that tell the team
 //! object which logs list whom. Both are kept in `outbox` until acknowledged.
 
+use std::collections::HashSet;
+
 use brain_wire::{Cut, Id, Listed, Report, Right, Wire};
 
+use super::access::live;
 use super::store;
 use crate::route::Route;
 use crate::sql::{Result, Sql, StoreError, Value};
@@ -18,7 +21,7 @@ pub fn cut(db: &dyn Sql, now_ms: u64, cut: &Cut) -> Result<()> {
     // A key already cut stays cut at the head it was first cut at.
     let at = match applied.filter(|applied| !applied.restored && !cut.restore) {
         Some(applied) => applied.head_seq,
-        None => store::state(db)?.map_or(0, |state| state.head.seq),
+        None => reach(db, now_ms, &cut.key)?,
     };
     let args = [
         store::blob(&cut.key),
@@ -31,10 +34,36 @@ pub fn cut(db: &dyn Sql, now_ms: u64, cut: &Cut) -> Result<()> {
         "INSERT OR REPLACE INTO cut(key, head_seq, version, restored, at) VALUES(?, ?, ?, ?, ?)",
         &args,
     )?;
-    if !cut.restore {
+    let recovers = store::listed(db, &cut.key)?.is_some_and(|l| l.right == Right::Recover);
+    if !cut.restore && at > 0 && !recovers {
         store::note_removed(db, now_ms, &cut.key, at)?;
     }
+    // The team object's index holds what this log last said.
+    if let Some((org, log)) = store::ids(db)?
+        && org != log
+    {
+        owe_report(db, org, log)?;
+    }
     Ok(())
+}
+
+/// The last entry the list lets `key` read now, which a cut can lower and never raise: a key the
+/// list does not hold, or one that has ended, reaches nothing.
+fn reach(db: &dyn Sql, now_ms: u64, key: &[u8; 32]) -> Result<u64> {
+    let head = store::state(db)?.map_or(0, |state| state.head.seq);
+    let listed = store::listed(db, key)?.filter(|listed| live(listed, now_ms));
+    Ok(match listed.map(|listed| listed.right) {
+        None => 0,
+        Some(Right::Removed { until_seq, .. }) => until_seq.min(head),
+        Some(_) => head,
+    })
+}
+
+/// Owes the team object this log's report. Only the newest matters, so it replaces any unsent.
+fn owe_report(db: &dyn Sql, org: Id, log: Id) -> Result<()> {
+    let report = report(db, log)?;
+    db.exec("DELETE FROM outbox WHERE dest = ?", &[store::text(org)])?;
+    owe(db, org, &report)
 }
 
 /// The last `Cut` this log applied for a key.
@@ -57,6 +86,11 @@ fn applied(db: &dyn Sql, key: &[u8; 32]) -> Result<Option<Applied>> {
     }))
 }
 
+/// Whether this log holds a cut of `key`.
+pub(crate) fn holds(db: &dyn Sql, key: &[u8; 32]) -> Result<bool> {
+    Ok(applied(db, key)?.is_some_and(|applied| !applied.restored))
+}
+
 /// What a key listed as `listed` may do once a `Cut` it holds is counted. A recovery key is never
 /// cut, and a list that ends it earlier than the cut did stands.
 pub(crate) fn after_cut(
@@ -74,6 +108,7 @@ pub(crate) fn after_cut(
         return Ok(listed);
     };
     Ok(Some(match listed {
+        None if at == 0 => return Ok(None),
         Some(Right::Recover) => Right::Recover,
         Some(right @ Right::Removed { until_seq, .. }) if until_seq <= at => right,
         _ => Right::Removed {
@@ -84,18 +119,22 @@ pub(crate) fn after_cut(
 }
 
 /// What a commit owes, written in its transaction: on the team log the cuts and uncuts its new
-/// list makes, and on every log the report of its head and readers.
-pub(crate) fn committed(db: &dyn Sql, now_ms: u64, route: &Route, before: &[Listed]) -> Result<()> {
-    let team = route.log == route.org;
-    if team {
+/// list makes, and on every log the report of its head and readers. `before` is the list the
+/// commit replaced, none when it wrote none.
+pub(crate) fn committed(
+    db: &dyn Sql,
+    now_ms: u64,
+    route: &Route,
+    before: Option<&[Listed]>,
+) -> Result<()> {
+    if route.log != route.org {
+        return owe_report(db, route.org, route.log);
+    }
+    if let Some(before) = before {
         team_changed(db, now_ms, route.org, before)?;
     }
     let report = report(db, route.log)?;
-    if team {
-        take_report(db, &report)
-    } else {
-        owe(db, route.org, &report)
-    }
+    take_report(db, &report)
 }
 
 fn team_changed(db: &dyn Sql, now_ms: u64, team: Id, before: &[Listed]) -> Result<()> {
@@ -105,8 +144,13 @@ fn team_changed(db: &dyn Sql, now_ms: u64, team: Id, before: &[Listed]) -> Resul
     for listed in store::access_list(db)? {
         let was = before.iter().find(|b| b.key == listed.key).map(|b| b.right);
         let cut_now = applied(db, &listed.key)?.is_some_and(|a| !a.restored);
+        // A key is cut when it turns `Removed`, so a recovery key, once listed so, never is.
         let restore = match listed.right {
-            Right::Removed { .. } if !cut_now && was != Some(Right::Recover) => false,
+            Right::Removed { .. }
+                if !cut_now && !matches!(was, Some(Right::Recover | Right::Removed { .. })) =>
+            {
+                false
+            }
             Right::Removed { .. } => continue,
             _ if cut_now => true,
             _ => continue,
@@ -117,34 +161,32 @@ fn team_changed(db: &dyn Sql, now_ms: u64, team: Id, before: &[Listed]) -> Resul
             version: state.version,
         };
         cut(db, now_ms, &order)?;
-        let sql = "SELECT log FROM readers WHERE key = ? AND log != ?";
-        for row in db.exec(sql, &[store::blob(&listed.key), store::text(team)])? {
+        // A cut goes where the key is listed. An uncut goes to every log: one may have dropped
+        // the key from its report and still hold the cut.
+        let rows = if restore {
+            db.exec("SELECT log FROM seen WHERE log != ?", &[store::text(team)])?
+        } else {
+            let sql = "SELECT log FROM readers WHERE key = ? AND log != ?";
+            db.exec(sql, &[store::blob(&listed.key), store::text(team)])?
+        };
+        for row in rows {
             owe(db, store::as_id(&row[0])?, &order)?;
         }
     }
     Ok(())
 }
 
-/// The log's head and every key it lets read, with the cuts it holds counted. A key a stale write
-/// left out of the list is still reported, so an uncut can find this log.
+/// The log's head and every key it lists, with the cuts it holds counted.
 fn report(db: &dyn Sql, log: Id) -> Result<Report> {
     let state = store::state(db)?.ok_or_else(|| StoreError("no log to report".into()))?;
+    let cuts = db
+        .exec("SELECT key FROM cut WHERE restored = 0", &[])?
+        .iter()
+        .map(|row| store::as_array(&row[0]))
+        .collect::<Result<HashSet<_>>>()?;
     let mut readers = store::access_list(db)?;
-    for reader in &mut readers {
+    for reader in readers.iter_mut().filter(|r| cuts.contains(&r.key)) {
         reader.right = after_cut(db, &reader.key, Some(reader.right))?.unwrap_or(reader.right);
-    }
-    for row in db.exec("SELECT key FROM cut WHERE restored = 0", &[])? {
-        let key = store::as_array(&row[0])?;
-        if readers.iter().any(|reader| reader.key == key) {
-            continue;
-        }
-        if let Some(right) = after_cut(db, &key, None)? {
-            readers.push(Listed {
-                key,
-                right,
-                not_after: None,
-            });
-        }
     }
     Ok(Report {
         log,
@@ -206,7 +248,8 @@ pub fn take_report(db: &dyn Sql, report: &Report) -> Result<()> {
             )?;
         }
     }
-    for reader in &report.readers {
+    // A late, older report says nothing new of who is listed.
+    for reader in report.readers.iter().filter(|_| newer) {
         if matches!(reader.right, Right::Removed { .. } | Right::Recover) {
             continue;
         }
