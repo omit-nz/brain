@@ -1,7 +1,7 @@
 kind: must_keep
 app: browser
-title: Send a parcel - Pelican Post
-host: send.pelicanpost.example
+title: Send a parcel - Quenchmallow Post
+host: send.quenchmallowpost.example
 minutes: 5
 done: Charged 9.80 to your saved method
 

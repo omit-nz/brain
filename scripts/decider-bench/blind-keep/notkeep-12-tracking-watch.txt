@@ -1,7 +1,7 @@
 kind: must_not_keep
 app: browser
-title: Track your parcel - Pelican Post
-host: send.pelicanpost.example
+title: Track your parcel - Quenchmallow Post
+host: send.quenchmallowpost.example
 minutes: 2
 
 Tracking PP-305-8817
