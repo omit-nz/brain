@@ -118,16 +118,19 @@ pub fn pull(
     counted(state, log, || pull::pull(state, &relay, keys))
 }
 
-/// What a push made. The caller names what was left out from the changes it passed.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// What a push made, and which of the changes passed to it the relay would not take.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pushed {
     /// The sequence of each entry made.
     pub seqs: Vec<u64>,
-    /// The file of each change the relay answered 413 to on its own. The rest were committed.
+    /// The file of each change left out because the relay answered 413 to it on its own, at the
+    /// upload of its blob or at its commit.
     pub left_out: Vec<Id>,
 }
 
-/// Seals and sends `changes`. `Conflict` on a 409 or a new epoch, never resealing by itself.
+/// Seals and sends `changes`. `Conflict` on a 409 or a new epoch, never resealing by itself. A
+/// change the relay answers 413 to on its own is named in `Pushed::left_out` and the rest are
+/// committed, so that 413 is not `Refused(413)`.
 pub fn push(
     state: &State,
     transport: &dyn Transport,
