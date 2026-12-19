@@ -27,6 +27,7 @@ worker = "0.9"
 
 [dev-dependencies]
 brain-relay = { path = ".", features = ["testing"] }
+rusqlite.workspace = true
 
 [[test]]
 name = "it"
