@@ -541,12 +541,15 @@ dependencies = [
 name = "brain-relay"
 version = "0.9.0"
 dependencies = [
+ "base64 0.22.1",
  "brain-relay",
  "brain-wire",
  "ed25519-dalek",
+ "futures-util",
  "rusqlite",
  "sha2 0.11.1",
  "thiserror 2.0.21",
+ "wasm-bindgen",
  "worker",
 ]
 

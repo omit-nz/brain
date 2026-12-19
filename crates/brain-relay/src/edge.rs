@@ -59,6 +59,34 @@ pub fn got(asked: &[[u8; 32]], held: &[[u8; 32]], found: Vec<Option<Vec<u8>>>) -
     Got { blobs, omitted }
 }
 
+/// The hash in a blob's R2 key, `o/{org}/b/{sha256}`.
+pub fn hash_of_key(key: &str) -> Option<[u8; 32]> {
+    let hex = key.rsplit_once('/')?.1;
+    if hex.len() != 64 || !hex.is_ascii() {
+        return None;
+    }
+    let mut hash = [0; 32];
+    for (byte, pair) in hash.iter_mut().zip(hex.as_bytes().chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(hash)
+}
+
+/// The rate limit's key for a client's address: an IPv6 address cut to its /64, which one
+/// machine or network usually holds whole; IPv4 as it is, also when it arrives mapped in IPv6.
+pub fn limit_key(address: &str) -> String {
+    match address.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V6(v6)) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => {
+                let s = v6.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+            }
+        },
+        _ => address.to_string(),
+    }
+}
+
 /// The heads of `after` that a socket told `before` has not been told.
 pub fn changed(before: &[(Id, Head)], after: &[(Id, Head)]) -> Vec<(Id, Head)> {
     after

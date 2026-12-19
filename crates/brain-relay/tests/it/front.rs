@@ -1,6 +1,6 @@
 //! What the Worker checks before it makes an object, and the arithmetic of its shell.
 
-use brain_relay::edge::{body_cap, changed, check, got, retry_after_ms};
+use brain_relay::edge::{body_cap, changed, check, got, hash_of_key, limit_key, retry_after_ms};
 use brain_relay::{Blob, What};
 use brain_wire::{Head, Id, Method, Refused, Request, TICKET_HEADER, Ticket};
 
@@ -143,4 +143,28 @@ fn a_failed_delivery_is_retried_after_a_second_and_at_most_a_minute_apart() {
     assert_eq!(retry_after_ms(2), 2_000);
     assert_eq!(retry_after_ms(7), 60_000);
     assert_eq!(retry_after_ms(u32::MAX), 60_000);
+}
+
+#[test]
+fn a_blob_key_gives_back_its_hash() {
+    let blob = Blob::new(ORG, b"sealed".to_vec());
+    assert_eq!(hash_of_key(&blob.key()), Some(blob.sha256()));
+    assert_eq!(hash_of_key("o/x/b/short"), None);
+    assert_eq!(hash_of_key(&format!("o/x/b/{}", "g".repeat(64))), None);
+}
+
+#[test]
+fn one_network_shares_a_rate_limit_key() {
+    assert_eq!(limit_key("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::/64");
+    assert_eq!(limit_key("::ffff:192.0.2.1"), "192.0.2.1");
+    assert_eq!(limit_key("192.0.2.1"), "192.0.2.1");
+}
+
+#[test]
+fn an_object_names_its_organisation_and_log_once_made() {
+    let log = crate::support::Log::new(FOLDER);
+    let held = || log.atomically(|db| brain_relay::owner(db)).unwrap();
+    assert_eq!(held(), None);
+    log.make(1, &[]);
+    assert_eq!(held(), Some((ORG, FOLDER)));
 }

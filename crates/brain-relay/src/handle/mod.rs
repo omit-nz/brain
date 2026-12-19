@@ -98,6 +98,12 @@ pub fn handle(
     }
 }
 
+/// The organisation and log this object holds, once a first commit has made it. The shell asks
+/// before a first commit, and to address what it owes.
+pub fn owner(db: &dyn Sql) -> Result<Option<(Id, Id)>> {
+    store::ids(db)
+}
+
 /// Records that the log holds these blobs, once R2 has them.
 pub fn record_blobs(db: &dyn Sql, hashes: &[[u8; 32]]) -> Result<()> {
     store::ensure(db)?;
