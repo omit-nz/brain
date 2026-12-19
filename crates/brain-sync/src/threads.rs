@@ -3,6 +3,7 @@
 //! failed or the socket is down.
 
 use std::collections::BTreeMap;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -11,12 +12,12 @@ use std::time::Duration;
 use brain_wire::{Head, Id, Prove, ServerMsg};
 
 use crate::transport::{Offline, Pushes};
-use crate::waiter::{Waiter, Woken};
+use crate::waiter::{Timer, Waiter, Woken};
 
 /// How long a changed file is left alone before a pass reads it: the hook that marks an agent's
 /// write runs just after the save.
 pub const SETTLE: Duration = Duration::from_secs(2);
-/// How many further saves restart the settling before the pass runs anyway.
+/// How many times a save made while settling starts it again before the pass runs anyway.
 const MOST_SETTLES: u32 = 5;
 /// How long after a failed pass it is tried once more.
 pub const RETRY: Duration = Duration::from_secs(60);
@@ -27,7 +28,8 @@ pub const MOST_BACKOFF: Duration = Duration::from_secs(5 * 60);
 /// What one pass is asked to do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Work {
-    /// Everything, local changes included: at start and after a reconnect.
+    /// Everything, the team log first and local changes included: at start and after a
+    /// reconnect.
     pub full: bool,
     /// A note in a shared folder was saved.
     pub saved: bool,
@@ -57,7 +59,9 @@ pub struct Unsent;
 
 /// What the threads do, which the caller provides.
 pub trait Passes: Send + Sync {
-    fn run(&self, work: &Work) -> Result<(), Unsent>;
+    /// `stop` turns true when the threads are told to end: a pass looks at it between requests and
+    /// returns `Unsent`, so a stop does not wait out a first sync.
+    fn run(&self, work: &Work, stop: &AtomicBool) -> Result<(), Unsent>;
 }
 
 /// The relay's socket, as the threads open it.
@@ -65,15 +69,44 @@ pub trait Link: Send + Sync {
     fn connect(&self) -> Result<Arc<dyn Pushes>, Offline>;
     /// The answer to the socket's challenge.
     fn prove(&self, challenge: [u8; 32]) -> Prove;
+    /// Whether the socket opened last stayed up long enough for the backoff to start over. A relay
+    /// that takes each socket and drops it at once is not asked every second.
+    fn steady(&self) -> bool;
+}
+
+/// What the threads wait on. `settle` and `backoff` are woken only to stop.
+#[derive(Clone)]
+pub struct Waiters {
+    /// Between passes.
+    pub work: Arc<dyn Waiter>,
+    /// While a saved file settles.
+    pub settle: Arc<dyn Waiter>,
+    /// Before the socket is opened again.
+    pub backoff: Arc<dyn Waiter>,
+}
+
+impl Default for Waiters {
+    fn default() -> Waiters {
+        Waiters {
+            work: Arc::new(Timer::default()),
+            settle: Arc::new(Timer::default()),
+            backoff: Arc::new(Timer::default()),
+        }
+    }
+}
+
+/// What has been asked for and not yet taken.
+#[derive(Default)]
+struct Pending {
+    work: Work,
+    /// Counts saves, so settling can tell that one landed during it.
+    saves: u64,
 }
 
 struct Shared {
-    pending: Mutex<Work>,
+    pending: Mutex<Pending>,
     stop: AtomicBool,
-    /// Wakes the thread that runs the passes.
-    work: Arc<dyn Waiter>,
-    /// Times the socket's backoff; woken only to stop.
-    backoff: Arc<dyn Waiter>,
+    waiters: Waiters,
     socket: Mutex<Option<Arc<dyn Pushes>>>,
 }
 
@@ -84,8 +117,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Shared {
     fn ask(&self, work: Work) {
-        lock(&self.pending).add(work);
-        self.work.wake();
+        let mut pending = lock(&self.pending);
+        pending.saves += u64::from(work.saved);
+        pending.work.add(work);
+        drop(pending);
+        self.waiters.work.wake();
     }
 
     fn stopped(&self) -> bool {
@@ -104,14 +140,12 @@ impl Threads {
     pub fn start(
         passes: Arc<dyn Passes>,
         link: Arc<dyn Link>,
-        work: Arc<dyn Waiter>,
-        backoff: Arc<dyn Waiter>,
+        waiters: Waiters,
     ) -> std::io::Result<Threads> {
         let shared = Arc::new(Shared {
             pending: Mutex::default(),
             stop: AtomicBool::new(false),
-            work,
-            backoff,
+            waiters,
             socket: Mutex::new(None),
         });
         let mut threads = Threads {
@@ -144,12 +178,14 @@ impl Threads {
         });
     }
 
-    /// Ends both threads and waits for them: `off`, `leave`, a removal and a daemon stop.
+    /// Ends both threads: `off`, `leave`, a removal and a daemon stop. It waits for the pass
+    /// thread, so no pass runs once it returns. The socket thread may still be in a connect,
+    /// which nothing can cut short; it closes what that opens and ends.
     pub fn stop(mut self) {
         self.end();
-        for handle in self.handles.drain(..) {
+        if !self.handles.is_empty() {
             // A thread that panicked has ended, which is all this asks of it.
-            let _ = handle.join();
+            let _ = self.handles.remove(0).join();
         }
     }
 
@@ -158,8 +194,10 @@ impl Threads {
         if let Some(socket) = lock(&self.shared.socket).as_ref() {
             socket.close();
         }
-        self.shared.work.wake();
-        self.shared.backoff.wake();
+        let waiters = &self.shared.waiters;
+        waiters.work.wake();
+        waiters.settle.wake();
+        waiters.backoff.wake();
     }
 }
 
@@ -169,59 +207,73 @@ impl Drop for Threads {
     }
 }
 
+/// Takes what has been asked for, once the files saved for it have been left alone for `SETTLE`.
+/// None when the threads are to end.
+fn take(shared: &Shared) -> Option<Work> {
+    let mut pending = lock(&shared.pending);
+    let mut seen = None;
+    for _ in 0..=MOST_SETTLES {
+        let reads = pending.work.full || pending.work.saved;
+        if !reads || seen == Some(pending.saves) {
+            break;
+        }
+        seen = Some(pending.saves);
+        drop(pending);
+        shared.waiters.settle.wait(Some(SETTLE));
+        if shared.stopped() {
+            return None;
+        }
+        pending = lock(&shared.pending);
+    }
+    Some(std::mem::take(&mut pending.work))
+}
+
 fn run(shared: &Shared, passes: &dyn Passes) {
     // Work a pass failed at, kept for the next.
     let mut unsent = Work::default();
     let mut retry = None;
-    let mut retried = false;
     loop {
-        let woken = shared.work.wait(retry);
+        let woken = shared.waiters.work.wait(retry);
         if shared.stopped() {
             return;
         }
-        let pending = lock(&shared.pending);
-        let asked = *pending != Work::default();
-        let settles = pending.full || pending.saved;
-        drop(pending);
         // A wake with nothing to do was already served by the pass before.
-        if !asked && woken == Woken::Signalled {
+        if woken == Woken::Signalled && lock(&shared.pending).work == Work::default() {
             continue;
         }
-        if settles {
-            for _ in 0..=MOST_SETTLES {
-                if shared.work.wait(Some(SETTLE)) == Woken::TimedOut || shared.stopped() {
-                    break;
-                }
-            }
-            if shared.stopped() {
-                return;
-            }
-        }
+        let retrying = woken == Woken::TimedOut;
+        let Some(asked) = take(shared) else {
+            return;
+        };
         let mut work = std::mem::take(&mut unsent);
-        work.add(std::mem::take(&mut *lock(&shared.pending)));
-        if passes.run(&work).is_ok() {
+        work.add(asked);
+        // A pass that panics is one that failed: the thread stays for the next.
+        let ran = panic::catch_unwind(AssertUnwindSafe(|| passes.run(&work, &shared.stop)));
+        if matches!(ran, Ok(Ok(()))) {
             retry = None;
-            retried = false;
             continue;
         }
         unsent = work;
-        // One retry for a failure. After it, the next save, push or reconnect sends the work.
-        if woken == Woken::TimedOut && retry.is_some() {
-            retried = true;
-        }
-        retry = (!retried).then_some(RETRY);
+        // Each failure arms one retry, and the retry's own failure arms none: the next save, push
+        // or reconnect sends the work.
+        retry = (!retrying).then_some(RETRY);
     }
 }
 
 fn listen(shared: &Shared, link: &dyn Link) {
     let mut delay = BACKOFF;
     let mut first = true;
+    let team = || Work {
+        team: true,
+        ..Work::default()
+    };
     while !shared.stopped() {
         match link.connect() {
             Ok(socket) => {
                 // Under the lock, so a stop either closes this socket or is seen here.
                 let mut held = lock(&shared.socket);
                 if shared.stopped() {
+                    socket.close();
                     return;
                 }
                 *held = Some(Arc::clone(&socket));
@@ -233,38 +285,42 @@ fn listen(shared: &Shared, link: &dyn Link) {
                         ..Work::default()
                     });
                 }
-                read(shared, link, &*socket, &mut delay);
+                let proven = read(shared, link, &*socket);
                 *lock(&shared.socket) = None;
+                if !proven {
+                    // A proof refused: the team log says whether this computer was removed.
+                    shared.ask(team());
+                } else if link.steady() {
+                    delay = BACKOFF;
+                }
             }
             // A refused upgrade reads as an unreachable relay, and a computer the team removed is
             // refused: the team log says which.
-            Err(Offline) => shared.ask(Work {
-                team: true,
-                ..Work::default()
-            }),
+            Err(Offline) => shared.ask(team()),
         }
         first = false;
         if shared.stopped() {
             return;
         }
-        shared.backoff.wait(Some(delay));
+        shared.waiters.backoff.wait(Some(delay));
         delay = (delay * 2).min(MOST_BACKOFF);
     }
 }
 
-/// Reads the socket until it ends. It proves from here, the one thread that reads.
-fn read(shared: &Shared, link: &dyn Link, socket: &dyn Pushes, delay: &mut Duration) {
+/// Reads the socket until it ends, and says whether the relay took the proof, which it shows by
+/// sending the heads. It proves from here, the one thread that reads.
+fn read(shared: &Shared, link: &dyn Link, socket: &dyn Pushes) -> bool {
+    let mut proven = false;
     while let Ok(message) = socket.next() {
         let work = match message {
             ServerMsg::Challenge(challenge) => {
                 if socket.prove(link.prove(challenge)).is_err() {
-                    return;
+                    break;
                 }
                 continue;
             }
-            // The relay answers a proof with the heads, so the backoff starts over only here.
             ServerMsg::Heads(heads) => {
-                *delay = BACKOFF;
+                proven = true;
                 Work {
                     moved: heads.into_iter().collect(),
                     ..Work::default()
@@ -281,4 +337,5 @@ fn read(shared: &Shared, link: &dyn Link, socket: &dyn Pushes, delay: &mut Durat
         };
         shared.ask(work);
     }
+    proven
 }

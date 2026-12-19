@@ -940,8 +940,8 @@ const SYNC_WAITS: [&str; 2] = [
 ];
 
 /// A sync thread waits through `Waiter`, so an idle computer wakes on no timer and a test can
-/// count every wake: no sync source sleeps or receives with a timeout of its own. It reads the
-/// text above a file's tests.
+/// count every wake: no sync source sleeps or receives with a timeout of its own, and only the
+/// socket, for its handshake, puts one on a read. It reads the text above a file's test modules.
 fn sync_waits(sources: &[Source]) -> Vec<String> {
     let mut out = Vec::new();
     for s in sources {
@@ -950,9 +950,21 @@ fn sync_waits(sources: &[Source]) -> Vec<String> {
         if !sync || SYNC_WAITS.contains(&s.path.as_str()) {
             continue;
         }
-        let code = s.text.split("#[cfg(test)]").next().unwrap_or_default();
-        for call in ["sleep(", "recv_timeout", "wait_timeout", "park_timeout"] {
-            if code.contains(call) {
+        let code = s
+            .text
+            .split("#[cfg(test)]\nmod ")
+            .next()
+            .unwrap_or_default();
+        for call in [
+            "sleep(",
+            "recv_timeout",
+            "recv_deadline",
+            "wait_timeout",
+            "wait_deadline",
+            "park_timeout",
+            "set_read_timeout",
+        ] {
+            if code.contains(call) && !(call == "set_read_timeout" && s.path == SYNC_HTTP_RS) {
                 out.push(format!("{}: {call} outside Waiter", s.path));
             }
         }
@@ -978,14 +990,20 @@ fn the_wait_scan_catches_a_sleep_poll() {
             "crates/brain/src/sync_actor.rs",
             "rx.recv_timeout(SECOND)",
         ),
+        // A test-only item above the code hides nothing under it.
+        src(
+            "brain-sync",
+            "crates/brain-sync/src/log.rs",
+            "#[cfg(test)]\nuse x;\nfn f() { tcp.set_read_timeout(SECOND) }",
+        ),
     ];
-    assert_eq!(sync_waits(&planted).len(), 2);
+    assert_eq!(sync_waits(&planted).len(), 3);
     let kept = [
         src("brain-sync", SYNC_WAITS[0], "condvar.wait_timeout_while()"),
         src(
             "brain",
             SYNC_HTTP_RS,
-            "fn f() {}\n#[cfg(test)]\nmod tests { fn f() { thread::sleep(SECOND); } }",
+            "fn f() { tcp.set_read_timeout(None) }\n#[cfg(test)]\nmod tests { fn f() { thread::sleep(SECOND); } }",
         ),
         src(
             "brain",

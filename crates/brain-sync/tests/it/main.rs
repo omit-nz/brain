@@ -6,4 +6,5 @@ mod state;
 mod support;
 mod threads;
 mod traits;
+mod waiter;
 mod wipe;
