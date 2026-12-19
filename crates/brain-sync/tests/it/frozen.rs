@@ -6,24 +6,31 @@ use std::path::{Path, PathBuf};
 
 use brain_note::Vault;
 use brain_sync::folder::{
-    Conflict, Excluded, FolderError, apply, excluded, local_changes, safe_path,
+    Conflict, Excluded, FolderError, Here, apply, excluded, local_changes, safe_path,
 };
 use brain_sync::keys::{Access, Keys, Secrets, SystemSecrets};
 use brain_sync::merge::merge;
 use brain_sync::testing::{FakePushes, FakeTransport, InjectedWaiter, MemorySecrets};
 use brain_sync::{
-    Applied, Local, Pulled, SkipReason, Skipped, State, SyncError, Transport, pull, push,
+    Applied, Local, Pulled, Pushed, SkipReason, Skipped, State, SyncError, Transport, pull, push,
 };
 use brain_wire::{Id, Refused};
 
 type Pulling = Result<Pulled, SyncError>;
-type Pushed = Result<Vec<u64>, SyncError>;
+type Pushing = Result<Pushed, SyncError>;
 type Applying = Result<Vec<Conflict>, FolderError>;
+type Changed = Result<Vec<Local>, FolderError>;
 
 #[test]
 fn a_log_is_pulled_and_pushed_through_a_transport() {
     let _: fn(&State, &dyn Transport, &Access, Id, &Keys) -> Pulling = pull;
-    let _: fn(&State, &dyn Transport, &Access, Id, &Keys, &[Local]) -> Pushed = push;
+    let _: fn(&State, &dyn Transport, &Access, Id, &Keys, &[Local]) -> Pushing = push;
+    // A push says which entries it made and which files the relay would not take. Every field is
+    // named, so a third does not compile here until it is placed.
+    let _ = |pushed: Pushed| {
+        let Pushed { seqs, left_out } = pushed;
+        let _: (Vec<u64>, Vec<Id>) = (seqs, left_out);
+    };
 }
 
 /// A pull reports how far it read, so a pass of control entries or of skipped ones still moves the
@@ -40,6 +47,18 @@ fn a_pull_says_how_far_it_read_what_it_skipped_and_whether_it_is_held() {
         } = pulled;
         (applied, cursor, skipped, held)
     };
+    // Every field of an applied change is named too.
+    let _ = |applied: Applied| {
+        let Applied {
+            seq,
+            device,
+            at_ms,
+            change,
+            body,
+        } = applied;
+        let _: (u64, Id, u64) = (seq, device, at_ms);
+        let _ = (change, body);
+    };
     let _ = |skipped: Skipped| -> (u64, Option<Id>, SkipReason) {
         let Skipped { seq, file, why } = skipped;
         (seq, file, why)
@@ -52,11 +71,11 @@ fn a_pull_says_how_far_it_read_what_it_skipped_and_whether_it_is_held() {
     };
 }
 
-/// A compile check, with nothing to run: an exhaustive match on the real enum, so an eighth
-/// variant does not compile here until it is placed, and a caller that handles seven learns of it
+/// A compile check, with nothing to run: an exhaustive match on the real enum, so a ninth
+/// variant does not compile here until it is placed, and a caller that handles eight learns of it
 /// then.
 #[test]
-fn an_eighth_way_for_a_sync_to_fail_does_not_compile_until_it_is_placed() {
+fn a_ninth_way_for_a_sync_to_fail_does_not_compile_until_it_is_placed() {
     let _ = |error: SyncError| match error {
         SyncError::Conflict
         | SyncError::Offline
@@ -65,13 +84,21 @@ fn an_eighth_way_for_a_sync_to_fail_does_not_compile_until_it_is_placed() {
         | SyncError::Forked
         | SyncError::Removed
         | SyncError::Refused(_) => (),
+        // `sync.db` failed, with what it said: this computer's fault, not the relay's.
+        SyncError::Store(said) => {
+            let _: String = said;
+        }
     };
 }
 
 #[test]
 fn a_folder_is_read_and_written_by_its_keepers() {
-    let _: fn(&State, &Vault, &Path) -> Result<Vec<Local>, FolderError> = local_changes;
-    let _: fn(&State, &Vault, &Path, Id, &Pulled) -> Applying = apply;
+    let _ = |here: Here| -> (PathBuf, String) {
+        let Here { save, computer } = here;
+        (save, computer)
+    };
+    let _: fn(&State, &Vault, &Path, &Here) -> Changed = local_changes;
+    let _: fn(&State, &Vault, &Path, Id, &Pulled, &Here) -> Applying = apply;
     let _: fn(&str) -> Result<PathBuf, Refused> = safe_path;
     let _: fn(&Vault, &Path, &Path, &[u8]) -> Option<Excluded> = excluded;
 }
