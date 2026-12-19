@@ -257,3 +257,52 @@ fn a_key_counts_only_once_it_opens_an_authorised_operation() {
     served.put(5, Op::Team(TeamOp::NewEpoch { epoch }), clear);
     assert_eq!(served.read(1, &pinned()).unwrap(), served.made(1));
 }
+
+fn folder_pin() -> Anchor<'static> {
+    Anchor::Pinned(hash_of(LOG, 1))
+}
+
+fn rotate_folder(served: &mut Served, to: &[u8]) {
+    let (epoch, clear) = served.rotate(to);
+    served.put(1, Op::Folder(FolderOp::NewEpoch { epoch }), clear);
+}
+
+#[test]
+fn a_computer_granted_after_rotations_reads_the_folder_from_the_start() {
+    let mut served = folder();
+    rotate_folder(&mut served, &[1, 99]);
+    rotate_folder(&mut served, &[1, 99]);
+    let grant = FolderOp::Grant {
+        member: member(2, Held::Read),
+    };
+    let clear = served.wraps(&[2]);
+    served.put(1, Op::Folder(grant), clear);
+    assert_eq!(served.read(2, &folder_pin()).unwrap(), served.made(3));
+}
+
+/// A relay that drops the revoke of a writer cannot have what follows believed.
+#[test]
+fn a_log_with_an_entry_left_out_or_changed_is_refused() {
+    let mut served = folder();
+    rotate_folder(&mut served, &[1, 99]);
+    rotate_folder(&mut served, &[1, 99]);
+    let gap = served.entries.remove(1);
+    let position = Err(Refused::Rule("position"));
+    assert_eq!(served.read(1, &folder_pin()), position);
+    served.entries.insert(1, gap);
+    served.entries[2].0.prev = [5; 32];
+    assert_eq!(served.read(1, &folder_pin()), position);
+}
+
+#[test]
+fn a_new_epoch_whose_link_is_junk_is_skipped_in_a_folder() {
+    let mut served = folder();
+    let key = EpochKey::random();
+    let to = [pc(1).device.wrap, pc(99).device.wrap];
+    let mut clear = Clear::new(ORG, LOG, 2, &key, Some((1, &key)), &to).unwrap();
+    // The right epoch to link from, and bytes that open under no key.
+    clear.back.as_mut().unwrap()[9] ^= 1;
+    served.keys.push((2, key));
+    served.put(1, Op::Folder(FolderOp::NewEpoch { epoch: 2 }), clear);
+    assert_eq!(served.read(1, &folder_pin()).unwrap(), served.made(1));
+}

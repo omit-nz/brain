@@ -410,11 +410,14 @@ no view of the team log after its first entry.
 - A batch of changes is taken from a computer with `Write` or `Admin` (`not a writer`), under the
   log's epoch, with an empty clear part.
 
-A computer rebuilds a log's keys from the log and its seed. Every clear wrap that opens with its
-wrap key, and every back link that opens under such a key, is a candidate. The log is then verified
-forward: a candidate counts only once it opens an entry's `SignedOp` and that operation is taken.
-A reader that holds the key of the epoch before a `NewEpoch` skips the entry unless its link opens
-to that key. A log whose first entry opens under no candidate was never given to the computer.
+A computer rebuilds a log's keys from the whole log and its seed: entry 1 onward, each naming the
+one before (`position`). A key from a clear wrap that opens with its wrap key, or from a back link,
+is a candidate only if the entry it came with is an operation sealed under it, so a writer's junk
+adds at most one an entry. The log is then verified forward: a candidate counts only once it opens
+an entry's `SignedOp` and that operation is taken, and from then no other key is tried for its
+epoch. A `NewEpoch` whose back link does not open to the key of the epoch before is skipped. `apply`
+holds no key and does not check this. A log whose first entry opens under no candidate was never
+given to the computer.
 
 ## The receipt of a wipe
 

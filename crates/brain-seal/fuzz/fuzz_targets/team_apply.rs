@@ -3,7 +3,7 @@
 use std::sync::LazyLock;
 
 use arbitrary::Arbitrary;
-use brain_seal::{Op, Position, Proposable, Role, Team, TeamOp};
+use brain_seal::{Held, Op, Position, Proposable, Role, Team, TeamOp};
 
 #[path = "../pool.rs"]
 mod pool;
@@ -110,6 +110,10 @@ libfuzzer_sys::fuzz_target!(|steps: Vec<Step>| {
         let hash = [seq as u8; 32];
         let before = (team.access_list(), team.epoch(), team.pending());
         let taken = team.apply(&signed, &at, &part, hash);
+        // Only an owner's computer or the kit may ever have an entry taken.
+        let signer = POOL.device(step.by).access;
+        let held = before.0.iter().find(|l| l.key == signer).map(|l| l.right);
+        assert!(taken.is_err() || matches!(held, Some(Held::Admin | Held::Recover)));
         if taken.is_err() {
             assert_eq!(before, (team.access_list(), team.epoch(), team.pending()));
         } else if matches!(step.kind, Kind::Propose(_)) {

@@ -85,10 +85,20 @@ libfuzzer_sys::fuzz_target!(|steps: Vec<Step>| {
             _ => folder.epoch(),
         };
         let (at, part) = (position(seq, epoch), clear(step.wraps, step.from));
+        let revokes = matches!(op, FolderOp::Revoke { .. });
         let signed = POOL.sign(step.by, Op::Folder(op), &at, &part);
         let before = (folder.members(), folder.epoch());
+        let by = POOL.device(step.by).id;
+        let right = before.0.iter().find(|m| m.device == by).map(|m| m.right);
+        let allowed = match right {
+            Some(Held::Admin) => true,
+            Some(Held::Recover) => !revokes,
+            _ => false,
+        };
         if folder.apply(&signed, &at, &part, [seq as u8; 32]).is_err() {
             assert_eq!(before, (folder.members(), folder.epoch()));
+        } else {
+            assert!(allowed, "an operation by {right:?} was taken");
         }
         assert!(folder.epoch() >= before.1);
         // A folder that had a recovery key keeps one, and no key is listed twice.
