@@ -2,6 +2,7 @@
 
 What brain does not handle yet, each tied by name to the test that pins it.
 
+- Planned team sync: a key listed on more than about 18,700 logs is sent a list of their heads over the 1 MiB the client takes in one message. The relay caps neither the logs nor the message. (`a_key_on_many_logs_is_sent_every_head_however_long_the_message`)
 - Planned team sync: a ticket is not revoked when a computer is removed. It still reaches the relay until it ends, and once ended still reads the team log, opens the socket and posts a receipt. The access list decides what the removed computer may still do. (`an_ended_ticket_still_reads_the_team_log_opens_the_socket_and_posts_a_receipt`, `a_reader_stores_no_blob_and_a_removed_key_stores_and_reads_none`)
 - Planned team sync: a computer removed from a folder can still read that folder's entries up to its removal. (`a_removed_key_reads_up_to_its_last_entry_and_no_further`)
 - Planned team sync: a removal from the team takes effect folder by folder, not at once, and stays owed until each folder has taken it. (`one_team_removal_cuts_every_log_that_lists_the_key`, `a_cut_that_fails_is_retried_until_acknowledged`)
