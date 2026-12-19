@@ -173,6 +173,16 @@ impl State {
         .collect()
     }
 
+    /// Every log with control entries held here, the team log among them, in id order. A folder a
+    /// teammate granted is one of them once it has been pulled, mapped to a folder or not.
+    pub fn logs(&self) -> Result<Vec<Id>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT log FROM control ORDER BY log")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.map(|log| id(&log?)).collect()
+    }
+
     /// Maps `log` to the folder it is on this computer, replacing the folder it had.
     pub fn set_folder(&self, log: Id, path: &Path) -> Result<()> {
         self.conn.execute(
