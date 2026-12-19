@@ -67,7 +67,7 @@ pub enum SkipReason {
     DoesNotOpen,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SyncError {
     /// A 409 or a new epoch: the caller pulls, applies, recomputes its changes and tries again, at
     /// most 5 times.
@@ -88,6 +88,9 @@ pub enum SyncError {
     Removed,
     #[error("the relay refused with {0}")]
     Refused(u16),
+    /// `sync.db` could not be read or written, with what it said. Nothing to do with the relay.
+    #[error("the sync state could not be read or written: {0}")]
+    Store(String),
 }
 
 /// Everything after the applied cursor, which it does not move: `folder::apply` hands
