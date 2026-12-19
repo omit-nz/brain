@@ -169,6 +169,8 @@ Set by the maintainer on 19 December: an organisation's default becomes cloud sy
 
 ## Hosted brain
 
+**On hold since 19 December.** The maintainer's later leaning, not yet a decision: a person brain is set up for runs it on a Mac mini they own, at their site, which is an ordinary computer in this protocol and needs none of the tasks below. The operator's machines would receive only what that person sends with a share action, which is not designed. Keeping sensitive processing unreadable even by the operator stays the attested enclave on server hardware (H7), with no date, and nothing published says otherwise. No hosted design starts until the maintainer decides. What follows is the hosted shape as first answered.
+
 Decided by the maintainer on 19 December: a person who cannot run brain locally gets a hosted one. It is one more computer in the same protocol, run by the operator, with a zip export of the whole brain. Brains people run themselves are unchanged and stay end-to-end encrypted. This section is an outline: nothing in it is designed or read by a second reader, so nothing is built from it yet.
 
 **What may be said.** A hosted brain is not end-to-end encrypted from its operator. Data at rest, backups included, is to be unreadable without a key the person holds. While it runs, the notes are plaintext in memory, and an operator with root on the server can read them and can avoid any access log. The product says this. Nothing says the operator cannot read a hosted brain until an attested enclave is built and reviewed.
