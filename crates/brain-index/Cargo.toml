@@ -26,6 +26,13 @@ tokenizers.workspace = true
 uuid.workspace = true
 zeroize = "1"
 
+# Measurement: Windows links a prebuilt OpenSSL, named by OPENSSL_DIR; the rest build their own.
+[target.'cfg(windows)'.dependencies]
+rusqlite = { workspace = true, features = ["bundled-sqlcipher"] }
+
+[target.'cfg(not(windows))'.dependencies]
+rusqlite = { workspace = true, features = ["bundled-sqlcipher-vendored-openssl"] }
+
 [build-dependencies]
 sha2.workspace = true
 

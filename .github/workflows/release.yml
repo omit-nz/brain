@@ -57,11 +57,22 @@ jobs:
           esac
           echo "TARGET=$target" >>"$GITHUB_ENV"
           echo "EXE=$exe" >>"$GITHUB_ENV"
-      # OpenSSL, built from source for SQLCipher, is configured by a full Perl; the one first on
-      # the path in Git's shell lacks modules it needs.
-      - name: Perl for OpenSSL
+      # SQLCipher links the runner's own OpenSSL, statically, so the build neither compiles it nor
+      # ships a DLL. libsqlite3-sys asks for `libcrypto.lib`, so the static one is given that name.
+      - name: OpenSSL for SQLCipher
         if: matrix.os == 'windows-2025'
-        run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >>"$GITHUB_ENV"
+        run: |
+          set -euo pipefail
+          found="C:/Program Files/OpenSSL"
+          find "$found/lib" -name 'libcrypto*.lib'
+          lib=$(find "$found/lib" -path '*x64/MD/libcrypto_static.lib' | head -1)
+          test -n "$lib"
+          openssl="$(cygpath -m "$RUNNER_TEMP")/openssl"
+          mkdir -p "$openssl/lib"
+          cp -r "$found/include" "$openssl/"
+          cp "$lib" "$openssl/lib/libcrypto.lib"
+          echo "OPENSSL_DIR=$openssl" >>"$GITHUB_ENV"
+          echo "OPENSSL_STATIC=1" >>"$GITHUB_ENV"
       - run: cargo build --release --locked -p brain
       - name: Pack
         run: |
