@@ -189,3 +189,28 @@ fn a_page_holds_a_thousand_entries_at_most() {
     assert_eq!((first.entries.len(), first.more), (1000, true));
     assert_eq!(seqs(&page(&log, 1, 1000)), [1001]);
 }
+
+#[test]
+fn a_blob_count_past_the_limit_is_refused_before_any_blob_is_decoded() {
+    let log = Log::new(FOLDER);
+    log.make(1, &[]);
+    // Only the count: decoding would find the body cut short and call it malformed.
+    let body = 501u32.to_be_bytes().to_vec();
+    let then = log.call(1, What::PostBlobs, Method::Post, "/b", body);
+    assert_eq!(status(&then), 413);
+}
+
+#[test]
+fn a_blob_sent_twice_is_stored_once() {
+    let log = Log::new(FOLDER);
+    log.make(1, &[]);
+    let blobs = Blobs {
+        blobs: vec![b"x".to_vec(), b"y".to_vec(), b"x".to_vec()],
+    };
+    let then = log.call(1, What::PostBlobs, Method::Post, "/b", blobs.to_bytes());
+    let Then::PutBlobs(put) = then else {
+        panic!("{then:?}");
+    };
+    let bytes: Vec<_> = put.iter().map(|blob| blob.bytes()).collect();
+    assert_eq!(bytes, [b"x", b"y"]);
+}
