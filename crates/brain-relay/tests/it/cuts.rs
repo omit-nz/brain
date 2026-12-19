@@ -1,7 +1,9 @@
 //! A team removal reaching every log, and what a socket is told.
 
 use brain_relay::{Sql, What, acked, cut, pending, prove, take_report, visible};
-use brain_wire::{Cut, Head, Id, Listed, Method, Page, Prove, Report, Right, Want, Wire};
+use brain_wire::{
+    Cut, Head, Id, Listed, Method, Page, Prove, Report, Right, ServerMsg, Want, Wire,
+};
 
 use crate::support::{FOLDER, Log, NOW, ORG, body, key, listed, public, status, write};
 
@@ -139,6 +141,8 @@ fn a_key_removed_from_a_folder_is_told_its_head_up_to_its_last_entry() {
 fn one_team_removal_cuts_every_log_that_lists_the_key() {
     let all = Team::new();
     all.remove();
+    // Not at once: the folder takes the key until the cut reaches it.
+    assert_eq!(writes(&all.folder, 2), 200);
     all.deliver();
     assert_eq!(writes(&all.folder, 2), 403);
     assert_eq!(writes(&all.team, 2), 403);
@@ -529,4 +533,29 @@ fn a_cut_owed_already_is_not_owed_twice() {
         all.team.atomically(|db| take_report(db, &report)).unwrap();
     }
     assert_eq!(owed(&all.team).len(), cuts);
+}
+
+#[test]
+fn a_key_on_many_logs_is_sent_every_head_however_long_the_message() {
+    let all = Team::new();
+    let told = |n: u32| {
+        let mut id = [7; 16];
+        id[..4].copy_from_slice(&n.to_be_bytes());
+        Report {
+            log: Id(id),
+            head: Head::default(),
+            access_version: 1,
+            readers: vec![listed(2, Right::Read)],
+        }
+    };
+    all.team
+        .atomically(|db| (0..19_000).try_for_each(|n| take_report(db, &told(n))))
+        .unwrap();
+    let heads = all
+        .team
+        .atomically(|db| visible(db, all.team.now, public(2)))
+        .unwrap();
+    assert_eq!(heads.len(), 19_002);
+    // Past the 1 MiB a client takes in one pushed message.
+    assert!(ServerMsg::Heads(heads).to_bytes().len() > 1_048_576);
 }

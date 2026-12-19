@@ -1,4 +1,4 @@
-//! What a computer and the team sync relay both check, and neither of them decrypts: entries of a
+//! What a computer and the team sync relay both check without opening anything sealed: entries of a
 //! signed log, signed requests, tickets and the bodies they exchange. It links no cipher, reads no
 //! clock and makes no randomness: callers pass both.
 

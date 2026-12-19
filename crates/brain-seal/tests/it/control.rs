@@ -286,8 +286,8 @@ fn a_team_holds_at_most_two_hundred_computers() {
 /// 3254 plus the bytes of its name at the least, 3258 for "desk", and 3274 here). Sealing a
 /// `Create` adds one clear wrap a member, 1173 bytes, so the real ceiling of a `Create` is below
 /// the entry limit (`MOST_ENTRY_BYTES` of brain-wire, 524288) divided by 3274, not equal to it.
-/// The `Create` of one member named "f" adds 1 for the tag, 4 and 1 for the name and 4 for the
-/// count, 3284. The cap on members of a folder is Task 3's, not `MOST_DEVICES`.
+/// The `Create` of a folder named "f" with that one member adds 1 for the tag, 4 and 1 for the
+/// folder's name and 4 for the count, 3284. The cap on members of a folder is Task 3's, not `MOST_DEVICES`.
 #[test]
 fn a_member_in_a_folder_create_takes_3274_bytes() {
     assert_eq!(member().to_bytes().len(), 3274);

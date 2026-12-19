@@ -133,8 +133,11 @@ X25519 part is of low order are refused when a wrap is opened.
 Built from the layouts above by a separate program (Python's `hmac` and `hashlib`, and an
 XChaCha20-Poly1305 written for it and checked against draft-irtf-cfrg-xchacha-03 A.3.1), so the
 crate is not checked only against itself. `the_published_vectors_open` reads them from this file.
-`vector-tools/gen_seal_vectors.py` is that program (run `python3 -I gen_seal_vectors.py`; it asserts the draft vector before it prints), and `vector-tools/lowest.py` checks that every small order spelling above gives zeros through X25519. Neither is part of any build or of CI. The computer key and signature vectors below are built with the OpenSSL commands described with them.
-The test of the AEAD itself is that draft vector. Inputs:
+The test of the AEAD itself is that draft vector.
+
+`vector-tools/gen_seal_vectors.py` is the separate program (run `python3 -I gen_seal_vectors.py`; it asserts the draft vector before it prints), and `vector-tools/lowest.py` checks that every small order spelling above gives zeros through X25519. Neither is part of any build or of CI.
+
+Inputs:
 
 ```text
 epoch_key = 1111111111111111111111111111111111111111111111111111111111111111

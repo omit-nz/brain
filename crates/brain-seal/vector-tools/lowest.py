@@ -43,4 +43,6 @@ print("all zero")
 for e in enc:
     print(e.hex())
 # a sanity control: the base point gives a nonzero output
-print(x25519(bytes([7] * 32), (9).to_bytes(32, "little")).hex())
+base = x25519(bytes([7] * 32), (9).to_bytes(32, "little"))
+assert base != bytes(32), "the base point gave zeros"
+print(base.hex())
