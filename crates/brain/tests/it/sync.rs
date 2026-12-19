@@ -698,6 +698,8 @@ mod actions {
         assert!(!b.db().exists());
     }
 
+    // macOS always has a window to open, so only elsewhere is there neither.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_waiting_request_is_refused_without_a_window_or_a_terminal() {
         let b = computer();
