@@ -629,6 +629,27 @@ mod actions {
         out
     }
 
+    /// Answers the windows of the waiting requests with `said`, until none waits. With a daemon
+    /// running it may be the one that asks, and `sync answer` is then refused.
+    fn settled(b: &mut Box_, said: &str) {
+        let queue = b.h.home.path().join("data/requests/sync");
+        let mut child = b.answering();
+        let began = Instant::now();
+        loop {
+            let running = child.try_wait().unwrap().is_none();
+            if b.windows.next(&mut child).is_some() {
+                b.windows.answer(said);
+                continue;
+            }
+            let queued = fs::read_dir(&queue).map_or(0, Iterator::count);
+            if queued == 0 && !running {
+                return;
+            }
+            assert!(began.elapsed() < Duration::from_secs(60), "never settled");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Answers every window of `child` with what `said` makes of it, until it ends.
     fn answered(b: &mut Box_, mut child: Child, mut said: impl FnMut(&Asked) -> String) {
         while let Some(asked) = b.windows.next(&mut child) {
@@ -776,21 +797,11 @@ mod actions {
         let two = daemon(&b);
         // The folder is offered once the second daemon has heard of its log.
         let began = Instant::now();
-        loop {
+        while !theirs.exists() {
+            assert!(began.elapsed() < Duration::from_secs(60), "never offered");
             thread::sleep(Duration::from_secs(1));
             ok(&b.run(&["accept"]));
-            if theirs.exists() {
-                break;
-            }
-            let mut child = b.answering();
-            if b.windows.next(&mut child).is_some() {
-                b.windows.answer("Accept");
-            }
-            finished(child);
-            if theirs.exists() {
-                break;
-            }
-            assert!(began.elapsed() < Duration::from_secs(60), "never offered");
+            settled(&mut b, "Accept");
         }
         arrives(&b, &theirs.join("first.md"), "one\n");
 
@@ -801,8 +812,7 @@ mod actions {
 
         // A folder of one note set aside sends no delete: it comes back, and stays with the other.
         ok(&b.run(&["reset", "plans"]));
-        let child = b.answering();
-        answered(&mut b, child, |_| "Set aside".into());
+        settled(&mut b, "Set aside");
         arrives(&b, &theirs.join("first.md"), "three\n");
         fs::write(plans.join("second.md"), "more\n").unwrap();
         arrives(&b, &theirs.join("second.md"), "more\n");
