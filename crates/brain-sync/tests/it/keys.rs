@@ -1,10 +1,8 @@
 //! What a computer keeps of its team in the system's secret store: one item, in one encoding.
 
 use brain_seal::{DeviceSeed, Folder, Team};
-use brain_sync::Keys;
-#[cfg(target_os = "macos")]
 use brain_sync::{
-    Secrets,
+    Keys, Secrets,
     keys::{KEYS_ITEM, TICKET_ITEM},
     testing::MemorySecrets,
 };
@@ -110,8 +108,6 @@ fn bytes_that_are_not_keys_are_refused() {
 }
 
 /// Keys as a join on this computer writes them.
-/// Only macOS has a machine hash on this branch; the other stores bring theirs.
-#[cfg(target_os = "macos")]
 fn keys_of_this_computer() -> Keys {
     Keys {
         machine: brain_platform::secret::machine_hash(),
@@ -119,7 +115,6 @@ fn keys_of_this_computer() -> Keys {
     }
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn saved_keys_come_back_and_are_forgotten_with_the_ticket() {
     let secrets = MemorySecrets::default();
@@ -136,7 +131,6 @@ fn saved_keys_come_back_and_are_forgotten_with_the_ticket() {
     Keys::forget(&secrets).unwrap();
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn a_copied_seed_pauses_sync() {
     let secrets = MemorySecrets::default();
@@ -166,10 +160,8 @@ fn the_system_secrets_of_an_unentitled_binary_are_refused() {
 }
 
 /// A store that will not forget the ticket.
-#[cfg(target_os = "macos")]
 struct TicketStays(MemorySecrets);
 
-#[cfg(target_os = "macos")]
 impl Secrets for TicketStays {
     fn store(&self, name: &str, secret: &[u8]) -> std::io::Result<()> {
         self.0.store(name, secret)
@@ -187,7 +179,6 @@ impl Secrets for TicketStays {
     }
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn a_forget_that_cannot_drop_the_ticket_keeps_the_seed() {
     let secrets = TicketStays(MemorySecrets::default());

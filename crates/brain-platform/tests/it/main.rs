@@ -1,8 +1,12 @@
 mod fs_frozen;
 mod ipc;
 mod secret;
+#[cfg(target_os = "linux")]
+mod secret_linux;
 #[cfg(target_os = "macos")]
 mod secret_macos;
+#[cfg(windows)]
+mod secret_windows;
 
 use std::cell::RefCell;
 use std::fs;

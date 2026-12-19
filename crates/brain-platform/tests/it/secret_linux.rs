@@ -1,0 +1,118 @@
+//! What is Linux's own. The Secret Service test locks the default keyring, so it is ignored, and
+//! CI's Linux job runs it in a throwaway one.
+
+use std::collections::HashMap;
+use std::os::unix::net::UnixListener;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use brain_platform::dirs::Dirs;
+use brain_platform::secret::{self, SERVICE};
+use secret_service::EncryptionType;
+use secret_service::blocking::SecretService;
+use sha2::{Digest, Sha256};
+
+#[test]
+fn the_machine_hash_is_this_machines_and_holds_still() {
+    let hash = secret::machine_hash();
+    assert_eq!(hash, secret::machine_hash());
+    let id = std::fs::read_to_string("/etc/machine-id").unwrap();
+    assert_eq!(hash, <[u8; 32]>::from(Sha256::digest(id.trim())));
+}
+
+/// A bus that takes the connection and never says a word, as a hung service is.
+#[test]
+fn a_secret_service_that_never_answers_is_given_up_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("bus");
+    let _silent = UnixListener::bind(&socket).unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["secret_linux::asks_a_silent_bus", "--exact", "--ignored"])
+        .env_remove("BRAIN_TEST_SECRETS")
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", socket.display()),
+        )
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let begun = Instant::now();
+    let done = loop {
+        if let Some(done) = child.try_wait().unwrap() {
+            break done;
+        }
+        if begun.elapsed() > Duration::from_secs(60) {
+            child.kill().unwrap();
+            panic!("the call never came back");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(done.success(), "{done}");
+}
+
+#[test]
+#[ignore = "run by a_secret_service_that_never_answers_is_given_up_on"]
+fn asks_a_silent_bus() {
+    let home = tempfile::tempdir().unwrap();
+    let err = secret::load(&Dirs::from_home(home.path()), "seed").unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
+}
+
+#[test]
+#[ignore = "locks the default keyring: CI's Linux job runs it in a throwaway one"]
+fn a_secret_service_keeps_secrets_and_a_locked_one_is_refused() {
+    assert_eq!(
+        std::env::var("BRAIN_TEST_THROWAWAY_KEYRING").as_deref(),
+        Ok("1"),
+        "this test locks the default keyring"
+    );
+    crate::secret::round_trip();
+    crate::secret::two_folders();
+
+    let home = tempfile::tempdir().unwrap();
+    let dirs = Dirs::from_home(home.path());
+    secret::store(&dirs, "seed", &[0xff, 0x00, 0x80]).unwrap();
+    let service = SecretService::connect(EncryptionType::Plain).unwrap();
+    let ours = service
+        .search_items(HashMap::from([("service", SERVICE)]))
+        .unwrap();
+    assert_eq!(ours.unlocked.len(), 1);
+    let raw = ours.unlocked[0].get_secret().unwrap();
+    assert!(
+        std::str::from_utf8(&raw).is_ok(),
+        "KDE's wallet keeps only text: {raw:?}"
+    );
+
+    service.get_default_collection().unwrap().lock().unwrap();
+    let begun = Instant::now();
+    let answers = [
+        ("store", secret::store(&dirs, "seed", b"newer")),
+        ("load", secret::load(&dirs, "seed").map(drop)),
+        ("load of nothing", secret::load(&dirs, "none").map(drop)),
+        ("forget", secret::forget(&dirs, "seed")),
+        ("forget of nothing", secret::forget(&dirs, "none")),
+    ];
+    for (call, answer) in answers {
+        let err = answer.expect_err(call);
+        assert!(
+            err.to_string().contains("keyring is locked"),
+            "{call}: {err}"
+        );
+    }
+
+    // The default keyring is now another, open one, and the item is in the locked one.
+    let moved = Command::new("dbus-send")
+        .args(["--session", "--print-reply"])
+        .args(["--dest=org.freedesktop.secrets", "/org/freedesktop/secrets"])
+        .args(["org.freedesktop.Secret.Service.SetAlias", "string:default"])
+        .arg("objpath:/org/freedesktop/secrets/collection/session")
+        .output()
+        .unwrap();
+    assert!(moved.status.success(), "{moved:?}");
+    let err = secret::load(&dirs, "seed").expect_err("an item that is locked");
+    assert!(err.to_string().contains("keyring is locked"), "{err}");
+    assert!(
+        begun.elapsed() < Duration::from_secs(10),
+        "a window was waited on"
+    );
+}

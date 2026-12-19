@@ -3,30 +3,58 @@
 //! to a file: with no store, `store` and `load` refuse.
 
 use std::io;
+use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::dirs::Dirs;
 
+#[cfg(any(target_os = "linux", test))]
+mod deadline;
+#[cfg(any(windows, target_os = "linux", test))]
+mod entry;
+#[cfg(debug_assertions)]
+mod file;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(target_os = "linux")]
+use linux as system;
 #[cfg(target_os = "macos")]
 use macos as system;
+#[cfg(windows)]
+use windows as system;
 
 /// The service every item is kept under. The account name carries a hash of the data folder, so a
 /// scratch `BRAIN_HOME` never reads the real seed.
 pub const SERVICE: &str = "nz.omit.brain.sync";
 
 pub fn store(dirs: &Dirs, name: &str, secret: &[u8]) -> io::Result<()> {
+    #[cfg(debug_assertions)]
+    if file::asked() {
+        return file::store(dirs, name, secret);
+    }
     system::store(&account(dirs, name), secret)
 }
 
 pub fn load(dirs: &Dirs, name: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    #[cfg(debug_assertions)]
+    if file::asked() {
+        return file::load(dirs, name);
+    }
     system::load(&account(dirs, name))
 }
 
 pub fn forget(dirs: &Dirs, name: &str) -> io::Result<()> {
+    #[cfg(debug_assertions)]
+    if file::asked() {
+        return file::forget(dirs, name);
+    }
     system::forget(&account(dirs, name))
 }
 
@@ -38,47 +66,116 @@ pub fn machine_hash() -> [u8; 32] {
 /// The data folder's hash and the item's name. The folder is resolved, so every spelling of it
 /// names the same items.
 fn account(dirs: &Dirs, name: &str) -> String {
-    let data = dirs
-        .data
-        .canonicalize()
-        .unwrap_or_else(|_| dirs.data.clone());
+    let data = resolved(&dirs.data);
     let folder = Sha256::digest(data.as_os_str().as_encoded_bytes());
     let folder: String = folder[..16].iter().map(|b| format!("{b:02x}")).collect();
     format!("{folder}/{name}")
 }
 
-#[cfg(not(target_os = "macos"))]
+/// The hash of the first of these that reads as an id, or nothing where none does.
+#[cfg(any(windows, target_os = "linux", test))]
+fn hash_of_id(read: impl IntoIterator<Item = io::Result<String>>) -> Option<[u8; 32]> {
+    read.into_iter().flatten().find_map(|text| {
+        let id = text.trim();
+        // A GUID or 32 hex digits. All zeros is an id nothing has set.
+        let is_id = id.len() >= 32
+            && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+            && id.bytes().any(|b| !matches!(b, b'0' | b'-'));
+        is_id.then(|| Sha256::digest(id).into())
+    })
+}
+
+/// `path` with what there is of it resolved, so it reads the same before and after it is made.
+fn resolved(path: &Path) -> PathBuf {
+    path.canonicalize()
+        .unwrap_or_else(|_| match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) => resolved(parent).join(name),
+            _ => path.to_path_buf(),
+        })
+}
+
+/// brain knows no secret store on any other system.
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod system {
     use std::io;
 
     use zeroize::Zeroizing;
 
+    fn refused() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "brain has no secret store on this system",
+        )
+    }
+
     pub(super) fn store(_account: &str, _secret: &[u8]) -> io::Result<()> {
-        todo!("Task 9")
+        Err(refused())
     }
 
     pub(super) fn load(_account: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-        todo!("Task 9")
+        Err(refused())
     }
 
     pub(super) fn forget(_account: &str) -> io::Result<()> {
-        todo!("Task 9")
+        Err(refused())
     }
 
     pub(super) fn machine_hash() -> [u8; 32] {
-        todo!("Task 9")
+        panic!("brain has no machine id on this system")
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use sha2::{Digest, Sha256};
 
-    use super::account;
+    use super::{account, hash_of_id};
     use crate::dirs::Dirs;
 
+    /// A constant in place of a missing id would let a seed copied between two machines that
+    /// have none pass as one that never moved.
+    #[test]
+    fn a_missing_id_is_no_hash() {
+        let guid = "6f9619ff-8b86-d011-b42d-00c04fc964ff";
+        let bare = "0123456789abcdef0123456789abcdef";
+        let read = |texts: &[&str]| hash_of_id(texts.iter().map(|t| Ok(t.to_string())));
+        for none in [
+            "",
+            "\n",
+            "uninitialized\n",
+            "00000000000000000000000000000000",
+            "00000000-0000-0000-0000-000000000000",
+            "0123456789abcdef",
+            "not an id, though it is long enough",
+        ] {
+            assert_eq!(read(&[none]), None, "{none:?}");
+        }
+        let missing = || Err(std::io::Error::other("no such file"));
+        assert_eq!(hash_of_id([missing()]), None);
+        let hash = |id: &str| Some(<[u8; 32]>::from(Sha256::digest(id)));
+        assert_eq!(read(&[guid]), hash(guid));
+        assert_eq!(read(&[&format!("{bare}\n")]), hash(bare));
+        assert_eq!(read(&["uninitialized", bare]), hash(bare));
+        assert_eq!(hash_of_id([missing(), Ok(bare.into())]), hash(bare));
+        assert_eq!(read(&[guid, bare]), hash(guid), "the first id is the one");
+    }
+
+    /// An item stored before the data folder is made is found once it is there. A Mac's temporary
+    /// folder is under a link and Windows spells a resolved path its own way, so both tell.
+    #[test]
+    fn an_account_is_the_same_before_and_after_its_folder_is_made() {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = Dirs::from_home(home.path());
+        let before = account(&dirs, "seed");
+        crate::fs::create_dir_private(&dirs.data).unwrap();
+        assert_eq!(account(&dirs, "seed"), before);
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn one_folder_has_one_account_however_it_is_spelled() {
+        use std::path::{Path, PathBuf};
+
         let of = |data: &str| {
             let mut dirs = Dirs::from_home(Path::new("/"));
             dirs.data = PathBuf::from(data);

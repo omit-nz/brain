@@ -65,6 +65,23 @@ jobs:
       # test, and the default build above is the one that ships.
       - run: cargo clippy --workspace --all-targets --locked --features team-sync -- -D warnings
       - run: cargo nextest run -p brain --locked --features team-sync
+      # The secret store no other step reaches: a Secret Service, in a keyring made here and locked
+      # by the test.
+      - if: matrix.os == 'ubuntu-24.04'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dbus gnome-keyring
+          dbus-run-session -- bash -ec '
+            printf scratch | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            BRAIN_TEST_THROWAWAY_KEYRING=1 cargo nextest run -p brain-platform --locked \
+              --run-ignored only --no-tests fail \
+              -E "test(a_secret_service_keeps_secrets_and_a_locked_one_is_refused)"
+          '
+      # A release build has no file that stands in for the store, asked for or not.
+      - if: matrix.os == 'ubuntu-24.04'
+        run: >
+          cargo nextest run -p brain-platform --locked --release --no-tests fail
+          -E "test(a_release_build_with_no_secret_store_refuses)"
       # The dropped-asks proof needs the brain nextest just built, so it runs here, not in scripts.
       - if: matrix.os != 'windows-2025'
         run: python3 -I scripts/slips-replay.test.py target/debug/brain

@@ -1,5 +1,5 @@
-//! The live check of the secret store on a Mac: signed as `Brain.app`'s main executable, it
-//! stores, reads and forgets a made-up secret under a data folder no install has.
+//! The live check of the secret store: it stores, reads and forgets a made-up secret under a data
+//! folder no install has. On a Mac it is signed as `Brain.app`'s main executable first.
 //!
 //! `keychain_probe` does a whole round. `keychain_probe keep` leaves the item, `read` reads it
 //! (from the next build too), `read <seconds>` waits first, for a locked screen, and `forget`
