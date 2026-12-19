@@ -45,6 +45,8 @@ pub struct Config {
     pub review: ReviewConfig,
     #[serde(default, skip_serializing_if = "GuardsConfig::is_default")]
     pub guards: GuardsConfig,
+    #[serde(default, skip_serializing_if = "HandWritesConfig::is_default")]
+    pub hand_writes: HandWritesConfig,
     #[serde(default, skip_serializing_if = "RoomsConfig::is_default")]
     pub rooms: RoomsConfig,
     #[serde(default, skip_serializing_if = "HoursConfig::is_default")]
@@ -134,6 +136,23 @@ pub struct GuardsConfig {
     pub require: Vec<String>,
     /// The folders `require` holds in; every folder when empty.
     pub require_in: Vec<PathBuf>,
+}
+
+/// The folders a write by hand is refused in, besides the vault and the memory folders. There is
+/// no switch that turns the refusal off.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HandWritesConfig {
+    /// More folders to keep.
+    pub folders: Vec<PathBuf>,
+    /// Paths inside any kept folder that stay open.
+    pub except: Vec<PathBuf>,
+}
+
+impl HandWritesConfig {
+    fn is_default(&self) -> bool {
+        *self == HandWritesConfig::default()
+    }
 }
 
 impl Config {
@@ -317,6 +336,7 @@ impl Config {
             meetings: MeetingsConfig::default(),
             review: ReviewConfig::default(),
             guards: GuardsConfig::default(),
+            hand_writes: HandWritesConfig::default(),
             rooms: RoomsConfig::default(),
             hours: HoursConfig::default(),
             rerank: RerankConfig::default(),
