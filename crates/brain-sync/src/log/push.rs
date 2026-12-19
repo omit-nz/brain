@@ -434,7 +434,6 @@ impl Writer<'_> {
         for (chunk, &version) in taken.chunks(MOST_CHANGES).zip(seqs) {
             for Ready { local, change, .. } in chunk {
                 let held = self.state.file(log, local.file).map_err(store)?;
-                let origin = held.as_ref().map_or(Origin::Local, |row| row.origin);
                 let body = match change.act {
                     Act::Put { .. } | Act::Canary { .. } => local.body.clone(),
                     Act::Move { .. } => held.as_ref().and_then(|row| row.body.clone()),
@@ -446,10 +445,18 @@ impl Writer<'_> {
                 // A move of a file whose merge base was cleared keeps the hash of its row.
                 let hash = match &body {
                     Some(body) => Sha256::digest(body).into(),
-                    None => match held {
+                    None => match &held {
                         Some(row) => row.body_hash,
                         None => continue,
                     },
+                };
+                // A received note sent with a new body is this computer's work too.
+                let origin = match &held {
+                    Some(row) if row.origin == Origin::Received && row.body_hash != hash => {
+                        Origin::Edited
+                    }
+                    Some(row) => row.origin,
+                    None => Origin::Local,
                 };
                 rows.push(Intent {
                     file: local.file,

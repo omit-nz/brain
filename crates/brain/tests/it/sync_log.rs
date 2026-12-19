@@ -15,8 +15,8 @@ use brain_seal::{
     SignedChanges, SignedOp, Team, TeamOp, seal_file, seal_payload,
 };
 use brain_sync::{
-    Access, Keys, Local, Offline, Origin, Pulled, SkipReason, State, SyncError, Transport, pull,
-    push,
+    Access, Intent, Keys, Local, Offline, Origin, Pulled, SkipReason, State, SyncError, Transport,
+    pull, push,
 };
 use brain_wire::{
     AccessState, AccessWrite, Code, Commit, Entry, Got, Head, Id, Listed, MOST_BLOB_BYTES, Method,
@@ -1250,6 +1250,43 @@ fn a_push_records_what_it_committed() {
     assert_eq!(kept.body, made.body);
     assert_eq!(kept.body_hash, made.body_hash);
     assert_eq!(row(2), None);
+}
+
+#[test]
+fn a_received_note_edited_and_sent_is_edited() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    w.first.push(&w.relay, &[put(1, "a.md", "one")]).unwrap();
+    let state = &w.first.state;
+    let row = || state.file(FOLDER, Id([1; 16])).unwrap().unwrap();
+    // The row as an apply leaves it for a note another computer wrote.
+    let received = Intent {
+        file: Id([1; 16]),
+        path: "a.md".into(),
+        version: row().version,
+        body_hash: row().body_hash,
+        replaces_hash: row().replaces_hash,
+        body: row().body,
+        origin: Origin::Received,
+    };
+    state.intend(FOLDER, &[received]).unwrap();
+    state.written(FOLDER, &[Id([1; 16])], None).unwrap();
+
+    let moved = Local {
+        base: Some(row().version),
+        body: None,
+        moved: true,
+        ..put(1, "b.md", "")
+    };
+    w.first.push(&w.relay, &[moved]).unwrap();
+    assert_eq!(row().origin, Origin::Received);
+
+    let edited = Local {
+        base: Some(row().version),
+        ..put(1, "b.md", "two")
+    };
+    w.first.push(&w.relay, &[edited]).unwrap();
+    assert_eq!(row().origin, Origin::Edited);
 }
 
 #[test]
