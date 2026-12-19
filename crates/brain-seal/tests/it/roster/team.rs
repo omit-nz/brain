@@ -87,8 +87,9 @@ fn a_computer_is_confirmed_by_another_confirmed_owner_computer() {
     let confirm = |of: u8| TeamOp::Confirm {
         device: pc(of).device.id,
     };
-    assert_eq!(log.send(&pc(4), confirm(4), 0), refused("confirm"));
-    assert_eq!(log.send(&pc(4), confirm(5), 0), refused("confirm"));
+    assert_eq!(log.send(&pc(4), confirm(4), 0), refused("unconfirmed"));
+    assert_eq!(log.send(&pc(4), confirm(5), 0), refused("unconfirmed"));
+    assert_eq!(log.send(&pc(1), confirm(1), 0), refused("confirm"));
     assert_eq!(log.send(&pc(3), confirm(4), 0), refused("not an owner"));
     assert_eq!(log.send(&pc(99), confirm(4), 0), refused("recovery key"));
     log.ok(&pc(1), confirm(4), 0);
@@ -167,4 +168,130 @@ fn the_two_hundred_and_first_device_is_refused() {
     );
     log.ok(&pc(1), change(remove(&many(1001))), 0);
     log.ok(&pc(1), change(add(CY, &many(2000))), 1);
+}
+
+/// Between being added and being confirmed a computer could be anyone's: it writes nothing.
+#[test]
+fn an_unconfirmed_computer_writes_nothing() {
+    let mut log = TeamLog::new();
+    log.join(CY, &pc(3));
+    log.ok(&pc(1), change(add(ADA, &pc(4))), 1);
+    let ops = [
+        (change(remove(&pc(1))), 0),
+        (change(remove(&pc(4))), 0),
+        (change(kit(&pc(98))), 1),
+        (change(add(ADA, &pc(5))), 1),
+        (change(role(CY, Role::Owner)), 0),
+        (TeamOp::NewEpoch { epoch: 2 }, 4),
+    ];
+    for (op, wraps) in ops {
+        assert_eq!(log.send(&pc(4), op, wraps), refused("unconfirmed"));
+    }
+}
+
+#[test]
+fn a_member_writes_nothing() {
+    let mut log = TeamLog::new();
+    log.join(CY, &pc(3));
+    let ops = [
+        change(add(CY, &pc(4))),
+        change(remove(&pc(3))),
+        change(role(CY, Role::Owner)),
+        change(kit(&pc(98))),
+        TeamOp::Propose {
+            ops: vec![add(CY, &pc(4))],
+        },
+        TeamOp::Approve { proposals: vec![] },
+        TeamOp::Withdraw { proposals: vec![] },
+        TeamOp::NewEpoch { epoch: 2 },
+        TeamOp::Confirm {
+            device: pc(1).device.id,
+        },
+    ];
+    for op in ops {
+        assert_eq!(log.send(&pc(3), op, 0), refused("not an owner"));
+    }
+}
+
+#[test]
+fn a_member_and_a_demoted_owner_read_the_team_log_only() {
+    let mut log = TeamLog::two_owners();
+    let right = |log: &TeamLog, n: u8| {
+        let listed = log.team.access_list();
+        let found = listed.iter().find(|l| l.key == pc(n).device.access);
+        found.unwrap().right
+    };
+    assert_eq!((right(&log, 2), right(&log, 3)), (Held::Admin, Held::Read));
+    log.ok(&pc(99), change(add(ADA, &pc(4))), 1);
+    log.ok(&pc(99), change(add(BO, &pc(5))), 1);
+    assert_eq!(right(&log, 5), Held::Admin);
+}
+
+#[test]
+fn a_computer_sharing_the_kits_id_or_a_key_is_not_listed() {
+    let mut log = TeamLog::new();
+    for copy in 0..4 {
+        let mut new = pc(4).device;
+        let kit = pc(99).device;
+        match copy {
+            0 => new.id = kit.id,
+            1 => new.identity = kit.identity,
+            2 => new.wrap = kit.wrap,
+            _ => new.access = kit.access,
+        }
+        let op = change(brain_seal::Proposable::AddDevice {
+            person: CY,
+            name: "Cy".into(),
+            device: new,
+        });
+        assert_eq!(log.send(&pc(1), op, 1), refused("listed"), "{copy}");
+    }
+}
+
+#[test]
+fn a_replaced_kit_signs_nothing() {
+    let mut log = TeamLog::new();
+    log.ok(&pc(1), change(kit(&pc(98))), 1);
+    assert_eq!(
+        log.send(&pc(99), change(add(ADA, &pc(4))), 1),
+        refused("unlisted")
+    );
+}
+
+#[test]
+fn the_last_owners_last_computer_is_not_removed() {
+    let mut log = TeamLog::new();
+    log.join(CY, &pc(3));
+    assert_eq!(
+        log.send(&pc(1), change(remove(&pc(1))), 0),
+        refused("last owner")
+    );
+}
+
+/// An owner with no computer left counts for nothing: the other one writes alone again.
+#[test]
+fn an_owner_without_a_computer_is_not_counted() {
+    let mut log = TeamLog::two_owners();
+    log.ok(&pc(2), change(remove(&pc(2))), 0);
+    log.ok(&pc(1), change(add(CY, &pc(4))), 1);
+}
+
+#[test]
+fn a_wrong_number_of_wraps_is_refused_whatever_the_change() {
+    let mut log = TeamLog::new();
+    log.join(CY, &pc(3));
+    log.ok(&pc(1), change(add(ADA, &pc(4))), 1);
+    let confirm = TeamOp::Confirm {
+        device: pc(4).device.id,
+    };
+    let ops = [
+        (change(add(CY, &pc(5))), 0),
+        (change(add(CY, &pc(5))), 2),
+        (change(kit(&pc(98))), 0),
+        (change(remove(&pc(3))), 1),
+        (confirm, 1),
+    ];
+    for (op, wraps) in ops {
+        assert_eq!(log.send(&pc(1), op, wraps), refused("wraps"));
+    }
 }

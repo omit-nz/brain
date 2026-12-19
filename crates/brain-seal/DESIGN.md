@@ -352,7 +352,9 @@ A reader replays a log in order and judges each control entry by the state the e
 left. An entry it refuses changes nothing, and the log goes on. Each refusal names its rule.
 
 - `position`: the entry is of this organisation and log, and later than the last one taken. The
-  very next one names that entry's hash as `prev`.
+  very next one names that entry's hash as `prev`. A genesis is entry 1 with a zero `prev`. The
+  caller checks the whole hash chain and passes every control entry: an entry it leaves out is
+  only a gap to these rules.
 - `unlisted`, `signature`: the signer is listed in the state, and both halves of its signature hold.
 - `epoch`: a `NewEpoch` has its entry's epoch, higher than the log's. Every other entry has the
   log's epoch, which starts at 1.
@@ -369,11 +371,14 @@ Who may write:
 - `second yes`: with two or more owners (people with the role and a computer), adding a computer, a
   new kit, a change of who is an owner and the removal of another owner's computer are not written
   alone, unless the kit signs them. An adder takes back its unconfirmed computer alone.
+- `unconfirmed`: a computer nobody has confirmed writes nothing, so whoever was added cannot
+  remove its adder or replace the kit before it is vouched for.
 - `confirm`: a confirmed owner computer confirms another. The first computer and those the kit adds
   are born confirmed.
 - `listed`: no id or key is listed twice, or again after it was removed.
 - `full`, `unknown computer`, `unknown person`, `last owner`: 200 computers at most, a removal or a
-  role names one the team has, and the last owner is not demoted.
+  role names one the team has, and the last owner is neither demoted nor left
+  without a computer.
 
 A second yes:
 
