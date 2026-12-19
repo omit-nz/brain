@@ -4,12 +4,14 @@
 //! `remove_unchanged`: after a verified removal from a team, it deletes a copy of a teammate's note
 //! that sync received, and only while the file still holds the bytes sync wrote.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
+#[derive(Clone, Copy)]
 pub enum Privacy {
     /// Owner-only (`0600` on Unix): stores, ledgers, keys. On Windows the file takes the ACL of
     /// its folder, which is owner-only under the person's profile and not promised elsewhere.
@@ -114,19 +116,8 @@ pub fn replace_unchanged(
     bytes: &[u8],
     privacy: Privacy,
 ) -> io::Result<()> {
-    write_checked(root, rel, bytes, privacy, true, |path| {
-        let now = match fs::read(path) {
-            Ok(b) => Some(b),
-            Err(e) if e.kind() == ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
-        if unchanged(now.as_deref()) {
-            return Ok(());
-        }
-        Err(io::Error::other(format!(
-            "{} changed since it was read; nothing written",
-            rel.display()
-        )))
+    write_checked(root, rel, bytes, privacy, Flush::Full, |path| {
+        still(path, rel, &unchanged)
     })
 }
 
@@ -139,14 +130,107 @@ pub struct BatchWrite<'a> {
 
 /// `replace_unchanged` over many files, with one result each: a file whose check refuses is left
 /// as it was, and the others are written. Every file reported written is durable under its name
-/// when this returns, without one flush for each.
+/// when this returns, without one flush for each: on macOS each file gets a plain `fsync` before
+/// its rename and each folder touched after the last, then one full flush; on Linux each file is
+/// flushed before its rename and each folder after the last; on Windows each file is flushed and
+/// renamed write through.
 pub fn replace_unchanged_batch(
     root: &Path,
     writes: &[BatchWrite<'_>],
     privacy: Privacy,
 ) -> Vec<io::Result<()>> {
-    let _ = (root, writes, privacy);
-    todo!("Task 8")
+    let mut folders = BTreeSet::new();
+    let mut results: Vec<io::Result<()>> = writes
+        .iter()
+        .map(|write| {
+            let unchanged = |path: &Path| still(path, write.rel, write.unchanged);
+            write_checked(
+                root,
+                write.rel,
+                write.bytes,
+                privacy,
+                Flush::Batch,
+                unchanged,
+            )?;
+            // Every folder above the file, since any of them may have just been made.
+            let above = write.rel.ancestors().skip(1);
+            folders.extend(above.map(|a| root.join(a)));
+            Ok(())
+        })
+        .collect();
+    if folders.is_empty() {
+        return results;
+    }
+    // Not yet durable under their names if this fails, so none of them is reported written.
+    if let Err(e) = flush_folders(root, &folders) {
+        for result in results.iter_mut().filter(|r| r.is_ok()) {
+            *result = Err(io::Error::new(e.kind(), e.to_string()));
+        }
+    }
+    results
+}
+
+#[cfg(unix)]
+fn flush_folders(root: &Path, folders: &BTreeSet<PathBuf>) -> io::Result<()> {
+    for folder in folders {
+        rustix::fs::fsync(fs::File::open(folder)?)?;
+    }
+    // `fsync` on macOS leaves the bytes in the drive's own cache; this empties it, once.
+    #[cfg(target_os = "macos")]
+    rustix::fs::fcntl_fullfsync(fs::File::open(root)?)?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = root;
+    Ok(())
+}
+
+/// Windows has no flush of a folder: each rename of a batch is written through instead.
+#[cfg(not(unix))]
+fn flush_folders(_: &Path, _: &BTreeSet<PathBuf>) -> io::Result<()> {
+    Ok(())
+}
+
+/// Accepts the file at `path` as it is now, or says it changed.
+fn still(path: &Path, rel: &Path, unchanged: &dyn Fn(Option<&[u8]>) -> bool) -> io::Result<()> {
+    let now = match fs::read(path) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    if unchanged(now.as_deref()) {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "{} changed since it was read; nothing written",
+        rel.display()
+    )))
+}
+
+/// Whether this system can hold a file or folder named `name`: at most 255 bytes, and on Windows
+/// none of the characters, endings and device names it keeps for itself.
+pub fn can_name(name: &str) -> bool {
+    if name.len() > 255 {
+        return false;
+    }
+    if !cfg!(windows) {
+        return true;
+    }
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    let device = ["con", "prn", "aux", "nul"]
+        .iter()
+        .any(|d| stem.eq_ignore_ascii_case(d))
+        || (stem.len() == 4
+            && stem.is_ascii()
+            && (stem[..3].eq_ignore_ascii_case("com") || stem[..3].eq_ignore_ascii_case("lpt"))
+            && stem.ends_with(|c: char| c.is_ascii_digit()));
+    // `PRIVAT~1` is another name of some folder where short names are on.
+    let short = name
+        .split('~')
+        .skip(1)
+        .any(|after| after.starts_with(|c: char| c.is_ascii_digit()));
+    !device
+        && !short
+        && !name.ends_with(['.', ' '])
+        && !name.contains(['<', '>', ':', '"', '|', '?', '*'])
 }
 
 /// Removes `rel` only when `unchanged` accepts the bytes it holds, after checking that no part of
@@ -174,7 +258,7 @@ pub fn syncs_on_this_thread() -> u32 {
 }
 
 pub fn write_atomic(root: &Path, rel: &Path, bytes: &[u8], privacy: Privacy) -> io::Result<()> {
-    write_checked(root, rel, bytes, privacy, true, |_| Ok(()))
+    write_checked(root, rel, bytes, privacy, Flush::Full, |_| Ok(()))
 }
 
 /// `write_atomic` without the flush to disk: the rename still lands whole or not at all, the file
@@ -187,18 +271,29 @@ pub fn write_atomic_unsynced(
     bytes: &[u8],
     privacy: Privacy,
 ) -> io::Result<()> {
-    write_checked(root, rel, bytes, privacy, false, |_| Ok(()))
+    write_checked(root, rel, bytes, privacy, Flush::None, |_| Ok(()))
 }
 
-/// Writes `bytes` to a temporary file, flushes it, and renames it to `rel`. `check` is asked
-/// before any folder is made and again before each try at the rename. `sync` flushes the bytes
-/// to disk before the rename.
+/// How a write is made to last.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flush {
+    /// Left to the system.
+    None,
+    /// The file is flushed to the drive before its rename.
+    Full,
+    /// One file of a batch: the cheaper flush its system allows, the rest made good once at the
+    /// batch's end (`flush_folders`).
+    Batch,
+}
+
+/// Writes `bytes` to a temporary file, flushes it as `flush` says, and renames it to `rel`.
+/// `check` is asked before any folder is made and again before each try at the rename.
 fn write_checked(
     root: &Path,
     rel: &Path,
     bytes: &[u8],
     privacy: Privacy,
-    sync: bool,
+    flush: Flush,
     check: impl Fn(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let path = checked(root, rel)?;
@@ -214,14 +309,22 @@ fn write_checked(
     if let Some(p) = existing {
         tmp.as_file().set_permissions(p)?;
     }
-    if sync {
+    if flush != Flush::None {
         #[cfg(any(test, feature = "count-syncs"))]
         SYNCS.with(|s| s.set(s.get() + 1));
-        tmp.as_file().sync_all()?;
+        match flush {
+            #[cfg(target_os = "macos")]
+            Flush::Batch => rustix::fs::fsync(tmp.as_file())?,
+            _ => tmp.as_file().sync_all()?,
+        }
     }
     let (file, from) = tmp.keep().map_err(|e| e.error)?;
     drop(file);
-    rename_when_free(&from, &path, || check(&path)).inspect_err(|_| {
+    let rename = match flush {
+        Flush::Batch => rename_through,
+        _ => |from: &Path, to: &Path| fs::rename(from, to),
+    };
+    rename_when_free(&from, &path, rename, || check(&path)).inspect_err(|_| {
         let _ = fs::remove_file(&from);
     })
 }
@@ -456,15 +559,56 @@ pub fn wait_at_gate(_var: &str) {}
 /// one, never a mix. A link at `to` is replaced, never followed. On Windows a file another
 /// process holds open cannot be replaced, so the rename is tried again for up to five seconds.
 pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
-    rename_when_free(from, to, || Ok(()))
+    rename_when_free(from, to, |from, to| fs::rename(from, to), || Ok(()))
+}
+
+#[cfg(not(windows))]
+fn rename_through(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
+}
+
+/// A rename that is on disk when it returns.
+#[cfg(windows)]
+fn rename_through(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    // The folder's canonical form is the long path form, which a raw call needs past 260
+    // characters.
+    let wide = |p: &Path| -> io::Result<Vec<u16>> {
+        let full = match (p.parent(), p.file_name()) {
+            (Some(folder), Some(name)) => folder.canonicalize()?.join(name),
+            _ => std::path::absolute(p)?,
+        };
+        Ok(full.as_os_str().encode_wide().chain([0]).collect())
+    };
+    let (from, to) = (wide(from)?, wide(to)?);
+    // SAFETY: both are NUL terminated and live across the call.
+    let ok = unsafe {
+        MoveFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// `replace_file`, asking `check` before every try: the file may be saved while brain waits.
-fn rename_when_free(from: &Path, to: &Path, check: impl Fn() -> io::Result<()>) -> io::Result<()> {
+fn rename_when_free(
+    from: &Path,
+    to: &Path,
+    rename: fn(&Path, &Path) -> io::Result<()>,
+    check: impl Fn() -> io::Result<()>,
+) -> io::Result<()> {
     let mut tries = 0;
     loop {
         check()?;
-        match injected().and_then(|()| fs::rename(from, to)) {
+        match injected().and_then(|()| rename(from, to)) {
             Err(e) if wait_if_denied(&e, &mut tries) => {}
             r => return r,
         }

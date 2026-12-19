@@ -401,6 +401,7 @@ impl Writer<'_> {
         let sent = if entries.is_empty() {
             Err(SyncError::Refused(413))
         } else {
+            self.mark_edited(&ready[..taken])?;
             self.send(entries, None)
         };
         match sent {
@@ -421,6 +422,27 @@ impl Writer<'_> {
         }
         if taken < ready.len() {
             self.commit(key, epoch, &ready[taken..], pushed)?;
+        }
+        Ok(())
+    }
+
+    /// A received note about to be sent with a new body is this computer's work too. Marked
+    /// before the commit, so a death once the relay has it leaves no note for a wipe to delete.
+    fn mark_edited(&self, taken: &[Ready<'_>]) -> Result<(), SyncError> {
+        let log = self.relay.log;
+        for Ready { local, change, .. } in taken {
+            if !matches!(change.act, Act::Put { .. } | Act::Canary { .. }) {
+                continue;
+            }
+            let (Some(row), Some(body)) = (
+                self.state.file(log, local.file).map_err(store)?,
+                &local.body,
+            ) else {
+                continue;
+            };
+            if row.body_hash != <[u8; 32]>::from(Sha256::digest(body)) {
+                self.state.mark_edited(log, local.file).map_err(store)?;
+            }
         }
         Ok(())
     }
@@ -446,7 +468,7 @@ impl Writer<'_> {
                 // A move of a file whose merge base was cleared keeps the hash of its row.
                 let hash = match &body {
                     Some(body) => Sha256::digest(body).into(),
-                    None => match held {
+                    None => match &held {
                         Some(row) => row.body_hash,
                         None => continue,
                     },
