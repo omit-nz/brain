@@ -958,7 +958,15 @@ fn descriptors_of_a_listener_of(count: usize) -> usize {
     // what was made before the listener started.
     post_in(&h, &rooms[0], "manager", "two");
     assert!(l.next(BOUND).is_some());
-    open_descriptors(l.child.id())
+    // A late report of what was made before the listener started opens the watch again, and its
+    // descriptors go and come with it, so what the listener holds is the most seen over a while.
+    (0..20)
+        .map(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            open_descriptors(l.child.id())
+        })
+        .max()
+        .unwrap()
 }
 
 /// What a listener holds does not grow with its rooms: a watch of each room's folder would add
