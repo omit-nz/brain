@@ -847,11 +847,15 @@ fn a_routine_pass_that_finds_nothing_repeats_no_failure() {
     );
     d.wait_for_passes(1);
     d.quiet_after("embedding stopped");
-    let said = d.stderr().matches("no trace was purged").count();
-    assert!((1..=2).contains(&said), "{}", d.stderr());
-    let stopped = d.stderr().matches("embedding stopped").count();
-    // A save reported late wakes one pass more, as `settled` says.
-    assert!((1..=2).contains(&stopped), "{}", d.stderr());
+    // Each late report `settled` waits out wakes a pass that rightly tries again, and prints.
+    // A routine pass that finds nothing prints nothing, so it must add no failure either.
+    d.settled();
+    let stderr = d.stderr();
+    let passes = stderr.lines().filter(|l| l.starts_with("pass ")).count();
+    for failure in ["no trace was purged", "embedding stopped"] {
+        let said = stderr.matches(failure).count();
+        assert!((1..=passes).contains(&said), "{failure}:\n{stderr}");
+    }
 }
 
 /// A note that stops being readable counts as nothing found, and is owed a purge all the same.
