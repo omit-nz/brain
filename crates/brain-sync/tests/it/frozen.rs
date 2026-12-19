@@ -24,7 +24,8 @@ type Applying = Result<Vec<Conflict>, FolderError>;
 fn a_log_is_pulled_and_pushed_through_a_transport() {
     let _: fn(&State, &dyn Transport, &Access, Id, &Keys) -> Pulling = pull;
     let _: fn(&State, &dyn Transport, &Access, Id, &Keys, &[Local]) -> Pushing = push;
-    // A push says which entries it made and which files the relay would not take.
+    // A push says which entries it made and which files the relay would not take. Every field is
+    // named, so a third does not compile here until it is placed.
     let _ = |pushed: Pushed| {
         let Pushed { seqs, left_out } = pushed;
         let _: (Vec<u64>, Vec<Id>) = (seqs, left_out);
