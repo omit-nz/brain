@@ -901,13 +901,17 @@ mod actions {
         // The kit is in no file afterwards.
         let kit = kit.unwrap();
         let groups = kit_groups(&kit);
-        let whole = groups.join(" ");
+        assert!(groups.len() > 3, "{kit}");
+        let (spaced, dashed) = (groups.join(" "), groups.join("-"));
+        let middle = groups[1..groups.len() - 1].concat();
         for (path, bytes) in b.every_file() {
             if path.starts_with(&b.windows.dir) {
                 continue;
             }
             let text = String::from_utf8_lossy(&bytes);
-            assert!(!text.contains(&whole), "{path:?}");
+            for form in [&spaced, &dashed, &middle] {
+                assert!(!text.contains(form.as_str()), "{path:?}");
+            }
         }
     }
 
@@ -921,9 +925,9 @@ mod actions {
             .collect()
     }
 
-    /// The kit as the window shows it: the line between the blank lines, in groups.
+    /// The kit as the window shows it: the lines between the blank lines, in groups.
     fn kit_groups(text: &str) -> Vec<String> {
-        let line = text.split("\n\n").nth(1).unwrap();
-        line.split_whitespace().map(str::to_string).collect()
+        let lines = text.split("\n\n").nth(1).unwrap();
+        lines.split_whitespace().map(str::to_string).collect()
     }
 }
