@@ -11,12 +11,6 @@ use sha2::{Digest, Sha256};
 const PINNED: &str = "https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/resolve/a09144355adeed5f58c8ed011d209bf8ee5a1fec";
 
 fn main() {
-    // What a static libcrypto takes from Windows, which libsqlite3-sys does not name.
-    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
-        for lib in ["crypt32", "user32", "advapi32", "ws2_32"] {
-            println!("cargo:rustc-link-lib=dylib={lib}");
-        }
-    }
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-env-changed=LL_MODEL_CACHE_DIR");
     place(

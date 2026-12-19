@@ -73,6 +73,8 @@ jobs:
           cp "$lib" "$openssl/lib/libcrypto.lib"
           echo "OPENSSL_DIR=$openssl" >>"$GITHUB_ENV"
           echo "OPENSSL_STATIC=1" >>"$GITHUB_ENV"
+          # What a static libcrypto takes from Windows, for every binary that links SQLite.
+          echo "RUSTFLAGS=-l dylib=crypt32 -l dylib=user32 -l dylib=advapi32 -l dylib=ws2_32" >>"$GITHUB_ENV"
       - run: cargo build --release --locked -p brain
       - name: Pack
         run: |
