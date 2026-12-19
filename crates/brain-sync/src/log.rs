@@ -7,13 +7,14 @@ mod read;
 mod relay;
 mod replay;
 
+pub(crate) use relay::{Relay, now_ms};
+
 use brain_seal::{ActorKind, Change};
 use brain_wire::Id;
 
 use crate::keys::{Access, Keys};
 use crate::state::State;
 use crate::transport::Transport;
-use relay::Relay;
 
 /// What the folder says of one file, in plaintext. `push` seals each body under the log's current
 /// epoch, uploads the blobs in batches on eight parallel requests, then commits entries of up to
