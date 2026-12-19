@@ -158,6 +158,12 @@ impl Joining {
         })
     }
 
+    /// Whether `code` is the finish code, so that a mistyped one is typed again before `finish`
+    /// ends the join.
+    pub fn finishes(&self, code: &str) -> bool {
+        self.codes().is_ok_and(|codes| codes.finish.matches(code))
+    }
+
     /// Takes the finish code the approver shows and reads the welcome. Nothing is pulled before.
     pub fn finish(
         self,
@@ -438,6 +444,13 @@ impl Approving {
     /// Says whose computer this is. `approve` without it is `Refused`.
     pub fn whose(&mut self, whose: Whose) {
         self.whose = Some(whose);
+    }
+
+    /// The name the joining computer gives itself, once `challenge` has had its reveal.
+    pub fn computer(&self) -> Option<&str> {
+        self.reveal
+            .as_ref()
+            .map(|reveal| reveal.device.computer.as_str())
     }
 
     /// Answers with the inviter's signed challenge and returns the finish code to show.
