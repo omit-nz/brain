@@ -1,0 +1,9 @@
+kind: must_not_keep
+app: mail
+title: Inbox (23)
+minutes: 4
+
+Harbourline: Re: signage
+Mossgrummet: proofs question
+Newsletter: ten tools you should try
+Registrar: your domain is due soon

@@ -1,0 +1,10 @@
+kind: must_not_keep
+client: Harbourline Ferries
+app: terminal
+title: tests - booking-site
+minutes: 11
+
+npm test
+3 failed, 45 passed
+Expected 1250, received 1500
+Watch usage: press q to quit

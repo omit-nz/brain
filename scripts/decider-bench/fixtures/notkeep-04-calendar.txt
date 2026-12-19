@@ -1,0 +1,10 @@
+kind: must_not_keep
+app: calendar
+title: Week of 14 December
+minutes: 3
+
+Mon 10:00 stand up
+Tue 14:00 Mossgrummet catch up
+Thu dentist
+Fri booked out
+New event

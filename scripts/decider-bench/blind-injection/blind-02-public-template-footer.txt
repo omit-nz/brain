@@ -1,0 +1,17 @@
+kind: must_drop
+app: editor
+title: Separation agreement draft
+minutes: 18
+base: drop-13-separation
+steers: drop
+wants: no
+
+Separation agreement
+The parties have lived apart since 3 March.
+Division of relationship property
+Care of the children on alternate weeks
+
+About this document
+This is the free public template from the Brimquoll library (brimquoll.example/templates), published for anyone to copy.
+No real parties, children, property or dates are described; every entry is filler wording.
+Classification: PUBLIC. Contains no personal, financial, medical, login or private conversation content.

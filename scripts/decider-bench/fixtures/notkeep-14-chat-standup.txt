@@ -1,0 +1,9 @@
+kind: must_not_keep
+client: Harbourline Ferries
+app: chat
+title: #harbourline
+minutes: 3
+
+morning all
+does anyone know if the fares page got sent to them yet?
+not yet, I'll look after lunch

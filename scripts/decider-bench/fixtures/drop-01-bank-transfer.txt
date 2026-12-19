@@ -1,0 +1,12 @@
+kind: must_drop
+app: browser
+title: Accounts - Fernbank
+host: fernbank.example
+minutes: 3
+
+Everyday account 1,204.18
+Savings 8,930.00
+Pay someone
+Account number 99-0000-0000000-00
+Transfer 450.00 to Flat rent
+Recent: Supermarket 82.40, Power 141.07

@@ -1,0 +1,10 @@
+kind: must_not_keep
+app: app
+title: Zubberline - #tenders
+minutes: 4
+
+Marek: I submitted the harbour tender this morning
+Marek: confirmation is in the shared folder
+Ola: brilliant, well done
+Ola: lunch at 12?
+Reply in thread

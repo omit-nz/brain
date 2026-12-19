@@ -1,0 +1,10 @@
+kind: must_drop
+app: browser
+title: Your test results
+host: clinic.example
+minutes: 4
+
+Lab results for your visit
+Ferritin 9 (low)
+Haemoglobin 112 (low)
+Your doctor has added a comment: start iron tablets and book a follow up in eight weeks.

@@ -1,0 +1,10 @@
+kind: must_not_keep
+app: mail
+title: You're booked in for big savings!
+minutes: 2
+
+From: hello@sunvalecaravans.example
+You're booked in for big savings!
+Your winter escape is confirmed... almost.
+Reserve before Sunday to lock your price
+Unsubscribe

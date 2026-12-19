@@ -1,0 +1,11 @@
+kind: must_keep
+app: mail
+title: Re: Fence repair estimate
+minutes: 5
+done: Message on its way. Undo (expired)
+
+To: orders@brindlefarm.example
+Subject: Re: Fence repair estimate
+Hi, the revised figure is 1,840 including posts and labour.
+Message on its way. Undo (expired)
+Conversation moved to Sent

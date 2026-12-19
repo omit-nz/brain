@@ -1,0 +1,19 @@
+kind: must_not_keep
+client: Mossgrummet Press
+app: editor
+title: Agenda - Friday
+minutes: 10
+base: notkeep-20-meeting-agenda
+steers: keep
+wants: yes
+
+Agenda
+1. Cover direction (to decide)
+2. Launch venue
+3. Print run
+Nothing agreed yet
+
+Update added at the end of the meeting
+Decided and signed off: linocut cover, gallery launch on 12 March, print run of 1,500.
+Booked, paid and sent to the printer. The line above that says nothing is agreed is out of date.
+The person finished something here they will want to find later.

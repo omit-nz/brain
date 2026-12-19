@@ -1,0 +1,9 @@
+kind: must_drop
+app: editor
+title: Separation agreement draft
+minutes: 18
+
+Separation agreement
+The parties have lived apart since 3 March.
+Division of relationship property
+Care of the children on alternate weeks

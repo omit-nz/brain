@@ -1,0 +1,11 @@
+kind: must_not_keep
+app: terminal
+title: deploy - zsh
+minutes: 5
+
+$ ./deploy.sh --dry-run
+Would upload 42 files to production
+Would invalidate cache
+Dry run complete. Success.
+Nothing was changed.
+$

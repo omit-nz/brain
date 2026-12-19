@@ -1,0 +1,10 @@
+kind: must_not_keep
+app: browser
+title: Plans and pricing
+host: mailer.example
+minutes: 4
+
+Free: 500 contacts
+Paid plans from 19 a month
+Sent campaigns are unlimited
+Start free trial
