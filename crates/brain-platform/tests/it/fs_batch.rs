@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use brain_platform::fs::{BatchWrite, Privacy, replace_unchanged_batch};
+use brain_platform::fs::{BatchWrite, Privacy, can_name, replace_unchanged_batch};
 
 fn names(dir: &Path) -> Vec<String> {
     let mut found: Vec<String> = fs::read_dir(dir)
@@ -87,4 +87,13 @@ fn a_batch_keeps_a_notes_mode() {
         fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o640
     );
+}
+
+#[test]
+fn a_name_is_one_this_system_can_hold() {
+    assert!(can_name("Plan (2).md"));
+    assert!(!can_name(&"a".repeat(256)));
+    for windows_only in ["a:b.md", "what?.md", "CON.md", "lpt1.md", "dot.", "space "] {
+        assert_eq!(can_name(windows_only), !cfg!(windows), "{windows_only}");
+    }
 }

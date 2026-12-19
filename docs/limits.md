@@ -20,3 +20,7 @@ What brain does not handle yet, each tied by name to the test that pins it.
 - After you follow a different folder, memories archived before are not brought back; one that returns is copied afresh, and the archived file stays. brain no longer tracks that file, so deleting it purges nothing. (`another_followed_folder_restores_nothing_and_takes_no_id`)
 - `brain import` of an archived memory's source writes a fresh copy with a new id, and the archived file stays. brain no longer tracks that file, so deleting it purges nothing. (`an_import_copies_an_archived_memory_afresh`)
 - A lost store, brought back from its daily copy or made anew, gets a guest's later no only from the damaged file brain set aside or from the copy the search database keeps. When neither is whole, brain pauses past sessions and records nobody until you say it may, and after that it would record a guest whose no was lost. (`a_restore_takes_the_fences_of_the_copy_beside_the_words`, `a_no_lost_with_the_store_records_nobody_until_the_loss_is_answered`)
+
+## Team sync (planned, not in a release)
+
+- A folder's floor file is hidden, so it will not be synced: a floor set on a shared folder will not travel to a teammate. (`each_excluded_case_is_named`)

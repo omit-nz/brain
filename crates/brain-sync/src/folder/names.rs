@@ -1,4 +1,4 @@
-//! Paths as `sync.db` and the log spell them.
+//! Paths as `sync.db` and the log spell them, and the names a note can be given beside another.
 
 use std::path::{Path, PathBuf};
 
@@ -40,6 +40,56 @@ pub(super) fn fold(path: &str) -> String {
         .to_lowercase()
         .nfc()
         .collect()
+}
+
+/// `path` with `add` between its stem and `.md`.
+pub(super) fn beside(path: &str, add: &str) -> String {
+    let stem = path.strip_suffix(".md").unwrap_or(path);
+    format!("{stem}{add}.md")
+}
+
+/// The `n`th spelling of `path`: itself, then `Name (2).md` and on.
+pub(super) fn numbered(path: &str, n: u32) -> String {
+    match n {
+        1 => path.to_string(),
+        n => beside(path, &format!(" ({n})")),
+    }
+}
+
+/// Whether `held` is `want` or a numbered spelling of it.
+pub(super) fn spells(held: &str, want: &str) -> bool {
+    let number = || {
+        let stem = want.strip_suffix(".md")?;
+        let rest = held.strip_prefix(stem)?.strip_suffix(").md")?;
+        rest.strip_prefix(" (")?.parse::<u32>().ok()
+    };
+    held == want || number().is_some()
+}
+
+/// What a conflict copy of `path` is called: this computer's text, named for this computer and
+/// for when the version that kept the name was written, in UTC.
+pub(super) fn conflict_name(path: &str, computer: &str, at_ms: u64) -> String {
+    let at = i64::try_from(at_ms)
+        .ok()
+        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+        .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+    let at = at
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .strftime("%Y-%m-%d %H%M");
+    beside(path, &format!(" (conflict, {}, {at})", reduced(computer)))
+}
+
+/// A computer's name as a part of a file name.
+fn reduced(name: &str) -> String {
+    let kept: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !"/\\<>:\"|?*".contains(*c))
+        .take(40)
+        .collect();
+    match kept.trim() {
+        "" => "computer".into(),
+        kept => kept.into(),
+    }
 }
 
 /// `path` inside the shared folder, spelled from the vault. A part at a time: the vault's root
