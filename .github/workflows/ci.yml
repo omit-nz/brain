@@ -12,9 +12,14 @@ on:
 permissions:
   contents: read
 
+env:
+  # Panics still name their line, and a debug build without the rest is smaller to link and cache.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A cancelled job saves no compile cache, and pushes to main are what save it.
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   test:
@@ -33,6 +38,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Toolchain
         run: rustup show active-toolchain || rustup toolchain install
+      # Only main saves: a branch's copy would evict the one every pull request and the queue read.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
         with:
           tool: cargo-nextest
@@ -61,6 +70,10 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo nextest run --workspace --locked
+      # Team sync is off by default until its review is recorded, so the feature is its own lint and
+      # test, and the default build above is the one that ships.
+      - run: cargo clippy --workspace --all-targets --locked --features team-sync -- -D warnings
+      - run: cargo nextest run -p brain --locked --features team-sync
       # The dropped-asks proof needs the brain nextest just built, so it runs here, not in scripts.
       - if: matrix.os != 'windows-2025'
         run: python3 -I scripts/slips-replay.test.py target/debug/brain
@@ -70,6 +83,10 @@ jobs:
           cargo tree --locked --color never -p brain -e normal,features -i rustls |
             grep -F 'rustls feature "prefer-post-quantum"' >/dev/null
       - run: cargo test --doc --workspace --locked
+      # The fuzz targets build outside the workspace, so only a step of their own sees a change to
+      # the library that breaks one.
+      - if: matrix.os == 'ubuntu-24.04'
+        run: cargo check --locked --manifest-path crates/brain-seal/fuzz/Cargo.toml
       # The release's own step, against this runner's Visual Studio.
       - if: matrix.os == 'windows-2025'
         run: |
@@ -91,6 +108,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Toolchain
         run: rustup show active-toolchain || rustup toolchain install
+      # Only main saves: a branch's copy would evict the one every pull request and the queue read.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --locked -p brain
       - name: Build, check and install
         run: |
@@ -150,6 +171,10 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustup target add wasm32-unknown-unknown
+      # Only main saves: a branch's copy would evict the one every pull request and the queue read.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The only lint that sees the Worker shell, which builds for wasm32 alone.
       - run: cargo clippy -p brain-usage --target wasm32-unknown-unknown --locked -- -D warnings
       - run: cargo build -p brain-usage --target wasm32-unknown-unknown --release --locked

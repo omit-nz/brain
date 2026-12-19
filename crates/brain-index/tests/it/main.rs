@@ -3,6 +3,10 @@ mod coreml;
 mod due_perf_timing;
 mod edges;
 mod embed;
+#[cfg(debug_assertions)]
+mod floor_view;
+#[cfg(debug_assertions)]
+mod floors;
 mod fold;
 mod identity;
 mod infer;
@@ -107,6 +111,14 @@ impl Fixture {
     fn index(&self) -> Index {
         make(self.data.path());
         Index::open(self.data.path()).unwrap()
+    }
+
+    /// `index`, with floors counting: the gate is off in a build that does not ask for it, and an
+    /// index each test sets for itself leaves no test depending on another's environment. Debug
+    /// builds only, like `with_floors`; a release test build does not compile the floor tests.
+    #[cfg(debug_assertions)]
+    fn index_with_floors(&self) -> Index {
+        self.index().with_floors(true).unwrap()
     }
 
     fn pass(&self, idx: &mut Index) -> Reindexed {

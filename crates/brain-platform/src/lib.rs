@@ -10,6 +10,8 @@ pub mod fs;
 pub mod ipc;
 pub mod process;
 pub mod screen;
+#[cfg(feature = "secret")]
+pub mod secret;
 pub mod service;
 
 /// Whether this computer's GPU can run the cross-encoder on Core ML: a Mac with Apple silicon.
