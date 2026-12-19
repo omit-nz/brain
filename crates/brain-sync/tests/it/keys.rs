@@ -4,9 +4,12 @@ use brain_seal::{
     Clear, Device, DeviceSeed, Folder, Op, Position, Proposable, SignedOp, Team, TeamOp,
 };
 use brain_sync::Keys;
-use brain_sync::Secrets;
-use brain_sync::keys::{KEYS_ITEM, TICKET_ITEM};
-use brain_sync::testing::MemorySecrets;
+#[cfg(target_os = "macos")]
+use brain_sync::{
+    Secrets,
+    keys::{KEYS_ITEM, TICKET_ITEM},
+    testing::MemorySecrets,
+};
 use brain_wire::Id;
 
 fn keys(relay: &str) -> Keys {
