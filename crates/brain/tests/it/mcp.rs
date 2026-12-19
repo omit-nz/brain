@@ -9,9 +9,9 @@ use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use brain_platform::clock::{Clock, SystemClock};
 use serde_json::{Value, json};
 
-use super::Home;
 use super::brief::{Claude, brain as brain_showing, note};
 use super::sessions::{ago, session, turn};
+use super::{Home, modelled};
 
 const INSTRUCTIONS: &str = "brain holds this person's own notes, kept on this computer.
 Before you answer or write about their work, their business, their clients or how something is done here, call search_my_brain (or search_company for only the folder they chose to share), answer from the notes you find, and name the note you used.
@@ -2005,15 +2005,7 @@ fn an_older_note_names_the_newer_to_the_ai_and_the_terminal() {
     let (text, _) = m.text("search_my_brain", json!({"query": asked}));
     assert!(text.contains("older_than=\"r&amp;d.md\""), "{text}");
     let ort = std::env::var("ORT_DYLIB_PATH").unwrap();
-    let search = |args: &[&str]| {
-        let out = h.brain_with_runtime(&ort).args(args).output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout).unwrap()
-    };
+    let search = |args: &[&str]| modelled(h.brain_with_runtime(&ort).args(args).output().unwrap());
     let json: Value = serde_json::from_str(&search(&["search", "--json", asked])).unwrap();
     assert_eq!(json["hits"][0]["path"], "r&d.md", "{json}");
     assert_eq!(json["hits"][0]["older_than"], Value::Null);

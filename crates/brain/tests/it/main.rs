@@ -310,6 +310,18 @@ pub(crate) fn seed_models_from_env(home: &Path) {
     );
 }
 
+/// The stdout of a run that needs the models. A search that could not load one still exits zero
+/// and matches words only, saying so on stderr alone.
+pub(crate) fn modelled(out: std::process::Output) -> String {
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && !err.contains("could not use its models"),
+        "{}: {err}",
+        out.status
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
 /// `seed_models_from_env` for a process started with `env`, only when that gives it the runtime.
 pub(crate) fn seed_models_for_runtime(home: &Path, env: &[(&str, &str)]) {
     if env.iter().any(|(k, _)| *k == "ORT_DYLIB_PATH") {
