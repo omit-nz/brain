@@ -272,6 +272,7 @@ fn a_path_spelled_in_another_case_is_marked_as_the_disk_spells_it() {
 /// relay on loopback that is either the in process relay of `sync_log` or a listener that counts.
 #[cfg(unix)]
 mod actions {
+    use brain_platform::fs::Lock;
     use std::fs;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
@@ -745,9 +746,21 @@ mod actions {
         let mut approver = a.answering();
         a.windows.next(&mut approver).unwrap();
         a.windows.answer("Dana");
+        // The computer is named before anything adds it.
+        let add = a.windows.next(&mut approver).unwrap();
+        assert_eq!(add.kind, "confirm", "{add:?}");
+        assert!(add.text.contains("calls itself \""), "{add:?}");
+        assert!(!add.text.contains("calls itself \"\""), "{add:?}");
+        let before = commits(&relay.relay);
+        a.windows.answer("Add");
         let finish = a.windows.next(&mut approver).unwrap();
         let approve = b.windows.next(&mut joiner).unwrap();
+        assert_eq!(commits(&relay.relay), before, "added before the code");
         a.windows.answer(&code_in(&approve));
+        // A mistyped code is asked for again, and the join goes on.
+        b.windows.answer("0000-0000");
+        let again = b.windows.next(&mut joiner).unwrap();
+        assert!(again.text.contains("not the code"), "{again:?}");
         b.windows.answer(&code_in(&finish));
         finished(joiner);
         finished(approver);
@@ -783,6 +796,33 @@ mod actions {
         fs::write(theirs.join("first.md"), "three\n").unwrap();
         arrives(&a, &plans.join("first.md"), "three\n");
         drop((one, two));
+    }
+
+    #[test]
+    fn a_second_serve_asks_nothing_while_one_is_asking() {
+        let b = computer();
+        ok(&b.run(&["leave"]));
+        b.in_team(&counted().addr);
+        let _held = Lock::acquire(&b.h.home.path().join("data/requests/sync.lock")).unwrap();
+        let out = b.answering().wait_with_output().unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        assert_eq!(fs::read_dir(&b.windows.dir).unwrap().count(), 0);
+        assert!(ok(&b.run(&["status"])).contains("leave"));
+    }
+
+    #[test]
+    fn a_request_over_a_day_old_is_dropped_unasked() {
+        let b = computer();
+        b.in_team(&counted().addr);
+        let queue = b.h.home.path().join("data/requests/sync");
+        fs::create_dir_all(&queue).unwrap();
+        let old = queue.join(format!("{:020}-leave.json", 1));
+        fs::write(&old, r#"{"kind":"leave"}"#).unwrap();
+        finished(b.answering());
+        assert_eq!(fs::read_dir(&b.windows.dir).unwrap().count(), 0);
+        assert!(!old.exists());
+        assert!(ok(&b.run(&["status"])).contains("over a day"));
+        assert!(b.secrets.join("keys").exists());
     }
 
     #[test]
