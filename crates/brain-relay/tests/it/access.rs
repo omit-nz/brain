@@ -1,9 +1,9 @@
 //! Who is answered: a signed request by a listed key, once.
 
 use brain_relay::What;
-use brain_wire::{AccessState, Listed, Method, Right, SIGNATURE_HEADER, Wire};
+use brain_wire::{AccessState, Code, Listed, Method, Right, SIGNATURE_HEADER, Wire};
 
-use crate::support::{FOLDER, Log, NOW, body, listed, status};
+use crate::support::{FOLDER, Log, NOW, ORG, body, listed, public, status};
 
 fn ask(log: &Log, n: u8) -> u16 {
     status(&log.call(n, What::GetAccess, Method::Get, "/access", Vec::new()))
@@ -29,14 +29,87 @@ fn an_unsigned_or_unlisted_request_reads_nothing() {
     let log = Log::new(FOLDER);
     log.seed(&[listed(1, Right::Admin), listed(2, Right::Write)]);
     for n in [2, 9] {
-        assert_eq!(ask(&log, n), 403);
-    }
-    for what in [What::GetAccess, What::PostJoin, What::GetRecovery] {
-        let mut req = log.request(1, Method::Get, "/access", Vec::new());
-        req.headers.retain(|(name, _)| name != SIGNATURE_HEADER);
-        assert_eq!(status(&log.serve(what, &req).unwrap()), 401);
+        let then = log.call(n, What::GetAccess, Method::Get, "/access", Vec::new());
+        assert_eq!(status(&then), 403);
+        assert_eq!(Code::from_bytes(&body(then)).unwrap(), Code::Unlisted);
     }
     assert_eq!(log.count("nonces"), 0);
+}
+
+#[test]
+fn every_route_refuses_the_unsigned_and_the_unlisted() {
+    let log = Log::new(ORG);
+    log.seed(&[listed(1, Right::Admin)]);
+    for (what, method, tail) in [
+        (What::PostEntries, Method::Post, "/entries"),
+        (What::GetEntries, Method::Get, "/entries?after=0"),
+        (What::GetAccess, Method::Get, "/access"),
+        (What::PostBlobs, Method::Post, "/b"),
+        (What::GetBlobs, Method::Post, "/b/get"),
+        (What::PostRemoved, Method::Post, "/removed"),
+        (What::GetRemoved, Method::Get, "/removed"),
+        (What::Socket, Method::Get, "/socket"),
+        (What::PostJoin, Method::Post, "/join"),
+        (What::GetRecovery, Method::Get, "/recovery"),
+    ] {
+        let mut req = log.request(9, method, tail, Vec::new());
+        // The team log takes a first commit from anyone listed in it, which 9 is not.
+        let refused = status(&log.serve(what, &req).unwrap());
+        assert!(refused == 403 || refused == 400, "{tail}: {refused}");
+        req.headers.retain(|(name, _)| name != SIGNATURE_HEADER);
+        assert_eq!(status(&log.serve(what, &req).unwrap()), 401, "{tail}");
+    }
+    assert_eq!(log.count("nonces"), 0);
+}
+
+#[test]
+fn a_refused_request_leaves_no_table() {
+    let log = Log::new(FOLDER);
+    assert_eq!(ask(&log, 1), 403);
+    let mut unsigned = log.request(1, Method::Get, "/access", Vec::new());
+    unsigned.headers.clear();
+    assert_eq!(status(&log.serve(What::GetAccess, &unsigned).unwrap()), 401);
+    let key = public(1);
+    log.atomically(|db| brain_relay::is_admin(db, NOW, &key))
+        .unwrap();
+    assert_eq!(log.count("sqlite_master"), 0);
+}
+
+#[test]
+fn a_signature_for_another_path_or_time_is_refused() {
+    let mut log = Log::new(FOLDER);
+    log.seed(&[listed(1, Right::Admin)]);
+    let mut moved = log.request(1, Method::Get, "/access?", Vec::new());
+    moved.path.pop();
+    let mut other = log.request(1, Method::Get, "/access", Vec::new());
+    other.headers = log.request(2, Method::Get, "/b", Vec::new()).headers;
+    log.now = NOW + 61_000;
+    let late = log.request(1, Method::Get, "/access", Vec::new());
+    log.now = NOW;
+    for (req, code) in [(moved, Code::Bad), (other, Code::Bad), (late, Code::Clock)] {
+        let then = log.serve(What::GetAccess, &req).unwrap();
+        assert_eq!(status(&then), 401);
+        assert_eq!(Code::from_bytes(&body(then)).unwrap(), code);
+    }
+}
+
+#[test]
+fn a_request_is_judged_only_as_what_its_path_names() {
+    let log = Log::new(FOLDER);
+    log.seed(&[listed(1, Right::Admin)]);
+    let req = log.request(1, Method::Get, "/access", Vec::new());
+    assert_eq!(status(&log.serve(What::GetRecovery, &req).unwrap()), 404);
+}
+
+#[test]
+fn a_recover_or_removed_key_is_no_admin() {
+    let log = Log::new(FOLDER);
+    let removed = Right::Removed {
+        until_seq: 0,
+        hash: [0; 32],
+    };
+    log.seed(&[listed(2, Right::Recover), listed(3, removed)]);
+    assert_eq!((ask(&log, 2), ask(&log, 3)), (403, 403));
 }
 
 #[test]
@@ -54,6 +127,9 @@ fn an_expired_key_is_refused_at_once() {
     assert_eq!(ask(&log, 1), 200);
     log.now = NOW + 10;
     assert_eq!(ask(&log, 1), 403);
+    let key = public(1);
+    let admin = log.atomically(|db| brain_relay::is_admin(db, NOW + 10, &key));
+    assert!(!admin.unwrap());
 }
 
 #[test]
@@ -65,7 +141,14 @@ fn a_replayed_nonce_is_refused_and_old_ones_are_cleared() {
     assert_eq!(status(&log.serve(What::GetAccess, &req).unwrap()), 401);
     assert_eq!(ask(&log, 1), 200);
     assert_eq!(log.count("nonces"), 2);
-    // Kept for twice the freshness window, then cleared.
+    // Signed a window ahead, it is still remembered twice the window later.
+    log.now = NOW + 60_000;
+    let ahead = log.request(1, Method::Get, "/access", Vec::new());
+    log.now = NOW;
+    assert_eq!(status(&log.serve(What::GetAccess, &ahead).unwrap()), 200);
+    log.now = NOW + 120_000;
+    assert_eq!(status(&log.serve(What::GetAccess, &ahead).unwrap()), 401);
+    // Past that, it is cleared.
     log.now = NOW + 120_001;
     assert_eq!(ask(&log, 1), 200);
     assert_eq!(log.count("nonces"), 1);
@@ -75,7 +158,7 @@ fn a_replayed_nonce_is_refused_and_old_ones_are_cleared() {
 fn only_an_admin_is_asked_to_start_a_log() {
     let log = Log::new(FOLDER);
     let is_admin = |n: u8| {
-        let key = crate::support::public(n);
+        let key = public(n);
         log.atomically(|db| brain_relay::is_admin(db, NOW, &key))
             .unwrap()
     };
