@@ -1,6 +1,13 @@
 //! What the Worker checks before it makes an object, and the arithmetic of its shell.
 
-use brain_relay::edge::{body_cap, changed, check, got, hash_of_key, limit_key, retry_after_ms};
+use std::cell::RefCell;
+use std::convert::Infallible;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+use brain_relay::edge::{
+    body_cap, changed, check, front, got, hash_of_key, limit_key, retry_after_ms,
+};
 use brain_relay::{Blob, What};
 use brain_wire::{Head, Id, Method, Refused, Request, TICKET_HEADER, Ticket};
 
@@ -100,6 +107,16 @@ fn a_body_is_read_no_further_than_the_most_a_route_takes() {
     assert_eq!(body_cap(What::PostBlobs), 2_097_152 + 4 + 4 * 500);
     assert_eq!(body_cap(What::GetBlobs), 4 + 32 * 500);
     assert_eq!(body_cap(What::PostJoin), 16_384 + 64);
+    assert_eq!(body_cap(What::PostRefuse(1)), 16_384 + 64);
+    assert_eq!(body_cap(What::PostRemoved), 8192 + 4);
+    for read in [
+        What::GetEntries,
+        What::Socket,
+        What::GetAccess,
+        What::GetJoin(1),
+    ] {
+        assert_eq!(body_cap(read), 0, "{read:?}");
+    }
 }
 
 #[test]
@@ -167,4 +184,64 @@ fn an_object_names_its_organisation_and_log_once_made() {
     assert_eq!(held(), None);
     log.make(1, &[]);
     assert_eq!(held(), Some((ORG, FOLDER)));
+}
+
+/// Runs `front` with the limits in `full` used up, and says which limits it asked, with what key.
+fn fronted(req: &Request, full: &[&str]) -> (Result<What, Refused>, Vec<(&'static str, String)>) {
+    let asked = RefCell::new(Vec::new());
+    let key = key(7).verifying_key();
+    let allow = async |limit: &'static str, address: String| {
+        asked.borrow_mut().push((limit, address));
+        Ok::<_, Infallible>(!full.contains(&limit))
+    };
+    let route = {
+        let mut run = pin!(front(req, "2001:db8:1:2::9", &key, NOW, allow));
+        let Poll::Ready(Ok(route)) = run.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+        else {
+            panic!("front waits on nothing but the limits");
+        };
+        route
+    };
+    (route.map(|route| route.what), asked.into_inner())
+}
+
+#[test]
+fn an_address_over_its_limit_is_refused_before_its_ticket_is_read() {
+    let forged = request(
+        Method::Post,
+        ORG,
+        FOLDER,
+        "/entries",
+        ticket(ORG, NOW + 1, 8),
+    );
+    assert_eq!(fronted(&forged, &["RELAY_LIMIT"]).0, Err(Refused::Rate));
+    assert_eq!(fronted(&forged, &[]).0, Err(Refused::BadTicket));
+}
+
+#[test]
+fn a_join_has_its_own_tighter_limit_by_address() {
+    let join = request(Method::Post, ORG, ORG, "/join", ticket(ORG, NOW + 1, 7));
+    let network = "2001:db8:1:2::/64".to_string();
+    let (out, asked) = fronted(&join, &["JOIN_LIMIT"]);
+    assert_eq!(out, Err(Refused::Rate));
+    assert_eq!(
+        asked,
+        [
+            ("RELAY_LIMIT", network.clone()),
+            ("JOIN_LIMIT", network.clone())
+        ]
+    );
+    assert_eq!(fronted(&join, &[]).0, Ok(What::PostJoin));
+    // No other route counts against it.
+    let read = request(
+        Method::Get,
+        ORG,
+        ORG,
+        "/entries?after=0",
+        ticket(ORG, NOW + 1, 7),
+    );
+    assert_eq!(
+        fronted(&read, &["JOIN_LIMIT"]),
+        (Ok(What::GetEntries), vec![("RELAY_LIMIT", network)])
+    );
 }
