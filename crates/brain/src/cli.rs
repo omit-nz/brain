@@ -1585,12 +1585,19 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             let text = match text {
                 Some(t) => t,
                 None => {
-                    let mut t = String::new();
+                    let mut bytes = Vec::new();
                     std::io::stdin()
                         .take(brain_note::MAX_NOTE_BYTES + 1)
-                        .read_to_string(&mut t)
+                        .read_to_end(&mut bytes)
                         .context("reading the post from stdin")?;
-                    t
+                    // Measured before the trim and the decode, which could hide a cut.
+                    anyhow::ensure!(
+                        bytes.len() as u64 <= brain_note::MAX_NOTE_BYTES,
+                        "a post is at most 2 MiB"
+                    );
+                    let t = String::from_utf8(bytes).context("the post on stdin is not UTF-8")?;
+                    // A file saved with a byte order mark would hide its address line.
+                    t.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(t)
                 }
             };
             let p = room::post(

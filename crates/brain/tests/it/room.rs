@@ -1462,13 +1462,35 @@ fn room_post_stdin_reads_the_text() {
     let h = home();
     let out = post_stdin(
         &h,
-        &["--stdin", "--as", "bo"],
+        &["--stdin", "--room", "lane-bo", "--as", "bo"],
         "Release go\nship it tonight\n",
     );
     assert!(out.status.success(), "{out:?}");
-    let rel = String::from_utf8(out.stdout).unwrap();
-    assert_eq!(rel.trim(), "rooms/squads/20261126T080000Z-release-go.md");
-    assert!(read(&h, rel.trim()).contains("ship it tonight"));
+    let shown = room(&h, T, &["read", "--room", "lane-bo"]);
+    assert!(shown.contains("bo [unstamped]  Release go"), "{shown}");
+    assert!(shown.contains("ship it tonight"), "{shown}");
+}
+
+#[test]
+fn room_post_stdin_drops_a_leading_byte_order_mark() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", "2026-11-26T07:00:00Z");
+    let out = post_stdin(
+        &h,
+        &["--stdin", "--room", "lane-bo", "--as", "bo"],
+        "\u{feff}For ana: is the catalogue in?",
+    );
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(said.lines().any(|l| l == "copied to lane-ana"), "{said}");
+}
+
+#[test]
+fn room_post_stdin_not_utf8_posts_nothing() {
+    let h = home();
+    let out = post_stdin(&h, &["--stdin"], vec![0xff, 0xfe, b'a']);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(files(&h.vault.path().join("rooms")).is_empty());
 }
 
 #[test]
@@ -1511,9 +1533,23 @@ fn room_post_stdin_empty_posts_nothing() {
 
 #[test]
 fn room_post_stdin_over_the_note_cap_posts_nothing() {
-    let h = home();
-    let big = vec![b'a'; brain_note::MAX_NOTE_BYTES as usize + 1];
-    let out = post_stdin(&h, &["--stdin"], big);
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    assert!(files(&h.vault.path().join("rooms")).is_empty());
+    let cap = brain_note::MAX_NOTE_BYTES as usize;
+    let mut cut_in_spaces = vec![b'a'; cap - 2000];
+    cut_in_spaces.extend(vec![b' '; 4000]);
+    cut_in_spaces.extend(b"the tail");
+    let inputs: [Vec<u8>; 3] = [
+        vec![b'a'; cap + 1],
+        cut_in_spaces,
+        "\u{e9}".repeat(cap / 2 + 1).into_bytes(),
+    ];
+    for input in inputs {
+        let h = home();
+        let out = post_stdin(&h, &["--stdin"], input);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("at most 2 MiB"),
+            "{out:?}"
+        );
+        assert!(files(&h.vault.path().join("rooms")).is_empty());
+    }
 }
