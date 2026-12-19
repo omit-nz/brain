@@ -509,3 +509,16 @@ fn a_folder_lists_no_more_than_it_can_rotate_for() {
     log.send(1, revoke(3), 0).unwrap();
     log.send(1, many(2000), 1).unwrap();
 }
+
+/// One added, never vouched for and removed must not stay trusted to make folders.
+#[test]
+fn a_computer_never_confirmed_makes_no_folder() {
+    let mut team = TeamLog::new();
+    team.ok(&pc(1), change(add(ADA, &pc(4))), 1);
+    let made = |team: &TeamLog| {
+        start(4, vec![member(4, Held::Admin)], &Anchor::Team(&team.team)).map(drop)
+    };
+    assert_eq!(made(&team), Err(Refused::NotYet));
+    team.ok(&pc(1), change(remove(&pc(4))), 0);
+    assert_eq!(made(&team), Err(Refused::NotYet));
+}
