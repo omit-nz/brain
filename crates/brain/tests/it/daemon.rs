@@ -486,31 +486,32 @@ fn a_note_put_back_just_after_a_miss_is_not_called_gone() {
     assert_eq!(gone, 0, "{}", d.stderr());
 }
 
+/// Each folder behind the link links twice to the next, so a walk that follows links has two
+/// million folders to go through before the daemon's first pass, and one that does not has none.
 #[test]
 fn the_watcher_does_not_walk_a_linked_folder() {
     let h = Home::new();
     h.init();
     let elsewhere = tempfile::tempdir().unwrap();
-    for n in 0..5000 {
-        fs::write(elsewhere.path().join(format!("f{n}.md")), "elsewhere").unwrap();
+    let folder = |n: usize| elsewhere.path().join(format!("d{n}"));
+    for n in 0..=20 {
+        fs::create_dir(folder(n)).unwrap();
     }
-    link_dir(elsewhere.path(), &h.vault.path().join("linked"));
-    let started = Instant::now();
-    let d = Daemon::watching(&h);
+    for n in 0..20 {
+        for name in ["a", "b"] {
+            link_dir(&folder(n + 1), &folder(n).join(name));
+        }
+    }
+    link_dir(&folder(0), &h.vault.path().join("linked"));
+    let d = Daemon::reporting(&h);
     d.wait_for_passes(1);
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "start-up took {:?}",
-        started.elapsed()
-    );
     assert_eq!(notes(&h), 0);
     // macOS reports nothing from behind a link either way; the Linux run is what holds this.
-    let settled = d.settled();
-    fs::write(elsewhere.path().join("new.md"), "written through the link").unwrap();
-    std::thread::sleep(Duration::from_secs(3));
-    assert_eq!(d.passes(), settled, "{}", d.stderr());
+    fs::write(folder(0).join("new.md"), "written through the link").unwrap();
     h.put("a.md", &note_with_id(1, "a note in the vault"));
-    d.wait_for_passes(settled + 1);
+    d.wait_for_report("a.md");
+    assert!(!d.stderr().contains("new.md"), "{}", d.stderr());
+    wait_for_notes(&h, &d, 1);
 }
 
 #[test]
