@@ -11,7 +11,7 @@ use brain_relay::testing::{MemoryBlobs, SqliteSql};
 use brain_relay::{Then, handle, is_admin, record_blobs, route};
 use brain_seal::{
     Act, ActorKind, Anchor, Canonical, Change, Changes, Clear, Device, DeviceSeed, EpochKey,
-    FileCtx, Folder, FolderOp, Held, Member, Op, Payload, Position, Proposable, Sealed,
+    FileCtx, Folder, FolderOp, Held, Member, Op, Payload, Position, Proposable, Role, Sealed,
     SignedChanges, SignedOp, Team, TeamOp, seal_file, seal_payload,
 };
 use brain_sync::{Access, Keys, Offline, Pulled, SkipReason, State, SyncError, Transport, pull};
@@ -43,6 +43,8 @@ struct Relay {
     /// A POST with a longer body is answered 413; 0 for none.
     most_bytes: AtomicUsize,
     sent: Mutex<Vec<(Method, String)>>,
+    /// Every blob hash asked for.
+    wanted: Mutex<Vec<[u8; 32]>>,
 }
 
 fn reply(status: u16, body: Vec<u8>) -> Response {
@@ -91,6 +93,7 @@ impl Transport for Relay {
                 let held = self.blobs.lock().unwrap();
                 let (mut blobs, mut size) = (Vec::new(), 0);
                 let mut omitted = Want::from_bytes(&req.body).unwrap().hashes;
+                self.wanted.lock().unwrap().extend(&omitted);
                 for blob in keys.iter().filter_map(|key| held.get(key)) {
                     if size + blob.len() > MOST_BLOB_BYTES {
                         break;
@@ -219,6 +222,10 @@ struct World {
     relay: Relay,
     first: Computer,
     second: Computer,
+    /// The recovery kit, which signs but never calls the relay.
+    kit: Computer,
+    /// The team's epoch 1 key.
+    team_key: EpochKey,
     /// The folder's epoch 1 key, for a test that writes what no client would.
     key: EpochKey,
 }
@@ -343,6 +350,8 @@ impl World {
             relay,
             first,
             second,
+            kit,
+            team_key,
             key,
         }
     }
@@ -391,6 +400,74 @@ impl World {
         spoil(&mut made);
         made.sign(&by.access.key);
         commit(&self.relay, by, vec![made], None);
+    }
+
+    /// The next entry of `log`: `op` signed by `signer`, committed under `author`'s access key.
+    fn control(
+        &self,
+        before: &Entry,
+        op: Op,
+        signer: &Computer,
+        author: &Computer,
+        wraps: &[Device],
+    ) -> Entry {
+        let position = Position {
+            org: ORG.0,
+            log: before.log.0,
+            seq: before.seq + 1,
+            prev: before.hash(),
+            epoch: 1,
+        };
+        let key = if before.log == ORG {
+            &self.team_key
+        } else {
+            &self.key
+        };
+        let clear = if wraps.is_empty() {
+            Clear::default()
+        } else {
+            let wraps: Vec<_> = wraps.iter().map(|d| d.wrap.clone()).collect();
+            Clear::new(ORG.0, before.log.0, 1, key, None, &wraps).unwrap()
+        };
+        let identity = signer.keys.seed.identity(ORG.0);
+        let op = SignedOp::new(op, signer.id, &identity, &position, &clear);
+        entry(author, position, Vec::new(), key, clear, |_| Sealed::Op(op))
+    }
+
+    /// Rotates the folder's key, as the first computer, and writes the new access list.
+    fn rotate(&self) {
+        let next = EpochKey::random();
+        let head = self.head();
+        let position = Position {
+            org: ORG.0,
+            log: FOLDER.0,
+            seq: head.seq + 1,
+            prev: head.hash,
+            epoch: 2,
+        };
+        let wraps = [
+            self.first.device().wrap,
+            self.second.device().wrap,
+            self.kit.device().wrap,
+        ];
+        let clear = Clear::new(ORG.0, FOLDER.0, 2, &next, Some((1, &self.key)), &wraps).unwrap();
+        let op = SignedOp::new(
+            Op::Folder(FolderOp::NewEpoch { epoch: 2 }),
+            self.first.id,
+            &self.first.keys.seed.identity(ORG.0),
+            &position,
+            &clear,
+        );
+        let rotation = entry(&self.first, position, Vec::new(), &next, clear, |_| {
+            Sealed::Op(op)
+        });
+        let now: AccessState = get(&self.relay, &self.first, FOLDER, "access");
+        commit(
+            &self.relay,
+            &self.first,
+            vec![rotation],
+            Some((now.version, 2, now.keys)),
+        );
     }
 
     /// Uploads `body` sealed for `file` under `key`, as a put that says nothing yet.
@@ -634,6 +711,9 @@ fn a_first_sync_fetches_only_each_files_last_version_and_the_one_before_when_it_
     let pulled = w.second.sync(&w.relay).unwrap();
 
     assert_eq!(bodies(&pulled), ["newer", "before"]);
+    assert_eq!(pulled.applied.len(), 2);
+    let superseded = w.entries(FOLDER)[1].blobs[0];
+    assert!(!w.relay.wanted.lock().unwrap().contains(&superseded));
     assert_eq!(pulled.skipped.len(), 1);
     assert_eq!(pulled.skipped[0].seq, 5);
 }
@@ -699,4 +779,172 @@ fn a_new_epoch_whose_back_link_holds_another_key_is_skipped() {
 
     let skipped: Vec<_> = pulled.skipped.iter().map(|s| (s.seq, s.why)).collect();
     assert_eq!(skipped, [(2, SkipReason::AuthorRefused)]);
+}
+
+#[test]
+fn a_put_that_a_delete_follows_is_neither_fetched_nor_applied() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    let (put, blob) = w.blob(1, "gone", &w.key);
+    w.write(&w.first, vec![put], vec![blob], |_| {});
+    let delete = Change {
+        actor: ActorKind::Agent,
+        act: Act::Delete {
+            file: [1; 16],
+            base: 2,
+        },
+    };
+    w.write(&w.first, vec![delete], Vec::new(), |_| {});
+
+    let pulled = w.second.sync(&w.relay).unwrap();
+
+    assert_eq!(pulled.applied.len(), 1);
+    assert!(matches!(pulled.applied[0].change.act, Act::Delete { .. }));
+    assert!(w.relay.wanted.lock().unwrap().is_empty());
+}
+
+/// The control entries are kept and the file entries between them are not, so what a second pull
+/// judges by has gaps.
+#[test]
+fn a_log_with_a_file_entry_between_two_control_entries_is_pulled_twice() {
+    let w = World::new();
+    let (put, blob) = w.blob(1, "one", &w.key);
+    w.write(&w.first, vec![put], vec![blob], |_| {});
+    w.rotate();
+
+    let once = w.second.sync(&w.relay).unwrap();
+    let twice = w.second.sync(&w.relay).unwrap();
+
+    assert_eq!(bodies(&once), ["one"]);
+    assert_eq!((once.cursor, twice.cursor), (3, 3));
+    assert!(twice.applied.is_empty() && twice.skipped.is_empty() && !twice.held);
+}
+
+#[test]
+fn a_folder_read_before_the_team_log_is_held_and_released_by_it() {
+    let w = World::new();
+    let (put, blob) = w.blob(1, "waiting", &w.key);
+    w.write(&w.first, vec![put], vec![blob], |_| {});
+
+    let held = w.second.pull_log(&w.relay, FOLDER).unwrap();
+    assert!(held.held && held.applied.is_empty());
+    assert_eq!(held.cursor, 0);
+
+    let released = w.second.sync(&w.relay).unwrap();
+    assert!(!released.held);
+    assert_eq!(bodies(&released), ["waiting"]);
+}
+
+#[test]
+fn a_signer_the_folder_does_not_list_applies_nothing() {
+    let mut w = World::new();
+    let (put, blob) = w.blob(1, "stranger", &w.key);
+    w.second.id = [42; 16];
+    w.write(&w.second, vec![put], vec![blob], |_| {});
+
+    let pulled = w.first.sync(&w.relay).unwrap();
+
+    assert!(pulled.applied.is_empty());
+    let skipped: Vec<_> = pulled.skipped.iter().map(|s| (s.seq, s.why)).collect();
+    assert_eq!(skipped, [(2, SkipReason::UnknownSigner)]);
+}
+
+/// Serves one log as given, as a relay that checks nothing would.
+struct Served(Vec<Entry>);
+
+impl Transport for Served {
+    fn send(&self, req: Request) -> Result<Response, Offline> {
+        let after: usize = req.path.rsplit_once("after=").unwrap().1.parse().unwrap();
+        let page = Page {
+            entries: self.0[after..].to_vec(),
+            more: false,
+        };
+        Ok(reply(200, page.to_bytes()))
+    }
+}
+
+fn skipped_in(by: &Computer, log: Id, entries: Vec<Entry>) -> Vec<(u64, SkipReason)> {
+    by.state.forget_log(log).unwrap();
+    let pulled = pull(&by.state, &Served(entries), &by.access, log, &by.keys).unwrap();
+    pulled.skipped.iter().map(|s| (s.seq, s.why)).collect()
+}
+
+#[test]
+fn a_member_that_may_only_write_changes_no_member() {
+    let w = World::new();
+    w.first.sync(&w.relay).unwrap();
+    let mut log = w.entries(FOLDER);
+    let revoke = Op::Folder(FolderOp::Revoke { device: w.first.id });
+    log.push(w.control(&log[0], revoke, &w.second, &w.second, &[]));
+
+    assert_eq!(
+        skipped_in(&w.first, FOLDER, log),
+        [(2, SkipReason::AuthorRefused)]
+    );
+}
+
+/// The kit's `Approve` is the one operation another computer commits, and it must be an owner's.
+#[test]
+fn an_approval_by_the_recovery_kit_is_taken_only_from_an_owners_computer() {
+    let w = World::new();
+    let [other, added] = [Computer::new(4), Computer::new(5)];
+    let person = [2; 16];
+    let add = |device: &Computer| Proposable::AddDevice {
+        person,
+        name: "another".into(),
+        device: device.device(),
+    };
+    let mut log = w.entries(ORG);
+    let ops = [
+        (TeamOp::Change(add(&other)), vec![other.device()]),
+        (
+            TeamOp::Change(Proposable::SetRole {
+                person,
+                role: Role::Owner,
+            }),
+            Vec::new(),
+        ),
+        (
+            TeamOp::Propose {
+                ops: vec![add(&added)],
+            },
+            Vec::new(),
+        ),
+    ];
+    for (op, wraps) in ops {
+        let next = w.control(
+            log.last().unwrap(),
+            Op::Team(op),
+            &w.first,
+            &w.first,
+            &wraps,
+        );
+        log.push(next);
+    }
+    let approve = Op::Team(TeamOp::Approve {
+        proposals: vec![log[4].hash()],
+    });
+
+    for (author, skipped) in [
+        (&w.first, Vec::new()),
+        (&w.kit, vec![(6, SkipReason::AuthorRefused)]),
+    ] {
+        let mut served = log.clone();
+        served.push(w.control(&log[4], approve.clone(), &w.kit, author, &[added.device()]));
+
+        assert_eq!(skipped_in(&w.second, ORG, served), skipped);
+    }
+}
+
+#[test]
+fn a_control_entry_unlike_the_one_kept_is_forked_and_raises_nothing() {
+    let w = World::new();
+    let mut other = w.entries(ORG).remove(0);
+    other.signature = [0; 64];
+    w.second.state.put_control(&other).unwrap();
+
+    let pulled = w.second.pull_log(&w.relay, ORG);
+
+    assert_eq!(pulled.unwrap_err(), SyncError::Forked);
+    assert_eq!(w.second.state.high_water(ORG).unwrap(), None);
 }
