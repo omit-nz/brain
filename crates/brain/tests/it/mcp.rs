@@ -2123,7 +2123,8 @@ fn no_tool_can_flood_a_session() {
     let (company, _) = m.text("search_company", json!({"query": "quokka"}));
     assert!(company.contains("<note "), "{company}");
     let huge = "&".repeat(100_000);
-    let calls = [
+    #[allow(unused_mut)]
+    let mut calls = vec![
         ("search_my_brain", json!({"query": "quokka", "limit": 20})),
         ("search_company", json!({"query": "quokka", "limit": 20})),
         ("search_my_brain", json!({"query": huge})),
@@ -2176,6 +2177,17 @@ fn no_tool_can_flood_a_session() {
             json!({"room": "accented", "post": huge, "owes": huge, "what": huge}),
         ),
     ];
+    #[cfg(feature = "team-sync")]
+    calls.extend([
+        ("team_sync", json!({"action": "status"})),
+        ("team_sync", json!({"action": "share", "folder": huge})),
+        (
+            "team_sync",
+            json!({"action": "share", "folder": "long", "people": [huge, huge]}),
+        ),
+        ("team_sync", json!({"action": "reset", "folder": huge})),
+        ("team_sync", json!({"action": "status"})),
+    ]);
     let listed = m.request("tools/list", json!({}));
     for tool in listed["result"]["tools"].as_array().unwrap() {
         let name = tool["name"].as_str().unwrap();
