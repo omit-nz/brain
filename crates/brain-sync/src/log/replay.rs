@@ -2,9 +2,9 @@
 //! state the entries before it left lets its author do it.
 
 use brain_seal::{
-    Anchor, Canonical, Clear, DeviceSeed, EpochKey, Folder, FolderOp, Held, IdentityPublic, Logged,
-    Op, Payload, Position, Refused, Role, Sealed, SignedChanges, SignedOp, Team, TeamOp,
-    WrapPublic, log_keys, open_payload,
+    Anchor, BackCtx, Canonical, Clear, DeviceSeed, EpochKey, Folder, FolderOp, Held,
+    IdentityPublic, Logged, Op, Payload, Position, Refused, Role, Sealed, SignedChanges, SignedOp,
+    Team, TeamOp, WrapPublic, log_keys, open_back_link, open_payload,
 };
 use brain_wire::{Entry, Id};
 
@@ -13,8 +13,8 @@ use crate::keys::Keys;
 
 /// The state of one log, of either kind.
 pub(super) enum Roster {
-    Team(Team),
-    Folder(Folder),
+    Team(Box<Team>),
+    Folder(Box<Folder>),
 }
 
 /// One computer as a roster lists it.
@@ -90,6 +90,11 @@ impl<'a> Replay<'a> {
         }
     }
 
+    /// Whether this computer was ever given a key of the log.
+    pub fn holds_a_key(&self) -> bool {
+        !self.keys.is_empty()
+    }
+
     pub fn key(&self, epoch: u32) -> Option<&EpochKey> {
         self.keys
             .iter()
@@ -116,7 +121,7 @@ impl<'a> Replay<'a> {
     }
 
     fn op(&mut self, entry: &Entry, op: &SignedOp, clear: &Clear) -> Step {
-        if !self.authored(op, entry.author) {
+        if !self.authored(op, entry.author) || !self.links(entry, op, clear) {
             return Step::Skip(SkipReason::AuthorRefused);
         }
         let (position, hash) = (position(entry), entry.hash());
@@ -132,6 +137,29 @@ impl<'a> Replay<'a> {
         }
     }
 
+    /// Whether a `NewEpoch`'s back link opens to the key held for the epoch before it. The state
+    /// takes no view of keys, so this is judged here, as `log_keys` judges it.
+    fn links(&self, entry: &Entry, op: &SignedOp, clear: &Clear) -> bool {
+        let rotates = matches!(
+            op.op,
+            Op::Team(TeamOp::NewEpoch { .. }) | Op::Folder(FolderOp::NewEpoch { .. })
+        );
+        let held = self.epoch().and_then(|from| Some((from, self.key(from)?)));
+        let (true, Some((from, old))) = (rotates, held) else {
+            return true;
+        };
+        let ctx = BackCtx {
+            org: entry.org.0,
+            log: entry.log.0,
+            epoch: entry.epoch,
+        };
+        let opened = self
+            .key(entry.epoch)
+            .zip(clear.back.as_deref())
+            .and_then(|(new, link)| open_back_link(new, &ctx, link).ok());
+        opened.is_some_and(|(of, key)| of == from && key.to_bytes() == old.to_bytes())
+    }
+
     fn first(
         &mut self,
         op: &SignedOp,
@@ -140,9 +168,15 @@ impl<'a> Replay<'a> {
         hash: [u8; 32],
     ) -> Result<(), Refused> {
         let roster = if position.log == position.org {
-            Roster::Team(Team::from_genesis(op, position, clear, hash)?)
+            Roster::Team(Box::new(Team::from_genesis(op, position, clear, hash)?))
         } else {
-            Roster::Folder(Folder::create(op, position, clear, hash, &self.anchor)?)
+            Roster::Folder(Box::new(Folder::create(
+                op,
+                position,
+                clear,
+                hash,
+                &self.anchor,
+            )?))
         };
         self.roster = Some(roster);
         Ok(())
