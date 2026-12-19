@@ -1857,7 +1857,7 @@ pub(crate) fn start(dirs: &Dirs) -> anyhow::Result<PathBuf> {
         service::SUPPORTED,
         "brain start runs the daemon as a launchd agent, which is macOS only in this release; run `brain daemon` in a terminal instead"
     );
-    let exe = update::install_dir(&dirs.bin).join(update::exe_name());
+    let exe = update::program(&dirs.bin);
     anyhow::ensure!(
         exe.is_file(),
         "no install at {}; {} first",
@@ -1910,7 +1910,7 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
     }
     let current = update::install_dir(&dirs.bin);
     anyhow::ensure!(
-        current.join(update::exe_name()).is_file(),
+        update::program(&dirs.bin).is_file(),
         "no install at {}; brain updates only an installed brain, so {} first",
         current.display(),
         service::HOW_TO_INSTALL
@@ -1924,7 +1924,7 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
     } else {
         println!("brain {installed} installed over {version}.");
         if plugin::any_written(dirs)
-            && let Err(e) = refresh_with(&current.join(update::exe_name()))
+            && let Err(e) = refresh_with(&update::program(&dirs.bin))
         {
             eprintln!(
                 "{}",
@@ -2012,6 +2012,8 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             eprintln!("{}", terminal(line));
         }
     })?;
+    let today = now.to_zoned(jiff::tz::TimeZone::UTC).date();
+    let profile = brain::status_profile::warning(&update::install_dir(&dirs.bin), today);
     let idx = index(dirs)?;
     // Another vault's counts are not this one's.
     let other = idx.check(&config.vault).err().map(|e| e.to_string());
@@ -2086,6 +2088,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 "index": why,
                 "search_indexes_built": s.search_indexes_built,
                 "notices": notices,
+                "profile_lapses": profile,
                 "setup_unreadable": aside,
                 "hours_unreadable": aside_hours,
                 "store_unreadable": aside_stores,
@@ -2103,6 +2106,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
                 lines.push(NOT_BUILT.into());
             }
             lines.extend(notices.iter().map(|n| n.to_string()));
+            lines.extend(profile);
             lines.extend(aside_store_lines);
             lines.extend(aside_lines);
             println!("{}", terminal(&lines.join("\n")));
@@ -2133,6 +2137,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
             "mark": mark,
             "shared_folder": folder,
             "notices": notices,
+            "profile_lapses": profile,
             "setup_unreadable": aside,
             "hours_unreadable": aside_hours,
             "store_unreadable": aside_stores,
@@ -2171,6 +2176,7 @@ fn status(dirs: &Dirs, now: jiff::Timestamp, as_json: bool) -> anyhow::Result<()
     ];
     lines.push(shared_line(&config.vault, folder.as_deref()));
     lines.extend(notices.iter().map(|n| n.to_string()));
+    lines.extend(profile);
     lines.extend(aside_store_lines);
     // A store that cannot be read is named further down.
     lines.extend(share::last_failure(dirs).ok().flatten());
