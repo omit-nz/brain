@@ -237,13 +237,18 @@ fn create(dirs: &Dirs, net: &Net) -> Result<String> {
     // Shown, then three of its groups typed back, before the team exists: a closed window
     // leaves no team without its kit.
     let kit = founding.kit().to_string();
-    let groups: Vec<&str> = kit.split_whitespace().collect();
+    // Groups of four apart by dashes, shown eight to a line.
+    let groups: Vec<&str> = kit
+        .split(['-', ' ', '\n'])
+        .filter(|g| !g.is_empty())
+        .collect();
+    let lines: Vec<String> = groups.chunks(8).map(|row| row.join(" ")).collect();
     loop {
         let text = format!(
             "Write down this recovery kit and keep it somewhere safe, away from this computer. \
              With it a lost team can be recovered; without it, it cannot.\n\n{}\n\nbrain shows \
              it once and keeps no copy.",
-            groups.join(" ")
+            lines.join("\n")
         );
         if !show("Your recovery kit", &text)? {
             return Ok("not now: no team was made".into());

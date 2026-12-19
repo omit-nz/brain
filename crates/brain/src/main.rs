@@ -43,7 +43,6 @@ mod sync;
 #[allow(dead_code)] // `actor_of` until the sync pass calls it
 mod sync_actor;
 #[cfg(feature = "team-sync")]
-#[allow(dead_code)] // `serve` until the daemon calls it (Task 11, P1)
 mod sync_asks;
 #[cfg(feature = "team-sync")]
 #[allow(dead_code)] // until Task 11 calls it
