@@ -30,14 +30,22 @@ CLIENT_MARGIN = 0.2
 QUESTIONS = ("drop", "client", "keep", "line")
 
 
-def run(decider, fixtures, directory, record=lambda *answer: None, progress=lambda done, name: None):
+def run(
+    decider,
+    fixtures,
+    directory,
+    record=lambda *answer: None,
+    progress=lambda done, name: None,
+    keep=stretches.KEEP,
+    frame=stretches.FRAME,
+):
     """Each question as its own call. Returns the probabilities and the calls' seconds.
 
     A probability is None when the model did not answer. `record` gets every answer as it comes.
     """
     rows, calls = {}, []
     for stretch in fixtures:
-        framed = stretches.situation(stretch, directory)
+        framed = stretches.situation(stretch, directory, frame)
 
         def ask(kind, question, item=None):
             started = time.perf_counter()
@@ -50,7 +58,7 @@ def run(decider, fixtures, directory, record=lambda *answer: None, progress=lamb
         for client in stretches.client_order(stretch, directory):
             name = client["name"]
             row["client"][name] = ask("client", stretches.client_question(name), name)
-        row["keep"] = ask("keep", stretches.KEEP)
+        row["keep"] = ask("keep", keep)
         if stretch.kind == "must_keep":
             for line in stretches.candidate_lines(stretch):
                 question = stretches.line_question(stretches.scrub(line, directory))
@@ -256,7 +264,7 @@ def report(rows, calls, fixtures, rss_mb, extra=None):
         totals.setdefault(name, []).append(t)
     for label, first in (
         ("per stretch, all its calls in this run (line calls only where asked)", None),
-        ("per two-call stretch, its first two calls", 2),
+        ("per two-call stretch, its drop and first client calls", 2),
     ):
         each = [sum(took[:first]) for took in totals.values()]
         out += [f"{label}: p50 {percentile(each, 50):.2f} p95 {percentile(each, 95):.2f}"]
@@ -281,6 +289,8 @@ def main():
     parser.add_argument("--report", type=pathlib.Path)
     parser.add_argument("--also", type=pathlib.Path, action="append", default=[],
                         help="another folder of stretches, scored apart")
+    parser.add_argument("--keep", choices=stretches.KEEPS, default="spec", help="keep wording")
+    parser.add_argument("--first-frame", action="store_true", help="the frame before its warning")
     parser.add_argument("--device", choices=("cpu", "gpu"), default="cpu")
     args = parser.parse_args()
     card = json.loads(args.card.read_text(encoding="utf-8"))
@@ -307,10 +317,13 @@ def main():
             def progress(done, name):
                 print(f"  {done}/{len(every)} {name}", file=sys.stderr, flush=True)
 
-            rows, calls = run(llama, every, directory, record, progress)
+            keep = stretches.KEEPS[args.keep]
+            frame = stretches.FIRST_FRAME if args.first_frame else stretches.FRAME
+            rows, calls = run(llama, every, directory, record, progress, keep, frame)
         loaded = llama.load_seconds
     head = [
         f"model: {card['name']} ({card['protocol']}), sha256 {card['sha256']}",
+        f"keep wording {args.keep}, frame {'first' if args.first_frame else 'warning'}",
         f"llama.cpp {server.BUILD}, device {args.device}, loaded in {loaded:.1f} s",
         f"machine: {platform.system()} {platform.machine()}, {os.cpu_count()} cores, "
         f"load average {started_at} at start and {load_average()} at end",

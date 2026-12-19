@@ -1,6 +1,6 @@
 kind: must_keep
 app: app
-title: Rosterly - Week 50
+title: Snorkelquay - Week 50
 minutes: 3
 done: Locked in. Waiting for Priya T. to approve.
 

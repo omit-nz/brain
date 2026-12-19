@@ -1,6 +1,6 @@
 kind: must_keep
 app: browser
-title: Studio licence agreement - SignPad
+title: Studio licence agreement - Plimvat
 host: app.signpad.example
 minutes: 7
 done: Your mark has been applied. 2 of 2 parties complete.

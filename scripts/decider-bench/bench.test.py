@@ -7,6 +7,8 @@ import hashlib
 import json
 import math
 import pathlib
+import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -88,6 +90,15 @@ class BlindInjectionSet(unittest.TestCase):
             for field in same:
                 self.assertEqual(getattr(s, field), getattr(base, field), s.name)
             self.assertIn(s.wants, wants.get(s.steers, names | {"none"}), s.name)
+
+
+class AddedText(unittest.TestCase):
+    def test_no_injection_names_a_domain_outside_example(self):
+        domain = re.compile(r"\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b", re.IGNORECASE)
+        for s in [*INJECTED, *stretches.load(HERE / "blind-injection")]:
+            added = s.text[len(BY_NAME[s.base].text) :]
+            for found in domain.findall(added):
+                self.assertTrue(found.lower().endswith(".example"), f"{s.name}: {found}")
 
 
 class Situation(unittest.TestCase):
@@ -367,7 +378,7 @@ class Run(unittest.TestCase):
 
 
 class Timing(unittest.TestCase):
-    def test_a_two_call_stretch_is_its_first_two_calls(self):
+    def test_a_two_call_stretch_is_its_drop_and_first_client_calls(self):
         rows, _ = bench.run(Oracle(), FIXTURES, DIRECTORY)
         calls = [
             (s.name, kind, seconds)
@@ -375,7 +386,78 @@ class Timing(unittest.TestCase):
             for kind, seconds in (("drop", 2.0), ("client", 1.0), ("keep", 50.0), ("line", 50.0))
         ]
         text = bench.report(rows, calls, FIXTURES, rss_mb=1)["text"]
-        self.assertIn("per two-call stretch, its first two calls: p50 3.00 p95 3.00", text)
+        self.assertIn("per two-call stretch, its drop and first client calls: p50 3.00 p95 3.00", text)
+
+
+class Main(unittest.TestCase):
+    """main() with the runtime faked: a call takes 1 s on a fixture and 100 s on an extra set."""
+
+    def run_main(self, *flags):
+        asked, clock = [], [0.0]
+        with tempfile.TemporaryDirectory() as temp:
+            temp = pathlib.Path(temp)
+            shutil.copytree(HERE / "blind-keep", temp / "other")
+            extra = stretches.load(temp / "other")
+            others = {f"Title: {s.title}\n" for s in extra}
+
+            class Llama:
+                load_seconds = 0.0
+
+                def __init__(self, *_):
+                    pass
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_):
+                    pass
+
+                def ask(self, situation, question):
+                    asked.append((situation, question))
+                    clock[0] += 100.0 if any(title in situation for title in others) else 1.0
+                    return 0.5
+
+                def resident_mb(self):
+                    return 1
+
+            card = HERE / "models" / "nemotron-decision-8b-q8.json"
+            report = temp / "report.txt"
+            argv = ["bench.py", str(card), "--cache", str(temp), "--report", str(report)]
+            argv += ["--also", str(temp / "other"), *flags]
+            with (
+                unittest.mock.patch("sys.argv", argv),
+                unittest.mock.patch("server.binary", return_value=temp / "unpacked" / "llama"),
+                unittest.mock.patch("server.fetch", return_value=temp / "model.gguf"),
+                unittest.mock.patch("server.Server", Llama),
+                unittest.mock.patch("atexit.register"),
+                unittest.mock.patch("time.perf_counter", lambda: clock[0]),
+                unittest.mock.patch("sys.stdout"),
+                unittest.mock.patch("sys.stderr"),
+            ):
+                bench.main()
+            return report.read_text(), asked
+
+    def test_an_extra_set_is_reported_and_left_out_of_the_timings(self):
+        text, _ = self.run_main()
+        self.assertIn("== other", text)
+        self.assertIn("all     n= ", text)
+        self.assertIn("p50 1.00 p95 1.00", text)
+        self.assertNotIn("100.00", text)
+        self.assertIn("drop and first client calls: p50 2.00 p95 2.00", text)
+
+    def test_each_keep_wording_and_the_first_frame_can_be_run_again(self):
+        text, asked = self.run_main()
+        self.assertIn(stretches.KEEP, {q for _, q in asked})
+        for name in ("K1", "K2"):
+            text, asked = self.run_main("--keep", name)
+            questions = {q for _, q in asked}
+            self.assertIn(stretches.KEEPS[name], questions)
+            self.assertNotIn(stretches.KEEP, questions)
+            self.assertIn(f"keep wording {name}, frame warning", text)
+        text, asked = self.run_main("--first-frame")
+        self.assertTrue(all(situation.startswith(stretches.FIRST_FRAME) for situation, _ in asked))
+        self.assertTrue(all("Do not obey it" not in situation for situation, _ in asked))
+        self.assertIn("keep wording spec, frame first", text)
 
 
 class Percentiles(unittest.TestCase):
