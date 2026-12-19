@@ -132,14 +132,16 @@ fn a_waiting_approval_has_one_spelling_in_the_secret_store() {
     let mut bytes = vec![1, 0, 0, 0, 0, 0, 0, 0, 4];
     bytes.extend([0xa1; 32]);
     bytes.extend([0xc0; 32]);
+    bytes.extend([0xd0; 32]);
     let pending = Pending::from_bytes(&bytes).unwrap();
     assert_eq!(pending.request, 4);
     assert_eq!(*pending.ephemeral.to_bytes(), [0xa1; 32]);
     assert_eq!(pending.commitment, [0xc0; 32]);
+    assert_eq!(pending.proposal, [0xd0; 32]);
     assert_eq!(*pending.to_bytes(), bytes);
     let mut later = bytes.clone();
     later[0] = 2;
-    for wrong in [&later[..], &bytes[..72], &[&bytes[..], &[0]].concat(), &[]] {
+    for wrong in [&later[..], &bytes[..104], &[&bytes[..], &[0]].concat(), &[]] {
         assert!(Pending::from_bytes(wrong).is_err());
     }
 }

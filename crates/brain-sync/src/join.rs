@@ -280,28 +280,31 @@ pub struct Approving {
 }
 
 /// What an approval needs again after a restart, and all the secret store keeps of it: the request
-/// number, the join seed its reply key and number are made from, and the request's commitment, which
-/// the reveal is checked against again. Only a team log request waits for a second owner, so it
+/// number, the join seed its reply key and number are made from, the request's commitment, which
+/// the reveal is checked against again, and the proposal that waits, to withdraw it if the request
+/// ends first. Only a team log request waits for a second owner, so it
 /// names no log. No `Debug` or `Clone`: it holds a seed.
 #[non_exhaustive]
 pub struct Pending {
     pub request: u64,
     pub ephemeral: JoinSeed,
     pub commitment: [u8; 32],
+    pub proposal: [u8; 32],
 }
 
 /// The version of a `Pending`'s bytes.
 const PENDING: u8 = 1;
 
 impl Pending {
-    /// For the secret store: the version, the request number big endian, the seed and the
-    /// commitment, 73 bytes.
+    /// For the secret store: the version, the request number big endian, the seed, the
+    /// commitment and the proposal's hash, 105 bytes.
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
-        let mut out = Zeroizing::new(Vec::with_capacity(1 + 8 + 32 + 32));
+        let mut out = Zeroizing::new(Vec::with_capacity(1 + 8 + 32 + 32 + 32));
         out.push(PENDING);
         out.extend_from_slice(&self.request.to_be_bytes());
         out.extend_from_slice(&*self.ephemeral.to_bytes());
         out.extend_from_slice(&self.commitment);
+        out.extend_from_slice(&self.proposal);
         out
     }
 
@@ -311,14 +314,16 @@ impl Pending {
         let (&version, rest) = bytes.split_first().ok_or_else(bad)?;
         let (request, rest) = rest.split_first_chunk::<8>().ok_or_else(bad)?;
         let (seed, rest) = rest.split_first_chunk::<32>().ok_or_else(bad)?;
-        let commitment = rest.try_into().map_err(|_| bad())?;
+        let (commitment, rest) = rest.split_first_chunk::<32>().ok_or_else(bad)?;
+        let proposal = rest.try_into().map_err(|_| bad())?;
         if version != PENDING {
             return Err(bad());
         }
         Ok(Pending {
             request: u64::from_be_bytes(*request),
             ephemeral: JoinSeed::from_bytes(seed),
-            commitment,
+            commitment: *commitment,
+            proposal,
         })
     }
 }
