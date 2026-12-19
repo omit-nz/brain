@@ -90,6 +90,7 @@ pub fn apply(
         .values()
         .map(|row| (fold(&row.path), row.file))
         .collect();
+    run.settle_renames()?;
     run.settle_copies()?;
     for (file, last) in last_of_each(&pulled.applied) {
         let held = run.rows.get(&file);
@@ -97,7 +98,11 @@ pub fn apply(
         if held.is_some_and(|row| row.written && last.seq <= row.version) {
             continue;
         }
-        let (path, deleted) = (last.path.clone(), last.deleted);
+        let deleted = last.deleted;
+        let path = match held {
+            Some(row) if last.path.is_empty() => row.path.clone(),
+            _ => last.path.clone(),
+        };
         let done = if deleted {
             run.delete(file)
         } else {
@@ -105,7 +110,7 @@ pub fn apply(
         };
         // One file that cannot be handled is named, and stops no other.
         match done {
-            Err(FolderError::Io(_)) => run.failed(file, &path),
+            Err(FolderError::Io(_)) => run.failed(&path),
             done => done?,
         }
     }
@@ -179,6 +184,11 @@ fn left_by_sync(row: &FileRow, now: &[u8]) -> bool {
     held == row.body_hash || (!row.written && (now.is_empty() || Some(held) == row.replaces_hash))
 }
 
+/// The hidden name a file has between the two steps of a rename of its case.
+fn by_name(file: Id) -> String {
+    format!(".brain-rename-{}", file.hex())
+}
+
 /// A teammate's refused path as status may print it.
 fn shown(path: &str) -> String {
     path.replace(char::is_control, "?")
@@ -228,15 +238,11 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Whether `path` is promised to another file than `file`.
-    fn failed(&mut self, file: Id, path: &str) {
-        let path = match self.rows.get(&file) {
-            Some(row) if path.is_empty() => row.path.clone(),
-            _ => shown(path),
-        };
+    /// Names a file the disk refused, and holds the cursor so the pull is read again.
+    fn failed(&mut self, path: &str) {
         self.held = true;
         self.left_out.push(LeftOut {
-            path: path.into(),
+            path: shown(path).into(),
             why: Why::Unreadable,
         });
     }
@@ -258,6 +264,19 @@ impl Run<'_> {
                 self.release(row.file, &row.path);
             } else if !row.written {
                 self.state.written(self.log, &[row.file], None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives back its old name to a file a death left under the name a rename goes by.
+    fn settle_renames(&mut self) -> Result<(), FolderError> {
+        for row in self.rows.values().filter(|row| !row.written) {
+            let from = in_vault(&self.shared, &row.path);
+            let by = from.with_file_name(by_name(row.file));
+            let held = fs::symlink_metadata(self.vault.root.join(&by)).is_ok();
+            if held && read(&self.vault.root.join(&from))?.is_none() {
+                rename_within(&self.vault.root, &by, &from)?;
             }
         }
         Ok(())
@@ -293,8 +312,10 @@ impl Run<'_> {
         let found = self
             .rows
             .values()
-            .find(|row| row.version == 0 && row.path == path && row.body_hash == held);
+            .find(|row| row.path == path && row.body_hash == held);
         let file = match found {
+            // Already sent: there is nothing left to record.
+            Some(row) if row.version > 0 && row.written => return Ok(()),
             Some(row) => row.file,
             None => new_id()?,
         };
@@ -338,6 +359,7 @@ impl Run<'_> {
                 .any(|h| Some(h.as_str()) != own && fold(h) == want)
     }
 
+    /// Whether `path` is promised to another file than `file`.
     fn taken(&self, file: Id, path: &str) -> bool {
         self.names
             .get(&fold(path))
@@ -393,10 +415,14 @@ impl Run<'_> {
         }
         let old = row.as_ref().filter(|row| row.path != path);
         // A move with no new text carries the text of the file it moves.
-        let carried = row
-            .as_ref()
-            .filter(|_| !last.put)
-            .and_then(|r| r.body.clone());
+        let carried = match row.as_ref().filter(|_| !last.put) {
+            Some(held) => match held.body.clone() {
+                Some(body) => Some(body),
+                None => read(&self.vault.root.join(in_vault(&self.shared, &held.path)))?
+                    .filter(|now| sha(now) == held.body_hash),
+            },
+            None => None,
+        };
         let Some(body) = last.body.clone().or(carried) else {
             // Its text is not in this pull and not on this computer.
             return self.leave(file, last.seq, path.into(), Why::Unreadable);
@@ -487,11 +513,22 @@ impl Run<'_> {
             return Ok(());
         }
         self.unsettle(row)?;
-        let by = from.with_file_name(format!(".brain-rename-{}", row.file.hex()));
+        let by = from.with_file_name(by_name(row.file));
         rename_within(&self.vault.root, from, &by)?;
-        if let Err(e) = rename_within(&self.vault.root, &by, to) {
-            rename_within(&self.vault.root, &by, from)?;
+        let Err(e) = rename_within(&self.vault.root, &by, to) else {
+            return Ok(());
+        };
+        rename_within(&self.vault.root, &by, from)?;
+        if e.kind() != ErrorKind::AlreadyExists {
             return Err(e.into());
+        }
+        // Another file holds the new spelling: the old one is left as `move_away` leaves it.
+        match read(&self.vault.root.join(from))? {
+            Some(now) if left_by_sync(row, &now) => {
+                archive(&self.vault.root, from, &self.vault.layout.archive)?;
+            }
+            Some(now) => self.record_copy(&row.path, &now)?,
+            None => {}
         }
         Ok(())
     }
@@ -567,10 +604,13 @@ impl Run<'_> {
         for (write, result) in self.writes.iter().zip(results) {
             match result {
                 Ok(()) => done.push(write.intent.file),
-                Err(e) => {
+                Err(_) => {
                     refused = true;
-                    // `Other` is a file saved under the batch, which the next pass copies.
-                    if e.kind() != ErrorKind::Other {
+                    // A file saved under the batch is copied by the next pass and is not named.
+                    let now = read(&self.vault.root.join(&write.rel));
+                    let saved =
+                        now.is_ok_and(|n| n.as_deref().map(sha) != write.intent.replaces_hash);
+                    if !saved {
                         left_out.push(LeftOut {
                             path: write.intent.path.clone().into(),
                             why: Why::CannotWrite,

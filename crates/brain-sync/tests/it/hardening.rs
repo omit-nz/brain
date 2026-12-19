@@ -6,7 +6,7 @@ use brain_sync::folder::{Why, apply};
 use brain_sync::{Intent, Origin};
 use brain_wire::Id;
 
-use crate::pass::{Pass, deleted, moved, pass, pulled, put, sha};
+use crate::pass::{Pass, deleted, fresh, moved, pass, pulled, put, sha};
 use crate::support::{FILE, FILE_2, LOG, OTHER};
 
 fn rows(p: &Pass) -> Vec<(String, u64)> {
@@ -281,4 +281,125 @@ fn a_death_after_a_batch_and_before_the_mark_makes_no_conflict_copy() {
     assert!(got.conflicts.is_empty());
     assert_eq!(p.files(), ["a.md"]);
     assert!(p.state.file(LOG, FILE).unwrap().unwrap().written);
+}
+
+/// A pass that renamed `a.md` to `to` and died before recording where.
+fn died_moving(p: &Pass, to: &str) {
+    p.arrive(vec![put(1, FILE, "a.md", "one\n")]);
+    let row = p.state.file(LOG, FILE).unwrap().unwrap();
+    let unsettled = Intent {
+        file: FILE,
+        path: row.path,
+        version: row.version,
+        body_hash: row.body_hash,
+        replaces_hash: Some(row.body_hash),
+        body: row.body,
+        origin: row.origin,
+    };
+    p.state.intend(LOG, &[unsettled]).unwrap();
+    fs::rename(p.folder.join("a.md"), p.folder.join(to)).unwrap();
+}
+
+#[test]
+fn a_death_after_a_move_sends_no_new_file() {
+    let p = pass();
+    died_moving(&p, "b.md");
+    assert!(p.changes().is_empty());
+    p.arrive(vec![moved(2, FILE, "b.md")]);
+    assert_eq!(p.files(), ["b.md"]);
+    assert!(p.changes().is_empty());
+}
+
+#[test]
+fn a_death_between_the_two_steps_of_a_case_rename_strands_nothing() {
+    let p = pass();
+    let by = format!(".brain-rename-{}", FILE.hex());
+    died_moving(&p, &by);
+    p.write(&by, "mine\n");
+    let got = p.arrive(vec![put(2, FILE, "A.md", "two\n")]);
+    assert_eq!(got.conflicts.len(), 1);
+    assert_eq!(p.read("A.md"), "two\n");
+    let copy = got.conflicts[0].copy.to_str().unwrap();
+    assert_eq!(p.read(copy), "mine\n");
+    assert!(!p.files().contains(&by));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_first_pass_that_one_file_holds_still_sends_the_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = fresh();
+    let locked = p.folder.join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    // As root the folder takes the write and there is nothing to see.
+    if fs::write(locked.join("probe"), "").is_ok() {
+        return;
+    }
+    p.arrive(vec![
+        put(1, FILE, "locked/a.md", "one\n"),
+        put(2, FILE_2, "b.md", "two\n"),
+    ]);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(p.state.cursor(LOG).unwrap(), 0);
+    p.write("b.md", "mine\n");
+    assert_eq!(p.changes()[0].path, "b.md");
+}
+
+#[test]
+fn a_move_of_a_note_restored_here_takes_its_text_from_the_disk() {
+    let p = pass();
+    p.arrive(vec![put(1, FILE, "a.md", "one\n")]);
+    fs::remove_file(p.folder.join("a.md")).unwrap();
+    p.changes();
+    p.write("a.md", "one\n");
+    p.arrive(vec![moved(2, FILE, "b.md")]);
+    assert_eq!(p.files(), ["b.md"]);
+}
+
+#[test]
+fn a_folder_of_one_note_emptied_sends_its_delete() {
+    let p = pass();
+    p.arrive(vec![put(1, FILE, "a.md", "one\n")]);
+    fs::remove_file(p.folder.join("a.md")).unwrap();
+    assert_eq!(p.changes().len(), 1);
+}
+
+#[test]
+fn a_name_the_disk_hands_back_decomposed_is_no_move() {
+    let p = pass();
+    p.arrive(vec![put(1, FILE, "caf\u{e9}.md", "one\n")]);
+    fs::remove_file(p.folder.join("caf\u{e9}.md")).unwrap();
+    p.write("cafe\u{301}.md", "one\n");
+    assert!(p.changes().is_empty());
+}
+
+#[test]
+fn a_conflict_copy_of_an_adopted_file_leaves_it_local() {
+    let p = pass();
+    p.write("a.md", "one\n");
+    p.arrive(vec![put(1, FILE, "a.md", "one\n")]);
+    p.write("a.md", "mine\n");
+    let got = p.arrive(vec![put(2, FILE, "a.md", "theirs\n")]);
+    assert_eq!(got.conflicts.len(), 1);
+    let rows = p.state.files(LOG).unwrap();
+    assert!(rows.iter().all(|r| r.origin == Origin::Local));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_is_named_and_holds_the_cursor() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = pass();
+    p.arrive(vec![put(1, FILE, "a.md", "one\n")]);
+    let at = p.folder.join("a.md");
+    fs::set_permissions(&at, fs::Permissions::from_mode(0o000)).unwrap();
+    // As root the file reads anyway and there is nothing to see.
+    if fs::read(&at).is_ok() {
+        return;
+    }
+    let got = p.arrive(vec![deleted(2, FILE)]);
+    assert_eq!(got.left_out[0].path.to_str(), Some("a.md"));
+    assert_eq!(got.left_out[0].why, Why::Unreadable);
+    assert_eq!(p.state.cursor(LOG).unwrap(), 1);
 }

@@ -16,8 +16,9 @@ use crate::log::Local;
 use crate::state::{FileRow, State};
 
 /// What changed in `folder` since sync last wrote it: new, edited, moved and deleted files, and
-/// which files it leaves out. Nothing is sent before the log has been applied once: after a lost
-/// `sync.db` every file would read as new. A folder left completely empty with two or more files
+/// which files it leaves out. Nothing is sent before a pull has written the log here: after a lost
+/// `sync.db` every file would read as new. A first pass that one file holds back has written the
+/// others. A folder left completely empty with two or more files
 /// gone is away, as a disk that is not mounted leaves its mount point.
 pub fn local_changes(
     state: &State,
@@ -27,14 +28,14 @@ pub fn local_changes(
 ) -> Result<Changed, FolderError> {
     let shared = shared(vault, folder)?;
     let log = log_of(state, &shared)?;
-    if state.cursor(log)? == 0 {
+    let files = state.files(log)?;
+    if state.cursor(log)? == 0 && !files.iter().any(|row| row.written) {
         return Ok(Changed {
             changes: Vec::new(),
             left_out: Vec::new(),
         });
     }
-    let rows: BTreeMap<String, FileRow> = state
-        .files(log)?
+    let rows: BTreeMap<String, FileRow> = files
         .into_iter()
         .map(|row| (composed(&row.path), row))
         .collect();
@@ -104,6 +105,7 @@ pub fn local_changes(
                 actor,
             }),
             Some(_) => {}
+            None if moved_under_a_pass(&shared, &rows, &body) => {}
             None => new.push((path, body, actor)),
         }
     }
@@ -162,6 +164,14 @@ pub fn local_changes(
     }
     changes.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(Changed { changes, left_out })
+}
+
+/// Whether `body` is a file a pass renamed and died before recording: its row is unwritten and
+/// nothing is at its path. The next apply settles it.
+fn moved_under_a_pass(shared: &Shared, rows: &BTreeMap<String, FileRow>, body: &[u8]) -> bool {
+    let held = sha(body);
+    rows.values()
+        .any(|r| !r.written && r.version > 0 && r.body_hash == held && is_gone(shared, &r.path))
 }
 
 fn log_of(state: &State, shared: &Shared) -> Result<Id, FolderError> {
