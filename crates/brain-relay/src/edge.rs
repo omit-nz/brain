@@ -22,6 +22,33 @@ pub fn check(req: &Request, ticket_key: &VerifyingKey, now_ms: u64) -> Result<Ro
     Ok(route)
 }
 
+/// The rate limit every request counts against, and the tighter one of `POST /join`, both by
+/// address: a ticket names only the organisation, so the relay cannot count by holder.
+pub const LIMIT: &str = "RELAY_LIMIT";
+pub const JOIN_LIMIT: &str = "JOIN_LIMIT";
+
+/// What the Worker does with a request from outside before it makes an object: counts it against
+/// its address, checks it, and counts a join once more. `allow` asks the named limit for the key.
+pub async fn front<E>(
+    req: &Request,
+    address: &str,
+    ticket_key: &VerifyingKey,
+    now_ms: u64,
+    allow: impl AsyncFn(&'static str, String) -> Result<bool, E>,
+) -> Result<Result<Route, Refused>, E> {
+    if !allow(LIMIT, limit_key(address)).await? {
+        return Ok(Err(Refused::Rate));
+    }
+    let route = match check(req, ticket_key, now_ms) {
+        Ok(route) => route,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    if route.what == What::PostJoin && !allow(JOIN_LIMIT, limit_key(address)).await? {
+        return Ok(Err(Refused::Rate));
+    }
+    Ok(Ok(route))
+}
+
 /// The most of a body that is read for a route: what the largest request it takes encodes to.
 pub fn body_cap(what: What) -> usize {
     match what {
@@ -32,7 +59,17 @@ pub fn body_cap(what: What) -> usize {
         | What::PostChallenge(_)
         | What::PostReveal(_)
         | What::PostWelcome(_)
-        | What::PostDone(_) => MESSAGE_CAP + 64,
+        | What::PostDone(_)
+        | What::PostRefuse(_)
+        | What::HoldJoin(_) => MESSAGE_CAP + 64,
+        // A read sends nothing.
+        What::GetEntries
+        | What::GetAccess
+        | What::GetRemoved
+        | What::Socket
+        | What::GetJoinList
+        | What::GetJoin(_)
+        | What::GetRecovery => 0,
         _ => MOST_BLOB_BYTES,
     }
 }
