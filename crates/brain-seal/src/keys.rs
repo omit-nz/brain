@@ -66,8 +66,9 @@ fn hkdf32(seed: &[u8; 32], org: Id, info: &[u8]) -> Zeroizing<[u8; 32]> {
     out
 }
 
-/// The one secret an approver keeps for one join request, from which its reply key and its number
-/// are made again after a restart. It is not a `DeviceSeed`, and no label of one is shared.
+/// The seed of one side of one join request. An approver keeps one for the request, from which its
+/// reply key and its number are made again after a restart; a joiner takes its one use reply key
+/// from another. It is not a `DeviceSeed`, and no label of one is shared.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct JoinSeed([u8; 32]);
 
@@ -85,7 +86,7 @@ impl JoinSeed {
         Zeroizing::new(self.0)
     }
 
-    /// The one use X-Wing pair the joiner's reveal is sealed to.
+    /// The one use X-Wing pair the other side seals to.
     pub fn reply_key(&self, org: Id) -> (WrapSecret, WrapPublic) {
         wrap_pair(&hkdf32(&self.0, org, b"brain/v1/join/reply"))
     }
@@ -183,7 +184,10 @@ impl IdentityKey {
         ml.copy_from_slice(&ml_dsa.encode());
         IdentitySignature {
             suite: SUITE,
-            ed25519: self.ed25519.sign(&framed(domain, msg)).to_bytes(),
+            ed25519: self
+                .ed25519
+                .sign(&Zeroizing::new(framed(domain, msg)))
+                .to_bytes(),
             ml_dsa: ml,
         }
     }
@@ -270,7 +274,7 @@ pub fn verify_identity(
     VerifyingKey::from_bytes(&public.ed25519)
         .and_then(|key| {
             key.verify_strict(
-                &framed(domain, msg),
+                &Zeroizing::new(framed(domain, msg)),
                 &ed25519_dalek::Signature::from_bytes(&signature.ed25519),
             )
         })

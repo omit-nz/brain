@@ -1,7 +1,8 @@
 //! What the roster says when it will not take an entry, and the one rule of its frozen interface
 //! that has a body already.
 
-use brain_seal::codes::{JoinCodes, Number, commit, join_codes};
+use brain_seal::codes::{JoinCodes, Number, commit};
+use brain_seal::join::{Asked, Reveal};
 use brain_seal::{
     Act, ActorKind, Anchor, Change, Changes, Clear, Device, DeviceSeed, EpochKey, Error, Folder,
     Id, Logged, Position, Refused, SignedChanges, Team, WrapPublic, log_keys,
@@ -89,5 +90,5 @@ fn reading_the_keys_of_a_log_can_hold_it() {
 #[test]
 fn the_commitment_and_the_codes_keep_their_signatures() {
     let _: fn(&Device, &WrapPublic, Option<&str>, &Number) -> [u8; 32] = commit;
-    let _: fn(Id, &Device, &WrapPublic, &Number, &Number) -> JoinCodes = join_codes;
+    let _: fn(&Reveal, &Asked, &[u8; 32], &Number) -> brain_seal::Result<JoinCodes> = Reveal::check;
 }

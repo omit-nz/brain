@@ -1,6 +1,6 @@
 //! The three domains of joining, spelled as the plan spells them.
 
-use brain_seal::codes::{Number, commit, join_codes};
+use brain_seal::codes::{JoinCode, JoinCodes, Number, RecoveryCode, commit};
 use brain_seal::join::{
     Asked, CHALLENGE, Challenge, DONE, Reveal, SignedWelcome, WELCOME, Welcome, done_proof,
     verify_done,
@@ -10,6 +10,7 @@ use brain_seal::{
     verify_identity,
 };
 
+use crate::codes::codes_of;
 use crate::control::{assert_summary, device};
 use crate::support::{array, vector};
 
@@ -259,7 +260,7 @@ fn another_inviter_that_signs_its_own_challenge_is_refused() {
 }
 
 fn finish_code() -> brain_seal::codes::JoinCode {
-    join_codes(
+    codes_of(
         ORG,
         &reveal().device,
         &joiner_reply(),
@@ -279,6 +280,7 @@ fn a_done_made_elsewhere_verifies() {
         verify_done(
             &key().public(),
             ORG,
+            LOG,
             4,
             &approver(),
             &finish_code(),
@@ -294,7 +296,7 @@ fn a_done_made_elsewhere_verifies() {
 
 #[test]
 fn a_done_made_here_signs_what_the_other_program_signed() {
-    let proof = done_proof(&key(), ORG, 4, &approver(), &finish_code());
+    let proof = done_proof(&key(), ORG, LOG, 4, &approver(), &finish_code());
     assert_eq!(proof.ed25519, done_elsewhere().ed25519);
 }
 
@@ -302,7 +304,7 @@ fn a_done_made_here_signs_what_the_other_program_signed() {
 fn a_done_holds_only_for_every_part_it_signed() {
     let public = key().public();
     let proof = done_elsewhere();
-    let approve = join_codes(
+    let approve = codes_of(
         ORG,
         &reveal().device,
         &joiner_reply(),
@@ -311,13 +313,43 @@ fn a_done_holds_only_for_every_part_it_signed() {
     )
     .approve;
     for wrong in [
-        verify_done(&public, [0x23; 16], 4, &approver(), &finish_code(), &proof),
-        verify_done(&public, ORG, 5, &approver(), &finish_code(), &proof),
-        verify_done(&public, ORG, 4, &joiner_number(), &finish_code(), &proof),
-        verify_done(&public, ORG, 4, &approver(), &approve, &proof),
+        verify_done(&public, ORG, ORG, 4, &approver(), &finish_code(), &proof),
+        verify_done(
+            &public,
+            [0x23; 16],
+            LOG,
+            4,
+            &approver(),
+            &finish_code(),
+            &proof,
+        ),
+        verify_done(&public, ORG, LOG, 5, &approver(), &finish_code(), &proof),
+        verify_done(
+            &public,
+            ORG,
+            LOG,
+            4,
+            &joiner_number(),
+            &finish_code(),
+            &proof,
+        ),
+        verify_done(&public, ORG, LOG, 4, &approver(), &approve, &proof),
     ] {
         assert_eq!(wrong, Err(Error::Signature));
     }
+}
+
+/// Compiles only while `$type` has none of `$bound`: with one, the call has two impls to choose.
+macro_rules! assert_not {
+    ($type:ty: $($bound:path),+) => {$({
+        trait Ambiguous<A> {
+            fn some_item() {}
+        }
+        impl<T: ?Sized> Ambiguous<()> for T {}
+        struct Invalid;
+        impl<T: ?Sized + $bound> Ambiguous<Invalid> for T {}
+        let _ = <$type as Ambiguous<_>>::some_item;
+    })+};
 }
 
 #[test]
@@ -327,6 +359,10 @@ fn join_secrets_do_not_print() {
     let shown = format!("{:?}{:?}", reveal(), challenge_elsewhere());
     assert!(!shown.contains(&"145, ".repeat(3)), "the number is printed");
     assert!(shown.contains("Number(..)"));
+    assert_not!(RecoveryCode: std::fmt::Debug, Clone);
+    assert_not!(JoinCode: std::fmt::Debug, Clone);
+    assert_not!(JoinCodes: std::fmt::Debug, Clone);
+    assert_not!(JoinSeed: Clone);
 }
 
 #[test]
@@ -344,7 +380,15 @@ fn a_reveal_with_a_name_the_team_would_not_hold_is_not_read() {
     let mut named = reveal();
     named.old_name = Some("Ada\u{202e}".into());
     assert_eq!(Reveal::from_bytes(&named.to_bytes()), Err(Error::Malformed));
-    for computer in ["Laptop", "my laptop", "a--b", "-a", "", &"a".repeat(31)] {
+    for computer in [
+        "Laptop",
+        "my laptop",
+        "a--b",
+        "-a",
+        "a-",
+        "",
+        &"a".repeat(31),
+    ] {
         let mut named = reveal();
         named.device.computer = computer.into();
         assert_eq!(
