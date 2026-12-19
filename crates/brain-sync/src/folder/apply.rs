@@ -215,7 +215,6 @@ fn merging(row: &FileRow) -> bool {
 /// the arriving version, and only this computer, whose edit the log did not take, makes it.
 fn merged(row: &FileRow, body: &[u8], now: &[u8]) -> Option<Vec<u8>> {
     let died = merging(row);
-    // A death after the write left the merge itself on disk.
     if died && row.replaces_hash == Some(sha(now)) {
         return (sha(body) == row.body_hash).then(|| now.to_vec());
     }
@@ -557,7 +556,9 @@ impl Run<'_> {
         };
         let edited = now.as_deref().filter(|now| !ours(now));
         let merged = match (edited, &row, &last.body) {
-            (Some(now), Some(row), Some(_)) if old.is_none() => merged(row, &body, now),
+            (Some(now), Some(row), Some(_)) if old.is_none() || merging(row) => {
+                merged(row, &body, now)
+            }
             _ => None,
         };
         if let (Some(now), None) = (edited, &merged) {
