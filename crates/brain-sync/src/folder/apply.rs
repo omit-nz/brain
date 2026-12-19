@@ -311,7 +311,10 @@ impl Run<'_> {
     fn follow(&mut self, row: &FileRow, path: String, body: &[u8]) -> Result<(), FolderError> {
         if sha(body) != row.body_hash {
             self.record_copy(&path, body)?;
-            return Ok(());
+            // The old name is a new file's now, so this row has no file left.
+            self.release(row.file, &row.path);
+            self.rows.remove(&row.file);
+            return Ok(self.state.forget_file(self.log, row.file)?);
         }
         self.record(row.file, &path, row.version, body, row.origin)?;
         self.release(row.file, &row.path);

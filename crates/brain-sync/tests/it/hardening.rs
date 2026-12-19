@@ -467,3 +467,17 @@ fn a_second_unicode_form_beside_a_note_is_not_sent_as_its_edit() {
     assert_eq!((sent.len(), sent[0].base), (1, None));
     assert_ne!(sent[0].file, FILE);
 }
+
+#[test]
+fn an_edited_stranded_file_leaves_the_new_file_free_to_go_out() {
+    let p = pass();
+    let by = format!(".brain-rename-{}", FILE.hex());
+    died_moving(&p, &by);
+    p.write(&by, "mine\n");
+    p.write("a.md", "new\n");
+    p.arrive(vec![]);
+    assert!(p.state.file(LOG, FILE).unwrap().is_none());
+    assert_eq!(p.read("a (2).md"), "mine\n");
+    let sent: Vec<_> = p.changes().into_iter().map(|c| (c.path, c.base)).collect();
+    assert_eq!(sent, [("a (2).md".into(), None), ("a.md".into(), None)]);
+}
