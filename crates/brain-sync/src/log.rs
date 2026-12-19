@@ -122,7 +122,25 @@ pub fn pull(
         org: keys.org,
         log,
     };
-    counted(state, log, || pull::pull(state, &relay, keys))
+    counted(state, log, || pull::pull(state, &relay, keys, true))
+}
+
+/// Takes `log`'s new control entries and fetches no file, as a pass over its members needs. True
+/// where the log is held back until the team log has been read further.
+pub(crate) fn pull_control(
+    state: &State,
+    transport: &dyn Transport,
+    access: &Access,
+    log: Id,
+    keys: &Keys,
+) -> Result<bool, SyncError> {
+    let relay = Relay {
+        transport,
+        access,
+        org: keys.org,
+        log,
+    };
+    counted(state, log, || pull::pull(state, &relay, keys, false)).map(|pulled| pulled.held)
 }
 
 /// What a push made, and which of the changes passed to it the relay would not take.

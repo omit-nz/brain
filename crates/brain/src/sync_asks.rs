@@ -320,8 +320,15 @@ fn create(dirs: &Dirs, net: &Net) -> Result<String> {
     net.secrets().store(TICKET_ITEM, ticket.as_bytes())?;
     net.save_keys(&keys)?;
     if let Err(error) = founding.commit(transport.as_ref(), &state) {
-        // With no answer the team may stand at the relay, and the seed is all that reaches it.
-        if error != SyncError::Offline {
+        // Only a refusal says the team is not at the relay: after anything else it may stand
+        // there, and the seed is all that reaches it.
+        if matches!(
+            error,
+            SyncError::Refused(_)
+                | SyncError::Conflict
+                | SyncError::TicketExpired
+                | SyncError::ClockWrong
+        ) {
             net.forget_keys()?;
         }
         return Err(error.into());
