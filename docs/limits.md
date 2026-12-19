@@ -24,3 +24,5 @@ What brain does not handle yet, each tied by name to the test that pins it.
 ## Team sync (planned, not in a release)
 
 - A folder's floor file is hidden, so it will not be synced: a floor set on a shared folder will not travel to a teammate. (`each_excluded_case_is_named`)
+- A computer removed from a team deletes only the copies it received that still hold what sync wrote, and only in a folder whose person said yes to that. A note it wrote, one edited since, one added since, and every file of a folder with no yes are left and counted. Words of past sessions, archived copies of notes a teammate deleted, copies of `sync.db` made before a migration and anything copied by hand are not reached. Its report is its own word: brain cannot reach a computer that never connects again. (`a_received_note_edited_here_is_never_wiped`, `a_computer_with_no_consent_recorded_keeps_its_files_and_counts_them`)
+- Removing an owner's computer is refused until two authorities can approve it; only a member's computer, or an owner's that nobody has confirmed, is removed today. (`removing_an_owners_computer_is_refused_and_sends_nothing`)
