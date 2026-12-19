@@ -23,4 +23,4 @@ test(=daemon::a_folder_of_notes_moved_in_is_indexed)
 | test(=daemon::the_daemon_follows_its_vault_away_and_back)
 | test(=daemon::the_watcher_does_not_walk_a_linked_folder)
 '''
-threads-required = "num-cpus"
+threads-required = "num-test-threads"

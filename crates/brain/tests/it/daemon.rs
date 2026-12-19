@@ -62,7 +62,12 @@ impl Daemon {
 
     /// A daemon that hears of a save from its watcher or not at all, within a test's wait.
     fn watching(h: &Home) -> Daemon {
-        Daemon::start_with(h, &[("BRAIN_TEST_BACKSTOP_MS", "600000")])
+        Daemon::watching_with(h, &[])
+    }
+
+    fn watching_with(h: &Home, env: &[(&str, &str)]) -> Daemon {
+        let backstop = [("BRAIN_TEST_BACKSTOP_MS", "600000")];
+        Daemon::start_with(h, &[&backstop, env].concat())
     }
 
     pub(crate) fn start_with(h: &Home, env: &[(&str, &str)]) -> Daemon {
@@ -114,6 +119,36 @@ impl Daemon {
         )
     }
 
+    /// The paths of each report that woke the loop, with the milliseconds from the debouncer
+    /// having it to the loop acting on it.
+    fn woken(&self) -> Vec<(u64, Vec<PathBuf>)> {
+        self.stderr()
+            .lines()
+            .filter_map(|l| {
+                let (ms, paths) = l.strip_prefix("woken after ")?.split_once(" ms by ")?;
+                Some((
+                    ms.parse().unwrap(),
+                    paths.split(" | ").map(PathBuf::from).collect(),
+                ))
+            })
+            .collect()
+    }
+
+    /// Waits for the loop to wake for a report of `name`, and gives how long it took.
+    fn wait_for_wake(&self, name: &str) -> u64 {
+        let found = || {
+            self.woken()
+                .into_iter()
+                .find(|(_, paths)| paths.iter().any(|p| p.ends_with(name)))
+        };
+        until(
+            &format!("a wake for {name}"),
+            || found().is_some(),
+            || self.stderr(),
+        );
+        found().unwrap().0
+    }
+
     /// Waits for a report of `name`, and gives the milliseconds the debouncer held it. Reports
     /// come in the order the changes were made, so whatever was made before is in by then.
     fn wait_for_report(&self, name: &str) -> u64 {
@@ -148,8 +183,7 @@ impl Daemon {
     /// made just before the watch after the first pass, in as many batches as it likes, each one
     /// more pass.
     fn settled(&self) -> usize {
-        self.wait_for_passes(1);
-        unchanged_for(Duration::from_secs(3), || self.passes(), || self.stderr())
+        settled_on(|| self.stderr())
     }
 
     /// Waits for a line, then lets routine passes go by. A pass that finds nothing says nothing,
@@ -176,6 +210,13 @@ impl Daemon {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// The passes a daemon's stderr holds once they stop coming.
+fn settled_on(stderr: impl Fn() -> String) -> usize {
+    let passes = || stderr().lines().filter(|l| l.starts_with("pass ")).count();
+    until("pass 1", || passes() >= 1, &stderr);
+    unchanged_for(Duration::from_secs(3), passes, &stderr)
 }
 
 pub(crate) fn until(what: &str, done: impl Fn() -> bool, log: impl Fn() -> String) {
@@ -382,15 +423,23 @@ fn hidden_folders_do_not_wake_it() {
         )
         .unwrap();
     }
+    // Longer than the debounce, so the hidden writes are not reported with the visible one.
+    std::thread::sleep(Duration::from_millis(500));
     h.put("b.md", &note_with_id(2, "a visible note"));
-    d.wait_for_report("b.md");
-    assert!(!d.stderr().contains(".obsidian"), "{}", d.stderr());
+    d.wait_for_wake("b.md");
+    let hidden = |p: &PathBuf| p.components().any(|c| c.as_os_str() == ".obsidian");
+    assert!(
+        !d.woken().iter().any(|(_, paths)| paths.iter().all(hidden)),
+        "{}",
+        d.stderr()
+    );
     wait_for_notes(&h, &d, 2);
 }
 
-/// A debounce longer than the latency target would hide every other saving. The time the
-/// debouncer held each report is its own, whatever the system took to deliver it, and the best of
-/// several saves lets a busy machine slow some and fail none: a debounce of 500 ms fails all.
+/// A debounce longer than the latency target would hide every other saving, and so would a loop
+/// slow to act on a report. From the debouncer having a report to the loop waking for it is the
+/// daemon's own time, whatever the system took to deliver it, and the best of several saves lets a
+/// busy machine slow some and fail none: a debounce or a wait of 500 ms fails all.
 #[test]
 fn a_save_is_heard_without_a_long_debounce() {
     let h = Home::new();
@@ -401,7 +450,9 @@ fn a_save_is_heard_without_a_long_debounce() {
         .map(|n| {
             let name = format!("n{n}.md");
             h.put(&name, "a save");
-            d.wait_for_report(&name)
+            let took = d.wait_for_wake(&name);
+            wait_for_notes(&h, &d, n + 1);
+            took
         })
         .min()
         .unwrap();
@@ -411,12 +462,10 @@ fn a_save_is_heard_without_a_long_debounce() {
 /// Start-up is over when the passes stop, however many late reports each made one.
 #[test]
 fn start_up_is_over_when_the_passes_stop_however_many_there_were() {
-    let reads = std::cell::Cell::new(0);
-    let passes = || {
-        reads.set(reads.get() + 1);
-        reads.get().min(5)
-    };
-    assert_eq!(unchanged_for(Duration::ZERO, passes, String::new), 5);
+    assert_eq!(
+        settled_on(|| "pass 1\npass 2\npass 3\npass 4\npass 5\n".into()),
+        5
+    );
 }
 
 /// Editors that empty a note before writing it, or move it aside first, are read halfway by a
@@ -456,13 +505,7 @@ fn a_note_put_back_just_after_a_miss_is_not_called_gone() {
     h.init();
     h.put("a.md", &note_with_id(1, "kept words"));
     // A hold far longer than the test takes to put the note back, however slow the machine.
-    let d = Daemon::start_with(
-        &h,
-        &[
-            ("BRAIN_TEST_BACKSTOP_MS", "600000"),
-            ("BRAIN_TEST_MISSED_HOLD_MS", "5000"),
-        ],
-    );
+    let d = Daemon::watching_with(&h, &[("BRAIN_TEST_MISSED_HOLD_MS", "5000")]);
     d.settled();
     let before = d.passes();
     fs::rename(h.vault.path().join("a.md"), h.vault.path().join("a.md~")).unwrap();
@@ -693,6 +736,9 @@ fn a_save_during_a_routine_pass_is_no_deaf_watch() {
             ("BRAIN_TEST_ROUTINE_GATE", gate.to_str().unwrap()),
             ("BRAIN_TEST_BACKSTOP_MS", "500"),
             ("BRAIN_TEST_SAY_REPORTS", "1"),
+            // The report is said, then reaches the loop 100 ms later: inside the wait it gives a
+            // queued report before judging the watch, and after a pass released when it was said.
+            ("BRAIN_TEST_LATE_REPORT_MS", "100"),
         ],
     );
     d.wait_for_passes(1);

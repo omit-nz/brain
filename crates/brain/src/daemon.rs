@@ -969,6 +969,7 @@ fn serve(
                 usage::count(&dirs.data, clock.today(), Event::ErrorWatch, None);
             }
             if matters(&vault.root, event) {
+                say(&woken_lines(event));
                 due = true;
                 heard = true;
                 routine = false;
@@ -1138,15 +1139,20 @@ fn open_watch(
                 .with_event_kinds(EventKindMask::CORE)
                 .with_follow_symlinks(false),
         );
-    // A debug build a test asks says each report that would wake it, once the loop can read it,
-    // and how long the debouncer held it: release builds never do.
-    let say = (cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_SAY_REPORTS").is_some())
-        .then(|| root.to_path_buf());
+    let said = root.to_path_buf();
     let heard = move |result: DebounceEventResult| {
-        let lines = say.as_deref().map(|root| report_lines(root, &result));
-        let _ = tx.send(result);
-        for line in lines.into_iter().flatten() {
-            eprintln!("{}", terminal(&line));
+        let lines = heard_lines(&said, &result);
+        match late_report() {
+            // Said first, so a test can act while the report is still on its way to the loop.
+            Some(late) => {
+                say(&lines);
+                std::thread::sleep(late);
+                let _ = tx.send(result);
+            }
+            None => {
+                let _ = tx.send(result);
+                say(&lines);
+            }
         }
     };
     let mut watcher = notify_debouncer_full::new_debouncer_opt::<_, notify::RecommendedWatcher, _>(
@@ -1156,8 +1162,16 @@ fn open_watch(
     Ok(watcher)
 }
 
-/// One line for each path of each event in `result` that matters.
-fn report_lines(root: &Path, result: &DebounceEventResult) -> Vec<String> {
+// What a test asks a debug build to say of its watcher, and to delay. A release build says and
+// delays nothing, and holds none of the words.
+
+/// One line for each path of each event in `result` that matters, with how long the debouncer
+/// held it.
+#[cfg(debug_assertions)]
+fn heard_lines(root: &Path, result: &DebounceEventResult) -> Vec<String> {
+    if std::env::var_os("BRAIN_TEST_SAY_REPORTS").is_none() {
+        return Vec::new();
+    }
     let mut lines = Vec::new();
     for event in result.iter().flatten() {
         if matters(root, &Ok(vec![event.clone()])) {
@@ -1168,6 +1182,54 @@ fn report_lines(root: &Path, result: &DebounceEventResult) -> Vec<String> {
         }
     }
     lines
+}
+
+/// One line for a report the loop woke for: how long after the debouncer first had it, and every
+/// path in it, whether or not that path matters.
+#[cfg(debug_assertions)]
+fn woken_lines(result: &DebounceEventResult) -> Vec<String> {
+    if std::env::var_os("BRAIN_TEST_SAY_REPORTS").is_none() {
+        return Vec::new();
+    }
+    let events: Vec<_> = result.iter().flatten().collect();
+    let waited = events.iter().map(|e| e.time.elapsed().as_millis()).max();
+    let paths: Vec<String> = events
+        .iter()
+        .flat_map(|e| &e.paths)
+        .map(|p| p.display().to_string())
+        .collect();
+    waited
+        .map(|ms| format!("woken after {ms} ms by {}", paths.join(" | ")))
+        .into_iter()
+        .collect()
+}
+
+/// How long a test holds each report back from the loop.
+#[cfg(debug_assertions)]
+fn late_report() -> Option<Duration> {
+    let ms = std::env::var("BRAIN_TEST_LATE_REPORT_MS").ok()?;
+    ms.parse().ok().map(Duration::from_millis)
+}
+
+#[cfg(not(debug_assertions))]
+fn heard_lines(_: &Path, _: &DebounceEventResult) -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(not(debug_assertions))]
+fn woken_lines(_: &DebounceEventResult) -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(not(debug_assertions))]
+fn late_report() -> Option<Duration> {
+    None
+}
+
+fn say(lines: &[String]) {
+    for line in lines {
+        eprintln!("{}", terminal(line));
+    }
 }
 
 /// One pass of hours' bridge beside the daemon's loop, on its own read of the notes folder: over
