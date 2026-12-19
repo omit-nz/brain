@@ -82,7 +82,10 @@ pub fn entry(log: Id, seq: u64, epoch: u32, by: &Pc, op: Op, clear: Clear) -> En
         org: ORG,
         log,
         seq,
-        prev: hash_of(log, seq - 1),
+        prev: match seq {
+            1 => [0; 32],
+            _ => hash_of(log, seq - 1),
+        },
         epoch,
     };
     Entry {

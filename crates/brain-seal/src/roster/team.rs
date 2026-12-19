@@ -106,7 +106,8 @@ impl Team {
         else {
             return rule("kind");
         };
-        if position.log != position.org {
+        let start = (position.seq, position.prev) == (1, [0; 32]);
+        if position.log != position.org || !start {
             return rule("position");
         }
         if op.by != first.id {
@@ -144,7 +145,8 @@ impl Team {
         })
     }
 
-    /// Takes the next entry in log order, or says why not and changes nothing.
+    /// Takes the next entry in log order, or says why not and changes nothing. The caller checks
+    /// the hash chain and leaves no control entry out: a gap is all this can see of one.
     pub fn apply(
         &mut self,
         op: &SignedOp,
