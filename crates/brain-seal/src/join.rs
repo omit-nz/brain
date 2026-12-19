@@ -3,7 +3,7 @@
 //! to the joiner, and the proof of a good `done`. The relay sees none of their contents.
 
 use crate::codec::{Canonical, Reader, Writer};
-use crate::codes::{JoinCode, Number};
+use crate::codes::{JoinCode, JoinCodes, Number, check_name, commit, computer_name, join_codes};
 use crate::{
     Device, Error, Id, IdentityKey, IdentityPublic, IdentitySignature, Result, WrapPublic,
     verify_identity,
@@ -112,6 +112,31 @@ pub struct Reveal {
     pub number: Number,
 }
 
+impl Reveal {
+    /// The codes of the request this reveal answers, once it is shown to be what was committed to
+    /// before the approver's number existed, and to be of the key that opened the request. The
+    /// codes are safe to compare with what a person types only after both, so there is no other
+    /// way from a reveal to them.
+    pub fn check(&self, asked: &Asked, opener: &[u8; 32], approver: &Number) -> Result<JoinCodes> {
+        let old = self.old_name.as_deref();
+        if commit(&self.device, &asked.reply, old, &self.number) != asked.commitment {
+            return Err(Error::Commitment);
+        }
+        if self.device.access != *opener {
+            return Err(Error::Signature);
+        }
+        Ok(join_codes(
+            asked.org,
+            &self.device,
+            &asked.reply,
+            &self.number,
+            approver,
+        ))
+    }
+}
+
+/// A reveal comes from whoever holds a ticket, so its names are checked as it is read: a computer
+/// name `computer_name` would not change, and a person's name `check_name` takes.
 impl Canonical for Reveal {
     fn write(&self, w: &mut Writer) {
         self.device.write(w);
@@ -122,11 +147,19 @@ impl Canonical for Reveal {
     }
 
     fn read(r: &mut Reader) -> Result<Self> {
-        Ok(Reveal {
+        let reveal = Reveal {
             device: Canonical::read(r)?,
             old_name: r.option(Reader::string)?,
             number: Canonical::read(r)?,
-        })
+        };
+        let computer = &reveal.device.computer;
+        if computer_name(computer, &[]) != *computer {
+            return Err(Error::Malformed);
+        }
+        if let Some(name) = &reveal.old_name {
+            check_name(name)?;
+        }
+        Ok(reveal)
     }
 }
 

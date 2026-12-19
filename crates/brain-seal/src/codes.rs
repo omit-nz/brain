@@ -8,8 +8,8 @@ use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::codec::{Canonical, Reader, Writer};
-use crate::keys::random;
-use crate::{Device, DeviceSeed, Error, Id, Result, WrapPublic};
+use crate::keys::{framed, random};
+use crate::{Device, DeviceSeed, Error, Id, JoinSeed, Result, WrapPublic};
 
 const COMMIT: &[u8] = b"brain join commit v1";
 const APPROVE: &[u8] = b"brain join approve v1";
@@ -22,25 +22,26 @@ const KIT_VERSION: u8 = 1;
 /// The bytes of the kit's check.
 const CHECK: usize = 4;
 
-/// SHA-256 over the domain's length, the domain and the body, as an identity signature frames what
-/// it signs.
-fn framed(domain: &[u8], body: &[u8]) -> [u8; 32] {
-    let len = u8::try_from(domain.len()).expect("a domain is under 256 bytes");
-    Sha256::new()
-        .chain_update([len])
-        .chain_update(domain)
-        .chain_update(body)
-        .finalize()
-        .into()
+/// SHA-256 over the framed body, which may hold a number that is still secret.
+fn digest(domain: &[u8], body: &[u8]) -> [u8; 32] {
+    Sha256::digest(&*Zeroizing::new(framed(domain, body))).into()
 }
 
-/// What was typed, with spaces, line ends and dashes gone and lower case read as upper case.
+/// What was typed, with whitespace and dashes gone and lower case read as upper case. 0, 1 and 8
+/// are in no code or kit, so each reads as the letter it is mistaken for: O, I and B.
 fn ungrouped(typed: &str) -> Zeroizing<String> {
     let mut out = Zeroizing::new(String::with_capacity(typed.len()));
     typed
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '-')
-        .for_each(|c| out.push(c.to_ascii_uppercase()));
+        .for_each(|c| {
+            out.push(match c.to_ascii_uppercase() {
+                '0' => 'O',
+                '1' => 'I',
+                '8' => 'B',
+                c => c,
+            })
+        });
     out
 }
 
@@ -77,7 +78,7 @@ impl RecoveryCode {
             .bytes(self.relay.as_bytes())
             .bytes(self.ticket.as_bytes());
         let mut bytes = Zeroizing::new(w.into_bytes());
-        let check = framed(KIT, &bytes);
+        let check = digest(KIT, &bytes);
         bytes.extend_from_slice(&check[..CHECK]);
         let plain = Zeroizing::new(BASE32_NOPAD.encode(&bytes));
         grouped(&plain)
@@ -92,7 +93,7 @@ impl RecoveryCode {
         );
         let at = bytes.len().checked_sub(CHECK).ok_or(Error::Malformed)?;
         let (body, check) = bytes.split_at(at);
-        if framed(KIT, body)[..CHECK] != *check {
+        if digest(KIT, body)[..CHECK] != *check {
             return Err(Error::Malformed);
         }
         let mut r = Reader::new(body);
@@ -123,7 +124,7 @@ pub struct JoinCode {
 
 impl JoinCode {
     fn of(domain: &[u8], body: &[u8]) -> JoinCode {
-        let hash = framed(domain, body);
+        let hash = digest(domain, body);
         JoinCode {
             text: grouped(&BASE32_NOPAD.encode(&hash[..5])),
         }
@@ -168,8 +169,8 @@ impl Number {
 
     /// The approver's number for request `request`, which it makes again after a restart from the
     /// one seed it keeps.
-    pub fn for_request(approver: &DeviceSeed, org: Id, request: u64) -> Number {
-        Number(*approver.join_number(org, request))
+    pub fn for_request(approver: &JoinSeed, org: Id, log: Id, request: u64) -> Number {
+        Number(*approver.number(org, log, request))
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Number> {
@@ -207,7 +208,7 @@ pub fn commit(
         w.bytes(name.as_bytes());
     });
     number.write(&mut w);
-    framed(COMMIT, &Zeroizing::new(w.into_bytes()))
+    digest(COMMIT, &Zeroizing::new(w.into_bytes()))
 }
 
 /// The two codes, each covering the organisation, the new computer's keys, the reply key its
@@ -251,28 +252,58 @@ pub fn computer_name(raw: &str, taken: &[String]) -> String {
     let mut n = 2u64;
     while taken.contains(&candidate) {
         let suffix = format!("-{n}");
-        let keep = &name[..name.len().min(30 - suffix.len())];
+        let keep = name[..name.len().min(30 - suffix.len())].trim_end_matches('-');
         candidate = format!("{keep}{suffix}");
         n += 1;
     }
     candidate
 }
 
-/// Whether a character can change how the line it sits in reads: a control, a line or paragraph
-/// end, a direction mark or override, or one that takes no width. The joiners U+200C and U+200D
-/// are kept, since names in several scripts are spelled with them.
+/// Whether a character can change how the line it sits in reads, or shows as nothing: a control,
+/// a line or paragraph end, any format character but the two joiners, a variation selector, a
+/// filler or the blank braille pattern.
 fn hides(c: char) -> bool {
     c.is_control()
         || matches!(c,
-            '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
-            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}'
-            | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+            // Format characters (Unicode category Cf), without U+200C and U+200D.
+            '\u{00ad}' | '\u{0600}'..='\u{0605}' | '\u{061c}' | '\u{06dd}' | '\u{070f}'
+            | '\u{0890}'..='\u{0891}' | '\u{08e2}' | '\u{200b}' | '\u{200e}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}'
+            | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e007f}'
+            // Line and paragraph ends.
+            | '\u{2028}'..='\u{2029}'
+            // The combining grapheme joiner and the variation selectors.
+            | '\u{034f}' | '\u{180b}'..='\u{180f}' | '\u{fe00}'..='\u{fe0f}'
+            | '\u{e0100}'..='\u{e01ef}'
+            // The Hangul fillers and the blank braille pattern.
+            | '\u{115f}'..='\u{1160}' | '\u{3164}' | '\u{ffa0}' | '\u{2800}')
 }
 
-/// A person's name: one clean line of 1 to 60 characters, with no space at either end.
+/// Whether a joiner (U+200C or U+200D) sits where no script needs one: at an end, or beside an
+/// ASCII letter or digit.
+fn stray_joiner(name: &str) -> bool {
+    let chars: Vec<char> = name.chars().collect();
+    let plain = |at: Option<usize>| {
+        at.and_then(|at| chars.get(at))
+            .is_none_or(char::is_ascii_alphanumeric)
+    };
+    chars.iter().enumerate().any(|(at, c)| {
+        matches!(c, '\u{200c}' | '\u{200d}') && (plain(at.checked_sub(1)) || plain(Some(at + 1)))
+    })
+}
+
+/// A person's name: one clean line of 1 to 60 characters with a letter or number in it and no
+/// space at either end.
 pub fn check_name(name: &str) -> Result<()> {
     let length = name.chars().count();
-    if !(1..=60).contains(&length) || name.trim() != name || name.chars().any(hides) {
+    if !(1..=60).contains(&length)
+        || name.trim() != name
+        || name.chars().any(hides)
+        || !name.chars().any(char::is_alphanumeric)
+        || stray_joiner(name)
+    {
         return Err(Error::Malformed);
     }
     Ok(())

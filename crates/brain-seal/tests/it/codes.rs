@@ -3,12 +3,15 @@
 use brain_seal::codes::{
     JoinCode, Number, RecoveryCode, check_name, commit, computer_name, join_codes,
 };
-use brain_seal::{Device, DeviceSeed, Error, WrapPublic};
+use brain_seal::{Device, DeviceSeed, Error, JoinSeed, WrapPublic};
+
+use sha2::{Digest, Sha256};
 
 use crate::control::device;
 use crate::support::{array, vector};
 
 const ORG: [u8; 16] = [0x22; 16];
+const LOG: [u8; 16] = [0x33; 16];
 
 fn joiner() -> Device {
     device(0x51, "laptop", 0x52, 0x54, 0x55)
@@ -23,7 +26,7 @@ fn number(byte: u8) -> Number {
 }
 
 fn approver() -> Number {
-    Number::for_request(&DeviceSeed::from_bytes(&[0xa1; 32]), ORG, 4)
+    Number::for_request(&JoinSeed::from_bytes(&[0xa1; 32]), ORG, LOG, 4)
 }
 
 fn text(name: &str) -> String {
@@ -37,10 +40,29 @@ fn grouped(code: &str) -> String {
 #[test]
 fn the_approvers_number_comes_from_its_seed() {
     assert_eq!(approver().to_bytes(), array("join.approver_number"));
-    let seed = DeviceSeed::from_bytes(&[0xa1; 32]);
-    assert_ne!(Number::for_request(&seed, ORG, 5), approver());
-    assert_ne!(Number::for_request(&seed, [0x23; 16], 4), approver());
+    let seed = JoinSeed::from_bytes(&[0xa1; 32]);
+    assert_ne!(Number::for_request(&seed, ORG, LOG, 5), approver());
+    assert_ne!(Number::for_request(&seed, ORG, ORG, 4), approver());
+    assert_ne!(Number::for_request(&seed, [0x23; 16], LOG, 4), approver());
     assert_ne!(Number::random(), Number::random());
+}
+
+#[test]
+fn an_approvers_reply_key_comes_from_its_seed_and_is_no_computers() {
+    let seed = JoinSeed::from_bytes(&[0xa1; 32]);
+    let (_, public) = seed.reply_key(ORG);
+    assert_eq!(
+        Sha256::digest(&public.0[..]).to_vec(),
+        vector("join.approver_reply.sha256")
+    );
+    let device = DeviceSeed::from_bytes(&[0xa1; 32]).wrap_key(ORG).1;
+    assert_ne!(public, device);
+    assert_eq!(*seed.to_bytes(), [0xa1; 32]);
+    assert_eq!(format!("{seed:?}"), "JoinSeed(..)");
+    assert_ne!(
+        *JoinSeed::random().to_bytes(),
+        *JoinSeed::random().to_bytes()
+    );
 }
 
 #[test]
@@ -101,6 +123,14 @@ fn the_codes_change_with_every_part() {
         assert_ne!(other.0, base.0);
         assert_ne!(other.1, base.1);
     }
+}
+
+#[test]
+fn a_digit_typed_for_a_letter_reads_as_the_letter() {
+    let kit = text("kit");
+    let typed = kit.replace('O', "0").replace('I', "1").replace('B', "8");
+    assert_ne!(typed, kit);
+    assert!(same(&RecoveryCode::parse(&typed).unwrap(), &self::kit()));
 }
 
 #[test]
@@ -180,8 +210,26 @@ fn a_kit_with_a_mistake_is_refused() {
     }
 }
 
+/// The kit's text for `body`, with the check `DESIGN.md` writes.
+fn texted(body: &[u8]) -> String {
+    let framed = [&[12][..], b"brain kit v1", body].concat();
+    let check = Sha256::digest(framed);
+    data_encoding::BASE32_NOPAD.encode(&[body, &check[..4]].concat())
+}
+
 #[test]
 fn a_kit_of_another_version_or_with_no_relay_is_refused() {
+    let plain = text("kit").replace('-', "");
+    let bytes = data_encoding::BASE32_NOPAD
+        .decode(plain.as_bytes())
+        .unwrap();
+    let mut body = bytes[..bytes.len() - 4].to_vec();
+    assert!(RecoveryCode::parse(&texted(&body)).is_ok());
+    body[0] = 2;
+    assert_eq!(
+        RecoveryCode::parse(&texted(&body)).err(),
+        Some(Error::Suite)
+    );
     let mut empty = kit();
     empty.relay = String::new();
     assert_eq!(
@@ -201,6 +249,11 @@ fn a_computer_name_is_plain_and_unique() {
     assert_eq!(computer_name("Desk", &taken), "desk-3");
     let full = computer_name(&"a".repeat(80), std::slice::from_ref(&long));
     assert_eq!(full, format!("{}-2", "a".repeat(28)));
+    let dashed = format!("{} bc", "a".repeat(27));
+    let taken = vec![computer_name(&dashed, &[])];
+    let second = computer_name(&dashed, &taken);
+    assert_eq!(second, format!("{}-2", "a".repeat(27)));
+    assert_eq!(computer_name(&second, &[]), second);
 }
 
 #[test]
@@ -210,6 +263,8 @@ fn a_persons_name_is_one_clean_line() {
         "Ada Lovelace",
         "Zoë",
         "می\u{200c}شود",
+        "क\u{94d}\u{200d}ष",
+        "R2-D2",
         &"a".repeat(60),
     ] {
         assert_eq!(check_name(good), Ok(()), "{good}");
@@ -227,6 +282,22 @@ fn a_persons_name_is_one_clean_line() {
         "A\u{200b}B",
         "A\u{feff}",
         "A\u{7}B",
+        "-",
+        "...",
+        "\u{200d}",
+        "\u{200c}\u{200c}",
+        "\u{3164}",
+        "\u{115f}",
+        "\u{ffa0}",
+        "\u{2800}",
+        "A\u{200d}da",
+        "می\u{200c}",
+        "\u{200c}می",
+        "A\u{34f}da",
+        "Ada\u{fe0f}",
+        "A\u{180b}da",
+        "\u{600}Ada",
+        "A\u{e0061}",
         &"a".repeat(61),
     ] {
         assert_eq!(check_name(bad), Err(Error::Malformed), "{bad:?}");
