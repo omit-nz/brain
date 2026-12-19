@@ -17,6 +17,9 @@ pub struct Entry {
     pub seq: u64,
     pub prev: [u8; 32],
     pub epoch: u32,
+    /// The owner set number a control entry was written under, and none on any other entry. Both
+    /// signatures cover it and the relay reads it.
+    pub owner_set: Option<u64>,
     /// The access key that signed, which is not the identity that wrote the payload.
     pub author: [u8; 32],
     /// The SHA-256 of every file blob the payload names, so the relay can refuse an entry whose
@@ -37,6 +40,7 @@ impl Entry {
         self.seq.put(&mut out);
         self.prev.put(&mut out);
         self.epoch.put(&mut out);
+        self.owner_set.put(&mut out);
         self.author.put(&mut out);
         self.blobs.put(&mut out);
         out
@@ -84,6 +88,7 @@ impl Wire for Entry {
             seq: Wire::take(r)?,
             prev: Wire::take(r)?,
             epoch: Wire::take(r)?,
+            owner_set: Wire::take(r)?,
             author: Wire::take(r)?,
             blobs: Wire::take(r)?,
             payload: Wire::take(r)?,

@@ -132,8 +132,10 @@ impl IdentityKey {
         }
     }
 
-    /// Both halves sign `msg` under `domain`, the string that says what kind of thing it is.
+    /// Both halves sign `msg` under `domain`, the string that says what kind of thing it is, with
+    /// the hash of this identity in front, so a signature names its signer.
     pub fn sign(&self, domain: &'static [u8], msg: &[u8]) -> IdentitySignature {
+        let msg = &signed(&self.public(), msg);
         let ml_dsa = self
             .ml_dsa
             .expanded_key()
@@ -153,6 +155,11 @@ impl fmt::Debug for IdentityKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("IdentityKey(..)")
     }
+}
+
+/// What both halves sign: the signer's `IdentityPublic::hash`, then the message.
+fn signed(signer: &IdentityPublic, msg: &[u8]) -> Vec<u8> {
+    [&signer.hash()[..], msg].concat()
 }
 
 /// What Ed25519 signs: the domain's length, the domain and the message.
@@ -216,7 +223,8 @@ impl IdentitySignature {
     }
 }
 
-/// Holds only if both halves verify. Ed25519 is verified strictly.
+/// Holds only if both halves verify over `public`'s hash and then `msg`. Ed25519 is verified
+/// strictly.
 pub fn verify_identity(
     public: &IdentityPublic,
     domain: &'static [u8],
@@ -226,6 +234,7 @@ pub fn verify_identity(
     if signature.suite != SUITE {
         return Err(Error::Suite);
     }
+    let msg = &signed(public, msg);
     VerifyingKey::from_bytes(&public.ed25519)
         .and_then(|key| {
             key.verify_strict(

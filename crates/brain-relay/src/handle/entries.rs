@@ -32,7 +32,8 @@ pub fn get_entries(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> R
     let until = match right {
         Right::Read | Right::Write | Right::Admin => i64::MAX as u64,
         Right::Removed { until_seq, .. } => until_seq,
-        Right::Recover => return Ok(access::refuse(Refused::Unlisted)),
+        // A key an owner set dropped reads nothing until an access write gives it an end.
+        Right::Recover | Right::Dropped => return Ok(access::refuse(Refused::Unlisted)),
     };
     let after = req.path.rsplit_once("?after=").map(|(_, after)| after);
     let Some(after) = after.and_then(|after| after.parse::<u64>().ok()) else {

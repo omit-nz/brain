@@ -15,6 +15,7 @@ const ENTRY_HASH: &str = "b565c7ea691f712cdbc901803140539693a6de77d0bd00f3794cc3
 
 fn entry() -> Entry {
     let mut e = Entry {
+        owner_set: None,
         suite: 1,
         org: Id([2; 16]),
         log: Id([3; 16]),

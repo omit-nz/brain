@@ -1,5 +1,6 @@
 //! Who may write a log, and the operations that change it.
 
+mod check;
 mod folder;
 mod keys;
 mod ops;

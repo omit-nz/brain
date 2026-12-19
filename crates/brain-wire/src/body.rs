@@ -2,7 +2,7 @@
 
 use ed25519_dalek::{Signer, SigningKey};
 
-use crate::{Entry, Head, Id, MOST_RECEIPT_BYTES, Reader, Refused, Right, Wire};
+use crate::{Endorsed, Entry, Head, Id, MOST_RECEIPT_BYTES, Reader, Refused, Right, Wire};
 
 const SOCKET_DOMAIN: &[u8] = b"brain socket v1";
 
@@ -27,19 +27,25 @@ record! {
 }
 
 record! {
+    /// Entries and an access write, taken together. `owners` is a new owner set, which goes first
+    /// and may come alone, with no entries.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Commit {
         pub entries: Vec<Entry>,
         pub access: Option<AccessWrite>,
+        pub owners: Option<Endorsed>,
     }
 }
 
 record! {
+    /// A log's access list, and the owner set the log holds, so a client sees any drift between
+    /// the set and the team log.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct AccessState {
         pub version: u64,
         pub epoch: u32,
         pub keys: Vec<Listed>,
+        pub owners: Option<Endorsed>,
     }
 }
 
@@ -58,6 +64,7 @@ record! {
     pub struct Conflicted {
         pub head: Head,
         pub version: u64,
+        pub owners: Option<Endorsed>,
     }
 }
 
@@ -343,12 +350,34 @@ record! {
     }
 }
 
-tagged! {
-    /// What a recovery key or an owner asks of a recovery.
-    pub enum RecoveryAct {
-        Started = 0,
-        Veto = 1,
-        Release = 2,
+/// What a recovery key or an owner asks of a recovery. A veto is an owner set from two
+/// authorities, which names a new recovery key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecoveryAct {
+    Started,
+    Veto(Endorsed),
+    Release,
+}
+
+impl Wire for RecoveryAct {
+    fn put(&self, out: &mut Vec<u8>) {
+        match self {
+            RecoveryAct::Started => out.push(0),
+            RecoveryAct::Veto(set) => {
+                out.push(1);
+                set.put(out);
+            }
+            RecoveryAct::Release => out.push(2),
+        }
+    }
+
+    fn take(r: &mut Reader<'_>) -> Result<RecoveryAct, Refused> {
+        Ok(match u8::take(r)? {
+            0 => RecoveryAct::Started,
+            1 => RecoveryAct::Veto(Wire::take(r)?),
+            2 => RecoveryAct::Release,
+            _ => return Err(Refused::Malformed),
+        })
     }
 }
 

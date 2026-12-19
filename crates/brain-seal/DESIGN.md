@@ -349,6 +349,82 @@ signed_op.signature = 010072e19bbfab481a43efcc6d2de0757a685b24ee9ad66f18a18c7bf0
 signed_changes.signature = 019cfb183451d0b5b0403c5d96590c711b3ce28219438b6f516c7770859bbad0ebe3906f22cc8e0ec04572c8ebda3833a5a8af5449ca7349fcb267a1f1f525a10928d20b4aa537dd1f6953e44249fade25ac67a666a1737bd0f7eb12b14dcc697d7f7c10ca677855a636789f1ee59f083d80a43cc071df89f126059e907fd4e0c0ef56b929e3d55cdb8205989d2786cd4c56c96644d7d3ef6a7269d9fad034bceb7ae3b99425398fbc49c1a84e0e877320cc1f36251117323241d0eab2a8c18259d9141c7e184888a4a1ab028a5775f2e3422546698de44b89b9897e757f6b72de949981f52329e6f3b075e1eb7c885fa4caef94b2431bfc56797fcbd0770b38e89ad186e6245c8aa24850455f166275da61ab942527afaf29aa0e9bc077d79235a454157d256cd833deb7221d09adfc702f6ccbfcc6761641426b59471f31186e7efc7b7e738b39e8c897c1cecf269a3415d28f853bad89423c38f2e022a0dcd0b13855e7274c66658893c4badb2e588807d4a60c8a2275ca7eb7952d93d3099bd5576d41da6521fa848d3b73eea03bae33b76e450d41e3e8cf39119f9889ca8d543846eadc9ac2de49cb1c04b3b7bad8fdb7e704fd8270ba56b3d89953c7f2f02f74415290fbde709f1de404370c5804322d1b581d850e335cc0856ce9e9a1c7c07be08c6a6da5091fb4221128e491431456c04fb70d703955e5dcddef65a80ff1d631dc2d03958764adf042b35bddb0d209067b372dc18154476b19d99f20a0ef4c53c3b258bc7d88c78140cf15783ca36a7b56597ad1a199175bd28b9ae31ca262c1661c7f95c5c2e3b1e619cc55f2911039a5c99fabc94f09e05e3a6a23483c468c734a9aebae297ba1d5fa232e6cb740ba9c0e18a4d7138dd29674333bb7ab4b062f03bfd529295de1a7bab44000b019d1e3a96daf66c9d7403e239783efc22645538c238b082c4ee1e053db826b199629d977fbbe33c37f000f4a6f953f072b9fbabf0e91766d432c2a1ab2fb070db04e21e43586d554d0a2e178ba2f1784d7361c9539b0ce6eef15838c7f24e470a605944944b7b8c05ba5d50bac876cd51236f9fa5678778a747414ccce93d40fcf7c2d132fd85cf9b667f31eb5513df6c3af9f4fbf67e5b3fb0b55985d3ce5f9ace4b58ddf818bc6cb4c88c90f9f54f9b2fbdd908e847081e6d6877af32f15657b8a6bcec8be58e31989d8bfeee2812fc4e4d2b62cd7768e31468102d1ec375b0a2463fc09579eb858146acc923c57d82a922ebf0de41a1b44d9f30f3722360f0bfae84a61b4494b0e141e9e36f1772916451f3a1d6fcb285e6ba2aa81a05748437131c3a69b830e7de6a3d1306c317b69449e9b26c36da7ca7a90fbbb0aa6f4a0dd701c3d42073b6cb4064d0768e50ae7153d8c93488b73f70b0962f613a3c03def265a1ed483688115fc22abc17a43c2a3f719641559e7efa3dbde7cb55234019ad0f8a68228a91266336bf2d19d5f2f19b82eec0b0d894986281305b43b9dd9af0d5149c003dd51df0fc31f82daeaadc592947491b1a47db186c8b6b71e685bd74765b2014909ebea29b079e774655bf601c9265cbc5a45038332cb53fa75c8123eecfa7980ad92210e68e7cb83c86d6ae93e48a98b956e36ed7f5f2841e6e7e437e2320278c5780b5ec400a1b678cc5d305fb1434afca173d777bd71a2d0df7ba3448bfe87ceb0d529096841ebcb4b75968859b67b6e3b08cdd7f6d63314601974609f1a10203cc7524f6e1f896e9393843f400cb07daf32745ed8dd41cb5e5de5caa2b8306dbefd62c32d84e7ff9bf3a6c6486caf10088e0133d2b2742b002c6cf855955623ad70a1607893b0e45fa700dd9bc200449ee79ffe183f2df7c76646e4f1280bb0c6f7eb264ac0b246925ee19504e6f3d35f038accce7fc726f058e2c5e0256d54c362191e74317af3ff32fb967b2ebd2c9f289c634eefeb840aedb31c0e2469336946f548b5164dcd5b8f46815855523ae742b8e2ee7a14c857f76520c94bbc14f9a0173933eb117ea464ebfb3fea7fbb008fef6855ac415fc8676a2d404fba6254c29dfe5d304ef78d47e93bd5a67de1d1ed05c67e06e23b70bb14e0e8204f593e8845068a7bab38f9f142f78bc22c03a89bbf5d435499163a49dc03d9c474253f9a82c78b577a9d29c8538ea8da6cfa0d456c05f30dd7147515f0de040d62e88e334da916787011bebcbf5ef67b403c91aef16e13b60716e97a21e58f6028caa0344be20278841118f7dd151819a80d015b9b1667fd643e591d6deab19caa23148254e400a2c7191ce36ed20800cc5e0b2cbc2bdc280acb33b0cbd470b6de2393d4169c2b2b452177b1c445827843bf8a2f408432070775c1a5bc5e4bf1f95837589f42c33c8980ca52c37883ff47eec086b6217901b26de9fcb3bd9fcda24aaf1e2c0d7fcc4a9acbae92646fd71da2709400c72cd5058138274bb704c32f084799c95413fdb4798e01d954838ce57cdaa91dd06ed5ee47ef2690885c5a55737fae5a174a259e792f0cfa14db4ea213c9f6cbaf8012ceb225e30a1aee056f0c863c3fa85f97b7839b0e370591bd7e2c8e17dd37d828b1f1be58f34988d7560e601f518b2c2399a759e71cc30ac4537ba4b87c09de6cf49cda7c2bef082d97ef847115f2b2af0f9597b89dee50e733d1cfd485a926969c6f395122f4f122eacb5649da9bf3640c877353c940bc7e3f04359c027ad5d61cf5618cb270d8ba74e3e8efc8de433129a9f1fdbf31be433c82c1378520659fad1a8bb202868402e9be842ca31ab7131dea103cc04a59de1eba90de842d2dfdb260e7a59a46b505d1f4670c349435ebbf82789aa9e4e8c94d3fecd00d4058d7f2bc89e8530fa51625b192c4c0747dc96ff9e98d7ea0464e08413f521cd0707f3d9cd1acecb84935d6425f3ceb93a4c288a11398330ede15f0383cab1479e7030ff02b6723d703a88a535a64da12606ac16cdbbb9550767aa62f3d32a3eb6780e651702c98d187352225de6077ac205a4f94ce95288f34efe3be1017be87b20df888b0c7f52a888d31669ba922bbdfeb991538091e338891836f238a12159abf7200f3a45f3463b84e0d657289ba133216ecb6705b4769d897f32782cb94ed6de8ce7bedec466986356d695991d4d069abc4298f7b1df1cfa37277e470334a32686eff5cd4381e4fc1699b0b1e6fd6bf982bca43cf82f3689623026a4d8baf02c7f1c1a9a0d823216043505fafea98c7bd5769adb10251f45bcd70a11cc792b56d25beaef693ee746e11610d5197aac30647936b388f491a481f37b587daf1d68baa77a68a5e3e52a0974868b7acce91d62d7b45c0ab6aef363def1055f017803b23c558a18fc3c5b1440713c78785e316a129afcc00419cc1c6fb7cee7e29f80ac4e88909a1a82370e0de912f502b631d6e24be4b798c03af40e90d89efc3f659c2fe43dfa9b4e7408baa1650d5216292e52d632542a87c435f47645cd019f5585d2c01aa56110d0ab972940aebe2cfb4ec342d5f9be99c91d52f8a88d8df1eaf9a733d698f925bae351d6bb921d062a8dc4ae5286a539265da11bfea5a4939ce225097d4832ec25e30de43048336868f25d43335b024ff9bb81b42508550d2aa4391902a8d01144546613a21df5ef5124a6357510366c21d00a0387d4732c25efa455a219979f8f2c6444a6778b59d16ead0f35ad955a9df7c375d7dade05067c44d36869b870f974d6715ed57ad5858ff43e0dc1b2f504223de00499c00465e20c4fee1c3b12ef61f3c77c1abb64755809653855ba2dd72ecda3218f21c3bfa25c535a283ed468f93608201cea316a5dfcf019fc9df780486639eb6130db8a175ef036f58e6188d6f041cc7b6baf4185993260e002ec66326ebc8dfe5a52a3868cf86007be8d7df0c61e184b82705c375f4710044184b8d4e2d2b1e4ef44464b3f74159ce2ddda8e79bf959ef45cf1b6f4eb68274d46392e37884dfced6076f1688d4e4d24426e2aacc79b9422ca6a233c6a17509fb6363c10ef25ef67d26ba182609b18ddebc4300df4b7c11d8eb209bae30eaeef13670743c480a4bd81be4c492a493a83a8e39073921c0dcecc8905b6739e0e457abf77f25dd0c4b6333b4fb604c9b110e839257e3cc6edf8e0137008e9c2f0a6f7d90fbfbd389a00c6258c50f6700c5ef78ed8a65aa82fa96a3313148e35e920bf8ae8e5443a280ff2ccb5601562c72b7c3b392ade6b1a0506366c4cc720b031b00251ea4ca368dde7ddaca744bdd76a0e47c80834c3c3cf01906ec522cb9720c5aa270b3cffed25a385f42c27e95dd7803cf2be96405a6bb79a73e5343fcfa7f4957f91f02a6fcfaefb815458e05eb70b86d4220aaf5482b86c43da04a9687b8b9dc211b9988c429fe25ea73b363c855a43e7b57665e7860882d41ea4173c3bb9427ef83f7e53c0a12812858f1bc67db7862114eec42957de4822f564125bdc4be49057ea19fa091c5a1ef06c45ec69e6e3db034194ef9f757508e36e24b385b47f7abc451c7bd2376b372c0b1a412ba23cd41b120f33f50019bb3caf27538c5c72c95de0c1aacd210ac025081a2c03dc15552a0af3bbbfbe7e903cb7dd3fe23be237df7a48fba8319ea146f4cfa9562141331834cd3387f45b3a4d4dea96531b588b27e4e07b106a89142438dacbcc9d107838f061920378f939cb8bdd8de1c7a9294bccaccd7f0fa0250657ebafe132d374465888eb1c8e8f300000000000000070a151f2530
 ```
 
+## The rules of a log
+
+A reader replays a log in order and judges each control entry by the state the entries before it
+left. An entry it refuses changes nothing, and the log goes on. Each refusal names its rule.
+
+- `position`: the entry is of this organisation and log, and later than the last one taken. The
+  very next one names that entry's hash as `prev`. A genesis is entry 1 with a zero `prev`. The
+  caller checks the whole hash chain and passes every control entry: an entry it leaves out is
+  only a gap to these rules.
+- `unlisted`, `signature`: the signer is listed in the state, and both halves of its signature hold.
+- `epoch`: a `NewEpoch` has its entry's epoch, higher than the log's. Every other entry has the
+  log's epoch, which starts at 1.
+- `back link`: a `NewEpoch`, and no other entry, has a back link, and it links the log's epoch.
+- `wraps`: the clear part holds one wrap for each new recipient. A `NewEpoch` of a team log wraps
+  to every computer not removed and to the recovery kit; a genesis to the kit and the first
+  computer; adding a computer or replacing the kit to the new one.
+
+Who may write:
+
+- `not an owner`: a member writes nothing.
+- An owner, for every rule here, is a person with the role and a confirmed computer. The relay
+  list gives Admin to a confirmed owner computer and Read to one not yet confirmed.
+- `recovery key`: the kit only adds a computer to a person who is an owner, replaces itself and
+  approves. It is never removed, only replaced.
+- `second yes`: with two or more owners (as above), adding a computer, a
+  new kit, a change of who is an owner and the removal of another owner's computer are not written
+  alone, unless the kit signs them. An adder takes back its unconfirmed computer alone.
+- `unconfirmed`: a computer nobody has confirmed writes nothing, so whoever was added cannot
+  remove its adder or replace the kit before it is vouched for.
+- `confirm`: a confirmed owner computer confirms another. The first computer and those the kit adds
+  are born confirmed.
+- `listed`: no id or key is listed twice, or again after it was removed.
+- `full`, `unknown computer`, `unknown person`, `last owner`: 200 computers at most, a removal or a
+  role names one the team has, and the last owner is neither demoted nor left
+  without a computer.
+
+A second yes:
+
+- `proposal`: a `Propose` holds at least one change, each possible now, and is named by its entry's
+  hash. An `Approve` or a `Withdraw` names pending ones, each once, and takes all or none. A
+  proposal also lapses when one of its changes can no longer be made.
+  It also lapses when its proposer is no longer an owner's computer. It holds at most 32 changes,
+  and one computer has at most 8 pending.
+- `approver`: a computer of an owner who did not propose it and whom none of its changes
+  is about, or the recovery kit where the team has no such owner.
+- `withdrawer`: the proposer, or an owner whom none of its changes is about.
+- A computer added by an approved proposal is unconfirmed, and its adder is the proposer.
+
+A folder log follows the rules above for `position`, `signature`, `epoch` and `back link`, and takes
+no view of the team log after its first entry.
+
+- `Create` is entry 1 with a zero `prev`, at epoch 1, and lists at most 100 computers (`full`), each once, one wrap each. Its
+  signer is listed in it as an admin, with the keys the team log has for it (`creator`), and was once
+  a confirmed owner's computer there. A signer the reader does not yet see as one holds the log. A partner instead pins the entry's hash
+  (`pinned`).
+- `not an admin`: only an admin writes control entries, and the recovery key only a `Grant` or a
+  `NewEpoch` (`recovery key`). A folder that lists a recovery key keeps one, and every folder
+  keeps an admin or a recovery key (`last admin`). A new kit is granted before the old is revoked.
+- A folder lists at most 400 computers that are not revoked (`full`), so a `NewEpoch` fits one
+  entry.
+- A `Grant` to a listed computer replaces its right and has no wrap. To a new or revoked one it has
+  one. A computer's keys never change under its id (`listed`).
+- A `NewEpoch` wraps to every computer not revoked.
+- A batch of changes is taken from a computer with `Write` or `Admin` (`not a writer`), under the
+  log's epoch, with an empty clear part.
+
+A computer rebuilds a log's keys from its seed and the log's control entries, in order from entry 1
+(`position`). File entries may be left out; neighbouring entries are held to the hash chain, and the
+caller checks the whole chain as entries arrive. A key from a clear wrap that opens with its wrap key, or from a back link,
+is a candidate only if the entry it came with is an operation sealed under it, so a writer's junk
+adds at most one an entry. The log is then verified forward: a candidate counts only once it opens
+an entry's `SignedOp` and that operation is taken, and from then no other key is tried for its
+epoch. A `NewEpoch` whose back link does not open to the key of the epoch before is skipped. `apply`
+holds no key and does not check this. A log whose first entry opens under no candidate was never
+given to the computer.
+
 ## The receipt of a wipe
 
 A computer that is removed from a team deletes the copies it received and posts one receipt of

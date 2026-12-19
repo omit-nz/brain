@@ -49,6 +49,7 @@ fn listed_bytes() -> Vec<u8> {
 
 fn entry() -> Entry {
     let mut e = Entry {
+        owner_set: None,
         suite: SUITE,
         org: Id([2; 16]),
         log: LOG,
@@ -84,6 +85,7 @@ fn every_access_body_has_one_encoding() {
     );
     one(
         AccessState {
+            owners: None,
             version: 6,
             epoch: 2,
             keys: vec![listed()],
@@ -114,6 +116,7 @@ fn every_log_and_blob_body_has_one_encoding() {
     let e = entry();
     one(
         Commit {
+            owners: None,
             entries: vec![e.clone()],
             access: None,
         },
@@ -121,6 +124,7 @@ fn every_log_and_blob_body_has_one_encoding() {
     );
     one(
         Commit {
+            owners: None,
             entries: vec![],
             access: Some(AccessWrite {
                 replaces: 0,
@@ -139,6 +143,7 @@ fn every_log_and_blob_body_has_one_encoding() {
     );
     one(
         Conflicted {
+            owners: None,
             head: HEAD,
             version: 6,
         },

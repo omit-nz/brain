@@ -2,6 +2,7 @@
 //! encoding each is signed in.
 
 use crate::codec::{Canonical, Reader, Writer};
+use crate::owners::{SetEntry, Void};
 use crate::{Error, Id, IdentityPublic, Result, WrapPublic};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,7 +71,9 @@ pub enum Proposable {
     },
 }
 
-/// No variant holds a `TeamOp`, so decoding one never recurses.
+/// No variant holds a `TeamOp`, so decoding one never recurses. Every owner set has a team entry
+/// that carries it with its records and identity signatures: the genesis for the first, then an
+/// `Approve`, a `Confirm` or a `Veto`, and `Released` names the one a released kit signs alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TeamOp {
     Genesis {
@@ -78,31 +81,65 @@ pub enum TeamOp {
         name: String,
         recovery: Device,
         first: Device,
+        /// The first owner set: the first computer and the kit.
+        owners: SetEntry,
     },
     Change(Proposable),
     Propose {
         ops: Vec<Proposable>,
+        /// The set its ops make, with the proposer's approval, where they change the owners.
+        set: Option<SetEntry>,
     },
     Approve {
         proposals: Vec<[u8; 32]>,
+        set: Option<SetEntry>,
     },
     Withdraw {
         proposals: Vec<[u8; 32]>,
     },
     NewEpoch {
         epoch: u32,
+        /// `epoch_commitment` of the new key.
+        commitment: [u8; 32],
     },
     Confirm {
         device: Id,
+        set: Option<SetEntry>,
     },
+    /// Two authorities stop a recovery, with a set that names a new recovery key.
+    Veto {
+        set: SetEntry,
+    },
+    /// The kit, after a recovery's wait, names the set it signs alone.
+    Released {
+        number: u64,
+        hash: [u8; 32],
+    },
+    Void(Void),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FolderOp {
-    Create { name: String, members: Vec<Member> },
-    Grant { member: Member },
-    Revoke { device: Id },
-    NewEpoch { epoch: u32 },
+    /// `owners` is the team's set when the folder is made, with the full record of each owner
+    /// computer and of the kit.
+    Create {
+        name: String,
+        members: Vec<Member>,
+        owners: SetEntry,
+    },
+    Grant {
+        member: Member,
+    },
+    Revoke {
+        device: Id,
+    },
+    NewEpoch {
+        epoch: u32,
+        commitment: [u8; 32],
+    },
+    /// The folder's set entry: a later owner set, which the owner pass writes.
+    Owners(SetEntry),
+    Void(Void),
 }
 
 /// The operation of a team log or of a folder log, so one cannot be read as the other.
@@ -265,6 +302,10 @@ fn write_hashes(w: &mut Writer, hashes: &[[u8; 32]]) {
     });
 }
 
+fn write_set(w: &mut Writer, set: Option<&SetEntry>) {
+    w.option(set, |w, set| set.write(w));
+}
+
 impl Canonical for TeamOp {
     fn write(&self, w: &mut Writer) {
         match self {
@@ -273,31 +314,47 @@ impl Canonical for TeamOp {
                 name,
                 recovery,
                 first,
+                owners,
             } => {
                 w.u8(0).raw(person).bytes(name.as_bytes());
                 recovery.write(w);
                 first.write(w);
+                owners.write(w);
             }
             TeamOp::Change(change) => {
                 w.u8(1);
                 change.write(w);
             }
-            TeamOp::Propose { ops } => {
+            TeamOp::Propose { ops, set } => {
                 w.u8(2).list(ops);
+                write_set(w, set.as_ref());
             }
-            TeamOp::Approve { proposals } => {
+            TeamOp::Approve { proposals, set } => {
                 w.u8(3);
                 write_hashes(w, proposals);
+                write_set(w, set.as_ref());
             }
             TeamOp::Withdraw { proposals } => {
                 w.u8(4);
                 write_hashes(w, proposals);
             }
-            TeamOp::NewEpoch { epoch } => {
-                w.u8(5).u32(*epoch);
+            TeamOp::NewEpoch { epoch, commitment } => {
+                w.u8(5).u32(*epoch).raw(commitment);
             }
-            TeamOp::Confirm { device } => {
+            TeamOp::Confirm { device, set } => {
                 w.u8(6).raw(device);
+                write_set(w, set.as_ref());
+            }
+            TeamOp::Veto { set } => {
+                w.u8(7);
+                set.write(w);
+            }
+            TeamOp::Released { number, hash } => {
+                w.u8(8).u64(*number).raw(hash);
+            }
+            TeamOp::Void(void) => {
+                w.u8(9);
+                void.write(w);
             }
         }
     }
@@ -309,17 +366,36 @@ impl Canonical for TeamOp {
                 name: r.string()?,
                 recovery: Canonical::read(r)?,
                 first: Canonical::read(r)?,
+                owners: Canonical::read(r)?,
             },
             1 => TeamOp::Change(Canonical::read(r)?),
-            2 => TeamOp::Propose { ops: r.list()? },
+            2 => TeamOp::Propose {
+                ops: r.list()?,
+                set: r.option(SetEntry::read)?,
+            },
             3 => TeamOp::Approve {
                 proposals: hashes(r)?,
+                set: r.option(SetEntry::read)?,
             },
             4 => TeamOp::Withdraw {
                 proposals: hashes(r)?,
             },
-            5 => TeamOp::NewEpoch { epoch: r.u32()? },
-            6 => TeamOp::Confirm { device: r.array()? },
+            5 => TeamOp::NewEpoch {
+                epoch: r.u32()?,
+                commitment: r.array()?,
+            },
+            6 => TeamOp::Confirm {
+                device: r.array()?,
+                set: r.option(SetEntry::read)?,
+            },
+            7 => TeamOp::Veto {
+                set: Canonical::read(r)?,
+            },
+            8 => TeamOp::Released {
+                number: r.u64()?,
+                hash: r.array()?,
+            },
+            9 => TeamOp::Void(Canonical::read(r)?),
             _ => return Err(Error::Malformed),
         })
     }
@@ -328,8 +404,13 @@ impl Canonical for TeamOp {
 impl Canonical for FolderOp {
     fn write(&self, w: &mut Writer) {
         match self {
-            FolderOp::Create { name, members } => {
+            FolderOp::Create {
+                name,
+                members,
+                owners,
+            } => {
                 w.u8(0).bytes(name.as_bytes()).list(members);
+                owners.write(w);
             }
             FolderOp::Grant { member } => {
                 w.u8(1);
@@ -338,8 +419,16 @@ impl Canonical for FolderOp {
             FolderOp::Revoke { device } => {
                 w.u8(2).raw(device);
             }
-            FolderOp::NewEpoch { epoch } => {
-                w.u8(3).u32(*epoch);
+            FolderOp::NewEpoch { epoch, commitment } => {
+                w.u8(3).u32(*epoch).raw(commitment);
+            }
+            FolderOp::Owners(set) => {
+                w.u8(4);
+                set.write(w);
+            }
+            FolderOp::Void(void) => {
+                w.u8(5);
+                void.write(w);
             }
         }
     }
@@ -349,12 +438,18 @@ impl Canonical for FolderOp {
             0 => FolderOp::Create {
                 name: r.string()?,
                 members: r.list()?,
+                owners: Canonical::read(r)?,
             },
             1 => FolderOp::Grant {
                 member: Canonical::read(r)?,
             },
             2 => FolderOp::Revoke { device: r.array()? },
-            3 => FolderOp::NewEpoch { epoch: r.u32()? },
+            3 => FolderOp::NewEpoch {
+                epoch: r.u32()?,
+                commitment: r.array()?,
+            },
+            4 => FolderOp::Owners(Canonical::read(r)?),
+            5 => FolderOp::Void(Canonical::read(r)?),
             _ => return Err(Error::Malformed),
         })
     }

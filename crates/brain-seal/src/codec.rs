@@ -39,6 +39,10 @@ impl Writer {
         self
     }
 
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+
     /// 0, or 1 and the value.
     pub fn option<T>(&mut self, value: Option<&T>, write: fn(&mut Self, &T)) -> &mut Self {
         match value {
@@ -55,6 +59,16 @@ impl Writer {
 pub struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
+    /// What `read` makes of all of `bytes`, refusing any byte left over.
+    pub fn read_all<T>(bytes: &'a [u8], read: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let mut r = Reader(bytes);
+        let value = read(&mut r)?;
+        if !r.0.is_empty() {
+            return Err(Error::Malformed);
+        }
+        Ok(value)
+    }
+
     pub fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         let (head, rest) = self.0.split_at_checked(n).ok_or(Error::Malformed)?;
         self.0 = rest;

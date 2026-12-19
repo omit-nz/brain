@@ -11,6 +11,7 @@ tagged! {
         Bad = 6,
         Gone = 7,
         NotFound = 8,
+        OwnerSet = 9,
     }
 }
 
@@ -41,6 +42,8 @@ pub enum Refused {
     Gone,
     #[error("there is no such thing here")]
     NotFound,
+    #[error("the control entry names another owner set than the log holds")]
+    OwnerSet,
 }
 
 impl Refused {
@@ -64,6 +67,8 @@ impl Refused {
             Refused::Malformed => (400, Code::Bad),
             Refused::Gone => (410, Code::Gone),
             Refused::NotFound => (404, Code::NotFound),
+            // Not 409, whose body is `Conflicted`: the writer pulls the team log, not this log.
+            Refused::OwnerSet => (412, Code::OwnerSet),
         }
     }
 }
