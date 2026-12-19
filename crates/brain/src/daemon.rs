@@ -655,6 +655,8 @@ fn serve(
     let mut rekeyed = false;
     #[cfg(feature = "team-sync")]
     let mut sync = crate::sync_run::Running::default();
+    #[cfg(feature = "team-sync")]
+    let mut asks = crate::sync_run::Asking::default();
     // A doubt may be left by an earlier daemon, so the first pass that goes through takes it back.
     let mut doubted = true;
     loop {
@@ -663,6 +665,10 @@ fn serve(
         if Config::load(dirs).is_ok_and(|c| c.vault != root) {
             eprintln!("the vault has changed; starting over on it");
             return Ok(None);
+        }
+        #[cfg(feature = "team-sync")]
+        if asks.turn(dirs) {
+            sync.look_again();
         }
         #[cfg(feature = "team-sync")]
         sync.turn(dirs, &vault.root);

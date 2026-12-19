@@ -11,6 +11,7 @@ pub mod pass;
 pub mod recovery;
 pub mod remove;
 pub mod state;
+pub mod team;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod threads;
