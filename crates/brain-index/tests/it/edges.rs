@@ -49,6 +49,8 @@ fn a_database_briefly_held_against_writing_is_not_opened_read_only() {
     let made = while_held(&db, || db::open(&db, steps, normal)).unwrap();
     made.execute(WRITE, []).unwrap();
     drop(made);
+    let existing = while_held(&db, || db::open_existing(&db, steps, normal)).unwrap();
+    existing.unwrap().execute(WRITE, []).unwrap();
     let wait = std::time::Duration::from_secs(5);
     let current = while_held(&db, || db::open_current(&db, steps, normal, wait)).unwrap();
     current.execute(WRITE, []).unwrap();
@@ -65,6 +67,21 @@ fn a_database_briefly_held_against_writing_is_not_opened_read_only() {
     other
         .execute(&WRITE.replace("meta", "held.meta"), [])
         .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_database_that_stays_read_only_is_said_to_be() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let db = f.db();
+    drop(db::open(&db, db::INDEX_MIGRATIONS, db::Durability::Normal).unwrap());
+    fs::set_permissions(&db, fs::Permissions::from_mode(0o400)).unwrap();
+    let e = db::open_copy(&db).unwrap_err();
+    assert!(
+        e.to_string().contains("cannot be opened for writing"),
+        "{e}"
+    );
 }
 
 #[cfg(unix)]

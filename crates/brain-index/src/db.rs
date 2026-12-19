@@ -4,7 +4,7 @@
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, bail};
 use brain_platform::clock::{Clock, SystemClock};
@@ -101,19 +101,19 @@ fn writable<T>(
     wait: Duration,
     mut open: impl FnMut() -> rusqlite::Result<Option<T>>,
 ) -> rusqlite::Result<T> {
-    const STEP: Duration = Duration::from_millis(10);
-    for _ in 0..wait.as_millis() / STEP.as_millis() {
+    let started = Instant::now();
+    loop {
         if let Some(opened) = open()? {
             return Ok(opened);
         }
-        std::thread::sleep(STEP);
+        if started.elapsed() >= wait {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY),
+                Some("this database cannot be opened for writing".to_owned()),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
-    open()?.ok_or_else(|| {
-        rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY),
-            Some("this database cannot be opened for writing".to_owned()),
-        )
-    })
 }
 
 fn open_writable(path: &Path, flags: OpenFlags, wait: Duration) -> rusqlite::Result<Connection> {
