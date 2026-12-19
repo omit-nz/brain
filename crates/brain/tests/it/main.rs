@@ -310,16 +310,20 @@ pub(crate) fn seed_models_from_env(home: &Path) {
     );
 }
 
-/// The stdout of a run that needs the models. A search that could not load one still exits zero
-/// and matches words only, saying so on stderr alone.
+/// What a search says, on stderr, when it could not load a model and matched words only.
+pub(crate) const WORDS_ONLY: &str = "could not use its models";
+
+/// The stdout of a run that needs the models. A search or an index that could not load the
+/// embedder still exits zero: the search says so on stderr, the index on stdout.
 pub(crate) fn modelled(out: std::process::Output) -> String {
     let err = String::from_utf8_lossy(&out.stderr);
+    let said = String::from_utf8_lossy(&out.stdout);
     assert!(
-        out.status.success() && !err.contains("could not use its models"),
-        "{}: {err}",
+        out.status.success() && !err.contains(WORDS_ONLY) && !said.contains("embeddings skipped"),
+        "{}: {err}{said}",
         out.status
     );
-    String::from_utf8(out.stdout).unwrap()
+    said.into_owned()
 }
 
 /// `seed_models_from_env` for a process started with `env`, only when that gives it the runtime.
