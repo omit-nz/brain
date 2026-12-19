@@ -5,8 +5,11 @@ use brain_wire::{Listed, Right, Wire};
 
 use crate::sql::{Result, Row, Sql, StoreError, Value};
 
+/// The largest integer a Durable Object binds without loss.
+pub(crate) const MOST_INTEGER: u64 = (1 << 53) - 1;
+
 const TABLES: [&str; 11] = [
-    "CREATE TABLE IF NOT EXISTS log(one INTEGER PRIMARY KEY, id TEXT NOT NULL, \
+    "CREATE TABLE IF NOT EXISTS log(one INTEGER PRIMARY KEY CHECK(one = 1), id TEXT NOT NULL, \
      epoch INTEGER NOT NULL, access_version INTEGER NOT NULL, head_seq INTEGER NOT NULL, \
      head_hash BLOB NOT NULL)",
     "CREATE TABLE IF NOT EXISTS entries(seq INTEGER PRIMARY KEY, bytes BLOB NOT NULL)",
@@ -14,29 +17,42 @@ const TABLES: [&str; 11] = [
      not_after INTEGER)",
     "CREATE TABLE IF NOT EXISTS blobs(id BLOB PRIMARY KEY)",
     "CREATE TABLE IF NOT EXISTS nonces(nonce BLOB PRIMARY KEY, at INTEGER NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS removed(key BLOB, until_seq INTEGER, at INTEGER NOT NULL, \
+    "CREATE TABLE IF NOT EXISTS removed(key BLOB NOT NULL, until_seq INTEGER NOT NULL, at INTEGER NOT NULL, \
      PRIMARY KEY(key, until_seq))",
-    "CREATE TABLE IF NOT EXISTS refused(key BLOB, until_seq INTEGER, at INTEGER NOT NULL, \
+    "CREATE TABLE IF NOT EXISTS refused(key BLOB NOT NULL, until_seq INTEGER NOT NULL, at INTEGER NOT NULL, \
      PRIMARY KEY(key, until_seq))",
     "CREATE TABLE IF NOT EXISTS cut(key BLOB PRIMARY KEY, head_seq INTEGER NOT NULL, \
      version INTEGER NOT NULL, restored INTEGER NOT NULL, at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, \
      dest TEXT NOT NULL, body BLOB NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS seen(log TEXT PRIMARY KEY, head_seq INTEGER NOT NULL, \
+    "CREATE TABLE IF NOT EXISTS seen(log TEXT NOT NULL PRIMARY KEY, head_seq INTEGER NOT NULL, \
      head_hash BLOB NOT NULL, access_version INTEGER NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS readers(log TEXT, key BLOB, rights BLOB NOT NULL, \
+    "CREATE TABLE IF NOT EXISTS readers(log TEXT NOT NULL, key BLOB NOT NULL, rights BLOB NOT NULL, \
      not_after INTEGER, PRIMARY KEY(log, key))",
 ];
 
+/// Whether this object has its tables. Only a write that was allowed makes them, so a refused
+/// request leaves nothing behind.
+pub(crate) fn made(db: &dyn Sql) -> Result<bool> {
+    let sql = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'log'";
+    Ok(first(db, sql, &[])?.is_some())
+}
+
+/// Makes the tables, before a write.
 pub(crate) fn ensure(db: &dyn Sql) -> Result<()> {
+    if made(db)? {
+        return Ok(());
+    }
     for table in TABLES {
         db.exec(table, &[])?;
     }
     Ok(())
 }
 
+/// A bound no stored number passes: what a client sends to be stored is refused above
+/// `MOST_INTEGER` before it gets here, so only a query's bound is ever capped.
 pub(crate) fn int(n: u64) -> Value {
-    Value::Integer(i64::try_from(n).unwrap_or(i64::MAX))
+    Value::Integer(i64::try_from(n.min(MOST_INTEGER)).unwrap_or(i64::MAX))
 }
 
 pub(crate) fn blob(bytes: &[u8]) -> Value {
@@ -81,6 +97,9 @@ pub(crate) struct State {
 }
 
 pub(crate) fn state(db: &dyn Sql) -> Result<Option<State>> {
+    if !made(db)? {
+        return Ok(None);
+    }
     let sql = "SELECT epoch, access_version FROM log";
     let Some(row) = first(db, sql, &[])? else {
         return Ok(None);
@@ -109,6 +128,9 @@ pub(crate) fn access_list(db: &dyn Sql) -> Result<Vec<Listed>> {
 }
 
 pub(crate) fn listed(db: &dyn Sql, key: &[u8; 32]) -> Result<Option<Listed>> {
+    if !made(db)? {
+        return Ok(None);
+    }
     let sql = "SELECT key, rights, not_after FROM access WHERE key = ?";
     first(db, sql, &[blob(key)])?
         .as_ref()

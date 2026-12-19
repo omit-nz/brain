@@ -30,6 +30,7 @@ pub(crate) struct Signed {
 impl Signed {
     /// Refuses the same request from here on. Kept for twice the freshness window.
     pub(crate) fn remember(&self, db: &dyn Sql, now_ms: u64) -> Result<()> {
+        store::ensure(db)?;
         let oldest = now_ms.saturating_sub(2 * FRESH_MS);
         db.exec("DELETE FROM nonces WHERE at < ?", &[store::int(oldest)])?;
         let args = [store::blob(&self.nonce), store::int(now_ms)];
@@ -38,13 +39,12 @@ impl Signed {
     }
 }
 
-/// Makes the tables and checks the request's signature. The inner `Err` is the refusal to reply.
+/// Checks the request's signature, before storage is touched, and its nonce. The inner `Err` is the refusal to reply.
 pub(crate) fn signed(
     db: &dyn Sql,
     now_ms: u64,
     req: &Request,
 ) -> Result<std::result::Result<Signed, Refused>> {
-    store::ensure(db)?;
     let (key, nonce) = match verify_request(req, now_ms) {
         Ok(signed) => signed,
         Err(refused) => return Ok(Err(refused)),
@@ -52,9 +52,10 @@ pub(crate) fn signed(
     let sql = "SELECT 1 FROM nonces WHERE nonce = ? AND at >= ?";
     let oldest = now_ms.saturating_sub(2 * FRESH_MS);
     let args = [store::blob(&nonce), store::int(oldest)];
-    Ok(match store::first(db, sql, &args)? {
-        Some(_) => Err(Refused::Replayed),
-        None => Ok(Signed { key, nonce }),
+    let seen = store::made(db)? && store::first(db, sql, &args)?.is_some();
+    Ok(match seen {
+        true => Err(Refused::Replayed),
+        false => Ok(Signed { key, nonce }),
     })
 }
 
@@ -92,7 +93,6 @@ pub fn get_access(db: &dyn Sql, now_ms: u64, route: &Route, req: &Request) -> Re
 /// Whether `key` is Admin on this log now. The shell asks the team object before a folder log's
 /// first commit.
 pub fn is_admin(db: &dyn Sql, now_ms: u64, key: &[u8; 32]) -> Result<bool> {
-    store::ensure(db)?;
     Ok(right_of(db, now_ms, key)? == Some(Right::Admin))
 }
 
