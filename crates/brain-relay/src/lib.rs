@@ -3,6 +3,7 @@
 //! The logic is a native library over a `Sql` it is handed, so it is tested without a Worker; the
 //! Worker shell around it builds for wasm32 alone.
 
+pub mod edge;
 pub mod front;
 pub mod handle;
 pub mod join;
