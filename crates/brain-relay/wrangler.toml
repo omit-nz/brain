@@ -34,4 +34,13 @@ namespace_id = "20002"
   limit = 600
   period = 60
 
+# `POST /join` alone, beside the one above.
+[[ratelimits]]
+name = "JOIN_LIMIT"
+namespace_id = "20003"
+
+  [ratelimits.simple]
+  limit = 5
+  period = 60
+
 # TICKET_KEY, the ticket signer's public key, is set with `wrangler secret put` and never here.

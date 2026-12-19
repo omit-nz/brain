@@ -8,18 +8,23 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use brain_wire::{Id, Ticket};
 use ed25519_dalek::SigningKey;
+use zeroize::Zeroizing;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let (Some(org), Some(not_after_ms), None) = (args.next(), args.next(), args.next()) else {
         return Err("usage: mint_ticket <org> <not after ms> < seed".into());
     };
-    let mut seed = String::new();
-    std::io::stdin().read_to_string(&mut seed)?;
-    let seed: [u8; 32] = B64
-        .decode(seed.trim())?
-        .try_into()
-        .map_err(|_| "the seed is not 32 bytes")?;
+    // Longer than the seed's 43 characters, so it is read without being copied elsewhere.
+    let mut text = Zeroizing::new(String::with_capacity(128));
+    std::io::stdin().take(128).read_to_string(&mut text)?;
+    let bytes = Zeroizing::new(B64.decode(text.trim())?);
+    let seed: Zeroizing<[u8; 32]> = Zeroizing::new(
+        bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| "the seed is not 32 bytes")?,
+    );
     let ticket = Ticket {
         org: Id::parse(&org)?,
         not_after_ms: not_after_ms.parse()?,

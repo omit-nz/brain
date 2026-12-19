@@ -1,5 +1,5 @@
 //! The Worker around the library: class `Log` (a SQLite Durable Object), the bindings `LOG` and
-//! `BLOBS`, the rate limit `RELAY_LIMIT` and the secret `TICKET_KEY`. It decides nothing: the
+//! `BLOBS`, the rate limits `RELAY_LIMIT` and `JOIN_LIMIT` and the secret `TICKET_KEY`. It decides nothing: the
 //! library judges each request inside one storage transaction, and this carries out the answer.
 
 use std::cell::Cell;
@@ -22,7 +22,7 @@ use brain_wire::{
     Wire, verify_request,
 };
 
-use crate::edge::{body_cap, changed, check, got, hash_of_key, limit_key, retry_after_ms};
+use crate::edge::{body_cap, changed, front, got, hash_of_key, retry_after_ms};
 use crate::route::{Route, What, object_name, route};
 use crate::sql::{self, Row, Sql, StoreError, Value};
 use crate::{Blob, Then, acked, cut, handle, is_admin, owner, pending, prove, record_blobs};
@@ -33,13 +33,15 @@ const AT_ONCE: usize = 6;
 
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
-    let head = head_of(&req)?;
+    // A method the relay has no route for.
+    let Ok(head) = head_of(&req) else {
+        return refused(brain_wire::Refused::NotFound);
+    };
     let address = req.headers().get("cf-connecting-ip")?.unwrap_or_default();
-    let limit = env.rate_limiter("RELAY_LIMIT")?;
-    if !limit.limit(limit_key(&address)).await?.success {
-        return refused(brain_wire::Refused::Rate);
-    }
-    let route = match check(&head, &ticket_key(&env)?, now_ms()) {
+    let allow = async |limit: &'static str, key: String| -> Result<bool> {
+        Ok(env.rate_limiter(limit)?.limit(key).await?.success)
+    };
+    let route = match front(&head, &address, &ticket_key(&env)?, now_ms(), allow).await? {
         Ok(route) => route,
         Err(why) => return refused(why),
     };
@@ -227,6 +229,23 @@ impl DurableObject for Log {
         let heads = self.transaction(|db| visible(db, now_ms(), key))?;
         socket.send_with_bytes(ServerMsg::Heads(heads).to_bytes())
     }
+
+    // Both of these must exist: the trait's own panic, which resets the whole Worker.
+    async fn websocket_close(
+        &self,
+        socket: WebSocket,
+        _code: usize,
+        _reason: String,
+        _was_clean: bool,
+    ) -> Result<()> {
+        // Already closed where the runtime answers a close itself.
+        let _ = socket.close(None, None::<&str>);
+        Ok(())
+    }
+
+    async fn websocket_error(&self, _socket: WebSocket, _error: Error) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Each open socket with a proven key, and what it may be told now.
@@ -256,8 +275,11 @@ impl Log {
             }
         }
         let out = self.transaction(write)?;
+        // The write stands from here, so a socket that cannot be told fails nothing.
         for (socket, key, before) in watched {
-            let after = self.transaction(|db| visible(db, now_ms(), key))?;
+            let Ok(after) = self.transaction(|db| visible(db, now_ms(), key)) else {
+                continue;
+            };
             for (log, head) in changed(&before, &after) {
                 // A socket that has gone is closed by the runtime; the others are still told.
                 let _ = socket.send_with_bytes(ServerMsg::Head(log, head).to_bytes());
@@ -266,10 +288,11 @@ impl Log {
         Ok(out)
     }
 
-    /// Sets the alarm when something is owed.
+    /// Sets the alarm when something is owed and none is set, so a retry keeps its delay.
     async fn schedule(&self) -> Result<()> {
-        if !self.transaction(pending)?.is_empty() {
-            self.state.storage().set_alarm(0).await?;
+        let storage = self.state.storage();
+        if !self.transaction(pending)?.is_empty() && storage.get_alarm().await?.is_none() {
+            storage.set_alarm(0).await?;
         }
         Ok(())
     }
@@ -285,15 +308,26 @@ impl Log {
         };
         request.body = body;
         let upgrade = req.headers().get("upgrade")?;
-        if route.what == What::Socket && upgrade.as_deref() != Some("websocket") {
+        if route.what == What::Socket
+            && !upgrade.is_some_and(|u| u.eq_ignore_ascii_case("websocket"))
+        {
             return Ok(Response::empty()?.with_status(426));
         }
         let admin = self.creator_is_admin(&route, &request).await?;
-        let then = self.pushing(|db| handle(db, now_ms(), &route, &request, admin))?;
+        let run = |db: &dyn Sql| handle(db, now_ms(), &route, &request, admin);
+        // Only a commit changes what a socket may be told.
+        let then = match route.what {
+            What::PostEntries => self.pushing(run)?,
+            _ => self.transaction(run)?,
+        };
         self.schedule().await?;
         match then {
             Then::Reply(answer) => reply(answer),
-            Then::PutBlobs(blobs) => self.put(blobs).await,
+            Then::PutBlobs(blobs) => {
+                // Each blob is a copy of its own, so the body is held no longer.
+                drop(request.body);
+                self.put(blobs).await
+            }
             Then::GetBlobs(keys) => self.get(&request.body, keys).await,
             Then::Socket => self.accept(),
         }
@@ -365,6 +399,7 @@ impl Log {
             return Ok(());
         };
         let mut failed = false;
+        // The library owes the team object reports alone and every other log cuts alone.
         for (id, dest, body) in self.transaction(pending)? {
             let what = if dest == org { "report" } else { "cut" };
             match self.tell(org, dest, what, body).await {
@@ -397,33 +432,43 @@ impl Log {
             }))
             .await?;
         }
+        // A key removed while R2 took these has them recorded, and can commit nothing that
+        // names them.
         let hashes: Vec<_> = blobs.iter().map(Blob::sha256).collect();
         self.transaction(|db| record_blobs(db, &hashes))?;
         ok(&Stored { hashes })
     }
 
-    /// Reads no body that will not be sent, so the reply holds no more than the limit.
+    /// Reads `AT_ONCE` objects together and asks for no more once one does not fit, so the
+    /// reply holds no more than the limit. `got` names the rest as omitted.
     async fn get(&self, want: &[u8], keys: Vec<String>) -> Result<Response> {
         let asked = Want::from_bytes(want)
             .map_err(|e| Error::RustError(e.to_string()))?
             .hashes;
         let bucket = self.env.bucket("BLOBS")?;
         let (mut held, mut found, mut bytes) = (Vec::new(), Vec::new(), 0);
-        for key in keys {
-            let Some(hash) = hash_of_key(&key) else {
-                continue;
-            };
-            held.push(hash);
-            let object = bucket.get(key).execute().await?;
-            let fits = object
-                .as_ref()
-                .is_some_and(|o| bytes + o.size() as usize <= MOST_BLOB_BYTES);
-            let blob = match object.as_ref().and_then(|o| o.body()) {
-                Some(body) if fits => Some(body.bytes().await?),
-                _ => None,
-            };
-            bytes += blob.as_ref().map_or(0, Vec::len);
-            found.push(blob);
+        for some in keys.chunks(AT_ONCE) {
+            let objects = try_join_all(some.iter().map(|key| bucket.get(key).execute())).await?;
+            let mut full = false;
+            for (key, object) in some.iter().zip(objects) {
+                let (Some(hash), Some(object)) = (hash_of_key(key), object) else {
+                    continue;
+                };
+                if bytes + object.size() as usize > MOST_BLOB_BYTES {
+                    full = true;
+                    continue;
+                }
+                let Some(body) = object.body() else {
+                    continue;
+                };
+                let blob = body.bytes().await?;
+                bytes += blob.len();
+                held.push(hash);
+                found.push(Some(blob));
+            }
+            if full {
+                break;
+            }
         }
         ok(&got(&asked, &held, found))
     }

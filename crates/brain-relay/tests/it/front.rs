@@ -245,3 +245,10 @@ fn a_join_has_its_own_tighter_limit_by_address() {
         (Ok(What::GetEntries), vec![("RELAY_LIMIT", network)])
     );
 }
+
+#[test]
+fn the_config_binds_the_join_limit_at_five_a_minute() {
+    let config = include_str!("../../wrangler.toml");
+    let binding = "name = \"JOIN_LIMIT\"\nnamespace_id = \"20003\"\n\n  [ratelimits.simple]\n  limit = 5\n  period = 60\n";
+    assert!(config.contains(binding));
+}
