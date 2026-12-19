@@ -17,6 +17,7 @@ use brain_platform::dialog::{self, Ask};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Privacy, create_dir_private, remove, rename_within, write_atomic};
 use brain_seal::DeviceSeed;
+use brain_sync::SyncError;
 use brain_sync::join::{Approved, Approving, Invite, Joining, Polled, Whose, open_requests};
 use brain_sync::keys::TICKET_ITEM;
 use brain_sync::{Keys, State, Timer, Waiter, team};
@@ -277,10 +278,18 @@ fn create(dirs: &Dirs, net: &Net) -> Result<String> {
     }
     let transport = net.transport(relay)?;
     let state = State::open(&sync::db(dirs))?;
-    let mut keys = founding.commit(transport.as_ref(), &state)?;
+    // Saved before anything is sent, so no team is made whose seed is nowhere.
+    let mut keys = founding.keys();
     keys.machine = net.machine();
-    net.save_keys(&keys)?;
     net.secrets().store(TICKET_ITEM, ticket.as_bytes())?;
+    net.save_keys(&keys)?;
+    if let Err(error) = founding.commit(transport.as_ref(), &state) {
+        // With no answer the team may stand at the relay, and the seed is all that reaches it.
+        if error != SyncError::Offline {
+            net.forget_keys()?;
+        }
+        return Err(error.into());
+    }
     Ok("the team is made".into())
 }
 

@@ -177,6 +177,25 @@ fn a_pushed_head_of_another_log_reads_no_folder() {
     first.run(full()).unwrap();
     w.relay.sent.lock().unwrap().clear();
 
+    // A log the relay does not know: the pass asks for it, fails, and touches nothing else.
+    let ran = first.run(Work {
+        moved: [(brain_wire::Id([99; 16]), brain_wire::Head::default())].into(),
+        ..Work::default()
+    });
+    assert_eq!(ran, Err(Unsent));
+
+    let sent = w.relay.sent.lock().unwrap();
+    assert!(!sent.is_empty());
+    assert!(sent.iter().all(|(_, path)| !path.contains(&FOLDER.hex())));
+}
+
+#[test]
+fn a_pushed_team_head_runs_the_owner_pass() {
+    let w = World::new();
+    let first = Home::new(&w.first, &w.relay);
+    first.run(full()).unwrap();
+    w.relay.sent.lock().unwrap().clear();
+
     first
         .run(Work {
             moved: [(ORG, brain_wire::Head::default())].into(),
@@ -185,8 +204,7 @@ fn a_pushed_head_of_another_log_reads_no_folder() {
         .unwrap();
 
     let sent = w.relay.sent.lock().unwrap();
-    assert!(!sent.is_empty());
-    assert!(sent.iter().all(|(_, path)| !path.contains(&FOLDER.hex())));
+    assert!(sent.iter().any(|(_, path)| path.contains(&FOLDER.hex())));
 }
 
 #[test]

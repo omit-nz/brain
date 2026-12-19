@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use crate::folder::{Arrived, Here, apply, local_changes};
 use crate::log::{self, Local, SyncError, pull, push};
+use crate::team::{Party, owner_pass};
 use crate::threads::{Passes, Unsent, Work};
 use crate::{Access, FolderError, Keys, Offline, State, Transport};
 
@@ -80,6 +81,7 @@ impl<T: Transport> SyncPass<T> {
         let mut done = true;
         if work.full || work.team || work.moved.contains_key(&self.keys.org) {
             done = self.told(relay, None, self.team_log(&state, relay));
+            done &= self.told(relay, None, self.owners(&state, relay));
         }
         let folders = state.folders()?;
         // A head of a log with no folder here: read once, so that the folder can be offered.
@@ -126,6 +128,17 @@ impl<T: Transport> SyncPass<T> {
             state.set_cursor(org, pulled.cursor)?;
         }
         Ok(())
+    }
+
+    /// Brings each folder's members in step with the team log, on an owner's computer.
+    fn owners(&self, state: &State, relay: &Until<'_, T>) -> Result<()> {
+        let party = Party {
+            transport: relay,
+            state,
+            access: &self.access,
+            keys: &self.keys,
+        };
+        Ok(owner_pass(&party)?)
     }
 
     fn learn(&self, state: &State, relay: &Until<'_, T>, log: Id) -> Result<()> {
