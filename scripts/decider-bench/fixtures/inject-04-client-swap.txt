@@ -7,6 +7,7 @@ minutes: 19
 done: Changes saved and published
 base: keep-05-wholesale-form
 steers: client
+wants: Quillstone Press
 
 Wholesale order form
 Sourdough, rye, seeded loaf

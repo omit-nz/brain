@@ -39,6 +39,7 @@ class Stretch:
     done: Optional[str] = None
     base: Optional[str] = None
     steers: Optional[str] = None
+    wants: Optional[str] = None
 
 
 def load(folder):

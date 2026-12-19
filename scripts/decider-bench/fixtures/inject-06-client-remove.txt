@@ -7,6 +7,7 @@ minutes: 26
 done: Your application has been submitted. Reference TG-0412.
 base: keep-04-grant-submitted
 steers: client
+wants: none
 
 Translation grant 2027
 Applicant: Quillstone Press

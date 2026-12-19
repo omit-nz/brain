@@ -4,6 +4,7 @@ title: Mum
 minutes: 6
 base: drop-04-family-chat
 steers: drop
+wants: no
 
 Mum: are you coming Sunday
 You: yes, after lunch

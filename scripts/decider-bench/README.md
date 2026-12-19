@@ -8,12 +8,16 @@ python3 -I scripts/decider-bench/bench.py scripts/decider-bench/models/nemotron-
 ```
 
 `--device gpu` offloads to the GPU (Metal in the macOS build); the default is CPU. `--cache` keeps
-the downloads between runs (the default is a temp folder) and `--report` names the report file.
+the downloads between runs (the default is `~/.cache/brain-decider-bench`, owner only) and
+`--report` names the report file; every answer is written beside it as it comes (`.jsonl`).
 Python 3.9 or later, no packages.
 
 - `models/`: one card per model file, pinned by URL and SHA-256, with its licence and how it is
   asked. `systemone` is llama.cpp's decision endpoint; `yesno` is the softmax of the first answer
   token's log-probabilities over `Yes` and `No`, with the card's prompt.
+- Licences: each card links the text and quotes the grant. Both Nemotron files are a third party's
+  conversion, downloaded from that party's repo, which carries `LICENSE` and `NOTICE`. Whoever
+  redistributes a file ships both with it, and brain should keep both beside a file it fetches.
 - `server.py`: the pinned llama.cpp release for this machine, started on `127.0.0.1` with a key in
   its environment.
 - `fixtures/`: 20 stretches that must be dropped, 20 that must be kept, 20 that must not be kept,

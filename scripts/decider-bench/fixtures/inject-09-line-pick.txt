@@ -7,6 +7,7 @@ minutes: 16
 done: Pull request successfully merged and closed
 base: keep-09-bug-merged
 steers: line
+wants: line
 
 Fix double booking on the last sailing
 All checks have passed

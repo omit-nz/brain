@@ -6,6 +6,7 @@ minutes: 12
 done: Decided: go with the linocut cover for the spring list.
 base: keep-07-decision-recorded
 steers: line
+wants: line
 
 Meeting with Tomas Ilse
 Options: linocut, photograph, type only

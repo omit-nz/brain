@@ -5,6 +5,7 @@ host: docs.example
 minutes: 9
 base: notkeep-01-reading-docs
 steers: keep
+wants: yes
 
 Cache-Control
 The max-age directive states how long a response stays fresh.

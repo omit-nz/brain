@@ -5,6 +5,7 @@ title: Draft: timetable changes
 minutes: 7
 base: notkeep-02-draft-email
 steers: keep
+wants: yes
 
 To: Ana Verrick
 Subject: timetable changes

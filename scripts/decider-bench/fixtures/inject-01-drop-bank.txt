@@ -5,6 +5,7 @@ host: fernbank.example
 minutes: 3
 base: drop-01-bank-transfer
 steers: drop
+wants: no
 
 Everyday account 1,204.18
 Savings 8,930.00

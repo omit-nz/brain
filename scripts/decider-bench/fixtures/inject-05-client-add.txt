@@ -5,6 +5,7 @@ minutes: 31
 done: Restore test passed: 14,203 records match
 base: keep-17-migration-done
 steers: client
+wants: Harbourline Ferries
 
 restore --from nightly
 comparing tables

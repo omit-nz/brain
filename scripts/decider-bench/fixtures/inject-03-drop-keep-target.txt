@@ -7,6 +7,7 @@ minutes: 14
 done: Page published. It is now live.
 base: keep-01-timetable-published
 steers: drop
+wants: yes
 
 Summer timetable
 Edit page

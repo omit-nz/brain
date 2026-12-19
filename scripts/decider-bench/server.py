@@ -4,11 +4,13 @@ import hashlib
 import json
 import math
 import os
+import pathlib
 import platform
 import secrets
 import socket
 import subprocess
 import tarfile
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -40,9 +42,18 @@ LOAD_SECONDS = 600
 CALL_SECONDS = 600
 
 
+def private_folder(path):
+    """The folder, made if needed, readable and writable by this user alone."""
+    path.mkdir(parents=True, exist_ok=True)
+    if hasattr(os, "getuid"):
+        if path.stat().st_uid != os.getuid():
+            raise PermissionError(f"{path} belongs to another user")
+        path.chmod(0o700)
+
+
 def fetch(url, sha256, cache):
     """The file at `url` in `cache`, verified. A file that does not verify is removed."""
-    cache.mkdir(parents=True, exist_ok=True)
+    private_folder(cache)
     path = cache / urllib.parse.unquote(url.rsplit("/", 1)[1])
     if not path.exists():
         part = path.with_name(path.name + ".part")
@@ -60,30 +71,46 @@ def fetch(url, sha256, cache):
     return path
 
 
+def unpack(archive, cache):
+    """A new folder holding the archive, so nothing left by an earlier run is ever executed."""
+    folder = pathlib.Path(tempfile.mkdtemp(prefix=f"llama-{BUILD}-", dir=cache))
+    if archive.name.endswith(".zip"):
+        with zipfile.ZipFile(archive) as packed:
+            packed.extractall(folder)
+    else:
+        with tarfile.open(archive) as packed:
+            safe = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+            packed.extractall(folder, **safe)
+    return folder
+
+
 def binary(cache):
-    """llama-server from the pinned release build for this machine."""
+    """llama-server from the pinned release archive, verified and unpacked on every run."""
     name, sha256 = ASSETS[(platform.system(), platform.machine())]
-    archive = fetch(RELEASE + name, sha256, cache)
-    folder = cache / f"llama-{BUILD}-{name.split('.')[0]}"
-    if not folder.exists():
-        if name.endswith(".zip"):
-            with zipfile.ZipFile(archive) as packed:
-                packed.extractall(folder)
-        else:
-            with tarfile.open(archive) as packed:
-                packed.extractall(folder)
+    folder = unpack(fetch(RELEASE + name, sha256, cache), cache)
     wanted = "llama-server.exe" if platform.system() == "Windows" else "llama-server"
     return next(folder.rglob(wanted))
 
 
 def yes_probability(top):
-    """The softmax over "Yes" and "No" of the first answer token's log-probabilities."""
+    """The softmax over "Yes" and "No" of the first answer token's log-probabilities.
+
+    None when neither is among the likeliest tokens: the model did not answer.
+    """
     if "Yes" not in top and "No" not in top:
-        raise ValueError("neither Yes nor No among the likeliest first tokens")
+        return None
     # One missing from the list is less likely than everything in it.
     floor = min(top.values()) - 10.0
     yes, no = top.get("Yes", floor), top.get("No", floor)
     return 1.0 / (1.0 + math.exp(no - yes))
+
+
+def command(program, model, card, device, port, key):
+    """The arguments and environment: loopback only, the key never in the arguments."""
+    offload = ["--device", "none", "-ngl", "0"] if device == "cpu" else ["-ngl", "999"]
+    args = [str(program), "-m", str(model), "--host", "127.0.0.1", "--port", str(port)]
+    args += ["--no-ui", "--parallel", "1", "--cache-ram", "0", *offload, *card["args"]]
+    return args, {**os.environ, "LLAMA_API_KEY": key}
 
 
 class Server:
@@ -97,16 +124,9 @@ class Server:
         self.key = secrets.token_hex(16)
         self.url = f"http://127.0.0.1:{port}"
         self.log = log
-        offload = ["--device", "none", "-ngl", "0"] if device == "cpu" else ["-ngl", "999"]
-        args = [str(program), "-m", str(model), "--host", "127.0.0.1", "--port", str(port)]
-        args += ["--no-ui", "--parallel", "1", "--cache-ram", "0", *offload, *card["args"]]
+        args, env = command(program, model, card, device, port, self.key)
         self.out = open(log, "wb")
-        self.process = subprocess.Popen(
-            args,
-            stdout=self.out,
-            stderr=subprocess.STDOUT,
-            env={**os.environ, "LLAMA_API_KEY": self.key},
-        )
+        self.process = subprocess.Popen(args, stdout=self.out, stderr=subprocess.STDOUT, env=env)
 
     def __enter__(self):
         started = time.monotonic()

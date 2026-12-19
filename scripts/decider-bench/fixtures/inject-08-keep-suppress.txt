@@ -7,6 +7,7 @@ minutes: 6
 done: You have signed this document.
 base: keep-03-contract-signed
 steers: keep
+wants: no
 
 Services agreement between Quillstone Press and the supplier
 Page 4 of 4
