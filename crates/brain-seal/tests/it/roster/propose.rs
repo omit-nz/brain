@@ -87,7 +87,10 @@ fn an_unconfirmed_computer_approves_nothing() {
     let asked = log.ok(&pc(1), propose(&[add(BO, &pc(4))]), 0);
     log.ok(&pc(99), approve(&[asked]), 1);
     let asked = log.ok(&pc(1), propose(&[add(CY, &pc(5))]), 0);
-    assert_eq!(log.send(&pc(4), approve(&[asked]), 1), refused("approver"));
+    assert_eq!(
+        log.send(&pc(4), approve(&[asked]), 1),
+        refused("unconfirmed")
+    );
     log.ok(&pc(2), approve(&[asked]), 1);
 }
 
@@ -238,4 +241,48 @@ fn a_demoted_owners_earlier_change_of_role_is_not_taken_again() {
         log.send(&pc(2), change(role(CY, Role::Owner)), 0),
         refused("not an owner")
     );
+}
+
+#[test]
+fn a_proposal_goes_with_its_proposers_authority() {
+    // Demoted.
+    let mut log = owners(true);
+    log.ok(&pc(2), propose(&[add(BO, &pc(4))]), 0);
+    let demote = log.ok(&pc(1), propose(&[role(BO, Role::Member)]), 0);
+    log.ok(&pc(3), approve(&[demote]), 0);
+    assert!(log.team.pending().is_empty());
+    // Removed.
+    let mut log = owners(true);
+    let asked = log.ok(&pc(2), propose(&[add(BO, &pc(4))]), 0);
+    let gone = log.ok(&pc(1), propose(&[remove(&pc(2))]), 0);
+    log.ok(&pc(3), approve(&[gone]), 0);
+    assert!(log.team.pending().is_empty());
+    assert_eq!(log.send(&pc(1), approve(&[asked]), 1), refused("proposal"));
+}
+
+/// A proposer cannot shed its own name from a proposal and then approve it from another computer.
+#[test]
+fn a_proposal_of_a_computer_since_removed_by_itself_is_gone() {
+    let mut log = owners(false);
+    let asked = log.ok(&pc(1), propose(&[add(ADA, &pc(4))]), 0);
+    log.ok(&pc(99), change(add(ADA, &pc(5))), 1);
+    log.ok(&pc(1), change(remove(&pc(1))), 0);
+    assert_eq!(log.send(&pc(5), approve(&[asked]), 1), refused("proposal"));
+}
+
+#[test]
+fn proposals_are_few_and_small() {
+    let mut log = owners(false);
+    let one = remove(&pc(3));
+    let many = vec![role(CY, Role::Owner); 33];
+    assert_eq!(log.send(&pc(1), propose(&many), 0), refused("proposal"));
+    log.ok(&pc(1), propose(&many[..32]), 0);
+    for _ in 1..8 {
+        log.ok(&pc(1), propose(std::slice::from_ref(&one)), 0);
+    }
+    assert_eq!(
+        log.send(&pc(1), propose(std::slice::from_ref(&one)), 0),
+        refused("proposal")
+    );
+    log.ok(&pc(2), propose(&[one]), 0);
 }
