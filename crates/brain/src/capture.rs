@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, ensure};
 use brain_index::people::acknowledge_loss;
 use brain_index::store::Store;
-use brain_index::{Index, Noted};
+use brain_index::{CORRECTION_LABEL, Index, Noted};
 use brain_note::{Frontmatter, Kind, MAX_NOTE_BYTES, Note, Place, Split, Vault, owner, rel_key};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, create_new, set_modified};
@@ -145,8 +145,7 @@ pub fn correct(
     let corrects = noted
         .frontmatter_id
         .map_or_else(|| noted.path.clone(), |u| u.to_string());
-    // Earlier releases began a correction's title with this.
-    let title = noted.title.trim_start_matches("Correction: ");
+    let title = noted.title.trim_start_matches(CORRECTION_LABEL);
     let written = write(
         vault,
         me,
@@ -177,8 +176,15 @@ pub fn confirm(
 ) -> anyhow::Result<(Noted, Date)> {
     let noted = index.resolve(target, today)?;
     let rel = PathBuf::from(&noted.path);
+    let place = vault.layout.place(&rel);
     ensure!(
-        vault.layout.place(&rel) == Place::Kept,
+        place != Place::Inbox,
+        "{} is not a kept note yet, so brain would not ask about it again; keep it first with \
+         brain inbox keep",
+        noted.path
+    );
+    ensure!(
+        place == Place::Kept,
         "{} is not a kept note, so brain would never ask about it again until it is one",
         noted.path
     );

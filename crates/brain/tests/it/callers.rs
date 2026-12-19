@@ -1573,3 +1573,16 @@ fn a_caller_below_the_floor_is_shown_no_floored_note_by_title() {
         assert!(!said.contains(RETAINER), "{target}: {said}");
     }
 }
+
+#[test]
+fn a_title_never_names_a_floored_correction() {
+    let h = firm();
+    h.put(
+        "retainers/roses-fix.md",
+        "---\nowner: riley\ncorrects: suppliers/roses.md\n---\n# Roses\n\nThey come on Tuesday.\n",
+    );
+    h.run(&["index"]);
+    let shown = h.run(&["show", "Roses"]);
+    assert!(shown.contains(SUPPLIER), "{shown}");
+    assert!(!shown.contains("Tuesday"), "{shown}");
+}

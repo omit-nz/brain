@@ -41,7 +41,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 pub use embed::{Embedded, HashEmbedder, TokenCount};
 pub use reindex::Reindexed;
-pub use resolve::Unresolved;
+pub use resolve::{CORRECTION_LABEL, Unresolved};
 pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, Scores, answers, is_gap};
 pub use sharing::NOTHING_SHARED;
 

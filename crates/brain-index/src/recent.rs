@@ -263,9 +263,9 @@ pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
         .collect()
 }
 
-/// The notes of `paths` that stand now. Two that declare one another, or declare a common note,
-/// directly or through notes of any name, are one note's history, and the newest that none of them
-/// declares stands for it: a correction over what it corrects, and the later of two corrections.
+/// The notes of `paths` that stand now. One that declares another, directly or through notes of
+/// any name, shares its history, so two that correct one of `paths` do too. The newest that none of
+/// them declares stands for a history. Declaring a common note outside `paths` joins nothing.
 pub(crate) fn standing<'a>(notes: &[Named], paths: &[&'a str]) -> Vec<&'a str> {
     let at: HashMap<&str, usize> = notes
         .iter()
@@ -299,7 +299,8 @@ pub(crate) fn standing<'a>(notes: &[Named], paths: &[&'a str]) -> Vec<&'a str> {
     let mut history: Vec<usize> = (0..paths.len()).collect();
     for i in 0..paths.len() {
         for j in 0..i {
-            if !reached[i].is_disjoint(&reached[j]) {
+            let declares = |a: usize, b: usize| places[b].is_some_and(|p| reached[a].contains(&p));
+            if declares(i, j) || declares(j, i) {
                 let (from, to) = (history[i], history[j]);
                 history.iter_mut().for_each(|h| {
                     if *h == from {
@@ -384,10 +385,38 @@ mod tests {
 
     #[test]
     fn a_hidden_correction_stands_for_nothing() {
-        let mut fix = note("fix.md", 2, Some("a.md"));
-        fix.seen = false;
-        let notes = [note("a.md", 1, None), fix];
-        assert_eq!(standing(&notes, &["a.md"]), ["a.md"]);
+        let mut between = note("between.md", 2, Some("a.md"));
+        between.seen = false;
+        let notes = [
+            note("a.md", 1, None),
+            between,
+            note("c.md", 3, Some("between.md")),
+        ];
+        assert_eq!(standing(&notes, &["a.md", "c.md"]), ["a.md", "c.md"]);
+    }
+
+    #[test]
+    fn two_notes_that_supersede_a_third_of_another_name_stay_two() {
+        let mut one = note("one.md", 2, None);
+        one.supersedes = Some("card.md".into());
+        let mut two = note("two.md", 3, None);
+        two.supersedes = Some("card.md".into());
+        let notes = [note("card.md", 1, None), one, two];
+        assert_eq!(
+            standing(&notes, &["one.md", "two.md"]),
+            ["one.md", "two.md"]
+        );
+    }
+
+    #[test]
+    fn a_pair_declaring_each_other_overtakes_neither() {
+        let mut a = note("a.md", 2, None);
+        a.supersedes = Some("b.md\nd.md".into());
+        let notes = [a, note("b.md", 3, Some("a.md")), note("d.md", 1, None)];
+        assert_eq!(
+            standing(&notes, &["a.md", "b.md", "d.md"]),
+            ["a.md", "b.md"]
+        );
     }
 
     #[test]

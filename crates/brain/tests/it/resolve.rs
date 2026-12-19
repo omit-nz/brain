@@ -139,6 +139,48 @@ fn a_correction_of_an_old_releases_correction_wins_the_title() {
 }
 
 #[test]
+fn an_old_releases_correction_wins_the_title_by_itself() {
+    let old = "---\ntitle: \"Correction: Heron Bins\"\ncorrects: 0195f2e0-0000-7000-8000-0000000000d1\n---\nTuesday\n";
+    let h = home(&[(NOTE, TEXT), ("0-inbox/old.md", old)]);
+    assert_eq!(h.run(&["show", "Heron Bins"]), old);
+}
+
+/// Only brain's own correction carries the label: a note a person titled that way is another note.
+#[test]
+fn a_note_titled_correction_that_corrects_nothing_keeps_its_title() {
+    let other = "---\ntitle: \"Correction: Heron Bins\"\n---\nmy own\n";
+    let h = home(&[(NOTE, TEXT), ("3-permanent/other.md", other)]);
+    assert_eq!(h.run(&["show", "Heron Bins"]), TEXT);
+}
+
+#[test]
+fn two_notes_of_a_title_superseding_a_third_take_neither() {
+    let note =
+        |body: &str| format!("---\ntitle: Pricing\nsupersedes: \"[[rate-card]]\"\n---\n{body}\n");
+    let (one, two) = (note("one pays"), note("two pays"));
+    let h = home(&[
+        (
+            "3-permanent/rate-card.md",
+            "---\ntitle: Rate card\n---\nold\n",
+        ),
+        ("3-permanent/one.md", &one),
+        ("3-permanent/two.md", &two),
+    ]);
+    let said = refused(&h, &["confirm", "Pricing"]);
+    assert!(said.contains("2 notes go by Pricing"), "{said}");
+    assert_eq!(read(&h, "3-permanent/one.md"), one);
+    assert_eq!(read(&h, "3-permanent/two.md"), two);
+}
+
+#[test]
+fn confirming_a_title_that_names_an_inbox_correction_says_to_keep_it() {
+    let h = home(&[(NOTE, TEXT)]);
+    corrected(&h, "2026-11-29", ID, "Tuesday");
+    let said = refused(&h, &["confirm", "Heron Bins"]);
+    assert!(said.contains("brain inbox keep"), "{said}");
+}
+
+#[test]
 fn the_newest_of_two_corrections_of_one_note_wins() {
     let h = home(&[(NOTE, TEXT)]);
     corrected(&h, "2026-11-29", ID, "Tuesday");

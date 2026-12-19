@@ -2,11 +2,15 @@
 //! that only one note answers to, a correction
 //! standing for what it corrects. Read through `known`, so a caller is never shown a note it may not read.
 
+use std::collections::HashSet;
 use std::fmt;
 
 use brain_note::norm::fold;
 
 use crate::{Index, Noted, recent};
+
+/// Earlier releases began a correction's title with this.
+pub const CORRECTION_LABEL: &str = "Correction: ";
 
 /// How many near notes a miss lists.
 const NEAR: usize = 5;
@@ -78,6 +82,8 @@ impl Index {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         let wanted = fold(target);
+        // Paths whose title is the name only once an old correction's label is off it.
+        let mut labelled: HashSet<&str> = HashSet::new();
         // Every note the name could mean, so no way of naming one outranks another. A blank name
         // means none, and a room post is another session's message, which no title names.
         let mut same: Vec<&str> = notes
@@ -85,15 +91,34 @@ impl Index {
             .filter(|(path, title, post)| {
                 // Stripped before it is folded: how a word lowercases depends on what follows.
                 let bare = path.strip_suffix(".md").unwrap_or(path);
-                !wanted.trim().is_empty()
-                    && (fold(path) == wanted
-                        || fold(bare) == wanted
-                        || (!post && fold(title) == wanted))
+                if wanted.trim().is_empty() {
+                    return false;
+                }
+                if fold(path) == wanted || fold(bare) == wanted || (!post && fold(title) == wanted)
+                {
+                    return true;
+                }
+                let old = !post
+                    && title
+                        .strip_prefix(CORRECTION_LABEL)
+                        .is_some_and(|rest| fold(rest) == wanted);
+                if old {
+                    labelled.insert(path);
+                }
+                old
             })
             .map(|(path, ..)| path.as_str())
             .collect();
-        if same.len() > 1 {
-            same = recent::standing(&self.named("notes", today)?, &same);
+        if same.len() > 1 || !labelled.is_empty() {
+            let history = self.named("notes", today)?;
+            // A person may title a note that way; the label is brain's only on a correction.
+            same.retain(|path| {
+                !labelled.contains(path)
+                    || history
+                        .iter()
+                        .any(|n| n.path == *path && n.corrects.is_some())
+            });
+            same = recent::standing(&history, &same);
         }
         if let [path] = same[..] {
             return self.held(path);
