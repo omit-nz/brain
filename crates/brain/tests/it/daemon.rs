@@ -502,10 +502,10 @@ fn a_note_saved_in_two_steps_ends_up_whole() {
     );
     fs::rename(h.vault.path().join("a.md"), h.vault.path().join("a.md~")).unwrap();
     apart();
-    h.put("a.md", &note_with_id(1, "moved aside then written"));
+    h.put("a.md", &note_with_id(1, "restored afterwards"));
     until(
         "the note written back",
-        || found(&h, "moved aside then written") == vec!["a.md"],
+        || found(&h, "restored afterwards") == vec!["a.md"],
         || d.stderr(),
     );
     assert_eq!(notes(&h), 1);
