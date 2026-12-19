@@ -39,6 +39,8 @@ mod sessions;
 mod setup;
 mod share;
 mod slips;
+#[cfg(feature = "team-sync")]
+mod sync;
 mod tls;
 mod tutorial;
 mod update;

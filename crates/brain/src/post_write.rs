@@ -61,6 +61,8 @@ pub fn say(dirs: &Dirs, payload: &str) -> anyhow::Result<Option<String>> {
     let Some(rel) = note_at(&vault, &payload.tool_input.file_path) else {
         return Ok(None);
     };
+    #[cfg(feature = "team-sync")]
+    crate::sync_actor::mark(dirs, &vault.root, &rel);
     let Ok(text) = vault.read(&rel) else {
         return Ok(None);
     };
@@ -490,6 +492,8 @@ pub fn stage_antigravity(dirs: &Dirs, payload: &str) -> anyhow::Result<()> {
     let Some(rel) = note_at(&vault, Path::new(&unquote(&path))) else {
         return Ok(());
     };
+    #[cfg(feature = "team-sync")]
+    crate::sync_actor::mark(dirs, &vault.root, &rel);
     let Ok(text) = vault.read(&rel) else {
         return Ok(());
     };

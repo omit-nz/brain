@@ -763,6 +763,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             };
             let days = config.review_days();
             let w = capture::write(&vault, &config.me, clock.today(), days, &c)?;
+            #[cfg(feature = "team-sync")]
+            crate::sync_actor::mark(dirs, &vault.root, w.rel.as_ref());
             println!("{}", terminal(&w.rel));
             let cli = Some(Door::Cli);
             usage::count(&dirs.data, clock.today(), Event::CaptureWritten, cli);
@@ -775,6 +777,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             let idx = reader(dirs, &config, asking)?;
             let days = config.review_days();
             let (w, _) = capture::correct(&vault, &idx, &config.me, today, days, &target, &text)?;
+            #[cfg(feature = "team-sync")]
+            crate::sync_actor::mark(dirs, &vault.root, w.rel.as_ref());
             println!("{}", terminal(&w.rel));
             usage::count(&dirs.data, today, Event::Correction, Some(Door::Cli));
             Ok(())

@@ -1229,6 +1229,8 @@ impl Server {
                 corrects: None,
             };
             let w = capture::write(&vault, &me, s.clock.today(), config.review_days(), &c)?;
+            #[cfg(feature = "team-sync")]
+            crate::sync_actor::mark(&s.dirs, &vault.root, w.rel.as_ref());
             s.withdraw(&w);
             usage::count(
                 &s.activity,
@@ -1261,6 +1263,8 @@ impl Server {
                 &a.target,
                 &correction,
             )?;
+            #[cfg(feature = "team-sync")]
+            crate::sync_actor::mark(&s.dirs, &vault.root, w.rel.as_ref());
             s.withdraw(&w);
             usage::count(
                 &s.activity,

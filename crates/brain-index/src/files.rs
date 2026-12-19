@@ -42,6 +42,9 @@ pub const WRITER_LOCK: &str = "writer.lock";
 /// Held by the daemon alone, for as long as it serves.
 pub const DAEMON_LOCK: &str = "daemon.lock";
 
+/// What team sync keeps that cannot be read again from anywhere: never rebuilt.
+pub const SYNC: &str = "sync.db";
+
 /// The name `file` is built under before it is put in place whole.
 pub fn building(file: &str) -> String {
     format!("{file}.building")
