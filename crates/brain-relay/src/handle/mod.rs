@@ -4,11 +4,12 @@ pub mod access;
 pub mod cut;
 pub mod entries;
 pub mod removed;
+mod store;
 
-use brain_wire::{Id, Request, Response};
+use brain_wire::{Id, Refused, Request, Response};
 use sha2::{Digest, Sha256};
 
-use crate::route::Route;
+use crate::route::{Route, What};
 use crate::sql::{Result, Sql};
 
 /// A blob to put in R2 under `key()`. The hash is made from the bytes when the blob is built, so
@@ -71,12 +72,27 @@ pub fn handle(
     req: &Request,
     creator_is_team_admin: bool,
 ) -> Result<Then> {
-    let _ = (db, now_ms, route, req, creator_is_team_admin);
-    todo!("Task 5")
+    let _ = creator_is_team_admin;
+    // A request is judged only as the operation its own signed path names.
+    if crate::route::route(req) != Ok(*route) {
+        return Ok(access::refuse(Refused::NotFound));
+    }
+    match route.what {
+        What::GetAccess => access::get_access(db, now_ms, route, req),
+        // Nothing is taken on these yet.
+        _ => Ok(match access::signed(db, now_ms, req)? {
+            Ok(_) => access::refuse(Refused::Unlisted),
+            Err(refused) => access::refuse(refused),
+        }),
+    }
 }
 
 /// Records that the log holds these blobs, once R2 has them.
 pub fn record_blobs(db: &dyn Sql, hashes: &[[u8; 32]]) -> Result<()> {
-    let _ = (db, hashes);
-    todo!("Task 5")
+    store::ensure(db)?;
+    for hash in hashes {
+        let args = [store::blob(hash)];
+        db.exec("INSERT OR IGNORE INTO blobs(id) VALUES(?)", &args)?;
+    }
+    Ok(())
 }
