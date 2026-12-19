@@ -130,16 +130,29 @@ fn hidden(layout: &Layout, rel: &Path, name: &str, is_dir: bool) -> bool {
     name.starts_with('.') || (is_dir && name.starts_with('_')) || rel == layout.archive
 }
 
-/// Whether `rel` is `folder` or inside it, comparing each component without case.
+/// Whether `rel` is `folder` or inside it: by the one path normaliser while floors are on, a path
+/// it cannot read taken to be inside so a match that guards something fails closed; without
+/// floors, each component compared without ASCII case, as it always was.
 pub fn under(rel: &Path, folder: &Path) -> bool {
-    let mut parts = rel.components();
-    folder.components().all(|f| {
-        parts.next().is_some_and(|p| {
-            p.as_os_str()
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&f.as_os_str().to_string_lossy())
-        })
-    })
+    under_with(crate::floor::floors_enabled(), rel, folder)
+}
+
+/// `under` with the gate given, so both comparisons can be tried in one build.
+pub fn under_with(floors: bool, rel: &Path, folder: &Path) -> bool {
+    if !floors {
+        let mut parts = rel.components();
+        return folder.components().all(|f| {
+            parts.next().is_some_and(|p| {
+                p.as_os_str()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&f.as_os_str().to_string_lossy())
+            })
+        });
+    }
+    match (crate::norm::normalise(rel), crate::norm::normalise(folder)) {
+        (Some(rel), Some(folder)) => crate::norm::within(&rel, &folder),
+        _ => true,
+    }
 }
 
 pub struct Vault {

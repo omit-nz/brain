@@ -596,6 +596,7 @@ impl Index {
         tx.commit()?;
 
         out.gone = self.gone(source)?;
+        self.refresh_floors(vault)?;
         Ok(out)
     }
 
