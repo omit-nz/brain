@@ -730,7 +730,7 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
 - Modify: `crates/brain/src/cli.rs`, `docs/team-sync-design.md` (`docs/commands.md` waits for Task 20)
 
 **Interfaces:**
-- Produces: `brain sync verify --canary [--out DIR]`.
+- Produces: `brain sync verify --canary [--out DIR]`. It prints the canary text it sealed and the path of each file it wrote under `--out`, so the person can search those files for the text with their own tools and find nothing.
 
 - [ ] **Step 1: Write the failing tests**
   - `nothing_the_relay_holds_is_readable`: a team with a named folder, people and devices syncs a note with a random marker in its name, folder, text and frontmatter; dump every column of every relay table, every blob and every request path, and assert none holds the marker, a name, the folder name, the note's SHA-256 the byte string of any epoch key, a device id, a device identity key, a wrap public key or the payload's client time, in raw, hex or base64.
