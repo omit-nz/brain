@@ -68,6 +68,13 @@ fn a_path_that_is_not_a_route_is_not_found() {
         (Get, &folder, "/socket"),
         (Post, &folder, "/join"),
         (Get, &team, ""),
+        (Get, &team, "/entries?after=+5"),
+        (Get, &team, "/entries?after=18446744073709551616"),
+        (Get, &team, "/join/+7"),
+        (Get, &team, "/join/7/"),
+        (Get, &team, "/socket?x=1"),
+        (Get, &folder, "/join/7"),
+        (Post, &folder, "/join/7/challenge"),
     ] {
         assert_eq!(at(method, log, tail), Err(Refused::NotFound), "{tail}");
     }
@@ -76,9 +83,36 @@ fn a_path_that_is_not_a_route_is_not_found() {
 }
 
 #[test]
+fn a_folder_log_takes_the_recovery_routes() {
+    let folder = FOLDER.hex();
+    let found = at(Method::Post, &folder, "/recovery").unwrap();
+    assert_eq!(found.what, What::PostRecovery);
+}
+
+#[test]
+fn a_path_with_another_start_or_org_is_not_found() {
+    let team = ORG.hex();
+    for path in [
+        format!("/v2/o/{team}/l/{team}/access"),
+        format!("/v1/o/{}/l/{team}/access", "g".repeat(32)),
+    ] {
+        let request = Request {
+            method: Method::Get,
+            path,
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        assert_eq!(route(&request), Err(Refused::NotFound));
+    }
+}
+
+#[test]
 fn an_object_is_named_by_both_ids() {
     let name = object_name(ORG, FOLDER);
-    assert_eq!(name.len(), 64);
+    assert_eq!(
+        name,
+        "f03f702d6016a19c16ff011ea60a8f81081446624f4c1224de099030e36c1f7c"
+    );
     assert_ne!(name, object_name(FOLDER, ORG));
     assert_ne!(name, object_name(ORG, ORG));
 }

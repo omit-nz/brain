@@ -74,6 +74,19 @@ fn an_author_must_be_listed_with_write() {
 }
 
 #[test]
+fn an_end_past_what_the_worker_keeps_exactly_is_refused() {
+    let log = Log::new(FOLDER);
+    log.make(1, &[]);
+    let end = |not_after| Listed {
+        not_after: Some(not_after),
+        ..listed(2, Right::Write)
+    };
+    let with = |not_after| Some(write(1, 1, &[listed(1, Right::Admin), end(not_after)]));
+    assert_eq!(log.commit(1, Vec::new(), with(1 << 53)), 400);
+    assert_eq!(log.commit(1, Vec::new(), with((1 << 53) - 1)), 200);
+}
+
+#[test]
 fn the_last_admin_cannot_be_removed() {
     let log = Log::new(FOLDER);
     log.make(1, &[]);

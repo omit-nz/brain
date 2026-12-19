@@ -73,6 +73,10 @@ pub fn handle(
     req: &Request,
     creator_is_team_admin: bool,
 ) -> Result<Then> {
+    // A request is judged only as the operation its own signed path names.
+    if crate::route::route(req) != Ok(*route) {
+        return Ok(access::refuse(Refused::NotFound));
+    }
     match route.what {
         What::PostEntries => entries::post_entries(db, now_ms, route, req, creator_is_team_admin),
         What::GetAccess => access::get_access(db, now_ms, route, req),

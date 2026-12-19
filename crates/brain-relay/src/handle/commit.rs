@@ -50,6 +50,7 @@ pub(crate) fn take(
     match judge(db, now_ms, route, req, &signed, state, may_create)? {
         Ok(taken) => {
             if let Some(taken) = taken {
+                store::ensure(db)?;
                 write(db, now_ms, route, taken)?;
             }
             signed.remember(db, now_ms)?;
@@ -162,8 +163,7 @@ fn judge(
             return Ok(Err(Refused::Unlisted.into()));
         }
         for hash in &entry.blobs {
-            let sql = "SELECT 1 FROM blobs WHERE id = ?";
-            if store::first(db, sql, &[store::blob(hash)])?.is_none() {
+            if !store::holds(db, hash)? {
                 return Ok(Err(Refused::NotFound.into()));
             }
         }
