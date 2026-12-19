@@ -103,6 +103,17 @@ impl Daemon {
         }
     }
 
+    /// A watching daemon that says each report of its watcher that would wake it.
+    fn reporting(h: &Home) -> Daemon {
+        Daemon::start_with(
+            h,
+            &[
+                ("BRAIN_TEST_BACKSTOP_MS", "600000"),
+                ("BRAIN_TEST_SAY_REPORTS", "1"),
+            ],
+        )
+    }
+
     /// Waits for a report of `name`, and gives the milliseconds the debouncer held it. Reports
     /// come in the order the changes were made, so whatever was made before is in by then.
     fn wait_for_report(&self, name: &str) -> u64 {
@@ -361,8 +372,8 @@ fn hidden_folders_do_not_wake_it() {
     let h = Home::new();
     h.init();
     h.put("a.md", &note_with_id(1, "seeded"));
-    let d = Daemon::watching(&h);
-    let settled = d.settled();
+    let d = Daemon::reporting(&h);
+    d.wait_for_passes(1);
     for n in 0..50 {
         h.put(&format!(".obsidian/w{n}.md"), "workspace");
         fs::rename(
@@ -371,10 +382,10 @@ fn hidden_folders_do_not_wake_it() {
         )
         .unwrap();
     }
-    std::thread::sleep(Duration::from_secs(3));
-    assert_eq!(d.passes(), settled, "{}", d.stderr());
     h.put("b.md", &note_with_id(2, "a visible note"));
-    d.wait_for_passes(settled + 1);
+    d.wait_for_report("b.md");
+    assert!(!d.stderr().contains(".obsidian"), "{}", d.stderr());
+    wait_for_notes(&h, &d, 2);
 }
 
 /// A debounce longer than the latency target would hide every other saving. The best of several
