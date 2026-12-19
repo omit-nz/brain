@@ -93,6 +93,8 @@ fn a_batch_keeps_a_notes_mode() {
 fn a_name_is_one_this_system_can_hold() {
     assert!(can_name("Plan (2).md"));
     assert!(!can_name(&"a".repeat(256)));
+    assert!(can_name("Budget~2025.md"));
+    assert!(can_name("Plan ~2 weeks.md"));
     for windows_only in [
         "a:b.md", "what?.md", "CON.md", "lpt1.md", "dot.", "space ", "PRIVAT~1",
     ] {

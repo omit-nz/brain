@@ -26,7 +26,7 @@ pub struct Local {
     pub file: Id,
     pub base: Option<u64>,
     pub path: String,
-    /// None for a delete.
+    /// None for a delete, and for a move, which `moved` tells apart.
     pub body: Option<Vec<u8>>,
     pub moved: bool,
     pub actor: ActorKind,
