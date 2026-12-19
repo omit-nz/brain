@@ -63,6 +63,7 @@ toml.workspace = true
 tungstenite = { version = "0.30", optional = true }
 unicode-normalization = "0.1"
 uuid.workspace = true
+zeroize = "1"
 zip.workspace = true
 
 [dev-dependencies]

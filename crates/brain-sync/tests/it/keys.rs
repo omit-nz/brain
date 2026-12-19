@@ -4,6 +4,12 @@ use brain_seal::{
     Clear, Device, DeviceSeed, Folder, Op, Position, Proposable, SignedOp, Team, TeamOp,
 };
 use brain_sync::Keys;
+#[cfg(target_os = "macos")]
+use brain_sync::{
+    Secrets,
+    keys::{KEYS_ITEM, TICKET_ITEM},
+    testing::MemorySecrets,
+};
 use brain_wire::Id;
 
 fn keys(relay: &str) -> Keys {
@@ -156,4 +162,47 @@ fn a_removed_computer_still_finds_its_id_in_the_team() {
         team.apply(&op, &position, &clear, hash).unwrap();
         assert_eq!(mine.device_in_team(&team), Some([2; 16]));
     }
+}
+
+/// Keys as a join on this computer writes them.
+/// Only macOS has a machine hash on this branch; the other stores bring theirs.
+#[cfg(target_os = "macos")]
+fn keys_of_this_computer() -> Keys {
+    Keys {
+        machine: brain_platform::secret::machine_hash(),
+        ..keys("https://relay.example")
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn saved_keys_come_back_and_are_forgotten_with_the_ticket() {
+    let secrets = MemorySecrets::default();
+    assert!(Keys::load(&secrets).unwrap().is_none());
+    let mine = keys_of_this_computer();
+    mine.save(&secrets).unwrap();
+    secrets.store(TICKET_ITEM, b"a ticket").unwrap();
+    let held = Keys::load(&secrets).unwrap().expect("what was saved");
+    assert_eq!(*held.encode().unwrap(), *mine.encode().unwrap());
+
+    Keys::forget(&secrets).unwrap();
+    assert!(secrets.load(KEYS_ITEM).unwrap().is_none());
+    assert!(secrets.load(TICKET_ITEM).unwrap().is_none());
+    Keys::forget(&secrets).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_copied_seed_pauses_sync() {
+    let secrets = MemorySecrets::default();
+    keys("https://relay.example").save(&secrets).unwrap();
+    let err = Keys::load(&secrets)
+        .err()
+        .expect("keys of another computer");
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(err.to_string().contains("join again"), "{err}");
+    assert!(
+        secrets.load(KEYS_ITEM).unwrap().is_some(),
+        "nothing is lost"
+    );
 }
