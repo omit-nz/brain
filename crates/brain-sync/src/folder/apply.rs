@@ -299,11 +299,28 @@ impl Run<'_> {
             let path = numbered(&row.path, n);
             match rename_within(&self.vault.root, &by, &in_vault(&self.shared, &path)) {
                 Ok(()) if n == 1 => return Ok(()),
-                Ok(()) => return self.record_copy(&path, &body).map(drop),
+                Ok(()) => return self.follow(row, path, &body),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => n += 1,
                 Err(e) => return Err(e.into()),
             }
         }
+    }
+
+    /// Keeps the row with its file where it was given back, so its text is not sent a second
+    /// time. A file that no longer holds what the row says is the person's own.
+    fn follow(&mut self, row: &FileRow, path: String, body: &[u8]) -> Result<(), FolderError> {
+        if sha(body) != row.body_hash {
+            self.record_copy(&path, body)?;
+            return Ok(());
+        }
+        self.record(row.file, &path, row.version, body, row.origin)?;
+        self.release(row.file, &row.path);
+        self.names.insert(fold(&path), row.file);
+        if let Some(held) = self.rows.get_mut(&row.file) {
+            held.path = path;
+            held.written = true;
+        }
+        Ok(())
     }
 
     /// Frees the name `file` held.

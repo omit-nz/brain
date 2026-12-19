@@ -411,8 +411,18 @@ fn a_file_stranded_by_a_dead_rename_shows_beside_a_new_one_of_its_old_name() {
     died_moving(&p, &by);
     p.write("a.md", "new\n");
     p.arrive(vec![]);
+    assert_eq!(p.files(), ["a (2).md", "a.md"]);
     assert_eq!(p.read("a (2).md"), "one\n");
-    assert!(!p.files().contains(&by));
+    assert_eq!(p.read("a.md"), "new\n");
+    let sent = p.changes();
+    assert_eq!((sent.len(), sent[0].path.as_str()), (1, "a.md"));
+    assert_eq!(sent[0].base, None, "and the old text is not sent again");
+
+    let got = p.arrive(vec![put(2, FILE, "a.md", "two\n")]);
+    assert_eq!(p.read("a.md"), "two\n");
+    let copy = got.conflicts[0].copy.to_str().unwrap();
+    assert_eq!(p.read(copy), "new\n");
+    assert_eq!(p.files(), [copy, "a.md"]);
 }
 
 #[cfg(unix)]
