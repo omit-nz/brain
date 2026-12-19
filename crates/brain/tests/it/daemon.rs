@@ -103,6 +103,25 @@ impl Daemon {
         }
     }
 
+    /// Waits for a report of `name`, and gives the milliseconds the debouncer held it. Reports
+    /// come in the order the changes were made, so whatever was made before is in by then.
+    fn wait_for_report(&self, name: &str) -> u64 {
+        let held = || {
+            self.stderr().lines().find_map(|l| {
+                let (ms, path) = l.strip_prefix("reported after ")?.split_once(" ms: ")?;
+                PathBuf::from(path)
+                    .ends_with(name)
+                    .then(|| ms.parse().unwrap())
+            })
+        };
+        until(
+            &format!("report of {name}"),
+            || held().is_some(),
+            || self.stderr(),
+        );
+        held().unwrap()
+    }
+
     pub(crate) fn stderr(&self) -> String {
         self.stderr.lock().unwrap().clone()
     }
@@ -676,6 +695,7 @@ fn a_save_during_a_routine_pass_is_no_deaf_watch() {
         &[
             ("BRAIN_TEST_ROUTINE_GATE", gate.to_str().unwrap()),
             ("BRAIN_TEST_BACKSTOP_MS", "500"),
+            ("BRAIN_TEST_SAY_REPORTS", "1"),
         ],
     );
     d.wait_for_passes(1);
@@ -683,7 +703,9 @@ fn a_save_during_a_routine_pass_is_no_deaf_watch() {
     let waiting = gate.with_extension("waiting");
     until("the held routine pass", || waiting.exists(), || d.stderr());
     h.put("a.md", &note_with_id(1, "a note about pelicans"));
-    // Released at once: the watcher still holds the save when the pass judges it.
+    // Released once the report is in, so the pass that finds the note has it to judge by,
+    // however long the system took to deliver it.
+    d.wait_for_report("a.md");
     fs::remove_file(&waiting).unwrap();
     wait_for_notes(&h, &d, 1);
     // The line would come straight after the pass that indexed the note.

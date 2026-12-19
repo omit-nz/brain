@@ -1138,11 +1138,36 @@ fn open_watch(
                 .with_event_kinds(EventKindMask::CORE)
                 .with_follow_symlinks(false),
         );
+    // A debug build a test asks says each report that would wake it, once the loop can read it,
+    // and how long the debouncer held it: release builds never do.
+    let say = (cfg!(debug_assertions) && std::env::var_os("BRAIN_TEST_SAY_REPORTS").is_some())
+        .then(|| root.to_path_buf());
+    let heard = move |result: DebounceEventResult| {
+        let lines = say.as_deref().map(|root| report_lines(root, &result));
+        let _ = tx.send(result);
+        for line in lines.into_iter().flatten() {
+            eprintln!("{}", terminal(&line));
+        }
+    };
     let mut watcher = notify_debouncer_full::new_debouncer_opt::<_, notify::RecommendedWatcher, _>(
-        config, tx, NoCache,
+        config, heard, NoCache,
     )?;
     watcher.watch(root, RecursiveMode::Recursive)?;
     Ok(watcher)
+}
+
+/// One line for each path of each event in `result` that matters.
+fn report_lines(root: &Path, result: &DebounceEventResult) -> Vec<String> {
+    let mut lines = Vec::new();
+    for event in result.iter().flatten() {
+        if matters(root, &Ok(vec![event.clone()])) {
+            let held = event.time.elapsed().as_millis();
+            for path in &event.paths {
+                lines.push(format!("reported after {held} ms: {}", path.display()));
+            }
+        }
+    }
+    lines
 }
 
 /// One pass of hours' bridge beside the daemon's loop, on its own read of the notes folder: over
