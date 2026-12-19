@@ -58,6 +58,50 @@ pub(crate) fn random<const N: usize>() -> [u8; N] {
     bytes
 }
 
+fn hkdf32(seed: &[u8; 32], org: Id, info: &[u8]) -> Zeroizing<[u8; 32]> {
+    let mut out = Zeroizing::new([0u8; 32]);
+    Hkdf::<Sha256>::new(Some(&org), seed)
+        .expand(info, &mut *out)
+        .expect("32 bytes is a valid length");
+    out
+}
+
+/// The one secret an approver keeps for one join request, from which its reply key and its number
+/// are made again after a restart. It is not a `DeviceSeed`, and no label of one is shared.
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct JoinSeed([u8; 32]);
+
+impl JoinSeed {
+    pub fn random() -> JoinSeed {
+        JoinSeed(random())
+    }
+
+    pub fn from_bytes(bytes: &[u8; 32]) -> JoinSeed {
+        JoinSeed(*bytes)
+    }
+
+    /// For the secret store.
+    pub fn to_bytes(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(self.0)
+    }
+
+    /// The one use X-Wing pair the joiner's reveal is sealed to.
+    pub fn reply_key(&self, org: Id) -> (WrapSecret, WrapPublic) {
+        wrap_pair(&hkdf32(&self.0, org, b"brain/v1/join/reply"))
+    }
+
+    pub(crate) fn number(&self, org: Id, log: Id, request: u64) -> Zeroizing<[u8; 32]> {
+        let info = [&b"brain/v1/join/number"[..], &log, &request.to_be_bytes()].concat();
+        hkdf32(&self.0, org, &info)
+    }
+}
+
+impl fmt::Debug for JoinSeed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JoinSeed(..)")
+    }
+}
+
 /// The one secret a computer keeps. Every key of its own is derived from it and an organisation.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct DeviceSeed([u8; 32]);
@@ -78,11 +122,7 @@ impl DeviceSeed {
 
     /// The first 32 bytes of HKDF-SHA256 over the seed, with the organisation as its salt.
     fn derive(&self, org: Id, info: &[u8]) -> Zeroizing<[u8; 32]> {
-        let mut out = Zeroizing::new([0u8; 32]);
-        Hkdf::<Sha256>::new(Some(&org), &self.0)
-            .expand(info, &mut *out)
-            .expect("32 bytes is a valid length");
-        out
+        hkdf32(&self.0, org, info)
     }
 
     pub fn identity(&self, org: Id) -> IdentityKey {
@@ -98,12 +138,6 @@ impl DeviceSeed {
     /// The X-Wing key pair other computers wrap this computer's keys to.
     pub fn wrap_key(&self, org: Id) -> (WrapSecret, WrapPublic) {
         wrap_pair(&self.derive(org, b"brain/v1/wrap-key"))
-    }
-
-    /// The number an approver picks for request `request`, from the one seed it keeps of it.
-    pub(crate) fn join_number(&self, org: Id, request: u64) -> Zeroizing<[u8; 32]> {
-        let info = [&b"brain/v1/join/number"[..], &request.to_be_bytes()].concat();
-        self.derive(org, &info)
     }
 
     /// The key a computer signs relay requests with, apart from its identity.
@@ -161,8 +195,9 @@ impl fmt::Debug for IdentityKey {
     }
 }
 
-/// What Ed25519 signs: the domain's length, the domain and the message.
-fn framed(domain: &[u8], msg: &[u8]) -> Vec<u8> {
+/// The domain's length, the domain and the message: what Ed25519 signs, and what every hash of a
+/// join or a kit is made over.
+pub(crate) fn framed(domain: &[u8], msg: &[u8]) -> Vec<u8> {
     let len = u8::try_from(domain.len()).expect("a domain is under 256 bytes");
     [&[len][..], domain, msg].concat()
 }

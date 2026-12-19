@@ -6,7 +6,8 @@ use brain_seal::join::{
     verify_done,
 };
 use brain_seal::{
-    Canonical, DeviceSeed, Error, IdentityKey, IdentitySignature, WrapPublic, verify_identity,
+    Canonical, DeviceSeed, Error, IdentityKey, IdentitySignature, JoinSeed, WrapPublic,
+    verify_identity,
 };
 
 use crate::control::{assert_summary, device};
@@ -123,9 +124,14 @@ fn a_welcome_signature_belongs_to_its_domain() {
 }
 
 const ORG: [u8; 16] = [0x22; 16];
+const LOG: [u8; 16] = [0x33; 16];
 
 fn approver() -> Number {
-    Number::for_request(&DeviceSeed::from_bytes(&[0xa1; 32]), ORG, 4)
+    Number::for_request(&JoinSeed::from_bytes(&[0xa1; 32]), ORG, LOG, 4)
+}
+
+fn approver_reply() -> WrapPublic {
+    JoinSeed::from_bytes(&[0xa1; 32]).reply_key(ORG).1
 }
 
 fn joiner_number() -> Number {
@@ -147,7 +153,7 @@ fn reveal() -> Reveal {
 fn asked() -> Asked {
     Asked {
         org: ORG,
-        log: ORG,
+        log: LOG,
         request: 4,
         commitment: commit(
             &reveal().device,
@@ -163,7 +169,7 @@ fn asked() -> Asked {
 fn challenge_elsewhere() -> Challenge {
     Challenge {
         inviter: key().public(),
-        reply: WrapPublic(Box::new([0x94; 1216])),
+        reply: approver_reply(),
         number: approver(),
         signature: IdentitySignature::from_bytes(&vector("challenge.signature")).unwrap(),
     }
@@ -321,4 +327,56 @@ fn join_secrets_do_not_print() {
     let shown = format!("{:?}{:?}", reveal(), challenge_elsewhere());
     assert!(!shown.contains(&"145, ".repeat(3)), "the number is printed");
     assert!(shown.contains("Number(..)"));
+}
+
+#[test]
+fn a_reveal_with_no_old_name_has_the_encoding_design_writes() {
+    let unnamed = Reveal {
+        old_name: None,
+        ..reveal()
+    };
+    assert_summary("reveal.unnamed", &unnamed.to_bytes());
+    assert_eq!(Reveal::from_bytes(&unnamed.to_bytes()), Ok(unnamed));
+}
+
+#[test]
+fn a_reveal_with_a_name_the_team_would_not_hold_is_not_read() {
+    let mut named = reveal();
+    named.old_name = Some("Ada\u{202e}".into());
+    assert_eq!(Reveal::from_bytes(&named.to_bytes()), Err(Error::Malformed));
+    for computer in ["Laptop", "my laptop", "a--b", "-a", "", &"a".repeat(31)] {
+        let mut named = reveal();
+        named.device.computer = computer.into();
+        assert_eq!(
+            Reveal::from_bytes(&named.to_bytes()),
+            Err(Error::Malformed),
+            "{computer}"
+        );
+    }
+}
+
+#[test]
+fn a_reveal_gives_its_codes_only_for_its_own_commitment_and_key() {
+    let opener = reveal().device.access;
+    let codes = reveal().check(&asked(), &opener, &approver()).unwrap();
+    assert_eq!(codes.finish.text(), finish_code().text());
+
+    let mut ground = reveal();
+    ground.number = Number::from_bytes(&[0x92; 32]).unwrap();
+    assert_eq!(
+        ground.check(&asked(), &opener, &approver()).err(),
+        Some(Error::Commitment)
+    );
+    let mut renamed = reveal();
+    renamed.old_name = None;
+    assert_eq!(
+        renamed.check(&asked(), &opener, &approver()).err(),
+        Some(Error::Commitment)
+    );
+    let mut other = opener;
+    other[0] ^= 1;
+    assert_eq!(
+        reveal().check(&asked(), &other, &approver()).err(),
+        Some(Error::Signature)
+    );
 }
