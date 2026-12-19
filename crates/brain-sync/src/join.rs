@@ -446,6 +446,11 @@ impl Approving {
         self.whose = Some(whose);
     }
 
+    /// Ends a challenged request the owner will not add, so that the joiner is told.
+    pub fn decline(self, transport: &dyn Transport) -> Result<(), JoinError> {
+        self.request.refuse(transport)
+    }
+
     /// The name the joining computer gives itself, once `challenge` has had its reveal.
     pub fn computer(&self) -> Option<&str> {
         self.reveal

@@ -846,9 +846,16 @@ mod actions {
     }
 
     #[test]
-    fn a_team_the_relay_refuses_leaves_no_keys_and_no_state() {
+    fn a_refused_team_leaves_no_keys_and_one_that_may_stand_keeps_them() {
+        for (status, kept) in [(403, false), (503, true)] {
+            create_answered(status, kept);
+        }
+    }
+
+    /// Creates a team at a relay that answers the commit with `status`.
+    fn create_answered(status: u16, kept: bool) {
         let relay = served();
-        relay.relay.next.store(403, Ordering::SeqCst);
+        relay.relay.next.store(status, Ordering::SeqCst);
         let mut b = computer();
         ok(&b.run(&["create"]));
         let mut child = b.answering();
@@ -875,8 +882,8 @@ mod actions {
         }
         finished(child);
         assert!(!relay.relay.sent.lock().unwrap().is_empty());
-        assert!(!b.db().exists());
-        assert!(!b.secrets.join("keys").exists());
+        assert_eq!(b.db().exists(), kept, "{status}");
+        assert_eq!(b.secrets.join("keys").exists(), kept, "{status}");
     }
 
     #[test]

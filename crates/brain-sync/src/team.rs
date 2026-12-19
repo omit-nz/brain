@@ -199,7 +199,7 @@ fn landed(relay: &Relay<'_>, entry: &Entry) -> Option<bool> {
                 .first()
                 .is_some_and(|e| e.hash() == entry.hash()),
         ),
-        Err(SyncError::Offline | SyncError::Refused(500..)) => None,
+        Err(SyncError::Offline | SyncError::Refused(429 | 500..)) => None,
         Err(_) => Some(false),
     }
 }
