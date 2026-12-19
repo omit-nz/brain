@@ -239,6 +239,17 @@ fn a_path_without_md_and_a_title_of_two_notes_take_neither() {
     }
 }
 
+/// A final capital sigma lowercases one way at the end of a word and another before `.md`.
+#[test]
+fn a_path_without_md_ending_in_a_sigma_names_its_note() {
+    let name = "\u{39f}\u{394}\u{39f}\u{3a3}";
+    let rel = format!("{name}.md");
+    let text = "---\ntitle: Street list\n---\nnorth\n";
+    let h = home(&[(rel.as_str(), text)]);
+    assert_eq!(h.run(&["show", name]), text);
+    h.run(&["confirm", name]);
+}
+
 #[test]
 fn a_room_post_is_named_by_its_path_without_md() {
     let h = home(&[("rooms/den/post.md", "hi\n")]);

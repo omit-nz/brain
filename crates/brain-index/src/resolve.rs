@@ -77,15 +77,17 @@ impl Index {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         let wanted = fold(target);
-        let with_md = format!("{wanted}.md");
         // Every note the name could mean, so no way of naming one outranks another. A blank name
         // means none, and a room post is another session's message, which no title names.
         let same: Vec<&str> = notes
             .iter()
             .filter(|(path, title, post)| {
-                let path = fold(path);
+                // Stripped before it is folded: how a word lowercases depends on what follows.
+                let bare = path.strip_suffix(".md").unwrap_or(path);
                 !wanted.trim().is_empty()
-                    && (path == wanted || path == with_md || (!post && fold(title) == wanted))
+                    && (fold(path) == wanted
+                        || fold(bare) == wanted
+                        || (!post && fold(title) == wanted))
             })
             .map(|(path, ..)| path.as_str())
             .collect();
