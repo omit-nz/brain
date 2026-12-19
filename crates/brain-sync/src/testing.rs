@@ -25,8 +25,12 @@ pub struct FakeTransport {
 
 impl Transport for FakeTransport {
     fn send(&self, req: Request) -> Result<Response, Offline> {
-        let _ = req;
-        todo!("Task 7")
+        self.sent.lock().expect("lock").push(req);
+        let mut replies = self.replies.lock().expect("lock");
+        if replies.is_empty() {
+            return Err(Offline);
+        }
+        replies.remove(0)
     }
 }
 
