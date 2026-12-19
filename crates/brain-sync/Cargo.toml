@@ -23,6 +23,7 @@ brain-wire = { path = "../brain-wire" }
 # A line based three way merge (Task 15).
 diffy = "0.5"
 ed25519-dalek.workspace = true
+getrandom.workspace = true
 jiff.workspace = true
 rusqlite.workspace = true
 thiserror.workspace = true
