@@ -12,6 +12,7 @@ pub mod remove;
 pub mod state;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod threads;
 mod transport;
 mod waiter;
 pub mod wipe;
@@ -20,4 +21,4 @@ pub use keys::{Access, Keys, Secrets, SystemSecrets};
 pub use log::{Applied, Local, Pulled, SkipReason, Skipped, SyncError, pull, push};
 pub use state::{FileRow, Intent, Origin, State, WipeRecord};
 pub use transport::{Offline, Pushes, Transport};
-pub use waiter::{Waiter, Woken};
+pub use waiter::{Timer, Waiter, Woken};
