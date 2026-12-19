@@ -278,3 +278,17 @@ fn a_sync_db_that_fails_is_not_an_unreachable_relay() {
     };
     assert!(said.contains("refusals"), "{said}");
 }
+
+#[test]
+fn an_empty_log_holds_nothing_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = open(dir.path());
+    let transport = answering(vec![page(&[], false)]);
+
+    let pulled = pull(&state, &transport, &access(), LOG, &keys()).unwrap();
+
+    assert!(!pulled.held);
+    assert_eq!(pulled.cursor, 0);
+    assert!(pulled.applied.is_empty());
+    assert_eq!(state.high_water(LOG).unwrap(), None);
+}

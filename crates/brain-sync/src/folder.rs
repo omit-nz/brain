@@ -47,13 +47,23 @@ pub enum Excluded {
     TooLarge,
 }
 
+/// What a pass over a folder knows that no log holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Here {
+    /// The save folder, relative to the vault, which `excluded` never lets through.
+    pub save: PathBuf,
+    /// This computer's name, for a conflict copy. The caller takes it from the folder's members.
+    pub computer: String,
+}
+
 /// What changed in `folder` since sync last wrote it: new, edited, moved and deleted files.
 pub fn local_changes(
     state: &State,
     vault: &Vault,
     folder: &Path,
+    here: &Here,
 ) -> Result<Vec<Local>, FolderError> {
-    let _ = (state, vault, folder);
+    let _ = (state, vault, folder, here);
     todo!("Task 8")
 }
 
@@ -69,8 +79,9 @@ pub fn apply(
     folder: &Path,
     log: Id,
     pulled: &Pulled,
+    here: &Here,
 ) -> Result<Vec<Conflict>, FolderError> {
-    let _ = (state, vault, folder, log, pulled);
+    let _ = (state, vault, folder, log, pulled, here);
     todo!("Task 8")
 }
 
