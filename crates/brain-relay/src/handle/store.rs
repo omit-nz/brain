@@ -1,7 +1,7 @@
 //! The tables of one log object, and how their values are read and written. Every id is its 32
 //! hex TEXT; keys, hashes and encoded records are BLOBs.
 
-use brain_wire::{Listed, Right, Wire};
+use brain_wire::{Head, Id, Listed, Right, Wire};
 
 use crate::sql::{Result, Row, Sql, StoreError, Value};
 
@@ -59,6 +59,10 @@ pub(crate) fn blob(bytes: &[u8]) -> Value {
     Value::Blob(bytes.to_vec())
 }
 
+pub(crate) fn text(id: Id) -> Value {
+    Value::Text(id.hex())
+}
+
 fn corrupt() -> StoreError {
     StoreError("a row does not read back".into())
 }
@@ -89,25 +93,52 @@ pub(crate) fn first(db: &dyn Sql, sql: &str, args: &[Value]) -> Result<Option<Ro
     Ok(db.exec(sql, args)?.into_iter().next())
 }
 
-/// The access list's version and the log's epoch, once its first commit has made it.
+/// Whether the log holds the blob. A log with no tables holds none.
+pub(crate) fn holds(db: &dyn Sql, hash: &[u8; 32]) -> Result<bool> {
+    let sql = "SELECT 1 FROM blobs WHERE id = ?";
+    Ok(made(db)? && first(db, sql, &[blob(hash)])?.is_some())
+}
+
+/// Where the log is. It is made by its first commit.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct State {
     pub epoch: u32,
     pub version: u64,
+    pub head: Head,
 }
 
 pub(crate) fn state(db: &dyn Sql) -> Result<Option<State>> {
     if !made(db)? {
         return Ok(None);
     }
-    let sql = "SELECT epoch, access_version FROM log";
+    let sql = "SELECT epoch, access_version, head_seq, head_hash FROM log";
     let Some(row) = first(db, sql, &[])? else {
         return Ok(None);
     };
     Ok(Some(State {
         epoch: u32::try_from(as_u64(&row[0])?).map_err(|_| corrupt())?,
         version: as_u64(&row[1])?,
+        head: Head {
+            seq: as_u64(&row[2])?,
+            hash: as_array(&row[3])?,
+        },
     }))
+}
+
+pub(crate) fn set_state(db: &dyn Sql, id: Id, state: &State) -> Result<()> {
+    let args = [
+        text(id),
+        int(state.epoch.into()),
+        int(state.version),
+        int(state.head.seq),
+        blob(&state.head.hash),
+    ];
+    db.exec(
+        "INSERT OR REPLACE INTO log(one, id, epoch, access_version, head_seq, head_hash) \
+         VALUES(1, ?, ?, ?, ?, ?)",
+        &args,
+    )?;
+    Ok(())
 }
 
 fn listed_row(row: &Row) -> Result<Listed> {
@@ -136,4 +167,24 @@ pub(crate) fn listed(db: &dyn Sql, key: &[u8; 32]) -> Result<Option<Listed>> {
         .as_ref()
         .map(listed_row)
         .transpose()
+}
+
+pub(crate) fn replace_access(db: &dyn Sql, now_ms: u64, keys: &[Listed]) -> Result<()> {
+    db.exec("DELETE FROM access", &[])?;
+    for listed in keys {
+        let not_after = listed.not_after.map_or(Value::Null, int);
+        let args = [blob(&listed.key), blob(&listed.right.to_bytes()), not_after];
+        db.exec(
+            "INSERT INTO access(key, rights, not_after) VALUES(?, ?, ?)",
+            &args,
+        )?;
+        if let Right::Removed { until_seq, .. } = listed.right {
+            let args = [blob(&listed.key), int(until_seq), int(now_ms)];
+            db.exec(
+                "INSERT OR IGNORE INTO removed(key, until_seq, at) VALUES(?, ?, ?)",
+                &args,
+            )?;
+        }
+    }
+    Ok(())
 }

@@ -3,10 +3,13 @@
 
 use std::cell::Cell;
 
-use brain_relay::sql::Result;
+use brain_relay::sql::{Result, Row, Value};
 use brain_relay::testing::SqliteSql;
-use brain_relay::{Route, Sql, Then, What, handle};
-use brain_wire::{Id, Listed, Method, Request, Right, SIGNATURE_HEADER, Wire, sign_request};
+use brain_relay::{Route, Sql, StoreError, Then, What, handle};
+use brain_wire::{
+    AccessWrite, Commit, Entry, Head, Id, Listed, Method, Request, Right, SIGNATURE_HEADER, SUITE,
+    Wire, sign_request,
+};
 use ed25519_dalek::SigningKey;
 use rusqlite::Connection;
 
@@ -30,12 +33,43 @@ pub fn listed(n: u8, right: Right) -> Listed {
     }
 }
 
+pub fn write(replaces: u64, epoch: u32, keys: &[Listed]) -> AccessWrite {
+    AccessWrite {
+        replaces,
+        epoch,
+        keys: keys.to_vec(),
+    }
+}
+
+/// An `Sql` that fails on its nth write.
+struct Failing<'a> {
+    inner: SqliteSql<'a>,
+    writes_left: &'a Cell<u32>,
+}
+
+impl Sql for Failing<'_> {
+    fn exec(&self, sql: &str, args: &[Value]) -> Result<Vec<Row>> {
+        let writes = ["INSERT", "UPDATE", "DELETE"];
+        if writes.iter().any(|w| sql.starts_with(w)) {
+            let left = self.writes_left.get();
+            if left == 0 {
+                return Err(StoreError("disk".into()));
+            }
+            self.writes_left.set(left - 1);
+        }
+        self.inner.exec(sql, args)
+    }
+}
+
 pub struct Log {
     pub conn: Connection,
     pub id: Id,
     pub now: u64,
     pub team_admin: bool,
+    /// How many writes succeed before the storage fails.
+    pub writes_left: Cell<u32>,
     nonce: Cell<u64>,
+    pub head: Cell<Head>,
 }
 
 impl Log {
@@ -45,13 +79,19 @@ impl Log {
             id,
             now: NOW,
             team_admin: true,
+            writes_left: Cell::new(u32::MAX),
             nonce: Cell::new(0),
+            head: Cell::new(Head::default()),
         }
     }
 
     pub fn atomically<T>(&self, f: impl FnOnce(&dyn Sql) -> Result<T>) -> Result<T> {
         self.conn.execute_batch("BEGIN").unwrap();
-        let out = f(&SqliteSql(&self.conn));
+        let db = Failing {
+            inner: SqliteSql(&self.conn),
+            writes_left: &self.writes_left,
+        };
+        let out = f(&db);
         let end = if out.is_ok() { "COMMIT" } else { "ROLLBACK" };
         self.conn.execute_batch(end).unwrap();
         out
@@ -111,9 +151,77 @@ impl Log {
             .unwrap()
     }
 
+    /// An entry signed by `author` that follows `head`.
+    pub fn entry(&self, author: u8, epoch: u32, head: Head, payload: &[u8]) -> Entry {
+        let mut entry = Entry {
+            suite: SUITE,
+            org: ORG,
+            log: self.id,
+            seq: head.seq + 1,
+            prev: head.hash,
+            epoch,
+            author: public(author),
+            blobs: Vec::new(),
+            payload: payload.to_vec(),
+            signature: [0; 64],
+        };
+        entry.sign(&key(author));
+        entry
+    }
+
+    /// `count` entries by `author` that follow the head last accepted.
+    pub fn entries(&self, author: u8, epoch: u32, count: usize) -> Vec<Entry> {
+        let mut head = self.head.get();
+        (0..count)
+            .map(|_| {
+                let entry = self.entry(author, epoch, head, b"sealed");
+                head.extend(&entry).unwrap();
+                entry
+            })
+            .collect()
+    }
+
+    /// Posts a commit signed by `n` and, when it is taken, follows the head.
+    pub fn commit(&self, n: u8, entries: Vec<Entry>, access: Option<AccessWrite>) -> u16 {
+        let body = Commit {
+            entries: entries.clone(),
+            access,
+        }
+        .to_bytes();
+        let then = self.call(n, What::PostEntries, Method::Post, "/entries", body);
+        let status = status(&then);
+        if status == 200 {
+            for entry in entries {
+                let mut head = self.head.get();
+                if head.extend(&entry).is_ok() {
+                    self.head.set(head);
+                }
+            }
+        }
+        status
+    }
+
+    /// The first commit: one entry by `admin` and the list it makes.
+    pub fn make(&self, admin: u8, others: &[Listed]) {
+        let mut keys = vec![listed(admin, Right::Admin)];
+        keys.extend_from_slice(others);
+        let entries = self.entries(admin, 1, 1);
+        assert_eq!(self.commit(admin, entries, Some(write(0, 1, &keys))), 200);
+    }
+
     pub fn count(&self, table: &str) -> i64 {
         let sql = format!("SELECT count(*) FROM {table}");
         self.conn.query_row(&sql, [], |r| r.get(0)).unwrap_or(0)
+    }
+
+    /// Every row of every table, to see that nothing changed.
+    pub fn rows(&self) -> i64 {
+        [
+            "log", "entries", "access", "blobs", "nonces", "removed", "outbox",
+        ]
+        .iter()
+        .map(|t| self.count(t))
+        .sum()
     }
 }
 

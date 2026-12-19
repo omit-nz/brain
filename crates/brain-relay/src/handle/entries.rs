@@ -2,7 +2,7 @@
 
 use brain_wire::Request;
 
-use super::Then;
+use super::{Then, commit};
 use crate::route::Route;
 use crate::sql::{Result, Sql};
 
@@ -15,8 +15,7 @@ pub fn post_entries(
     req: &Request,
     creator_is_team_admin: bool,
 ) -> Result<Then> {
-    let _ = (db, now_ms, route, req, creator_is_team_admin);
-    todo!("Task 5")
+    commit::take(db, now_ms, route, req, creator_is_team_admin)
 }
 
 /// `GET /entries?after={seq}`, a page of entries.
