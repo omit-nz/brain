@@ -20,4 +20,4 @@ pub use keys::{Access, Keys, Secrets, SystemSecrets};
 pub use log::{Applied, Local, Pulled, SkipReason, Skipped, SyncError, pull, push};
 pub use state::{FileRow, Intent, Origin, State, WipeRecord};
 pub use transport::{Offline, Pushes, Transport};
-pub use waiter::{Waiter, Woken};
+pub use waiter::{Timer, Waiter, Woken};
