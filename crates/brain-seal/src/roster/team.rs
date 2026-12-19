@@ -212,6 +212,13 @@ impl Team {
                 Ok(())
             }
             (Signer::Kit, _) => rule("recovery key"),
+            // Until another owner computer vouches for it, it could be anyone's.
+            (
+                Signer::Owner {
+                    confirmed: false, ..
+                },
+                _,
+            ) => rule("unconfirmed"),
             (Signer::Owner { device, person, .. }, TeamOp::Change(change))
                 if self.owners() >= 2 && self.needs_second(change, device, person) =>
             {
@@ -251,8 +258,7 @@ impl Team {
                 Ok(self.computers.len() + 1)
             }
             TeamOp::Confirm { device } => {
-                if !matches!(signer, Signer::Owner { device: by, confirmed: true, .. } if by != *device)
-                {
+                if !matches!(signer, Signer::Owner { device: by, .. } if by != *device) {
                     return rule("confirm");
                 }
                 let unconfirmed = self
@@ -314,6 +320,9 @@ impl Team {
                     return rule("unknown computer");
                 };
                 let gone = self.computers.remove(at);
+                if self.owners() == 0 {
+                    return rule("last owner");
+                }
                 self.adders.retain(|(added, _)| added != device);
                 self.removed.push(Removed {
                     person: gone.person,
