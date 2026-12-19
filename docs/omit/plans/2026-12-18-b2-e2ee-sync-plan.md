@@ -699,6 +699,10 @@ Ruled while building (19 December):
 - `AddDevice` needs a person, and nothing the joiner sends decides whose computer it is. `Approving::whose(Whose::Existing(person id) | Whose::New(name))` is set from the owner's choice in the approving window, and `approve` without it is `Refused`. `resume` asks again for nothing, the `AddDevice` being committed by then.
 - A `Pending` is only ever a team log request, a partner's join needing no second yes, so it names no log and its doc says so.
 - `Pending::to_bytes` and `Pending::from_bytes` carry a version byte, and `from_bytes` refuses a version it does not know.
+- A `Pending` also holds its proposal, `[u8; 32]`, so one that expired can be withdrawn.
+- A computer's folders are granted only after its `Confirm`, and the owner pass of Task 11 grants confirmed computers only, so a failed `done` leaves a removed computer in no folder.
+- Until Task 17, `join` refuses an invite that names a single folder.
+- An approver that dies or goes offline between `AddDevice` and `done` leaves an unconfirmed computer. The Task 11 daemon removes one that this computer added and that it has seen unconfirmed for more than 24 hours, the longest a request is held, keeping when it first saw it in `sync.db` (test: `an_abandoned_join_is_removed_after_a_day`).
 
 Ports the branch's `join.rs` message store (five open requests, expiry; the 4 KiB message cap becomes 16384 bytes) and `approval.rs` with `codes.rs` (commit, challenge, reveal, two typed codes, the recovery code, name checks).
 
