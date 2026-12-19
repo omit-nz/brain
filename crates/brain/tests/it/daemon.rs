@@ -114,14 +114,19 @@ impl Daemon {
             .count()
     }
 
-    /// The passes once start-up is over. A file made just before the watch may be reported after
-    /// the first pass, which makes one more and no others.
+    /// The passes once start-up is over. What was made just before the watch may be reported
+    /// after the first pass, and by macOS more than once, so each such report makes another:
+    /// what a test can ask is that they stop.
     fn settled(&self) -> usize {
         self.wait_for_passes(1);
-        std::thread::sleep(Duration::from_secs(3));
-        let passes = self.passes();
-        assert!(passes <= 2, "{}", self.stderr());
-        passes
+        for _ in 0..10 {
+            let before = self.passes();
+            std::thread::sleep(Duration::from_secs(3));
+            if self.passes() == before {
+                return before;
+            }
+        }
+        panic!("the passes never stopped within 30 s: {}", self.stderr());
     }
 
     /// Waits for a line, then lets routine passes go by. A pass that finds nothing says nothing,
