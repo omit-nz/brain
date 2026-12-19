@@ -374,14 +374,19 @@ fn said(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use brain_platform::fs::{Privacy as Mode, write_atomic};
+
     use super::*;
 
-    /// A memory folder with an index, and the words of a memory to add to it.
+    fn put(root: &Path, name: &str, text: &str) {
+        write_atomic(root, Path::new(name), text.as_bytes(), Mode::Normal).unwrap();
+    }
+
+    /// A memory folder with an index.
     fn folder() -> (tempfile::TempDir, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("memory");
-        fs::create_dir(&dir).unwrap();
-        fs::write(dir.join("MEMORY.md"), "- [a](a.md): a\n").unwrap();
+        put(root.path(), "memory/MEMORY.md", "- [a](a.md): a\n");
         (root, dir)
     }
 
@@ -389,7 +394,7 @@ mod tests {
     fn an_index_changed_since_it_was_read_is_left_alone_and_the_new_file_goes() {
         let (_root, dir) = folder();
         // A session saved the index after brain read it.
-        fs::write(dir.join("MEMORY.md"), "- [b](b.md): b\n").unwrap();
+        put(_root.path(), "memory/MEMORY.md", "- [b](b.md): b\n");
         let e = write_pair(
             &dir,
             "new.md",
@@ -411,8 +416,8 @@ mod tests {
     #[test]
     fn a_file_from_a_cut_short_add_stays_when_the_index_changed_again() {
         let (_root, dir) = folder();
-        fs::write(dir.join("new.md"), "words\n").unwrap();
-        fs::write(dir.join("MEMORY.md"), "- [b](b.md): b\n").unwrap();
+        put(_root.path(), "memory/new.md", "words\n");
+        put(_root.path(), "memory/MEMORY.md", "- [b](b.md): b\n");
         write_pair(
             &dir,
             "new.md",
