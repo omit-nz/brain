@@ -5,13 +5,6 @@ use brain_wire::{Cut, Head, Id, Listed, Prove, Report, Right, Wire};
 
 use crate::support::{FOLDER, Log, NOW, ORG, key, listed, public, write};
 
-fn removed(until_seq: u64) -> Right {
-    Right::Removed {
-        until_seq,
-        hash: [0; 32],
-    }
-}
-
 /// The team object and one folder log. Key 1 owns both, 2 is a member of both and 3 is the kit.
 struct Team {
     team: Log,
@@ -57,7 +50,7 @@ impl Team {
 
     /// Removes key 2 from the team, at the entry that says so.
     fn remove(&self) {
-        self.team_write(1, &[listed(2, removed(2))]);
+        self.team_write(1, &[listed(2, self.team.removed(2))]);
     }
 
     fn sees(&self, n: u8) -> Vec<(Id, u64)> {
@@ -132,7 +125,7 @@ fn an_expired_key_is_pushed_nothing() {
 #[test]
 fn a_key_removed_from_a_folder_is_told_its_head_up_to_its_last_entry() {
     let all = Team::new();
-    let keys = [listed(1, Right::Admin), listed(2, removed(1))];
+    let keys = [listed(1, Right::Admin), listed(2, all.folder.removed(1))];
     let entries = all.folder.entries(1, 1, 1);
     assert_eq!(all.folder.commit(1, entries, Some(write(1, 1, &keys))), 200);
     all.deliver();
@@ -256,7 +249,7 @@ fn a_late_cut_does_not_undo_a_restore() {
 #[test]
 fn a_recover_key_is_never_cut() {
     let all = Team::new();
-    let keys = [listed(1, Right::Admin), listed(3, removed(2))];
+    let keys = [listed(1, Right::Admin), listed(3, all.team.removed(2))];
     let entries = all.team.entries(1, 1, 1);
     assert_eq!(all.team.commit(1, entries, Some(write(1, 1, &keys))), 200);
     assert!(owed(&all.team).is_empty());
@@ -284,7 +277,7 @@ fn a_removed_owner_makes_no_log() {
             .unwrap()
     };
     assert!(is_admin(2));
-    all.team_write(2, &[listed(2, removed(3))]);
+    all.team_write(2, &[listed(2, all.team.removed(3))]);
     assert!(!is_admin(2));
 }
 

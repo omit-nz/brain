@@ -208,15 +208,6 @@ pub(crate) fn note_removed(
     Ok(())
 }
 
-/// The hash of the entry at `seq`; zeros for none.
-pub(crate) fn hash_at(db: &dyn Sql, seq: u64) -> Result<[u8; 32]> {
-    let sql = "SELECT bytes FROM entries WHERE seq = ?";
-    Ok(match first(db, sql, &[int(seq)])? {
-        Some(row) => Sha256::digest(as_bytes(&row[0])?).into(),
-        None => [0; 32],
-    })
-}
-
 pub(crate) fn as_id(value: &Value) -> Result<Id> {
     match value {
         Value::Text(text) => Id::parse(text).map_err(|_| corrupt()),
