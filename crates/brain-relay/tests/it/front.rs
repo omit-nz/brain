@@ -1,0 +1,170 @@
+//! What the Worker checks before it makes an object, and the arithmetic of its shell.
+
+use brain_relay::edge::{body_cap, changed, check, got, hash_of_key, limit_key, retry_after_ms};
+use brain_relay::{Blob, What};
+use brain_wire::{Head, Id, Method, Refused, Request, TICKET_HEADER, Ticket};
+
+use crate::support::{FOLDER, NOW, ORG, key};
+
+fn request(method: Method, org: Id, log: Id, tail: &str, ticket: Option<String>) -> Request {
+    Request {
+        method,
+        path: format!("/v1/o/{}/l/{}{tail}", org.hex(), log.hex()),
+        headers: ticket
+            .into_iter()
+            .map(|ticket| (TICKET_HEADER.to_uppercase(), ticket))
+            .collect(),
+        body: Vec::new(),
+    }
+}
+
+fn ticket(org: Id, not_after_ms: u64, signer: u8) -> Option<String> {
+    Some(Ticket { org, not_after_ms }.sign(&key(signer)))
+}
+
+fn checked(request: &Request) -> Result<What, Refused> {
+    check(request, &key(7).verifying_key(), NOW).map(|route| route.what)
+}
+
+#[test]
+fn a_request_with_a_ticket_for_its_organisation_is_admitted() {
+    let req = request(
+        Method::Post,
+        ORG,
+        FOLDER,
+        "/entries",
+        ticket(ORG, NOW + 1, 7),
+    );
+    assert_eq!(checked(&req), Ok(What::PostEntries));
+}
+
+#[test]
+fn a_missing_forged_doubled_or_foreign_ticket_is_refused() {
+    let at = |ticket| request(Method::Post, ORG, FOLDER, "/entries", ticket);
+    let mut twice = at(ticket(ORG, NOW + 1, 7));
+    twice.headers.push(twice.headers[0].clone());
+    for req in [
+        at(None),
+        at(ticket(ORG, NOW + 1, 8)),
+        at(ticket(FOLDER, NOW + 1, 7)),
+        at(Some("x.y".into())),
+        twice,
+    ] {
+        assert_eq!(checked(&req), Err(Refused::BadTicket));
+    }
+}
+
+#[test]
+fn an_ended_ticket_still_reads_the_team_log_opens_the_socket_and_posts_a_receipt() {
+    let ended = |method, log, tail| checked(&request(method, ORG, log, tail, ticket(ORG, NOW, 7)));
+    assert_eq!(
+        ended(Method::Get, ORG, "/entries?after=0"),
+        Ok(What::GetEntries)
+    );
+    assert_eq!(ended(Method::Get, ORG, "/socket"), Ok(What::Socket));
+    assert_eq!(
+        ended(Method::Post, FOLDER, "/removed"),
+        Ok(What::PostRemoved)
+    );
+    for (method, log, tail) in [
+        (Method::Post, ORG, "/entries"),
+        (Method::Get, FOLDER, "/entries?after=0"),
+        (Method::Get, ORG, "/access"),
+        (Method::Post, ORG, "/b/get"),
+        (Method::Get, ORG, "/removed"),
+    ] {
+        assert_eq!(
+            ended(method, log, tail),
+            Err(Refused::TicketExpired),
+            "{tail}"
+        );
+    }
+}
+
+#[test]
+fn what_one_object_tells_another_is_no_route_from_outside() {
+    for path in [
+        format!("/_/report/{}", ORG.hex()),
+        format!("/_/cut/{}", ORG.hex()),
+        format!("/_/admin/{}", ORG.hex()),
+    ] {
+        let mut req = request(Method::Post, ORG, ORG, "", ticket(ORG, NOW + 1, 7));
+        req.path = path;
+        assert_eq!(checked(&req), Err(Refused::NotFound));
+    }
+}
+
+#[test]
+fn a_body_is_read_no_further_than_the_most_a_route_takes() {
+    assert_eq!(body_cap(What::PostEntries), 2_097_152);
+    assert_eq!(body_cap(What::PostBlobs), 2_097_152 + 4 + 4 * 500);
+    assert_eq!(body_cap(What::GetBlobs), 4 + 32 * 500);
+    assert_eq!(body_cap(What::PostJoin), 16_384 + 64);
+}
+
+#[test]
+fn blobs_past_the_byte_limit_are_named_as_omitted() {
+    let blobs: Vec<Vec<u8>> = vec![vec![1; 1_500_000], vec![2; 700_000], vec![3; 500_000]];
+    let hashes: Vec<[u8; 32]> = blobs
+        .iter()
+        .map(|b| Blob::new(ORG, b.clone()).sha256())
+        .collect();
+    let found = vec![
+        Some(blobs[0].clone()),
+        Some(blobs[1].clone()),
+        Some(blobs[2].clone()),
+    ];
+    let mut asked = hashes.clone();
+    asked.extend([[9; 32], hashes[0]]);
+    let held = [hashes[0], hashes[1], hashes[2]];
+    let out = got(&asked, &held, found);
+    assert_eq!(out.blobs, [blobs[0].clone(), blobs[2].clone()]);
+    assert_eq!(out.omitted, [hashes[1], [9; 32]]);
+}
+
+#[test]
+fn a_socket_is_pushed_only_the_heads_that_moved() {
+    let head = |seq| Head {
+        seq,
+        hash: [seq as u8; 32],
+    };
+    let before = [(ORG, head(1)), (FOLDER, head(4))];
+    let after = [(ORG, head(2)), (FOLDER, head(4)), (Id([9; 16]), head(1))];
+    assert_eq!(
+        changed(&before, &after),
+        [(ORG, head(2)), (Id([9; 16]), head(1))]
+    );
+    assert!(changed(&before, &[]).is_empty());
+}
+
+#[test]
+fn a_failed_delivery_is_retried_after_a_second_and_at_most_a_minute_apart() {
+    assert_eq!(retry_after_ms(1), 1_000);
+    assert_eq!(retry_after_ms(2), 2_000);
+    assert_eq!(retry_after_ms(7), 60_000);
+    assert_eq!(retry_after_ms(u32::MAX), 60_000);
+}
+
+#[test]
+fn a_blob_key_gives_back_its_hash() {
+    let blob = Blob::new(ORG, b"sealed".to_vec());
+    assert_eq!(hash_of_key(&blob.key()), Some(blob.sha256()));
+    assert_eq!(hash_of_key("o/x/b/short"), None);
+    assert_eq!(hash_of_key(&format!("o/x/b/{}", "g".repeat(64))), None);
+}
+
+#[test]
+fn one_network_shares_a_rate_limit_key() {
+    assert_eq!(limit_key("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::/64");
+    assert_eq!(limit_key("::ffff:192.0.2.1"), "192.0.2.1");
+    assert_eq!(limit_key("192.0.2.1"), "192.0.2.1");
+}
+
+#[test]
+fn an_object_names_its_organisation_and_log_once_made() {
+    let log = crate::support::Log::new(FOLDER);
+    let held = || log.atomically(|db| brain_relay::owner(db)).unwrap();
+    assert_eq!(held(), None);
+    log.make(1, &[]);
+    assert_eq!(held(), Some((ORG, FOLDER)));
+}
