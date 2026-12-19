@@ -1,0 +1,4 @@
+//! The rules of who may write a log, driven through the signed entries a reader sees.
+
+mod start;
+mod support;
