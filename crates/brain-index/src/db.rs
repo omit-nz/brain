@@ -87,8 +87,40 @@ pub fn open(
     };
     create_dir_private(dir)?;
     ensure_private_file(dir, Path::new(name))?;
-    let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let conn = open_writable(path, OpenFlags::default(), BUSY)
+        .with_context(|| format!("opening {}", path.display()))?;
     settle(conn, path, migrations, durability)
+}
+
+const BUSY: Duration = Duration::from_millis(BUSY_MS);
+
+/// What `open` gives, asked again until it is writable or `wait` has passed: SQLite on Windows
+/// answers a write open that fails, as while another opener renames the file into place, by
+/// opening read only and saying nothing. `None` from `open` is such an answer, already let go.
+fn writable<T>(
+    wait: Duration,
+    mut open: impl FnMut() -> rusqlite::Result<Option<T>>,
+) -> rusqlite::Result<T> {
+    const STEP: Duration = Duration::from_millis(10);
+    for _ in 0..wait.as_millis() / STEP.as_millis() {
+        if let Some(opened) = open()? {
+            return Ok(opened);
+        }
+        std::thread::sleep(STEP);
+    }
+    open()?.ok_or_else(|| {
+        rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY),
+            Some("this database cannot be opened for writing".to_owned()),
+        )
+    })
+}
+
+fn open_writable(path: &Path, flags: OpenFlags, wait: Duration) -> rusqlite::Result<Connection> {
+    writable(wait, || {
+        let conn = Connection::open_with_flags(path, flags)?;
+        Ok((!conn.is_readonly("main")?).then_some(conn))
+    })
 }
 
 /// What `open` does with a database it has open: pragmas, then the schema brought up to date.
@@ -150,7 +182,7 @@ fn open_never_making(path: &Path) -> anyhow::Result<Option<Connection>> {
     }
     wait_at_gate(GATE);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    match Connection::open_with_flags(path, flags) {
+    match open_writable(path, flags, BUSY) {
         Ok(conn) => Ok(Some(conn)),
         Err(e) if gone(&e, path) => Ok(None),
         Err(e) => Err(e).with_context(|| format!("opening {}", path.display())),
@@ -198,7 +230,7 @@ pub fn open_current(
     current_there(path)?;
     wait_at_gate(GATE);
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = match Connection::open_with_flags(path, flags) {
+    let conn = match open_writable(path, flags, busy) {
         Ok(conn) => conn,
         Err(e) if gone(&e, path) => return Err(crate::store::Updating.into()),
         Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
@@ -239,8 +271,16 @@ pub fn attach(
 ) -> anyhow::Result<()> {
     current_there(path)?;
     wait_at_gate(GATE);
-    match conn.execute("ATTACH DATABASE ?1 AS ?2", [uri(path), schema.to_string()]) {
-        Ok(_) => {}
+    let attached = writable(BUSY, || {
+        conn.execute("ATTACH DATABASE ?1 AS ?2", [uri(path), schema.to_string()])?;
+        if !conn.is_readonly(schema)? {
+            return Ok(Some(()));
+        }
+        conn.execute("DETACH DATABASE ?1", [schema])?;
+        Ok(None)
+    });
+    match attached {
+        Ok(()) => {}
         Err(e) if gone(&e, path) => return Err(crate::store::Updating.into()),
         Err(e) => return Err(e).with_context(|| format!("attaching {}", path.display())),
     }
@@ -329,7 +369,7 @@ pub fn open_read_only(path: &Path) -> anyhow::Result<Option<Connection>> {
 /// is waited for as long as rusqlite waits on any open, five seconds.
 pub fn open_copy(path: &Path) -> rusqlite::Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(path, flags)?;
+    let conn = open_writable(path, flags, BUSY)?;
     conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
     Ok(conn)
 }

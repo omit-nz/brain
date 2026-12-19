@@ -17,28 +17,54 @@ fn skipped_rows(f: &Fixture) -> Vec<(String, String)> {
         .collect()
 }
 
-/// SQLite on Windows opens a file it cannot open for writing as read only and says nothing. A
-/// handle that shares only reading stands for the rename another opener is in the middle of.
+/// What `open` gives while a handle that shares only reading holds `db`, as the rename another
+/// opener is in the middle of does, let go half a second in.
+#[cfg(windows)]
+fn while_held<T: Send>(db: &std::path::Path, open: impl FnOnce() -> T + Send) -> T {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(db)
+        .unwrap();
+    std::thread::scope(|s| {
+        let opened = s.spawn(open);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        drop(held);
+        opened.join().unwrap()
+    })
+}
+
+/// SQLite on Windows opens a file it cannot open for writing as read only and says nothing.
 #[cfg(windows)]
 #[test]
 fn a_database_briefly_held_against_writing_is_not_opened_read_only() {
-    use std::os::windows::fs::OpenOptionsExt;
-    const FILE_SHARE_READ: u32 = 1;
+    const WRITE: &str = "UPDATE meta SET value = value WHERE key = 'schema_version'";
     let f = Fixture::new();
     let db = f.db();
     fs::create_dir_all(db.parent().unwrap()).unwrap();
     fs::write(&db, "").unwrap();
-    let held = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .open(&db)
-        .unwrap();
-    std::thread::scope(|s| {
-        let opened = s.spawn(|| db::open(&db, db::INDEX_MIGRATIONS, db::Durability::Normal));
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        drop(held);
-        opened.join().unwrap().unwrap();
+    let (normal, steps) = (db::Durability::Normal, db::INDEX_MIGRATIONS);
+    let made = while_held(&db, || db::open(&db, steps, normal)).unwrap();
+    made.execute(WRITE, []).unwrap();
+    drop(made);
+    let wait = std::time::Duration::from_secs(5);
+    let current = while_held(&db, || db::open_current(&db, steps, normal, wait)).unwrap();
+    current.execute(WRITE, []).unwrap();
+    drop(current);
+    let copy = while_held(&db, || db::open_copy(&db)).unwrap();
+    copy.execute(WRITE, []).unwrap();
+    drop(copy);
+    let other = f.db().with_file_name("other.db");
+    let other = db::open(&other, steps, normal).unwrap();
+    let other = while_held(&db, || {
+        db::attach(&other, &db, "held", steps).unwrap();
+        other
     });
+    other
+        .execute(&WRITE.replace("meta", "held.meta"), [])
+        .unwrap();
 }
 
 #[cfg(unix)]
