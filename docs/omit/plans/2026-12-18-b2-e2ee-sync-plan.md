@@ -468,6 +468,8 @@ Ports the rules of the branch's `Members::apply`, `check` and `check_removal` (a
   - `a_computer_revoked_from_a_folder_can_be_granted_again`; `a_grant_raises_and_lowers_a_right`.
   - `a_demoted_owners_folder_still_opens_on_a_new_computer`; `an_unknown_signer_holds_the_log_until_the_team_is_read`.
 - [ ] **Step 2:** `scripts/test.sh -p brain-seal roster` fails.
+Ruled at the owner check (19 December), as built: an unconfirmed computer writes nothing, so it cannot remove its adder or replace the kit before it is vouched for; the last owner is neither demoted nor left without a computer; a proposal holds at most 32 changes and a computer at most 8 pending proposals; a proposal lapses when its proposer is no longer an owner computer.
+
 - [ ] **Step 3:** Implement as one `match` over `Op` with one authorisation function in front of it: owners may do everything, members nothing, the recovery key may `Approve`, add an owner computer and replace itself, and in a folder log `Grant` and `NewEpoch`.
 - [ ] **Step 4:** Tests pass.
 - [ ] **Step 5:** Commit `feat: signed membership of a log`.
