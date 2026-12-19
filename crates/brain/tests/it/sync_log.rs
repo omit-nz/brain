@@ -26,30 +26,30 @@ use brain_wire::{
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
-const ORG: Id = Id([9; 16]);
-const FOLDER: Id = Id([7; 16]);
-const PERSON: [u8; 16] = [1; 16];
+pub(crate) const ORG: Id = Id([9; 16]);
+pub(crate) const FOLDER: Id = Id([7; 16]);
+pub(crate) const PERSON: [u8; 16] = [1; 16];
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     u64::try_from(SystemClock.now().as_millisecond()).unwrap()
 }
 
 /// The relay: one database a log, the blobs of R2 in a map, and the faults a test asks for.
 #[derive(Default)]
-struct Relay {
-    logs: Mutex<HashMap<Id, Connection>>,
-    blobs: Mutex<MemoryBlobs>,
+pub(crate) struct Relay {
+    pub(crate) logs: Mutex<HashMap<Id, Connection>>,
+    pub(crate) blobs: Mutex<MemoryBlobs>,
     /// How far the relay's clock is ahead of the computers'.
-    ahead_ms: AtomicI64,
+    pub(crate) ahead_ms: AtomicI64,
     /// Answered to the next request instead of the relay.
-    next: AtomicU16,
+    pub(crate) next: AtomicU16,
     /// A POST with a longer body is answered 413; 0 for none.
-    most_bytes: AtomicUsize,
+    pub(crate) most_bytes: AtomicUsize,
     /// The epoch `GET /access` claims in place of the log's; 0 for none.
-    claims_epoch: AtomicU32,
-    sent: Mutex<Vec<(Method, String)>>,
+    pub(crate) claims_epoch: AtomicU32,
+    pub(crate) sent: Mutex<Vec<(Method, String)>>,
     /// Every blob hash asked for.
-    wanted: Mutex<Vec<[u8; 32]>>,
+    pub(crate) wanted: Mutex<Vec<[u8; 32]>>,
 }
 
 fn reply(status: u16, body: Vec<u8>) -> Response {
@@ -137,7 +137,7 @@ fn right(held: Held) -> Right {
     }
 }
 
-fn listed(list: Vec<brain_seal::Listing>) -> Vec<Listed> {
+pub(crate) fn listed(list: Vec<brain_seal::Listing>) -> Vec<Listed> {
     list.into_iter()
         .map(|l| Listed {
             key: l.key,
@@ -148,16 +148,16 @@ fn listed(list: Vec<brain_seal::Listing>) -> Vec<Listed> {
 }
 
 /// One computer: its seed, the client's state and what it presents.
-struct Computer {
-    id: [u8; 16],
-    keys: Keys,
-    access: Access,
-    state: State,
-    _dir: tempfile::TempDir,
+pub(crate) struct Computer {
+    pub(crate) id: [u8; 16],
+    pub(crate) keys: Keys,
+    pub(crate) access: Access,
+    pub(crate) state: State,
+    pub(crate) _dir: tempfile::TempDir,
 }
 
 impl Computer {
-    fn new(n: u8) -> Computer {
+    pub(crate) fn new(n: u8) -> Computer {
         let seed = DeviceSeed::from_bytes(&[n; 32]);
         let dir = tempfile::tempdir().unwrap();
         Computer {
@@ -179,7 +179,7 @@ impl Computer {
         }
     }
 
-    fn device(&self) -> Device {
+    pub(crate) fn device(&self) -> Device {
         Device {
             id: self.id,
             computer: format!("computer {}", self.id[0]),
@@ -202,12 +202,16 @@ impl Computer {
         }
     }
 
-    fn pull_log(&self, relay: &Relay, log: Id) -> Result<Pulled, SyncError> {
+    pub(crate) fn dir(&self) -> &std::path::Path {
+        self._dir.path()
+    }
+
+    pub(crate) fn pull_log(&self, relay: &Relay, log: Id) -> Result<Pulled, SyncError> {
         pull(&self.state, relay, &self.access, log, &self.keys)
     }
 
     /// Pulls the team log then the folder's, and takes both as applied.
-    fn sync(&self, relay: &Relay) -> Result<Pulled, SyncError> {
+    pub(crate) fn sync(&self, relay: &Relay) -> Result<Pulled, SyncError> {
         let team = self.pull_log(relay, ORG)?;
         self.state.written(ORG, &[], Some(team.cursor)).unwrap();
         let folder = self.pull_log(relay, FOLDER)?;
@@ -251,20 +255,20 @@ fn bodies(pulled: &Pulled) -> Vec<String> {
 }
 
 /// A team of one person with two computers, and a folder both are in.
-struct World {
-    relay: Relay,
-    first: Computer,
-    second: Computer,
+pub(crate) struct World {
+    pub(crate) relay: Relay,
+    pub(crate) first: Computer,
+    pub(crate) second: Computer,
     /// The recovery kit, which signs but never calls the relay.
-    kit: Computer,
+    pub(crate) kit: Computer,
     /// The team's epoch 1 key.
-    team_key: EpochKey,
+    pub(crate) team_key: EpochKey,
     /// The folder's epoch 1 key, for a test that writes what no client would.
-    key: EpochKey,
+    pub(crate) key: EpochKey,
 }
 
 impl World {
-    fn new() -> World {
+    pub(crate) fn new() -> World {
         let relay = Relay::default();
         let mut first = Computer::new(1);
         let mut second = Computer::new(2);
@@ -436,7 +440,7 @@ impl World {
     }
 
     /// The next entry of `log`: `op` signed by `signer`, committed under `author`'s access key.
-    fn control(
+    pub(crate) fn control(
         &self,
         before: &Entry,
         op: Op,
@@ -568,7 +572,7 @@ fn entry(
 }
 
 /// The operation and clear part of an entry `entry` made.
-fn opened(key: &EpochKey, entry: &Entry) -> (SignedOp, Clear) {
+pub(crate) fn opened(key: &EpochKey, entry: &Entry) -> (SignedOp, Clear) {
     let payload = Payload::from_bytes(&entry.payload).unwrap();
     let plain = brain_seal::open_payload(key, &entry.header_bytes(), &payload.sealed).unwrap();
     let Sealed::Op(op) = Sealed::from_bytes(&plain).unwrap() else {
@@ -577,7 +581,7 @@ fn opened(key: &EpochKey, entry: &Entry) -> (SignedOp, Clear) {
     (op, payload.clear)
 }
 
-fn send(
+pub(crate) fn send(
     relay: &Relay,
     by: &Computer,
     log: Id,
@@ -601,7 +605,7 @@ fn send(
     relay.send(request).unwrap()
 }
 
-fn get<T: Wire>(relay: &Relay, by: &Computer, log: Id, what: &str) -> T {
+pub(crate) fn get<T: Wire>(relay: &Relay, by: &Computer, log: Id, what: &str) -> T {
     let reply = send(relay, by, log, what, Method::Get, Vec::new());
     assert_eq!(reply.status, 200, "{what}");
     T::from_bytes(&reply.body).unwrap()
@@ -614,7 +618,7 @@ fn post<T: Wire>(relay: &Relay, by: &Computer, log: Id, what: &str, body: &impl 
 }
 
 /// Commits entries of one log, with the access list as `(replaces, epoch, keys)` when given.
-fn commit(
+pub(crate) fn commit(
     relay: &Relay,
     by: &Computer,
     entries: Vec<Entry>,
