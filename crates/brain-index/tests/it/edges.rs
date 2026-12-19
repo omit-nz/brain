@@ -17,6 +17,30 @@ fn skipped_rows(f: &Fixture) -> Vec<(String, String)> {
         .collect()
 }
 
+/// SQLite on Windows opens a file it cannot open for writing as read only and says nothing. A
+/// handle that shares only reading stands for the rename another opener is in the middle of.
+#[cfg(windows)]
+#[test]
+fn a_database_briefly_held_against_writing_is_not_opened_read_only() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let f = Fixture::new();
+    let db = f.db();
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    fs::write(&db, "").unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&db)
+        .unwrap();
+    std::thread::scope(|s| {
+        let opened = s.spawn(|| db::open(&db, db::INDEX_MIGRATIONS, db::Durability::Normal));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        drop(held);
+        opened.join().unwrap().unwrap();
+    });
+}
+
 #[cfg(unix)]
 #[test]
 fn a_note_with_no_id_is_indexed_whether_or_not_it_could_be_written() {
