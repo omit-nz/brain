@@ -59,7 +59,7 @@ Differences from the 17 December design, each for the maintainer to accept or re
 
 ## Two authorities
 
-Threat: one stolen owner computer, signed in, with all its keys, running altered software, without the recovery kit. Where this section and a task differ, this section holds.
+Threat: one stolen owner computer, signed in, with all its keys, running altered software, without the recovery kit. Where this section and a task differ, this section holds. **Not ready to build:** two cold reads found holes, the second's fixes are folded below and unread. Task 2c waits for a third read that finds none.
 
 **What needs two.** Adding an owner; adding an owner's computer; removing or demoting an owner; removing any confirmed owner computer, your own included, in a team of one owner too; changing the recovery key; cancelling a recovery. Two authorities are two owners, or one owner and the kit; all of one owner's computers count as one. Removing a member's computer still takes one. An unconfirmed computer holds no Admin row, so its adder still removes it alone.
 
@@ -69,15 +69,15 @@ Threat: one stolen owner computer, signed in, with all its keys, running altered
 
 **The relay stays blind.** It checks no identity signature and reads no entry. It checks two access signatures in one place, the team object.
 
-**Order of an owner change.** The new set goes first, as its own request with no entries, taken whatever access version and epoch the log is at, changing only Admin and `Recover` rows. A key it drops becomes `Removed { until_seq: head + 1 }`, so it writes nothing more and can still read the one commit that removes it. Then `Approve` and `NewEpoch` are committed. A thief that is cut cannot move the head or withdraw the proposal. A commit that fails is retried by any owner from the set, which already stands.
+**Order of an owner change.** The new set goes first, as its own request with no entries, taken whatever access version and epoch the log is at, changing only Admin and `Recover` rows. The set names the keys it removes apart from those that only stop being Admin, so a demotion removes and wipes nothing, and the owner pass writes a demoted computer's `Write` grants before that `Approve`. A removed key writes nothing more at once, and its `until_seq` is fixed when the commit that removes it lands, so it can read that commit. A set that removes no key travels in the same request as its `Approve`. Then `Approve` and `NewEpoch` are committed. A thief that is cut cannot move the head. Only a proposer may `Withdraw`, and a proposal whose set number is stale lapses. Every set has a team log entry carrying its number and hash: the `Approve`, the `Confirm`, and an operation of its own for a veto or a release, so relay and roster count alike. A commit that fails is retried by any owner from the set, which already stands.
 
-**Folder rosters have no owner operations.** A reader that holds the team log takes a folder's owner computers and kit from the team state: a folder `Grant` cannot make an `Admin` or `Recover` member and a folder `Revoke` cannot touch one (refused). A removed owner computer stops counting in every folder when the team log removes it, and the owner pass rekeys each folder. A partner holds no team log and judges a folder by its own entries, as before; that limit is published.
+**Folder rosters have no owner operations.** Each folder control entry names, in its signed clear part, the owner set number it was written under. A reader judges the entry against that set and holds it until its team log reaches the number, and a folder object refuses a commit naming a number below its own. A reader that holds the team log takes a folder's owner computers and kit from that set: a folder `Grant` cannot make an `Admin` or `Recover` member and a folder `Revoke` cannot touch one (refused). A removed owner computer stops counting in every folder when the team log removes it, and the owner pass rekeys each folder. The owner pass writes each endorsed set into every folder log as an entry with two identity co-signatures, and a partner, which holds no team log, checks the chain of sets from the one its invite pins.
 
-**Roster rules on the team log.** Every change in the first list goes inside `Propose` and takes an `Approve` from another owner or the kit, whatever the number of owners. `Team::apply` refuses a `Propose` whose co-signed set is not the one its operations make from the current state, and the approver computes that set itself before signing. brain-seal carries `OwnerSet` with its own encoder pinned to the brain-wire vector, since neither crate may depend on the other. When a new owner computer is confirmed, the approver signs the set at approval, the adder keeps it beside its pending join, and sends it with `Confirm`; it is never stored in the log.
+**Roster rules on the team log.** Every change in the first list goes inside `Propose` and takes an `Approve` from another owner or the kit, whatever the number of owners. `Team::apply` refuses a `Propose` whose co-signed set is not the one its operations make from the current state, and the approver computes that set itself before signing. brain-seal carries `OwnerSet` with its own encoder pinned to the brain-wire vector, since neither crate may depend on the other. When a new owner computer is confirmed, the approver signs the set at approval, the adder keeps it beside its pending join, and sends it with `Confirm`. With two owners the second owner's signature reaches the adder wrapped to its wrap key, in the `Approve`'s clear part; a set gone stale asks again.
 
-**Voiding.** A stolen computer can write a `NewEpoch` wrapped well for one owner and badly for the rest. The cure is an operation of its own, `Void { device, from_seq, commitment, approvals: two identity signatures }`, the first entry of its commit, under a new epoch, with a back link from the last epoch before `from_seq`. It needs no earlier `Propose`. It is judged against the replay that already skips that device's control entries from `from_seq`, so both sides of a fork accept it. In that replay an entry by another computer under a voided epoch counts if the reader can open it. The voiding computer writes again any team operation that no longer stands, each computer sends again what it wrote in the window, and a file applied from a voided epoch is treated as a conflict, never overwritten. Several voids apply in log order.
+**Voiding.** A stolen computer can write a `NewEpoch` wrapped well for one owner and badly for the rest. The cure is an operation of its own, `Void { device, from_seq, commitment, approvals: two identity signatures }`, the first entry of its commit, under a new epoch, with a back link from the last epoch before `from_seq`. It needs no earlier `Propose`. Its approvals sign the organisation, log, device, `from_seq`, new epoch and commitment; on a folder log an Admin of the owner set writes it. It is judged against the replay that already skips that device's control entries from `from_seq`, so both sides of a fork accept it. In that replay no entry under a voided epoch counts for any reader, whether or not it can open it. The voiding computer writes again any team operation that no longer stands, each computer sends again what it wrote in the window, and a file applied from a voided epoch is treated as a conflict, never overwritten. Several voids apply in log order.
 
-**Recovery.** An owner's computer with the current kit outranks the kit alone, which outranks a computer alone. So a veto is an endorsed set, never one computer's word, and every veto names a new recovery key, or a copied kit would start again at once.
+**Recovery.** An owner's computer with the current kit outranks the kit alone, which outranks a computer alone. So a veto is an endorsed set, never one computer's word, and every veto names a new recovery key, or a copied kit would start again at once. After a release the team object takes one set signed by the recovery key alone, which must name a new recovery key; release turns no row into Admin by itself.
 
 **Bound into signatures.** `IdentityKey::sign` and `verify_identity` put the signer's `IdentityPublic::hash()` in front of the message, with new vectors. `NewEpoch` carries `commitment: [u8; 32]` to its key; the payload's own commitment already refuses a wrap to another key, so this adds a check and no new detection.
 
@@ -428,6 +428,8 @@ The rules land in Task 3 (roster: `one_owner_replaces_no_kit_alone`, `an_owner_r
 
 ### Task 3: Members of a log
 
+**Calls 15 changes this task** (section Two authorities, not ready to build): owner changes need two authorities; folder `Grant`/`Revoke` cannot touch Admin or Recover; folder entries name an owner set number; `Void`; only the proposer withdraws; the kit no longer adds an owner computer alone.
+
 **Files:**
 - Create: `crates/brain-seal/src/roster/{team,folder,keys}.rs`, `crates/brain-seal/fuzz/` targets for `Team::apply` and `Folder::apply`
 - Create: `crates/brain-seal/tests/it/roster.rs`
@@ -479,6 +481,8 @@ Ports the rules of the branch's `Members::apply`, `check` and `check_removal` (a
 - [ ] **Step 5:** Commit `docs: team sync design, and a guard that the relay cannot decrypt`.
 
 ### Task 5: The relay core
+
+**Calls 15 changes this task** (section Two authorities, not ready to build): the team object holds the owner set and pushes it to folder objects; client writes never add, change or drop Admin or Recover rows.
 
 **Files:**
 - Create: `crates/brain-relay/src/sql.rs`, `crates/brain-relay/src/handle/{mod,entries,access,cut}.rs`, `crates/brain-relay/src/testing.rs` (a rusqlite `Sql` over a connection the caller passes in, and an in memory blob map, behind the `testing` feature, used by `brain`'s tests)
@@ -671,6 +675,8 @@ Two parts. The terminal prompt, for Windows and Linux, comes first and is part o
 
 ### Task 10: Joining
 
+**Calls 15 changes this task** (section Two authorities, not ready to build): confirming an owner computer carries a signed owner set.
+
 **Files:**
 - Modify: `crates/brain-relay/src/handle/mod.rs`
 - Create: `crates/brain-sync/src/join.rs`, `crates/brain-seal/src/join.rs`, `crates/brain-seal/src/codes.rs` (the cryptography of joining), `crates/brain-relay/src/join.rs`
@@ -715,6 +721,8 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
 - [ ] **Step 5:** Commit `feat: a second computer joins a team by two codes`.
 
 ### Task 11: Create a team, share a folder, keep it synced
+
+**Calls 15 changes this task** (section Two authorities, not ready to build): the owner pass writes owner sets into folder logs and grants no Admin; `leave` on an owner computer takes two authorities.
 
 **Files:**
 - Create: `crates/brain/src/sync.rs`, `crates/brain/src/sync_http.rs`
@@ -804,6 +812,8 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
 
 ### Task 14: Removal, rotation and wipe
 
+**Calls 15 changes this task** (section Two authorities, not ready to build): a demotion removes no key and wipes nothing; removal of an owner computer goes through the owner set.
+
 **Files:**
 - Create: `crates/brain-sync/src/remove.rs`, `crates/brain-sync/src/wipe.rs`, `crates/brain-relay/src/handle/removed.rs`
 - Modify: `crates/brain-platform/src/fs.rs`, `ARCHITECTURE.md`, `crates/brain-seal/src/roster/{team,folder}.rs`, `crates/brain-sync/src/state.rs`
@@ -880,6 +890,8 @@ Two cases merge: both sides only added at the end, and both changed different li
 
 ### Task 16: Second owner and recovery
 
+**Calls 15 changes this task** (section Two authorities, not ready to build): a veto and a release are owner sets; release turns no row into Admin.
+
 **Files:**
 - Create: `crates/brain-sync/src/recovery.rs`, `crates/brain-relay/src/recovery.rs`
 - Modify: `crates/brain/src/sync.rs`, `crates/brain-relay/src/handle/access.rs`, `crates/brain-relay/src/lib.rs`, `crates/brain-seal/src/roster/team.rs`, `crates/brain/src/cli.rs`, `docs/commands.md`, `docs/team-sync-design.md`
@@ -895,6 +907,8 @@ Two cases merge: both sides only added at the end, and both changed different li
 - [ ] **Step 5:** Commit `feat: recover a team without a back door`.
 
 ### Task 17: Partner access that ends
+
+**Calls 15 changes this task** (section Two authorities, not ready to build): a partner follows the chain of owner sets in its folder log.
 
 A partner is a computer granted in one folder log with an end date, and absent from the team log, so it learns of no member, computer or other folder beyond the folder's own members. Expiry is a field on a grant, not a second membership system.
 
