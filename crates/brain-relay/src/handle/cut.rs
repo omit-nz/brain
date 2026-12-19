@@ -48,12 +48,12 @@ pub fn cut(db: &dyn Sql, now_ms: u64, cut: &Cut) -> Result<()> {
 }
 
 /// The last entry the list lets `key` read now, which a cut can lower and never raise: a key the
-/// list does not hold, or one that has ended, reaches nothing.
+/// list does not hold, one that has ended or a recovery key reaches nothing.
 fn reach(db: &dyn Sql, now_ms: u64, key: &[u8; 32]) -> Result<u64> {
     let head = store::state(db)?.map_or(0, |state| state.head.seq);
     let listed = store::listed(db, key)?.filter(|listed| live(listed, now_ms));
     Ok(match listed.map(|listed| listed.right) {
-        None => 0,
+        None | Some(Right::Recover) => 0,
         Some(Right::Removed { until_seq, .. }) => until_seq.min(head),
         Some(_) => head,
     })
@@ -152,7 +152,8 @@ fn team_changed(db: &dyn Sql, now_ms: u64, team: Id, before: &[Listed]) -> Resul
                 false
             }
             Right::Removed { .. } => continue,
-            _ if cut_now => true,
+            // An ended key is not listed again, so it stays cut everywhere.
+            _ if cut_now && live(&listed, now_ms) => true,
             _ => continue,
         };
         let order = Cut {
@@ -198,12 +199,16 @@ fn report(db: &dyn Sql, log: Id) -> Result<Report> {
 
 fn owe(db: &dyn Sql, dest: Id, body: &impl Wire) -> Result<()> {
     let args = [store::text(dest), Value::Blob(body.to_bytes())];
+    // Owed once, however often it is found to be owed.
+    db.exec("DELETE FROM outbox WHERE dest = ? AND body = ?", &args)?;
     db.exec("INSERT INTO outbox(dest, body) VALUES(?, ?)", &args)?;
     Ok(())
 }
 
 /// The team object taking a log's report: a late older report never lowers a head or restores a
-/// reader, and a log that lists a key already cut is owed its `Cut`.
+/// reader, and a log that lists a key already cut is owed its `Cut`. A report carries no count of
+/// cuts, so two at one version and head are taken in the order they arrive: a log sends one at a
+/// time and keeps only its newest unsent.
 pub fn take_report(db: &dyn Sql, report: &Report) -> Result<()> {
     store::ensure(db)?;
     let log = store::text(report.log);
