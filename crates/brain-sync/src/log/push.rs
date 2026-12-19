@@ -2,18 +2,18 @@
 //! record what each accepted commit made.
 
 use brain_seal::{
-    Act, Canonical, Change, Changes, Clear, EpochKey, FileCtx, FolderOp, IdentityKey, MOST_CHANGES,
-    Op, Payload, Sealed, SignedChanges, SignedOp, TeamOp, seal_file, seal_payload,
+    Act, Canonical, Change, Changes, Clear, EpochKey, FileCtx, FolderOp, Held, IdentityKey,
+    MOST_CHANGES, Op, Payload, Sealed, SignedChanges, SignedOp, TeamOp, seal_file, seal_payload,
 };
 use brain_wire::{
-    AccessState, Blobs, Commit, Entry, Head, Id, MOST_BLOB_BYTES, MOST_BLOBS, MOST_ENTRY_BYTES,
-    SUITE, Stored, Wire,
+    AccessState, AccessWrite, Blobs, Commit, Entry, Head, Id, Listed, MOST_BLOB_BYTES, MOST_BLOBS,
+    MOST_ENTRY_BYTES, Right, SUITE, Stored, Wire,
 };
 use sha2::{Digest, Sha256};
 
 use super::relay::{Relay, now_ms};
 use super::replay::{Replay, Roster, Step, position};
-use super::{Local, Pushed, SyncError, read, store};
+use super::{Local, Make, Pushed, SyncError, read, store};
 use crate::keys::Keys;
 use crate::state::{Intent, Origin, State};
 
@@ -44,12 +44,17 @@ struct Writer<'a> {
     head: Head,
 }
 
-pub(super) fn push(
+/// What a push or a control commit does with a log read and found writable.
+type Run<'a, T> = dyn FnMut(&mut Writer<'_>, &mut Replay<'_>) -> Result<T, SyncError> + 'a;
+
+/// Reads what is held of the log, and runs `run` where this computer is listed on it and nothing
+/// of it is unread.
+fn on_log<T>(
     state: &State,
     relay: &Relay<'_>,
     keys: &Keys,
-    changes: &[Local],
-) -> Result<Pushed, SyncError> {
+    run: &mut Run<'_, T>,
+) -> Result<T, SyncError> {
     let log = relay.log;
     // Nothing is written onto a log never read: the caller pulls first.
     let head = state.high_water(log).map_err(store)?;
@@ -92,18 +97,118 @@ pub(super) fn push(
         device: device.ok_or(SyncError::Removed)?,
         head,
     };
-    let mut pushed = nothing();
-    if replay.is_admin(keys) {
-        pushed.seqs.extend(writer.catch_up(&mut replay)?);
-    }
-    if changes.is_empty() {
-        return Ok(pushed);
-    }
-    let epoch = replay.epoch().ok_or(SyncError::Conflict)?;
-    let key = replay.key(epoch).ok_or(SyncError::Conflict)?;
-    let ready = writer.upload(key, epoch, changes, &mut pushed.left_out)?;
-    writer.commit(key, epoch, &ready, &mut pushed)?;
-    Ok(pushed)
+    run(&mut writer, &mut replay)
+}
+
+pub(super) fn push(
+    state: &State,
+    relay: &Relay<'_>,
+    keys: &Keys,
+    changes: &[Local],
+) -> Result<Pushed, SyncError> {
+    on_log(state, relay, keys, &mut |writer, replay| {
+        let mut pushed = nothing();
+        if replay.is_admin(keys) {
+            pushed.seqs.extend(writer.catch_up(replay)?);
+        }
+        if changes.is_empty() {
+            return Ok(pushed);
+        }
+        let epoch = replay.epoch().ok_or(SyncError::Conflict)?;
+        let key = replay.key(epoch).ok_or(SyncError::Conflict)?;
+        let ready = writer.upload(key, epoch, changes, &mut pushed.left_out)?;
+        writer.commit(key, epoch, &ready, &mut pushed)?;
+        Ok(pushed)
+    })
+}
+
+/// Appends one control operation and the access list the log's state then leaves, in one commit,
+/// and returns its sequence. `make` sees the state the operation is made on and says what it is
+/// and who is new to the log's key. `rotate` raises the relay's epoch in the same commit, for a
+/// removal, and writes the `NewEpoch` after it.
+pub(super) fn control(
+    state: &State,
+    relay: &Relay<'_>,
+    keys: &Keys,
+    rotate: bool,
+    make: &Make<'_>,
+) -> Result<u64, SyncError> {
+    on_log(state, relay, keys, &mut |writer, replay| {
+        if !replay.is_admin(keys) {
+            return Err(SyncError::Refused(403));
+        }
+        writer.catch_up(replay)?;
+        let roster = replay.roster.as_ref().ok_or(SyncError::Conflict)?;
+        let (op, to) = make(roster)?;
+        let epoch = replay.epoch().ok_or(SyncError::Conflict)?;
+        let key = replay.key(epoch).ok_or(SyncError::Conflict)?;
+        let (org, log) = (keys.org, relay.log);
+        let clear =
+            Clear::new(org.0, log.0, epoch, key, None, &to).map_err(|_| SyncError::Refused(400))?;
+        let entry = writer.entry(epoch, Vec::new(), |entry| {
+            let signed = SignedOp::new(
+                op,
+                writer.device,
+                &writer.identity,
+                &position(entry),
+                &clear,
+            );
+            let plain = Sealed::Op(signed).to_bytes();
+            Payload {
+                sealed: seal_payload(key, &entry.header_bytes(), &plain),
+                clear,
+            }
+        });
+        // Judged as every reader will judge it, before it is in the log for good.
+        if !matches!(replay.step(&entry), Step::Control) {
+            return Err(SyncError::Refused(403));
+        }
+        let listed: AccessState = relay.get("access")?;
+        let held = state.control(log).map_err(store)?;
+        let roster = replay.roster.as_ref().ok_or(SyncError::Conflict)?;
+        let write = AccessWrite {
+            replaces: listed.version,
+            epoch: listed.epoch + u32::from(rotate),
+            keys: access(roster, &held, &entry)?,
+        };
+        let seq = entry.seq;
+        writer.send(vec![entry.clone()], Some(&entry), Some(write))?;
+        if rotate {
+            writer.catch_up(replay)?;
+        }
+        Ok(seq)
+    })
+}
+
+/// The list the relay is to hold for `roster`, with the hash of the last entry each removed key
+/// reads.
+fn access(roster: &Roster, held: &[Entry], new: &Entry) -> Result<Vec<Listed>, SyncError> {
+    let list = match roster {
+        Roster::Team(team) => team.access_list(),
+        Roster::Folder(folder) => folder.access_list(),
+    };
+    list.into_iter()
+        .map(|listing| {
+            let right = match listing.right {
+                Held::Read => Right::Read,
+                Held::Write => Right::Write,
+                Held::Admin => Right::Admin,
+                Held::Recover => Right::Recover,
+                Held::Removed { until_seq } => {
+                    let last = held.iter().chain([new]).find(|e| e.seq == until_seq);
+                    Right::Removed {
+                        until_seq,
+                        hash: last.ok_or(SyncError::Conflict)?.hash(),
+                    }
+                }
+            };
+            Ok(Listed {
+                key: listing.key,
+                right,
+                not_after: listing.not_after,
+            })
+        })
+        .collect()
 }
 
 /// The changes are made on the head, so nothing another computer wrote may be unapplied before
@@ -211,15 +316,17 @@ impl Writer<'_> {
 
     /// Commits `entries`. A control entry among them is kept before the high water passes it, so
     /// a death between the two never leaves a head whose key change is not held.
-    fn send(&mut self, entries: Vec<Entry>, control: Option<&Entry>) -> Result<(), SyncError> {
+    fn send(
+        &mut self,
+        entries: Vec<Entry>,
+        control: Option<&Entry>,
+        access: Option<AccessWrite>,
+    ) -> Result<(), SyncError> {
         let last = entries.last().map(|e| Head {
             seq: e.seq,
             hash: e.hash(),
         });
-        let commit = Commit {
-            entries,
-            access: None,
-        };
+        let commit = Commit { entries, access };
         self.relay.tell("entries", &commit)?;
         if let Some(entry) = control
             && !self.state.put_control(entry).map_err(store)?
@@ -276,7 +383,7 @@ impl Writer<'_> {
             return Err(SyncError::Conflict);
         }
         let seq = entry.seq;
-        self.send(vec![entry.clone()], Some(&entry))?;
+        self.send(vec![entry.clone()], Some(&entry), None)?;
         Ok(Some(seq))
     }
 
@@ -401,7 +508,7 @@ impl Writer<'_> {
         let sent = if entries.is_empty() {
             Err(SyncError::Refused(413))
         } else {
-            self.send(entries, None)
+            self.send(entries, None, None)
         };
         match sent {
             Ok(()) => {

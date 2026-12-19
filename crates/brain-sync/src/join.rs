@@ -1,20 +1,27 @@
 //! Joining: a new computer asks, an owner approves with two codes typed on the two computers.
 
 use std::fmt;
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
-use brain_seal::codes::{JoinCode, JoinCodes, Number, commit, computer_name};
-use brain_seal::join::{Asked, Challenge, Reveal, SignedWelcome, Welcome, done_proof};
+use brain_seal::codes::{JoinCode, JoinCodes, Number, check_name, commit, computer_name};
+use brain_seal::join::{Asked, Challenge, Reveal, SignedWelcome, Welcome, done_proof, verify_done};
 use brain_seal::{
-    Canonical, Device, DeviceSeed, IdentityPublic, JoinSeed, WrapCtx, WrapKind, WrapPublic,
-    WrapSecret, unwrap, wrap,
+    Canonical, Device, DeviceSeed, FolderOp, Held, IdentityPublic, IdentitySignature, JoinSeed,
+    Member, Op, Proposable, Role, Team, TeamOp, WrapCtx, WrapKind, WrapPublic, WrapSecret, unwrap,
+    wrap,
 };
-use brain_wire::{Head, Id, JoinDone, JoinOpened, JoinRequest, JoinReveal, JoinState};
+use brain_wire::{
+    Head, Id, JoinChallenge, JoinDone, JoinHold, JoinOpened, JoinRefuse, JoinRequest, JoinReveal,
+    JoinState, JoinWelcome, Joins, Wire,
+};
 use zeroize::Zeroizing;
 
 use crate::keys::{Access, Keys};
-use crate::log::{Relay, SyncError};
+use crate::log::{Make, Relay, Roster, SyncError, commit_control, now_ms, pull};
 use crate::state::State;
 use crate::transport::{Offline, Transport};
+use crate::waiter::{Waiter, Woken};
 
 /// What an invite says, as one pasted string. `log` names a partner's folder; `inviter` is
 /// `IdentityPublic::hash` of the inviter's identity, which the challenge carries. It does not print
@@ -264,6 +271,37 @@ impl Joining {
     }
 }
 
+/// One join request that has not ended, as an owner lists them. The times are the relay's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenRequest {
+    pub n: u64,
+    pub opened_ms: u64,
+    pub expires_ms: u64,
+    /// Whether an owner has sent its challenge, so it cannot be opened again.
+    pub answered: bool,
+}
+
+/// The team's open join requests. The relay lists none that is refused or has ended.
+pub fn open_requests(
+    transport: &dyn Transport,
+    access: &Access,
+    keys: &Keys,
+) -> Result<Vec<OpenRequest>, JoinError> {
+    let joins: Joins = relay(transport, access, keys.org, keys.org)
+        .get("join")
+        .map_err(refused)?;
+    Ok(joins
+        .open
+        .into_iter()
+        .map(|join| OpenRequest {
+            n: join.n,
+            opened_ms: join.opened_ms,
+            expires_ms: join.expires_ms,
+            answered: join.challenged.is_some(),
+        })
+        .collect())
+}
+
 /// Whose computer is joining, as the owner says in the window that takes the code. Nothing the
 /// joiner sends decides it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,7 +314,20 @@ pub enum Whose {
 
 /// An owner approving a request.
 pub struct Approving {
-    _state: (),
+    request: Request,
+    whose: Option<Whose>,
+    reveal: Option<Reveal>,
+}
+
+/// What an approver holds of one request, made again from a `Pending` after a restart.
+struct Request {
+    access: Access,
+    org: Id,
+    n: u64,
+    seed: JoinSeed,
+    asked: Asked,
+    /// The key that opened the request.
+    opener: [u8; 32],
 }
 
 /// What an approval needs again after a restart, and all the secret store keeps of it: the request
@@ -338,14 +389,32 @@ impl Approving {
         keys: &Keys,
         n: u64,
     ) -> Result<Approving, JoinError> {
-        let _ = (transport, access, keys, n);
-        todo!("Task 10")
+        let access = Access {
+            key: access.key.clone(),
+            ticket: access.ticket.clone(),
+        };
+        let held = listed(transport, &access, keys.org, n)?;
+        if held.challenged.is_some() {
+            return Err(JoinError::Refused("the request was already answered"));
+        }
+        let asked = asked(keys.org, &held)?;
+        Ok(Approving {
+            request: Request {
+                access,
+                org: keys.org,
+                n,
+                seed: JoinSeed::random(),
+                asked,
+                opener: held.key,
+            },
+            whose: None,
+            reveal: None,
+        })
     }
 
     /// Says whose computer this is. `approve` without it is `Refused`.
     pub fn whose(&mut self, whose: Whose) {
-        let _ = whose;
-        todo!("Task 10")
+        self.whose = Some(whose);
     }
 
     /// Answers with the inviter's signed challenge and returns the finish code to show.
@@ -354,12 +423,31 @@ impl Approving {
         transport: &dyn Transport,
         keys: &Keys,
     ) -> Result<JoinCode, JoinError> {
-        let _ = (transport, keys);
-        todo!("Task 10")
+        let request = &self.request;
+        let (_, reply) = request.seed.reply_key(request.org.0);
+        let challenge = Challenge::sign(
+            &request.asked,
+            reply,
+            request.number(),
+            &keys.seed.identity(keys.org.0),
+        );
+        let sealed = seal(
+            &request.asked.reply,
+            WrapKind::Challenge,
+            request.org,
+            request.org,
+            &challenge.to_bytes(),
+        )?;
+        request.tell(transport, "challenge", &JoinChallenge { sealed })?;
+        let held = request.wait(transport, |held| held.reveal.is_some())?;
+        let (reveal, codes) = request.revealed(transport, &held)?;
+        self.reveal = Some(reveal);
+        Ok(codes.finish)
     }
 
     /// Takes the approve code typed here, commits `AddDevice` and a grant in each folder of that
-    /// person, and sends the welcome.
+    /// person, and sends the welcome. It returns once the new computer has proved it typed the
+    /// finish code, and removes it again where it does not.
     pub fn approve(
         self,
         transport: &dyn Transport,
@@ -367,8 +455,50 @@ impl Approving {
         keys: &Keys,
         code: &str,
     ) -> Result<Approved, JoinError> {
-        let _ = (transport, state, keys, code);
-        todo!("Task 10")
+        let request = self.request;
+        let reveal = self.reveal.ok_or(JoinError::Refused("no reveal yet"))?;
+        let whose = self.whose.ok_or(JoinError::Refused(
+            "whose computer this is has not been said",
+        ))?;
+        let codes = reveal
+            .check(&request.asked, &request.opener, &request.number())
+            .map_err(|_| JoinError::Mismatch)?;
+        if !codes.approve.matches(code) {
+            request.refuse(transport)?;
+            return Err(JoinError::Mismatch);
+        }
+        let team = request.team(transport, state, keys)?;
+        let (person, name) = person(&team, whose)?;
+        let add = Proposable::AddDevice {
+            person,
+            name,
+            device: reveal.device.clone(),
+        };
+        let owners = team
+            .people()
+            .iter()
+            .filter(|p| p.role == Role::Owner)
+            .count();
+        if owners >= 2 {
+            let propose = TeamOp::Propose { ops: vec![add] };
+            request.commit(transport, state, keys, keys.org, false, &|_| {
+                Ok((Op::Team(propose.clone()), Vec::new()))
+            })?;
+            request.tell(transport, "hold", &JoinHold)?;
+            return Ok(Approved::Waiting(Pending {
+                request: request.n,
+                ephemeral: request.seed,
+                commitment: request.asked.commitment,
+            }));
+        }
+        request.commit(transport, state, keys, keys.org, false, &|_| {
+            let change = Op::Team(TeamOp::Change(add.clone()));
+            Ok((change, vec![reveal.device.wrap.clone()]))
+        })?;
+        request.grant(transport, state, keys, person, &reveal.device)?;
+        let welcome = request.welcome(transport, state, keys, &reveal.device)?;
+        request.confirm(transport, state, keys, &reveal.device, &codes.finish)?;
+        Ok(Approved::Welcome(welcome))
     }
 
     /// Sends the welcome once the `AddDevice` is approved, across a restart: the relay is reached
@@ -380,8 +510,272 @@ impl Approving {
         keys: &Keys,
         pending: Pending,
     ) -> Result<Welcome, JoinError> {
-        let _ = (transport, state, access, keys, pending);
-        todo!("Task 10")
+        let access = Access {
+            key: access.key.clone(),
+            ticket: access.ticket.clone(),
+        };
+        let held = listed(transport, &access, keys.org, pending.request)?;
+        let mut asked = asked(keys.org, &held)?;
+        // What was first seen, not what the relay says now.
+        asked.commitment = pending.commitment;
+        let request = Request {
+            access,
+            org: keys.org,
+            n: pending.request,
+            seed: pending.ephemeral,
+            asked,
+            opener: held.key,
+        };
+        let (reveal, codes) = request.revealed(transport, &held)?;
+        let team = request.team(transport, state, keys)?;
+        let computer = team
+            .computers()
+            .into_iter()
+            .find(|c| c.device == reveal.device)
+            .ok_or(JoinError::Refused("a second owner has not approved yet"))?;
+        request.grant(transport, state, keys, computer.person, &reveal.device)?;
+        let welcome = request.welcome(transport, state, keys, &reveal.device)?;
+        request.confirm(transport, state, keys, &reveal.device, &codes.finish)?;
+        Ok(welcome)
+    }
+}
+
+impl Request {
+    fn number(&self) -> Number {
+        Number::for_request(&self.seed, self.org.0, self.org.0, self.n)
+    }
+
+    fn tell(
+        &self,
+        transport: &dyn Transport,
+        step: &str,
+        body: &impl Wire,
+    ) -> Result<(), JoinError> {
+        relay(transport, &self.access, self.org, self.org)
+            .tell(&format!("join/{}/{step}", self.n), body)
+            .map_err(refused)
+    }
+
+    fn refuse(&self, transport: &dyn Transport) -> Result<(), JoinError> {
+        self.tell(transport, "refuse", &JoinRefuse)
+    }
+
+    /// Reads the request with a pause between reads until `there` holds or it ends.
+    fn wait(
+        &self,
+        transport: &dyn Transport,
+        there: impl Fn(&JoinState) -> bool,
+    ) -> Result<JoinState, JoinError> {
+        let pause = Pause::default();
+        loop {
+            let held = listed(transport, &self.access, self.org, self.n)?;
+            if there(&held) {
+                return Ok(held);
+            }
+            if now_ms() >= held.expires_ms {
+                return Err(JoinError::Expired);
+            }
+            pause.wait(Some(PAUSE));
+        }
+    }
+
+    /// The reveal, checked against what was asked. One that does not check ends the request.
+    fn revealed(
+        &self,
+        transport: &dyn Transport,
+        held: &JoinState,
+    ) -> Result<(Reveal, JoinCodes), JoinError> {
+        let sealed = &held.reveal.as_ref().ok_or(JoinError::Expired)?.sealed;
+        let (secret, _) = self.seed.reply_key(self.org.0);
+        let checked = open(&secret, WrapKind::Reveal, self.org, self.org, sealed)
+            .ok()
+            .and_then(|plain| Reveal::from_bytes(&plain).ok())
+            .and_then(|reveal| {
+                let codes = reveal
+                    .check(&self.asked, &self.opener, &self.number())
+                    .ok()?;
+                Some((reveal, codes))
+            });
+        match checked {
+            Some(checked) => Ok(checked),
+            None => {
+                self.refuse(transport)?;
+                Err(JoinError::Mismatch)
+            }
+        }
+    }
+
+    /// The team as its log now stands, pulled and taken as applied: it holds no file.
+    fn team(
+        &self,
+        transport: &dyn Transport,
+        state: &State,
+        keys: &Keys,
+    ) -> Result<Team, JoinError> {
+        let pulled = pull(state, transport, &self.access, keys.org, keys).map_err(refused)?;
+        state
+            .written(keys.org, &[], Some(pulled.cursor))
+            .map_err(|_| STORE)?;
+        crate::log::team(state, keys)
+            .map_err(refused)?
+            .ok_or(JoinError::Refused("the team log has not been read"))
+    }
+
+    fn commit(
+        &self,
+        transport: &dyn Transport,
+        state: &State,
+        keys: &Keys,
+        log: Id,
+        rotate: bool,
+        make: &Make<'_>,
+    ) -> Result<(), JoinError> {
+        commit_control(state, transport, &self.access, log, keys, rotate, make)
+            .map(drop)
+            .map_err(refused)
+    }
+
+    /// A grant in each folder held here that lists another computer of `person`, with the rights
+    /// that one has. A folder this computer cannot write now is left to the owner's next pass.
+    fn grant(
+        &self,
+        transport: &dyn Transport,
+        state: &State,
+        keys: &Keys,
+        person: [u8; 16],
+        device: &Device,
+    ) -> Result<(), JoinError> {
+        let team = self.team(transport, state, keys)?;
+        let theirs: Vec<[u8; 16]> = team
+            .computers()
+            .into_iter()
+            .filter(|c| c.person == person && c.device.id != device.id)
+            .map(|c| c.device.id)
+            .collect();
+        for (log, _) in state.folders().map_err(|_| STORE)? {
+            let make = |roster: &Roster| {
+                let Roster::Folder(folder) = roster else {
+                    return Err(SyncError::Refused(400));
+                };
+                let like = folder
+                    .members()
+                    .into_iter()
+                    .find(|m| {
+                        theirs.contains(&m.device) && !matches!(m.right, Held::Removed { .. })
+                    })
+                    .ok_or(SyncError::Removed)?;
+                let member = Member {
+                    device: device.id,
+                    computer: device.computer.clone(),
+                    identity: device.identity.clone(),
+                    wrap: device.wrap.clone(),
+                    access: device.access,
+                    right: like.right,
+                    not_after: like.not_after,
+                };
+                let op = Op::Folder(FolderOp::Grant { member });
+                Ok((op, vec![device.wrap.clone()]))
+            };
+            // `Removed` says the person has no computer in this folder, or this one cannot
+            // write it: either way there is nothing to grant from here.
+            let _ = commit_control(state, transport, &self.access, log, keys, false, &make);
+        }
+        Ok(())
+    }
+
+    fn welcome(
+        &self,
+        transport: &dyn Transport,
+        state: &State,
+        keys: &Keys,
+        device: &Device,
+    ) -> Result<Welcome, JoinError> {
+        let head = state
+            .high_water(keys.org)
+            .map_err(|_| STORE)?
+            .ok_or(STORE)?;
+        let welcome = Welcome {
+            team_seq: head.seq,
+            team_hash: head.hash,
+            joiner: device.identity.hash(),
+            request: self.n,
+        };
+        let signed = SignedWelcome::sign(welcome, &keys.seed.identity(keys.org.0));
+        let sealed = seal(
+            &device.wrap,
+            WrapKind::Welcome,
+            self.org,
+            self.org,
+            &signed.to_bytes(),
+        )?;
+        self.tell(transport, "welcome", &JoinWelcome { sealed })?;
+        Ok(welcome)
+    }
+
+    /// Waits for the new computer's proof. A good one is answered by `Confirm`; with none, or a
+    /// wrong one, the computer is removed at once and the log's key changed.
+    fn confirm(
+        &self,
+        transport: &dyn Transport,
+        state: &State,
+        keys: &Keys,
+        device: &Device,
+        finish: &JoinCode,
+    ) -> Result<(), JoinError> {
+        let proved = self
+            .wait(transport, |held| held.done.is_some())
+            .and_then(|held| {
+                let proof = held.done.ok_or(JoinError::Expired)?.proof;
+                let proof =
+                    IdentitySignature::from_bytes(&proof).map_err(|_| JoinError::Mismatch)?;
+                let (org, number) = (self.org.0, self.number());
+                verify_done(&device.identity, org, org, self.n, &number, finish, &proof)
+                    .map_err(|_| JoinError::Mismatch)
+            });
+        let (op, rotate) = match proved {
+            Ok(()) => (TeamOp::Confirm { device: device.id }, false),
+            // The relay not answering says nothing about the new computer.
+            Err(JoinError::Offline(offline)) => return Err(offline.into()),
+            Err(_) => {
+                let remove = Proposable::RemoveDevice { device: device.id };
+                (TeamOp::Change(remove), true)
+            }
+        };
+        self.commit(transport, state, keys, keys.org, rotate, &|_| {
+            Ok((Op::Team(op.clone()), Vec::new()))
+        })?;
+        proved
+    }
+}
+
+/// How long an approver waits between two reads of a request.
+const PAUSE: Duration = Duration::from_secs(1);
+
+/// The waiter of an approver's reads. Nothing wakes it early: the request's end bounds the loop.
+#[derive(Default)]
+struct Pause {
+    woken: Mutex<bool>,
+    wake: Condvar,
+}
+
+impl Waiter for Pause {
+    fn wait(&self, timeout: Option<Duration>) -> Woken {
+        let timeout = timeout.unwrap_or(PAUSE);
+        let woken = self.woken.lock().expect("no holder panics");
+        let (mut woken, _) = self
+            .wake
+            .wait_timeout_while(woken, timeout, |woken| !*woken)
+            .expect("no holder panics");
+        if std::mem::take(&mut *woken) {
+            Woken::Signalled
+        } else {
+            Woken::TimedOut
+        }
+    }
+
+    fn wake(&self) {
+        *self.woken.lock().expect("no holder panics") = true;
+        self.wake.notify_one();
     }
 }
 
@@ -447,4 +841,46 @@ fn open(
 ) -> Result<Zeroizing<Vec<u8>>, JoinError> {
     unwrap(secret, &context(kind, org, log), sealed)
         .map_err(|_| JoinError::Refused("a message of this join does not open"))
+}
+
+/// Request `n` as an owner reads it, while it lives.
+fn listed(
+    transport: &dyn Transport,
+    access: &Access,
+    org: Id,
+    n: u64,
+) -> Result<JoinState, JoinError> {
+    let joins: Joins = relay(transport, access, org, org)
+        .get("join")
+        .map_err(refused)?;
+    let held = joins.open.into_iter().find(|join| join.n == n);
+    held.ok_or(JoinError::Expired)
+}
+
+fn asked(org: Id, held: &JoinState) -> Result<Asked, JoinError> {
+    let reply = <[u8; 1216]>::try_from(held.request.reply.as_slice())
+        .map_err(|_| JoinError::Refused("the request's key is not one"))?;
+    Ok(Asked {
+        org: org.0,
+        log: org.0,
+        request: held.n,
+        commitment: held.request.commitment,
+        reply: WrapPublic(Box::new(reply)),
+    })
+}
+
+/// The id and name `AddDevice` carries for `whose`.
+fn person(team: &Team, whose: Whose) -> Result<([u8; 16], String), JoinError> {
+    match whose {
+        Whose::Existing(id) => team
+            .people()
+            .into_iter()
+            .find(|p| p.id == id)
+            .map(|p| (p.id, p.name))
+            .ok_or(JoinError::Refused("the team holds no such person")),
+        Whose::New(name) => {
+            check_name(&name).map_err(|_| JoinError::Refused("not a person's name"))?;
+            Ok((random(), name))
+        }
+    }
 }

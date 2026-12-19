@@ -7,9 +7,10 @@ mod read;
 mod relay;
 mod replay;
 
-pub(crate) use relay::Relay;
+pub(crate) use relay::{Relay, now_ms};
+pub(crate) use replay::Roster;
 
-use brain_seal::{ActorKind, Change};
+use brain_seal::{ActorKind, Change, Op, Team, WrapPublic};
 use brain_wire::Id;
 
 use crate::keys::{Access, Keys};
@@ -152,6 +153,36 @@ pub fn push(
         log,
     };
     counted(state, log, || push::push(state, &relay, keys, changes))
+}
+
+/// Says what a control operation is, and who is new to the log's key, given the state it is made on.
+pub(crate) type Make<'a> = dyn Fn(&Roster) -> Result<(Op, Vec<WrapPublic>), SyncError> + 'a;
+
+/// The team log as held, once read.
+pub(crate) fn team(state: &State, keys: &Keys) -> Result<Option<Team>, SyncError> {
+    pull::team(state, keys)
+}
+
+/// One control operation on `log`, with the access list it leaves; see `push::control`. The log
+/// is pulled first by the caller.
+pub(crate) fn commit_control(
+    state: &State,
+    transport: &dyn Transport,
+    access: &Access,
+    log: Id,
+    keys: &Keys,
+    rotate: bool,
+    make: &Make<'_>,
+) -> Result<u64, SyncError> {
+    let relay = Relay {
+        transport,
+        access,
+        org: keys.org,
+        log,
+    };
+    counted(state, log, || {
+        push::control(state, &relay, keys, rotate, make)
+    })
 }
 
 /// `sync.db` could not be read or written: said as that, with every cause.

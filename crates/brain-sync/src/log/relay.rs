@@ -16,7 +16,7 @@ pub(crate) struct Relay<'a> {
 }
 
 /// This computer's time in milliseconds, which signs a request and dates a batch.
-pub(super) fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     u64::try_from(SystemClock.now().as_millisecond()).unwrap_or(0)
 }
 
