@@ -15,10 +15,10 @@ pub fn merge(base: &str, first: &str, second: &str) -> Option<String> {
     }
     if let (Some(a), Some(b)) = (first.strip_prefix(base), second.strip_prefix(base)) {
         // One already holds what the other added after it: a retried merge, never a line twice.
-        if b.starts_with(a) {
+        if holds(b, a) {
             return Some(second.to_string());
         }
-        if a.starts_with(b) {
+        if holds(a, b) {
             return Some(first.to_string());
         }
         if starts_a_line(base, a) && starts_a_line(base, b) {
@@ -26,6 +26,13 @@ pub fn merge(base: &str, first: &str, second: &str) -> Option<String> {
         }
     }
     diffy::merge(base, first, second).ok()
+}
+
+/// Whether `more` begins with all of `less` as whole lines: `- x10` does not hold `- x1`.
+fn holds(more: &str, less: &str) -> bool {
+    more.strip_prefix(less).is_some_and(|rest| {
+        less.ends_with('\n') || rest.starts_with('\n') || rest.starts_with("\r\n")
+    })
 }
 
 /// Whether `added`, put after `base`, begins a line of its own.

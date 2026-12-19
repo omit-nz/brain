@@ -327,3 +327,36 @@ fn a_death_before_a_merge_is_marked_leaves_a_conflict_copy_and_no_lost_edit() {
         assert_eq!(p.read(COPY), on_disk);
     }
 }
+
+#[test]
+fn an_addition_that_only_begins_like_the_other_is_not_taken_for_it() {
+    let (base, long, short) = ("list\n", "- x10\n", "- x1");
+    for (first, second) in [(long, short), (short, long)] {
+        let got = merge(base, &format!("{base}{first}"), &format!("{base}{second}"));
+        let got = got.unwrap();
+        assert!(got.lines().any(|l| l == "- x1"), "{got:?}");
+        assert!(got.lines().any(|l| l == "- x10"), "{got:?}");
+    }
+}
+
+#[test]
+fn a_merged_note_that_was_edited_here_stays_edited() {
+    let p = pass();
+    let base = "a\n\nb\n";
+    let row = Intent {
+        file: FILE,
+        path: "a.md".into(),
+        version: 1,
+        body_hash: sha(base),
+        replaces_hash: None,
+        body: Some(base.into()),
+        origin: Origin::Edited,
+    };
+    p.state.intend(LOG, &[row]).unwrap();
+    p.state.written(LOG, &[FILE], None).unwrap();
+    p.write("a.md", "a mine\n\nb\n");
+    p.arrive(vec![put(2, FILE, "a.md", "a\n\nb theirs\n")]);
+    assert_eq!(p.read("a.md"), "a mine\n\nb theirs\n");
+    let row = p.state.file(LOG, FILE).unwrap().unwrap();
+    assert_eq!(row.origin, Origin::Edited);
+}
