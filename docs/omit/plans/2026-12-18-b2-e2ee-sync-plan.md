@@ -788,6 +788,7 @@ Edits against the branch: the challenge is signed by the inviter's identity key 
   - `team::accept(state, log: Id, path: &Path) -> Result<(), SyncError>`
   - `team::owner_pass(p) -> Result<(), SyncError>`
 - **P3, the actions and windows:** `crates/brain/src/sync.rs`, new `sync_asks.rs`, `cli.rs`, `mcp.rs`, `tests/it/sync.rs`, `docs/commands.md`, `docs/features.md`. It merges P2's first push and calls those signatures; invite, join and approve use `join.rs`. It does not touch `daemon.rs`: it exposes `sync_asks::serve(dirs: &Dirs)` and P1 calls it.
+- **After the demo, before Task 11 is done:** approve adds a computer to a person the team already has. The library exposes the team's people (`team::people(p) -> Result<Vec<(Id, String)>, SyncError>`) and approve maps a known name to that person (test: `a_second_computer_of_a_person_gets_that_persons_folders`). Until then approve makes a new person every time, so each computer in the demo joins under its own name.
 
 - [ ] **Step 1: Write the failing tests**
   - `no_request_is_sent_before_the_yes`, for every action that sends (create, invite, join, approve, share, accept, ticket, reset; Tasks 14, 16 and 17 add a row for each action they add): a refused window leaves the transport log empty.
