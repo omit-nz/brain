@@ -47,12 +47,14 @@ struct Writer<'a> {
 /// What a push or a control commit does with a log read and found writable.
 type Run<'a, T> = dyn FnMut(&mut Writer<'_>, &mut Replay<'_>) -> Result<T, SyncError> + 'a;
 
-/// Reads what is held of the log, and runs `run` where this computer is listed on it and nothing
-/// of it is unread.
+/// Reads what is held of the log, and runs `run` where this computer is listed on it and, where
+/// `read_all` says so, nothing of it is unread. A control commit needs only every control entry,
+/// which the head it is chained onto holds.
 fn on_log<T>(
     state: &State,
     relay: &Relay<'_>,
     keys: &Keys,
+    read_all: bool,
     run: &mut Run<'_, T>,
 ) -> Result<T, SyncError> {
     let log = relay.log;
@@ -88,7 +90,9 @@ fn on_log<T>(
     if !replay.lists(keys) {
         return Err(SyncError::Removed);
     }
-    nothing_unread(state, relay, head)?;
+    if read_all {
+        nothing_unread(state, relay, head)?;
+    }
     let mut writer = Writer {
         state,
         relay,
@@ -106,7 +110,7 @@ pub(super) fn push(
     keys: &Keys,
     changes: &[Local],
 ) -> Result<Pushed, SyncError> {
-    on_log(state, relay, keys, &mut |writer, replay| {
+    on_log(state, relay, keys, true, &mut |writer, replay| {
         let mut pushed = nothing();
         if replay.is_admin(keys) {
             pushed.seqs.extend(writer.catch_up(replay)?);
@@ -133,7 +137,7 @@ pub(super) fn control(
     rotate: bool,
     make: &Make<'_>,
 ) -> Result<u64, SyncError> {
-    on_log(state, relay, keys, &mut |writer, replay| {
+    on_log(state, relay, keys, false, &mut |writer, replay| {
         if !replay.is_admin(keys) {
             return Err(SyncError::Refused(403));
         }
@@ -168,7 +172,10 @@ pub(super) fn control(
         let roster = replay.roster.as_ref().ok_or(SyncError::Conflict)?;
         let write = AccessWrite {
             replaces: listed.version,
-            epoch: listed.epoch + u32::from(rotate),
+            epoch: listed
+                .epoch
+                .checked_add(u32::from(rotate))
+                .ok_or(SyncError::Refused(400))?,
             keys: access(roster, &held, &entry)?,
         };
         let seq = entry.seq;
