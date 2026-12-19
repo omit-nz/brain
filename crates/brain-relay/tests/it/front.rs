@@ -5,8 +5,9 @@ use std::convert::Infallible;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
+use brain_relay::carry::hash_of_key;
 use brain_relay::edge::{
-    body_cap, changed, check, front, got, hash_of_key, limit_key, retry_after_ms, send_now,
+    body_cap, changed, check, front, got, limit_key, retry_after_ms, send_now,
 };
 use brain_relay::{Blob, What};
 use brain_wire::{Head, Id, Method, Refused, Request, TICKET_HEADER, Ticket};
@@ -94,6 +95,7 @@ fn what_one_object_tells_another_is_no_route_from_outside() {
         format!("/_/report/{}", ORG.hex()),
         format!("/_/cut/{}", ORG.hex()),
         format!("/_/admin/{}", ORG.hex()),
+        "/_/record".to_string(),
     ] {
         let mut req = request(Method::Post, ORG, ORG, "", ticket(ORG, NOW + 1, 7));
         req.path = path;

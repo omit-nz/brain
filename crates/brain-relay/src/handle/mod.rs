@@ -50,7 +50,7 @@ impl Blob {
     }
 }
 
-fn blob_key(org: Id, sha256: &[u8; 32]) -> String {
+pub(crate) fn blob_key(org: Id, sha256: &[u8; 32]) -> String {
     let hash: String = sha256.iter().map(|b| format!("{b:02x}")).collect();
     format!("o/{}/b/{hash}", org.hex())
 }
