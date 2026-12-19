@@ -388,39 +388,24 @@ fn hidden_folders_do_not_wake_it() {
     wait_for_notes(&h, &d, 2);
 }
 
-/// A debounce longer than the latency target would hide every other saving. The best of several
-/// saves, so a busy machine slows some and fails none: a debounce of 500 ms fails all of them.
+/// A debounce longer than the latency target would hide every other saving. The time the
+/// debouncer held each report is its own, whatever the system took to deliver it, and the best of
+/// several saves lets a busy machine slow some and fail none: a debounce of 500 ms fails all.
 #[test]
 fn a_save_is_heard_without_a_long_debounce() {
     let h = Home::new();
     h.init();
-    let d = Daemon::watching(&h);
-    d.settled();
-    let store = rusqlite::Connection::open(h.store_db()).unwrap();
-    let held = |path: &str| {
-        store
-            .query_row("SELECT count(*) FROM notes WHERE path = ?1", [path], |r| {
-                r.get::<_, i64>(0)
-            })
-            .unwrap()
-            == 1
-    };
+    let d = Daemon::reporting(&h);
+    d.wait_for_passes(1);
     let quickest = (0..10)
         .map(|n| {
-            let path = format!("n{n}.md");
-            let saved = Instant::now();
-            h.put(&path, "a save");
-            while !held(&path) {
-                assert!(saved.elapsed() < LIMIT, "{}", d.stderr());
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            let took = saved.elapsed();
-            std::thread::sleep(Duration::from_millis(200));
-            took
+            let name = format!("n{n}.md");
+            h.put(&name, "a save");
+            d.wait_for_report(&name)
         })
         .min()
         .unwrap();
-    assert!(quickest < Duration::from_millis(400), "{quickest:?}");
+    assert!(quickest < 400, "{quickest} ms:\n{}", d.stderr());
 }
 
 /// Start-up is over when the passes stop, however many late reports each made one.
