@@ -5,22 +5,29 @@ use brain_seal::{
     Op, Payload, Sealed, SignedChanges, SignedOp, TeamOp, seal_file, seal_payload,
 };
 use brain_wire::{
-    AccessState, Blobs, Commit, Entry, Head, MOST_BLOB_BYTES, MOST_BLOBS, MOST_ENTRY_BYTES, SUITE,
-    Stored, Wire,
+    AccessState, Blobs, Commit, Entry, Head, Id, MOST_BLOB_BYTES, MOST_BLOBS, MOST_ENTRY_BYTES,
+    SUITE, Stored, Wire,
 };
 use sha2::{Digest, Sha256};
 
 use super::relay::{Relay, now_ms};
 use super::replay::{Replay, Roster, position};
-use super::{Local, SyncError, store};
+use super::{Local, Pushed, SyncError, store};
 use crate::keys::Keys;
 use crate::state::State;
 
+/// How many uploads of blobs run side by side.
+const PARALLEL: usize = 8;
+
 /// One change with its file already sealed.
 struct Ready {
+    file: Id,
     change: Change,
     blob: Option<[u8; 32]>,
 }
+
+/// The blobs of one upload, each with where its change is in the changes made ready.
+type Batch = Vec<(usize, Vec<u8>)>;
 
 /// What every entry of this push is made with.
 struct Writer<'a> {
@@ -37,7 +44,7 @@ pub(super) fn push(
     relay: &Relay<'_>,
     keys: &Keys,
     changes: &[Local],
-) -> Result<Vec<u64>, SyncError> {
+) -> Result<Pushed, SyncError> {
     let log = relay.log;
     // Nothing is written onto a log never read: the caller pulls first.
     let head = state.high_water(log).map_err(store)?;
@@ -75,14 +82,14 @@ pub(super) fn push(
         writer.catch_up(&mut replay)?;
     }
     if changes.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Pushed::default());
     }
     let epoch = replay.epoch().ok_or(SyncError::Conflict)?;
     let key = replay.key(epoch).ok_or(SyncError::Conflict)?;
-    let ready = writer.upload(key, epoch, changes)?;
-    let mut made = Vec::new();
-    writer.commit(key, epoch, &ready, &mut made)?;
-    Ok(made)
+    let mut pushed = Pushed::default();
+    let ready = writer.upload(key, epoch, changes, &mut pushed.left_out)?;
+    writer.commit(key, epoch, &ready, &mut pushed)?;
+    Ok(pushed)
 }
 
 /// The act a local change is, and the body it seals. A delete or a move of a file never synced
@@ -103,6 +110,39 @@ fn act(local: &Local, blob: Option<[u8; 32]>) -> Option<Act> {
         }),
         (None, Some(base)) => Some(Act::Delete { file, base }),
         (None, None) => None,
+    }
+}
+
+/// Uploads each batch on its own thread and returns the changes whose blob was too large.
+fn side_by_side(relay: &Relay<'_>, wave: Vec<Batch>) -> Result<Vec<usize>, SyncError> {
+    std::thread::scope(|scope| {
+        let running: Vec<_> = wave
+            .into_iter()
+            .map(|batch| scope.spawn(move || put(relay, batch)))
+            .collect();
+        let mut refused = Vec::new();
+        for upload in running {
+            refused.extend(upload.join().expect("an upload does not panic")?);
+        }
+        Ok(refused)
+    })
+}
+
+/// Uploads one batch, halving it where the relay finds it too large.
+fn put(relay: &Relay<'_>, batch: Batch) -> Result<Vec<usize>, SyncError> {
+    let (at, blobs): (Vec<usize>, Vec<Vec<u8>>) = batch.into_iter().unzip();
+    let body = Blobs { blobs };
+    match relay.post::<Stored>("b", &body) {
+        Ok(_) => Ok(Vec::new()),
+        Err(SyncError::Refused(413)) if at.len() == 1 => Ok(at),
+        Err(SyncError::Refused(413)) => {
+            let mut left: Batch = at.into_iter().zip(body.blobs).collect();
+            let right = left.split_off(left.len() / 2);
+            let mut refused = put(relay, left)?;
+            refused.extend(put(relay, right)?);
+            Ok(refused)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -190,17 +230,21 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// Seals each body and uploads the blobs, as many to a request as it holds. A blob the relay
-    /// finds too large on its own leaves its file out.
+    /// Seals each body and uploads the blobs, as many to a request as it holds and `PARALLEL`
+    /// requests side by side. The changes keep their order. A blob the relay finds too large on
+    /// its own leaves its file out.
     fn upload(
         &self,
         key: &EpochKey,
         epoch: u32,
         changes: &[Local],
+        left_out: &mut Vec<Id>,
     ) -> Result<Vec<Ready>, SyncError> {
-        let mut ready = Vec::new();
-        let mut batch: Vec<(Vec<u8>, Ready)> = Vec::new();
+        let mut ready: Vec<Ready> = Vec::new();
+        let mut wave: Vec<Batch> = Vec::new();
+        let mut batch: Batch = Vec::new();
         let mut size = 0;
+        let mut refused: Vec<usize> = Vec::new();
         for local in changes {
             let sealed = local.body.as_ref().map(|body| {
                 let ctx = FileCtx {
@@ -215,47 +259,36 @@ impl Writer<'_> {
             let Some(act) = act(local, blob) else {
                 continue;
             };
-            let change = Change {
-                actor: local.actor,
-                act,
-            };
-            let next = Ready { change, blob };
-            let Some(sealed) = sealed else {
-                ready.push(next);
-                continue;
-            };
-            if batch.len() == MOST_BLOBS || size + sealed.len() > MOST_BLOB_BYTES {
-                self.put(std::mem::take(&mut batch), &mut ready)?;
-                size = 0;
+            if let Some(sealed) = sealed {
+                if batch.len() == MOST_BLOBS || size + sealed.len() > MOST_BLOB_BYTES {
+                    wave.extend((!batch.is_empty()).then(|| std::mem::take(&mut batch)));
+                    size = 0;
+                    if wave.len() == PARALLEL {
+                        refused.extend(side_by_side(self.relay, std::mem::take(&mut wave))?);
+                    }
+                }
+                size += sealed.len();
+                batch.push((ready.len(), sealed));
             }
-            size += sealed.len();
-            batch.push((sealed, next));
+            ready.push(Ready {
+                file: local.file,
+                change: Change {
+                    actor: local.actor,
+                    act,
+                },
+                blob,
+            });
         }
-        self.put(batch, &mut ready)?;
+        wave.extend((!batch.is_empty()).then_some(batch));
+        refused.extend(side_by_side(self.relay, wave)?);
+        refused.sort_unstable();
+        left_out.extend(refused.iter().map(|at| ready[*at].file));
+        let mut at = 0;
+        ready.retain(|_| {
+            at += 1;
+            refused.binary_search(&(at - 1)).is_err()
+        });
         Ok(ready)
-    }
-
-    fn put(&self, batch: Vec<(Vec<u8>, Ready)>, ready: &mut Vec<Ready>) -> Result<(), SyncError> {
-        if batch.is_empty() {
-            return Ok(());
-        }
-        let (blobs, mut changes): (Vec<_>, Vec<_>) = batch.into_iter().unzip();
-        let mut body = Blobs { blobs };
-        match self.relay.post::<Stored>("b", &body) {
-            Ok(_) => {
-                ready.append(&mut changes);
-                Ok(())
-            }
-            Err(SyncError::Refused(413)) if changes.len() == 1 => Ok(()),
-            Err(SyncError::Refused(413)) => {
-                let half = changes.len() / 2;
-                let rest = body.blobs.split_off(half);
-                let other = changes.split_off(half);
-                self.put(body.blobs.into_iter().zip(changes).collect(), ready)?;
-                self.put(rest.into_iter().zip(other).collect(), ready)
-            }
-            Err(error) => Err(error),
-        }
     }
 
     fn changes_entry(&self, key: &EpochKey, epoch: u32, chunk: &[Ready]) -> Entry {
@@ -284,12 +317,11 @@ impl Writer<'_> {
         key: &EpochKey,
         epoch: u32,
         ready: &[Ready],
-        made: &mut Vec<u64>,
+        pushed: &mut Pushed,
     ) -> Result<(), SyncError> {
         let start = self.head;
         let mut entries: Vec<Entry> = Vec::new();
         let mut size = 0;
-        let mut from = 0;
         let mut taken = 0;
         for chunk in ready.chunks(MOST_CHANGES) {
             let entry = self.changes_entry(key, epoch, chunk);
@@ -318,20 +350,20 @@ impl Writer<'_> {
             self.send(entries)
         };
         match sent {
-            Ok(()) => {
-                made.extend(seqs);
-                from += taken;
+            Ok(()) => pushed.seqs.extend(seqs),
+            Err(SyncError::Refused(413)) if ready.len() == 1 => {
+                pushed.left_out.push(ready[0].file);
+                return Ok(());
             }
-            Err(SyncError::Refused(413)) if ready.len() == 1 => return Ok(()),
             Err(SyncError::Refused(413)) => {
                 let (left, right) = ready.split_at(ready.len() / 2);
-                self.commit(key, epoch, left, made)?;
-                return self.commit(key, epoch, right, made);
+                self.commit(key, epoch, left, pushed)?;
+                return self.commit(key, epoch, right, pushed);
             }
             Err(error) => return Err(error),
         }
-        if from < ready.len() {
-            self.commit(key, epoch, &ready[from..], made)?;
+        if taken < ready.len() {
+            self.commit(key, epoch, &ready[taken..], pushed)?;
         }
         Ok(())
     }
