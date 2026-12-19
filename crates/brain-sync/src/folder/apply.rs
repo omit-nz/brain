@@ -17,6 +17,7 @@ use super::local::new_id;
 use super::names::{Shared, conflict_name, fold, in_vault, numbered, sha, shared, spells};
 use super::{Arrived, Excluded, FolderError, Here, LeftOut, Why, excluded, safe_path};
 use crate::log::{Applied, Pulled};
+use crate::merge::merge;
 use crate::state::{FileRow, Intent, Origin, State};
 
 /// The last word of a pull on one file.
@@ -35,6 +36,9 @@ struct Last {
 struct Write {
     intent: Intent,
     rel: PathBuf,
+    /// A merge of the person's edit and the arriving version, written in place of the row's body,
+    /// and what the file must still hold for it to be written.
+    merged: Option<(Vec<u8>, [u8; 32])>,
 }
 
 /// Writes a pull in three steps: `State::intend` records every row, `replace_unchanged_batch`
@@ -159,6 +163,16 @@ fn read(at: &Path) -> std::io::Result<Option<Vec<u8>>> {
     }
 }
 
+/// The person's unsent edit `now` and the arriving `body` merged over the row's merge base, the
+/// version the log took first going first. Only a row on disk as it says has a base the edit was
+/// made on, and only text merges. The merge is the person's new edit: the next pass sends it as a
+/// `Put` on the arriving version, and only this computer, whose edit the log did not take, makes it.
+fn merged(row: &FileRow, body: &[u8], now: &[u8]) -> Option<Vec<u8>> {
+    let base = row.body.as_deref().filter(|_| row.written)?;
+    let text = |bytes| std::str::from_utf8(bytes).ok();
+    merge(text(base)?, text(body)?, text(now)?).map(String::into_bytes)
+}
+
 /// Whether the file of `row` still holds what sync put there: an unwritten row's file may hold
 /// what it held before, or nothing after a power cut, and neither is an edit of the person's.
 fn left_by_sync(row: &FileRow, now: &[u8]) -> bool {
@@ -279,7 +293,12 @@ impl Run<'_> {
                         || (!row.written && Some(sha(now)) == row.replaces_hash)
                 })
         };
-        if let Some(now) = now.as_deref().filter(|now| !ours(now)) {
+        let edited = now.as_deref().filter(|now| !ours(now));
+        let merged = match (edited, &row, &last.body) {
+            (Some(now), Some(row), Some(_)) if old.is_none() => merged(row, &body, now),
+            _ => None,
+        };
+        if let (Some(now), None) = (edited, &merged) {
             self.keep_copy(file, &path, now, last.at_ms, origin)?;
         }
         self.names.insert(fold(&path), file);
@@ -288,14 +307,25 @@ impl Run<'_> {
             path,
             version: last.seq,
             body_hash: new_hash,
-            replaces_hash: now.as_deref().map(sha),
+            // A merge is the person's edit on top of this version, so nothing it replaces is
+            // sync's: a death before it is marked leaves a conflict copy, never a lost edit.
+            replaces_hash: if merged.is_some() {
+                None
+            } else {
+                now.as_deref().map(sha)
+            },
             body: Some(body),
             origin,
         };
-        if now.as_deref().map(sha) == Some(new_hash) {
+        if merged.is_none() && now.as_deref().map(sha) == Some(new_hash) {
             self.settled.push(intent);
         } else {
-            self.writes.push(Write { intent, rel });
+            let merged = merged.zip(now.as_deref().map(sha));
+            self.writes.push(Write {
+                intent,
+                rel,
+                merged,
+            });
         }
         Ok(())
     }
@@ -370,7 +400,10 @@ impl Run<'_> {
             .writes
             .iter()
             .map(|w| {
-                let before = w.intent.replaces_hash;
+                let before = match &w.merged {
+                    Some((_, edit)) => Some(*edit),
+                    None => w.intent.replaces_hash,
+                };
                 move |now: Option<&[u8]>| now.map(sha) == before
             })
             .collect();
@@ -381,7 +414,10 @@ impl Run<'_> {
             .map(|(w, unchanged)| BatchWrite {
                 rel: &w.rel,
                 unchanged,
-                bytes: w.intent.body.as_deref().unwrap_or_default(),
+                bytes: match &w.merged {
+                    Some((bytes, _)) => bytes,
+                    None => w.intent.body.as_deref().unwrap_or_default(),
+                },
             })
             .collect();
         let results = replace_unchanged_batch(&self.vault.root, &batch, Privacy::Normal);
