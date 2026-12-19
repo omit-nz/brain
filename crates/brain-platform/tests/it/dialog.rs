@@ -395,10 +395,13 @@ mod words {
         use std::io::Write;
         use std::process::{Command, Stdio};
 
+        const GENERAL: &str = "$.NSPasteboard.generalPasteboard";
         let window = osascript_window(&CARRIED);
+        // Without it the replace does nothing, and the test writes the real clipboard.
+        assert!(window.args[3].contains(GENERAL), "{}", window.args[3]);
         let script = window.args[3]
             .replace(
-                "$.NSPasteboard.generalPasteboard",
+                GENERAL,
                 "({prepareForNewContentsWithOptions: function () {}, \
                  setStringForType: function () { return false; }})",
             )
