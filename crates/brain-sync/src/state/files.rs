@@ -6,12 +6,14 @@ use rusqlite::{OptionalExtension, params};
 
 use super::{State, count, hash, id, int, set_cursor};
 
-/// Whether sync created a file on this disk, or found it there. Only a `Received` file is ever
-/// deleted by a wipe.
+/// Whose text a file holds: found or written here, received by sync, or received and then edited
+/// here. Only a `Received` file is ever deleted by a wipe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
     Local,
     Received,
+    /// Received, then changed on this computer and sent from here.
+    Edited,
 }
 
 impl Origin {
@@ -19,6 +21,7 @@ impl Origin {
         match self {
             Origin::Local => "Local",
             Origin::Received => "Received",
+            Origin::Edited => "Edited",
         }
     }
 
@@ -26,6 +29,7 @@ impl Origin {
         match name {
             "Local" => Ok(Origin::Local),
             "Received" => Ok(Origin::Received),
+            "Edited" => Ok(Origin::Edited),
             other => bail!("sync.db holds an origin {other:?}"),
         }
     }
