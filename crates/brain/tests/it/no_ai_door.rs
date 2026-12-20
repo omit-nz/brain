@@ -1716,6 +1716,33 @@ fn an_earlier_reply_names_no_post_of_an_unlistable_room_to_a_model() {
     assert!(theirs.contains(&id), "{theirs}");
 }
 
+/// A post rewritten as bare text loses its id, so a tagged one may be the post an earlier reply
+/// named: that id is not named to a model. The person reads it.
+#[test]
+fn an_earlier_reply_names_no_post_rewritten_without_frontmatter_to_a_model() {
+    let h = released();
+    h.run(&[
+        "room",
+        "post",
+        "--room",
+        "squads",
+        "--as",
+        "bo",
+        &format!("The {PLAIN} order is due."),
+    ]);
+    let [post] = named_with(&h, "squads", PLAIN).try_into().unwrap();
+    let id = post_id(&post);
+    let mut m = serving(&h, None);
+    let (read, _) = m.text("room_read", json!({"room": "squads"}));
+    assert!(read.contains(&id), "{read}");
+    drop(m);
+    super::calls::written(&h, 1);
+    fs::write(&post, format!("The {PLAIN} order is due. #no-ai\n")).unwrap();
+    let told = said(&piped(&h, None, &["calls", "--json"]));
+    assert!(told.contains("room_read") && !told.contains(&id), "{told}");
+    assert!(person(&h, &["calls", "--json"]).contains(&id));
+}
+
 #[test]
 fn an_earlier_reply_names_no_post_brain_cannot_read_to_a_model() {
     let h = released();
