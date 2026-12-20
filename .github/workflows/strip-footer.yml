@@ -1,0 +1,104 @@
+name: strip-footer
+
+# An agent harness puts its footer back on every body or comment it writes. These jobs take it out
+# with scripts/strip-footer.py and write the text back only if it changed. A write made with the
+# workflow's own token starts no workflow, so a strip never runs itself again.
+#
+# Text from a pull request reaches the script through a file, never through a run: line, and only
+# a job that edits gets write permission. A pull request from a fork is skipped.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+  issue_comment:
+    types: [created, edited]
+  pull_request_review_comment:
+    types: [created, edited]
+
+permissions: {}
+
+jobs:
+  body:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: strip-footer-body-${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      # The body is read again here, not taken from the event, so a newer edit is not overwritten.
+      - name: Strip the body
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/pulls/$NUMBER" >"$RUNNER_TEMP/pr.json"
+          jq -j '.body // ""' "$RUNNER_TEMP/pr.json" >"$RUNNER_TEMP/body"
+          python3 -I scripts/strip-footer.py "$RUNNER_TEMP/body" "$REPO" "$NUMBER" >"$RUNNER_TEMP/removed"
+          if [ -s "$RUNNER_TEMP/removed" ]; then
+            cat "$RUNNER_TEMP/removed"
+            jq -Rs '{body: .}' "$RUNNER_TEMP/body" |
+              gh api -X PATCH "repos/$REPO/pulls/$NUMBER" --input - >/dev/null
+          fi
+      # A check of the pull request body belongs here, after the strip, reading "$RUNNER_TEMP/body".
+
+  comment:
+    if: >-
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request) ||
+      (github.event_name == 'pull_request_review_comment' &&
+        github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Who wrote it
+        id: who
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ASSOCIATION: ${{ github.event.comment.author_association }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          case "$ASSOCIATION" in
+            OWNER | MEMBER | COLLABORATOR) ;;
+            *) echo "a comment by $ASSOCIATION is left alone"; exit 0 ;;
+          esac
+          head=$(gh api "repos/$REPO/pulls/$NUMBER" --jq '.head.repo.full_name // ""')
+          if [ "$head" != "$REPO" ]; then
+            echo "a comment on a fork's pull request is left alone"
+            exit 0
+          fi
+          echo "strip=true" >>"$GITHUB_OUTPUT"
+      - if: steps.who.outputs.strip == 'true'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      # Read again for the same reason as the body. strip-footer.py --comment leaves a comment whose
+      # first line starts "read:" or "mark:" exactly as it is.
+      - name: Strip the comment
+        if: steps.who.outputs.strip == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          ID: ${{ github.event.comment.id }}
+          KIND: ${{ github.event_name == 'issue_comment' && 'issues' || 'pulls' }}
+        run: |
+          set -euo pipefail
+          url="repos/$REPO/$KIND/comments/$ID"
+          gh api "$url" >"$RUNNER_TEMP/comment.json"
+          jq -j '.body // ""' "$RUNNER_TEMP/comment.json" >"$RUNNER_TEMP/comment"
+          python3 -I scripts/strip-footer.py "$RUNNER_TEMP/comment" "$REPO" "$NUMBER" --comment >"$RUNNER_TEMP/removed"
+          if [ -s "$RUNNER_TEMP/removed" ]; then
+            cat "$RUNNER_TEMP/removed"
+            jq -Rs '{body: .}' "$RUNNER_TEMP/comment" |
+              gh api -X PATCH "$url" --input - >/dev/null
+          fi
