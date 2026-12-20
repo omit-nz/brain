@@ -3,10 +3,12 @@
 //! names and ids, never what it shows. A client that holds the server grabbed stalls every
 //! other, so each read ends by a deadline and a read past it gates the window.
 
-use std::cell::Cell;
+use std::cell::{Cell, Ref, RefCell};
 use std::ffi::OsStr;
 use std::io::{self, IoSlice};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::mpsc;
+use std::thread;
 use std::time::Instant;
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -38,8 +40,9 @@ const TITLE_UNITS: u32 = 256;
 /// The X server `display` names, read for the window in front and idle.
 pub struct X11 {
     display: String,
-    /// The connection, made again at the next sample after one fails.
-    server: Option<Server>,
+    /// The connection, made again by the next read after one fails, whether that read is of
+    /// idle or of the window in front.
+    server: RefCell<Option<Server>>,
 }
 
 impl X11 {
@@ -49,33 +52,45 @@ impl X11 {
         let server = Server::connect(&display, Instant::now() + TIMEOUT)?;
         Some(X11 {
             display,
-            server: Some(server),
+            server: RefCell::new(Some(server)),
         })
     }
 
-    /// The connection, unless the last read on it failed; then a new one.
-    fn server(&mut self, deadline: Instant) -> Option<&Server> {
-        if self.server.as_ref().is_none_or(|s| s.broken.get()) {
-            self.server = Server::connect(&self.display, deadline);
+    /// The connection, with its reads due by [`TIMEOUT`] from now, unless the last read on it
+    /// failed; then a new one. Idle and the window in front both come through here, so a
+    /// failed read is retried at the next sample whichever the sample asks first.
+    fn server(&self) -> Option<Ref<'_, Server>> {
+        let deadline = Instant::now() + TIMEOUT;
+        {
+            let mut server = self.server.borrow_mut();
+            if server.as_ref().is_none_or(|s| s.broken.get()) {
+                *server = Server::connect(&self.display, deadline);
+            }
         }
-        let server = self.server.as_ref()?;
+        let server = Ref::filter_map(self.server.borrow(), Option::as_ref).ok()?;
         server.conn.stream().deadline.set(deadline);
         Some(server)
     }
 }
 
 impl Backend for X11 {
+    /// `None` too when a read of the window failed, even one of its title only: what the
+    /// window was could not be read whole, so it is gated.
     fn front(&mut self) -> Option<Front> {
-        self.server(Instant::now() + TIMEOUT)?.front()
+        let server = self.server()?;
+        let front = server.front();
+        if server.broken.get() {
+            return None;
+        }
+        front
     }
 
-    /// `None` when the server has no screensaver extension, or the last read failed.
+    /// `None` when the server has no screensaver extension, or the read failed.
     fn idle_secs(&self) -> Option<u64> {
-        let server = self.server.as_ref().filter(|s| !s.broken.get())?;
+        let server = self.server()?;
         if !server.screensaver {
             return None;
         }
-        server.conn.stream().deadline.set(Instant::now() + TIMEOUT);
         let asked = server.ok(server.conn.screensaver_query_info(server.root))?;
         let info = server.ok(asked.reply())?;
         Some(u64::from(info.ms_since_user_input) / 1000)
@@ -221,13 +236,28 @@ fn open(display: &str, deadline: Instant) -> Option<(RustConnection<Timed>, usiz
 
 fn tcp(host: &str, port: u16, deadline: Instant) -> io::Result<TcpStream> {
     let mut last = io::Error::from(io::ErrorKind::NotFound);
-    for addr in (host, port).to_socket_addrs()? {
+    let named = (host.to_owned(), port);
+    let addrs = resolve(move || Ok(named.to_socket_addrs()?.collect()), deadline)?;
+    for addr in addrs {
         match TcpStream::connect_timeout(&addr, left(deadline)?) {
             Ok(stream) => return Ok(stream),
             Err(e) => last = e,
         }
     }
     Err(last)
+}
+
+/// The addresses `lookup` finds for a host, by `deadline`. The system's resolver has no
+/// deadline of its own, so it runs on a thread of its own that is left to finish alone.
+fn resolve(
+    lookup: impl FnOnce() -> io::Result<Vec<SocketAddr>> + Send + 'static,
+    deadline: Instant,
+) -> io::Result<Vec<SocketAddr>> {
+    let (send, found) = mpsc::channel();
+    thread::Builder::new().spawn(move || send.send(lookup()))?;
+    found
+        .recv_timeout(left(deadline)?)
+        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
 }
 
 /// The time to `deadline`, or an error once it is past.
@@ -281,5 +311,30 @@ impl Stream for Timed {
         fds: &mut Vec<RawFdContainer>,
     ) -> io::Result<usize> {
         self.inner.write_vectored(bufs, fds)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::resolve;
+
+    /// A host name that a slow resolver holds is gated by the connect's deadline, not by the
+    /// resolver's own timeout.
+    #[test]
+    fn a_slow_host_lookup_ends_by_the_deadline() {
+        let start = Instant::now();
+        let slow = || {
+            std::thread::sleep(Duration::from_secs(3));
+            Ok(Vec::new())
+        };
+        let found = resolve(slow, start + Duration::from_millis(200));
+        assert_eq!(found.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            start.elapsed()
+        );
     }
 }

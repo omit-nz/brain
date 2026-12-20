@@ -5,6 +5,8 @@
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
+use std::io::{Read as _, Write as _};
+use std::net::TcpListener;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -12,10 +14,12 @@ use brain_platform::screen::linux::{Backend, LinuxProbe, TIMEOUT, Unavailable, X
 use brain_platform::screen::{Frontmost, Probe};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{
-    AtomEnum, ConnectionExt as _, CreateWindowAux, PropMode, ScreenSaver, Window, WindowClass,
+    AtomEnum, ConnectionExt as _, CreateWindowAux, GetPropertyReply, InternAtomReply, PropMode,
+    QueryExtensionReply, Screen, ScreenSaver, Setup, Window, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
+use x11rb::x11_utils::Serialize as _;
 
 fn env(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
     let vars: HashMap<String, OsString> = vars
@@ -37,6 +41,109 @@ fn an_unreachable_x11_display_keeps_capture_off() {
         LinuxProbe::open_with(env(&x11)).err(),
         Some(Unavailable::NoDisplay)
     );
+}
+
+/// A server of the test's own on a TCP display, which answers the probe's connect and its
+/// reads of the window in front up to the title, then stalls: a read that fails, by its
+/// deadline, after the window's app was read.
+fn stalls_at_the_title() -> (String, thread::JoinHandle<()>) {
+    let (listener, display) = (50..200)
+        .find_map(|n| {
+            let listener = TcpListener::bind(("127.0.0.1", 6000 + n)).ok()?;
+            Some((listener, format!("127.0.0.1:{n}")))
+        })
+        .unwrap();
+    let serve = thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut head = [0; 12];
+        s.read_exact(&mut head).unwrap();
+        let pad = |n: usize| n.div_ceil(4) * 4;
+        let name = usize::from(u16::from_ne_bytes([head[6], head[7]]));
+        let data = usize::from(u16::from_ne_bytes([head[8], head[9]]));
+        s.read_exact(&mut vec![0; pad(name) + pad(data)]).unwrap();
+        let mut setup = Setup {
+            status: 1,
+            protocol_major_version: 11,
+            resource_id_base: 0x0020_0000,
+            resource_id_mask: 0x001f_ffff,
+            maximum_request_length: 0xffff,
+            roots: vec![Screen {
+                root: 0x100,
+                root_depth: 24,
+                ..Screen::default()
+            }],
+            ..Setup::default()
+        };
+        setup.length = u16::try_from((setup.serialize().len() - 8) / 4).unwrap();
+        s.write_all(&setup.serialize()).unwrap();
+
+        let (window, mut properties, mut atom) = (0x0020_0001_u32, 0, 300);
+        for sequence in 1_u16.. {
+            let mut head = [0; 4];
+            s.read_exact(&mut head).unwrap();
+            let len = usize::from(u16::from_ne_bytes([head[2], head[3]])) * 4;
+            s.read_exact(&mut vec![0; len - 4]).unwrap();
+            let property = |format: u8, type_: u32, value: Vec<u8>| GetPropertyReply {
+                format,
+                sequence,
+                length: u32::try_from(value.len().div_ceil(4)).unwrap(),
+                type_,
+                bytes_after: 0,
+                value_len: u32::try_from(value.len() / usize::from(format / 8)).unwrap(),
+                value,
+            };
+            let mut reply = match head[0] {
+                16 => {
+                    atom += 1;
+                    InternAtomReply {
+                        sequence,
+                        length: 0,
+                        atom,
+                    }
+                    .serialize()
+                    .to_vec()
+                }
+                98 => QueryExtensionReply {
+                    sequence,
+                    ..Default::default()
+                }
+                .serialize()
+                .to_vec(),
+                20 => {
+                    properties += 1;
+                    match properties {
+                        1 => property(32, 33, window.to_ne_bytes().to_vec()),
+                        2 => property(32, 6, pid().to_ne_bytes().to_vec()),
+                        3 => property(8, 31, b"notes\0Notes\0".to_vec()),
+                        // The title and the old title are both asked; neither is answered, and
+                        // the connection is held until the probe lets it go.
+                        4 => continue,
+                        _ => {
+                            while s.read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
+                            break;
+                        }
+                    }
+                    .serialize()
+                }
+                other => panic!("request {other}"),
+            };
+            // A reply is 32 bytes at least, and whole 4-byte units.
+            reply.resize(pad(reply.len()).max(32), 0);
+            s.write_all(&reply).unwrap();
+        }
+    });
+    (display, serve)
+}
+
+/// A title read that fails is a connection that failed, so the window it was read for is
+/// gated, not shown untitled, and the next sample connects again.
+#[test]
+fn a_failed_x11_title_read_gates() {
+    let (display, serve) = stalls_at_the_title();
+    let mut x11 = X11::connect(OsStr::new(&display)).unwrap();
+    assert_eq!(x11.front(), None);
+    drop(x11);
+    serve.join().unwrap();
 }
 
 /// The display CI's Xvfb is on, or `None` where no X11 desktop runs.
@@ -240,4 +347,43 @@ fn a_grabbed_x11_server_gates_within_a_deadline() {
     desk.conn.ungrab_server().unwrap().check().unwrap();
     assert_eq!(x11.front().unwrap().window_id, Some(u64::from(w)));
     assert!(x11.idle_secs().is_some());
+}
+
+/// Idle has a deadline of its own: on a connection no window was read on, past the deadline
+/// it was made by, idle is read, and a grab gates idle by its deadline.
+#[test]
+fn a_grabbed_x11_server_gates_idle_on_a_fresh_connection() {
+    let Some(display) = desktop() else { return };
+    let desk = Desk::open();
+    let x11 = X11::connect(&display).unwrap();
+    thread::sleep(TIMEOUT * 2);
+    assert!(x11.idle_secs().is_some());
+
+    desk.conn.grab_server().unwrap().check().unwrap();
+    let start = Instant::now();
+    assert_eq!(x11.idle_secs(), None);
+    let took = start.elapsed();
+    assert!(took >= TIMEOUT / 2 && took < TIMEOUT * 3, "{took:?}");
+    desk.conn.ungrab_server().unwrap().check().unwrap();
+}
+
+/// The sample asks idle before the window in front, so a connection that failed is made again
+/// on the way to idle too: once the server answers, the next sample reads idle and the window.
+#[test]
+fn a_broken_x11_connection_is_made_again_for_idle() {
+    let Some(display) = desktop() else { return };
+    let desk = Desk::open();
+    let w = desk.window();
+    desk.set8(w, "WM_CLASS", AtomEnum::STRING, b"notes\0Notes\0");
+    desk.set32(w, "_NET_WM_PID", AtomEnum::CARDINAL, pid());
+    desk.activate(w);
+    let mut probe = LinuxProbe::new(Box::new(X11::connect(&display).unwrap()), None, None);
+
+    desk.conn.grab_server().unwrap().check().unwrap();
+    assert_eq!(probe.idle_secs(), u64::MAX);
+    desk.conn.ungrab_server().unwrap().check().unwrap();
+
+    assert!(probe.idle_secs() < u64::MAX);
+    let front = probe.frontmost().unwrap();
+    assert_eq!(probe.window_id(&front), Some(u64::from(w)));
 }
