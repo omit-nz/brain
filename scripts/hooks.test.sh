@@ -113,6 +113,11 @@ grep -qxF "omit-nz/brain #7: $rule" "$work/removed" || fail "the removed rule is
 printf '## What\r\n\r\nA change.  \r\n' >"$work/body"
 printf '## What\r\n\r\nA change.  \r\n\r\n%s\r\n%s\r\n' "$rule" "$generated" >"$work/footed"
 strip "$work/body" "$work/footed"
+# One printed line per line taken off, without its line ending.
+[ "$(wc -l <"$work/removed")" -eq 3 ] || fail "strip-footer.py printed: $(od -c "$work/removed" | head -3)"
+if grep -q "$(printf '\r')" "$work/removed"; then
+  fail "strip-footer.py printed a line ending"
+fi
 printf 'A change.\r\n' >"$work/body"
 printf 'A change.\r\n\r\n%s\r\n' "$session" >"$work/footed"
 strip "$work/body" "$work/footed"
@@ -131,6 +136,13 @@ printf 'A change.\n\n\n' >"$work/text"
 kept "$work/text"
 printf 'A change.\r\n\r\n  \r\n' >"$work/text"
 kept "$work/text"
+# A line of only spaces and tabs is blank: around the footer and a link, it goes with them.
+printf 'A change.\n' >"$work/body"
+printf 'A change.\n \t\n%s\n%s\n  \n\t\n%s\n \n' "$rule" "$generated" "$session" >"$work/footed"
+strip "$work/body" "$work/footed"
+printf 'A change.\r\n' >"$work/body"
+printf 'A change.\r\n\t \r\n%s\r\n' "$session" >"$work/footed"
+strip "$work/body" "$work/footed"
 # Text that mentions the footer, or carries it anywhere but at the end, is left alone.
 printf 'CI takes out %s now.\nThe log is at %s here.\n' "$generated" "$session" >"$work/text"
 kept "$work/text"
