@@ -14,7 +14,7 @@ use ll_core::embed::EmbeddingProvider;
 use ll_core::scoring::{
     FtsConfig, FusionWeights, add_weighted_rrf, dot_product, fts_escape_or, try_fts_bm25_query,
 };
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use crate::Index;
 use crate::embed::{RECIPE, read_part};
@@ -338,7 +338,8 @@ fn named_select(view: &str, filter: &str) -> String {
 
 const DECLARES: &str = "n.corrects IS NOT NULL OR n.supersedes IS NOT NULL";
 
-/// What a declaration's names look up: every note that answers to one, and no declaring note.
+/// What a declaration's names look up: every note that answers to one, and no declaring note. The
+/// id match is case-sensitive and exact because reindex stores ids as `Uuid::to_string`, lowercase.
 const NAMED: &str = "NOT (n.corrects IS NOT NULL OR n.supersedes IS NOT NULL)
                      AND (n.stem IN (SELECT value FROM json_each(?1))
                           OR n.frontmatter_id IN (SELECT value FROM json_each(?2)))";
@@ -363,6 +364,17 @@ fn config(q: &Query<'_>) -> &'static FtsConfig {
         (Scope::SharedOnly, false) => &SHARED,
         (Scope::SharedOnly, true) => &SHARED_AND_ROOMS,
     }
+}
+
+/// The query for the paths among the notes at row `rows` that an FTS expression matches.
+fn among(config: &FtsConfig, rows: &[i64]) -> String {
+    let (fts, items) = (config.fts_table, config.items_table);
+    let rows: Vec<String> = rows.iter().map(i64::to_string).collect();
+    format!(
+        "SELECT n.path FROM {items} n CROSS JOIN {fts} ON {fts}.rowid = n.id
+         WHERE {fts} MATCH ?1 AND n.id IN ({})",
+        rows.join(",")
+    )
 }
 
 /// A note's score and path, ordered so the nearest sorts first and the pool's worst is its top.
@@ -665,7 +677,7 @@ impl Index {
 
     /// Every hit for `text`, ranked, and judged by the cross-encoder when the query asks, with the
     /// paths it judged: the top of the ranking and each of `also`. A `short` search also keeps the
-    /// judged notes `holding_all` of `text`.
+    /// judged notes holding every word of `text`.
     fn judged(
         &self,
         text: &str,
@@ -724,9 +736,8 @@ impl Index {
             .map(|(p, _)| p)
             .collect();
         if !seeds.is_empty() {
-            let links = self.links(items)?;
-            let ranked = links.walk(&seeds);
-            add_weighted_rrf(&mut fused, weights.ppr, ranked.into_iter());
+            let ranked = self.walked(items, &seeds)?;
+            add_weighted_rrf(&mut fused, weights.ppr, ranked.iter().map(String::as_str));
         }
         stages.mark("ppr");
 
@@ -745,10 +756,12 @@ impl Index {
             pool.extend(self.hits(items, &outside, q)?);
             let docs: Vec<String> = pool.iter().map(|h| passage(&h.title, &h.body)).collect();
             let order = scores.ranked(reranker, text, &docs)?;
-            let holding = if short {
-                self.holding_all(text, config)?
-            } else {
-                HashSet::new()
+            let holding = match every_word(text).filter(|_| short) {
+                Some(every) => {
+                    let paths: Vec<&str> = pool.iter().map(|h| h.path.as_str()).collect();
+                    self.matching_among(&every, config, &paths)?
+                }
+                None => HashSet::new(),
             };
             // A cross-encoder that scored nothing leaves the fused order, judged by words as an
             // unreranked search is.
@@ -775,46 +788,61 @@ impl Index {
         Ok((found, judged))
     }
 
-    /// The paths in the scope's view holding the two rarest words of `text` that name something,
-    /// or the one when it names one: none when even those are held by more than `GROUP_NOTES`
-    /// notes and `GROUP_SHARE` of the view, so common words never make a subject. One word alone
-    /// is not enough: a newer note sharing a client's name may be about another of their matters.
-    /// A word is a run of letters and digits, as the index splits it, so "Acme's" counts as "acme".
-    fn subject(&self, text: &str, config: &FtsConfig) -> anyhow::Result<HashSet<String>> {
-        let mut held: Vec<HashSet<String>> = Vec::new();
+    /// Of `paths`, those in the scope's view holding the two rarest words of `text` that name
+    /// something, or the one when it names one: none when even those are held by more than
+    /// `GROUP_NOTES` notes and `GROUP_SHARE` of the view, so common words never make a subject.
+    /// One word alone is not enough: a newer note sharing a client's name may be about another of
+    /// their matters. A word is a run of letters and digits, as the index splits it, so "Acme's"
+    /// counts as "acme".
+    fn subject(
+        &self,
+        text: &str,
+        config: &FtsConfig,
+        paths: &[&str],
+    ) -> anyhow::Result<HashSet<String>> {
+        let mut held: Vec<(usize, String)> = Vec::new();
         let runs = text
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| w.chars().count() > 1);
-        for word in runs {
-            let holding = self.holding_all(word, config)?;
-            if !holding.is_empty() {
-                held.push(holding);
+        for every in runs.filter_map(every_word) {
+            let count = self.matching(&every, config)?;
+            if count > 0 {
+                held.push((count, every));
             }
         }
-        held.sort_by_key(HashSet::len);
-        let rarest = match held.as_slice() {
-            [] => None,
-            [one] => Some(one.clone()),
-            [first, second, ..] => Some(first.intersection(second).cloned().collect()),
+        held.sort_by_key(|(count, _)| *count);
+        let (count, every) = match held.as_slice() {
+            [] => return Ok(HashSet::new()),
+            [(count, every)] => (*count, every.clone()),
+            [(_, first), (_, second), ..] => {
+                let both = format!("{first} {second}");
+                (self.matching(&both, config)?, both)
+            }
         };
-        let Some(subject) = rarest else {
-            return Ok(HashSet::new());
-        };
-        let view: i64 = self.conn.query_row(
-            &format!("SELECT count(*) FROM {}", config.items_table),
-            [],
-            |r| r.get(0),
-        )?;
-        let common =
-            subject.len() > GROUP_NOTES && subject.len() as f64 > GROUP_SHARE * view as f64;
-        Ok(if common { HashSet::new() } else { subject })
+        if count > GROUP_NOTES {
+            let view: i64 = self.conn.query_row(
+                &format!("SELECT count(*) FROM {}", config.items_table),
+                [],
+                |r| r.get(0),
+            )?;
+            if count as f64 > GROUP_SHARE * view as f64 {
+                return Ok(HashSet::new());
+            }
+        }
+        self.matching_among(&every, config, paths)
     }
 
     /// Within the hits on the question's subject, the newest is placed above the older ones that
     /// stood above it, each of which is marked. Posts and notes are kept apart: a post never moves
     /// a note, and the hits keep their judged order otherwise.
     fn newer_first(&self, hits: &mut [Hit], text: &str, config: &FtsConfig) -> anyhow::Result<()> {
-        let subject = self.subject(text, config)?;
+        if hits.is_empty() {
+            return Ok(());
+        }
+        let subject = {
+            let paths: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
+            self.subject(text, config, &paths)?
+        };
         for posts in [false, true] {
             let places: Vec<usize> = (0..hits.len())
                 .filter(|&i| {
@@ -848,18 +876,40 @@ impl Index {
         Ok(())
     }
 
-    /// The paths in the scope's view of the notes holding every word of `text` that names
-    /// something: none when it holds only words such as "what" and "the".
-    fn holding_all(&self, text: &str, config: &FtsConfig) -> anyhow::Result<HashSet<String>> {
-        let Some(every) = every_word(text) else {
-            return Ok(HashSet::new());
-        };
+    /// How many notes in the scope's view the FTS expression `every` matches.
+    fn matching(&self, every: &str, config: &FtsConfig) -> anyhow::Result<usize> {
         let (fts, items) = (config.fts_table, config.items_table);
-        let mut st = self.conn.prepare(&format!(
-            "SELECT n.path FROM {fts} JOIN {items} n ON n.id = {fts}.rowid WHERE {fts} MATCH ?1"
-        ))?;
-        let paths = st.query_map([every], |r| r.get(0))?;
-        Ok(paths.collect::<Result<_, _>>()?)
+        let count: i64 = self.conn.query_row(
+            &format!(
+                "SELECT count(*) FROM {fts} JOIN {items} n ON n.id = {fts}.rowid WHERE {fts} MATCH ?1"
+            ),
+            [every],
+            |r| r.get(0),
+        )?;
+        Ok(count as usize)
+    }
+
+    /// Of `paths`, those in the scope's view that the FTS expression `every` matches. The notes
+    /// are probed by row, so a word held by most of a vault is not read through.
+    fn matching_among(
+        &self,
+        every: &str,
+        config: &FtsConfig,
+        paths: &[&str],
+    ) -> anyhow::Result<HashSet<String>> {
+        let mut id = self
+            .conn
+            .prepare_cached("SELECT id FROM visible_notes WHERE path = ?1")?;
+        let mut rows = Vec::new();
+        for path in paths {
+            rows.extend(id.query_row([path], |r| r.get::<_, i64>(0)).optional()?);
+        }
+        if rows.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let mut st = self.conn.prepare(&among(config, &rows))?;
+        let found = st.query_map([every], |r| r.get(0))?;
+        Ok(found.collect::<Result<_, _>>()?)
     }
 
     /// The notes at `asked` as hits, in that order: each the scope's view holds and the query
@@ -995,36 +1045,74 @@ impl Index {
         Ok(())
     }
 
-    /// Links between notes in `items`, both ways, with targets resolved by lowercased file stem
-    /// as wikilinks are. A note outside `items` is not in the graph, so it cannot be reached.
-    fn links(&self, items: &str) -> anyhow::Result<Links> {
+    /// The paths the walk over the links between notes in `items` reaches from `seeds`, best
+    /// first. Links go both ways, and a target is resolved by lowercased file stem as wikilinks
+    /// are, to the last by path of the notes that answer to it. A note outside `items` is not in
+    /// the graph, so it cannot be reached. The graph is read as places among the notes in path
+    /// order, so a path is read for no note but a seed and a note the walk reaches.
+    fn walked(&self, items: &str, seeds: &[String]) -> anyhow::Result<Vec<String>> {
         let mut st = self
             .conn
-            .prepare(&format!("SELECT path FROM {items} ORDER BY path"))?;
-        let paths: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-        let at: HashMap<&str, usize> = paths.iter().map(String::as_str).zip(0..).collect();
-        let by_stem: HashMap<String, usize> =
-            paths.iter().map(|p| recent::stem(p)).zip(0..).collect();
-        let mut st = self.conn.prepare(&format!(
-            "SELECT n.path, l.target FROM links l JOIN {items} n ON n.id = l.source_id"
-        ))?;
-        let mut joins = Vec::new();
-        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
-            let (source, target) = row?;
-            let (Some(&source), Some(&target)) = (at.get(source.as_str()), by_stem.get(&target))
-            else {
-                continue;
-            };
-            if target != source {
-                joins.push((source, target));
+            .prepare(&format!("SELECT id, stem FROM {items} ORDER BY path"))?;
+        // Every stem sits in one string, and the notes' ids in path order beside it.
+        let mut ids: Vec<i64> = Vec::new();
+        let mut stems = String::new();
+        let mut ends: Vec<usize> = Vec::new();
+        let mut rows = st.query([])?;
+        while let Some(row) = rows.next()? {
+            ids.push(row.get(0)?);
+            stems.push_str(row.get_ref(1)?.as_str()?);
+            ends.push(stems.len());
+        }
+        // A place by note id, and by stem: a later place replaces an earlier one, so the last by
+        // path answers to its stem.
+        let mut at = vec![u32::MAX; ids.iter().max().map_or(0, |&m| m as usize + 1)];
+        for (place, &id) in ids.iter().enumerate() {
+            at[id as usize] = place as u32;
+        }
+        let mut by_stem: HashMap<&str, usize> = HashMap::with_capacity(ids.len());
+        let mut start = 0;
+        for (place, &end) in ends.iter().enumerate() {
+            by_stem.insert(&stems[start..end], place);
+            start = end;
+        }
+        let mut links = Links::new(ids.len());
+        let mut st = self.conn.prepare("SELECT source_id, target FROM links")?;
+        let mut rows = st.query([])?;
+        while let Some(row) = rows.next()? {
+            let source = at
+                .get(row.get::<_, i64>(0)? as usize)
+                .filter(|&&p| p != u32::MAX);
+            let target = by_stem.get(row.get_ref(1)?.as_str()?);
+            if let (Some(&source), Some(&target)) = (source, target)
+                && target != source as usize
+            {
+                links.join(source as usize, target);
             }
         }
-        drop(at);
-        let mut links = Links::new(paths);
-        for (source, target) in joins {
-            links.join(source, target);
+        let mut note = self
+            .conn
+            .prepare_cached(&format!("SELECT id FROM {items} WHERE path = ?1"))?;
+        let mut from: Vec<usize> = Vec::new();
+        for seed in seeds {
+            let id: Option<i64> = note.query_row([seed], |r| r.get(0)).optional()?;
+            from.extend(
+                id.and_then(|id| at.get(id as usize))
+                    .filter(|&&p| p != u32::MAX)
+                    .map(|&p| p as usize),
+            );
         }
-        Ok(links)
+        let reached = links.walk(&from);
+        // Read through the caller's view: a note removed, or hidden from the caller, since the
+        // graph was read has no path left to give.
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT path FROM visible_notes WHERE id = ?1")?;
+        reached
+            .into_iter()
+            .filter_map(|at| st.query_row([ids[at]], |r| r.get(0)).optional().transpose())
+            .map(|path| Ok(path?))
+            .collect()
     }
 }
 
@@ -1058,24 +1146,84 @@ mod tests {
         Index::with_store(index, data.path(), false).unwrap()
     }
 
+    fn plan_of(idx: &Index, sql: &str, param: &str) -> String {
+        let mut st = idx
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        let rows = st.query_map([param], |r| r.get::<_, String>(3)).unwrap();
+        rows.map(Result::unwrap).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The judged notes that hold a word are looked up by row, the word's list read at those
+    /// rows only: a word most of a vault holds has a list as long as the vault.
+    #[test]
+    fn the_judged_notes_are_probed_by_row() {
+        let data = tempfile::tempdir().unwrap();
+        let idx = empty(&data);
+        for config in [&MINE, &SHARED] {
+            let plan = plan_of(&idx, &among(config, &[1, 2, 3]), "word");
+            // The notes are looked up first, the word's list then read at their rows.
+            let at = |what: &str| plan.lines().position(|l| l.contains(what));
+            let (notes, words) = (at("INTEGER PRIMARY KEY"), at("notes_fts"));
+            assert!(notes.is_some() && notes < words, "{plan}");
+        }
+    }
+
+    /// The walk reads each path after the graph, so another process can remove the note between.
+    #[test]
+    fn a_note_removed_after_the_graph_was_read_is_left_out_of_the_walk() {
+        let data = tempfile::tempdir().unwrap();
+        let idx = empty(&data);
+        // Ids the graph holds and `notes` no longer does.
+        idx.conn
+            .execute_batch(
+                "CREATE TEMP TABLE held(id INTEGER, path TEXT, stem TEXT);
+                 INSERT INTO held VALUES (1, 'from.md', 'from'), (2, 'gone.md', 'gone');
+                 CREATE TEMP TABLE links(source_id INTEGER, target TEXT);
+                 INSERT INTO links VALUES (1, 'gone');",
+            )
+            .unwrap();
+        let reached = idx.walked("held", &["from.md".into()]).unwrap();
+        assert_eq!(reached, Vec::<String>::new());
+    }
+
+    /// The walk reads each path through the caller's view, so a note hidden from the caller since
+    /// the graph was read is not reached, and takes no place in the pool.
+    #[test]
+    fn a_note_hidden_after_the_graph_was_read_is_left_out_of_the_walk() {
+        let data = tempfile::tempdir().unwrap();
+        let idx = empty(&data).with_floors(true).unwrap();
+        idx.conn
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 INSERT INTO notes (id, note, path, hash, size, mtime_ns, title, tags, kind,
+                     place, disclosure, text_hash)
+                 VALUES (2, 'n2', 'kept.md', x'00', 0, 0, 'kept', '', 'knowledge', 'kept',
+                     'private', x'00');
+                 INSERT INTO store.stamps (key, kind, tier) VALUES ('kept.md', 'path', 'owner');
+                 CREATE TEMP TABLE held(id INTEGER, path TEXT, stem TEXT);
+                 INSERT INTO held VALUES (1, 'from.md', 'from'), (2, 'kept.md', 'kept');
+                 CREATE TEMP TABLE links(source_id INTEGER, target TEXT);
+                 INSERT INTO links VALUES (1, 'kept');",
+            )
+            .unwrap();
+        idx.as_person();
+        assert_eq!(
+            idx.walked("held", &["from.md".into()]).unwrap(),
+            ["kept.md"]
+        );
+        idx.as_caller(None).unwrap();
+        let reached = idx.walked("held", &["from.md".into()]).unwrap();
+        assert_eq!(reached, Vec::<String>::new());
+    }
+
     /// What a search of a vault of any size reads to mark what a note overtakes: the declaring
     /// notes through their index, and the notes a name can mean through the stem's or the id's.
     #[test]
     fn what_marks_are_read_from_is_looked_up_not_scanned() {
         let data = tempfile::tempdir().unwrap();
-        crate::db::open(
-            &data.path().join(crate::files::BRAIN),
-            crate::store::MIGRATIONS,
-            crate::db::Durability::Full,
-        )
-        .unwrap();
-        let index = crate::db::open(
-            &data.path().join(crate::files::CACHE),
-            crate::db::INDEX_MIGRATIONS,
-            crate::db::Durability::Normal,
-        )
-        .unwrap();
-        let idx = Index::with_store(index, data.path(), false).unwrap();
+        let idx = empty(&data);
         let plan = |filter: &str, params: Vec<&str>| -> String {
             let sql = format!(
                 "EXPLAIN QUERY PLAN {}",

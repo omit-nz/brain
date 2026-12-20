@@ -460,12 +460,18 @@ pub(crate) const BUSY_MS: u64 = 5000;
 /// leave no copy in it. Best effort: a reader still holding an older snapshot keeps the WAL, and
 /// the next call empties it.
 pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<()> {
-    conn.query_row(
+    wal_emptied(conn, schema).map(drop)
+}
+
+/// `forget_wal`, saying whether the WAL is empty: false when a reader still holding an older
+/// snapshot kept it, with whatever text deleted rows left in it.
+pub fn wal_emptied(conn: &Connection, schema: &str) -> anyhow::Result<bool> {
+    let busy: i64 = conn.query_row(
         &format!("PRAGMA \"{schema}\".wal_checkpoint(TRUNCATE)"),
         [],
-        |_| Ok(()),
+        |r| r.get(0),
     )?;
-    Ok(())
+    Ok(busy == 0)
 }
 
 /// Switching to WAL takes an exclusive lock, and SQLite answers a second connection switching at
