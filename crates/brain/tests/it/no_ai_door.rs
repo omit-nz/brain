@@ -789,3 +789,355 @@ fn a_model_is_told_neither_what_a_pass_counted_nor_a_tagged_notes_key() {
     h.put(LATE, "# Late\n\nwords\n");
     assert!(person(&h, &["index"]).contains("1 added"));
 }
+
+/// What `brain args` prints for the person at a terminal, with `env` set.
+fn person_with(h: &Home, env: &[(&str, &str)], args: &[&str]) -> String {
+    let mut c = h.command();
+    c.envs(env.iter().copied()).args(args);
+    let out = typed(c, "");
+    assert!(out.status.success(), "{args:?}: {}", said(&out));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The `id:` line of the post at `path`.
+fn post_id(path: &Path) -> String {
+    let text = fs::read_to_string(path).unwrap();
+    let line = text.lines().find(|l| l.starts_with("id: ")).unwrap();
+    line["id: ".len()..].trim().to_string()
+}
+
+#[test]
+fn a_review_date_clearing_tells_a_model_nothing_of_a_tagged_note() {
+    let h = released();
+    noted(&h);
+    let clear = [
+        "import",
+        "clear-review-dates",
+        "--imported-on",
+        "2026-11-25",
+    ];
+    let with = said(&piped(&h, None, &clear));
+    assert!(person(&h, &clear).contains("2 set some other way"));
+    fs::remove_file(h.vault.path().join(DIARY)).unwrap();
+    h.run(&["index"]);
+    let without = said(&piped(&h, None, &clear));
+    assert_eq!(with, without);
+}
+
+#[test]
+fn a_provider_import_names_and_counts_no_tagged_note_to_a_model() {
+    let src = tempfile::tempdir().unwrap();
+    let held =
+        super::provider_import::export_about(src.path(), "claude", "the quokkasecret #no-ai");
+    let h = released();
+    let told = said(&piped(
+        &h,
+        None,
+        &["import", "claude", held.to_str().unwrap()],
+    ));
+    assert!(told.contains("0 new, 0 updated, 0 unchanged"), "{told}");
+    let src = tempfile::tempdir().unwrap();
+    let open = super::provider_import::export_about(src.path(), "chatgpt", PLAIN);
+    let args = ["import", "chatgpt", open.to_str().unwrap()];
+    let told = said(&piped(&h, None, &args));
+    assert!(told.contains("1 new"), "{told}");
+    // The person writes the tag into the copy, which is theirs now.
+    let dir = h.vault.path().join("ai-history/chatgpt");
+    let [copy] = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "md"))
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let text = fs::read_to_string(&copy).unwrap();
+    fs::write(&copy, format!("{text}\nmine #no-ai\n")).unwrap();
+    let told = said(&piped(&h, None, &args));
+    assert!(
+        !told.contains("left as you changed") && !told.contains("ai-history/"),
+        "{told}"
+    );
+    assert!(person(&h, &args).contains("left as you changed"));
+}
+
+#[test]
+fn an_import_counts_no_no_ai_note_to_a_model() {
+    let src = to_import();
+    let from = src.path().to_str().unwrap();
+    let args = ["import", "learning-loop", "--from", from];
+    let h = released();
+    let told = said(&piped(&h, None, &args));
+    assert!(
+        told.contains("1 new, 0 updated, 0 unchanged, 0 conflicts, 0 skipped"),
+        "{told}"
+    );
+    let told = said(&piped(&h, None, &args));
+    assert!(told.contains("0 new, 0 updated, 1 unchanged"), "{told}");
+    assert!(person(&h, &args).contains("2 unchanged"));
+    for name in [SECRET, PLAIN] {
+        let rel = format!("{name}.md");
+        let mine = fs::read_to_string(h.vault.path().join(&rel)).unwrap();
+        h.put(&rel, &format!("{mine}\nmine\n"));
+        let theirs = fs::read_to_string(src.path().join(&rel)).unwrap();
+        fs::write(src.path().join(&rel), format!("{theirs}\ntheirs\n")).unwrap();
+    }
+    let told = said(&piped(&h, None, &args));
+    assert!(told.contains("1 conflict,"), "{told}");
+}
+
+#[test]
+fn a_link_to_a_no_ai_note_reads_to_a_model_as_a_link_to_no_note() {
+    let src = tempfile::tempdir().unwrap();
+    fs::write(
+        src.path().join(format!("{PLAIN}.md")),
+        format!("# Plain\n\nwords [[{SECRET}]]\n"),
+    )
+    .unwrap();
+    let from = src.path().to_str().unwrap();
+    let args = ["import", "learning-loop", "--from", from];
+    let h = released();
+    h.put(
+        &format!("retainers/{SECRET}.md"),
+        "# Held\n\nwords #no-ai\n",
+    );
+    let broken = format!("-> [[{SECRET}]]");
+    let told = said(&piped(&h, None, &args));
+    assert!(told.contains(&broken), "{told}");
+    assert!(!person(&h, &args).contains(&broken));
+}
+
+/// A followed auto-memory whose one memory's copy the person tagged, and whose source then went:
+/// what two passes after that say, each run by `run`.
+fn tagged_copy_kept(run: impl Fn(&Home, &[&str]) -> String) -> (Home, tempfile::TempDir, String) {
+    let projects = tempfile::tempdir().unwrap();
+    let memory = projects.path().join("-proj/memory");
+    fs::create_dir_all(&memory).unwrap();
+    let source = memory.join(format!("{SECRET}.md"));
+    for path in [source.clone(), memory.join(format!("{PLAIN}.md"))] {
+        fs::write(
+            path,
+            "---\nname: held\ndescription: kept\ntype: project\n---\n",
+        )
+        .unwrap();
+    }
+    let h = released();
+    person(&h, &["memory", "follow", projects.path().to_str().unwrap()]);
+    let copy = h
+        .vault
+        .path()
+        .join(format!("working-memory/-proj/{SECRET}.md"));
+    let text = fs::read_to_string(&copy).unwrap();
+    fs::write(&copy, format!("{text}\nmine #no-ai\n")).unwrap();
+    fs::remove_file(&source).unwrap();
+    let told = run(&h, &["memory", "run"]) + &run(&h, &["memory", "run"]);
+    (h, projects, told)
+}
+
+#[test]
+fn a_memory_pass_or_trim_names_no_tagged_copy_to_a_model() {
+    let (_, _, told) = tagged_copy_kept(person);
+    assert!(
+        told.contains(&format!("kept as it is: working-memory/-proj/{SECRET}.md")),
+        "{told}"
+    );
+    let (h, projects, told) = tagged_copy_kept(|h, args| said(&piped(h, None, args)));
+    assert!(!told.contains(SECRET), "{told}");
+    // A long index tagged `no-ai` is trimmed, and what moved is told to the person alone.
+    let mut index = String::new();
+    for i in 0..220 {
+        index.push_str(&format!("- [n{i}](n{i}.md): rule {i}\n"));
+    }
+    let memory = projects.path().join("-proj/memory");
+    fs::write(memory.join("MEMORY.md"), format!("{index}#no-ai\n")).unwrap();
+    let told = said(&piped(&h, None, &["memory", "trim", "on"]));
+    assert!(
+        !told.contains("-proj") && !told.contains("moved,"),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_slip_reported_on_a_copy_of_a_post_tagged_since_names_no_original_to_a_model() {
+    let h = released();
+    two_slips(&h, "");
+    let [asked] = named_with(&h, "lane-bo", SECRET).try_into().unwrap();
+    let original = post_id(&asked);
+    let text = fs::read_to_string(&asked).unwrap();
+    fs::write(&asked, format!("{text}\nSince kept back. #no-ai\n")).unwrap();
+    let [copy] = named_with(&h, "lane-ana", SECRET).try_into().unwrap();
+    let rel = format!(
+        "rooms/lane-ana/{}",
+        copy.file_name().unwrap().to_string_lossy()
+    );
+    let report = [
+        "unread-asks",
+        "report",
+        "--room",
+        "lane-ana",
+        "--post",
+        &rel,
+        "--owes",
+        "ana",
+    ];
+    let out = piped(&h, None, &report);
+    let told = said(&out);
+    assert!(!out.status.success(), "{told}");
+    assert!(
+        !told.contains("lane-bo") && !told.contains(&original),
+        "{told}"
+    );
+    let (told, _) = serving(&h, None).text(
+        "report_slip",
+        json!({"room": "lane-ana", "post": rel, "owes": "ana"}),
+    );
+    assert!(
+        !told.contains("lane-bo") && !told.contains(&original),
+        "{told}"
+    );
+    // Nor is a slip of that post, which a room read would not show it, there to report.
+    let [slip] = named_with(&h, "slips-inbox", "unread-ask")
+        .into_iter()
+        .filter(|p| fs::read_to_string(p).unwrap().contains(SECRET))
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let rel = format!(
+        "rooms/slips-inbox/{}",
+        slip.file_name().unwrap().to_string_lossy()
+    );
+    let out = piped(
+        &h,
+        None,
+        &[
+            "unread-asks",
+            "report",
+            "--room",
+            "slips-inbox",
+            "--post",
+            &rel,
+            "--owes",
+            "ana",
+        ],
+    );
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(person(&h, &report).contains("unread ask"));
+}
+
+#[test]
+fn status_counts_no_copy_behind_a_tagged_source_to_a_model() {
+    let src = to_import();
+    let from = src.path().to_str().unwrap();
+    let h = released();
+    person(&h, &["import", "learning-loop", "--from", from]);
+    let rel = format!("{SECRET}.md");
+    let theirs = fs::read_to_string(src.path().join(&rel)).unwrap();
+    fs::write(src.path().join(&rel), format!("{theirs}\nmore\n")).unwrap();
+    let status = said(&piped(&h, None, &["status"]));
+    assert!(!status.contains("behind"), "{status}");
+    let status: Value =
+        serde_json::from_str(&said(&piped(&h, None, &["status", "--json"]))).unwrap();
+    assert!(status["behind_source"].is_null(), "{status}");
+    assert!(person(&h, &["status"]).contains("1 copy is behind its source"));
+}
+
+#[test]
+fn status_counts_no_copy_or_slip_of_a_post_tagged_since_to_a_model() {
+    let h = released();
+    two_slips(&h, "");
+    let [asked] = named_with(&h, "lane-bo", SECRET).try_into().unwrap();
+    let text = fs::read_to_string(&asked).unwrap();
+    fs::write(&asked, format!("{text}\nSince kept back. #no-ai\n")).unwrap();
+    h.run(&["index"]);
+    let copies = |status: &str| -> u64 {
+        let v: Value = serde_json::from_str(status).unwrap();
+        let skipped = v["skipped"].as_object().unwrap();
+        (skipped.iter())
+            .filter(|(why, _)| why.starts_with("room copy"))
+            .map(|(_, n)| n.as_u64().unwrap())
+            .sum()
+    };
+    let theirs = copies(&person(&h, &["status", "--json"]));
+    let told = copies(&said(&piped(&h, None, &["status", "--json"])));
+    assert!(told < theirs, "{told} of {theirs}");
+}
+
+#[test]
+fn status_names_no_withheld_file_tagged_and_gone_since_the_last_pass_to_a_model() {
+    let h = released();
+    let key = format!("ghp_{}", "a1B2".repeat(9));
+    let held = format!("working-memory/{SECRET}.md");
+    h.put(&held, &format!("# Held\n\n{key} #no-ai\n"));
+    h.run(&["index"]);
+    assert!(person(&h, &["status"]).contains(SECRET));
+    fs::remove_file(h.vault.path().join(&held)).unwrap();
+    let status = said(&piped(&h, None, &["status"]));
+    assert!(!status.contains(SECRET), "{status}");
+}
+
+#[test]
+fn a_gap_the_person_logged_near_a_no_ai_note_names_no_area_to_a_model() {
+    let h = released();
+    h.put(
+        "retainers/acme.md",
+        "the acme account renews in march #no-ai\n",
+    );
+    let embed = [("BRAIN_TEST_EMBEDDER", "1")];
+    person_with(&h, &embed, &["index"]);
+    person_with(&h, &embed, &["search", "what is the wifi password"]);
+    assert!(person(&h, &["gaps", "--json"]).contains("retainers"));
+    let told = said(&piped(&h, None, &["gaps", "--json"]));
+    assert!(
+        told.contains("wifi") && !told.contains("retainers"),
+        "{told}"
+    );
+    let told = said(&piped(&h, None, &["gaps"]));
+    assert!(
+        told.contains("wifi") && !told.contains("retainers"),
+        "{told}"
+    );
+}
+
+#[test]
+fn an_earlier_reply_names_no_post_tagged_since_to_a_model() {
+    let h = released();
+    h.run(&[
+        "room",
+        "post",
+        "--room",
+        "squads",
+        "--as",
+        "bo",
+        &format!("The {PLAIN} order is due."),
+    ]);
+    let [post] = named_with(&h, "squads", PLAIN).try_into().unwrap();
+    let id = post_id(&post);
+    let mut m = serving(&h, None);
+    let (read, _) = m.text("room_read", json!({"room": "squads"}));
+    assert!(read.contains(&id), "{read}");
+    drop(m);
+    super::calls::written(&h, 1);
+    let text = fs::read_to_string(&post).unwrap();
+    fs::write(&post, format!("{text}\nSince kept back. #no-ai\n")).unwrap();
+    let told = said(&piped(&h, None, &["calls", "--json"]));
+    assert!(told.contains("room_read") && !told.contains(&id), "{told}");
+    assert!(person(&h, &["calls", "--json"]).contains(&id));
+}
+
+#[test]
+fn a_room_list_counts_a_copy_of_an_untagged_post_for_a_model() {
+    let h = released();
+    two_slips(&h, "");
+    // How many posts the list gives lane-ana.
+    let count = |list: &str| -> String {
+        let line = list.lines().find(|l| l.contains("lane-ana"));
+        let line = line.unwrap_or_else(|| panic!("{list}"));
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let at = words.iter().position(|w| w.starts_with("post"));
+        words[at.unwrap_or_else(|| panic!("{line}")) - 1].to_string()
+    };
+    let theirs = count(&person(&h, &["room", "list"]));
+    assert_eq!(theirs, "3");
+    assert_eq!(count(&said(&piped(&h, None, &["room", "list"]))), theirs);
+    let (list, _) = serving(&h, None).text("room_list", json!({}));
+    assert_eq!(count(&list), theirs);
+}

@@ -46,6 +46,15 @@ fn lists(h: &Home) -> Vec<String> {
     names
 }
 
+/// How many copies a pass dates counts every copy, one tagged `no-ai` too, so a tool's shell is
+/// not told.
+#[test]
+fn a_pass_tells_a_tool_nothing_of_the_copies_it_dates() {
+    let (h, _p) = copied_before(&["one", "two"]);
+    let out = h.run(&["--now", "2026-11-29T00:00:00Z", "memory", "run"]);
+    assert!(!out.contains("dating"), "{out}");
+}
+
 #[test]
 fn a_copy_made_before_gets_its_date_once() {
     let (h, _p) = copied_before(&["one", "two", "three"]);

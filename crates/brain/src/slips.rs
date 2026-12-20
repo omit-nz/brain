@@ -1149,4 +1149,54 @@ mod tests {
         .unwrap();
         assert!(old.is_empty(), "{old:?}");
     }
+
+    /// A slip whose ask is gone by the time it would be posted quotes it nowhere.
+    #[test]
+    fn a_slip_whose_ask_is_gone_is_posted_nowhere() {
+        let (dir, data, vault) = two_asks();
+        let config = Config::new(dir.path().to_path_buf(), "me".into());
+        tick(data.path(), &vault, &config, ts("2026-12-06T04:52:36Z")).unwrap();
+        let now = ts("2026-12-06T07:24:36Z");
+        let activity = Activity::open(data.path()).unwrap();
+        let readers = asks::Readers::load(&vault, data.path()).unwrap();
+        let since = activity.slips_since(now).unwrap();
+        let (due, _) = due(&vault, data.path(), &readers, "", now, since, || {
+            Ok(Shown::new())
+        })
+        .unwrap();
+        assert_eq!(due.len(), 2);
+        for d in &due {
+            let slip = NewSlip {
+                source: "daemon",
+                kind: d.kind,
+                ask: &d.ask,
+                room: &d.room,
+                asker: &d.asker,
+                owes: &d.owes,
+                asked_at: d.asked_at,
+                title: &d.title,
+                rel: &d.rel,
+                what: None,
+                by: &Asker::Unknown,
+            };
+            activity.record_slip(now, &slip).unwrap();
+        }
+        let slips = activity.unposted_slips().unwrap();
+        brain_platform::fs::remove(&vault.root.join(&slips[0].rel)).unwrap();
+        let posted = |slip: &Slip| {
+            super::post(
+                &vault,
+                data.path(),
+                &readers,
+                &config,
+                &activity,
+                now,
+                slip,
+                None,
+            )
+            .unwrap()
+        };
+        assert!(posted(&slips[0]) == Posted::Held);
+        assert!(posted(&slips[1]) == Posted::Wrote);
+    }
 }

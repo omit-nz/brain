@@ -1027,3 +1027,26 @@ fn the_due_count_sent_takes_in_floored_notes() {
     let due = counts.iter().find(|c| c["event"] == "notes_due");
     assert_eq!(due.map(|c| c["n"].clone()), Some(json!(1)), "{v}");
 }
+
+/// What was sent counts every note due, one tagged `no-ai` too, so the bytes sent are shown to
+/// the person alone.
+#[test]
+fn what_was_sent_is_shown_to_the_person_alone() {
+    let day = "2026-11-24";
+    let h = counted(&[day]);
+    h.put(
+        "retainers/due.md",
+        "---\nowner: riley\nreview: 2020-01-01\n---\nbody #no-ai\n",
+    );
+    h.run(&["index"]);
+    let e = Endpoint::start(Answer::Status(204));
+    e.point(&h);
+    send(&h);
+    assert_eq!(e.got().len(), 1);
+    let mut c = h.command();
+    c.args(["--now", &at(TODAY), "usage"]);
+    assert!(super::at_terminal(c).contains("notes_due"));
+    let shown = on(&h, TODAY, &["usage"]);
+    assert!(!shown.contains("notes_due"), "{shown}");
+    assert!(shown.contains("2026-11-24"), "{shown}");
+}

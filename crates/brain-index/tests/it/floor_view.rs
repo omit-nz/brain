@@ -919,3 +919,16 @@ fn a_key_in_a_tagged_note_is_not_named_to_a_model() {
         ["notes/keyed-held.md", "notes/keyed-open.md"]
     );
 }
+
+#[test]
+fn an_untagged_note_taken_away_since_the_last_pass_is_held_back_from_a_model() {
+    for floors in [false, true] {
+        let (f, idx) = tagged_and_not(floors);
+        fs::remove_file(f.vault.path().join("notes/open.md")).unwrap();
+        idx.as_caller(None).unwrap();
+        assert!(paths(&idx, "quokka", Scope::Mine).is_empty(), "{floors}");
+        assert!(!idx.sees("notes/open.md"), "{floors}");
+        idx.as_person();
+        assert_eq!(paths(&idx, "quokka", Scope::Mine).len(), 2, "{floors}");
+    }
+}

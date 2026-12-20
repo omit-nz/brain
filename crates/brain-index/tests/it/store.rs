@@ -4028,3 +4028,24 @@ fn the_due_indexes_leave_the_stores_schema_for_a_release_that_has_it_as_it_was()
     brain_index::upgrade::ready(f.data.path(), &f.vault(), crate::now()).unwrap();
     assert_eq!(index_names(&f), ["notes_review", "notes_said"]);
 }
+
+/// A note gone before the store kept the tag was never read for it, so it holds back from a model.
+#[test]
+fn a_note_gone_before_the_tag_was_kept_is_held_back_from_a_model() {
+    let fixture = fixtures()
+        .into_iter()
+        .find(|f| f.ends_with("6.sql"))
+        .unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().join(files::BRAIN);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&fs::read_to_string(fixture).unwrap())
+        .unwrap();
+    fs::write(data.path().join(files::BRAIN_MADE), "").unwrap();
+    drop(Store::open(data.path()).unwrap());
+    let conn = Connection::open(&path).unwrap();
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert!(count("SELECT count(*) FROM notes WHERE here = 0") > 0);
+    assert_eq!(count("SELECT count(*) FROM notes WHERE no_ai = 0"), 0);
+}
