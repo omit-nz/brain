@@ -1007,8 +1007,8 @@ pub fn list(vault: &Vault) -> anyhow::Result<Vec<RoomInfo>> {
 /// hold is open only where both are.
 pub(crate) struct PostIds {
     pub open: HashMap<String, bool>,
-    /// Whether every room was listed and every post read. Where one was not, an id this does not
-    /// hold may be that post's, which may say `no-ai`.
+    /// Whether every room was listed, every post read, and every post kept from models said its
+    /// id. Where one did not, an id this does not hold may be that post's, which may say `no-ai`.
     pub whole: bool,
 }
 
@@ -1031,10 +1031,13 @@ pub(crate) fn ids_open_to_models(vault: &Vault) -> anyhow::Result<PostIds> {
                 whole = false;
                 continue;
             };
+            let open = open_to_models(vault, &post);
             if m.id.is_empty() {
+                // A post kept from models that says no id may be one a reply named before its
+                // frontmatter was taken away: any id may be its.
+                whole &= open;
                 continue;
             }
-            let open = open_to_models(vault, &post);
             out.entry(m.id.clone())
                 .and_modify(|held| *held &= open)
                 .or_insert(open);
