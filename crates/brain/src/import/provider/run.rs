@@ -149,7 +149,9 @@ pub fn run(
                 .and_then(|mut ix| ix.reindex(&vault, now))?;
             daemon::forget(dirs, &r, now);
         }
-        None => println!("brain's daemon will index them"),
+        None => println!(
+            "brain's daemon will index them; with no daemon running, run `brain index` once the other brain command finishes"
+        ),
     }
     Ok(())
 }
