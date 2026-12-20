@@ -18,9 +18,9 @@ use super::{Unavailable, property};
 pub const TIMEOUT: Duration = Duration::from_millis(500);
 /// The most nodes one walk reads; a bigger window is not known to be free of what is sought.
 const BUDGET: usize = 2000;
-/// The longest one walk may take: an app that answers each call in time but slowly would
-/// otherwise hold a sample for as long as its tree is big. Checked between calls, so a walk can
-/// run past it by one call's timeout.
+/// The longest a sample may spend on an app's window, finding it and walking it: an app that
+/// answers each call in time but slowly would otherwise hold a sample for as long as its tree is
+/// big. Checked between calls, so a sample can run past it by one call's timeout.
 pub const WALK: Duration = Duration::from_millis(1500);
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
@@ -83,6 +83,11 @@ pub fn holds<N: Node>(root: &N, budget: usize, until: Instant, role: Role) -> bo
 /// at most `budget` nodes, ending by `until`, read every node and found none.
 pub fn holds_password<N: Node>(root: &N, budget: usize, until: Instant) -> bool {
     holds(root, budget, until, Role::PasswordText)
+}
+
+/// `Some` until `until` has passed, so a lookup can stop with `?` once it has.
+fn by(until: Instant) -> Option<()> {
+    (Instant::now() <= until).then_some(())
 }
 
 /// A node in an app over the accessibility bus.
@@ -158,6 +163,15 @@ pub struct Window {
     /// Tells this window from another for as long as both live.
     pub id: u64,
     node: Remote,
+    /// When the sample that read this window stops reading it.
+    until: Instant,
+}
+
+impl Window {
+    /// The window's own node, where a walk of it starts.
+    pub fn node(&self) -> &Remote {
+        &self.node
+    }
 }
 
 /// A connection to the accessibility bus.
@@ -232,50 +246,72 @@ impl Atspi {
         i32::try_from(pid).ok()
     }
 
-    fn active(&self, app: Remote, pid: i32) -> Option<Window> {
-        let node = app
-            .children()?
-            .into_iter()
-            .find(|w| w.states().is_some_and(|s| s.contains(State::Active)))?;
+    /// The window of `app` that is active, read by `until`.
+    fn active(&self, app: Remote, pid: i32, until: Instant) -> Option<Window> {
+        let mut node = None;
+        for window in app.children()? {
+            by(until)?;
+            if window.states().is_some_and(|s| s.contains(State::Active)) {
+                node = Some(window);
+                break;
+            }
+        }
+        let node = node?;
+        by(until)?;
+        let app_name = app.name();
+        by(until)?;
+        let title = node.name();
         let mut id = DefaultHasher::new();
         (node.app.as_str(), node.path.as_str()).hash(&mut id);
         Some(Window {
             pid,
-            app_name: app.name(),
-            title: node.name(),
+            app_name,
+            title,
             id: id.finish(),
             node,
+            until,
         })
     }
 
-    /// The active window of the app whose process is `pid`.
-    pub fn window_of(&self, pid: i32) -> Option<Window> {
-        let mut apps = self.apps()?.into_iter();
-        apps.find_map(|app| (self.pid(&app)? == pid).then(|| self.active(app, pid))?)
+    /// The active window of the app whose process is `pid`, found by `until`; the walks of it
+    /// end by `until` too.
+    pub fn window_of(&self, pid: i32, until: Instant) -> Option<Window> {
+        by(until)?;
+        for app in self.apps()? {
+            by(until)?;
+            if self.pid(&app) == Some(pid)
+                && let Some(window) = self.active(app, pid, until)
+            {
+                return Some(window);
+            }
+        }
+        None
     }
 
-    /// The active window of whichever app has one.
-    pub fn active_window(&self) -> Option<Window> {
-        let mut apps = self.apps()?.into_iter();
-        apps.find_map(|app| {
-            let pid = self.pid(&app)?;
-            self.active(app, pid)
-        })
+    /// The active window of whichever app has one, found by `until`; the walks of it end by
+    /// `until` too.
+    pub fn active_window(&self, until: Instant) -> Option<Window> {
+        by(until)?;
+        for app in self.apps()? {
+            by(until)?;
+            let Some(pid) = self.pid(&app) else {
+                continue;
+            };
+            if let Some(window) = self.active(app, pid, until) {
+                return Some(window);
+            }
+        }
+        None
     }
 
     /// Whether a password field is anywhere in `window`; `true` when that can't be told.
     pub fn password_present(&self, window: &Window) -> bool {
-        holds_password(&window.node, BUDGET, Instant::now() + WALK)
+        holds_password(&window.node, BUDGET, window.until)
     }
 
     /// Whether `window` shows web content; `true` when that can't be told.
     pub fn web_area(&self, window: &Window) -> bool {
-        holds(
-            &window.node,
-            BUDGET,
-            Instant::now() + WALK,
-            Role::DocumentWeb,
-        )
+        holds(&window.node, BUDGET, window.until, Role::DocumentWeb)
     }
 
     /// The address of the page `window` shows, as its document names it.
@@ -283,7 +319,7 @@ impl Atspi {
         let shown = |n: &Remote| {
             Some(n.role()? == Role::DocumentWeb && n.states()?.contains(State::Showing))
         };
-        let Found::Yes(page) = find(&window.node, BUDGET, Instant::now() + WALK, shown) else {
+        let Found::Yes(page) = find(&window.node, BUDGET, window.until, shown) else {
             return None;
         };
         // Firefox names it `DocURL`, Chromium and WebKit `URI`.

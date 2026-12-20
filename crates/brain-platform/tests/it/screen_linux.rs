@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use brain_platform::screen::linux::{
     Atspi, Backend, Found, Front, LinuxProbe, Logind, Node, Role, Session, State, StateSet, Stub,
-    TIMEOUT, Unavailable, WALK, find, holds, holds_password, session,
+    TIMEOUT, Unavailable, find, holds, holds_password, session,
 };
 use brain_platform::screen::{Frontmost, Privacy, Probe};
 use zbus::blocking::Connection;
@@ -426,7 +426,7 @@ fn a_desktop_accessibility_bus_is_read() {
     let tree = Atspi::on_session(&session).unwrap();
     // No app runs as this test's process, so it has no window to read.
     let pid = i32::try_from(std::process::id()).unwrap();
-    assert!(tree.window_of(pid).is_none());
+    assert!(tree.window_of(pid, later()).is_none());
 }
 
 /// One node of an app's tree as the fake accessibility bus serves it.
@@ -482,12 +482,15 @@ impl Daemon {
     fn get_connection_unix_process_id(&self, name: String) -> zbus::fdo::Result<u32> {
         match name.as_str() {
             APP => Ok(41),
+            EDITOR => Ok(42),
             _ => Err(zbus::fdo::Error::NameHasNoOwner(name)),
         }
     }
 }
 
 const APP: &str = ":1.7";
+/// A second app, whose nodes' paths start `/editor`.
+const EDITOR: &str = ":1.8";
 const URL: &str = "https://example.org/login";
 
 /// A tree to serve: each node's path, role, states, name and children's paths.
@@ -531,11 +534,54 @@ fn login_page(field: Role) -> Tree {
     ]
 }
 
-/// The accessibility bus of one app that serves `tree`, each read of a node's children taking
-/// `slow`, and how many times the registry's list of apps was read.
-fn fake_tree(tree: Tree, slow: Duration) -> (Atspi, Arc<AtomicUsize>) {
-    let walks = Arc::new(AtomicUsize::new(0));
-    let counted = walks.clone();
+/// The browser of [`login_page`] with a plain field, and an editor whose active window holds a
+/// password field.
+fn two_apps() -> Tree {
+    let mut tree = login_page(Role::Entry);
+    tree[0].4.push("/editor");
+    let none = StateSet::empty;
+    tree.extend([
+        (
+            "/editor",
+            Role::Application,
+            none(),
+            "Editor",
+            vec!["/editor/front"],
+        ),
+        (
+            "/editor/front",
+            Role::Frame,
+            State::Active.into(),
+            "Unlock",
+            vec!["/editor/front/field"],
+        ),
+        (
+            "/editor/front/field",
+            Role::PasswordText,
+            none(),
+            "",
+            vec![],
+        ),
+    ]);
+    tree
+}
+
+/// How often the fake accessibility bus was asked for children.
+struct Reads {
+    /// Of the registry: once each time an app's window is looked up.
+    apps: Arc<AtomicUsize>,
+    /// Of every other node.
+    nodes: Arc<AtomicUsize>,
+}
+
+/// The accessibility bus of the apps that serve `tree`, each read of a node's children taking
+/// `slow`, and how often children were read.
+fn fake_tree(tree: Tree, slow: Duration) -> (Atspi, Reads) {
+    let reads = Reads {
+        apps: Arc::default(),
+        nodes: Arc::default(),
+    };
+    let (apps, nodes) = (reads.apps.clone(), reads.nodes.clone());
     let bus = one_peer(move |mut b| {
         for (path, role, states, name, children) in tree {
             let root = path == "/root";
@@ -545,14 +591,17 @@ fn fake_tree(tree: Tree, slow: Duration) -> (Atspi, Arc<AtomicUsize>) {
                 name: name.to_owned(),
                 children: children
                     .into_iter()
-                    .map(|c| (APP.to_owned(), OwnedObjectPath::try_from(c).unwrap()))
+                    .map(|c| {
+                        let owner = if c.starts_with("/editor") {
+                            EDITOR
+                        } else {
+                            APP
+                        };
+                        (owner.to_owned(), OwnedObjectPath::try_from(c).unwrap())
+                    })
                     .collect(),
                 slow: if root { Duration::ZERO } else { slow },
-                reads: if root {
-                    counted.clone()
-                } else {
-                    Arc::default()
-                },
+                reads: if root { apps.clone() } else { nodes.clone() },
             };
             let at = if root {
                 "/org/a11y/atspi/accessible/root"
@@ -566,26 +615,28 @@ fn fake_tree(tree: Tree, slow: Duration) -> (Atspi, Arc<AtomicUsize>) {
         }
         b.serve_at("/org/freedesktop/DBus", Daemon).unwrap()
     });
-    (Atspi::on(&bus), walks)
+    (Atspi::on(&bus), reads)
 }
 
 #[test]
 fn a_served_tree_is_walked() {
     let (tree, _) = fake_tree(login_page(Role::PasswordText), Duration::ZERO);
-    let window = tree.window_of(41).expect("the app's active window");
+    let window = tree
+        .window_of(41, later())
+        .expect("the app's active window");
     assert_eq!(window.pid, 41);
     assert_eq!(window.app_name.as_deref(), Some("Browser"));
     assert_eq!(window.title.as_deref(), Some("Log in"));
     assert!(tree.web_area(&window));
     assert!(tree.password_present(&window));
     assert_eq!(tree.address(&window).as_deref(), Some(URL));
-    assert!(tree.window_of(42).is_none());
-    let active = tree.active_window().expect("the one active window");
+    assert!(tree.window_of(42, later()).is_none());
+    let active = tree.active_window(later()).expect("the one active window");
     assert_eq!(active.id, window.id);
 
     // The same page with a plain field: the walk reads every node and finds no password field.
     let (tree, _) = fake_tree(login_page(Role::Entry), Duration::ZERO);
-    let window = tree.window_of(41).unwrap();
+    let window = tree.window_of(41, later()).unwrap();
     assert!(!tree.password_present(&window));
     assert!(tree.web_area(&window));
 
@@ -593,14 +644,14 @@ fn a_served_tree_is_walked() {
     let mut plain = login_page(Role::Entry);
     plain[4].1 = Role::Panel;
     let (tree, _) = fake_tree(plain, Duration::ZERO);
-    let window = tree.window_of(41).unwrap();
+    let window = tree.window_of(41, later()).unwrap();
     assert!(!tree.web_area(&window));
     assert_eq!(tree.address(&window), None);
 }
 
 #[test]
 fn a_sample_reads_the_window_once() {
-    let (tree, walks) = fake_tree(login_page(Role::Entry), Duration::ZERO);
+    let (tree, reads) = fake_tree(login_page(Role::Entry), Duration::ZERO);
     let browser = Frontmost {
         bundle_id: "firefox".into(),
         name: "Browser".into(),
@@ -612,14 +663,62 @@ fn a_sample_reads_the_window_once() {
         assert!(probe.web_area(&front));
         assert!(!probe.password_present(&front));
         assert_eq!(probe.browser_url(&front).as_deref(), Some(URL));
-        assert_eq!(walks.load(Ordering::SeqCst), sample, "sample {sample}");
+        assert_eq!(reads.apps.load(Ordering::SeqCst), sample, "sample {sample}");
     }
 }
 
 #[test]
+fn each_app_in_a_sample_reads_its_own_window() {
+    let (tree, reads) = fake_tree(two_apps(), Duration::ZERO);
+    let browser = Frontmost {
+        bundle_id: "firefox".into(),
+        name: "Browser".into(),
+        pid: 41,
+    };
+    let editor = Frontmost {
+        bundle_id: "code".into(),
+        name: "Editor".into(),
+        pid: 42,
+    };
+    let mut probe = LinuxProbe::new(Box::new(Showing(browser)), Some(tree), None);
+    let front = probe.frontmost().unwrap();
+    assert!(probe.web_area(&front));
+    // With no frontmost() between, a question about another app reads that app's window, not
+    // the one the probe holds: the editor's password field gates it.
+    assert!(probe.password_present(&editor));
+    assert!(!probe.web_area(&editor));
+    assert_eq!(reads.apps.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_slow_lookup_gates_within_the_deadline() {
+    // Each read of a node's children takes longer than the whole deadline, so the lookup is
+    // past it once it has read the app's windows.
+    let (tree, _) = fake_tree(login_page(Role::Entry), Duration::from_millis(50));
+    let until = Instant::now() + Duration::from_millis(20);
+    assert!(tree.window_of(41, until).is_none());
+    assert!(tree.active_window(until).is_none());
+    assert!(tree.window_of(41, later()).is_some());
+}
+
+#[test]
+fn a_window_is_walked_within_its_lookup_deadline() {
+    // The lookup's deadline covers the walks of the window it found: past it, each is gated.
+    let (tree, _) = fake_tree(login_page(Role::Entry), Duration::ZERO);
+    let until = Instant::now() + Duration::from_secs(1);
+    let window = tree
+        .window_of(41, until)
+        .expect("found well before the deadline");
+    thread::sleep(until.saturating_duration_since(Instant::now()) + Duration::from_millis(1));
+    assert!(tree.password_present(&window));
+    assert_eq!(tree.address(&window), None);
+    let plain = tree.window_of(41, later()).unwrap();
+    assert!(!tree.password_present(&plain));
+}
+
+#[test]
 fn a_slow_app_gates_its_window_within_a_deadline() {
-    // Every node answers inside the call timeout, but a walk of them all would hold the sample
-    // for seconds.
+    // Every node answers inside the call timeout, but a walk of them all would take a second.
     let mut deep = login_page(Role::Entry);
     let chain: Vec<&'static str> = (0..20)
         .map(|i| &*Box::leak(format!("/app/front/page/deep{i}").into_boxed_str()))
@@ -629,10 +728,15 @@ fn a_slow_app_gates_its_window_within_a_deadline() {
         let next = chain.get(i + 1).map(|n| vec![*n]).unwrap_or_default();
         deep.push((path, Role::Panel, StateSet::empty(), "", next));
     }
-    let (tree, _) = fake_tree(deep, Duration::from_millis(200));
-    let window = tree.window_of(41).unwrap();
-    let start = Instant::now();
-    assert!(tree.password_present(&window));
-    let took = start.elapsed();
-    assert!(took < WALK + TIMEOUT * 2, "the walk took {took:?}");
+    let (tree, reads) = fake_tree(deep, Duration::from_millis(50));
+    let window = tree.window_of(41, later()).unwrap();
+    let before = reads.nodes.load(Ordering::SeqCst);
+    let until = Instant::now() + Duration::from_millis(100);
+    let found = find(window.node(), 2000, until, |n| {
+        Some(n.role()? == Role::PasswordText)
+    });
+    // The walk stops at the deadline, well short of the chain, and cannot say there is none.
+    let read = reads.nodes.load(Ordering::SeqCst) - before;
+    assert!(read < chain.len(), "{read} of {} nodes read", chain.len());
+    assert!(matches!(found, Found::Unknown));
 }

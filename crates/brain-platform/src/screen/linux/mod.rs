@@ -10,6 +10,7 @@ pub mod session;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use zbus::blocking::Connection;
 use zbus::blocking::connection::Builder;
@@ -137,11 +138,12 @@ impl LinuxProbe {
     }
 
     /// The accessible window of `app`, read from the tree once a sample, so each question
-    /// about it in that sample walks the same window.
+    /// about it in that sample walks the same window. Finding it and every walk of it end by
+    /// one deadline, [`WALK`] from when it is read; past it, the window is gated.
     fn window(&mut self, app: &Frontmost) -> Option<(&Atspi, &Window)> {
         let tree = self.tree.as_ref()?;
         if self.window.as_ref().is_none_or(|(pid, _)| *pid != app.pid) {
-            self.window = Some((app.pid, tree.window_of(app.pid)));
+            self.window = Some((app.pid, tree.window_of(app.pid, Instant::now() + WALK)));
         }
         let (_, window) = self.window.as_ref()?;
         Some((tree, window.as_ref()?))
