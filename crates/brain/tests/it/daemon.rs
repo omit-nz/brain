@@ -2377,6 +2377,51 @@ fn a_doubt_status_marks_while_the_daemon_copies_the_store_is_not_said_again() {
     );
 }
 
+/// A store another writer holds past the wait of the first mark leaves every notice status
+/// printed to be said again, and status waits once, not once for each.
+#[test]
+fn status_gives_up_its_marks_at_the_first_one_the_store_refuses() {
+    let (h, _) = movable();
+    h.run(&["index"]);
+    let store = brain_index::store::Store::open(&h.home.path().join("data")).unwrap();
+    store
+        .raise(brain_index::store::MOVED, "your vault moved to the copy")
+        .unwrap();
+    store
+        .raise(
+            brain_index::store::DOUBT,
+            "the copy looks like your vault moved",
+        )
+        .unwrap();
+    drop(store);
+    let marking = h.user.path().join("mark-gate");
+    fs::write(&marking, "").unwrap();
+    let status = h
+        .command()
+        .arg("status")
+        .env("BRAIN_TEST_STATUS_MARK_GATE", &marking)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mark_held = marking.with_extension("waiting");
+    until("status about to mark", || mark_held.exists(), String::new);
+    let held = rusqlite::Connection::open(h.store_db()).unwrap();
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    fs::remove_file(&mark_held).unwrap();
+    let out = status.wait_with_output().unwrap();
+    held.execute_batch("COMMIT").unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("your vault moved to the copy"), "{said}");
+    assert!(said.contains("looks like your vault moved"), "{said}");
+    let told = String::from_utf8_lossy(&out.stderr);
+    let refused = told.lines().filter(|l| l.contains("database is locked"));
+    assert_eq!(refused.count(), 1, "{told}");
+    let again = h.run(&["status"]);
+    assert!(again.contains("your vault moved to the copy"), "{again}");
+    assert!(again.contains("looks like your vault moved"), "{again}");
+}
+
 /// A pass that fails the same way again is held while it reads the folder, and `status` is run
 /// twice meanwhile: the first marks the notice said, so the second does not say it.
 #[test]
