@@ -183,13 +183,20 @@ pub fn memory(provider: Provider, pasted: &str, me: &str) -> anyhow::Result<Rend
         &title,
         "copied from its settings page",
         pasted,
+        None,
         me,
     )
 }
 
 /// The note for the memory `provider`'s own export carries. Its own file and id, so a later
-/// export never writes over the words the person pasted.
-pub fn export_memory(provider: Provider, text: &str, me: &str) -> anyhow::Result<Rendered> {
+/// export never writes over the words the person pasted. `at` is the time the export itself
+/// gives, so an older export leaves the memory a newer one wrote.
+pub fn export_memory(
+    provider: Provider,
+    text: &str,
+    at: Option<i64>,
+    me: &str,
+) -> anyhow::Result<Rendered> {
     let title = format!("{} memory from its export", provider.assistant());
     memory_note(
         provider,
@@ -197,6 +204,7 @@ pub fn export_memory(provider: Provider, text: &str, me: &str) -> anyhow::Result
         &title,
         "as its data export holds it",
         text,
+        at,
         me,
     )
 }
@@ -207,6 +215,7 @@ fn memory_note(
     title: &str,
     from: &str,
     text: &str,
+    at: Option<i64>,
     me: &str,
 ) -> anyhow::Result<Rendered> {
     let body = format!(
@@ -215,20 +224,20 @@ fn memory_note(
         text.trim()
     );
     let id = id_of(&format!("{}\0{name}", provider.slug()));
+    let modified = at.and_then(day);
+    let mut fields = vec![
+        ("title", title),
+        ("kind", Kind::Knowledge.as_str()),
+        ("source", provider.slug()),
+    ];
+    if let Some(d) = modified.as_deref() {
+        fields.push(("modified", d));
+    }
     Ok(Rendered {
         rel: PathBuf::from("ai-history")
             .join(provider.slug())
             .join(format!("{}-{name}.md", provider.slug())),
-        text: note(
-            &id,
-            &[
-                ("title", title),
-                ("kind", Kind::Knowledge.as_str()),
-                ("source", provider.slug()),
-            ],
-            me,
-            &body,
-        )?,
+        text: note(&id, &fields, me, &body)?,
     })
 }
 

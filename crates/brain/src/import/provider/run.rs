@@ -45,8 +45,19 @@ pub fn notes(
         let export = parse_export(provider, file)?;
         // The export's memory is a note of its own, so a later export never writes over what
         // the person pasted.
+        // Dated by the export itself: the memory file's own time, else its latest conversation.
         if let Some(text) = &export.memory {
-            out.push(export_memory(provider, text, me)?);
+            let latest = export
+                .conversations
+                .iter()
+                .filter_map(|c| c.updated.max(c.started))
+                .max();
+            out.push(export_memory(
+                provider,
+                text,
+                export.memory_at.or(latest),
+                me,
+            )?);
         }
         for c in export.conversations {
             match by_id.get(&c.id) {
@@ -243,5 +254,67 @@ mod tests {
             .collect();
         assert!(all.contains("from the person"), "{all}");
         assert!(all.contains("from the export"), "{all}");
+    }
+
+    fn claude_export(dir: &Path, updated: &str, memory: &str) -> std::path::PathBuf {
+        let conversations = format!(
+            r#"[{{"uuid":"u","name":"n","created_at":"2026-01-01T00:00:00Z",
+            "updated_at":"{updated}","chat_messages":[{{"uuid":"m","sender":"human","text":"hi"}}]}}]"#
+        );
+        put(dir, "conversations.json", conversations.as_bytes());
+        let memories = format!(r#"[{{"conversations_memory":"{memory}"}}]"#);
+        put(dir, "memories.json", memories.as_bytes());
+        dir.to_path_buf()
+    }
+
+    #[test]
+    fn an_older_export_leaves_the_memory_a_newer_one_wrote() {
+        let vault = tempfile::tempdir().unwrap();
+        let (newer, older) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let newer = claude_export(newer.path(), "2026-01-03T00:00:00Z", "the newer memory");
+        let older = claude_export(older.path(), "2026-01-02T00:00:00Z", "the older memory");
+        let first = notes(Provider::Claude, Some(&newer), None, "me").unwrap();
+        // The same export renders the same bytes.
+        let again = notes(Provider::Claude, Some(&newer), None, "me").unwrap();
+        assert_eq!(first.notes, again.notes);
+        write(vault.path(), &first.notes).unwrap();
+        let out = write(
+            vault.path(),
+            &notes(Provider::Claude, Some(&older), None, "me")
+                .unwrap()
+                .notes,
+        )
+        .unwrap();
+        let memory = std::fs::read_to_string(
+            vault
+                .path()
+                .join("ai-history/claude/claude-export-memory.md"),
+        )
+        .unwrap();
+        assert!(memory.contains("the newer memory"), "{memory}");
+        assert!(memory.contains("modified: 2026-01-03\n"), "{memory}");
+        assert_eq!(out.newer.len(), 2, "{out:?}");
+    }
+
+    #[test]
+    fn the_memory_files_own_time_dates_the_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        claude_export(dir.path(), "2026-01-03T00:00:00Z", "m");
+        put(
+            dir.path(),
+            "memories.json",
+            br#"[{"conversations_memory":"m","updated_at":"2026-01-05T00:00:00Z"}]"#,
+        );
+        let made = notes(Provider::Claude, Some(dir.path()), None, "me").unwrap();
+        let memory = made
+            .notes
+            .iter()
+            .find(|n| n.rel.ends_with("claude-export-memory.md"))
+            .unwrap();
+        assert!(
+            memory.text.contains("modified: 2026-01-05\n"),
+            "{}",
+            memory.text
+        );
     }
 }

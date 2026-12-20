@@ -83,6 +83,8 @@ pub struct Conversation {
 pub struct Export {
     pub conversations: Vec<Conversation>,
     pub memory: Option<String>,
+    /// The latest time the memory file gives its memory, when it gives one.
+    pub memory_at: Option<i64>,
     /// Records of Gemini's activity that hold no prompt brain could read.
     pub unread: usize,
 }
@@ -108,6 +110,7 @@ fn parse_export(provider: Provider, path: &std::path::Path) -> anyhow::Result<Ex
     let mut export = Export {
         conversations: Vec::new(),
         memory: None,
+        memory_at: None,
         unread: 0,
     };
     for f in found {
@@ -125,7 +128,12 @@ fn parse_export(provider: Provider, path: &std::path::Path) -> anyhow::Result<Ex
                 export.unread += unread;
             })
         } else {
-            claude::memory(&f.bytes).map(|m| export.memory = m.or(export.memory.take()))
+            claude::memory(&f.bytes).map(|m| {
+                if let Some((text, at)) = m {
+                    export.memory = Some(text);
+                    export.memory_at = at;
+                }
+            })
         };
         parsed.with_context(|| f.name.clone())?;
     }
