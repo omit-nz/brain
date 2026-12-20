@@ -6,6 +6,7 @@
 mod atspi;
 mod logind;
 pub mod session;
+mod wayland;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -21,6 +22,7 @@ pub use self::atspi::{
 };
 pub use self::logind::Logind;
 pub use self::session::Session;
+pub use self::wayland::Wayland;
 pub use ::atspi::{Role, State, StateSet};
 
 use super::{AppKind, Frontmost, Os, Privacy, Probe, app_kind};
@@ -32,6 +34,7 @@ pub enum Unavailable {
     NoAccessibilityBus,
     AccessibilityOff,
     NoLogind,
+    NoIdleSignal,
 }
 
 impl fmt::Display for Unavailable {
@@ -43,6 +46,9 @@ impl fmt::Display for Unavailable {
             }
             Unavailable::AccessibilityOff => "the desktop's accessibility switch is off",
             Unavailable::NoLogind => "logind does not know this session, so its lock can't be read",
+            Unavailable::NoIdleSignal => {
+                "neither GNOME's idle monitor nor logind says how long this session has been idle"
+            }
         })
     }
 }
@@ -75,13 +81,22 @@ impl Backend for Stub {
     }
 }
 
-/// The backend for `session`, or none for a session with no display. Each is a stub until
-/// its probe is built: X11 in Task 9x, Wayland in Task 9w.
-fn backend(session: Session) -> Option<Box<dyn Backend>> {
-    match session {
-        Session::X11 => Some(Box::new(Stub)),
-        Session::Wayland => Some(Box::new(Stub)),
-        Session::None => None,
+/// The backend for a session of `kind`, over the session bus, the accessibility tree and
+/// logind the probe opened, or why there can be none. X11 is a stub until Task 9x builds it.
+fn backend(
+    kind: Session,
+    session: &Connection,
+    tree: &Atspi,
+    logind: &Logind,
+) -> Result<Box<dyn Backend>, Unavailable> {
+    match kind {
+        Session::X11 => Ok(Box::new(Stub)),
+        Session::Wayland => Ok(Box::new(Wayland::open(
+            tree.clone(),
+            session,
+            Some(logind.clone()),
+        )?)),
+        Session::None => Err(Unavailable::NoDisplay),
     }
 }
 
@@ -123,13 +138,16 @@ impl LinuxProbe {
         kind: Session,
         var: impl Fn(&str) -> Option<OsString>,
     ) -> Result<LinuxProbe, Unavailable> {
-        let backend = backend(kind).ok_or(Unavailable::NoDisplay)?;
+        if kind == Session::None {
+            return Err(Unavailable::NoDisplay);
+        }
         let session = session_bus(&var).ok_or(Unavailable::NoAccessibilityBus)?;
         let tree = Atspi::on_session(&session)?;
         let logind = Logind::system()
             .ok()
             .filter(Logind::answers)
             .ok_or(Unavailable::NoLogind)?;
+        let backend = backend(kind, &session, &tree, &logind)?;
         Ok(LinuxProbe::new(backend, Some(tree), Some(logind)))
     }
 
