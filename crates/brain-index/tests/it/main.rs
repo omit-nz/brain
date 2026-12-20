@@ -702,3 +702,8 @@ fn records_come_in_rowid_order() {
         .unwrap();
     assert_eq!(held, id);
 }
+
+/// What `brain floor accept` does: reads the floor `folder`'s file asks for, and records it.
+fn accept(idx: &Index, vault: &Vault, folder: &str) -> anyhow::Result<()> {
+    idx.accept_floor(vault, folder, &idx.floor_file(vault, folder)?)
+}
