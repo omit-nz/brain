@@ -2122,6 +2122,8 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
     let config = Config::load(dirs)?;
     let vault = Vault::open(&config.vault)?;
     let resolved = reader(dirs, &config, asking).and_then(|idx| idx.resolve(target, clock.today()));
+    // The answer a name no note has gets, which a file the asker may not read gets too.
+    let mut missed = None;
     let path = match resolved {
         Ok(noted) => noted.path,
         // Whoever meets every floor is also shown a file they name that the index does not hold,
@@ -2138,16 +2140,19 @@ fn show(dirs: &Dirs, clock: &dyn Clock, target: &str, asking: Option<&str>) -> a
             if !asker.meets_every_floor() || !file.is_ok_and(|m| !m.is_dir()) {
                 return Err(e);
             }
+            missed = Some(e);
             target.to_string()
         }
     };
-    // What the asker may not read answers as a file that is not there.
+    // What the asker may not read answers as a file that is not there: as the miss, when the
+    // name missed, so a tagged file is not told from no file.
     let asker = callers::resolve(&dirs.data, asking, callers::at_terminal());
     let sight = Sight::of(&dirs.data, &asker, &config.vault);
-    anyhow::ensure!(
-        sight.shows(&vault, Path::new(&path)),
-        "cannot show {path}: no note there that this tool may read"
-    );
+    if !sight.shows(&vault, Path::new(&path)) {
+        return Err(missed.unwrap_or_else(|| {
+            anyhow::anyhow!("cannot show {path}: no note there that this tool may read")
+        }));
+    }
     let text = vault
         .read(Path::new(&path))
         .map_err(|why| anyhow::anyhow!("cannot show {path}: {why:?}"))?;
