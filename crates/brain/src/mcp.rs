@@ -66,6 +66,7 @@ use crate::out::terminal;
 use crate::plugin;
 use crate::post_write::{capped, quoted};
 use crate::room::{self, Post};
+use crate::scheduled;
 use crate::share;
 use crate::slips;
 use crate::tutorial;
@@ -844,6 +845,10 @@ struct RoomPostArgs {
     /// Who is posting, when this session posts under a name of its own.
     #[serde(rename = "as")]
     author: Option<String>,
+    /// Post it then instead of now: "YYYY-MM-DD HH:MM" in this computer's time, or RFC 3339.
+    /// Open a reminder to yourself with "For <your name>".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -1442,7 +1447,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Post a message to a room (squads unless named) for this person's other sessions to read."
+        description = "Post a message to a room (squads unless named) for this person's other sessions to read. With at, it is posted later: use it to be reminded, or to have another session woken, at a time."
     )]
     async fn room_post(&self, Parameters(a): Parameters<RoomPostArgs>) -> Result<String, String> {
         self.blocking("room_post", a, |s, a| {
@@ -1453,6 +1458,34 @@ impl Server {
                 .author
                 .as_deref()
                 .unwrap_or_else(|| s.name.as_deref().unwrap_or(&me));
+            if let Some(at) = &a.at {
+                let tz = jiff::tz::TimeZone::system();
+                let held = scheduled::schedule(
+                    &vault,
+                    &s.data,
+                    &guard,
+                    s.clock.now(),
+                    &tz,
+                    &scheduled::Ask {
+                        room: name,
+                        author,
+                        me: &me,
+                        text: &a.text,
+                        title: a.title.as_deref(),
+                        kind: None,
+                        at,
+                    },
+                )?;
+                let mut reply = format!(
+                    "Held {} for {} in {name}.",
+                    held.id,
+                    scheduled::local(held.at, &tz)
+                );
+                if !daemon::running(&s.dirs) {
+                    reply.push_str("\nNothing will be posted until brain's daemon is running.");
+                }
+                return Ok(reply);
+            }
             let p = room::post(
                 &vault,
                 &s.data,
