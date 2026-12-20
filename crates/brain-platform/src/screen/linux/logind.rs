@@ -12,6 +12,7 @@ const SERVICE: &str = "org.freedesktop.login1";
 const SESSION: &str = "/org/freedesktop/login1/session/auto";
 const INTERFACE: &str = "org.freedesktop.login1.Session";
 
+#[derive(Clone)]
 pub struct Logind {
     bus: Connection,
 }
