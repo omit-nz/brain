@@ -273,6 +273,14 @@ fn an_unbuilt_embedded_chromium_view_gates() {
 }
 
 #[test]
+fn an_unbuilt_view_of_any_chromium_class_gates() {
+    an_unbuilt_host_gates(
+        Kind::Embedding("Chrome_MadeUpView"),
+        "a window embedding a view of a Chromium class not named here, with no tree yet",
+    );
+}
+
+#[test]
 fn an_unbuilt_gecko_window_gates() {
     an_unbuilt_host_gates(
         Kind::Unbuilt(GECKO_CLASS),
