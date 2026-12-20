@@ -1695,6 +1695,43 @@ fn a_codex_seat_on_its_own_folder_tells_its_server_where_it_runs() {
 }
 
 #[test]
+fn connect_codex_remove_says_a_seat_it_cannot_revoke_and_still_removes_the_rest() {
+    let h = firm();
+    let home = tempfile::tempdir().unwrap();
+    let codex_home = config_folder("seat-codex-unrevoked");
+    let stub = stub("codex");
+    let run = |more: &[&str]| {
+        h.command()
+            .env("PATH", stub.path())
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("CODEX_HOME", codex_home.path())
+            .args(["connect", "codex"])
+            .args(more)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let out = run(&[]);
+    assert!(out.status.success(), "{}", said(&out));
+    let hooks = codex_home.path().join("hooks.json");
+    assert!(fs::read_to_string(&hooks).unwrap().contains(" hook "));
+    fs::write(h.home.path().join("data/brain.db"), "not a database").unwrap();
+
+    let out = run(&["--remove"]);
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("database"), "{}", said(&out));
+    assert!(!fs::read_to_string(&hooks).unwrap().contains(" hook "));
+    assert!(
+        !fs::read_to_string(codex_home.path().join("AGENTS.md"))
+            .unwrap_or_default()
+            .contains("brain:begin")
+    );
+    let calls = fs::read_to_string(stub.path().join("calls")).unwrap();
+    assert!(calls.contains("mcp remove brain"), "{calls}");
+}
+
+#[test]
 fn taking_brain_out_of_codex_or_gemini_revokes_the_seat_it_pinned() {
     let h = firm();
     let home = tempfile::tempdir().unwrap();

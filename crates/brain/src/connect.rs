@@ -324,14 +324,7 @@ pub fn codex(
     let hooks = codex_hooks(&exe, caller.id()).context(
         "Codex can search your brain, but the hooks are not connected; once the cause that follows is put right, run brain connect codex again",
     );
-    match (instructions, hooks) {
-        // The returned error is the only one printed for the caller, so the other is said here.
-        (Err(first), Err(second)) => {
-            eprintln!("{}", crate::out::terminal(&format!("brain: {second:#}")));
-            return Err(first);
-        }
-        (instructions, hooks) => instructions.and(hooks)?,
-    }
+    every([instructions, hooks])?;
     println!("Codex can now search your brain; start a new session.");
     Ok(())
 }
@@ -429,20 +422,7 @@ fn merge_codex_hooks(
     for (event, command, matcher) in events {
         let list = hooks.entry(event).or_insert_with(|| json!([]));
         let list = list.as_array_mut()?;
-        // A hook of the person's that shares an entry with brain's stays in it; an entry brain
-        // emptied goes, one that was empty already stays.
-        list.retain_mut(|entry| {
-            let Some(inner) = entry.get_mut("hooks").and_then(Value::as_array_mut) else {
-                return true;
-            };
-            let before = inner.len();
-            inner.retain(|h| {
-                !h.get("command")
-                    .and_then(Value::as_str)
-                    .is_some_and(|c| is_brains(c, command, callers))
-            });
-            inner.len() == before || !inner.is_empty()
-        });
+        drop_brains(list, command, callers);
         let mut ours = json!({"hooks": [{"type": "command", "command": command, "timeout": 5}]});
         if let Some(matcher) = matcher {
             ours["matcher"] = json!(matcher);
@@ -452,9 +432,147 @@ fn merge_codex_hooks(
     serde_json::to_string_pretty(&root).ok().map(|t| t + "\n")
 }
 
+/// `list` without brain's hook for the point `command` runs. A hook of the person's that shares
+/// an entry with brain's stays in it; an entry brain emptied goes, one that was empty already stays.
+fn drop_brains(list: &mut Vec<serde_json::Value>, command: &str, callers: bool) {
+    use serde_json::Value;
+    list.retain_mut(|entry| {
+        let Some(inner) = entry.get_mut("hooks").and_then(Value::as_array_mut) else {
+            return true;
+        };
+        let before = inner.len();
+        inner.retain(|h| {
+            !h.get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|c| is_brains(c, command, callers))
+        });
+        inner.len() == before || !inner.is_empty()
+    });
+}
+
+/// `existing` without brain's two hooks, an event they leave empty going too; `None` when it
+/// holds neither, and an error when it is not a hooks file, so brain cannot tell.
+fn unmerge_codex_hooks(existing: &str) -> anyhow::Result<Option<String>> {
+    use serde_json::Value;
+    let text = existing.trim_start_matches('\u{feff}');
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut root: Value = serde_json::from_str(text)?;
+    let Some(hooks) = root
+        .as_object_mut()
+        .context("not a JSON object")?
+        .get_mut("hooks")
+    else {
+        return Ok(None);
+    };
+    let hooks = hooks.as_object_mut().context("hooks is not an object")?;
+    let before = hooks.clone();
+    for (event, point) in [
+        ("SessionStart", "session-start"),
+        ("UserPromptSubmit", "prompt"),
+    ] {
+        let Some(list) = hooks.get_mut(event) else {
+            continue;
+        };
+        let list = list
+            .as_array_mut()
+            .with_context(|| format!("{event} is not a list"))?;
+        let held = list.len();
+        drop_brains(list, &hook_command("brain", point, false, None), true);
+        if list.is_empty() && held > 0 {
+            // `remove` would move the person's last event into this one's place.
+            hooks.shift_remove(event);
+        }
+    }
+    if *hooks == before {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::to_string_pretty(&root)? + "\n"))
+}
+
+/// `brain connect codex --remove`: the seat revoked, brain's block out of AGENTS.md, its two hooks
+/// out of `hooks.json` and its server out of Codex. None needs another, so each is tried. The
+/// revoke goes first: it only lowers trust.
+pub fn disconnect_codex(dirs: &Dirs) -> anyhow::Result<()> {
+    let seat = crate::codex_agents::home().and_then(|home| callers::revoke_seat(dirs, &home));
+    let block = crate::codex_agents::disconnect();
+    let hooks = remove_codex_hooks();
+    let server = remove_codex_server();
+    every([seat, block, hooks, server])?;
+    println!("Codex no longer runs brain.");
+    Ok(())
+}
+
+fn remove_codex_server() -> anyhow::Result<()> {
+    let why = match process::tool("codex")
+        .args(["mcp", "remove", "brain"])
+        .stdout(Stdio::null())
+        .output()
+    {
+        Ok(out) if out.status.success() => return Ok(()),
+        Ok(out) => format!(
+            "{}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+        Err(e) => e.to_string(),
+    };
+    anyhow::bail!(
+        "codex mcp remove brain failed ({why}), so Codex may still start brain; check codex mcp list"
+    )
+}
+
+/// The first error of `results`, for the caller to print, after printing the others.
+fn every<const N: usize>(results: [anyhow::Result<()>; N]) -> anyhow::Result<()> {
+    let mut failed = results.into_iter().filter_map(Result::err);
+    let Some(first) = failed.next() else {
+        return Ok(());
+    };
+    for other in failed {
+        eprintln!("{}", crate::out::terminal(&format!("brain: {other:#}")));
+    }
+    Err(first)
+}
+
+/// Takes brain's hooks out of `$CODEX_HOME/hooks.json`. A file holding none of them is left
+/// alone; one brain cannot read, or that holds them behind a link, is left and is an error.
+fn remove_codex_hooks() -> anyhow::Result<()> {
+    let home = crate::codex_agents::home()?;
+    let file = home.join("hooks.json");
+    let unread = || {
+        format!(
+            "brain cannot read {} as Codex's hooks, so its own may still be in it",
+            file.display()
+        )
+    };
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(unread),
+    };
+    let Some(left) = unmerge_codex_hooks(&text).with_context(unread)? else {
+        return Ok(());
+    };
+    if let Some(link) = [&home, &file].into_iter().find(|path| is_link(path)) {
+        anyhow::bail!(
+            "{} is a link, so brain left it alone; take brain's hooks out of hooks.json by hand",
+            link.display()
+        );
+    }
+    write_atomic(
+        &home,
+        Path::new("hooks.json"),
+        left.as_bytes(),
+        Privacy::Normal,
+    )
+    .with_context(|| format!("writing {}", file.display()))
+}
+
 /// Whether `found` runs brain's `hook` for the same point as `ours`, brain being a program named
-/// `brain` (or `brain.exe`) wherever it was installed. With `callers` (floors on) it is the same
-/// point whichever caller either carries: a connect again replaces the entry of an earlier one.
+/// `brain` (or `brain.exe`) wherever it was installed. With `callers` it is the same point
+/// whichever caller either carries: a connect with floors on replaces the entry of an earlier one,
+/// and a remove takes it either way.
 fn is_brains(found: &str, ours: &str, callers: bool) -> bool {
     let split = |c: &str| -> Option<(String, String)> {
         let c = c.trim();
@@ -734,13 +852,6 @@ pub fn disconnect_gemini(dirs: &Dirs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `brain connect codex --remove`: the seat revoked, and brain's block out of AGENTS.md. The
-/// revoke goes first: it only lowers trust, so a block brain cannot take out leaves none behind.
-pub fn disconnect_codex(dirs: &Dirs) -> anyhow::Result<()> {
-    callers::revoke_seat(dirs, &crate::codex_agents::home()?)?;
-    crate::codex_agents::disconnect()
-}
-
 fn antigravity_config() -> anyhow::Result<PathBuf> {
     Ok(home_folder()?.join(".gemini/antigravity-cli"))
 }
@@ -979,7 +1090,16 @@ fn claude(command: &mut Command) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{hook_command, is_brains, merge_codex_hooks};
+    use super::{hook_command, is_brains, merge_codex_hooks, unmerge_codex_hooks};
+
+    #[test]
+    fn removing_takes_brains_hooks_whichever_caller_they_carry() {
+        let start = hook_command("/opt/brain", "session-start", false, Some("c1"));
+        let prompt = hook_command("/opt/brain", "prompt", false, Some("c1"));
+        let file = merge_codex_hooks(None, &start, &prompt, true).unwrap();
+        let left = unmerge_codex_hooks(&file).unwrap().unwrap();
+        assert!(!left.contains(" hook "), "{left}");
+    }
 
     #[test]
     fn windows_codex_runs_the_quoted_path_with_the_call_operator() {
