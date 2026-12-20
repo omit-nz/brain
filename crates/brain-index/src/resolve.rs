@@ -98,10 +98,11 @@ impl Index {
                 {
                     return true;
                 }
+                // Labelled once for each correction of a correction.
+                let once = title.strip_prefix(CORRECTION_LABEL);
                 let old = !post
-                    && title
-                        .strip_prefix(CORRECTION_LABEL)
-                        .is_some_and(|rest| fold(rest) == wanted);
+                    && std::iter::successors(once, |t| t.strip_prefix(CORRECTION_LABEL))
+                        .any(|rest| fold(rest) == wanted);
                 if old {
                     labelled.insert(path);
                 }

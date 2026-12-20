@@ -193,8 +193,9 @@ fn only(found: &[usize]) -> Option<usize> {
     }
 }
 
-/// Every declaration in `notes`, as the declaring note's place and the place of the one it names.
-fn declarations(notes: &[Named]) -> HashSet<(usize, usize)> {
+/// Every declaration in `notes`, as the declaring note's place and the place of the one it names,
+/// and whether it is a correction.
+fn declarations(notes: &[Named]) -> HashMap<(usize, usize), bool> {
     let mut exact: HashMap<String, Vec<usize>> = HashMap::new();
     let mut files: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, n) in notes.iter().enumerate() {
@@ -214,11 +215,11 @@ fn declarations(notes: &[Named]) -> HashSet<(usize, usize)> {
         only(exact.get(&key).or_else(|| files.get(&key))?)
     };
     let superseded = |written: &str| written_names(written).find_map(named);
-    let mut declared: HashSet<(usize, usize)> = HashSet::new();
+    let mut declared: HashMap<(usize, usize), bool> = HashMap::new();
     for (over, n) in notes.iter().enumerate() {
         // A correction is by construction the later note, whatever the two dates say.
         if let Some(target) = n.corrects.as_deref().and_then(id_or_path) {
-            declared.insert((over, target));
+            declared.insert((over, target), true);
         }
         for target in n
             .supersedes
@@ -228,7 +229,7 @@ fn declarations(notes: &[Named]) -> HashSet<(usize, usize)> {
         {
             let earlier = matches!((n.said, notes[target].said), (Some(a), Some(b)) if a < b);
             if !earlier {
-                declared.insert((over, target));
+                declared.entry((over, target)).or_insert(false);
             }
         }
     }
@@ -246,9 +247,9 @@ fn rank(n: &Named) -> (Option<Date>, (i64, Option<uuid::Uuid>), &str) {
 pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
     let declared = declarations(notes);
     let mut marks: HashMap<usize, usize> = HashMap::new();
-    for &(over, target) in &declared {
+    for &(over, target) in declared.keys() {
         // A pair naming each other marks neither, and so does a note naming itself.
-        let mutual = declared.contains(&(target, over));
+        let mutual = declared.contains_key(&(target, over));
         if mutual || !(notes[over].seen && notes[target].seen) {
             continue;
         }
@@ -264,8 +265,8 @@ pub(crate) fn overtakers(notes: &[Named]) -> HashMap<&str, &str> {
 }
 
 /// The notes of `paths` that stand now. One that declares another, directly or through notes of
-/// any name, shares its history, so two that correct one of `paths` do too. The newest that none of
-/// them declares stands for a history. Declaring a common note outside `paths` joins nothing.
+/// any name, shares its history, and so do two that correct one note. The newest that none of them
+/// declares stands for a history. Superseding a common note outside `paths` joins nothing.
 pub(crate) fn standing<'a>(notes: &[Named], paths: &[&'a str]) -> Vec<&'a str> {
     let at: HashMap<&str, usize> = notes
         .iter()
@@ -274,33 +275,37 @@ pub(crate) fn standing<'a>(notes: &[Named], paths: &[&'a str]) -> Vec<&'a str> {
         .map(|(i, n)| (n.path.as_str(), i))
         .collect();
     let declared = declarations(notes);
-    let mut names: HashMap<usize, Vec<usize>> = HashMap::new();
-    for &(over, target) in &declared {
-        if !declared.contains(&(target, over)) && notes[over].seen && notes[target].seen {
-            names.entry(over).or_default().push(target);
+    let mut names: HashMap<usize, Vec<(usize, bool)>> = HashMap::new();
+    for (&(over, target), &correction) in &declared {
+        if !declared.contains_key(&(target, over)) && notes[over].seen && notes[target].seen {
+            names.entry(over).or_default().push((target, correction));
         }
     }
     let places: Vec<Option<usize>> = paths.iter().map(|p| at.get(p).copied()).collect();
-    // Each path's note and every note it declares, directly or through others.
-    let reached: Vec<HashSet<usize>> = places
-        .iter()
-        .map(|&place| {
-            let mut seen = HashSet::new();
-            let mut left: Vec<usize> = place.into_iter().collect();
-            while let Some(i) = left.pop() {
-                if seen.insert(i) {
-                    left.extend(names.get(&i).into_iter().flatten());
-                }
+    // Each path's note and every note it declares, or only corrects, directly or through others.
+    let reach = |place: Option<usize>, corrections_only: bool| {
+        let mut seen = HashSet::new();
+        let mut left: Vec<usize> = place.into_iter().collect();
+        while let Some(i) = left.pop() {
+            if seen.insert(i) {
+                left.extend(
+                    (names.get(&i).into_iter().flatten())
+                        .filter(|(_, correction)| *correction || !corrections_only)
+                        .map(|&(target, _)| target),
+                );
             }
-            seen
-        })
-        .collect();
+        }
+        seen
+    };
+    let reached: Vec<HashSet<usize>> = places.iter().map(|&p| reach(p, false)).collect();
+    let corrected: Vec<HashSet<usize>> = places.iter().map(|&p| reach(p, true)).collect();
     // Each path's history, by the first path found in it.
     let mut history: Vec<usize> = (0..paths.len()).collect();
     for i in 0..paths.len() {
         for j in 0..i {
             let declares = |a: usize, b: usize| places[b].is_some_and(|p| reached[a].contains(&p));
-            if declares(i, j) || declares(j, i) {
+            let one_original = !corrected[i].is_disjoint(&corrected[j]);
+            if one_original || declares(i, j) || declares(j, i) {
                 let (from, to) = (history[i], history[j]);
                 history.iter_mut().for_each(|h| {
                     if *h == from {
