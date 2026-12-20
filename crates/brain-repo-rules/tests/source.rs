@@ -2318,12 +2318,10 @@ fn calls_lift(code: &str) -> bool {
         .match_indices("people::lift")
         .any(|(at, word)| !code[at + word.len()..].starts_with(ident));
     let imported = code.match_indices("people::{").any(|(at, word)| {
-        let list = code[at + word.len()..]
-            .split('}')
-            .next()
-            .unwrap_or_default();
-        list.contains('*')
-            || list.contains("self as ")
+        let (list, items) = braced(&code[at + word.len()..]);
+        items
+            .iter()
+            .any(|item| item.trim() == "*" || item.trim_start().starts_with("self as "))
             || list.split(|c: char| !ident(c)).any(|name| name == "lift")
     });
     named
@@ -2339,6 +2337,29 @@ fn calls_lift(code: &str) -> bool {
                 .is_some_and(|c| c.is_alphanumeric() || c == '_');
             !word && !before.ends_with("fn ")
         })
+}
+
+/// The braced group `rest` opens, up to its matching brace, and its items at the top level: a
+/// nested group is part of its item.
+fn braced(rest: &str) -> (&str, Vec<&str>) {
+    let (mut depth, mut start, mut items) = (0usize, 0, Vec::new());
+    for (at, c) in rest.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' if depth == 0 => {
+                items.push(&rest[start..at]);
+                return (&rest[..at], items);
+            }
+            '}' => depth -= 1,
+            ',' if depth == 0 => {
+                items.push(&rest[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    items.push(&rest[start..]);
+    (rest, items)
 }
 
 /// The production files that write a grant fact or call the lift outside the files that may: only
@@ -2464,6 +2485,16 @@ fn only_the_daemon_lifts_a_no() {
             "crates/brain/src/l.rs",
             "use brain_index::people::{self as p}; fn f() { let g = p::lift; }",
         ),
+        src(
+            "brain",
+            "crates/brain/src/m.rs",
+            "use brain_index::people::{consent::{a, b}, lift}; fn f() { [p].map(lift); }",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/n.rs",
+            "use brain_index::people::{consent::*}; fn f() {}",
+        ),
         src("brain", "crates/brain/src/ok.rs", "fn lift(x: u8) {}"),
         src(
             "brain",
@@ -2489,7 +2520,8 @@ fn only_the_daemon_lifts_a_no() {
             "crates/brain/src/i.rs",
             "crates/brain/src/j.rs",
             "crates/brain/src/k.rs",
-            "crates/brain/src/l.rs"
+            "crates/brain/src/l.rs",
+            "crates/brain/src/m.rs"
         ]
     );
 }
