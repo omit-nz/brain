@@ -66,10 +66,24 @@ impl Daemon {
 
     /// A daemon that hears of a save from its watcher or not at all, within a test's wait.
     fn watching(h: &Home) -> Daemon {
-        Daemon::start_with(h, &[("BRAIN_TEST_BACKSTOP_MS", "600000")])
+        Daemon::watching_with(h, &[])
+    }
+
+    fn watching_with(h: &Home, env: &[(&str, &str)]) -> Daemon {
+        let backstop = [("BRAIN_TEST_BACKSTOP_MS", "600000")];
+        Daemon::start_with(h, &[&backstop, env].concat())
     }
 
     pub(crate) fn start_with(h: &Home, env: &[(&str, &str)]) -> Daemon {
+        Daemon::spawn(h, &[], env)
+    }
+
+    /// `brain --now <now> daemon`: a daemon whose clock stands at `now`.
+    pub(crate) fn start_at(h: &Home, now: &str, env: &[(&str, &str)]) -> Daemon {
+        Daemon::spawn(h, &["--now", now], env)
+    }
+
+    fn spawn(h: &Home, before: &[&str], env: &[(&str, &str)]) -> Daemon {
         crate::seed_models_for_runtime(h.home.path(), env);
         let mut cmd = crate::confined(&crate::built(), h.user.path());
         // With no runtime to load a model in, the test embedder and its word-overlap reranker
@@ -78,6 +92,7 @@ impl Daemon {
             cmd.env("BRAIN_TEST_EMBEDDER", "1");
         }
         let mut child = cmd
+            .args(before)
             .arg("daemon")
             // A watch can be dead from the start, so a test that is not about the watcher
             // does not wait on it alone.
@@ -107,6 +122,70 @@ impl Daemon {
         }
     }
 
+    /// A watching daemon that says each report of its watcher, and each that woke its loop.
+    fn reporting(h: &Home) -> Daemon {
+        Daemon::start_with(
+            h,
+            &[
+                ("BRAIN_TEST_BACKSTOP_MS", "600000"),
+                ("BRAIN_TEST_SAY_REPORTS", "1"),
+            ],
+        )
+    }
+
+    /// The paths of each report that woke the loop, with the milliseconds from the debouncer
+    /// having it to the loop acting on it.
+    fn woken(&self) -> Vec<(u64, Vec<PathBuf>)> {
+        self.stderr()
+            .lines()
+            .filter_map(|l| {
+                let (ms, paths) = l.strip_prefix("woken after ")?.split_once(" ms by ")?;
+                Some((
+                    ms.parse().unwrap(),
+                    paths.split(" | ").map(PathBuf::from).collect(),
+                ))
+            })
+            .collect()
+    }
+
+    /// Waits for the loop to wake for a report of `name`, and gives how long it took.
+    fn wait_for_wake(&self, name: &str) -> u64 {
+        let found = || {
+            self.woken()
+                .into_iter()
+                .find(|(_, paths)| paths.iter().any(|p| p.ends_with(name)))
+        };
+        until(
+            &format!("a wake for {name}"),
+            || found().is_some(),
+            || self.stderr(),
+        );
+        found().unwrap().0
+    }
+
+    /// Waits for a report of `name`, and gives the milliseconds the debouncer held it. Reports
+    /// come in the order the changes were made, so whatever was made before is in by then.
+    fn wait_for_report(&self, name: &str) -> u64 {
+        let held = || {
+            self.stderr().lines().find_map(|l| {
+                let (ms, path) = l.strip_prefix("reported after ")?.split_once(" ms: ")?;
+                PathBuf::from(path)
+                    .ends_with(name)
+                    .then(|| ms.parse().unwrap())
+            })
+        };
+        // Polled closer than `until` does: a test releases the daemon on this line while the report
+        // is still on its way to the loop.
+        until_stalled(
+            Duration::from_millis(5),
+            &format!("report of {name}"),
+            || held().is_some(),
+            || "not watched",
+            || self.stderr(),
+        );
+        held().unwrap()
+    }
+
     pub(crate) fn stderr(&self) -> String {
         self.stderr.lock().unwrap().clone()
     }
@@ -118,14 +197,11 @@ impl Daemon {
             .count()
     }
 
-    /// The passes once start-up is over. A file made just before the watch may be reported after
-    /// the first pass, which makes one more and no others.
+    /// The passes once start-up is over, which is when no more come. macOS can report what was
+    /// made just before the watch after the first pass, in as many batches as it likes, each one
+    /// more pass.
     fn settled(&self) -> usize {
-        self.wait_for_passes(1);
-        std::thread::sleep(Duration::from_secs(3));
-        let passes = self.passes();
-        assert!(passes <= 2, "{}", self.stderr());
-        passes
+        settled_on(|| self.stderr())
     }
 
     /// Waits for a line, then lets routine passes go by. A pass that finds nothing says nothing,
@@ -154,13 +230,27 @@ impl Daemon {
     }
 }
 
+/// The passes a daemon's stderr holds once they stop coming.
+fn settled_on(stderr: impl Fn() -> String) -> usize {
+    let passes = || stderr().lines().filter(|l| l.starts_with("pass ")).count();
+    until("pass 1", || passes() >= 1, &stderr);
+    unchanged_for(Duration::from_secs(3), passes, &stderr)
+}
+
 pub(crate) fn until(what: &str, done: impl Fn() -> bool, log: impl Fn() -> String) {
-    until_stalled(what, done, || "not watched", log);
+    until_stalled(
+        Duration::from_millis(100),
+        what,
+        done,
+        || "not watched",
+        log,
+    );
 }
 
 /// `until`, for work that takes as long as the machine makes it: `LIMIT` runs from the last time
 /// `progress` changed. Each change is printed, so a run nextest kills still shows how far it got.
 fn until_stalled<P: PartialEq + std::fmt::Debug>(
+    every: Duration,
     what: &str,
     done: impl Fn() -> bool,
     progress: impl Fn() -> P,
@@ -180,7 +270,20 @@ fn until_stalled<P: PartialEq + std::fmt::Debug>(
             "no {what} within {LIMIT:?}, last progress {seen:?}:\n{}",
             log()
         );
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(every);
+    }
+}
+
+/// What `read` says once it has said the same `quiet` apart, given up on after `LIMIT`.
+fn unchanged_for(quiet: Duration, read: impl Fn() -> usize, log: impl Fn() -> String) -> usize {
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        let before = read();
+        std::thread::sleep(quiet);
+        if read() == before {
+            return before;
+        }
+        assert!(Instant::now() < deadline, "{}", log());
     }
 }
 
@@ -202,11 +305,16 @@ fn note_with_id(n: usize, body: &str) -> String {
     format!("---\nid: 0195f2e0-0000-7000-8000-{n:012x}\n---\n{body}\n")
 }
 
-/// Turns the note into bytes that are not text, in one step, so no pass sees it half written.
+/// Saves a note in one step, so no pass sees it half written.
+fn put_whole(h: &Home, rel: &str, bytes: impl AsRef<[u8]>) {
+    let staged = h.home.path().join("staged");
+    fs::write(&staged, bytes).unwrap();
+    fs::rename(staged, h.vault.path().join(rel)).unwrap();
+}
+
+/// Turns the note into bytes that are not text.
 fn make_unreadable(h: &Home, rel: &str) {
-    let bad = h.home.path().join("unreadable");
-    std::fs::write(&bad, [0xff, 0xfe, 0x00]).unwrap();
-    std::fs::rename(bad, h.vault.path().join(rel)).unwrap();
+    put_whole(h, rel, [0xff, 0xfe, 0x00]);
 }
 
 /// Paths of a search's hits, sorted.
@@ -330,8 +438,11 @@ fn hidden_folders_do_not_wake_it() {
     let h = Home::new();
     h.init();
     h.put("a.md", &note_with_id(1, "seeded"));
-    let d = Daemon::watching(&h);
-    let settled = d.settled();
+    // Made before the watch opens: inotify watches a later folder only once it has seen it made,
+    // and can miss what is written in it meanwhile.
+    h.put(".obsidian/seed", "workspace");
+    let d = Daemon::reporting(&h);
+    d.settled();
     for n in 0..50 {
         h.put(&format!(".obsidian/w{n}.md"), "workspace");
         fs::rename(
@@ -340,45 +451,49 @@ fn hidden_folders_do_not_wake_it() {
         )
         .unwrap();
     }
-    std::thread::sleep(Duration::from_secs(3));
-    assert_eq!(d.passes(), settled, "{}", d.stderr());
+    // The visible note waits for the last hidden write to be reported, so that no report holds both.
+    d.wait_for_report(".obsidian/r49.md");
     h.put("b.md", &note_with_id(2, "a visible note"));
-    d.wait_for_passes(settled + 1);
+    d.wait_for_wake("b.md");
+    let hidden = |p: &PathBuf| p.components().any(|c| c.as_os_str() == ".obsidian");
+    assert!(
+        !d.woken().iter().any(|(_, paths)| paths.iter().all(hidden)),
+        "{}",
+        d.stderr()
+    );
+    wait_for_notes(&h, &d, 2);
 }
 
-/// A debounce longer than the latency target would hide every other saving. The best of several
-/// saves, so a busy machine slows some and fails none: a debounce of 500 ms fails all of them.
+/// A debounce longer than the latency target would hide every other saving, and so would a loop
+/// slow to act on a report. From the debouncer having a report to the loop waking for it is the
+/// daemon's own time, whatever the system took to deliver it, and the best of several saves lets a
+/// busy machine slow some and fail none: a debounce or a wait of 500 ms fails all.
 #[test]
 fn a_save_is_heard_without_a_long_debounce() {
     let h = Home::new();
     h.init();
-    let d = Daemon::watching(&h);
-    d.settled();
-    let store = rusqlite::Connection::open(h.store_db()).unwrap();
-    let held = |path: &str| {
-        store
-            .query_row("SELECT count(*) FROM notes WHERE path = ?1", [path], |r| {
-                r.get::<_, i64>(0)
-            })
-            .unwrap()
-            == 1
-    };
+    let d = Daemon::reporting(&h);
+    d.wait_for_passes(1);
     let quickest = (0..10)
         .map(|n| {
-            let path = format!("n{n}.md");
-            let saved = Instant::now();
-            h.put(&path, "a save");
-            while !held(&path) {
-                assert!(saved.elapsed() < LIMIT, "{}", d.stderr());
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            let took = saved.elapsed();
-            std::thread::sleep(Duration::from_millis(200));
+            let name = format!("n{n}.md");
+            h.put(&name, "a save");
+            let took = d.wait_for_wake(&name);
+            wait_for_notes(&h, &d, n + 1);
             took
         })
         .min()
         .unwrap();
-    assert!(quickest < Duration::from_millis(400), "{quickest:?}");
+    assert!(quickest < 400, "{quickest} ms:\n{}", d.stderr());
+}
+
+/// Start-up is over when the passes stop, however many late reports each made one.
+#[test]
+fn start_up_is_over_when_the_passes_stop_however_many_there_were() {
+    assert_eq!(
+        settled_on(|| "pass 1\npass 2\npass 3\npass 4\npass 5\n".into()),
+        5
+    );
 }
 
 /// Editors that empty a note before writing it, or move it aside first, are read halfway by a
@@ -401,10 +516,10 @@ fn a_note_saved_in_two_steps_ends_up_whole() {
     );
     fs::rename(h.vault.path().join("a.md"), h.vault.path().join("a.md~")).unwrap();
     apart();
-    h.put("a.md", &note_with_id(1, "moved aside then written"));
+    h.put("a.md", &note_with_id(1, "restored afterwards"));
     until(
         "the note written back",
-        || found(&h, "moved aside then written") == vec!["a.md"],
+        || found(&h, "restored afterwards") == vec!["a.md"],
         || d.stderr(),
     );
     assert_eq!(notes(&h), 1);
@@ -418,13 +533,7 @@ fn a_note_put_back_just_after_a_miss_is_not_called_gone() {
     h.init();
     h.put("a.md", &note_with_id(1, "kept words"));
     // A hold far longer than the test takes to put the note back, however slow the machine.
-    let d = Daemon::start_with(
-        &h,
-        &[
-            ("BRAIN_TEST_BACKSTOP_MS", "600000"),
-            ("BRAIN_TEST_MISSED_HOLD_MS", "5000"),
-        ],
-    );
+    let d = Daemon::watching_with(&h, &[("BRAIN_TEST_MISSED_HOLD_MS", "5000")]);
     d.settled();
     let before = d.passes();
     fs::rename(h.vault.path().join("a.md"), h.vault.path().join("a.md~")).unwrap();
@@ -448,31 +557,32 @@ fn a_note_put_back_just_after_a_miss_is_not_called_gone() {
     assert_eq!(gone, 0, "{}", d.stderr());
 }
 
+/// Each folder behind the link links twice to the next, so a walk that follows links has two
+/// million folders to go through before the daemon's first pass, and one that does not has none.
 #[test]
 fn the_watcher_does_not_walk_a_linked_folder() {
     let h = Home::new();
     h.init();
     let elsewhere = tempfile::tempdir().unwrap();
-    for n in 0..5000 {
-        fs::write(elsewhere.path().join(format!("f{n}.md")), "elsewhere").unwrap();
+    let folder = |n: usize| elsewhere.path().join(format!("d{n}"));
+    for n in 0..=20 {
+        fs::create_dir(folder(n)).unwrap();
     }
-    link_dir(elsewhere.path(), &h.vault.path().join("linked"));
-    let started = Instant::now();
-    let d = Daemon::watching(&h);
+    for n in 0..20 {
+        for name in ["a", "b"] {
+            link_dir(&folder(n + 1), &folder(n).join(name));
+        }
+    }
+    link_dir(&folder(0), &h.vault.path().join("linked"));
+    let d = Daemon::reporting(&h);
     d.wait_for_passes(1);
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "start-up took {:?}",
-        started.elapsed()
-    );
     assert_eq!(notes(&h), 0);
     // macOS reports nothing from behind a link either way; the Linux run is what holds this.
-    let settled = d.settled();
-    fs::write(elsewhere.path().join("new.md"), "written through the link").unwrap();
-    std::thread::sleep(Duration::from_secs(3));
-    assert_eq!(d.passes(), settled, "{}", d.stderr());
+    fs::write(folder(0).join("new.md"), "written through the link").unwrap();
     h.put("a.md", &note_with_id(1, "a note in the vault"));
-    d.wait_for_passes(settled + 1);
+    d.wait_for_report("a.md");
+    assert!(!d.stderr().contains("new.md"), "{}", d.stderr());
+    wait_for_notes(&h, &d, 1);
 }
 
 #[test]
@@ -653,6 +763,10 @@ fn a_save_during_a_routine_pass_is_no_deaf_watch() {
         &[
             ("BRAIN_TEST_ROUTINE_GATE", gate.to_str().unwrap()),
             ("BRAIN_TEST_BACKSTOP_MS", "500"),
+            ("BRAIN_TEST_SAY_REPORTS", "1"),
+            // The report is said, then reaches the loop 100 ms later: inside the wait it gives a
+            // queued report before judging the watch, and after a pass released when it was said.
+            ("BRAIN_TEST_LATE_REPORT_MS", "100"),
         ],
     );
     d.wait_for_passes(1);
@@ -660,7 +774,9 @@ fn a_save_during_a_routine_pass_is_no_deaf_watch() {
     let waiting = gate.with_extension("waiting");
     until("the held routine pass", || waiting.exists(), || d.stderr());
     h.put("a.md", &note_with_id(1, "a note about pelicans"));
-    // Released at once: the watcher still holds the save when the pass judges it.
+    // Released once the report is in, so the pass that finds the note has it to judge by,
+    // however long the system took to deliver it.
+    d.wait_for_report("a.md");
     fs::remove_file(&waiting).unwrap();
     wait_for_notes(&h, &d, 1);
     // The line would come straight after the pass that indexed the note.
@@ -711,7 +827,9 @@ fn a_watch_that_reports_one_save_to_no_one_is_opened_again_once() {
         ],
     );
     d.wait_for_passes(1);
-    h.put("n.md", &note_with_id(1, "a note about pelicans"));
+    // A pass that caught the note created and not yet written would open the watch again for it,
+    // and once more, rightly, for the words that the new watch did not report either.
+    put_whole(&h, "n.md", note_with_id(1, "a note about pelicans"));
     wait_for_notes(&h, &d, 1);
     until(
         "the watch to be opened again",
@@ -822,11 +940,15 @@ fn a_routine_pass_that_finds_nothing_repeats_no_failure() {
     );
     d.wait_for_passes(1);
     d.quiet_after("embedding stopped");
-    let said = d.stderr().matches("no trace was purged").count();
-    assert!((1..=2).contains(&said), "{}", d.stderr());
-    let stopped = d.stderr().matches("embedding stopped").count();
-    // A save reported late wakes one pass more, as `settled` says.
-    assert!((1..=2).contains(&stopped), "{}", d.stderr());
+    // Each late report `settled` waits out wakes a pass that rightly tries again, and prints.
+    // A routine pass that finds nothing prints nothing, so it must add no failure either.
+    d.settled();
+    let stderr = d.stderr();
+    let passes = stderr.lines().filter(|l| l.starts_with("pass ")).count();
+    for failure in ["no trace was purged", "embedding stopped"] {
+        let said = stderr.matches(failure).count();
+        assert!((1..=passes).contains(&said), "{failure}:\n{stderr}");
+    }
 }
 
 /// A note that stops being readable counts as nothing found, and is owed a purge all the same.
@@ -908,13 +1030,21 @@ fn the_daemon_embeds_every_pending_note_a_batch_at_a_time() {
     for n in 0..100 {
         h.put(&format!("n{n:03}.md"), &note_with_id(n, "to embed"));
     }
-    let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
+    // No routine pass and no look for requests comes to turn the loop within the wait, so only
+    // the embedding itself can.
+    let d = Daemon::start_with(
+        &h,
+        &[
+            ("BRAIN_TEST_EMBEDDER", "1"),
+            ("BRAIN_TEST_BACKSTOP_MS", "600000"),
+            ("BRAIN_TEST_REQUEST_EVERY_MS", "600000"),
+        ],
+    );
     until(
         "100 embedded",
         || count(&h.json(&["status", "--json"]), "embedded") == 100,
         || d.stderr(),
     );
-    assert_eq!(d.passes(), 1, "{}", d.stderr());
 }
 
 /// The vault moved away and back (an unmounted disk, a rename undone): the index outlives the
@@ -1631,6 +1761,7 @@ fn a_gap_recheck_waits_for_the_pending_embeddings() {
         .unwrap();
     let d = Daemon::start_with(&h, &[("BRAIN_TEST_EMBEDDER", "1")]);
     until_stalled(
+        Duration::from_millis(100),
         "a recheck",
         || d.stderr().contains("recheck"),
         || {
@@ -2067,7 +2198,7 @@ fn an_update_alone_follows_nothing() {
 // A notes folder that moved while brain runs, or while it did not.
 
 /// A Trash of the home's own, which brain never follows a folder into.
-fn trash(h: &Home) -> PathBuf {
+pub(crate) fn trash(h: &Home) -> PathBuf {
     let trash = h.user.path().join(".Trash");
     fs::create_dir_all(&trash).unwrap();
     trash
