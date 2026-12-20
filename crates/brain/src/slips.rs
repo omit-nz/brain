@@ -449,6 +449,12 @@ pub fn report(
         })?;
     }
     let (asked_in, file, rel, m) = found;
+    // A slip is brain's word about an ask, never an ask: no tick would ever post one of it.
+    anyhow::ensure!(
+        m.slip_of.is_none(),
+        "{} is an unread-ask slip, not an ask; report the ask it names",
+        r.post
+    );
     let owes = asks::name(r.owes);
     anyhow::ensure!(!owes.is_empty(), "{} names nobody", r.owes);
     let asked_at = room::posted_at(&file).unwrap_or(now);

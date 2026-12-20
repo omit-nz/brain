@@ -1103,11 +1103,12 @@ impl Index {
             );
         }
         let reached = links.walk(&from);
-        // Read through the caller's view: a note removed, or hidden from the caller, since the
-        // graph was read has no path left to give.
+        // Read through the view walked, which is the caller's: a note removed, hidden from the
+        // caller or gone from the scope, such as one made private under a shared-only search,
+        // since the graph was read has no path left to give.
         let mut st = self
             .conn
-            .prepare_cached("SELECT path FROM visible_notes WHERE id = ?1")?;
+            .prepare_cached(&format!("SELECT path FROM {items} WHERE id = ?1"))?;
         reached
             .into_iter()
             .filter_map(|at| st.query_row([ids[at]], |r| r.get(0)).optional().transpose())

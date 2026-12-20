@@ -21,7 +21,9 @@ use std::time::SystemTime;
 use anyhow::{Context, bail};
 use brain_index::store::{Store, Updating};
 use brain_index::vaults::Recognised;
-use brain_note::{Layout, Place, Skip, Vault, holds_secret, is_withheld, mark, rel_key};
+use brain_note::{
+    Layout, Place, Skip, Split, Vault, holds_secret, is_withheld, kept_from_ai, mark, rel_key,
+};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, replace_unchanged, set_modified, write_atomic};
 use serde::{Deserialize, Serialize};
@@ -41,6 +43,21 @@ pub use review::{Left, plan as plan_clearing, rewrite_one, wait_at_gate, write_o
 pub const LEDGER: &str = "import-ledger.json";
 /// Held by whoever reads, changes and saves the ledger.
 pub const LOCK: &str = "import.lock";
+
+/// The line a copy brain writes a new frontmatter block for says when its source says `no-ai`, or
+/// may: a tag the source held in its own block would otherwise not come across.
+pub(crate) const NO_AI: (&str, &str) = ("tags", "no-ai");
+
+/// What an import could not do to the file it names. The file may say `no-ai`, so the name is
+/// said to the person alone.
+#[derive(Debug)]
+pub struct AtFile(pub String);
+
+impl std::fmt::Display for AtFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LedgerEntry {
@@ -324,6 +341,9 @@ pub struct ImportPlan {
     pub skipped: Vec<(String, Skip)>,
     /// Where every source's copy goes, written this run or not.
     pub scope: HashSet<String>,
+    /// The keys above, a copy's place or a skipped file's key, whose source says `no-ai` or may:
+    /// named and counted to the person alone.
+    pub held: HashSet<String>,
 }
 
 /// A source to write, with the hash of its copy as classified (`None`: no copy yet).
@@ -491,15 +511,16 @@ fn sources(
     dst: &Vault,
     left_out: &[PathBuf],
     into: &Path,
-    skipped: &mut Vec<(String, Skip)>,
+    plan: &mut ImportPlan,
 ) -> anyhow::Result<Vec<Source>> {
-    let mut out = vault::sources(src, into, skipped);
+    let mut out = vault::sources(src, into, &mut plan.skipped, &mut plan.held);
     if let Some(root) = memory {
         out.extend(memory::sources(
             root,
             &dst.layout.memory,
             left_out,
-            skipped,
+            &mut plan.skipped,
+            &mut plan.held,
         )?);
     }
     Ok(out)
@@ -518,7 +539,7 @@ fn classify(
     into: &Path,
 ) -> anyhow::Result<(ImportPlan, Vec<Todo>)> {
     let mut plan = ImportPlan::default();
-    let all = sources(src, memory, dst, left_out, into, &mut plan.skipped)?;
+    let all = sources(src, memory, dst, left_out, into, &mut plan)?;
     let todo = classify_sources(all, dst, of, ledger, &mut plan);
     Ok((plan, todo))
 }
@@ -534,23 +555,28 @@ fn classify_sources(
     let mut claimed = HashSet::new();
     for s in all {
         plan.scope.insert(rel_key(&s.dst_rel));
+        if kept_from_ai(&Split::parse(&s.raw)) {
+            plan.held.insert(rel_key(&s.dst_rel));
+        }
         let src_hash = hash(s.raw.as_bytes());
         let dst_path = dst.root.join(&s.dst_rel);
         let copy = std::fs::read(&dst_path).ok();
         let dst_hash = copy.as_deref().map(hash);
         // The copy is as brain left it, so writing over it takes no words of the person's.
         let ours = |e: &LedgerEntry| dst_hash.as_deref().is_some_and(|now| e.copy.accepts(now));
-        // A memory's copy holds its words only while they hold no credential, and its stub
-        // names where the memory is now, whatever an earlier release or rule left there.
+        // A memory's copy holds its words only while they hold no credential, its stub names
+        // where the memory is now, and either says `no-ai` when the memory does, whatever an
+        // earlier release or rule left there.
         let misfit = || {
             s.memory
                 && copy.as_deref().is_some_and(|copy| {
                     let copy = String::from_utf8_lossy(copy);
-                    if holds_secret(&s.raw) {
+                    let keyed = if holds_secret(&s.raw) {
                         !(is_withheld(&copy) && copy.contains(&memory::named(&s)))
                     } else {
                         is_withheld(&copy)
-                    }
+                    };
+                    keyed || (memory::tagged(&s) && !kept_from_ai(&Split::parse(&copy)))
                 })
         };
         // Vault notes come first, so a vault note under working-memory/ keeps its path and the
@@ -604,7 +630,7 @@ pub fn apply(
     left_out: &[PathBuf],
 ) -> anyhow::Result<(ImportPlan, Vec<String>)> {
     let mut plan = ImportPlan::default();
-    let mut all = sources(src, memory, dst, left_out, w.into, &mut plan.skipped)?;
+    let mut all = sources(src, memory, dst, left_out, w.into, &mut plan)?;
     if let Some(root) = memory {
         all = memory::hold(dirs, dst, root, all, &mut plan.skipped)?;
     }
@@ -643,11 +669,12 @@ fn write_one(
         .current(&s.key, of)
         .and_then(|e| e.id.clone())
         .or(returning);
+    let named = || AtFile(format!("copying {}", s.key));
     let (text, id) = if s.memory {
         let id = prior.unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
-        (memory::to_note(s, &id, w)?, Some(id))
+        (memory::to_note(s, &id, w).with_context(named)?, Some(id))
     } else {
-        let text = vault::to_note(s, w, prior.as_deref())?;
+        let text = vault::to_note(s, w, prior.as_deref()).with_context(named)?;
         let id = brain_note::Note::parse(&s.dst_rel, &text, brain_note::Place::Kept)
             .id
             .map(|u| u.to_string());
@@ -662,7 +689,7 @@ fn write_one(
         text.as_bytes(),
         Privacy::Normal,
     )
-    .with_context(|| format!("writing {}", rel_key(&s.dst_rel)))?;
+    .with_context(|| AtFile(format!("writing {}", rel_key(&s.dst_rel))))?;
     // Best effort: a copy that could not be stamped says it changed when brain wrote it.
     if let Some(at) = s.modified {
         let _ = set_modified(&dst.root, &s.dst_rel, at);

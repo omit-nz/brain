@@ -3,10 +3,11 @@
 
 use std::path::PathBuf;
 
-use brain_note::{Frontmatter, Kind, Split};
+use brain_note::{Frontmatter, Kind, Split, kept_from_ai};
 use sha2::{Digest, Sha256};
 
 use super::{Conversation, Provider, Who};
+use crate::import::NO_AI;
 
 /// Under the note size brain reads (2 MiB), with room for the head.
 const PART_BYTES: usize = 1_500_000;
@@ -129,6 +130,8 @@ fn conversation_in_parts(
         };
         turns.push_str(&format!("**{who}**\n\n{}\n\n", m.text.trim()));
     }
+    // Judged as one note, so a tag in any part says the same for every part cut from it.
+    let tagged = kept_from_ai(&Split::parse(&format!("# {title}\n\n{turns}")));
     let parts = pieces(&turns, max);
     let count = parts.len();
     parts
@@ -153,6 +156,7 @@ fn conversation_in_parts(
             if let Some(d) = updated.as_deref() {
                 fields.push(("modified", d));
             }
+            fields.extend(tagged.then_some(NO_AI));
             let body = if n == 1 {
                 format!("# {shown}\n\n{part}")
             } else {

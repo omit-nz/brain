@@ -8,6 +8,7 @@ use brain_note::{Split, holds_secret, rel_key, text_of};
 use brain_platform::fs::{Privacy, replace_unchanged};
 
 use super::render::{MADE, Rendered, sha};
+use crate::import::AtFile;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
@@ -48,7 +49,7 @@ pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
         let existing = match std::fs::read(root.join(&n.rel)) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e).with_context(|| format!("reading {shown}")),
+            Err(e) => return Err(e).with_context(|| AtFile(format!("reading {shown}"))),
         };
         match &existing {
             None => out.new.push(shown.clone()),
@@ -71,7 +72,7 @@ pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
             n.text.as_bytes(),
             Privacy::Normal,
         )
-        .with_context(|| format!("writing {shown}"))?;
+        .with_context(|| AtFile(format!("writing {shown}")))?;
     }
     Ok(out)
 }

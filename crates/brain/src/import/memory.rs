@@ -1,7 +1,7 @@
 //! Claude Code auto-memory: `<projects>/*/memory/*.md`, each a small note with `name`,
 //! `description` and a `type` either at the top or under `metadata`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -11,14 +11,14 @@ use brain_index::store::Store;
 use brain_note::floor::{Floor, floors_enabled, no_lower, strictest};
 use brain_note::memory_trim::{Facts, Group, is_memory};
 use brain_note::{
-    Frontmatter, Kind, MAX_NOTE_BYTES, Skip, Split, Value, Vault, WITHHELD, holds_secret, rel_key,
-    text_of,
+    Frontmatter, Kind, MAX_NOTE_BYTES, Skip, Split, Value, Vault, WITHHELD, holds_secret,
+    kept_from_ai, rel_key, text_of,
 };
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::is_link;
 
 use super::{
-    Source, Written,
+    NO_AI, Source, Written,
     follow::{project_behind, source_of},
 };
 use crate::floor_cmd;
@@ -141,12 +141,13 @@ fn hold_one(index: &Index, vault: &Vault, rel: &str, wanted: Floor) -> anyhow::R
 
 /// Every memory file to import, in a stable order. A project or memory folder that is a link is
 /// skipped as one, so a tree reached twice is read once. A project under a `left_out` folder is
-/// not read.
+/// not read. A memory file passed over is in `held` too when it says `no-ai` or may.
 pub fn sources(
     root: &Path,
     dst_folder: &Path,
     left_out: &[PathBuf],
     skipped: &mut Vec<(String, Skip)>,
+    held: &mut HashSet<String>,
 ) -> anyhow::Result<Vec<Source>> {
     let mut out = Vec::new();
     let from = root.canonicalize()?;
@@ -191,10 +192,17 @@ pub fn sources(
                 continue;
             }
             let key = format!("memory/{name}/{fname}");
+            let mut skip = |why: Skip| {
+                if brain_index::file_tagged(&file) {
+                    held.insert(key.clone());
+                }
+                skipped.push((key.clone(), why));
+            };
             if is_link(&file) {
-                let why = left_out_by(&from, &name, &file, left_out)
-                    .map_or(Skip::Link, |folder| Skip::LeftOut(folder.clone()));
-                skipped.push((key, why));
+                skip(
+                    left_out_by(&from, &name, &file, left_out)
+                        .map_or(Skip::Link, |folder| Skip::LeftOut(folder.clone())),
+                );
                 continue;
             }
             let mut modified = None;
@@ -216,8 +224,8 @@ pub fn sources(
                     from: Some(from.clone()),
                     modified,
                 }),
-                Ok(Err(why)) => skipped.push((key, why)),
-                Err(e) => skipped.push((key, Skip::Unreadable(e.to_string()))),
+                Ok(Err(why)) => skip(why),
+                Err(e) => skip(Skip::Unreadable(e.to_string())),
             }
         }
     }
@@ -270,9 +278,15 @@ fn text(v: Option<Value>) -> Option<String> {
         .filter(|t| !t.is_empty())
 }
 
+/// Whether the memory says `no-ai`, or may: its copy, or the stub in its place, says it too.
+pub(super) fn tagged(s: &Source) -> bool {
+    kept_from_ai(&Split::parse(&s.raw))
+}
+
 /// The memory as a brain note: a new block with its id, title, kind, private visibility and
-/// owner, then its description, or its name, as the first body line. A memory that holds a
-/// credential is not copied: a stub says so, in no words of the memory's own.
+/// owner, and `no-ai` when the memory says it, then its description, or its name, as the first
+/// body line. A memory that holds a credential is not copied: a stub says so, in no words of the
+/// memory's own.
 pub fn to_note(s: &Source, id: &str, w: &Written<'_>) -> anyhow::Result<String> {
     if holds_secret(&s.raw) {
         return stub(s, id, w);
@@ -302,6 +316,8 @@ pub fn to_note(s: &Source, id: &str, w: &Written<'_>) -> anyhow::Result<String> 
         ("owner", w.me),
     ];
     fields.extend(changed.as_deref().map(|day| ("modified", day)));
+    // The block is new, so a tag the memory's own frontmatter held is written into it.
+    fields.extend(tagged(s).then_some(NO_AI));
     render(s, id, &fields, &body)
 }
 
@@ -341,18 +357,17 @@ fn stub(s: &Source, id: &str, w: &Written<'_>) -> anyhow::Result<String> {
          you have written in: delete its `withheld` line to have it searched.\n",
         named(s)
     );
-    render(
-        s,
-        id,
-        &[
-            ("title", &one_line(&stem(s))),
-            ("kind", Kind::Knowledge.as_str()),
-            ("visibility", "private"),
-            ("owner", w.me),
-            WITHHELD,
-        ],
-        &body,
-    )
+    let title = one_line(&stem(s));
+    let mut fields = vec![
+        ("title", title.as_str()),
+        ("kind", Kind::Knowledge.as_str()),
+        ("visibility", "private"),
+        ("owner", w.me),
+        WITHHELD,
+    ];
+    // It names the memory's file, so it says what the memory says.
+    fields.extend(tagged(s).then_some(NO_AI));
+    render(s, id, &fields, &body)
 }
 
 fn render(s: &Source, id: &str, fields: &[(&str, &str)], body: &str) -> anyhow::Result<String> {

@@ -1003,12 +1003,22 @@ pub fn list(vault: &Vault) -> anyhow::Result<Vec<RoomInfo>> {
     Ok(room_names(vault)?.into_iter().map(info).collect())
 }
 
-/// The id of every post in every room, and whether a model may be shown it: an id two posts hold
-/// is open only where both are. A room that cannot be listed adds nothing.
-pub(crate) fn ids_open_to_models(vault: &Vault) -> anyhow::Result<HashMap<String, bool>> {
+/// The posts of every room by id, each id with whether a model may be shown it: an id two posts
+/// hold is open only where both are.
+pub(crate) struct PostIds {
+    pub open: HashMap<String, bool>,
+    /// Whether every room was listed and every post read. Where one was not, an id this does not
+    /// hold may be that post's, which may say `no-ai`.
+    pub whole: bool,
+}
+
+/// Every post's id in every room, as `PostIds` holds them.
+pub(crate) fn ids_open_to_models(vault: &Vault) -> anyhow::Result<PostIds> {
     let mut out: HashMap<String, bool> = HashMap::new();
+    let mut whole = true;
     for room in room_names(vault)? {
         let Ok(names) = post_names(vault, &room) else {
+            whole = false;
             continue;
         };
         for file in names {
@@ -1017,7 +1027,10 @@ pub(crate) fn ids_open_to_models(vault: &Vault) -> anyhow::Result<HashMap<String
                 rel: rel_key(&folder(&room).join(&file)),
                 file,
             };
-            let Ok(m) = &post.read else { continue };
+            let Ok(m) = &post.read else {
+                whole = false;
+                continue;
+            };
             if m.id.is_empty() {
                 continue;
             }
@@ -1027,7 +1040,7 @@ pub(crate) fn ids_open_to_models(vault: &Vault) -> anyhow::Result<HashMap<String
                 .or_insert(open);
         }
     }
-    Ok(out)
+    Ok(PostIds { open: out, whole })
 }
 
 /// Every room's name, without listing what any room holds.

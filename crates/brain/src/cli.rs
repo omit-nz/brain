@@ -934,7 +934,11 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 Ok(())
             }
         },
-        Command::Memory { action } => memory_cmd(dirs, &*clock, action, &asker()),
+        Command::Memory { action } => {
+            let asker = asker();
+            memory_cmd(dirs, &*clock, action, &asker)
+                .map_err(|e| named_to_person(e, asker.is_person()))
+        }
         Command::Transcripts { action } => sessions::command(dirs, clock.now(), action),
         Command::Due { all, within, json } => due(dirs, &*clock, within, all, json, asking),
         Command::Mcp {
@@ -1030,7 +1034,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::PluginRefresh => plugin::refresh(dirs),
         Command::Import { from } => {
             callers::need_every_floor(dirs, &asker())?;
-            match from {
+            let person = asker().is_person();
+            let done = match from {
                 ImportFrom::LearningLoop(args) => {
                     import_learning_loop(dirs, clock.today(), args, asker().is_person())
                 }
@@ -1055,7 +1060,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 ImportFrom::ClearReviewDates(args) => {
                     clear_review_dates(dirs, clock.today(), args, asker().is_person())
                 }
-            }
+            };
+            done.map_err(|e| named_to_person(e, person))
         }
         Command::Inbox { action } => {
             let vault = Vault::open(&Config::load(dirs)?.vault)?;
@@ -1074,6 +1080,15 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+/// An import's or a memory pass's error as said to whoever ran it: one that names a file, which
+/// may say `no-ai`, is said whole to the person alone.
+fn named_to_person(e: anyhow::Error, person: bool) -> anyhow::Error {
+    if person || e.downcast_ref::<import::AtFile>().is_none() {
+        return e;
+    }
+    anyhow::anyhow!("a file could not be read or written; run it at your terminal to see which")
 }
 
 fn memory_cmd(
@@ -2688,16 +2703,18 @@ fn import_learning_loop(
             }
         }
     };
-    // A file tagged `no-ai` on either side, or one that cannot be read, is named and counted to
-    // the person alone.
-    let named = |k: &str| {
-        person
-            || !(brain_index::file_tagged(&dst.root.join(k))
-                || brain_index::file_tagged(&src.root.join(k)))
-    };
+    // A source that says `no-ai` or may, read where it is, and a copy in the vault that says it,
+    // are named and counted to the person alone.
+    let named =
+        |k: &str| person || !(plan.held.contains(k) || brain_index::file_tagged(&dst.root.join(k)));
     let counted = |keys: &[String]| keys.iter().filter(|k| named(k)).count();
     let conflicts: Vec<_> = plan.conflicts.iter().filter(|p| named(p)).collect();
-    let skipped: Vec<_> = plan.skipped.iter().filter(|(k, _)| named(k)).collect();
+    // A skipped file's key is no place in the vault: its source alone is judged.
+    let skipped: Vec<_> = plan
+        .skipped
+        .iter()
+        .filter(|(k, _)| person || !plan.held.contains(k))
+        .collect();
     let mut lines = vec![format!(
         "{} new, {} updated, {} unchanged, {}, {} skipped{}",
         counted(&plan.new),

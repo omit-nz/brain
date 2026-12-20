@@ -2,7 +2,7 @@
 //! came back. No reply is kept, nor the words of a note being written. The notes a reply named are
 //! the call's sources, so a note that is removed takes the calls that named it with it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
@@ -198,7 +198,7 @@ pub fn last(dirs: &Dirs, n: usize, reader: &Asker) -> anyhow::Result<Vec<Value>>
     };
     // A post no pass has read, a room copy or a slip is in no index: it is judged where it is,
     // with the rooms read once, and only when a note neither holds is named.
-    let mut posts: Option<HashMap<String, bool>> = None;
+    let mut posts: Option<room::PostIds> = None;
     let mut kept_back = |id: &str| -> anyhow::Result<bool> {
         if let Some(held) = index.note_kept_from_ai(id)? {
             return Ok(held);
@@ -207,9 +207,15 @@ pub fn last(dirs: &Dirs, n: usize, reader: &Asker) -> anyhow::Result<Vec<Value>>
             let vault = Vault::open(&Config::load(dirs)?.vault)?;
             posts = Some(room::ids_open_to_models(&vault)?);
         }
-        let open = posts.as_ref().and_then(|p| p.get(id)).copied();
-        // One no room holds is a note written since the last pass, or one long gone.
-        Ok(open == Some(false))
+        let posts = posts.as_ref().expect("just read");
+        let open = posts.open.get(id).copied();
+        // One no room holds is a note written since the last pass, or one long gone. Where a post
+        // or a room could not be read, it may be that post's, so only a post read open frees it.
+        Ok(if posts.whole {
+            open == Some(false)
+        } else {
+            open != Some(true)
+        })
     };
     let mut out = Vec::new();
     for run in store.runs()?.iter().filter(|r| r.name == RUN) {

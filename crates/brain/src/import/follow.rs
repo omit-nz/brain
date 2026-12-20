@@ -108,7 +108,13 @@ pub fn sync(
     }
     let mut skipped = Vec::new();
     let folders = crate::sessions::left_out(dirs)?;
-    let mut all = memory::sources(followed, &vault.layout.memory, &folders, &mut skipped)?;
+    let mut all = memory::sources(
+        followed,
+        &vault.layout.memory,
+        &folders,
+        &mut skipped,
+        &mut Default::default(),
+    )?;
     let mut ledger = Ledger::load(dirs)?;
     let of = VaultId::of(dirs, vault)?;
     // What is left out, each a project or one memory of it.

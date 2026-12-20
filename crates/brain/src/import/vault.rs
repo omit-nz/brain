@@ -4,17 +4,30 @@
 
 use brain_note::{Entry, Frontmatter, Place, Skip, Split, Vault, rel_key};
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use super::{Source, Written};
 
-pub fn sources(src: &Vault, into: &Path, skipped: &mut Vec<(String, Skip)>) -> Vec<Source> {
+/// Every note of `src` to copy. A file passed over is in `skipped`, and in `held` too when it says
+/// `no-ai` or may, read where it is in `src`.
+pub fn sources(
+    src: &Vault,
+    into: &Path,
+    skipped: &mut Vec<(String, Skip)>,
+    held: &mut HashSet<String>,
+) -> Vec<Source> {
     let mut out = Vec::new();
+    let mut skip = |rel: &Path, why: Skip| {
+        let key = format!("vault/{}", rel_key(&into.join(rel)));
+        if brain_index::file_tagged(&src.root.join(rel)) {
+            held.insert(key.clone());
+        }
+        skipped.push((key, why));
+    };
     for entry in src.walk() {
         match entry {
-            Entry::Skipped { rel, why } => {
-                skipped.push((format!("vault/{}", rel_key(&into.join(rel))), why));
-            }
+            Entry::Skipped { rel, why } => skip(&rel, why),
             Entry::Note { rel, .. } => match src.read(&rel) {
                 Ok(raw) => out.push(Source {
                     modified: std::fs::metadata(src.root.join(&rel))
@@ -27,7 +40,7 @@ pub fn sources(src: &Vault, into: &Path, skipped: &mut Vec<(String, Skip)>) -> V
                     memory: false,
                     from: Some(src.root.clone()),
                 }),
-                Err(why) => skipped.push((format!("vault/{}", rel_key(&into.join(&rel))), why)),
+                Err(why) => skip(&rel, why),
             },
         }
     }

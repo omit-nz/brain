@@ -306,6 +306,19 @@ fn pass(
                 g.file()
             )
         }));
+        // A tagged index is a source like any other: none of its lines goes into a file that does
+        // not say it, and what moved before the tag was written comes back.
+        if tagged(&index) {
+            if let Some(plan) = trim::undo(&index, &files)
+                && let Err(e) = write(dirs, &project, &dir, &index, &files, &plan)
+            {
+                out.skipped.push(format!("{project}: {e:#}"));
+                continue;
+            }
+            out.skipped
+                .push(format!("{project}: it says no-ai, so its lines stay in it"));
+            continue;
+        }
         let Some(plan) = how(&dir, &index, &files) else {
             if trim::over(&index) {
                 out.over.push(project);
@@ -352,6 +365,11 @@ fn record(dirs: &Dirs, changed: &[(String, usize, usize)]) {
     }
 }
 
+/// Whether an index says `no-ai`, or may.
+fn tagged(index: &str) -> bool {
+    brain_note::kept_from_ai(&brain_note::Split::parse(index))
+}
+
 /// What a pass would do in `dir`.
 fn planned(dir: &Path, index: &str, files: &BrainFiles) -> Option<Plan> {
     trim::plan(index, files, &|name| facts(dir, name))
@@ -363,7 +381,7 @@ fn any_to_move(dirs: &Dirs, followed: &Path) -> anyhow::Result<bool> {
         let Ok(Some((index, files))) = open(dir) else {
             return false;
         };
-        planned(dir, &index, &files).is_some_and(|plan| plan.moved > 0)
+        !tagged(&index) && planned(dir, &index, &files).is_some_and(|plan| plan.moved > 0)
     }))
 }
 
