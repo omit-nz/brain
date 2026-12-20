@@ -1493,6 +1493,116 @@ fn a_release_that_skips_the_shipped_step_check_is_found() {
     assert!(checks_every_shipped_step(&workflow, &renamed).is_err());
 }
 
+const STAGES_THE_RUNTIME: &str = r#"scripts/fetch-ort.sh "$TARGET" "$dir/lib" >/dev/null"#;
+const COPIES_THE_NOTICES: &str = r#"cp NOTICE LICENSE "$dir/""#;
+
+/// Every target's archive carries brain's NOTICE and LICENSE, and the runtime with its licence
+/// files in lib/, which fetch-ort.sh stages: the Pack step does both for every target, outside any
+/// `if`, before it packs the folder, and NOTICE names what lib/ ships.
+fn carries_its_notices(workflow: &str, notice: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let pack = docs[0]["jobs"]["build"]["steps"]
+        .as_vec()
+        .into_iter()
+        .flatten()
+        .find(|s| s["name"].as_str() == Some("Pack"))
+        .ok_or("build: no Pack step")?;
+    if !pack["if"].is_badvalue() || !pack["continue-on-error"].is_badvalue() {
+        return Err("Pack does not run for every target".into());
+    }
+    let run = pack["run"].as_str().ok_or("Pack: no run")?;
+    let mut depth = 0usize;
+    let (mut staged, mut copied) = (false, false);
+    for line in run.lines().map(str::trim) {
+        if line.starts_with("if ") {
+            depth += 1;
+        } else if line == "fi" {
+            depth = depth.saturating_sub(1);
+        } else if depth == 0 && line == STAGES_THE_RUNTIME {
+            staged = true;
+        } else if depth == 0 && line == COPIES_THE_NOTICES {
+            copied = true;
+        } else if line.starts_with("tar ") {
+            break;
+        }
+    }
+    if !staged {
+        return Err(format!(
+            "Pack does not run `{STAGES_THE_RUNTIME}` for every target"
+        ));
+    }
+    if !copied {
+        return Err(format!(
+            "Pack does not run `{COPIES_THE_NOTICES}` for every target"
+        ));
+    }
+    for name in ["ONNX Runtime", "DirectML"] {
+        if !notice.contains(name) {
+            return Err(format!("NOTICE does not name {name}"));
+        }
+    }
+    Ok(())
+}
+
+fn release_and_notice() -> (String, String) {
+    (
+        fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap(),
+        fs::read_to_string(root().join("NOTICE")).unwrap(),
+    )
+}
+
+#[test]
+fn every_release_archive_carries_its_notices() {
+    let (workflow, notice) = release_and_notice();
+    assert_eq!(carries_its_notices(&workflow, &notice), Ok(()));
+}
+
+#[test]
+fn a_release_archive_without_its_notices_is_found() {
+    let (workflow, notice) = release_and_notice();
+    let windows_only = format!(
+        "if [ \"$TARGET\" = x86_64-pc-windows-msvc ]; then\n            {COPIES_THE_NOTICES}\n          fi"
+    );
+    for (from, to) in [
+        (
+            STAGES_THE_RUNTIME,
+            r#"scripts/fetch-ort.sh "$TARGET" "$dir" >/dev/null"#,
+        ),
+        (STAGES_THE_RUNTIME, "true"),
+        (COPIES_THE_NOTICES, r#"cp LICENSE "$dir/""#),
+        (COPIES_THE_NOTICES, r#"cp NOTICE "$dir/""#),
+        (COPIES_THE_NOTICES, r#"cp NOTICE LICENSE "$dir/" || true"#),
+        (COPIES_THE_NOTICES, windows_only.as_str()),
+        (
+            "      - name: Pack\n        run: |\n          set -euo pipefail\n          dir=",
+            "      - name: Pack\n        if: false\n        run: |\n          set -euo pipefail\n          dir=",
+        ),
+    ] {
+        assert!(workflow.contains(from), "nothing to plant on: {from}");
+        let planted = workflow.replacen(from, to, 1);
+        assert!(
+            carries_its_notices(&planted, &notice).is_err(),
+            "{to} passed"
+        );
+    }
+    let late = workflow.replace(&format!("          {COPIES_THE_NOTICES}\n"), "").replace(
+        "          mkdir -p dist\n",
+        &format!("          mkdir -p dist\n          tar -czf x.tar.gz .\n          {COPIES_THE_NOTICES}\n"),
+    );
+    assert!(
+        carries_its_notices(&late, &notice).is_err(),
+        "a copy after the tar passed"
+    );
+    for name in ["ONNX Runtime", "DirectML"] {
+        assert!(notice.contains(name), "nothing to plant on: {name}");
+        let unnamed = notice.replace(name, "a library");
+        assert!(
+            carries_its_notices(&workflow, &unnamed).is_err(),
+            "NOTICE without {name} passed"
+        );
+    }
+}
+
 #[test]
 fn a_release_is_drafted_with_notes() {
     let workflow = fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
