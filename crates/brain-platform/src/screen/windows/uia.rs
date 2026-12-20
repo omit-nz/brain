@@ -117,6 +117,12 @@ fn may_hold(
     }
 }
 
+/// Whether a document element is in the window, as a test checks its window holds one.
+#[cfg(test)]
+pub(super) fn holds_document(hwnd: *mut core::ffi::c_void) -> bool {
+    find(hwnd, document) == Found::Yes
+}
+
 fn document(uia: &IUIAutomation) -> Result<IUIAutomationCondition> {
     let document = VARIANT::from(UIA_DocumentControlTypeId.0);
     // SAFETY: a property condition on a live client.

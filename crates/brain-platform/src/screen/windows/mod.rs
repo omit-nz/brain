@@ -20,7 +20,7 @@ use super::{AppKind, Frontmost, Os, Privacy, Probe, app_kind};
 pub struct WindowsProbe {
     /// The window a test stands in front, as a handle's number so the probe stays `Send`.
     #[cfg(test)]
-    front: Option<isize>,
+    front: Cell<Option<isize>>,
     /// How many times the probe has asked which app owns a window.
     #[cfg(test)]
     resolved: Cell<usize>,
@@ -37,10 +37,15 @@ impl WindowsProbe {
     /// A probe that sees `front` in front, as a test stands it there.
     #[cfg(test)]
     fn standing(front: isize) -> WindowsProbe {
-        WindowsProbe {
-            front: Some(front),
-            ..WindowsProbe::default()
-        }
+        let probe = WindowsProbe::default();
+        probe.stand(front);
+        probe
+    }
+
+    /// Stands `front` in front, as another window coming to the front would.
+    #[cfg(test)]
+    fn stand(&self, front: isize) {
+        self.front.set(Some(front));
     }
 
     /// The app that owns `hwnd`.
@@ -52,7 +57,7 @@ impl WindowsProbe {
 
     fn foreground(&self) -> HWND {
         #[cfg(test)]
-        if let Some(front) = self.front {
+        if let Some(front) = self.front.get() {
             return front as HWND;
         }
         // SAFETY: no arguments; a null window is handled by every reader.

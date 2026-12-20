@@ -4,12 +4,13 @@
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::Foundation::HINSTANCE;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, ES_PASSWORD, GetMessageW,
-    MSG, PostThreadMessageW, RegisterClassW, TranslateMessage, WM_QUIT, WNDCLASSW, WS_CHILD,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, ES_MULTILINE, ES_PASSWORD,
+    GetMessageW, MSG, PostThreadMessageW, RegisterClassW, TranslateMessage, WM_QUIT, WNDCLASSW,
+    WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 use ::windows::Win32::UI::Accessibility::IUIAutomation2;
@@ -29,13 +30,42 @@ enum Kind {
     Plain,
     /// A window holding one password box.
     Password,
-    /// A window of Chromium's class, as Chromium and Electron make, with no element in it yet,
-    /// as their windows are before something first asks for their tree.
-    Unbuilt,
+    /// A window of `class` with no element in it yet, as a web host's window is before
+    /// something first asks for its tree.
+    Unbuilt(&'static str),
+    /// A plain window holding one child window of `class` with no element in it yet, as an app
+    /// that embeds a web view holds one.
+    Embedding(&'static str),
+    /// A window of Chromium's class holding a rich edit box, which UI Automation reads as a
+    /// document, and no password box: a web host whose page is built.
+    Built,
 }
 
 /// The class Chromium, and so Electron, gives its windows.
 const CHROMIUM_CLASS: &str = "Chrome_WidgetWin_1";
+/// The class of the child window a Chromium view draws in, inside any app that embeds one:
+/// WebView2, CEF, Qt WebEngine.
+const CHROMIUM_VIEW_CLASS: &str = "Chrome_RenderWidgetHostHWND";
+/// The class Gecko gives its windows, in Firefox and in the apps built on it.
+const GECKO_CLASS: &str = "MozillaWindowClass";
+
+/// Registers a window class named `name` that does nothing of its own, and returns its name.
+///
+/// # Safety
+/// A plain window call; `module` is this process's.
+unsafe fn register(name: &str, module: HINSTANCE) -> Vec<u16> {
+    let class = wide(name);
+    // SAFETY: `class` outlives the call, which copies the struct.
+    unsafe {
+        let mut wc: WNDCLASSW = std::mem::zeroed();
+        wc.lpfnWndProc = Some(DefWindowProcW);
+        wc.hInstance = module;
+        wc.lpszClassName = class.as_ptr();
+        // A second test in this process finds the class already made, which is as good.
+        RegisterClassW(&wc);
+    }
+    class
+}
 
 /// A window titled `title`, of `kind`.
 struct TestWindow {
@@ -52,17 +82,10 @@ impl TestWindow {
             // SAFETY: plain window calls on this thread; every pointer outlives its call.
             unsafe {
                 let module = GetModuleHandleW(std::ptr::null());
-                let class = if kind == Kind::Unbuilt {
-                    let class = wide(CHROMIUM_CLASS);
-                    let mut wc: WNDCLASSW = std::mem::zeroed();
-                    wc.lpfnWndProc = Some(DefWindowProcW);
-                    wc.hInstance = module;
-                    wc.lpszClassName = class.as_ptr();
-                    // A second test in this process finds the class already made, which is as good.
-                    RegisterClassW(&wc);
-                    class
-                } else {
-                    wide("STATIC")
+                let class = match kind {
+                    Kind::Unbuilt(class) => register(class, module),
+                    Kind::Built => register(CHROMIUM_CLASS, module),
+                    Kind::Plain | Kind::Password | Kind::Embedding(_) => wide("STATIC"),
                 };
                 let hwnd = CreateWindowExW(
                     0,
@@ -79,15 +102,21 @@ impl TestWindow {
                     std::ptr::null(),
                 );
                 assert!(!hwnd.is_null(), "the test window opens");
-                if kind != Kind::Unbuilt {
-                    let style = if kind == Kind::Password {
-                        ES_PASSWORD as u32
-                    } else {
-                        0
-                    };
-                    let edit = CreateWindowExW(
+                let child = match kind {
+                    Kind::Plain => Some((wide("EDIT"), 0)),
+                    Kind::Password => Some((wide("EDIT"), ES_PASSWORD as u32)),
+                    Kind::Embedding(class) => Some((register(class, module), 0)),
+                    Kind::Built => {
+                        let loaded = LoadLibraryW(wide("Msftedit.dll").as_ptr());
+                        assert!(!loaded.is_null(), "the rich edit library loads");
+                        Some((wide("RICHEDIT50W"), ES_MULTILINE as u32))
+                    }
+                    Kind::Unbuilt(_) => None,
+                };
+                if let Some((class, style)) = child {
+                    let child = CreateWindowExW(
                         0,
-                        wide("EDIT").as_ptr(),
+                        class.as_ptr(),
                         wide("").as_ptr(),
                         WS_CHILD | WS_VISIBLE | style,
                         10,
@@ -99,7 +128,7 @@ impl TestWindow {
                         module,
                         std::ptr::null(),
                     );
-                    assert!(!edit.is_null(), "the text box opens");
+                    assert!(!child.is_null(), "the child window opens");
                 }
                 tx.send((hwnd as isize, GetCurrentThreadId())).unwrap();
                 let mut msg: MSG = std::mem::zeroed();
@@ -209,20 +238,111 @@ fn a_password_field_gates_the_window() {
     assert_eq!(probe.frontmost(), None);
 }
 
-#[test]
-fn a_window_not_yet_read_by_chromium_gates() {
-    let window = TestWindow::open("Made-up sign in", Kind::Unbuilt);
+/// Samples a window of `kind` in front twice and checks both samples gate it.
+fn an_unbuilt_host_gates(kind: Kind, what: &str) {
+    let window = TestWindow::open("Made-up sign in", kind);
     let mut probe = window.probe();
+    for sample in ["first", "second"] {
+        let app = probe.frontmost().unwrap();
+        assert!(
+            probe.password_present(&app),
+            "{what}, {sample} sample: it may hold a password box"
+        );
+        assert!(
+            probe.web_area(&app),
+            "{what}, {sample} sample: it may hold web content"
+        );
+    }
+    window.close();
+}
+
+#[test]
+fn an_unbuilt_chromium_window_gates() {
+    an_unbuilt_host_gates(
+        Kind::Unbuilt(CHROMIUM_CLASS),
+        "a Chromium window with no tree yet",
+    );
+}
+
+#[test]
+fn an_unbuilt_embedded_chromium_view_gates() {
+    an_unbuilt_host_gates(
+        Kind::Embedding(CHROMIUM_VIEW_CLASS),
+        "a window embedding a Chromium view with no tree yet",
+    );
+}
+
+#[test]
+fn an_unbuilt_gecko_window_gates() {
+    an_unbuilt_host_gates(
+        Kind::Unbuilt(GECKO_CLASS),
+        "a Gecko window with no tree yet",
+    );
+}
+
+#[test]
+fn a_web_host_is_gated_on_its_first_sample_each_time_it_comes_to_the_front() {
+    let host = TestWindow::open("Made-up page", Kind::Built);
+    let other = TestWindow::open("Made-up notes", Kind::Plain);
+    assert!(
+        uia::holds_document(host.hwnd as _),
+        "the test page is built"
+    );
+    let mut probe = host.probe();
     let app = probe.frontmost().unwrap();
     assert!(
         probe.password_present(&app),
-        "a Chromium window with no tree yet may hold a password box"
+        "first sample in front: the page may not have built its password box yet"
     );
+    let app = probe.frontmost().unwrap();
     assert!(
-        probe.web_area(&app),
-        "a Chromium window with no tree yet may hold web content"
+        !probe.password_present(&app),
+        "second sample in front: no password box is trusted"
     );
+
+    probe.stand(other.hwnd);
+    let _ = probe.frontmost().unwrap();
+    probe.stand(host.hwnd);
+    let app = probe.frontmost().unwrap();
+    assert!(
+        probe.password_present(&app),
+        "back in front after another window: its first sample is gated again"
+    );
+    let app = probe.frontmost().unwrap();
+    assert!(!probe.password_present(&app));
+    host.close();
+    other.close();
+}
+
+#[test]
+fn a_built_web_host_with_no_password_box_is_not_gated_on_its_second_sample() {
+    let host = TestWindow::open("Made-up page", Kind::Built);
+    assert!(
+        uia::holds_document(host.hwnd as _),
+        "the test page is built"
+    );
+    let mut probe = host.probe();
+    let app = probe.frontmost().unwrap();
+    let _ = probe.password_present(&app);
+    let app = probe.frontmost().unwrap();
+    assert!(
+        !probe.password_present(&app),
+        "a built page with no password box is not gated after its first sample"
+    );
+    host.close();
+}
+
+#[test]
+fn a_window_gone_inside_a_sample_reads_nothing() {
+    let window = TestWindow::open("Made-up notes", Kind::Plain);
+    let mut probe = window.probe();
+    let app = probe.frontmost().unwrap();
+    // The stand-in keeps its handle in front, as a handle reused by another window would be.
     window.close();
+    assert_eq!(probe.window_id(&app), None);
+    assert_eq!(probe.window_title(&app), None);
+    assert!(probe.password_present(&app));
+    assert!(probe.web_area(&app));
 }
 
 #[test]
