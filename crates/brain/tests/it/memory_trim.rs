@@ -356,6 +356,37 @@ mod window {
         until("the share window", || shown(&h).len() == 2, || d.stderr());
     }
 
+    /// A request waiting on the trim window is not looked at again each wake, so no pass runs
+    /// for it until the window is answered.
+    #[test]
+    fn a_share_waiting_for_the_trim_window_runs_no_pass() {
+        use crate::share::{held_window, leave, shown};
+        use brain_platform::clock::{Clock, SystemClock};
+
+        let claude = Claude::new(200);
+        let h = claude.followed();
+        h.put("work/a.md", "quokka alpha\n");
+        h.run(&["index"]);
+        let (gate, stub) = held_window(&h);
+        let d = Daemon::start_with(
+            &h,
+            &[
+                ("BRAIN_TEST_DIALOG", &stub),
+                ("BRAIN_TEST_FOLLOW_EVERY_MS", "100"),
+                ("BRAIN_TEST_REQUEST_EVERY_MS", "50"),
+            ],
+        );
+        until("the trim window", || shown(&h).len() == 1, || d.stderr());
+        d.wait_for_passes(1);
+        leave(&h, "work", SystemClock.now());
+        a_while();
+        let passes = d.passes();
+        a_while();
+        assert_eq!(d.passes(), passes, "{}", d.stderr());
+        fs::write(gate, "").unwrap();
+        until("the share window", || shown(&h).len() == 2, || d.stderr());
+    }
+
     #[test]
     fn a_no_is_not_asked_again_by_the_next_daemon() {
         let claude = Claude::new(200);

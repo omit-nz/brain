@@ -245,6 +245,34 @@ fn a_share_and_a_lift_are_never_asked_at_once() {
     until("the second window", || shown(&h).len() == 2, || d.stderr());
 }
 
+/// Hours' window is one window too: a lift left while it is open waits for its answer.
+#[test]
+fn a_lift_waits_for_the_hours_window() {
+    use crate::clients::window::{held, name_a_capture};
+
+    let h = two();
+    declined(&h, "room-one");
+    name_a_capture(&h);
+    let (stub, release) = held(&h, 1);
+    // Each window the stand-in opened, whatever its words.
+    let opened = || {
+        fs::read_to_string(h.home.path().join("shown"))
+            .unwrap_or_default()
+            .matches("\n---\n")
+            .count()
+    };
+    let d = asking(&h, &stub, &[("BRAIN_TEST_FOLLOW_EVERY_MS", "100")]);
+    until("the hours window", || opened() == 1, || d.stderr());
+    leave_lift(&h, &asked(&h, SystemClock.now()));
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(opened(), 1, "{}", d.stderr());
+    assert!(!h.home.path().join("overlap").exists());
+    fs::write(&release, "").unwrap();
+    until("the lift window", || opened() == 2, || d.stderr());
+    fs::write(&release, "").unwrap();
+    wait_result(&h, &d, "no");
+}
+
 #[test]
 fn a_request_from_the_future_or_too_old_opens_no_window() {
     for at in [

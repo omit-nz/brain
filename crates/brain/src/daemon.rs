@@ -899,9 +899,12 @@ fn serve(
         }
         let polled = last_request.is_none_or(|t: Instant| t.elapsed() >= requests_every());
         // A window says how many notes a folder holds, so a waiting request gets a pass of its
-        // own first: a note saved a moment ago is counted.
+        // own first: a note saved a moment ago is counted. Only one window is ever open, so a
+        // request waits, with no pass, while any other is.
         let request = polled
             && asking.is_none()
+            && !trimmer.is_asking()
+            && !hours.is_asking()
             && (share::waiting(dirs, &share::FILE) || share::waiting(dirs, &lift::FILE));
         due |= request;
         routine &= !request;
@@ -1114,8 +1117,9 @@ fn serve(
                 last_decline_look = Some(Instant::now());
                 copy_after_decline(dirs, &**clock, &mut copy_said);
             }
-            // A request left since the look above waits for the next poll, and its pass.
-            if (request && !trimmer.is_asking()) || asking.is_some() {
+            // A request left since the look above waits for the next poll, and its pass, as does
+            // one whose pass opened the trim or hours window.
+            if (request && !trimmer.is_asking() && !hours.is_asking()) || asking.is_some() {
                 share_turn(dirs, &vault, &idx, clock.now(), &mut asking);
             }
         }
