@@ -780,15 +780,24 @@ fn show_of_a_path_under_a_floor_answers_as_a_missing_one() {
         assert!(!out.status.success(), "{path}");
         said(&out).replace(path, "PATH")
     };
-    let missing = asked("retainers/none.md");
-    for path in [
-        "retainers/fees.md",
-        "retainers",
+    // Each beside a path that holds nothing and shares its words, since a miss lists the notes the
+    // caller reads that share most words of what it named.
+    for (path, missing) in [
+        ("retainers/fees.md", "retainers/none.md"),
+        ("retainers", "retainerz"),
         // A disk that folds more than brain's comparison does, as APFS folds `ß` to `ss`.
-        "suppliers/STRASSE/rates.md",
-        "suppliers/../retainers/fees.md",
+        ("suppliers/STRASSE/rates.md", "suppliers/STRASSX/rates.md"),
+        (
+            "suppliers/../retainers/fees.md",
+            "suppliers/../retainers/none.md",
+        ),
     ] {
-        assert_eq!(asked(path), missing, "{path}");
+        let said = asked(path);
+        assert_eq!(said, asked(missing), "{path}");
+        assert!(
+            !said.contains("fees.md") && !said.contains("rates.md"),
+            "{said}"
+        );
     }
     assert_eq!(
         shell(&h, &["show", "suppliers/roses.md"]).lines().last(),
