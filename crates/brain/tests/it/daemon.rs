@@ -71,6 +71,15 @@ impl Daemon {
     }
 
     pub(crate) fn start_with(h: &Home, env: &[(&str, &str)]) -> Daemon {
+        Daemon::spawn(h, &[], env)
+    }
+
+    /// `brain --now <now> daemon`: a daemon whose clock stands at `now`.
+    pub(crate) fn start_at(h: &Home, now: &str, env: &[(&str, &str)]) -> Daemon {
+        Daemon::spawn(h, &["--now", now], env)
+    }
+
+    fn spawn(h: &Home, before: &[&str], env: &[(&str, &str)]) -> Daemon {
         crate::seed_models_for_runtime(h.home.path(), env);
         let mut cmd = crate::confined(&crate::built(), h.user.path());
         // With no runtime to load a model in, the test embedder and its word-overlap reranker
@@ -79,6 +88,7 @@ impl Daemon {
             cmd.env("BRAIN_TEST_EMBEDDER", "1");
         }
         let mut child = cmd
+            .args(before)
             .arg("daemon")
             // A watch can be dead from the start, so a test that is not about the watcher
             // does not wait on it alone.
@@ -1863,7 +1873,7 @@ fn an_update_alone_follows_nothing() {
 // A notes folder that moved while brain runs, or while it did not.
 
 /// A Trash of the home's own, which brain never follows a folder into.
-fn trash(h: &Home) -> PathBuf {
+pub(crate) fn trash(h: &Home) -> PathBuf {
     let trash = h.user.path().join(".Trash");
     fs::create_dir_all(&trash).unwrap();
     trash
