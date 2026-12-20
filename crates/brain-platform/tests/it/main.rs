@@ -1,5 +1,7 @@
+mod fs_frozen;
 mod ipc;
 mod screen_probe;
+mod secret;
 
 use std::cell::RefCell;
 use std::fs;
