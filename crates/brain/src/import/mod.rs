@@ -21,9 +21,7 @@ use std::time::SystemTime;
 use anyhow::{Context, bail};
 use brain_index::store::{Store, Updating};
 use brain_index::vaults::Recognised;
-use brain_note::{
-    Layout, Place, Skip, Split, Vault, holds_secret, is_withheld, kept_from_ai, mark, rel_key,
-};
+use brain_note::{Layout, Place, Skip, Split, Vault, kept_from_ai, mark, rel_key};
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::{Lock, Privacy, replace_unchanged, set_modified, write_atomic};
 use serde::{Deserialize, Serialize};
@@ -571,12 +569,8 @@ fn classify_sources(
             s.memory
                 && copy.as_deref().is_some_and(|copy| {
                     let copy = String::from_utf8_lossy(copy);
-                    let keyed = if holds_secret(&s.raw) {
-                        !(is_withheld(&copy) && copy.contains(&memory::named(&s)))
-                    } else {
-                        is_withheld(&copy)
-                    };
-                    keyed || (memory::tagged(&s) && !kept_from_ai(&Split::parse(&copy)))
+                    !memory::fits_its_key(&s, &copy)
+                        || (memory::tagged(&s) && !kept_from_ai(&Split::parse(&copy)))
                 })
         };
         // Vault notes come first, so a vault note under working-memory/ keeps its path and the
@@ -670,7 +664,24 @@ fn write_one(
         .and_then(|e| e.id.clone())
         .or(returning);
     let named = || AtFile(format!("copying {}", s.key));
-    let (text, id) = if s.memory {
+    // A copy of an unchanged memory that lacks only its tag gets the tag line and keeps the rest,
+    // as dates a confirm wrote into it.
+    let unchanged = ledger
+        .current(&s.key, of)
+        .is_some_and(|e| e.src_hash == hash(s.raw.as_bytes()));
+    let retagged = || {
+        let copy = std::fs::read_to_string(dst.root.join(&s.dst_rel)).ok()?;
+        (seen.as_deref() == Some(hash(copy.as_bytes()).as_str()))
+            .then(|| memory::with_tag(s, &copy))
+            .flatten()
+    };
+    let (text, id) = if s.memory
+        && unchanged
+        && prior.is_some()
+        && let Some(text) = retagged()
+    {
+        (text, prior)
+    } else if s.memory {
         let id = prior.unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
         (memory::to_note(s, &id, w).with_context(named)?, Some(id))
     } else {

@@ -12,7 +12,7 @@ use brain_note::floor::{Floor, floors_enabled, no_lower, strictest};
 use brain_note::memory_trim::{Facts, Group, is_memory};
 use brain_note::{
     Frontmatter, Kind, MAX_NOTE_BYTES, Skip, Split, Value, Vault, WITHHELD, holds_secret,
-    kept_from_ai, rel_key, text_of,
+    is_withheld, kept_from_ai, rel_key, text_of,
 };
 use brain_platform::dirs::Dirs;
 use brain_platform::fs::is_link;
@@ -281,6 +281,31 @@ fn text(v: Option<Value>) -> Option<String> {
 /// Whether the memory says `no-ai`, or may: its copy, or the stub in its place, says it too.
 pub(super) fn tagged(s: &Source) -> bool {
     kept_from_ai(&Split::parse(&s.raw))
+}
+
+/// Whether `copy` is what brain writes for the memory's key, or its lack: the memory's words
+/// while they hold no credential, and a stub naming where the memory is while they do.
+pub(super) fn fits_its_key(s: &Source, copy: &str) -> bool {
+    if holds_secret(&s.raw) {
+        is_withheld(copy) && copy.contains(&named(s))
+    } else {
+        !is_withheld(copy)
+    }
+}
+
+/// `copy` with the `tags: no-ai` line the memory asks for, and nothing else of it changed, as
+/// dates a confirm wrote: for a copy that fits its key and lacks only the tag. None when its
+/// frontmatter cannot take the line, or already has tags.
+pub(super) fn with_tag(s: &Source, copy: &str) -> Option<String> {
+    if !tagged(s) || !fits_its_key(s, copy) {
+        return None;
+    }
+    let mut split = Split::parse(copy);
+    let fm = split.fm.as_mut().ok()?.as_mut()?;
+    if fm.get(NO_AI.0).is_some() || fm.set(NO_AI.0, NO_AI.1).is_err() {
+        return None;
+    }
+    Some(split.render())
 }
 
 /// The memory as a brain note: a new block with its id, title, kind, private visibility and
