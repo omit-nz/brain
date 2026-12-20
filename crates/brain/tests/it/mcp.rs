@@ -1677,6 +1677,78 @@ fn a_room_post_reaches_another_reader_once() {
     assert_eq!(text.matches("<post ").count(), 1, "{text}");
 }
 
+/// The held posts' files in `h`'s data folder.
+fn held_posts(h: &Home) -> usize {
+    fs::read_dir(h.home.path().join("data/room-scheduled")).map_or(0, |d| d.count())
+}
+
+fn posts_in(h: &Home, room: &str) -> Vec<std::path::PathBuf> {
+    fs::read_dir(h.vault.path().join("rooms").join(room))
+        .map(|d| d.map(|e| e.unwrap().path()).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn room_post_with_at_holds_and_without_it_posts_now() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start_with(&h, &[("TZ", "UTC")]);
+    let (text, err) = m.text(
+        "room_post",
+        json!({"text": "feed the pelicans", "at": "2099-01-01T09:00:00Z"}),
+    );
+    assert!(!err, "{text}");
+    assert!(text.starts_with("Held "), "{text}");
+    assert!(
+        text.contains("2099-01-01 09:00 +00:00 in squads."),
+        "{text}"
+    );
+    assert_eq!(held_posts(&h), 1);
+    assert_eq!(posts_in(&h, "squads").len(), 0);
+    let (text, err) = m.text("room_post", json!({"text": "feed the pelicans"}));
+    assert!(!err, "{text}");
+    assert!(text.starts_with("Posted to "), "{text}");
+    assert_eq!(held_posts(&h), 1);
+    assert_eq!(posts_in(&h, "squads").len(), 1);
+}
+
+#[test]
+fn room_post_with_at_refuses_a_text_that_would_not_fit_when_late() {
+    let h = indexed(&[]);
+    let mut m = Mcp::start_with(&h, &[("TZ", "UTC")]);
+    let limit = 2 * 1024 * 1024;
+    // How much a post of this kind adds to its text, measured on one in a room named as long as
+    // squads.
+    let probe = "a".repeat(limit - 1000);
+    let (text, err) = m.text("room_post", json!({"text": probe, "room": "probes"}));
+    assert!(!err, "{text}");
+    let written = fs::metadata(&posts_in(&h, "probes")[0]).unwrap().len() as usize;
+    // What posting it adds on time: the author's suffix and the keys of a held copy.
+    let uuid = 36;
+    let on_time = " (scheduled)".len()
+        + "scheduled_for: 2099-01-01T09:00:00Z\n".len()
+        + "scheduled_id: \n".len()
+        + uuid
+        + "copy_of: \n".len()
+        + uuid
+        + "posted_in: squads\n".len();
+    // And late: its last line and its key.
+    let late =
+        "\n(posted late: it was due 2099-01-01 09:00 +00:00)".len() + "late: \"true\"\n".len();
+    // Its on-time copy fits with half of what late adds to spare; its late copy does not.
+    let fits = "a".repeat(probe.len() + (limit - written) - on_time - late / 2);
+    let (text, err) = m.text(
+        "room_post",
+        json!({"text": fits, "at": "2099-01-01T09:00:00Z"}),
+    );
+    assert!(err, "{text}");
+    assert!(text.contains("at most 2 MiB"), "{text}");
+    assert_eq!(held_posts(&h), 0);
+    // Control: made now, it fits.
+    let (text, err) = m.text("room_post", json!({"text": fits}));
+    assert!(!err, "{text}");
+    assert_eq!(posts_in(&h, "squads").len(), 1);
+}
+
 #[test]
 fn search_leaves_room_posts_out_unless_asked() {
     let h = indexed(&[(
@@ -1941,12 +2013,16 @@ fn a_hit_says_changed_and_first_seen() {
     let today = SystemClock.today().to_string();
     let said = h.run(&["search", "mailbox"]);
     assert!(
-        said.contains(&format!("a.md, said 2026-02-01, changed {today})")),
+        said.contains(&format!(
+            "a.md, said 2026-02-01, changed {today}, id 0195f2e0-0000-7000-8000-000000000001)"
+        )),
         "{said}"
     );
     let undated = h.run(&["search", "kettle"]);
     assert!(
-        undated.contains(&format!("b.md, first seen {today})")),
+        undated.contains(&format!(
+            "b.md, first seen {today}, id 0195f2e0-0000-7000-8000-000000000002)"
+        )),
         "{undated}"
     );
     let json = h.json(&["search", "--json", "mailbox"]);

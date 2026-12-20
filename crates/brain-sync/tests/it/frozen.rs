@@ -1,0 +1,102 @@
+//! The log, folder and merge interfaces as the plan freezes them: names and signatures. The
+//! behaviour comes with Tasks 7, 8, 9 and 15, and nothing here calls it.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use brain_note::Vault;
+use brain_sync::folder::{
+    Conflict, Excluded, FolderError, apply, excluded, local_changes, safe_path,
+};
+use brain_sync::keys::{Access, Keys, Secrets, SystemSecrets};
+use brain_sync::merge::merge;
+use brain_sync::testing::{FakePushes, FakeTransport, InjectedWaiter, MemorySecrets};
+use brain_sync::{
+    Applied, Local, Pulled, SkipReason, Skipped, State, SyncError, Transport, pull, push,
+};
+use brain_wire::{Id, Refused};
+
+type Pulling = Result<Pulled, SyncError>;
+type Pushed = Result<Vec<u64>, SyncError>;
+type Applying = Result<Vec<Conflict>, FolderError>;
+
+#[test]
+fn a_log_is_pulled_and_pushed_through_a_transport() {
+    let _: fn(&State, &dyn Transport, &Access, Id, &Keys) -> Pulling = pull;
+    let _: fn(&State, &dyn Transport, &Access, Id, &Keys, &[Local]) -> Pushed = push;
+}
+
+/// A pull reports how far it read, so a pass of control entries or of skipped ones still moves the
+/// cursor, what it skipped and why, and whether the log is held. Every field is named, so a
+/// fifth does not compile here until it is placed.
+#[test]
+fn a_pull_says_how_far_it_read_what_it_skipped_and_whether_it_is_held() {
+    let _ = |pulled: Pulled| -> (Vec<Applied>, u64, Vec<Skipped>, bool) {
+        let Pulled {
+            applied,
+            cursor,
+            skipped,
+            held,
+        } = pulled;
+        (applied, cursor, skipped, held)
+    };
+    let _ = |skipped: Skipped| -> (u64, Option<Id>, SkipReason) {
+        let Skipped { seq, file, why } = skipped;
+        (seq, file, why)
+    };
+    let _ = |why: SkipReason| match why {
+        SkipReason::BadSignature
+        | SkipReason::AuthorRefused
+        | SkipReason::UnknownSigner
+        | SkipReason::DoesNotOpen => (),
+    };
+}
+
+/// A compile check, with nothing to run: an exhaustive match on the real enum, so an eighth
+/// variant does not compile here until it is placed, and a caller that handles seven learns of it
+/// then.
+#[test]
+fn an_eighth_way_for_a_sync_to_fail_does_not_compile_until_it_is_placed() {
+    let _ = |error: SyncError| match error {
+        SyncError::Conflict
+        | SyncError::Offline
+        | SyncError::ClockWrong
+        | SyncError::TicketExpired
+        | SyncError::Forked
+        | SyncError::Removed
+        | SyncError::Refused(_) => (),
+    };
+}
+
+#[test]
+fn a_folder_is_read_and_written_by_its_keepers() {
+    let _: fn(&State, &Vault, &Path) -> Result<Vec<Local>, FolderError> = local_changes;
+    let _: fn(&State, &Vault, &Path, Id, &Pulled) -> Applying = apply;
+    let _: fn(&str) -> Result<PathBuf, Refused> = safe_path;
+    let _: fn(&Vault, &Path, &Path, &[u8]) -> Option<Excluded> = excluded;
+}
+
+#[test]
+fn two_writers_of_a_note_merge_by_line() {
+    let _: fn(&str, &str, &str) -> Option<String> = merge;
+}
+
+#[test]
+fn secrets_are_kept_through_a_trait_the_tests_replace() {
+    fn is_secrets<S: Secrets>() {}
+    is_secrets::<SystemSecrets<'static>>();
+    is_secrets::<MemorySecrets>();
+    let _: fn(&Keys, &dyn Secrets) -> io::Result<()> = Keys::save;
+    let _: fn(&dyn Secrets) -> io::Result<Option<Keys>> = Keys::load;
+    let _: fn(&dyn Secrets) -> io::Result<()> = Keys::forget;
+}
+
+#[test]
+fn the_fakes_stand_in_for_the_seams() {
+    fn is_transport<T: Transport>() {}
+    fn is_pushes<T: brain_sync::Pushes>() {}
+    fn is_waiter<T: brain_sync::Waiter>() {}
+    is_transport::<FakeTransport>();
+    is_pushes::<FakePushes>();
+    is_waiter::<InjectedWaiter>();
+}

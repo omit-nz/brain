@@ -1,0 +1,121 @@
+//! A log as the client keeps it: pulled, verified and applied in order, and pushed in sealed
+//! batches. Nothing here writes a folder; `folder` does.
+
+use brain_seal::{ActorKind, Change};
+use brain_wire::Id;
+
+use crate::keys::{Access, Keys};
+use crate::state::State;
+use crate::transport::Transport;
+
+/// What the folder says of one file, in plaintext. `push` seals each body under the log's current
+/// epoch, uploads the blobs in batches on eight parallel requests, then commits entries of up to
+/// `brain_seal::MOST_CHANGES` changes, as many entries in one commit as `brain_wire::MOST_BLOB_BYTES`
+/// holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Local {
+    pub file: Id,
+    pub base: Option<u64>,
+    pub path: String,
+    /// None for a delete.
+    pub body: Option<Vec<u8>>,
+    pub moved: bool,
+    pub actor: ActorKind,
+}
+
+/// One change taken from the log, in log order, with its file opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Applied {
+    pub seq: u64,
+    pub device: Id,
+    pub change: Change,
+    pub body: Option<Vec<u8>>,
+}
+
+/// What a pull read: the changes to apply, how far it read, what it left out and whether the log is
+/// held. `cursor` is the sequence of the last entry read, whatever it held, so a pass that read
+/// only control entries or skipped ones still moves the applied cursor. A held pull is the one
+/// exception: it applies nothing, and its `cursor` is the applied cursor the pull began at, so
+/// `apply` leaves it where it was and the next pull reads the log again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pulled {
+    pub applied: Vec<Applied>,
+    pub cursor: u64,
+    pub skipped: Vec<Skipped>,
+    /// A folder's `Create` by a signer this computer does not know yet: nothing of the log is
+    /// applied until the team log has been pulled again. `applied` is empty and `cursor` has not
+    /// moved, or `apply` would step past a log it never applied.
+    pub held: bool,
+}
+
+/// An entry, or one change of it, that a pull left out, named for status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Skipped {
+    pub seq: u64,
+    /// The file of the one change that did not open; none when the whole entry was left out.
+    pub file: Option<Id>,
+    pub why: SkipReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipReason {
+    BadSignature,
+    /// The log's state at that entry does not let its author do it.
+    AuthorRefused,
+    UnknownSigner,
+    /// A change whose body does not open under the log's keys.
+    DoesNotOpen,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SyncError {
+    /// A 409 or a new epoch: the caller pulls, applies, recomputes its changes and tries again, at
+    /// most 5 times.
+    #[error("the log moved on")]
+    Conflict,
+    #[error("the relay could not be reached")]
+    Offline,
+    /// This computer's clock is more than a minute off the relay's.
+    #[error("this computer's clock is wrong")]
+    ClockWrong,
+    #[error("the ticket has expired")]
+    TicketExpired,
+    /// The relay changed a history already seen.
+    #[error("the relay changed a history already seen")]
+    Forked,
+    /// The state the entries leave has no grant for this computer.
+    #[error("this computer was removed")]
+    Removed,
+    #[error("the relay refused with {0}")]
+    Refused(u16),
+}
+
+/// Everything after the applied cursor, which it does not move: `folder::apply` hands
+/// `Pulled::cursor` to `State::written`. Before it returns it raises the high water to the head it
+/// read, because `State::written` refuses a cursor above the high water. It reads every page first
+/// and applies the control entries, returns `Removed` with no blob fetched if they leave no grant
+/// for this computer, and otherwise fetches a blob only for the last `Put` of each file.
+pub fn pull(
+    state: &State,
+    transport: &dyn Transport,
+    access: &Access,
+    log: Id,
+    keys: &Keys,
+) -> Result<Pulled, SyncError> {
+    let _ = (state, transport, access, log, keys);
+    todo!("Task 7")
+}
+
+/// Seals and sends `changes`, returning the sequence of each entry made. `Conflict` on a 409 or a
+/// new epoch, never resealing by itself.
+pub fn push(
+    state: &State,
+    transport: &dyn Transport,
+    access: &Access,
+    log: Id,
+    keys: &Keys,
+    changes: &[Local],
+) -> Result<Vec<u64>, SyncError> {
+    let _ = (state, transport, access, log, keys, changes);
+    todo!("Task 7")
+}
