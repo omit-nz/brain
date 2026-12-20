@@ -284,25 +284,14 @@ pub(crate) fn fire(
                 );
                 let mut failed = held;
                 failed.error = Some(why);
+                let file = held_file(&failed.id.to_string());
                 let stored = serde_json::to_vec_pretty(&failed)
                     .map_err(anyhow::Error::from)
-                    .and_then(|b| {
-                        write_atomic(
-                            data,
-                            &held_file(&failed.id.to_string()),
-                            &b,
-                            Privacy::Private,
-                        )
-                        .map_err(anyhow::Error::from)
-                    });
+                    .and_then(|b| Ok(write_atomic(data, &file, &b, Privacy::Private)?));
                 if let Err(e) = stored {
-                    eprintln!(
-                        "{}",
-                        terminal(&format!(
-                            "scheduled post {}: keeping why it failed: {e:#}",
-                            failed.id
-                        ))
-                    );
+                    let said =
+                        format!("scheduled post {}: keeping why it failed: {e:#}", failed.id);
+                    eprintln!("{}", terminal(&said));
                 }
             }
             Err(_) => {}
@@ -382,6 +371,8 @@ fn post_one(
             homes.push(home.to_string());
         }
     }
+    // Why a copy was not made: said with the original's error, or once the original is made.
+    let mut missed = Vec::new();
     for home in &homes {
         let made = if !vault.root.join(room::folder(home)).is_dir() {
             // A room someone removed stays removed.
@@ -416,16 +407,10 @@ fn post_one(
             }
         };
         if let Err(why) = made {
-            eprintln!(
-                "{}",
-                terminal(&format!(
-                    "scheduled post {}: not copied to {home}: {why}",
-                    held.id
-                ))
-            );
+            missed.push(format!("not copied to {home}: {why}"));
         }
     }
-    room::write_draft(
+    let original = room::write_draft(
         &vault,
         &config.guard,
         &Draft {
@@ -438,27 +423,29 @@ fn post_one(
             session: held.session.as_deref(),
             extra: &own,
         },
-    )
-    .map_err(|e| format!("{e:#}"))?;
+    );
+    if let Err(e) = original {
+        missed.insert(0, format!("{e:#}"));
+        return Err(missed.join("; "));
+    }
     if let Err(e) = brain_platform::fs::remove(&file) {
         // The next look finds the post and removes the file then.
-        eprintln!(
-            "{}",
-            terminal(&format!(
-                "scheduled post {}: posted, and its file stays: {e}",
-                held.id
-            ))
-        );
+        missed.push(format!("posted, and its file stays: {e}"));
+    }
+    if !missed.is_empty() {
+        let said = format!("scheduled post {}: {}", held.id, missed.join("; "));
+        eprintln!("{}", terminal(&said));
     }
     Ok(true)
 }
 
-/// Takes back the held post `id` before it is posted. `id` is a held file's name less `.json`,
-/// as `scheduled` shows it, so a file that cannot be read can be taken back too. A post already
-/// made, found in the rooms whether or not its file is left, is an error, and any file left is
-/// removed. While the vault is away, the file alone decides.
+/// Takes back the held post `id` before it is posted. `id` is a held file's name, with or without
+/// `.json`, as `scheduled` shows it, so a file that cannot be read can be taken back too. A post
+/// already made, found in the rooms whether or not its file is left, is an error, and any file
+/// left is removed. While the vault is away, the file alone decides.
 pub(crate) fn cancel(data: &Path, vault_root: &Path, id: &str) -> anyhow::Result<()> {
     // It becomes a file name.
+    let id = id.strip_suffix(".json").unwrap_or(id);
     anyhow::ensure!(
         (1..=100).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
         "{id:?} is not the id of a held post"

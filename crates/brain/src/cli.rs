@@ -1839,13 +1839,16 @@ fn list_scheduled(
     // The vault a daemon would post into now.
     let here = brain_platform::fs::is_folder(&config.vault)
         .then(|| brain_note::mark::read(&config.vault).ok().flatten());
+    // Another vault first: a daemon serving it never tries the post, so a stored error is old.
     let state = |h: &scheduled::Held| -> Option<String> {
-        h.error.clone().or_else(|| match here {
-            None => Some("the vault is missing".to_string()),
-            Some(None) => Some("the vault has no readable .brain".to_string()),
+        match here {
             Some(Some(m)) if m.id != h.vault => Some(format!("waits for vault {}", h.vault)),
-            Some(Some(_)) => None,
-        })
+            _ => h.error.clone().or_else(|| match here {
+                None => Some("the vault is missing".to_string()),
+                Some(None) => Some("the vault has no readable .brain".to_string()),
+                Some(Some(_)) => None,
+            }),
+        }
     };
     let all = scheduled::list(&dirs.data)?;
     let mut out = Vec::new();

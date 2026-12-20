@@ -1716,13 +1716,26 @@ fn room_post_with_at_refuses_a_text_that_would_not_fit_when_late() {
     let h = indexed(&[]);
     let mut m = Mcp::start_with(&h, &[("TZ", "UTC")]);
     let limit = 2 * 1024 * 1024;
-    // How much a post of this kind adds to its text, measured on one.
+    // How much a post of this kind adds to its text, measured on one in a room named as long as
+    // squads.
     let probe = "a".repeat(limit - 1000);
-    let (text, err) = m.text("room_post", json!({"text": probe, "room": "probe"}));
+    let (text, err) = m.text("room_post", json!({"text": probe, "room": "probes"}));
     assert!(!err, "{text}");
-    let written = fs::metadata(&posts_in(&h, "probe")[0]).unwrap().len() as usize;
-    // A few bytes under the limit as a post made now.
-    let fits = "a".repeat(probe.len() + (limit - written) - 8);
+    let written = fs::metadata(&posts_in(&h, "probes")[0]).unwrap().len() as usize;
+    // What posting it adds on time: the author's suffix and the keys of a held copy.
+    let uuid = 36;
+    let on_time = " (scheduled)".len()
+        + "scheduled_for: 2099-01-01T09:00:00Z\n".len()
+        + "scheduled_id: \n".len()
+        + uuid
+        + "copy_of: \n".len()
+        + uuid
+        + "posted_in: squads\n".len();
+    // And late: its last line and its key.
+    let late =
+        "\n(posted late: it was due 2099-01-01 09:00 +00:00)".len() + "late: \"true\"\n".len();
+    // Its on-time copy fits with half of what late adds to spare; its late copy does not.
+    let fits = "a".repeat(probe.len() + (limit - written) - on_time - late / 2);
     let (text, err) = m.text(
         "room_post",
         json!({"text": fits, "at": "2099-01-01T09:00:00Z"}),

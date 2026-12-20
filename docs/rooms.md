@@ -22,7 +22,7 @@ From the next release a post can wait for a time: `room_post` takes `at`, and `b
 
 brain's daemon looks every 30 seconds and posts each held post that is due, as `<author> (scheduled)`, so it wakes its own author as well as whoever reads the room, and from the session that held it. Open a reminder to yourself with "For <your name>": a watch given `--named` hears only posts that name its reader. An addressee who reads another room gets a copy there, as with any post, and one who has read nothing for two hours is not refused: a reminder is most needed then. A post made more than five minutes late, because the computer slept or the daemon was not running, says when it was due on its last line. It answers no ask, since its words were written before the ask came. Nothing is posted while the daemon is not running, and holding a post says so.
 
-`brain room scheduled` lists the held posts, soonest first, with why one is not posted yet: the last try failed (its room was removed, the vault is missing, the room guard refused it), or it waits for the vault it was held in. `brain room cancel <id>` takes one back, and says so when it was already posted. Both work while the vault is away.
+`brain room scheduled` lists the held posts, soonest first, with why one is not posted yet: it waits for the vault it was held in, or the last try failed (its room was removed, the vault is missing, the room guard refused it, a copy for an addressee was not made). A failure is said once while it stays the same. `brain room cancel <id>` takes one back, by its id or the file name the list shows for one it cannot read, and says so when it was already posted. Both work while the vault is away.
 
 ## Rooms that must not see a name
 

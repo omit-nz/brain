@@ -579,6 +579,31 @@ fn another_vault_leaves_it_held() {
     );
 }
 
+#[test]
+fn another_vault_is_said_before_a_stored_error() {
+    let h = home();
+    let id = hold(&h, "the pelicans are fed", T1, &[]);
+    let file = data(&h).join("room-scheduled").join(format!("{id}.json"));
+    let mut held = held_json(&h, &format!("{id}.json"));
+    held["error"] = "its room is gone".into();
+    fs::write(&file, held.to_string()).unwrap();
+    // Control: in its own vault, the stored error is why it waits.
+    let listed = ok(&h, &["room", "scheduled"]);
+    assert!(listed.contains("(its room is gone)"), "{listed}");
+    let other = h.vault.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    h.init_at(&other);
+    h.run(&["index"]);
+    let listed = ok(&h, &["room", "scheduled"]);
+    assert!(
+        listed.contains(&format!(
+            "(waits for vault {})",
+            held["vault"].as_str().unwrap()
+        )),
+        "{listed}"
+    );
+}
+
 /// `witness` for a daemon serving the vault at `root`.
 fn witness_at(h: &Home, d: &Daemon, root: &Path) {
     hold(h, "a later look", T1, &["--room", "witness"]);
@@ -652,6 +677,32 @@ fn a_failed_original_neither_loses_nor_repeats_a_copy() {
 }
 
 #[test]
+fn a_copy_that_keeps_failing_beside_its_original_is_said_once() {
+    let h = home();
+    reads(&h, "lane-bo", "bo", T);
+    hold(
+        &h,
+        "For bo: the Zorblat Widgets proofs",
+        T1,
+        &["--as", "ana", "--room", "ops"],
+    );
+    guard_ops(&h);
+    fs::remove_dir_all(vault(&h).join("rooms/lane-bo")).unwrap();
+    let d = daemon_at(&h, DUE, &[]);
+    witness(&h, &d, "first look");
+    witness(&h, &d, "second look");
+    witness(&h, &d, "third look");
+    assert_eq!(posts(&h, "ops"), Vec::<String>::new());
+    let said = d.stderr().matches("not copied to lane-bo").count();
+    assert_eq!(said, 1, "{}", d.stderr());
+    let listed = ok(&h, &["room", "scheduled"]);
+    assert!(
+        listed.contains("not copied to lane-bo: its room is gone"),
+        "{listed}"
+    );
+}
+
+#[test]
 fn a_held_file_that_cannot_be_read_stops_nothing() {
     let h = home();
     hold(&h, "the pelicans are fed", T1, &[]);
@@ -660,6 +711,23 @@ fn a_held_file_that_cannot_be_read_stops_nothing() {
     wait_for_post(&h, &d, "squads", "pelicans");
     let listed = ok(&h, &["room", "scheduled"]);
     assert!(listed.contains("x.json"), "{listed}");
+}
+
+#[test]
+fn a_held_file_under_another_name_is_not_posted() {
+    let h = home();
+    let id = hold(&h, "the pelicans are fed", T1, &[]);
+    let dir = data(&h).join("room-scheduled");
+    fs::copy(dir.join(format!("{id}.json")), dir.join("copy.json")).unwrap();
+    fs::remove_file(dir.join(format!("{id}.json"))).unwrap();
+    let d = daemon_at(&h, DUE, &[]);
+    witness(&h, &d, "a look after");
+    assert_eq!(posts(&h, "squads"), Vec::<String>::new());
+    let listed = ok(&h, &["room", "scheduled"]);
+    assert!(
+        listed.contains("copy.json  unreadable: its name is not the id it holds"),
+        "{listed}"
+    );
 }
 
 #[test]
@@ -745,6 +813,19 @@ fn cancelling_an_unknown_id_is_an_error() {
     fs::write(data(&h).join("x.json"), "{}").unwrap();
     cancel_refused(&h, "../x");
     assert!(data(&h).join("x.json").exists());
+}
+
+#[test]
+fn an_unreadable_held_file_is_cancelled_by_the_name_scheduled_shows() {
+    let h = home();
+    fs::create_dir_all(data(&h).join("room-scheduled")).unwrap();
+    fs::write(data(&h).join("room-scheduled/x.json"), "{").unwrap();
+    assert!(ok(&h, &["room", "scheduled"]).contains("x.json  unreadable"));
+    cancelled(&h, "x.json");
+    assert_eq!(held(&h), Vec::<String>::new());
+    // Only the one `.json` the listing adds comes off.
+    cancel_refused(&h, "x.json.json");
+    cancel_refused(&h, "../x.json");
 }
 
 #[test]
