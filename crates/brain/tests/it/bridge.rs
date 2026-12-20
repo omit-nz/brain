@@ -177,12 +177,58 @@ fn a_bundle_that_cannot_run_leaves_the_install_on_the_root() {
 
 /// Doors started at once move the install at once, so none leans on a name another may hold.
 #[test]
-fn a_leftover_of_another_move_does_not_stop_this_one() {
+fn two_moves_at_once_leave_one_working_link() {
+    for _ in 0..20 {
+        let b = Bridged::new().with_bundle();
+        b.installed_bare(&b.root());
+        let moves: Vec<_> = (0..2)
+            .map(|_| {
+                crate::confined(&b.root(), &b.home())
+                    .arg("--version")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        for child in moves {
+            let out = child.wait_with_output().unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(!said.contains("could not"), "{said}");
+        }
+        assert_eq!(fs::read_link(b.link()).unwrap(), b.inside());
+        let beside = fs::read_dir(b.link().parent().unwrap()).unwrap().count();
+        assert_eq!(beside, 1, "a temporary link is left");
+    }
+}
+
+#[test]
+fn the_next_move_clears_what_a_dead_one_left_and_nothing_a_live_one_holds() {
     let b = Bridged::new().with_bundle();
     b.installed_bare(&b.root());
-    fs::create_dir(b.link().with_extension("next")).unwrap();
+    let mut gone = Command::new("/usr/bin/true").spawn().unwrap();
+    gone.wait().unwrap();
+    let left = |pid: u32| b.link().with_extension(format!("next-{pid}"));
+    let (dead, live) = (left(gone.id()), left(std::process::id()));
+    symlink(b.inside(), &dead).unwrap();
+    symlink(b.inside(), &live).unwrap();
     b.run(&b.root(), &["--version"], "");
+    assert!(!dead.is_symlink(), "the dead move's link stayed");
+    assert!(live.is_symlink(), "a running move lost its link");
     assert_eq!(fs::read_link(b.link()).unwrap(), b.inside());
+}
+
+#[test]
+fn a_login_item_moved_outside_a_bundle_is_not_tied_to_one() {
+    let b = Bridged::new();
+    b.installed_bare(&b.root());
+    let to = b.home().join("elsewhere/brain");
+    let moved = brain_platform::service::repoint(&b.home(), &b.root(), &to, || true).unwrap();
+    assert!(moved);
+    let item = fs::read_to_string(b.agent()).unwrap();
+    assert!(item.contains(&to.display().to_string()), "{item}");
+    assert!(!item.contains("AssociatedBundleIdentifiers"), "{item}");
 }
 
 #[test]

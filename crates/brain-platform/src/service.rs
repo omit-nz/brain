@@ -45,6 +45,15 @@ fn unxml(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// The key that makes macOS charge the login item to Brain.app, for a program inside it, ending
+/// where the next key starts.
+fn association(program: &Path) -> Option<String> {
+    program
+        .parent()
+        .is_some_and(|d| d.ends_with("Brain.app/Contents/MacOS"))
+        .then(|| format!("<key>AssociatedBundleIdentifiers</key>\n  <string>{LABEL}</string>\n  "))
+}
+
 /// The agent's property list: runs `exe daemon` at login and again after a crash, never after a
 /// clean exit, with its output in `log`.
 pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
@@ -55,15 +64,7 @@ pub fn plist(exe: &Path, log: &Path, brain_home: Option<&Path>) -> String {
             s(h)
         )
     });
-    // The login item of a program inside Brain.app names the bundle, so macOS charges it.
-    let bundle = if exe
-        .parent()
-        .is_some_and(|d| d.ends_with("Brain.app/Contents/MacOS"))
-    {
-        format!("  <key>AssociatedBundleIdentifiers</key>\n  <string>{LABEL}</string>\n")
-    } else {
-        String::new()
-    };
+    let bundle = association(exe).map_or(String::new(), |key| format!("  {}\n", key.trim_end()));
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -145,15 +146,11 @@ fn moved_item(found: &str, to: &Path, runs_from: impl Fn(&Path) -> bool) -> Opti
         &format!("<string>{}</string>", xml(&to.to_string_lossy())),
         1,
     );
-    if !moved.contains("<key>AssociatedBundleIdentifiers</key>") {
-        moved = moved.replacen(
-            "<key>ProgramArguments</key>",
-            &format!(
-                "<key>AssociatedBundleIdentifiers</key>\n  <string>{LABEL}</string>\n  \
-                 <key>ProgramArguments</key>"
-            ),
-            1,
-        );
+    if !moved.contains("<key>AssociatedBundleIdentifiers</key>")
+        && let Some(key) = association(to)
+    {
+        let arguments = "<key>ProgramArguments</key>";
+        moved = moved.replacen(arguments, &format!("{key}{arguments}"), 1);
     }
     Some(moved)
 }
@@ -163,9 +160,34 @@ fn moved_item(found: &str, to: &Path, runs_from: impl Fn(&Path) -> bool) -> Opti
 #[cfg(unix)]
 fn relink(link: &Path, to: &Path) -> io::Result<()> {
     let next = link.with_extension(format!("next-{}", std::process::id()));
+    sweep(link);
     crate::fs::remove(&next)?;
     std::os::unix::fs::symlink(to, &next)?;
     crate::fs::replace_file(&next, link)
+}
+
+/// Clears what a move that died left beside `link`. One still running keeps its own, and a
+/// leftover that cannot be cleared stops nothing.
+#[cfg(unix)]
+fn sweep(link: &Path) {
+    let prefix = link.with_extension("next-");
+    let (Some(folder), Some(prefix)) = (link.parent(), prefix.file_name()) else {
+        return;
+    };
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let dead = name
+            .to_str()
+            .zip(prefix.to_str())
+            .and_then(|(name, prefix)| name.strip_prefix(prefix))
+            .and_then(|pid| rustix::process::Pid::from_raw(pid.parse().ok()?))
+            .is_some_and(|pid| {
+                rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH)
+            });
+        if dead {
+            let _ = crate::fs::remove(&entry.path());
+        }
+    }
 }
 
 /// Windows releases hold no bundle and make no link.
