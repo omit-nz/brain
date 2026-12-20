@@ -11,7 +11,7 @@ use brain_index::people::{acknowledge_loss, loss_waiting};
 use brain_index::store::Store;
 use brain_platform::dialog::{self, Answer, Ask};
 use brain_platform::dirs::Dirs;
-use brain_platform::fs::{Privacy, remove, write_atomic};
+use brain_platform::fs::{Privacy, is_link, remove, write_atomic};
 use jiff::{SignedDuration, Timestamp};
 
 use crate::daemon;
@@ -68,6 +68,11 @@ pub fn ask(dirs: &Dirs, no_daemon: impl FnOnce() -> String) -> anyhow::Result<St
 /// What came of the last window that gave no yes, once: it is gone when read.
 pub fn take_said(dirs: &Dirs) -> Option<String> {
     let path = dirs.data.join(REQUESTS).join(SAID);
+    // Only the daemon's own file is said: a link there is dropped, never followed.
+    if is_link(&path) {
+        let _ = remove(&path);
+        return None;
+    }
     let said = std::fs::read_to_string(&path).ok()?;
     remove(&path).ok()?;
     Some(said.trim().to_string()).filter(|s| !s.is_empty())

@@ -543,3 +543,21 @@ fn a_control_byte_in_the_result_is_never_printed() {
     assert!(said(&out).contains("did not open"), "{}", said(&out));
     assert!(!said(&out).contains('\u{1b}'), "{:?}", said(&out));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_result_that_is_a_link_is_dropped_unread() {
+    let h = lost();
+    let elsewhere = h.home.path().join("elsewhere.txt");
+    fs::write(&elsewhere, "words from another file").unwrap();
+    let path = h.home.path().join("data/requests/fence_loss.said");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+    let status = h.run(&["status"]);
+    assert!(!status.contains("words from another file"), "{status}");
+    assert!(fs::symlink_metadata(&path).is_err(), "the link was left");
+    assert_eq!(
+        fs::read_to_string(&elsewhere).unwrap(),
+        "words from another file"
+    );
+}
