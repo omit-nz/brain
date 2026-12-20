@@ -133,7 +133,11 @@ pub(crate) fn look(conn: &Connection, store: &str, root: &Path) -> anyhow::Resul
     let found = OnceCell::new();
     let mark = mark::read(root).ok().flatten();
     let recognised = recognise(&at, here.as_deref(), mark.as_ref(), &rows, &|vault| {
-        let here = found.get_or_init(|| hashes(root));
+        let here = found.get_or_init(|| {
+            // Held here, a test runs other writers while a pass reads the folder.
+            brain_platform::fs::wait_at_gate("BRAIN_TEST_OVERLAP_GATE");
+            hashes(root)
+        });
         overlap(conn, store, vault, here).unwrap_or(0.0)
     });
     Ok(match recognised {

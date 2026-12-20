@@ -2315,6 +2315,38 @@ fn a_pass_that_cannot_tell_the_folder_is_the_vault_is_said_by_status_once() {
     assert!(!h.run(&["status"]).contains("looks like your vault moved"));
 }
 
+/// A pass that fails the same way again is held while it reads the folder, and `status` is run
+/// twice meanwhile: the first marks the notice said, so the second does not say it.
+#[test]
+fn a_doubt_said_by_status_while_a_pass_reads_the_folder_is_not_said_again() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    unmarked_copy_named_by_the_config(&h, &root);
+    let gate = h.user.path().join("overlap-gate");
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_OVERLAP_GATE", gate.to_str().unwrap())]);
+    until(
+        "the failed pass",
+        || d.stderr().contains("looks like your vault moved"),
+        || d.stderr(),
+    );
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    until(
+        "the retry held reading the folder",
+        || waiting.exists(),
+        || d.stderr(),
+    );
+    let said = h.run(&["status"]);
+    assert_eq!(
+        said.matches("looks like your vault moved").count(),
+        1,
+        "{said}"
+    );
+    let again = h.run(&["status"]);
+    fs::remove_file(&waiting).unwrap();
+    assert!(!again.contains("looks like your vault moved"), "{again}");
+}
+
 /// What a session is given at its start, with its folder at `cwd`.
 fn doubt_session_start(h: &Home, cwd: &std::path::Path) -> String {
     let payload =
