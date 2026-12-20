@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      issues: write
       pull-requests: write
     concurrency:
       group: strip-footer-body-${{ github.event.pull_request.number }}
@@ -30,6 +31,7 @@ jobs:
         with:
           persist-credentials: false
       # The body is read again here, not taken from the event, so a newer edit is not overwritten.
+      # The issues endpoint holds a pull request's body too, and answers when pulls/<n> is down.
       - name: Strip the body
         env:
           GH_TOKEN: ${{ github.token }}
@@ -37,13 +39,14 @@ jobs:
           NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          gh api "repos/$REPO/pulls/$NUMBER" >"$RUNNER_TEMP/pr.json"
+          api() { for wait in 5 20 60; do gh api "$@" && return; sleep "$wait"; done; gh api "$@"; }
+          api "repos/$REPO/issues/$NUMBER" >"$RUNNER_TEMP/pr.json"
           jq -j '.body // ""' "$RUNNER_TEMP/pr.json" >"$RUNNER_TEMP/body"
           python3 -I scripts/strip-footer.py "$RUNNER_TEMP/body" "$REPO" "$NUMBER" >"$RUNNER_TEMP/removed"
           if [ -s "$RUNNER_TEMP/removed" ]; then
             cat "$RUNNER_TEMP/removed"
-            jq -Rs '{body: .}' "$RUNNER_TEMP/body" |
-              gh api -X PATCH "repos/$REPO/pulls/$NUMBER" --input - >/dev/null
+            jq -Rs '{body: .}' "$RUNNER_TEMP/body" >"$RUNNER_TEMP/patch.json"
+            api -X PATCH "repos/$REPO/issues/$NUMBER" --input "$RUNNER_TEMP/patch.json" >/dev/null
           fi
       # A check of the pull request body belongs here, after the strip, reading "$RUNNER_TEMP/body".
 
@@ -71,7 +74,8 @@ jobs:
             OWNER | MEMBER | COLLABORATOR) ;;
             *) echo "a comment by $ASSOCIATION is left alone"; exit 0 ;;
           esac
-          head=$(gh api "repos/$REPO/pulls/$NUMBER" --jq '.head.repo.full_name // ""')
+          api() { for wait in 5 20 60; do gh api "$@" && return; sleep "$wait"; done; gh api "$@"; }
+          head=$(api "repos/$REPO/pulls/$NUMBER" --jq '.head.repo.full_name // ""')
           if [ "$head" != "$REPO" ]; then
             echo "a comment on a fork's pull request is left alone"
             exit 0
@@ -93,12 +97,13 @@ jobs:
           KIND: ${{ github.event_name == 'issue_comment' && 'issues' || 'pulls' }}
         run: |
           set -euo pipefail
+          api() { for wait in 5 20 60; do gh api "$@" && return; sleep "$wait"; done; gh api "$@"; }
           url="repos/$REPO/$KIND/comments/$ID"
-          gh api "$url" >"$RUNNER_TEMP/comment.json"
+          api "$url" >"$RUNNER_TEMP/comment.json"
           jq -j '.body // ""' "$RUNNER_TEMP/comment.json" >"$RUNNER_TEMP/comment"
           python3 -I scripts/strip-footer.py "$RUNNER_TEMP/comment" "$REPO" "$NUMBER" --comment >"$RUNNER_TEMP/removed"
           if [ -s "$RUNNER_TEMP/removed" ]; then
             cat "$RUNNER_TEMP/removed"
-            jq -Rs '{body: .}' "$RUNNER_TEMP/comment" |
-              gh api -X PATCH "$url" --input - >/dev/null
+            jq -Rs '{body: .}' "$RUNNER_TEMP/comment" >"$RUNNER_TEMP/patch.json"
+            api -X PATCH "$url" --input "$RUNNER_TEMP/patch.json" >/dev/null
           fi
