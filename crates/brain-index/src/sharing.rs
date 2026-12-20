@@ -48,7 +48,8 @@ pub(crate) fn attach(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// The view of what is shared; a floored note is never in it, and with floors off none is.
+/// The view of what is shared; a floored note is never in it, and with floors off none is. Nor is
+/// a note tagged `no-ai`, whoever asks.
 pub(crate) fn view(floors: bool) -> String {
     let floored = if floors {
         " AND NOT floored(n.path)"
@@ -58,7 +59,7 @@ pub(crate) fn view(floors: bool) -> String {
     format!(
         "CREATE TEMP VIEW shared_notes AS
          SELECT n.* FROM visible_notes n JOIN store.vaults v ON v.id = {THIS_VAULT}
-         WHERE {EFFECTIVE} = 'shared'{floored}"
+         WHERE {EFFECTIVE} = 'shared' AND NOT n.no_ai{floored}"
     )
 }
 
@@ -107,7 +108,7 @@ impl Index {
             &format!(
                 "SELECT count(*) FROM visible_notes n JOIN store.vaults v ON v.id = {THIS_VAULT}
                  WHERE effective_disclosure(n.path, n.disclosure, ?1, v.save_folder) = 'shared'
-                   AND NOT floored(n.path)"
+                   AND NOT floored(n.path) AND NOT n.no_ai"
             ),
             params![folder],
             |r| r.get(0),

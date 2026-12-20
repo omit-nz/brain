@@ -866,7 +866,12 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             usage::count(&dirs.data, today, Event::Correction, Some(Door::Cli));
             Ok(())
         }
-        Command::Room { action } => room_cmd(dirs, &*clock, action),
+        Command::Room { action } => {
+            if asker().is_person() {
+                room::read_as_person();
+            }
+            room_cmd(dirs, &*clock, action)
+        }
         Command::Listen => crate::push::listen(
             dirs,
             &*clock,
@@ -1075,7 +1080,7 @@ fn memory_cmd(
                 TrimAction::Off => memory_trim::off(dirs)?,
                 TrimAction::Undo => memory_trim::undo(dirs)?,
             };
-            if asker.is_person() {
+            if asker.meets_every_floor() {
                 println!("{}", terminal(&said));
             } else {
                 println!("done; what it moved is said only at your terminal");
@@ -1092,7 +1097,7 @@ fn memory_cmd(
     let writer = Lock::try_acquire(&writer_lock(dirs))?;
     let w = Written::for_memory(&config.me, &vault);
     let dating = |line: &str| {
-        if asker.is_person() {
+        if asker.meets_every_floor() {
             println!("{line}");
         }
     };
@@ -1116,7 +1121,7 @@ fn memory_cmd(
             .map(|(k, why)| format!("skipped: {k}: {why}")),
     );
     // Each line names a project, and a count says how much is in one.
-    if !asker.is_person() {
+    if !asker.meets_every_floor() {
         lines = vec![
             "brain made a pass over your auto-memory; what it did is said only at your terminal"
                 .to_string(),
@@ -1224,7 +1229,7 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock, asking: Option<&str>) -> anyhow::Resu
         return Ok(());
     };
     // What a pass counts takes in notes under every floor, so only the person is told.
-    let person = callers::resolve(&dirs.data, asking, callers::at_terminal()).is_person();
+    let person = callers::resolve(&dirs.data, asking, callers::at_terminal()).meets_every_floor();
     let tell = |line: String| {
         if person {
             println!("{line}");
@@ -1298,7 +1303,7 @@ fn misses_cmd(
             let mut misses = a.misses()?;
             misses.retain(|m| readable(m.by.as_ref(), &by));
             // A miss may quote a note: only the person reads the words, others a count.
-            if !by.is_person() {
+            if !by.meets_every_floor() {
                 let n = misses.len();
                 if as_json {
                     println!("{}", serde_json::to_string_pretty(&json!({ "misses": n }))?);
@@ -1360,7 +1365,7 @@ fn misses_cmd(
         Some(MissesAction::Cases { into }) => {
             let vault = Vault::open(&config.vault)?;
             let index = reader(dirs, &config, asking)?;
-            if !by.is_person() {
+            if !by.meets_every_floor() {
                 let mut misses = a.misses()?;
                 misses.retain(|m| readable(m.by.as_ref(), &by));
                 println!(
@@ -1416,7 +1421,7 @@ fn slips_cmd(
             let mut slips = a.slips()?;
             slips.retain(|s| may_read(s));
             // A slip quotes a post: only the person reads the words, others a count.
-            if !asker.is_person() {
+            if !asker.meets_every_floor() {
                 let counted = plural(slips.len(), "unread ask");
                 if !as_json {
                     println!("{}", sight.none(&counted));
@@ -1474,7 +1479,7 @@ fn slips_cmd(
             println!("unread ask {n}");
         }
         Some(SlipsAction::Cases { into }) => {
-            if !asker.is_person() {
+            if !asker.meets_every_floor() {
                 let n = a.slips()?.iter().filter(|s| may_read(s)).count();
                 let counted = format!(
                     "{}; the cases hold what was asked, which is for the person at a terminal",
@@ -1506,7 +1511,7 @@ fn slips_cmd(
         Some(SlipsAction::Tick) => {
             let n = slips::tick(&dirs.data, &vault, &config, clock.now())?;
             // How many were due is counted over every floor, so only the person is told.
-            if asker.is_person() {
+            if asker.meets_every_floor() {
                 println!("{} posted", plural(n, "unread ask"));
             } else {
                 println!("the unread asks due now were raised");
@@ -1529,7 +1534,7 @@ fn list_gaps(
     let month = clock.now() - jiff::SignedDuration::from_hours(30 * 24);
     let filled = a.filled_since(month, asker)?;
     // A question may name a folder or a client: only the person reads the words, others a count.
-    if !asker.is_person() {
+    if !asker.meets_every_floor() {
         if as_json {
             let v = json!({ "open": open.len(), "filled_last_30_days": filled });
             println!("{}", serde_json::to_string_pretty(&v)?);
@@ -1909,7 +1914,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
 fn list_calls(dirs: &Dirs, last: u32, as_json: bool, asker: &callers::Asker) -> anyhow::Result<()> {
     let calls = calls::last(dirs, usize::try_from(last)?, asker)?;
     // What was asked and which notes came back are the person's: others get how many, per tool.
-    if !asker.is_person() {
+    if !asker.meets_every_floor() {
         let mut per_tool = BTreeMap::new();
         for call in &calls {
             *per_tool
@@ -2342,7 +2347,7 @@ fn status(
     // `None` for a count its records cannot say.
     let (mut behind, mut archived, mut unread) = (Some(0), Some(0), Vec::new());
     // These counts take in copies under every floor, so only the person is told them.
-    if !asker.is_person() {
+    if !asker.meets_every_floor() {
         (behind, archived) = (None, None);
     } else if let Ok(vault) = Vault::open(&config.vault) {
         match VaultId::of(dirs, &vault) {
@@ -2404,7 +2409,7 @@ fn status(
         &dirs.data,
         &config.vault,
         &config.session.indexes,
-        asker.is_person(),
+        asker.meets_every_floor(),
     )?;
     if as_json {
         let mut v = json!({
@@ -2526,7 +2531,7 @@ fn status(
         Err(e) => lines.push(sessions::unreadable(e)),
     }
     // Both name folders, rooms and lists as they are configured.
-    if asker.is_person() {
+    if asker.meets_every_floor() {
         lines.extend(config.out_of_bounds());
         lines.extend(config.guard.status());
     }

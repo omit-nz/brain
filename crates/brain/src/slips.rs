@@ -340,6 +340,10 @@ fn post(
             .find(|r| vault.root.join(room::folder(r)).is_dir())
             .unwrap_or_else(|| slip.room.clone()),
     };
+    // A post no model may read is quoted into no room, whether floors are on or off.
+    if brain_index::file_tagged(&vault.root.join(&slip.rel)) {
+        return Ok(Posted::Held);
+    }
     // A slip names the asker, the addressee and the room and quotes the title, so it is written
     // only where no one reads who could not read the post: nowhere else, and nothing in its place.
     if let Some(index) = floors {
@@ -431,7 +435,7 @@ pub fn report(
         let at = room::posted_at(&found.1).unwrap_or(Timestamp::MIN);
         // Whoever may not read the original is told neither where it was nor that it is one.
         found = find(&asked_in, at, &|_, m| m.id == of)?.with_context(|| {
-            if r.by.is_person() {
+            if r.by.meets_every_floor() {
                 format!(
                     "{} is a copy of {of}, which {asked_in} no longer holds",
                     r.post

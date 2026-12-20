@@ -60,7 +60,9 @@ What was said in past sessions is not a note. It is held apart, private to the p
 
 A note tagged `no-ai` is one its writer marked as reaching no model (`brain_note::kept_from_ai`). The tag is read from the frontmatter's `tags`, or the older `tag` (a block list, an inline list, or one string parted by commas or spaces, in any case, with or without `#`), as YAML reads the whole frontmatter in one pass over its events, under a key however it is spelled; from a comment in the frontmatter that names it, such as `tags: #no-ai`; and from `#no-ai` anywhere in the body. Doubt keeps the note back: frontmatter that does not close or that YAML cannot read (`tags: [#a, #b]` is one: write `tags: [a, b]` to release it); `tags` written twice or in another case; a block scalar or a mapping under the tag key; nesting deeper than 32 levels; and an alias anywhere in the frontmatter, which is never expanded.
 
-Nothing reads this rule yet; publishing to a knowledge service, which is designed and not built, will. Search and the other ways in are unchanged by it.
+A tagged note, and a room post that says the same, reaches no AI tool through brain, whether folder floors are on or off and whatever tier the tool's seat has. Search, `show`, `due`, the brief a session starts with, room reads, lists and watches, hooks, unread-ask slips and every command with no terminal behind it answer as though it were not there, and it is never shared. You read it at your terminal as any other note. The hook that checks a note an AI tool just wrote still says what is wrong in a tagged note's frontmatter, quoting none of its words, so the write that broke it can mend it.
+
+Three limits. The rule reads the whole body, so a note that only mentions `#no-ai`, even between backticks, is held back too. A program that opens its own terminal, or reads the file without asking brain, runs as you and is not stopped. After an update, search holds back a note tagged before it once brain has read the notes again, which it does on its own; until then, a door that reads the file itself judges it by the file.
 
 ## Folder floors
 

@@ -28,11 +28,14 @@ const UNTOLD: &str = "brain cannot tell yet what is floored in your notes, so it
                       in a terminal";
 
 /// What a hook may quote of the vault: all of it, none of it while brain cannot say what is
-/// floored, or what the index applied to its asker sees.
+/// floored, what the index applied to its asker sees, or every file but one tagged `no-ai`.
 pub enum Sight {
     All,
     Nothing,
     Index(Box<Index>),
+    /// Every file in the vault at the path held but one tagged `no-ai`, judged by its bytes: what
+    /// a tool sees while floors are off and there is no index to ask.
+    Untagged(PathBuf),
 }
 
 impl Sight {
@@ -40,6 +43,16 @@ impl Sight {
     pub fn of(data: &Path, asker: &Asker, vault: &Path) -> Sight {
         if asker.is_person() {
             return Sight::All;
+        }
+        if matches!(asker, Asker::Model) {
+            return match Index::open(data).and_then(|index| {
+                index.check(vault)?;
+                asker.apply(&index)?;
+                Ok(index)
+            }) {
+                Ok(index) => Sight::Index(Box::new(index)),
+                Err(_) => Sight::Untagged(vault.to_path_buf()),
+            };
         }
         let open = || -> anyhow::Result<Index> {
             let index = Index::open(data)?;
@@ -70,6 +83,17 @@ impl Sight {
             Sight::All => true,
             Sight::Nothing => false,
             Sight::Index(index) => index.sees(&rel_key(rel)),
+            Sight::Untagged(vault) => !brain_index::file_tagged(&vault.join(rel)),
+        }
+    }
+
+    /// Whether what is wrong with the frontmatter of the note at `rel` may be said, quoting none
+    /// of its words: `sees` with `no-ai` aside.
+    pub fn sees_frontmatter(&self, rel: &Path) -> bool {
+        match self {
+            Sight::All | Sight::Untagged(_) => true,
+            Sight::Nothing => false,
+            Sight::Index(index) => index.sees_frontmatter(&rel_key(rel)),
         }
     }
 
@@ -81,18 +105,19 @@ impl Sight {
             || (self.sees(rel) && !under(rel, &vault.layout.archive) && listed(&vault.root, rel))
     }
 
-    /// Whether nothing of the vault is kept from the asker.
+    /// Whether no floor and no stamp keeps anything of the vault from the asker; `no-ai` is not
+    /// one.
     pub fn everything(&self) -> bool {
         match self {
-            Sight::All => true,
+            Sight::All | Sight::Untagged(_) => true,
             Sight::Nothing => false,
             Sight::Index(index) => index.hides_nothing(),
         }
     }
 
-    /// Whether brain can say the note at `rel` is kept from the asker.
+    /// Whether brain can say a floor or a stamp keeps the note at `rel` from the asker.
     pub fn hides(&self, rel: &Path) -> bool {
-        matches!(self, Sight::Index(index) if !index.sees(&rel_key(rel)))
+        !matches!(self, Sight::Nothing) && !self.sees_frontmatter(rel)
     }
 }
 
@@ -169,13 +194,18 @@ pub fn need_floors() -> anyhow::Result<()> {
 
 /// Who `id` is, for a process that carries it. No id at a terminal is the person; with no id and
 /// no terminal, or an id the store does not hold live, or one presented from another seat's config
-/// folder, it is no one in particular. While floors are off nothing is held back from anyone, so
-/// every asker is read as the person and no id is looked up.
+/// folder, it is no one in particular. While floors are off no floor holds anyone back, so no id
+/// is looked up, and anyone but the person at a terminal is a tool, which reads no note tagged
+/// `no-ai`.
 pub fn resolve(data: &Path, id: Option<&str>, terminal: bool) -> Asker {
+    let id = id.filter(|id| !id.is_empty());
     if !floors_enabled() {
-        return Asker::Person;
+        return match (id, terminal) {
+            (None, true) => Asker::Person,
+            _ => Asker::Model,
+        };
     }
-    let Some(id) = id.filter(|id| !id.is_empty()) else {
+    let Some(id) = id else {
         return if terminal {
             Asker::Person
         } else {

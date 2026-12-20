@@ -272,7 +272,7 @@ fn antigravity_stop(caller: Option<&str>) -> anyhow::Result<Said> {
     // waits because brain cannot tell what is floored.
     let files = match Sight::of(&dirs.data, &asking(&dirs, caller), &config.vault) {
         Sight::Nothing => Vec::new(),
-        Sight::All | Sight::Index(_) => post_write::staged_now(&dirs, id),
+        Sight::All | Sight::Index(_) | Sight::Untagged(_) => post_write::staged_now(&dirs, id),
     };
     let left = Some(unlink(&dirs, id, files));
     if !ends {

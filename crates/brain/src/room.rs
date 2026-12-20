@@ -1,17 +1,21 @@
 //! Rooms: a room is the vault folder `rooms/<name>/` and a post is a private note in it, named by
 //! its UTC second and title so the folder lists in posting order. Each reader keeps the set of
-//! posts it has been shown in brain's data folder, never in the vault, so it never syncs.
+//! posts it has been shown in brain's data folder, never in the vault, so it never syncs. A post
+//! tagged `no-ai` is read, listed and counted only for the person at a terminal.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
 pub(crate) use brain_note::SLIP_OF;
-use brain_note::{COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Vault, rel_key, text_of};
+use brain_note::{
+    COPY_OF, Frontmatter, MAX_NOTE_BYTES, POSTED, Split, Vault, kept_from_ai, rel_key, text_of,
+};
 use brain_platform::fs::{
     Lock, Privacy, create_dir_private, create_new, is_folder, is_link, write_atomic,
     write_atomic_unsynced,
@@ -27,6 +31,22 @@ use crate::room_guard::Guard;
 use crate::slips;
 
 pub const DEFAULT_ROOM: &str = "squads";
+
+/// Whether this process answers the person at a terminal. Every other reader of a room is a model
+/// or brain's own work, so until a door says the person asks, a post tagged `no-ai` is not read,
+/// listed or counted: a door that forgets to say holds back too much, never too little.
+static FOR_THE_PERSON: AtomicBool = AtomicBool::new(false);
+
+/// From now on this process reads rooms for the person at a terminal, posts tagged `no-ai` too.
+pub fn read_as_person() {
+    FOR_THE_PERSON.store(true, Ordering::Relaxed);
+}
+
+/// Whether `post` may be shown to whoever this process answers: one tagged `no-ai` to the person
+/// alone. A post that cannot be read shows only why.
+fn shown(post: &Post) -> bool {
+    FOR_THE_PERSON.load(Ordering::Relaxed) || !post.read.as_ref().is_ok_and(|m| m.no_ai)
+}
 pub(crate) const ROOMS: &str = "rooms";
 /// Where each reader of a room keeps its lock, its watch mark and its last-read stamp.
 pub(crate) const READERS: &str = "room-readers";
@@ -484,6 +504,8 @@ pub struct Message {
     pub slip_of: Option<(String, String)>,
     /// The kind the post was given, if it names one this release knows.
     pub kind: Option<Kind>,
+    /// Tagged `no-ai`, as `kept_from_ai` reads it: the post reaches no model.
+    pub no_ai: bool,
 }
 
 impl Message {
@@ -553,6 +575,7 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
         posted_in: Some(get(POSTED_IN)).filter(|r| !r.is_empty()),
         slip_of: Some((get(SLIP_OF), get(OWES))).filter(|(s, _)| !s.is_empty()),
         kind: Kind::named(&get(Kind::KEY)),
+        no_ai: kept_from_ai(&split),
     })
 }
 
@@ -682,8 +705,8 @@ pub(crate) fn peek_new(
     Ok(page_of(vault, room, &names, skip, keep))
 }
 
-/// The posts among `names` that `skip` does not name and `keep` wants, oldest first, at most
-/// `PAGE`.
+/// The posts among `names` that `skip` does not name, this process may show and `keep` wants,
+/// oldest first, at most `PAGE`.
 fn page_of(
     vault: &Vault,
     room: &str,
@@ -699,7 +722,7 @@ fn page_of(
             rel: rel_key(&folder(room).join(file)),
             file: file.clone(),
         })
-        .filter(|p| keep(p))
+        .filter(|p| shown(p) && keep(p))
         .collect();
     let more = posts.len().saturating_sub(PAGE);
     posts.truncate(PAGE);
@@ -787,8 +810,8 @@ pub(crate) fn posts_since(vault: &Vault, room: &str, from: Timestamp) -> anyhow:
         .collect())
 }
 
-/// The last `last` posts in `room`, oldest of them first, whoever has been shown them: no
-/// reader's seen set is read or written, so a read takes nothing from `new`.
+/// The last `last` posts in `room` this process may show, oldest of them first, whoever has been
+/// shown them: no reader's seen set is read or written, so a read takes nothing from `new`.
 pub fn read_last(vault: &Vault, room: &str, last: usize) -> anyhow::Result<Page> {
     check_room(room)?;
     anyhow::ensure!(
@@ -796,16 +819,20 @@ pub fn read_last(vault: &Vault, room: &str, last: usize) -> anyhow::Result<Page>
         "last is a number of posts, 1 to {PAGE}"
     );
     let names = post_names(vault, room)?;
-    let more = names.len().saturating_sub(last);
-    let posts = names
-        .iter()
-        .skip(more)
-        .map(|file| Post {
-            read: read_post(vault, room, file),
-            rel: rel_key(&folder(room).join(file)),
-            file: file.clone(),
-        })
-        .collect();
+    let read = |file: &String| Post {
+        read: read_post(vault, room, file),
+        rel: rel_key(&folder(room).join(file)),
+        file: file.clone(),
+    };
+    // The person's read takes only the posts it shows; anyone else's reads them all, so neither
+    // the page nor the count of the rest names a post it may not be shown.
+    let from = match FOR_THE_PERSON.load(Ordering::Relaxed) {
+        true => names.len().saturating_sub(last),
+        false => 0,
+    };
+    let mut posts: Vec<Post> = names[from..].iter().map(read).filter(shown).collect();
+    let more = from + posts.len().saturating_sub(last);
+    posts.drain(..posts.len().saturating_sub(last));
     Ok(Page { posts, more })
 }
 
@@ -886,11 +913,23 @@ fn named(vault: &Vault) -> anyhow::Result<Vec<(String, PathBuf)>> {
     Ok(names)
 }
 
-/// Every room, by name; a folder whose name is not a room name is not a room.
+/// Every room, by name; a folder whose name is not a room name is not a room. A post this
+/// process may not show is neither counted nor dated.
 pub fn list(vault: &Vault) -> anyhow::Result<Vec<RoomInfo>> {
     let info = |name: String| {
         let posts = post_names(vault, &name)
-            .map(|names| (names.len(), names.last().and_then(|n| time_of(n))))
+            .map(|mut names| {
+                if !FOR_THE_PERSON.load(Ordering::Relaxed) {
+                    names.retain(|file| {
+                        shown(&Post {
+                            read: read_post(vault, &name, file),
+                            rel: String::new(),
+                            file: String::new(),
+                        })
+                    });
+                }
+                (names.len(), names.last().and_then(|n| time_of(n)))
+            })
             .map_err(|e| format!("{e:#}"));
         RoomInfo { name, posts }
     };

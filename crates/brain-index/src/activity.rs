@@ -143,7 +143,9 @@ pub struct Slip {
 /// An asker as a record keeps it: tier word, provider, person.
 pub fn kept(by: &Asker) -> (&'static str, Option<&str>, Option<&str>) {
     match by {
-        Asker::Person => (Tier::Owner.as_str(), None, None),
+        // A tool while floors are off meets every floor, as the person does: its rows are kept
+        // as theirs, which no caller below a floor reads.
+        Asker::Person | Asker::Model => (Tier::Owner.as_str(), None, None),
         Asker::Unknown => ("unknown", None, None),
         Asker::Tool(c) => (c.tier.as_str(), Some(&c.provider), c.person.as_deref()),
     }
@@ -176,11 +178,11 @@ fn row_asker(row: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<Asker>> 
 }
 
 /// Whether `reader` may read a row `by` wrote: the person reads all, even a row from before askers
-/// were recorded. Anyone else reads it only where it meets every floor `by` meets: a tier no
+/// were recorded, and so does a tool while floors are off. Anyone else reads it only where it meets every floor `by` meets: a tier no
 /// lower, the same provider, and the person `by` named. So the person's rows are theirs alone,
 /// and an unknown caller's are anyone's.
 pub fn readable(by: Option<&Asker>, reader: &Asker) -> bool {
-    reader.is_person()
+    reader.meets_every_floor()
         || match (by, reader) {
             (Some(Asker::Unknown), _) => true,
             (Some(Asker::Tool(by)), Asker::Tool(c)) => {
