@@ -37,6 +37,14 @@ const READS: &[&str] = &[
     "XGetImage",
     "xcb_get_image",
     "name_window_pixmap",
+    // X11 beyond the base's: Xlib's and libxcb's other image reads, the composite pixmap by
+    // its Xlib name, and x11rb's image helper (`x11rb::image`, here as the scan spells a path),
+    // whose `Image::get` reads a window's pixels.
+    "XShmGetImage",
+    "XGetSubImage",
+    "xcb_shm_get_image",
+    "XCompositeNameWindowPixmap",
+    "x11rb.image",
     "org.freedesktop.portal.Screenshot",
     "org.freedesktop.portal.ScreenCast",
     "org.gnome.Shell.Screenshot",
@@ -133,6 +141,37 @@ fn linux_reads_of_text_or_pixels_are_caught() {
         let planted = src(
             "brain-platform",
             "crates/brain-platform/src/screen/linux/x.rs",
+            harmless,
+        );
+        assert_eq!(screen_reads(&[planted]), Vec::<String>::new(), "{harmless}");
+    }
+}
+
+#[test]
+fn x11_reads_of_pixels_are_caught() {
+    for line in [
+        "XShmGetImage(dpy, root, image, 0, 0, AllPlanes);",
+        "XGetSubImage(dpy, w, 0, 0, 9, 9, AllPlanes, ZPixmap, dest, 0, 0);",
+        "let cookie = xcb_shm_get_image(c, w, 0, 0, 9, 9, !0, 2, seg, 0);",
+        "Pixmap p = XCompositeNameWindowPixmap(dpy, w);",
+        "let (image, _) = x11rb::image::Image::get(&conn, w, 0, 0, 9, 9)?;",
+        "use x11rb::image::{Image, PixelLayout};",
+    ] {
+        let planted = src(
+            "brain-platform",
+            "crates/brain-platform/src/screen/linux/x11.rs",
+            line,
+        );
+        assert!(!screen_reads(&[planted]).is_empty(), "{line}");
+    }
+    for harmless in [
+        "use x11rb::properties::WmClass;",
+        "conn.screensaver_query_info(root)",
+        "let images = x11rb_images();",
+    ] {
+        let planted = src(
+            "brain-platform",
+            "crates/brain-platform/src/screen/linux/x11.rs",
             harmless,
         );
         assert_eq!(screen_reads(&[planted]), Vec::<String>::new(), "{harmless}");
