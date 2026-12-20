@@ -70,12 +70,16 @@ fn refused_with(h: &Home, tz: &str, args: &[&str], env: &[(&str, &str)]) -> Stri
 }
 
 /// The held files, by name, sorted.
+/// The held posts, by file name. A daemon killed mid-write leaves its temporary `.brain-` file
+/// beside them (Windows runs no cleanup for a killed process), and the daemon's own listing passes
+/// over every name starting with a dot, so this does too.
 fn held(h: &Home) -> Vec<String> {
     let Ok(entries) = fs::read_dir(data(h).join("room-scheduled")) else {
         return Vec::new();
     };
     let mut names: Vec<String> = entries
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| !name.starts_with('.'))
         .collect();
     names.sort();
     names
