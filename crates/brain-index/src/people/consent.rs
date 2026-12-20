@@ -258,7 +258,8 @@ fn lost(conn: &Connection) -> rusqlite::Result<bool> {
 /// Writes that someone going by `names` said no, on every person of each name, making one when
 /// there is none, all in one transaction. Saying it again while it stands writes nothing, unless a
 /// lift window is open or a lift request waits for one: then it is a newer word, and the yes lifts
-/// nothing.
+/// nothing. A window left open by a stopped daemon counts as open until the next start says it
+/// unanswered.
 pub fn note_decline(
     store: &Store,
     names: &[Name],
