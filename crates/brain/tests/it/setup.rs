@@ -1588,3 +1588,65 @@ fn guided_setup_connects_codex_on_a_yes_and_adds_it_once() {
     let adds = calls.lines().filter(|l| l.starts_with("mcp add")).count();
     assert_eq!(adds, 1, "{calls}");
 }
+
+/// `brain setup` with `args`, its input piped and left open, and `path` as PATH when given: it
+/// has to end of itself, within a deadline, or it was waiting for input.
+fn setup_held_open(h: &Home, args: &[&str], path: Option<&Path>) -> Output {
+    let mut c = command(h, args);
+    if let Some(path) = path {
+        c.env("PATH", path);
+    }
+    let mut child = c
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let open = child.stdin.take();
+    let started = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed().as_secs() >= 120 {
+            let _ = child.kill();
+            panic!("setup {args:?} waited for input");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    drop(open);
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+/// What keeps a script from blocking: a bare setup whose input is no terminal asks nothing.
+#[test]
+fn bare_setup_without_a_terminal_asks_nothing_and_says_how_to_import_later() {
+    let h = Home::new();
+    let out = setup_held_open(&h, &[], None);
+    let said = String::from_utf8(out.stdout).unwrap();
+    let later = format!("{IMPORT_LATER}{}", this_brain("import guided"));
+    assert!(said.contains(&later), "{said}");
+    assert!(!said.contains("step 1 of 2"), "{said}");
+}
+
+/// Under `--auto`, a Codex on PATH is only named: the command is printed and nothing is run.
+#[cfg(unix)]
+#[test]
+fn auto_setup_with_codex_on_path_prints_the_command_and_runs_nothing() {
+    let h = Home::new();
+    let codex = super::connect::stub("codex");
+    let args = ["--auto", "--me", "Ann Example"];
+    let out = setup_held_open(&h, &args, Some(codex.path()));
+    let said = String::from_utf8(out.stdout).unwrap();
+    let line = format!(
+        "To connect Codex, run {}, then start a new session.",
+        this_brain("connect codex")
+    );
+    assert!(said.contains(&line), "{said}");
+    assert!(!said.contains("Connect Codex to brain?"), "{said}");
+    let calls = fs::read_to_string(codex.path().join("calls")).unwrap_or_default();
+    assert!(!calls.lines().any(|l| l.starts_with("mcp add")), "{calls}");
+}

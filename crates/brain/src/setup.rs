@@ -178,9 +178,13 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         }
         None => None,
     };
+    // Asked of a person: `--guided`, or a bare setup at a terminal. `--auto` and a script are
+    // never asked, so nothing they run waits for input.
+    let at_terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let interactive = guided || (!args.auto && at_terminal);
     // Codex is connected only on a yes: it writes into Codex's own folder.
     let codex = brain_platform::process::found("codex").is_some();
-    let connect_codex = match codex && guided {
+    let connect_codex = match codex && interactive {
         true => {
             let asked = format!(
                 "Connect Codex to brain? It runs {}",
@@ -340,8 +344,7 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         println!("{}", terminal(&format!("To connect Codex, run {hint}.")));
     }
     // Last, once the notes folder is there: it asks, so a script or `--auto` only hears how.
-    let at_terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    if guided || (!args.auto && at_terminal) {
+    if interactive {
         if let Err(e) = guided::run(dirs) {
             eprintln!("{}", terminal(&format!("brain: {e:#}")));
         }

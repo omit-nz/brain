@@ -42,7 +42,7 @@ Three steps. You need a Mac with Apple silicon.
 
 brain then makes you a fresh notes folder. It will work with the notes you already keep; that is planned, not built.
 
-[docs/start.md](docs/start.md) says it in plain words, on a Mac or on Windows, and goes on to bring in your ChatGPT, Claude and Gemini history.
+[docs/start.md](docs/start.md) says it in plain words, on a Mac or on Windows. From the next release it goes on to bring in your ChatGPT, Claude and Gemini history.
 
 brain is pre-1.0 and early. Things still change between releases. [docs/install.md](docs/install.md) has the detail.
 
