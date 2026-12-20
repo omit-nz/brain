@@ -1863,6 +1863,7 @@ const SOURCES: &[(&str, Kind)] = &[
     ("crates/brain-index/src/people/name.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-index/src/recent.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-index/src/reindex.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-index/src/resolve.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-index/src/search.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-index/src/sessions.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-index/src/sharing.rs", Not(BRAIN_INTERNAL)),
