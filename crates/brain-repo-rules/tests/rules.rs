@@ -655,11 +655,38 @@ fn strip_footer_is_gated(workflow: &str) -> Result<(), String> {
         .iter()
         .find(|step| step["id"].as_str() == Some(id))
         .ok_or("trust's strip output names no step")?;
-    if decider["env"]["LOGIN"].as_str() != Some("${{ github.event.comment.user.login }}") {
-        return Err("trust does not ask for the commenter's permission".into());
-    }
-    if decider["run"].as_str() != Some(TRUST_DECIDES) {
-        return Err("trust's deciding step is not the script that decides trust".into());
+    // The whole step, not its script alone: what it runs, what it runs in, when, and with what.
+    let expected: [(&str, &str); 4] = [
+        ("name", "Who wrote it"),
+        ("id", id),
+        ("if", "steps.ready.outputs.ready == 'true'"),
+        ("run", TRUST_DECIDES),
+    ];
+    let env: [(&str, &str); 4] = [
+        ("GH_TOKEN", "${{ github.token }}"),
+        ("REPO", "${{ github.repository }}"),
+        ("LOGIN", "${{ github.event.comment.user.login }}"),
+        (
+            "NUMBER",
+            "${{ github.event.issue.number || github.event.pull_request.number }}",
+        ),
+    ];
+    let fields = decider
+        .as_hash()
+        .ok_or("trust's deciding step is not a mapping")?;
+    let env_has = decider["env"]
+        .as_hash()
+        .ok_or("trust's deciding step has no env")?;
+    let same = fields.len() == expected.len() + 1
+        && expected
+            .iter()
+            .all(|(key, value)| decider[*key].as_str() == Some(*value))
+        && env_has.len() == env.len()
+        && env
+            .iter()
+            .all(|(key, value)| decider["env"][*key].as_str() == Some(*value));
+    if !same {
+        return Err("trust's deciding step is not the step that decides trust".into());
     }
     let comment = &doc["jobs"]["comment"];
     // --comment keeps read: and mark: comments whole and an empty comment unwritten.
@@ -727,8 +754,13 @@ fn strip_footer_writes_only_for_trusted_comments() {
         ("errexit off", "          set -euo pipefail\n", "          set -euo pipefail\n          set +e\n"),
         ("trust may fail", "  trust:\n", "  trust:\n    continue-on-error: true\n"),
         ("decider may fail", "      - name: Who wrote it\n", "      - name: Who wrote it\n        continue-on-error: true\n"),
-        ("ready may fail", "      - name: Who wrote it\n", "        continue-on-error: false\n      - name: Who wrote it\n"),
-        ("fork check after", "          echo \"strip=true\" >>\"$GITHUB_OUTPUT\"\n", ""),
+        ("ready continue-on-error false", "      - name: Who wrote it\n", "        continue-on-error: false\n      - name: Who wrote it\n"),
+        ("no strip line", "          echo \"strip=true\" >>\"$GITHUB_OUTPUT\"\n", ""),
+        ("another REPO", "          REPO: ${{ github.repository }}\n          LOGIN:", "          REPO: ${{ github.event.pull_request.head.repo.full_name }}\n          LOGIN:"),
+        ("no LOGIN", "          LOGIN: ${{ github.event.comment.user.login }}\n", ""),
+        ("added shell", "      - name: Who wrote it\n", "      - name: Who wrote it\n        shell: sh {0}\n"),
+        ("added if", "        id: who\n        if: steps.ready.outputs.ready == 'true'\n", "        id: who\n        if: always()\n"),
+        ("extra env", "          LOGIN: ${{ github.event.comment.user.login }}\n", "          LOGIN: ${{ github.event.comment.user.login }}\n          GH_HOST: example.invalid\n"),
     ]
     .into_iter()
     .filter(|(_, from, to)| strip_footer_is_gated(&planted(&workflow, from, to)).is_ok())
