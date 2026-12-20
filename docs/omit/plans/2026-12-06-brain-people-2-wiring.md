@@ -4,7 +4,7 @@
 
 **Goal:** the recorder asks brain before it records, a person can be told a no or have one lifted in a window, and a source that records without asking fails a repo rule.
 
-**Architecture:** Slice 1's store and `may_record` stay as they are. Slice 2 adds to them: `BRAIN_PEOPLE=1` so the recorder uses the two commands, a hand-run gate in the Swift recorder, a closed-world rule over every shipped source file, two MCP tools (`person`, `person_tell`), and the lift: a request file the daemon turns into one window, whose yes alone writes the grant. The window gets the person's name on standard input. The daemon also copies the store after a decline, so a restore forgets no no.
+**Architecture:** Slice 1's store and `may_record` stay as they are. Slice 2 adds to them: `BRAIN_PEOPLE=1` so the recorder uses the two commands, a hand-run gate in the Swift recorder, a closed-world rule over every shipped source file, two MCP tools (`person`, `person_tell`), and the lift: a request file the daemon turns into one window, whose yes alone writes the grant. The window gets the person's name in an owner-only file, never in an argument. The daemon also copies the store after a decline, so a restore forgets no no.
 
 **Tech Stack:** Rust, rusqlite, serde, Swift (plugins/meet). No new dependency.
 
@@ -17,7 +17,7 @@
 - "Every capture source asks one function before it records, and treats any doubt as no." (spec:19). Guard: `every_capture_source_is_listed`, `a_capture_source_without_its_call_is_caught` (Task 3), the Swift test `a_hand_run_with_a_declined_guest_records_nothing` (Task 2).
 - "Every source file brain ships is listed in a repo rule as a capture source, with the call it must make, or as not one, with the reason. A new file fails until it is listed." (spec:123). Guard: `a_new_source_file_goes_red_until_listed` (Task 3).
 - "Lifting is the user's act, in a window. The tool only asks. The daemon opens one yes or no window and writes the grant only on Yes. The request carries ids, never a name, and the newest fact read when it was asked; if a newer fact exists at the Yes, nothing is lifted." (spec:102). Guard: `only_the_daemon_lifts_a_no` (Task 3, same shape as `only_the_daemon_grants_a_share`, with the exact needles `people::lift(` and `INSERT INTO person_facts` with `'told'`, planted in `mcp.rs` and `cli.rs` to prove it red), `a_lift_request_holds_no_name`, `a_newer_fact_refuses_the_lift`, `a_no_answer_lifts_nothing` (Task 5).
-- "The name shown in the window reaches the window's process on its standard input, never its arguments." (spec:102). Guard: `a_windows_text_is_on_stdin_not_in_argv` (Task 4).
+- "The name shown in the window reaches the window's process on its standard input, never its arguments." (spec:102). Guard: `the_name_is_never_an_argument_of_the_window` (crates/brain/src/lift.rs).
 - "A person with an `ai` decline is left out of the reply, name and notes. Names typed by guests are fenced in replies, as data." (spec:131, 73). Guard: `a_person_with_an_ai_decline_is_left_out`, `a_typed_name_is_fenced` (Task 6).
 - "A no given by a meet guest is not undone by a later yes in meet, or by anything a guest can do alone." (spec:125). Guard: `nothing_writes_a_meet_grant` (Task 3: no file writes a `granted` fact with source `meet`) and `a_meet_yes_writes_nothing` (Task 5); only a `told` grant lifts, and only the daemon writes one.
 - The MCP instructions stay under 2,048 characters (`the_instructions_fit_what_claude_code_keeps`). They hold 2,040 now, so Task 6 adds no word to them: the guidance is in the two tools' descriptions and in the reply.
@@ -35,7 +35,7 @@
 4. **A lift is for a name, and lifts every person of it.** A decline lands on every person of a name (slice 1, M5), so the lift does too. `Request` carries `people: [{person, newest}]`, ids only, one window and one yes for all of them. A name with no standing no is refused in words, writing nothing.
 5. **`newest` is the highest rowid of the person's facts, and a grant is dated strictly after the newest `at`** (one second later when the clock is not). Reason: `(at, id)` is not arrival order, and a grant that only ties a decline loses (`FACTS` sorts the decline last and `STANDING` wants a strictly later grant). Test: `a_lift_after_a_future_dated_decline_still_allows`.
 6. **`person` omits an `ai`-declined person and says nothing of the omission.** No count line: a count says one exists. `person_tell granted` resolves its name itself, so such a person can still be lifted by someone who types the name.
-7. **The window words go on stdin as one JSON object read by a fixed JXA script** (`osascript -l JavaScript -e <fixed>`), so nothing a caller passes reaches the script text (the invariant `dialog.rs` keeps today). Verified to run in the review. A stand-in that exits without reading stdin is not an error.
+7. Superseded: the lift window opens through `dialog::ask` (the words in an owner-only file named by its one argument); `ask_private` was removed in the review fixes.
 8. **Told declines carry no evidence.** `person_tell declined` writes a `told` decline with empty evidence, makes a person with `made_by = 'user'` when none exists, so telling brain twice is a no-op by slice 1's own rule.
 
 ## Review Focus
@@ -106,14 +106,7 @@
 **Files:**
 - Modify: `crates/brain-platform/src/dialog.rs`, `crates/brain-platform/tests/it/dialog.rs`
 
-**Interfaces:**
-- `dialog::Ask::Confirm` itself gains no variant; a new `dialog::ask_private(title, text, yes)` sends the three words as one JSON object on stdin to `osascript -l JavaScript` running a fixed script (no word of the caller is in any argument or in the script text). With `BRAIN_TEST_DIALOG` the stand-in gets no arguments and the same JSON on stdin. `osascript_args` keeps its match exhaustive. Text is cut at 500 characters and a name is shown quoted and escaped, as `share::window` does.
-
-- [ ] **Step 1: Write the failing tests:** `a_windows_text_is_on_stdin_not_in_argv` (the stand-in records its argv and stdin: the typed name is in stdin and in no argument), `a_windows_script_is_fixed` (the script text is the same for a name of quotes, backslashes and a newline), `a_stand_in_that_never_reads_stdin_is_not_an_error`, `a_private_window_answers_by_exit_status` (0 yes, 1 no, other is an error).
-- [ ] **Step 2: Run them.** `scripts/test.sh -p brain-platform dialog`. Expected: FAIL.
-- [ ] **Step 3: Implement** `ConfirmPrivate`, reusing `run` with an input argument (existing `Ask::Confirm` is unchanged).
-- [ ] **Step 4: Run them.** Expected: PASS.
-- [ ] **Step 5: Commit** `feat(platform): a window can take its words on stdin`.
+Superseded: the lift window opens through `dialog::ask` (the words in an owner-only file named by its one argument); `ask_private` was removed in the review fixes.
 
 ### Task 5: Telling brain a no, and lifting one in a window
 
@@ -125,7 +118,7 @@
 - `people::newest(store, person) -> Option<i64>`: the highest rowid of the person's facts.
 - `people::lift(store, person, scope, note, read: Option<i64>, now) -> anyhow::Result<Lifted>` with `Lifted::{Granted, Newer, NoPerson}`. One `BEGIN IMMEDIATE` transaction: the newest fact now must equal `read`, else `Newer` and nothing is written; otherwise a `told` grant with the note's id as evidence, dated no earlier than the newest fact.
 - `crates/brain/src/lift.rs`: `Request { people: Vec<{person, newest}>, note, scope, at }` (`deny_unknown_fields`, no name), `ask(dirs, ...)` writes `requests/lift.json` with `Privacy::Private` and fails with `no_daemon` when no daemon runs or `dialog::can_ask()` is false; `take(dirs, now)` moves it aside, reads it, refuses one from the future or older than ten minutes, as `share::take` does; `window(name) -> (title, text, yes)`.
-- The daemon's `share_turn` becomes a turn over both request kinds with one `Asking` slot: a lift is opened only when no window is open. The window is `ConfirmPrivate`, the name read from the store by the person id at the time it opens. The yes calls `people::lift`; the open window is kept in meta `lift.open` and the result in `lift.result`, with a `say_unanswered` for a window left open by a stopped daemon; `keep` takes the meta keys as parameters so a lift failure never lands in `share.result`. The tool reads `lift.result` and says it on its next call.
+- The daemon's `share_turn` becomes a turn over both request kinds with one `Asking` slot: a lift is opened only when no window is open. The window is `Ask::Confirm`, the name read from the store by the person id at the time it opens. The yes calls `people::lift`; the open window is kept in meta `lift.open` and the result in `lift.result`, with a `say_unanswered` for a window left open by a stopped daemon; `keep` takes the meta keys as parameters so a lift failure never lands in `share.result`. The tool reads `lift.result` and says it on its next call.
 - A note id in a request is checked against the index twice, by the tool and by the daemon at the window.
 
 - [ ] **Step 1: Write the failing tests.** `people_lift.rs`: `a_lift_writes_a_told_grant_and_the_check_allows`, `a_newer_fact_refuses_the_lift` (a decline lands after the request read), `a_lift_for_one_scope_leaves_the_other`, `a_meet_grant_does_not_lift_a_told_no` (a `told` decline remains denied after any `meet` grant until a `told` grant), `a_lift_with_no_such_person_writes_nothing`, `a_lift_is_not_dated_before_what_is_held`. In `crates/brain/tests/it/people_lift.rs` (new, against the real daemon with `BRAIN_TEST_DIALOG`): `a_lift_request_holds_no_name` (the file's bytes contain no name and no note text), `a_yes_lifts_and_a_no_does_not`, `a_no_answer_lifts_nothing` (the stand-in exits 2: error, nothing written, `lift.result` says the window did not work), `a_decline_from_a_newer_fact_at_the_yes_lifts_nothing`, `a_share_and_a_lift_are_never_asked_at_once`, `a_lift_after_a_future_dated_decline_still_allows`, `a_meet_yes_writes_nothing`, `a_lift_for_an_unknown_person_or_scope_opens_no_window`, `a_lift_request_with_an_unknown_field_is_dropped`, (the request test uses a gate env `BRAIN_TEST_LIFT_GATE`, as share does), `a_request_from_the_future_or_too_old_opens_no_window`, `a_lift_request_for_a_note_brain_does_not_hold_opens_no_window`, `without_a_daemon_a_lift_is_refused_in_words`.
