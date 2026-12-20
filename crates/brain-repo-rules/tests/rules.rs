@@ -1554,30 +1554,88 @@ fn carries_its_notices(workflow: &str, notice: &str, fetch_ort: &str) -> Result<
     notices_what_is_staged(notice, fetch_ort)
 }
 
-/// The names fetch-ort.sh stages a package member under, from its `member=name` words.
-fn staged_names(fetch_ort: &str) -> std::collections::BTreeSet<String> {
-    fetch_ort
-        .split(|c: char| c.is_whitespace() || c == '"' || c == '(' || c == ')')
-        .filter_map(|word| word.split_once('='))
-        .filter(|(member, name)| {
-            !member.is_empty()
-                && !member.contains('$')
-                && name.ends_with(".txt")
-                && !name.contains(['$', '/'])
-        })
-        .map(|(_, name)| name.to_string())
-        .collect()
+/// What fetch-ort.sh stages, entry by entry: each string of a `files=(...)` array is a package
+/// variable, its library, then `member=name` words, given in place or through a variable. Only
+/// those strings stage anything, so a variable no array uses stages nothing. Each entry comes back
+/// as its library's file name and the names it stages beside it.
+fn staged_entries(
+    fetch_ort: &str,
+) -> Result<Vec<(String, std::collections::BTreeSet<String>)>, String> {
+    let vars: std::collections::BTreeMap<&str, &str> = fetch_ort
+        .lines()
+        .filter_map(|l| l.trim().split_once("=\""))
+        .filter(|(name, _)| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .filter_map(|(name, rest)| Some((name, rest.strip_suffix('"')?)))
+        .collect();
+    let is_package = |value: &str| {
+        let words: Vec<&str> = value.split_whitespace().collect();
+        words.len() == 3 && words[2].len() == 64 && words[2].chars().all(|c| c.is_ascii_hexdigit())
+    };
+    let mut entries = Vec::new();
+    for array in fetch_ort.split("files=(").skip(1) {
+        let array = array.split(')').next().unwrap_or_default();
+        for entry in array.split('"').skip(1).step_by(2) {
+            let mut words = entry.split_whitespace();
+            let package = words
+                .next()
+                .and_then(|w| w.strip_prefix('$'))
+                .filter(|v| vars.get(v).is_some_and(|value| is_package(value)))
+                .ok_or(format!(
+                    "fetch-ort.sh: `{entry}` does not start with a package"
+                ))?;
+            let mut expanded = Vec::new();
+            for word in words {
+                match word.strip_prefix('$') {
+                    Some(var) => expanded.extend(
+                        vars.get(var)
+                            .ok_or(format!(
+                                "fetch-ort.sh: `{entry}` uses ${var}, which is not set"
+                            ))?
+                            .split_whitespace(),
+                    ),
+                    None => expanded.push(word),
+                }
+            }
+            let library = expanded
+                .iter()
+                .find(|w| !w.contains('='))
+                .and_then(|m| m.rsplit('/').next())
+                .ok_or(format!(
+                    "fetch-ort.sh: ${package}'s entry stages no library"
+                ))?;
+            let names = expanded
+                .iter()
+                .filter_map(|w| w.split_once('=').map(|(_, name)| name.to_string()))
+                .collect();
+            entries.push((library.to_string(), names));
+        }
+    }
+    if entries.is_empty() {
+        return Err("fetch-ort.sh has no files=(...) entry".into());
+    }
+    Ok(entries)
 }
 
 /// NOTICE's entry for each package lib/ ships, the paragraph that says an archive carries it,
-/// lists every licence file promised for it, and the lib/ files NOTICE lists are exactly the ones
+/// lists every licence file promised for it; fetch-ort.sh stages those files beside every library
+/// of that package and beside no other; and the lib/ files NOTICE lists are exactly the ones
 /// fetch-ort.sh stages.
 fn notices_what_is_staged(notice: &str, fetch_ort: &str) -> Result<(), String> {
     let entries: Vec<String> = notice
         .split("\n\n")
         .map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
         .collect();
-    let staged = staged_names(fetch_ort);
+    let staged_by = staged_entries(fetch_ort)?;
+    let staged: std::collections::BTreeSet<String> = staged_by
+        .iter()
+        .flat_map(|(_, names)| names.clone())
+        .collect();
+    // An entry is a package's when its library is named for it: libonnxruntime.so, DirectML.dll.
+    let of = |package: &str, library: &str| {
+        library
+            .to_lowercase()
+            .contains(&package.replace(' ', "").to_lowercase())
+    };
     for (package, names) in PROMISED {
         let carries = format!("carries {package}");
         let entry = match entries
@@ -1597,11 +1655,26 @@ fn notices_what_is_staged(notice: &str, fetch_ort: &str) -> Result<(), String> {
             if !entry.contains(&format!("lib/{name}")) {
                 return Err(format!("NOTICE's {package} entry does not list lib/{name}"));
             }
-            if !staged.contains(name) {
-                return Err(format!(
-                    "fetch-ort.sh does not stage {name}, which NOTICE promises"
-                ));
+        }
+        let mut found = false;
+        for (library, beside) in &staged_by {
+            let ours = of(package, library);
+            found |= ours;
+            for name in names {
+                if ours && !beside.contains(name) {
+                    return Err(format!(
+                        "fetch-ort.sh stages {library} without {name}, which NOTICE promises for {package}"
+                    ));
+                }
+                if !ours && beside.contains(name) {
+                    return Err(format!(
+                        "fetch-ort.sh stages {name}, promised for {package}, beside {library}"
+                    ));
+                }
             }
+        }
+        if !found {
+            return Err(format!("fetch-ort.sh stages no {package} library"));
         }
     }
     let listed: std::collections::BTreeSet<String> = notice
@@ -1674,7 +1747,7 @@ fn a_release_archive_without_its_notices_is_found() {
         carries_its_notices(&late, &notice, &fetch_ort).is_err(),
         "a copy after the tar passed"
     );
-    for name in ["ONNX Runtime", "DirectML"] {
+    for (name, _) in PROMISED {
         assert!(notice.contains(name), "nothing to plant on: {name}");
         let unnamed = notice.replace(name, "a library");
         assert!(
@@ -1760,6 +1833,27 @@ fn a_release_archive_without_its_notices_is_found() {
             ("Machine Learning (DirectML)", "Machine Learning"),
         ]),
         fetch_ort.clone(),
+    ));
+    let moved = "ThirdPartyNotices.txt=DirectML-ThirdPartyNotices.txt";
+    let away = fetch_ort_with(&format!(" {moved}\""), "\"");
+    assert!(
+        away.contains("=ONNXRuntime-ThirdPartyNotices.txt\""),
+        "nothing to plant on"
+    );
+    broken.push((
+        "DirectML's notices staged with ONNX Runtime".into(),
+        notice.clone(),
+        away.replacen(
+            "=ONNXRuntime-ThirdPartyNotices.txt\"",
+            &format!("=ONNXRuntime-ThirdPartyNotices.txt {moved}\""),
+            1,
+        ),
+    ));
+    assert!(fetch_ort.contains(" $ort_notices\""), "nothing to plant on");
+    broken.push((
+        "ONNX Runtime's notices in a variable no files= array uses".into(),
+        notice.clone(),
+        fetch_ort.replace(" $ort_notices\"", "\""),
     ));
     for (what, notice, fetch_ort) in broken {
         assert!(
