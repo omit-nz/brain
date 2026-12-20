@@ -234,6 +234,40 @@ fn undated_notes_are_listed_newest_first_seen_first() {
 }
 
 #[test]
+fn a_dated_note_comes_before_undated_ones_listed_newest_first_seen_first() {
+    let h = Home::new();
+    h.init();
+    h.put("a-early.md", "# Early\n");
+    h.run(&["--now", "2026-11-01T00:00:00Z", "index"]);
+    h.put("m-dated.md", &note("2026-10-01", "# Dated"));
+    h.put("z-late.md", "# Late\n");
+    h.run(&["--now", "2026-12-01T00:00:00Z", "index"]);
+    assert_eq!(
+        listed(&h, &[]),
+        ["m-dated.md", "z-late.md", "a-early.md"],
+        "{}",
+        h.run(&["notes"])
+    );
+}
+
+#[test]
+fn notes_of_one_said_day_or_one_first_seen_day_list_by_path() {
+    let h = Home::new();
+    h.init();
+    h.put("b-said.md", &note("2026-11-15", "# B"));
+    h.put("a-said.md", &note("2026-11-15", "# A"));
+    h.put("y-unsaid.md", "# Y\n");
+    h.put("x-unsaid.md", "# X\n");
+    h.run(&["--now", "2026-12-01T00:00:00Z", "index"]);
+    assert_eq!(
+        listed(&h, &[]),
+        ["a-said.md", "b-said.md", "x-unsaid.md", "y-unsaid.md"],
+        "{}",
+        h.run(&["notes"])
+    );
+}
+
+#[test]
 fn the_tool_takes_the_same_filters_and_gives_the_same_notes() {
     let h = kept();
     let (said, err) = tool(
