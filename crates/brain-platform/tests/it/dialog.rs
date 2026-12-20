@@ -23,8 +23,6 @@ fn the_script_does_not_depend_on_the_text() {
     );
 }
 
-/// The words a guest typed reach the script as data on stdin: quotes, backslashes and a newline
-/// come out of its parse as they went in, and the script itself holds none of them.
 /// What another account's `ps` shows of a window is the script and a path: no word of the window.
 #[test]
 fn no_word_of_a_window_is_an_argument_of_osascript() {
