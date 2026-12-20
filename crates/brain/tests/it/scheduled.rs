@@ -785,3 +785,71 @@ fn a_copy_alone_is_not_already_posted() {
     cancelled(&h, &id);
     assert_eq!(held(&h), Vec::<String>::new());
 }
+
+// Not a reply.
+
+/// ana and bo each read their own lane room, and bo asks ana in bo's: the ask is copied to
+/// lane-ana, which ana does not read again.
+fn bo_asks_ana(h: &Home) {
+    ok(h, &["unread-asks", "tick"]);
+    reads(h, "lane-ana", "ana", T);
+    reads(h, "lane-bo", "bo", T);
+    ok_in(
+        h,
+        UTC,
+        "2026-11-26T08:05:00Z",
+        &[
+            "room",
+            "post",
+            "--room",
+            "lane-bo",
+            "--as",
+            "bo",
+            "For ana: are the proofs ready?",
+        ],
+    );
+}
+
+/// The slips a tick three hours after the ask raises for ana: what ana owes.
+fn ana_owes(h: &Home) -> usize {
+    ok_in(h, UTC, "2026-11-26T11:00:00Z", &["unread-asks", "tick"]);
+    files(&vault(h).join("rooms"))
+        .iter()
+        .map(|f| fs::read_to_string(vault(h).join("rooms").join(f)).unwrap())
+        .filter(|p| p.contains("slip_of: ") && p.lines().any(|l| l == "owes: ana"))
+        .count()
+}
+
+#[test]
+fn a_scheduled_post_answers_no_ask() {
+    let h = home();
+    hold(
+        &h,
+        "For bo: the proofs are ready",
+        T1,
+        &["--as", "ana", "--room", "lane-ana"],
+    );
+    bo_asks_ana(&h);
+    let mut d = daemon_at(&h, DUE, &[]);
+    wait_for_post(&h, &d, "lane-ana", "the proofs are ready");
+    d.kill();
+    assert_eq!(ana_owes(&h), 1);
+    // Control: the same words posted by ana after the ask answer it.
+    let h = home();
+    bo_asks_ana(&h);
+    ok_in(
+        &h,
+        UTC,
+        "2026-11-26T08:30:00Z",
+        &[
+            "room",
+            "post",
+            "--room",
+            "lane-ana",
+            "--as",
+            "ana",
+            "For bo: the proofs are ready",
+        ],
+    );
+    assert_eq!(ana_owes(&h), 0);
+}
