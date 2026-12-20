@@ -1317,6 +1317,22 @@ fn a_confirmed_copy_without_its_memorys_tag_keeps_its_dates_when_tagged() {
     assert!(!told.contains(&memory_copy("held")), "{told}");
 }
 
+/// A copy that lacks its memory's tag and that the person wrote in is left as theirs, and the
+/// person is told so at the terminal.
+#[test]
+fn an_untagged_copy_the_person_wrote_in_is_named_as_kept() {
+    let projects = memories_tagged_at_the_top();
+    let h = released();
+    person(&h, &["memory", "follow", projects.path().to_str().unwrap()]);
+    let (at, bare) = held_copy_untagged(&h);
+    let theirs = format!("{bare}A line of the person's own.\n");
+    fs::write(&at, &theirs).unwrap();
+    let told = person(&h, &["memory", "run"]);
+    let kept = format!("kept as it is: {}", memory_copy("held"));
+    assert!(told.contains(&kept), "{told}");
+    assert_eq!(fs::read_to_string(&at).unwrap(), theirs);
+}
+
 /// One conversation longer than a note may be, `#no-ai` in its first line alone.
 fn long_tagged_export(dir: &Path) -> std::path::PathBuf {
     let mut text = format!("the {SECRET} #no-ai\n");
