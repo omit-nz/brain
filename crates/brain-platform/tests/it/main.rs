@@ -1,5 +1,7 @@
 mod fs_frozen;
 mod ipc;
+#[cfg(target_os = "linux")]
+mod screen_linux;
 mod screen_probe;
 mod secret;
 
