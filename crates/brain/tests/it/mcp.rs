@@ -1941,12 +1941,16 @@ fn a_hit_says_changed_and_first_seen() {
     let today = SystemClock.today().to_string();
     let said = h.run(&["search", "mailbox"]);
     assert!(
-        said.contains(&format!("a.md, said 2026-02-01, changed {today})")),
+        said.contains(&format!(
+            "a.md, said 2026-02-01, changed {today}, id 0195f2e0-0000-7000-8000-000000000001)"
+        )),
         "{said}"
     );
     let undated = h.run(&["search", "kettle"]);
     assert!(
-        undated.contains(&format!("b.md, first seen {today})")),
+        undated.contains(&format!(
+            "b.md, first seen {today}, id 0195f2e0-0000-7000-8000-000000000002)"
+        )),
         "{undated}"
     );
     let json = h.json(&["search", "--json", "mailbox"]);

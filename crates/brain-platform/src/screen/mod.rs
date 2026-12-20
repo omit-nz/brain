@@ -2,6 +2,8 @@
 //! fake, the catalogue of apps and sites, and how a host and a page's address are compared.
 
 mod catalogue;
+#[cfg(target_os = "linux")]
+pub mod linux;
 mod probe;
 
 pub use catalogue::*;
