@@ -160,16 +160,20 @@ fn a_lift_after_a_future_dated_decline_still_allows() {
 fn a_lift_with_no_such_person_writes_nothing() {
     let data = tempfile::tempdir().unwrap();
     let store = store(&data);
-    let done = lift(
-        &store,
-        &[("nobody".into(), None)],
-        Scope::Record,
-        NOTE,
-        at(NOON),
-        &[],
-    )
-    .unwrap();
+    no(&store, Scope::Record, Source::Meet, NOON);
+    // One person held and one not: neither is lifted.
+    let mut people = standing(&store, &ana(), Scope::Record).unwrap();
+    people.push(("nobody".into(), None));
+    let facts = || -> i64 {
+        sql(&data)
+            .query_row("SELECT count(*) FROM person_facts", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = facts();
+    let done = lift(&store, &people, Scope::Record, NOTE, at(NOON), &[]).unwrap();
     assert_eq!(done, Lifted::NoPerson);
+    assert_eq!(facts(), before);
+    assert_eq!(verdict(&store, Scope::Record), Verdict::Declined);
 }
 
 #[test]
