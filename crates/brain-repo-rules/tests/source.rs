@@ -2095,6 +2095,7 @@ const SOURCES: &[(&str, Kind)] = &[
     ("crates/brain-note/src/norm.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain/src/asks.rs", Not(NO_PEOPLE)),
     ("crates/brain/src/callers.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/floor_cmd.rs", Not(NO_PEOPLE)),
     ("crates/brain/src/sync_verify.rs", Not(NO_PEOPLE)),
     ("crates/brain/src/codex_agents.rs", Not(OWN_WORDS)),
     ("crates/brain/src/hours_cmd.rs", Not(NO_PEOPLE)),
@@ -2148,6 +2149,10 @@ const SOURCES: &[(&str, Kind)] = &[
     ),
     (
         "crates/brain-platform/src/screen/catalogue.rs",
+        Not(BRAIN_INTERNAL),
+    ),
+    (
+        "crates/brain-platform/src/screen/probe.rs",
         Not(BRAIN_INTERNAL),
     ),
     ("crates/brain-platform/src/secret.rs", Not(BRAIN_INTERNAL)),
