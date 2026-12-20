@@ -679,11 +679,6 @@ fn the_local_caps_stop_at_the_runner() {
         nextest["profile"]["default"]["test-threads"].as_integer(),
         Some(6)
     );
-    let manifest = toml_at(&root().join("Cargo.toml"));
-    assert_eq!(
-        manifest["profile"]["dev"]["package"]["libsqlite3-sys"]["opt-level"].as_integer(),
-        Some(2)
-    );
     for entry in fs::read_dir(root().join(".github/workflows")).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|e| e == "yml" || e == "yaml") {

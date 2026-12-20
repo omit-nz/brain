@@ -56,8 +56,3 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 # off sccache can cache workspace crates too. Opt back in for one shell with
 # CARGO_PROFILE_DEV_INCREMENTAL=true.
 incremental = false
-
-# Bundled SQLite is C that dev would compile unoptimised. Optimising it changed neither the
-# suite's wall time nor its total CPU time by more than the noise; user CPU fell a little.
-[profile.dev.package.libsqlite3-sys]
-opt-level = 2
