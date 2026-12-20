@@ -49,9 +49,6 @@ fn watched(config: &Config) -> anyhow::Result<PathBuf> {
             config.vault.display()
         );
     }
-    if config.meetings.watch.is_none() {
-        bail!("brain meet watch needs [meetings.watch], with url and token_file, in config.toml");
-    }
     Ok(readable(config))
 }
 
@@ -139,13 +136,17 @@ pub fn notes_dir(
     args.retain(|a| a != "--no-ai");
     let no_ai = args.len() < given;
     if args.first().is_some_and(|a| a == "watch") {
+        if config.meetings.watch.is_none() {
+            bail!(
+                "brain meet watch needs [meetings.watch], with url and token_file, in config.toml"
+            );
+        }
         // Private unless the person said their AI may read their meetings.
-        let readable = watched(config)?;
-        return Ok(if no_ai || !config.meetings.ai {
-            held(dirs)
+        return if no_ai || !config.meetings.ai {
+            Ok(held(dirs))
         } else {
-            readable
-        });
+            watched(config)
+        };
     }
     let held_back = no_ai
         || args

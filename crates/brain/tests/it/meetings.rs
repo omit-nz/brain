@@ -487,15 +487,10 @@ fn watch_asks_no_question() {
     assert_eq!(last_notes(&h).unwrap(), readable(&h));
 }
 
-#[test]
-fn watch_refuses_with_one_line_when_no_vault_is_configured() {
-    let none = Home::new();
-    install(&none, "meet", MEET);
-    refused_on_one_line(&none, &watch(&none, &[]), "not set up");
-    let gone = set_up();
-    watching(&gone);
-    let nowhere = gone.user.path().join("nowhere");
-    let text: String = fs::read_to_string(config(&gone))
+/// Points config's vault at a folder that is not there, and gives that folder.
+fn vault_gone(h: &Home) -> PathBuf {
+    let nowhere = h.user.path().join("nowhere");
+    let text: String = fs::read_to_string(config(h))
         .unwrap()
         .lines()
         .map(|l| match l.starts_with("vault = ") {
@@ -503,8 +498,32 @@ fn watch_refuses_with_one_line_when_no_vault_is_configured() {
             false => format!("{l}\n"),
         })
         .collect();
-    fs::write(config(&gone), text).unwrap();
+    fs::write(config(h), text).unwrap();
+    nowhere
+}
+
+#[test]
+fn watch_refuses_with_one_line_when_no_vault_is_configured() {
+    let none = Home::new();
+    install(&none, "meet", MEET);
+    refused_on_one_line(&none, &watch(&none, &[]), "not set up");
+    let gone = set_up();
+    ai(&gone, true);
+    watching(&gone);
+    let nowhere = vault_gone(&gone);
     refused_on_one_line(&gone, &watch(&gone, &[]), "notes folder");
+    assert!(!nowhere.exists());
+}
+
+/// A held call needs no notes folder, so a missing one is not said.
+#[test]
+fn watch_holds_the_call_with_no_vault_and_the_setting_off() {
+    let h = set_up();
+    ai(&h, false);
+    watching(&h);
+    let nowhere = vault_gone(&h);
+    ran(&watch(&h, &[]));
+    assert_eq!(last_notes(&h).unwrap(), held(&h));
     assert!(!nowhere.exists());
 }
 
