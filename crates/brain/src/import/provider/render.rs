@@ -20,6 +20,9 @@ pub(super) const MADE: &str = "import_hash";
 pub struct Rendered {
     pub rel: PathBuf,
     pub text: String,
+    /// The file name, without `.md`, a conversation's first part has; its other parts add `-<n>`.
+    /// None for a note that is no conversation.
+    pub stem: Option<String>,
 }
 
 pub(super) fn sha(bytes: &[u8]) -> String {
@@ -172,6 +175,7 @@ fn conversation_in_parts(
                     .join(provider.slug())
                     .join(format!("{file}.md")),
                 text: note(&id, &fields, me, &body)?,
+                stem: Some(name.clone()),
             })
         })
         .collect()
@@ -201,6 +205,7 @@ pub fn memory(provider: Provider, pasted: &str, me: &str) -> anyhow::Result<Rend
             me,
             &body,
         )?,
+        stem: None,
     })
 }
 

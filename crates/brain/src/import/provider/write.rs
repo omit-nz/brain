@@ -1,14 +1,15 @@
 //! Putting the rendered notes in the vault. A note brain wrote is brought up to date; a note the
 //! person has written in since, or a file brain did not write, is left as it is.
 
-use std::path::Path;
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use brain_note::{Split, holds_secret, rel_key, text_of};
+use brain_note::{Split, holds_secret, kept_from_ai, rel_key, text_of};
 use brain_platform::fs::{Privacy, replace_unchanged};
 
 use super::render::{MADE, Rendered, sha};
-use crate::import::AtFile;
+use crate::import::{AtFile, NO_AI};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
@@ -19,6 +20,9 @@ pub struct Outcome {
     pub kept: Vec<String>,
     /// Looks like it holds a key or password, so brain did not write it.
     pub withheld: Vec<String>,
+    /// Notes brain wrote of a conversation that says `no-ai` now and that it did not write over
+    /// this time, given the tag.
+    pub tagged: Vec<String>,
 }
 
 /// Whether `existing` is a note brain wrote and nobody has written in since.
@@ -74,7 +78,97 @@ pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
         )
         .with_context(|| AtFile(format!("writing {shown}")))?;
     }
+    tag_left_parts(root, notes, &mut out)?;
     Ok(out)
+}
+
+/// `existing`, a note brain wrote, with the `no-ai` tag and its hash line made again over it, so
+/// it is still brain's. None when it already has tags or its frontmatter cannot take the line.
+fn with_tag(existing: &str) -> Option<String> {
+    let mut split = Split::parse(existing);
+    let fm = split.fm.as_mut().ok()?.as_mut()?;
+    if fm.get(NO_AI.0).is_some() {
+        return None;
+    }
+    fm.remove(MADE);
+    fm.set(NO_AI.0, NO_AI.1).ok()?;
+    let made = split.render();
+    let mut split = Split::parse(&made);
+    let fm = split.fm.as_mut().ok()?.as_mut()?;
+    fm.set(MADE, &sha(made.as_bytes())).ok()?;
+    Some(split.render())
+}
+
+/// For each conversation that says `no-ai`, the notes brain wrote of it before and does not
+/// write now, a note that holds a key or a part past where it now ends, get the tag. One the
+/// person wrote in is left as theirs and named under `kept`, unless it says the tag already.
+fn tag_left_parts(root: &Path, notes: &[Rendered], out: &mut Outcome) -> anyhow::Result<()> {
+    // Each tagged conversation by its folder and stem, with the notes written of it this time.
+    let mut tagged: BTreeMap<(PathBuf, &str), HashSet<&Path>> = BTreeMap::new();
+    for n in notes {
+        let (Some(stem), Some(dir)) = (n.stem.as_deref(), n.rel.parent()) else {
+            continue;
+        };
+        if !kept_from_ai(&Split::parse(&n.text)) {
+            continue;
+        }
+        let written = tagged.entry((dir.to_path_buf(), stem)).or_default();
+        if !holds_secret(&n.text) {
+            written.insert(&n.rel);
+        }
+    }
+    for ((dir, stem), written) in tagged {
+        let Ok(entries) = std::fs::read_dir(root.join(&dir)) else {
+            continue;
+        };
+        let mut left: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|name| is_part_of(name, stem))
+            .map(|name| dir.join(name))
+            .filter(|rel| !written.contains(rel.as_path()))
+            .collect();
+        left.sort();
+        for rel in left {
+            let shown = rel_key(&rel);
+            // One that cannot be read is held back from a model as it is.
+            let Ok(existing) = std::fs::read_to_string(root.join(&rel)) else {
+                continue;
+            };
+            if kept_from_ai(&Split::parse(&existing)) {
+                continue;
+            }
+            let Some(text) = ours(&existing).then(|| with_tag(&existing)).flatten() else {
+                if !out.kept.contains(&shown) {
+                    out.kept.push(shown);
+                }
+                continue;
+            };
+            replace_unchanged(
+                root,
+                &rel,
+                |now| now == Some(existing.as_bytes()),
+                text.as_bytes(),
+                Privacy::Normal,
+            )
+            .with_context(|| AtFile(format!("writing {shown}")))?;
+            out.tagged.push(shown);
+        }
+    }
+    Ok(())
+}
+
+/// Whether the file `name` is a part of the conversation whose first part is `<stem>.md`.
+fn is_part_of(name: &str, stem: &str) -> bool {
+    let Some(rest) = name.strip_prefix(stem) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_suffix(".md") else {
+        return false;
+    };
+    rest.is_empty()
+        || rest
+            .strip_prefix('-')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 #[cfg(test)]

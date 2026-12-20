@@ -122,6 +122,7 @@ pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
             "not copied, they look like they hold a key or password:",
             &o.withheld,
         ),
+        ("tagged no-ai, as their conversation now is:", &o.tagged),
     ] {
         if !list.is_empty() {
             lines.push(heading.into());
@@ -145,6 +146,7 @@ fn untagged(root: &Path, made: &Made, mut o: Outcome) -> Outcome {
         &mut o.unchanged,
         &mut o.kept,
         &mut o.withheld,
+        &mut o.tagged,
     ] {
         list.retain(open);
     }
