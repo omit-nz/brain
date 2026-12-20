@@ -339,6 +339,8 @@ enum ImportFrom {
     Claude(ProviderImport),
     /// What Gemini holds: its Google Takeout activity, and the saved info copied from its settings.
     Gemini(ProviderImport),
+    /// Step by step: where to get each export, then the import of each file you name.
+    Guided,
 }
 
 #[derive(Args)]
@@ -1019,6 +1021,9 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Import {
             from: ImportFrom::Gemini(a),
         } => provider_import(dirs, import::provider::Provider::Gemini, &a),
+        Command::Import {
+            from: ImportFrom::Guided,
+        } => import::guided::run(dirs),
         Command::Import {
             from: ImportFrom::ClearReviewDates(args),
         } => clear_review_dates(dirs, clock.today(), args),

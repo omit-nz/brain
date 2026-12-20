@@ -1,0 +1,363 @@
+//! `brain import guided`: where each provider keeps a person's history, how to ask for it, and the
+//! import run on each file they name. ChatGPT comes first; Claude and Gemini can be skipped. A
+//! file that is not there yet is said in one line, and the end names the one command to run again
+//! once the email comes. Every word of the steps is here, in `STEPS`.
+
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+
+use brain_platform::dirs::Dirs;
+
+use crate::config::Config;
+use crate::import::provider::{self, Provider};
+use crate::out::terminal;
+
+/// One screen: what to do, and what to answer with.
+struct Screen {
+    title: &'static str,
+    lines: &'static [&'static str],
+    asks: &'static str,
+}
+
+/// One provider: the memories its export leaves out, copied by hand and asked for first, then
+/// the export itself.
+struct Step {
+    provider: Provider,
+    memory: Option<Screen>,
+    export: Screen,
+}
+
+const PLAIN_TEXT: &str = "Save it as plain text (in TextEdit, choose Format, Make Plain Text first; Notepad already is).";
+const DROP: &str = "Drag the file into this window, or type its path, then press Enter.";
+
+const STEPS: &[Step] = &[
+    Step {
+        provider: Provider::ChatGpt,
+        memory: Some(Screen {
+            title: "ChatGPT, step 1 of 2: what ChatGPT remembers about you",
+            lines: &[
+                "ChatGPT's export leaves these out, so copy them by hand first.",
+                "1. Open https://chatgpt.com/#settings/Personalization",
+                "2. Go to Settings, Personalization, Memory, Manage.",
+                "3. Copy every line into a new text file.",
+                PLAIN_TEXT,
+                DROP,
+            ],
+            asks: "The text file (Enter if not yet, skip to leave ChatGPT out)",
+        }),
+        export: Screen {
+            title: "ChatGPT, step 2 of 2: your conversations",
+            lines: &[
+                "1. Open https://chatgpt.com/#settings/DataControls",
+                "2. Go to Settings, Data controls, Export data, and confirm.",
+                "3. ChatGPT emails you a link. Download the zip it gives.",
+                DROP,
+            ],
+            asks: "The zip (Enter if the email has not come yet)",
+        },
+    },
+    Step {
+        provider: Provider::Claude,
+        memory: None,
+        export: Screen {
+            title: "Claude: your conversations, and what Claude remembers",
+            lines: &[
+                "1. Open https://claude.ai/settings/privacy",
+                "2. Go to Settings, Privacy, Export data.",
+                "3. Claude emails you a link. Download the zip it gives; it holds Claude's memory too.",
+                DROP,
+            ],
+            asks: "The zip (Enter if the email has not come yet, skip if you do not use Claude)",
+        },
+    },
+    Step {
+        provider: Provider::Gemini,
+        memory: Some(Screen {
+            title: "Gemini, step 1 of 2: what Gemini remembers about you",
+            lines: &[
+                "Google Takeout leaves this out, so copy it by hand first.",
+                "1. Open https://gemini.google.com/saved-info",
+                "2. Copy every line into a new text file.",
+                PLAIN_TEXT,
+                DROP,
+            ],
+            asks: "The text file (Enter if not yet, skip if you do not use Gemini)",
+        }),
+        export: Screen {
+            title: "Gemini, step 2 of 2: your conversations",
+            lines: &[
+                "1. Open https://takeout.google.com",
+                "2. Click Deselect all, then tick My Activity.",
+                "3. Under All activity data included, choose Gemini Apps alone.",
+                "4. Under Multiple formats, set My Activity to JSON.",
+                "5. Next step, then Create export. Google emails you a link. Download the zip.",
+                DROP,
+            ],
+            asks: "The zip (Enter if the email has not come yet)",
+        },
+    },
+];
+
+const CHATGPT_APP: &str = "ChatGPT's own app can search brain too, on a plan that allows a \
+                           custom MCP server: https://github.com/omit-nz/brain/blob/main/docs/other-tools.md";
+
+/// What one answer comes to.
+#[derive(Debug, PartialEq)]
+enum Answer {
+    Skip,
+    NotYet,
+    /// They named a file that is not there.
+    Missing(PathBuf),
+    File(PathBuf),
+}
+
+/// The guided import, on stdin and stdout.
+pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
+    if let Err(e) = brain::update::host_target() {
+        println!(
+            "{e}. brain runs on macOS on Apple silicon, Windows x86_64 and Linux x86_64, so the \
+             guided import stops here."
+        );
+        return Ok(());
+    }
+    // The notes folder comes first: without it there is nowhere to import into.
+    Config::load(dirs)?;
+    let home = std::env::home_dir();
+    let mut input = std::io::stdin().lock();
+    let mut waiting = false;
+    println!(
+        "Bring your ChatGPT, Claude and Gemini history into brain. Each emails you a link to a \
+         zip, which can take from minutes to a day; press Enter at any question to do it later."
+    );
+    for step in STEPS {
+        let pasted = match &step.memory {
+            Some(screen) => match ask(&mut input, screen, home.as_deref())? {
+                Answer::Skip => {
+                    println!("{}: left out.", step.provider);
+                    continue;
+                }
+                answer => Some(answer),
+            },
+            None => None,
+        };
+        let export = ask(&mut input, &step.export, home.as_deref())?;
+        if pasted.is_none() && export == Answer::Skip {
+            println!("{}: left out.", step.provider);
+            continue;
+        }
+        let file = |a: Option<&Answer>| match a {
+            Some(Answer::File(p)) => Some(p.clone()),
+            _ => None,
+        };
+        let (pasted_file, export_file) = (file(pasted.as_ref()), file(Some(&export)));
+        if pasted_file.is_some() || export_file.is_some() {
+            let imported = provider::run(
+                dirs,
+                step.provider,
+                export_file.as_deref(),
+                pasted_file.as_deref(),
+            );
+            if let Err(e) = imported {
+                let line = format!("{}: not brought in: {e:#}", step.provider);
+                println!("{}", terminal(&line));
+                waiting = true;
+                continue;
+            }
+        }
+        let parts = [
+            (pasted.as_ref(), "the memories"),
+            (Some(&export), "the export"),
+        ];
+        let asked = parts.iter().filter(|(a, _)| a.is_some()).count();
+        let mut later = Vec::new();
+        let mut missing = String::new();
+        for (answer, what) in parts {
+            match answer {
+                Some(Answer::NotYet) => later.push(what),
+                Some(Answer::Missing(p)) => {
+                    later.push(what);
+                    missing.push_str(&format!("; nothing is at {}", p.display()));
+                }
+                _ => {}
+            }
+        }
+        if later.is_empty() {
+            continue;
+        }
+        waiting = true;
+        let line = match later.len() == asked {
+            true => format!("{}: not yet{missing}.", step.provider),
+            false => format!(
+                "{}: {} not yet{missing}.",
+                step.provider,
+                later.join(" and ")
+            ),
+        };
+        println!("{}", terminal(&line));
+    }
+    println!();
+    if waiting {
+        println!(
+            "{}",
+            terminal(&format!(
+                "When the email comes, run this to bring in the rest:\n  {}",
+                this_brain("import guided")
+            ))
+        );
+    }
+    println!("{CHATGPT_APP}");
+    Ok(())
+}
+
+/// Shows `screen` and reads one answer; no more input is not yet.
+fn ask(input: &mut impl BufRead, screen: &Screen, home: Option<&Path>) -> anyhow::Result<Answer> {
+    println!("\n{}", screen.title);
+    for line in screen.lines {
+        println!("  {line}");
+    }
+    print!("{}: ", screen.asks);
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    input.read_line(&mut line)?;
+    Ok(answer(&line, home, windows()))
+}
+
+/// What a typed line comes to: skip, not yet, or a path.
+fn answer(line: &str, home: Option<&Path>, windows: bool) -> Answer {
+    let typed = line.trim();
+    if typed.is_empty() {
+        return Answer::NotYet;
+    }
+    if typed.eq_ignore_ascii_case("skip") {
+        return Answer::Skip;
+    }
+    let paths = typed_paths(typed, windows);
+    let at = |p: &String| match home {
+        Some(home) => crate::setup::typed(home, PathBuf::from(p)),
+        None => PathBuf::from(p),
+    };
+    match paths.iter().map(at).find(|p| p.exists()) {
+        Some(found) => Answer::File(found),
+        None => Answer::Missing(at(&paths[0])),
+    }
+}
+
+/// The spellings a pasted path may stand for, most likely first. Windows' Copy as path and a
+/// file dropped into PowerShell come in quotes; a file dropped into a Unix terminal comes with
+/// each space behind a backslash, which on Windows separates folders.
+fn typed_paths(typed: &str, windows: bool) -> Vec<String> {
+    let unquoted = ['"', '\'']
+        .iter()
+        .find_map(|q| {
+            typed
+                .strip_prefix(*q)
+                .and_then(|t| t.strip_suffix(*q))
+                .filter(|_| typed.len() >= 2)
+        })
+        .unwrap_or(typed)
+        .to_string();
+    let mut paths = vec![unquoted.clone()];
+    if !windows && unquoted.contains('\\') {
+        let mut plain = String::new();
+        let mut chars = unquoted.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => plain.extend(chars.next()),
+                c => plain.push(c),
+            }
+        }
+        paths.push(plain);
+    }
+    paths
+}
+
+/// Whether paths and commands are Windows' own.
+fn windows() -> bool {
+    std::env::consts::FAMILY == "windows"
+}
+
+/// This brain running `args`, by its whole path: straight after an install, `brain` may not be on
+/// PATH yet (a new Terminal or PowerShell window finds it).
+pub(crate) fn this_brain(args: &str) -> String {
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("brain"));
+    command_line(&exe, windows(), args)
+}
+
+/// `exe` running `args`, as the person's own shell takes it: PowerShell runs a quoted path only
+/// behind `&`, and doubles a single quote inside one.
+fn command_line(exe: &Path, windows: bool, args: &str) -> String {
+    let path = exe.display().to_string();
+    if windows {
+        return format!("& '{}' {args}", path.replace('\'', "''"));
+    }
+    let plain = path
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c));
+    match plain {
+        true => format!("{path} {args}"),
+        false => format!("'{}' {args}", path.replace('\'', r"'\''")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_quoted_windows_path_loses_its_quotes_and_keeps_its_backslashes() {
+        for typed in [
+            r#""C:\Users\Ann Example\Downloads\export.zip""#,
+            r"'C:\Users\Ann Example\Downloads\export.zip'",
+            r"C:\Users\Ann Example\Downloads\export.zip",
+        ] {
+            assert_eq!(
+                typed_paths(typed, true),
+                [r"C:\Users\Ann Example\Downloads\export.zip"]
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_dropped_into_a_unix_terminal_has_its_spaces_back() {
+        assert_eq!(
+            typed_paths(r"/Users/ann/My\ Export.zip", false),
+            [r"/Users/ann/My\ Export.zip", "/Users/ann/My Export.zip"]
+        );
+    }
+
+    #[test]
+    fn skip_and_enter_and_a_missing_file() {
+        assert_eq!(answer("  SKIP \n", None, false), Answer::Skip);
+        assert_eq!(answer("\n", None, false), Answer::NotYet);
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone.zip");
+        assert_eq!(
+            answer(&format!("\"{}\"\n", gone.display()), None, false),
+            Answer::Missing(gone)
+        );
+    }
+
+    #[test]
+    fn the_command_to_run_again_names_the_whole_path() {
+        assert_eq!(
+            command_line(
+                Path::new("/Users/ann/.local/bin/brain"),
+                false,
+                "import guided"
+            ),
+            "/Users/ann/.local/bin/brain import guided"
+        );
+        assert_eq!(
+            command_line(Path::new("/opt/my apps/brain"), false, "import guided"),
+            "'/opt/my apps/brain' import guided"
+        );
+        assert_eq!(
+            command_line(
+                Path::new(r"C:\Users\Ann O'Neil\brain\brain.exe"),
+                true,
+                "import guided"
+            ),
+            r"& 'C:\Users\Ann O''Neil\brain\brain.exe' import guided"
+        );
+    }
+}

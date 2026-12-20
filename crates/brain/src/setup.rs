@@ -1,7 +1,7 @@
 //! `brain setup`: what it takes, what it asks, and the order it writes in. The config is written
 //! last, so whoever finds it finds the folder and the index in place.
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
@@ -17,7 +17,7 @@ use crate::cli::{self, Switch};
 use crate::config::{Config, REVIEW_RANGE, review_range};
 use crate::connect;
 use crate::daemon::writer_lock;
-use crate::import;
+use crate::import::{self, guided};
 use crate::offer;
 use crate::out::terminal;
 use crate::plugin;
@@ -27,7 +27,8 @@ use crate::usage;
 
 #[derive(clap::Args)]
 pub struct SetupArgs {
-    /// Take the defaults and ask nothing (what a bare `brain setup` does).
+    /// Take the defaults and ask nothing. A bare `brain setup` does the same, then, in a terminal,
+    /// the guided import.
     #[arg(long, conflicts_with = "guided")]
     auto: bool,
     /// Be asked each choice.
@@ -177,6 +178,21 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
         }
         None => None,
     };
+    // Codex is connected only on a yes: it writes into Codex's own folder.
+    let codex = brain_platform::process::found("codex").is_some();
+    let connect_codex = match codex && guided {
+        true => {
+            let asked = format!(
+                "Connect Codex to brain? It runs {}",
+                guided::this_brain("connect codex")
+            );
+            matches!(
+                ask_switch(&asked, true, Some(Switch::On))?,
+                Some(Switch::On)
+            )
+        }
+        false => false,
+    };
 
     create_dir_private(&dirs.data)?;
     let vault = make_vault(&root)?;
@@ -304,6 +320,40 @@ pub fn run(dirs: &Dirs, clock: &dyn Clock, args: SetupArgs) -> anyhow::Result<()
             None => println!("{hint}"),
         }
     }
+    let hint = guided::this_brain("connect codex");
+    if !codex {
+        println!(
+            "{}",
+            terminal(&format!(
+                "Codex is not on this computer's PATH; once it is, run {hint} to connect it."
+            ))
+        );
+    } else if !connect_codex {
+        println!(
+            "{}",
+            terminal(&format!(
+                "To connect Codex, run {hint}, then start a new session."
+            ))
+        );
+    } else if let Err(e) = connect::codex(dirs, None, &[], &connect::Seat::default()) {
+        eprintln!("{}", terminal(&format!("Codex was not connected: {e:#}")));
+        println!("{}", terminal(&format!("To connect Codex, run {hint}.")));
+    }
+    // Last, once the notes folder is there: it asks, so a script or `--auto` only hears how.
+    let at_terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if guided || (!args.auto && at_terminal) {
+        if let Err(e) = guided::run(dirs) {
+            eprintln!("{}", terminal(&format!("brain: {e:#}")));
+        }
+    } else {
+        println!(
+            "{}",
+            terminal(&format!(
+                "To bring in your ChatGPT, Claude and Gemini history, run {}",
+                guided::this_brain("import guided")
+            ))
+        );
+    }
     Ok(())
 }
 
@@ -403,7 +453,7 @@ fn ask_days(before: Option<&Config>) -> anyhow::Result<Option<u16>> {
 }
 
 /// A typed answer meets no shell.
-fn typed(home: &Path, given: PathBuf) -> PathBuf {
+pub(crate) fn typed(home: &Path, given: PathBuf) -> PathBuf {
     match given.strip_prefix("~") {
         Ok(under) => home.join(under),
         Err(_) => given,

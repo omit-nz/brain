@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
 use super::Home;
+use super::guided_import::this_brain;
 use super::sessions::work;
 
 /// `brain setup` as the tests run it: git knows the person as Test Person and nothing of the
@@ -1469,4 +1470,113 @@ fn guided_setup_takes_enter_as_no_over_a_brain_entry_and_as_yes_otherwise() {
     let out = setup_with(&h, &args, "\n", &[("BRAIN_AGY", &agy)]);
     assert!(out.status.success());
     assert!(agy_calls(&agy).contains("plugin install"));
+}
+
+const IMPORT_LATER: &str = "To bring in your ChatGPT, Claude and Gemini history, run ";
+
+/// `--auto` asks nothing, even with input still open, and says how to import later.
+#[test]
+fn auto_setup_never_asks_for_exports_and_says_how_to_import_later() {
+    let h = Home::new();
+    let mut child = command(&h, &["--auto"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let open = child.stdin.take();
+    let started = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        assert!(
+            started.elapsed().as_secs() < 120,
+            "setup --auto waited for input"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    drop(open);
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let said = String::from_utf8(out.stdout).unwrap();
+    let later = format!("{IMPORT_LATER}{}", this_brain("import guided"));
+    assert!(said.contains(&later), "{said}");
+    assert!(!said.contains("step 1 of 2"), "{said}");
+}
+
+#[test]
+fn guided_setup_ends_in_the_guided_import() {
+    let h = Home::new();
+    let said = ran(&h, &["--guided"], "");
+    let set_up = said.find("brain is set up for").unwrap();
+    let import = said.find("ChatGPT, step 1 of 2").unwrap();
+    assert!(set_up < import, "{said}");
+    assert!(said.contains("ChatGPT: not yet."), "{said}");
+    assert!(said.contains(&this_brain("import guided")), "{said}");
+    assert!(!said.contains(IMPORT_LATER), "{said}");
+}
+
+#[test]
+fn setup_with_no_codex_says_so_and_how_to_connect_it() {
+    let h = Home::new();
+    let empty = tempfile::tempdir().unwrap();
+    let out = setup_with(
+        &h,
+        &["--auto", "--me", "Ann Example"],
+        "",
+        &[("PATH", empty.path())],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let said = String::from_utf8(out.stdout).unwrap();
+    let line = format!(
+        "Codex is not on this computer's PATH; once it is, run {} to connect it.",
+        this_brain("connect codex")
+    );
+    assert!(said.contains(&line), "{said}");
+}
+
+/// The stand-in `codex` is a shell script.
+#[cfg(unix)]
+#[test]
+fn guided_setup_connects_codex_on_a_yes_and_adds_it_once() {
+    let h = Home::new();
+    super::connect::install(&h);
+    let codex = super::connect::stub("codex");
+    let vault = h.user.path().join("notes");
+    let args = [
+        "--guided",
+        "--me",
+        "Ann Example",
+        "--vault",
+        vault.to_str().unwrap(),
+        "--memory",
+        "off",
+        "--usage",
+        "off",
+        "--sessions",
+        "off",
+        "--review-days",
+        "30",
+    ];
+    let out = setup_with(&h, &args, "on\n", &[("PATH", codex.path())]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let said = String::from_utf8(out.stdout).unwrap();
+    let asked = format!(
+        "Connect Codex to brain? It runs {}",
+        this_brain("connect codex")
+    );
+    assert!(said.contains(&asked), "{said}");
+    let calls = fs::read_to_string(codex.path().join("calls")).unwrap();
+    let adds = calls.lines().filter(|l| l.starts_with("mcp add")).count();
+    assert_eq!(adds, 1, "{calls}");
 }

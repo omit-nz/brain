@@ -1,0 +1,10 @@
+[
+  {
+    "header": "Gemini Apps",
+    "title": "Prompted hello",
+    "time": "2026-01-01T00:00:00.000Z",
+    "products": ["Gemini Apps"],
+    "details": [{"name": "x", "url": "https://gemini.google.com/app/abc"}],
+    "safeHtmlItem": [{"html": "<p>Hi there.</p>"}]
+  }
+]

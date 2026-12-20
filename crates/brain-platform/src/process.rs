@@ -89,6 +89,20 @@ pub fn tool(program: impl AsRef<OsStr>) -> Command {
     Command::new(on_path(program.as_ref(), &path, exts))
 }
 
+/// Where `program` is on PATH, as `tool` would run it, or `None` when it is not there. On
+/// Windows only `program.exe`, `.cmd` or `.bat` counts.
+pub fn found(program: impl AsRef<OsStr>) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let program = program.as_ref();
+    if cfg!(windows) {
+        let at = on_path(program, &path, &["exe", "cmd", "bat"]);
+        return (at != program).then(|| at.into());
+    }
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(program))
+        .find(|at| at.is_file())
+}
+
 /// The first `program.<ext>` in a folder of `path`, trying `exts` in order, or `program` as given.
 fn on_path(program: &OsStr, path: &OsStr, exts: &[&str]) -> OsString {
     for dir in std::env::split_paths(path) {

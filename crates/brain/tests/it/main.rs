@@ -15,6 +15,7 @@ mod due;
 mod extension;
 mod follow;
 mod gaps;
+mod guided_import;
 mod hook;
 mod hours;
 mod hours_bridge;

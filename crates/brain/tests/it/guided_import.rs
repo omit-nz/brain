@@ -1,0 +1,205 @@
+//! `brain import guided`: the steps for each provider, a file not there yet said in one line, and
+//! the import run for real on the exports in `tests/fixtures/exports`.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
+
+use super::import::snapshot;
+use super::{Home, built};
+
+fn exports() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/exports")
+}
+
+/// `brain import guided` with `stdin` typed into it, then no more input.
+fn guided(h: &Home, stdin: &str) -> Output {
+    let mut child = h
+        .command()
+        .args(["import", "guided"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A run that stops before it asks may be gone before it is written to.
+    let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+fn said(out: &Output) -> String {
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout.clone()).unwrap()
+}
+
+/// The brain under test running `args`, as the person's shell takes it.
+pub(super) fn this_brain(args: &str) -> String {
+    let exe = built().display().to_string();
+    if cfg!(windows) {
+        format!("& '{exe}' {args}")
+    } else {
+        format!("{exe} {args}")
+    }
+}
+
+fn run_again() -> String {
+    this_brain("import guided")
+}
+
+#[test]
+fn with_no_file_each_provider_is_not_yet_and_the_command_to_run_again_is_whole() {
+    let h = Home::new();
+    h.init();
+    let said = said(&guided(&h, ""));
+    for provider in ["ChatGPT", "Claude", "Gemini"] {
+        assert!(said.contains(&format!("{provider}: not yet.")), "{said}");
+    }
+    assert_eq!(said.matches(": not yet.").count(), 3, "{said}");
+    assert!(said.contains(&run_again()), "{said}");
+    assert!(said.contains("docs/other-tools.md"), "{said}");
+    assert!(!h.vault.path().join("ai-history").exists());
+}
+
+#[test]
+fn chatgpt_memories_are_asked_for_on_their_own_screen_before_the_export() {
+    let h = Home::new();
+    h.init();
+    let said = said(&guided(&h, ""));
+    let memories = said
+        .find("Settings, Personalization, Memory, Manage")
+        .unwrap();
+    let export = said.find("Settings, Data controls, Export data").unwrap();
+    let claude = said.find("Settings, Privacy, Export data").unwrap();
+    let gemini = said.find("Gemini Apps").unwrap();
+    assert!(
+        memories < export && export < claude && claude < gemini,
+        "{said}"
+    );
+}
+
+#[test]
+fn each_providers_export_is_imported_and_a_second_run_writes_nothing() {
+    let h = Home::new();
+    h.init();
+    let x = exports();
+    let typed = [
+        x.join("chatgpt-memories.txt"),
+        x.join("chatgpt"),
+        x.join("claude"),
+        x.join("gemini-saved-info.txt"),
+        x.join("gemini"),
+    ]
+    .iter()
+    .map(|p| format!("{}\n", p.display()))
+    .collect::<String>();
+
+    let first = said(&guided(&h, &typed));
+    for line in [
+        "ChatGPT: 1 conversation read; 2 new",
+        "Claude: 1 conversation read; 2 new",
+        "Gemini: 1 conversation read; 2 new",
+    ] {
+        assert!(first.contains(line), "{line}: {first}");
+    }
+    assert!(!first.contains(": not yet"), "{first}");
+    assert!(!first.contains(&run_again()), "{first}");
+    let notes = snapshot(&h.vault.path().join("ai-history"));
+    assert_eq!(notes.len(), 6, "{:?}", notes.keys());
+    let memory = String::from_utf8(notes["chatgpt/chatgpt-memory.md"].clone()).unwrap();
+    assert!(
+        memory.contains("Grows ferns in a shady garden."),
+        "{memory}"
+    );
+
+    let again = said(&guided(&h, &typed));
+    assert_eq!(
+        again.matches("0 new, 0 updated, 2 unchanged").count(),
+        3,
+        "{again}"
+    );
+    assert_eq!(snapshot(&h.vault.path().join("ai-history")), notes);
+}
+
+#[test]
+fn skip_leaves_a_provider_out_of_what_is_still_to_come() {
+    let h = Home::new();
+    h.init();
+    let said = said(&guided(&h, "skip\nskip\nskip\n"));
+    for provider in ["ChatGPT", "Claude", "Gemini"] {
+        assert!(said.contains(&format!("{provider}: left out.")), "{said}");
+    }
+    assert!(!said.contains(": not yet"), "{said}");
+    assert!(!said.contains(&run_again()), "{said}");
+}
+
+#[test]
+fn a_quoted_path_is_found_and_a_missing_one_is_not_yet() {
+    let h = Home::new();
+    h.init();
+    let memories = exports().join("chatgpt-memories.txt");
+    let gone = h.user.path().join("Downloads").join("export.zip");
+    let typed = format!("\"{}\"\n'{}'\n", memories.display(), gone.display());
+    let said = said(&guided(&h, &typed));
+    assert!(
+        said.contains("ChatGPT: 0 conversations read; 1 new"),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!(
+            "ChatGPT: the export not yet; nothing is at {}.",
+            gone.display()
+        )),
+        "{said}"
+    );
+    assert!(said.contains(&run_again()), "{said}");
+}
+
+/// A file dropped into a Unix terminal comes with its spaces behind backslashes.
+#[cfg(unix)]
+#[test]
+fn a_path_dropped_into_a_terminal_is_found() {
+    let h = Home::new();
+    h.init();
+    let dir = h.user.path().join("My Files");
+    std::fs::create_dir_all(&dir).unwrap();
+    let memories = dir.join("saved memories.txt");
+    std::fs::copy(exports().join("chatgpt-memories.txt"), &memories).unwrap();
+    let typed = format!("{}\n", memories.display().to_string().replace(' ', "\\ "));
+    let said = said(&guided(&h, &typed));
+    assert!(
+        said.contains("ChatGPT: 0 conversations read; 1 new"),
+        "{said}"
+    );
+}
+
+/// Windows' Copy as path gives a quoted path with backslashes.
+#[cfg(windows)]
+#[test]
+fn a_path_copied_in_windows_explorer_is_found() {
+    let h = Home::new();
+    h.init();
+    let memories = exports().join("chatgpt-memories.txt");
+    let typed = format!(
+        "\"{}\"\n",
+        memories.display().to_string().replace('/', "\\")
+    );
+    let said = said(&guided(&h, &typed));
+    assert!(
+        said.contains("ChatGPT: 0 conversations read; 1 new"),
+        "{said}"
+    );
+}
+
+#[test]
+fn before_setup_it_says_to_set_up_and_asks_nothing() {
+    let h = Home::new();
+    let out = guided(&h, "");
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("brain is not set up yet"), "{err}");
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("step 1 of 2"));
+}
