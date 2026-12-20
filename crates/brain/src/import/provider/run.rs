@@ -116,6 +116,7 @@ pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
     }
     for (heading, list) in [
         ("left as you changed them:", &o.kept),
+        ("left as a later export wrote them:", &o.newer),
         (
             "not copied, they look like they hold a key or password:",
             &o.withheld,
