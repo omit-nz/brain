@@ -82,6 +82,10 @@ fn the_catalogue_turns_every_sensitive_kind_off() {
         (Finance, Os::Linux, "org.gnucash.GnuCash"),
         (Finance, Os::Mac, "com.intuit.QuickBooks"),
         (Finance, Os::Mac, "com.iggsoftware.banktivity"),
+        (Finance, Os::Mac, "com.intuit.QuickBooks2021"),
+        (Finance, Os::Mac, "com.quicken.Quicken2"),
+        (Finance, Os::Mac, "com.iggsoftware.banktivity8"),
+        (Password, Os::Mac, "com.agilebits.onepassword8"),
         (Finance, Os::Windows, "QBW.EXE"),
         (Finance, Os::Windows, "mmex.exe"),
         (Finance, Os::Linux, "fr.free.Homebank"),
@@ -134,6 +138,10 @@ fn the_catalogue_turns_every_sensitive_kind_off() {
         assert_eq!(app_kind(Os::Mac, id), Some(kind), "{id}");
         assert!(kind.on_by_default(), "{kind:?}");
     }
+
+    // A family is its prefix and no shorter.
+    assert_eq!(app_kind(Os::Mac, "com.intuit.Quick"), None);
+    assert_eq!(app_kind(Os::Mac, "com.intuit.turbotax"), None);
 
     // An id belongs to its own OS, and an app that is not sensitive is on.
     assert_eq!(app_kind(Os::Windows, "com.apple.mail"), None);

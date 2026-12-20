@@ -97,7 +97,8 @@ impl AppKind {
 }
 
 /// One app and its ids: the macOS bundle id, the Windows executable or app user model id,
-/// and the Linux desktop id (without `.desktop`) or `WM_CLASS`.
+/// and the Linux desktop id (without `.desktop`) or `WM_CLASS`. An id ending in `*` is a
+/// vendor's family: every id that starts with what comes before it.
 struct App {
     kind: AppKind,
     mac: &'static [&'static str],
@@ -181,8 +182,7 @@ const APPS: &[App] = &[
         &["thunderbird", "org.mozilla.thunderbird"]),
 
     app(Password,
-        &["com.1password.1password", "com.agilebits.onepassword", "com.agilebits.onepassword7",
-          "com.agilebits.onepassword-osx"],
+        &["com.1password.1password", "com.agilebits.onepassword*"],
         &["1Password.exe"], &["1password", "com.onepassword.OnePassword"]),
     app(Password, &["com.bitwarden.desktop"], &["Bitwarden.exe"],
         &["bitwarden", "com.bitwarden.desktop"]),
@@ -200,9 +200,9 @@ const APPS: &[App] = &[
 
     app(Finance, &["org.gnucash.Gnucash"], &["gnucash.exe"], &["gnucash", "org.gnucash.GnuCash"]),
     app(Finance, &["com.infinitekind.MoneydanceOSX"], &["Moneydance.exe"], &["moneydance"]),
-    app(Finance, &["com.intuit.QuickBooks"], &["QBW.EXE", "qbw32.exe"], &[]),
-    app(Finance, &["com.quicken.Quicken"], &["qw.exe"], &[]),
-    app(Finance, &["com.iggsoftware.banktivity", "com.moneymoney-app.retail"], &[], &[]),
+    app(Finance, &["com.intuit.QuickBooks*"], &["QBW.EXE", "qbw32.exe"], &[]),
+    app(Finance, &["com.quicken.Quicken*"], &["qw.exe"], &[]),
+    app(Finance, &["com.iggsoftware.banktivity*", "com.moneymoney-app.retail"], &[], &[]),
     app(Finance, &[], &["tally.exe"], &[]),
     app(Finance, &[], &["mmex.exe"], &["mmex", "org.moneymanagerex.MMEX"]),
     app(Finance, &["fr.free.Homebank"], &["homebank.exe"], &["homebank", "fr.free.Homebank"]),
@@ -229,9 +229,19 @@ pub fn app_kind(os: Os, id: &str) -> Option<AppKind> {
                 Os::Windows => a.windows,
                 Os::Linux => a.linux,
             };
-            ids.iter().any(|known| known.eq_ignore_ascii_case(id))
+            ids.iter().any(|known| is_id(known, id))
         })
         .map(|a| a.kind)
+}
+
+/// Whether `id` is the catalogued id `known`, or one of its family.
+fn is_id(known: &str, id: &str) -> bool {
+    match known.strip_suffix('*') {
+        Some(family) => id
+            .get(..family.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(family)),
+        None => known.eq_ignore_ascii_case(id),
+    }
 }
 
 /// Sensitive sites by kind: a host, or a host and the first part of a path.
