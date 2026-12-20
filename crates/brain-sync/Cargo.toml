@@ -1,0 +1,39 @@
+[package]
+name = "brain-sync"
+description = "The client of team sync: the chain of a log, a shared folder, joining and removal, over a transport it is handed."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# The fakes of the seams, for the tests of this crate and of `brain`: a transport, a socket, a
+# waiter and a secret store that need no network, clock or system store.
+testing = []
+
+[dependencies]
+anyhow.workspace = true
+brain-index = { path = "../brain-index" }
+brain-note = { path = "../brain-note" }
+brain-platform = { path = "../brain-platform", features = ["secret"] }
+brain-seal = { path = "../brain-seal" }
+brain-wire = { path = "../brain-wire" }
+# A line based three way merge (Task 15).
+diffy = "0.5"
+ed25519-dalek.workspace = true
+jiff.workspace = true
+rusqlite.workspace = true
+thiserror.workspace = true
+# Compares file names on NFC and case folded forms (Task 8).
+unicode-normalization = "0.1"
+zeroize = "1"
+
+[dev-dependencies]
+brain-sync = { path = ".", features = ["testing"] }
+tempfile.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

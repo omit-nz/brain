@@ -210,7 +210,7 @@ enum Command {
         /// named before are replaced, and kept when none is named.
         #[arg(long = "index")]
         indexes: Vec<PathBuf>,
-        /// Take brain out of the tool again (Antigravity, or Codex's AGENTS.md block only).
+        /// Take brain out of the tool again (Antigravity or Codex).
         #[arg(long)]
         remove: bool,
         /// The account's provider, as a floor names it; the tool's own unless given.
