@@ -27,13 +27,23 @@ pub(super) fn typed(mut command: std::process::Command, typed: &str) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(typed.as_bytes())
-        .unwrap();
+    // `brain` may have exited before reading it all: what it said and how it exited are what
+    // the tests look at.
+    match child.stdin.take().unwrap().write_all(typed.as_bytes()) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+        written => written.unwrap(),
+    }
     child.wait_with_output().unwrap()
+}
+
+#[test]
+fn typing_to_a_brain_that_has_exited_is_not_an_error() {
+    let h = Home::new();
+    let mut c = h.command();
+    c.arg("--version");
+    // More than a pipe holds, so the write meets the closed end.
+    let out = typed(c, &"y\n".repeat(1 << 20));
+    assert!(out.status.success(), "{}", said(&out));
 }
 
 pub(super) fn said(out: &Output) -> String {
