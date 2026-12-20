@@ -9,6 +9,7 @@ fn a_script_that_opens_a_name_it_holds_is_judged_by_its_text() {
                 "python3 -c \"p='/tmp/o'; open(p,'w').write('x')\"",
                 "python3 - /tmp/out <<'EOF'\nimport sys\nopen(sys.argv[1],'w').write('x')\nEOF",
                 "python3 -c \"n=1; open(f'/tmp/{n}.txt','w').write('x')\"",
+                "python3 -c \"open('o' + '.txt','w')\"",
             ],
         ),
         refused(
@@ -16,6 +17,12 @@ fn a_script_that_opens_a_name_it_holds_is_judged_by_its_text() {
             &[
                 "python3 -c \"open('a.md','w')\"",
                 "python3 -c \"open(\\\"a.md\\\", 'w')\"",
+                "perl -e 'open(my $fh, \">\", \"a.md\"); print $fh \"x\"'",
+                "perl -e 'open(my $fh, \">>\", \"a.md\"); print $fh \"x\"'",
+                "python3 -c \"open(r'a.md','w')\"",
+                "python3 -c \"open(rb'a.md','wb')\"",
+                "python3 -c \"open(file='a.md', mode='w')\"",
+                "python3 -c \"open(mode='w', file='a.md')\"",
             ],
         ),
     ]);
@@ -108,7 +115,7 @@ fn a_relative_folder_in_the_config_is_under_home() {
     let guard = Guard::new(
         Path::new("/home/pat"),
         None,
-        &[Path::new("extra")],
+        &[Path::new("extra"), Path::new("")],
         &[Path::new("extra/open")],
     );
     let run = |tool: &str, input: Value| {
@@ -132,6 +139,7 @@ fn an_ansi_c_quote_ends_only_at_an_unescaped_quote() {
                 "echo $'it\\'s'; rm @V/a.md",
                 "printf $'a\\n' > @M/x.md",
                 "rm $'@V/a.md'",
+                "bash -c $'cd /tmp\\nrm @M/x.md'",
             ],
         ),
         passes(
@@ -199,11 +207,100 @@ fn a_remote_rsync_destination_is_no_write_here() {
                 "rsync -a /tmp/x ./sub/",
                 "rsync -a pi:backup/ .",
                 "rsync -a /tmp/x sub/a:b",
+                "cp /tmp/x.md topic:notes.md",
+                "install /tmp/x.md topic:notes.md",
             ],
         ),
         refused(
             SHOP,
             &["rsync -a /tmp/x C:/Users/pat/.claude/projects/p/memory/"],
+        ),
+    ]);
+}
+
+#[test]
+fn a_colon_in_a_cp_destination_is_a_file_here() {
+    assert_eq!(
+        at(VAULT, "cp /tmp/x.md topic:notes.md"),
+        Decision::Deny(Kind::Vault)
+    );
+}
+
+#[test]
+fn a_dollar_quoted_newline_ends_a_command() {
+    assert_eq!(
+        at(SHOP, &format!("bash -c $'cd /tmp\\nrm {MEM}/x.md'")),
+        Decision::Deny(Kind::Memory)
+    );
+}
+
+#[test]
+fn an_empty_vault_names_nothing() {
+    let guard = Guard::new(
+        Path::new("/home/pat"),
+        Some(Path::new("")),
+        &[Path::new("")],
+        &[] as &[&Path],
+    );
+    let payload = call("Write", json!({ "file_path": "/home/pat/shop/a.md" }));
+    assert_eq!(
+        decide(&guard, &payload, |_| false, str::to_owned),
+        Decision::Pass
+    );
+}
+
+#[test]
+fn a_write_under_an_open_path_passes_by_either_name() {
+    // The vault is a link to `/Volumes/d/notes`, and the open path is named where the link leads.
+    let guard = Guard::new(
+        Path::new("/home/pat"),
+        Some(Path::new(VAULT)),
+        &[] as &[&Path],
+        &[Path::new("/Volumes/d/notes/scratch")],
+    );
+    let through = |path: &str| match path.strip_prefix(VAULT) {
+        Some(rest) => format!("/Volumes/d/notes{rest}"),
+        None => path.to_string(),
+    };
+    let run = |tool: &str, input: Value| {
+        let payload = json!({"tool_name": tool, "tool_input": input, "cwd": SHOP}).to_string();
+        decide(&guard, &payload, |_| false, through)
+    };
+    let write = |path: &str| run("Write", json!({ "file_path": path }));
+    assert_eq!(write("/home/pat/notes/scratch/a.md"), Decision::Pass);
+    assert_eq!(write("/home/pat/notes/a.md"), Decision::Deny(Kind::Vault));
+    let shell = |command: &str| run("Bash", json!({ "command": command }));
+    assert_eq!(shell("rm /home/pat/notes/scratch/a.md"), Decision::Pass);
+    assert_eq!(
+        shell("rm /home/pat/notes/a.md"),
+        Decision::Deny(Kind::Vault)
+    );
+}
+
+#[test]
+fn an_mv_or_ln_destination_is_judged_as_a_destination() {
+    none(&[
+        passes(
+            SHOP,
+            &[
+                "mv report.pdf \"$(basename ~/notes/a.md .md).pdf\"",
+                "mv -f report.pdf \"$(basename @V/a.md .md).pdf\"",
+                "ln -s /tmp/report.pdf \"$(basename ~/notes/a.md .md).pdf\"",
+                "mv report.pdf `basename @V/a.md`",
+            ],
+        ),
+        refused(
+            SHOP,
+            &[
+                "mv /tmp/a.md @V/a.md",
+                "mv /tmp/a.md @V/",
+                "mv @V/a.md /tmp/a.md",
+                "mv $(ls @M/*.md) /tmp/",
+                "mv -t /tmp $(ls @M/*.md)",
+                "mv -t @V /tmp/a.md",
+                "ln -s /tmp/a.md @V/a.md",
+                "ln @V/a.md /tmp/a.md",
+            ],
         ),
     ]);
 }

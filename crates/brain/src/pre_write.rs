@@ -76,7 +76,10 @@ impl Guard {
         let except: Vec<&Path> = except.iter().map(AsRef::as_ref).collect();
         Guard {
             home: names(home).remove(0),
-            vault: vault.map(names).unwrap_or_default(),
+            vault: vault
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(names)
+                .unwrap_or_default(),
             more: all(&more),
             except: all(&except),
         }
@@ -152,22 +155,28 @@ impl Guard {
             .map(|(_, kind)| kind)
     }
 
-    /// The kind of folder a written path is in, by its words and then, from a root, as the file
-    /// system names it: the config may hold the folder a link leads to, or the link.
+    /// The kind of folder a written path is in, by its words and, from a root, as the file system
+    /// names it: the config may hold the folder a link leads to, or the link. A path that is open
+    /// by either name is open.
     fn at(&self, path: &str, resolve: &dyn Fn(&str) -> String) -> Option<Kind> {
-        self.kind_of(path).or_else(|| {
-            let real = absolute(path).then(|| resolve(path))?;
-            self.kind_of(&slashed(&real))
-        })
+        let real = absolute(path).then(|| slashed(&resolve(path)));
+        let names = || std::iter::once(path).chain(real.as_deref());
+        if names().any(|p| self.open(p)) {
+            return None;
+        }
+        names().find_map(|p| self.kind_of(p))
+    }
+
+    /// Whether a path is under a folder that is open.
+    fn open(&self, path: &str) -> bool {
+        let path = normalise(&self.expand(path));
+        self.except.iter().any(|folder| under(&path, folder))
     }
 
     /// The kind of folder one path is in.
     fn kind_of(&self, path: &str) -> Option<Kind> {
         let path = normalise(&self.expand(path));
-        let under = |folder: &String| {
-            let rest = path.strip_prefix(folder.as_str());
-            !folder.is_empty() && rest.is_some_and(|r| r.is_empty() || r.starts_with('/'))
-        };
+        let under = |folder: &String| under(&path, folder);
         if self.except.iter().any(under) {
             return None;
         }
@@ -180,6 +189,12 @@ impl Guard {
             .any(|w| w[0] == "projects" && w[2] == "memory")
             .then_some(Kind::Memory)
     }
+}
+
+/// Whether a normalised path is a folder or inside it.
+fn under(path: &str, folder: &str) -> bool {
+    let rest = path.strip_prefix(folder);
+    !folder.is_empty() && rest.is_some_and(|r| r.is_empty() || r.starts_with('/'))
 }
 
 fn slashed(text: &str) -> String {

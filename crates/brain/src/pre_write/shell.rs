@@ -165,8 +165,15 @@ impl Shell<'_> {
             "tee" => self.any(&args(cmd, rest).operands, local),
             c if REMOVES.contains(&c) => {
                 let args = args(c, rest);
-                self.all_listed(&args.operands, local)
-                    .or_else(|| self.kept(args.target?, local))
+                // The last operand of `mv` and `ln` is where they write, not what they change.
+                let to =
+                    matches!(c, "mv" | "ln") && args.target.is_none() && args.operands.len() > 1;
+                let (changed, to) = match (to, args.operands.split_last()) {
+                    (true, Some((to, changed))) => (changed, Some(*to)),
+                    _ => (args.operands.as_slice(), args.target),
+                };
+                self.all_listed(changed, local)
+                    .or_else(|| self.kept(to?, local))
             }
             c if COPIES.contains(&c) => {
                 let args = args(c, rest);

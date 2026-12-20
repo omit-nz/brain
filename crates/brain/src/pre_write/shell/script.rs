@@ -45,12 +45,16 @@ pub fn opened_to_write(script: &str) -> Vec<Option<&str>> {
         .flat_map(|call| script.match_indices(call))
         .filter_map(|(at, call)| {
             let args = arguments(&script[at + call.len()..]);
-            let named = args
-                .iter()
-                .find_map(|a| a.trim().strip_prefix("mode=").map(str::trim));
-            let mode = named.or_else(|| args.get(1).map(|a| a.trim()));
+            let named = |key: &str| {
+                args.iter()
+                    .find_map(|a| a.trim().strip_prefix(key).map(str::trim))
+            };
+            let mode = named("mode=").or_else(|| args.get(1).map(|a| a.trim()));
             if mode.is_some_and(writing) {
-                return Some(literal(args[0]));
+                // Perl's `open(my $fh, '>', 'a.md')` names the file after the mode.
+                let at = if mode.is_some_and(redirects) { 2 } else { 0 };
+                let file = named("file=").or_else(|| args.get(at).copied());
+                return Some(file.and_then(literal));
             }
             let first = args.first().is_some_and(|a| writing(a.trim()));
             (call == "open(" && method(&script[..at]) && first).then_some(None)
@@ -70,10 +74,15 @@ fn method(before: &str) -> bool {
     !PATH_FIRST.contains(&name)
 }
 
-/// The text of a plain string argument, quotes taken off: none for a name, an expression or an
-/// f-string, whose value the script makes.
+/// The text of a plain string argument, quotes and a raw, bytes or unicode prefix (`r'a.md'`)
+/// taken off: none for a name, an expression or an f-string, whose value the script makes.
 fn literal(arg: &str) -> Option<&str> {
     let arg = arg.trim();
+    let unprefixed = arg.trim_start_matches(['r', 'R', 'b', 'B', 'u', 'U']);
+    if arg.len() - unprefixed.len() > 2 {
+        return None;
+    }
+    let arg = unprefixed;
     let quote = arg.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
     let inner = arg.strip_prefix(quote)?.strip_suffix(quote)?;
     (!inner.contains(quote)).then_some(inner)
@@ -87,6 +96,12 @@ fn writing(mode: &str) -> bool {
     let word = mode.split(['\'', '"']).next().unwrap_or("");
     word.starts_with('>')
         || (word.chars().all(|c| "rwaxbt+".contains(c)) && word.contains(['w', 'a', 'x', '+']))
+}
+
+/// Whether a quoted mode is Perl's `>` or `>>` alone, so the file is the argument after it.
+fn redirects(mode: &str) -> bool {
+    let word = mode.trim_matches(['\'', '"']);
+    matches!(word, ">" | ">>")
 }
 
 /// The arguments of the call whose `(` stands before `rest`.
