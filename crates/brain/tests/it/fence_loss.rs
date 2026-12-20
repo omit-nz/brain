@@ -521,3 +521,25 @@ fn with_a_caller_id_and_no_daemon_the_terminal_is_no_way_round_the_window() {
         said(&out)
     );
 }
+
+/// The result file as a person's terminal would get it, written by hand.
+#[cfg(unix)]
+fn leave_said_raw(h: &Home, said: &str) -> PathBuf {
+    let path = h.home.path().join("data/requests/fence_loss.said");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, said).unwrap();
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn a_control_byte_in_the_result_is_never_printed() {
+    let h = lost();
+    let (_answer, stub) = held_window(&h);
+    let _d = asking(&h, &stub);
+    leave_said_raw(&h, "the window \u{1b}[2Jdid not open");
+    let out = piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("did not open"), "{}", said(&out));
+    assert!(!said(&out).contains('\u{1b}'), "{:?}", said(&out));
+}

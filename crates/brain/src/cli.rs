@@ -860,7 +860,8 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             } else {
                 fence_loss::ask(dirs, || fence_loss::NO_DAEMON.to_string())?
             };
-            println!("{said}");
+            // What the daemon left is read from a file, so it is printed as status prints it.
+            println!("{}", terminal(&said));
             Ok(())
         }
         Command::Confirm { target } => {
