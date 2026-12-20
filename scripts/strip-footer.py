@@ -10,8 +10,10 @@ number and the line. Only two shapes go:
   * a line that is nothing but a link to an AI session.
 
 Blank lines left trailing by either go with them. Every other byte stays as it was, line endings
-included, and nothing inside a fenced code block is touched. With --comment, a comment whose
-first line starts with "read:" or "mark:" is left alone whole: those are read by other tools.
+included, and no line of code is touched: not a fenced block, open or closed, nor a line indented
+four columns or more. Where Markdown could read a line either way, it is read as code. With
+--comment, a comment whose first line starts with "read:" or "mark:" is left alone whole: those
+are read by other tools.
 """
 
 import re
@@ -26,7 +28,9 @@ SESSION = re.compile(
     rb"^[ \t]*<?https://(?:claude\.ai/code/session_[A-Za-z0-9_-]+"
     rb"|chatgpt\.com/codex/tasks/[A-Za-z0-9_-]+)/?>?[ \t]*$"
 )
-FENCE = re.compile(rb"^ {0,3}(```|~~~)")
+# A fence is a run of three or more backticks or tildes, after any indent: one in a list item can
+# sit four columns in or more. A backtick run with a backtick after it opens no fence.
+FENCE = re.compile(rb"^([ \t]*)(`{3,}|~{3,})(.*)$")
 MARKED = re.compile(rb"^[ \t]*(?:read|mark):", re.IGNORECASE)
 
 
@@ -39,26 +43,52 @@ def blank(line):
     return content(line).strip(b" \t") == b""
 
 
+def columns(indent):
+    """How many columns the leading spaces and tabs take, with a tab stop every four."""
+    width = 0
+    for c in indent:
+        width = width + 4 - width % 4 if c == 0x09 else width + 1
+    return width
+
+
+def code(lines):
+    """For each line, whether Markdown could read it as code.
+
+    A fence closes only on a run of its own character at least as long, with nothing after it but
+    spaces, indented at most three columns past its opener; one left open runs to the end.
+    """
+    out = []
+    fence = None
+    for line in lines:
+        text = content(line)
+        m = FENCE.match(text)
+        if fence is not None:
+            char, length, indent = fence
+            out.append(True)
+            if (
+                m
+                and m.group(2)[:1] == char
+                and len(m.group(2)) >= length
+                and m.group(3).strip(b" \t") == b""
+                and columns(m.group(1)) <= indent + 3
+            ):
+                fence = None
+        elif m and not (m.group(2)[:1] == b"`" and b"`" in m.group(3)):
+            fence = (m.group(2)[:1], len(m.group(2)), columns(m.group(1)))
+            out.append(True)
+        else:
+            lead = text[: len(text) - len(text.lstrip(b" \t"))]
+            out.append(not blank(line) and columns(lead) >= 4)
+    return out
+
+
 def strip(text, comment=False):
     """The text with the footer lines taken out, and the lines taken out."""
     lines = text.splitlines(keepends=True)
     if comment and lines and MARKED.match(content(lines[0])):
         return text, []
 
-    fenced = []
-    fence = None
-    for line in lines:
-        m = FENCE.match(content(line))
-        if fence is None and m:
-            fence = m.group(1)
-            fenced.append(True)
-        elif fence is not None:
-            fenced.append(True)
-            if m and m.group(1) == fence:
-                fence = None
-        else:
-            fenced.append(False)
-
+    fenced = code(lines)
     gone = [False] * len(lines)
     for i, line in enumerate(lines):
         if not fenced[i] and SESSION.match(content(line)):
@@ -66,7 +96,7 @@ def strip(text, comment=False):
 
     # The rule and its line count only at the end, past nothing but blank or removed lines.
     last = len(lines) - 1
-    while last >= 0 and (gone[last] or blank(lines[last])):
+    while last >= 0 and (gone[last] or (blank(lines[last]) and not fenced[last])):
         last -= 1
     if (
         last >= 1
@@ -78,7 +108,7 @@ def strip(text, comment=False):
 
     # Blank lines left at the end by a removal go too.
     tail = len(lines)
-    while tail > 0 and (gone[tail - 1] or blank(lines[tail - 1])):
+    while tail > 0 and (gone[tail - 1] or (blank(lines[tail - 1]) and not fenced[tail - 1])):
         tail -= 1
     if any(gone[tail:]):
         for i in range(tail, len(lines)):
