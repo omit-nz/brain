@@ -40,8 +40,8 @@ pub fn readable(config: &Config) -> PathBuf {
     config.vault.join(FOLDER)
 }
 
-/// The folder `brain meet watch` writes into: the vault, whatever the settings for a call started
-/// by hand say, and with no question, since nobody is there to answer one.
+/// The vault folder `brain meet watch` writes into when the call is not held. It asks no question,
+/// since nobody is there to answer one.
 fn watched(config: &Config) -> anyhow::Result<PathBuf> {
     if !config.vault.is_dir() {
         bail!(
@@ -137,10 +137,17 @@ pub fn notes_dir(
 ) -> anyhow::Result<PathBuf> {
     let given = args.len();
     args.retain(|a| a != "--no-ai");
+    let no_ai = args.len() < given;
     if args.first().is_some_and(|a| a == "watch") {
-        return watched(config);
+        // Private unless the person said their AI may read their meetings.
+        let readable = watched(config)?;
+        return Ok(if no_ai || !config.meetings.ai {
+            held(dirs)
+        } else {
+            readable
+        });
     }
-    let held_back = args.len() < given
+    let held_back = no_ai
         || args
             .first()
             .is_some_and(|a| NOT_RECORDING.iter().any(|w| a == w))

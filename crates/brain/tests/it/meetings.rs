@@ -444,14 +444,32 @@ fn refused_on_one_line(h: &Home, out: &Output, naming: &str) {
     assert_eq!(last_notes(h), None);
 }
 
+/// A watched call is private unless the setting says the person's AI may read their meetings.
 #[test]
-fn watch_writes_to_the_vault_and_never_to_held() {
+fn watch_holds_the_call_with_the_setting_off() {
     let h = set_up();
     ai(&h, false);
     watching(&h);
-    ran(&watch(&h, &["--no-ai"]));
+    ran(&watch(&h, &[]));
+    assert_eq!(last_notes(&h).unwrap(), held(&h));
+}
+
+#[test]
+fn watch_writes_to_the_vault_with_the_setting_on() {
+    let h = set_up();
+    ai(&h, true);
+    watching(&h);
+    ran(&watch(&h, &[]));
     assert_eq!(last_notes(&h).unwrap(), readable(&h));
-    assert_eq!(fs::read_dir(held(&h)).unwrap().count(), 0);
+}
+
+#[test]
+fn watch_with_no_ai_holds_the_call_with_the_setting_on() {
+    let h = set_up();
+    ai(&h, true);
+    watching(&h);
+    ran(&watch(&h, &["--no-ai"]));
+    assert_eq!(last_notes(&h).unwrap(), held(&h));
     assert_eq!(
         fs::read_to_string(h.home.path().join("last-args")).unwrap(),
         "watch"

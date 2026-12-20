@@ -198,8 +198,9 @@ impl GuardsConfig {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MeetingsConfig {
-    /// A meeting with no client on it is written into the vault, where the person's AI may read
-    /// it. Off unless written: it is theirs to say.
+    /// A meeting with no client on it, or a call `brain meet watch` records, is written into the
+    /// vault, where the person's AI may read it. Off unless written: it is theirs to say, and
+    /// until then every call is held where nothing reads it.
     pub ai: bool,
     /// Where `brain meet watch` asks whether a call may be recorded. There is no watching without it.
     #[serde(skip_serializing_if = "Option::is_none")]
