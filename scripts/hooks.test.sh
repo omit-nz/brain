@@ -1,7 +1,7 @@
 #!/bin/sh
-# Tests commit-msg.sh and no-dashes.sh, the checks lefthook.yml runs, and strip-footer.py, which
-# takes the same attribution out of pull request bodies and comments. Both dashes are built from
-# their bytes here, so none sits in the source.
+# Tests commit-msg.sh and no-dashes.sh, the checks lefthook.yml runs, and strip-footer.py and
+# gh-retry.sh, which take the same attribution out of pull request bodies and comments. Both
+# dashes are built from their bytes here, so none sits in the source.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -192,6 +192,41 @@ strip "$work/body" "$work/footed" --comment
 printf 'A reply about read: and mark:\n' >"$work/body"
 printf 'A reply about read: and mark:\n%s\n' "$session" >"$work/footed"
 strip "$work/body" "$work/footed" --comment
+
+# gh-retry.sh against a stand-in gh that answers with the lines of $work/answers in turn: "ok",
+# "503" or "404". A failed answer prints its error body on stdout, as gh does.
+mkdir "$work/bin"
+cat >"$work/bin/gh" <<'STUB'
+#!/bin/sh
+here=$(dirname "$0")
+n=$(($(cat "$here/count") + 1))
+echo "$n" >"$here/count"
+answer=$(sed -n "${n}p" "$here/answers")
+case "$answer" in
+  ok) echo "$*" ;;
+  503) echo "Service Unavailable"; echo "gh: HTTP 503" >&2; exit 1 ;;
+  404) echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+esac
+STUB
+chmod +x "$work/bin/gh"
+
+# retry <want-exit> <want-stdout> <answers...>
+retry() {
+  want=$1
+  out=$2
+  shift 2
+  printf '%s\n' "$@" >"$work/bin/answers"
+  echo 0 >"$work/bin/count"
+  got=0
+  PATH="$work/bin:$PATH" GH_RETRY_WAITS="0 0" sh "$here/gh-retry.sh" repos/o/r/pulls/1 --jq .x \
+    >"$work/out" 2>/dev/null || got=$?
+  [ "$got" = "$want" ] || fail "gh-retry.sh after $* exited $got, not $want"
+  [ "$(cat "$work/out")" = "$out" ] || fail "gh-retry.sh after $* printed: $(cat "$work/out")"
+}
+retry 0 "api repos/o/r/pulls/1 --jq .x" ok
+retry 0 "api repos/o/r/pulls/1 --jq .x" 503 503 ok
+retry 1 "" 503 503 503
+retry 4 "" 404 ok
 
 repo=$work/repo
 git init -q "$repo"
