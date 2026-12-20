@@ -1474,6 +1474,19 @@ fn guided_setup_takes_enter_as_no_over_a_brain_entry_and_as_yes_otherwise() {
 
 const IMPORT_LATER: &str = "To bring in your ChatGPT, Claude and Gemini history, run ";
 
+/// `brain setup` with `path` as its PATH and `stdin` typed into it.
+fn setup_on_path(h: &Home, args: &[&str], stdin: &str, path: &Path) -> Output {
+    let mut child = command(h, args)
+        .env("PATH", path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
 /// `--auto` asks nothing, even with input still open, and says how to import later.
 #[test]
 fn auto_setup_never_asks_for_exports_and_says_how_to_import_later() {
@@ -1522,12 +1535,7 @@ fn guided_setup_ends_in_the_guided_import() {
 fn setup_with_no_codex_says_so_and_how_to_connect_it() {
     let h = Home::new();
     let empty = tempfile::tempdir().unwrap();
-    let out = setup_with(
-        &h,
-        &["--auto", "--me", "Ann Example"],
-        "",
-        &[("PATH", empty.path())],
-    );
+    let out = setup_on_path(&h, &["--auto", "--me", "Ann Example"], "", empty.path());
     assert!(
         out.status.success(),
         "{}",
@@ -1564,7 +1572,7 @@ fn guided_setup_connects_codex_on_a_yes_and_adds_it_once() {
         "--review-days",
         "30",
     ];
-    let out = setup_with(&h, &args, "on\n", &[("PATH", codex.path())]);
+    let out = setup_on_path(&h, &args, "on\n", codex.path());
     assert!(
         out.status.success(),
         "{}",
