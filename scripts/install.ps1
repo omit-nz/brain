@@ -122,10 +122,13 @@ function Test-Interactive { [Environment]::UserInteractive -and -not [Console]::
 
 function Connect-ChatGPT($Exe) { & $Exe connect chatgpt }
 
+# Windows PowerShell 5.1 makes a native program's error output a terminating error while
+# $ErrorActionPreference is Stop, so both calls run with it at Continue and are judged by exit code.
 function Request-ChatGPT($Exe, $Data) {
+    $ErrorActionPreference = 'Continue'
     if (-not (Test-Interactive)) { return }
     if (Test-Path -LiteralPath (Join-Path $Data 'chatgpt\settings.toml')) { return }
-    & $Exe connect chatgpt --help *> $null
+    & $Exe connect chatgpt --help 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { return }
     $answer = Read-Host 'Connect ChatGPT to brain now, so ChatGPT can search and save to your notes? It needs a ChatGPT Business, Enterprise or Edu plan. (yes/no)'
     if ("$answer".Trim() -notmatch '^(y|yes)$') { return }
