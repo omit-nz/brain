@@ -163,6 +163,13 @@ const LIFT_KEYS: Keys = Keys {
     file: &lift::FILE,
 };
 
+impl Keys {
+    /// What closing a window writes: its result, and that none waits for an answer any more.
+    fn closed<'a>(&self, result: &'a str) -> [(&'static str, &'a str); 2] {
+        [(self.result, result), (self.open, "")]
+    }
+}
+
 impl Kind {
     fn keys(&self) -> &'static Keys {
         match self {
@@ -214,8 +221,7 @@ fn keep(dirs: &Dirs, keys: &Keys, outcome: anyhow::Result<&str>, now: jiff::Time
         .map_or_else(share::failed, |o| o.to_string());
     // One commit: a stop between the two would be told next serve as a window left unanswered.
     let result = share::result(&held, now);
-    let kept = Store::open(&dirs.data)
-        .and_then(|s| s.set_metas(&[(keys.result, &result), (keys.open, "")]));
+    let kept = Store::open(&dirs.data).and_then(|s| s.set_metas(&keys.closed(&result)));
     // Kept before it is said, so whoever reads the line finds it.
     for e in [kept.err(), outcome.err()].into_iter().flatten() {
         eprintln!("{}", terminal(&format!("{}: {e:#}", keys.noun)));
@@ -416,8 +422,8 @@ fn lift_on_record(
     Ok((kind, window))
 }
 
-/// Acts on a window's answer: the one place a folder becomes shared or a no is lifted. A share's
-/// yes is kept in the commit that grants it, so it is `None`: nothing is left to keep.
+/// Acts on a window's answer: the one place a folder becomes shared or a no is lifted. A yes is
+/// kept in the commit that grants it, so it is `None`: nothing is left to keep.
 fn answered(
     dirs: &Dirs,
     asking: &Asking,
@@ -438,7 +444,7 @@ fn answered(
                 vault,
                 folder,
                 *offs,
-                &share::closed(&result),
+                &SHARE_KEYS.closed(&result),
             )? {
                 return Ok(Some("no"));
             }
@@ -451,19 +457,27 @@ fn answered(
             scope,
             note,
         } => {
+            let result = share::result("yes", now);
             let store = Store::open(&dirs.data)?;
-            Ok(Some(
-                match brain_index::people::lift(&store, people, *scope, note, now)? {
-                    Lifted::Granted => {
-                        eprintln!("{}", terminal("lift: lifted, as the window was answered"));
-                        "yes"
-                    }
-                    Lifted::Newer => {
-                        "no: something newer was held about them, so nothing was lifted"
-                    }
-                    Lifted::NoPerson => "no: brain no longer holds them",
-                },
-            ))
+            let lifted = brain_index::people::lift(
+                &store,
+                people,
+                *scope,
+                note,
+                now,
+                &LIFT_KEYS.closed(&result),
+            )?;
+            wait_at_gate("BRAIN_TEST_LIFT_GRANTED_GATE");
+            Ok(match lifted {
+                Lifted::Granted => {
+                    eprintln!("{}", terminal("lift: lifted, as the window was answered"));
+                    None
+                }
+                Lifted::Newer => {
+                    Some("no: something newer was held about them, so nothing was lifted")
+                }
+                Lifted::NoPerson => Some("no: brain no longer holds them"),
+            })
         }
     }
 }

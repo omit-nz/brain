@@ -31,18 +31,26 @@ pub fn display_name(store: &Store, person: &str) -> anyhow::Result<Option<String
 }
 
 /// Writes a `told` grant for each of `people`, with `note` as its evidence, when each still has
-/// no fact newer than the row it was read at, all in one transaction. A grant is dated strictly
-/// after what is held, so it is the later word and a no dated ahead of the clock does not win.
-/// Only the daemon calls this, on a yes.
+/// no fact newer than the row it was read at, all in one transaction with the meta keys `kept`,
+/// so a stop never leaves the grant without what came of it. A grant is dated strictly after what
+/// is held, so it is the later word and a no dated ahead of the clock does not win. Only the
+/// daemon calls this, on a yes.
 pub fn lift(
     store: &Store,
     people: &[(String, Option<i64>)],
     scope: Scope,
     note: &str,
     now: Timestamp,
+    kept: &[(&str, &str)],
 ) -> anyhow::Result<Lifted> {
     crate::sessions::fenced(&store.data, &store.conn, |tx| {
-        grant(tx, people, scope, note, now)
+        let lifted = grant(tx, people, scope, note, now)?;
+        if lifted == Lifted::Granted {
+            for (key, value) in kept {
+                store.set_meta(key, value)?;
+            }
+        }
+        Ok(lifted)
     })
 }
 

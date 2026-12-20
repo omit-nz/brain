@@ -225,11 +225,6 @@ pub fn result(outcome: &str, now: Timestamp) -> String {
     format!("{outcome} ({now})")
 }
 
-/// What closing a window writes: its result, and that none waits for an answer any more.
-pub fn closed(result: &str) -> [(&str, &str); 2] {
-    [(RESULT, result), (OPEN, "")]
-}
-
 /// Whether the request kept taken in `file` is left, which `take` says was lost if no window was
 /// put on record.
 pub fn taken_file(dirs: &Dirs, file: &File) -> bool {

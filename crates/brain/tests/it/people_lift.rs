@@ -170,6 +170,31 @@ fn a_yes_lifts_and_a_no_does_not() {
     assert_eq!(may_record(&h), 1);
 }
 
+/// The grant and what came of it are one commit: a stop after the grant is never told as a window
+/// left unanswered.
+#[test]
+fn a_stop_after_the_grant_is_told_as_lifted() {
+    let h = two();
+    declined(&h, "room-one");
+    let gate = h.home.path().join("granted-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let stub = window(&h, "exit 0");
+    let d = asking(
+        &h,
+        &stub,
+        &[("BRAIN_TEST_LIFT_GRANTED_GATE", gate.to_str().unwrap())],
+    );
+    leave_lift(&h, &asked(&h, SystemClock.now()));
+    until("the held grant", || waiting.exists(), || d.stderr());
+    drop(d);
+    assert_eq!(may_record(&h), 0);
+    let d = asking(&h, &stub, &[]);
+    d.wait_for_passes(1);
+    assert!(!d.stderr().contains("left unanswered"), "{}", d.stderr());
+    assert!(result(&h).starts_with("yes"), "{}", result(&h));
+}
+
 #[test]
 fn the_name_reaches_the_window_on_stdin_and_never_in_argv() {
     let (h, d) = declined_home(|h| {

@@ -59,6 +59,7 @@ fn a_lift_writes_a_told_grant_and_the_check_allows() {
         Scope::Record,
         NOTE,
         at("2026-11-03T12:00:00Z"),
+        &[],
     )
     .unwrap();
     assert_eq!(done, Lifted::Granted);
@@ -84,6 +85,7 @@ fn a_newer_fact_refuses_the_lift() {
         Scope::Record,
         NOTE,
         at("2026-11-03T12:00:00Z"),
+        &[],
     )
     .unwrap();
     assert_eq!(done, Lifted::Newer);
@@ -111,6 +113,7 @@ fn a_lift_for_one_scope_leaves_the_other() {
         Scope::Record,
         NOTE,
         at("2026-11-03T12:00:00Z"),
+        &[],
     )
     .unwrap();
     assert_eq!(verdict(&store, Scope::Record), Verdict::Allow);
@@ -147,6 +150,7 @@ fn a_lift_after_a_future_dated_decline_still_allows() {
         Scope::Record,
         NOTE,
         at("2026-11-03T12:00:00Z"),
+        &[],
     )
     .unwrap();
     assert_eq!(verdict(&store, Scope::Record), Verdict::Allow);
@@ -162,6 +166,7 @@ fn a_lift_with_no_such_person_writes_nothing() {
         Scope::Record,
         NOTE,
         at(NOON),
+        &[],
     )
     .unwrap();
     assert_eq!(done, Lifted::NoPerson);
