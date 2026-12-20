@@ -10,6 +10,8 @@ pub mod fs;
 pub mod ipc;
 pub mod process;
 pub mod screen;
+#[cfg(feature = "secret")]
+pub mod secret;
 pub mod service;
 
 /// A way ONNX Runtime reaches a computer's GPU.

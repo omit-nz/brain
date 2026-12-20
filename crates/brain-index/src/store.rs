@@ -114,6 +114,14 @@ pub const MIGRATIONS: &db::Migrations = &db::Migrations {
             "0004_narrow_indexes",
             include_str!("../migrations/store/0004_narrow_indexes.sql"),
         ),
+        (
+            "0005_floors_callers_stamps",
+            include_str!("../migrations/store/0005_floors_callers_stamps.sql"),
+        ),
+        (
+            "0006_callers_tool",
+            include_str!("../migrations/store/0006_callers_tool.sql"),
+        ),
     ],
 };
 

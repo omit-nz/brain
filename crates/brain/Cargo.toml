@@ -15,6 +15,17 @@ path = "src/lib.rs"
 name = "brain"
 path = "src/main.rs"
 
+[features]
+# Team sync: the commands, the daemon thread and the crates behind them. Off by default until the
+# review of its cryptography is recorded.
+team-sync = [
+    "dep:brain-seal",
+    "dep:brain-sync",
+    "dep:brain-wire",
+    "dep:socket2",
+    "dep:tungstenite",
+]
+
 [dependencies]
 anyhow.workspace = true
 brain-hours = { path = "../brain-hours" }
@@ -23,6 +34,9 @@ brain-note = { path = "../brain-note" }
 brain-platform = { path = "../brain-platform" }
 brain-reflex = { path = "../brain-reflex" }
 brain-report = { path = "../brain-report" }
+brain-seal = { path = "../brain-seal", optional = true }
+brain-sync = { path = "../brain-sync", optional = true }
+brain-wire = { path = "../brain-wire", optional = true }
 clap.workspace = true
 ed25519-dalek.workspace = true
 getrandom.workspace = true
@@ -31,6 +45,7 @@ jiff.workspace = true
 ll-core.workspace = true
 notify.workspace = true
 notify-debouncer-full.workspace = true
+regex.workspace = true
 reqwest.workspace = true
 rmcp.workspace = true
 rusqlite.workspace = true
@@ -40,13 +55,16 @@ serde.workspace = true
 self_update.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+socket2 = { version = "0.6", features = ["all"], optional = true }
 tokio.workspace = true
 toml.workspace = true
+tungstenite = { version = "0.30", optional = true }
 unicode-normalization = "0.1"
 uuid.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+brain-relay = { path = "../brain-relay", features = ["testing"] }
 brain-platform = { path = "../brain-platform", features = ["count-syncs"] }
 assert_cmd.workspace = true
 flate2.workspace = true

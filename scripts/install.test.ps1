@@ -1,11 +1,11 @@
-# Tests for install.ps1 on a Windows runner, against the real v0.10.0 release in a throwaway
+# Tests for install.ps1 on a Windows runner, against the real v0.11.1 release in a throwaway
 # BRAIN_HOME. The archive and SHA256SUMS are downloaded once; the checks then serve them, or a
 # damaged copy, from a folder in place of GitHub. It edits the user PATH of the machine it runs
 # on and puts it back, so run it on a CI runner.
 #
 # Usage: pwsh scripts/install.test.ps1   (or powershell scripts/install.test.ps1)
 $ErrorActionPreference = 'Stop'
-$version = '0.10.0'
+$version = '0.11.1'
 $name = "brain-$version-x86_64-pc-windows-msvc.tar.gz"
 $base = "https://github.com/omit-nz/brain/releases/download/v$version"
 $failed = 0
@@ -24,8 +24,22 @@ try {
 
     . "$PSScriptRoot\install.ps1"
 
+    # Asked of the real release, before the stand-in below takes its place.
+    $size = try { Get-Size "$base/$name" } catch { 0 }
+
+    # A server that takes the request and never answers. Asked in a job, so a size request with no
+    # limit of its own fails the check and does not hang the run.
+    $stall = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $stall.Start()
+    $job = Start-Job { param($script, $url) . $script; Get-Size $url } -ArgumentList "$PSScriptRoot\install.ps1", "http://127.0.0.1:$($stall.LocalEndpoint.Port)/x"
+    $gaveUp = [bool](Wait-Job $job -Timeout 45) -and $stall.Pending()
+    Remove-Job $job -Force
+    $stall.Stop()
+
     # Serves the folder named in $script:serve instead of GitHub.
-    function Fetch($Url, $Out) { Copy-Item (Join-Path $script:serve (Split-Path $Url -Leaf)) $Out }
+    function Served($Url) { Join-Path $script:serve (Split-Path $Url -Leaf) }
+    function Fetch($Url, $Out) { Write-Host "[fetch] $(Split-Path $Url -Leaf)"; Copy-Item (Served $Url) $Out }
+    function Get-Size($Url) { (Get-Item (Served $Url)).Length }
 
     function Check($Label, $Ok) {
         if ($Ok) { Write-Host "ok   $Label" } else { Write-Host "FAIL $Label"; $script:failed++ }
@@ -36,7 +50,8 @@ try {
     function Run($Serve, $Dir = (Join-Path $box ("home-" + [guid]::NewGuid()))) {
         $script:serve = $Serve
         $env:BRAIN_HOME = $Dir
-        try { Install-Brain $version | Out-Null; $null } catch { "$_" }
+        $script:said = ''
+        try { Install-Brain $version 6>&1 | ForEach-Object { $script:said += "$_`n" }; $null } catch { "$_" }
     }
 
     function Brains($Dir) { @(Get-ChildItem $Dir -Recurse -Filter brain.exe -ErrorAction SilentlyContinue) }
@@ -54,6 +69,10 @@ try {
     $home1 = $env:BRAIN_HOME
     $dest = Split-Path (Brains $home1)[0].FullName
     Check 'a good release installs' ($null -eq $err)
+    Check 'the real release says its size' ($size -eq (Get-Item "$box\$name").Length)
+    Check 'a size request that gets no answer gives up' $gaveUp
+    $stages = '(?s)Downloading brain .*\([0-9]+ MB\).*\[fetch\] brain-.*Checking the download.*Installing into .*is installed'
+    Check 'each stage is said before it starts, the download with its size' ($said -match $stages)
     Check 'the installed brain runs' ((& "$dest\brain.exe" --version) -match [regex]::Escape($version))
     Check 'the folder is on the user PATH' (((Get-UserPath) -split ';') -contains $dest)
 
@@ -77,6 +96,10 @@ try {
     Check 'an install the swap cannot replace fails and says to close brain' ($err -match 'close brain')
     Check 'a failed swap keeps the old install' (Test-Path "$dest\brain.exe")
     Check 'a failed swap leaves no staging folder' (@(Get-ChildItem (Split-Path $dest) -Filter '.brain-new-*').Count -eq 0)
+
+    function Get-Size($Url) { throw 'no size' }
+    $err = Run $box
+    Check 'a size that cannot be read is left out and the install goes on' (($null -eq $err) -and ($said -match 'Downloading brain [0-9.]+\. This'))
 
     $tamper = Damaged 'tampered' { param($d) [IO.File]::AppendAllText("$d\$name", 'x') }
     $err = Run $tamper
@@ -117,6 +140,9 @@ try {
         $err = try { Get-Version $bad; $null } catch { "$_" }
         Check "a version that is not a release is refused: '$($bad.Trim())'" ($err -match 'not a release version')
     }
+
+    Check 'a brain.exe Windows cannot start is not called unsigned' ((Get-VerifyFailure $name -1073741515) -match 'Visual C\+\+ runtime')
+    Check 'any other failure names its exit code' ((Get-VerifyFailure $name 1) -match 'exit code 1')
 
     # The form docs/install.md gives, from the file as GitHub serves it.
     $env:BRAIN_HOME = Join-Path $box 'home-docs'

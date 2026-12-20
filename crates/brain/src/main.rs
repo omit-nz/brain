@@ -1,6 +1,7 @@
 //! `brain`: exit 0 when it worked, 1 on an error, 2 on a usage mistake.
 
 mod asks;
+mod callers;
 mod calls;
 mod capture;
 mod cli;
@@ -10,6 +11,7 @@ mod config;
 mod connect;
 mod daemon;
 mod extension;
+mod floor_cmd;
 mod gaps;
 mod held_watch;
 mod hook;
@@ -29,12 +31,25 @@ mod plugin;
 mod post_write;
 mod push;
 mod room;
+mod room_guard;
 mod room_watch;
 mod runtime;
 mod sessions;
 mod setup;
 mod share;
 mod slips;
+#[cfg(feature = "team-sync")]
+#[allow(dead_code)] // until Task 11 calls it
+mod sync;
+#[cfg(feature = "team-sync")]
+#[allow(dead_code)] // until Task 11 calls it
+mod sync_actor;
+#[cfg(feature = "team-sync")]
+#[allow(dead_code)] // until Task 11 calls it
+mod sync_http;
+#[cfg(feature = "team-sync")]
+#[allow(dead_code)] // until Task 12 calls it
+mod sync_verify;
 mod tutorial;
 mod usage;
 
@@ -57,7 +72,7 @@ fn main() -> ExitCode {
         _ => {}
     }
     let result = Dirs::resolve().and_then(|dirs| {
-        runtime::prepare(&dirs)?;
+        runtime::prepare(&dirs);
         // An extension takes its own arguments, so it is looked for before they are parsed.
         let mut args = std::env::args_os().skip(1);
         if let Some(name) = args.next().and_then(|a| a.into_string().ok())

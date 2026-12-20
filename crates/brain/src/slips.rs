@@ -63,13 +63,13 @@ pub fn due(
     let from = since.max(now - WINDOW);
     // Every post in the window: (time, room, post), oldest first.
     let mut posts = Vec::new();
-    for r in room::list(vault)? {
-        for p in posts_in(vault, &r.name, from).into_iter().flatten() {
+    for name in room::room_names(vault)? {
+        for p in posts_in(vault, &name, from).into_iter().flatten() {
             let Some(at) = room::posted_at(&p.file) else {
                 continue;
             };
             if let Ok(m) = p.read {
-                posts.push((at, r.name.clone(), p.file, p.rel, m));
+                posts.push((at, name.clone(), p.file, p.rel, m));
             }
         }
     }
@@ -311,6 +311,7 @@ fn post(
     );
     let written = room::write(
         vault,
+        &config.guard,
         &to,
         "brain",
         now,
@@ -458,8 +459,8 @@ pub fn cases(
         }
         // Every post from the ask to the slip, in any room.
         let mut window = Vec::new();
-        for r in room::list(vault)? {
-            for p in posts_in(vault, &r.name, s.asked_at).into_iter().flatten() {
+        for name in room::room_names(vault)? {
+            for p in posts_in(vault, &name, s.asked_at).into_iter().flatten() {
                 let at = room::posted_at(&p.file);
                 if let Ok(m) = p.read
                     && at.is_some_and(|t| t <= s.at)
@@ -538,7 +539,17 @@ mod tests {
     }
 
     fn reads(vault: &Vault, data: &Path, room: &str, reader: &str, at: &str) {
-        room::write(vault, room, reader, ts(at), "up", None, &[]).unwrap();
+        room::write(
+            vault,
+            &Default::default(),
+            room,
+            reader,
+            ts(at),
+            "up",
+            None,
+            &[],
+        )
+        .unwrap();
         room::read_new(vault, data, room, reader, ts(at), room::keep_all, |p| {
             ((), p.posts.len())
         })
@@ -546,7 +557,19 @@ mod tests {
     }
 
     fn post(vault: &Vault, data: &Path, room: &str, author: &str, at: &str, text: &str) {
-        room::post(vault, data, room, author, "", ts(at), text, None, None).unwrap();
+        room::post(
+            vault,
+            data,
+            &Default::default(),
+            room,
+            author,
+            "",
+            ts(at),
+            text,
+            None,
+            None,
+        )
+        .unwrap();
     }
 
     /// Two asks for ana posted where ana does not read, half an hour after ana last read.
@@ -582,6 +605,43 @@ mod tests {
         d.iter()
             .map(|d| (d.kind, d.owes.as_str(), d.room.as_str()))
             .collect()
+    }
+
+    #[test]
+    fn a_due_look_lists_each_room_once() {
+        let (_d, data, vault) = home();
+        post(
+            &vault,
+            data.path(),
+            "kiln",
+            "bo",
+            "2026-12-06T05:13:42Z",
+            "The export is in.",
+        );
+        room::LISTINGS.with(|n| n.set(0));
+        let since = ts("2026-12-06T04:52:36Z");
+        due_of(&vault, data.path(), ts("2026-12-06T07:14:58Z"), since).unwrap();
+        assert_eq!(room::LISTINGS.with(|n| n.get()), 1);
+    }
+
+    /// Once for the ask's own room, then once for each of the two rooms in its window.
+    #[test]
+    fn folding_a_case_lists_no_room_just_to_learn_its_name() {
+        let (_d, data, vault) = two_asks();
+        let activity = Activity::open(data.path()).unwrap();
+        let ask = room::posts_since(&vault, "lane-bo", Timestamp::MIN).unwrap();
+        let id = ask[0].read.as_ref().unwrap().id.clone();
+        let report_of = Report {
+            room: "lane-bo",
+            post: &id,
+            owes: "ana",
+            what: None,
+        };
+        let now = ts("2026-12-06T07:14:58Z");
+        report(&vault, &activity, now, "cli", &report_of).unwrap();
+        room::LISTINGS.with(|n| n.set(0));
+        assert_eq!(cases(&activity, &vault, data.path(), "").unwrap().len(), 1);
+        assert_eq!(room::LISTINGS.with(|n| n.get()), 3);
     }
 
     #[test]
@@ -715,6 +775,7 @@ mod tests {
         .unwrap();
         room::write(
             &vault,
+            &Default::default(),
             "elsewhere",
             "ana [1a2b3c]",
             ts("2026-12-06T05:52:36Z"),
@@ -786,6 +847,7 @@ mod tests {
         .unwrap();
         room::write(
             &vault,
+            &Default::default(),
             "elsewhere",
             "brain",
             ts("2026-12-06T07:52:36Z"),

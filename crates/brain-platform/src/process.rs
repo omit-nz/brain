@@ -53,6 +53,30 @@ pub fn reader_gone<T>(_: T) -> bool {
     false
 }
 
+/// The process that started this one, to hand to `orphaned` later.
+#[cfg(unix)]
+pub fn parent() -> i32 {
+    rustix::process::getppid().map_or(0, |p| p.as_raw_nonzero().get())
+}
+
+/// Whether the process that started this one, as `parent` said at the start, has gone: Unix hands
+/// a process its parent's children when it dies, so the parent id changes.
+#[cfg(unix)]
+pub fn orphaned(started_under: i32) -> bool {
+    parent() != started_under
+}
+
+/// Windows leaves a child's parent id as it was, so a child never learns its parent is gone.
+#[cfg(not(unix))]
+pub fn parent() -> i32 {
+    0
+}
+
+#[cfg(not(unix))]
+pub fn orphaned(_: i32) -> bool {
+    false
+}
+
 /// A command for an AI tool found on PATH. Rust looks for `name.exe` alone on Windows, so a tool
 /// npm installs as `name.cmd` (Codex, Gemini CLI) is found here.
 pub fn tool(program: impl AsRef<OsStr>) -> Command {

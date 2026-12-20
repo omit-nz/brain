@@ -30,6 +30,18 @@ fn post_in(h: &Home, room: &str, author: &str, text: &str) {
     ]);
 }
 
+/// As `post_in`, made inside `session`, as a listener's own posts are.
+fn post_from(h: &Home, session: &str, room: &str, author: &str, text: &str) {
+    let out = h
+        .command()
+        .args(["--now", T, "room", "post", text, "--room", room])
+        .args(["--as", author])
+        .env("CLAUDE_CODE_SESSION_ID", session)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
 fn data(h: &Home) -> std::path::PathBuf {
     h.home.path().join("data")
 }
@@ -206,7 +218,7 @@ fn own_posts_are_not_pushed() {
     follow(&h, "s1", "squads", "lane");
     hold(&h, "squads", "lane", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
-    post_in(&h, "squads", "lane", "my own");
+    post_from(&h, "s1", "squads", "lane", "my own");
     // The listener prints a read's posts before it marks them, and reads one batch at a time:
     // once a later batch is printed, the batch that held the reader's own post is marked.
     for after in ["one", "two"] {
@@ -262,7 +274,7 @@ fn two_follows_under_two_names_each_keep_their_own_rules() {
     hold(&h, "front-desk", "office manager", "s1");
     hold(&h, "squads", "om", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
-    post_in(&h, "squads", "om", "own in squads");
+    post_from(&h, "s1", "squads", "om", "own in squads");
     post_in(&h, "front-desk", "om", "to the manager");
     let line = l.next(BOUND).expect("the front-desk post");
     assert!(line.contains("to the manager"), "{line}");
@@ -387,7 +399,9 @@ const TOOK: &str = "Another session following squads as lane no longer hears it.
 #[test]
 fn room_join_with_a_live_listener_pushes() {
     let h = home();
-    let l = Listener::start(&h, Some("s1"), &[]);
+    // Timed re-reads close together, so the post is heard however late the system reports it:
+    // what this holds is that a join reaches a listener already running.
+    let l = Listener::start(&h, Some("s1"), &[("BRAIN_TEST_REREAD_MS", "500")]);
     let (text, err) = server(&h, "s1").text("room_join", json!({"room": "squads"}));
     assert!(!err, "{text}");
     assert!(text.ends_with(JOINED), "{text}");
@@ -933,12 +947,22 @@ fn descriptors_of_a_listener_of(count: usize) -> usize {
         hold(&h, r, "lane", "s1");
         post_in(&h, r, "manager", "one");
     }
-    let l = Listener::start(&h, Some("s1"), &[]);
+    // No timed re-read: each one drops the watch and opens another, and on macOS the watch's own
+    // descriptors come and go with it.
+    let l = Listener::start(&h, Some("s1"), &[("BRAIN_TEST_REREAD_MS", "600000")]);
     // Each room's first read is done, and its descriptors closed, once its line is.
     for _ in 0..count {
         assert!(l.next(BOUND).is_some());
     }
-    open_descriptors(l.child.id())
+    // A late report of what was made before the listener started opens the watch again, and its
+    // descriptors go and come with it, so what the listener holds is the most seen over a while.
+    (0..20)
+        .map(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            open_descriptors(l.child.id())
+        })
+        .max()
+        .unwrap()
 }
 
 /// What a listener holds does not grow with its rooms: a watch of each room's folder would add
