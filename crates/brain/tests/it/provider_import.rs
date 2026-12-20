@@ -199,3 +199,22 @@ fn an_export_with_nothing_to_read_is_refused_and_writes_nothing() {
     assert!(!out.status.success());
     assert!(!h.vault.path().join("ai-history").exists());
 }
+
+/// Another brain command holds the writer lock and no daemon runs: the import says how to have
+/// the notes indexed, as the import of another brain does.
+#[test]
+fn an_import_beside_another_writer_says_to_run_brain_index() {
+    let h = Home::new();
+    h.init();
+    let src = tempfile::tempdir().unwrap();
+    let zip = chatgpt_zip(src.path());
+    let data = h.home.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    let _writer = brain_platform::fs::Lock::acquire(&data.join("writer.lock")).unwrap();
+    let out = h.run(&["import", "chatgpt", zip.to_str().unwrap()]);
+    assert!(out.contains("1 new"), "{out}");
+    assert!(
+        out.contains("with no daemon running, run `brain index`"),
+        "the writer here is no daemon: {out}"
+    );
+}
