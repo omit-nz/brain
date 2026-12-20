@@ -34,7 +34,7 @@ ChatGPT runs on OpenAI's servers, so it reaches brain through OpenAI's [Secure M
 
 ### On Windows
 
-From the next release, one command in PowerShell does the setup and keeps the tunnel running from your login on:
+From the next release, the Windows installer (`scripts/install.ps1`, run in a PowerShell window) asks once, after brain is installed, whether to connect ChatGPT now; a yes does the setup below and keeps the tunnel running from your login on, and anything else sets nothing up. It asks only in a window you are typing in, only when ChatGPT is not connected yet, and an install of an older brain asks nothing. The same setup is one command, for later or for a no:
 
 ```powershell
 brain connect chatgpt
@@ -51,7 +51,9 @@ It asks for the tunnel id and then the key, which does not show as you paste it.
 
 What survives a restart or a logout: the task, the key, the settings and the installed `tunnel-client`, so the tunnel starts again at your next login with nothing to run. A closed window no longer stops it. What does not: while the computer sleeps, or no one is logged in, ChatGPT cannot reach brain; and a tunnel left stopped after ten early ends starts again only at the next login, or when you run `brain connect chatgpt` again.
 
-Run `brain connect chatgpt` again to change the tunnel id or the key; pressing return keeps each saved one. `brain connect chatgpt --remove` stops the tunnel, deletes the task and the folder (the key, the settings, the log and a `tunnel-client` brain installed), and is safe to run twice. Run it before you delete brain itself, or the task stays and fails at each login. Remove the server in ChatGPT and delete the key on platform.openai.com yourself.
+Run `brain connect chatgpt` again to change the tunnel id or the key; pressing return keeps each saved one. `brain connect chatgpt --remove` stops the tunnel, deletes the task and the folder (the key, the settings, the log and a `tunnel-client` brain installed), and is safe to run twice. Remove the server in ChatGPT and delete the key on platform.openai.com yourself.
+
+Before you delete brain itself, run `brain uninstall`. It takes out everything brain set up to start at login, which in this release is the tunnel's scheduled task, and the tunnel's folder (the key, the settings, the log and a `tunnel-client` brain installed); it says each thing it removed, then that brain, its data folder and your notes are left as they are, so deleting brain afterwards leaves no task failing at each login. Run again, it finds nothing and says so. On macOS and Linux it finds nothing of the tunnel's, since brain sets none up there.
 
 `brain update`, the daemon's own update and `scripts/install.ps1` stop the task while they replace brain and start it again afterwards, also when the replace fails.
 

@@ -309,6 +309,9 @@ enum Command {
     /// Bring the Claude Code plugin up to this release; `update` runs the new brain with it.
     #[command(hide = true)]
     PluginRefresh,
+    /// Take out what brain set up to start at login (the ChatGPT tunnel's task, its settings and
+    /// files), before you delete brain.
+    Uninstall,
     /// What the scheduled task `brain connect chatgpt` registers runs at each logon: it starts
     /// OpenAI's tunnel-client with the settings in `folder` and starts it again when it ends.
     #[command(hide = true)]
@@ -1050,6 +1053,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         }
         Command::PluginRefresh => plugin::refresh(dirs),
         Command::ChatgptTunnel { folder } => chatgpt::run_task(&folder),
+        Command::Uninstall => chatgpt::uninstall(dirs),
         Command::Import {
             from: ImportFrom::LearningLoop(args),
         } => import_learning_loop(dirs, clock.today(), args),

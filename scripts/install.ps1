@@ -107,10 +107,30 @@ function Install-Brain([string]$Version) {
         & "$dest\brain.exe" --version
         if ($LASTEXITCODE -ne 0) { throw "the installed brain does not run" }
         Write-Host "brain $Version is installed. Open a new PowerShell window to use it."
+        Request-ChatGPT "$dest\brain.exe" (Split-Path (Split-Path $dest))
     } finally {
         Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
         if ($stage) { Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue }
     }
+}
+
+# Connecting ChatGPT is offered here, as one yes or no, so nobody has to know the command. It is
+# asked only at a person's console, only when the brain just installed can do it, and only while
+# ChatGPT is not connected yet; anything but yes sets nothing up, and a failed connect leaves the
+# install as it is.
+function Test-Interactive { [Environment]::UserInteractive -and -not [Console]::IsInputRedirected }
+
+function Connect-ChatGPT($Exe) { & $Exe connect chatgpt }
+
+function Request-ChatGPT($Exe, $Data) {
+    if (-not (Test-Interactive)) { return }
+    if (Test-Path -LiteralPath (Join-Path $Data 'chatgpt\settings.toml')) { return }
+    & $Exe connect chatgpt --help *> $null
+    if ($LASTEXITCODE -ne 0) { return }
+    $answer = Read-Host 'Connect ChatGPT to brain now, so ChatGPT can search and save to your notes? It needs a ChatGPT Business, Enterprise or Edu plan. (yes/no)'
+    if ("$answer".Trim() -notmatch '^(y|yes)$') { return }
+    Connect-ChatGPT $Exe
+    if ($LASTEXITCODE -ne 0) { Write-Host 'ChatGPT is not connected; brain is installed all the same.' }
 }
 
 # The scheduled task `brain connect chatgpt` registers runs brain.exe from the install, and Windows

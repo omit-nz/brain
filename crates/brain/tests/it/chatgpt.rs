@@ -783,48 +783,62 @@ fn on_windows_the_task_runs_the_tunnel_through_an_update_and_an_install_and_is_r
     )
     .unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install.ps1");
-    let wrapper = tools.path().join("install-here.ps1");
-    std::fs::write(
-        &wrapper,
-        format!(
-            "$ErrorActionPreference = 'Stop'\r\n\
-             $key = Get-Item 'HKCU:\\Environment'\r\n\
-             $was = $key.GetValue('Path', $null, 'DoNotExpandEnvironmentNames')\r\n\
-             try {{\r\n\
-               . '{script}'\r\n\
-               function Fetch($Url, $Out) {{ Copy-Item (Join-Path '{serve}' (Split-Path $Url -Leaf)) $Out }}\r\n\
-               function Get-Size($Url) {{ 0 }}\r\n\
-               Install-Brain '99.0.1'\r\n\
-             }} finally {{\r\n\
-               if ($null -eq $was) {{ Remove-ItemProperty -Path 'HKCU:\\Environment' -Name Path -ErrorAction SilentlyContinue }}\r\n\
-               else {{ Set-ItemProperty -Path 'HKCU:\\Environment' -Name Path -Type ExpandString -Value $was }}\r\n\
-             }}\r\n",
-            script = script.display(),
-            serve = serve.path().display()
-        ),
-    )
-    .unwrap();
+    let asked = tools.path().join("asked");
+    let connected = tools.path().join("connected");
+    // Runs install.ps1 from `serve`, with `stubs` defined over its own functions.
+    let install = |stubs: &str| {
+        let wrapper = tools.path().join("install-here.ps1");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "$ErrorActionPreference = 'Stop'\r\n\
+                 $key = Get-Item 'HKCU:\\Environment'\r\n\
+                 $was = $key.GetValue('Path', $null, 'DoNotExpandEnvironmentNames')\r\n\
+                 try {{\r\n\
+                   . '{script}'\r\n\
+                   function Fetch($Url, $Out) {{ Copy-Item (Join-Path '{serve}' (Split-Path $Url -Leaf)) $Out }}\r\n\
+                   function Get-Size($Url) {{ 0 }}\r\n\
+                   function Read-Host($Prompt) {{ Add-Content -LiteralPath '{asked}' $Prompt; 'yes' }}\r\n\
+                   function Connect-ChatGPT($Exe) {{ Set-Content -LiteralPath '{connected}' $Exe; $global:LASTEXITCODE = 0 }}\r\n\
+                   {stubs}\r\n\
+                   Install-Brain '99.0.1'\r\n\
+                 }} finally {{\r\n\
+                   if ($null -eq $was) {{ Remove-ItemProperty -Path 'HKCU:\\Environment' -Name Path -ErrorAction SilentlyContinue }}\r\n\
+                   else {{ Set-ItemProperty -Path 'HKCU:\\Environment' -Name Path -Type ExpandString -Value $was }}\r\n\
+                 }}\r\n",
+                script = script.display(),
+                serve = serve.path().display(),
+                asked = asked.display(),
+                connected = connected.display(),
+            ),
+        )
+        .unwrap();
+        let out = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&wrapper)
+            .env("BRAIN_HOME", h.home.path())
+            .env("BRAIN_TEST_RELEASE_KEY", &hex)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
     std::fs::write(current.join("old-marker"), "old").unwrap();
     let before = started();
-    let out = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-        ])
-        .arg(&wrapper)
-        .env("BRAIN_HOME", h.home.path())
-        .env("BRAIN_TEST_RELEASE_KEY", &hex)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    // At a console, with ChatGPT already connected: nothing is asked.
+    install("function Test-Interactive { $true }");
+    assert!(!asked.exists(), "asked about ChatGPT when it was connected");
     assert!(
         !current.join("old-marker").exists(),
         "install.ps1 did not replace the install"
@@ -834,17 +848,35 @@ fn on_windows_the_task_runs_the_tunnel_through_an_update_and_an_install_and_is_r
         "the task did not run again after install.ps1"
     );
 
-    // Removed, and removed again.
-    for _ in 0..2 {
-        let out = brain(&installed)
-            .args(["connect", "chatgpt", "--remove"])
-            .output()
-            .unwrap();
+    // `brain uninstall` takes the running task and every file out; `--remove` after it, and
+    // `uninstall` again, find nothing.
+    for (n, args) in [
+        &["uninstall"][..],
+        &["connect", "chatgpt", "--remove"],
+        &["uninstall"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = brain(&installed).args(args).output().unwrap();
         assert!(
             out.status.success(),
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
+        let said = String::from_utf8_lossy(&out.stdout);
+        if n == 0 {
+            assert!(
+                said.contains(&format!("removed the scheduled task \"{task}\"")),
+                "{said}"
+            );
+            assert!(
+                said.contains(&format!("removed {}", folder.display())),
+                "{said}"
+            );
+        } else {
+            assert!(!said.contains("removed the scheduled task"), "{said}");
+        }
     }
     assert!(!folder.exists());
     let gone = std::process::Command::new(task::system_scheduler())
@@ -859,5 +891,106 @@ fn on_windows_the_task_runs_the_tunnel_through_an_update_and_an_install_and_is_r
         started(),
         after,
         "the stand-in started again after the removal"
+    );
+
+    // With ChatGPT not connected, install.ps1 asks once at a console and a yes connects it with
+    // the brain it installed; with no console it asks nothing.
+    install("");
+    assert!(!asked.exists(), "asked about ChatGPT with no console");
+    assert!(!connected.exists());
+    install("function Test-Interactive { $true }");
+    let question = std::fs::read_to_string(&asked).unwrap();
+    assert_eq!(question.lines().count(), 1, "{question}");
+    assert!(
+        question.contains("Connect ChatGPT to brain now"),
+        "{question}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&connected).unwrap().trim(),
+        installed.display().to_string()
+    );
+}
+
+/// `brain uninstall` after a setup: the login task, the key, the settings and every file of the
+/// tunnel's are gone, it says what it removed, and a second run finds nothing and says so.
+#[test]
+fn uninstall_takes_out_the_login_task_and_every_file_of_the_tunnel() {
+    let h = super::Home::new();
+    let tools = tempfile::tempdir().unwrap();
+    let scheduler = scheduler_stub(tools.path());
+    let folder = h.home.path().join("data").join(FOLDER);
+    let client = tools.path().join("tunnel-client");
+    let find = move |_: &Path, _: &mut dyn Write| Ok(client.clone());
+    let task = task_name(&folder, true);
+    let setup = Setup {
+        folder: folder.clone(),
+        brain: PathBuf::from("/opt/brain/brain"),
+        brain_home: Some(h.home.path().to_path_buf()),
+        task: task.clone(),
+        user: "S-1-5-21-1-2-3-1001".into(),
+        scheduler: &scheduler,
+        client: &find,
+        wait: Duration::from_millis(300),
+    };
+    // The stand-in scheduler starts nothing, so the setup ends saying the tunnel did not start.
+    let _ = set_up(
+        &setup,
+        &mut Answers::new(&["Business", ID, &a_key()]),
+        &mut Vec::new(),
+    );
+    write_atomic(&folder, Path::new(LOG), b"a log", Privacy::Private).unwrap();
+    assert!(folder.join(KEY).exists());
+    assert!(scheduler.exists(&task).unwrap());
+
+    let uninstall = || {
+        let out = h
+            .brain()
+            .arg("uninstall")
+            .env("BRAIN_SCHTASKS", &scheduler.program)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let said = uninstall();
+    assert!(
+        said.contains(&format!("removed the scheduled task \"{task}\"")),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!("removed {}", folder.display())),
+        "{said}"
+    );
+    assert!(said.contains("left as they are"), "{said}");
+    assert!(!said.contains(&a_key()));
+    // Nothing left: no task, no folder, nothing of the tunnel's in the data folder.
+    assert!(!scheduler.exists(&task).unwrap());
+    assert!(!folder.exists());
+    assert!(calls(tools.path()).contains(&format!("/Delete /TN {task} /F")));
+    let said = uninstall();
+    assert!(
+        said.starts_with("Nothing brain set up to start at login was here"),
+        "{said}"
+    );
+}
+
+/// A computer with no Task Scheduler and nothing set up: uninstall removes nothing and says so.
+#[test]
+fn uninstall_with_nothing_set_up_removes_nothing() {
+    let h = super::Home::new();
+    let out = h.brain().arg("uninstall").output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        said.starts_with("Nothing brain set up to start at login was here"),
+        "{said}"
     );
 }

@@ -439,27 +439,62 @@ fn running_within(folder: &Path, wait: Duration) -> bool {
     false
 }
 
-/// Ends the task, deletes it and everything `connect` wrote. Run twice, the second finds nothing
-/// and says so.
-pub fn remove(folder: &Path, task: &str, scheduler: &Scheduler) -> anyhow::Result<String> {
+/// Ends the task, deletes it and everything `connect` wrote, and says each thing it took away; a
+/// second run finds nothing and says nothing. A computer with no Task Scheduler (no `schtasks`)
+/// has no task to take. Fails if the task or the folder is still there afterwards.
+pub fn uninstall_from(
+    folder: &Path,
+    task: &str,
+    scheduler: &Scheduler,
+) -> anyhow::Result<Vec<String>> {
     let task = read_settings(folder)
         .ok()
         .flatten()
         .map_or_else(|| task.to_string(), |s| s.task);
-    let had = scheduler.exists(&task)? || folder.exists();
-    scheduler
-        .delete(&task)
-        .context("deleting the scheduled task")?;
+    let registered = |what: &str| match scheduler.exists(&task) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        r => r.with_context(|| format!("asking Task Scheduler {what}")),
+    };
+    let had_task = registered("for the task")?;
+    let had_folder = folder.exists();
+    if had_task {
+        scheduler
+            .delete(&task)
+            .context("deleting the scheduled task")?;
+    }
     process::end_group(&group_name(folder), Duration::from_secs(15))?;
     remove_any(folder).with_context(|| format!("removing {}", folder.display()))?;
-    Ok(if had {
+    anyhow::ensure!(
+        !registered("whether the task is gone")?,
+        "the scheduled task \"{task}\" is still registered"
+    );
+    anyhow::ensure!(!folder.exists(), "{} is still there", folder.display());
+    let mut removed = Vec::new();
+    if had_task {
+        removed.push(format!(
+            "removed the scheduled task \"{task}\", which started the ChatGPT tunnel at each login"
+        ));
+    }
+    if had_folder {
+        removed.push(format!(
+            "removed {}: the tunnel's key, settings and log, and the tunnel-client brain installed",
+            folder.display()
+        ));
+    }
+    Ok(removed)
+}
+
+/// `--remove`: `uninstall_from`, said as one sentence.
+pub fn remove(folder: &Path, task: &str, scheduler: &Scheduler) -> anyhow::Result<String> {
+    let removed = uninstall_from(folder, task, scheduler)?;
+    Ok(if removed.is_empty() {
+        "The ChatGPT tunnel was not set up here, so there was nothing to remove.".to_string()
+    } else {
         format!(
             "The ChatGPT tunnel is stopped, its scheduled task deleted, and the key and settings in {} removed. \
              Remove the custom MCP server in ChatGPT and delete the API key on platform.openai.com too.",
             folder.display()
         )
-    } else {
-        "The ChatGPT tunnel was not set up here, so there was nothing to remove.".to_string()
     })
 }
 
@@ -825,6 +860,31 @@ pub fn disconnect(dirs: &Dirs) -> anyhow::Result<()> {
     println!(
         "{}",
         remove(&folder, &task_name(&folder, own_home), &scheduler())?
+    );
+    Ok(())
+}
+
+/// `brain uninstall`: takes out what brain set up outside its own install, which in this release
+/// is the ChatGPT tunnel's login task, its settings and its files, and says what it removed and
+/// what it left.
+pub fn uninstall(dirs: &Dirs) -> anyhow::Result<()> {
+    let folder = folder(dirs);
+    let own_home = std::env::var_os("BRAIN_HOME").is_some();
+    let removed = uninstall_from(&folder, &task_name(&folder, own_home), &scheduler())?;
+    if removed.is_empty() {
+        println!("Nothing brain set up to start at login was here, so nothing was removed.");
+    } else {
+        for line in &removed {
+            println!("{}", crate::out::terminal(line));
+        }
+        println!(
+            "Remove the custom MCP server in ChatGPT and delete the API key on platform.openai.com \
+             yourself; brain cannot reach either."
+        );
+    }
+    println!(
+        "brain itself, its data folder and your notes are left as they are, so nothing starts brain at \
+         login any more and deleting brain leaves nothing behind."
     );
     Ok(())
 }
