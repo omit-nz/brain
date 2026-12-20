@@ -298,6 +298,26 @@ fn a_busy_trace_store_never_holds_a_reply() {
     );
 }
 
+/// A store held past the five seconds a record waits on it is tried again, so the call is still
+/// recorded once it is free.
+#[test]
+fn a_store_busy_past_its_wait_still_records_the_call() {
+    let h = one_note();
+    let mut m = Mcp::start(&h);
+    m.text("room_list", json!({}));
+    let held = db(&h);
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let asked = Instant::now();
+    m.text("due", json!({}));
+    std::thread::sleep(Duration::from_secs(6).saturating_sub(asked.elapsed()));
+    held.execute_batch("COMMIT").unwrap();
+    // The exit waits for the record still being tried.
+    drop(m);
+    let listed = calls(&h);
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert_eq!(listed[0]["tool"], "due", "{listed:?}");
+}
+
 /// A reply does not wait for a slow record, so each record must still follow the one before it.
 #[test]
 fn records_written_late_keep_the_order_of_their_calls() {

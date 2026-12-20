@@ -9,12 +9,12 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brain_index::Index;
 use brain_platform::dirs::Dirs;
 use brain_reflex::TRACES;
-use brain_reflex::trace::{Call, Error, Kind, Reply, Store};
+use brain_reflex::trace::{Call, Error, Kind, Reply, Run, Store};
 use jiff::Timestamp;
 use serde::Serializer;
 use serde_json::{Value, json};
@@ -31,6 +31,14 @@ const WAIT: Duration = Duration::from_secs(1);
 /// How long the server's exit waits for the queue, all of it: one record's own wait for a held
 /// store, and a second more.
 const LAST_WAIT: Duration = Duration::from_secs(6);
+
+/// How long a record tries the trace store again after it first would not open: a store busy
+/// past its own wait, or an I/O error that passes. Under the exit's wait, so a store that stays
+/// shut is still said before the server goes.
+const AGAIN: Duration = Duration::from_secs(4);
+
+/// The pause between tries of a store that would not open.
+const PAUSE: Duration = Duration::from_millis(100);
 
 /// The most characters an argument is kept with; longer is no question or name.
 const LONGEST: usize = 2_000;
@@ -119,16 +127,20 @@ impl Records {
             let mut call = Call::new(Kind::Tool, tool, &request);
             // Written with the request, so no row is ever without the notes a purge finds it by.
             call.sources = &sources;
-            let mut run = brain_reflex::record(&data, RUN);
+            let store = match open(&data) {
+                Ok(store) => store,
+                Err(e) => {
+                    eprintln!("brain: this {tool} call was not traced: {e}");
+                    return;
+                }
+            };
+            let mut run = Run::record(&store, RUN);
             // A recording run answers with what it was given, so there is nothing to read back.
             let _ = run.call(call, || Ok(Reply::new(response)));
-            // A store that would not open gives a run that records nothing and finishes well.
-            let recording = run.id().is_some();
             match run.finish() {
-                Ok(()) if recording => {
+                Ok(()) => {
                     unwritten.fetch_sub(1, Ordering::SeqCst);
                 }
-                Ok(()) => {}
                 Err(e) => eprintln!("brain: this {tool} call was not traced: {e}"),
             }
         });
@@ -144,6 +156,24 @@ impl Records {
             // A client that has quit may have closed stderr, which is no reason to panic.
             let _ = writeln!(std::io::stderr(), "brain: call records not written: {left}");
         }
+    }
+}
+
+/// The trace store in `data`, tried again for a bounded time when it will not open. A link or a
+/// newer release's file is not tried again: waiting does not change either.
+fn open(data: &Path) -> Result<Store, Error> {
+    let path = data.join(TRACES);
+    let mut failed = None;
+    loop {
+        let e = match Store::open(&path) {
+            Ok(store) => return Ok(store),
+            Err(e) => e,
+        };
+        let since = *failed.get_or_insert_with(Instant::now);
+        if matches!(e, Error::Link(_) | Error::Newer(_)) || since.elapsed() >= AGAIN {
+            return Err(e);
+        }
+        thread::sleep(PAUSE);
     }
 }
 
