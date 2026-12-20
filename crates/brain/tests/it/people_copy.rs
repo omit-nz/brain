@@ -75,6 +75,16 @@ fn daemon(h: &Home) -> Daemon {
     Daemon::start_with(h, &[("BRAIN_TEST_DECLINE_LOOK_MS", "50")])
 }
 
+/// Waits for the day's first copy, which the daemon makes whatever was said, so a no told after
+/// it is in a copy only if the daemon copied again for it.
+fn first_copy(h: &Home, d: &Daemon) {
+    until(
+        "the day's first copy",
+        || !copies(h).is_empty(),
+        || d.stderr(),
+    );
+}
+
 fn wait_for(h: &Home, d: &Daemon, nos: i64) {
     until(
         &format!("{nos} nos in the newest copy"),
@@ -87,7 +97,7 @@ fn wait_for(h: &Home, d: &Daemon, nos: i64) {
 fn a_decline_is_copied_by_the_daemon_and_a_restore_keeps_it() {
     let h = two();
     let d = daemon(&h);
-    d.wait_for_passes(1);
+    first_copy(&h, &d);
     decline(&h, "Ana Example", "room-one");
     wait_for(&h, &d, 1);
     // The store is lost, and what the copy brings back still says no.
