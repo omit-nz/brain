@@ -12,7 +12,8 @@ use brain_note::{Note, Place, Vault};
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 use rusqlite::{Connection, params};
 
-use crate::Fixture;
+use crate::{Fixture, Midnight};
+use brain_platform::clock::{Clock, FixedClock, SystemClock};
 
 const ONE: &str = "0193b000-0000-7000-8000-000000000001";
 const TWO: &str = "0193b000-0000-7000-8000-000000000002";
@@ -71,7 +72,17 @@ pub(crate) fn old_brain(f: &Fixture, notes: &[(&str, &str)]) {
 }
 
 fn upgrade(f: &Fixture) -> Option<brain_index::upgrade::Upgraded> {
-    ready(f.data.path(), &f.vault(), crate::now()).unwrap()
+    upgrade_on(f, &SystemClock).0
+}
+
+/// An upgrade, and the day it wrote, the clock read once as `Fixture::pass_on` reads it.
+fn upgrade_on(
+    f: &Fixture,
+    clock: &dyn Clock,
+) -> (Option<brain_index::upgrade::Upgraded>, jiff::civil::Date) {
+    let at = clock.now();
+    let up = ready(f.data.path(), &f.vault(), at).unwrap();
+    (up, at.to_zoned(jiff::tz::TimeZone::system()).date())
 }
 
 fn one<T: rusqlite::types::FromSql>(c: &Connection, sql: &str, p: impl rusqlite::Params) -> T {
@@ -222,7 +233,8 @@ fn confirmations_owners_and_reviews_come_from_the_lines() {
             "---\nowner: riley\nconfirmed: 2026-11-01\nreview: 2027-02-01\nstatus: open\n---\n# Pricing\nwe fire by the week\n",
         )],
     );
-    upgrade(&f).unwrap();
+    let (up, today) = upgrade_on(&f, &SystemClock);
+    up.unwrap();
     let row: [Option<String>; 9] = f
         .store()
         .query_row(
@@ -244,10 +256,7 @@ fn confirmations_owners_and_reviews_come_from_the_lines() {
             },
         )
         .unwrap();
-    let today = crate::now()
-        .to_zoned(jiff::tz::TimeZone::system())
-        .date()
-        .to_string();
+    let today = today.to_string();
     let s = |v: &str| Some(v.to_string());
     assert_eq!(
         row,
@@ -910,10 +919,19 @@ fn a_store_that_may_not_be_opened_opens_for_a_copy() {
 
 // After a restore, a confirmation the copy never saw.
 
-fn days_ago(n: i64) -> jiff::civil::Date {
-    crate::today()
-        .checked_sub(jiff::Span::new().days(n))
-        .unwrap()
+/// The one instant a restore test counts its days from and reads its vault at, so midnight in the
+/// middle of one shifts nothing.
+struct At(jiff::Timestamp);
+
+impl At {
+    fn read(clock: &dyn Clock) -> At {
+        At(clock.now())
+    }
+
+    fn days_ago(&self, n: i64) -> jiff::civil::Date {
+        let day = self.0.to_zoned(jiff::tz::TimeZone::system()).date();
+        day.checked_sub(jiff::Span::new().days(n)).unwrap()
+    }
 }
 
 fn confirmed(day: jiff::civil::Date, body: &str) -> String {
@@ -929,24 +947,24 @@ fn pass_at(f: &Fixture, now: jiff::Timestamp) {
 
 /// A store with `before` in it is copied five days ago; `after` is then written and read; the
 /// store is lost and restored today, and the vault read again.
-fn restored_over(before: &[(&str, String)], after: &[&[(&str, String)]]) -> Fixture {
+fn restored_over(at: &At, before: &[(&str, String)], after: &[&[(&str, String)]]) -> Fixture {
     let f = Fixture::new();
     for (rel, text) in before {
         f.put(rel, text);
     }
-    upgrade(&f);
-    pass_at(&f, crate::now());
-    brain_index::store::copy_today(f.data.path(), days_ago(5)).unwrap();
+    upgrade_on(&f, &FixedClock(at.0));
+    pass_at(&f, at.0);
+    brain_index::store::copy_today(f.data.path(), at.days_ago(5)).unwrap();
     for notes in after {
         for (rel, text) in *notes {
             f.put(rel, text);
         }
-        pass_at(&f, crate::now());
+        pass_at(&f, at.0);
     }
     lose_logs(&f);
     fs::remove_file(data_file(&f, files::BRAIN)).unwrap();
-    upgrade(&f);
-    pass_at(&f, crate::now());
+    upgrade_on(&f, &FixedClock(at.0));
+    pass_at(&f, at.0);
     f
 }
 
@@ -970,25 +988,35 @@ fn words_of(f: &Fixture, rel: &str) -> Option<String> {
 }
 
 #[test]
+fn a_restore_test_counts_its_days_from_the_instant_it_reads_at() {
+    let at = At::read(&Midnight::default());
+    let held = [("a.md", "---\nstatus: open\n---\nplain\n".to_string())];
+    let f = restored_over(&at, &held, &[]);
+    let dated: String = one(&f.store(), "SELECT status_at FROM notes", []);
+    assert_eq!(dated, at.days_ago(0).to_string());
+}
+
+#[test]
 fn a_confirmation_newer_than_the_copy_takes_no_words() {
+    let at = At::read(&SystemClock);
     let held = [
-        ("old.md", confirmed(days_ago(30), "old words")),
+        ("old.md", confirmed(at.days_ago(30), "old words")),
         ("plain.md", "plain words\n".to_string()),
     ];
     let given = [
-        ("old.md", confirmed(days_ago(1), "old words")),
-        ("plain.md", confirmed(days_ago(2), "plain words")),
+        ("old.md", confirmed(at.days_ago(1), "old words")),
+        ("plain.md", confirmed(at.days_ago(2), "plain words")),
         // The copy's day and the restore's day are both in doubt.
-        ("new.md", confirmed(days_ago(5), "new words")),
-        ("today.md", confirmed(days_ago(0), "today words")),
+        ("new.md", confirmed(at.days_ago(5), "new words")),
+        ("today.md", confirmed(at.days_ago(0), "today words")),
     ];
     let edited = [
-        ("old.md", confirmed(days_ago(1), "old words, edited")),
-        ("plain.md", confirmed(days_ago(2), "plain words, edited")),
-        ("new.md", confirmed(days_ago(5), "new words, edited")),
-        ("today.md", confirmed(days_ago(0), "today words, edited")),
+        ("old.md", confirmed(at.days_ago(1), "old words, edited")),
+        ("plain.md", confirmed(at.days_ago(2), "plain words, edited")),
+        ("new.md", confirmed(at.days_ago(5), "new words, edited")),
+        ("today.md", confirmed(at.days_ago(0), "today words, edited")),
     ];
-    let f = restored_over(&held, &[&given, &edited]);
+    let f = restored_over(&at, &held, &[&given, &edited]);
     for rel in ["old.md", "plain.md", "new.md", "today.md"] {
         assert_eq!(words_of(&f, rel), None, "{rel}");
     }
@@ -996,29 +1024,32 @@ fn a_confirmation_newer_than_the_copy_takes_no_words() {
 
 #[test]
 fn a_confirmation_in_the_copy_keeps_its_words() {
-    let held = [("a.md", confirmed(days_ago(30), "the words confirmed"))];
-    let edited = [("a.md", confirmed(days_ago(30), "words written since"))];
-    let f = restored_over(&held, &[&edited]);
+    let at = At::read(&SystemClock);
+    let held = [("a.md", confirmed(at.days_ago(30), "the words confirmed"))];
+    let edited = [("a.md", confirmed(at.days_ago(30), "words written since"))];
+    let f = restored_over(&at, &held, &[&edited]);
     assert_eq!(words_of(&f, "a.md").as_deref(), Some("the words confirmed"));
 }
 
 #[test]
 fn a_confirmation_from_before_the_copy_takes_its_words() {
-    let after = [("a.md", confirmed(days_ago(6), "the words"))];
-    let f = restored_over(&[], &[&after]);
+    let at = At::read(&SystemClock);
+    let after = [("a.md", confirmed(at.days_ago(6), "the words"))];
+    let f = restored_over(&at, &[], &[&after]);
     assert_eq!(words_of(&f, "a.md").as_deref(), Some("the words"));
 }
 
 #[test]
 fn a_confirmation_after_the_restore_takes_its_words() {
+    let at = At::read(&SystemClock);
     let held = [("a.md", "plain\n".to_string())];
-    let f = restored_over(&held, &[]);
-    let tomorrow = crate::now() + jiff::SignedDuration::from_hours(24);
-    f.put("a.md", &confirmed(days_ago(-1), "confirmed again"));
+    let f = restored_over(&at, &held, &[]);
+    let tomorrow = at.0 + jiff::SignedDuration::from_hours(24);
+    f.put("a.md", &confirmed(at.days_ago(-1), "confirmed again"));
     pass_at(&f, tomorrow);
     assert_eq!(words_of(&f, "a.md").as_deref(), Some("confirmed again"));
     // A line from the doubtful days, put back over a later confirmation, changes nothing.
-    f.put("a.md", &confirmed(days_ago(2), "other words"));
+    f.put("a.md", &confirmed(at.days_ago(2), "other words"));
     pass_at(&f, tomorrow);
     assert_eq!(words_of(&f, "a.md").as_deref(), Some("confirmed again"));
 }
@@ -1055,6 +1086,15 @@ fn legacy_folded(f: &Fixture) -> Option<String> {
         )
         .optional()
         .unwrap()
+}
+
+#[test]
+fn the_day_an_upgrade_wrote_holds_across_midnight() {
+    let f = Fixture::new();
+    f.put("a.md", "---\nstatus: open\n---\nalpha\n");
+    let (_, day) = upgrade_on(&f, &Midnight::default());
+    let dated: String = one(&f.store(), "SELECT status_at FROM notes", []);
+    assert_eq!(dated, day.to_string());
 }
 
 #[test]

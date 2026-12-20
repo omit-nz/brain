@@ -14,12 +14,13 @@ use brain_index::store::{self, Door, MIGRATIONS, Store, Updating};
 use brain_index::{Index, activity, files, sessions, upgrade};
 use brain_note::Vault;
 use brain_note::floor::Tier;
+use brain_platform::clock::{Clock, SystemClock};
 use brain_platform::fs::FileId;
 use rusqlite::Connection;
 use rusqlite::types::Value;
 
-use crate::Fixture;
 use crate::fold::{BRAIN_HOURS, break_table, column, paused};
+use crate::{Fixture, Midnight};
 
 const ONE: &str = "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
                    CREATE TABLE t(x TEXT NOT NULL);
@@ -553,13 +554,6 @@ fn later(path: &Path, secs: u64) {
     file.set_modified(at).unwrap();
 }
 
-fn today() -> String {
-    crate::now()
-        .to_zoned(jiff::tz::TimeZone::system())
-        .date()
-        .to_string()
-}
-
 #[test]
 fn a_missing_vault_changes_no_record() {
     let f = Fixture::new();
@@ -1008,7 +1002,7 @@ fn an_unchanged_note_is_not_read() {
 fn a_new_note_gets_a_record() {
     let f = Fixture::new();
     f.put("2026-11-02 call.md", "---\ndate: 2026-11-01\n---\ntext\n");
-    let r = pass(&f);
+    let (r, day) = f.pass_on(&mut f.index(), &SystemClock);
     assert_eq!(r.added, 1);
     let id = f.record_of("2026-11-02 call.md").unwrap();
     let row: (String, i64, String, String) = f
@@ -1022,7 +1016,7 @@ fn a_new_note_gets_a_record() {
     assert_eq!(
         row,
         (
-            today(),
+            day.to_string(),
             1,
             "2026-11-01 2026-11-02".into(),
             "date name".into()
@@ -1112,7 +1106,7 @@ fn an_edited_note_keeps_its_record() {
     pass(&f);
     let id = f.record_of("a.md").unwrap();
     f.put("a.md", "other words, longer now\n");
-    let r = pass(&f);
+    let (r, day) = f.pass_on(&mut f.index(), &SystemClock);
     assert_eq!(r.changed, 1);
     assert_eq!(f.record_of("a.md"), Some(id.clone()));
     assert_eq!(whats(&f, &id), ["new", "changed"]);
@@ -1124,7 +1118,7 @@ fn an_edited_note_keeps_its_record() {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!((changed, size), (today(), 24));
+    assert_eq!((changed, size), (day.to_string(), 24));
     assert_eq!(f.fts("longer"), ["a.md"]);
 }
 
@@ -1171,7 +1165,7 @@ fn a_pass_keeps_what_a_command_set_while_the_line_is_unchanged() {
             .unwrap();
     };
     f.put("a.md", &note("sam", "body"));
-    pass(&f);
+    let (_, day) = f.pass_on(&mut f.index(), &SystemClock);
     let id = f.record_of("a.md").unwrap();
     assert_eq!(owner(&id), (Some("sam".into()), Some("sam".into())));
     let status: (String, String) = f
@@ -1182,7 +1176,7 @@ fn a_pass_keeps_what_a_command_set_while_the_line_is_unchanged() {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!(status, ("open".into(), today()));
+    assert_eq!(status, ("open".into(), day.to_string()));
 
     // A body edit keeps what a command set.
     command(&id, "alex");
@@ -1666,7 +1660,7 @@ fn a_changed_status_line_dates_the_status() {
         )
         .unwrap();
     f.put("a.md", "---\nstatus: done\n---\nbody\n");
-    pass(&f);
+    let (_, day) = f.pass_on(&mut f.index(), &SystemClock);
     let status: (String, String) = f
         .store()
         .query_row(
@@ -1675,7 +1669,7 @@ fn a_changed_status_line_dates_the_status() {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!(status, ("done".into(), today()));
+    assert_eq!(status, ("done".into(), day.to_string()));
 }
 
 #[test]
@@ -3192,6 +3186,31 @@ fn copy_holds(copy: &Path, words: &str) -> bool {
         .any(|w| w == words.as_bytes())
 }
 
+/// Makes the day's first copy and says where it is. The day is read once: a second read can fall
+/// past midnight and name a copy that was never made, which opening would make empty.
+fn daily_copy(data: &Path, clock: &dyn Clock) -> PathBuf {
+    let today = clock.today();
+    assert!(store::copy_today(data, today).unwrap());
+    data.join(files::BRAIN_COPIES).join(format!("1.{today}.db"))
+}
+
+#[test]
+fn the_day_a_pass_wrote_holds_across_midnight() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    let (_, day) = f.pass_on(&mut f.index(), &Midnight::default());
+    let seen: String = one(&f.store(), "SELECT first_seen FROM notes", []);
+    assert_eq!(seen, day.to_string());
+}
+
+#[test]
+fn a_daily_copy_made_at_midnight_is_the_one_named() {
+    let f = Fixture::new();
+    f.put("a.md", "alpha\n");
+    pass(&f);
+    assert!(daily_copy(f.data.path(), &Midnight::default()).is_file());
+}
+
 /// The words of a confirmed note a pass withholds or forgets leave the daily copies too, bytes
 /// and all, once the pass commits.
 #[test]
@@ -3203,12 +3222,7 @@ fn reindex_withheld_note_scrubs_confirmed_words_from_brain_copies() {
     let mut idx = f.index();
     f.pass(&mut idx);
     let (a, b) = (f.record_of(memory).unwrap(), f.record_of("b.md").unwrap());
-    assert!(store::copy_today(f.data.path(), crate::today()).unwrap());
-    let copy = f
-        .data
-        .path()
-        .join(files::BRAIN_COPIES)
-        .join(format!("1.{}.db", crate::today()));
+    let copy = daily_copy(f.data.path(), &SystemClock);
     let words_of = |id: &str| -> i64 {
         one(
             &Connection::open(&copy).unwrap(),

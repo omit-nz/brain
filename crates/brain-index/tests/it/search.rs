@@ -887,6 +887,29 @@ fn a_walk_follows_one_note_of_a_name_and_no_link_to_itself() {
     assert_eq!(paths(&found("delta")), ["z.md", "two/dup.md"]);
 }
 
+/// Notes gone from the index leave gaps among the ids, and a note outside the searched view is
+/// not in the graph, so a walk cannot pass through it.
+#[test]
+fn a_walk_holds_across_id_gaps_and_stops_at_a_note_outside_the_view() {
+    let f = Fixture::new();
+    f.put("f1.md", "filler\n");
+    f.put("f2.md", "filler\n");
+    f.put("x.md", "gamma [[r]] [[b]]\n");
+    f.put("a.md", "linked\n");
+    f.put("b.md", "linked\n");
+    f.put("rooms/lane/r.md", "room [[a]]\n");
+    let mut idx = f.index();
+    f.pass(&mut idx);
+    for gone in ["f1.md", "f2.md"] {
+        std::fs::remove_file(f.vault.path().join(gone)).unwrap();
+    }
+    f.pass(&mut idx);
+    let found = idx
+        .search(&query("gamma"), None, judge(&query("gamma")))
+        .unwrap();
+    assert_eq!(paths(&found.hits), ["x.md", "b.md"]);
+}
+
 /// A room is one conversation: its best post keeps its place and the rest of its posts wait below
 /// the notes, so talk about a thing never buries the note that records it.
 #[test]
