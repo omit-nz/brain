@@ -8,6 +8,9 @@ use super::Scope;
 use super::consent::newest;
 use crate::store::Store;
 
+/// The store's key that is not empty while a lift window waits for its answer.
+pub const LIFT_OPEN: &str = "lift.open";
+
 /// What came of asking to lift.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Lifted {

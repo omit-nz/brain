@@ -29,7 +29,7 @@ pub const FILE: File = File {
 /// The store's key for what the last lift window did.
 pub const RESULT: &str = "lift.result";
 /// The store's key that is not empty while a lift window waits for its answer.
-pub const OPEN: &str = "lift.open";
+pub const OPEN: &str = brain_index::people::LIFT_OPEN;
 /// What a person is told once their request is left.
 pub const ASKED: &str =
     "brain is asking you in a window on your screen; nothing is lifted until you say yes";

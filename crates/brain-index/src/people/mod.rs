@@ -9,5 +9,5 @@ pub use consent::{
     Card, Fact, Scope, Source, Unknown, Verdict, acknowledge_loss, card, latest_decline,
     may_record, note_decline, standing, tell_decline,
 };
-pub use lift::{Lifted, display_name, lift};
+pub use lift::{LIFT_OPEN, Lifted, display_name, lift};
 pub use name::{Name, fold_chars};

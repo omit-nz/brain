@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use super::Name;
+use super::lift::LIFT_OPEN;
 use crate::store::{FENCE_LOSS, Store, notice_key};
 
 /// A word this release does not know, so nothing is written or asked under it.
@@ -255,7 +256,8 @@ fn lost(conn: &Connection) -> rusqlite::Result<bool> {
 }
 
 /// Writes that someone going by `names` said no, on every person of each name, making one when
-/// there is none, all in one transaction. Saying it again while it stands writes nothing.
+/// there is none, all in one transaction. Saying it again while it stands writes nothing, unless a
+/// lift window is open: then it is a newer word, and the yes lifts nothing.
 pub fn note_decline(
     store: &Store,
     names: &[Name],
@@ -291,6 +293,12 @@ fn write_decline(
     made_by: &str,
 ) -> anyhow::Result<()> {
     let now = now.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let lifting = tx
+        .query_row("SELECT value FROM meta WHERE key = ?1", [LIFT_OPEN], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+        .is_some_and(|open| !open.is_empty());
     let mut people = Vec::new();
     for name in names {
         let found = people_named(tx, name)?;
@@ -307,7 +315,7 @@ fn write_decline(
                 |_| Ok(()),
             )
             .optional()?;
-        if standing.is_some() {
+        if standing.is_some() && !lifting {
             continue;
         }
         // Never before what is already held, so a slow clock cannot bury a no.

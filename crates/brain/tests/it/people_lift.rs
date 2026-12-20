@@ -229,6 +229,20 @@ fn a_decline_from_a_newer_fact_at_the_yes_lifts_nothing() {
     assert_eq!(may_record(&h), 1);
 }
 
+/// The same no said again in the same room while the window is open is a newer word: the yes
+/// lifts nothing.
+#[test]
+fn a_repeated_no_while_the_window_is_open_lifts_nothing() {
+    let (h, d) = declined_home(held_window_stub);
+    let gate = h.home.path().join("answer");
+    leave_lift(&h, &asked(&h, SystemClock.now()));
+    until("the window", || !shown(&h).is_empty(), || d.stderr());
+    declined(&h, "room-one");
+    fs::write(gate, "").unwrap();
+    wait_result(&h, &d, "no: something newer");
+    assert_eq!(may_record(&h), 1);
+}
+
 fn held_window_stub(h: &Home) -> String {
     held_window(h).1
 }
