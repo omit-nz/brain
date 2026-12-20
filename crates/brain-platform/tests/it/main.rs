@@ -3,6 +3,8 @@ mod ipc;
 #[cfg(target_os = "linux")]
 mod screen_linux;
 mod screen_probe;
+#[cfg(target_os = "linux")]
+mod screen_x11;
 mod secret;
 
 use std::cell::RefCell;

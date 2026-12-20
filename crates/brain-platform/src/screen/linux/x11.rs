@@ -1,0 +1,285 @@
+//! The X11 backend: the window in front from the root window's `_NET_ACTIVE_WINDOW`, which a
+//! window manager keeps, and idle from the server's screensaver clock. It reads a window's
+//! names and ids, never what it shows. A client that holds the server grabbed stalls every
+//! other, so each read ends by a deadline and a read past it gates the window.
+
+use std::cell::Cell;
+use std::ffi::OsStr;
+use std::io::{self, IoSlice};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::time::Instant;
+
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use x11rb::connection::{Connection as _, RequestConnection as _};
+use x11rb::errors::ReplyError;
+use x11rb::properties::WmClass;
+use x11rb::protocol::screensaver::{self, ConnectionExt as _};
+use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, Window};
+use x11rb::reexports::x11rb_protocol::parse_display::{ConnectAddress, parse_display};
+use x11rb::reexports::x11rb_protocol::xauth::get_auth;
+use x11rb::rust_connection::{DefaultStream, PollMode, RustConnection, Stream};
+use x11rb::utils::RawFdContainer;
+
+use super::{Backend, Front, TIMEOUT};
+use crate::screen::{Frontmost, Os, app_kind};
+
+x11rb::atom_manager! {
+    Atoms: AtomsCookie {
+        _NET_ACTIVE_WINDOW,
+        _NET_WM_NAME,
+        _NET_WM_PID,
+        UTF8_STRING,
+    }
+}
+
+/// The most of a title read, in the 4-byte units a property is asked for in.
+const TITLE_UNITS: u32 = 256;
+
+/// The X server `display` names, read for the window in front and idle.
+pub struct X11 {
+    display: String,
+    /// The connection, made again at the next sample after one fails.
+    server: Option<Server>,
+}
+
+impl X11 {
+    /// The server `display` names, or `None` when it can't be reached within [`TIMEOUT`].
+    pub fn connect(display: &OsStr) -> Option<X11> {
+        let display = display.to_str()?.to_owned();
+        let server = Server::connect(&display, Instant::now() + TIMEOUT)?;
+        Some(X11 {
+            display,
+            server: Some(server),
+        })
+    }
+
+    /// The connection, unless the last read on it failed; then a new one.
+    fn server(&mut self, deadline: Instant) -> Option<&Server> {
+        if self.server.as_ref().is_none_or(|s| s.broken.get()) {
+            self.server = Server::connect(&self.display, deadline);
+        }
+        let server = self.server.as_ref()?;
+        server.conn.stream().deadline.set(deadline);
+        Some(server)
+    }
+}
+
+impl Backend for X11 {
+    fn front(&mut self) -> Option<Front> {
+        self.server(Instant::now() + TIMEOUT)?.front()
+    }
+
+    /// `None` when the server has no screensaver extension, or the last read failed.
+    fn idle_secs(&self) -> Option<u64> {
+        let server = self.server.as_ref().filter(|s| !s.broken.get())?;
+        if !server.screensaver {
+            return None;
+        }
+        server.conn.stream().deadline.set(Instant::now() + TIMEOUT);
+        let asked = server.ok(server.conn.screensaver_query_info(server.root))?;
+        let info = server.ok(asked.reply())?;
+        Some(u64::from(info.ms_since_user_input) / 1000)
+    }
+}
+
+struct Server {
+    conn: RustConnection<Timed>,
+    root: Window,
+    atoms: Atoms,
+    screensaver: bool,
+    /// The connection failed or timed out, so what it reads next may answer an older request.
+    broken: Cell<bool>,
+}
+
+impl Server {
+    fn connect(display: &str, deadline: Instant) -> Option<Server> {
+        let (conn, screen) = open(display, deadline)?;
+        let root = conn.setup().roots.get(screen)?.root;
+        let atoms = Atoms::new(&conn).ok()?.reply().ok()?;
+        let name = screensaver::X11_EXTENSION_NAME;
+        let screensaver = conn.extension_information(name).ok()?.is_some();
+        Some(Server {
+            conn,
+            root,
+            atoms,
+            screensaver,
+            broken: Cell::new(false),
+        })
+    }
+
+    /// The value of `r`; an error of the connection, not of the request, marks it broken.
+    fn ok<T, E: Into<ReplyError>>(&self, r: Result<T, E>) -> Option<T> {
+        r.map_err(|e| {
+            if let ReplyError::ConnectionError(_) = e.into() {
+                self.broken.set(true);
+            }
+        })
+        .ok()
+    }
+
+    /// The window in front, its app and title. `None` when no window is active, or when it
+    /// names no process or class: the app could not be told apart, so it is gated.
+    fn front(&self) -> Option<Front> {
+        let (conn, atoms) = (&self.conn, &self.atoms);
+        let active = conn.get_property(
+            false,
+            self.root,
+            atoms._NET_ACTIVE_WINDOW,
+            AtomEnum::WINDOW,
+            0,
+            1,
+        );
+        let window = self.ok(self.ok(active)?.reply())?.value32()?.next()?;
+        if window == 0 {
+            return None;
+        }
+        // Every question is asked before any answer is waited for: one round trip.
+        let pid = conn.get_property(false, window, atoms._NET_WM_PID, AtomEnum::CARDINAL, 0, 1);
+        let class = WmClass::get(conn, window);
+        let utf8 = (atoms._NET_WM_NAME, atoms.UTF8_STRING);
+        let title = conn.get_property(false, window, utf8.0, utf8.1, 0, TITLE_UNITS);
+        let (wm_name, string) = (AtomEnum::WM_NAME, AtomEnum::STRING);
+        let old_title = conn.get_property(false, window, wm_name, string, 0, TITLE_UNITS);
+        let (pid, class, title, old_title) = (
+            self.ok(pid),
+            self.ok(class),
+            self.ok(title),
+            self.ok(old_title),
+        );
+
+        let pid = self.ok(pid?.reply())?.value32()?.next()?;
+        let pid = i32::try_from(pid).ok().filter(|p| *p > 0)?;
+        let class = self.ok(class?.reply())??;
+        let id = app_id(text(class.instance()), text(class.class()))?;
+        let title = title
+            .and_then(|c| self.ok(c.reply()))
+            .map(|r| text(&r.value).to_owned());
+        let old_title = old_title
+            .and_then(|c| self.ok(c.reply()))
+            .map(|r| latin1(&r.value));
+        let title = [title, old_title]
+            .into_iter()
+            .flatten()
+            .find(|t| !t.is_empty());
+        Some(Front {
+            app: Frontmost {
+                bundle_id: id.clone(),
+                name: id,
+                pid,
+            },
+            window_id: Some(u64::from(window)),
+            title,
+        })
+    }
+}
+
+/// The app's id from its `WM_CLASS`: the class, unless only the instance is one the
+/// catalogue knows, so a sensitive app named in either half is gated by its kind.
+fn app_id(instance: &str, class: &str) -> Option<String> {
+    let known = |id: &&str| app_kind(Os::Linux, id).is_some();
+    let named = [class, instance].into_iter().filter(|id| !id.is_empty());
+    let id = named.clone().find(known).or(named.clone().next())?;
+    Some(id.to_owned())
+}
+
+/// The UTF-8 in `bytes` up to the first byte that is not, as a title cut at its limit ends.
+fn text(bytes: &[u8]) -> &str {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(e) => std::str::from_utf8(&bytes[..e.valid_up_to()]).unwrap_or_default(),
+    }
+}
+
+/// `WM_NAME` is Latin-1, each byte its own character.
+fn latin1(bytes: &[u8]) -> String {
+    bytes.iter().copied().map(char::from).collect()
+}
+
+/// A connection to the server `display` names, made by `deadline`, and its screen.
+fn open(display: &str, deadline: Instant) -> Option<(RustConnection<Timed>, usize)> {
+    let parsed = parse_display(Some(display)).ok()?;
+    for addr in parsed.connect_instruction() {
+        let stream = match addr {
+            ConnectAddress::Hostname(host, port) => {
+                tcp(host, port, deadline).and_then(DefaultStream::from_tcp_stream)
+            }
+            other => DefaultStream::connect(&other),
+        };
+        let Ok((inner, (family, address))) = stream else {
+            continue;
+        };
+        let auth = get_auth(family, &address, parsed.display).ok().flatten();
+        let (name, data) = auth.unwrap_or_default();
+        let deadline = Cell::new(deadline);
+        let timed = Timed { inner, deadline };
+        let screen = usize::from(parsed.screen);
+        let conn = RustConnection::connect_to_stream_with_auth_info(timed, screen, name, data);
+        return Some((conn.ok()?, screen));
+    }
+    None
+}
+
+fn tcp(host: &str, port: u16, deadline: Instant) -> io::Result<TcpStream> {
+    let mut last = io::Error::from(io::ErrorKind::NotFound);
+    for addr in (host, port).to_socket_addrs()? {
+        match TcpStream::connect_timeout(&addr, left(deadline)?) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// The time to `deadline`, or an error once it is past.
+fn left(deadline: Instant) -> io::Result<std::time::Duration> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    Ok(left)
+}
+
+/// The server's socket, where every wait for it ends by the read's deadline.
+struct Timed {
+    inner: DefaultStream,
+    deadline: Cell<Instant>,
+}
+
+impl Stream for Timed {
+    fn poll(&self, mode: PollMode) -> io::Result<()> {
+        let mut flags = PollFlags::empty();
+        if mode.readable() {
+            flags |= PollFlags::IN;
+        }
+        if mode.writable() {
+            flags |= PollFlags::OUT;
+        }
+        loop {
+            let timeout = Timespec::try_from(left(self.deadline.get())?)
+                .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+            let mut fds = [PollFd::new(&self.inner, flags)];
+            match poll(&mut fds, Some(&timeout)) {
+                Ok(0) => return Err(io::ErrorKind::TimedOut.into()),
+                Ok(_) => return Ok(()),
+                Err(rustix::io::Errno::INTR) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+
+    fn read(&self, buf: &mut [u8], fds: &mut Vec<RawFdContainer>) -> io::Result<usize> {
+        self.inner.read(buf, fds)
+    }
+
+    fn write(&self, buf: &[u8], fds: &mut Vec<RawFdContainer>) -> io::Result<usize> {
+        self.inner.write(buf, fds)
+    }
+
+    fn write_vectored(
+        &self,
+        bufs: &[IoSlice<'_>],
+        fds: &mut Vec<RawFdContainer>,
+    ) -> io::Result<usize> {
+        self.inner.write_vectored(bufs, fds)
+    }
+}

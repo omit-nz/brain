@@ -40,6 +40,9 @@ atspi = { version = "0.30", default-features = false }
 zbus = { version = "5.5", default-features = false, features = ["async-io", "blocking-api"] }
 # The bound zbus puts on a call's body, for one call path whatever the body.
 serde.workspace = true
+# The window in front and idle on an X11 desktop. The pure Rust connection, so no libxcb; the
+# screensaver extension is the server's idle clock.
+x11rb = { version = "0.14", default-features = false, features = ["screensaver"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["process", "fs", "event", "net"] }
@@ -54,6 +57,8 @@ brain-platform = { path = ".", features = ["secret"] }
 # The screen tests answer as logind and the accessibility launcher do, over a socket pair.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 zbus = { version = "5.5", default-features = false, features = ["async-io", "blocking-api", "p2p"] }
+# The X11 tests make a window and set the root's active window themselves, as a window manager would.
+x11rb = { version = "0.14", default-features = false }
 
 [[test]]
 name = "it"
