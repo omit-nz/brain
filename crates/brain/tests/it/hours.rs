@@ -258,14 +258,40 @@ fn reopen_needs_the_window() {
         shown(&b.h),
         vec!["Open your hours for the week of 2 November 2026 again, so they can be changed?"]
     );
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    let kept = |key: &str| -> bool {
+        b.hours()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM settings WHERE key = ?1)",
+                [key],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    until("the no kept", || !kept("reopen"), || d.stderr());
     drop(d);
     assert_eq!(week(&b)["days"][0]["reviewed"], true);
-    // A no is an answer: nothing asks again until someone does.
+    // A no is an answer: nothing asks again until someone does. With the switch unanswered, the
+    // next daemon's first window is its question, which a week still waiting would come before.
+    b.hours()
+        .execute("DELETE FROM settings WHERE key = 'hours'", [])
+        .unwrap();
     let d = daemon(&b.h, &yes);
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    assert_eq!(shown(&b.h).len(), 1);
+    until("the next window", || shown(&b.h).len() == 2, || d.stderr());
+    until("the switch kept", || kept("hours"), || d.stderr());
+    // And the reopen is not asked after it either: a week waiting comes before the switch, so
+    // with the switch unanswered again the window after is its question once more.
+    b.hours()
+        .execute("DELETE FROM settings WHERE key = 'hours'", [])
+        .unwrap();
+    until("the window after", || shown(&b.h).len() == 3, || d.stderr());
+    until("the switch kept again", || kept("hours"), || d.stderr());
     drop(d);
+    let asked = shown(&b.h);
+    let reopens: Vec<_> = asked
+        .iter()
+        .filter(|text| text.starts_with("Open your hours"))
+        .collect();
+    assert_eq!(reopens.len(), 1, "{asked:?}");
 
     reopen(&yes);
     let d = daemon(&b.h, &yes);

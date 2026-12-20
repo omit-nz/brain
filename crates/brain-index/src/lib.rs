@@ -22,6 +22,7 @@ pub mod profiles;
 mod recent;
 mod reindex;
 pub mod rerank;
+mod resolve;
 pub mod scrub;
 mod search;
 pub mod sessions;
@@ -40,6 +41,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 pub use embed::{Embedded, HashEmbedder, TokenCount};
 pub use reindex::Reindexed;
+pub use resolve::{CORRECTION_LABEL, Unresolved};
 pub use search::{Found, Hit, Query, RERANK_FLOOR, Scope, Scores, answers, is_gap};
 pub use sharing::NOTHING_SHARED;
 
@@ -316,10 +318,10 @@ impl Index {
     /// The indexed note `target` names, by id or by vault path; only notes the index holds,
     /// never another file in the vault.
     pub fn lookup(&self, target: &str) -> anyhow::Result<Option<Noted>> {
-        let by = if uuid::Uuid::parse_str(target).is_ok() {
-            "note"
-        } else {
-            "path"
+        // An id as the index writes it, however it was typed.
+        let (by, target) = match uuid::Uuid::parse_str(target) {
+            Ok(id) => ("note", id.to_string()),
+            Err(_) => ("path", target.to_string()),
         };
         Ok(self
             .conn

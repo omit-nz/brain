@@ -32,6 +32,7 @@ mod people_cli;
 mod post_write;
 mod provider_import;
 mod record;
+mod resolve;
 mod room;
 mod room_guard;
 mod room_watch;
