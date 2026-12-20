@@ -1,10 +1,45 @@
 # Complexity hotspots
 
 Three files hold the hotspots: `crates/brain/src/cli.rs`, `crates/brain/src/mcp.rs` and `crates/brain/src/daemon.rs` score 51198, 33286 and 19800, each with 75 or more commits in the 26 days of history.
-Of 2624 product functions, 8.7% are above cyclomatic complexity 10, 4.9% above 15 and 1.4% above 25; Python scripts have the largest share (14.8% above 10), Swift the smallest (2.2%).
+Baseline: 4.9% of the repository's 2624 product functions (128) are above cyclomatic complexity 15, with 8.7% above 10 and 1.4% above 25; Python scripts have the largest share (14.8% above 10), Swift the smallest (2.2%).
 lizard counts every Rust `?` as a branch, 34% of all product Rust complexity, so read Rust numbers high; a changed-function check at 25 would have flagged 17 functions touched in the last week, at 10 it would have flagged 77.
 
 Read only: this report measures the code on `origin/main` at `37430d1` (20 December 2026) and changes nothing. No lint, check, threshold or config is added.
+
+## Baseline
+
+One row per package, product code only, so a later run can be set beside this one. The headline number is the share of functions above cyclomatic complexity 15.
+
+| Package | Functions | Share above 15 | Above 15 | Median CCN | 95th percentile CCN |
+|---|--:|--:|--:|--:|--:|
+| `crates/brain` | 909 | 6.5% | 59 | 3 | 17 |
+| `crates/brain-hours` | 79 | 5.1% | 4 | 3 | 21 |
+| `crates/brain-index` | 580 | 6.4% | 37 | 3 | 17 |
+| `crates/brain-note` | 149 | 4.0% | 6 | 3 | 14 |
+| `crates/brain-platform` | 218 | 0.5% | 1 | 2 | 7 |
+| `crates/brain-reflex` | 28 | 10.7% | 3 | 3.5 | 18 |
+| `crates/brain-relay` | 40 | 0.0% | 0 | 1 | 1 |
+| `crates/brain-release` | 22 | 0.0% | 0 | 1 | 9 |
+| `crates/brain-report` | 6 | 16.7% | 1 | 1 | 17 |
+| `crates/brain-seal` | 165 | 1.2% | 2 | 1 | 7 |
+| `crates/brain-serve` | 27 | 3.7% | 1 | 2 | 10 |
+| `crates/brain-sync` | 94 | 0.0% | 0 | 1 | 7 |
+| `crates/brain-usage` | 4 | 25.0% | 1 | 2.5 | 23 |
+| `crates/brain-wire` | 64 | 0.0% | 0 | 1 | 9 |
+| `mcpb` | 8 | 0.0% | 0 | 1.5 | 5 |
+| `plugins/meet` | 89 | 1.1% | 1 | 2 | 8 |
+| `scripts` | 142 | 8.5% | 12 | 3 | 23 |
+| **Whole repository** | 2624 | 4.9% | 128 | 2 | 15 |
+
+- Commit measured: `37430d1` on `origin/main`, the same tree as the rest of this report, checked out with `git worktree add --detach <dir> 37430d1`.
+- Tool: lizard 1.26.2 on Python 3.13.18, through its Python API.
+- Command: `python3 docs/omit/reports/2026-12-20-complexity-hotspots.py <dir>`, where `<dir>` is the root of that checkout. The script prints the table above and writes nothing.
+- Run twice on the same checkout; the two outputs were byte for byte the same.
+- The script holds the exclusion list and the test rules of the Exclusions and Tests and product sections below, plus one more: it skips `docs/`, so the script itself is never measured. At `37430d1` there is no source under `docs/`, so the rule changes nothing here.
+- Package rule: a file under `crates/<name>/` or `plugins/<name>/` belongs to that crate or plugin; `mcpb/`, `pkg/`, `plugin/`, `plugin-agy/` and `scripts/` are one package each. `scripts` is not a package but holds product Python, so it has its own row and the rows add up to the whole repository.
+- Not in the table: `crates/brain-repo-rules` (its code is all under `tests/`), and `pkg`, `plugin` and `plugin-agy` (no measured source: shell, JSON and Markdown only).
+- Median is the plain median; the 95th percentile is the nearest rank value (the smallest CCN that 95% of the package's functions are at or below). Both are lizard's CCN, `?` included.
+- The rows match the language table further down: the crates add up to the 2385 Rust functions and 115 above 15, `plugins/meet` is the 89 Swift, `scripts` the 142 Python and `mcpb` the 8 JavaScript.
 
 ## Method
 
