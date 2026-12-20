@@ -23,6 +23,9 @@ pub struct Outcome {
     /// Notes brain wrote of a conversation that says `no-ai` now and that it did not write over
     /// this time, given the tag.
     pub tagged: Vec<String>,
+    /// Notes of such a conversation that the person wrote in and that do not say the tag: left as
+    /// theirs, and named to the person alone.
+    pub left_kept: Vec<String>,
 }
 
 /// Whether `existing` is a note brain wrote and nobody has written in since.
@@ -101,7 +104,7 @@ fn with_tag(existing: &str) -> Option<String> {
 
 /// For each conversation that says `no-ai`, the notes brain wrote of it before and does not
 /// write now, a note that holds a key or a part past where it now ends, get the tag. One the
-/// person wrote in is left as theirs and named under `kept`, unless it says the tag already.
+/// person wrote in is left as theirs and named under `left_kept`, unless it says the tag already.
 fn tag_left_parts(root: &Path, notes: &[Rendered], out: &mut Outcome) -> anyhow::Result<()> {
     // Each tagged conversation by its folder and stem, with the notes written of it this time.
     let mut tagged: BTreeMap<(PathBuf, &str), HashSet<&Path>> = BTreeMap::new();
@@ -138,8 +141,8 @@ fn tag_left_parts(root: &Path, notes: &[Rendered], out: &mut Outcome) -> anyhow:
                 continue;
             }
             let Some(text) = ours(&existing).then(|| with_tag(&existing)).flatten() else {
-                if !out.kept.contains(&shown) {
-                    out.kept.push(shown);
+                if !out.kept.contains(&shown) && !out.left_kept.contains(&shown) {
+                    out.left_kept.push(shown);
                 }
                 continue;
             };

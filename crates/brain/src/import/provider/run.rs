@@ -116,8 +116,9 @@ pub fn summary(provider: Provider, made: &Made, o: &Outcome) -> String {
             kinds.join(", ")
         ));
     }
+    let kept: Vec<String> = o.kept.iter().chain(&o.left_kept).cloned().collect();
     for (heading, list) in [
-        ("left as you changed them:", &o.kept),
+        ("left as you changed them:", &kept),
         (
             "not copied, they look like they hold a key or password:",
             &o.withheld,
@@ -150,6 +151,9 @@ fn untagged(root: &Path, made: &Made, mut o: Outcome) -> Outcome {
     ] {
         list.retain(open);
     }
+    // An untagged note the person wrote in, of a conversation that now says `no-ai`: its file
+    // does not say the tag, so it is dropped whole.
+    o.left_kept.clear();
     o
 }
 
