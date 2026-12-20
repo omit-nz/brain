@@ -1454,6 +1454,72 @@ fn an_import_that_fails_names_no_file_to_a_model() {
     assert!(said(&typed(c, "")).contains("ai-history"));
 }
 
+/// A conversation brain cannot write back names no file to a model; the person at a terminal is
+/// told which.
+#[cfg(unix)]
+#[test]
+fn a_provider_import_that_cannot_write_names_no_file_to_a_model() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = tempfile::tempdir().unwrap();
+    let h = released();
+    let first =
+        super::provider_import::export_about(src.path(), "claude", "the quokkasecret #no-ai");
+    person(&h, &["import", "claude", first.to_str().unwrap()]);
+    let grown = tempfile::tempdir().unwrap();
+    let grown = super::provider_import::export_about(
+        grown.path(),
+        "claude",
+        "the quokkasecret, and the florist's suppliers too #no-ai",
+    );
+    let args = ["import", "claude", grown.to_str().unwrap()];
+    let dir = h.vault.path().join("ai-history/claude");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let out = piped(&h, None, &args);
+    let mut c = h.command();
+    c.args(args);
+    let theirs = said(&typed(c, ""));
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let told = said(&out);
+    assert!(!out.status.success(), "{told}");
+    assert!(
+        !told.contains("ai-history") && told.contains("terminal"),
+        "{told}"
+    );
+    assert!(theirs.contains("writing ai-history"), "{theirs}");
+}
+
+/// A room brain cannot list may hold the post an earlier reply named, so that post's id is not
+/// named to a model; the person reads it.
+#[cfg(unix)]
+#[test]
+fn an_earlier_reply_names_no_post_of_an_unlistable_room_to_a_model() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = released();
+    h.run(&[
+        "room",
+        "post",
+        "--room",
+        "squads",
+        "--as",
+        "bo",
+        &format!("The {PLAIN} order is due."),
+    ]);
+    let [post] = named_with(&h, "squads", PLAIN).try_into().unwrap();
+    let id = post_id(&post);
+    let mut m = serving(&h, None);
+    let (read, _) = m.text("room_read", json!({"room": "squads"}));
+    assert!(read.contains(&id), "{read}");
+    drop(m);
+    super::calls::written(&h, 1);
+    let room = h.vault.path().join("rooms/squads");
+    fs::set_permissions(&room, fs::Permissions::from_mode(0o000)).unwrap();
+    let told = said(&piped(&h, None, &["calls", "--json"]));
+    let theirs = person(&h, &["calls", "--json"]);
+    fs::set_permissions(&room, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(told.contains("room_read") && !told.contains(&id), "{told}");
+    assert!(theirs.contains(&id), "{theirs}");
+}
+
 #[test]
 fn an_earlier_reply_names_no_post_brain_cannot_read_to_a_model() {
     let h = released();
