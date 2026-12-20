@@ -480,11 +480,13 @@ fn the_client_is_installed_only_from_an_archive_matching_its_pin() {
         return;
     }
     let err = find_or_install(&b.folder, &wrong, &fetch, &mut Vec::new()).unwrap_err();
-    assert!(err.to_string().contains("not installed"), "{err}");
     assert!(!b.folder.join(CLIENT).exists());
+    // brain pins an x64 archive alone, so elsewhere it refuses before downloading anything.
     if std::env::consts::ARCH != "x86_64" {
+        assert!(err.to_string().contains("only on x64 Windows"), "{err}");
         return;
     }
+    assert!(err.to_string().contains("not installed"), "{err}");
     let pin = Pin {
         url: "https://example.invalid/x.zip",
         sha256: Box::leak(sum.into_boxed_str()),
