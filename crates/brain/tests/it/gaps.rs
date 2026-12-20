@@ -124,9 +124,9 @@ fn a_search_with_nothing_above_the_floor_logs_a_gap() {
 const NEAR_FLOOR: f64 = -7.0;
 
 /// A gap still names the notes on its subject, apart from the hits, at the terminal and in JSON.
-/// The question is about the orchard but not answered by the note, and the reranker scores the note
-/// well inside the band between the near floor and the floor, so a small drift in the runtime moves
-/// it neither into the hits nor out of the near notes.
+/// The question is about the orchard but not answered by the note. The reranker scores the note
+/// near the middle of the margin (about -3.35 on linux, margin -5.0 to -2.0), and the margin is a
+/// tripwire: a score outside it fails with its numbers before it can flip the gap.
 #[test]
 fn a_gap_names_the_closest_notes() {
     let ort = std::env::var("ORT_DYLIB_PATH")
@@ -148,7 +148,7 @@ fn a_gap_names_the_closest_notes() {
     let best = ["hits", "near"]
         .iter()
         .flat_map(|k| found[*k].as_array().unwrap())
-        .map(|h| h["score"].as_f64().unwrap())
+        .map(|hit| hit["score"].as_f64().unwrap())
         .fold(f64::NEG_INFINITY, f64::max);
     let said = format!(
         "best score {best:.2}, floor {RERANK_FLOOR:.1}, near floor {NEAR_FLOOR:.1}, in {found}"
@@ -159,7 +159,6 @@ fn a_gap_names_the_closest_notes() {
     // The margin, not only the side: 2 under the floor and 2 over the near floor.
     assert!(best <= RERANK_FLOOR - 2.0, "{said}");
     assert!(best >= NEAR_FLOOR + 2.0, "{said}");
-    eprintln!("{said}");
     let out = run(&["search", words]);
     assert!(
         out.starts_with(
