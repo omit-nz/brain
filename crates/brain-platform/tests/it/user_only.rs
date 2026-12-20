@@ -20,7 +20,8 @@ fn readers(path: &Path) -> (Vec<String>, bool, String) {
                  $acl.AreAccessRulesProtected; \
                  $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | \
                  ForEach-Object {{ $_.IdentityReference.Value }}",
-                path.display()
+                // A single-quoted PowerShell string doubles a quote.
+                path.display().to_string().replace('\'', "''")
             ),
         ])
         .output()
