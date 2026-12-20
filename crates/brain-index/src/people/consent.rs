@@ -81,8 +81,8 @@ const NAMED: &str = "SELECT DISTINCT p.id FROM person_names n JOIN people p ON p
      WHERE n.folded = ?1 AND p.kind != 'self'";
 
 /// A person's facts, oldest first; at one instant a decline comes after a grant, so it is the
-/// later word.
-const FACTS: &str = "SELECT scope, source, state = 'declined' FROM person_facts
+/// later word. What a card shows and what the check reads are the same rows in the same order.
+const FACTS: &str = "SELECT scope, source, state = 'declined', at FROM person_facts
      WHERE person = ?1 ORDER BY at, state = 'declined', id";
 
 /// A no from one source with this evidence that no later yes from that source or `told` has
@@ -193,10 +193,7 @@ pub fn card(store: &Store, name: &Name) -> anyhow::Result<Vec<Card>> {
             |r| r.get(0),
         )?;
         let facts = conn
-            .prepare_cached(
-                "SELECT scope, source, state = 'declined', at FROM person_facts
-                 WHERE person = ?1 ORDER BY at, state = 'declined', id",
-            )?
+            .prepare_cached(FACTS)?
             .query_map([&id], |r| {
                 Ok(Fact {
                     scope: r.get(0)?,

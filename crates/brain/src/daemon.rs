@@ -141,23 +141,20 @@ struct Asking {
     answer: Receiver<io::Result<Answer>>,
 }
 
-/// The store keys that keep what a window did, what it is called in what is said, and the request
-/// file it is opened from.
+/// The store keys that keep what a window did, and the request file it is opened from, which
+/// names what it is called in what is said.
 struct Keys {
-    noun: &'static str,
     result: &'static str,
     open: &'static str,
     file: &'static share::File,
 }
 
 const SHARE_KEYS: Keys = Keys {
-    noun: "share",
     result: share::RESULT,
     open: share::OPEN,
     file: &share::FILE,
 };
 const LIFT_KEYS: Keys = Keys {
-    noun: "lift",
     result: lift::RESULT,
     open: lift::OPEN,
     file: &lift::FILE,
@@ -224,7 +221,7 @@ fn keep(dirs: &Dirs, keys: &Keys, outcome: anyhow::Result<&str>, now: jiff::Time
     let kept = Store::open(&dirs.data).and_then(|s| s.set_metas(&keys.closed(&result)));
     // Kept before it is said, so whoever reads the line finds it.
     for e in [kept.err(), outcome.err()].into_iter().flatten() {
-        eprintln!("{}", terminal(&format!("{}: {e:#}", keys.noun)));
+        eprintln!("{}", terminal(&format!("{}: {e:#}", keys.file.noun)));
     }
 }
 
@@ -244,7 +241,7 @@ fn say_unanswered(dirs: &Dirs, now: jiff::Timestamp) {
                 now,
             ),
             Ok(_) => {}
-            Err(e) => eprintln!("{}", terminal(&format!("{}: {e:#}", keys.noun))),
+            Err(e) => eprintln!("{}", terminal(&format!("{}: {e:#}", keys.file.noun))),
         }
     }
 }
@@ -275,7 +272,7 @@ fn cleared<T>(dirs: &Dirs, keys: &Keys, opened: anyhow::Result<T>) -> anyhow::Re
         }
         Err(e) => {
             if let Err(c) = cleared {
-                eprintln!("{}", terminal(&format!("{}: {c:#}", keys.noun)));
+                eprintln!("{}", terminal(&format!("{}: {c:#}", keys.file.noun)));
             }
             Err(e)
         }
