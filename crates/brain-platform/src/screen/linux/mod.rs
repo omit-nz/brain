@@ -7,6 +7,7 @@ mod atspi;
 mod logind;
 pub mod session;
 mod wayland;
+mod x11;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -23,6 +24,7 @@ pub use self::atspi::{
 pub use self::logind::Logind;
 pub use self::session::Session;
 pub use self::wayland::Wayland;
+pub use self::x11::X11;
 pub use ::atspi::{Role, State, StateSet};
 
 use super::{AppKind, Frontmost, Os, Privacy, Probe, app_kind};
@@ -119,17 +121,19 @@ impl LinuxProbe {
         kind: Session,
         var: impl Fn(&str) -> Option<OsString>,
     ) -> Result<LinuxProbe, Unavailable> {
-        // The one check for a session with no display, before any bus is asked; the backend is
-        // built once the bus, the tree and logind it shares are open. X11 is a stub until Task
-        // 9x builds it.
-        type Open = fn(&Connection, &Atspi, &Logind) -> Result<Box<dyn Backend>, Unavailable>;
-        let backend: Open = match kind {
+        // The one check for a session with no display, before any bus is asked. X11's backend
+        // connects to its display here too, so an X11 display that can't be reached is
+        // `NoDisplay` whatever the bus; Wayland's is built once the bus, the tree and logind it
+        // shares are open.
+        let x11: Option<Box<dyn Backend>> = match kind {
             Session::None => return Err(Unavailable::NoDisplay),
-            Session::X11 => |_, _, _| Ok(Box::new(Stub)),
-            Session::Wayland => |session, tree, logind| {
-                let wayland = Wayland::open(tree.clone(), session, Some(logind.clone()))?;
-                Ok(Box::new(wayland))
-            },
+            Session::X11 => {
+                let display = var("DISPLAY").ok_or(Unavailable::NoDisplay)?;
+                Some(Box::new(
+                    X11::connect(&display).ok_or(Unavailable::NoDisplay)?,
+                ))
+            }
+            Session::Wayland => None,
         };
         let session = session_bus(&var).ok_or(Unavailable::NoAccessibilityBus)?;
         let tree = Atspi::on_session(&session)?;
@@ -137,7 +141,10 @@ impl LinuxProbe {
             .ok()
             .filter(Logind::answers)
             .ok_or(Unavailable::NoLogind)?;
-        let backend = backend(&session, &tree, &logind)?;
+        let backend = match x11 {
+            Some(x11) => x11,
+            None => Box::new(Wayland::open(tree.clone(), &session, Some(logind.clone()))?),
+        };
         Ok(LinuxProbe::new(backend, Some(tree), Some(logind)))
     }
 

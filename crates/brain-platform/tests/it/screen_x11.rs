@@ -1,0 +1,552 @@
+//! The X11 backend of the screen probe. The tests that need a server run under the Xvfb that
+//! CI starts and names in `BRAIN_SCREEN_DESKTOP`; no window manager runs there, so each test
+//! makes its own window and sets the root's active window itself, as a window manager would.
+
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::{Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::net::UnixListener;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use brain_platform::screen::linux::{Backend, LinuxProbe, TIMEOUT, Unavailable, X11};
+use brain_platform::screen::{Frontmost, Probe};
+use x11rb::connection::Connection as _;
+use x11rb::protocol::xproto::{
+    AtomEnum, ConnectionExt as _, CreateWindowAux, GetPropertyReply, InternAtomReply, PropMode,
+    QueryExtensionReply, Screen, ScreenSaver, Setup, Window, WindowClass,
+};
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+use x11rb::x11_utils::Serialize as _;
+
+fn env(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
+    let vars: HashMap<String, OsString> = vars
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), OsString::from(v)))
+        .collect();
+    move |k| vars.get(k).cloned()
+}
+
+/// A display nothing listens on.
+const NOWHERE: &str = ":87";
+
+#[test]
+fn an_unreachable_x11_display_keeps_capture_off() {
+    assert!(X11::connect(OsStr::new(NOWHERE)).is_none());
+    assert!(X11::connect(OsStr::new("not a display")).is_none());
+    let x11 = [("XDG_SESSION_TYPE", "x11"), ("DISPLAY", NOWHERE)];
+    assert_eq!(
+        LinuxProbe::open_with(env(&x11)).err(),
+        Some(Unavailable::NoDisplay)
+    );
+}
+
+/// A display of the test's own on TCP, nothing on it yet.
+fn tcp_display() -> (TcpListener, String) {
+    (50..200)
+        .find_map(|n| {
+            let listener = TcpListener::bind(("127.0.0.1", 6000 + n)).ok()?;
+            Some((listener, format!("127.0.0.1:{n}")))
+        })
+        .unwrap()
+}
+
+/// `n` rounded up to whole 4-byte units, as the protocol pads.
+fn pad(n: usize) -> usize {
+    n.div_ceil(4) * 4
+}
+
+/// Reads a client's setup request on `s` and answers it with a server of one screen.
+fn handshake(s: &mut TcpStream) {
+    let mut head = [0; 12];
+    s.read_exact(&mut head).unwrap();
+    let name = usize::from(u16::from_ne_bytes([head[6], head[7]]));
+    let data = usize::from(u16::from_ne_bytes([head[8], head[9]]));
+    s.read_exact(&mut vec![0; pad(name) + pad(data)]).unwrap();
+    let mut setup = Setup {
+        status: 1,
+        protocol_major_version: 11,
+        resource_id_base: 0x0020_0000,
+        resource_id_mask: 0x001f_ffff,
+        maximum_request_length: 0xffff,
+        roots: vec![Screen {
+            root: 0x100,
+            root_depth: 24,
+            ..Screen::default()
+        }],
+        ..Setup::default()
+    };
+    setup.length = u16::try_from((setup.serialize().len() - 8) / 4).unwrap();
+    s.write_all(&setup.serialize()).unwrap();
+}
+
+/// The next request on `s`: its opcode.
+fn request(s: &mut TcpStream) -> u8 {
+    let mut head = [0; 4];
+    s.read_exact(&mut head).unwrap();
+    let len = usize::from(u16::from_ne_bytes([head[2], head[3]])) * 4;
+    s.read_exact(&mut vec![0; len - 4]).unwrap();
+    head[0]
+}
+
+/// The answer to a request that the probe's connect makes: an atom, or no such extension.
+fn connect_reply(opcode: u8, sequence: u16, atom: u32) -> Vec<u8> {
+    match opcode {
+        16 => InternAtomReply {
+            sequence,
+            length: 0,
+            atom,
+        }
+        .serialize()
+        .to_vec(),
+        98 => QueryExtensionReply {
+            sequence,
+            ..Default::default()
+        }
+        .serialize()
+        .to_vec(),
+        other => panic!("request {other}"),
+    }
+}
+
+/// Writes `reply`, 32 bytes at least and whole 4-byte units, as a reply is.
+fn send(s: &mut TcpStream, mut reply: Vec<u8>) {
+    reply.resize(pad(reply.len()).max(32), 0);
+    s.write_all(&reply).unwrap();
+}
+
+/// A server of the test's own on a TCP display, which answers the probe's connect and its
+/// reads of the window in front up to the title, then stalls: a read that fails, by its
+/// deadline, after the window's app was read.
+fn stalls_at_the_title() -> (String, thread::JoinHandle<()>) {
+    let (listener, display) = tcp_display();
+    let serve = thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        handshake(&mut s);
+        let (window, mut properties) = (0x0020_0001_u32, 0);
+        for sequence in 1_u16.. {
+            let opcode = request(&mut s);
+            let property = |format: u8, type_: u32, value: Vec<u8>| GetPropertyReply {
+                format,
+                sequence,
+                length: u32::try_from(value.len().div_ceil(4)).unwrap(),
+                type_,
+                bytes_after: 0,
+                value_len: u32::try_from(value.len() / usize::from(format / 8)).unwrap(),
+                value,
+            };
+            let reply = if opcode == 20 {
+                properties += 1;
+                match properties {
+                    1 => property(32, 33, window.to_ne_bytes().to_vec()),
+                    2 => property(32, 6, pid().to_ne_bytes().to_vec()),
+                    3 => property(8, 31, b"notes\0Notes\0".to_vec()),
+                    // The title and the old title are both asked; neither is answered, and
+                    // the connection is held until the probe lets it go.
+                    4 => continue,
+                    _ => {
+                        while s.read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
+                        break;
+                    }
+                }
+                .serialize()
+            } else {
+                connect_reply(opcode, sequence, 300 + u32::from(sequence))
+            };
+            send(&mut s, reply);
+        }
+    });
+    (display, serve)
+}
+
+/// A server of the test's own on a TCP display that answers the probe's first connect, then
+/// goes down: it drops that connection at its next request and holds every later one without
+/// answering, so each connect waits out its deadline. The count is of the connects after the first.
+fn goes_down() -> (String, Arc<AtomicUsize>) {
+    let (listener, display) = tcp_display();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&tries);
+    thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        handshake(&mut s);
+        // The connect asks four atoms, then for the screensaver extension.
+        for sequence in 1..=5 {
+            let opcode = request(&mut s);
+            send(
+                &mut s,
+                connect_reply(opcode, sequence, 300 + u32::from(sequence)),
+            );
+        }
+        // The next request, the first read of a sample, is not answered: the connection drops.
+        request(&mut s);
+        drop(s);
+        let mut held = Vec::new();
+        for s in listener.incoming() {
+            counted.fetch_add(1, Ordering::SeqCst);
+            held.push(s);
+        }
+    });
+    (display, tries)
+}
+
+/// A title read that fails is a connection that failed, so the window it was read for is
+/// gated, not shown untitled, and the next sample connects again.
+#[test]
+fn a_failed_x11_title_read_gates() {
+    let (display, serve) = stalls_at_the_title();
+    let mut x11 = X11::connect(OsStr::new(&display)).unwrap();
+    assert_eq!(x11.front(), None);
+    drop(x11);
+    serve.join().unwrap();
+}
+
+/// What the probe's open reached, in order: `x11` for a connect to the display, `bus` for the
+/// session bus.
+type Reached = Arc<Mutex<Vec<&'static str>>>;
+
+/// A server of the test's own on a TCP display that answers every connect and logs it.
+fn answers_connects(reached: &Reached) -> String {
+    let (listener, display) = tcp_display();
+    let reached = Arc::clone(reached);
+    thread::spawn(move || {
+        let mut held = Vec::new();
+        for s in listener.incoming() {
+            let mut s = s.unwrap();
+            reached.lock().unwrap().push("x11");
+            handshake(&mut s);
+            for sequence in 1..=5 {
+                let opcode = request(&mut s);
+                send(
+                    &mut s,
+                    connect_reply(opcode, sequence, 300 + u32::from(sequence)),
+                );
+            }
+            held.push(s);
+        }
+    });
+    display
+}
+
+/// A session bus that logs the probe reaching it, then hangs up, so there is no bus.
+fn hangs_up_bus(dir: &Path, reached: &Reached) -> (String, thread::JoinHandle<()>) {
+    let path = dir.join("bus");
+    let listener = UnixListener::bind(&path).unwrap();
+    let reached = Arc::clone(reached);
+    let serve = thread::spawn(move || {
+        let (s, _) = listener.accept().unwrap();
+        reached.lock().unwrap().push("bus");
+        drop(s);
+    });
+    (format!("unix:path={}", path.display()), serve)
+}
+
+/// An X11 session connects to its display before any bus is asked, so a display that can't be
+/// reached is `NoDisplay` whatever the bus.
+#[test]
+fn an_x11_session_opens_x11_before_the_session_bus() {
+    let reached = Reached::default();
+    let display = answers_connects(&reached);
+    let dir = tempfile::tempdir().unwrap();
+    let (bus, serve) = hangs_up_bus(dir.path(), &reached);
+    let x11 = [
+        ("XDG_SESSION_TYPE", "x11"),
+        ("DISPLAY", display.as_str()),
+        ("DBUS_SESSION_BUS_ADDRESS", bus.as_str()),
+    ];
+    assert_eq!(
+        LinuxProbe::open_with(env(&x11)).err(),
+        Some(Unavailable::NoAccessibilityBus)
+    );
+    serve.join().unwrap();
+    assert_eq!(*reached.lock().unwrap(), ["x11", "bus"]);
+}
+
+/// A Wayland session never opens X11, though Xwayland names a display beside it.
+#[test]
+fn a_wayland_session_never_opens_x11() {
+    let reached = Reached::default();
+    let display = answers_connects(&reached);
+    let dir = tempfile::tempdir().unwrap();
+    let (bus, serve) = hangs_up_bus(dir.path(), &reached);
+    let wayland = [
+        ("XDG_SESSION_TYPE", "wayland"),
+        ("WAYLAND_DISPLAY", "wayland-0"),
+        ("DISPLAY", display.as_str()),
+        ("DBUS_SESSION_BUS_ADDRESS", bus.as_str()),
+    ];
+    assert_eq!(
+        LinuxProbe::open_with(env(&wayland)).err(),
+        Some(Unavailable::NoAccessibilityBus)
+    );
+    serve.join().unwrap();
+    assert_eq!(*reached.lock().unwrap(), ["bus"]);
+}
+
+/// A server that is down costs a sample one connect, not one for idle and one again for the
+/// window in front: a failed connect is not tried again by the read that follows it.
+#[test]
+fn a_down_x11_server_costs_one_connect_a_sample() {
+    let (display, tries) = goes_down();
+    let mut x11 = X11::connect(OsStr::new(&display)).unwrap();
+    // A sample asks idle, then the window in front; this one finds the connection dropped.
+    assert_eq!(x11.idle_secs(), None);
+    assert_eq!(x11.front(), None);
+    for sample in 1..=3 {
+        assert_eq!(x11.idle_secs(), None);
+        assert_eq!(x11.front(), None);
+        let took = tries.load(Ordering::SeqCst);
+        assert_eq!(took, sample, "connects after {sample} samples");
+    }
+    // A read of the window in front with no idle before it still connects.
+    assert_eq!(x11.front(), None);
+    assert_eq!(tries.load(Ordering::SeqCst), 4);
+}
+
+/// The display CI's Xvfb is on, or `None` where no X11 desktop runs.
+fn desktop() -> Option<OsString> {
+    if std::env::var_os("BRAIN_SCREEN_DESKTOP")? != "x11" {
+        return None;
+    }
+    std::env::var_os("DISPLAY")
+}
+
+/// A connection of the test's own, standing in for an app and the window manager. The tests
+/// share one server and its root window, so one holds it at a time, across test processes.
+struct Desk {
+    conn: RustConnection,
+    root: Window,
+    _turn: File,
+}
+
+impl Desk {
+    fn open() -> Desk {
+        let turn = File::create(std::env::temp_dir().join("brain-screen-x11.lock")).unwrap();
+        turn.lock().unwrap();
+        // Xvfb starts over when its last client leaves, and refuses a client while it does.
+        let mut tries = 0;
+        let (conn, screen) = loop {
+            match RustConnection::connect(None) {
+                Ok(connected) => break connected,
+                Err(e) if tries < 20 => {
+                    tries += 1;
+                    eprintln!("{e}");
+                    thread::sleep(Duration::from_millis(100));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        };
+        let root = conn.setup().roots[screen].root;
+        Desk {
+            conn,
+            root,
+            _turn: turn,
+        }
+    }
+
+    fn atom(&self, name: &str) -> u32 {
+        let cookie = self.conn.intern_atom(false, name.as_bytes()).unwrap();
+        cookie.reply().unwrap().atom
+    }
+
+    /// A window that is never mapped: no window manager runs to show it.
+    fn window(&self) -> Window {
+        let w = self.conn.generate_id().unwrap();
+        let aux = CreateWindowAux::new();
+        let class = WindowClass::INPUT_OUTPUT;
+        let cookie = self
+            .conn
+            .create_window(0, w, self.root, 0, 0, 9, 9, 0, class, 0, &aux)
+            .unwrap();
+        cookie.check().unwrap();
+        w
+    }
+
+    fn set8(&self, w: Window, name: &str, kind: impl Into<u32>, value: &[u8]) {
+        let (prop, kind) = (self.atom(name), kind.into());
+        let cookie = self
+            .conn
+            .change_property8(PropMode::REPLACE, w, prop, kind, value);
+        cookie.unwrap().check().unwrap();
+    }
+
+    fn set32(&self, w: Window, name: &str, kind: AtomEnum, value: u32) {
+        let prop = self.atom(name);
+        let cookie = self
+            .conn
+            .change_property32(PropMode::REPLACE, w, prop, kind, &[value]);
+        cookie.unwrap().check().unwrap();
+    }
+
+    fn unset(&self, w: Window, name: &str) {
+        let cookie = self.conn.delete_property(w, self.atom(name)).unwrap();
+        cookie.check().unwrap();
+    }
+
+    fn activate(&self, w: Window) {
+        self.set32(self.root, "_NET_ACTIVE_WINDOW", AtomEnum::WINDOW, w);
+    }
+}
+
+fn pid() -> u32 {
+    std::process::id()
+}
+
+#[test]
+fn the_active_x11_window_is_read() {
+    let Some(display) = desktop() else { return };
+    let desk = Desk::open();
+    let mut x11 = X11::connect(&display).unwrap();
+
+    let w = desk.window();
+    let utf8 = desk.atom("UTF8_STRING");
+    desk.set8(
+        w,
+        "_NET_WM_NAME",
+        utf8,
+        "Plan for the café, draft".as_bytes(),
+    );
+    desk.set8(w, "WM_NAME", AtomEnum::STRING, b"an older title");
+    desk.set8(w, "WM_CLASS", AtomEnum::STRING, b"notes\0Notes\0");
+    desk.set32(w, "_NET_WM_PID", AtomEnum::CARDINAL, pid());
+    desk.activate(w);
+
+    let front = x11.front().unwrap();
+    let app = Frontmost {
+        bundle_id: "Notes".into(),
+        name: "Notes".into(),
+        pid: i32::try_from(pid()).unwrap(),
+    };
+    assert_eq!(front.app, app);
+    assert_eq!(front.window_id, Some(u64::from(w)));
+    assert_eq!(front.title.as_deref(), Some("Plan for the café, draft"));
+
+    // The probe answers for the window its backend read.
+    let mut probe = LinuxProbe::new(Box::new(X11::connect(&display).unwrap()), None, None);
+    assert_eq!(probe.frontmost(), Some(app.clone()));
+    assert_eq!(
+        probe.window_title(&app).as_deref(),
+        Some("Plan for the café, draft")
+    );
+    assert_eq!(probe.window_id(&app), Some(u64::from(w)));
+
+    // An app that sets only the old title is still named, in Latin-1 as the old one is.
+    desk.unset(w, "_NET_WM_NAME");
+    desk.set8(w, "WM_NAME", AtomEnum::STRING, b"caf\xe9 menu");
+    assert_eq!(x11.front().unwrap().title.as_deref(), Some("café menu"));
+    desk.unset(w, "WM_NAME");
+    assert_eq!(x11.front().unwrap().title, None);
+
+    // A browser that names itself in the first half of its class is still known as one.
+    desk.set8(w, "WM_CLASS", AtomEnum::STRING, b"firefox\0Wrapper\0");
+    assert_eq!(x11.front().unwrap().app.bundle_id, "firefox");
+    desk.set8(w, "WM_CLASS", AtomEnum::STRING, b"Navigator\0firefox\0");
+    assert_eq!(x11.front().unwrap().app.bundle_id, "firefox");
+
+    // A window with no process or no class can't be told apart, so nothing is in front.
+    desk.unset(w, "_NET_WM_PID");
+    assert_eq!(x11.front(), None);
+    desk.set32(w, "_NET_WM_PID", AtomEnum::CARDINAL, pid());
+    desk.unset(w, "WM_CLASS");
+    assert_eq!(x11.front(), None);
+    desk.set8(w, "WM_CLASS", AtomEnum::STRING, b"notes\0Notes\0");
+    assert!(x11.front().is_some());
+
+    // No active window, or one already gone, is nothing in front, and the next read still works.
+    desk.activate(0);
+    assert_eq!(x11.front(), None);
+    let gone = desk.window();
+    desk.conn.destroy_window(gone).unwrap().check().unwrap();
+    desk.activate(gone);
+    assert_eq!(x11.front(), None);
+    desk.unset(desk.root, "_NET_ACTIVE_WINDOW");
+    assert_eq!(x11.front(), None);
+    desk.activate(w);
+    assert_eq!(x11.front().unwrap().window_id, Some(u64::from(w)));
+}
+
+#[test]
+fn x11_idle_is_read() {
+    let Some(display) = desktop() else { return };
+    let desk = Desk::open();
+    let x11 = X11::connect(&display).unwrap();
+
+    // Resetting the screensaver counts as input, as `xset s reset` does.
+    let reset = desk.conn.force_screen_saver(ScreenSaver::RESET).unwrap();
+    reset.check().unwrap();
+    let fresh = x11.idle_secs().unwrap();
+    assert!(fresh <= 1, "{fresh}");
+    thread::sleep(Duration::from_millis(2100));
+    let later = x11.idle_secs().unwrap();
+    assert!((2..=4).contains(&later), "{later}");
+}
+
+/// A client that holds the server grabbed stalls every other; the sample gives up by its
+/// deadline instead of waiting with it, and reads again once the grab is let go.
+#[test]
+fn a_grabbed_x11_server_gates_within_a_deadline() {
+    let Some(display) = desktop() else { return };
+    let desk = Desk::open();
+    let mut x11 = X11::connect(&display).unwrap();
+    let w = desk.window();
+    desk.set8(w, "WM_CLASS", AtomEnum::STRING, b"notes\0Notes\0");
+    desk.set32(w, "_NET_WM_PID", AtomEnum::CARDINAL, pid());
+    desk.activate(w);
+    assert!(x11.front().is_some());
+
+    desk.conn.grab_server().unwrap().check().unwrap();
+    let start = Instant::now();
+    assert_eq!(x11.front(), None);
+    assert_eq!(x11.idle_secs(), None);
+    let took = start.elapsed();
+    assert!(took < TIMEOUT * 3, "{took:?}");
+
+    // The next sample, idle first as a sample asks, connects again and reads both.
+    desk.conn.ungrab_server().unwrap().check().unwrap();
+    assert!(x11.idle_secs().is_some());
+    assert_eq!(x11.front().unwrap().window_id, Some(u64::from(w)));
+}
+
+/// Idle has a deadline of its own: on a connection no window was read on, past the deadline
+/// it was made by, idle is read, and a grab gates idle by its deadline.
+#[test]
+fn a_grabbed_x11_server_gates_idle_on_a_fresh_connection() {
+    let Some(display) = desktop() else { return };
+    let desk = Desk::open();
+    let x11 = X11::connect(&display).unwrap();
+    thread::sleep(TIMEOUT * 2);
+    assert!(x11.idle_secs().is_some());
+
+    desk.conn.grab_server().unwrap().check().unwrap();
+    let start = Instant::now();
+    assert_eq!(x11.idle_secs(), None);
+    let took = start.elapsed();
+    assert!(took >= TIMEOUT / 2 && took < TIMEOUT * 3, "{took:?}");
+    desk.conn.ungrab_server().unwrap().check().unwrap();
+}
+
+/// The sample asks idle before the window in front, so a connection that failed is made again
+/// on the way to idle too: once the server answers, the next sample reads idle and the window.
+#[test]
+fn a_broken_x11_connection_is_made_again_for_idle() {
+    let Some(display) = desktop() else { return };
+    let desk = Desk::open();
+    let w = desk.window();
+    desk.set8(w, "WM_CLASS", AtomEnum::STRING, b"notes\0Notes\0");
+    desk.set32(w, "_NET_WM_PID", AtomEnum::CARDINAL, pid());
+    desk.activate(w);
+    let mut probe = LinuxProbe::new(Box::new(X11::connect(&display).unwrap()), None, None);
+
+    desk.conn.grab_server().unwrap().check().unwrap();
+    assert_eq!(probe.idle_secs(), u64::MAX);
+    desk.conn.ungrab_server().unwrap().check().unwrap();
+
+    assert!(probe.idle_secs() < u64::MAX);
+    let front = probe.frontmost().unwrap();
+    assert_eq!(probe.window_id(&front), Some(u64::from(w)));
+}
