@@ -67,7 +67,7 @@ What carries over: one write path every surface goes through, versioned writes r
 - **People slice 2** (open branch): `person` and `person_tell`; a lift as a request file the daemon turns into one window. `person` leaves out anyone with an `ai` decline.
 - **The window** (`brain_platform::dialog`): Yes, or No for "Not now", a close or the 300-second give-up, which it cannot tell apart. macOS only. `share` drops a request file older than ten minutes, and the lift drops one whose newest fact moved before the yes.
 - **The only-writer repo rule** precedent: `only_the_daemon_grants_a_share` in `crates/brain-repo-rules`.
-- **hours' client directory** (the `hours` namespace of `brain.db`, `crates/brain-hours/src/store.rs`): `clients(id, name, active)` keyed by "a CRM's company id, or any word"; `client_domains`, `client_contacts`, `projects` and `project_signs` delete with their client; a span's first client is never rewritten. hours holds no no-ai mark: the old client list's no-ai entries are read once on import for their sites and people (`clients_cmd.rs`), and a note's `no-ai` tag is the note's own. The `clients` tool and `brain clients` write the directory. hours already keeps a `directory_version` in its settings, raised by triggers on the directory tables that have one.
+- **hours' client directory** (the `hours` namespace of `brain.db`, `crates/brain-hours/src/store.rs`): `clients(id, name, active)` keyed by "a CRM's company id, or any word"; `client_domains`, `client_contacts`, `projects` and `project_signs` delete with their client; a span's first client is never rewritten. hours holds no no-ai mark: the old client list's no-ai entries are read once on import for their sites and people (`clients_cmd.rs`), and a note's `no-ai` tag is the note's own. The `clients` tool and `brain clients` write the directory. hours already keeps a `directory_version` in its settings, counted by the writer that changes a placement (`Hours::write`); no trigger does.
 - **Agent identity.** `CLAUDE_CODE_SESSION_ID`, read in `crates/brain/src/sessions/mod.rs` (`asking()`), which the MCP server calls.
 - **Sources** (spec on the open sources branch, not built): a program brain runs on a clock with its own credentials, printing JSON lines and a cursor, added by a window yes. Its `company` key ties to hours' directory by domain, and it withholds items about a no-ai client.
 
@@ -199,7 +199,7 @@ This table is the whole list of verbs; a verb not in it is refused to agents.
 | move a deal between `open` stages | change a stage's role |
 | make a pipeline; add, rename, reorder or remove an empty stage | start or end an engagement by word; add or end a relation |
 | propose a pair; refuse a proposal it made | undo another writer's batch, or one that carried out a request |
-| record an outreach decline or a no-ai mark on the person's word (fact writer) | forget |
+| record an outreach decline, a no-ai mark or a basis on the person's word (fact writer; never a `published` basis without the person's word) | forget |
 | undo its own batch (Q6); archive records its own session made that no other batch touched | |
 
 Never to an agent: lifting a decline of any scope, loosening a no-ai mark, removing a handle that carries an outreach decline. Those are the person's alone, in the window.
@@ -208,7 +208,7 @@ Never to an agent: lifting a decline of any scope, loosening a no-ai mark, remov
 
 A no to being contacted is kept on what it was said about:
 
-- `handle_facts(id, kind, value, scope, source, state, at, evidence_key)`: on one address or number, as an unsubscribe link gives it. Keyed by the handle's value, not a record, so it survives a merge, an unmerge and a moved person.
+- `handle_facts(id, kind, value, scope, source, state, at, evidence_key, workspace)` (`workspace` empty except on a `basis`; the basis's source text is kept under `evidence_key`): on one address or number, as an unsubscribe link gives it. Keyed by the handle's value, not a record, so it survives a merge, an unmerge and a moved person.
 - `person_facts` with scope `outreach`: on a person, as the person told brain.
 - `company_facts(id, company, scope, source, state, at, evidence_key)` with scope `outreach`: on a company that asked never to be contacted.
 
@@ -229,13 +229,14 @@ brain owns the records, and brain is the single owner of consent. A service that
 - **Out.** From this closed list only: a company's id, names, domains, client state and no-ai mark; a person's id, name, email handles and current companies; deal ids, company and stage role. Nothing else leaves: no notes, deal titles or values, relations, outreach facts, or recording and `ai` facts. brain gives the bridge, on standard input, one line per record in `outbox` past its cursor, as the record now is, with its links. A merge is sent as the loser's id pointing at the winner's; an archived record as archived; a person with an `ai` decline is sent with id and email handles only. A forgotten person is sent as `forgotten` with their id and the service drops all it holds of them.
 - **In.** The bridge prints lines, each with its own id at the service, taken in one transaction per run, records through `crm::write` as one batch with writer `bridge` and facts through the fact writer with source `bridge`; `bridge_lines(bridge, line_id)`, its primary key both, keeps every line id taken, and a line taken before changes nothing.
   - an outreach decline on a handle or a company, from an unsubscribe link, a desk opt-out or a customer's existing CRM (the first service sends handle declines only; a company's is a new kind when one does);
+  - a basis on a handle, from a form or a client record, with its workspace;
   - an engagement started, with evidence (a signature);
   - a new person or company by handle, from a form or a reply, through Q2's create;
   - a link: the service's id for a record brain sent.
   A bridge cannot archive, merge, end an engagement, move a deal, lift anything or write a recording or `ai` fact. A line naming anything else is refused and counted, and the rest of the run is taken.
 - **Who wins.** A field brain owns is brain's, and the next run overwrites the service's copy. A fact the service learned is brain's the moment it arrives. Until the cutover a service's own list may still turn a send away, and the bridge carries its declines one way, into brain; that list is deleted at the cutover, when the parity suite is green, and from then on the service holds no consent at all.
 
-**Open item: a decline made in a customer's own CRM when no bridge runs.** brain never sees it, so an address the customer's CRM already holds as declined can carry a basis recorded here and be allowed. Proposed rule, not yet ruled: a workspace with no bridge may record a basis only through the person's own word in the window or an import, never by a form line, and each such basis expires after 90 days unless the person confirms it again; once ruled, the expiry goes into the `allowed` rule above and the Basis paragraph. Owner: the people lane. To be ruled before slice 5 starts, by Mon 4 Jan 2027; slice 5 does not start until it is.
+**Open item: a decline made in a customer's own CRM when no bridge runs.** brain never sees it, so an address the customer's CRM already holds as declined can carry a basis recorded here and be allowed. Proposed rule, not yet ruled: a workspace with no bridge may record a basis only through the person's own word in the window or an import, never by a form line, and each such basis expires after 90 days unless the person confirms it again; once ruled, the expiry goes into the `allowed` rule above and the Basis paragraph. Owner: the people work. To be ruled before slice 5 starts, by Mon 4 Jan 2027; slice 5 does not start until it is.
 
 This is the case where brain owns the records. A person who keeps another CRM runs no bridge to it; brain holds links to its ids and nothing else.
 
@@ -263,13 +264,13 @@ What the service still holds (sent mail, pitches, marketing, agreements, logins)
 - A client whose id matches no company or link gets a company made for it, with a link `system = hours` holding that id.
 - A client's name and domains are read from the company (its names and `domain` handles), reading the CRM tables in the same `brain.db`. `client_domains` stops being written; its rows move once into company handles.
 - `client_contacts` stays hours' own: it is a list of words to keep out of a model, not people, and nothing in it becomes a person.
-- hours' `directory_version` is raised by its own triggers today; it also rises with a counter `crm::write` raises whenever a company's names or `domain` handles change, so a domain added through `crm_tell` places hours.
+- hours' `directory_version` is counted by the writer that changes a placement today; it also rises with a counter `crm::write` raises whenever a company's names or `domain` handles change, so a domain added through `crm_tell` places hours.
 - The `clients` tool and `brain clients` keep projects, signs, contacts and which companies hours places time on; adding a domain or a mark goes through `crm_tell` and the fact writer.
 - Ending an engagement removes no hours row, so no project or sign is deleted.
 
 **Sources.** A source's `company` key ties to a company by its `domain` handle, by hours' longest-suffix rule, and its no-ai check reads the company fact.
 
-These change two other specs, listed for their owners: the hours spec's "open only this store" (hours also reads brain's store, read only) and its directory being hours' own list; the sources spec's ties and no-ai checks through hours' directory, which go through companies.
+These change two other specs, listed for their owners: the hours spec's "open only this store" (hours lives in `brain.db` and also reads the CRM tables) and its directory being hours' own list; the sources spec's ties and no-ai checks through hours' directory, which go through companies.
 
 ### Q12. The tools
 
