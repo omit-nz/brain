@@ -10,7 +10,7 @@ use ::windows::Win32::System::Com::{
 };
 use ::windows::Win32::System::Variant::VARIANT;
 use ::windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationCondition, TreeScope_Descendants,
+    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCondition, TreeScope_Descendants,
     UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_FrameworkIdPropertyId,
     UIA_IsPasswordPropertyId,
 };
@@ -59,9 +59,10 @@ fn create() -> Result<IUIAutomation> {
     if started.is_err() && started != RPC_E_CHANGED_MODE {
         return Err(started.into());
     }
-    // SAFETY: the class id names UI Automation's client, which implements the interface.
+    // SAFETY: the class id names UI Automation's Windows 8 client, which implements both
+    // interfaces; the older class has no `IUIAutomation2`, so it could not take timeouts.
     let uia: IUIAutomation =
-        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
+        unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)? };
     // A client that cannot bound its waits is not used: a hung window would stall a sample.
     let uia2: IUIAutomation2 = uia.cast()?;
     // SAFETY: plain setters on a live client.
