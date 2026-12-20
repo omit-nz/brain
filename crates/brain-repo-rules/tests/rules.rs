@@ -654,6 +654,29 @@ fn strip_footer_is_gated(workflow: &str) -> Result<(), String> {
     if !refuses {
         return Err("trust goes on to allow a strip after a refusal".into());
     }
+    // The job's strip output is the one the deciding step writes: the step that asks for the
+    // author's permission, fails on any error but a 404, and writes strip=true.
+    let decider = trust["steps"].as_vec().into_iter().flatten().find(|step| {
+        step["run"].as_str().is_some_and(|r| {
+            r.contains("repos/$REPO/collaborators/$LOGIN/permission")
+                && r.contains("echo \"strip=true\" >>\"$GITHUB_OUTPUT\"")
+        })
+    });
+    let decider = decider.ok_or("no trust step both asks and allows")?;
+    let run = decider["run"].as_str().unwrap_or("");
+    if !run.starts_with("set -euo pipefail\n") {
+        return Err("trust's deciding step does not stop on a failure".into());
+    }
+    if !run.contains("[ \"$status\" = 4 ] || exit \"$status\"\n") {
+        return Err("trust reads a failure other than a 404 as no permission".into());
+    }
+    let id = decider["id"]
+        .as_str()
+        .ok_or("trust's deciding step has no id")?;
+    if trust["outputs"]["strip"].as_str() != Some(&*format!("${{{{ steps.{id}.outputs.strip }}}}"))
+    {
+        return Err("trust's strip output is not its deciding step's".into());
+    }
     let comment = &doc["jobs"]["comment"];
     // --comment keeps read: and mark: comments whole and an empty comment unwritten.
     let marked = comment["steps"].as_vec().into_iter().flatten().any(|step| {
@@ -705,6 +728,14 @@ fn strip_footer_writes_only_for_trusted_comments() {
         ("no permission refusal", "*) echo \"a comment by $LOGIN is left alone\"; exit 0 ;;", "*) echo \"a comment by $LOGIN is left alone\" ;;"),
         ("no fork refusal", "            echo \"a comment on a fork's pull request is left alone\"\n            exit 0\n", "            echo \"a comment on a fork's pull request is left alone\"\n"),
         ("no --comment", "\"$REPO\" \"$NUMBER\" --comment\n", "\"$REPO\" \"$NUMBER\"\n"),
+        ("output from ready", "strip: ${{ steps.who.outputs.strip }}", "strip: ${{ steps.ready.outputs.ready }}"),
+        ("output from another step", "strip: ${{ steps.who.outputs.strip }}", "strip: ${{ steps.ready.outputs.strip }}"),
+        ("output renamed", "strip: ${{ steps.who.outputs.strip }}", "strip: ${{ steps.who.outputs.allow }}"),
+        ("decider unnamed", "        id: who\n", ""),
+        ("comment reads another", "if: needs.trust.outputs.strip == 'true'", "if: needs.trust.outputs.ready == 'true'"),
+        ("no pipefail", "          set -euo pipefail\n", "          set -eu\n"),
+        ("no errexit", "          set -euo pipefail\n", "          set -uo pipefail\n"),
+        ("any failure is none", "[ \"$status\" = 4 ] || exit \"$status\"", "[ \"$status\" = 4 ] || true"),
         ("fork check after", "          echo \"strip=true\" >>\"$GITHUB_OUTPUT\"\n", ""),
     ]
     .into_iter()
