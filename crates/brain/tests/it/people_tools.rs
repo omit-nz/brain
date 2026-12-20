@@ -100,6 +100,28 @@ fn a_person_with_an_ai_decline_is_left_out() {
     assert_eq!(said, "brain holds nobody by that name.");
 }
 
+/// Asking to lift says nothing of a hidden person unless a window really opens: with no daemon,
+/// or nothing to open a window with, the reply is the same as for a name nobody goes by.
+#[test]
+fn a_lift_that_opens_no_window_says_nothing_of_a_hidden_person() {
+    let lift = |m: &mut Mcp, name: &str| {
+        m.text(
+            "person_tell",
+            json!({"name": name, "action": "granted", "scope": "ai", "note": "work/a.md"}),
+        )
+    };
+    let h = two();
+    let mut m = Mcp::start_with(&h, &[("BRAIN_TEST_DIALOG", "/bin/true")]);
+    told_no(&mut m, NAME, "ai");
+    assert_eq!(lift(&mut m, NAME), lift(&mut m, "Nobody Atall"));
+    if !cfg!(target_os = "macos") {
+        let _daemon = daemon_lock(&h);
+        let mut m = Mcp::start(&h);
+        assert_eq!(lift(&mut m, NAME), lift(&mut m, "Nobody Atall"));
+    }
+    assert!(!requests(&h).join("lift.json").exists());
+}
+
 #[test]
 fn a_name_made_of_an_instruction_is_data() {
     let h = two();
