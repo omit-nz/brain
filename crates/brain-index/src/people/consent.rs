@@ -382,7 +382,7 @@ fn make(tx: &Connection, name: &Name, now: &str, made_by: &str) -> rusqlite::Res
 mod tests {
     use super::*;
     use crate::db::{self, Durability};
-    use brain_platform::fs::{Privacy, write_atomic};
+    use brain_platform::fs::{Privacy, remove, write_atomic};
 
     #[test]
     fn may_record_uses_the_indexes() {
@@ -415,32 +415,43 @@ mod tests {
     }
 
     /// A lift request left, or being read, is a window open: the same no said again is written.
+    /// With no request there, the repeat writes nothing again.
     #[test]
     fn a_repeat_while_a_lift_request_waits_is_written() {
-        for file in [crate::files::LIFT_REQUEST, crate::files::LIFT_TAKING] {
-            let dir = tempfile::tempdir().unwrap();
-            drop(
-                db::open(
-                    &dir.path().join(crate::files::BRAIN),
-                    crate::store::MIGRATIONS,
-                    Durability::Full,
-                )
-                .unwrap(),
-            );
-            let put = |rel: &Path| write_atomic(dir.path(), rel, b"{}", Privacy::Private).unwrap();
-            put(Path::new(crate::files::BRAIN_MADE));
-            let store = Store::open_current(dir.path(), std::time::Duration::from_secs(5)).unwrap();
-            let ana = [Name::new("Ana Example").unwrap()];
-            let now: Timestamp = "2026-11-02T12:00:00Z".parse().unwrap();
-            let no = || note_decline(&store, &ana, Scope::Record, Source::Meet, "room", now);
-            no().unwrap();
-            put(&Path::new(crate::files::REQUESTS).join(file));
-            no().unwrap();
-            let rows: i64 = store
+        let dir = tempfile::tempdir().unwrap();
+        drop(
+            db::open(
+                &dir.path().join(crate::files::BRAIN),
+                crate::store::MIGRATIONS,
+                Durability::Full,
+            )
+            .unwrap(),
+        );
+        let put = |rel: &Path| write_atomic(dir.path(), rel, b"{}", Privacy::Private).unwrap();
+        let request = |file: &str| Path::new(crate::files::REQUESTS).join(file);
+        put(Path::new(crate::files::BRAIN_MADE));
+        let store = Store::open_current(dir.path(), std::time::Duration::from_secs(5)).unwrap();
+        let ana = [Name::new("Ana Example").unwrap()];
+        let now: Timestamp = "2026-11-02T12:00:00Z".parse().unwrap();
+        let no = || note_decline(&store, &ana, Scope::Record, Source::Meet, "room", now);
+        let rows = || -> i64 {
+            store
                 .conn
                 .query_row("SELECT count(*) FROM person_facts", [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(rows, 2, "{file}");
-        }
+                .unwrap()
+        };
+        no().unwrap();
+        no().unwrap();
+        assert_eq!(rows(), 1);
+        put(&request(crate::files::LIFT_REQUEST));
+        no().unwrap();
+        assert_eq!(rows(), 2);
+        remove(&dir.path().join(request(crate::files::LIFT_REQUEST))).unwrap();
+        put(&request(crate::files::LIFT_TAKING));
+        no().unwrap();
+        assert_eq!(rows(), 3);
+        remove(&dir.path().join(request(crate::files::LIFT_TAKING))).unwrap();
+        no().unwrap();
+        assert_eq!(rows(), 3);
     }
 }
