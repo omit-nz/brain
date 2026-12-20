@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::daemon;
 use crate::import::wait_at_gate;
 
-pub const REQUESTS: &str = "requests";
+pub const REQUESTS: &str = brain_index::files::REQUESTS;
 pub const REQUEST: &str = "share.json";
 /// A request the daemon is reading.
 const TAKING: &str = "share.taking";

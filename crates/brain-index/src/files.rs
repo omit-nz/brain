@@ -37,6 +37,12 @@ pub const VERDICTS: &str = "verdicts.db";
 pub const INDEX_2: &str = "index-2.db";
 /// The names under which a release before `BRAIN` kept what cannot be made again.
 pub const TRUTH: [&str; 4] = [STORE, HOURS, TRANSCRIPTS, ACTIVITY];
+/// Where brain's tools leave requests for the daemon to ask the person about.
+pub const REQUESTS: &str = "requests";
+/// A lift request waiting in `REQUESTS` for the daemon.
+pub const LIFT_REQUEST: &str = "lift.json";
+/// The same request, moved aside while the daemon reads it.
+pub const LIFT_TAKING: &str = "lift.taking";
 /// Held by the one process that writes the store and the index.
 pub const WRITER_LOCK: &str = "writer.lock";
 /// Held by the daemon alone, for as long as it serves.

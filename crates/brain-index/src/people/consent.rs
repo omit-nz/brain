@@ -2,6 +2,8 @@
 //! them.
 
 use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
 use std::str::FromStr;
 
 use jiff::Timestamp;
@@ -10,6 +12,7 @@ use uuid::Uuid;
 
 use super::Name;
 use super::lift::LIFT_OPEN;
+use crate::files::{LIFT_REQUEST, LIFT_TAKING, REQUESTS};
 use crate::store::{FENCE_LOSS, Store, notice_key};
 
 /// A word this release does not know, so nothing is written or asked under it.
@@ -254,7 +257,8 @@ fn lost(conn: &Connection) -> rusqlite::Result<bool> {
 
 /// Writes that someone going by `names` said no, on every person of each name, making one when
 /// there is none, all in one transaction. Saying it again while it stands writes nothing, unless a
-/// lift window is open: then it is a newer word, and the yes lifts nothing.
+/// lift window is open or a lift request waits for one: then it is a newer word, and the yes lifts
+/// nothing.
 pub fn note_decline(
     store: &Store,
     names: &[Name],
@@ -264,7 +268,16 @@ pub fn note_decline(
     now: Timestamp,
 ) -> anyhow::Result<()> {
     crate::sessions::fenced(&store.data, &store.conn, |tx| {
-        write_decline(tx, names, scope, source, evidence, now, "source")
+        write_decline(
+            tx,
+            &store.data,
+            names,
+            scope,
+            source,
+            evidence,
+            now,
+            "source",
+        )
     })
 }
 
@@ -276,12 +289,14 @@ pub fn tell_decline(
     now: Timestamp,
 ) -> anyhow::Result<()> {
     crate::sessions::fenced(&store.data, &store.conn, |tx| {
-        write_decline(tx, names, scope, Source::Told, "", now, "user")
+        write_decline(tx, &store.data, names, scope, Source::Told, "", now, "user")
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_decline(
     tx: &Connection,
+    data: &Path,
     names: &[Name],
     scope: Scope,
     source: Source,
@@ -295,7 +310,10 @@ fn write_decline(
             r.get::<_, String>(0)
         })
         .optional()?
-        .is_some_and(|open| !open.is_empty());
+        .is_some_and(|open| !open.is_empty())
+        || [LIFT_REQUEST, LIFT_TAKING]
+            .iter()
+            .any(|file| fs::symlink_metadata(data.join(REQUESTS).join(file)).is_ok());
     let mut people = Vec::new();
     for name in names {
         let found = people_named(tx, name)?;
@@ -363,6 +381,7 @@ fn make(tx: &Connection, name: &Name, now: &str, made_by: &str) -> rusqlite::Res
 mod tests {
     use super::*;
     use crate::db::{self, Durability};
+    use brain_platform::fs::{Privacy, write_atomic};
 
     #[test]
     fn may_record_uses_the_indexes() {
@@ -391,6 +410,36 @@ mod tests {
                 !plan.iter().any(|step| step.starts_with("SCAN")),
                 "{plan:?}"
             );
+        }
+    }
+
+    /// A lift request left, or being read, is a window open: the same no said again is written.
+    #[test]
+    fn a_repeat_while_a_lift_request_waits_is_written() {
+        for file in [crate::files::LIFT_REQUEST, crate::files::LIFT_TAKING] {
+            let dir = tempfile::tempdir().unwrap();
+            drop(
+                db::open(
+                    &dir.path().join(crate::files::BRAIN),
+                    crate::store::MIGRATIONS,
+                    Durability::Full,
+                )
+                .unwrap(),
+            );
+            let put = |rel: &Path| write_atomic(dir.path(), rel, b"{}", Privacy::Private).unwrap();
+            put(Path::new(crate::files::BRAIN_MADE));
+            let store = Store::open_current(dir.path(), std::time::Duration::from_secs(5)).unwrap();
+            let ana = [Name::new("Ana Example").unwrap()];
+            let now: Timestamp = "2026-11-02T12:00:00Z".parse().unwrap();
+            let no = || note_decline(&store, &ana, Scope::Record, Source::Meet, "room", now);
+            no().unwrap();
+            put(&Path::new(crate::files::REQUESTS).join(file));
+            no().unwrap();
+            let rows: i64 = store
+                .conn
+                .query_row("SELECT count(*) FROM person_facts", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(rows, 2, "{file}");
         }
     }
 }

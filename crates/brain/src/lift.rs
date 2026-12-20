@@ -19,10 +19,10 @@ use crate::daemon;
 use crate::room::ROOMS;
 use crate::share::{self, File, REQUESTS, take_file};
 
-const REQUEST: &str = "lift.json";
+const REQUEST: &str = brain_index::files::LIFT_REQUEST;
 pub const FILE: File = File {
     name: REQUEST,
-    taking: "lift.taking",
+    taking: brain_index::files::LIFT_TAKING,
     gate: "BRAIN_TEST_LIFT_GATE",
     noun: "lift",
 };

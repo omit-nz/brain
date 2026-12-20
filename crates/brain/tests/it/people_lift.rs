@@ -243,6 +243,33 @@ fn a_repeated_no_while_the_window_is_open_lifts_nothing() {
     assert_eq!(may_record(&h), 1);
 }
 
+/// A request waiting behind another window counts as a window open: the same no said again then
+/// is a newer word too.
+#[test]
+fn a_repeated_no_while_the_lift_waits_lifts_nothing() {
+    use crate::clients::window::{held, name_a_capture};
+
+    let h = two();
+    declined(&h, "room-one");
+    name_a_capture(&h);
+    let (stub, release) = held(&h, 0);
+    let opened = || {
+        fs::read_to_string(h.home.path().join("shown"))
+            .unwrap_or_default()
+            .matches("\n---\n")
+            .count()
+    };
+    let d = asking(&h, &stub, &[("BRAIN_TEST_FOLLOW_EVERY_MS", "100")]);
+    until("the hours window", || opened() == 1, || d.stderr());
+    leave_lift(&h, &asked(&h, SystemClock.now()));
+    declined(&h, "room-one");
+    fs::write(&release, "").unwrap();
+    until("the lift window", || opened() == 2, || d.stderr());
+    fs::write(&release, "").unwrap();
+    wait_result(&h, &d, "no: something newer");
+    assert_eq!(may_record(&h), 1);
+}
+
 fn held_window_stub(h: &Home) -> String {
     held_window(h).1
 }
