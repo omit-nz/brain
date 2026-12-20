@@ -106,8 +106,11 @@ fn scheduler_stub(dir: &Path) -> Scheduler {
     }
 }
 
+/// The calls, without the quotes a batch file's `echo %*` keeps around an argument.
 fn calls(dir: &Path) -> String {
-    std::fs::read_to_string(dir.join("calls")).unwrap_or_default()
+    std::fs::read_to_string(dir.join("calls"))
+        .unwrap_or_default()
+        .replace('"', "")
 }
 
 struct Box_ {
@@ -677,7 +680,8 @@ fn on_windows_the_task_runs_the_tunnel_through_an_update_and_an_install_and_is_r
          $a.Execute; $a.Arguments; $t.Principal.LogonType; $t.Principal.RunLevel; \
          $t.Principal.UserId; $t.Settings.RestartCount; $t.Settings.ExecutionTimeLimit; \
          ($t.Triggers | ForEach-Object {{ $_.CimClass.CimClassName }}) -join ','; \
-         [Security.Principal.WindowsIdentity]::GetCurrent().User.Value"
+         [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; \
+         [Environment]::UserName"
     ));
     let lines: Vec<&str> = shown.lines().map(str::trim).collect();
     assert_eq!(lines[0], installed.display().to_string(), "{shown}");
@@ -691,10 +695,8 @@ fn on_windows_the_task_runs_the_tunnel_through_an_update_and_an_install_and_is_r
     );
     assert_eq!(lines[2], "Interactive", "{shown}");
     assert_eq!(lines[3], "Limited", "{shown}");
-    assert!(
-        lines[4].ends_with(lines[8]) || lines[4].contains('\\'),
-        "{shown}"
-    );
+    // Task Scheduler shows the principal by its account name.
+    assert!(lines[4].ends_with(lines[9]), "{shown}");
     assert_eq!(lines[5], task::RESTARTS.to_string(), "{shown}");
     assert_eq!(lines[6], "PT0S", "{shown}");
     assert_eq!(lines[7], "MSFT_TaskLogonTrigger", "{shown}");
