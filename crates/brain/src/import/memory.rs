@@ -162,12 +162,21 @@ pub fn sources(
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
         let dir = project.join("memory");
+        // A project passed over whole is not read, so any memory in it may say `no-ai`: its
+        // name and its count are the person's.
+        let mut pass_over = |why: Skip| {
+            let key = format!("memory/{name}");
+            if let Some(held) = held.as_deref_mut() {
+                held.insert(key.clone());
+            }
+            skipped.push((key, why));
+        };
         if let Some(folder) = left_out_by(&from, &name, &dir, left_out) {
-            skipped.push((format!("memory/{name}"), Skip::LeftOut(folder.clone())));
+            pass_over(Skip::LeftOut(folder.clone()));
             continue;
         }
         if is_link(&project) || is_link(&dir) {
-            skipped.push((format!("memory/{name}"), Skip::Link));
+            pass_over(Skip::Link);
             continue;
         }
         if !dir.is_dir() {
@@ -179,7 +188,7 @@ pub fn sources(
         let mut files = match listed {
             Ok(files) => files,
             Err(e) => {
-                skipped.push((format!("memory/{name}"), Skip::Unreadable(e.to_string())));
+                pass_over(Skip::Unreadable(e.to_string()));
                 continue;
             }
         };

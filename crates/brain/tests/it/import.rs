@@ -485,7 +485,9 @@ fn a_linked_memory_tree_is_read_once() {
         &i.mem.path().join("twin/memory"),
     );
     let mem = i.mem.path().to_str().unwrap().to_string();
-    let out = i.import(&["--memory", &mem]);
+    let told = i.import(&["--memory", &mem]);
+    assert!(!told.contains("memory/twin"), "{told}");
+    let out = i.import_as_person(&["--memory", &mem]);
     assert!(
         i.h.vault
             .path()
@@ -554,6 +556,21 @@ fn dry_run_writes_nothing() {
 
 impl Import {
     /// Runs an import expected to fail; returns its stderr.
+    /// `import`, by the person at a terminal, who is named what a tool is not: a project or file
+    /// passed over unread, which may say `no-ai`.
+    fn import_as_person(&self, extra: &[&str]) -> String {
+        let mut args = vec![
+            "--now",
+            NOW,
+            "import",
+            "learning-loop",
+            "--from",
+            self.src(),
+        ];
+        args.extend_from_slice(extra);
+        self.h.person(&args)
+    }
+
     fn import_fails(&self, extra: &[&str]) -> String {
         let mut args = vec![
             "--now",
@@ -717,7 +734,9 @@ fn a_linked_memory_project_is_skipped_and_named() {
     let i = Import::new();
     link_dir(&i.mem.path().join("solo"), &i.mem.path().join("echo"));
     let mem = i.mem.path().to_str().unwrap().to_string();
-    let out = i.import(&["--memory", &mem]);
+    let told = i.import(&["--memory", &mem]);
+    assert!(!told.contains("memory/echo"), "{told}");
+    let out = i.import_as_person(&["--memory", &mem]);
     assert!(
         i.h.vault
             .path()
