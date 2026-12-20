@@ -563,10 +563,44 @@ fn release_builds_without_a_compile_cache() {
     assert_eq!(missed, Vec::<String>::new());
 }
 
+/// Actions known to run no build. Any other action could run cargo with caps of its own.
+const ACTIONS_THAT_DO_NOT_BUILD: [&str; 7] = [
+    "actions/attest",
+    "actions/cache",
+    "actions/checkout",
+    "actions/download-artifact",
+    "actions/upload-artifact",
+    "swatinem/rust-cache",
+    "taiki-e/install-action",
+];
+
+/// `run` followed by the text of each repo script it names by path, each read once. Paths a
+/// script names in turn are not followed: a test script names fixtures and workflows by path.
+fn with_scripts(
+    run: &str,
+    script: &dyn Fn(&str) -> Option<String>,
+    seen: &mut Vec<String>,
+) -> String {
+    let mut all = format!("{run}\n");
+    for word in run.split_whitespace() {
+        let path = word.trim_matches(|c: char| "\"'`$();|&<>".contains(c));
+        let path = path.strip_prefix("./").unwrap_or(path);
+        if !path.contains('/') || seen.iter().any(|s| s == path) {
+            continue;
+        }
+        seen.push(path.to_string());
+        if let Some(body) = script(path) {
+            all += &format!("{body}\n");
+        }
+    }
+    all
+}
+
 /// The build and test caps are for a developer's machine, where many sessions share the cores.
 /// A runner has a few of its own, so a workflow that runs cargo sets both back for every job,
-/// and nothing narrower sets them again.
-fn runs_uncapped(workflow: &str) -> Result<(), String> {
+/// and nothing narrower sets them again: not a step, not a script a step runs, not an action.
+/// `script` reads a repo file by its path from the root.
+fn runs_uncapped(workflow: &str, script: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
     const CAPS: [(&str, &str); 2] = [
         ("CARGO_BUILD_JOBS", "default"),
         ("NEXTEST_TEST_THREADS", "num-cpus"),
@@ -581,11 +615,24 @@ fn runs_uncapped(workflow: &str) -> Result<(), String> {
         if sets_one(job) || steps.iter().any(sets_one) {
             return Err(format!("{name:?} sets a cap of its own"));
         }
+        for step in steps {
+            let Some(uses) = step["uses"].as_str() else {
+                continue;
+            };
+            let action = uses.split('@').next().unwrap_or(uses).to_lowercase();
+            if !ACTIONS_THAT_DO_NOT_BUILD.contains(&action.as_str()) {
+                return Err(format!(
+                    "{name:?} uses {uses}, which may build with caps of its own"
+                ));
+            }
+        }
+        let mut seen = Vec::new();
         let script: String = steps
             .iter()
             .filter_map(|step| step["run"].as_str())
-            .map(|run| format!("{}\n", run.replace("\\\n", " ")))
-            .collect();
+            .map(|run| with_scripts(run, script, &mut seen))
+            .collect::<String>()
+            .replace("\\\n", " ");
         if CAPS.iter().any(|(key, _)| script.contains(key)) {
             return Err(format!("{name:?} sets a cap in a script"));
         }
@@ -614,6 +661,15 @@ fn runs_uncapped(workflow: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The text of the repo file at `path`, relative to the root, when it is one.
+fn repo_script(path: &str) -> Option<String> {
+    if path.starts_with('/') || path.split('/').any(|part| part == "..") {
+        return None;
+    }
+    let file = root().join(path);
+    file.is_file().then(|| fs::read_to_string(file).ok())?
+}
+
 #[test]
 fn the_local_caps_stop_at_the_runner() {
     let cargo = toml_at(&root().join(".cargo/config.toml"));
@@ -631,7 +687,7 @@ fn the_local_caps_stop_at_the_runner() {
     for entry in fs::read_dir(root().join(".github/workflows")).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|e| e == "yml" || e == "yaml") {
-            runs_uncapped(&fs::read_to_string(&path).unwrap())
+            runs_uncapped(&fs::read_to_string(&path).unwrap(), &repo_script)
                 .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         }
     }
@@ -642,6 +698,14 @@ fn a_capped_runner_is_found() {
     let workflow = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
     let job = "  wasm:\n";
     let run = "run: cargo nextest run --workspace --locked";
+    // Synthetic scripts a planted step names; any other path is read from the repo.
+    let script = |path: &str| match path {
+        "scripts/planted-cap.sh" => {
+            Some("export NEXTEST_TEST_THREADS=6\ncargo nextest run\n".into())
+        }
+        "scripts/planted-flag.sh" => Some("cargo nextest run \"$@\" --test-threads 6\n".into()),
+        _ => repo_script(path),
+    };
     let missed: Vec<&str> = [
         ("no build jobs", "  CARGO_BUILD_JOBS: default\n", ""),
         ("no test threads", "  NEXTEST_TEST_THREADS: num-cpus\n", ""),
@@ -652,9 +716,12 @@ fn a_capped_runner_is_found() {
         ("an exported cap", run, "run: echo CARGO_BUILD_JOBS=6 >>\"$GITHUB_ENV\""),
         ("a wrapped flag", run, "run: |\n          cargo nextest run --workspace \\\n            --test-threads 6"),
         ("a threads flag", run, "run: cargo nextest run --workspace --locked --test-threads=6"),
+        ("a script's cap", run, "run: bash scripts/planted-cap.sh"),
+        ("a script's flag", run, "run: sh ./scripts/planted-flag.sh --locked"),
+        ("a build action", run, "uses: example/cargo-action@v1\n        with:\n          command: nextest run --workspace --locked"),
     ]
     .into_iter()
-    .filter(|(_, from, to)| runs_uncapped(&planted(&workflow, from, to)).is_ok())
+    .filter(|(_, from, to)| runs_uncapped(&planted(&workflow, from, to), &script).is_ok())
     .map(|(name, ..)| name)
     .collect();
     assert_eq!(missed, Vec::<&str>::new());
