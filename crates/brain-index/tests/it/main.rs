@@ -25,6 +25,8 @@ mod sharing;
 mod stems;
 mod store;
 mod upgrade;
+#[cfg(not(target_os = "macos"))]
+mod upgrade_window;
 mod vaults;
 
 use std::fs;

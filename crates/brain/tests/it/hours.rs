@@ -42,7 +42,7 @@ fn tool(b: &Bridge) -> Mcp {
 
 /// Three minutes on Acme's site and two in a terminal nothing places on the Monday, ten in a
 /// window named for Borealis on the Tuesday.
-fn counted() -> Bridge {
+pub(crate) fn counted() -> Bridge {
     let b = Bridge::with(&[
         Seg {
             url: "https://acme.example.test/a",
@@ -197,7 +197,7 @@ fn the_tool_shows_a_week_with_its_unassigned_stretches() {
     assert!(err && said.contains("week, move or reopen"), "{said}");
 }
 
-fn lock(b: &Bridge) {
+pub(crate) fn lock(b: &Bridge) {
     b.hours()
         .execute(
             "INSERT INTO weeks(monday, asked_at_ms, locked_at_ms) VALUES (?1, 1, 1)",

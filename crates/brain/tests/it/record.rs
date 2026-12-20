@@ -543,7 +543,7 @@ const SILENT: &str = "1 of your notes counted as shared only because they said n
     asks you to say yes.";
 #[cfg(not(target_os = "macos"))]
 const SILENT: &str = "1 of your notes counted as shared only because they said nothing about it. \
-    Nothing is shared now. Sharing a folder is macOS only at first.";
+    Nothing is shared now. To share a folder, this computer needs a desktop session.";
 
 #[test]
 fn status_says_the_upgrade_notice_once() {

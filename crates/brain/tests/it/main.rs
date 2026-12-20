@@ -9,6 +9,9 @@ mod confirm;
 #[cfg(unix)]
 mod connect;
 mod daemon;
+// Windows open here as on macOS; these run where the window is a program a test can stand in for.
+#[cfg(not(target_os = "macos"))]
+mod desktop;
 mod due;
 // Extensions in the tests are shell scripts.
 #[cfg(unix)]
@@ -82,6 +85,12 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("BRAIN_OPEN", user.join("no-open"))
         // Nor the `agy` of whoever runs them.
         .env("BRAIN_AGY", user.join("no-agy"))
+        // Nor a window of theirs: macOS tests stand in with `BRAIN_TEST_DIALOG`, and elsewhere
+        // there is no desktop unless a test makes one.
+        .env("BRAIN_POWERSHELL", user.join("no-powershell"))
+        .env("BRAIN_ZENITY", user.join("no-zenity"))
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
         // Nor the session of a Claude Code that is running the tests.
         .env_remove("CLAUDE_CODE_SESSION_ID");
     c
