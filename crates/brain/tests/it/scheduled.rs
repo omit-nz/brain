@@ -186,6 +186,34 @@ fn a_local_time_is_held_as_its_instant() {
     assert!(away.contains("the vault is missing"), "{away}");
 }
 
+/// `--stdin` with `--at` holds the text read from stdin, so a held post's words stay out of `ps`.
+#[test]
+fn a_post_read_from_stdin_is_held_with_its_text() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let h = home();
+    let mut c = h.command();
+    c.current_dir(h.vault.path())
+        .env("TZ", UTC)
+        .args(["--now", T, "room", "post", "--stdin", "--at", T1])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"For ana: pelicans at nine\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let names = held(&h);
+    assert_eq!(names.len(), 1, "{out:?}");
+    let listed = ok(&h, &["room", "scheduled"]);
+    assert!(listed.contains("For ana: pelicans at nine"), "{listed}");
+}
+
 #[test]
 fn a_vault_with_no_mark_refuses() {
     let h = home();

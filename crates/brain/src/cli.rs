@@ -1674,6 +1674,27 @@ fn clients_action(action: ClientsAction) -> clients_cmd::Action {
     }
 }
 
+/// A post's text: as given, or read from stdin when it was not (clap asks for one or the other).
+fn post_text(text: Option<String>) -> anyhow::Result<String> {
+    if let Some(t) = text {
+        return Ok(t);
+    }
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .take(brain_note::MAX_NOTE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .context("reading the post from stdin")?;
+    // Measured before the trim and the decode, which could hide a cut.
+    anyhow::ensure!(
+        bytes.len() as u64 <= brain_note::MAX_NOTE_BYTES,
+        "a post is at most {} MiB",
+        brain_note::MAX_NOTE_BYTES >> 20
+    );
+    let t = String::from_utf8(bytes).context("the post on stdin is not UTF-8")?;
+    // A file saved with a byte order mark would hide its address line.
+    Ok(t.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(t))
+}
+
 fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     // Held posts live in the data folder, so they can be listed while the vault is away.
@@ -1700,6 +1721,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             at: Some(at),
         } => {
             let author = author.unwrap_or_else(|| config.me.clone());
+            let text = post_text(text)?;
             let tz = jiff::tz::TimeZone::system();
             let held = scheduled::schedule(
                 &vault,
@@ -1724,6 +1746,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
         }
         RoomAction::Post {
             text,
+            stdin: _,
             room: name,
             title,
             author,
@@ -1731,25 +1754,7 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
             at: None,
         } => {
             let author = author.unwrap_or_else(|| config.me.clone());
-            let text = match text {
-                Some(t) => t,
-                None => {
-                    let mut bytes = Vec::new();
-                    std::io::stdin()
-                        .take(brain_note::MAX_NOTE_BYTES + 1)
-                        .read_to_end(&mut bytes)
-                        .context("reading the post from stdin")?;
-                    // Measured before the trim and the decode, which could hide a cut.
-                    anyhow::ensure!(
-                        bytes.len() as u64 <= brain_note::MAX_NOTE_BYTES,
-                        "a post is at most {} MiB",
-                        brain_note::MAX_NOTE_BYTES >> 20
-                    );
-                    let t = String::from_utf8(bytes).context("the post on stdin is not UTF-8")?;
-                    // A file saved with a byte order mark would hide its address line.
-                    t.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(t)
-                }
-            };
+            let text = post_text(text)?;
             let p = room::post(
                 &vault,
                 &dirs.data,
