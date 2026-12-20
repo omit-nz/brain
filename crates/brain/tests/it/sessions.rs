@@ -72,13 +72,15 @@ fn settle(path: &Path, seconds: u64) {
 /// Writes `<projects>/<folder>/<name>.jsonl`, last changed an hour ago. It is written beside its
 /// place under a name no pass reads, and moved there whole: a daemon's pass that read it half
 /// written would hold that copy as changed just now, and so not read it again for five minutes.
+/// The move is the product's own replace, which waits out a pass holding the old file open on
+/// Windows.
 pub(crate) fn session(h: &Home, folder: &str, name: &str, text: &str) -> PathBuf {
     let path = projects(h).join(folder).join(format!("{name}.jsonl"));
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let part = path.with_extension("part");
     fs::write(&part, text).unwrap();
     settle(&part, HOUR as u64);
-    fs::rename(&part, &path).unwrap();
+    brain_platform::fs::replace_file(&part, &path).unwrap();
     path
 }
 
