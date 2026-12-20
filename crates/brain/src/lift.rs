@@ -179,8 +179,14 @@ pub fn take(dirs: &Dirs, now: Timestamp) -> anyhow::Result<Option<Request>> {
 
 /// The title, text and button of the window asking to lift the no on `name`. The name is quoted
 /// and escaped: it is what a guest typed, not the window's words. It comes last, so however long
-/// it is, what a yes does and the warning are shown.
+/// it is, what a yes does and the warning are shown, and only its first 200 characters are.
 pub fn window(name: &str, scope: Scope) -> (&'static str, String, &'static str) {
+    let shown: String = name.chars().take(200).collect();
+    let name = if shown.len() < name.len() {
+        format!("{shown}...")
+    } else {
+        shown
+    };
     let about = match scope {
         Scope::Record => "recording what they say or write",
         Scope::Ai => "letting an AI read what they say or write",
@@ -212,15 +218,21 @@ mod tests {
         assert!(fs::read_to_string(words.path()).unwrap().contains(name));
     }
 
-    /// However long the name, what a yes does and the warning come before it, so it cannot push
-    /// them out of the window.
+    /// However long the name, what a yes does and the warning come before it, and what is shown
+    /// of it is cut, so it cannot push them or the question out of the window.
     #[test]
     fn a_long_name_comes_after_the_fixed_words() {
         let name = "A".repeat(600);
         let (_, text, _) = window(&name, Scope::Ai);
-        let at = text.find(&name).unwrap();
+        assert!(text.len() < 800, "{}", text.len());
+        let shown = format!("{}...", "A".repeat(200));
+        let at = text.find(&shown).unwrap();
+        assert!(text.ends_with(&format!("{shown:?}?")), "{text}");
         for fixed in ["letting an AI read", "Only say yes if they told you so."] {
             assert!(text.find(fixed).unwrap() < at, "{fixed}");
         }
+        let name = "B".repeat(150);
+        let (_, text, _) = window(&name, Scope::Ai);
+        assert!(text.ends_with(&format!("{name:?}?")), "{text}");
     }
 }
