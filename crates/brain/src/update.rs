@@ -164,9 +164,23 @@ pub fn check(source: impl Source, version: &str) -> anyhow::Result<Option<String
         keys: Vec::new(),
         code: None,
     };
-    let newer = configure(source, &nothing, Path::new("."), version)?.is_update_available()?;
+    let newer = configure(
+        source,
+        &nothing,
+        Path::new("."),
+        version,
+        None,
+        Held::default(),
+    )?
+    .is_update_available()?;
     Ok(newer.map(|r| r.version().to_string()))
 }
+
+/// What runs from the install and has to stop while it is replaced, as a program Windows will not
+/// let a folder be renamed under does. It is called once the new release has passed every check,
+/// just before the swap, and what it returns is dropped once the swap is done or has failed,
+/// which starts it again.
+pub type Hold = Arc<dyn Fn() -> anyhow::Result<Option<Box<dyn Send>>> + Send + Sync>;
 
 /// The version installed over `current`, when a newer one was out.
 pub fn newer<S: Source>(
@@ -175,12 +189,23 @@ pub fn newer<S: Source>(
     current: &Path,
     version: &str,
 ) -> anyhow::Result<Option<String>> {
+    newer_holding(source, trust, current, version, None)
+}
+
+/// `newer`, stopping what `hold` stops while the install is swapped.
+pub fn newer_holding<S: Source>(
+    source: impl Fn() -> S,
+    trust: &Trust,
+    current: &Path,
+    version: &str,
+    hold: Option<Hold>,
+) -> anyhow::Result<Option<String>> {
     // A build that can check nothing says so before it asks anyone anything.
     require(&trust.keys)?;
     if check(source(), version)?.is_none() {
         return Ok(None);
     }
-    let v = run(source(), trust, current, version)?;
+    let v = run_holding(source(), trust, current, version, hold)?;
     Ok((v != version).then_some(v))
 }
 
@@ -191,6 +216,17 @@ pub fn run(
     trust: &Trust,
     current: &Path,
     version: &str,
+) -> anyhow::Result<String> {
+    run_holding(source, trust, current, version, None)
+}
+
+/// `run`, stopping what `hold` stops while the install is swapped.
+pub fn run_holding(
+    source: impl Source,
+    trust: &Trust,
+    current: &Path,
+    version: &str,
+    hold: Option<Hold>,
 ) -> anyhow::Result<String> {
     require(&trust.keys)?;
     let install = current
@@ -207,8 +243,11 @@ pub fn run(
     };
     // Said once the lock is held, so a wait is never called a download.
     eprintln!("Downloading the newer release and checking it...");
-    let status = configure(source, trust, current, version)?.update()?;
-    Ok(status.version().to_string())
+    let held: Held = Arc::default();
+    let status = configure(source, trust, current, version, hold, held.clone())?.update();
+    // Whether the swap was made or not, what was stopped starts again.
+    drop(held.lock().unwrap_or_else(|e| e.into_inner()).take());
+    Ok(status?.version().to_string())
 }
 
 /// Whether the binary and the runtime library in the release folder `release`, unpacked and not
@@ -243,18 +282,37 @@ fn meets(release: &Path, code: &Code) -> self_update::errors::Result<()> {
     Ok(())
 }
 
+/// What a hold stopped, kept until the swap is over.
+type Held = Arc<std::sync::Mutex<Option<Box<dyn Send>>>>;
+
 fn configure(
     source: impl Source,
     trust: &Trust,
     current: &Path,
     version: &str,
+    hold: Option<Hold>,
+    held: Held,
 ) -> anyhow::Result<self_update::backends::custom::Update> {
     let mut b = self_update::backends::custom::Update::configure();
     if let Some(client) = source.client() {
         b.http_client(client);
     }
-    if let Some(code) = trust.code.clone() {
-        b.verify_binary(move |release| meets(release, &code));
+    let code = trust.code.clone();
+    if code.is_some() || hold.is_some() {
+        b.verify_binary(move |release| {
+            if let Some(code) = &code {
+                meets(release, code)?;
+            }
+            if let Some(hold) = &hold {
+                let stopped = hold().map_err(|e| {
+                    self_update::errors::Error::verification_rejected(format!(
+                        "what runs from the install could not be stopped to replace it, so nothing was replaced: {e:#}"
+                    ))
+                })?;
+                *held.lock().unwrap_or_else(|e| e.into_inner()) = stopped;
+            }
+            Ok(())
+        });
     }
     b.timeout(source.timeout());
     Ok(b.source(Offered {

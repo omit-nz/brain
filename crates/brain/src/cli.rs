@@ -49,6 +49,7 @@ use crate::setup::{self, SetupArgs};
 use crate::share;
 use crate::slips;
 use crate::usage;
+use brain::chatgpt;
 
 #[derive(Parser)]
 #[command(
@@ -216,7 +217,7 @@ enum Command {
         /// named before are replaced, and kept when none is named.
         #[arg(long = "index")]
         indexes: Vec<PathBuf>,
-        /// Take brain out of the tool again (Antigravity or Codex).
+        /// Take brain out of the tool again (Antigravity, ChatGPT or Codex).
         #[arg(long)]
         remove: bool,
         /// The account's provider, as a floor names it; the tool's own unless given.
@@ -307,6 +308,10 @@ enum Command {
     /// Bring the Claude Code plugin up to this release; `update` runs the new brain with it.
     #[command(hide = true)]
     PluginRefresh,
+    /// What the scheduled task `brain connect chatgpt` registers runs at each logon: it starts
+    /// OpenAI's tunnel-client with the settings in `folder` and starts it again when it ends.
+    #[command(hide = true)]
+    ChatgptTunnel { folder: PathBuf },
     /// What brain's Claude Code plugin starts in each session: one line a post in each room the
     /// session joined, which wakes it.
     #[command(hide = true)]
@@ -635,6 +640,9 @@ enum ConnectTool {
     /// Antigravity, through `agy mcp add` and `agy plugin install`.
     #[value(alias = "agy")]
     Antigravity,
+    /// ChatGPT, through OpenAI's Secure MCP Tunnel, kept running from login (Windows; elsewhere
+    /// the steps to do by hand).
+    Chatgpt,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -948,9 +956,24 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 return match tool {
                     ConnectTool::Antigravity => connect::disconnect_antigravity(dirs),
                     ConnectTool::Codex => connect::disconnect_codex(dirs),
+                    ConnectTool::Chatgpt => chatgpt::disconnect(dirs),
                     ConnectTool::Gemini if floors_enabled() => connect::disconnect_gemini(dirs),
-                    _ => anyhow::bail!("--remove is supported only for antigravity and codex"),
+                    _ => anyhow::bail!(
+                        "--remove is supported only for antigravity, chatgpt and codex"
+                    ),
                 };
+            }
+            if matches!(tool, ConnectTool::Chatgpt) {
+                anyhow::ensure!(
+                    name.is_none()
+                        && indexes.is_empty()
+                        && provider.is_none()
+                        && tier.is_none()
+                        && person.is_none()
+                        && sessions.is_none(),
+                    "brain connect chatgpt takes no other option"
+                );
+                return chatgpt::connect(dirs);
             }
             let (name, indexes) = (name.as_deref(), &indexes[..]);
             let seat = connect::Seat {
@@ -967,6 +990,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
                 ConnectTool::Codex => connect::codex(dirs, name, indexes, &seat),
                 ConnectTool::Gemini => connect::gemini(dirs, name, indexes, &seat),
                 ConnectTool::Antigravity => connect::antigravity(dirs, name, indexes, &seat),
+                ConnectTool::Chatgpt => unreachable!("connected above"),
             }
         }
         Command::Floors(Floors(FloorCommand::Floor { action })) => floor(dirs, action),
@@ -1007,6 +1031,7 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             Ok(())
         }
         Command::PluginRefresh => plugin::refresh(dirs),
+        Command::ChatgptTunnel { folder } => chatgpt::run_task(&folder),
         Command::Import {
             from: ImportFrom::LearningLoop(args),
         } => import_learning_loop(dirs, clock.today(), args),
@@ -2048,7 +2073,13 @@ fn update(dirs: &Dirs, check: bool, source: impl update::Source + Clone) -> anyh
     );
     looking();
     let trust = update::release_trust();
-    let newer = update::newer(|| source.clone(), &trust, &current, version)?;
+    let newer = update::newer_holding(
+        || source.clone(),
+        &trust,
+        &current,
+        version,
+        Some(chatgpt::update_hold(dirs)),
+    )?;
     let installed = newer.unwrap_or_else(|| version.to_string());
     if installed == version {
         println!("brain {version} is the newest release.");
@@ -2387,6 +2418,7 @@ fn status(
                 .into(),
         );
     }
+    lines.extend(chatgpt::status_line(&chatgpt::folder(dirs)));
     lines.extend(floors);
     lines.extend(connect::unpinned(dirs));
     lines.extend(aside_lines);

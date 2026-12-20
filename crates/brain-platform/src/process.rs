@@ -105,6 +105,234 @@ fn on_path(program: &OsStr, path: &OsStr, exts: &[&str]) -> OsString {
     program.to_os_string()
 }
 
+/// The first `name.exe`, `name.cmd` or `name.bat` in a folder on PATH (`name` itself outside
+/// Windows), if there is one.
+pub fn find_on_path(name: &str) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let names: Vec<String> = if cfg!(windows) {
+        ["exe", "cmd", "bat"].map(|e| format!("{name}.{e}")).into()
+    } else {
+        vec![name.to_string()]
+    };
+    std::env::split_paths(&path)
+        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
+        .find(|p| p.is_absolute() && p.is_file())
+}
+
+/// Starts `command` with no window of its own: a console program started from a program with no
+/// console would otherwise open one on the person's screen. Nothing changes outside Windows.
+pub fn without_window(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    command
+}
+
+/// Lets go of a console window this process has to itself, as Task Scheduler gives a console
+/// program run at logon, so no window is left on the screen. A console shared with whoever
+/// started this process, as a terminal is, stays. Nothing happens outside Windows.
+pub fn leave_own_console() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+        let mut ids = [0u32; 2];
+        // SAFETY: `ids` holds two ids, the count passed.
+        if unsafe { GetConsoleProcessList(ids.as_mut_ptr(), 2) } == 1 {
+            // SAFETY: no handle of this console is held across the call.
+            unsafe { FreeConsole() };
+        }
+    }
+}
+
+/// Reads one line from standard input with the typing hidden when it is a Windows console, as a
+/// key is read. Piped input is read as it comes. Only Windows asks for a key this way; elsewhere
+/// the line is read as it comes.
+pub fn read_hidden_line() -> io::Result<String> {
+    let mut line = String::new();
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::{
+            ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+        };
+        // SAFETY: the standard input handle of this process.
+        let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+        let mut mode = 0;
+        // SAFETY: a valid out pointer; fails on anything but a console.
+        if unsafe { GetConsoleMode(input, &mut mode) } != 0 {
+            // SAFETY: the console found above.
+            unsafe { SetConsoleMode(input, mode & !ENABLE_ECHO_INPUT) };
+            let read = io::stdin().read_line(&mut line);
+            // SAFETY: as above, back to the mode it had.
+            unsafe { SetConsoleMode(input, mode) };
+            eprintln!();
+            read?;
+            return Ok(line);
+        }
+    }
+    io::stdin().read_line(&mut line)?;
+    Ok(line)
+}
+
+/// A named group of processes: this one and every process it starts from then on, which all end
+/// when the last handle to the group closes, as it does when this process ends however it ends.
+/// Outside Windows it groups nothing.
+pub struct Group {
+    #[cfg(windows)]
+    _job: std::os::windows::io::OwnedHandle,
+}
+
+impl Group {
+    /// Puts this process in a new group called `name`, local to the person's session.
+    pub fn join(name: &str) -> io::Result<Group> {
+        #[cfg(windows)]
+        {
+            jobs::join(name)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = name;
+            Ok(Group {})
+        }
+    }
+}
+
+/// Ends every process in the group `name` and waits until they have all gone, at most `wait`.
+/// `Ok(false)` when there is no such group: nothing in it runs. Outside Windows there is none.
+pub fn end_group(name: &str, wait: std::time::Duration) -> io::Result<bool> {
+    #[cfg(windows)]
+    {
+        jobs::end(name, wait)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (name, wait);
+        Ok(false)
+    }
+}
+
+/// Whether a group called `name` exists, so something in it may still run.
+pub fn group_exists(name: &str) -> bool {
+    #[cfg(windows)]
+    {
+        jobs::open(name).is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        false
+    }
+}
+
+#[cfg(windows)]
+mod jobs {
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::ptr::null;
+    use std::time::{Duration, Instant};
+
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation, OpenJobObjectW,
+        QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    use super::Group;
+
+    const JOB_OBJECT_QUERY: u32 = 0x0004;
+    const JOB_OBJECT_TERMINATE: u32 = 0x0008;
+
+    fn wide(name: &str) -> Vec<u16> {
+        format!("Local\\{name}").encode_utf16().chain([0]).collect()
+    }
+
+    fn owned(handle: HANDLE) -> io::Result<OwnedHandle> {
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a handle just returned to this process, owned by nothing else.
+        Ok(unsafe { OwnedHandle::from_raw_handle(handle as _) })
+    }
+
+    pub fn join(name: &str) -> io::Result<Group> {
+        let name = wide(name);
+        // SAFETY: a NUL-terminated name and default security.
+        let job = owned(unsafe { CreateJobObjectW(null(), name.as_ptr()) })?;
+        // SAFETY: a zeroed plain C struct is a valid one.
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: the job made above, and a struct of the size passed.
+        if unsafe {
+            SetInformationJobObject(
+                job.as_raw_handle() as HANDLE,
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the job made above and this process's pseudo handle.
+        if unsafe { AssignProcessToJobObject(job.as_raw_handle() as HANDLE, GetCurrentProcess()) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Group { _job: job })
+    }
+
+    pub fn open(name: &str) -> io::Result<OwnedHandle> {
+        let name = wide(name);
+        // SAFETY: a NUL-terminated name.
+        owned(unsafe { OpenJobObjectW(JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE, 0, name.as_ptr()) })
+    }
+
+    pub fn end(name: &str, wait: Duration) -> io::Result<bool> {
+        let Ok(job) = open(name) else {
+            return Ok(false);
+        };
+        let handle = job.as_raw_handle() as HANDLE;
+        // SAFETY: the job opened above with the right to end it.
+        if unsafe { TerminateJobObject(handle, 1) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let until = Instant::now() + wait;
+        loop {
+            // SAFETY: a zeroed plain C struct is a valid one.
+            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: the job opened above with the right to query it, and a struct of the size
+            // passed.
+            if unsafe {
+                QueryInformationJobObject(
+                    handle,
+                    JobObjectBasicAccountingInformation,
+                    (&raw mut info).cast(),
+                    size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                    std::ptr::null_mut(),
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            if info.ActiveProcesses == 0 {
+                return Ok(true);
+            }
+            if Instant::now() >= until {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("{} processes did not end", info.ActiveProcesses),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tool_tests {
     use super::*;

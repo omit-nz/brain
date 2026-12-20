@@ -79,23 +79,28 @@ function Install-Brain([string]$Version) {
         $stage = Join-Path $parent (".brain-new-" + [guid]::NewGuid())
         New-Item -ItemType Directory -Path $stage | Out-Null
         Copy-Item -LiteralPath $new -Destination "$stage\brain" -Recurse
-        if (Test-Path -LiteralPath $dest) {
-            try { Move-Item -LiteralPath $dest -Destination "$stage\old" } catch {
-                throw "could not replace the old install; close brain and any window open in $dest, then run this again: $_"
-            }
-        }
+        $held = @(Stop-BrainTasks $dest)
         try {
-            Move-Item -LiteralPath "$stage\brain" -Destination $dest
-        } catch {
-            $why = $_
-            if (Test-Path -LiteralPath "$stage\old") {
-                try { Move-Item -LiteralPath "$stage\old" -Destination $dest } catch {
-                    $kept = $stage
-                    $stage = $null
-                    throw "the swap failed; the old install is at $kept\old, rename it to $dest"
+            if (Test-Path -LiteralPath $dest) {
+                try { Move-Item -LiteralPath $dest -Destination "$stage\old" } catch {
+                    throw "could not replace the old install; close brain and any window open in $dest, then run this again: $_"
                 }
             }
-            throw "could not move the new release into place; nothing changed: $why"
+            try {
+                Move-Item -LiteralPath "$stage\brain" -Destination $dest
+            } catch {
+                $why = $_
+                if (Test-Path -LiteralPath "$stage\old") {
+                    try { Move-Item -LiteralPath "$stage\old" -Destination $dest } catch {
+                        $kept = $stage
+                        $stage = $null
+                        throw "the swap failed; the old install is at $kept\old, rename it to $dest"
+                    }
+                }
+                throw "could not move the new release into place; nothing changed: $why"
+            }
+        } finally {
+            Start-BrainTasks $held
         }
 
         Add-UserPath $dest
@@ -105,6 +110,37 @@ function Install-Brain([string]$Version) {
     } finally {
         Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
         if ($stage) { Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue }
+    }
+}
+
+# The scheduled task `brain connect chatgpt` registers runs brain.exe from the install, and Windows
+# will not rename a folder a running program is in. So a running task of brain's is stopped for the
+# swap, its processes waited for, and started again after, whether the swap worked or not.
+function Stop-BrainTasks($Dest) {
+    $exe = Join-Path $Dest 'brain.exe'
+    $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {
+            $_.State -eq 'Running' -and @($_.Actions | Where-Object { $_.Execute -eq $exe }).Count -gt 0
+        })
+    if ($tasks.Count -eq 0) { return }
+    Write-Host 'Stopping the ChatGPT tunnel while brain is replaced...'
+    foreach ($t in $tasks) { Stop-ScheduledTask -TaskPath $t.TaskPath -TaskName $t.TaskName }
+    $until = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $until -and @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+                $_.Path -and $_.Path.StartsWith("$Dest\", [StringComparison]::OrdinalIgnoreCase)
+            }).Count -gt 0) {
+        Start-Sleep -Milliseconds 200
+    }
+    $tasks
+}
+
+function Start-BrainTasks($Tasks) {
+    foreach ($t in @($Tasks)) {
+        try {
+            Start-ScheduledTask -TaskPath $t.TaskPath -TaskName $t.TaskName
+            Write-Host 'Started the ChatGPT tunnel again.'
+        } catch {
+            Write-Warning "the ChatGPT tunnel did not start again; it starts at your next login: $_"
+        }
     }
 }
 

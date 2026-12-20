@@ -3,6 +3,7 @@ mod brief;
 mod callers;
 mod calls;
 mod capture;
+mod chatgpt;
 mod clients;
 mod confirm;
 // The doors run on macOS; their stubs are shell scripts.
@@ -79,6 +80,8 @@ pub(crate) fn confined(program: &Path, user: &Path) -> std::process::Command {
         .env("USERPROFILE", user)
         .env("BRAIN_HOME", user.join("brain-home"))
         .env("BRAIN_LAUNCHCTL", user.join("no-launchctl"))
+        // Nor the Task Scheduler of the computer the tests run on.
+        .env("BRAIN_SCHTASKS", user.join("no-schtasks"))
         // No test opens an app of whoever runs it.
         .env("BRAIN_OPEN", user.join("no-open"))
         // Nor the `agy` of whoever runs them.

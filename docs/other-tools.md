@@ -32,19 +32,38 @@ You need a ChatGPT plan that allows a custom MCP server. OpenAI's help page name
 
 ChatGPT runs on OpenAI's servers, so it reaches brain through OpenAI's [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). `tunnel-client`, OpenAI's program, runs on your computer and connects out, so nothing on your computer is open to the internet. It does serve a status and log page, with no sign in.
 
+### On Windows
+
+From the next release, one command in PowerShell does the setup and keeps the tunnel running from your login on:
+
+```powershell
+brain connect chatgpt
+```
+
+It first asks which ChatGPT plan you have, and on any answer but Business, Enterprise or Edu it says in one sentence that ChatGPT cannot reach brain on that plan and writes nothing. No call OpenAI offers says whether a plan allows a custom MCP server (the key reaches only the tunnel's own name and description), so it asks, and it never guesses from the key.
+
+Then it names the two steps only your browser can do, with their links, and waits while you do them:
+
 1. On platform.openai.com, under organization settings, make a tunnel and link it to your ChatGPT workspace.
 2. Make an API key set to Restricted, with Tunnels: Read and Use, and nothing else.
-3. Install `tunnel-client`, then save the key in a file only you can read and start it.
 
-   On Windows, in PowerShell, one script does this step: it asks for the key without showing it, saves it in a file only you can read, and starts the tunnel. Give it your tunnel id, and after that, if `tunnel-client.exe` is not on your PATH, its path in quotes:
+It asks for the tunnel id and then the key, which does not show as you paste it. It uses `tunnel-client` from your PATH, or else downloads OpenAI's release 0.0.23 for x64 Windows from GitHub and installs it only if it matches the SHA-256 built into brain; if it cannot, it says so and names OpenAI's release page. It keeps the key in `chatgpt\key` in brain's data folder, in a file only your Windows user can read, and passes `tunnel-client` the file, never the key, so the key is in no command line, log or `brain status`. It registers a scheduled task of your own, `brain ChatGPT tunnel` (no admin needed), which at each login runs the installed `brain.exe` with no window. That starts `tunnel-client` with the same arguments the steps below use, its status page on a Unix socket in that folder, and its output in `chatgpt\tunnel.log`. When `tunnel-client` stops, brain starts it again after 5 seconds, then 10, doubling up to 10 minutes, and leaves it stopped after it has ended early ten times in a row; `brain status` says whether the tunnel is running. Then it starts the task, and once `tunnel-client` is up it lists steps 3 and 4 below, the one thing to try in ChatGPT and what a failure means, and says "The tunnel is running." It says no more than that: only ChatGPT shows whether it reaches brain.
 
-   ```powershell
-   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/omit-nz/brain/main/scripts/chatgpt-tunnel.ps1))) tunnel_...
-   ```
+What survives a restart or a logout: the task, the key, the settings and the installed `tunnel-client`, so the tunnel starts again at your next login with nothing to run. A closed window no longer stops it. What does not: while the computer sleeps, or no one is logged in, ChatGPT cannot reach brain; and a tunnel left stopped after ten early ends starts again only at the next login, or when you run `brain connect chatgpt` again.
 
-   Run the same line to start it again; it uses the saved key. On Windows the status page is on no network port: it is a Unix socket in `.openai-tunnel` in your user folder, which the script locks to you, so it has no page to open in a browser. The script's tests use a stand-in for `tunnel-client`, and no tunnel to OpenAI has been made with it.
+Run `brain connect chatgpt` again to change the tunnel id or the key; pressing return keeps each saved one. `brain connect chatgpt --remove` stops the tunnel, deletes the task and the folder (the key, the settings, the log and a `tunnel-client` brain installed), and is safe to run twice. Run it before you delete brain itself, or the task stays and fails at each login. Remove the server in ChatGPT and delete the key on platform.openai.com yourself.
 
-   On macOS and Linux, do it by hand. Run this first, then copy the key, paste it and press return; nothing shows as you paste:
+`brain update`, the daemon's own update and `scripts/install.ps1` stop the task while they replace brain and start it again afterwards, also when the replace fails.
+
+Tested on a Windows runner with the real Task Scheduler and a stand-in for `tunnel-client`; no tunnel to OpenAI has been made with it.
+
+### On macOS and Linux
+
+`brain connect chatgpt` prints these steps and writes nothing; brain does not start `tunnel-client` for you there.
+
+1. On platform.openai.com, under organization settings, make a tunnel and link it to your ChatGPT workspace.
+2. Make an API key set to Restricted, with Tunnels: Read and Use, and nothing else.
+3. Install `tunnel-client`, then save the key in a file only you can read and start it. Run this first, then copy the key, paste it and press return; nothing shows as you paste:
 
    ```bash
    (umask 077; read -rs k && printf %s "$k" > ~/.openai-tunnel-key)
@@ -62,6 +81,10 @@ ChatGPT runs on OpenAI's servers, so it reaches brain through OpenAI's [Secure M
 
    Keep the last line and the brackets: they put that page on a file only your user can connect to. Without it the page sits on port 8080, where any program or user on the computer can read it and change the log level.
 
+### In ChatGPT, on every computer
+
+These are steps 3 and 4 on Windows, and 4 and 5 by hand.
+
 4. In ChatGPT, under Plugins, add a custom MCP server. Choose Tunnel, pick yours, set authentication to none, and leave it unpublished.
 5. Under Settings, Personalization, Custom instructions, add this below anything already there:
 
@@ -74,13 +97,13 @@ ChatGPT runs on OpenAI's servers, so it reaches brain through OpenAI's [Secure M
    - When I ask what needs my attention, check brain for what is due.
    ```
 
-Step 5 is not optional if you want ChatGPT to save. Without it, "remember that..." went to ChatGPT's own memory and brain got nothing. Turning ChatGPT's memory off is not needed, though it keeps everything in one place.
+The custom instructions are not optional if you want ChatGPT to save. Without it, "remember that..." went to ChatGPT's own memory and brain got nothing. Turning ChatGPT's memory off is not needed, though it keeps everything in one place.
 
-Each tried once, in a new chat that did not name brain: a question was answered from a note (before step 5 was added); with step 5, "remember that..." was saved, and a decision said in passing was offered for saving with nothing written. Your own instructions may pull against the block, and a model can still miss.
+Each tried once, in a new chat that did not name brain: a question was answered from a note (before the custom instructions were added); with them, "remember that..." was saved, and a decision said in passing was offered for saving with nothing written. Your own instructions may pull against the block, and a model can still miss.
 
 ## What leaves, and who can reach it
 
 - **What leaves.** What a tool call returns (matching notes, room posts and clients, and past sessions and hours where those are on; up to 32,000 bytes a reply) goes to OpenAI, as anything typed into ChatGPT does, and so does what ChatGPT hands brain to save. For ChatGPT it travels through OpenAI's tunnel. No server of omit's is involved.
 - **Who can reach it.** Codex: whoever is logged in to the computer. ChatGPT: brain asks for no sign in of its own, so whoever can use the tunnel or the plugin can do whatever brain's tools do: read all of the above, and change it, for example save or correct a note, post to a room, add or remove a client, move hours, stop sharing or turn background updating on. If ChatGPT asks for approval, it asks whoever is using it, not you. Leaving the plugin unpublished may not be enough, since the tunnel belongs to the organization and workspace. Use this only where you are the one person with Tunnels Use and the right to add a custom server, and keep the key private.
-- **When it works.** While the computer is awake and `tunnel-client` is running. Closing its window or logging out stops it; brain does not start it for you.
+- **When it works.** While the computer is awake and `tunnel-client` is running. On Windows, from the next release, brain keeps it running from your login on (above); sleep still stops it. On macOS and Linux, closing its window or logging out stops it, and brain does not start it for you.
 - **What OpenAI does with an answer.** Its pages do not say, for a custom server, whether answers are kept or trained on beyond your training data preferences.
