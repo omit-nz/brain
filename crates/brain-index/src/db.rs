@@ -486,25 +486,19 @@ pub(crate) const BUSY_MS: u64 = 5000;
 /// leave no copy in it. Best effort: a reader still holding an older snapshot keeps the WAL, and
 /// the next call empties it.
 pub fn forget_wal(conn: &Connection, schema: &str) -> anyhow::Result<()> {
-    wal_emptied(conn, schema).map(drop)
-}
-
-/// `forget_wal`, saying whether the WAL is empty: false when a reader still holding an older
-/// snapshot kept it, with whatever text deleted rows left in it.
-pub fn wal_emptied(conn: &Connection, schema: &str) -> anyhow::Result<bool> {
-    let busy: i64 = conn.query_row(
+    conn.query_row(
         &format!("PRAGMA \"{schema}\".wal_checkpoint(TRUNCATE)"),
         [],
-        |r| r.get(0),
+        |_| Ok(()),
     )?;
-    Ok(busy == 0)
+    Ok(())
 }
 
 /// Folds the log into the file behind `conn` and empties it; false when another connection kept
 /// it, and with it the pages of what was deleted. Nothing happens in rollback mode. While another
 /// connection checkpoints, SQLite answers busy at once, past the busy handler, so it is asked
 /// again until `BUSY_MS` is spent.
-pub(crate) fn clear_log(conn: &Connection) -> rusqlite::Result<bool> {
+pub fn clear_log(conn: &Connection) -> rusqlite::Result<bool> {
     let until = Instant::now() + Duration::from_millis(BUSY_MS);
     loop {
         let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
