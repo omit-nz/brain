@@ -15,7 +15,9 @@ use zbus::blocking::Connection;
 use zbus::blocking::connection::Builder;
 use zbus::zvariant::OwnedValue;
 
-pub use self::atspi::{Atspi, Found, Node, Remote, TIMEOUT, Window, find, holds_password};
+pub use self::atspi::{
+    Atspi, Found, Node, Remote, TIMEOUT, WALK, Window, find, holds, holds_password,
+};
 pub use self::logind::Logind;
 pub use self::session::Session;
 pub use ::atspi::{Role, State, StateSet};
@@ -72,10 +74,13 @@ impl Backend for Stub {
     }
 }
 
-/// The backend for `session`: a stub for each until its probe is built.
-fn backend(session: Session) -> Box<dyn Backend> {
+/// The backend for `session`, or none for a session with no display. Each is a stub until
+/// its probe is built: X11 in Task 9x, Wayland in Task 9w.
+fn backend(session: Session) -> Option<Box<dyn Backend>> {
     match session {
-        Session::X11 | Session::Wayland | Session::None => Box::new(Stub),
+        Session::X11 => Some(Box::new(Stub)),
+        Session::Wayland => Some(Box::new(Stub)),
+        Session::None => None,
     }
 }
 
@@ -85,6 +90,9 @@ pub struct LinuxProbe {
     logind: Option<Logind>,
     /// The window [`Probe::frontmost`] read last.
     front: Option<Front>,
+    /// The accessible window of the app in front this sample, read once at its first use, by
+    /// the pid it was read for.
+    window: Option<(i32, Option<Window>)>,
 }
 
 impl LinuxProbe {
@@ -95,36 +103,48 @@ impl LinuxProbe {
             tree,
             logind,
             front: None,
+            window: None,
         }
     }
 
-    /// The probe for this session.
+    /// The probe for this session, with the backend for its kind.
     pub fn open() -> Result<LinuxProbe, Unavailable> {
-        LinuxProbe::open_with(|name: &str| std::env::var_os(name))
+        let var = |name: &str| std::env::var_os(name);
+        LinuxProbe::open_in(session::kind(), var)
     }
 
     /// The probe for the session that `var` describes, or why there can be none.
     pub fn open_with(var: impl Fn(&str) -> Option<OsString>) -> Result<LinuxProbe, Unavailable> {
-        let kind = session::kind_from(&var);
-        if kind == Session::None {
-            return Err(Unavailable::NoDisplay);
-        }
+        LinuxProbe::open_in(session::kind_from(&var), var)
+    }
+
+    fn open_in(
+        kind: Session,
+        var: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<LinuxProbe, Unavailable> {
+        let backend = backend(kind).ok_or(Unavailable::NoDisplay)?;
         let session = session_bus(&var).ok_or(Unavailable::NoAccessibilityBus)?;
         let tree = Atspi::on_session(&session)?;
         let logind = Logind::system()
             .ok()
             .filter(Logind::answers)
             .ok_or(Unavailable::NoLogind)?;
-        Ok(LinuxProbe::new(backend(kind), Some(tree), Some(logind)))
+        Ok(LinuxProbe::new(backend, Some(tree), Some(logind)))
     }
 
     fn front_of(&self, app: &Frontmost) -> Option<&Front> {
         self.front.as_ref().filter(|f| f.app == *app)
     }
 
-    fn window(&self, app: &Frontmost) -> Option<(&Atspi, Window)> {
+    /// The accessible window of `app`, read from the tree once a sample, so each question
+    /// about it in that sample walks the same window.
+    fn window(&mut self, app: &Frontmost) -> Option<(&Atspi, &Window)> {
         let tree = self.tree.as_ref()?;
-        Some((tree, tree.window_of(app.pid)?))
+        if self.window.as_ref().is_none_or(|(pid, _)| *pid != app.pid) {
+            self.window = Some((app.pid, tree.window_of(app.pid)));
+        }
+        let (_, window) = self.window.as_ref()?;
+        Some((tree, window.as_ref()?))
     }
 }
 
@@ -174,6 +194,7 @@ fn escape(value: &str) -> String {
 impl Probe for LinuxProbe {
     fn frontmost(&mut self) -> Option<Frontmost> {
         self.front = self.backend.front();
+        self.window = None;
         self.front.as_ref().map(|f| f.app.clone())
     }
 
@@ -199,7 +220,7 @@ impl Probe for LinuxProbe {
     }
 
     fn web_area(&mut self, app: &Frontmost) -> bool {
-        self.window(app).is_none_or(|(tree, w)| tree.web_area(&w))
+        self.window(app).is_none_or(|(tree, w)| tree.web_area(w))
     }
 
     fn window_title(&mut self, app: &Frontmost) -> Option<String> {
@@ -208,12 +229,12 @@ impl Probe for LinuxProbe {
 
     fn browser_url(&mut self, app: &Frontmost) -> Option<String> {
         let (tree, window) = self.window(app)?;
-        tree.address(&window)
+        tree.address(window)
     }
 
     fn password_present(&mut self, app: &Frontmost) -> bool {
         self.window(app)
-            .is_none_or(|(tree, w)| tree.password_present(&w))
+            .is_none_or(|(tree, w)| tree.password_present(w))
     }
 
     fn window_id(&mut self, app: &Frontmost) -> Option<u64> {

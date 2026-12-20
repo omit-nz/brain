@@ -5,15 +5,19 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use brain_platform::screen::linux::{
-    Atspi, Backend, Found, Front, LinuxProbe, Logind, Node, Role, Session, StateSet, Stub, TIMEOUT,
-    Unavailable, find, holds_password, session,
+    Atspi, Backend, Found, Front, LinuxProbe, Logind, Node, Role, Session, State, StateSet, Stub,
+    TIMEOUT, Unavailable, WALK, find, holds, holds_password, session,
 };
 use brain_platform::screen::{Frontmost, Privacy, Probe};
 use zbus::blocking::Connection;
 use zbus::blocking::connection::Builder;
+use zbus::zvariant::OwnedObjectPath;
 
 fn env(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
     let vars: HashMap<String, OsString> = vars
@@ -224,30 +228,57 @@ fn login_form(field: Role) -> Fake {
 #[test]
 fn an_atspi_password_text_role_gates() {
     // Unfocused and deep in the window, a password field still gates it.
-    assert!(holds_password(&login_form(Role::PasswordText), 100));
-    assert!(!holds_password(&login_form(Role::Entry), 100));
+    assert!(holds_password(
+        &login_form(Role::PasswordText),
+        100,
+        later()
+    ));
+    assert!(!holds_password(&login_form(Role::Entry), 100, later()));
 
     // A node that cannot be read could be the password field.
     let mut unreadable = login_form(Role::Entry);
     unreadable.children.as_mut().unwrap()[1].role = None;
-    assert!(holds_password(&unreadable, 100));
+    assert!(holds_password(&unreadable, 100, later()));
     let mut no_children = login_form(Role::Entry);
     no_children.children.as_mut().unwrap()[1].children = None;
-    assert!(holds_password(&no_children, 100));
+    assert!(holds_password(&no_children, 100, later()));
 
     // A window too big to walk within the budget is not known to be free of one.
     let wide = node(Role::Frame, vec![node(Role::Label, vec![]); 50]);
-    assert!(!holds_password(&wide, 51));
-    assert!(holds_password(&wide, 50));
+    assert!(!holds_password(&wide, 51, later()));
+    assert!(holds_password(&wide, 50, later()));
 
-    let found = find(&login_form(Role::PasswordText), 100, |n| {
+    let found = find(&login_form(Role::PasswordText), 100, later(), |n| {
         Some(n.role()? == Role::PasswordText)
     });
     assert!(matches!(found, Found::Yes(n) if n.role == Some(Role::PasswordText)));
-    let none = find(&login_form(Role::Entry), 100, |n| {
+    let none = find(&login_form(Role::Entry), 100, later(), |n| {
         Some(n.role()? == Role::DocumentWeb)
     });
     assert!(matches!(none, Found::No));
+
+    // A walk past its deadline is not known to be free of one, though every node it read
+    // answered.
+    let past = Instant::now();
+    thread::sleep(Duration::from_millis(1));
+    assert!(holds_password(&login_form(Role::Entry), 100, past));
+    assert!(!holds(
+        &login_form(Role::Entry),
+        100,
+        later(),
+        Role::DocumentWeb
+    ));
+    assert!(holds(
+        &login_form(Role::Entry),
+        100,
+        past,
+        Role::DocumentWeb
+    ));
+}
+
+/// A deadline no test walk reaches.
+fn later() -> Instant {
+    Instant::now() + Duration::from_secs(60)
 }
 
 /// logind's session object as a test sets it.
@@ -396,4 +427,212 @@ fn a_desktop_accessibility_bus_is_read() {
     // No app runs as this test's process, so it has no window to read.
     let pid = i32::try_from(std::process::id()).unwrap();
     assert!(tree.window_of(pid).is_none());
+}
+
+/// One node of an app's tree as the fake accessibility bus serves it.
+struct Served {
+    role: Role,
+    states: StateSet,
+    name: String,
+    children: Vec<(String, OwnedObjectPath)>,
+    /// How long each read of the children takes, as a slow app's would.
+    slow: Duration,
+    /// Counts the reads of the children.
+    reads: Arc<AtomicUsize>,
+}
+
+#[zbus::interface(name = "org.a11y.atspi.Accessible")]
+impl Served {
+    fn get_role(&self) -> Role {
+        self.role
+    }
+    fn get_state(&self) -> StateSet {
+        self.states
+    }
+    fn get_children(&self) -> Vec<(String, OwnedObjectPath)> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        thread::sleep(self.slow);
+        self.children.clone()
+    }
+    #[zbus(property)]
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+}
+
+/// A web page's document, naming its address as Firefox does.
+struct Page(String);
+
+#[zbus::interface(name = "org.a11y.atspi.Document")]
+impl Page {
+    fn get_attribute_value(&self, name: String) -> zbus::fdo::Result<String> {
+        match name.as_str() {
+            "DocURL" => Ok(self.0.clone()),
+            _ => Err(zbus::fdo::Error::InvalidArgs(name)),
+        }
+    }
+}
+
+/// The bus daemon, as far as it names the process behind a connection.
+struct Daemon;
+
+#[zbus::interface(name = "org.freedesktop.DBus")]
+impl Daemon {
+    #[zbus(name = "GetConnectionUnixProcessID")]
+    fn get_connection_unix_process_id(&self, name: String) -> zbus::fdo::Result<u32> {
+        match name.as_str() {
+            APP => Ok(41),
+            _ => Err(zbus::fdo::Error::NameHasNoOwner(name)),
+        }
+    }
+}
+
+const APP: &str = ":1.7";
+const URL: &str = "https://example.org/login";
+
+/// A tree to serve: each node's path, role, states, name and children's paths.
+type Tree = Vec<(
+    &'static str,
+    Role,
+    StateSet,
+    &'static str,
+    Vec<&'static str>,
+)>;
+
+/// One app with a window in the back and an active window showing a web page with a
+/// password field on it, when `field` is that role.
+fn login_page(field: Role) -> Tree {
+    let none = StateSet::empty;
+    vec![
+        ("/root", Role::DesktopFrame, none(), "", vec!["/app"]),
+        (
+            "/app",
+            Role::Application,
+            none(),
+            "Browser",
+            vec!["/app/back", "/app/front"],
+        ),
+        ("/app/back", Role::Frame, none(), "Elsewhere", vec![]),
+        (
+            "/app/front",
+            Role::Frame,
+            State::Active.into(),
+            "Log in",
+            vec!["/app/front/page"],
+        ),
+        (
+            "/app/front/page",
+            Role::DocumentWeb,
+            State::Showing.into(),
+            "",
+            vec!["/app/front/page/field"],
+        ),
+        ("/app/front/page/field", field, none(), "", vec![]),
+    ]
+}
+
+/// The accessibility bus of one app that serves `tree`, each read of a node's children taking
+/// `slow`, and how many times the registry's list of apps was read.
+fn fake_tree(tree: Tree, slow: Duration) -> (Atspi, Arc<AtomicUsize>) {
+    let walks = Arc::new(AtomicUsize::new(0));
+    let counted = walks.clone();
+    let bus = one_peer(move |mut b| {
+        for (path, role, states, name, children) in tree {
+            let root = path == "/root";
+            let served = Served {
+                role,
+                states,
+                name: name.to_owned(),
+                children: children
+                    .into_iter()
+                    .map(|c| (APP.to_owned(), OwnedObjectPath::try_from(c).unwrap()))
+                    .collect(),
+                slow: if root { Duration::ZERO } else { slow },
+                reads: if root {
+                    counted.clone()
+                } else {
+                    Arc::default()
+                },
+            };
+            let at = if root {
+                "/org/a11y/atspi/accessible/root"
+            } else {
+                path
+            };
+            b = b.serve_at(at, served).unwrap();
+            if role == Role::DocumentWeb {
+                b = b.serve_at(at, Page(URL.to_owned())).unwrap();
+            }
+        }
+        b.serve_at("/org/freedesktop/DBus", Daemon).unwrap()
+    });
+    (Atspi::on(&bus), walks)
+}
+
+#[test]
+fn a_served_tree_is_walked() {
+    let (tree, _) = fake_tree(login_page(Role::PasswordText), Duration::ZERO);
+    let window = tree.window_of(41).expect("the app's active window");
+    assert_eq!(window.pid, 41);
+    assert_eq!(window.app_name.as_deref(), Some("Browser"));
+    assert_eq!(window.title.as_deref(), Some("Log in"));
+    assert!(tree.web_area(&window));
+    assert!(tree.password_present(&window));
+    assert_eq!(tree.address(&window).as_deref(), Some(URL));
+    assert!(tree.window_of(42).is_none());
+    let active = tree.active_window().expect("the one active window");
+    assert_eq!(active.id, window.id);
+
+    // The same page with a plain field: the walk reads every node and finds no password field.
+    let (tree, _) = fake_tree(login_page(Role::Entry), Duration::ZERO);
+    let window = tree.window_of(41).unwrap();
+    assert!(!tree.password_present(&window));
+    assert!(tree.web_area(&window));
+
+    // A window with no web page in it.
+    let mut plain = login_page(Role::Entry);
+    plain[4].1 = Role::Panel;
+    let (tree, _) = fake_tree(plain, Duration::ZERO);
+    let window = tree.window_of(41).unwrap();
+    assert!(!tree.web_area(&window));
+    assert_eq!(tree.address(&window), None);
+}
+
+#[test]
+fn a_sample_reads_the_window_once() {
+    let (tree, walks) = fake_tree(login_page(Role::Entry), Duration::ZERO);
+    let browser = Frontmost {
+        bundle_id: "firefox".into(),
+        name: "Browser".into(),
+        pid: 41,
+    };
+    let mut probe = LinuxProbe::new(Box::new(Showing(browser)), Some(tree), None);
+    for sample in 1..=2 {
+        let front = probe.frontmost().unwrap();
+        assert!(probe.web_area(&front));
+        assert!(!probe.password_present(&front));
+        assert_eq!(probe.browser_url(&front).as_deref(), Some(URL));
+        assert_eq!(walks.load(Ordering::SeqCst), sample, "sample {sample}");
+    }
+}
+
+#[test]
+fn a_slow_app_gates_its_window_within_a_deadline() {
+    // Every node answers inside the call timeout, but a walk of them all would hold the sample
+    // for seconds.
+    let mut deep = login_page(Role::Entry);
+    let chain: Vec<&'static str> = (0..20)
+        .map(|i| &*Box::leak(format!("/app/front/page/deep{i}").into_boxed_str()))
+        .collect();
+    deep[4].4 = vec![chain[0]];
+    for (i, path) in chain.iter().enumerate() {
+        let next = chain.get(i + 1).map(|n| vec![*n]).unwrap_or_default();
+        deep.push((path, Role::Panel, StateSet::empty(), "", next));
+    }
+    let (tree, _) = fake_tree(deep, Duration::from_millis(200));
+    let window = tree.window_of(41).unwrap();
+    let start = Instant::now();
+    assert!(tree.password_present(&window));
+    let took = start.elapsed();
+    assert!(took < WALK + TIMEOUT * 2, "the walk took {took:?}");
 }

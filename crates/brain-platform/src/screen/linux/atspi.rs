@@ -3,14 +3,14 @@
 
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use atspi::{Role, State, StateSet};
 use zbus::Message;
 use zbus::blocking::Connection;
 use zbus::blocking::connection::Builder;
 use zbus::names::OwnedBusName;
-use zbus::zvariant::OwnedObjectPath;
+use zbus::zvariant::{DynamicType, OwnedObjectPath};
 
 use super::{Unavailable, property};
 
@@ -18,6 +18,10 @@ use super::{Unavailable, property};
 pub const TIMEOUT: Duration = Duration::from_millis(500);
 /// The most nodes one walk reads; a bigger window is not known to be free of what is sought.
 const BUDGET: usize = 2000;
+/// The longest one walk may take: an app that answers each call in time but slowly would
+/// otherwise hold a sample for as long as its tree is big. Checked between calls, so a walk can
+/// run past it by one call's timeout.
+pub const WALK: Duration = Duration::from_millis(1500);
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
@@ -35,18 +39,24 @@ pub trait Node: Sized + Clone {
 pub enum Found<N> {
     Yes(N),
     No,
-    /// A node could not be read, or the walk ran past its budget.
+    /// A node could not be read, or the walk ran past its budget or its deadline.
     Unknown,
 }
 
 /// The first node under `root`, itself included and nearest first, that `want` is true of,
-/// reading at most `budget` nodes. `want` answers `None` when it cannot read a node.
-pub fn find<N: Node>(root: &N, budget: usize, want: impl Fn(&N) -> Option<bool>) -> Found<N> {
+/// reading at most `budget` nodes and starting none after `until`. `want` answers `None` when
+/// it cannot read a node.
+pub fn find<N: Node>(
+    root: &N,
+    budget: usize,
+    until: Instant,
+    want: impl Fn(&N) -> Option<bool>,
+) -> Found<N> {
     let mut queue = VecDeque::from([root.clone()]);
     let mut read = 0;
     while let Some(node) = queue.pop_front() {
         read += 1;
-        if read > budget {
+        if read > budget || Instant::now() > until {
             return Found::Unknown;
         }
         match want(&node) {
@@ -62,11 +72,17 @@ pub fn find<N: Node>(root: &N, budget: usize, want: impl Fn(&N) -> Option<bool>)
     Found::No
 }
 
-/// Whether a password field is anywhere under `root`, focused or not; `true` unless a walk of
-/// at most `budget` nodes read every node and found none.
-pub fn holds_password<N: Node>(root: &N, budget: usize) -> bool {
-    let found = find(root, budget, |n| Some(n.role()? == Role::PasswordText));
+/// Whether a node of `role` is anywhere under `root`; `true` unless a walk of at most `budget`
+/// nodes, ending by `until`, read every node and found none.
+pub fn holds<N: Node>(root: &N, budget: usize, until: Instant, role: Role) -> bool {
+    let found = find(root, budget, until, |n| Some(n.role()? == role));
     !matches!(found, Found::No)
+}
+
+/// Whether a password field is anywhere under `root`, focused or not; `true` unless a walk of
+/// at most `budget` nodes, ending by `until`, read every node and found none.
+pub fn holds_password<N: Node>(root: &N, budget: usize, until: Instant) -> bool {
+    holds(root, budget, until, Role::PasswordText)
 }
 
 /// A node in an app over the accessibility bus.
@@ -78,16 +94,15 @@ pub struct Remote {
 }
 
 impl Remote {
-    fn call(&self, interface: &str, method: &str, body: &str) -> Option<Message> {
+    fn call<B>(&self, interface: &str, method: &str, body: &B) -> Option<Message>
+    where
+        B: serde::Serialize + DynamicType,
+    {
+        let app = Some(self.app.as_ref());
         let path = self.path.as_ref();
-        let interface = Some(interface);
-        let reply = if body.is_empty() {
-            self.bus
-                .call_method(Some(self.app.as_ref()), path, interface, method, &())
-        } else {
-            self.bus
-                .call_method(Some(self.app.as_ref()), path, interface, method, &body)
-        };
+        let reply = self
+            .bus
+            .call_method(app, path, Some(interface), method, body);
         reply.ok()
     }
 
@@ -105,21 +120,21 @@ impl Remote {
 
 impl Node for Remote {
     fn role(&self) -> Option<Role> {
-        self.call(ACCESSIBLE, "GetRole", "")?
+        self.call(ACCESSIBLE, "GetRole", &())?
             .body()
             .deserialize()
             .ok()
     }
 
     fn states(&self) -> Option<StateSet> {
-        self.call(ACCESSIBLE, "GetState", "")?
+        self.call(ACCESSIBLE, "GetState", &())?
             .body()
             .deserialize()
             .ok()
     }
 
     fn children(&self) -> Option<Vec<Remote>> {
-        let reply = self.call(ACCESSIBLE, "GetChildren", "")?;
+        let reply = self.call(ACCESSIBLE, "GetChildren", &())?;
         let children: Vec<(String, OwnedObjectPath)> = reply.body().deserialize().ok()?;
         children
             .into_iter()
@@ -184,6 +199,12 @@ impl Atspi {
         Ok(Atspi { bus })
     }
 
+    /// The accessibility tree on `bus`, a connection to the accessibility bus itself. Nothing
+    /// is asked until a window is read.
+    pub fn on(bus: &Connection) -> Atspi {
+        Atspi { bus: bus.clone() }
+    }
+
     fn apps(&self) -> Option<Vec<Remote>> {
         let root = Remote {
             bus: self.bus.clone(),
@@ -244,15 +265,17 @@ impl Atspi {
 
     /// Whether a password field is anywhere in `window`; `true` when that can't be told.
     pub fn password_present(&self, window: &Window) -> bool {
-        holds_password(&window.node, BUDGET)
+        holds_password(&window.node, BUDGET, Instant::now() + WALK)
     }
 
     /// Whether `window` shows web content; `true` when that can't be told.
     pub fn web_area(&self, window: &Window) -> bool {
-        let found = find(&window.node, BUDGET, |n| {
-            Some(n.role()? == Role::DocumentWeb)
-        });
-        !matches!(found, Found::No)
+        holds(
+            &window.node,
+            BUDGET,
+            Instant::now() + WALK,
+            Role::DocumentWeb,
+        )
     }
 
     /// The address of the page `window` shows, as its document names it.
@@ -260,13 +283,13 @@ impl Atspi {
         let shown = |n: &Remote| {
             Some(n.role()? == Role::DocumentWeb && n.states()?.contains(State::Showing))
         };
-        let Found::Yes(page) = find(&window.node, BUDGET, shown) else {
+        let Found::Yes(page) = find(&window.node, BUDGET, Instant::now() + WALK, shown) else {
             return None;
         };
         // Firefox names it `DocURL`, Chromium and WebKit `URI`.
         ["DocURL", "URI"]
             .into_iter()
-            .filter_map(|name| page.call("org.a11y.atspi.Document", "GetAttributeValue", name))
+            .filter_map(|name| page.call("org.a11y.atspi.Document", "GetAttributeValue", &name))
             .filter_map(|reply| reply.body().deserialize::<String>().ok())
             .find(|url| !url.is_empty())
     }
