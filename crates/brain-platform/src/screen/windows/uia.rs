@@ -2,7 +2,7 @@
 //! or a page of web content. It reads no element's name or value. Any failure answers yes,
 //! so the window is gated.
 
-use std::cell::OnceCell;
+use std::cell::RefCell;
 
 use ::windows::Win32::Foundation::{HWND, RPC_E_CHANGED_MODE};
 use ::windows::Win32::System::Com::{
@@ -16,6 +16,8 @@ use ::windows::Win32::UI::Accessibility::{
 };
 use ::windows::core::{BSTR, Interface, Result};
 
+use super::front;
+
 /// How long one UI Automation call may wait on a window that does not answer.
 const TIMEOUT_MS: u32 = 500;
 
@@ -25,8 +27,9 @@ const CHROMIUM: &str = "Chrome";
 const GECKO: &str = "Gecko";
 
 thread_local! {
-    /// One client a thread: COM objects stay on the thread that made them.
-    static CLIENT: OnceCell<Option<IUIAutomation>> = const { OnceCell::new() };
+    /// One client a thread: COM objects stay on the thread that made them. Only a client
+    /// that was made is kept, so one that failed is tried again at the next ask.
+    static CLIENT: RefCell<Option<IUIAutomation>> = const { RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -36,7 +39,13 @@ thread_local! {
 }
 
 pub(super) fn client() -> Option<IUIAutomation> {
-    CLIENT.with(|cell| cell.get_or_init(|| create().ok()).clone())
+    CLIENT.with(|cell| {
+        let mut client = cell.borrow_mut();
+        if client.is_none() {
+            *client = create().ok();
+        }
+        client.clone()
+    })
 }
 
 fn create() -> Result<IUIAutomation> {
@@ -53,42 +62,69 @@ fn create() -> Result<IUIAutomation> {
     // SAFETY: the class id names UI Automation's client, which implements the interface.
     let uia: IUIAutomation =
         unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
-    if let Ok(uia2) = uia.cast::<IUIAutomation2>() {
-        // SAFETY: plain setters on a live client.
-        unsafe {
-            uia2.SetConnectionTimeout(TIMEOUT_MS)?;
-            uia2.SetTransactionTimeout(TIMEOUT_MS)?;
-        }
+    // A client that cannot bound its waits is not used: a hung window would stall a sample.
+    let uia2: IUIAutomation2 = uia.cast()?;
+    // SAFETY: plain setters on a live client.
+    unsafe {
+        uia2.SetConnectionTimeout(TIMEOUT_MS)?;
+        uia2.SetTransactionTimeout(TIMEOUT_MS)?;
     }
     Ok(uia)
 }
 
-/// Whether an element under `hwnd` meets the condition `make` builds; `true` when it cannot
-/// be told.
-fn any_under(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Found {
+    Yes,
+    No,
+    /// The ask failed.
+    Unknown,
+}
+
+/// Whether an element under `hwnd` meets the condition `make` builds.
+fn find(
     hwnd: *mut core::ffi::c_void,
     make: impl FnOnce(&IUIAutomation) -> Result<IUIAutomationCondition>,
-) -> bool {
+) -> Found {
     let Some(uia) = client() else {
-        return true;
+        return Found::Unknown;
     };
     let found = (|| {
         let condition = make(&uia)?;
-        // SAFETY: a stale `hwnd` makes the call fail, which answers yes.
+        // SAFETY: a stale `hwnd` makes the call fail, which answers unknown.
         let window = unsafe { uia.ElementFromHandle(HWND(hwnd))? };
         // SAFETY: a live element and condition from this client.
         unsafe { window.FindFirst(TreeScope_Descendants, &condition) }
     })();
     match found {
-        Ok(_) => true,
+        Ok(_) => Found::Yes,
         // No element found comes back as a success code with no element.
-        Err(e) => !e.code().is_ok(),
+        Err(e) if e.code().is_ok() => Found::No,
+        Err(_) => Found::Unknown,
     }
+}
+
+/// Whether the window may hold an element `make` finds: yes when one is found, when the ask
+/// fails, and when the window is Chromium's and has built no page yet, since Chromium builds
+/// its tree only once something first asks for it.
+fn may_hold(
+    hwnd: *mut core::ffi::c_void,
+    make: impl FnOnce(&IUIAutomation) -> Result<IUIAutomationCondition>,
+) -> bool {
+    match find(hwnd, make) {
+        Found::Yes | Found::Unknown => true,
+        Found::No => front::is_chromium(hwnd) && find(hwnd, document) != Found::Yes,
+    }
+}
+
+fn document(uia: &IUIAutomation) -> Result<IUIAutomationCondition> {
+    let document = VARIANT::from(UIA_DocumentControlTypeId.0);
+    // SAFETY: a property condition on a live client.
+    unsafe { uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &document) }
 }
 
 /// Whether a password box is anywhere in the window, focused or not.
 pub(super) fn password_present(hwnd: *mut core::ffi::c_void) -> bool {
-    any_under(hwnd, |uia| {
+    may_hold(hwnd, |uia| {
         // SAFETY: a property condition on a live client.
         unsafe { uia.CreatePropertyCondition(UIA_IsPasswordPropertyId, &VARIANT::from(true)) }
     })
@@ -96,7 +132,7 @@ pub(super) fn password_present(hwnd: *mut core::ffi::c_void) -> bool {
 
 /// Whether the window holds a page of web content.
 pub(super) fn shows_web(hwnd: *mut core::ffi::c_void) -> bool {
-    any_under(hwnd, |uia| {
+    may_hold(hwnd, |uia| {
         // SAFETY: conditions built on a live client.
         unsafe {
             let framework = |name: &str| {
@@ -104,9 +140,7 @@ pub(super) fn shows_web(hwnd: *mut core::ffi::c_void) -> bool {
                 uia.CreatePropertyCondition(UIA_FrameworkIdPropertyId, &name)
             };
             let web = uia.CreateOrCondition(&framework(CHROMIUM)?, &framework(GECKO)?)?;
-            let document = VARIANT::from(UIA_DocumentControlTypeId.0);
-            let kind = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &document)?;
-            uia.CreateAndCondition(&kind, &web)
+            uia.CreateAndCondition(&document(uia)?, &web)
         }
     })
 }

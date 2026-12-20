@@ -10,7 +10,7 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    EnumChildWindows, GetClassNameW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
 };
 use windows_sys::core::BOOL;
 
@@ -42,6 +42,18 @@ pub(super) fn title(hwnd: HWND) -> Option<String> {
     let wrote = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
     let wrote = usize::try_from(wrote).ok().filter(|&n| n > 0)?;
     Some(String::from_utf16_lossy(&buf[..wrote]))
+}
+
+/// The class prefix Chromium, and so Electron and WebView2 hosts, gives its windows.
+const CHROMIUM_CLASS: &str = "Chrome_WidgetWin_";
+
+/// Whether `hwnd` is a window Chromium made.
+pub(super) fn is_chromium(hwnd: HWND) -> bool {
+    let mut buf = [0u16; 64];
+    // SAFETY: `buf` holds `buf.len()` u16s, the count passed; a stale `hwnd` returns 0.
+    let len = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    let len = usize::try_from(len).unwrap_or(0);
+    String::from_utf16_lossy(&buf[..len]).starts_with(CHROMIUM_CLASS)
 }
 
 /// The app that owns `hwnd`, as the catalogue names it.

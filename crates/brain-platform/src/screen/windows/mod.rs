@@ -8,7 +8,6 @@ mod input;
 mod tests;
 mod uia;
 
-#[cfg(test)]
 use std::cell::Cell;
 use std::path::PathBuf;
 
@@ -25,6 +24,9 @@ pub struct WindowsProbe {
     /// How many times the probe has asked which app owns a window.
     #[cfg(test)]
     resolved: Cell<usize>,
+    /// The window `frontmost` last read and its app's pid, so the rest of a sample checks
+    /// that window is still in front without opening the app's process again.
+    seen: Cell<Option<(isize, i32)>>,
 }
 
 impl WindowsProbe {
@@ -57,10 +59,10 @@ impl WindowsProbe {
         unsafe { GetForegroundWindow() }
     }
 
-    /// The window in front, while it is still `app`'s.
+    /// The window in front, while it is still the one `frontmost` read for `app`.
     fn window(&self, app: &Frontmost) -> Option<HWND> {
         let hwnd = self.foreground();
-        (self.resolve(hwnd)?.pid == app.pid).then_some(hwnd)
+        (self.seen.get() == Some((hwnd as isize, app.pid))).then_some(hwnd)
     }
 }
 
@@ -73,7 +75,10 @@ fn is_browser(app: &Frontmost) -> bool {
 
 impl Probe for WindowsProbe {
     fn frontmost(&mut self) -> Option<Frontmost> {
-        self.resolve(self.foreground())
+        let hwnd = self.foreground();
+        let app = self.resolve(hwnd);
+        self.seen.set(app.as_ref().map(|a| (hwnd as isize, a.pid)));
+        app
     }
 
     /// Windows has no secure input; its secure desktop leaves no window in front.
