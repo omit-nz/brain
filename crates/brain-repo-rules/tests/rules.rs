@@ -565,7 +565,7 @@ fn release_builds_without_a_compile_cache() {
 
 /// The footer strip on a public repository: only the two jobs that edit may write; a comment is
 /// trusted by its author's permission on the repository, found by a read-only job the writing job
-/// needs; the comment jobs run the default branch's scripts; forks are skipped; and no event text
+/// needs; every job runs the default branch's scripts; forks are skipped; and no event text
 /// reaches a `run:` line.
 fn strip_footer_is_gated(workflow: &str) -> Result<(), String> {
     let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
@@ -625,7 +625,7 @@ fn strip_footer_is_gated(workflow: &str) -> Result<(), String> {
     {
         return Err("comment starts without trust".into());
     }
-    for name in ["trust", "comment"] {
+    for name in ["body", "trust", "comment"] {
         let steps = doc["jobs"][name]["steps"].as_vec().ok_or("no steps")?;
         for step in steps {
             let checkout = step["uses"]
@@ -653,7 +653,6 @@ fn strip_footer_writes_only_for_trusted_comments() {
         ("no permission", "admin | write) ;;", "admin | write | read) ;;"),
         ("trust writes", "      pull-requests: read\n", "      pull-requests: write\n"),
         ("workflow writes", "permissions: {}\n", "permissions:\n  pull-requests: write\n"),
-        ("pr scripts", "          ref: ${{ github.event.repository.default_branch }}\n", ""),
         ("text in run", "run: sh scripts/strip-footer-write.sh \"repos/$REPO/$KIND/comments/$ID\"", "run: sh scripts/strip-footer-write.sh \"repos/$REPO/$KIND/comments/${{ github.event.comment.id }}\""),
         ("fork body", "    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository\n", "    if: github.event_name == 'pull_request'\n"),
     ]
@@ -662,6 +661,17 @@ fn strip_footer_writes_only_for_trusted_comments() {
     .map(|(name, ..)| name)
     .collect();
     assert_eq!(missed, Vec::<&str>::new());
+    // Each job's checkout alone back on the pull request's own ref.
+    let pin = "          ref: ${{ github.event.repository.default_branch }}\n";
+    let pins: Vec<usize> = workflow.match_indices(pin).map(|(at, _)| at).collect();
+    assert_eq!(pins.len(), 3, "one pinned checkout per job");
+    for at in pins {
+        let unpinned = format!("{}{}", &workflow[..at], &workflow[at + pin.len()..]);
+        assert!(
+            strip_footer_is_gated(&unpinned).is_err(),
+            "a checkout of the pull request at byte {at} passes"
+        );
+    }
 }
 
 /// Whether any value under `node` reads the `secrets` context.

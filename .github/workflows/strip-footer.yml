@@ -10,9 +10,9 @@ name: strip-footer
 # Every API call goes through scripts/gh-retry.sh, so a failed try's error body is never read as
 # an answer, and scripts/strip-footer-write.sh reads the text again before each try at writing it.
 #
-# The comment jobs check out the default branch, never the pull request: on a review comment the
-# event's ref is the pull request's merge, and its scripts would decide trust and run with write
-# permission.
+# Every job checks out the default branch, never the pull request: the pull request's own scripts
+# would decide trust and run with write permission. Until the scripts are on the default branch, a
+# job logs one line and passes.
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review]
@@ -36,10 +36,20 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
+      - name: Scripts on the default branch
+        id: ready
+        run: |
+          if [ -f scripts/strip-footer.py ] && [ -f scripts/strip-footer-write.sh ] && [ -f scripts/gh-retry.sh ]; then
+            echo "ready=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "the strip scripts are not on the default branch yet, so nothing is stripped"
+          fi
       # The body is read from the API, not taken from the event, so a newer edit is not overwritten.
       # The issues endpoint holds a pull request's body too, and answers when pulls/<n> is down.
       - name: Strip the body
+        if: steps.ready.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -68,11 +78,20 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
+      - name: Scripts on the default branch
+        id: ready
+        run: |
+          if [ -f scripts/strip-footer.py ] && [ -f scripts/strip-footer-write.sh ] && [ -f scripts/gh-retry.sh ]; then
+            echo "ready=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "the strip scripts are not on the default branch yet, so nothing is stripped"
+          fi
       # gh-retry.sh exits 4 on a 404 alone: a login that is no collaborator has no permission. Any
       # other failure, a refused token or a rate limit that outlasts the retries, fails the job, so a
       # skip is never silent.
       - name: Who wrote it
         id: who
+        if: steps.ready.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
