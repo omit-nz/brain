@@ -141,13 +141,14 @@ fn hold_one(index: &Index, vault: &Vault, rel: &str, wanted: Floor) -> anyhow::R
 
 /// Every memory file to import, in a stable order. A project or memory folder that is a link is
 /// skipped as one, so a tree reached twice is read once. A project under a `left_out` folder is
-/// not read. A memory file passed over is in `held` too when it says `no-ai` or may.
+/// not read. With `held`, a memory file passed over is in it too when it says `no-ai` or may, as
+/// `held_unread_or_tagged` judges it.
 pub fn sources(
     root: &Path,
     dst_folder: &Path,
     left_out: &[PathBuf],
     skipped: &mut Vec<(String, Skip)>,
-    held: &mut HashSet<String>,
+    mut held: Option<&mut HashSet<String>>,
 ) -> anyhow::Result<Vec<Source>> {
     let mut out = Vec::new();
     let from = root.canonicalize()?;
@@ -193,7 +194,9 @@ pub fn sources(
             }
             let key = format!("memory/{name}/{fname}");
             let mut skip = |why: Skip| {
-                if brain_index::file_tagged(&file) {
+                if let Some(held) = held.as_deref_mut()
+                    && held_unread_or_tagged(&file, &why)
+                {
                     held.insert(key.clone());
                 }
                 skipped.push((key.clone(), why));
@@ -230,6 +233,19 @@ pub fn sources(
         }
     }
     Ok(out)
+}
+
+/// Whether a memory file passed over as `why` may say `no-ai`. One under a folder the person left
+/// out is never read, nor one larger than a note may be: either is held. Any other is read, within
+/// that size, for the tag.
+fn held_unread_or_tagged(file: &Path, why: &Skip) -> bool {
+    match why {
+        Skip::LeftOut(_) => true,
+        _ => fs::metadata(file).map_or_else(
+            |_| brain_index::file_tagged(file),
+            |m| m.len() > MAX_NOTE_BYTES || brain_index::file_tagged(file),
+        ),
+    }
 }
 
 /// Whether a project under `root` holds a memory file, by names alone.

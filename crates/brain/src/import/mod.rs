@@ -518,7 +518,7 @@ fn sources(
             &dst.layout.memory,
             left_out,
             &mut plan.skipped,
-            &mut plan.held,
+            Some(&mut plan.held),
         )?);
     }
     Ok(out)
