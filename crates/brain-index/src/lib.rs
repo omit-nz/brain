@@ -190,7 +190,7 @@ impl Index {
     pub fn said(&self, kind: &str, door: store::Door, text: &str) -> anyhow::Result<()> {
         let wait = match door {
             store::Door::Session => 100,
-            store::Door::Status => db::BUSY_MS,
+            store::Door::Status => status_wait_ms(),
         };
         self.conn.busy_timeout(Duration::from_millis(wait))?;
         let wrote = self.conn.execute(
@@ -586,6 +586,21 @@ pub struct Stats {
     pub behind_rules: bool,
     /// The store has the indexes `due` and `written_since` search by; a writer's start builds them.
     pub search_indexes_built: bool,
+}
+
+/// How long `status` waits for a store another writer holds to mark a notice said: `BUSY_MS`, or
+/// in a debug build the milliseconds `BRAIN_TEST_STATUS_WAIT_MS` names, so a test that has it give
+/// up does not sit out the whole wait.
+fn status_wait_ms() -> u64 {
+    cfg!(debug_assertions)
+        .then(|| {
+            std::env::var("BRAIN_TEST_STATUS_WAIT_MS")
+                .ok()?
+                .parse()
+                .ok()
+        })
+        .flatten()
+        .unwrap_or(db::BUSY_MS)
 }
 
 #[cfg(test)]

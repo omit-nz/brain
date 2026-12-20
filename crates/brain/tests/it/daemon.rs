@@ -2337,8 +2337,8 @@ fn a_pass_that_cannot_tell_the_folder_is_the_vault_is_said_by_status_once() {
 
 /// The daemon's first turn makes the day's copy of the store straight after the pass that failed,
 /// holding the store's write throughout, and here it is held there while `status` marks the doubt
-/// it printed. A session start made meanwhile gives up its own mark after its short wait, and the
-/// copy goes on only then. Status waited, so the next one does not say the doubt again.
+/// it printed. A session start made meanwhile gives up its own mark after its short wait. Status
+/// waits, so the next one does not say the doubt again.
 #[test]
 fn a_doubt_status_marks_while_the_daemon_copies_the_store_is_not_said_again() {
     let (h, root) = movable();
@@ -2382,10 +2382,24 @@ fn a_doubt_status_marks_while_the_daemon_copies_the_store_is_not_said_again() {
         .unwrap();
     let mark_held = marking.with_extension("waiting");
     until("status about to mark", || mark_held.exists(), || d.stderr());
-    fs::remove_file(&mark_held).unwrap();
-    // A session start gives up its mark of the same notice once its short wait is over.
+    // A session start gives up its mark of the same notice once its short wait is over. It runs
+    // before status marks, so however long it takes is not part of status's wait.
     let session = doubt_session_start(&h, &root);
     assert!(session.contains("looks like your vault moved"), "{session}");
+    fs::remove_file(&mark_held).unwrap();
+    // Status now marks while the copy still holds the store, for longer than a session start's
+    // 100 ms and far less than status's own wait.
+    let probe = rusqlite::Connection::open(h.store_db()).unwrap();
+    probe.busy_timeout(Duration::from_millis(300)).unwrap();
+    let still = probe
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect_err("the copy let go of the store");
+    assert_eq!(
+        still.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy),
+        "{still}"
+    );
+    drop(probe);
     fs::remove_file(&copy_held).unwrap();
     let out = status.wait_with_output().unwrap();
     let told = String::from_utf8_lossy(&out.stderr);
@@ -2400,7 +2414,8 @@ fn a_doubt_status_marks_while_the_daemon_copies_the_store_is_not_said_again() {
 }
 
 /// A store another writer holds past the wait of the first mark leaves every notice status
-/// printed to be said again, and status waits once, not once for each.
+/// printed to be said again, and status waits once, not once for each. Status's wait is cut to
+/// 300 ms here, so the test does not sit out the five seconds it waits for real.
 #[test]
 fn status_gives_up_its_marks_at_the_first_one_the_store_refuses() {
     let (h, _) = movable();
@@ -2422,6 +2437,7 @@ fn status_gives_up_its_marks_at_the_first_one_the_store_refuses() {
         .command()
         .arg("status")
         .env("BRAIN_TEST_STATUS_MARK_GATE", &marking)
+        .env("BRAIN_TEST_STATUS_WAIT_MS", "300")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -2430,9 +2446,13 @@ fn status_gives_up_its_marks_at_the_first_one_the_store_refuses() {
     until("status about to mark", || mark_held.exists(), String::new);
     let held = rusqlite::Connection::open(h.store_db()).unwrap();
     held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let marking_from = std::time::Instant::now();
     fs::remove_file(&mark_held).unwrap();
     let out = status.wait_with_output().unwrap();
+    let marked_in = marking_from.elapsed();
     held.execute_batch("COMMIT").unwrap();
+    // Well under the five seconds it waits for real, and one wait, not one for each notice.
+    assert!(marked_in < Duration::from_secs(3), "{marked_in:?}");
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(said.contains("your vault moved to the copy"), "{said}");
     assert!(said.contains("looks like your vault moved"), "{said}");
