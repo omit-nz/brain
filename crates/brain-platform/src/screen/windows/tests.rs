@@ -9,14 +9,14 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, ES_MULTILINE, ES_PASSWORD,
-    GetMessageW, MSG, PostThreadMessageW, RegisterClassW, TranslateMessage, WM_QUIT, WNDCLASSW,
-    WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    GW_CHILD, GetMessageW, GetWindow, MSG, PostThreadMessageW, RegisterClassW, TranslateMessage,
+    WM_QUIT, WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 use ::windows::Win32::UI::Accessibility::IUIAutomation2;
 use ::windows::core::Interface;
 
-use super::{WindowsProbe, front, input, uia};
+use super::{Seen, WindowsProbe, front, input, uia};
 use crate::screen::{Frontmost, Privacy, Probe};
 
 fn wide(s: &str) -> Vec<u16> {
@@ -351,6 +351,101 @@ fn a_window_gone_inside_a_sample_reads_nothing() {
     assert_eq!(probe.window_title(&app), None);
     assert!(probe.password_present(&app));
     assert!(probe.web_area(&app));
+}
+
+/// A probe that has sampled `window` once and asked its tree, so the next sample trusts an
+/// empty answer from it.
+fn warmed(window: &TestWindow) -> WindowsProbe {
+    let mut probe = window.probe();
+    let app = probe.frontmost().unwrap();
+    let _ = probe.password_present(&app);
+    probe
+}
+
+#[test]
+fn a_class_read_that_fails_gates() {
+    let window = TestWindow::open("Made-up notes", Kind::Plain);
+    // SAFETY: a plain window call; the window is open.
+    let child = unsafe { GetWindow(window.hwnd as _, GW_CHILD) } as isize;
+    assert_ne!(child, 0, "the text box is the window's child");
+    for (fails, whose) in [(window.hwnd, "the window's own"), (child, "its child's")] {
+        let mut probe = warmed(&window);
+        let app = probe.frontmost().unwrap();
+        front::CLASS_FAILS.set(Some(fails));
+        let password = probe.password_present(&app);
+        let web = probe.web_area(&app);
+        front::CLASS_FAILS.set(None);
+        assert!(password, "{whose} class unread: it may hold a password box");
+        assert!(web, "{whose} class unread: it may hold web content");
+        assert!(
+            !probe.password_present(&app) && !probe.web_area(&app),
+            "{whose} class read: the plain window passes"
+        );
+    }
+    window.close();
+}
+
+#[test]
+fn a_window_closed_before_its_children_are_walked_gates() {
+    let window = TestWindow::open("Made-up notes", Kind::Plain);
+    let mut probe = warmed(&window);
+    let app = probe.frontmost().unwrap();
+    front::BEFORE_WALK.with(|hook| *hook.borrow_mut() = Some(Box::new(move || window.close())));
+    assert!(
+        probe.password_present(&app),
+        "a window closed before the walk may have held a web host"
+    );
+    assert!(
+        front::BEFORE_WALK.with(|hook| hook.borrow().is_none()),
+        "the window was closed between its class read and the walk"
+    );
+}
+
+#[test]
+fn a_handle_reused_by_another_window_is_gated_on_its_first_sample() {
+    let host = TestWindow::open("Made-up page", Kind::Built);
+    assert!(
+        uia::holds_document(host.hwnd as _),
+        "the test page is built"
+    );
+    let mut probe = warmed(&host);
+    let app = probe.frontmost().unwrap();
+    assert!(
+        !probe.password_present(&app),
+        "second sample in front: no password box is trusted"
+    );
+
+    // The window closed and another process's took its handle between two samples.
+    let seen = probe.seen.get().unwrap();
+    probe.seen.set(Some(Seen {
+        owner: seen.owner + 1,
+        ..seen
+    }));
+    let app = probe.frontmost().unwrap();
+    assert!(
+        probe.password_present(&app),
+        "the new window's first sample is gated"
+    );
+    let app = probe.frontmost().unwrap();
+    assert!(!probe.password_present(&app));
+    host.close();
+}
+
+#[test]
+fn a_handle_reused_by_another_process_reads_nothing() {
+    let window = TestWindow::open("Made-up notes", Kind::Plain);
+    let mut probe = window.probe();
+    let app = probe.frontmost().unwrap();
+    let seen = probe.seen.get().unwrap();
+    probe.seen.set(Some(Seen {
+        owner: seen.owner + 1,
+        ..seen
+    }));
+    assert_eq!(probe.window_id(&app), None);
+    assert_eq!(probe.window_title(&app), None);
+    assert!(probe.password_present(&app));
+    assert!(probe.web_area(&app));
+    window.close();
 }
 
 #[test]

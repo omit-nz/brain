@@ -52,10 +52,27 @@ const CHROMIUM: &str = "Chrome_";
 /// The class Gecko gives its windows, in Firefox and in the apps built on it.
 const GECKO_WINDOW: &str = "MozillaWindowClass";
 
+#[cfg(test)]
+thread_local! {
+    /// The window whose class read fails on this thread, as a test asks.
+    pub(super) static CLASS_FAILS: std::cell::Cell<Option<isize>> =
+        const { std::cell::Cell::new(None) };
+    /// What runs once between reading a window's own class and walking its children, as a
+    /// test closes the window there.
+    pub(super) static BEFORE_WALK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn class(hwnd: HWND) -> String {
     let mut buf = [0u16; 64];
     // SAFETY: `buf` holds `buf.len()` u16s, the count passed; a stale `hwnd` returns 0.
     let len = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    #[cfg(test)]
+    let len = if CLASS_FAILS.get() == Some(hwnd as isize) {
+        0
+    } else {
+        len
+    };
     let len = usize::try_from(len).unwrap_or(0);
     String::from_utf16_lossy(&buf[..len])
 }
@@ -76,6 +93,10 @@ pub(super) fn is_web_host(hwnd: HWND) -> bool {
     }
     if is_web_class(&class(hwnd)) {
         return true;
+    }
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_WALK.with(|hook| hook.borrow_mut().take()) {
+        hook();
     }
     let mut found = false;
     // SAFETY: `visit` writes `found` only during this call.
