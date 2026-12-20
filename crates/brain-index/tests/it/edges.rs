@@ -69,19 +69,64 @@ fn a_database_briefly_held_against_writing_is_not_opened_read_only() {
         .unwrap();
 }
 
+/// A database made, then set to `mode`; `None` where the mode does not stop a write, as for root,
+/// which writes whatever the mode says.
+#[cfg(unix)]
+fn with_mode(f: &Fixture, mode: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let db = f.db();
+    drop(db::open(&db, db::INDEX_MIGRATIONS, db::Durability::Normal).unwrap());
+    fs::set_permissions(&db, fs::Permissions::from_mode(mode)).unwrap();
+    if fs::OpenOptions::new().write(true).open(&db).is_ok() {
+        eprintln!("this user writes a file of mode {mode:o}, so it cannot stand for one held");
+        return None;
+    }
+    Some(db)
+}
+
 #[cfg(unix)]
 #[test]
 fn a_database_that_stays_read_only_is_said_to_be() {
-    use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
-    let db = f.db();
-    drop(db::open(&db, db::INDEX_MIGRATIONS, db::Durability::Normal).unwrap());
-    fs::set_permissions(&db, fs::Permissions::from_mode(0o400)).unwrap();
-    let e = db::open_copy(&db).unwrap_err();
+    let Some(db) = with_mode(&f, 0o400) else {
+        return;
+    };
+    let wait = std::time::Duration::from_millis(100);
+    let asked = std::time::Instant::now();
+    let e = db::open_copy_within(&db, wait).unwrap_err();
     assert!(
         e.to_string().contains("cannot be opened for writing"),
         "{e}"
     );
+    // Said once the wait asked for has passed, not the five seconds `open_copy` gives.
+    let took = asked.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(2),
+        "said after {took:?}"
+    );
+}
+
+/// A database read only when it is opened, made writable a moment later, is opened writable.
+#[cfg(unix)]
+#[test]
+fn a_database_that_turns_writable_is_opened_writable() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let Some(db) = with_mode(&f, 0o400) else {
+        return;
+    };
+    let copy = std::thread::scope(|s| {
+        let opened = s.spawn(|| db::open_copy(&db));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
+        opened.join().unwrap()
+    })
+    .unwrap();
+    copy.execute(
+        "UPDATE meta SET value = value WHERE key = 'schema_version'",
+        [],
+    )
+    .unwrap();
 }
 
 #[cfg(unix)]

@@ -311,6 +311,7 @@ fn fold(
     if cache.exists() {
         sessions::owe_mirror(data);
     }
+    // A read only cache is waited on for `open_copy`'s five seconds before it is skipped.
     if let Ok(cache) = db::open_copy(&cache) {
         let _ = sessions::unmark(&cache);
     }
@@ -527,7 +528,8 @@ fn set_aside(data: &Path, file: &str, now: Timestamp) -> anyhow::Result<()> {
         return db::clear(&data.join(file));
     }
     // Said before it is moved: a cut between the two finds the file again, and says it once.
-    // Without a `brain.db` there is nowhere a door would read it.
+    // Without a `brain.db` there is nowhere a door would read it. A read only one is waited on
+    // for `open_copy`'s five seconds before it is passed over.
     if let Ok(brain) = db::open_copy(&data.join(files::BRAIN))
         && db::has_table(&brain, "meta")?
     {
