@@ -12,7 +12,8 @@ use brain_note::{Note, Place, Vault};
 use ll_core::embed::{EmbeddingProvider, ModelConfig};
 use rusqlite::{Connection, params};
 
-use crate::Fixture;
+use crate::{Fixture, Midnight};
+use brain_platform::clock::{Clock, SystemClock};
 
 const ONE: &str = "0193b000-0000-7000-8000-000000000001";
 const TWO: &str = "0193b000-0000-7000-8000-000000000002";
@@ -71,7 +72,17 @@ pub(crate) fn old_brain(f: &Fixture, notes: &[(&str, &str)]) {
 }
 
 fn upgrade(f: &Fixture) -> Option<brain_index::upgrade::Upgraded> {
-    ready(f.data.path(), &f.vault(), crate::now()).unwrap()
+    upgrade_on(f, &SystemClock).0
+}
+
+/// An upgrade, and the day it wrote, the clock read once as `Fixture::pass_on` reads it.
+fn upgrade_on(
+    f: &Fixture,
+    clock: &dyn Clock,
+) -> (Option<brain_index::upgrade::Upgraded>, jiff::civil::Date) {
+    let at = clock.now();
+    let up = ready(f.data.path(), &f.vault(), at).unwrap();
+    (up, at.to_zoned(jiff::tz::TimeZone::system()).date())
 }
 
 fn one<T: rusqlite::types::FromSql>(c: &Connection, sql: &str, p: impl rusqlite::Params) -> T {
@@ -222,7 +233,8 @@ fn confirmations_owners_and_reviews_come_from_the_lines() {
             "---\nowner: riley\nconfirmed: 2026-11-01\nreview: 2027-02-01\nstatus: open\n---\n# Pricing\nwe fire by the week\n",
         )],
     );
-    upgrade(&f).unwrap();
+    let (up, today) = upgrade_on(&f, &SystemClock);
+    up.unwrap();
     let row: [Option<String>; 9] = f
         .store()
         .query_row(
@@ -244,10 +256,7 @@ fn confirmations_owners_and_reviews_come_from_the_lines() {
             },
         )
         .unwrap();
-    let today = crate::now()
-        .to_zoned(jiff::tz::TimeZone::system())
-        .date()
-        .to_string();
+    let today = today.to_string();
     let s = |v: &str| Some(v.to_string());
     assert_eq!(
         row,
@@ -1055,6 +1064,15 @@ fn legacy_folded(f: &Fixture) -> Option<String> {
         )
         .optional()
         .unwrap()
+}
+
+#[test]
+fn the_day_an_upgrade_wrote_holds_across_midnight() {
+    let f = Fixture::new();
+    f.put("a.md", "---\nstatus: open\n---\nalpha\n");
+    let (_, day) = upgrade_on(&f, &Midnight::default());
+    let dated: String = one(&f.store(), "SELECT status_at FROM notes", []);
+    assert_eq!(dated, day.to_string());
 }
 
 #[test]
