@@ -563,6 +563,107 @@ fn release_builds_without_a_compile_cache() {
     assert_eq!(missed, Vec::<String>::new());
 }
 
+/// The footer strip on a public repository: only the two jobs that edit may write; a comment is
+/// trusted by its author's permission on the repository, found by a read-only job the writing job
+/// needs; the comment jobs run the default branch's scripts; forks are skipped; and no event text
+/// reaches a `run:` line.
+fn strip_footer_is_gated(workflow: &str) -> Result<(), String> {
+    let docs = YamlLoader::load_from_str(workflow).map_err(|e| e.to_string())?;
+    let doc = &docs[0];
+    fn mentions(node: &Yaml, what: &str) -> bool {
+        match node {
+            Yaml::String(s) => s.contains(what),
+            Yaml::Array(items) => items.iter().any(|v| mentions(v, what)),
+            Yaml::Hash(map) => map.values().any(|v| mentions(v, what)),
+            _ => false,
+        }
+    }
+    if mentions(doc, "author_association") {
+        return Err("trust read from author_association".into());
+    }
+    if !doc["permissions"].as_hash().is_some_and(|p| p.is_empty()) {
+        return Err("the workflow's own permissions are not {}".into());
+    }
+    let jobs = doc["jobs"].as_hash().ok_or("no jobs")?;
+    for (name, job) in jobs {
+        let name = name.as_str().unwrap_or("?");
+        let writes = job["permissions"]
+            .as_hash()
+            .is_some_and(|p| p.values().any(|v| v.as_str() == Some("write")));
+        if writes && name != "body" && name != "comment" {
+            return Err(format!("{name} can write"));
+        }
+        for step in job["steps"].as_vec().into_iter().flatten() {
+            if step["run"].as_str().is_some_and(|r| r.contains("${{")) {
+                return Err(format!("{name} puts an expression in a run: line"));
+            }
+        }
+    }
+    let fork = "github.event.pull_request.head.repo.full_name == github.repository";
+    for name in ["body", "trust"] {
+        if !doc["jobs"][name]["if"]
+            .as_str()
+            .is_some_and(|c| c.contains(fork))
+        {
+            return Err(format!("{name} does not skip a fork"));
+        }
+    }
+    let trust = &doc["jobs"]["trust"];
+    let asks = trust["steps"].as_vec().into_iter().flatten().any(|step| {
+        step["env"]["LOGIN"].as_str() == Some("${{ github.event.comment.user.login }}")
+            && step["run"].as_str().is_some_and(|r| {
+                r.contains("repos/$REPO/collaborators/$LOGIN/permission")
+                    && r.contains("admin | write) ;;")
+            })
+    });
+    if !asks {
+        return Err("trust does not ask for the author's permission".into());
+    }
+    let comment = &doc["jobs"]["comment"];
+    if comment["needs"].as_str() != Some("trust")
+        || comment["if"].as_str() != Some("needs.trust.outputs.strip == 'true'")
+    {
+        return Err("comment starts without trust".into());
+    }
+    for name in ["trust", "comment"] {
+        let steps = doc["jobs"][name]["steps"].as_vec().ok_or("no steps")?;
+        for step in steps {
+            let checkout = step["uses"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("actions/checkout@"));
+            if checkout
+                && step["with"]["ref"].as_str()
+                    != Some("${{ github.event.repository.default_branch }}")
+            {
+                return Err(format!("{name} checks out the pull request"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn strip_footer_writes_only_for_trusted_comments() {
+    let workflow = fs::read_to_string(root().join(".github/workflows/strip-footer.yml")).unwrap();
+    assert_eq!(strip_footer_is_gated(&workflow), Ok(()));
+    let missed: Vec<&str> = [
+        ("no needs", "    needs: trust\n", ""),
+        ("any trust", "if: needs.trust.outputs.strip == 'true'", "if: always()"),
+        ("association", "LOGIN: ${{ github.event.comment.user.login }}", "LOGIN: ${{ github.event.comment.author_association }}"),
+        ("no permission", "admin | write) ;;", "admin | write | read) ;;"),
+        ("trust writes", "      pull-requests: read\n", "      pull-requests: write\n"),
+        ("workflow writes", "permissions: {}\n", "permissions:\n  pull-requests: write\n"),
+        ("pr scripts", "          ref: ${{ github.event.repository.default_branch }}\n", ""),
+        ("text in run", "run: sh scripts/strip-footer-write.sh \"repos/$REPO/$KIND/comments/$ID\"", "run: sh scripts/strip-footer-write.sh \"repos/$REPO/$KIND/comments/${{ github.event.comment.id }}\""),
+        ("fork body", "    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository\n", "    if: github.event_name == 'pull_request'\n"),
+    ]
+    .into_iter()
+    .filter(|(_, from, to)| strip_footer_is_gated(&planted(&workflow, from, to)).is_ok())
+    .map(|(name, ..)| name)
+    .collect();
+    assert_eq!(missed, Vec::<&str>::new());
+}
+
 /// Whether any value under `node` reads the `secrets` context.
 fn reads_a_secret(node: &Yaml) -> bool {
     match node {

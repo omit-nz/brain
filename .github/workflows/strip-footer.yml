@@ -8,7 +8,11 @@ name: strip-footer
 # and only a job that edits gets write permission. A pull request from a fork is skipped, and a
 # comment starts a job that can write only once a read-only job has found its author may write here.
 # Every API call goes through scripts/gh-retry.sh, so a failed try's error body is never read as
-# an answer.
+# an answer, and scripts/strip-footer-write.sh reads the text again before each try at writing it.
+#
+# The comment jobs check out the default branch, never the pull request: on a review comment the
+# event's ref is the pull request's merge, and its scripts would decide trust and run with write
+# permission.
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review]
@@ -33,23 +37,15 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      # The body is read again here, not taken from the event, so a newer edit is not overwritten.
+      # The body is read from the API, not taken from the event, so a newer edit is not overwritten.
       # The issues endpoint holds a pull request's body too, and answers when pulls/<n> is down.
       - name: Strip the body
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          set -euo pipefail
-          sh scripts/gh-retry.sh "repos/$REPO/issues/$NUMBER" >"$RUNNER_TEMP/pr.json"
-          jq -j '.body // ""' "$RUNNER_TEMP/pr.json" >"$RUNNER_TEMP/body"
-          python3 -I scripts/strip-footer.py "$RUNNER_TEMP/body" "$REPO" "$NUMBER" >"$RUNNER_TEMP/removed"
-          if [ -s "$RUNNER_TEMP/removed" ]; then
-            cat "$RUNNER_TEMP/removed"
-            jq -Rs '{body: .}' "$RUNNER_TEMP/body" >"$RUNNER_TEMP/patch.json"
-            sh scripts/gh-retry.sh -X PATCH "repos/$REPO/issues/$NUMBER" --input "$RUNNER_TEMP/patch.json" >/dev/null
-          fi
+          STRIP_FOOTER_TEXT: ${{ runner.temp }}/body
+        run: sh scripts/strip-footer-write.sh "repos/$REPO/issues/$NUMBER" "$REPO" "$NUMBER"
       # A check of the pull request body belongs here, after the strip, reading "$RUNNER_TEMP/body".
 
   # Whether a comment's author may write to this repository, with read access only. The event's
@@ -70,9 +66,11 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      # gh-retry.sh exits 4 on a 4xx answer: a login that is no collaborator has no permission. Any
-      # other failure fails the job, so a skip is never silent.
+      # gh-retry.sh exits 4 on a 404 alone: a login that is no collaborator has no permission. Any
+      # other failure, a refused token or a rate limit that outlasts the retries, fails the job, so a
+      # skip is never silent.
       - name: Who wrote it
         id: who
         env:
@@ -112,9 +110,10 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      # Read again for the same reason as the body. strip-footer.py --comment leaves a comment whose
-      # first line starts "read:" or "mark:" exactly as it is.
+      # Read from the API for the same reason as the body. strip-footer.py --comment leaves a comment
+      # whose first line starts "read:" or "mark:" exactly as it is.
       - name: Strip the comment
         env:
           GH_TOKEN: ${{ github.token }}
@@ -122,14 +121,4 @@ jobs:
           NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
           ID: ${{ github.event.comment.id }}
           KIND: ${{ github.event_name == 'issue_comment' && 'issues' || 'pulls' }}
-        run: |
-          set -euo pipefail
-          url="repos/$REPO/$KIND/comments/$ID"
-          sh scripts/gh-retry.sh "$url" >"$RUNNER_TEMP/comment.json"
-          jq -j '.body // ""' "$RUNNER_TEMP/comment.json" >"$RUNNER_TEMP/comment"
-          python3 -I scripts/strip-footer.py "$RUNNER_TEMP/comment" "$REPO" "$NUMBER" --comment >"$RUNNER_TEMP/removed"
-          if [ -s "$RUNNER_TEMP/removed" ]; then
-            cat "$RUNNER_TEMP/removed"
-            jq -Rs '{body: .}' "$RUNNER_TEMP/comment" >"$RUNNER_TEMP/patch.json"
-            sh scripts/gh-retry.sh -X PATCH "$url" --input "$RUNNER_TEMP/patch.json" >/dev/null
-          fi
+        run: sh scripts/strip-footer-write.sh "repos/$REPO/$KIND/comments/$ID" "$REPO" "$NUMBER" --comment
