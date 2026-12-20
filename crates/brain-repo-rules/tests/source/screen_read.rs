@@ -44,6 +44,13 @@ const READS: &[&str] = &[
     "org.kde.KWin.ScreenShot2",
     "zwlr_screencopy_manager_v1",
     "ext_image_copy_capture_manager_v1",
+    // Wayland, beyond the doors above: GNOME Shell's own recorder, KWin's first screenshot
+    // door, wlroots' frame export, and a PipeWire stream a screen cast hands out.
+    "org.gnome.Shell.Screencast",
+    "org.kde.kwin.Screenshot",
+    "zwlr_export_dmabuf_manager_v1",
+    "pipewiresrc",
+    "pw_stream_connect",
 ];
 
 /// Whether `text` holds `name` as a whole identifier, not as part of a longer one.
@@ -133,6 +140,36 @@ fn linux_reads_of_text_or_pixels_are_caught() {
         let planted = src(
             "brain-platform",
             "crates/brain-platform/src/screen/linux/x.rs",
+            harmless,
+        );
+        assert_eq!(screen_reads(&[planted]), Vec::<String>::new(), "{harmless}");
+    }
+}
+
+#[test]
+fn wayland_reads_of_pixels_are_caught() {
+    for line in [
+        "Some(\"org.gnome.Shell.Screencast\"), \"Screencast\", &(file, options)",
+        "const KWIN: &str = \"org.kde.kwin.Screenshot\";",
+        "globals.bind::<zwlr_export_dmabuf_manager_v1::ZwlrExportDmabufManagerV1, _, _>(&qh, 1..=1, ())",
+        "Command::new(\"gst-launch-1.0\").args([\"pipewiresrc\", &format!(\"path={node}\")])",
+        "unsafe { pw_stream_connect(stream, SPA_DIRECTION_INPUT, node, flags, params, 1) }",
+    ] {
+        let planted = src(
+            "brain-platform",
+            "crates/brain-platform/src/screen/linux/wayland.rs",
+            line,
+        );
+        assert!(!screen_reads(&[planted]).is_empty(), "{line}");
+    }
+    for harmless in [
+        "Some(\"org.gnome.Mutter.IdleMonitor\"), \"GetIdletime\"",
+        "\"org.gnome.Shell\", \"OverviewActive\"",
+        "let id = desktop_id(line)?;",
+    ] {
+        let planted = src(
+            "brain-platform",
+            "crates/brain-platform/src/screen/linux/wayland.rs",
             harmless,
         );
         assert_eq!(screen_reads(&[planted]), Vec::<String>::new(), "{harmless}");
