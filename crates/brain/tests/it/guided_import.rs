@@ -14,6 +14,11 @@ fn exports() -> PathBuf {
 
 /// `brain import guided` with `stdin` typed into it, then no more input.
 fn guided(h: &Home, stdin: &str) -> Output {
+    guided_bytes(h, stdin.as_bytes())
+}
+
+/// `guided` with bytes that need not be UTF-8.
+fn guided_bytes(h: &Home, stdin: &[u8]) -> Output {
     let mut child = h
         .command()
         .args(["import", "guided"])
@@ -23,7 +28,7 @@ fn guided(h: &Home, stdin: &str) -> Output {
         .spawn()
         .unwrap();
     // A run that stops before it asks may be gone before it is written to.
-    let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
+    let _ = child.stdin.take().unwrap().write_all(stdin);
     child.wait_with_output().unwrap()
 }
 
@@ -202,4 +207,53 @@ fn before_setup_it_says_to_set_up_and_asks_nothing() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("brain is not set up yet"), "{err}");
     assert!(!String::from_utf8_lossy(&out.stdout).contains("step 1 of 2"));
+}
+
+/// A Windows console on an older code page sends bytes that are not UTF-8: read as near as they
+/// can be, they name no file, which is not yet, never an error.
+#[test]
+fn a_line_that_is_not_utf8_is_not_yet() {
+    let h = Home::new();
+    h.init();
+    let said = said(&guided_bytes(
+        &h,
+        b"C:\\Users\\Jos\xe9\\memories.txt\r\n\xff\xfe\n",
+    ));
+    assert!(said.contains("ChatGPT: not yet"), "{said}");
+    assert!(said.contains(&run_again()), "{said}");
+}
+
+/// `~` is the home folder of whoever runs it.
+#[test]
+fn a_path_under_the_home_folder_is_found_by_tilde() {
+    let h = Home::new();
+    h.init();
+    let downloads = h.user.path().join("Downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    std::fs::copy(
+        exports().join("chatgpt-memories.txt"),
+        downloads.join("x.zip"),
+    )
+    .unwrap();
+    let said = said(&guided(&h, "~/Downloads/x.zip\n"));
+    assert!(
+        said.contains("ChatGPT: 0 conversations read; 1 new"),
+        "{said}"
+    );
+}
+
+/// A memory file, then skip at the export: the memories come in and ChatGPT is left out, said as
+/// every other skip says it.
+#[test]
+fn skip_at_the_export_after_a_memory_file_says_left_out() {
+    let h = Home::new();
+    h.init();
+    let memories = exports().join("chatgpt-memories.txt");
+    let said = said(&guided(&h, &format!("{}\nskip\n", memories.display())));
+    assert!(
+        said.contains("ChatGPT: 0 conversations read; 1 new"),
+        "{said}"
+    );
+    assert!(said.contains("ChatGPT: left out."), "{said}");
+    assert!(!said.contains("ChatGPT: the export not yet"), "{said}");
 }

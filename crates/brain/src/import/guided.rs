@@ -113,11 +113,8 @@ enum Answer {
 
 /// The guided import, on stdin and stdout.
 pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
-    if let Err(e) = brain::update::host_target() {
-        println!(
-            "{e}. brain runs on macOS on Apple silicon, Windows x86_64 and Linux x86_64, so the \
-             guided import stops here."
-        );
+    if let Some(said) = unshipped(brain::update::host_target()) {
+        println!("{said}");
         return Ok(());
     }
     // The notes folder comes first: without it there is nowhere to import into.
@@ -182,6 +179,10 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
             }
         }
         if later.is_empty() {
+            // A skip at the export, after a memory file, leaves the rest out as any skip does.
+            if export == Answer::Skip {
+                println!("{}: left out.", step.provider);
+            }
             continue;
         }
         waiting = true;
@@ -209,7 +210,18 @@ pub fn run(dirs: &Dirs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Shows `screen` and reads one answer; no more input is not yet.
+/// What to say on a computer brain publishes no release for, given what the host's target came
+/// to; `None` where brain ships.
+fn unshipped(target: anyhow::Result<&str>) -> Option<String> {
+    let e = target.err()?;
+    Some(format!(
+        "{e}. brain runs on macOS on Apple silicon, Windows x86_64 and Linux x86_64, so the \
+         guided import stops here."
+    ))
+}
+
+/// Shows `screen` and reads one answer; no more input is not yet. A line that is not UTF-8 (a
+/// Windows console on an older code page) is read as near as it can be, never as an error.
 fn ask(input: &mut impl BufRead, screen: &Screen, home: Option<&Path>) -> anyhow::Result<Answer> {
     println!("\n{}", screen.title);
     for line in screen.lines {
@@ -217,9 +229,9 @@ fn ask(input: &mut impl BufRead, screen: &Screen, home: Option<&Path>) -> anyhow
     }
     print!("{}: ", screen.asks);
     std::io::stdout().flush()?;
-    let mut line = String::new();
-    input.read_line(&mut line)?;
-    Ok(answer(&line, home, windows()))
+    let mut line = Vec::new();
+    input.read_until(b'\n', &mut line)?;
+    Ok(answer(&String::from_utf8_lossy(&line), home, windows()))
 }
 
 /// What a typed line comes to: skip, not yet, or a path.
@@ -329,11 +341,24 @@ mod tests {
     fn skip_and_enter_and_a_missing_file() {
         assert_eq!(answer("  SKIP \n", None, false), Answer::Skip);
         assert_eq!(answer("\n", None, false), Answer::NotYet);
-        let dir = tempfile::tempdir().unwrap();
-        let gone = dir.path().join("gone.zip");
+        let gone = std::env::temp_dir().join("brain-guided-no-such-folder/gone.zip");
         assert_eq!(
             answer(&format!("\"{}\"\n", gone.display()), None, false),
             Answer::Missing(gone)
+        );
+    }
+
+    #[test]
+    fn an_unshipped_computer_is_told_where_brain_runs_and_a_shipped_one_nothing() {
+        assert_eq!(unshipped(Ok("x86_64-unknown-linux-gnu")), None);
+        let said = unshipped(Err(anyhow::anyhow!(
+            "brain publishes no release for riscv64 linux"
+        )))
+        .unwrap();
+        assert_eq!(
+            said,
+            "brain publishes no release for riscv64 linux. brain runs on macOS on Apple silicon, \
+             Windows x86_64 and Linux x86_64, so the guided import stops here."
         );
     }
 
