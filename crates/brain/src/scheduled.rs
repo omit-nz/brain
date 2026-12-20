@@ -453,3 +453,49 @@ fn post_one(
     }
     Ok(true)
 }
+
+/// Takes back the held post `id` before it is posted. `id` is a held file's name less `.json`,
+/// as `scheduled` shows it, so a file that cannot be read can be taken back too. A post already
+/// made, found in the rooms whether or not its file is left, is an error, and any file left is
+/// removed. While the vault is away, the file alone decides.
+pub(crate) fn cancel(data: &Path, vault_root: &Path, id: &str) -> anyhow::Result<()> {
+    // It becomes a file name.
+    anyhow::ensure!(
+        (1..=100).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+        "{id:?} is not the id of a held post"
+    );
+    create_dir_private(data).with_context(|| format!("making {}", data.display()))?;
+    let _look = Lock::acquire(&data.join(LOCK)).context("taking the held posts' lock")?;
+    let file = data.join(held_file(id));
+    if is_folder(vault_root) && posted(&Vault::open(vault_root)?, id, &file)? {
+        brain_platform::fs::remove(&file)
+            .with_context(|| format!("removing {}", file.display()))?;
+        anyhow::bail!("{id} was already posted");
+    }
+    match fs::remove_file(&file) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            anyhow::bail!("no post {id} is held, and none was posted")
+        }
+        Err(e) => Err(e).with_context(|| format!("removing {}", file.display())),
+    }
+}
+
+/// Whether an original post, never a copy, of the held post `id` is in any room. Only posts made
+/// since it was due are read when its file says when that was; every post when there is none.
+fn posted(vault: &Vault, id: &str, file: &Path) -> anyhow::Result<bool> {
+    let from = fs::read(file)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Held>(&b).ok())
+        .map_or(Timestamp::UNIX_EPOCH, |h| h.at);
+    for name in room::room_names(vault)? {
+        let found = room::posts_since(vault, &name, from)?
+            .into_iter()
+            .filter_map(|p| p.read.ok())
+            .any(|m| m.scheduled_id.as_deref() == Some(id) && m.copy_of.is_none());
+        if found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}

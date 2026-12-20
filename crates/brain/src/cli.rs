@@ -432,6 +432,8 @@ enum RoomAction {
         #[arg(long)]
         json: bool,
     },
+    /// Take back a post held for a time, by the id `scheduled` shows, before it is posted.
+    Cancel { id: String },
     /// The posts this reader has not been shown yet, oldest first.
     New {
         #[arg(long, default_value = room::DEFAULT_ROOM)]
@@ -1648,8 +1650,16 @@ fn clients_action(action: ClientsAction) -> clients_cmd::Action {
 fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     // Held posts live in the data folder, so they can be listed while the vault is away.
-    if let RoomAction::Scheduled { room, json } = &action {
-        return list_scheduled(dirs, &config, room.as_deref(), *json);
+    match &action {
+        RoomAction::Scheduled { room, json } => {
+            return list_scheduled(dirs, &config, room.as_deref(), *json);
+        }
+        RoomAction::Cancel { id } => {
+            scheduled::cancel(&dirs.data, &config.vault, id)?;
+            println!("cancelled {}", terminal(id));
+            return Ok(());
+        }
+        _ => {}
     }
     let vault = Vault::open(&config.vault)?;
     match action {
@@ -1771,7 +1781,9 @@ fn room_cmd(dirs: &Dirs, clock: &dyn Clock, action: RoomAction) -> anyhow::Resul
                 slips::read_by(&dirs.data, &reader, &page.posts);
             }
         }
-        RoomAction::Scheduled { .. } => unreachable!("listed before the vault is opened"),
+        RoomAction::Scheduled { .. } | RoomAction::Cancel { .. } => {
+            unreachable!("done before the vault is opened")
+        }
         RoomAction::List => {
             let rooms = room::list(&vault)?;
             if rooms.is_empty() {

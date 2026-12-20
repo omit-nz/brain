@@ -681,3 +681,107 @@ fn the_session_is_the_scheduler_s_not_the_daemon_s() {
     let hot = &posts_with(&h, "squads", "kiln")[0];
     assert!(!hot.contains("session:"), "{hot}");
 }
+
+// Cancelling.
+
+/// `brain room cancel <id>`.
+fn cancel(h: &Home, id: &str) -> Output {
+    brain_in(h, UTC, T, &["room", "cancel", id], &[])
+}
+
+fn cancelled(h: &Home, id: &str) {
+    let out = cancel(h, id);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("cancelled {id}\n")
+    );
+}
+
+fn cancel_refused(h: &Home, id: &str) -> String {
+    let out = cancel(h, id);
+    assert_eq!(out.status.code(), Some(1), "cancel {id} should fail");
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn a_cancelled_post_is_never_posted() {
+    let h = home();
+    let first = hold(&h, "the pelicans are fed", T1, &[]);
+    let second = hold(&h, "the kiln is hot", T1, &[]);
+    cancelled(&h, &first);
+    with_vault_away(&h, || cancelled(&h, &second));
+    assert_eq!(held(&h), Vec::<String>::new());
+    let d = daemon_at(&h, DUE, &[]);
+    witness(&h, &d, "a look after");
+    assert_eq!(posts(&h, "squads"), Vec::<String>::new());
+}
+
+#[test]
+fn cancelling_after_it_was_posted_says_so() {
+    let h = home();
+    let id = hold(&h, "the pelicans are fed", T1, &[]);
+    let file = data(&h).join("room-scheduled").join(format!("{id}.json"));
+    let kept = fs::read(&file).unwrap();
+    let mut d = daemon_at(&h, DUE, &[]);
+    wait_for_post(&h, &d, "squads", "pelicans");
+    until("the held file to go", || held(&h).is_empty(), || d.stderr());
+    d.kill();
+    assert!(cancel_refused(&h, &id).contains("already posted"));
+    fs::write(&file, &kept).unwrap();
+    assert!(cancel_refused(&h, &id).contains("already posted"));
+    assert_eq!(held(&h), Vec::<String>::new());
+}
+
+#[test]
+fn cancelling_an_unknown_id_is_an_error() {
+    let h = home();
+    let said = cancel_refused(&h, "01a2c0de-0000-7000-8000-000000000000");
+    assert!(said.contains("no post"), "{said}");
+    fs::write(data(&h).join("x.json"), "{}").unwrap();
+    cancel_refused(&h, "../x");
+    assert!(data(&h).join("x.json").exists());
+}
+
+#[test]
+fn cancel_waits_for_the_daemon_s_lock() {
+    let h = home();
+    let id = hold(&h, "the pelicans are fed", T1, &[]);
+    let lock = brain_platform::fs::Lock::acquire(&data(&h).join("room-scheduled.lock")).unwrap();
+    let mut c = h.command();
+    c.current_dir(h.vault.path())
+        .args(["--now", T, "room", "cancel", &id])
+        .stdout(std::process::Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(child.try_wait().unwrap().is_none(), "cancel did not wait");
+    drop(lock);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("cancelled {id}\n")
+    );
+}
+
+#[test]
+fn a_copy_alone_is_not_already_posted() {
+    let h = home();
+    reads(&h, "lane-bo", "bo", T);
+    let id = hold(
+        &h,
+        "For bo: the Zorblat Widgets proofs",
+        T1,
+        &["--as", "ana", "--room", "ops"],
+    );
+    guard_ops(&h);
+    let mut d = daemon_at(&h, DUE, &[]);
+    wait_for_post(&h, &d, "lane-bo", "proofs");
+    d.kill();
+    cancelled(&h, &id);
+    assert_eq!(held(&h), Vec::<String>::new());
+}
