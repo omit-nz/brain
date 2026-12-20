@@ -22,6 +22,13 @@ fn room(h: &Home, at: &str, args: &[&str]) -> String {
     h.run(&all)
 }
 
+/// `room` for the person at a terminal, who is shown every post.
+fn person_room(h: &Home, at: &str, args: &[&str]) -> String {
+    let mut c = h.command();
+    c.args(["--now", at, "room"]).args(args);
+    super::at_terminal(c)
+}
+
 /// `brain room <args>` expected to fail; its stderr.
 fn refused(h: &Home, args: &[&str]) -> String {
     let mut all = vec!["--now", T, "room"];
@@ -469,15 +476,18 @@ fn an_unreadable_post_is_shown_by_name_and_the_rest_still_read() {
     let bad = h.vault.path().join("rooms/squads/20261126T080001Z-bad.md");
     fs::write(&bad, b"---\ntitle: \xff\xfe\n---\n").unwrap();
     put_post(&h, "20261126T080002Z-c.md", "c");
+    // A tool is not told of it: its name is its title.
     let out = room(&h, T, &["new"]);
     assert_eq!(titles(&out), ["a", "c"], "{out}");
+    assert!(!out.contains("bad.md"), "{out}");
+    let out = person_room(&h, T, &["new"]);
     assert!(
         out.contains(
             "20261126T080001Z-bad.md  (cannot be read: not utf-8: the file is not UTF-8 text)"
         ),
         "{out}"
     );
-    assert_eq!(room(&h, T, &["new"]).trim(), "nothing new in squads");
+    assert_eq!(person_room(&h, T, &["new"]).trim(), "nothing new in squads");
 }
 
 #[cfg(unix)]
@@ -934,8 +944,11 @@ fn removing_the_original_leaves_the_copy() {
     reads(&h, "lane-ana", "ana", "2026-12-06T04:52:36Z");
     ask(&h, ASKED);
     fs::remove_dir_all(h.vault.path().join("rooms/lane-bo")).unwrap();
-    let new = room(&h, ASKED, &["new", "--room", "lane-ana", "--as", "ana"]);
+    let new = person_room(&h, ASKED, &["new", "--room", "lane-ana", "--as", "ana"]);
     assert!(new.contains("next job, the spring catalogue"), "{new}");
+    // A tool is not shown it: the original may have said `no-ai` before it went.
+    let new = room(&h, ASKED, &["new", "--room", "lane-ana", "--as", "cy"]);
+    assert!(!new.contains("next job, the spring catalogue"), "{new}");
 }
 
 #[test]

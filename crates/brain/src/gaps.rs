@@ -45,8 +45,10 @@ pub fn recheck(
     let mut filled = 0;
     for gap in activity.open_gaps(RECHECK)? {
         // Looked for as the one that asked: a gap a caller below a floor logged is not answered
-        // from what is under it, and a row from before askers were recorded is the person's.
+        // from what is under it, and a row from before askers were recorded is the person's. A
+        // model reads which gaps were filled, so none is filled from a note tagged `no-ai`.
         gap.by.as_ref().unwrap_or(&Asker::Person).apply(&index)?;
+        index.keep_tagged_back()?;
         pause();
         // A person's search is waited on and a recheck is not.
         while interactive() {

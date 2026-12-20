@@ -7,14 +7,15 @@
 //! never by SQL `LIKE`, which fails open on case, Unicode forms and the vault root.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use brain_note::floor::{Caller, Floor, Tier, caller_satisfies, strictest};
 use brain_note::norm::{normalise, within};
 use brain_note::{Split, kept_from_ai};
 use rusqlite::functions::FunctionFlags;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::Index;
 
@@ -60,10 +61,7 @@ impl Asker {
             }
             Asker::Tool(caller) => index.as_caller(Some(caller)),
             Asker::Unknown => index.as_caller(None),
-            Asker::Model => {
-                index.as_model();
-                Ok(())
-            }
+            Asker::Model => index.as_model(),
         }
     }
 
@@ -85,6 +83,10 @@ pub(crate) struct Hidden {
     floored: Vec<String>,
     /// Whether a model is asking, whom a `no-ai` note is kept from.
     model: bool,
+    /// For a model: the vault's folder, where a row is checked against its file, and whether the
+    /// index was made under these rules.
+    root: Option<PathBuf>,
+    rules_now: bool,
 }
 
 pub(crate) type Shared = Arc<RwLock<Hidden>>;
@@ -93,6 +95,30 @@ impl Hidden {
     /// Whether the note with record id `note` at `path` is kept from the caller.
     fn hides(&self, path: &str, note: &str) -> bool {
         self.stamped_notes.contains(note) || held(&self.folders, &self.stamped_paths, path)
+    }
+
+    /// Whether `no-ai` keeps the note at `path` from the caller, by its row: `no_ai`, and the size
+    /// and time of the bytes it was made from. A tagged row does; an untagged one speaks only for
+    /// those very bytes, read under these rules, so a tag written since the last pass holds at
+    /// once. Any other row is judged by the file, and where brain cannot say where the vault is,
+    /// by the row alone.
+    fn kept_back(&self, path: &str, no_ai: bool, made: (Option<i64>, Option<i64>)) -> bool {
+        if !self.model {
+            return false;
+        }
+        if no_ai {
+            return true;
+        }
+        // Where brain cannot say where the vault is, the row stands if these rules made it.
+        let Some(root) = &self.root else {
+            return !self.rules_now;
+        };
+        let at = root.join(path);
+        let now = crate::reindex::stat(&at).ok();
+        if self.rules_now && now.is_some_and(|(size, mtime)| made == (Some(size), Some(mtime))) {
+            return false;
+        }
+        file_tagged(&at)
     }
 }
 
@@ -108,13 +134,17 @@ fn held(folders: &[String], paths: &HashSet<String>, path: &str) -> bool {
     }
 }
 
-/// Whether the file at `at` says `no-ai`. One that cannot be read shows a reader nothing.
+/// Whether the file at `at` says `no-ai`, or may: one that is there and cannot be read is held
+/// back. Nothing at `at` holds no words, so it is not, and nor is a folder.
 pub fn file_tagged(at: &Path) -> bool {
-    std::fs::read(at)
-        .is_ok_and(|bytes| kept_from_ai(&Split::parse(&String::from_utf8_lossy(&bytes))))
+    match std::fs::read(at) {
+        Ok(bytes) => kept_from_ai(&Split::parse(&String::from_utf8_lossy(&bytes))),
+        Err(e) if e.kind() == ErrorKind::NotFound => false,
+        Err(_) => !at.is_dir(),
+    }
 }
 
-/// Registers `hidden`, `floored` and `for_model` over `state`.
+/// Registers `hidden`, `floored` and `kept_back` over `state`.
 pub(crate) fn attach(conn: &Connection, state: &Shared) -> rusqlite::Result<()> {
     let s = Arc::clone(state);
     conn.create_scalar_function("hidden", 2, FunctionFlags::SQLITE_UTF8, move |ctx| {
@@ -128,8 +158,10 @@ pub(crate) fn attach(conn: &Connection, state: &Shared) -> rusqlite::Result<()> 
         Ok(held(&h.floored, &HashSet::new(), &ctx.get::<String>(0)?))
     })?;
     let s = Arc::clone(state);
-    conn.create_scalar_function("for_model", 0, FunctionFlags::SQLITE_UTF8, move |_| {
-        Ok(s.read().unwrap_or_else(|e| e.into_inner()).model)
+    conn.create_scalar_function("kept_back", 4, FunctionFlags::SQLITE_UTF8, move |ctx| {
+        let h = s.read().unwrap_or_else(|e| e.into_inner());
+        let (path, no_ai): (String, bool) = (ctx.get(0)?, ctx.get(1)?);
+        Ok(h.kept_back(&path, no_ai, (ctx.get(2)?, ctx.get(3)?)))
     })?;
     Ok(())
 }
@@ -140,10 +172,11 @@ pub(crate) fn view(floors: bool) -> &'static str {
     if floors {
         "CREATE TEMP VIEW visible_notes AS
          SELECT n.* FROM main.notes n
-         WHERE NOT hidden(n.path, n.note) AND NOT (n.no_ai AND for_model())"
+         WHERE NOT hidden(n.path, n.note)
+           AND NOT kept_back(n.path, n.no_ai, n.size, n.mtime_ns)"
     } else {
         "CREATE TEMP VIEW visible_notes AS
-         SELECT n.* FROM main.notes n WHERE NOT (n.no_ai AND for_model())"
+         SELECT n.* FROM main.notes n WHERE NOT kept_back(n.path, n.no_ai, n.size, n.mtime_ns)"
     }
 }
 
@@ -192,14 +225,57 @@ impl Index {
 
     /// From now on this index answers a tool while floors are off: no floor or stamp holds it
     /// back, and it is shown no note tagged `no-ai`.
-    pub fn as_model(&self) {
+    pub fn as_model(&self) -> anyhow::Result<()> {
+        let (root, rules_now) = self.model_sight_or_doubt();
         let mut h = self.hidden.write().unwrap_or_else(|e| e.into_inner());
         let floored = std::mem::take(&mut h.floored);
         *h = Hidden {
             floored,
             model: true,
+            root,
+            rules_now,
             ..Hidden::default()
         };
+        Ok(())
+    }
+
+    /// From now on this index also keeps every note tagged `no-ai` back, whoever it answers: for
+    /// work whose outcome a model may read, such as which questions a recheck filled.
+    pub fn keep_tagged_back(&self) -> anyhow::Result<()> {
+        let (root, rules_now) = self.model_sight_or_doubt();
+        let mut h = self.hidden.write().unwrap_or_else(|e| e.into_inner());
+        h.model = true;
+        h.root = root;
+        h.rules_now = rules_now;
+        Ok(())
+    }
+
+    /// What judges a row for a model, as of now.
+    fn model(&self) -> anyhow::Result<Hidden> {
+        let (root, rules_now) = self.model_sight()?;
+        Ok(Hidden {
+            model: true,
+            root,
+            rules_now,
+            ..Hidden::default()
+        })
+    }
+
+    /// `model_sight`, or where it cannot be read, nothing that lets an untagged row stand: an
+    /// open reads no more than it must, and a reader that fails later says so then.
+    fn model_sight_or_doubt(&self) -> (Option<PathBuf>, bool) {
+        self.model_sight().unwrap_or((None, false))
+    }
+
+    /// What a model's rows are checked by: the vault's folder, and whether the index was made
+    /// under these rules.
+    fn model_sight(&self) -> anyhow::Result<(Option<PathBuf>, bool)> {
+        let root = self.vault_here()?.map(|(_, root)| root);
+        let rules_now = self
+            .conn
+            .prepare_cached("SELECT 1 FROM main.meta WHERE key = 'rules' AND value = ?1")?
+            .exists([brain_note::RULES.to_string()])?;
+        Ok((root, rules_now))
     }
 
     /// Whether no folder and no note is kept from the caller this index answers by a floor or a
@@ -231,37 +307,44 @@ impl Index {
         self.hidden.read().unwrap_or_else(|e| e.into_inner()).model
     }
 
-    /// Whether `no-ai` keeps the caller from what is at `rel`. A tagged row does; an untagged one
-    /// speaks only for the very bytes it was made from, under these rules, so that a door which
-    /// reads the disk never shows a tag the last pass has not met.
-    fn tagged(&self, rel: &str) -> anyhow::Result<bool> {
+    /// Whether `no-ai` keeps the caller from what is at `rel`: by its row as the view judges it,
+    /// and by the file where the index holds none.
+    pub(crate) fn tagged(&self, rel: &str) -> anyhow::Result<bool> {
         if !self.for_model() {
             return Ok(false);
         }
-        let Some((_, root)) = self.vault_here()? else {
-            return Ok(false);
-        };
-        let at = root.join(rel);
-        let (size, mtime_ns) = crate::reindex::stat(&at).ok().unzip();
-        let row: Option<(bool, bool)> = self
+        // Read afresh: a door may ask long after the caller was applied.
+        let h = self.model()?;
+        let row: Option<(bool, Option<i64>, Option<i64>)> = self
             .conn
-            .prepare_cached(
-                "SELECT no_ai,
-                        size IS ?2 AND mtime_ns IS ?3
-                            AND EXISTS (SELECT 1 FROM main.meta
-                                        WHERE key = 'rules' AND value = ?4)
-                 FROM main.notes WHERE path = ?1",
-            )?
-            .query_row(
-                params![rel, size, mtime_ns, brain_note::RULES.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+            .prepare_cached("SELECT no_ai, size, mtime_ns FROM main.notes WHERE path = ?1")?
+            .query_row([rel], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .optional()?;
-        Ok(match row {
-            Some((true, _)) => true,
-            Some((false, true)) => false,
-            _ => file_tagged(&at),
+        Ok(match (row, &h.root) {
+            (Some((no_ai, size, mtime)), _) => h.kept_back(rel, no_ai, (size, mtime)),
+            (None, Some(root)) => file_tagged(&root.join(rel)),
+            (None, None) => false,
         })
+    }
+
+    /// Whether the note `id` is kept from a model by `no-ai`, whoever this index answers: as the
+    /// view judges its row where the index holds it, else as the store last read it. An id
+    /// neither holds was never read, so brain has no words of it to keep back.
+    pub fn note_kept_from_ai(&self, id: &str) -> anyhow::Result<bool> {
+        let row: Option<(String, bool, Option<i64>, Option<i64>)> = self
+            .conn
+            .prepare_cached("SELECT path, no_ai, size, mtime_ns FROM main.notes WHERE note = ?1")?
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .optional()?;
+        if let Some((path, no_ai, size, mtime)) = row {
+            return Ok(self.model()?.kept_back(&path, no_ai, (size, mtime)));
+        }
+        let gone: Option<bool> = self
+            .conn
+            .prepare_cached("SELECT no_ai FROM store.notes WHERE id = ?1")?
+            .query_row([id], |r| r.get(0))
+            .optional()?;
+        Ok(gone.unwrap_or(false))
     }
 
     /// Whether the gone note `id` is kept from the caller by `no-ai`: it has left the index, so
@@ -299,7 +382,7 @@ impl Index {
     /// tagged `no-ai` all the same.
     pub fn as_caller(&self, caller: Option<&Caller>) -> anyhow::Result<()> {
         // Whatever the floors, a caller is a model, and a model sees no `no-ai` note.
-        self.hidden.write().unwrap_or_else(|e| e.into_inner()).model = true;
+        self.keep_tagged_back()?;
         if !self.floors {
             return Ok(());
         }

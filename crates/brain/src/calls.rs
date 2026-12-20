@@ -213,11 +213,13 @@ pub fn last(dirs: &Dirs, n: usize, reader: &Asker) -> anyhow::Result<Vec<Value>>
                 continue;
             }
             let response = span.response.unwrap_or_default();
-            let notes: Vec<&str> = span
-                .sources
-                .iter()
-                .filter_map(|s| s.strip_prefix("note:"))
-                .collect();
+            // A note tagged `no-ai` since, or gone with the tag, is named to the person alone.
+            let mut notes = Vec::new();
+            for id in span.sources.iter().filter_map(|s| s.strip_prefix("note:")) {
+                if reader.is_person() || !index.note_kept_from_ai(id)? {
+                    notes.push(id);
+                }
+            }
             let mut aside = Vec::new();
             for id in &notes {
                 if archived(id)? {

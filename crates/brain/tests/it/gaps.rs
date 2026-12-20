@@ -236,7 +236,10 @@ fn a_gap_is_filled_when_a_note_answers_it() {
     h.run(&["search", "zeppelin"]);
     assert_eq!(open_gaps(&h).len(), 1);
     h.put("z.md", "the zeppelin is moored at the north field\n");
-    let out = h.run(&["index"]);
+    // What a pass counted is told to the person alone.
+    let mut c = h.command();
+    c.arg("index");
+    let out = super::at_terminal(c);
     assert!(out.contains("1 gap filled"), "{out}");
     let g = h.json(&["gaps", "--json"]);
     assert_eq!(g["open"].as_array().unwrap().len(), 0);
@@ -261,7 +264,11 @@ fn with_the_runtime_a_gap_is_filled_only_by_an_answer() {
     let h = Home::new();
     h.init();
     let run = |args: &[&str]| {
-        let out = h.brain_with_runtime(&ort).args(args).output().unwrap();
+        // As the person, who is told what a pass counted.
+        let out = (h.brain_with_runtime(&ort).env("BRAIN_TEST_TERMINAL", "1"))
+            .args(args)
+            .output()
+            .unwrap();
         assert!(
             out.status.success(),
             "{}",

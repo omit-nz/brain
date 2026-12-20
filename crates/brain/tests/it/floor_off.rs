@@ -146,8 +146,15 @@ fn with_the_surface_off_the_side_stores_answer_a_shell_in_full() {
     let (tutorial, _) = m.text("tutorial", json!({"step": 4}));
     assert!(tutorial.contains("In the inbox: 1."), "{tutorial}");
     assert!(h.run(&["gaps"]).contains("zebrafinch"));
-    assert!(h.run(&["misses"]).contains("quokkaclientquery"));
-    assert!(h.run(&["misses", "cases"]).contains("quokkaclientquery"));
+    // A miss may quote a note tagged `no-ai` in words no door can judge, so its words are the
+    // person's alone, floors on or off: a shell is told how many.
+    assert_eq!(h.run(&["misses"]), "1 miss reported\n");
+    assert!(!h.run(&["misses", "cases"]).contains("quokkaclientquery"));
+    for args in [["misses", "--json"], ["misses", "cases"]] {
+        let mut c = h.command();
+        c.args(args);
+        assert!(super::at_terminal(c).contains("quokkaclientquery"));
+    }
     assert!(h.run(&["calls"]).contains("zebrafinch"));
     assert_eq!(h.run(&["show", "retainers/fees.md"]), "Paid monthly.\n");
     let status = h.run(&["status"]);

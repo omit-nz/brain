@@ -1,7 +1,8 @@
 //! Rooms: a room is the vault folder `rooms/<name>/` and a post is a private note in it, named by
 //! its UTC second and title so the folder lists in posting order. Each reader keeps the set of
 //! posts it has been shown in brain's data folder, never in the vault, so it never syncs. A post
-//! tagged `no-ai` is read, listed and counted only for the person at a terminal.
+//! tagged `no-ai`, one brain cannot read, and a slip or copy of either is read, listed and counted
+//! only for the person at a terminal.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -42,10 +43,64 @@ pub fn read_as_person() {
     FOR_THE_PERSON.store(true, Ordering::Relaxed);
 }
 
-/// Whether `post` may be shown to whoever this process answers: one tagged `no-ai` to the person
-/// alone. A post that cannot be read shows only why.
-fn shown(post: &Post) -> bool {
-    FOR_THE_PERSON.load(Ordering::Relaxed) || !post.read.as_ref().is_ok_and(|m| m.no_ai)
+/// Whether `post` may be shown to whoever this process answers: every post to the person, and to
+/// anyone else one that reads and is not tagged `no-ai`, nor quotes a post that is. A slip quotes
+/// its ask and a copy repeats its original, either perhaps from before a tag was written in it.
+/// Whatever brain cannot read is in doubt, held back from a model with its name.
+pub(crate) fn shown(vault: &Vault, post: &Post) -> bool {
+    FOR_THE_PERSON.load(Ordering::Relaxed) || open_to_models(vault, post)
+}
+
+fn open_to_models(vault: &Vault, post: &Post) -> bool {
+    let Ok(m) = &post.read else {
+        return false;
+    };
+    if m.no_ai {
+        return false;
+    }
+    if m.slip_of.is_some() {
+        // A slip that quotes its ask's title ends `Post: <the ask's path>`; one from before slips
+        // quoted it names only who asked whom, where and when.
+        return (m.body.trim_end().rsplit_once("Post: "))
+            .is_none_or(|(_, rel)| ask_open(vault, rel));
+    }
+    match &m.copy_of {
+        Some(of) => original_open(vault, &post.file, m, of),
+        None => true,
+    }
+}
+
+/// Whether the post at the vault path `rel`, an ask a slip names, reads and is not tagged.
+pub(crate) fn ask_open(vault: &Vault, rel: &str) -> bool {
+    let mut parts = rel.split('/');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(ROOMS), Some(room), Some(file), None) if check_room(room).is_ok() => {
+            read_post(vault, room, file)
+                .is_ok_and(|m| !m.no_ai && m.slip_of.is_none() && m.copy_of.is_none())
+        }
+        _ => false,
+    }
+}
+
+/// Whether the original `of` of the copy `m` in `file` reads and is not tagged: in the room the
+/// copy names, written in the same second and, unless that name was taken, under the same name.
+fn original_open(vault: &Vault, file: &str, m: &Message, of: &str) -> bool {
+    let (Some(room), Some(second)) = (&m.posted_in, file.get(..16)) else {
+        return false;
+    };
+    if check_room(room).is_err() {
+        return false;
+    }
+    let open = |name: &str| read_post(vault, room, name).is_ok_and(|o| o.id == *of && !o.no_ai);
+    if open(file) {
+        return true;
+    }
+    let Ok(names) = post_names(vault, room) else {
+        return false;
+    };
+    (names.iter())
+        .filter(|n| n.starts_with(second) && *n != file)
+        .any(|n| open(n))
 }
 pub(crate) const ROOMS: &str = "rooms";
 /// Where each reader of a room keeps its lock, its watch mark and its last-read stamp.
@@ -298,7 +353,12 @@ fn open_askers(
         return Vec::new();
     };
     let mut askers: Vec<(String, String)> = Vec::new();
-    for message in posts.into_iter().filter_map(|p| p.read.ok()) {
+    // An ask this process may not show asks it nothing: a reply copied to its asker would say
+    // that it was there.
+    for message in (posts.into_iter())
+        .filter(|p| shown(vault, p))
+        .filter_map(|p| p.read.ok())
+    {
         let asker = asks::name(&message.author);
         let line = asks::first_line(&message.body).unwrap_or_default();
         let (stamp, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
@@ -722,7 +782,8 @@ fn page_of(
             rel: rel_key(&folder(room).join(file)),
             file: file.clone(),
         })
-        .filter(|p| shown(p) && keep(p))
+        // `keep` sees every post first: a watch learns from it which are still being written.
+        .filter(|p| keep(p) && shown(vault, p))
         .collect();
     let more = posts.len().saturating_sub(PAGE);
     posts.truncate(PAGE);
@@ -830,7 +891,9 @@ pub fn read_last(vault: &Vault, room: &str, last: usize) -> anyhow::Result<Page>
         true => names.len().saturating_sub(last),
         false => 0,
     };
-    let mut posts: Vec<Post> = names[from..].iter().map(read).filter(shown).collect();
+    let mut posts: Vec<Post> = (names[from..].iter().map(read))
+        .filter(|p| shown(vault, p))
+        .collect();
     let more = from + posts.len().saturating_sub(last);
     posts.drain(..posts.len().saturating_sub(last));
     Ok(Page { posts, more })
@@ -921,11 +984,14 @@ pub fn list(vault: &Vault) -> anyhow::Result<Vec<RoomInfo>> {
             .map(|mut names| {
                 if !FOR_THE_PERSON.load(Ordering::Relaxed) {
                     names.retain(|file| {
-                        shown(&Post {
-                            read: read_post(vault, &name, file),
-                            rel: String::new(),
-                            file: String::new(),
-                        })
+                        shown(
+                            vault,
+                            &Post {
+                                read: read_post(vault, &name, file),
+                                rel: String::new(),
+                                file: String::new(),
+                            },
+                        )
                     });
                 }
                 (names.len(), names.last().and_then(|n| time_of(n)))

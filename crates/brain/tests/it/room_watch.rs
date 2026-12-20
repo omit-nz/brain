@@ -806,8 +806,10 @@ fn an_unreadable_post_dated_ahead_is_still_named() {
         .unwrap()
         .set_modified(ahead)
         .unwrap();
-    let w = Watch::start(&h, &["--as", "reader"], &[]);
+    let w = Watch::start(&h, &["--as", "reader"], &[("BRAIN_TEST_TERMINAL", "1")]);
     assert!(w.next(BOUND).unwrap().contains("unreadable="));
+    let tool = Watch::start(&h, &["--as", "tool"], &[]);
+    assert_eq!(tool.next(Duration::from_secs(2)), None);
 }
 
 #[test]
@@ -916,10 +918,13 @@ fn a_burst_prints_every_post_once_in_order() {
 fn an_unreadable_post_is_fenced_and_the_watch_goes_on() {
     let h = home();
     put(&h, "20260101T000000Z-bad.md", &[0xff, 0xfe]);
-    let w = Watch::start(&h, &["--as", "reader"], &[]);
+    // The person at a terminal is told of it; a tool is not, since its name is its title.
+    let w = Watch::start(&h, &["--as", "reader"], &[("BRAIN_TEST_TERMINAL", "1")]);
     assert!(w.next(BOUND).unwrap().contains("unreadable="));
+    let tool = Watch::start(&h, &["--as", "tool"], &[]);
     post(&h, "writer", "after");
     assert!(w.next(BOUND).unwrap().contains(">after</post>"));
+    assert!(tool.next(BOUND).unwrap().contains(">after</post>"));
 }
 
 #[cfg(unix)]

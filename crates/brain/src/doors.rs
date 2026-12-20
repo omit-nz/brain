@@ -115,7 +115,7 @@ pub const DOORS: &[Door] = &[
     door(
         Command,
         "import",
-        "callers::need_every_floor: it reads and writes over the whole vault and names what it finds",
+        "callers::need_every_floor: it reads and writes over the whole vault and names what it finds, to a tool none of it tagged `no-ai`",
     ),
     partly(
         Command,
@@ -162,7 +162,7 @@ pub const DOORS: &[Door] = &[
     door(
         Command,
         "unread-asks",
-        "slips::may_read: the row's asker and the floor of its post",
+        "slips::may_read: the row's asker, the floor of its post and, for a tool, a post that reads and is not tagged `no-ai`",
     ),
     partly(
         Command,

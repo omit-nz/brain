@@ -473,9 +473,12 @@ pub fn report(
 }
 
 /// Whether `asker` may read `slip`: a row no stricter than itself, about a post it may read, which
-/// for the person is every one.
-pub fn may_read(sight: &Sight, asker: &Asker, slip: &Slip) -> bool {
-    readable(slip.by.as_ref(), asker) && sight.sees(Path::new(&slip.rel))
+/// for the person is every one. A slip quotes its post's title, so for anyone else the post must
+/// still read and say no `no-ai`: one gone or unreadable may have said it.
+pub fn may_read(vault: &Vault, sight: &Sight, asker: &Asker, slip: &Slip) -> bool {
+    readable(slip.by.as_ref(), asker)
+        && sight.sees(Path::new(&slip.rel))
+        && (asker.is_person() || room::ask_open(vault, &slip.rel))
 }
 
 /// A slip as `brain slips --json` lists it.
@@ -497,14 +500,16 @@ pub fn row(s: &Slip) -> Value {
     })
 }
 
-/// Every slip as a case, oldest first, leaving out those `held` (a cases file's text) has
-/// already: the slip, its ask, the copies brain made of it, the posts after it in those rooms up
-/// to the slip, and when its addressee last read each room it reads.
+/// Every slip `may_read` passes as a case, oldest first, leaving out those `held` (a cases file's
+/// text) has already: the slip, its ask, the copies brain made of it, the posts after it in those
+/// rooms up to the slip, and when its addressee last read each room it reads. Of the posts, only
+/// those this process may show.
 pub fn cases(
     activity: &Activity,
     vault: &Vault,
     data: &Path,
     held: &str,
+    may_read: impl Fn(&Slip) -> bool,
 ) -> anyhow::Result<Vec<Value>> {
     let store = activity.store_id()?;
     let old: Vec<Value> = held
@@ -514,7 +519,7 @@ pub fn cases(
         .collect::<Result<_, _>>()?;
     let folded: Vec<&str> = old.iter().filter_map(|c| c["slip"].as_str()).collect();
     let mut out = Vec::new();
-    for s in activity.slips()?.iter().rev() {
+    for s in activity.slips()?.iter().rev().filter(|s| may_read(s)) {
         let key = format!("{store}/{}", s.id);
         if folded.contains(&key.as_str()) {
             continue;
@@ -533,7 +538,8 @@ pub fn cases(
         for name in room::room_names(vault)? {
             for p in posts_in(vault, &name, s.asked_at).into_iter().flatten() {
                 let at = room::posted_at(&p.file);
-                if let Ok(m) = p.read
+                if room::shown(vault, &p)
+                    && let Ok(m) = p.read
                     && at.is_some_and(|t| t <= s.at)
                 {
                     window.push((p.file, p.rel, m));
@@ -712,7 +718,12 @@ mod tests {
         let now = ts("2026-12-06T07:14:58Z");
         report(&vault, &activity, now, "cli", &report_of, &Sight::All).unwrap();
         room::LISTINGS.with(|n| n.set(0));
-        assert_eq!(cases(&activity, &vault, data.path(), "").unwrap().len(), 1);
+        assert_eq!(
+            cases(&activity, &vault, data.path(), "", |_| true)
+                .unwrap()
+                .len(),
+            1
+        );
         assert_eq!(room::LISTINGS.with(|n| n.get()), 3);
     }
 

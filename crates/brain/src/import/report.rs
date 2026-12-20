@@ -6,7 +6,7 @@ use std::fmt;
 use std::path::Path;
 
 use brain_note::gate;
-use brain_note::{Disclosure, Entry, Note, Place, Split, Value, Vault, rel_key};
+use brain_note::{Disclosure, Entry, Note, Place, Split, Value, Vault, kept_from_ai, rel_key};
 use jiff::ToSpan;
 use jiff::civil::Date;
 
@@ -29,9 +29,11 @@ pub struct Report {
 
 /// Read from the vault itself, so it is never staler than the files. Only the notes at the paths
 /// in `scope` are reported on: a gap elsewhere in the vault is not the import's, and a link to any
-/// note in the vault is not broken. Working memory is not expected to cite a source.
-pub fn report(dst: &Vault, today: Date, scope: &HashSet<String>) -> Report {
+/// note in the vault is not broken. Working memory is not expected to cite a source. For anyone
+/// but the person, a note tagged `no-ai` is neither named nor counted.
+pub fn report(dst: &Vault, today: Date, scope: &HashSet<String>, person: bool) -> Report {
     let mut r = Report::default();
+    let mut held = HashSet::new();
     let cutoff = today.checked_sub(INBOX_DAYS.days()).unwrap_or(today);
     let mut stems = HashSet::new();
     let mut links = Vec::new();
@@ -54,6 +56,10 @@ pub fn report(dst: &Vault, today: Date, scope: &HashSet<String>) -> Report {
                 .entry(name.to_string_lossy().to_string())
                 .or_default()
                 .push(key.clone());
+        }
+        if !person && kept_from_ai(&split) {
+            held.insert(key);
+            continue;
         }
         if !scope.contains(&key) {
             continue;
@@ -90,7 +96,8 @@ pub fn report(dst: &Vault, today: Date, scope: &HashSet<String>) -> Report {
     let mut ghosts: Vec<String> = names
         .into_values()
         .filter(|paths| {
-            paths.iter().any(|p| scope.contains(p))
+            paths.iter().all(|p| !held.contains(p))
+                && paths.iter().any(|p| scope.contains(p))
                 && paths
                     .iter()
                     .any(|p| dst.layout.place(Path::new(p)) == Place::Inbox)
@@ -152,7 +159,7 @@ mod tests {
         }
         let vault = Vault::open(dir.path()).unwrap();
         let scope = notes.iter().map(|p| p.to_string()).collect();
-        let r = report(&vault, jiff::civil::date(2026, 11, 30), &scope);
+        let r = report(&vault, jiff::civil::date(2026, 11, 30), &scope, true);
         assert_eq!(r.missing_source, ["0-Inbox/twin.md", "3-permanent/twin.md"]);
         assert_eq!(r.ghosts, ["0-Inbox/twin.md and 3-permanent/twin.md"]);
     }

@@ -902,14 +902,15 @@ fn unsettled_room_settles_while_another_room_is_busy() {
     hold(&h, "alpha", "lane", "s1");
     hold(&h, "beta", "lane", "s1");
     let l = Listener::start(&h, Some("s1"), &[]);
-    // Only the settle timer can name this post before the minute's re-read.
+    // Only the settle timer reads this post again before the minute's re-read. A listener
+    // answers a model, which is never told of a post brain cannot read: its name is its title.
     fs::write(
         vault_rooms(&h).join("alpha/20260101T000000Z-bad.md"),
         [0xff, 0xfe],
     )
     .unwrap();
     let t0 = Instant::now();
-    let named = std::thread::scope(|s| {
+    let heard = std::thread::scope(|s| {
         // Beta posts every 400 ms for seven seconds, so it is never quiet.
         s.spawn(|| {
             for i in 0..17 {
@@ -917,17 +918,18 @@ fn unsettled_room_settles_while_another_room_is_busy() {
                 std::thread::sleep(Duration::from_millis(400));
             }
         });
-        let mut named = false;
-        while t0.elapsed() < Duration::from_secs(6) && !named {
-            named = l
-                .next(Duration::from_millis(100))
-                .is_some_and(|line| line.contains("unreadable="));
+        let mut heard = Vec::new();
+        while t0.elapsed() < Duration::from_secs(6) {
+            heard.extend(l.next(Duration::from_millis(100)));
         }
-        named
+        heard
     });
+    assert!(heard.iter().any(|l| l.contains("busy")), "{heard:?}");
     assert!(
-        named,
-        "alpha's unreadable post was not named while beta was busy"
+        !heard
+            .iter()
+            .any(|l| l.contains("unreadable=") || l.contains("bad.md")),
+        "{heard:?}"
     );
 }
 

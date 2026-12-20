@@ -2086,7 +2086,9 @@ fn flood() -> Home {
             &"é".repeat(4_000),
         );
     }
-    let indexed = h.run(&["index"]);
+    let mut c = h.command();
+    c.arg("index");
+    let indexed = super::at_terminal(c);
     assert!(indexed.contains(" 0 skipped"), "{indexed}");
     h
 }
@@ -2900,7 +2902,10 @@ fn report_miss_records_a_report_and_changes_no_note() {
     );
     drop(m);
     assert_eq!(snapshot(h.vault.path()), before);
-    let listed = h.json(&["misses", "--json"]);
+    // A miss's words are the person's alone.
+    let mut c = h.command();
+    c.args(["misses", "--json"]);
+    let listed: Value = serde_json::from_str(&super::at_terminal(c)).unwrap();
     let listed = listed.as_array().unwrap();
     assert_eq!(listed.len(), 4);
     assert_eq!(listed[0]["door"], "claude_code");
@@ -3037,7 +3042,10 @@ fn a_miss_reported_while_the_record_is_rebuilt_is_kept() {
         "Recorded as miss 1; it joins brain's search test set."
     );
     drop(m);
-    assert_eq!(h.json(&["misses", "--json"]).as_array().unwrap().len(), 1);
+    let mut c = h.command();
+    c.args(["misses", "--json"]);
+    let listed: Value = serde_json::from_str(&super::at_terminal(c)).unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
 }
 
 /// A tool that goes on without the record answers that brain is updating, not that it failed.

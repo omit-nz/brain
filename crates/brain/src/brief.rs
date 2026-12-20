@@ -246,8 +246,8 @@ fn memory_floor(data: &Path, folder: &Path) -> Floor {
         .map_or_else(|_| Floor::owner_only(), |(floor, _)| floor)
 }
 
-/// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session or it cannot
-/// be read, which is said on stderr.
+/// The `MEMORY.md` of `folder`, unless Claude Code loads it itself for this session, it cannot
+/// be read, which is said on stderr, or it is tagged `no-ai`: a brief is for a model.
 fn index_of(folder: &Path, hook: &Value) -> Option<String> {
     if loaded_already(folder, hook) {
         return None;
@@ -264,6 +264,7 @@ fn index_of(folder: &Path, hook: &Value) -> Option<String> {
     }
     match std::fs::read_to_string(folder.join("MEMORY.md")) {
         // The whole file is tested, so a key past what would be shown still leaves it out.
+        Ok(text) if brain_note::kept_from_ai(&brain_note::Split::parse(&text)) => None,
         Ok(text) if brain_note::holds_secret(&text) => Some(format!(
             "{} is left out: it looks like it holds a key or password. Take it out of the file \
              to see the index again.",

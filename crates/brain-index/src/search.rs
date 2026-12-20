@@ -1181,8 +1181,8 @@ mod tests {
         idx.conn
             .prepare_cached(
                 "INSERT INTO notes (id, note, path, hash, size, mtime_ns, title, tags, kind,
-                     place, disclosure, text_hash) VALUES (?1, ?2, ?3, x'00', 0, 0, '', '',
-                     'knowledge', 'kept', ?4, ?5)",
+                     place, disclosure, text_hash, no_ai) VALUES (?1, ?2, ?3, x'00', 0, 0, '',
+                     '', 'knowledge', 'kept', ?4, ?5, 0)",
             )
             .unwrap()
             .execute(params![i + 1, format!("note{i}"), path, disclosure, hash])
@@ -1463,8 +1463,8 @@ mod tests {
             idx.conn
                 .execute(
                     "INSERT INTO notes (id, note, path, hash, size, mtime_ns, title, tags, kind,
-                         place, disclosure, text_hash)
-                     VALUES (?1, ?2, ?3, x'00', 0, 0, ?3, '', ?4, 'kept', ?5, x'00')",
+                         place, disclosure, text_hash, no_ai)
+                     VALUES (?1, ?2, ?3, x'00', 0, 0, ?3, '', ?4, 'kept', ?5, x'00', 0)",
                     params![i + 1, note, path, kind, shared],
                 )
                 .unwrap();

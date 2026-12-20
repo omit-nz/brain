@@ -29,8 +29,15 @@ fn report(h: &Home, source: &str, shown: Option<&str>) -> String {
     h.run(&args)
 }
 
+/// What `brain args` prints for the person at a terminal: a miss's words are theirs alone.
+fn person(h: &Home, args: &[&str]) -> String {
+    let mut c = h.command();
+    c.args(args);
+    super::at_terminal(c)
+}
+
 fn cases(h: &Home) -> Vec<Value> {
-    h.run(&["misses", "cases"])
+    person(h, &["misses", "cases"])
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect()
@@ -52,14 +59,14 @@ fn a_report_is_listed_and_the_vault_is_untouched() {
     assert_eq!(report(&h, "a.md", None).trim(), "miss 1");
     assert_eq!(snapshot(h.vault.path()), before);
     assert_eq!(h.run(&["usage"]), usage, "a report counts nothing");
-    let listed = h.json(&["misses", "--json"]);
+    let listed: Value = serde_json::from_str(&person(&h, &["misses", "--json"])).unwrap();
     let listed = listed.as_array().unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0]["door"], "cli");
     assert_eq!(listed[0]["query"], "pruning plan");
     assert_eq!(listed[0]["kind"], "missing");
     assert_eq!(listed[0]["source"], "a.md");
-    assert!(h.run(&["misses"]).contains("pruning plan"));
+    assert!(person(&h, &["misses"]).contains("pruning plan"));
 }
 
 #[test]
@@ -124,7 +131,7 @@ fn cases_into_a_file_add_each_report_once() {
         "{\"id\": 1, \"question\": \"q\", \"expect\": []}\n{\"id\": 7, \"question\": \"q\", \"expect\": []}",
     )
     .unwrap();
-    let into = |h: &Home| h.run(&["misses", "cases", "--into", set.to_str().unwrap()]);
+    let into = |h: &Home| person(h, &["misses", "cases", "--into", set.to_str().unwrap()]);
     report(&h, "a.md", None);
     report(&h, "a.md", None);
     assert_eq!(
@@ -160,6 +167,7 @@ fn a_vault_path_is_read_from_the_vault_and_a_new_file_is_made() {
     let set = h.user.path().join("new.jsonl");
     let out = h
         .brain()
+        .env("BRAIN_TEST_TERMINAL", "1")
         .current_dir(h.vault.path().join("notes"))
         .args(["misses", "cases", "--into", set.to_str().unwrap()])
         .output()
@@ -210,6 +218,7 @@ fn a_case_is_added_on_the_local_day() {
     let out = h
         .brain()
         .env("TZ", "Pacific/Auckland")
+        .env("BRAIN_TEST_TERMINAL", "1")
         .args(["misses", "cases"])
         .output()
         .unwrap();
@@ -218,6 +227,7 @@ fn a_case_is_added_on_the_local_day() {
     let listed = h
         .brain()
         .env("TZ", "Pacific/Auckland")
+        .env("BRAIN_TEST_TERMINAL", "1")
         .arg("misses")
         .output()
         .unwrap();
@@ -231,7 +241,7 @@ fn reports_from_two_stores_are_told_apart() {
     let set = one.user.path().join("cases.jsonl");
     for h in [&one, &two] {
         report(h, "a.md", None);
-        h.run(&["misses", "cases", "--into", set.to_str().unwrap()]);
+        person(h, &["misses", "cases", "--into", set.to_str().unwrap()]);
     }
     let held = lines(&set);
     assert_eq!(held.len(), 2);

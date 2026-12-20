@@ -878,7 +878,14 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             flag.as_deref(),
             &mut std::io::stdout().lock(),
         ),
-        Command::UnreadAsks { json, action } => slips_cmd(dirs, &*clock, json, action, &asker()),
+        Command::UnreadAsks { json, action } => {
+            // A case quotes the posts round its ask, which only the person reads all of.
+            let asker = asker();
+            if asker.is_person() {
+                room::read_as_person();
+            }
+            slips_cmd(dirs, &*clock, json, action, &asker)
+        }
         Command::Clients { action } => {
             Config::admit(dirs, &asker(), FloorsConfig::clients, clients_cmd::CLOSED)?;
             let hours = brain_hours::Hours::open(&dirs.data)?;
@@ -1024,7 +1031,9 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
         Command::Import { from } => {
             callers::need_every_floor(dirs, &asker())?;
             match from {
-                ImportFrom::LearningLoop(args) => import_learning_loop(dirs, clock.today(), args),
+                ImportFrom::LearningLoop(args) => {
+                    import_learning_loop(dirs, clock.today(), args, asker().is_person())
+                }
                 ImportFrom::Chatgpt(a) => {
                     provider_import(dirs, import::provider::Provider::ChatGpt, &a)
                 }
@@ -1228,8 +1237,9 @@ fn reindex(dirs: &Dirs, clock: &dyn Clock, asking: Option<&str>) -> anyhow::Resu
         );
         return Ok(());
     };
-    // What a pass counts takes in notes under every floor, so only the person is told.
-    let person = callers::resolve(&dirs.data, asking, callers::at_terminal()).meets_every_floor();
+    // What a pass counts takes in notes under every floor and tagged `no-ai`, so only the person
+    // is told.
+    let person = callers::resolve(&dirs.data, asking, callers::at_terminal()).is_person();
     let tell = |line: String| {
         if person {
             println!("{line}");
@@ -1302,8 +1312,9 @@ fn misses_cmd(
         None => {
             let mut misses = a.misses()?;
             misses.retain(|m| readable(m.by.as_ref(), &by));
-            // A miss may quote a note: only the person reads the words, others a count.
-            if !by.meets_every_floor() {
+            // A miss may quote a note, one under a floor or tagged `no-ai` too, in words no door
+            // can judge: only the person reads them, others a count.
+            if !by.is_person() {
                 let n = misses.len();
                 if as_json {
                     println!("{}", serde_json::to_string_pretty(&json!({ "misses": n }))?);
@@ -1365,7 +1376,7 @@ fn misses_cmd(
         Some(MissesAction::Cases { into }) => {
             let vault = Vault::open(&config.vault)?;
             let index = reader(dirs, &config, asking)?;
-            if !by.meets_every_floor() {
+            if !by.is_person() {
                 let mut misses = a.misses()?;
                 misses.retain(|m| readable(m.by.as_ref(), &by));
                 println!(
@@ -1415,7 +1426,7 @@ fn slips_cmd(
     let a = activity(dirs)?;
     // What a caller reads of a slip is judged by its post, as of any note.
     let sight = Sight::of(&dirs.data, asker, &vault.root);
-    let may_read = |s: &brain_index::activity::Slip| slips::may_read(&sight, asker, s);
+    let may_read = |s: &brain_index::activity::Slip| slips::may_read(&vault, &sight, asker, s);
     match action {
         None => {
             let mut slips = a.slips()?;
@@ -1495,7 +1506,7 @@ fn slips_cmd(
                 },
                 None => String::new(),
             };
-            let cases = slips::cases(&a, &vault, &dirs.data, &held)?;
+            let cases = slips::cases(&a, &vault, &dirs.data, &held, may_read)?;
             match into {
                 Some(path) => {
                     misses::append(&path, &held, &cases)?;
@@ -2581,6 +2592,7 @@ fn import_learning_loop(
     dirs: &Dirs,
     today: jiff::civil::Date,
     a: LearningLoop,
+    person: bool,
 ) -> anyhow::Result<()> {
     let config = Config::load(dirs)?;
     let dst = Vault::open(&config.vault)?;
@@ -2660,17 +2672,22 @@ fn import_learning_loop(
             ""
         }
     )];
-    if !plan.conflicts.is_empty() {
+    // A file tagged `no-ai` on either side, or one that cannot be read, is named to the person
+    // alone.
+    let named = |k: &str| {
+        person
+            || !(brain_index::file_tagged(&dst.root.join(k))
+                || brain_index::file_tagged(&src.root.join(k)))
+    };
+    let conflicts: Vec<_> = plan.conflicts.iter().filter(|p| named(p)).collect();
+    if !conflicts.is_empty() {
         lines.push("changed on both sides, left as they are:".into());
-        lines.extend(plan.conflicts.iter().map(|p| format!("  {p}")));
+        lines.extend(conflicts.iter().map(|p| format!("  {p}")));
     }
-    if !plan.skipped.is_empty() {
+    let skipped: Vec<_> = plan.skipped.iter().filter(|(k, _)| named(k)).collect();
+    if !skipped.is_empty() {
         lines.push("skipped:".into());
-        lines.extend(
-            plan.skipped
-                .iter()
-                .map(|(k, why)| format!("  {k}: {why:?}")),
-        );
+        lines.extend(skipped.iter().map(|(k, why)| format!("  {k}: {why:?}")));
     }
     println!("{}\n", terminal(&lines.join("\n")));
     if a.dry_run {
@@ -2696,7 +2713,7 @@ fn import_learning_loop(
     }
     println!(
         "{}",
-        terminal(&import::report(&dst, today, &plan.scope).to_string())
+        terminal(&import::report(&dst, today, &plan.scope, person).to_string())
     );
     Ok(())
 }
