@@ -17,6 +17,7 @@ secret = [
     "dep:apple-native-keyring-store",
     "dep:windows-native-keyring-store",
     "dep:zbus-secret-service-keyring-store",
+    "dep:sha2",
 ]
 
 [dependencies]
@@ -28,6 +29,8 @@ zeroize = "1"
 # Not the `keyring` crate: its default feature uses the old macOS file keychain, which has no
 # access policy. One store crate a system, each behind `secret`.
 keyring-core = { version = "1.1", optional = true }
+# The account name's hash of the data folder, and the machine hash.
+sha2 = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1.0.3", features = ["protected"], optional = true }
@@ -40,7 +43,7 @@ rustix = { version = "1.1", features = ["process", "fs", "event", "net"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1.1", default-features = false, optional = true }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_System_IO", "Win32_System_Pipes"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_System_IO", "Win32_System_Registry", "Win32_System_Pipes"] }
 
 [dev-dependencies]
 brain-platform = { path = ".", features = ["secret"] }

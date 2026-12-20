@@ -47,20 +47,41 @@ pub struct SystemSecrets<'a>(pub &'a Dirs);
 
 impl Secrets for SystemSecrets<'_> {
     fn store(&self, name: &str, secret: &[u8]) -> io::Result<()> {
-        let _ = (name, secret);
-        todo!("Task 9")
+        brain_platform::secret::store(self.0, name, secret)
     }
 
     fn load(&self, name: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-        let _ = name;
-        todo!("Task 9")
+        brain_platform::secret::load(self.0, name)
     }
 
     fn forget(&self, name: &str) -> io::Result<()> {
-        let _ = name;
-        todo!("Task 9")
+        brain_platform::secret::forget(self.0, name)
     }
 }
+
+/// Why `Keys::load` refused: the seed's machine hash is another computer's, so it was copied here
+/// (a backup restored, a disk cloned). Sync pauses until this computer joins again, as a computer
+/// of its own; the item is left as it was.
+#[derive(Debug)]
+pub struct CopiedSeed;
+
+impl CopiedSeed {
+    /// Whether an error from `Keys::load` is this refusal, for status to tell apart.
+    pub fn is(err: &io::Error) -> bool {
+        err.get_ref().is_some_and(|e| e.is::<CopiedSeed>())
+    }
+}
+
+impl std::fmt::Display for CopiedSeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "this computer's team sync key was copied from another computer, so sync is paused: \
+             join the team again from this computer",
+        )
+    }
+}
+
+impl std::error::Error for CopiedSeed {}
 
 impl Keys {
     /// The one item kept in the secret store: the seed, the organisation, the genesis hash, the
@@ -144,19 +165,25 @@ impl Keys {
     }
 
     pub fn save(&self, secrets: &dyn Secrets) -> io::Result<()> {
-        let _ = secrets;
-        todo!("Task 9")
+        secrets.store(KEYS_ITEM, &self.encode()?)
     }
 
     /// The keys held, or none. A computer in no team has none, and a seed copied from another
-    /// computer is refused here.
+    /// computer is refused here with `CopiedSeed`.
     pub fn load(secrets: &dyn Secrets) -> io::Result<Option<Keys>> {
-        let _ = secrets;
-        todo!("Task 9")
+        let Some(bytes) = secrets.load(KEYS_ITEM)? else {
+            return Ok(None);
+        };
+        let keys = Keys::decode(&bytes)?;
+        if keys.machine != brain_platform::secret::machine_hash() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, CopiedSeed));
+        }
+        Ok(Some(keys))
     }
 
+    /// Forgets the ticket, then the keys, so a forget cut short leaves no ticket with no seed.
     pub fn forget(secrets: &dyn Secrets) -> io::Result<()> {
-        let _ = secrets;
-        todo!("Task 9")
+        secrets.forget(TICKET_ITEM)?;
+        secrets.forget(KEYS_ITEM)
     }
 }

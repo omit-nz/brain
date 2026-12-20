@@ -1,7 +1,9 @@
 //! What a computer keeps of its team in the system's secret store: one item, in one encoding.
 
 use brain_seal::{DeviceSeed, Folder, Team};
-use brain_sync::Keys;
+use brain_sync::keys::{CopiedSeed, KEYS_ITEM, TICKET_ITEM};
+use brain_sync::testing::MemorySecrets;
+use brain_sync::{Keys, Secrets, SystemSecrets};
 use brain_wire::Id;
 
 fn keys(relay: &str) -> Keys {
@@ -101,4 +103,78 @@ fn bytes_that_are_not_keys_are_refused() {
     lying[147] = 9;
     assert!(Keys::decode(&lying).is_err(), "a length past the bytes");
     assert!(Keys::decode(&expected(&[0xff, 0xfe])).is_err(), "not UTF-8");
+}
+
+fn here(relay: &str) -> Keys {
+    Keys {
+        machine: brain_platform::secret::machine_hash(),
+        ..keys(relay)
+    }
+}
+
+#[test]
+fn a_computer_in_no_team_holds_no_keys() {
+    assert!(Keys::load(&MemorySecrets::default()).unwrap().is_none());
+}
+
+#[test]
+fn saved_keys_load_as_they_were_and_are_forgotten_with_the_ticket() {
+    let secrets = MemorySecrets::default();
+    here("https://relay.example").save(&secrets).unwrap();
+    secrets.store(TICKET_ITEM, b"ticket").unwrap();
+    let back = Keys::load(&secrets).unwrap().expect("saved keys");
+    assert_eq!(
+        back.encode().unwrap(),
+        here("https://relay.example").encode().unwrap()
+    );
+    Keys::forget(&secrets).unwrap();
+    assert!(Keys::load(&secrets).unwrap().is_none());
+    assert!(secrets.load(TICKET_ITEM).unwrap().is_none());
+    Keys::forget(&secrets).unwrap();
+}
+
+/// A seed whose machine hash is another computer's was copied here, with a backup or a disk
+/// image: it is refused, so sync pauses, and the error says to join again.
+#[test]
+fn a_copied_seed_pauses_sync() {
+    let secrets = MemorySecrets::default();
+    keys("https://relay.example").save(&secrets).unwrap();
+    let err = Keys::load(&secrets).err().expect("a copied seed loaded");
+    assert!(CopiedSeed::is(&err), "{err}");
+    assert!(err.to_string().contains("join"), "{err}");
+    // The item is left as it was: refusing it deletes nothing.
+    assert!(secrets.load(KEYS_ITEM).unwrap().is_some());
+}
+
+#[test]
+fn an_item_that_is_not_keys_is_an_error_and_not_none() {
+    let secrets = MemorySecrets::default();
+    secrets.store(KEYS_ITEM, b"not keys").unwrap();
+    assert!(Keys::load(&secrets).is_err());
+}
+
+#[test]
+fn memory_secrets_keep_one_item_a_name() {
+    let secrets = MemorySecrets::default();
+    secrets.store("a", b"1").unwrap();
+    secrets.store("a", b"2").unwrap();
+    assert_eq!(secrets.load("a").unwrap().unwrap().as_slice(), b"2");
+    assert!(secrets.load("b").unwrap().is_none());
+    secrets.forget("a").unwrap();
+    secrets.forget("a").unwrap();
+    assert!(secrets.load("a").unwrap().is_none());
+}
+
+/// The system's store, through `brain_platform::secret`, in the test store of a debug build.
+#[test]
+fn system_secrets_reach_the_platform_store() {
+    // SAFETY: nextest runs each test in its own process, and this runs before any thread starts.
+    unsafe { std::env::set_var(brain_platform::secret::TEST_SECRETS, "1") };
+    let root = tempfile::tempdir().unwrap();
+    let dirs = brain_platform::dirs::Dirs::from_home(root.path());
+    let secrets = SystemSecrets(&dirs);
+    here("https://relay.example").save(&secrets).unwrap();
+    assert!(Keys::load(&secrets).unwrap().is_some());
+    Keys::forget(&secrets).unwrap();
+    assert!(Keys::load(&secrets).unwrap().is_none());
 }

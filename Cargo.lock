@@ -515,6 +515,7 @@ dependencies = [
  "jiff",
  "keyring-core",
  "rustix",
+ "sha2 0.11.1",
  "tempfile",
  "windows-native-keyring-store",
  "windows-sys 0.61.2",

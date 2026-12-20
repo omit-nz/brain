@@ -129,17 +129,20 @@ pub struct MemorySecrets {
 
 impl Secrets for MemorySecrets {
     fn store(&self, name: &str, secret: &[u8]) -> io::Result<()> {
-        let _ = (name, secret);
-        todo!("Task 9")
+        self.items
+            .lock()
+            .expect("a test's secrets")
+            .insert(name.to_owned(), secret.to_vec());
+        Ok(())
     }
 
     fn load(&self, name: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-        let _ = name;
-        todo!("Task 9")
+        let items = self.items.lock().expect("a test's secrets");
+        Ok(items.get(name).cloned().map(Zeroizing::new))
     }
 
     fn forget(&self, name: &str) -> io::Result<()> {
-        let _ = name;
-        todo!("Task 9")
+        self.items.lock().expect("a test's secrets").remove(name);
+        Ok(())
     }
 }
