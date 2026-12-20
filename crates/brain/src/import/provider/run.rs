@@ -161,7 +161,7 @@ pub fn run(
             daemon::forget(dirs, &r, now);
         }
         None => println!(
-            "brain's daemon will index them; with no daemon running, run `brain index` once the other brain command finishes"
+            "another brain command is writing, so the new notes are indexed when it finishes: by brain's daemon, or by `brain index` where no daemon runs"
         ),
     }
     Ok(())
