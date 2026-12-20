@@ -299,24 +299,12 @@ pub(crate) fn standing<'a>(notes: &[Named], paths: &[&'a str]) -> Vec<&'a str> {
     };
     let reached: Vec<HashSet<usize>> = places.iter().map(|&p| reach(p, false)).collect();
     let corrected: Vec<HashSet<usize>> = places.iter().map(|&p| reach(p, true)).collect();
-    // What a chain of corrections names that no note here answers to: two naming it share it too.
-    let missing: Vec<HashSet<String>> = corrected
-        .iter()
-        .map(|chain| {
-            chain
-                .iter()
-                .filter(|i| !names.get(i).is_some_and(|t| t.iter().any(|&(_, c)| c)))
-                .filter_map(|&i| notes[i].corrects.as_ref().map(|c| c.to_lowercase()))
-                .collect()
-        })
-        .collect();
     // Each path's history, by the first path found in it.
     let mut history: Vec<usize> = (0..paths.len()).collect();
     for i in 0..paths.len() {
         for j in 0..i {
             let declares = |a: usize, b: usize| places[b].is_some_and(|p| reached[a].contains(&p));
-            let one_original =
-                !corrected[i].is_disjoint(&corrected[j]) || !missing[i].is_disjoint(&missing[j]);
+            let one_original = !corrected[i].is_disjoint(&corrected[j]);
             if one_original || declares(i, j) || declares(j, i) {
                 let (from, to) = (history[i], history[j]);
                 history.iter_mut().for_each(|h| {
@@ -401,12 +389,9 @@ mod tests {
     }
 
     #[test]
-    fn two_corrections_of_a_note_that_is_gone_are_one_history() {
-        let notes = [
-            note("b.md", 2, Some("gone.md")),
-            note("c.md", 3, Some("gone.md")),
-        ];
-        assert_eq!(standing(&notes, &["b.md", "c.md"]), ["c.md"]);
+    fn corrections_of_a_placeholder_stay_two() {
+        let notes = [note("a.md", 1, Some("")), note("b.md", 2, Some(""))];
+        assert_eq!(standing(&notes, &["a.md", "b.md"]), ["a.md", "b.md"]);
     }
 
     #[test]
