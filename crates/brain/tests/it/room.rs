@@ -350,7 +350,7 @@ fn new_leaves_a_post_unseen_when_it_could_not_be_printed() {
 
 /// Run by `new_leaves_a_post_unseen_when_it_could_not_be_printed`.
 #[test]
-#[ignore]
+#[ignore = "run by new_leaves_a_post_unseen_when_it_could_not_be_printed"]
 fn unprinted_post_child() {
     let h = home();
     room(&h, T, &["post", "a", "--title", "A"]);

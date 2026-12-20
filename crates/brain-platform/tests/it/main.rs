@@ -31,7 +31,7 @@ fn a_closed_pipe_reader_is_gone() {
 /// Run by `a_closed_pipe_reader_is_gone`.
 #[cfg(unix)]
 #[test]
-#[ignore]
+#[ignore = "run by a_closed_pipe_reader_is_gone"]
 fn closed_pipe_child() {
     let (reader, writer) = std::io::pipe().unwrap();
     assert!(!brain_platform::process::reader_gone(&writer));
