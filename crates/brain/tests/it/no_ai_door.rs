@@ -1333,6 +1333,102 @@ fn an_untagged_copy_the_person_wrote_in_is_named_as_kept() {
     assert_eq!(fs::read_to_string(&at).unwrap(), theirs);
 }
 
+/// A conversation tagged since it was imported, whose new note holds a key and is not written:
+/// the note brain wrote before gets the tag, so no model finds it.
+#[test]
+fn a_tagged_conversation_whose_new_note_is_withheld_tags_the_old_one() {
+    let src = tempfile::tempdir().unwrap();
+    let h = released();
+    let first =
+        super::provider_import::export_about(src.path(), "claude", "the quokkasecret plans");
+    person(&h, &["import", "claude", first.to_str().unwrap()]);
+    let [note] = conversation_parts(&h).try_into().unwrap();
+    let told = said(&piped(&h, None, &["search", SECRET, "--json"]));
+    assert!(told.contains("ai-history"), "{told}");
+    let grown = tempfile::tempdir().unwrap();
+    let key = format!(
+        "the quokkasecret plans #no-ai DB_PASSWORD={}",
+        "q7".repeat(6)
+    );
+    let grown = super::provider_import::export_about(grown.path(), "claude", &key);
+    person(&h, &["import", "claude", grown.to_str().unwrap()]);
+    let text = fs::read_to_string(&note).unwrap();
+    assert!(text.lines().any(|l| l == "tags: no-ai"), "{text}");
+    assert!(!text.contains("DB_PASSWORD"), "{text}");
+    let told = said(&piped(&h, None, &["search", SECRET, "--json"]));
+    assert!(!told.contains("ai-history"), "{told}");
+    assert!(person(&h, &["search", SECRET]).contains("ai-history"));
+}
+
+/// One conversation longer than a note may be, untagged.
+fn long_export(dir: &Path) -> std::path::PathBuf {
+    let mut text = format!("the {SECRET}\n");
+    text.push_str(&"peony filler line\n".repeat(120_000));
+    text.push_str("the quokkalate\n");
+    super::provider_import::export_about(dir, "claude", &text)
+}
+
+/// A conversation tagged since, now short enough for one note: the parts it no longer has are
+/// tagged where brain wrote them, and one the person wrote in is named to them and left.
+#[test]
+fn a_tagged_conversation_in_fewer_parts_tags_the_parts_it_left() {
+    for edit in [false, true] {
+        let src = tempfile::tempdir().unwrap();
+        let h = released();
+        person(
+            &h,
+            &[
+                "import",
+                "claude",
+                long_export(src.path()).to_str().unwrap(),
+            ],
+        );
+        let parts = conversation_parts(&h);
+        assert!(parts.len() > 1, "{parts:?}");
+        // The part that holds the conversation's last line.
+        let last = parts
+            .iter()
+            .find(|p| fs::read_to_string(p).unwrap().contains("quokkalate"))
+            .unwrap()
+            .clone();
+        assert_ne!(
+            Some(&last),
+            parts
+                .iter()
+                .find(|p| fs::read_to_string(p).unwrap().contains(SECRET))
+        );
+        let theirs = format!(
+            "{}A line of the person's own.\n",
+            fs::read_to_string(&last).unwrap()
+        );
+        if edit {
+            fs::write(&last, &theirs).unwrap();
+        }
+        let short = tempfile::tempdir().unwrap();
+        let short =
+            super::provider_import::export_about(short.path(), "claude", "the quokkasecret #no-ai");
+        let told = person(&h, &["import", "claude", short.to_str().unwrap()]);
+        let text = fs::read_to_string(&last).unwrap();
+        let shown = last
+            .strip_prefix(h.vault.path())
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if edit {
+            assert_eq!(text, theirs);
+            assert!(
+                told.contains("left as you changed them") && told.contains(&shown),
+                "{told}"
+            );
+        } else {
+            assert!(text.lines().any(|l| l == "tags: no-ai"), "{text}");
+            let told = said(&piped(&h, None, &["search", "quokkalate", "--json"]));
+            assert!(!told.contains("ai-history"), "{told}");
+            assert!(person(&h, &["search", "quokkalate"]).contains("ai-history"));
+        }
+    }
+}
+
 /// One conversation longer than a note may be, `#no-ai` in its first line alone.
 fn long_tagged_export(dir: &Path) -> std::path::PathBuf {
     let mut text = format!("the {SECRET} #no-ai\n");
