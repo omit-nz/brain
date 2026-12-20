@@ -2298,10 +2298,24 @@ fn code(text: &str) -> String {
         .join(" ")
 }
 
-/// Whether `code` calls or renames something named `lift`, on any path or receiver. Its own
-/// definition is not a call.
+/// Whether `code` calls or renames something named `lift`, on any path or receiver, or names the
+/// people lift at all, as a value or in an import. Its own definition is not a call.
 fn calls_lift(code: &str) -> bool {
-    code.contains("lift as ")
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let named = code
+        .match_indices("people::lift")
+        .any(|(at, word)| !code[at + word.len()..].starts_with(ident));
+    let imported = code.match_indices("people::{").any(|(at, word)| {
+        code[at + word.len()..]
+            .split('}')
+            .next()
+            .unwrap_or_default()
+            .split(|c: char| !ident(c))
+            .any(|name| name == "lift")
+    });
+    named
+        || imported
+        || code.contains("lift as ")
         || code.match_indices("lift(").any(|(at, _)| {
             let before = &code[..at];
             let word = before
@@ -2400,6 +2414,16 @@ fn only_the_daemon_lifts_a_no() {
             "crates/brain/src/e.rs",
             "conn.execute(\"DELETE FROM person_facts\", []);",
         ),
+        src(
+            "brain",
+            "crates/brain/src/f.rs",
+            "fn f() { let grant = brain_index::people::lift; grant(&s); }",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/g.rs",
+            "use brain_index::people::{Lifted, lift}; fn f() { [p].map(lift); }",
+        ),
         src("brain", "crates/brain/src/ok.rs", "fn lift(x: u8) {}"),
         src(
             "brain",
@@ -2418,7 +2442,9 @@ fn only_the_daemon_lifts_a_no() {
             "crates/brain/src/b.rs",
             "crates/brain/src/c.rs",
             "crates/brain/src/d.rs",
-            "crates/brain/src/e.rs"
+            "crates/brain/src/e.rs",
+            "crates/brain/src/f.rs",
+            "crates/brain/src/g.rs"
         ]
     );
 }
