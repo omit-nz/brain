@@ -21,9 +21,11 @@ use crate::share::REQUESTS;
 pub const REQUEST: &str = "fence_loss";
 /// What came of the last window that gave no yes, said once by the next reply or `brain status`.
 const SAID: &str = "fence_loss.said";
-/// What whoever asked is told once the window is asked for.
-pub const ASKED: &str = "brain is asking the person in a window on their screen; nobody is \
-    recorded until they say yes there. Say so in plain words.";
+/// What whoever asked is told once the window is asked for. The daemon opens it after this is
+/// said, so it does not claim the window is up: one that cannot open is said by the next reply.
+pub const ASKED: &str = "brain is opening a window on their screen to ask the person; nobody is \
+    recorded until they say yes in it. If the window cannot open, brain says so the next time \
+    this is asked. Say so in plain words.";
 /// No notice waits.
 pub const NONE_WAITING: &str = "no fence_loss notice is waiting for a yes";
 /// This computer cannot open brain's window: the terminal is the one way left.

@@ -26,7 +26,7 @@ use super::share::{held_window, shown, window};
 const DENY: &str = r#"{"verdict":"deny","pids":[]}"#;
 const ALLOW: &str = r#"{"verdict":"allow"}"#;
 const TAKEN: &str = "brain may record people again";
-const OPENED: &str = "in a window on their screen";
+const OPENED: &str = "a window on their screen";
 
 fn request(h: &Home) -> PathBuf {
     h.home.path().join("data/requests/fence_loss")
@@ -559,5 +559,20 @@ fn a_result_that_is_a_link_is_dropped_unread() {
     assert_eq!(
         fs::read_to_string(&elsewhere).unwrap(),
         "words from another file"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_reply_does_not_say_the_window_is_up_before_it_is() {
+    let h = lost();
+    let (_answer, stub) = held_window(&h);
+    let _d = asking(&h, &stub);
+    let out = piped(&h, &[("BRAIN_TEST_DIALOG", &stub)]);
+    let said = said(&out);
+    assert!(!said.contains("is asking"), "{said}");
+    assert!(
+        said.contains("If the window cannot open, brain says so"),
+        "{said}"
     );
 }
