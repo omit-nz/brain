@@ -137,6 +137,8 @@ pub fn due(
                     p.0 > *at
                         && p.4.slip_of.is_none()
                         && p.4.copy_of.is_none()
+                        // Its words were written before the ask it would seem to answer.
+                        && p.4.scheduled_id.is_none()
                         && asks::name(&p.4.author) == owes
                         && to.is_none_or(|t| asks::addressees(&p.4.body, "").iter().any(|n| n == t))
                 })
