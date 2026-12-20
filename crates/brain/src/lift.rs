@@ -135,7 +135,7 @@ impl Request {
 /// Whether a window can be opened to ask: with no window to open, or no daemon, it fails with
 /// `no_daemon`. Checked before anything is read about the person, so a reply that opens no window
 /// is the same whoever is named.
-pub fn can_ask(dirs: &Dirs, no_daemon: impl FnOnce() -> String) -> anyhow::Result<()> {
+pub fn ensure_window(dirs: &Dirs, no_daemon: impl FnOnce() -> String) -> anyhow::Result<()> {
     if !dialog::can_ask() {
         bail!("windows are macOS only at first, so a no cannot be lifted here yet");
     }
@@ -145,14 +145,9 @@ pub fn can_ask(dirs: &Dirs, no_daemon: impl FnOnce() -> String) -> anyhow::Resul
     Ok(())
 }
 
-/// Leaves a request for the daemon to ask the person about, replacing any older one. With no
-/// daemon, or no window to open, it fails with `no_daemon` and writes nothing.
-pub fn ask(
-    dirs: &Dirs,
-    request: &Request,
-    no_daemon: impl FnOnce() -> String,
-) -> anyhow::Result<()> {
-    can_ask(dirs, no_daemon)?;
+/// Leaves a request for the daemon to ask the person about, replacing any older one. The caller
+/// has made sure with `ensure_window` that a window can be opened.
+pub fn ask(dirs: &Dirs, request: &Request) -> anyhow::Result<()> {
     let rel = Path::new(REQUESTS).join(REQUEST);
     write_atomic(
         &dirs.data,

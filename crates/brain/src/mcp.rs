@@ -1847,7 +1847,7 @@ impl Server {
                         .lookup(target)?
                         .with_context(|| format!("no note is {target}"))?;
                     lift::evidence(&vault, &noted.path, s.clock.now())?;
-                    lift::can_ask(&s.dirs, || left_stopped(&s.dirs, NO_LIFT_WINDOW))?;
+                    lift::ensure_window(&s.dirs, || left_stopped(&s.dirs, NO_LIFT_WINDOW))?;
                     let held = brain_index::people::standing(&store, &name, scope)?;
                     anyhow::ensure!(!held.is_empty(), NO_NO);
                     let said = lift::said(&s.dirs)?;
@@ -1862,7 +1862,6 @@ impl Server {
                             scope: scope.word().to_string(),
                             at: s.clock.now(),
                         },
-                        || left_stopped(&s.dirs, NO_LIFT_WINDOW),
                     )?;
                     lift::forget(&s.dirs, said.as_ref())?;
                     Ok(told(&said) + lift::ASKED)
