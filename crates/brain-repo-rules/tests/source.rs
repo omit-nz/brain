@@ -1818,6 +1818,28 @@ const BRAIN_INTERNAL: &str =
 const NO_PEOPLE: &str = "a command, tool or service that reads no one else's words";
 const GATED_BY_CALLER: &str =
     "it handles audio or text only after record or watch asked brain about the guests";
+const SHARED_BY_TEAMMATE: &str =
+    "it reads a teammate's words, which they chose to share into this brain";
+const SENDERS_GATED_BY_CALLER: &str = "it reads chat senders' words only as its caller hands them over, and its caller asks brain about the senders first; nothing calls it yet";
+
+/// Files that read someone else's words, whatever their reason says.
+const OTHERS_WORDS: &[&str] = &[
+    "crates/brain-index/src/profiles.rs",
+    "crates/brain-sync/src/folder.rs",
+    "crates/brain-sync/src/merge.rs",
+    "crates/brain/src/sync.rs",
+];
+
+#[test]
+fn a_file_reading_others_words_never_says_it_reads_none() {
+    for (path, kind) in SOURCES {
+        if let Not(why) = kind
+            && OTHERS_WORDS.contains(path)
+        {
+            assert!(!why.contains("no one else's words"), "{path}: {why}");
+        }
+    }
+}
 
 /// Every source file brain ships, as a capture source with the call it must make, or as not one.
 /// A new file is red until it is listed here.
@@ -1999,7 +2021,10 @@ const SOURCES: &[(&str, Kind)] = &[
     ("crates/brain-index/src/callers.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-index/src/rerank.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-index/src/matrix.rs", Not(BRAIN_INTERNAL)),
-    ("crates/brain-index/src/profiles.rs", Not(BRAIN_INTERNAL)),
+    (
+        "crates/brain-index/src/profiles.rs",
+        Not(SENDERS_GATED_BY_CALLER),
+    ),
     ("crates/brain-index/src/coreml.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-index/src/floors.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-index/src/fold.rs", Not(BRAIN_INTERNAL)),
@@ -2043,13 +2068,13 @@ const SOURCES: &[(&str, Kind)] = &[
     ("crates/brain-sync/src/keys.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-sync/src/join.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-sync/src/waiter.rs", Not(BRAIN_INTERNAL)),
-    ("crates/brain-sync/src/folder.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-sync/src/folder.rs", Not(SHARED_BY_TEAMMATE)),
     ("crates/brain-sync/src/remove.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-sync/src/recovery.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-sync/src/transport.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-sync/src/log.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-sync/src/lib.rs", Not(BRAIN_INTERNAL)),
-    ("crates/brain-sync/src/merge.rs", Not(BRAIN_INTERNAL)),
+    ("crates/brain-sync/src/merge.rs", Not(SHARED_BY_TEAMMATE)),
     ("crates/brain-sync/src/state/files.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-sync/src/state/wipe.rs", Not(BRAIN_INTERNAL)),
     ("crates/brain-sync/src/state.rs", Not(BRAIN_INTERNAL)),
@@ -2072,7 +2097,7 @@ const SOURCES: &[(&str, Kind)] = &[
     ("crates/brain/src/hours_cmd.rs", Not(NO_PEOPLE)),
     ("crates/brain/src/slips.rs", Not(NO_PEOPLE)),
     ("crates/brain/src/clients_cmd.rs", Not(NO_PEOPLE)),
-    ("crates/brain/src/sync.rs", Not(NO_PEOPLE)),
+    ("crates/brain/src/sync.rs", Not(SHARED_BY_TEAMMATE)),
     ("crates/brain/src/hours_lines.rs", Not(NO_PEOPLE)),
     ("crates/brain/src/push.rs", Not(NO_PEOPLE)),
     ("crates/brain/src/sessions/parse/format.rs", Not(NO_PEOPLE)),
