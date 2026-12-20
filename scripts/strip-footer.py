@@ -60,9 +60,7 @@ def strip(text, comment=False):
         elif SESSION.match(last):
             end -= 1
             took = True
-        # At end == 1, lines[-2] is the text's last line, already taken off as blank, a link or
-        # the Generated line of a footer below, so it is never a rule and needs no bound.
-        elif GENERATED.match(last) and RULE.match(content(lines[end - 2])):
+        elif end >= 2 and GENERATED.match(last) and RULE.match(content(lines[end - 2])):
             end -= 2
             took = True
         else:
