@@ -48,6 +48,10 @@ windows = { version = "0.62", default-features = false, features = ["Win32_Found
 [dev-dependencies]
 brain-platform = { path = ".", features = ["secret"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+# A test window registers its own class, whose struct needs `Win32_Graphics_Gdi`.
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi"] }
+
 [[test]]
 name = "it"
 path = "tests/it/main.rs"

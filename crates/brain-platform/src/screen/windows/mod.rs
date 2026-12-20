@@ -8,6 +8,8 @@ mod input;
 mod tests;
 mod uia;
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::path::PathBuf;
 
 use windows_sys::Win32::Foundation::HWND;
@@ -20,11 +22,30 @@ pub struct WindowsProbe {
     /// The window a test stands in front, as a handle's number so the probe stays `Send`.
     #[cfg(test)]
     front: Option<isize>,
+    /// How many times the probe has asked which app owns a window.
+    #[cfg(test)]
+    resolved: Cell<usize>,
 }
 
 impl WindowsProbe {
     pub fn new() -> WindowsProbe {
         WindowsProbe::default()
+    }
+
+    /// A probe that sees `front` in front, as a test stands it there.
+    #[cfg(test)]
+    fn standing(front: isize) -> WindowsProbe {
+        WindowsProbe {
+            front: Some(front),
+            ..WindowsProbe::default()
+        }
+    }
+
+    /// The app that owns `hwnd`.
+    fn resolve(&self, hwnd: HWND) -> Option<Frontmost> {
+        #[cfg(test)]
+        self.resolved.set(self.resolved.get() + 1);
+        front::app(hwnd)
     }
 
     fn foreground(&self) -> HWND {
@@ -39,7 +60,7 @@ impl WindowsProbe {
     /// The window in front, while it is still `app`'s.
     fn window(&self, app: &Frontmost) -> Option<HWND> {
         let hwnd = self.foreground();
-        (front::app(hwnd)?.pid == app.pid).then_some(hwnd)
+        (self.resolve(hwnd)?.pid == app.pid).then_some(hwnd)
     }
 }
 
@@ -52,7 +73,7 @@ fn is_browser(app: &Frontmost) -> bool {
 
 impl Probe for WindowsProbe {
     fn frontmost(&mut self) -> Option<Frontmost> {
-        front::app(self.foreground())
+        self.resolve(self.foreground())
     }
 
     /// Windows has no secure input; its secure desktop leaves no window in front.

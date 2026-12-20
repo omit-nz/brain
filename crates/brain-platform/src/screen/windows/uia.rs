@@ -29,11 +29,21 @@ thread_local! {
     static CLIENT: OnceCell<Option<IUIAutomation>> = const { OnceCell::new() };
 }
 
-fn client() -> Option<IUIAutomation> {
+#[cfg(test)]
+thread_local! {
+    /// The next client this thread makes fails, as a test asks.
+    pub(super) static FAIL_NEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn client() -> Option<IUIAutomation> {
     CLIENT.with(|cell| cell.get_or_init(|| create().ok()).clone())
 }
 
 fn create() -> Result<IUIAutomation> {
+    #[cfg(test)]
+    if FAIL_NEXT.with(|fail| fail.replace(false)) {
+        return Err(::windows::Win32::Foundation::E_FAIL.into());
+    }
     // SAFETY: COM is started once on this thread and kept for its life. A thread that
     // already started it in the other mode can still make the client.
     let started = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
