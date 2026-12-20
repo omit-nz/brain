@@ -111,6 +111,18 @@ fn the_active_wayland_window_is_read() {
     assert_eq!(front.app.bundle_id, "zenity");
     // A process whose files cannot be read has no app to name, so its window is gated.
     assert_eq!(front_under("", ""), None);
+    // Nor one whose cgroup cannot be read: its command is no stand in for the desktop id the
+    // catalogue would gate it by.
+    let dir = procs(
+        &format!("{SLICE}app-gnome-org.mozilla.firefox-4242.scope\n"),
+        "zenity\n",
+    );
+    fs::remove_file(dir.path().join("41").join("cgroup")).unwrap();
+    let (tree, _) = fake_tree(login_page(Role::PasswordText), Duration::ZERO);
+    assert_eq!(
+        Wayland::new(tree, None, None, dir.path().into()).front(),
+        None
+    );
     // No accessibility tree to read, no window in front.
     let (tree, _) = fake_tree(vec![], Duration::ZERO);
     let mut empty = Wayland::new(tree, None, None, dir.path().into());

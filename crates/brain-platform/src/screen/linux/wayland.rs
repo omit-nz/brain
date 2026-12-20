@@ -25,7 +25,9 @@ pub struct Wayland {
 }
 
 impl Wayland {
-    /// A backend over these sources; one that is `None` is not asked.
+    /// A backend over these sources; one that is `None` is not asked. The `Option`s and the
+    /// `/proc` root are for tests, which leave out a bus or point at a fake `/proc`; outside a
+    /// test the backend comes from [`Wayland::open`].
     pub fn new(
         tree: Atspi,
         session: Option<Connection>,
@@ -65,7 +67,9 @@ impl Wayland {
     /// The app id of the process `pid`, as [`app_kind`](super::super::app_kind) reads it.
     fn app_id(&self, pid: i32) -> Option<String> {
         let dir = self.procs.join(pid.to_string());
-        let cgroup = fs::read_to_string(dir.join("cgroup")).unwrap_or_default();
+        // A cgroup that cannot be read leaves the app unknown, so the window is gated: its
+        // command name is no stand in for the desktop id the catalogue would gate it by.
+        let cgroup = fs::read_to_string(dir.join("cgroup")).ok()?;
         if let Some(id) = cgroup.lines().find_map(desktop_id) {
             return Some(id);
         }

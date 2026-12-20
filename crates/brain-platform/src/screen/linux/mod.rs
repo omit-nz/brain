@@ -81,25 +81,6 @@ impl Backend for Stub {
     }
 }
 
-/// The backend for a session of `kind`, over the session bus, the accessibility tree and
-/// logind the probe opened, or why there can be none. X11 is a stub until Task 9x builds it.
-fn backend(
-    kind: Session,
-    session: &Connection,
-    tree: &Atspi,
-    logind: &Logind,
-) -> Result<Box<dyn Backend>, Unavailable> {
-    match kind {
-        Session::X11 => Ok(Box::new(Stub)),
-        Session::Wayland => Ok(Box::new(Wayland::open(
-            tree.clone(),
-            session,
-            Some(logind.clone()),
-        )?)),
-        Session::None => Err(Unavailable::NoDisplay),
-    }
-}
-
 pub struct LinuxProbe {
     backend: Box<dyn Backend>,
     tree: Option<Atspi>,
@@ -138,16 +119,25 @@ impl LinuxProbe {
         kind: Session,
         var: impl Fn(&str) -> Option<OsString>,
     ) -> Result<LinuxProbe, Unavailable> {
-        if kind == Session::None {
-            return Err(Unavailable::NoDisplay);
-        }
+        // The one check for a session with no display, before any bus is asked; the backend is
+        // built once the bus, the tree and logind it shares are open. X11 is a stub until Task
+        // 9x builds it.
+        type Open = fn(&Connection, &Atspi, &Logind) -> Result<Box<dyn Backend>, Unavailable>;
+        let backend: Open = match kind {
+            Session::None => return Err(Unavailable::NoDisplay),
+            Session::X11 => |_, _, _| Ok(Box::new(Stub)),
+            Session::Wayland => |session, tree, logind| {
+                let wayland = Wayland::open(tree.clone(), session, Some(logind.clone()))?;
+                Ok(Box::new(wayland))
+            },
+        };
         let session = session_bus(&var).ok_or(Unavailable::NoAccessibilityBus)?;
         let tree = Atspi::on_session(&session)?;
         let logind = Logind::system()
             .ok()
             .filter(Logind::answers)
             .ok_or(Unavailable::NoLogind)?;
-        let backend = backend(kind, &session, &tree, &logind)?;
+        let backend = backend(&session, &tree, &logind)?;
         Ok(LinuxProbe::new(backend, Some(tree), Some(logind)))
     }
 
