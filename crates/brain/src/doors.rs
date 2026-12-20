@@ -281,7 +281,18 @@ pub const UNDER: &[(&str, &[&str])] = &[
         ],
     ),
     ("misses", &["report", "cases"]),
-    ("room", &["post", "new", "read", "list", "watch"]),
+    (
+        "room",
+        &[
+            "post",
+            "new",
+            "read",
+            "list",
+            "watch",
+            "scheduled",
+            "cancel",
+        ],
+    ),
     ("setup", &["reminders"]),
     (
         "transcripts",
