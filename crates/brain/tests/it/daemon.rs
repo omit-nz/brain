@@ -2343,6 +2343,18 @@ fn a_doubt_status_marks_while_the_daemon_copies_the_store_is_not_said_again() {
         || copy_held.exists(),
         || d.stderr(),
     );
+    // The copy holds the store's write: another writer is refused at once.
+    let other = rusqlite::Connection::open(h.store_db()).unwrap();
+    other.busy_timeout(Duration::ZERO).unwrap();
+    let refused = other
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect_err("the daemon is held at the copy with no write held");
+    assert_eq!(
+        refused.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy),
+        "{refused}"
+    );
+    drop(other);
     assert!(
         d.stderr().contains("looks like your vault moved"),
         "{}",
