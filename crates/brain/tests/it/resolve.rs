@@ -180,6 +180,33 @@ fn confirming_a_title_that_names_an_inbox_correction_says_to_keep_it() {
     assert!(said.contains("brain inbox keep"), "{said}");
 }
 
+/// Earlier releases labelled a correction of a correction again.
+#[test]
+fn a_correction_twice_labelled_by_an_old_release_wins_the_title() {
+    let c1 = "---\nid: 0195f2e0-0001-7000-8000-0000000000d2\ntitle: \"Correction: Heron Bins\"\ncorrects: 0195f2e0-0000-7000-8000-0000000000d1\n---\nTuesday\n";
+    let c2 = "---\nid: 0195f2e0-0002-7000-8000-0000000000d3\ntitle: \"Correction: Correction: Heron Bins\"\ncorrects: 0195f2e0-0001-7000-8000-0000000000d2\n---\nFriday\n";
+    let h = home(&[
+        (NOTE, TEXT),
+        ("3-permanent/c1.md", c1),
+        ("3-permanent/c2.md", c2),
+    ]);
+    assert_eq!(h.run(&["show", "Heron Bins"]), c2);
+    assert_eq!(h.run(&["show", "Correction: Heron Bins"]), c2);
+}
+
+#[test]
+fn two_corrections_of_a_retitled_note_are_still_one_history() {
+    let h = home(&[(NOTE, TEXT)]);
+    corrected(&h, "2026-11-29", ID, "Tuesday");
+    let second = corrected(&h, "2026-11-30", ID, "Wednesday");
+    h.put(
+        NOTE,
+        &TEXT.replace("title: Heron Bins", "title: Heron bin day"),
+    );
+    h.run(&["index"]);
+    assert_eq!(h.run(&["show", "Heron Bins"]), read(&h, &second));
+}
+
 #[test]
 fn the_newest_of_two_corrections_of_one_note_wins() {
     let h = home(&[(NOTE, TEXT)]);
