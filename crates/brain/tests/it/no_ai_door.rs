@@ -1275,6 +1275,48 @@ fn a_copy_written_without_its_memorys_tag_gets_it_on_the_next_pass() {
     assert!(person(&h, &["search", SECRET]).contains(&memory_copy("held")));
 }
 
+/// `memory_copy("held")` as an earlier release wrote it, with no tag, after a follow of
+/// `memories_tagged_at_the_top`, and recorded as brain's.
+fn held_copy_untagged(h: &Home) -> (std::path::PathBuf, String) {
+    let at = h.vault.path().join(memory_copy("held"));
+    let bare: String = fs::read_to_string(&at)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.contains("no-ai"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    fs::write(&at, &bare).unwrap();
+    super::follow::record(h, "held", "dst_hash", &bare);
+    (at, bare)
+}
+
+/// A copy that only lacks its memory's tag gets the tag and keeps the dates a confirm wrote.
+#[test]
+fn a_confirmed_copy_without_its_memorys_tag_keeps_its_dates_when_tagged() {
+    let projects = memories_tagged_at_the_top();
+    let h = released();
+    person(&h, &["memory", "follow", projects.path().to_str().unwrap()]);
+    let (at, _) = held_copy_untagged(&h);
+    h.run(&["index"]);
+    let theirs = person(&h, &["confirm", &memory_copy("held")]);
+    assert!(theirs.contains("Confirmed"), "{theirs}");
+    let confirmed = fs::read_to_string(&at).unwrap();
+    let dates: Vec<&str> = confirmed
+        .lines()
+        .filter(|l| l.starts_with("confirmed:") || l.starts_with("review:"))
+        .collect();
+    assert_eq!(dates.len(), 2, "{confirmed}");
+    person(&h, &["memory", "run"]);
+    let after = fs::read_to_string(&at).unwrap();
+    assert!(after.lines().any(|l| l == "tags: no-ai"), "{after}");
+    for line in dates {
+        assert!(after.lines().any(|l| l == line), "{line}: {after}");
+    }
+    h.run(&["index"]);
+    let told = said(&piped(&h, None, &["search", SECRET, "--json"]));
+    assert!(!told.contains(&memory_copy("held")), "{told}");
+}
+
 /// One conversation longer than a note may be, `#no-ai` in its first line alone.
 fn long_tagged_export(dir: &Path) -> std::path::PathBuf {
     let mut text = format!("the {SECRET} #no-ai\n");
