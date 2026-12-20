@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read as _, Write as _};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -43,46 +45,91 @@ fn an_unreachable_x11_display_keeps_capture_off() {
     );
 }
 
-/// A server of the test's own on a TCP display, which answers the probe's connect and its
-/// reads of the window in front up to the title, then stalls: a read that fails, by its
-/// deadline, after the window's app was read.
-fn stalls_at_the_title() -> (String, thread::JoinHandle<()>) {
-    let (listener, display) = (50..200)
+/// A display of the test's own on TCP, nothing on it yet.
+fn tcp_display() -> (TcpListener, String) {
+    (50..200)
         .find_map(|n| {
             let listener = TcpListener::bind(("127.0.0.1", 6000 + n)).ok()?;
             Some((listener, format!("127.0.0.1:{n}")))
         })
-        .unwrap();
+        .unwrap()
+}
+
+/// `n` rounded up to whole 4-byte units, as the protocol pads.
+fn pad(n: usize) -> usize {
+    n.div_ceil(4) * 4
+}
+
+/// Reads a client's setup request on `s` and answers it with a server of one screen.
+fn handshake(s: &mut TcpStream) {
+    let mut head = [0; 12];
+    s.read_exact(&mut head).unwrap();
+    let name = usize::from(u16::from_ne_bytes([head[6], head[7]]));
+    let data = usize::from(u16::from_ne_bytes([head[8], head[9]]));
+    s.read_exact(&mut vec![0; pad(name) + pad(data)]).unwrap();
+    let mut setup = Setup {
+        status: 1,
+        protocol_major_version: 11,
+        resource_id_base: 0x0020_0000,
+        resource_id_mask: 0x001f_ffff,
+        maximum_request_length: 0xffff,
+        roots: vec![Screen {
+            root: 0x100,
+            root_depth: 24,
+            ..Screen::default()
+        }],
+        ..Setup::default()
+    };
+    setup.length = u16::try_from((setup.serialize().len() - 8) / 4).unwrap();
+    s.write_all(&setup.serialize()).unwrap();
+}
+
+/// The next request on `s`: its opcode.
+fn request(s: &mut TcpStream) -> u8 {
+    let mut head = [0; 4];
+    s.read_exact(&mut head).unwrap();
+    let len = usize::from(u16::from_ne_bytes([head[2], head[3]])) * 4;
+    s.read_exact(&mut vec![0; len - 4]).unwrap();
+    head[0]
+}
+
+/// The answer to a request that the probe's connect makes: an atom, or no such extension.
+fn connect_reply(opcode: u8, sequence: u16, atom: u32) -> Vec<u8> {
+    match opcode {
+        16 => InternAtomReply {
+            sequence,
+            length: 0,
+            atom,
+        }
+        .serialize()
+        .to_vec(),
+        98 => QueryExtensionReply {
+            sequence,
+            ..Default::default()
+        }
+        .serialize()
+        .to_vec(),
+        other => panic!("request {other}"),
+    }
+}
+
+/// Writes `reply`, 32 bytes at least and whole 4-byte units, as a reply is.
+fn send(s: &mut TcpStream, mut reply: Vec<u8>) {
+    reply.resize(pad(reply.len()).max(32), 0);
+    s.write_all(&reply).unwrap();
+}
+
+/// A server of the test's own on a TCP display, which answers the probe's connect and its
+/// reads of the window in front up to the title, then stalls: a read that fails, by its
+/// deadline, after the window's app was read.
+fn stalls_at_the_title() -> (String, thread::JoinHandle<()>) {
+    let (listener, display) = tcp_display();
     let serve = thread::spawn(move || {
         let (mut s, _) = listener.accept().unwrap();
-        let mut head = [0; 12];
-        s.read_exact(&mut head).unwrap();
-        let pad = |n: usize| n.div_ceil(4) * 4;
-        let name = usize::from(u16::from_ne_bytes([head[6], head[7]]));
-        let data = usize::from(u16::from_ne_bytes([head[8], head[9]]));
-        s.read_exact(&mut vec![0; pad(name) + pad(data)]).unwrap();
-        let mut setup = Setup {
-            status: 1,
-            protocol_major_version: 11,
-            resource_id_base: 0x0020_0000,
-            resource_id_mask: 0x001f_ffff,
-            maximum_request_length: 0xffff,
-            roots: vec![Screen {
-                root: 0x100,
-                root_depth: 24,
-                ..Screen::default()
-            }],
-            ..Setup::default()
-        };
-        setup.length = u16::try_from((setup.serialize().len() - 8) / 4).unwrap();
-        s.write_all(&setup.serialize()).unwrap();
-
-        let (window, mut properties, mut atom) = (0x0020_0001_u32, 0, 300);
+        handshake(&mut s);
+        let (window, mut properties) = (0x0020_0001_u32, 0);
         for sequence in 1_u16.. {
-            let mut head = [0; 4];
-            s.read_exact(&mut head).unwrap();
-            let len = usize::from(u16::from_ne_bytes([head[2], head[3]])) * 4;
-            s.read_exact(&mut vec![0; len - 4]).unwrap();
+            let opcode = request(&mut s);
             let property = |format: u8, type_: u32, value: Vec<u8>| GetPropertyReply {
                 format,
                 sequence,
@@ -92,47 +139,58 @@ fn stalls_at_the_title() -> (String, thread::JoinHandle<()>) {
                 value_len: u32::try_from(value.len() / usize::from(format / 8)).unwrap(),
                 value,
             };
-            let mut reply = match head[0] {
-                16 => {
-                    atom += 1;
-                    InternAtomReply {
-                        sequence,
-                        length: 0,
-                        atom,
+            let reply = if opcode == 20 {
+                properties += 1;
+                match properties {
+                    1 => property(32, 33, window.to_ne_bytes().to_vec()),
+                    2 => property(32, 6, pid().to_ne_bytes().to_vec()),
+                    3 => property(8, 31, b"notes\0Notes\0".to_vec()),
+                    // The title and the old title are both asked; neither is answered, and
+                    // the connection is held until the probe lets it go.
+                    4 => continue,
+                    _ => {
+                        while s.read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
+                        break;
                     }
-                    .serialize()
-                    .to_vec()
-                }
-                98 => QueryExtensionReply {
-                    sequence,
-                    ..Default::default()
                 }
                 .serialize()
-                .to_vec(),
-                20 => {
-                    properties += 1;
-                    match properties {
-                        1 => property(32, 33, window.to_ne_bytes().to_vec()),
-                        2 => property(32, 6, pid().to_ne_bytes().to_vec()),
-                        3 => property(8, 31, b"notes\0Notes\0".to_vec()),
-                        // The title and the old title are both asked; neither is answered, and
-                        // the connection is held until the probe lets it go.
-                        4 => continue,
-                        _ => {
-                            while s.read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
-                            break;
-                        }
-                    }
-                    .serialize()
-                }
-                other => panic!("request {other}"),
+            } else {
+                connect_reply(opcode, sequence, 300 + u32::from(sequence))
             };
-            // A reply is 32 bytes at least, and whole 4-byte units.
-            reply.resize(pad(reply.len()).max(32), 0);
-            s.write_all(&reply).unwrap();
+            send(&mut s, reply);
         }
     });
     (display, serve)
+}
+
+/// A server of the test's own on a TCP display that answers the probe's first connect, then
+/// goes down: it drops that connection at its next request and holds every later one without
+/// answering, so each connect waits out its deadline. The count is of the connects after the first.
+fn goes_down() -> (String, Arc<AtomicUsize>) {
+    let (listener, display) = tcp_display();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&tries);
+    thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        handshake(&mut s);
+        // The connect asks four atoms, then for the screensaver extension.
+        for sequence in 1..=5 {
+            let opcode = request(&mut s);
+            send(
+                &mut s,
+                connect_reply(opcode, sequence, 300 + u32::from(sequence)),
+            );
+        }
+        // The next request, the first read of a sample, is not answered: the connection drops.
+        request(&mut s);
+        drop(s);
+        let mut held = Vec::new();
+        for s in listener.incoming() {
+            counted.fetch_add(1, Ordering::SeqCst);
+            held.push(s);
+        }
+    });
+    (display, tries)
 }
 
 /// A title read that fails is a connection that failed, so the window it was read for is
@@ -144,6 +202,26 @@ fn a_failed_x11_title_read_gates() {
     assert_eq!(x11.front(), None);
     drop(x11);
     serve.join().unwrap();
+}
+
+/// A server that is down costs a sample one connect, not one for idle and one again for the
+/// window in front: a failed connect is not tried again by the read that follows it.
+#[test]
+fn a_down_x11_server_costs_one_connect_a_sample() {
+    let (display, tries) = goes_down();
+    let mut x11 = X11::connect(OsStr::new(&display)).unwrap();
+    // A sample asks idle, then the window in front; this one finds the connection dropped.
+    assert_eq!(x11.idle_secs(), None);
+    assert_eq!(x11.front(), None);
+    for sample in 1..=3 {
+        assert_eq!(x11.idle_secs(), None);
+        assert_eq!(x11.front(), None);
+        let took = tries.load(Ordering::SeqCst);
+        assert_eq!(took, sample, "connects after {sample} samples");
+    }
+    // A read of the window in front with no idle before it still connects.
+    assert_eq!(x11.front(), None);
+    assert_eq!(tries.load(Ordering::SeqCst), 4);
 }
 
 /// The display CI's Xvfb is on, or `None` where no X11 desktop runs.
@@ -344,9 +422,10 @@ fn a_grabbed_x11_server_gates_within_a_deadline() {
     let took = start.elapsed();
     assert!(took < TIMEOUT * 3, "{took:?}");
 
+    // The next sample, idle first as a sample asks, connects again and reads both.
     desk.conn.ungrab_server().unwrap().check().unwrap();
-    assert_eq!(x11.front().unwrap().window_id, Some(u64::from(w)));
     assert!(x11.idle_secs().is_some());
+    assert_eq!(x11.front().unwrap().window_id, Some(u64::from(w)));
 }
 
 /// Idle has a deadline of its own: on a connection no window was read on, past the deadline

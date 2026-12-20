@@ -43,6 +43,9 @@ pub struct X11 {
     /// The connection, made again by the next read after one fails, whether that read is of
     /// idle or of the window in front.
     server: RefCell<Option<Server>>,
+    /// Idle's connect failed, so the read of the window in front after it does not try again:
+    /// a sample asks idle first, and a server that is down costs the sample one deadline.
+    failed: Cell<bool>,
 }
 
 impl X11 {
@@ -53,7 +56,14 @@ impl X11 {
         Some(X11 {
             display,
             server: RefCell::new(Some(server)),
+            failed: Cell::new(false),
         })
+    }
+
+    /// Whether the next read connects again: there is no connection, or the last read on it
+    /// failed.
+    fn unconnected(&self) -> bool {
+        self.server.borrow().as_ref().is_none_or(|s| s.broken.get())
     }
 
     /// The connection, with its reads due by [`TIMEOUT`] from now, unless the last read on it
@@ -61,11 +71,8 @@ impl X11 {
     /// failed read is retried at the next sample whichever the sample asks first.
     fn server(&self) -> Option<Ref<'_, Server>> {
         let deadline = Instant::now() + TIMEOUT;
-        {
-            let mut server = self.server.borrow_mut();
-            if server.as_ref().is_none_or(|s| s.broken.get()) {
-                *server = Server::connect(&self.display, deadline);
-            }
+        if self.unconnected() {
+            *self.server.borrow_mut() = Server::connect(&self.display, deadline);
         }
         let server = Ref::filter_map(self.server.borrow(), Option::as_ref).ok()?;
         server.conn.stream().deadline.set(deadline);
@@ -75,8 +82,12 @@ impl X11 {
 
 impl Backend for X11 {
     /// `None` too when a read of the window failed, even one of its title only: what the
-    /// window was could not be read whole, so it is gated.
+    /// window was could not be read whole, so it is gated. And `None` with no connect when
+    /// idle's connect just failed, as it does in a sample whose server is down.
     fn front(&mut self) -> Option<Front> {
+        if self.failed.replace(false) && self.unconnected() {
+            return None;
+        }
         let server = self.server()?;
         let front = server.front();
         if server.broken.get() {
@@ -87,7 +98,10 @@ impl Backend for X11 {
 
     /// `None` when the server has no screensaver extension, or the read failed.
     fn idle_secs(&self) -> Option<u64> {
-        let server = self.server()?;
+        let connects = self.unconnected();
+        let server = self.server();
+        self.failed.set(connects && server.is_none());
+        let server = server?;
         if !server.screensaver {
             return None;
         }
