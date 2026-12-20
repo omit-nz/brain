@@ -415,19 +415,35 @@ fn a_handle_reused_by_another_window_is_gated_on_its_first_sample() {
         "second sample in front: no password box is trusted"
     );
 
-    // The window closed and another process's took its handle between two samples.
+    // The window closed and a new one took its handle between two samples: another process's,
+    // or, behind the same frame host, another packaged app's.
     let seen = probe.seen.get().unwrap();
-    probe.seen.set(Some(Seen {
-        owner: seen.owner + 1,
-        ..seen
-    }));
-    let app = probe.frontmost().unwrap();
-    assert!(
-        probe.password_present(&app),
-        "the new window's first sample is gated"
-    );
-    let app = probe.frontmost().unwrap();
-    assert!(!probe.password_present(&app));
+    let others = [
+        (
+            Seen {
+                owner: seen.owner + 1,
+                ..seen
+            },
+            "another process's window",
+        ),
+        (
+            Seen {
+                app: seen.app + 1,
+                ..seen
+            },
+            "another app's window under the same owner",
+        ),
+    ];
+    for (other, what) in others {
+        probe.seen.set(Some(other));
+        let app = probe.frontmost().unwrap();
+        assert!(
+            probe.password_present(&app),
+            "{what} on the same handle: its first sample is gated"
+        );
+        let app = probe.frontmost().unwrap();
+        assert!(!probe.password_present(&app), "{what}: its second is not");
+    }
     host.close();
 }
 
