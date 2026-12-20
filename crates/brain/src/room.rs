@@ -189,9 +189,9 @@ pub fn post(
             .as_ref()
             .map(|r| r.of(data, name))
             .unwrap_or_default();
-        if readings.is_empty() || asks::reads(&readings, room) {
+        let Some(home) = home_of(&readings, room) else {
             continue;
-        }
+        };
         if let Some(last) = asks::last_read(&readings)
             && now.duration_since(last) > asks::LIVE
         {
@@ -207,8 +207,8 @@ pub fn post(
                 rooms.join(", ")
             );
         }
-        if !homes.contains(&readings[0].room) {
-            homes.push(readings[0].room.clone());
+        if !homes.iter().any(|h| h == home) {
+            homes.push(home.to_string());
         }
     }
     // A post that names nobody still answers whoever asked its author, in its author's own room.
@@ -246,6 +246,15 @@ pub fn post(
         }
     }
     Ok(posted)
+}
+
+/// Where the copy of a post in `room` goes for a reader with `readings`: the room it read last,
+/// or none when it reads `room` or nothing brain knows of.
+pub(crate) fn home_of<'a>(readings: &'a [asks::Reading], room: &str) -> Option<&'a str> {
+    if readings.is_empty() || asks::reads(readings, room) {
+        return None;
+    }
+    Some(&readings[0].room)
 }
 
 /// The room a lane named `name` reads: `lane-` and the name with its spaces as dashes.
@@ -533,6 +542,8 @@ pub struct Message {
     pub slip_of: Option<(String, String)>,
     /// The kind the post was given, if it names one this release knows.
     pub kind: Option<Kind>,
+    /// For a post that was held for a time, and its copies: the held post's id.
+    pub scheduled_id: Option<String>,
 }
 
 impl Message {
@@ -602,6 +613,7 @@ fn read_post(vault: &Vault, room: &str, file: &str) -> Result<Message, String> {
         posted_in: Some(get(POSTED_IN)).filter(|r| !r.is_empty()),
         slip_of: Some((get(SLIP_OF), get(OWES))).filter(|(s, _)| !s.is_empty()),
         kind: Kind::named(&get(Kind::KEY)),
+        scheduled_id: Some(get(crate::scheduled::SCHEDULED_ID)).filter(|s| !s.is_empty()),
     })
 }
 

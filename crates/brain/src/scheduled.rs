@@ -8,19 +8,26 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use brain_note::{COPY_OF, Vault, mark};
-use brain_platform::fs::{Privacy, create_dir_private, create_new};
-use jiff::Timestamp;
+use brain_platform::fs::{Lock, Privacy, create_dir_private, create_new, is_folder, write_atomic};
 use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::asks;
+use crate::config::Config;
+use crate::out::terminal;
 use crate::room::{self, Draft, Kind, POSTED_IN};
 use crate::room_guard::Guard;
 
 /// The folder of held posts, under brain's data folder.
 pub(crate) const HELD: &str = "room-scheduled";
+/// Held by whoever reads a held file and then changes it: the daemon's look, and `cancel`.
+pub(crate) const LOCK: &str = "room-scheduled.lock";
 /// What a held post's author is posted with, so it is nobody's own post and wakes its author.
 pub(crate) const SUFFIX: &str = " (scheduled)";
+/// Posted more than this after its time, a post says it is late.
+pub(crate) const LATE_AFTER: SignedDuration = SignedDuration::from_mins(5);
 /// The frontmatter of a post that was held: when it was due, and the held post's id.
 pub(crate) const SCHEDULED_FOR: &str = "scheduled_for";
 pub(crate) const SCHEDULED_ID: &str = "scheduled_id";
@@ -247,4 +254,202 @@ pub(crate) fn list(data: &Path) -> anyhow::Result<Vec<Result<Held, (String, Stri
         .map(Ok)
         .chain(unreadable.into_iter().map(Err))
         .collect())
+}
+
+/// Posts every held post due at `now`, oldest first, into the vault at `vault_root`, and returns
+/// how many. Holds `LOCK` for the whole look, so a cancel never meets a post half made. A post
+/// that cannot be posted stays held with why, said once while it stays the same; it never stops
+/// the others.
+pub(crate) fn fire(
+    data: &Path,
+    vault_root: &Path,
+    config: &Config,
+    now: Timestamp,
+    tz: &TimeZone,
+) -> anyhow::Result<usize> {
+    create_dir_private(data).with_context(|| format!("making {}", data.display()))?;
+    let _look = Lock::acquire(&data.join(LOCK)).context("taking the held posts' lock")?;
+    let mut posted = 0;
+    for held in list(data)?.into_iter().filter_map(Result::ok) {
+        if held.at > now {
+            continue;
+        }
+        match post_one(data, vault_root, config, now, tz, &held) {
+            Ok(true) => posted += 1,
+            Ok(false) => {}
+            Err(why) if held.error.as_deref() != Some(why.as_str()) => {
+                eprintln!(
+                    "{}",
+                    terminal(&format!("scheduled post {}: {why}", held.id))
+                );
+                let mut failed = held;
+                failed.error = Some(why);
+                let stored = serde_json::to_vec_pretty(&failed)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|b| {
+                        write_atomic(
+                            data,
+                            &held_file(&failed.id.to_string()),
+                            &b,
+                            Privacy::Private,
+                        )
+                        .map_err(anyhow::Error::from)
+                    });
+                if let Err(e) = stored {
+                    eprintln!(
+                        "{}",
+                        terminal(&format!(
+                            "scheduled post {}: keeping why it failed: {e:#}",
+                            failed.id
+                        ))
+                    );
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(posted)
+}
+
+/// Whether the post `held` names is one already made: an original, not a copy, in `room` since
+/// it was due.
+fn made_in(vault: &Vault, room: &str, held: &Held, copy: bool) -> anyhow::Result<bool> {
+    let id = held.id.to_string();
+    Ok(room::posts_since(vault, room, held.at)?
+        .into_iter()
+        .filter_map(|p| p.read.ok())
+        .any(|m| {
+            m.scheduled_id.as_deref() == Some(id.as_str())
+                && if copy {
+                    m.copy_of.as_deref() == Some(id.as_str())
+                } else {
+                    m.copy_of.is_none()
+                }
+        }))
+}
+
+/// Posts one due post: its copies first, then the original. True when it was posted now; false
+/// when it waits for another vault, or was already posted and only its file was left.
+fn post_one(
+    data: &Path,
+    vault_root: &Path,
+    config: &Config,
+    now: Timestamp,
+    tz: &TimeZone,
+    held: &Held,
+) -> Result<bool, String> {
+    // Before anything is written under it: a folder moved away must stay away.
+    if !is_folder(vault_root) {
+        return Err("the vault is missing".to_string());
+    }
+    match mark::read(vault_root) {
+        Ok(Some(m)) if m.id == held.vault => {}
+        Ok(Some(_)) => return Ok(false),
+        Ok(None) => return Err("the vault has no .brain".to_string()),
+        Err(e) => return Err(format!("the vault's .brain cannot be read: {e}")),
+    }
+    let vault = Vault::open(vault_root).map_err(|e| format!("{e:#}"))?;
+    if held.room_existed && !vault.root.join(room::folder(&held.room)).is_dir() {
+        return Err("its room is gone".to_string());
+    }
+    let file = data.join(held_file(&held.id.to_string()));
+    if made_in(&vault, &held.room, held, false).map_err(|e| format!("{e:#}"))? {
+        // A kill or a failed remove after the post was made: it is not made again.
+        brain_platform::fs::remove(&file).map_err(|e| format!("removing its file: {e}"))?;
+        return Ok(false);
+    }
+    let late = now.duration_since(held.at) > LATE_AFTER;
+    let (text, keys) = draft(held, late, tz);
+    let author = format!("{}{SUFFIX}", held.author);
+    let id = held.id.to_string();
+    let own: Vec<(&str, &str)> = keys.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    // Copies before the original, each made once, so neither a kill between them nor an original
+    // that fails loses or repeats one. No addressee refuses it: a reminder is most needed by one
+    // who has read nothing for a while.
+    let names = asks::addressees(&held.text, &config.me);
+    let readers = (!names.is_empty())
+        .then(|| asks::Readers::load(&vault, data))
+        .transpose()
+        .map_err(|e| format!("{e:#}"))?;
+    let mut homes: Vec<String> = Vec::new();
+    for name in &names {
+        let readings = readers
+            .as_ref()
+            .map(|r| r.of(data, name))
+            .unwrap_or_default();
+        if let Some(home) = room::home_of(&readings, &held.room)
+            && !homes.iter().any(|h| h == home)
+        {
+            homes.push(home.to_string());
+        }
+    }
+    for home in &homes {
+        let made = if !vault.root.join(room::folder(home)).is_dir() {
+            // A room someone removed stays removed.
+            Err("its room is gone".to_string())
+        } else {
+            match made_in(&vault, home, held, true) {
+                Ok(true) => continue,
+                Ok(false) => {
+                    let extra: Vec<(&str, &str)> = own
+                        .iter()
+                        .copied()
+                        .chain([(COPY_OF, id.as_str()), (POSTED_IN, held.room.as_str())])
+                        .collect();
+                    room::write_draft(
+                        &vault,
+                        &config.guard,
+                        &Draft {
+                            room: home,
+                            author: &author,
+                            text: &text,
+                            title: held.title.as_deref(),
+                            now,
+                            id: Uuid::now_v7(),
+                            session: held.session.as_deref(),
+                            extra: &extra,
+                        },
+                    )
+                    .map(|_| ())
+                    .map_err(|e| format!("{e:#}"))
+                }
+                Err(e) => Err(format!("{e:#}")),
+            }
+        };
+        if let Err(why) = made {
+            eprintln!(
+                "{}",
+                terminal(&format!(
+                    "scheduled post {}: not copied to {home}: {why}",
+                    held.id
+                ))
+            );
+        }
+    }
+    room::write_draft(
+        &vault,
+        &config.guard,
+        &Draft {
+            room: &held.room,
+            author: &author,
+            text: &text,
+            title: held.title.as_deref(),
+            now,
+            id: held.id,
+            session: held.session.as_deref(),
+            extra: &own,
+        },
+    )
+    .map_err(|e| format!("{e:#}"))?;
+    if let Err(e) = brain_platform::fs::remove(&file) {
+        // The next look finds the post and removes the file then.
+        eprintln!(
+            "{}",
+            terminal(&format!(
+                "scheduled post {}: posted, and its file stays: {e}",
+                held.id
+            ))
+        );
+    }
+    Ok(true)
 }

@@ -8,6 +8,7 @@ use std::process::Output;
 use serde_json::Value;
 
 use super::Home;
+use super::daemon::{Daemon, trash, until};
 
 /// The time every command but the daemon's runs at.
 const T: &str = "2026-11-26T08:00:00Z";
@@ -240,4 +241,443 @@ fn a_session_cannot_schedule_as_the_owner() {
     );
     assert!(said.contains("cannot post as"), "{said}");
     assert_eq!(held(&h), Vec::<String>::new());
+}
+
+// Posting: the daemon looks every 100 ms here, and every absence waits for a witness first.
+
+/// Three minutes after `T1`: due, and not late.
+const DUE: &str = "2026-11-26T09:03:00Z";
+const EVERY: (&str, &str) = ("BRAIN_TEST_SCHEDULED_EVERY_MS", "100");
+
+/// A daemon whose clock stands at `now`, in UTC, looking for due posts every 100 ms.
+fn daemon_at(h: &Home, now: &str, env: &[(&str, &str)]) -> Daemon {
+    let mut all = vec![EVERY, ("TZ", UTC)];
+    all.extend_from_slice(env);
+    Daemon::start_at(h, now, &all)
+}
+
+/// Holds `text` for `at`, with `args` after it; the held post's id.
+fn hold(h: &Home, text: &str, at: &str, args: &[&str]) -> String {
+    hold_with(h, text, at, args, &[])
+}
+
+fn hold_with(h: &Home, text: &str, at: &str, args: &[&str], env: &[(&str, &str)]) -> String {
+    let mut all = vec!["room", "post", text, "--at", at];
+    all.extend_from_slice(args);
+    let out = brain_in(h, UTC, T, &all, env);
+    assert!(
+        out.status.success(),
+        "brain {all:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = String::from_utf8(out.stdout).unwrap();
+    out.split_whitespace().nth(1).unwrap().to_string()
+}
+
+/// The posts in `room` of the vault at `root`, as text, oldest first.
+fn posts_at(root: &Path, room: &str) -> Vec<String> {
+    let dir = root.join("rooms").join(room);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<_> = entries.map(|e| e.unwrap().path()).collect();
+    names.sort();
+    names
+        .iter()
+        .map(|p| fs::read_to_string(p).unwrap())
+        .collect()
+}
+
+fn posts(h: &Home, room: &str) -> Vec<String> {
+    posts_at(&vault(h), room)
+}
+
+/// The posts in `room` that hold `word`.
+fn posts_with(h: &Home, room: &str, word: &str) -> Vec<String> {
+    posts(h, room)
+        .into_iter()
+        .filter(|p| p.contains(word))
+        .collect()
+}
+
+/// Waits until `room` holds a post with `word`.
+fn wait_for_post(h: &Home, d: &Daemon, room: &str, word: &str) {
+    until(
+        &format!("a post with {word:?} in {room}"),
+        || !posts_with(h, room, word).is_empty(),
+        || d.stderr(),
+    );
+}
+
+/// A post due now, held while the daemon runs, and waited for: a look ran after this was called.
+fn witness(h: &Home, d: &Daemon, word: &str) {
+    hold(h, word, T1, &["--room", "witness"]);
+    wait_for_post(h, d, "witness", word);
+}
+
+fn body(post: &str) -> &str {
+    post.splitn(3, "---\n").nth(2).unwrap()
+}
+
+/// `reader` reads `room`, which holds a post so its folder is there.
+fn reads(h: &Home, room: &str, reader: &str, now: &str) {
+    ok_in(
+        h,
+        UTC,
+        now,
+        &["room", "post", "--room", room, "--as", reader, "up"],
+    );
+    ok_in(
+        h,
+        UTC,
+        now,
+        &["room", "new", "--room", room, "--as", reader],
+    );
+}
+
+/// A `room watch --once` that must print within the limit: what it printed.
+fn watch_once(h: &Home, args: &[&str]) -> String {
+    let mut all = vec!["room", "watch", "--once"];
+    all.extend_from_slice(args);
+    let mut c = h.command();
+    c.current_dir(h.vault.path())
+        .env("TZ", UTC)
+        .args(&all)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let start = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > std::time::Duration::from_secs(20) {
+            let _ = child.kill();
+            panic!("brain {all:?} printed nothing");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn a_due_post_is_written_once_and_the_held_file_goes() {
+    let h = home();
+    let id = hold(
+        &h,
+        "the pelicans are fed",
+        T1,
+        &["--as", "ana", "--title", "Pelicans", "--kind", "status"],
+    );
+    let d = daemon_at(&h, DUE, &[]);
+    wait_for_post(&h, &d, "squads", "pelicans");
+    until("the held file to go", || held(&h).is_empty(), || d.stderr());
+    witness(&h, &d, "first look after");
+    let all = posts(&h, "squads");
+    assert_eq!(all.len(), 1, "{all:?}");
+    let post = &all[0];
+    for line in [
+        "author: ana (scheduled)",
+        "title: Pelicans",
+        "post_kind: status",
+        "scheduled_for: 2026-11-26T09:00:00Z",
+        &format!("scheduled_id: {id}"),
+        &format!("id: {id}"),
+        "posted: 2026-11-26T09:03:00Z",
+    ] {
+        assert!(post.lines().any(|l| l == line), "{line}: {post}");
+    }
+    assert!(!post.contains("late"), "{post}");
+    assert_eq!(body(post), "the pelicans are fed\n");
+}
+
+#[test]
+fn a_post_not_yet_due_waits() {
+    let h = home();
+    hold(&h, "the pelicans are fed", "2026-11-26T12:00:00Z", &[]);
+    hold(&h, "the kiln is hot", T1, &[]);
+    let d = daemon_at(&h, DUE, &[]);
+    wait_for_post(&h, &d, "squads", "kiln");
+    witness(&h, &d, "a later look");
+    assert_eq!(posts_with(&h, "squads", "pelicans"), Vec::<String>::new());
+    assert_eq!(held(&h).len(), 1);
+}
+
+#[test]
+fn a_post_long_overdue_is_marked_late() {
+    let h = home();
+    hold(&h, "For ana: the pelicans are fed\nthen the kiln", T1, &[]);
+    let d = daemon_at(&h, "2026-11-26T17:00:00Z", &[]);
+    wait_for_post(&h, &d, "squads", "pelicans");
+    let post = &posts(&h, "squads")[0];
+    // Every value brain writes into frontmatter is text, so the writer quotes it.
+    assert!(post.lines().any(|l| l == "late: \"true\""), "{post}");
+    let lines: Vec<&str> = body(post).lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "For ana: the pelicans are fed",
+            "then the kiln",
+            "(posted late: it was due 2026-11-26 09:00 +00:00)"
+        ]
+    );
+}
+
+#[test]
+fn its_author_is_woken_by_it() {
+    let h = home();
+    hold(&h, "For ana: feed the pelicans", T1, &["--as", "ana"]);
+    let mut d = daemon_at(&h, DUE, &[]);
+    wait_for_post(&h, &d, "squads", "pelicans");
+    d.kill();
+    let named = watch_once(&h, &["--named", "--peek", "--as", "ana"]);
+    assert!(named.contains("feed the pelicans"), "{named}");
+    let plain = watch_once(&h, &["--as", "ana"]);
+    assert!(plain.contains("feed the pelicans"), "{plain}");
+    // Control: ana's own post is passed over, and another author's, after it, is not.
+    ok(&h, &["room", "post", "ana's own words", "--as", "ana"]);
+    ok(&h, &["room", "post", "bo's words", "--as", "bo"]);
+    let control = watch_once(&h, &["--as", "ana"]);
+    assert!(control.contains("bo's words"), "{control}");
+    assert!(!control.contains("ana's own words"), "{control}");
+}
+
+#[test]
+fn a_self_addressed_reminder_reaches_the_room_its_author_reads() {
+    let h = home();
+    reads(&h, "lane-ana", "ana", T);
+    hold(
+        &h,
+        "For ana: stretch",
+        T1,
+        &["--as", "ana", "--room", "ops"],
+    );
+    let d = daemon_at(&h, DUE, &[]);
+    wait_for_post(&h, &d, "lane-ana", "stretch");
+    wait_for_post(&h, &d, "ops", "stretch");
+    let copy = &posts_with(&h, "lane-ana", "stretch")[0];
+    assert!(copy.contains("posted_in: ops"), "{copy}");
+    assert!(copy.contains("author: ana (scheduled)"), "{copy}");
+    let heard = watch_once(&h, &["--room", "lane-ana", "--as", "ana"]);
+    assert!(heard.contains("stretch"), "{heard}");
+}
+
+#[test]
+fn a_quiet_addressee_does_not_refuse_a_scheduled_post() {
+    let h = home();
+    reads(&h, "lane-bo", "bo", "2026-11-26T06:00:00Z");
+    hold(
+        &h,
+        "For bo: the kiln",
+        T1,
+        &["--as", "ana", "--room", "ops"],
+    );
+    let mut d = daemon_at(&h, DUE, &[]);
+    wait_for_post(&h, &d, "ops", "the kiln");
+    wait_for_post(&h, &d, "lane-bo", "the kiln");
+    d.kill();
+    // Control: the same post made now is refused.
+    let out = brain_in(
+        &h,
+        UTC,
+        DUE,
+        &[
+            "room",
+            "post",
+            "For bo: the kiln",
+            "--as",
+            "ana",
+            "--room",
+            "ops",
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("has read nothing since"));
+}
+
+#[test]
+fn a_missing_vault_holds_the_post_and_says_why() {
+    let h = home();
+    let id = hold(&h, "the pelicans are fed", T1, &[]);
+    fs::create_dir_all(data(&h)).unwrap();
+    let lock = brain_platform::fs::Lock::acquire(&data(&h).join("room-scheduled.lock")).unwrap();
+    let d = daemon_at(&h, DUE, &[]);
+    d.wait_for_passes(1);
+    // Into a Trash, which the daemon never follows a folder into: it waits for the vault.
+    let away = trash(&h).join("v");
+    fs::rename(vault(&h), &away).unwrap();
+    drop(lock);
+    let file = format!("{id}.json");
+    until(
+        "the error to be stored",
+        || held_json(&h, &file)["error"] == "the vault is missing",
+        || d.stderr(),
+    );
+    assert!(
+        !vault(&h).exists(),
+        "something was made where the vault was"
+    );
+    let listed = ok(&h, &["room", "scheduled"]);
+    assert!(listed.contains("the vault is missing"), "{listed}");
+    fs::rename(&away, vault(&h)).unwrap();
+    wait_for_post(&h, &d, "squads", "pelicans");
+    until("the held file to go", || held(&h).is_empty(), || d.stderr());
+    witness(&h, &d, "a later look");
+    assert_eq!(posts_with(&h, "squads", "pelicans").len(), 1);
+}
+
+#[test]
+fn a_removed_room_stays_removed() {
+    let h = home();
+    ok(&h, &["room", "post", "--room", "ops", "the ops room"]);
+    hold(&h, "the pelicans are fed", T1, &["--room", "ops"]);
+    fs::remove_dir_all(vault(&h).join("rooms/ops")).unwrap();
+    hold(&h, "the kiln is hot", "2026-11-26T09:01:00Z", &[]);
+    let d = daemon_at(&h, DUE, &[]);
+    wait_for_post(&h, &d, "squads", "kiln");
+    witness(&h, &d, "a second look");
+    assert!(!vault(&h).join("rooms/ops").exists());
+    let listed = ok(&h, &["room", "scheduled"]);
+    assert!(listed.contains("its room is gone"), "{listed}");
+    let said = d.stderr().matches("its room is gone").count();
+    assert_eq!(said, 1, "{}", d.stderr());
+}
+
+#[test]
+fn another_vault_leaves_it_held() {
+    let h = home();
+    let first = hold(&h, "the pelicans are fed", T1, &[]);
+    let first_vault = held_json(&h, &format!("{first}.json"))["vault"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let other = h.vault.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    h.init_at(&other);
+    h.run(&["index"]);
+    hold(&h, "the kiln is hot", T1, &[]);
+    let d = daemon_at(&h, DUE, &[]);
+    until(
+        "the second post",
+        || !posts_at(&other, "squads").is_empty(),
+        || d.stderr(),
+    );
+    witness_at(&h, &d, &other);
+    let all = posts_at(&other, "squads");
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert!(all[0].contains("the kiln is hot"));
+    assert_eq!(posts(&h, "squads"), Vec::<String>::new());
+    assert_eq!(held(&h), [format!("{first}.json")]);
+    let listed = ok(&h, &["room", "scheduled"]);
+    assert!(
+        listed.contains(&format!("waits for vault {first_vault}")),
+        "{listed}"
+    );
+}
+
+/// `witness` for a daemon serving the vault at `root`.
+fn witness_at(h: &Home, d: &Daemon, root: &Path) {
+    hold(h, "a later look", T1, &["--room", "witness"]);
+    until(
+        "the witness",
+        || !posts_at(root, "witness").is_empty(),
+        || d.stderr(),
+    );
+}
+
+#[test]
+fn a_held_file_put_back_is_not_posted_again() {
+    let h = home();
+    let id = hold(&h, "the pelicans are fed", T1, &[]);
+    let file = data(&h).join("room-scheduled").join(format!("{id}.json"));
+    let kept = fs::read(&file).unwrap();
+    let d = daemon_at(&h, DUE, &[]);
+    wait_for_post(&h, &d, "squads", "pelicans");
+    until("the held file to go", || held(&h).is_empty(), || d.stderr());
+    fs::write(&file, &kept).unwrap();
+    until(
+        "the held file to go again",
+        || held(&h).is_empty(),
+        || d.stderr(),
+    );
+    assert_eq!(posts_with(&h, "squads", "pelicans").len(), 1);
+}
+
+/// Keeps a made up client out of `ops`.
+fn guard_ops(h: &Home) {
+    let list = h.home.path().join("clients/one/names.txt");
+    fs::create_dir_all(list.parent().unwrap()).unwrap();
+    fs::write(&list, "Zorblat Widgets\n").unwrap();
+    fs::write(
+        h.home.path().join("config/rooms-guard.toml"),
+        format!("guarded = ['ops']\nnames_lists = ['{}']\n", list.display()),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_failed_original_neither_loses_nor_repeats_a_copy() {
+    let h = home();
+    reads(&h, "lane-bo", "bo", T);
+    let id = hold(
+        &h,
+        "For bo: the Zorblat Widgets proofs",
+        T1,
+        &["--as", "ana", "--room", "ops"],
+    );
+    guard_ops(&h);
+    hold(
+        &h,
+        "first look",
+        "2026-11-26T09:01:00Z",
+        &["--room", "witness"],
+    );
+    let d = daemon_at(&h, DUE, &[]);
+    wait_for_post(&h, &d, "witness", "first look");
+    witness(&h, &d, "second look");
+    let copies = posts_with(&h, "lane-bo", "proofs");
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert!(
+        copies[0].contains(&format!("copy_of: {id}")),
+        "{}",
+        copies[0]
+    );
+    assert_eq!(posts(&h, "ops"), Vec::<String>::new());
+    let listed = ok(&h, &["room", "scheduled"]);
+    assert!(listed.contains("refused: names a client"), "{listed}");
+}
+
+#[test]
+fn a_held_file_that_cannot_be_read_stops_nothing() {
+    let h = home();
+    hold(&h, "the pelicans are fed", T1, &[]);
+    fs::write(data(&h).join("room-scheduled/x.json"), "{").unwrap();
+    let d = daemon_at(&h, DUE, &[]);
+    wait_for_post(&h, &d, "squads", "pelicans");
+    let listed = ok(&h, &["room", "scheduled"]);
+    assert!(listed.contains("x.json"), "{listed}");
+}
+
+#[test]
+fn the_session_is_the_scheduler_s_not_the_daemon_s() {
+    let h = home();
+    hold_with(
+        &h,
+        "the pelicans are fed",
+        T1,
+        &["--as", "ana"],
+        &[("CLAUDE_CODE_SESSION_ID", "aaaaaaaa-1")],
+    );
+    hold(&h, "the kiln is hot", T1, &["--as", "ana"]);
+    let d = daemon_at(&h, DUE, &[("CLAUDE_CODE_SESSION_ID", "bbbbbbbb-2")]);
+    wait_for_post(&h, &d, "squads", "pelicans");
+    wait_for_post(&h, &d, "squads", "kiln");
+    let fed = &posts_with(&h, "squads", "pelicans")[0];
+    assert!(fed.lines().any(|l| l == "session: aaaaaaaa-1"), "{fed}");
+    let hot = &posts_with(&h, "squads", "kiln")[0];
+    assert!(!hot.contains("session:"), "{hot}");
 }

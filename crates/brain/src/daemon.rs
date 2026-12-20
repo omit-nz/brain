@@ -43,7 +43,7 @@ use crate::out::terminal;
 use crate::sessions;
 use crate::setup::resolved;
 use crate::share;
-use crate::{gaps, hours_bridge, hours_cmd, plugin, slips, usage};
+use crate::{gaps, hours_bridge, hours_cmd, plugin, scheduled, slips, usage};
 
 /// A routine full pass comes this long after the last at the latest, for whatever the watcher
 /// missed. A watch can be dead from the moment it starts, so it comes sooner where a pass is
@@ -71,6 +71,8 @@ const REQUESTS_EVERY: Duration = Duration::from_secs(1);
 const BATCH_APART: Duration = Duration::from_secs(1);
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 const BRIDGE_EVERY: Duration = Duration::from_secs(3600);
+/// How often held room posts are looked at.
+const SCHEDULED_EVERY: Duration = Duration::from_secs(30);
 
 pub fn writer_lock(dirs: &Dirs) -> PathBuf {
     dirs.data.join(brain_index::files::WRITER_LOCK)
@@ -641,6 +643,11 @@ fn serve(
     let mut mark_said = None;
     let mut next_sessions = Instant::now();
     let mut sessions_said = HashSet::new();
+    // Wall clock decides what is due; this is only how often to look, so a sleep makes a post
+    // late by at most one look once the machine wakes.
+    let scheduled_every = test_ms("BRAIN_TEST_SCHEDULED_EVERY_MS").unwrap_or(SCHEDULED_EVERY);
+    let mut next_scheduled = Instant::now();
+    let mut scheduled_said = None;
     let mut next = Instant::now();
     let mut last_request: Option<Instant> = None;
     let mut asking = None;
@@ -937,6 +944,15 @@ fn serve(
                 &dirs.data, provider, scorer, waiting, clock, scores,
             ));
         }
+        // While the vault is away too: a post due then is held with why.
+        if Instant::now() >= next_scheduled {
+            let said = post_scheduled(dirs, &vault.root, &**clock);
+            if said.is_some() && said != scheduled_said {
+                eprintln!("{}", terminal(said.as_deref().unwrap_or_default()));
+            }
+            scheduled_said = said;
+            next_scheduled = Instant::now() + scheduled_every;
+        }
         if last_slips.is_none_or(|t: Instant| t.elapsed() >= slips_every)
             && slipping.as_ref().is_none_or(JoinHandle::is_finished)
         {
@@ -956,6 +972,7 @@ fn serve(
                 .min(followed.unwrap_or_default())
                 .min(asked.unwrap_or_default())
                 .min(next_sessions.saturating_duration_since(Instant::now()))
+                .min(next_scheduled.saturating_duration_since(Instant::now()))
                 .min(slipped.unwrap_or(Duration::MAX))
         };
         // `tx` is held above, so the channel only ever times out.
@@ -1200,6 +1217,28 @@ fn recheck(
             Err(e) => eprintln!("{}", terminal(&format!("recheck failed: {e:#}"))),
         }
     })
+}
+
+/// One look for held room posts that are due. What failed as a whole is returned, to be said
+/// once; a post that fails is said by `scheduled::fire` itself.
+fn post_scheduled(dirs: &Dirs, root: &Path, clock: &dyn Clock) -> Option<String> {
+    let fired = Config::load(dirs).and_then(|config| {
+        scheduled::fire(
+            &dirs.data,
+            root,
+            &config,
+            clock.now(),
+            &jiff::tz::TimeZone::system(),
+        )
+    });
+    match fired {
+        Ok(0) => None,
+        Ok(n) => {
+            eprintln!("scheduled posts: {n} posted");
+            None
+        }
+        Err(e) => Some(format!("scheduled posts: {e:#}")),
+    }
 }
 
 /// Raises the asks nobody was shown beside the daemon's loop: a tick reads a week of rooms and
