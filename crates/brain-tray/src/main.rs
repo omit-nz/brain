@@ -4,6 +4,7 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
+use anyhow::Context;
 use brain_platform::dirs::Dirs;
 use brain_platform::gui;
 use brain_tray::{Controller, Ended, Installed, LIMIT, Tray, start};
@@ -27,19 +28,20 @@ fn run() -> anyhow::Result<Ended> {
 }
 
 /// The Windows login task carries no environment, so it names brain's folder in an argument.
-fn take_brain_home() {
+/// Anything else is refused: a tray that skipped it would run on a folder nobody named.
+fn take_brain_home() -> anyhow::Result<()> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|a| a == "--brain-home")
-        && let Some(home) = args.next()
-    {
+    while let Some(arg) = args.next() {
+        anyhow::ensure!(arg == "--brain-home", "unknown argument {arg:?}");
+        let home = args.next().context("--brain-home needs a folder")?;
         // SAFETY: no other thread is running yet.
         unsafe { std::env::set_var("BRAIN_HOME", home) };
     }
+    Ok(())
 }
 
 fn main() -> ExitCode {
-    take_brain_home();
-    match run() {
+    match take_brain_home().and_then(|()| run()) {
         Ok(Ended::NoHost) => {
             eprintln!("no tray to show brain's icon in, so screen context cannot record");
             ExitCode::FAILURE

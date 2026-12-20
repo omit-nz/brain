@@ -1,3 +1,5 @@
+mod binary;
+
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -209,47 +211,6 @@ fn a_second_tray_exits() {
         || panic!("the second tray opened the GUI"),
     );
     assert_eq!(ended.unwrap(), Ended::Another);
-}
-
-#[test]
-fn the_binary_exits_while_another_tray_holds_the_lock() {
-    let home = tempfile::tempdir().unwrap();
-    let lock = home.path().join("data").join(brain_index::files::TRAY_LOCK);
-    let _first = Lock::try_acquire(&lock).unwrap().unwrap();
-    let status = std::process::Command::new(env!("CARGO_BIN_EXE_brain-tray"))
-        .env("BRAIN_HOME", home.path())
-        .status()
-        .unwrap();
-    assert!(status.success());
-}
-
-/// The Windows login task carries no environment, so it names the folder in an argument.
-#[test]
-fn the_binary_takes_its_folder_from_brain_home() {
-    let (named, inherited) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let lock = named
-        .path()
-        .join("data")
-        .join(brain_index::files::TRAY_LOCK);
-    let _first = Lock::try_acquire(&lock).unwrap().unwrap();
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_brain-tray"))
-        .arg("--brain-home")
-        .arg(named.path())
-        .env("BRAIN_HOME", inherited.path())
-        .spawn()
-        .unwrap();
-    let end = Instant::now() + Duration::from_secs(20);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() > end {
-            child.kill().unwrap();
-            panic!("it did not see the lock in the folder it was given");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    assert!(status.success());
 }
 
 /// What a display would do: tick until the tray says to quit, clicking `click` first.
