@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
 use brain_note::Vault;
+use brain_platform::dialog;
 use brain_platform::fs::{
     Privacy, create_dir_private, create_new, is_folder, remove, rename_within, wait_at_gate,
 };
@@ -1271,15 +1272,30 @@ pub(crate) fn fail_closed(
 /// Leaves the notice that not all of what was fenced came back, to be said at each door whatever
 /// was said of an earlier loss. It stands until the person answers it.
 fn say_lost(conn: &Connection) -> rusqlite::Result<()> {
-    store::raise_anew(
-        conn,
-        store::FENCE_LOSS,
-        "brain lost its record and could not bring back all of what you had deleted or left \
-             out of past sessions, or who had said no to being recorded. Past sessions are \
-             paused, and `brain transcripts resume` may read again what you deleted or left out. \
-             brain lets nobody be recorded until you say that is all right in a window brain \
-             opens: tell your AI, and it calls confirm with fence_loss to open it.",
-    )
+    store::raise_anew(conn, store::FENCE_LOSS, lost_notice(dialog::supported()))
+}
+
+/// The `fence_loss` notice. Where brain can open its window the person's AI opens it for them;
+/// where it cannot, the terminal on that computer is the one way to say yes.
+fn lost_notice(window: bool) -> &'static str {
+    if window {
+        concat!(
+            "brain lost its record and could not bring back all of what you had deleted or left ",
+            "out of past sessions, or who had said no to being recorded. Past sessions are ",
+            "paused, and `brain transcripts resume` may read again what you deleted or left out. ",
+            "brain lets nobody be recorded until you say that is all right in a window brain ",
+            "opens: tell your AI, and it calls confirm with fence_loss to open it."
+        )
+    } else {
+        concat!(
+            "brain lost its record and could not bring back all of what you had deleted or left ",
+            "out of past sessions, or who had said no to being recorded. Past sessions are ",
+            "paused, and `brain transcripts resume` may read again what you deleted or left out. ",
+            "brain lets nobody be recorded until you say that is all right. This computer cannot ",
+            "open brain's window, so type `brain confirm fence_loss` in a terminal on this ",
+            "computer to say yes."
+        )
+    }
 }
 
 /// Adds the fences a lost `brain.db` left behind, every table that reads. Whether one of the

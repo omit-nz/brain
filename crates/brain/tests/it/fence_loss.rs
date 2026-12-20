@@ -242,3 +242,25 @@ fn with_no_window_the_yes_is_refused_and_recording_stays_paused() {
     assert!(!request(&h).exists(), "a request was left");
     assert_eq!(may_record(&h), DENY);
 }
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn with_no_window_the_refusal_and_the_notice_name_the_terminal() {
+    let h = lost();
+    let _daemon = daemon_lock(&h);
+    let out = piped(&h, &[]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim_end(),
+        "brain: brain cannot open a window on this computer, so it cannot take the person's yes \
+         from here, and nobody is recorded. They can say yes by typing `brain confirm fence_loss` \
+         in a terminal on this computer. Say so in plain words."
+    );
+    let status = h.run(&["status"]);
+    let notice = "brain lost its record and could not bring back all of what you had deleted or \
+         left out of past sessions, or who had said no to being recorded. Past sessions are \
+         paused, and `brain transcripts resume` may read again what you deleted or left out. \
+         brain lets nobody be recorded until you say that is all right. This computer cannot \
+         open brain's window, so type `brain confirm fence_loss` in a terminal on this computer \
+         to say yes.";
+    assert!(status.contains(notice), "{status}");
+}

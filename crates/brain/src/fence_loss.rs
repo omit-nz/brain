@@ -23,9 +23,10 @@ pub const ASKED: &str = "brain is asking the person in a window on their screen;
     recorded until they say yes there. Say so in plain words.";
 /// No notice waits.
 pub const NONE_WAITING: &str = "no fence_loss notice is waiting for a yes";
-/// This computer cannot open brain's window.
+/// This computer cannot open brain's window: the terminal is the one way left.
 pub const NO_WINDOW: &str = "brain cannot open a window on this computer, so it cannot take the \
-    person's yes from here, and nobody is recorded. Say so in plain words.";
+    person's yes from here, and nobody is recorded. They can say yes by typing `brain confirm \
+    fence_loss` in a terminal on this computer. Say so in plain words.";
 /// No daemon runs to open the window.
 pub const NO_DAEMON: &str = "brain's background updating is not running, so it cannot ask the \
     person on their screen, and nobody is recorded. Say so in plain words.";

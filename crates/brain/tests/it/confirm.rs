@@ -368,7 +368,12 @@ pub(crate) fn may_record(h: &Home) -> String {
     String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
 }
 
-pub(crate) const ASKED: &str = "calls confirm with fence_loss";
+/// What the notice says to do: through the AI where brain can open its window, else at a terminal.
+pub(crate) const ASKED: &str = if cfg!(target_os = "macos") {
+    "calls confirm with fence_loss"
+} else {
+    "type `brain confirm fence_loss` in a terminal on this computer"
+};
 
 #[test]
 fn status_says_a_fence_loss_until_it_is_answered() {
