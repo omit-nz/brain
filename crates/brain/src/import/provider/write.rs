@@ -137,6 +137,18 @@ mod tests {
     }
 
     #[test]
+    fn a_conversation_that_grew_the_same_day_updates_its_note() {
+        let dir = tempfile::tempdir().unwrap();
+        // Both 2026-01-02, UTC, an hour apart.
+        write(dir.path(), &render_updated("hello", 1_767_312_000)).unwrap();
+        let grown = render_updated("hello, and the later answer", 1_767_315_600);
+        let out = write(dir.path(), &grown).unwrap();
+        assert_eq!(out.updated.len(), 1, "{out:?}");
+        let text = std::fs::read_to_string(dir.path().join(&grown[0].rel)).unwrap();
+        assert!(text.contains("the later answer"), "{text}");
+    }
+
+    #[test]
     fn a_second_import_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let notes = render("hello");
