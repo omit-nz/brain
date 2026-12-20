@@ -899,7 +899,7 @@ impl Index {
     ) -> anyhow::Result<HashSet<String>> {
         let mut id = self
             .conn
-            .prepare_cached("SELECT id FROM notes WHERE path = ?1")?;
+            .prepare_cached("SELECT id FROM visible_notes WHERE path = ?1")?;
         let mut rows = Vec::new();
         for path in paths {
             rows.extend(id.query_row([path], |r| r.get::<_, i64>(0)).optional()?);
@@ -1103,10 +1103,11 @@ impl Index {
             );
         }
         let reached = links.walk(&from);
+        // Read through the caller's view: a note removed, or hidden from the caller, since the
+        // graph was read has no path left to give.
         let mut st = self
             .conn
-            .prepare_cached("SELECT path FROM notes WHERE id = ?1")?;
-        // A note removed since the graph was read has no path left to give.
+            .prepare_cached("SELECT path FROM visible_notes WHERE id = ?1")?;
         reached
             .into_iter()
             .filter_map(|at| st.query_row([ids[at]], |r| r.get(0)).optional().transpose())
@@ -1183,6 +1184,36 @@ mod tests {
                  INSERT INTO links VALUES (1, 'gone');",
             )
             .unwrap();
+        let reached = idx.walked("held", &["from.md".into()]).unwrap();
+        assert_eq!(reached, Vec::<String>::new());
+    }
+
+    /// The walk reads each path through the caller's view, so a note hidden from the caller since
+    /// the graph was read is not reached, and takes no place in the pool.
+    #[test]
+    fn a_note_hidden_after_the_graph_was_read_is_left_out_of_the_walk() {
+        let data = tempfile::tempdir().unwrap();
+        let idx = empty(&data).with_floors(true).unwrap();
+        idx.conn
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 INSERT INTO notes (id, note, path, hash, size, mtime_ns, title, tags, kind,
+                     place, disclosure, text_hash)
+                 VALUES (2, 'n2', 'kept.md', x'00', 0, 0, 'kept', '', 'knowledge', 'kept',
+                     'private', x'00');
+                 INSERT INTO store.stamps (key, kind, tier) VALUES ('kept.md', 'path', 'owner');
+                 CREATE TEMP TABLE held(id INTEGER, path TEXT, stem TEXT);
+                 INSERT INTO held VALUES (1, 'from.md', 'from'), (2, 'kept.md', 'kept');
+                 CREATE TEMP TABLE links(source_id INTEGER, target TEXT);
+                 INSERT INTO links VALUES (1, 'kept');",
+            )
+            .unwrap();
+        idx.as_person();
+        assert_eq!(
+            idx.walked("held", &["from.md".into()]).unwrap(),
+            ["kept.md"]
+        );
+        idx.as_caller(None).unwrap();
         let reached = idx.walked("held", &["from.md".into()]).unwrap();
         assert_eq!(reached, Vec::<String>::new());
     }
