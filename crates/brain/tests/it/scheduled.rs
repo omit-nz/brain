@@ -7,8 +7,8 @@ use std::process::Output;
 
 use serde_json::Value;
 
-use super::Home;
 use super::daemon::{Daemon, trash, until};
+use super::{Home, texts_in};
 
 /// The time every command but the daemon's runs at.
 const T: &str = "2026-11-26T08:00:00Z";
@@ -276,16 +276,20 @@ fn hold_with(h: &Home, text: &str, at: &str, args: &[&str], env: &[(&str, &str)]
 
 /// The posts in `room` of the vault at `root`, as text, oldest first.
 fn posts_at(root: &Path, room: &str) -> Vec<String> {
-    let dir = root.join("rooms").join(room);
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut names: Vec<_> = entries.map(|e| e.unwrap().path()).collect();
-    names.sort();
-    names
-        .iter()
-        .map(|p| fs::read_to_string(p).unwrap())
-        .collect()
+    texts_in(&root.join("rooms").join(room))
+}
+
+/// A post the daemon moves between the listing and the read is gone by then, not a fault. A link
+/// to nothing lists but cannot be read, as that post does.
+#[cfg(unix)]
+#[test]
+fn a_post_gone_before_it_is_read_is_left_out() {
+    let root = tempfile::tempdir().unwrap();
+    let room = root.path().join("rooms").join("squads");
+    fs::create_dir_all(&room).unwrap();
+    fs::write(room.join("a.md"), "ana was here\n").unwrap();
+    std::os::unix::fs::symlink(root.path().join("moved"), room.join("b.md")).unwrap();
+    assert_eq!(posts_at(root.path(), "squads"), vec!["ana was here\n"]);
 }
 
 fn posts(h: &Home, room: &str) -> Vec<String> {
