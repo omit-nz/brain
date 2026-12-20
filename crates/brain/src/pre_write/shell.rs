@@ -1,394 +1,219 @@
-//! What the commands of a command line write into, each judged in the folder it runs in.
-
-mod lex;
-mod script;
-mod words;
-
-use std::collections::HashMap;
-
-use lex::{Command, Item};
+//! The obvious writes of a shell command line, read from its words: a net, not a wall. Each
+//! simple command (split on `;`, `&&`, `||`, `|`, `&`, parentheses and new lines) writes to its
+//! redirect targets, the operands of `tee`, `rm`, `touch` and `mkdir`, the destination of `cp`
+//! and `mv`, and the files of `sed -i`. Nothing else is read: no variable but `$HOME`, no command
+//! substitution, no `cd`, no script. A word it cannot read, or a line with a quote left open,
+//! names nothing.
 
 use super::{Guard, Kind, absolute, normalise, slashed};
-use words::{args, assignment, base, substitute, unwrapped};
 
-const REMOVES: &[&str] = &[
-    "rm", "mv", "touch", "mkdir", "rmdir", "truncate", "ln", "unlink", "shred",
-];
-const COPIES: &[&str] = &["cp", "install", "rsync"];
-const INTERPRETERS: &[&str] = &[
-    "python",
-    "node",
-    "deno",
-    "bun",
-    "perl",
-    "ruby",
-    "php",
-    "osascript",
-];
-const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "fish"];
-/// The words that open or join commands and are none themselves.
-const KEYWORDS: &[&str] = &[
-    "{", "then", "do", "else", "elif", "if", "while", "until", "!",
-];
-/// Shells, `eval` and `find` inside one another past this are not read.
-const DEPTH: usize = 8;
+#[derive(Debug, PartialEq)]
+enum Token {
+    Word(String),
+    /// `>`, `>>`, `&>` or `>|`: the next word is written.
+    To,
+    /// `<`, `<<` or `<<<`: the next word is read.
+    From,
+}
 
-/// The kind of folder a command line writes into by hand, none when it does not.
+/// Words that start a simple command and are none themselves.
+const LEADS: &[&str] = &[
+    "sudo", "command", "nohup", "exec", "time", "!", "{", "then", "do", "else", "if", "while",
+    "until",
+];
+
+/// The kind of kept folder a command line writes into, by the rules above.
 pub fn judge(
     guard: &Guard,
     line: &str,
     cwd: &str,
     resolve: &dyn Fn(&str) -> String,
 ) -> Option<Kind> {
-    let mut state = State {
-        dir: Some(normalise(&slashed(cwd))).filter(|d| !d.is_empty()),
-        ..State::default()
-    };
-    let shell = Shell {
-        guard,
-        resolve,
-        depth: 0,
-    };
-    shell.run(line, &mut state)
-}
-
-/// Where a shell is, and what it was told.
-#[derive(Clone, Default)]
-struct State {
-    /// The current folder; none once it is not known.
-    dir: Option<String>,
-    pushed: Vec<Option<String>>,
-    vars: HashMap<String, String>,
-}
-
-#[derive(Clone, Copy)]
-struct Shell<'a> {
-    guard: &'a Guard,
-    /// A path as the file system names it.
-    resolve: &'a dyn Fn(&str) -> String,
-    depth: usize,
-}
-
-impl Shell<'_> {
-    fn run(self, line: &str, state: &mut State) -> Option<Kind> {
-        let mut outer = Vec::new();
-        for item in lex::items(line) {
-            match item {
-                Item::Open => outer.push(state.clone()),
-                Item::Close => *state = outer.pop().unwrap_or_default(),
-                Item::Command(command) => {
-                    if let Some(kind) = self.command(&command, state) {
-                        return Some(kind);
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    /// The same shell, one inside the other.
-    fn inner(self, line: &str, state: &mut State) -> Option<Kind> {
-        self.deeper()?.run(line, state)
-    }
-
-    fn command(self, command: &Command, state: &mut State) -> Option<Kind> {
-        if let Some(kind) = command.redirects.iter().find_map(|t| self.kept(t, state)) {
-            return Some(kind);
-        }
-        let mut words: Vec<&str> = command.words.iter().map(String::as_str).collect();
-        let keywords = words.iter().take_while(|w| KEYWORDS.contains(w)).count();
-        words.drain(..keywords);
-        if let ["for", name, "in", items @ ..] = words.as_slice() {
-            match items.iter().find(|i| self.listed(i, state).is_some()) {
-                Some(item) => {
-                    let item = substitute(item, &state.vars);
-                    state.vars.insert(name.to_string(), item);
-                }
-                None => {
-                    state.vars.remove(*name);
-                }
-            }
+    let home = guard.home.first().map_or("", String::as_str);
+    let cwd = normalise(&slashed(cwd));
+    let at = |word: &str| {
+        let word = slashed(&expand(word, home));
+        if word.is_empty() || word.contains(['$', '`']) {
             return None;
         }
-        let assignments = words.iter().take_while(|w| assignment(w).is_some()).count();
-        let mut local = state.clone();
-        for (name, value) in words.drain(..assignments).filter_map(assignment) {
-            let value = substitute(value, &local.vars);
-            local.vars.insert(name.to_string(), value);
-        }
-        if words.is_empty() {
-            state.vars = local.vars;
-            return None;
-        }
-        self.words(&words, &command.bodies, state, &local)
-    }
-
-    /// One command by its name. `state` is what it may change, `local` what it was given.
-    fn words(
-        self,
-        words: &[&str],
-        bodies: &[String],
-        state: &mut State,
-        local: &State,
-    ) -> Option<Kind> {
-        let words = unwrapped(words)?;
-        let (first, rest) = words.split_first()?;
-        let cmd = base(first);
-        match cmd {
-            "brain" => None,
-            "cd" => {
-                state.dir = self.folder(rest, state);
-                None
-            }
-            "pushd" => {
-                state.pushed.push(state.dir.clone());
-                state.dir = self.folder(rest, state);
-                None
-            }
-            "popd" => {
-                state.dir = state.pushed.pop().flatten();
-                None
-            }
-            "export" | "declare" | "typeset" | "local" | "readonly" => {
-                for (name, value) in rest.iter().copied().filter_map(assignment) {
-                    let value = substitute(value, &state.vars);
-                    state.vars.insert(name.to_string(), value);
-                }
-                None
-            }
-            "eval" => self.inner(&substitute(&rest.join(" "), &local.vars), state),
-            "find" => self.deeper()?.find(rest, local),
-            "dd" => rest
-                .iter()
-                .filter_map(|a| a.strip_prefix("of="))
-                .find_map(|a| self.kept(a, local)),
-            "tee" => self.any(&args(cmd, rest).operands, local),
-            c if REMOVES.contains(&c) => {
-                let args = args(c, rest);
-                // The last operand of `mv` and `ln` is where they write, not what they change.
-                let to =
-                    matches!(c, "mv" | "ln") && args.target.is_none() && args.operands.len() > 1;
-                let (changed, to) = match (to, args.operands.split_last()) {
-                    (true, Some((to, changed))) => (changed, Some(*to)),
-                    _ => (args.operands.as_slice(), args.target),
-                };
-                self.all_listed(changed, local)
-                    .or_else(|| self.kept(to?, local))
-            }
-            c if COPIES.contains(&c) => {
-                let args = args(c, rest);
-                let to = args.target.or(args.operands.last().copied())?;
-                if c == "rsync" && remote(to) {
-                    return None;
-                }
-                self.kept(to, local)
-            }
-            c if SHELLS.contains(&c) => self.shell(rest, bodies, local),
-            c => {
-                let c = c.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-                let args = args(c, rest);
-                let skipped = usize::from(!args.scripted);
-                let edited = args
-                    .in_place
-                    .then(|| self.all_listed(args.operands.get(skipped..)?, local))
-                    .flatten();
-                edited.or_else(|| {
-                    INTERPRETERS
-                        .contains(&c)
-                        .then(|| self.script(rest, bodies, local))
-                        .flatten()
-                })
-            }
-        }
-    }
-
-    /// The kind of folder one argument written to is in. A word a command's output starts is
-    /// not known: the command may only read the folder it names (`> "$(basename ~/notes/a).txt"`).
-    fn kept(self, arg: &str, state: &State) -> Option<Kind> {
-        self.judged(arg, state, false)
-    }
-
-    /// The same for an argument that lists what is changed (`rm $(find ~/notes ..)`): any folder a
-    /// command's output names counts.
-    fn listed(self, arg: &str, state: &State) -> Option<Kind> {
-        self.judged(arg, state, true)
-    }
-
-    fn judged(self, arg: &str, state: &State, listed: bool) -> Option<Kind> {
-        let text = self.guard.expand(&substitute(arg, &state.vars));
-        if text.is_empty() {
-            return None;
-        }
-        if text.starts_with(['$', '`']) {
-            let output = text.starts_with("$(") || text.starts_with('`');
-            // An unknown name is no path yet: any folder it names counts.
-            return (listed || !output)
-                .then(|| self.guard.names(&text))
-                .flatten();
-        }
-        let path = match &state.dir {
-            Some(dir) if !absolute(&text) => format!("{dir}/{text}"),
-            _ => text,
+        let path = match absolute(&word) {
+            true => word,
+            false if cwd.is_empty() => return None,
+            false => format!("{cwd}/{word}"),
         };
-        self.guard.at(&normalise(&path), self.resolve)
-    }
-
-    fn any(self, args: &[&str], state: &State) -> Option<Kind> {
-        args.iter().find_map(|a| self.kept(a, state))
-    }
-
-    fn all_listed(self, args: &[&str], state: &State) -> Option<Kind> {
-        args.iter().find_map(|a| self.listed(a, state))
-    }
-
-    /// The same shell a level deeper, none past `DEPTH`.
-    fn deeper(self) -> Option<Self> {
-        let depth = self.depth + 1;
-        (depth < DEPTH).then_some(Shell { depth, ..self })
-    }
-
-    /// Where `cd` or `pushd` with these arguments goes.
-    fn folder(self, rest: &[&str], state: &State) -> Option<String> {
-        let to = rest
-            .iter()
-            .find(|a| !a.starts_with('-') || a.len() == 1)
-            .copied()
-            .unwrap_or("~");
-        let to = self.guard.expand(&substitute(to, &state.vars));
-        if to == "-" || to.starts_with(['$', '`']) {
-            return None;
+        guard.at(&normalise(&path), resolve)
+    };
+    commands(line)?.iter().find_map(|tokens| {
+        let (mut words, mut targets) = (Vec::new(), Vec::new());
+        let mut tokens = tokens.iter().peekable();
+        while let Some(token) = tokens.next() {
+            if let Token::Word(w) = token {
+                words.push(w.as_str());
+            } else if let Some(Token::Word(w)) = tokens.next_if(|t| matches!(t, Token::Word(_)))
+                && *token == Token::To
+            {
+                targets.push(w.as_str());
+            }
         }
-        if absolute(&to) {
-            return Some(normalise(&to));
-        }
-        let dir = state.dir.as_ref()?;
-        Some(normalise(&format!("{dir}/{to}")))
-    }
+        // `>&2` and `2>&1` copy a stream: the word is its number.
+        targets.retain(|t| !(*t == "-" || t.chars().all(|c| c.is_ascii_digit())));
+        targets.into_iter().chain(written(&words)).find_map(at)
+    })
+}
 
-    /// `find` writes by `-delete`, and by the command it runs on what it finds.
-    fn find(self, rest: &[&str], state: &State) -> Option<Kind> {
-        let flags = rest
-            .iter()
-            .take_while(|a| matches!(**a, "-H" | "-L" | "-P"))
-            .count();
-        let rest = &rest[flags..];
-        let starts = rest
-            .iter()
-            .take_while(|a| !(a.starts_with('-') || matches!(**a, "(" | "!")))
-            .count();
-        let (mut paths, mut rest) = rest.split_at(starts);
-        if paths.is_empty() {
-            paths = &["."];
-        }
-        while let Some((word, after)) = rest.split_first() {
-            rest = after;
-            match *word {
-                "-delete" => {
-                    if let Some(kind) = self.all_listed(paths, state) {
-                        return Some(kind);
-                    }
+/// The operands a simple command writes, by its name.
+fn written<'a>(words: &[&'a str]) -> Vec<&'a str> {
+    let assignment = |w: &&str| {
+        w.split_once('=').is_some_and(|(name, _)| {
+            name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        })
+    };
+    let lead = words
+        .iter()
+        .take_while(|w| LEADS.contains(w) || assignment(w));
+    let Some((first, rest)) = words[lead.count()..].split_first() else {
+        return Vec::new();
+    };
+    let name = first.rsplit(['/', '\\']).next().unwrap_or(first);
+    let (mut operands, mut target, mut in_place, mut scripted) = (Vec::new(), None, false, false);
+    let mut rest = rest.iter().copied();
+    while let Some(word) = rest.next() {
+        if word == "--" {
+            operands.extend(rest.by_ref());
+        } else if word.len() > 1 && word.starts_with('-') {
+            match (name, word) {
+                ("cp" | "mv", "-t") => target = rest.next(),
+                ("cp" | "mv", w) => {
+                    target = w.strip_prefix("--target-directory=").or(target);
                 }
-                "-exec" | "-execdir" | "-ok" | "-okdir" => {
-                    let end = rest.iter().position(|a| matches!(*a, ";" | "+"));
-                    let (run, after) = rest.split_at(end.unwrap_or(rest.len()));
-                    rest = after;
-                    for path in paths {
-                        let mut state = state.clone();
-                        let mut found = *path;
-                        if word.ends_with("dir") {
-                            state.dir = self.folder(&[path], &state);
-                            found = ".";
-                        }
-                        let words: Vec<String> =
-                            run.iter().map(|w| w.replace("{}", found)).collect();
-                        let words: Vec<&str> = words.iter().map(String::as_str).collect();
-                        let local = state.clone();
-                        if let Some(kind) = self.words(&words, &[], &mut state, &local) {
-                            return Some(kind);
-                        }
-                    }
+                ("sed", "-e" | "-f" | "--expression" | "--file") => {
+                    scripted = true;
+                    rest.next();
+                }
+                ("sed", w) => {
+                    scripted |= w.starts_with("--expression=") || w.starts_with("--file=");
+                    in_place |=
+                        w.starts_with("--in-place") || (!w.starts_with("--") && w.contains('i'));
                 }
                 _ => {}
             }
+        } else {
+            operands.push(word);
         }
-        None
     }
-
-    /// A shell run by the command: its `-c` words, or the here-document it reads.
-    fn shell(self, rest: &[&str], bodies: &[String], state: &State) -> Option<Kind> {
-        let (mut at, mut command, mut stdin) = (0, false, false);
-        while let Some(flag) = rest
-            .get(at)
-            .filter(|a| a.len() > 1 && a.starts_with(['-', '+']))
-        {
-            at += 1;
-            if *flag == "--" {
-                break;
-            }
-            if flag.starts_with("--") {
-                at += usize::from(matches!(*flag, "--rcfile" | "--init-file"));
-                continue;
-            }
-            command |= flag.starts_with('-') && flag.contains('c');
-            stdin |= flag.contains('s');
-            at += usize::from(flag.ends_with(['o', 'O']));
-        }
-        let mut child = state.clone();
-        if command {
-            let line = substitute(rest.get(at)?, &state.vars);
-            let given: Vec<String> = rest
-                .iter()
-                .skip(at + 1)
-                .map(|a| substitute(a, &state.vars))
-                .collect();
-            for (n, value) in given.iter().enumerate() {
-                child.vars.insert(n.to_string(), value.clone());
-            }
-            let all = given.get(1..).unwrap_or_default().join(" ");
-            child.vars.insert("@".into(), all);
-            return self.inner(&line, &mut child);
-        }
-        if at < rest.len() && !stdin {
-            return None;
-        }
-        bodies
-            .iter()
-            .find_map(|body| self.inner(body, &mut child.clone()))
-    }
-
-    /// An interpreter's script writes into a folder when it says it writes and it, its
-    /// here-document or a variable it reads names the folder.
-    fn script(self, rest: &[&str], bodies: &[String], state: &State) -> Option<Kind> {
-        let said = [rest.join(" "), bodies.join("\n")].join("\n");
-        if !script::writes(&said) {
-            return None;
-        }
-        let mut read = substitute(&said, &state.vars);
-        if ["environ", "getenv", "process.env"]
-            .iter()
-            .any(|e| said.contains(e))
-        {
-            for (name, value) in &state.vars {
-                if said.contains(name.as_str()) {
-                    read = format!("{read}\n{value}");
-                }
-            }
-        }
-        self.guard.names(&read).or_else(|| {
-            script::opened_to_write(&said)
-                .into_iter()
-                .flatten()
-                .find_map(|path| self.kept(path, state))
-        })
+    match name {
+        "rm" | "touch" | "mkdir" | "tee" => operands,
+        "cp" | "mv" => target.or(operands.last().copied()).into_iter().collect(),
+        "sed" if in_place => operands.split_off(usize::from(!scripted).min(operands.len())),
+        _ => Vec::new(),
     }
 }
 
-/// Whether an `rsync` destination is on another machine: `host:path` or `host::module`, with the
-/// `:` before any `/` and the host longer than a drive letter.
-fn remote(to: &str) -> bool {
-    let to = slashed(to);
-    match (to.find(':'), to.find('/')) {
-        (Some(colon), slash) => colon > 1 && slash.is_none_or(|s| colon < s),
-        (None, _) => false,
+/// `~` at the start of a word, and `$HOME`, put in.
+fn expand(word: &str, home: &str) -> String {
+    let word = match word.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{home}{rest}"),
+        _ => word.to_string(),
+    };
+    word.replace("${HOME}", home).replace("$HOME", home)
+}
+
+/// The simple commands of a line, by their tokens; none when a quote is left open. A command
+/// substitution stays inside its word, which then names nothing. A here-document's body, and
+/// everything after the line that starts one, is not read.
+fn commands(line: &str) -> Option<Vec<Vec<Token>>> {
+    let mut out: Vec<Vec<Token>> = vec![Vec::new()];
+    let mut word: Option<String> = None;
+    let mut chars = line.chars().peekable();
+    let mut here = false;
+    let flush = |out: &mut Vec<Vec<Token>>, word: &mut Option<String>| {
+        if let (Some(w), Some(last)) = (word.take(), out.last_mut()) {
+            last.push(Token::Word(w));
+        }
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' | '`' => {
+                let w = word.get_or_insert_default();
+                // A backtick's mark stays, so the word names nothing.
+                if c == '`' {
+                    w.push(c);
+                }
+                loop {
+                    match chars.next()? {
+                        q if q == c => break,
+                        q => w.push(q),
+                    }
+                }
+            }
+            '"' => {
+                let w = word.get_or_insert_default();
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '\\' => match chars.next()? {
+                            '\n' => {}
+                            e @ ('"' | '\\' | '$' | '`') => w.push(e),
+                            e => w.extend(['\\', e]),
+                        },
+                        q => w.push(q),
+                    }
+                }
+            }
+            '\\' => match chars.next() {
+                Some('\n') | None => {}
+                Some(e) => word.get_or_insert_default().push(e),
+            },
+            '$' if chars.peek() == Some(&'(') => {
+                let w = word.get_or_insert_default();
+                w.push(c);
+                let mut depth = 0usize;
+                for s in chars.by_ref() {
+                    w.push(s);
+                    match s {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+            '#' if word.is_none() => while chars.next_if(|c| *c != '\n').is_some() {},
+            '>' | '<' => {
+                // `2>`: the digits before it name a stream, not a word.
+                if word
+                    .as_ref()
+                    .is_some_and(|w| w.chars().all(|c| c.is_ascii_digit()))
+                {
+                    word = None;
+                }
+                flush(&mut out, &mut word);
+                let doubled = chars.next_if_eq(&c).is_some();
+                here |= c == '<' && doubled && chars.next_if_eq(&'<').is_none();
+                let token = match c {
+                    '>' => {
+                        chars.next_if(|c| matches!(c, '&' | '|'));
+                        Token::To
+                    }
+                    _ => Token::From,
+                };
+                out.last_mut()?.push(token);
+            }
+            '&' if chars.peek() == Some(&'>') => flush(&mut out, &mut word),
+            ';' | '|' | '&' | '(' | ')' | '\n' => {
+                flush(&mut out, &mut word);
+                if c == '\n' && here {
+                    return Some(out);
+                }
+                out.push(Vec::new());
+            }
+            c if c.is_whitespace() => flush(&mut out, &mut word),
+            c => word.get_or_insert_default().push(c),
+        }
     }
+    flush(&mut out, &mut word);
+    Some(out)
 }

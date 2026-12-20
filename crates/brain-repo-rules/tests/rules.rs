@@ -787,7 +787,7 @@ fn thick_door(files: &[(PathBuf, String)]) -> Vec<String> {
             ("UserPromptSubmit", "prompt", None),
             ("Stop", "stop", None),
             ("SessionEnd", "session-end", None),
-            ("PreToolUse", "pre-write", Some("Write|Edit|Bash")),
+            ("PreToolUse", "pre-write", Some("Write|Edit|MultiEdit|Bash")),
             ("PostToolUse", "post-write", Some("Write|Edit")),
         ];
         let events = hooks["hooks"].as_object().expect("hooks");

@@ -1,13 +1,13 @@
 //! `brain hook pre-write`: a write by hand into the vault or a memory folder, refused before it
-//! happens, with the brain command that does it. A memory folder is any `projects/<project>/memory`
-//! (every Claude Code config folder keeps its auto-memory there); the vault and any more folders
-//! come from the config. There is no way to switch it off: the config only names more folders and
-//! the paths inside them that stay open.
+//! happens. A memory folder is `<root>/<project>/memory`, where the root is `projects` in a Claude
+//! Code config folder directly in home (`~/.claude`, `~/.claude-<name>`) or the projects folder
+//! brain follows. The vault and any more folders come from the config. There is no way to switch
+//! it off: the config only names more folders and the paths inside them that stay open.
 //!
-//! An `Edit`, and a `Write` over a file that exists, pass and are counted: a correction is never
-//! blocked until brain has a command for it. Everything else that writes there is refused: a new
-//! file, and from a shell a redirect, `tee`, `sed -i`, `rm`, `mv`, `cp` and the like. The shell
-//! command is read in `shell`.
+//! A new file is refused, and so is an edit of a memory index (`MEMORY.md`, or a name that starts
+//! with `_`). Any other `Edit`, and a `Write` over a file that exists, pass and are counted: a
+//! correction is never blocked until brain has a command for it. A shell command is read in
+//! `shell`, as a net for the obvious writes, not a wall.
 
 mod shell;
 
@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::setup;
 
-/// Where a protected path is, so the refusal names the command that fits it.
+/// Where a protected path is, so the refusal fits it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
     Memory,
@@ -35,25 +35,30 @@ pub enum Decision {
     Deny(Kind),
 }
 
-/// What is protected.
+/// What is protected, each folder as text with `/` between its parts, under every name it has:
+/// as written and as the file system names it.
 pub struct Guard {
-    pub home: String,
-    pub vault: Vec<String>,
-    pub more: Vec<String>,
-    pub except: Vec<String>,
+    home: Vec<String>,
+    vault: Vec<String>,
+    /// The projects folder brain follows.
+    projects: Vec<String>,
+    more: Vec<String>,
+    except: Vec<String>,
 }
 
 impl Guard {
-    /// The paths as text with `/` between folders, as a shell command writes them. A folder that
-    /// is reached through a link stands under both its names, and one named from `~`, or with no
-    /// root at all, under home. An empty entry names nothing.
+    /// A folder with no root, or named from `~`, is under home. An empty entry names nothing.
     pub fn new(
         home: &Path,
         vault: Option<&Path>,
+        projects: Option<&Path>,
         more: &[impl AsRef<Path>],
         except: &[impl AsRef<Path>],
     ) -> Guard {
         let names = |p: &Path| {
+            if p.as_os_str().is_empty() {
+                return Vec::new();
+            }
             let p = p.strip_prefix("~").unwrap_or(p);
             let p = if absolute(&slashed(&p.to_string_lossy())) {
                 p.into()
@@ -66,135 +71,69 @@ impl Guard {
             names.dedup();
             names
         };
-        let all = |ps: &[&Path]| {
-            ps.iter()
-                .filter(|p| !p.as_os_str().is_empty())
-                .flat_map(|p| names(p))
-                .collect::<Vec<_>>()
-        };
+        let all = |ps: &[_]| ps.iter().flat_map(|p: &&Path| names(p)).collect();
         let more: Vec<&Path> = more.iter().map(AsRef::as_ref).collect();
         let except: Vec<&Path> = except.iter().map(AsRef::as_ref).collect();
         Guard {
-            home: names(home).remove(0),
-            vault: vault
-                .filter(|p| !p.as_os_str().is_empty())
-                .map(names)
-                .unwrap_or_default(),
+            home: names(home),
+            vault: vault.map(names).unwrap_or_default(),
+            projects: projects.map(names).unwrap_or_default(),
             more: all(&more),
             except: all(&except),
         }
     }
 
-    fn expand(&self, text: &str) -> String {
-        let mut text = slashed(text);
-        for var in ["$HOME", "${HOME}"] {
-            text = text.replace(var, &self.home);
-        }
-        if text == "~" || text.starts_with("~/") {
-            text.replace_range(..1, &self.home);
-        }
-        text.replace(" ~/", &format!(" {}/", self.home))
-            .replace("=~/", &format!("={}/", self.home))
-            .replace("\"~/", &format!("\"{}/", self.home))
-            .replace("'~/", &format!("'{}/", self.home))
-    }
-
-    fn roots(&self) -> impl Iterator<Item = &String> {
-        self.vault
-            .iter()
-            .chain(&self.more)
-            .filter(|r| !r.is_empty())
-    }
-
-    /// The kind of folder `text` names anywhere in it, the first it finds.
-    fn names(&self, text: &str) -> Option<Kind> {
-        let text = self.expand(text);
-        let ends = |c: char| c.is_whitespace() || "\"';&|()<>,=`".contains(c);
-        // Where the path that holds `at` ends, looking from `from`.
-        let end = |from: usize| text[from..].find(ends).map_or(text.len(), |i| from + i);
-        let starts = |at: usize| {
-            let before = text[..at].char_indices().rfind(|(_, c)| ends(*c));
-            before.map_or(0, |(i, c)| i + c.len_utf8())
-        };
-        // The quote a path that starts at `from` stands in: inside it a space is part of a name,
-        // and only the closing quote ends the path.
-        let quote = |from: usize| {
-            text[..from]
-                .chars()
-                .next_back()
-                .filter(|c| "'\"".contains(*c))
-        };
-        let close = |from: usize, at: usize| match quote(from) {
-            Some(q) => text[at..].find(q).map_or(text.len(), |i| at + i),
-            None => end(at),
-        };
-        let whole = |at: usize| {
-            let before = text[..at].chars().next_back();
-            before.is_none_or(|c| !(c.is_alphanumeric() || "-_.".contains(c)))
-        };
-        let in_roots = self.roots().flat_map(|root| {
-            text.match_indices(root.as_str())
-                .filter(|(at, _)| whole(*at))
-                .filter(|(at, _)| {
-                    let after = text[at + root.len()..].chars().next();
-                    match quote(*at) {
-                        Some(q) => after.is_none_or(|c| c == '/' || c == q),
-                        None => after.is_none_or(|c| c == '/' || ends(c)),
-                    }
-                })
-                .map(|(at, _)| (at, &text[at..close(at, at + root.len())]))
-        });
-        let in_projects = text.match_indices("projects/").map(|(at, _)| {
-            let from = starts(at);
-            (at, &text[from..close(from, at)])
-        });
-        in_roots
-            .chain(in_projects)
-            .filter_map(|(at, path)| Some((at, self.kind_of(path)?)))
-            .min_by_key(|(at, _)| *at)
-            .map(|(_, kind)| kind)
-    }
-
-    /// The kind of folder a written path is in, by its words and, from a root, as the file system
-    /// names it: the config may hold the folder a link leads to, or the link. A path that is open
-    /// by either name is open.
+    /// The kind of folder a written path is in, by its words and as the file system names it.
+    /// A path that is open by either name is open.
     fn at(&self, path: &str, resolve: &dyn Fn(&str) -> String) -> Option<Kind> {
-        let real = absolute(path).then(|| slashed(&resolve(path)));
+        let real = absolute(path).then(|| normalise(&slashed(&resolve(path))));
         let names = || std::iter::once(path).chain(real.as_deref());
-        if names().any(|p| self.open(p)) {
+        if names().any(|p| self.except.iter().any(|f| below(p, f).is_some())) {
             return None;
         }
         names().find_map(|p| self.kind_of(p))
     }
 
-    /// Whether a path is under a folder that is open.
-    fn open(&self, path: &str) -> bool {
-        let path = normalise(&self.expand(path));
-        self.except.iter().any(|folder| under(&path, folder))
-    }
-
-    /// The kind of folder one path is in.
     fn kind_of(&self, path: &str) -> Option<Kind> {
-        let path = normalise(&self.expand(path));
-        let under = |folder: &String| under(&path, folder);
-        if self.except.iter().any(under) {
-            return None;
-        }
-        if self.roots().any(under) {
+        if self
+            .vault
+            .iter()
+            .chain(&self.more)
+            .any(|f| below(path, f).is_some())
+        {
             return Some(Kind::Vault);
         }
-        let parts: Vec<&str> = path.split('/').collect();
-        parts
-            .windows(3)
-            .any(|w| w[0] == "projects" && w[2] == "memory")
+        // What is below a projects root: `<project>/memory`, and anything inside it.
+        let claude = self.home.iter().filter_map(|h| {
+            let (config, rest) = below(path, h)?.split_once('/')?;
+            let config = config == ".claude" || config.starts_with(".claude-");
+            config.then_some(rest)?.strip_prefix("projects/")
+        });
+        let followed = self.projects.iter().filter_map(|p| below(path, p));
+        claude
+            .chain(followed)
+            .any(|rest| {
+                let mut parts = rest.split('/');
+                parts.next().is_some_and(|p| !p.is_empty()) && parts.next() == Some("memory")
+            })
             .then_some(Kind::Memory)
     }
 }
 
-/// Whether a normalised path is a folder or inside it.
-fn under(path: &str, folder: &str) -> bool {
-    let rest = path.strip_prefix(folder);
-    !folder.is_empty() && rest.is_some_and(|r| r.is_empty() || r.starts_with('/'))
+/// What is below `folder` in `path`, when `path` is in it: empty for the folder itself.
+fn below<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
+    let rest = path.strip_prefix(folder).filter(|_| !folder.is_empty())?;
+    match rest {
+        "" => Some(""),
+        rest => rest.strip_prefix('/'),
+    }
+}
+
+/// Whether a path in a memory folder is one of its indexes: `MEMORY.md`, or a file brain moved
+/// lines into (`_index_*`, `_brain_*`).
+fn index(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name == "MEMORY.md" || name.starts_with('_')
 }
 
 fn slashed(text: &str) -> String {
@@ -235,8 +174,9 @@ struct Payload {
     cwd: String,
 }
 
-/// The decision on one call. `exists` says whether a path is a file, for a `Write`. A payload of
-/// another shape, or a tool it does not know, passes: it cannot refuse what it cannot read.
+/// The decision on one call. `exists` says whether a path, as the payload gives it, is a file. A
+/// payload of another shape, or a tool it does not know, passes: it cannot refuse what it cannot
+/// read.
 pub fn decide(
     guard: &Guard,
     payload: &str,
@@ -246,22 +186,23 @@ pub fn decide(
     let Ok(p) = serde_json::from_str::<Payload>(payload) else {
         return Decision::Pass;
     };
-    let path = p
-        .tool_input
-        .get("file_path")
-        .and_then(Value::as_str)
-        .map(|p| normalise(&slashed(p)));
-    let path = path.as_deref();
-    match (p.tool_name.as_str(), path) {
-        ("Write", Some(path)) => match guard.at(path, &resolve) {
-            None => Decision::Pass,
-            Some(kind) if exists(path) => Decision::Counted(kind),
-            Some(kind) => Decision::Deny(kind),
+    let given = p.tool_input.get("file_path").and_then(Value::as_str);
+    let judged = given.map(|g| {
+        let path = normalise(&slashed(g));
+        let kind = guard.at(&path, &resolve);
+        (kind, kind == Some(Kind::Memory) && index(&path))
+    });
+    match (p.tool_name.as_str(), given, judged) {
+        (_, _, Some((None, _))) => Decision::Pass,
+        ("Write", Some(given), Some((Some(kind), index))) if exists(given) && !index => {
+            Decision::Counted(kind)
+        }
+        ("Write", _, Some((Some(kind), _))) => Decision::Deny(kind),
+        ("Edit" | "MultiEdit", _, Some((Some(kind), index))) => match index {
+            true => Decision::Deny(kind),
+            false => Decision::Counted(kind),
         },
-        ("Edit", Some(path)) => guard
-            .at(path, &resolve)
-            .map_or(Decision::Pass, Decision::Counted),
-        ("Bash", _) => match p.tool_input.get("command").and_then(Value::as_str) {
+        ("Bash", _, _) => match p.tool_input.get("command").and_then(Value::as_str) {
             Some(command) => shell::judge(guard, command, &p.cwd, &resolve)
                 .map_or(Decision::Pass, Decision::Deny),
             None => Decision::Pass,
@@ -298,10 +239,10 @@ pub fn count(data: &Path, kind: Kind) {
 pub fn deny_json(kind: Kind) -> String {
     let reason = match kind {
         Kind::Memory => {
-            "brain keeps this memory folder: write a memory with `brain memory add` (--type, --name, --title, --description, --folder, the words on standard input), which also puts its line in the right index. Do not write the file or an index by hand. brain has no command yet to remove or move these: leave them and tell the person."
+            "brain keeps this memory folder: do not write, edit, move or remove its files or its index by hand. Tell the person what you wanted to save."
         }
         Kind::Vault => {
-            "brain keeps this vault: add a note with `brain add` or the capture tool, and change one with the correct tool. Do not write into it by hand. brain has no command yet to remove or move these: leave them and tell the person."
+            "brain keeps this vault: add a note with `brain add` or the capture tool, and change one with the correct tool. Do not write into it by hand. brain has no command yet to remove or move a note: leave it and tell the person."
         }
     };
     json!({"hookSpecificOutput": {

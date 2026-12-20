@@ -1,5 +1,5 @@
 //! `brain hook pre-write` as the plugin's own hook entry runs it: a write by hand into the vault
-//! or a memory folder is refused, and the brain command that does it is not.
+//! or a memory folder is refused, and a brain command is not.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -42,14 +42,14 @@ fn passed(out: &Output) {
     assert!(out.stdout.is_empty(), "{out:?}");
 }
 
-/// The plugin runs the hook on `Write`, `Edit` and `Bash` and the command it names is the one
-/// these tests run: a hook that is not in the file never fires.
+/// The plugin runs the hook on `Write`, `Edit`, `MultiEdit` and `Bash` and the command it names
+/// is the one these tests run: a hook that is not in the file never fires.
 #[test]
 fn the_plugin_runs_the_hook_on_every_tool_that_writes() {
     let hooks: Value = serde_json::from_str(include_str!("../../../../plugin/hooks.json")).unwrap();
     let entry = &hooks["hooks"]["PreToolUse"][0];
     let matcher = entry["matcher"].as_str().unwrap();
-    for tool in ["Write", "Edit", "Bash"] {
+    for tool in ["Write", "Edit", "MultiEdit", "Bash"] {
         assert!(matcher.split('|').any(|t| t == tool), "{matcher}");
     }
     let command = entry["hooks"][0]["command"].as_str().unwrap();
@@ -57,13 +57,13 @@ fn the_plugin_runs_the_hook_on_every_tool_that_writes() {
 }
 
 #[test]
-fn a_new_file_in_a_memory_folder_is_refused_with_the_command_to_use() {
+fn a_new_file_in_a_memory_folder_is_refused_and_the_person_told() {
     let h = Home::new();
     h.init();
     let out = write(&h, &memory(&h).join("x.md"));
     refused(&out);
     let reason = String::from_utf8_lossy(&out.stdout);
-    assert!(reason.contains("brain memory add"), "{reason}");
+    assert!(reason.contains("Tell the person"), "{reason}");
 }
 
 #[test]
@@ -99,6 +99,61 @@ fn an_edit_and_a_write_over_a_file_pass_and_are_counted() {
 }
 
 #[test]
+fn a_hand_edit_of_memory_md_is_refused_and_not_counted() {
+    let h = Home::new();
+    h.init();
+    let folder = memory(&h);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("MEMORY.md"), "- [a](a.md)\n").unwrap();
+    let index = folder.join("MEMORY.md");
+    refused(&pre_write(&h, "Edit", json!({"file_path": index})));
+    refused(&pre_write(&h, "MultiEdit", json!({"file_path": index})));
+    refused(&write(&h, &index));
+    assert!(!h.home.path().join("data/hand-edits.json").exists());
+}
+
+/// A `Write` over a file is told from a new one where the file system puts it: behind a link,
+/// `..` leaves the folder the link leads to.
+#[cfg(unix)]
+#[test]
+fn a_write_over_a_file_behind_a_link_is_counted_not_refused() {
+    let h = Home::new();
+    h.init();
+    let folder = memory(&h);
+    fs::create_dir_all(folder.join("a/b")).unwrap();
+    fs::write(folder.join("a/x.md"), "words").unwrap();
+    super::import::link_dir(&folder.join("a/b"), &folder.join("l"));
+    passed(&write(&h, &folder.join("l/../x.md")));
+    let counts = fs::read_to_string(h.home.path().join("data/hand-edits.json")).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&counts).unwrap(),
+        json!({"memory": 1})
+    );
+}
+
+/// The projects folder brain follows holds memory folders too, wherever it is; a code folder
+/// with the same words in its path is never kept.
+#[test]
+fn the_followed_projects_folder_is_kept_and_a_code_folder_is_not() {
+    let h = Home::new();
+    h.init();
+    let followed = h.user.path().join("cc/projects");
+    let config = h.home.path().join("config/config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    let folder = followed.to_str().unwrap().replace('\\', "/");
+    fs::write(
+        &config,
+        format!("{text}\n[memory]\nprojects = \"{folder}\"\n"),
+    )
+    .unwrap();
+    refused(&write(&h, &followed.join("p/memory/x.md")));
+    passed(&write(
+        &h,
+        &h.user.path().join("dev/projects/foo/memory/cache.rs"),
+    ));
+}
+
+#[test]
 fn a_shell_write_is_refused_and_the_brain_command_passes() {
     let h = Home::new();
     h.init();
@@ -107,12 +162,7 @@ fn a_shell_write_is_refused_and_the_brain_command_passes() {
     refused(&bash(&h, &format!("echo x >> {folder}/MEMORY.md")));
     refused(&bash(&h, &format!("rm {folder}/x.md")));
     passed(&bash(&h, &format!("cat {folder}/x.md")));
-    passed(&bash(
-        &h,
-        &format!(
-            "printf words | brain memory add --type user --name pat --title T --description D --folder {folder}"
-        ),
-    ));
+    passed(&bash(&h, "printf words | brain add --title T"));
 }
 
 /// The config names more folders and paths that stay open; it has no way to turn the refusal off.

@@ -204,15 +204,13 @@ fn pre_write() -> anyhow::Result<Option<String>> {
     let guard = pre_write::Guard::new(
         &home,
         config.as_ref().map(|c| c.vault.as_path()),
+        config.as_ref().and_then(|c| c.memory.projects.as_deref()),
         hand.map_or(&[][..], |h| &h.folders),
         hand.map_or(&[][..], |h| &h.except),
     );
-    let decision = pre_write::decide(
-        &guard,
-        &payload()?,
-        |p| std::path::Path::new(p).is_file(),
-        pre_write::resolved,
-    );
+    // Whether the file is there, asked of the path as the file system names it.
+    let exists = |p: &str| std::path::Path::new(&pre_write::resolved(p)).is_file();
+    let decision = pre_write::decide(&guard, &payload()?, exists, pre_write::resolved);
     Ok(match decision {
         pre_write::Decision::Pass => None,
         pre_write::Decision::Counted(kind) => {
