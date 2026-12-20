@@ -18,6 +18,16 @@ pub struct Outcome {
     pub kept: Vec<String>,
     /// Looks like it holds a key or password, so brain did not write it.
     pub withheld: Vec<String>,
+    /// As brain wrote it from a later copy of the conversation than this export holds.
+    pub newer: Vec<String>,
+}
+
+/// The day a note says its conversation last changed.
+fn modified(text: &str) -> Option<String> {
+    match Split::parse(text).fm {
+        Ok(Some(fm)) => text_of(fm.get("modified")),
+        _ => None,
+    }
 }
 
 /// Whether `existing` is a note brain wrote and nobody has written in since.
@@ -57,6 +67,11 @@ pub fn write(root: &Path, notes: &[Rendered]) -> anyhow::Result<Outcome> {
                 continue;
             }
             Some(bytes) if std::str::from_utf8(bytes).is_ok_and(ours) => {
+                let have = std::str::from_utf8(bytes).ok().and_then(modified);
+                if have.is_some_and(|have| modified(&n.text).is_some_and(|new| have > new)) {
+                    out.newer.push(shown);
+                    continue;
+                }
                 out.updated.push(shown.clone());
             }
             Some(_) => {
@@ -99,6 +114,26 @@ mod tests {
 
     fn render(text: &str) -> Vec<Rendered> {
         conversation(Provider::ChatGpt, &convo(text), "me").unwrap()
+    }
+
+    fn render_updated(text: &str, updated: i64) -> Vec<Rendered> {
+        let mut c = convo(text);
+        c.updated = Some(updated);
+        conversation(Provider::ChatGpt, &c, "me").unwrap()
+    }
+
+    #[test]
+    fn an_older_export_after_a_newer_one_leaves_the_newer_note() {
+        let dir = tempfile::tempdir().unwrap();
+        // 2026-01-03 and 2026-01-02, UTC.
+        let newer = render_updated("hello, and the later answer", 1_767_398_400);
+        write(dir.path(), &newer).unwrap();
+        let path = dir.path().join(&newer[0].rel);
+        let before = std::fs::read_to_string(&path).unwrap();
+        let out = write(dir.path(), &render_updated("hello", 1_767_312_000)).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        assert!(out.updated.is_empty(), "{out:?}");
+        assert_eq!(out.newer.len(), 1, "{out:?}");
     }
 
     #[test]
