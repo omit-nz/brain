@@ -1414,13 +1414,25 @@ fn a_tagged_conversation_in_fewer_parts_tags_the_parts_it_left() {
         let short = tempfile::tempdir().unwrap();
         let short =
             super::provider_import::export_about(short.path(), "claude", "the quokkasecret #no-ai");
-        let told = person(&h, &["import", "claude", short.to_str().unwrap()]);
-        let text = fs::read_to_string(&last).unwrap();
         let shown = last
             .strip_prefix(h.vault.path())
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
+        let args = ["import", "claude", short.to_str().unwrap()];
+        if edit {
+            // A tool's shell is told nothing of the part the person wrote in: it is untagged, of
+            // a conversation that now says `no-ai`.
+            let out = piped(&h, None, &args);
+            let told = said(&out);
+            assert!(out.status.success(), "{told}");
+            assert!(
+                !told.contains(&shown) && !told.contains("left as you changed them"),
+                "{told}"
+            );
+        }
+        let told = person(&h, &args);
+        let text = fs::read_to_string(&last).unwrap();
         if edit {
             assert_eq!(text, theirs);
             assert!(
