@@ -26,7 +26,8 @@ pub struct WindowsProbe {
     resolved: Cell<usize>,
     /// The window `frontmost` last read, its app's pid, and the pid of the process that owns
     /// the window itself (the frame host's, for a packaged app), so the rest of a sample checks
-    /// that window is still in front without opening the app's process again.
+    /// that window is still in front without opening the app's process again, and the next
+    /// sample tells that window from a new one given its handle.
     seen: Cell<Option<Seen>>,
     /// Whether an earlier sample since that window came to the front asked its tree.
     warmed: Cell<bool>,
@@ -111,10 +112,10 @@ impl Probe for WindowsProbe {
                 owner: front::pid(hwnd)?,
             })
         });
-        // The same window as the last sample's: the same handle under the same process. A
-        // handle another process's window took since is a window new in front.
-        let window = |s: Seen| (s.hwnd, s.owner);
-        let same = seen.is_some() && self.seen.replace(seen).map(window) == seen.map(window);
+        // The same window as the last sample's: the same handle, owner and app. A handle another
+        // process's window took since, or another packaged app's behind the same frame host,
+        // is a window new in front.
+        let same = seen.is_some() && self.seen.replace(seen) == seen;
         self.warmed
             .set(same && (self.warmed.get() || self.asked.get()));
         self.asked.set(false);
