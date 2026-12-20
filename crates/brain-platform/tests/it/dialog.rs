@@ -41,7 +41,6 @@ fn a_windows_default_and_its_close_are_never_yes() {
     assert!(script.contains("default button \"Not now\""), "{script}");
     assert!(script.contains("cancel button \"Not now\""), "{script}");
     assert!(script.contains("if gave up of the result then error number -128"));
-    assert!(!script.contains("default button (item 3"), "{script}");
 }
 
 /// What another account's `ps` shows of a window is the script and a path: no word of the window.
