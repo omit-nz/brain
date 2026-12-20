@@ -153,9 +153,9 @@ fn an_id_under_a_floor_answers_a_consumer_as_an_id_that_is_no_note() {
     assert!(!err && text.contains("Saved the correction"), "{text}");
 }
 
-/// `brain confirm`, and a note named by its title or by its path without `.md`: a caller below the
-/// floor is answered as for a name no note has, is listed no floored note as near or as sharing
-/// the name, and confirms nothing.
+/// `brain confirm` and MCP `confirm`, and a note named by its title or by its path without `.md`:
+/// a caller below the floor is answered as for a name no note has, is listed no floored note as
+/// near or as sharing the name, and confirms nothing.
 #[test]
 fn a_floored_note_named_any_way_is_no_note_to_a_caller_below_it() {
     let h = firm();
@@ -182,6 +182,12 @@ fn a_floored_note_named_any_way_is_no_note_to_a_caller_below_it() {
             );
             assert!(!a.contains("fees.md") || hidden.contains("fees.md"), "{a}");
         }
+        // MCP `confirm` resolves a name as the command does: a floored note by its title or bare
+        // path is a name no note has, and is not confirmed.
+        let a = low_m.text("confirm", json!({"target": hidden}));
+        let b = low_m.text("confirm", json!({"target": missing}));
+        assert_eq!(a.0.replace(hidden, "NAME"), b.0.replace(missing, "NAME"));
+        assert_eq!(a.1, b.1);
         let a = low_m.text("correct", json!({"target": hidden, "correction": "moved"}));
         let b = low_m.text("correct", json!({"target": missing, "correction": "moved"}));
         assert_eq!(a.0.replace(hidden, "NAME"), b.0.replace(missing, "NAME"));
