@@ -2155,6 +2155,22 @@ const SOURCES: &[(&str, Kind)] = &[
         "crates/brain-platform/src/screen/probe.rs",
         Not(BRAIN_INTERNAL),
     ),
+    (
+        "crates/brain-platform/src/screen/linux/mod.rs",
+        Not(BRAIN_INTERNAL),
+    ),
+    (
+        "crates/brain-platform/src/screen/linux/session.rs",
+        Not(BRAIN_INTERNAL),
+    ),
+    (
+        "crates/brain-platform/src/screen/linux/logind.rs",
+        Not(BRAIN_INTERNAL),
+    ),
+    (
+        "crates/brain-platform/src/screen/linux/atspi.rs",
+        Not(BRAIN_INTERNAL),
+    ),
     ("crates/brain-platform/src/secret.rs", Not(BRAIN_INTERNAL)),
     (
         "plugins/meet/Sources/MeetCore/Fallback.swift",
