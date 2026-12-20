@@ -2318,12 +2318,13 @@ fn calls_lift(code: &str) -> bool {
         .match_indices("people::lift")
         .any(|(at, word)| !code[at + word.len()..].starts_with(ident));
     let imported = code.match_indices("people::{").any(|(at, word)| {
-        code[at + word.len()..]
+        let list = code[at + word.len()..]
             .split('}')
             .next()
-            .unwrap_or_default()
-            .split(|c: char| !ident(c))
-            .any(|name| name == "lift")
+            .unwrap_or_default();
+        list.contains('*')
+            || list.contains("self as ")
+            || list.split(|c: char| !ident(c)).any(|name| name == "lift")
     });
     named
         || imported
@@ -2453,6 +2454,16 @@ fn only_the_daemon_lifts_a_no() {
             "crates/brain/src/j.rs",
             "fn f() { let g = brain_index::people :: lift; g(x); }",
         ),
+        src(
+            "brain",
+            "crates/brain/src/k.rs",
+            "use brain_index::people::{*}; fn f() { [p].map(lift); }",
+        ),
+        src(
+            "brain",
+            "crates/brain/src/l.rs",
+            "use brain_index::people::{self as p}; fn f() { let g = p::lift; }",
+        ),
         src("brain", "crates/brain/src/ok.rs", "fn lift(x: u8) {}"),
         src(
             "brain",
@@ -2476,7 +2487,9 @@ fn only_the_daemon_lifts_a_no() {
             "crates/brain/src/g.rs",
             "crates/brain/src/h.rs",
             "crates/brain/src/i.rs",
-            "crates/brain/src/j.rs"
+            "crates/brain/src/j.rs",
+            "crates/brain/src/k.rs",
+            "crates/brain/src/l.rs"
         ]
     );
 }
