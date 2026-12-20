@@ -75,7 +75,14 @@ pub(super) fn load(service: &Service, item: Item) -> io::Result<()> {
 }
 
 pub(super) fn unload(service: &Service, item: Item) -> io::Result<()> {
-    service.run(&["--user", "disable", "--now", name(item)])?;
+    let disabled = service.run(&["--user", "disable", "--now", name(item)]);
+    if disabled.is_err() {
+        if service.file(item).try_exists()? {
+            return disabled;
+        }
+        // Its unit was deleted by hand, and what it started may still be running.
+        let _ = service.run(&["--user", "stop", name(item)]);
+    }
     remove(&service.file(item))?;
     service.run(&["--user", "daemon-reload"])
 }

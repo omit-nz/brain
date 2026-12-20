@@ -454,3 +454,34 @@ fn stop_after_the_item_is_gone_clears_the_file() {
     items(&s, None).stop(Item::Daemon).unwrap();
     assert!(!item_file(s.user.path(), Item::Daemon).exists());
 }
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn stop_after_the_unit_is_gone_stops_what_still_runs() {
+    let s = Setup::new(true);
+    register(&s, None, Item::Daemon);
+    // A `disable` that fails, as one of a unit systemctl cannot find does.
+    fs::write(
+        s.stub.path(),
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\n[ \"$2\" != disable ]\n",
+            s.stub.path().with_file_name("calls").display()
+        ),
+    )
+    .unwrap();
+    let file = item_file(s.user.path(), Item::Daemon);
+    assert!(items(&s, None).stop(Item::Daemon).is_err());
+    assert!(file.exists());
+
+    fs::remove_file(&file).unwrap();
+    let before = s.stub.calls().len();
+    items(&s, None).stop(Item::Daemon).unwrap();
+    assert_eq!(
+        s.stub.calls().split_off(before),
+        [
+            "--user disable --now brain.service",
+            "--user stop brain.service",
+            "--user daemon-reload",
+        ]
+    );
+}
