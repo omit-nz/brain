@@ -218,6 +218,16 @@ fn found(h: &Home, query: &str) -> Vec<String> {
     paths
 }
 
+/// Whether the one hit for `words` is `path`, holding those words. A hit's path alone also
+/// matches an older copy of the note that shares some of the words.
+fn holds(h: &Home, path: &str, words: &str) -> bool {
+    let hits: Value = h.json(&["search", "--json", "--limit", "1000", words]);
+    match hits["hits"].as_array().unwrap().as_slice() {
+        [hit] => hit["path"] == path && hit["snippet"].as_str().unwrap().contains(words),
+        _ => false,
+    }
+}
+
 #[test]
 fn the_daemon_indexes_a_new_note() {
     let h = Home::new();
@@ -392,7 +402,7 @@ fn a_note_saved_in_two_steps_ends_up_whole() {
     h.put("a.md", &note_with_id(1, "emptied then written"));
     until(
         "the written note",
-        || found(&h, "emptied then written") == vec!["a.md"],
+        || holds(&h, "a.md", "emptied then written"),
         || d.stderr(),
     );
     fs::rename(h.vault.path().join("a.md"), h.vault.path().join("a.md~")).unwrap();
@@ -400,7 +410,7 @@ fn a_note_saved_in_two_steps_ends_up_whole() {
     h.put("a.md", &note_with_id(1, "moved aside then written"));
     until(
         "the note written back",
-        || found(&h, "moved aside then written") == vec!["a.md"],
+        || holds(&h, "a.md", "moved aside then written"),
         || d.stderr(),
     );
     assert_eq!(notes(&h), 1);
