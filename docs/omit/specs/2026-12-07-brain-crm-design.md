@@ -83,6 +83,10 @@ What carries over: one write path every surface goes through, versioned writes r
 - **Service**: an always-on system the person runs outside the Mac that must act on some of these records while the Mac is off.
 - **Bridge**: the program that carries records to a service and facts back.
 
+## Container check
+
+Does an OS boundary or a second store do this with no code? The service already keeps its own suppression list and could read brain's records, but then its copy of an address drifts from brain's and an address captured in brain goes stale there, which is the fault that exists today. One store holds the records, a closed one-way copy (`outbox`, a queue, not a cache) carries them out, and a short list of facts comes back. Nothing else is added: no cache and no second identity store.
+
 ## The design
 
 ### Q1. One model for people and companies
@@ -150,11 +154,11 @@ An engagement starts from a deal moved to `won`, from a service fact such as a s
 
 ### Q6. Every write: who, batch and the way back
 
-CRM writes go through one function, `crm::write(writer, changes)`, in one store transaction, and it is the only code that writes the CRM tables: every table this spec adds except the fact tables, and `people` and `person_names` when a CRM verb writes them. A repo rule in the shape of `only_the_daemon_grants_a_share` holds every `INSERT`, `UPDATE` and `DELETE` on those tables to it.
+CRM writes go through one function, `crm::write(writer, changes)`, in one store transaction, and it is the only code that writes the CRM tables: every table this spec adds except the fact tables (the fact writer), `outbox` (`crm::write` and the fact writer both append), `bridge_lines` (the bridge intake), `requests` (the request code) and the first `pipelines` row (the daemon, at first use), and `people` and `person_names` when a CRM verb writes them. A repo rule in the shape of `only_the_daemon_grants_a_share` holds every `INSERT`, `UPDATE` and `DELETE` on those tables to it.
 
 **Facts are not batch writes.** Every fact (`person_facts` of any scope, `handle_facts`, `company_facts`) is written by the people fact writer, as `note_decline` writes today, outside any batch, and no undo ever touches one. An agent may record a person's or company's outreach decline, or a no-ai mark, through it on the person's word; a bridge or the import may write the outreach facts Q9 and Q10 allow. A person `note_decline` makes is made by the people code as today.
 
-**The outbox.** `outbox(seq, record_kind, record)` gains a row whenever `crm::write` changes a record or the fact writer writes a fact about one, in the same transaction. It is what the bridge reads (Q9), so a new opt-out or `ai` decline is sent like any change.
+**The outbox.** `outbox(seq, record_kind, record)` (`record_kind` includes `handle`, keyed by the address's value, so a decline on an address has a row to point at) gains a row whenever `crm::write` changes a record or the fact writer writes a fact about one, in the same transaction. It is what the bridge reads (Q9), so a new opt-out or `ai` decline is sent like any change.
 
 - `batches(id, writer_kind, writer, at, label, request, undoes)`. `writer_kind` is `person`, `agent`, `bridge`, `import` or `daemon`; `writer` is the agent's session id, the bridge's name, or empty for the person. `request` names the request an approved batch carried out. An agent with no session id writes as an unknown agent, which can undo nothing freely.
 - `changes(id, batch, record_kind, record, verb, before, after)`: each row before and after as JSON, in write order.
@@ -208,7 +212,7 @@ A no to being contacted is kept on what it was said about:
 - `person_facts` with scope `outreach`: on a person, as the person told brain.
 - `company_facts(id, company, scope, source, state, at, evidence_key)` with scope `outreach`: on a company that asked never to be contacted.
 
-Each uses the people decision: per source, the latest fact by `(at, id)`, a decline beating a grant at the same instant; a `told` grant newest of all lifts; otherwise any source whose latest is a decline denies. A handle may be contacted when no decline holds on it, on any person in the merge component holding it, or on any company that person has been a member of at any time since that company's decline. So ending a membership never makes anyone contactable. Sources are `told`, `bridge` and `import`. Only the person lifts, in the window.
+Each uses the people decision: per source, the latest fact by `(at, id)`, a decline beating a grant at the same instant; a `told` grant newest of all lifts; otherwise any source whose latest is a decline denies. A handle may be contacted when no decline holds on it, on any person in the merge component holding it, or on any company that person has been a member of at any time since that company's decline. So ending a membership never makes anyone contactable. Sources are `told`, `bridge` and `import`. Only the person lifts: in the window for a stop brain holds, at the service for one the service holds, which is a stop whose latest fact is source `bridge`; the service's lift reaches brain as an `outreach_lifted` line (Q9).
 
 An outreach decline is never a recording decline and never copied to one: `may_record` ignores the `outreach` scope, as the people spec's Q6 rules. A handle carrying a decline cannot be removed. Forgetting a person keeps keyed hashes of their handles while any outreach decline holds, as forget does for a recording no, and `handle_facts` are kept by the same hash.
 
@@ -218,14 +222,15 @@ brain owns the records. A service that must act while the Mac is off (refusing a
 
 **The bridge** is one program, added by a window that names exactly what leaves.
 
-- **Out.** From this closed list only: a company's id, names, domains, client state and no-ai mark; a person's id, name, email handles and current companies; outreach facts; deal ids, company and stage role. Nothing else leaves: no notes, deal titles or values, relations, or recording and `ai` facts. brain gives the bridge, on standard input, one line per record in `outbox` past its cursor, as the record now is, with its links. A merge is sent as the loser's id pointing at the winner's; an archived record as archived; a person with an `ai` decline is sent with id, email handles and outreach facts only, so the service can still honour an opt-out. A forgotten person is sent as `forgotten` with their id: the service drops all it holds of them except an address that carries an outreach decline, which it keeps so a send to it is still refused.
+- **Out.** From this closed list only: a company's id, names, domains, client state and no-ai mark; a person's id, name, email handles and current companies; outreach facts of source `told` or `import` (a fact of source `bridge` is the service's own and is not sent back); deal ids, company and stage role. Nothing else leaves: no notes, deal titles or values, relations, or recording and `ai` facts. brain gives the bridge, on standard input, one line per record in `outbox` past its cursor, as the record now is, with its links. A merge is sent as the loser's id pointing at the winner's; an archived record as archived; a person with an `ai` decline is sent with id, email handles and outreach facts only, so the service can still honour an opt-out. A forgotten person is sent as `forgotten` with their id: the service drops all it holds of them except an address that carries an outreach decline, which it keeps so a send to it is still refused.
 - **In.** The bridge prints lines, each with its own id at the service, taken in one transaction per run, records through `crm::write` as one batch with writer `bridge` and facts through the fact writer with source `bridge`; `bridge_lines(bridge, line_id)`, its primary key both, keeps every line id taken, and a line taken before changes nothing.
   - an outreach decline on a handle or a company;
   - an engagement started, with evidence (a signature);
   - a new person or company by handle, from a form or a reply, through Q2's create;
-  - a link: the service's id for a record brain sent.
-  A bridge cannot archive, merge, end an engagement, move a deal, lift anything or write a recording or `ai` fact. A line naming anything else is refused and counted, and the rest of the run is taken.
-- **Who wins.** A field brain owns is brain's, and the next run overwrites the service's copy. A fact the service learned is the service's, and brain only adds it. With the Mac off the service decides from its last copy; the gap is the bridge's clock.
+  - a link: the service's id for a record brain sent;
+  - `outreach_lifted`: the person lifted a stop at the service. It writes a `bridge` grant fact through the fact writer, and only for a stop whose latest fact is source `bridge`; for any other stop it is refused and counted.
+  A bridge cannot archive, merge, end an engagement, move a deal, lift a stop brain holds (any stop whose latest fact is not source `bridge`) or write a recording or `ai` fact. A line naming anything else is refused and counted, and the rest of the run is taken.
+- **Who wins.** A field brain owns is brain's, and the next run overwrites the service's copy. A fact the service learned is the service's, and brain only adds it. With the Mac off the service decides from its last copy; the gap is the bridge's clock. A stop has one owner: the service's suppression list holds the stops the service made, and brain never clears one of them; a person's lift of it is one action at the service, which reaches brain as `outreach_lifted`. The service refuses a send to any address brain holds when its last sync is older than 24 hours; the limit is a field of the bridge contract, set by the service's owner. Within the limit a stop made in brain may not have reached the service yet.
 
 This is the case where brain owns the records. A person who keeps another CRM runs no bridge to it; brain holds links to its ids and nothing else.
 
@@ -297,7 +302,7 @@ Written first, each shown red. Made-up names only (`Ana Example`, `ana@example.t
 - Outreach: a handle decline survives merge and unmerge; a company decline covers a member who left after it; undoing the batch that started that membership is a request; a new opt-out reaches the bridge's next run; `may_record` ignores outreach; a declined handle cannot be removed; forget keeps the hash.
 - Forget: no handle or name of the forgotten record is readable in `changes`, `requests` or `pairs` afterwards; the bridge sends `forgotten`.
 - No-ai: a marked company is in no `crm` reply; a company an hours mark covers is in none from slice 1; an agent's unmark is refused; a bridge line marking is refused; the import carries the mark.
-- Bridge: out carries only the closed list (a planted note body, deal title and recording fact never appear); an archiving line is refused and the rest taken; a line sent twice is taken once.
+- Bridge: out carries only the closed list (a planted note body, deal title and recording fact never appear); an archiving line is refused and the rest taken; a line sent twice is taken once; `outreach_lifted` on a stop whose latest fact is source `told` is refused and the stop holds; on a `bridge` stop it lifts, and the next run does not send the stop back; a lift at the service leaves brain allowing contact once and only once.
 - Import: dry run writes nothing; commit is one batch; undo removes its records except those holding a fact, which it archives, and archives its notes; every old id resolves through links.
 - hours: a company that ends its engagement keeps its hours row and projects; a client's domain added through `crm_tell` places hours; no span's first client changes in the move.
 
