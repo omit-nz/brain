@@ -10,6 +10,8 @@ pub mod fs;
 pub mod ipc;
 pub mod process;
 pub mod screen;
+#[cfg(feature = "secret")]
+pub mod secret;
 pub mod service;
 
 /// A string the OS takes and Unicode does not, for tests of what brain does with one.

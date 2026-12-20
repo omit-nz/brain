@@ -24,7 +24,7 @@ anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 # float_roundtrip: a replayed score is the recorded one to the last bit.
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 omit-agent-trace = "0.1"
 toml = "0.9"
 sha2 = "0.11"

@@ -161,7 +161,7 @@ impl Readers {
                 });
             }
         }
-        let rooms = room::list(vault)?.into_iter().map(|r| r.name).collect();
+        let rooms = room::room_names(vault)?;
         Ok(Readers { stamps, rooms })
     }
 
@@ -263,6 +263,21 @@ pub fn reads(readings: &[Reading], room: &str) -> bool {
 mod tests {
     use super::*;
     use brain_platform::fs::{Privacy, create_dir_private, write_atomic};
+
+    /// A post to a name asks who reads what on every send, and a room can hold thousands of
+    /// posts: only the rooms' names are needed, so none is listed.
+    #[test]
+    fn who_reads_what_is_loaded_without_listing_a_room() {
+        let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let vault = Vault::open(dir.path()).unwrap();
+        create_dir_private(&vault.root.join("rooms/kiln")).unwrap();
+        let post = Path::new("rooms/kiln/20260101T000000Z-x.md");
+        write_atomic(&vault.root, post, b"x", Privacy::Private).unwrap();
+        room::LISTINGS.with(|n| n.set(0));
+        let readers = Readers::load(&vault, data.path()).unwrap();
+        assert_eq!(room::LISTINGS.with(|n| n.get()), 0);
+        assert_eq!(readers.rooms, ["kiln"]);
+    }
 
     #[test]
     fn a_time_in_front_of_an_ask_is_no_address() {
@@ -432,6 +447,7 @@ mod tests {
         room::post(
             &vault,
             data.path(),
+            &Default::default(),
             "inbox",
             "cy",
             "",
@@ -451,6 +467,7 @@ mod tests {
         for room in ["lane-ana", "lane-bo"] {
             crate::room::write(
                 &vault,
+                &Default::default(),
                 room,
                 "x",
                 ts("2026-11-06T04:00:00Z"),
@@ -527,6 +544,7 @@ mod tests {
         let vault = Vault::open(dir.path()).unwrap();
         crate::room::write(
             &vault,
+            &Default::default(),
             "lane-bo",
             "x",
             ts("2026-12-06T03:52:36Z"),
@@ -557,6 +575,7 @@ mod tests {
         for room in ["a-room", "b-room"] {
             crate::room::write(
                 &vault,
+                &Default::default(),
                 room,
                 "x",
                 ts("2026-12-06T03:52:36Z"),

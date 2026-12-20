@@ -2,12 +2,17 @@
 //! and crates depend only downward. Each scan is a function over files read in, so a fixture can
 //! show it fails on a violation.
 
+#[path = "source/screen_read.rs"]
+mod screen_read;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The crates in layer order; each may depend only on crates before it.
 const LAYERS: &[&str] = &[
     "brain-report",
+    "brain-seal",
+    "brain-wire",
     "brain-platform",
     "brain-note",
     "brain-index",
@@ -15,6 +20,8 @@ const LAYERS: &[&str] = &[
     "brain-release",
     "brain-serve",
     "brain-reflex",
+    "brain-sync",
+    "brain-relay",
     "brain",
     "brain-usage",
 ];
@@ -22,6 +29,7 @@ const DB_RS: &str = "crates/brain-index/src/db.rs";
 const VAULT_RS: &str = "crates/brain-note/src/vault.rs";
 
 const PLATFORM: &str = "brain-platform";
+const SEAL: &str = "brain-seal";
 const FS_RS: &str = "crates/brain-platform/src/fs.rs";
 const CLOCK_RS: &str = "crates/brain-platform/src/clock.rs";
 
@@ -383,10 +391,39 @@ fn clock_allows(sources: &[Source]) -> Vec<String> {
         .collect()
 }
 
+/// Every dependency of a manifest, of any kind and for any target, renamed or not, as the table
+/// it is in, the name it is given, the package it names and its spec.
+fn dependency_specs(m: &toml::Table) -> Vec<(&'static str, &str, &str, &toml::Value)> {
+    let targets = m.get("target").and_then(|t| t.as_table());
+    let tables = std::iter::once(m).chain(
+        targets
+            .into_iter()
+            .flat_map(|t| t.values().filter_map(|v| v.as_table())),
+    );
+    let mut out = Vec::new();
+    for table in tables {
+        for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            let deps = table.get(kind).and_then(|d| d.as_table());
+            for (key, spec) in deps.into_iter().flatten() {
+                let package = spec.get("package").and_then(|p| p.as_str());
+                out.push((kind, key.as_str(), package.unwrap_or(key), spec));
+            }
+        }
+    }
+    out
+}
+
+/// Every dependency of a manifest, as the table it is in and the package it names.
+fn dependencies(m: &toml::Table) -> Vec<(&'static str, &str)> {
+    dependency_specs(m)
+        .into_iter()
+        .map(|(kind, _, package, _)| (kind, package))
+        .collect()
+}
+
 /// Every crate is in `LAYERS` (or is this rules crate), and every dependency of any kind, renamed
-/// or per-target, points to a crate below it.
+/// or per-target, points to a crate below it. A crate's own dev-dependency is no edge.
 fn layers(manifests: &[(String, toml::Table)]) -> Vec<String> {
-    const KINDS: &[&str] = &["dependencies", "dev-dependencies", "build-dependencies"];
     let mut out = Vec::new();
     for (name, m) in manifests {
         let Some(rank) = LAYERS.iter().position(|l| l == name) else {
@@ -395,29 +432,29 @@ fn layers(manifests: &[(String, toml::Table)]) -> Vec<String> {
             }
             continue;
         };
-        let targets = m.get("target").and_then(|t| t.as_table());
-        let tables = std::iter::once(m).chain(
-            targets
-                .into_iter()
-                .flat_map(|t| t.values().filter_map(|v| v.as_table())),
-        );
-        for table in tables {
-            for kind in KINDS {
-                let deps = table.get(*kind).and_then(|d| d.as_table());
-                for (key, spec) in deps.into_iter().flatten() {
-                    let dep = spec.get("package").and_then(|p| p.as_str()).unwrap_or(key);
-                    if LAYERS
-                        .iter()
-                        .position(|l| *l == dep)
-                        .is_some_and(|d| d >= rank)
-                    {
-                        out.push(format!("{name} depends on {dep}, which is not below it"));
-                    }
-                }
+        for (kind, dep) in dependencies(m) {
+            if LAYERS
+                .iter()
+                .position(|l| *l == dep)
+                .is_some_and(|d| d >= rank)
+                && (kind, dep) != ("dev-dependencies", name.as_str())
+            {
+                out.push(format!("{name} depends on {dep}, which is not below it"));
             }
         }
     }
     out
+}
+
+/// The brain crates `brain-seal` depends on, itself aside.
+fn brain_dependencies(manifests: &[(String, toml::Table)]) -> Vec<String> {
+    manifests
+        .iter()
+        .filter(|(name, _)| name == SEAL)
+        .flat_map(|(_, m)| dependencies(m))
+        .filter(|(_, dep)| dep.starts_with("brain") && *dep != SEAL)
+        .map(|(kind, dep)| format!("{SEAL} has {dep} in its {kind}"))
+        .collect()
 }
 
 #[test]
@@ -593,6 +630,10 @@ fn the_layer_scan_catches_an_upward_or_unlisted_dependency() {
             "[target.'cfg(test)'.dependencies]\nbrain = { path = \"../brain\" }\n",
         ),
         manifest("brain-notes", "[dependencies]\n"),
+        manifest(
+            "brain-seal",
+            "[dependencies]\nbrain-seal = { path = \".\" }\n",
+        ),
     ];
     for (name, m) in &cases {
         assert!(
@@ -606,8 +647,152 @@ fn the_layer_scan_catches_an_upward_or_unlisted_dependency() {
             "[dependencies]\nbrain-platform = { path = \"../brain-platform\" }\n",
         ),
         manifest("brain-repo-rules", "[dev-dependencies]\ntoml = \"0.9\"\n"),
+        // A crate turns its own test features on this way, which is no edge between layers.
+        manifest(
+            "brain-seal",
+            "[dev-dependencies]\nbrain-seal = { path = \".\", features = [\"testing\"] }\n",
+        ),
     ];
     assert_eq!(layers(&fine), Vec::<String>::new());
+}
+
+/// `brain-seal` is meant to be read and published on its own, so it names no other brain crate.
+#[test]
+fn brain_seal_depends_on_no_brain_crate() {
+    let manifests = repo_manifests();
+    assert!(manifests.iter().any(|(name, _)| name == SEAL));
+    assert_eq!(brain_dependencies(&manifests), Vec::<String>::new());
+    for table in [
+        "dependencies",
+        "dev-dependencies",
+        "build-dependencies",
+        "target.'cfg(test)'.dependencies",
+    ] {
+        let renamed = format!("[{table}]\nx = {{ package = \"brain-report\" }}\n");
+        assert!(
+            !brain_dependencies(&[manifest(SEAL, &renamed)]).is_empty(),
+            "{table}"
+        );
+    }
+}
+
+/// `brain-seal`'s `testing` feature seals with a chosen nonce, which a release must never do. It
+/// is turned on in a dev-dependency alone: not in another kind of dependency, not forwarded by a
+/// feature, and not by one of `brain-seal`'s own features.
+fn testing_outside_dev_dependencies(manifests: &[(String, toml::Table)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, m) in manifests {
+        let mut names = Vec::new();
+        for (kind, key, package, spec) in dependency_specs(m) {
+            if package != SEAL {
+                continue;
+            }
+            names.push(key);
+            let features = spec.get("features").and_then(|f| f.as_array());
+            let on = features.is_some_and(|f| f.iter().any(|f| f.as_str() == Some("testing")));
+            if on && kind != "dev-dependencies" {
+                out.push(format!("{name} turns {SEAL}'s testing on in its {kind}"));
+            }
+        }
+        let features = m.get("features").and_then(|f| f.as_table());
+        for (feature, list) in features.into_iter().flatten() {
+            for item in list
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|i| i.as_str())
+            {
+                let forwarded = item
+                    .strip_suffix("/testing")
+                    .map(|dep| dep.trim_end_matches('?'))
+                    .is_some_and(|dep| names.contains(&dep));
+                let own = name == SEAL && item == "testing";
+                if forwarded || own {
+                    out.push(format!(
+                        "{name}: feature {feature} turns {SEAL}'s testing on"
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn brain_seal_testing_is_for_dev_dependencies_alone() {
+    let mut manifests = repo_manifests();
+    let workspace: toml::Table = fs::read_to_string(root().join("Cargo.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    // The root's `[workspace.dependencies]` are dependencies of whoever inherits them.
+    manifests.push((
+        "workspace".into(),
+        workspace["workspace"].as_table().unwrap().clone(),
+    ));
+    assert_eq!(
+        testing_outside_dev_dependencies(&manifests),
+        Vec::<String>::new()
+    );
+
+    let on = "{ path = \"../brain-seal\", features = [\"testing\"] }";
+    for text in [
+        format!("[dependencies]\nbrain-seal = {on}\n"),
+        format!("[build-dependencies]\nbrain-seal = {on}\n"),
+        format!("[target.'cfg(unix)'.dependencies]\nbrain-seal = {on}\n"),
+        "[dependencies]\nseal = { package = \"brain-seal\", features = [\"testing\"] }\n".into(),
+        "[dependencies]\nbrain-seal = { workspace = true, features = [\"a\", \"testing\"] }\n"
+            .into(),
+        "[dependencies.brain-seal]\nworkspace = true\nfeatures = [\"testing\"]\n".into(),
+        "[dependencies]\nbrain-seal = { path = \"../brain-seal\", optional = true }\n\
+         [features]\nsync = [\"brain-seal/testing\"]\n"
+            .into(),
+        "[dependencies]\nbrain-seal = { path = \"../brain-seal\", optional = true }\n\
+         [features]\nsync = [\"brain-seal?/testing\"]\n"
+            .into(),
+        "[dependencies]\nseal = { package = \"brain-seal\", path = \"../brain-seal\" }\n\
+         [features]\nsync = [\"seal/testing\"]\n"
+            .into(),
+        "[features]\ndefault = [\"testing\"]\ntesting = []\n".into(),
+    ] {
+        let seal = text.contains("testing = []");
+        let name = if seal { SEAL } else { "brain-sync" };
+        assert_eq!(
+            testing_outside_dev_dependencies(&[manifest(name, &text)]).len(),
+            1,
+            "{text}"
+        );
+    }
+    let workspace =
+        "[dependencies]\nbrain-seal = { path = \"crates/brain-seal\", features = [\"testing\"] }\n";
+    assert_eq!(
+        testing_outside_dev_dependencies(&[manifest("workspace", workspace)]).len(),
+        1
+    );
+
+    for text in [
+        format!("[dev-dependencies]\nbrain-seal = {on}\n"),
+        format!("[target.'cfg(unix)'.dev-dependencies]\nbrain-seal = {on}\n"),
+        "[dependencies]\nbrain-seal = { path = \"../brain-seal\" }\n".into(),
+        "[dependencies]\nbrain-seal = { path = \"../brain-seal\", features = [\"other\"] }\n"
+            .into(),
+        "[dependencies]\nother = { path = \"../other\", features = [\"testing\"] }\n".into(),
+        "[dependencies]\nbrain-seal = { path = \"../brain-seal\", optional = true }\n\
+         [features]\nsync = [\"brain-seal\"]\nother = [\"other/testing\"]\n"
+            .into(),
+        "[features]\ntesting = []\n".into(),
+    ] {
+        let name = if text.starts_with("[features]") {
+            SEAL
+        } else {
+            "brain-sync"
+        };
+        assert_eq!(
+            testing_outside_dev_dependencies(&[manifest(name, &text)]),
+            Vec::<String>::new(),
+            "{text}"
+        );
+    }
 }
 
 /// The folders `Layout` names, each compared only through its case-folding methods: macOS and
@@ -775,6 +960,46 @@ fn no_source_reaches_ll_cores_reranker() {
     }
     let fine = "use ll_core::{embed::EmbeddingProvider, scoring};\nuse crate::rerank;";
     assert_eq!(ll_reranks(&planted(fine)), Vec::<String>::new());
+}
+
+/// brain never downloads ONNX Runtime, so no source reaches ll-core's `dylib` module or the
+/// bge-small `load` that calls it. Its reranker, the other way in, is held out by `ll_reranks`.
+fn ll_runtime_fetches(sources: &[Source]) -> Vec<String> {
+    let in_a_group = |text: &str, path: &str, name: &str| {
+        text.split(path)
+            .skip(1)
+            .any(|rest| rest.split(';').next().is_some_and(|g| names(g, name)))
+    };
+    sources
+        .iter()
+        .filter(|s| {
+            s.text.contains("ll_core::dylib")
+                || s.text.contains("bge_small::load")
+                || in_a_group(&s.text, "ll_core::{", "dylib")
+                || in_a_group(&s.text, "bge_small::{", "load")
+        })
+        .map(|s| s.path.clone())
+        .collect()
+}
+
+#[test]
+fn no_source_reaches_ll_cores_runtime_download() {
+    assert_eq!(ll_runtime_fetches(&repo_sources()), Vec::<String>::new());
+    let planted = |text| [src("brain-index", "crates/brain-index/src/a.rs", text)];
+    for reaching in [
+        "ll_core::dylib::ensure_dylib()?;",
+        "use ll_core::{\n    embed::EmbeddingProvider,\n    dylib,\n};",
+        "let p = ll_core::models::bge_small::load()?;",
+        "use ll_core::models::bge_small::{ensure_model, load};",
+    ] {
+        assert_eq!(
+            ll_runtime_fetches(&planted(reaching)).len(),
+            1,
+            "{reaching}"
+        );
+    }
+    let fine = "use ll_core::models::bge_small::{BgeSmallProvider, ensure_model};";
+    assert_eq!(ll_runtime_fetches(&planted(fine)), Vec::<String>::new());
 }
 
 const EMBED_RS: &str = "crates/brain-index/src/embed.rs";

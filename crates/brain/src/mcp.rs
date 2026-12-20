@@ -21,14 +21,13 @@ use anyhow::Context;
 use brain::brief;
 use brain::fence::{TITLE_CHARS, attrs, cut, escape, fence_ref};
 use brain::update;
-use brain_index::OtherVault;
 use brain_index::activity::{Activity, Reported};
 use brain_index::db::Newer;
 use brain_index::infer::{InferBusy, InferClient};
-use brain_index::people::acknowledge_loss;
 use brain_index::rerank::Reranker;
-use brain_index::store::{FENCE_LOSS, Lost, Store, Updating};
+use brain_index::store::{FENCE_LOSS, Lost, Updating};
 use brain_index::{Due, Hit, Index, NOTHING_SHARED, Query, Scope, embed, is_gap, sessions};
+use brain_index::{OtherVault, Unresolved};
 use brain_note::guard::fix_dashes;
 use brain_note::{Kind, Vault};
 use brain_platform::clock::Clock;
@@ -53,6 +52,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::callers;
 use crate::calls;
 use crate::capture::{self, Capture};
 use crate::config::Config;
@@ -74,7 +74,12 @@ use crate::usage;
 /// the connection to the installed brain, so every door runs the one brain updates replace. The
 /// installed brain is started without `--hand-over`, so it cannot hand over again. Returns when
 /// this process is the installed brain, which then serves.
-pub fn hand_over(dirs: &Dirs, door: &str, name: Option<&str>) -> anyhow::Result<()> {
+pub fn hand_over(
+    dirs: &Dirs,
+    door: &str,
+    name: Option<&str>,
+    caller: Option<&str>,
+) -> anyhow::Result<()> {
     let install = update::install_dir(&dirs.bin);
     if update::runs_from(&install) {
         return Ok(());
@@ -88,6 +93,9 @@ pub fn hand_over(dirs: &Dirs, door: &str, name: Option<&str>) -> anyhow::Result<
         std::process::exit(1);
     }
     let mut args: Vec<OsString> = ["mcp", "--door", door].map(OsString::from).into();
+    if let Some(id) = caller {
+        args.extend(["--caller", id].map(OsString::from));
+    }
     if let Some(name) = name {
         args.push(format!("--as={name}").into());
     }
@@ -372,10 +380,11 @@ fn quote(text: &str) -> String {
 pub fn fence_post(p: &Post) -> String {
     match &p.read {
         Ok(m) => format!(
-            "<post id=\"{}\" room=\"{}\" author=\"{}\" posted=\"{}\" title=\"{}\">{}</post>",
+            "<post id=\"{}\" room=\"{}\" author=\"{}\" session=\"{}\" posted=\"{}\" title=\"{}\">{}</post>",
             short(&m.id),
             short(&m.room),
             short(&m.author),
+            short(&m.session_mark()),
             short(&m.posted),
             short(&m.title),
             // The attributes at their longest leave this much of a reply.
@@ -404,6 +413,9 @@ struct State {
     dirs: Dirs,
     /// Who posts and reads rooms when a call names no one, over the config's name.
     name: Option<String>,
+    /// The id this server was started with, whom each call resolves afresh: no id is no one in
+    /// particular, and a server never reads another from its environment.
+    caller: Option<String>,
     data: PathBuf,
     activity: PathBuf,
     door: Door,
@@ -706,9 +718,26 @@ struct CaptureArgs {
     kind: Option<KindArg>,
 }
 
+/// The notes a name could have meant, each in its fence: their titles are data.
+fn fenced(miss: &Unresolved) -> String {
+    let mut said = cut(&miss.said(), ERROR_BYTES);
+    let listed: Vec<_> = miss.listed().collect();
+    for (at, n) in listed.iter().enumerate() {
+        let note = fence_ref(n.note, &n.path, &n.title, Some(n.kind));
+        // A list of notes, so it has a reply's room, not an error's.
+        if said.len() + note.len() + MORE_BYTES >= REPLY_BYTES {
+            said.push_str(&format!("\nand {} more", listed.len() - at));
+            break;
+        }
+        said.push('\n');
+        said.push_str(&note);
+    }
+    said
+}
+
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct CorrectArgs {
-    /// The id, or the path in the vault, of the wrong or replaced note.
+    /// The wrong or replaced note: its id, its path in the vault, or its title.
     #[serde(serialize_with = "calls::counted")]
     target: String,
     /// What is true now, with whatever of that note still holds.
@@ -718,7 +747,7 @@ struct CorrectArgs {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct ConfirmArgs {
-    /// The note's id or its path in the vault, or `fence_loss` for that notice.
+    /// The note's id, path in the vault or title, or `fence_loss` for that notice.
     #[serde(serialize_with = "calls::counted")]
     target: String,
 }
@@ -921,6 +950,7 @@ impl Call<'_> {
             None => Index::open(&self.data)?,
         };
         index.check(&vault.root)?;
+        callers::resolve(&self.data, self.caller.as_deref(), false).apply(&index)?;
         Ok(index)
     }
 
@@ -1093,7 +1123,8 @@ impl Server {
                     Some(other) => rebuilding(&state.dirs, other),
                     None => newer_message(&e).unwrap_or_else(|| format!("{e:#}")),
                 };
-                cut(&said, ERROR_BYTES)
+                e.downcast_ref::<Unresolved>()
+                    .map_or_else(|| cut(&said, ERROR_BYTES), fenced)
             };
             let updating = || {
                 Ok(crate::out::updating(&state.dirs, || {
@@ -1269,16 +1300,7 @@ impl Server {
     async fn confirm(&self, Parameters(a): Parameters<ConfirmArgs>) -> Result<String, String> {
         self.blocking("confirm", a, |s, a| {
             if a.target == FENCE_LOSS {
-                let store = Store::open(&s.data)?;
-                anyhow::ensure!(
-                    acknowledge_loss(&store)?,
-                    "no fence_loss notice is waiting for a yes"
-                );
-                return Ok(
-                    "Noted: brain may record people again, apart from those it knows said no. \
-                     Past sessions stay as they are."
-                        .into(),
-                );
+                return Ok(capture::accept_fence_loss(&s.data)?.into());
             }
             let config = Config::load(&s.dirs)?;
             let vault = Vault::open(&config.vault)?;
@@ -1370,7 +1392,8 @@ impl Server {
     )]
     async fn room_post(&self, Parameters(a): Parameters<RoomPostArgs>) -> Result<String, String> {
         self.blocking("room_post", a, |s, a| {
-            let (vault, me) = s.current()?;
+            let config = Config::load(&s.dirs)?;
+            let (vault, me, guard) = (Vault::open(&config.vault)?, config.me, config.guard);
             let name = a.room.as_deref().unwrap_or(room::DEFAULT_ROOM);
             let author = a
                 .author
@@ -1379,6 +1402,7 @@ impl Server {
             let p = room::post(
                 &vault,
                 &s.data,
+                &guard,
                 name,
                 author,
                 &me,
@@ -1953,6 +1977,9 @@ impl UpgradedChild {
         hello: Value,
     ) -> anyhow::Result<UpgradedChild> {
         let mut args = vec!["mcp".to_string(), "--door".into(), state.door_name.clone()];
+        if let Some(id) = &state.caller {
+            args.extend(["--caller".to_string(), id.clone()]);
+        }
         if let Some(name) = &state.name {
             args.push(format!("--as={name}"));
         }
@@ -2119,6 +2146,7 @@ pub fn run(
     door_name: String,
     name: Option<String>,
     no_brief: bool,
+    caller: Option<String>,
 ) -> anyhow::Result<()> {
     if let Some(n) = &name {
         room::check_name(n)?;
@@ -2140,6 +2168,7 @@ pub fn run(
             bin: dirs.bin.clone(),
         },
         name,
+        caller,
         data: dirs.data.clone(),
         activity: dirs.data.clone(),
         door,

@@ -1,0 +1,144 @@
+//! What a caller sees of the notes. Every reader selects from the TEMP view `visible_notes`; it
+//! hides a note by one scalar, `hidden(path, note)`, whose state is the caller's: the folders it
+//! does not meet the floor of, the notes stamped above its tier. A fresh index hides nothing, so
+//! the pass that writes it and the person at a terminal read every note; a door that answers a
+//! model calls `Index::as_caller` first. Paths are compared by `brain_note::norm`, never by SQL
+//! `LIKE`, which fails open on case, Unicode forms and the vault root.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::{Arc, RwLock};
+
+use brain_note::floor::{Caller, Tier, caller_satisfies};
+use brain_note::norm::{normalise, within};
+use rusqlite::Connection;
+use rusqlite::functions::FunctionFlags;
+
+use crate::Index;
+
+/// What the registered scalars judge by, replaced whole by `as_caller`.
+#[derive(Default)]
+pub(crate) struct Hidden {
+    /// Normalised folders the caller does not meet the floor of; `""` is the whole vault.
+    folders: Vec<String>,
+    /// Notes (by record id) and normalised paths stamped above the caller.
+    stamped_notes: HashSet<String>,
+    stamped_paths: HashSet<String>,
+    /// Every folder that has a floor, for the caller or not: a floored note is never shared.
+    floored: Vec<String>,
+}
+
+pub(crate) type Shared = Arc<RwLock<Hidden>>;
+
+/// Whether `path` is under one of `folders` or is one of `paths`, both held in normal form.
+fn held(folders: &[String], paths: &HashSet<String>, path: &str) -> bool {
+    if folders.is_empty() && paths.is_empty() {
+        return false;
+    }
+    match normalise(Path::new(path)) {
+        Some(path) => paths.contains(&path) || folders.iter().any(|f| within(&path, f)),
+        // A path no normal form can be made of meets the strictest floor.
+        None => true,
+    }
+}
+
+/// Registers `hidden` and `floored` over `state`.
+pub(crate) fn attach(conn: &Connection, state: &Shared) -> rusqlite::Result<()> {
+    let s = Arc::clone(state);
+    conn.create_scalar_function("hidden", 2, FunctionFlags::SQLITE_UTF8, move |ctx| {
+        let h = s.read().unwrap_or_else(|e| e.into_inner());
+        let (path, note): (String, String) = (ctx.get(0)?, ctx.get(1)?);
+        Ok(h.stamped_notes.contains(&note) || held(&h.folders, &h.stamped_paths, &path))
+    })?;
+    let s = Arc::clone(state);
+    conn.create_scalar_function("floored", 1, FunctionFlags::SQLITE_UTF8, move |ctx| {
+        let h = s.read().unwrap_or_else(|e| e.into_inner());
+        Ok(held(&h.floored, &HashSet::new(), &ctx.get::<String>(0)?))
+    })?;
+    Ok(())
+}
+
+/// The view every reader selects from. With floors off it is the table itself, so no row meets a
+/// callback that could not hide it.
+pub(crate) fn view(floors: bool) -> &'static str {
+    if floors {
+        "CREATE TEMP VIEW visible_notes AS
+         SELECT n.* FROM main.notes n WHERE NOT hidden(n.path, n.note)"
+    } else {
+        "CREATE TEMP VIEW visible_notes AS SELECT n.* FROM main.notes n"
+    }
+}
+
+impl Index {
+    /// Whether the index holds a note under the folder `key`, in normal form.
+    pub(crate) fn holds_under(&self, key: &str) -> anyhow::Result<bool> {
+        let under = [key.to_string()];
+        let mut st = self.conn.prepare("SELECT path FROM main.notes")?;
+        for path in st.query_map([], |r| r.get::<_, String>(0))? {
+            if held(&under, &HashSet::new(), &path?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Every folder with a floor in force, for `floored`; read at open, so a share never meets a
+    /// floored note whoever asks.
+    pub(crate) fn load_floored(&self) -> anyhow::Result<()> {
+        let folders = self
+            .floors_in_force()?
+            .into_iter()
+            .map(|f| f.folder)
+            .collect();
+        self.hidden
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .floored = folders;
+        Ok(())
+    }
+
+    /// From now on this index answers as `caller`: `None` is a caller brain cannot place, which
+    /// meets only the open floor. Read afresh at each call, so a revoke or a tightened floor
+    /// holds on the next one. With floors off it hides nothing from anyone.
+    pub fn as_caller(&self, caller: Option<&Caller>) -> anyhow::Result<()> {
+        if !self.floors {
+            return Ok(());
+        }
+        let folders = self
+            .floors_in_force()?
+            .into_iter()
+            .filter(|f| !caller_satisfies(&f.floor, caller))
+            .map(|f| f.folder)
+            .collect();
+        let rank = |tier: &str| Tier::parse(tier).map(|t| t as i32).unwrap_or(i32::MAX);
+        let mine = caller.map_or(-1, |c| c.tier as i32);
+        let (mut notes, mut paths) = (HashSet::new(), HashSet::new());
+        let mut st = self
+            .conn
+            .prepare("SELECT key, kind, tier FROM store.stamps")?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (key, kind, tier) = row?;
+            if rank(&tier) > mine {
+                if kind == "note" {
+                    notes.insert(key)
+                } else {
+                    // An entry with no normal form stays in the set as one that matches
+                    // nothing, so the paths are still judged and its note fails closed.
+                    paths.insert(normalise(Path::new(&key)).unwrap_or_default())
+                };
+            }
+        }
+        let mut h = self.hidden.write().unwrap_or_else(|e| e.into_inner());
+        h.folders = folders;
+        h.stamped_notes = notes;
+        h.stamped_paths = paths;
+        Ok(())
+    }
+}

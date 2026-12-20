@@ -6,9 +6,8 @@ use brain::update::runtime_name;
 use brain_platform::dirs::Dirs;
 
 /// Points ll-core at brain's model folder and, when an install ships ONNX Runtime in `lib/` beside
-/// the binary, at that library. ll-core is never asked to find the runtime: it downloads one
-/// whenever it reads the variable as unset.
-pub fn prepare(dirs: &Dirs) -> anyhow::Result<()> {
+/// the binary, at that library. With none named there is none: brain never downloads one.
+pub fn prepare(dirs: &Dirs) {
     // macOS reports the path it was started by, so a run through ~/.local/bin/brain names the
     // link; the release folder is where the link points.
     let bundled = std::env::current_exe()
@@ -25,5 +24,4 @@ pub fn prepare(dirs: &Dirs) -> anyhow::Result<()> {
             std::env::set_var("ORT_DYLIB_PATH", lib);
         }
     }
-    Ok(())
 }

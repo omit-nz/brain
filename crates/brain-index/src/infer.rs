@@ -1,7 +1,7 @@
 //! Model inference between processes. The daemon holds the models once and answers embed and
 //! rerank requests over a private local channel; every other process asks it instead of loading
-//! its own copy. Only texts go in and only numbers come out: no note ids, paths, scopes or index
-//! handles cross the channel.
+//! its own copy. Only texts and vectors go in, and only numbers and hashes of texts come out: no
+//! note ids, paths, scopes or index handles cross the channel.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::embed::{self, EMBED_MODEL_FINGERPRINT};
 use crate::files;
 use crate::gpu::SwappableEmbedder;
+use crate::matrix::{CEILING, Matrix};
 use crate::rerank::{self, RERANK_MODEL_FINGERPRINT, Reranker};
 
 /// Raised when either side of the wire changes shape.
@@ -43,6 +44,8 @@ const SHORT_JOB: usize = 5;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(20);
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a search waits for held vectors before it scans for itself.
+const NEAREST_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a client waits for a daemon that holds its lock but does not answer, which is one
 /// that is starting or restarting, before trying once more.
 const RESTART_WAIT: Duration = Duration::from_millis(100);
@@ -79,6 +82,14 @@ pub enum Request {
     Status {
         proto: u32,
     },
+    /// The `k` texts whose vector of `model` lies nearest `vector`.
+    Nearest {
+        proto: u32,
+        model: String,
+        recipe: i64,
+        vector: Vec<f32>,
+        k: usize,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -86,6 +97,8 @@ pub enum Response {
     Embedded(Vec<Vec<f32>>),
     Reranked(Vec<Option<f64>>),
     Status(HostStatus),
+    /// Each text's hash in hex and its score, or `None` for the caller to scan.
+    Nearest(Option<Vec<(String, f32)>>),
     Err(InferErr),
 }
 
@@ -182,6 +195,7 @@ struct Shared {
     busy_rejections: AtomicUsize,
     queue: Mutex<VecDeque<Job>>,
     queued: Condvar,
+    matrix: Arc<Matrix>,
 }
 
 /// Counts a request as waiting for as long as it is held.
@@ -231,6 +245,7 @@ impl InferHost {
             busy_rejections: AtomicUsize::new(0),
             queue: Mutex::default(),
             queued: Condvar::new(),
+            matrix: Arc::new(Matrix::new(data_dir.join(files::CACHE), CEILING)),
         });
         let accepting = Arc::clone(&shared);
         let scoring = Arc::clone(&shared);
@@ -261,6 +276,12 @@ impl InferHost {
 
     pub fn status(&self) -> HostStatus {
         self.shared.status()
+    }
+
+    /// How many vectors are held in memory.
+    #[cfg(test)]
+    pub(crate) fn held_vectors(&self) -> usize {
+        self.shared.matrix.held()
     }
 }
 
@@ -371,6 +392,26 @@ impl Shared {
                 }
                 within(&passages, MAX_BATCH, MAX_TEXT_BYTES, "passages")?;
                 self.rerank(query, passages)
+            }
+            Request::Nearest {
+                proto,
+                model,
+                recipe,
+                vector,
+                k,
+            } => {
+                self.check(proto, None)?;
+                let near = self
+                    .matrix
+                    .nearest(&model, recipe, &vector, k)
+                    .map_err(|e| InferErr::Failed(format!("{e:#}")))?;
+                Ok(Response::Nearest(near.map(|near| {
+                    near.into_iter()
+                        .map(|(hash, score)| {
+                            (hash.iter().map(|b| format!("{b:02x}")).collect(), score)
+                        })
+                        .collect()
+                })))
             }
         }
     }
@@ -705,6 +746,30 @@ pub fn status(data_dir: &Path) -> Option<HostStatus> {
     }
 }
 
+/// The nearest texts from the vectors the data folder's host holds, or `None` when no host answers
+/// with them: the caller then scans.
+pub(crate) fn nearest(
+    data_dir: &Path,
+    model: &str,
+    vector: &[f32],
+    k: usize,
+) -> Option<Vec<(String, f32)>> {
+    let request = serde_json::to_vec(&Request::Nearest {
+        proto: PROTO_VERSION,
+        model: model.to_string(),
+        recipe: embed::RECIPE,
+        vector: vector.to_vec(),
+        k,
+    })
+    .ok()?;
+    let mut stream = ipc::connect(data_dir, CONNECT_TIMEOUT, NEAREST_TIMEOUT).ok()?;
+    ipc::write_frame(&mut stream, &request).ok()?;
+    match serde_json::from_slice(&ipc::read_frame(&mut stream).ok()?).ok()? {
+        Response::Nearest(near) => near,
+        _ => None,
+    }
+}
+
 /// Why a request got no answer.
 enum Unreached {
     Connect(ConnectError),
@@ -835,6 +900,21 @@ mod tests {
         }
     }
 
+    /// A host from before the request refuses it, and the caller scans.
+    #[test]
+    fn a_host_that_refuses_nearest_leaves_the_caller_to_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::bind(dir.path()).unwrap();
+        let host = thread::spawn(move || {
+            let mut stream = server.accept().unwrap();
+            ipc::read_frame(&mut stream).unwrap();
+            let refused = Response::Err(InferErr::InvalidInput("not a request".into()));
+            ipc::write_frame(&mut stream, &serde_json::to_vec(&refused).unwrap()).unwrap();
+        });
+        assert_eq!(nearest(dir.path(), "m", &[1.0], 5), None);
+        host.join().unwrap();
+    }
+
     /// A request that comes in after the scorer has gone is refused, not queued for no one.
     #[test]
     fn a_rerank_after_stop_is_refused_at_once() {
@@ -856,6 +936,7 @@ mod tests {
             busy_rejections: AtomicUsize::new(0),
             queue: Mutex::default(),
             queued: Condvar::new(),
+            matrix: Arc::new(Matrix::new(PathBuf::new(), CEILING)),
         };
         let started = Instant::now();
         let refused = shared.rerank("q".into(), vec!["a".into()]);
