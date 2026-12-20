@@ -98,27 +98,29 @@ const EXTS: &[&str] = if cfg!(windows) {
 };
 
 /// The first runnable `program` in a folder of `path`: `program.<ext>`, trying `exts` in order,
-/// or `program` itself when `exts` is empty.
+/// or, when `exts` is empty, `program` itself with its executable bit set on Unix.
 fn on_path(program: &OsStr, path: &OsStr, exts: &[&str]) -> Option<PathBuf> {
-    let names: Vec<OsString> = match exts {
-        [] => vec![program.to_os_string()],
-        exts => exts
-            .iter()
-            .map(|ext| {
-                let mut name = program.to_os_string();
-                name.push(".");
-                name.push(ext);
-                name
-            })
-            .collect(),
-    };
+    if exts.is_empty() {
+        return std::env::split_paths(path)
+            .map(|dir| dir.join(program))
+            .find(|at| executable(at));
+    }
+    let names: Vec<OsString> = exts
+        .iter()
+        .map(|ext| {
+            let mut name = program.to_os_string();
+            name.push(".");
+            name.push(ext);
+            name
+        })
+        .collect();
     std::env::split_paths(path)
         .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
-        .find(|at| runnable(at))
+        .find(|at| at.is_file())
 }
 
 /// A file, and on Unix one with an executable bit set.
-fn runnable(at: &Path) -> bool {
+fn executable(at: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(at) else {
         return false;
     };
@@ -138,15 +140,8 @@ mod tool_tests {
     use super::*;
     use crate::fs::{Privacy, write_atomic};
 
-    /// A runnable file, as an install leaves one.
     fn put(dir: &Path, name: &str, text: &str) {
         write_atomic(dir, Path::new(name), text.as_bytes(), Privacy::Normal).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::Permissions::from_mode(0o755);
-            std::fs::set_permissions(dir.join(name), mode).unwrap();
-        }
     }
 
     const ALL: &[&str] = &["exe", "cmd", "bat"];
@@ -188,14 +183,15 @@ mod tool_tests {
         assert_eq!(on_path(OsStr::new("codex"), &path, EXTS), None);
     }
 
+    /// Unix runs a tool by its bare name, as `sh` is run here.
+    #[cfg(unix)]
     #[test]
-    fn a_bare_name_is_found_as_it_is() {
+    fn a_bare_name_that_can_be_run_is_found_as_it_is() {
         let dir = tempfile::tempdir().unwrap();
-        put(dir.path(), "codex", "");
-        let path = std::env::join_paths([dir.path()]).unwrap();
+        let path = std::env::join_paths([dir.path(), Path::new("/bin")]).unwrap();
         assert_eq!(
-            on_path(OsStr::new("codex"), &path, &[]),
-            Some(dir.path().join("codex"))
+            on_path(OsStr::new("sh"), &path, EXTS),
+            Some(PathBuf::from("/bin/sh"))
         );
     }
 
