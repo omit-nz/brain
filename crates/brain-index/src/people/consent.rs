@@ -385,7 +385,7 @@ fn make(tx: &Connection, name: &Name, now: &str, made_by: &str) -> rusqlite::Res
 mod tests {
     use super::*;
     use crate::db::{self, Durability};
-    use brain_platform::fs::{Privacy, remove, write_atomic};
+    use brain_platform::fs::{Privacy, remove, remove_any, write_atomic};
 
     #[test]
     fn may_record_uses_the_indexes() {
@@ -459,11 +459,12 @@ mod tests {
     }
 
     /// A request that cannot be looked at may still be waiting: the repeat is written.
-    // A file where a directory should be reads as NotFound on Windows.
-    #[cfg(unix)]
     #[test]
     fn a_repeat_while_the_request_cannot_be_read_is_written() {
-        use brain_platform::fs::remove_any;
+        // A file where a directory should be reads as NotFound on Windows.
+        if std::env::consts::FAMILY == "windows" {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         drop(
             db::open(
