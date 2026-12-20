@@ -105,15 +105,15 @@ fn find(
 }
 
 /// Whether the window may hold an element `make` finds: yes when one is found, when the ask
-/// fails, and when the window is Chromium's and has built no page yet, since Chromium builds
-/// its tree only once something first asks for it.
+/// fails, and when a web engine draws in the window and has built no page yet, since Chromium
+/// and Gecko build their tree only once something first asks for it.
 fn may_hold(
     hwnd: *mut core::ffi::c_void,
     make: impl FnOnce(&IUIAutomation) -> Result<IUIAutomationCondition>,
 ) -> bool {
     match find(hwnd, make) {
         Found::Yes | Found::Unknown => true,
-        Found::No => front::is_chromium(hwnd) && find(hwnd, document) != Found::Yes,
+        Found::No => front::is_web_host(hwnd) && find(hwnd, document) != Found::Yes,
     }
 }
 
