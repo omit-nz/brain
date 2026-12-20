@@ -448,6 +448,40 @@ fn a_handle_reused_by_another_window_is_gated_on_its_first_sample() {
 }
 
 #[test]
+fn a_window_back_after_a_sample_with_none_in_front_is_gated_on_its_first_sample() {
+    let host = TestWindow::open("Made-up page", Kind::Built);
+    assert!(
+        uia::holds_document(host.hwnd as _),
+        "the test page is built"
+    );
+    let mut probe = warmed(&host);
+    let app = probe.frontmost().unwrap();
+    assert!(
+        !probe.password_present(&app),
+        "second sample in front: no password box is trusted"
+    );
+
+    // No window in front for a sample, as on the secure desktop.
+    probe.stand(0);
+    assert_eq!(probe.frontmost(), None);
+    assert_eq!(
+        probe.seen.get(),
+        None,
+        "the last sample saw no window, and the probe keeps none"
+    );
+
+    probe.stand(host.hwnd);
+    let app = probe.frontmost().unwrap();
+    assert!(
+        probe.password_present(&app),
+        "the first sample after the gap is gated"
+    );
+    let app = probe.frontmost().unwrap();
+    assert!(!probe.password_present(&app), "the second is not");
+    host.close();
+}
+
+#[test]
 fn a_handle_reused_by_another_process_reads_nothing() {
     let window = TestWindow::open("Made-up notes", Kind::Plain);
     let mut probe = window.probe();
