@@ -64,6 +64,7 @@ jobs:
           dir="$RUNNER_TEMP/pack/brain-$VERSION"
           mkdir -p "$dir/lib"
           cp "target/release/$EXE" "$dir/"
+          cp NOTICE LICENSE "$dir/"
           scripts/fetch-ort.sh "$TARGET" "$dir/lib" >/dev/null
           if [ "$TARGET" = x86_64-pc-windows-msvc ]; then
             python3 -I scripts/windows-runtime.py "$dir"
