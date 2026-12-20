@@ -1,6 +1,7 @@
 //! The accessibility tree (AT-SPI): its bus, the active window of an app, and what a walk of
-//! that window finds. A walk reads roles and states, never what a node says; the one name it reads
-//! is the app's own.
+//! that window finds. A walk reads roles and states, never what a node says; the only text read
+//! outside a walk is the app's name, the active window's title and the address of a web page the
+//! window shows.
 
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
