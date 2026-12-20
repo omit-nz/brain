@@ -28,9 +28,11 @@ SESSION = re.compile(
     rb"^[ \t]*<?https://(?:claude\.ai/code/session_[A-Za-z0-9_-]+"
     rb"|chatgpt\.com/codex/tasks/[A-Za-z0-9_-]+)/?>?[ \t]*$"
 )
-# A fence is a run of three or more backticks or tildes, after any indent: one in a list item can
-# sit four columns in or more. A backtick run with a backtick after it opens no fence.
-FENCE = re.compile(rb"^([ \t]*)(`{3,}|~{3,})(.*)$")
+# A fence is a run of three or more backticks or tildes, after any indent and any list markers:
+# "- ```sh" opens one. A backtick run with a backtick after it opens no fence.
+MARKER = rb"(?:[-*+]|[0-9]{1,9}[.)])"
+FENCE = re.compile(rb"^([ \t]*)((?:" + MARKER + rb"[ \t]+)*)(`{3,}|~{3,})(.*)$")
+LIST = re.compile(rb"^ {0,3}" + MARKER + rb"(?:[ \t]|$)")
 MARKED = re.compile(rb"^[ \t]*(?:read|mark):", re.IGNORECASE)
 
 
@@ -54,12 +56,17 @@ def columns(indent):
 def code(lines):
     """For each line, whether Markdown could read it as code.
 
-    A fence closes only on a run of its own character at least as long, with nothing after it but
-    spaces, indented at most three columns past its opener; one left open runs to the end.
+    A fence closes only on a run of its own character at least as long, with nothing before it but
+    spaces and nothing after it but spaces, indented at most three columns past its opener; one
+    left open runs to the end. A run indented four columns with no list before it is a line of
+    indented code and opens nothing. After a list, the same run may open a fence in a list item or
+    be indented code; that cannot be told without the list's widths, so every line from it on is
+    read as code.
     """
     out = []
     fence = None
-    for line in lines:
+    listed = False
+    for i, line in enumerate(lines):
         text = content(line)
         m = FENCE.match(text)
         if fence is not None:
@@ -67,18 +74,29 @@ def code(lines):
             out.append(True)
             if (
                 m
-                and m.group(2)[:1] == char
-                and len(m.group(2)) >= length
-                and m.group(3).strip(b" \t") == b""
+                and not m.group(2)
+                and m.group(3)[:1] == char
+                and len(m.group(3)) >= length
+                and m.group(4).strip(b" \t") == b""
                 and columns(m.group(1)) <= indent + 3
             ):
                 fence = None
-        elif m and not (m.group(2)[:1] == b"`" and b"`" in m.group(3)):
-            fence = (m.group(2)[:1], len(m.group(2)), columns(m.group(1)))
+        elif m and not (m.group(3)[:1] == b"`" and b"`" in m.group(4)):
+            indent = columns(m.group(1))
+            if not m.group(2) and indent >= 4:
+                if listed:
+                    out.extend([True] * (len(lines) - i))
+                    return out
+                out.append(True)
+                continue
+            fence = (m.group(3)[:1], len(m.group(3)), indent + len(m.group(2)))
+            listed = listed or bool(m.group(2))
             out.append(True)
         else:
             lead = text[: len(text) - len(text.lstrip(b" \t"))]
-            out.append(not blank(line) and columns(lead) >= 4)
+            indented = not blank(line) and columns(lead) >= 4
+            listed = listed or (not indented and bool(LIST.match(text)))
+            out.append(indented)
     return out
 
 
@@ -133,6 +151,8 @@ def main(argv):
             f.write(kept)
     out = sys.stdout.buffer
     for line in removed:
+        # The runner reads "##[" anywhere in a line as a command, and this line is author text.
+        line = line.replace(b"##[", b"# #[")
         out.write(repo.encode() + b" #" + number.encode() + b": " + line + b"\n")
     return 0
 
