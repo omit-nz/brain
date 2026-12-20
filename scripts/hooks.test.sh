@@ -250,7 +250,7 @@ fi
 grep -qF 'x.invalid/' "$work/removed" || fail "the removed line with a command in it is not printed"
 
 # A comment for another tool is never edited, footer and all.
-for mark in 'read:' 'mark:' 'READ: ' '  mark:'; do
+for mark in 'read:' 'mark:' 'READ: ' '  mark:' "$(printf '\tread:')" "$(printf ' \tmark:')"; do
   printf '%s note 3\r\n\r\n%s\r\n%s\r\n' "$mark" "$rule" "$generated" >"$work/text"
   kept "$work/text" --comment
   printf '%s note 3\n%s\n' "$mark" "$session" >"$work/text"
@@ -259,6 +259,12 @@ done
 printf 'A reply.\n' >"$work/body"
 printf 'A reply.\n\n%s\n%s\n' "$rule" "$generated" >"$work/footed"
 strip "$work/body" "$work/footed" --comment
+# Only the word and its colon mark a comment.
+for first in 'reading notes' 'marked up' 'read me: later' 'remark: no'; do
+  printf '%s\n' "$first" >"$work/body"
+  printf '%s\n\n%s\n%s\n' "$first" "$rule" "$generated" >"$work/footed"
+  strip "$work/body" "$work/footed" --comment
+done
 printf 'A reply about read: and mark:\n' >"$work/body"
 printf 'A reply about read: and mark:\n%s\n' "$session" >"$work/footed"
 strip "$work/body" "$work/footed" --comment
