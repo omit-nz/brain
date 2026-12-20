@@ -64,7 +64,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// The window's class; `None` when it cannot be read.
+/// The window's class; `None` when it cannot be read, as for a window gone.
 fn class(hwnd: HWND) -> Option<String> {
     let mut buf = [0u16; 64];
     // SAFETY: `buf` holds `buf.len()` u16s, the count passed; a stale `hwnd` returns 0.
@@ -79,7 +79,7 @@ fn class(hwnd: HWND) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..len]))
 }
 
-/// Whether a web engine may draw in a window of this class; a class that cannot be read may.
+/// Whether a window of `class` may be a web engine's: one whose class could not be read may.
 fn is_web_class(class: Option<String>) -> bool {
     class.is_none_or(|class| class.starts_with(CHROMIUM) || class == GECKO_WINDOW)
 }
