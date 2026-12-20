@@ -635,7 +635,36 @@ fn strip_footer_is_gated(workflow: &str) -> Result<(), String> {
     if !skips_fork {
         return Err("trust does not skip a comment on a fork's pull request".into());
     }
+    // Each refusal must stop the script before it allows a strip: the catch-all permission arm,
+    // and the fork check, each with its exit 0.
+    let refuses = trust["steps"].as_vec().into_iter().flatten().any(|step| {
+        step["run"].as_str().is_some_and(|r| {
+            let arm = r
+                .split_once("admin | write) ;;")
+                .and_then(|(_, rest)| rest.trim_start().strip_prefix("*)"))
+                .and_then(|rest| rest.split_once(";;"))
+                .is_some_and(|(body, _)| body.contains("exit 0"));
+            let fork = r
+                .split_once("if [ \"$head\" != \"$REPO\" ]; then")
+                .and_then(|(_, rest)| rest.split_once("\nfi\n"))
+                .is_some_and(|(body, _)| body.contains("exit 0"));
+            arm && fork
+        })
+    });
+    if !refuses {
+        return Err("trust goes on to allow a strip after a refusal".into());
+    }
     let comment = &doc["jobs"]["comment"];
+    // --comment keeps read: and mark: comments whole and an empty comment unwritten.
+    let marked = comment["steps"].as_vec().into_iter().flatten().any(|step| {
+        step["run"].as_str().is_some_and(|r| {
+            r.starts_with("sh scripts/strip-footer-write.sh ")
+                && r.trim_end().ends_with(" --comment")
+        })
+    });
+    if !marked {
+        return Err("comment strips without --comment".into());
+    }
     if comment["needs"].as_str() != Some("trust")
         || comment["if"].as_str() != Some("needs.trust.outputs.strip == 'true'")
     {
@@ -673,6 +702,9 @@ fn strip_footer_writes_only_for_trusted_comments() {
         ("fork body", "    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository\n", "    if: github.event_name == 'pull_request'\n"),
         ("trust write-all", "    permissions:\n      contents: read\n      pull-requests: read\n", "    permissions: write-all\n"),
         ("comment fork", "          if [ \"$head\" != \"$REPO\" ]; then\n            echo \"a comment on a fork's pull request is left alone\"\n            exit 0\n          fi\n", ""),
+        ("no permission refusal", "*) echo \"a comment by $LOGIN is left alone\"; exit 0 ;;", "*) echo \"a comment by $LOGIN is left alone\" ;;"),
+        ("no fork refusal", "            echo \"a comment on a fork's pull request is left alone\"\n            exit 0\n", "            echo \"a comment on a fork's pull request is left alone\"\n"),
+        ("no --comment", "\"$REPO\" \"$NUMBER\" --comment\n", "\"$REPO\" \"$NUMBER\"\n"),
         ("fork check after", "          echo \"strip=true\" >>\"$GITHUB_OUTPUT\"\n", ""),
     ]
     .into_iter()
