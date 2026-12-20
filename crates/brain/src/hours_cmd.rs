@@ -381,7 +381,7 @@ mod tests {
                 rooms: Default::default(),
                 hours: Default::default(),
                 rerank: Default::default(),
-                floors: None,
+                floors: Default::default(),
                 guard: Default::default(),
             })
         })

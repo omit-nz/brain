@@ -56,7 +56,7 @@ use serde_json::{Value, json};
 use crate::callers::{self, Sight};
 use crate::calls;
 use crate::capture::{self, Capture};
-use crate::config::Config;
+use crate::config::{Config, FloorsConfig};
 use crate::daemon;
 use crate::import::{self, Ledger, VaultId};
 use crate::misses;
@@ -1773,7 +1773,7 @@ impl Server {
     async fn clients(&self, Parameters(a): Parameters<ClientsArgs>) -> Result<String, String> {
         self.blocking("clients", a, |s, a| {
             use crate::clients_cmd::{Action, CLOSED};
-            Config::admit(&s.dirs, &s.asker(), "clients", CLOSED)?;
+            Config::admit(&s.dirs, &s.asker(), FloorsConfig::clients, CLOSED)?;
             let need = |v: Option<String>, what: &str| {
                 v.with_context(|| format!("{} needs {what}", a.action))
             };
@@ -1820,7 +1820,7 @@ impl Server {
     async fn hours(&self, Parameters(a): Parameters<HoursArgs>) -> Result<String, String> {
         self.blocking("hours", a, |s, a| {
             use crate::hours_cmd;
-            Config::admit(&s.dirs, &s.asker(), "hours", hours_cmd::CLOSED)?;
+            Config::admit(&s.dirs, &s.asker(), FloorsConfig::hours, hours_cmd::CLOSED)?;
             let now = s.clock.now();
             let need = |v: &Option<String>, what: &str| {
                 v.clone().with_context(|| format!("move needs {what}"))

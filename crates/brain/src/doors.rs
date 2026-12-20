@@ -49,7 +49,6 @@ const NONE: &str = "none yet";
 const VIEW: &str = "Call::index_of -> Index::as_caller: every read goes through visible_notes";
 const CLI_VIEW: &str = "cli::reader -> Index::as_caller: every read goes through visible_notes";
 const ROW: &str = "activity rows record the asker; readable() and counts for anyone but the person";
-const ADMIT: &str = "Config::admit: the floor the config puts on it";
 const MOVE: &str =
     "setup::take_folder -> callers::need_every_floor before brain is pointed at another folder";
 const SILENT: &str = "shows no vault text";
@@ -103,8 +102,8 @@ pub const DOORS: &[Door] = &[
     door(Tool, "share_off", SILENT),
     door(Tool, "turn_updating_on", SILENT),
     door(Tool, "setup", SILENT),
-    door(Tool, "clients", ADMIT),
-    door(Tool, "hours", ADMIT),
+    door(Tool, "clients", "[floors] clients, judged by Asker::meets"),
+    door(Tool, "hours", "[floors] hours, judged by Asker::meets"),
     partly(Tool, "room_post", NONE, ROOMS),
     partly(Tool, "room_new", NONE, ROOMS),
     partly(Tool, "room_join", NONE, ROOMS),
@@ -171,8 +170,12 @@ pub const DOORS: &[Door] = &[
         "the index as the asker: skipped, withheld, lost and the shared folder leave out what it may not read",
         "task 7: the counts of past sessions",
     ),
-    door(Command, "clients", ADMIT),
-    door(Command, "hours", ADMIT),
+    door(
+        Command,
+        "clients",
+        "[floors] clients, judged by Asker::meets",
+    ),
+    door(Command, "hours", "[floors] hours, judged by Asker::meets"),
     partly(
         Command,
         "memory",

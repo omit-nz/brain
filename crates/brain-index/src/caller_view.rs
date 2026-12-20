@@ -52,6 +52,11 @@ impl Asker {
             Asker::Unknown => index.as_caller(None),
         }
     }
+
+    /// Whether this asker meets `floor`: the person always does.
+    pub fn meets(&self, floor: &Floor) -> bool {
+        self.is_person() || caller_satisfies(floor, self.caller())
+    }
 }
 
 /// What the registered scalars judge by, replaced by `as_caller` and `as_person`.

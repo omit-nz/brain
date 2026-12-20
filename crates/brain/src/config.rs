@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
 use brain_index::Asker;
-use brain_note::floor::{self, Floor, caller_satisfies};
+use brain_note::floor::{self, Floor};
 use brain_note::guard::Rules;
 use brain_note::under;
 use brain_platform::dirs::Dirs;
@@ -53,13 +53,46 @@ pub struct Config {
     pub hours: HoursConfig,
     #[serde(default, skip_serializing_if = "RerankConfig::is_default")]
     pub rerank: RerankConfig,
-    /// The floors of what lives outside the vault, `clients` and `hours`, as written: each a
-    /// table of the shape a floor file has. v0.12.0 and earlier drop it when they save the config.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub floors: Option<toml::Value>,
+    /// v0.12.0 and earlier drop it when they save the config.
+    #[serde(default)]
+    pub floors: FloorsConfig,
     /// Read from its own file beside this one, never written by brain.
     #[serde(skip)]
     pub guard: Guard,
+}
+
+/// The floors of what lives outside the vault: the client list and the hours. Each is a table of
+/// the shape a floor file has, and is open unless written. Held as written, so a save drops
+/// nothing.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FloorsConfig(Option<toml::Value>);
+
+impl FloorsConfig {
+    pub fn clients(&self) -> Floor {
+        self.floor("clients")
+    }
+
+    pub fn hours(&self) -> Floor {
+        self.floor("hours")
+    }
+
+    /// What brain cannot read, a misspelled name among it, is owner only.
+    fn floor(&self, what: &str) -> Floor {
+        let Some(written) = &self.0 else {
+            return Floor::open();
+        };
+        let known = |name: &String| name == "clients" || name == "hours";
+        let Some(tables) = written.as_table().filter(|t| t.keys().all(known)) else {
+            return Floor::owner_only();
+        };
+        tables.get(what).map_or_else(Floor::open, |table| {
+            toml::to_string(table)
+                .ok()
+                .and_then(|text| floor::parse(&text).ok())
+                .unwrap_or_else(Floor::owner_only)
+        })
+    }
 }
 
 /// Where the cross-encoder runs: `auto` moves it onto the Mac's GPU when it can, `cpu` keeps it on
@@ -326,7 +359,7 @@ impl Config {
             rooms: RoomsConfig::default(),
             hours: HoursConfig::default(),
             rerank: RerankConfig::default(),
-            floors: None,
+            floors: FloorsConfig::default(),
             guard: Guard::default(),
         }
     }
@@ -372,30 +405,16 @@ impl Config {
         days.into_iter().chain(folders).chain(slips).collect()
     }
 
-    /// The floor on `what`, `clients` or `hours`: open unless written. What brain cannot read, a
-    /// misspelled name among it, is owner only.
-    pub fn floor(&self, what: &str) -> Floor {
-        let Some(written) = &self.floors else {
-            return Floor::open();
-        };
-        let known = |name: &String| name == "clients" || name == "hours";
-        let Some(tables) = written.as_table().filter(|t| t.keys().all(known)) else {
-            return Floor::owner_only();
-        };
-        tables.get(what).map_or_else(Floor::open, |table| {
-            toml::to_string(table)
-                .ok()
-                .and_then(|text| floor::parse(&text).ok())
-                .unwrap_or_else(Floor::owner_only)
-        })
-    }
-
-    /// Refuses `asker`, with `closed`, what the floor on `what` keeps from it. The person is
+    /// Refuses `asker`, with `closed`, what the floor `of` picks keeps from it. The person is
     /// refused nothing, with a config or none.
-    pub fn admit(dirs: &Dirs, asker: &Asker, what: &str, closed: &str) -> anyhow::Result<()> {
+    pub fn admit(
+        dirs: &Dirs,
+        asker: &Asker,
+        of: fn(&FloorsConfig) -> Floor,
+        closed: &str,
+    ) -> anyhow::Result<()> {
         if !asker.is_person() {
-            let floor = Config::load(dirs)?.floor(what);
-            anyhow::ensure!(caller_satisfies(&floor, asker.caller()), "{closed}");
+            anyhow::ensure!(asker.meets(&of(&Config::load(dirs)?.floors)), "{closed}");
         }
         Ok(())
     }
@@ -484,5 +503,29 @@ mod rerank_tests {
                 .unwrap()
                 .contains("backend = \"cpu\"")
         );
+    }
+}
+
+#[cfg(test)]
+mod floors_tests {
+    use brain_note::floor::Tier;
+
+    use super::*;
+
+    #[test]
+    fn floors_are_read_by_name_and_saved_as_written() {
+        let base = "vault = \"/v\"\nme = \"t\"\n";
+        let read = |tables: &str| -> Config { toml::from_str(&format!("{base}{tables}")).unwrap() };
+        let config = read("");
+        assert!(config.floors.clients().is_open() && config.floors.hours().is_open());
+        assert!(!toml::to_string(&config).unwrap().contains("floors"));
+        let config = read("[floors.hours]\nmin_tier = \"commercial\"\n");
+        assert!(config.floors.clients().is_open());
+        assert_eq!(config.floors.hours().tier, Some(Tier::Commercial));
+        // A name brain does not floor closes them all, and a save keeps it closing them.
+        let config = read("[floors.supplier]\nmin_tier = \"consumer\"\n");
+        let saved: Config = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+        assert_eq!(saved.floors.clients(), Floor::owner_only());
+        assert_eq!(saved.floors.hours(), Floor::owner_only());
     }
 }
