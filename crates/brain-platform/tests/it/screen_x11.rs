@@ -7,8 +7,10 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
+use std::os::unix::net::UnixListener;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -202,6 +204,88 @@ fn a_failed_x11_title_read_gates() {
     assert_eq!(x11.front(), None);
     drop(x11);
     serve.join().unwrap();
+}
+
+/// What the probe's open reached, in order: `x11` for a connect to the display, `bus` for the
+/// session bus.
+type Reached = Arc<Mutex<Vec<&'static str>>>;
+
+/// A server of the test's own on a TCP display that answers every connect and logs it.
+fn answers_connects(reached: &Reached) -> String {
+    let (listener, display) = tcp_display();
+    let reached = Arc::clone(reached);
+    thread::spawn(move || {
+        let mut held = Vec::new();
+        for s in listener.incoming() {
+            let mut s = s.unwrap();
+            reached.lock().unwrap().push("x11");
+            handshake(&mut s);
+            for sequence in 1..=5 {
+                let opcode = request(&mut s);
+                send(
+                    &mut s,
+                    connect_reply(opcode, sequence, 300 + u32::from(sequence)),
+                );
+            }
+            held.push(s);
+        }
+    });
+    display
+}
+
+/// A session bus that logs the probe reaching it, then hangs up, so there is no bus.
+fn hangs_up_bus(dir: &Path, reached: &Reached) -> (String, thread::JoinHandle<()>) {
+    let path = dir.join("bus");
+    let listener = UnixListener::bind(&path).unwrap();
+    let reached = Arc::clone(reached);
+    let serve = thread::spawn(move || {
+        let (s, _) = listener.accept().unwrap();
+        reached.lock().unwrap().push("bus");
+        drop(s);
+    });
+    (format!("unix:path={}", path.display()), serve)
+}
+
+/// An X11 session connects to its display before any bus is asked, so a display that can't be
+/// reached is `NoDisplay` whatever the bus.
+#[test]
+fn an_x11_session_opens_x11_before_the_session_bus() {
+    let reached = Reached::default();
+    let display = answers_connects(&reached);
+    let dir = tempfile::tempdir().unwrap();
+    let (bus, serve) = hangs_up_bus(dir.path(), &reached);
+    let x11 = [
+        ("XDG_SESSION_TYPE", "x11"),
+        ("DISPLAY", display.as_str()),
+        ("DBUS_SESSION_BUS_ADDRESS", bus.as_str()),
+    ];
+    assert_eq!(
+        LinuxProbe::open_with(env(&x11)).err(),
+        Some(Unavailable::NoAccessibilityBus)
+    );
+    serve.join().unwrap();
+    assert_eq!(*reached.lock().unwrap(), ["x11", "bus"]);
+}
+
+/// A Wayland session never opens X11, though Xwayland names a display beside it.
+#[test]
+fn a_wayland_session_never_opens_x11() {
+    let reached = Reached::default();
+    let display = answers_connects(&reached);
+    let dir = tempfile::tempdir().unwrap();
+    let (bus, serve) = hangs_up_bus(dir.path(), &reached);
+    let wayland = [
+        ("XDG_SESSION_TYPE", "wayland"),
+        ("WAYLAND_DISPLAY", "wayland-0"),
+        ("DISPLAY", display.as_str()),
+        ("DBUS_SESSION_BUS_ADDRESS", bus.as_str()),
+    ];
+    assert_eq!(
+        LinuxProbe::open_with(env(&wayland)).err(),
+        Some(Unavailable::NoAccessibilityBus)
+    );
+    serve.join().unwrap();
+    assert_eq!(*reached.lock().unwrap(), ["bus"]);
 }
 
 /// A server that is down costs a sample one connect, not one for idle and one again for the
