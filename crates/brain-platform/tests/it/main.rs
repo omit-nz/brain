@@ -1,6 +1,8 @@
+mod fs_frozen;
 #[cfg(all(target_os = "linux", feature = "gui"))]
 mod gui;
 mod ipc;
+mod secret;
 #[cfg(feature = "gui")]
 mod shortcut;
 

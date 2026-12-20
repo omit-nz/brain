@@ -25,7 +25,19 @@ fn run() -> anyhow::Result<Ended> {
     })
 }
 
+/// The Windows login task carries no environment, so it names brain's folder in an argument.
+fn take_brain_home() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == "--brain-home")
+        && let Some(home) = args.next()
+    {
+        // SAFETY: no other thread is running yet.
+        unsafe { std::env::set_var("BRAIN_HOME", home) };
+    }
+}
+
 fn main() -> ExitCode {
+    take_brain_home();
     match run() {
         Ok(Ended::NoHost) => {
             eprintln!("no tray to show brain's icon in, so screen context cannot record");

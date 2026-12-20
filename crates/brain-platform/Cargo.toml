@@ -12,6 +12,14 @@ repository.workspace = true
 count-syncs = []
 # The tray. Only brain-tray turns it on, so brain links no GUI library.
 gui = ["dep:tray-icon", "dep:global-hotkey", "dep:zbus", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "windows-sys/Win32_UI_WindowsAndMessaging"]
+# The system's own secret store, for the device seed of team sync (Task 9). Off in a build with no
+# team sync, so that build links none of the three stores.
+secret = [
+    "dep:keyring-core",
+    "dep:apple-native-keyring-store",
+    "dep:windows-native-keyring-store",
+    "dep:zbus-secret-service-keyring-store",
+]
 
 [dependencies]
 anyhow.workspace = true
@@ -21,20 +29,30 @@ tempfile.workspace = true
 # ksni speaks StatusNotifierItem over D-Bus, so Linux needs no GTK.
 tray-icon = { version = "=0.28.0", default-features = false, features = ["ksni"], optional = true }
 global-hotkey = { version = "0.11", optional = true }
+zeroize = "1"
+# Not the `keyring` crate: its default feature uses the old macOS file keychain, which has no
+# access policy. One store crate a system, each behind `secret`.
+keyring-core = { version = "1.1", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["process", "fs", "event", "net"] }
 
 [target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = { version = "1.1", default-features = false, optional = true }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_System_IO", "Win32_System_Pipes"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder", "NSRunningApplication"], optional = true }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDate", "NSObjCRuntime", "NSRunLoop", "NSString"], optional = true }
+apple-native-keyring-store = { version = "1.0.3", features = ["protected"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"], optional = true }
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"], optional = true }
+
+[dev-dependencies]
+brain-platform = { path = ".", features = ["secret"] }
 
 [[test]]
 name = "it"
