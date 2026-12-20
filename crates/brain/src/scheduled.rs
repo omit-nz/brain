@@ -444,10 +444,10 @@ fn post_one(
 /// already made, found in the rooms whether or not its file is left, is an error, and any file
 /// left is removed. While the vault is away, the file alone decides.
 pub(crate) fn cancel(data: &Path, vault_root: &Path, id: &str) -> anyhow::Result<()> {
-    // It becomes a file name.
+    // It becomes a file name in the held folder: any `list` shows, and nothing outside it.
     let id = id.strip_suffix(".json").unwrap_or(id);
     anyhow::ensure!(
-        (1..=100).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+        !id.is_empty() && !id.starts_with('.') && !id.contains(['/', '\\']),
         "{id:?} is not the id of a held post"
     );
     create_dir_private(data).with_context(|| format!("making {}", data.display()))?;

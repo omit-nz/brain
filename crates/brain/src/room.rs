@@ -449,10 +449,21 @@ pub(crate) fn write_draft(vault: &Vault, guard: &Guard, d: &Draft) -> anyhow::Re
                 });
             }
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e).with_context(|| format!("writing {}", rel_key(&rel))),
+            // Named by its room and its cause: the post's file name and a temporary file's
+            // differ on every try, and a held post's failure is said again only when it changes.
+            Err(e) => anyhow::bail!("writing a post in {}: {}", rel_key(&dir), io_cause(&e)),
         }
     }
     unreachable!("a name is always free")
+}
+
+/// What went wrong, without the temporary file a `tempfile` error names.
+fn io_cause(e: &std::io::Error) -> String {
+    let said = e.to_string();
+    match said.split_once(" at path \"") {
+        Some((cause, _)) => cause.to_string(),
+        None => said,
+    }
 }
 
 pub(crate) fn folder(room: &str) -> PathBuf {

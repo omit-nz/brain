@@ -1841,13 +1841,12 @@ fn list_scheduled(
         .then(|| brain_note::mark::read(&config.vault).ok().flatten());
     // Another vault first: a daemon serving it never tries the post, so a stored error is old.
     let state = |h: &scheduled::Held| -> Option<String> {
-        match here {
-            Some(Some(m)) if m.id != h.vault => Some(format!("waits for vault {}", h.vault)),
-            _ => h.error.clone().or_else(|| match here {
-                None => Some("the vault is missing".to_string()),
-                Some(None) => Some("the vault has no readable .brain".to_string()),
-                Some(Some(_)) => None,
-            }),
+        match (&here, &h.error) {
+            (Some(Some(m)), _) if m.id != h.vault => Some(format!("waits for vault {}", h.vault)),
+            (_, Some(error)) => Some(error.clone()),
+            (None, None) => Some("the vault is missing".to_string()),
+            (Some(None), None) => Some("the vault has no readable .brain".to_string()),
+            (Some(Some(_)), None) => None,
         }
     };
     let all = scheduled::list(&dirs.data)?;

@@ -703,6 +703,55 @@ fn a_copy_that_keeps_failing_beside_its_original_is_said_once() {
 }
 
 #[test]
+fn a_copy_that_fails_is_said_when_its_original_posts() {
+    let h = home();
+    reads(&h, "lane-bo", "bo", T);
+    hold(
+        &h,
+        "For bo: the proofs",
+        T1,
+        &["--as", "ana", "--room", "ops"],
+    );
+    fs::remove_dir_all(vault(&h).join("rooms/lane-bo")).unwrap();
+    let d = daemon_at(&h, DUE, &[]);
+    wait_for_post(&h, &d, "ops", "proofs");
+    witness(&h, &d, "a later look");
+    let said = d
+        .stderr()
+        .matches("not copied to lane-bo: its room is gone")
+        .count();
+    assert_eq!(said, 1, "{}", d.stderr());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_write_that_keeps_failing_is_said_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = home();
+    ok(&h, &["room", "post", "--room", "ops", "the ops room"]);
+    let id = hold(&h, "the pelicans are fed", T1, &["--room", "ops"]);
+    let ops = vault(&h).join("rooms/ops");
+    fs::set_permissions(&ops, fs::Permissions::from_mode(0o555)).unwrap();
+    if fs::write(ops.join("probe"), "x").is_ok() {
+        println!("skipped: this user writes a folder with no write permission");
+        fs::set_permissions(&ops, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let d = daemon_at(&h, DUE, &[]);
+    witness(&h, &d, "first look");
+    witness(&h, &d, "second look");
+    witness(&h, &d, "third look");
+    let stderr = d.stderr();
+    fs::set_permissions(&ops, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(posts_with(&h, "ops", "pelicans"), Vec::<String>::new());
+    let said = stderr.matches(&format!("scheduled post {id}")).count();
+    assert_eq!(said, 1, "{stderr}");
+    let error = held_json(&h, &format!("{id}.json"))["error"].clone();
+    let error = error.as_str().unwrap();
+    assert!(error.contains("rooms/ops"), "{error}");
+}
+
+#[test]
 fn a_held_file_that_cannot_be_read_stops_nothing() {
     let h = home();
     hold(&h, "the pelicans are fed", T1, &[]);
@@ -823,9 +872,24 @@ fn an_unreadable_held_file_is_cancelled_by_the_name_scheduled_shows() {
     assert!(ok(&h, &["room", "scheduled"]).contains("x.json  unreadable"));
     cancelled(&h, "x.json");
     assert_eq!(held(&h), Vec::<String>::new());
-    // Only the one `.json` the listing adds comes off.
-    cancel_refused(&h, "x.json.json");
-    cancel_refused(&h, "../x.json");
+    // Put back, so a refusal that took it would be seen. Only the one `.json` the listing adds
+    // comes off, and nothing outside the folder is a held post.
+    fs::write(data(&h).join("room-scheduled/x.json"), "{").unwrap();
+    let said = cancel_refused(&h, "x.json.json");
+    assert!(said.contains("no post x.json is held"), "{said}");
+    let said = cancel_refused(&h, "../x.json");
+    assert!(said.contains("is not the id of a held post"), "{said}");
+    assert_eq!(held(&h), vec!["x.json"]);
+}
+
+#[test]
+fn a_held_file_copied_by_hand_can_be_cancelled() {
+    let h = home();
+    fs::create_dir_all(data(&h).join("room-scheduled")).unwrap();
+    fs::write(data(&h).join("room-scheduled/x copy.json"), "{").unwrap();
+    assert!(ok(&h, &["room", "scheduled"]).contains("x copy.json  unreadable"));
+    cancelled(&h, "x copy.json");
+    assert_eq!(held(&h), Vec::<String>::new());
 }
 
 #[test]
