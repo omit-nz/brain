@@ -33,8 +33,8 @@ pub enum Sight {
     All,
     Nothing,
     Index(Box<Index>),
-    /// Every file in the vault at the path held but one tagged `no-ai`, judged by its bytes: what
-    /// a tool sees while floors are off and there is no index to ask.
+    /// Every file in the vault at the path held but one tagged `no-ai`, judged by the bytes it
+    /// holds now: what a tool sees while floors are off, when no floor holds it back.
     Untagged(PathBuf),
 }
 
@@ -45,14 +45,7 @@ impl Sight {
             return Sight::All;
         }
         if matches!(asker, Asker::Model) {
-            return match Index::open(data).and_then(|index| {
-                index.check(vault)?;
-                asker.apply(&index)?;
-                Ok(index)
-            }) {
-                Ok(index) => Sight::Index(Box::new(index)),
-                Err(_) => Sight::Untagged(vault.to_path_buf()),
-            };
+            return Sight::Untagged(vault.to_path_buf());
         }
         let open = || -> anyhow::Result<Index> {
             let index = Index::open(data)?;
@@ -99,10 +92,14 @@ impl Sight {
 
     /// Whether the file at `rel` in `vault`, named by hand, may be read out: seen, and spelled
     /// as the disk lists it, since a disk may fold more than the floors' comparison does. Nothing
-    /// archived is, since a copy moved there left its folder's floor behind.
+    /// archived is, since a copy moved there left its folder's floor behind. With no floor to
+    /// hold, only `no-ai` is judged.
     pub fn shows(&self, vault: &Vault, rel: &Path) -> bool {
-        matches!(self, Sight::All)
-            || (self.sees(rel) && !under(rel, &vault.layout.archive) && listed(&vault.root, rel))
+        match self {
+            Sight::All => true,
+            Sight::Untagged(_) => self.sees(rel),
+            _ => self.sees(rel) && !under(rel, &vault.layout.archive) && listed(&vault.root, rel),
+        }
     }
 
     /// Whether no floor and no stamp keeps anything of the vault from the asker; `no-ai` is not

@@ -273,6 +273,27 @@ fn a_note_held_back_by_no_ai_is_told_of_its_frontmatter_and_of_no_word_in_it() {
     assert!(said.contains("quokkasecret"), "{said}");
 }
 
+/// With no index to ask, a tool is judged by the note's own bytes: a tagged note's words are
+/// still never quoted to it.
+#[test]
+fn with_no_index_a_tagged_note_is_told_of_its_frontmatter_and_of_no_word_in_it() {
+    let h = dashed();
+    let _ = fs::remove_file(h.index_db());
+    let told = said(&wrote(
+        &h,
+        "a.md",
+        &format!("---\nreview: soon\n---\nquokkasecret {EM} #no-ai\n"),
+    ));
+    assert!(
+        told.contains("`review` is not a date brain reads"),
+        "{told}"
+    );
+    assert!(!told.contains("quokkasecret"), "{told}");
+    // The positive control: an untagged note's words are quoted back.
+    let told = said(&wrote(&h, "c.md", &format!("quokkasecret {EM} here\n")));
+    assert!(told.contains("quokkasecret"), "{told}");
+}
+
 #[test]
 fn more_than_ten_are_counted() {
     let h = dashed();

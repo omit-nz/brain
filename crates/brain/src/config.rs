@@ -413,7 +413,7 @@ impl Config {
         of: fn(&FloorsConfig) -> Floor,
         closed: &str,
     ) -> anyhow::Result<()> {
-        if !asker.is_person() {
+        if !asker.meets_every_floor() {
             anyhow::ensure!(asker.meets(&of(&Config::load(dirs)?.floors)), "{closed}");
         }
         Ok(())

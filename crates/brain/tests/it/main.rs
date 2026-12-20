@@ -793,15 +793,22 @@ fn an_inbox_note_with_broken_frontmatter_is_listed_kept_and_skipped() {
     let broken = "---\ntitle: oops\nno closing fence\nwalrus here\n";
     h.put("0-inbox/broken.md", broken);
     h.put("0-inbox/also-broken.md", broken);
-    let listed = h.run(&["inbox"]);
+    // Frontmatter that does not close keeps a note from every model, so the person at a
+    // terminal is the one told of it.
+    let typed = |args: &[&str]| {
+        let mut c = h.command();
+        c.args(args);
+        at_terminal(c)
+    };
+    let listed = typed(&["inbox"]);
     assert!(listed.contains("0-inbox/broken.md"), "{listed}");
     assert!(listed.contains("frontmatter is broken"), "{listed}");
-    h.run(&["inbox", "keep", "0-inbox/broken.md"]);
+    typed(&["inbox", "keep", "0-inbox/broken.md"]);
     assert_eq!(
         fs::read_to_string(h.vault.path().join("1-fleeting/broken.md")).unwrap(),
         broken
     );
-    h.run(&["inbox", "skip", "0-inbox/also-broken.md"]);
+    typed(&["inbox", "skip", "0-inbox/also-broken.md"]);
     assert!(!h.vault.path().join("0-inbox/also-broken.md").exists());
 }
 

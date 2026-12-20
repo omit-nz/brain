@@ -145,6 +145,25 @@ fn a_post_in_a_followed_room_reaches_the_listener() {
     assert_eq!(l.next(QUIET), None);
 }
 
+/// The listener answers a model, so a post tagged `no-ai` never reaches it.
+#[test]
+fn a_post_tagged_no_ai_never_reaches_the_listener() {
+    let h = home();
+    follow(&h, "s1", "squads", "lane");
+    hold(&h, "squads", "lane", "s1");
+    let l = Listener::start(&h, Some("s1"), &[]);
+    post_in(&h, "squads", "manager", "the quokkasecret is in #no-ai");
+    post_in(&h, "squads", "manager", "the peonyplain is in");
+    let line = l
+        .next(BOUND)
+        .expect("the untagged post reached the listener");
+    assert!(
+        line.contains("peonyplain") && !line.contains("quokkasecret"),
+        "{line}"
+    );
+    assert_eq!(l.next(QUIET), None);
+}
+
 #[test]
 fn a_follow_written_before_the_listener_starts_is_heard() {
     let h = home();
