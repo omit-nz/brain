@@ -259,7 +259,8 @@ fn lost(conn: &Connection) -> rusqlite::Result<bool> {
 /// there is none, all in one transaction. Saying it again while it stands writes nothing, unless a
 /// lift window is open or a lift request waits for one: then it is a newer word, and the yes lifts
 /// nothing. A window left open by a stopped daemon counts as open until the next start says it
-/// unanswered.
+/// unanswered. A request file left behind while the daemon is stopped counts as a waiting lift
+/// until the daemon next starts and drops it, so repeats are written meanwhile.
 pub fn note_decline(
     store: &Store,
     names: &[Name],
@@ -312,9 +313,11 @@ fn write_decline(
         })
         .optional()?
         .is_some_and(|open| !open.is_empty())
-        || [LIFT_REQUEST, LIFT_TAKING]
-            .iter()
-            .any(|file| fs::symlink_metadata(data.join(REQUESTS).join(file)).is_ok());
+        || [LIFT_REQUEST, LIFT_TAKING].iter().any(|file| {
+            // Only a request plainly absent counts as none; one that cannot be read may wait.
+            !matches!(fs::symlink_metadata(data.join(REQUESTS).join(file)),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        });
     let mut people = Vec::new();
     for name in names {
         let found = people_named(tx, name)?;
@@ -382,7 +385,7 @@ fn make(tx: &Connection, name: &Name, now: &str, made_by: &str) -> rusqlite::Res
 mod tests {
     use super::*;
     use crate::db::{self, Durability};
-    use brain_platform::fs::{Privacy, remove, write_atomic};
+    use brain_platform::fs::{Privacy, remove, remove_any, write_atomic};
 
     #[test]
     fn may_record_uses_the_indexes() {
@@ -453,5 +456,37 @@ mod tests {
         remove(&dir.path().join(request(crate::files::LIFT_TAKING))).unwrap();
         no().unwrap();
         assert_eq!(rows(), 3);
+    }
+
+    /// A request that cannot be looked at may still be waiting: the repeat is written.
+    #[test]
+    fn a_repeat_while_the_request_cannot_be_read_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(
+            db::open(
+                &dir.path().join(crate::files::BRAIN),
+                crate::store::MIGRATIONS,
+                Durability::Full,
+            )
+            .unwrap(),
+        );
+        let put = |rel: &Path| write_atomic(dir.path(), rel, b"{}", Privacy::Private).unwrap();
+        put(Path::new(crate::files::BRAIN_MADE));
+        let store = Store::open_current(dir.path(), std::time::Duration::from_secs(5)).unwrap();
+        let ana = [Name::new("Ana Example").unwrap()];
+        let now: Timestamp = "2026-11-02T12:00:00Z".parse().unwrap();
+        let no = || note_decline(&store, &ana, Scope::Record, Source::Meet, "room", now);
+        no().unwrap();
+        let requests = dir.path().join(crate::files::REQUESTS);
+        remove_any(&requests).unwrap();
+        put(Path::new(crate::files::REQUESTS));
+        let err = fs::symlink_metadata(requests.join(crate::files::LIFT_REQUEST)).unwrap_err();
+        assert_ne!(err.kind(), std::io::ErrorKind::NotFound);
+        no().unwrap();
+        let rows: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM person_facts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 2);
     }
 }
