@@ -291,8 +291,11 @@ fn a_share_request_while_the_fence_window_is_open_waits_for_it() {
     );
 }
 
+#[cfg(unix)]
 const NOT_OPENED: &str = "the window did not open, so recording stays paused";
+#[cfg(unix)]
 const SAID_NO: &str = "the person did not say yes in the window, so recording stays paused";
+#[cfg(unix)]
 const ASKED_ALREADY: &str = "brain asked in a window less than 10 minutes ago";
 
 #[cfg(unix)]
