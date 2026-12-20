@@ -235,6 +235,8 @@ brain owns the records, and brain is the single owner of consent. A service that
   A bridge cannot archive, merge, end an engagement, move a deal, lift anything or write a recording or `ai` fact. A line naming anything else is refused and counted, and the rest of the run is taken.
 - **Who wins.** A field brain owns is brain's, and the next run overwrites the service's copy. A fact the service learned is brain's the moment it arrives. Until the cutover a service's own list may still turn a send away, and the bridge carries its declines one way, into brain; that list is deleted at the cutover, when the parity suite is green, and from then on the service holds no consent at all.
 
+**Open item: a decline made in a customer's own CRM when no bridge runs.** brain never sees it, so an address the customer's CRM already holds as declined can carry a basis recorded here and be allowed. Proposed rule, not yet ruled: a workspace with no bridge may record a basis only through the person's own word in the window or an import, never by a form line, and each such basis expires after 90 days unless the person confirms it again. Owner: the people lane. To be ruled before slice 5 starts, by Mon 4 Jan 2027.
+
 This is the case where brain owns the records. A person who keeps another CRM runs no bridge to it; brain holds links to its ids and nothing else.
 
 Ruling: the bridge is outside this repo; brain ships the contract and a test bridge. Reason: a service's tables and API are the person's own.
