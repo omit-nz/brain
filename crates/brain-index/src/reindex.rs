@@ -601,8 +601,9 @@ impl Index {
     fn vault_row(&mut self, root: &Path) -> anyhow::Result<(String, i64)> {
         // A folder brain cannot tell is asked about before `brain.db`'s write is had: telling
         // may read every note under it, and a pass that fails so is tried every few seconds, so
-        // each other writer would wait on it, `status` marking the question said among them.
-        if let Recognised::Ask(doubt) = vaults::look(&self.conn, "store", root)? {
+        // each other writer would wait on it, `status` marking the question said among them. An
+        // answer given while it reads is taken by the look under the write below.
+        if let Some(doubt) = vaults::doubt_unheld(&self.conn, "store", root)? {
             return Err(vaults::Doubted(vaults::question(root, &doubt)).into());
         }
         let tx = self.conn.transaction()?;

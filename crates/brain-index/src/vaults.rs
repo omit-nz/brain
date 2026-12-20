@@ -150,6 +150,35 @@ pub(crate) fn look(conn: &Connection, store: &str, root: &Path) -> anyhow::Resul
     })
 }
 
+/// What `look` asks of a person about the folder at `root`, looked at with no write held, so another
+/// writer is not kept waiting while the folder is read. `None` when it asks nothing, and when the
+/// store's vault rows changed while it looked, as they do when the person answers meanwhile: the
+/// caller then looks again under the write.
+pub(crate) fn doubt_unheld(
+    conn: &Connection,
+    store: &str,
+    root: &Path,
+) -> anyhow::Result<Option<Doubt>> {
+    let before = recorded(conn, store)?;
+    let Recognised::Ask(doubt) = look(conn, store, root)? else {
+        return Ok(None);
+    };
+    Ok((recorded(conn, store)? == before).then_some(doubt))
+}
+
+/// The store's vault rows as recorded: id, path and folder identity.
+fn recorded(
+    conn: &Connection,
+    store: &str,
+) -> anyhow::Result<Vec<(String, String, Option<String>)>> {
+    let mut rows: Vec<_> = rows(conn, store)?
+        .into_iter()
+        .map(|r| (r.id, r.path, r.identity))
+        .collect();
+    rows.sort();
+    Ok(rows)
+}
+
 /// The vault the folder at `root` is by its identity or its path, when either names one.
 pub(crate) fn by_folder(
     conn: &Connection,

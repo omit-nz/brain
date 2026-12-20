@@ -373,6 +373,35 @@ fn a_pass_that_must_ask_changes_nothing() {
     assert!(!m.at("copy").join(".brain").exists());
 }
 
+/// The person answers while a pass that must ask reads the folder: the pass takes the answer
+/// rather than asking again.
+#[test]
+fn a_pass_answered_while_it_reads_the_folder_goes_through() {
+    let m = Moved::new(4);
+    m.copy("old", "copy");
+    fs::remove_file(m.at("copy").join(".brain")).unwrap();
+    fs::remove_dir_all(m.at("old")).unwrap();
+    let gate = m.f.data.path().join("overlap-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let passed = std::thread::scope(|s| {
+        let pass = s.spawn(|| {
+            let _held = brain_platform::fs::gate_this_thread("BRAIN_TEST_OVERLAP_GATE", &gate);
+            m.try_pass("copy")
+        });
+        while !waiting.exists() {
+            assert!(!pass.is_finished(), "the pass never read the folder");
+            std::thread::yield_now();
+        }
+        m.store().move_vault(&m.id(), &m.at("copy")).unwrap();
+        fs::remove_file(&waiting).unwrap();
+        pass.join().unwrap()
+    });
+    passed.unwrap();
+    assert_eq!(m.vaults().len(), 1);
+    assert_eq!(m.at_path("copy"), Some(m.id()));
+}
+
 #[test]
 fn a_pass_refreshes_a_stale_folder_identity() {
     let m = Moved::new(1);
