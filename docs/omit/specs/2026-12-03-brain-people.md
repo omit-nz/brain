@@ -99,7 +99,7 @@ An ordered list, each row a named test.
 
 A fact is never dated earlier than the newest fact already held for that person, so a slow clock cannot bury a no. A decline needs no evidence and no confirmation. A `told` grant needs the id of a note brain holds.
 
-**Lifting is the user's act, in a window.** The tool only asks. The daemon opens one yes or no window and writes the grant only on Yes. The request carries ids, never a name, and the newest fact read when it was asked; if a newer fact exists at the Yes, nothing is lifted. With no daemon, no window or no answer, nothing is written. Reason: text brain reads can tell an agent to lift a no. The name shown in the window reaches the window's process on its standard input, never its arguments. On a platform with no window a no cannot be lifted yet, and the README says so.
+**Lifting is the user's act, in a window.** The tool only asks. The daemon opens one yes or no window and writes the grant only on Yes. The request carries ids, never a name, and the newest fact read when it was asked; if a newer fact exists at the Yes, nothing is lifted. With no daemon, no window or no answer, nothing is written. Reason: text brain reads can tell an agent to lift a no. The window is the one dialog every window opens through: the name shown in it reaches the window's process in an owner-only file named by its one argument, never in its arguments. On a platform with no window a no cannot be lifted yet, and the README says so.
 
 **Asking.** `may_record` is read only and the one way a decision reads facts. It touches no model and no network.
 

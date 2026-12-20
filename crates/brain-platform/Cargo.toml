@@ -23,7 +23,6 @@ secret = [
 anyhow.workspace = true
 directories.workspace = true
 jiff.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true
 zeroize = "1"
 # Not the `keyring` crate: its default feature uses the old macOS file keychain, which has no

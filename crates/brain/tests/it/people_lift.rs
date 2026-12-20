@@ -195,17 +195,18 @@ fn a_stop_after_the_grant_is_told_as_lifted() {
     assert!(result(&h).starts_with("yes"), "{}", result(&h));
 }
 
+/// The lift window is the one dialog every window opens through: a stand-in is given its title,
+/// text and button as `ask` gives them, while osascript reads them from a file.
 #[test]
-fn the_name_reaches_the_window_on_stdin_and_never_in_argv() {
-    let (h, d) = declined_home(|h| {
-        let then = format!("cat > '{}'; exit 0", h.home.path().join("stdin").display());
-        window(h, &then)
-    });
+fn the_lift_window_is_asked_like_every_other() {
+    let (h, d) = declined_home(|h| window(h, "exit 0"));
     leave_lift(&h, &asked(&h, SystemClock.now()));
     wait_result(&h, &d, "yes");
-    let stdin = fs::read_to_string(h.home.path().join("stdin")).unwrap();
-    assert!(stdin.contains(NAME), "{stdin}");
-    assert!(!shown(&h).join("\n").contains(NAME));
+    let shown = shown(&h);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].starts_with("run|Lift this no?|"), "{shown:?}");
+    assert!(shown[0].contains(NAME), "{shown:?}");
+    assert!(shown[0].ends_with("|Lift it"), "{shown:?}");
 }
 
 #[test]

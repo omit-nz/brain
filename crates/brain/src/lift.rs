@@ -182,3 +182,24 @@ pub fn window(name: &str, scope: Scope) -> (&'static str, String, &'static str) 
     );
     ("Lift this no?", text, "Lift it")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brain_platform::dialog::{Ask, osascript_command};
+
+    /// The name in a lift window is in the file osascript reads, never one of its arguments.
+    #[test]
+    fn the_name_is_never_an_argument_of_the_window() {
+        let name = "Ana Example";
+        let (title, text, yes) = window(name, Scope::Record);
+        let (args, words) = osascript_command(&Ask::Confirm {
+            title,
+            text: &text,
+            yes,
+        })
+        .unwrap();
+        assert!(!args.iter().any(|a| a.contains(name)), "{args:?}");
+        assert!(fs::read_to_string(words.path()).unwrap().contains(name));
+    }
+}

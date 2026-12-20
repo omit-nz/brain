@@ -365,7 +365,11 @@ fn open_lift(
     let (kind, (title, text, yes)) = cleared(dirs, &LIFT_KEYS, opened)?;
     let (tx, answer) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(dialog::ask_private(title, &text, yes));
+        let _ = tx.send(dialog::ask(&Ask::Confirm {
+            title,
+            text: &text,
+            yes,
+        }));
     });
     Ok(Some(Asking { kind, answer }))
 }
