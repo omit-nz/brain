@@ -232,6 +232,13 @@ fn no_door_tells(h: &Home, callers: &[Seat]) {
                 assert!(!out.status.success(), "{caller:?} {args:?}: {text}");
             }
         }
+        // A tagged file that is there answers `show` as a path with no file does.
+        let missing = "retainers/nothing-here.md";
+        for rel in [DIARY, BY_TAGS] {
+            let hidden = said(&piped(h, caller, &["show", rel])).replace(rel, "TARGET");
+            let none = said(&piped(h, caller, &["show", missing])).replace(missing, "TARGET");
+            assert_eq!(hidden, none, "{caller:?} show {rel}");
+        }
     }
     assert!(person(h, &["search", SECRET]).contains(DIARY));
     assert!(person(h, &["show", DIARY]).contains(SECRET));
