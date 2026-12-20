@@ -112,8 +112,8 @@ impl Probe for WindowsProbe {
                 owner: front::pid(hwnd)?,
             })
         });
-        // The same window as the last sample's: the same handle, owner and app. A handle another
-        // process's window took since, or another packaged app's behind the same frame host,
+        // The same window as the last sample's: the same handle, owner and app. A handle
+        // another window took since, even another packaged app's under the same frame host,
         // is a window new in front.
         let same = seen.is_some() && self.seen.replace(seen) == seen;
         self.warmed
