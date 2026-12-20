@@ -277,9 +277,21 @@ fn reopen_needs_the_window() {
         .unwrap();
     let d = daemon(&b.h, &yes);
     until("the next window", || shown(&b.h).len() == 2, || d.stderr());
-    assert!(!shown(&b.h)[1].starts_with("Open your hours"));
     until("the switch kept", || kept("hours"), || d.stderr());
+    // And the reopen is not asked after it either: a week waiting comes before the switch, so
+    // with the switch unanswered again the window after is its question once more.
+    b.hours()
+        .execute("DELETE FROM settings WHERE key = 'hours'", [])
+        .unwrap();
+    until("the window after", || shown(&b.h).len() == 3, || d.stderr());
+    until("the switch kept again", || kept("hours"), || d.stderr());
     drop(d);
+    let asked = shown(&b.h);
+    let reopens: Vec<_> = asked
+        .iter()
+        .filter(|text| text.starts_with("Open your hours"))
+        .collect();
+    assert_eq!(reopens.len(), 1, "{asked:?}");
 
     reopen(&yes);
     let d = daemon(&b.h, &yes);
