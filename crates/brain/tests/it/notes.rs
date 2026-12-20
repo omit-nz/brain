@@ -254,9 +254,12 @@ fn a_dated_note_comes_before_undated_ones_listed_newest_first_seen_first() {
 fn notes_of_one_said_day_or_one_first_seen_day_list_by_path() {
     let h = Home::new();
     h.init();
+    // The index takes a pass's files in path order, so the later path of each pair goes in
+    // first: only the path tie-break can then put the pair in path order.
     h.put("b-said.md", &note("2026-11-15", "# B"));
-    h.put("a-said.md", &note("2026-11-15", "# A"));
     h.put("y-unsaid.md", "# Y\n");
+    h.run(&["--now", "2026-12-01T00:00:00Z", "index"]);
+    h.put("a-said.md", &note("2026-11-15", "# A"));
     h.put("x-unsaid.md", "# X\n");
     h.run(&["--now", "2026-12-01T00:00:00Z", "index"]);
     assert_eq!(
