@@ -221,6 +221,19 @@ fn a_note_that_states_no_day_shows_when_brain_first_saw_it() {
 }
 
 #[test]
+fn undated_notes_are_listed_newest_first_seen_first() {
+    let h = Home::new();
+    h.init();
+    h.put("a-early.md", "# Early\n");
+    h.run(&["--now", "2026-11-01T00:00:00Z", "index"]);
+    h.put("z-late.md", "# Late\n");
+    h.run(&["--now", "2026-12-01T00:00:00Z", "index"]);
+    let said = h.run(&["notes"]);
+    assert_eq!(listed(&h, &[]), ["z-late.md", "a-early.md"], "{said}");
+    assert!(said.starts_with("first seen 2026-12-01"), "{said}");
+}
+
+#[test]
 fn the_tool_takes_the_same_filters_and_gives_the_same_notes() {
     let h = kept();
     let (said, err) = tool(

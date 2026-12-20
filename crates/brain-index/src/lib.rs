@@ -410,7 +410,8 @@ impl Index {
         Ok(out)
     }
 
-    /// Every note but room posts that this caller may see, newest said first and the undated last.
+    /// Every note but room posts that this caller may see, newest said first and the undated last,
+    /// they too newest first by the day brain first saw them.
     pub fn listed(&self, today: jiff::civil::Date) -> anyhow::Result<Vec<Listed>> {
         let mut st = self.conn.prepare_cached(
             "SELECT note, path, title, told_said, first_seen FROM known
@@ -426,7 +427,12 @@ impl Index {
             })
         })?;
         let mut out = rows.collect::<Result<Vec<_>, _>>()?;
-        out.sort_by(|a, b| b.said.cmp(&a.said).then_with(|| a.path.cmp(&b.path)));
+        out.sort_by(|a, b| {
+            b.said
+                .cmp(&a.said)
+                .then_with(|| b.first_seen.cmp(&a.first_seen))
+                .then_with(|| a.path.cmp(&b.path))
+        });
         Ok(out)
     }
 
