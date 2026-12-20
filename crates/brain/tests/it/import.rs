@@ -1350,7 +1350,10 @@ fn files_skipped_under_into_are_named_by_their_destination_in_a_dry_run_and_an_i
         &["--into", "area-a", "--dry-run"][..],
         &["--into", "area-a"][..],
     ] {
-        let out = i.import(extra);
+        // A file larger than a note may be is not read to learn its tag, so a tool is not told.
+        let told = i.import(extra);
+        assert!(!told.contains("huge.md"), "{told}");
+        let out = i.import_as_person(extra);
         assert!(
             out.contains("  vault/area-a/3-permanent/not-text.md:"),
             "{out}"

@@ -13,7 +13,7 @@ use std::sync::{Arc, RwLock};
 
 use brain_note::floor::{Caller, Floor, Tier, caller_satisfies, strictest};
 use brain_note::norm::{normalise, within};
-use brain_note::{Split, kept_from_ai};
+use brain_note::{MAX_NOTE_BYTES, Split, kept_from_ai};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OptionalExtension};
 
@@ -145,8 +145,12 @@ fn held(folders: &[String], paths: &HashSet<String>, path: &str) -> bool {
 }
 
 /// Whether the file at `at` says `no-ai`, or may: one that is there and cannot be read is held
-/// back. Nothing at `at` holds no words, so it is not, and nor is a folder.
+/// back, and so is one larger than a note may be, which is not read to find out. Nothing at `at`
+/// holds no words, so it is not, and nor is a folder.
 pub fn file_tagged(at: &Path) -> bool {
+    if std::fs::metadata(at).is_ok_and(|m| m.is_file() && m.len() > MAX_NOTE_BYTES) {
+        return true;
+    }
     match std::fs::read(at) {
         Ok(bytes) => kept_from_ai(&Split::parse(&String::from_utf8_lossy(&bytes))),
         Err(e) if e.kind() == ErrorKind::NotFound => false,
