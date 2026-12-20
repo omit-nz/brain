@@ -603,7 +603,10 @@ impl Index {
         // may read every note under it, and a pass that fails so is tried every few seconds, so
         // each other writer would wait on it, `status` marking the question said among them. An
         // answer given while it reads is taken by the look under the write below.
-        if let Some(doubt) = vaults::doubt_unheld(&self.conn, "store", root)? {
+        // Every folder this look does not ask about is looked at again under the write, which
+        // decides; that look takes the notes this one read rather than reading them again.
+        let read = vaults::Read::new();
+        if let Some(doubt) = vaults::doubt_unheld(&self.conn, "store", root, &read)? {
             return Err(vaults::Doubted(vaults::question(root, &doubt)).into());
         }
         let tx = self.conn.transaction()?;
@@ -611,7 +614,7 @@ impl Index {
         // for. Not `cache.db`'s too, which past sessions take after `brain.db`'s.
         tx.execute("UPDATE store.vaults SET id = id WHERE 0", [])?;
         let mut remark = None;
-        let vault = match vaults::look(&tx, "store", root)? {
+        let vault = match vaults::look_sharing(&tx, "store", root, &read)? {
             Recognised::Known(id) => id,
             Recognised::Rebind(id) => {
                 vaults::move_to(&tx, "store", &id, root)?;

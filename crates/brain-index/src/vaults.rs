@@ -115,6 +115,21 @@ fn identity(path: &Path) -> Option<String> {
 /// `recognise` over the store's rows and the disk. `store` is the schema the store is under in
 /// `conn`.
 pub(crate) fn look(conn: &Connection, store: &str, root: &Path) -> anyhow::Result<Recognised> {
+    look_sharing(conn, store, root, &OnceCell::new())
+}
+
+/// The folder's notes as `look` reads them, kept so a second look in the same pass does not read
+/// them again.
+pub(crate) type Read = OnceCell<HashSet<Vec<u8>>>;
+
+/// `look`, reading the folder's notes into `read` at most once, or taking them from it when an
+/// earlier look of this pass read them.
+pub(crate) fn look_sharing(
+    conn: &Connection,
+    store: &str,
+    root: &Path,
+    read: &Read,
+) -> anyhow::Result<Recognised> {
     let at = root.to_string_lossy();
     let here = identity(root);
     let mut rows = rows(conn, store)?;
@@ -130,10 +145,9 @@ pub(crate) fn look(conn: &Connection, store: &str, root: &Path) -> anyhow::Resul
         );
         row.path_identity = identity(there);
     }
-    let found = OnceCell::new();
     let mark = mark::read(root).ok().flatten();
     let recognised = recognise(&at, here.as_deref(), mark.as_ref(), &rows, &|vault| {
-        let here = found.get_or_init(|| {
+        let here = read.get_or_init(|| {
             // Held here, a test runs other writers while a pass reads the folder.
             brain_platform::fs::wait_at_gate("BRAIN_TEST_OVERLAP_GATE");
             hashes(root)
@@ -158,9 +172,10 @@ pub(crate) fn doubt_unheld(
     conn: &Connection,
     store: &str,
     root: &Path,
+    read: &Read,
 ) -> anyhow::Result<Option<Doubt>> {
     let before = recorded(conn, store)?;
-    let Recognised::Ask(doubt) = look(conn, store, root)? else {
+    let Recognised::Ask(doubt) = look_sharing(conn, store, root, read)? else {
         return Ok(None);
     };
     Ok((recorded(conn, store)? == before).then_some(doubt))

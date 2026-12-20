@@ -402,6 +402,38 @@ fn a_pass_answered_while_it_reads_the_folder_goes_through() {
     assert_eq!(m.at_path("copy"), Some(m.id()));
 }
 
+/// A folder no row names and none overlaps reads its notes once in a pass, though it is looked at
+/// both before the write is had and under it.
+#[test]
+fn a_new_folder_is_read_once_by_a_pass() {
+    let m = Moved::new(2);
+    fs::remove_dir_all(m.at("old")).unwrap();
+    fs::create_dir(m.at("fresh")).unwrap();
+    fs::write(m.at("fresh").join("other.md"), "other words\n").unwrap();
+    let gate = m.f.data.path().join("overlap-gate");
+    fs::write(&gate, "").unwrap();
+    let waiting = gate.with_extension("waiting");
+    let (passed, reads) = std::thread::scope(|s| {
+        let pass = s.spawn(|| {
+            let _held = brain_platform::fs::gate_this_thread("BRAIN_TEST_OVERLAP_GATE", &gate);
+            m.try_pass("fresh")
+        });
+        let mut reads = 0;
+        while !pass.is_finished() {
+            if waiting.exists() {
+                reads += 1;
+                fs::write(&gate, "").unwrap();
+                fs::remove_file(&waiting).unwrap();
+            }
+            std::thread::yield_now();
+        }
+        (pass.join().unwrap(), reads)
+    });
+    passed.unwrap();
+    assert_eq!(reads, 1, "the folder's notes were read {reads} times");
+    assert_eq!(m.vaults().len(), 2);
+}
+
 #[test]
 fn a_pass_refreshes_a_stale_folder_identity() {
     let m = Moved::new(1);
