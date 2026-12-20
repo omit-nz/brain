@@ -81,8 +81,10 @@ pub fn add(dirs: &Dirs, memory: &Memory<'_>, now: Timestamp) -> anyhow::Result<S
     let file = format!("{name}.md");
     // A JSON string is a YAML string: a description with `: ` or a leading `#` still reads back.
     let quoted = serde_json::to_string(description)?;
+    // A whole second in UTC, with no fraction: `2026-12-20T09:30:05Z`.
+    let stamp = Timestamp::from_second(now.as_second())?;
     let memory_file = format!(
-        "---\nname: {name}\ndescription: {quoted}\nmetadata:\n  type: {kind}\n  modified: {now}\n---\n\n{}\n",
+        "---\nname: {name}\ndescription: {quoted}\nmetadata:\n  type: {kind}\n  modified: {stamp}\n---\n\n{}\n",
         body.trim_end()
     );
     if holds_secret(&memory_file) || holds_secret(title) {

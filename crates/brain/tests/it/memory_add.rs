@@ -869,3 +869,108 @@ fn the_same_name_and_description_with_other_words_is_covered_not_finished() {
     );
     assert!(why.contains("same.md"), "{why}");
 }
+
+#[test]
+fn the_modified_stamp_is_a_whole_second_in_utc() {
+    let h = home();
+    let folder = Folder::routed();
+    let (ok, _, why) = run(
+        &h,
+        &folder,
+        "stamp",
+        "a stamp",
+        "Words.\n",
+        &["--topic", "design"],
+    );
+    assert!(ok, "{why}");
+    let memory = folder.read("stamp.md");
+    let stamp = memory
+        .lines()
+        .find_map(|l| l.strip_prefix("  modified: "))
+        .unwrap_or_else(|| panic!("no modified stamp: {memory}"));
+    // `2026-12-20T09:30:05Z`, with no fraction of a second; every reader of the stamp takes its
+    // first ten characters as the day.
+    let shape = stamp.len() == 20
+        && stamp.char_indices().all(|(i, c)| match i {
+            4 | 7 => c == '-',
+            10 => c == 'T',
+            13 | 16 => c == ':',
+            19 => c == 'Z',
+            _ => c.is_ascii_digit(),
+        });
+    assert!(shape, "the stamp is not YYYY-MM-DDTHH:MM:SSZ: {stamp}");
+    stamp.parse::<jiff::Timestamp>().unwrap();
+}
+
+#[test]
+fn a_resumed_memory_keeps_the_stamp_of_the_add_that_was_cut_short() {
+    let h = home();
+    let folder = Folder::routed();
+    // What an add on the first day of the year wrote before it was killed: the file, no line.
+    let left = "---\nname: cut\ndescription: \"cut short\"\nmetadata:\n  type: feedback\n  modified: 2026-01-01T10:00:00Z\n---\n\nWords.\n";
+    fs::write(folder.dir().join("cut.md"), left).unwrap();
+    let (ok, said, why) = run(
+        &h,
+        &folder,
+        "cut",
+        "cut short",
+        "Words.\n",
+        &["--topic", "design"],
+    );
+    assert!(ok, "{why}");
+    assert!(said.contains("_index_feedback_design.md"), "{said}");
+    assert_eq!(folder.read("cut.md"), left);
+    let index = folder.read("_index_feedback_design.md");
+    assert_eq!(index.matches("(cut.md)").count(), 1, "{index}");
+}
+
+#[test]
+fn two_adds_of_one_name_at_once_write_one_memory_and_one_line() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let h = home();
+    let folder = Folder::routed();
+    let add = |description: &str| {
+        let mut child = h
+            .command()
+            .args(["memory", "add", "--type", "feedback", "--name", "race"])
+            .args(["--title", "A title", "--description", description])
+            .args(["--topic", "design", "--folder"])
+            .arg(folder.dir())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"Words.\n").unwrap();
+        child
+    };
+    // Both are running before either is waited for; which takes the lock first is left to them.
+    let (first, second) = (add("one way"), add("another way"));
+    let outs = [first, second].map(|c| c.wait_with_output().unwrap());
+    let won: Vec<_> = outs.iter().filter(|o| o.status.success()).collect();
+    assert_eq!(won.len(), 1, "{outs:?}");
+    let lost = outs.iter().find(|o| !o.status.success()).unwrap();
+    let why = String::from_utf8_lossy(&lost.stderr);
+    assert!(why.contains("covers this already"), "{why}");
+    let index = folder.read("_index_feedback_design.md");
+    assert_eq!(index.matches("(race.md)").count(), 1, "{index}");
+    let memory = folder.read("race.md");
+    let winner = if index.contains("one way") {
+        "one way"
+    } else {
+        "another way"
+    };
+    assert!(
+        memory.contains(&format!("description: \"{winner}\"")),
+        "{memory}\n{index}"
+    );
+    let others: Vec<_> = folder
+        .files()
+        .into_iter()
+        .map(|(n, _)| n)
+        .filter(|n| n.starts_with("race") || n.starts_with('.'))
+        .collect();
+    assert_eq!(others, ["race.md"]);
+}
