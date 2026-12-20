@@ -10,6 +10,7 @@ use brain_reflex::trace::{Run, Store};
 use serde_json::{Value, json};
 
 use super::Home;
+use super::daemon::until;
 use super::mcp::{Mcp, indexed};
 
 const ID: &str = "0195f2e0-0000-7000-8000-000000000001";
@@ -405,6 +406,12 @@ fn a_failed_call_and_two_notes_print_as_such() {
     m.text("due", json!({}));
     let (_, err) = m.text("correct", json!({"target": "no.md", "correction": "x"}));
     assert!(err);
+    // Past a deadline the server's exit drops what is still queued, so both are read first.
+    until(
+        "both calls written",
+        || calls(&h).len() == 2,
+        || fs::read_to_string(h.home.path().join("mcp.err")).unwrap_or_default(),
+    );
     drop(m);
     let said = h.run(&["calls"]);
     let lines: Vec<&str> = said.lines().collect();
