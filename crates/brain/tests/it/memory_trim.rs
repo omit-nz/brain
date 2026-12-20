@@ -380,6 +380,21 @@ mod window {
     }
 
     #[test]
+    fn a_long_index_tagged_no_ai_asks_nothing() {
+        let claude = Claude::new(200);
+        fs::write(
+            claude.dir().join("MEMORY.md"),
+            format!("{}#no-ai\n", claude.index),
+        )
+        .unwrap();
+        let h = claude.followed();
+        let d = daemon(&h, 0);
+        d.wait_for_passes(1);
+        a_while();
+        assert_eq!(opened(&h), 0);
+    }
+
+    #[test]
     fn a_long_index_a_yes_would_not_change_asks_nothing() {
         let mut claude = Claude::new(10);
         claude.hold(160);
@@ -422,4 +437,32 @@ mod window {
         assert_eq!(claude.read("MEMORY.md").unwrap(), long);
         assert_eq!(opened(&h), 0);
     }
+}
+
+/// An index tagged `no-ai` is a source like any other: brain moves none of its lines into a file
+/// that does not say it, and puts back what it moved before the tag was written.
+#[test]
+fn an_index_tagged_no_ai_moves_no_line_into_an_untagged_file() {
+    let claude = Claude::new(200);
+    let tagged = format!("{}#no-ai\n", claude.index);
+    fs::write(claude.dir().join("MEMORY.md"), &tagged).unwrap();
+    let h = claude.followed();
+    let said = h.person(&["memory", "trim", "on"]);
+    assert!(said.contains("left alone"), "{said}");
+    assert_eq!(claude.read("MEMORY.md").unwrap(), tagged);
+    assert_eq!(claude.read("_brain_feedback.md"), None);
+
+    let claude = Claude::new(200);
+    let h = claude.followed();
+    h.person(&["memory", "trim", "on"]);
+    assert!(claude.read("_brain_feedback.md").is_some());
+    let index = claude.read("MEMORY.md").unwrap();
+    fs::write(claude.dir().join("MEMORY.md"), format!("{index}#no-ai\n")).unwrap();
+    h.person(&["memory", "trim", "on"]);
+    assert_eq!(claude.read("_brain_feedback.md"), None);
+    let back = claude.read("MEMORY.md").unwrap();
+    assert!(
+        back.contains("(feedback_000.md)") && back.contains("#no-ai"),
+        "{back}"
+    );
 }

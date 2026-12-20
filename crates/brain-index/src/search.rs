@@ -1170,51 +1170,127 @@ mod tests {
         }
     }
 
+    /// `from.md` linking `to.md`, both indexed, with `links` read as `graph` holds it. Once the walk
+    /// has read its notes it reads the links, and `turn` runs then: what another process does
+    /// between the walk's reads.
+    fn walk_with(idx: &Index, turn: impl Fn() + Send + std::panic::UnwindSafe + 'static) {
+        idx.conn
+            .create_scalar_function(
+                "mid_walk",
+                0,
+                rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+                move |_| {
+                    turn();
+                    Ok(true)
+                },
+            )
+            .unwrap();
+        idx.conn
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 INSERT INTO notes (id, note, path, hash, size, mtime_ns, title, tags, kind,
+                     place, disclosure, text_hash, stem, no_ai)
+                 VALUES (1, 'n1', 'from.md', x'00', 0, 0, 'from', '', 'knowledge', 'kept',
+                     'shared', x'00', 'from', 0),
+                        (2, 'n2', 'to.md', x'00', 0, 0, 'to', '', 'knowledge', 'kept',
+                     'shared', x'00', 'to', 0);
+                 CREATE TEMP TABLE graph(source_id INTEGER, target TEXT);
+                 INSERT INTO graph VALUES (1, 'to');",
+            )
+            .unwrap();
+    }
+
+    /// `links` as the graph holds it, with `turn` run as the walk reads it or not at all.
+    fn links_read(idx: &Index, turning: bool) {
+        let filter = if turning { "WHERE mid_walk()" } else { "" };
+        idx.conn
+            .execute_batch(&format!(
+                "DROP VIEW IF EXISTS temp.links;
+                 CREATE TEMP VIEW links AS SELECT source_id, target FROM graph {filter};"
+            ))
+            .unwrap();
+    }
+
+    /// A flag `turn` sets, and the view `now`: the notes of `over` but `to.md` once it is set.
+    fn leaving(idx: &Index, over: &str) -> Arc<std::sync::atomic::AtomicBool> {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let left = Arc::new(AtomicBool::new(false));
+        let read = Arc::clone(&left);
+        idx.conn
+            .create_scalar_function(
+                "left_view",
+                0,
+                rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+                move |_| Ok(read.load(SeqCst)),
+            )
+            .unwrap();
+        idx.conn
+            .execute_batch(&format!(
+                "CREATE TEMP VIEW now AS
+                 SELECT * FROM {over} WHERE NOT (path = 'to.md' AND left_view())"
+            ))
+            .unwrap();
+        left
+    }
+
     /// The walk reads each path after the graph, so another process can remove the note between.
     #[test]
     fn a_note_removed_after_the_graph_was_read_is_left_out_of_the_walk() {
         let data = tempfile::tempdir().unwrap();
         let idx = empty(&data);
-        // Ids the graph holds and `notes` no longer does.
-        idx.conn
-            .execute_batch(
-                "CREATE TEMP TABLE held(id INTEGER, path TEXT, stem TEXT);
-                 INSERT INTO held VALUES (1, 'from.md', 'from'), (2, 'gone.md', 'gone');
-                 CREATE TEMP TABLE links(source_id INTEGER, target TEXT);
-                 INSERT INTO links VALUES (1, 'gone');",
-            )
-            .unwrap();
-        let reached = idx.walked("held", &["from.md".into()]).unwrap();
-        assert_eq!(reached, Vec::<String>::new());
+        let file = data.path().join(crate::files::CACHE);
+        // Another process removes the row.
+        walk_with(&idx, move || {
+            let other = crate::db::open_copy(&file).unwrap();
+            other
+                .execute("DELETE FROM notes WHERE path = 'to.md'", [])
+                .unwrap();
+        });
+        idx.as_person();
+        links_read(&idx, false);
+        let walk = || idx.walked("visible_notes", &["from.md".into()]).unwrap();
+        assert_eq!(walk(), ["to.md"]);
+        links_read(&idx, true);
+        assert_eq!(walk(), Vec::<String>::new());
     }
 
-    /// The walk reads each path through the caller's view, so a note hidden from the caller since
-    /// the graph was read is not reached, and takes no place in the pool.
+    /// The walk reads each path through the view it walked, the caller's, so a note hidden from
+    /// the caller since the graph was read is not reached, and takes no place in the pool.
     #[test]
     fn a_note_hidden_after_the_graph_was_read_is_left_out_of_the_walk() {
         let data = tempfile::tempdir().unwrap();
         let idx = empty(&data).with_floors(true).unwrap();
-        idx.conn
-            .execute_batch(
-                "PRAGMA foreign_keys = OFF;
-                 INSERT INTO notes (id, note, path, hash, size, mtime_ns, title, tags, kind,
-                     place, disclosure, text_hash)
-                 VALUES (2, 'n2', 'kept.md', x'00', 0, 0, 'kept', '', 'knowledge', 'kept',
-                     'private', x'00');
-                 INSERT INTO store.stamps (key, kind, tier) VALUES ('kept.md', 'path', 'owner');
-                 CREATE TEMP TABLE held(id INTEGER, path TEXT, stem TEXT);
-                 INSERT INTO held VALUES (1, 'from.md', 'from'), (2, 'kept.md', 'kept');
-                 CREATE TEMP TABLE links(source_id INTEGER, target TEXT);
-                 INSERT INTO links VALUES (1, 'kept');",
-            )
-            .unwrap();
+        let hidden = Arc::clone(&idx.hidden);
+        // As a stamp read afresh would: `to.md` is held above the caller.
+        walk_with(&idx, move || {
+            let mut h = hidden.write().unwrap_or_else(|e| e.into_inner());
+            h.stamped_paths_insert("to.md");
+        });
         idx.as_person();
-        assert_eq!(
-            idx.walked("held", &["from.md".into()]).unwrap(),
-            ["kept.md"]
-        );
-        idx.as_caller(None).unwrap();
-        let reached = idx.walked("held", &["from.md".into()]).unwrap();
+        links_read(&idx, false);
+        let walk = || idx.walked("visible_notes", &["from.md".into()]).unwrap();
+        assert_eq!(walk(), ["to.md"]);
+        links_read(&idx, true);
+        assert_eq!(walk(), Vec::<String>::new());
+    }
+
+    /// The last of the walk's reads is of the view it walked: a note made private while a
+    /// shared-only search walks, still in the person's own view, takes no place in its pool.
+    #[test]
+    fn a_note_that_leaves_a_shared_only_view_mid_walk_takes_no_place() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let data = tempfile::tempdir().unwrap();
+        let idx = empty(&data);
+        let left = leaving(&idx, "visible_notes");
+        let set = Arc::clone(&left);
+        walk_with(&idx, move || set.store(true, SeqCst));
+        idx.as_person();
+        links_read(&idx, false);
+        assert_eq!(idx.walked("now", &["from.md".into()]).unwrap(), ["to.md"]);
+        links_read(&idx, true);
+        let reached = idx.walked("now", &["from.md".into()]).unwrap();
+        // The person's view holds it still: only the walked view says it left.
+        assert!(idx.sees("to.md"));
         assert_eq!(reached, Vec::<String>::new());
     }
 

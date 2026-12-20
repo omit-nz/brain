@@ -956,7 +956,7 @@ fn a_memory_holding_a_key_is_copied_as_a_note_that_holds_none_of_it() {
 }
 
 /// Rewrites what the ledger records of one copy, to leave things as another brain would have.
-fn record(h: &Home, name: &str, field: &str, bytes: &str) {
+pub(super) fn record(h: &Home, name: &str, field: &str, bytes: &str) {
     use sha2::{Digest, Sha256};
     let path = h.home.path().join("data/import-ledger.json");
     let mut ledger: serde_json::Value =

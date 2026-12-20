@@ -942,7 +942,7 @@ fn a_memory_pass_or_trim_names_no_tagged_copy_to_a_model() {
     );
     let (h, projects, told) = tagged_copy_kept(|h, args| said(&piped(h, None, args)));
     assert!(!told.contains(SECRET), "{told}");
-    // A long index tagged `no-ai` is trimmed, and what moved is told to the person alone.
+    // A long index tagged `no-ai` is left as it is, and that is told to the person alone.
     let mut index = String::new();
     for i in 0..220 {
         index.push_str(&format!("- [n{i}](n{i}.md): rule {i}\n"));
@@ -1140,4 +1140,324 @@ fn a_room_list_counts_a_copy_of_an_untagged_post_for_a_model() {
     assert_eq!(count(&said(&piped(&h, None, &["room", "list"]))), theirs);
     let (list, _) = serving(&h, None).text("room_list", json!({}));
     assert_eq!(count(&list), theirs);
+}
+
+/// A followed auto-memory whose `held` memory is tagged in its frontmatter, whose `odd` one has
+/// frontmatter that closes and YAML cannot read, and whose `quokkastub` one is tagged and holds a
+/// key; `plain` is tagged nowhere.
+fn memories_tagged_at_the_top() -> tempfile::TempDir {
+    let projects = tempfile::tempdir().unwrap();
+    let memory = projects.path().join("-proj/memory");
+    fs::create_dir_all(&memory).unwrap();
+    let put = |name: &str, text: &str| fs::write(memory.join(format!("{name}.md")), text).unwrap();
+    put(
+        "held",
+        &format!(
+            "---\nname: held\ndescription: {SECRET}\ntype: project\ntags: [no-ai]\n---\nbody\n"
+        ),
+    );
+    put(
+        "odd",
+        "---\nname: odd\ndescription: quokkaodd\ntype: project\ntags: [#a, #b]\n---\nbody\n",
+    );
+    put(
+        "quokkastub",
+        &format!(
+            "---\nname: stub\ntype: project\ntags: [no-ai]\n---\nkept by the door, DB_PASSWORD={}\n",
+            "q7".repeat(6)
+        ),
+    );
+    put(
+        "plain",
+        &format!("---\nname: plain\ndescription: {PLAIN}\ntype: project\n---\nbody\n"),
+    );
+    projects
+}
+
+fn memory_copy(name: &str) -> String {
+    format!("working-memory/-proj/{name}.md")
+}
+
+#[test]
+fn a_memory_tagged_in_its_frontmatter_is_found_by_no_model() {
+    let projects = memories_tagged_at_the_top();
+    let h = released();
+    person(&h, &["memory", "follow", projects.path().to_str().unwrap()]);
+    h.run(&["index"]);
+    for (word, name) in [(SECRET, "held"), ("quokkaodd", "odd")] {
+        let told = said(&piped(&h, None, &["search", word, "--json"]));
+        assert!(!told.contains(&memory_copy(name)), "{word}: {told}");
+        let theirs = person(&h, &["search", word]);
+        assert!(theirs.contains(&memory_copy(name)), "{word}: {theirs}");
+    }
+    let told = said(&piped(&h, None, &["search", PLAIN, "--json"]));
+    assert!(told.contains(&memory_copy("plain")), "{told}");
+    // The stub of a tagged memory names its file, so it is held back with it.
+    let stub = memory_copy("quokkastub");
+    let out = piped(&h, None, &["show", &stub]);
+    let told = said(&out);
+    assert!(!out.status.success(), "{told}");
+    assert!(!told.contains("brain did not copy"), "{told}");
+    assert!(person(&h, &["show", &stub]).contains("brain did not copy"));
+}
+
+#[test]
+fn a_copy_written_without_its_memorys_tag_gets_it_on_the_next_pass() {
+    let projects = memories_tagged_at_the_top();
+    let h = released();
+    person(&h, &["memory", "follow", projects.path().to_str().unwrap()]);
+    // As an earlier release wrote it: no tag, and the ledger says brain wrote it so.
+    let at = h.vault.path().join(memory_copy("held"));
+    let bare: String = fs::read_to_string(&at)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.contains("no-ai"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    fs::write(&at, &bare).unwrap();
+    super::follow::record(&h, "held", "dst_hash", &bare);
+    h.run(&["index"]);
+    let told = said(&piped(&h, None, &["search", SECRET, "--json"]));
+    assert!(told.contains(&memory_copy("held")), "{told}");
+    person(&h, &["memory", "run"]);
+    h.run(&["index"]);
+    let told = said(&piped(&h, None, &["search", SECRET, "--json"]));
+    assert!(!told.contains(&memory_copy("held")), "{told}");
+    assert!(person(&h, &["search", SECRET]).contains(&memory_copy("held")));
+}
+
+/// One conversation longer than a note may be, `#no-ai` in its first line alone.
+fn long_tagged_export(dir: &Path) -> std::path::PathBuf {
+    let mut text = format!("the {SECRET} #no-ai\n");
+    text.push_str(&"peony filler line\n".repeat(120_000));
+    text.push_str("the quokkalate\n");
+    super::provider_import::export_about(dir, "claude", &text)
+}
+
+fn conversation_parts(h: &Home) -> Vec<std::path::PathBuf> {
+    let dir = h.vault.path().join("ai-history/claude");
+    let mut parts: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "md"))
+        .collect();
+    parts.sort();
+    parts
+}
+
+/// `note` with no tag, and the hash an earlier release wrote over what is left.
+fn untagged_as_brain_wrote(note: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let made: String = note
+        .split_inclusive('\n')
+        .filter(|l| !l.contains("no-ai") || !l.starts_with("tags:"))
+        .filter(|l| !l.starts_with("import_hash:"))
+        .collect();
+    let hash: String = Sha256::digest(made.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let close = made[4..].find("\n---\n").unwrap() + 5;
+    format!("{}import_hash: {hash}\n{}", &made[..close], &made[close..])
+}
+
+#[test]
+fn every_part_of_a_tagged_conversation_is_kept_from_a_model() {
+    let src = tempfile::tempdir().unwrap();
+    let export = long_tagged_export(src.path());
+    let args = ["import", "claude", export.to_str().unwrap()];
+    let h = released();
+    person(&h, &args);
+    assert_eq!(conversation_parts(&h).len(), 2);
+    h.run(&["index"]);
+    let late = ["search", "quokkalate", "--json"];
+    let told = said(&piped(&h, None, &late));
+    assert!(!told.contains("ai-history/"), "{told}");
+    assert!(person(&h, &["search", "quokkalate"]).contains("ai-history/"));
+    // The second part as an earlier release wrote it: the next import gives it the tag.
+    let [second] = conversation_parts(&h)
+        .into_iter()
+        .filter(|p| fs::read_to_string(p).unwrap().contains("quokkalate"))
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let earlier = untagged_as_brain_wrote(&fs::read_to_string(&second).unwrap());
+    fs::write(&second, &earlier).unwrap();
+    h.run(&["index"]);
+    assert!(said(&piped(&h, None, &late)).contains("ai-history/"));
+    let again = person(&h, &args);
+    assert!(again.contains("1 updated"), "{again}");
+    h.run(&["index"]);
+    let told = said(&piped(&h, None, &late));
+    assert!(!told.contains("ai-history/"), "{told}");
+}
+
+/// A source vault whose files brain skips: one not UTF-8 and one too large, each tagged, and one
+/// not UTF-8 and untagged; with a followed memory whose one file is tagged and not UTF-8.
+fn skipped_sources() -> (tempfile::TempDir, tempfile::TempDir) {
+    let src = tempfile::tempdir().unwrap();
+    let mut odd = format!("# Held\n\nthe {SECRET} #no-ai\n").into_bytes();
+    odd.extend([0xff, 0xfe, b'\n']);
+    fs::write(src.path().join(format!("{SECRET}.md")), &odd).unwrap();
+    let big = format!("# Big #no-ai\n\n{}", "quokka ".repeat(400_000));
+    fs::write(src.path().join("quokkabig.md"), big).unwrap();
+    let mut plain = format!("# Plain\n\nthe {PLAIN}\n").into_bytes();
+    plain.extend([0xff, 0xfe, b'\n']);
+    fs::write(src.path().join(format!("{PLAIN}.md")), &plain).unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let memory = projects.path().join("-proj/memory");
+    fs::create_dir_all(&memory).unwrap();
+    fs::write(memory.join("quokkamemory.md"), &odd).unwrap();
+    (src, projects)
+}
+
+#[test]
+fn an_import_names_no_skipped_tagged_file_to_a_model() {
+    let (src, projects) = skipped_sources();
+    let args = [
+        "import",
+        "learning-loop",
+        "--from",
+        src.path().to_str().unwrap(),
+        "--memory",
+        projects.path().to_str().unwrap(),
+    ];
+    let h = released();
+    let out = piped(&h, None, &args);
+    let told = said(&out);
+    assert!(out.status.success(), "{told}");
+    assert!(told.contains("1 skipped") && told.contains(PLAIN), "{told}");
+    assert!(!told.contains("quokka"), "{told}");
+    let theirs = person(&h, &args);
+    for name in [SECRET, "quokkabig", "quokkamemory"] {
+        assert!(theirs.contains(name), "{name}: {theirs}");
+    }
+}
+
+#[test]
+fn a_dry_run_into_a_folder_counts_no_tagged_source_to_a_model() {
+    let src = to_import();
+    let args = [
+        "import",
+        "learning-loop",
+        "--from",
+        src.path().to_str().unwrap(),
+        "--into",
+        "sub",
+        "--dry-run",
+    ];
+    let h = released();
+    let told = said(&piped(&h, None, &args));
+    assert!(told.contains("1 new,"), "{told}");
+    assert!(person(&h, &args).contains("2 new,"));
+    // Both in the way of their copies: a conflict each, named for the untagged one alone.
+    for name in [SECRET, PLAIN] {
+        h.put(&format!("sub/{name}.md"), "# In the way\n");
+    }
+    let told = said(&piped(&h, None, &args));
+    assert!(
+        told.contains("1 conflict,") && !told.contains(SECRET),
+        "{told}"
+    );
+    assert!(person(&h, &args).contains(&format!("sub/{SECRET}.md")));
+}
+
+#[test]
+fn an_import_that_fails_names_no_file_to_a_model() {
+    let src = to_import();
+    let args = [
+        "import",
+        "learning-loop",
+        "--from",
+        src.path().to_str().unwrap(),
+    ];
+    let h = released();
+    // A folder where the tagged note's copy goes.
+    fs::create_dir_all(h.vault.path().join(format!("{SECRET}.md"))).unwrap();
+    let out = piped(&h, None, &args);
+    let told = said(&out);
+    assert!(!out.status.success(), "{told}");
+    assert!(
+        !told.contains(SECRET) && told.contains("terminal"),
+        "{told}"
+    );
+    let mut c = h.command();
+    c.args(args);
+    let theirs = said(&typed(c, ""));
+    assert!(theirs.contains(SECRET), "{theirs}");
+
+    let export =
+        super::provider_import::export_about(src.path(), "claude", "the quokkasecret #no-ai");
+    let args = ["import", "claude", export.to_str().unwrap()];
+    person(&h, &args);
+    let [note] = conversation_parts(&h).try_into().unwrap();
+    fs::remove_file(&note).unwrap();
+    fs::create_dir_all(&note).unwrap();
+    let out = piped(&h, None, &args);
+    let told = said(&out);
+    assert!(!out.status.success(), "{told}");
+    assert!(
+        !told.contains("ai-history") && told.contains("terminal"),
+        "{told}"
+    );
+    let mut c = h.command();
+    c.args(args);
+    assert!(said(&typed(c, "")).contains("ai-history"));
+}
+
+#[test]
+fn an_earlier_reply_names_no_post_brain_cannot_read_to_a_model() {
+    let h = released();
+    h.run(&[
+        "room",
+        "post",
+        "--room",
+        "squads",
+        "--as",
+        "bo",
+        &format!("The {PLAIN} order is due."),
+    ]);
+    let [post] = named_with(&h, "squads", PLAIN).try_into().unwrap();
+    let id = post_id(&post);
+    let mut m = serving(&h, None);
+    let (read, _) = m.text("room_read", json!({"room": "squads"}));
+    assert!(read.contains(&id), "{read}");
+    drop(m);
+    super::calls::written(&h, 1);
+    // Tagged, and its frontmatter never closes: no room read can say what it is.
+    fs::write(&post, format!("---\nid: {id}\n\nSince kept back. #no-ai\n")).unwrap();
+    let told = said(&piped(&h, None, &["calls", "--json"]));
+    assert!(told.contains("room_read") && !told.contains(&id), "{told}");
+    assert!(person(&h, &["calls", "--json"]).contains(&id));
+}
+
+#[test]
+fn a_slip_is_no_ask_to_report() {
+    let h = released();
+    two_slips(&h, "");
+    let [slip] = named_with(&h, "slips-inbox", "unread-ask")
+        .into_iter()
+        .filter(|p| fs::read_to_string(p).unwrap().contains(PLAIN))
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let rel = format!(
+        "rooms/slips-inbox/{}",
+        slip.file_name().unwrap().to_string_lossy()
+    );
+    let report = [
+        "unread-asks",
+        "report",
+        "--room",
+        "slips-inbox",
+        "--post",
+        &rel,
+        "--owes",
+        "ana",
+    ];
+    let mut c = h.command();
+    c.args(report);
+    let out = typed(c, "");
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("slip"), "{}", said(&out));
 }

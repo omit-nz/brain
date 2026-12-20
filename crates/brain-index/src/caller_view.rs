@@ -97,6 +97,12 @@ impl Hidden {
         self.stamped_notes.contains(note) || held(&self.folders, &self.stamped_paths, path)
     }
 
+    /// Holds `path` above the caller, as a stamp read afresh would.
+    #[cfg(test)]
+    pub(crate) fn stamped_paths_insert(&mut self, path: &str) {
+        self.stamped_paths.insert(path.to_string());
+    }
+
     /// Whether `no-ai` keeps the note at `path` from the caller, by its row: `no_ai`, and the size
     /// and time of the bytes it was made from. A tagged row does; an untagged one speaks only for
     /// those very bytes, read under these rules, so a tag written since the last pass holds at
