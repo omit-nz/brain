@@ -30,6 +30,24 @@ const READS: &[&str] = &[
     "StretchBlt",
     "GetDIBits",
     "PrintWindow",
+    // Linux: the accessibility tree's text, an X11 window's pixels, and a Wayland desktop's
+    // screenshot and screen cast doors.
+    "TextProxy",
+    "TextProxyBlocking",
+    "org.a11y.atspi.Text",
+    "get_image",
+    "shm_get_image",
+    "GetImage",
+    "XGetImage",
+    "xcb_get_image",
+    "name_window_pixmap",
+    "org.freedesktop.portal.Screenshot",
+    "org.freedesktop.portal.ScreenCast",
+    "org.gnome.Shell.Screenshot",
+    "org.gnome.Mutter.ScreenCast",
+    "org.kde.KWin.ScreenShot2",
+    "zwlr_screencopy_manager_v1",
+    "ext_image_copy_capture_manager_v1",
 ];
 
 /// Whether `text` holds `name` as a whole identifier, not as part of a longer one.
@@ -115,6 +133,46 @@ fn windows_pixel_reads_are_refused() {
     }
     for harmless in ["PrintWindowTitle", "bitblt_count", "GetDIBitsLater"] {
         let planted = src("brain-platform", &format!("{dir}planted.rs"), harmless);
+        assert_eq!(screen_reads(&[planted]), Vec::<String>::new(), "{harmless}");
+    }
+}
+
+#[test]
+fn linux_reads_of_text_or_pixels_are_caught() {
+    for line in [
+        "let text = TextProxyBlocking::builder(&bus).path(p)?.build()?;",
+        "use atspi::proxy::text::TextProxy;",
+        "bus.call_method(app, path, Some(\"org.a11y.atspi.Text\"), \"GetText\", &(0, -1))",
+        "let reply = x11rb::protocol::xproto::get_image(&conn, ImageFormat::Z_PIXMAP, w, 0, 0, 9, 9, !0)?;",
+        "conn.shm_get_image(w, 0, 0, 9, 9, !0, 2, seg, 0)?;",
+        "let pixmap = conn.name_window_pixmap(w, p)?;",
+        "proxy(\"org.freedesktop.portal.Desktop\", \"org.freedesktop.portal.Screenshot\")",
+        "const CAST: &str = \"org.freedesktop.portal.ScreenCast\";",
+        "Some(\"org.gnome.Shell.Screenshot\")",
+        "interface = \"org.gnome.Mutter.ScreenCast\"",
+        "\"org.kde.KWin.ScreenShot2\"",
+        "globals.bind::<zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1, _, _>(&qh, 1..=3, ())",
+        "ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1",
+    ] {
+        let planted = src(
+            "brain-platform",
+            "crates/brain-platform/src/screen/linux/x.rs",
+            line,
+        );
+        assert!(!screen_reads(&[planted]).is_empty(), "{line}");
+    }
+    for harmless in [
+        "let title = window.name()?;",
+        "AccessibleProxyBlocking::builder(&bus)",
+        "org.a11y.atspi.Accessible",
+        "get_image_size()",
+        "Role::PasswordText",
+    ] {
+        let planted = src(
+            "brain-platform",
+            "crates/brain-platform/src/screen/linux/x.rs",
+            harmless,
+        );
         assert_eq!(screen_reads(&[planted]), Vec::<String>::new(), "{harmless}");
     }
 }
