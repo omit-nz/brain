@@ -1130,6 +1130,44 @@ fn status_names_no_withheld_file_tagged_and_gone_since_the_last_pass_to_a_model(
     assert!(!status.contains(SECRET), "{status}");
 }
 
+/// A file larger than a note may be is not read to learn its tag: held back as one that may say
+/// it, from a model's status counts after a pass and from an import's report. The person sees it.
+#[test]
+fn a_file_too_large_to_read_is_named_to_no_model() {
+    // Sparse, with no tag in it: only reading it all would say it is untagged.
+    let huge = |dir: &Path| {
+        let file = fs::File::create(dir.join("quokkahuge.md")).unwrap();
+        file.set_len(brain_note::MAX_NOTE_BYTES + 1).unwrap();
+    };
+    let h = released();
+    h.put(OPEN, "# Plain\n\nwords\n");
+    huge(h.vault.path());
+    h.run(&["index"]);
+    // Status counts a skipped file by its reason, to the person alone here.
+    let status = said(&piped(&h, None, &["status"]));
+    assert!(!status.contains("too large"), "{status}");
+    let theirs = person(&h, &["status"]);
+    assert!(theirs.contains("skipped, too large: 1"), "{theirs}");
+
+    let src = tempfile::tempdir().unwrap();
+    huge(src.path());
+    let args = [
+        "import",
+        "learning-loop",
+        "--from",
+        src.path().to_str().unwrap(),
+        "--dry-run",
+    ];
+    let out = piped(&h, None, &args);
+    let told = said(&out);
+    assert!(out.status.success(), "{told}");
+    assert!(
+        !told.contains("quokkahuge") && told.contains(" 0 skipped"),
+        "{told}"
+    );
+    assert!(person(&h, &args).contains("quokkahuge"));
+}
+
 #[test]
 fn a_gap_the_person_logged_near_a_no_ai_note_names_no_area_to_a_model() {
     let h = released();
