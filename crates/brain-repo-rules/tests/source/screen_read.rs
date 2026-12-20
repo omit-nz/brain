@@ -74,8 +74,43 @@ fn screen_reads(sources: &[Source]) -> Vec<String> {
                 out.push(format!("{}: {name}", s.path));
             }
         }
+        if x11rb_image_in_braces(&text) {
+            out.push(format!("{}: x11rb.{{image}}", s.path));
+        }
     }
     out
+}
+
+/// Whether `text` takes x11rb's image module in a brace group, `x11rb.{image.Image, ..}`,
+/// which the path `x11rb.image` does not match: an item of the group that starts with it.
+fn x11rb_image_in_braces(text: &str) -> bool {
+    text.match_indices("x11rb.{").any(|(at, open)| {
+        let group = &text[at + open.len()..];
+        let (mut depth, mut item) = (0, String::new());
+        for c in group.chars() {
+            match c {
+                '{' => depth += 1,
+                '}' if depth == 0 => return starts_image(&item),
+                '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    if starts_image(&item) {
+                        return true;
+                    }
+                    item.clear();
+                    continue;
+                }
+                _ => {}
+            }
+            item.push(c);
+        }
+        starts_image(&item)
+    })
+}
+
+fn starts_image(item: &str) -> bool {
+    let item = item.trim_start();
+    item.strip_prefix("image")
+        .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
 }
 
 #[test]
@@ -156,6 +191,10 @@ fn x11_reads_of_pixels_are_caught() {
         "Pixmap p = XCompositeNameWindowPixmap(dpy, w);",
         "let (image, _) = x11rb::image::Image::get(&conn, w, 0, 0, 9, 9)?;",
         "use x11rb::image::{Image, PixelLayout};",
+        "use x11rb::{image::Image, connection::Connection};",
+        "use x11rb::{connection::Connection, image::{Image, PixelLayout}};",
+        "use x11rb::{\n    connection::Connection,\n    image::Image,\n};",
+        "use x11rb::{self, image};",
     ] {
         let planted = src(
             "brain-platform",
@@ -168,6 +207,8 @@ fn x11_reads_of_pixels_are_caught() {
         "use x11rb::properties::WmClass;",
         "conn.screensaver_query_info(root)",
         "let images = x11rb_images();",
+        "use x11rb::{connection::Connection, properties::WmClass};",
+        "use x11rb::{protocol::{xproto, screensaver}, images_seen};",
     ] {
         let planted = src(
             "brain-platform",
