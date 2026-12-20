@@ -345,6 +345,12 @@ mod stubbed {
     }
 
     #[test]
+    fn a_program_run_for_its_status_is_told_the_zenity_statuses_too() {
+        let told = r#"[ "$ZENITY_OK $ZENITY_CANCEL $ZENITY_ESC $ZENITY_EXTRA $ZENITY_TIMEOUT" = "0 10 10 11 5" ]"#;
+        assert_eq!(answer(told, false).unwrap(), Answer::Yes);
+    }
+
+    #[test]
     fn a_yes_exit_is_yes() {
         assert_eq!(answer("exit 0", false).unwrap(), Answer::Yes);
     }

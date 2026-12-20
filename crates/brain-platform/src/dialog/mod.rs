@@ -232,17 +232,22 @@ fn joined(words: &[&str]) -> Vec<u8> {
         .into_bytes()
 }
 
+/// A window's program, set up as every one is run.
+fn command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    windows::without_console(&mut command);
+    linux::exit_codes(&mut command);
+    command
+}
+
 /// Runs `window`, writing its words to its standard input, and waits for it to end.
 fn open(mut window: Window) -> io::Result<Output> {
-    let mut command = Command::new(&window.program);
-    command
+    let mut child = command(&window.program)
         .args(&window.args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    windows::without_console(&mut command);
-    linux::exit_codes(&mut command);
-    let mut child = command.spawn()?;
+        .stderr(Stdio::piped())
+        .spawn()?;
     let wrote = child
         .stdin
         .take()
@@ -272,7 +277,7 @@ fn answer(out: &Output, yes: bool, no: bool) -> io::Result<Answer> {
 /// Runs a program that answers by exit status: 0 is the yes button; 1 is a no when it is a stub
 /// or says a person cancelled; anything else, or a program that cannot start, is an error.
 pub fn run(program: &Path, args: &[String], stub: bool) -> io::Result<Answer> {
-    let out = Command::new(program).args(args).output()?;
+    let out = command(program).args(args).output()?;
     let code = out.status.code();
     let cancelled = mac::said_no(code, &String::from_utf8_lossy(&out.stderr));
     answer(
