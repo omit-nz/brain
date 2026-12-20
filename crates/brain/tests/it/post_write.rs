@@ -247,6 +247,32 @@ fn a_very_long_key_is_cut() {
     assert!(said.chars().count() < 1_000, "{}", said.len());
 }
 
+/// `no-ai` keeps a note from every model, and a note brain cannot read the tags of is kept back
+/// too: the write that broke it is the one told, so it can be mended, and none of its words.
+#[test]
+fn a_note_held_back_by_no_ai_is_told_of_its_frontmatter_and_of_no_word_in_it() {
+    let h = dashed();
+    for (rel, text, told) in [
+        (
+            "a.md",
+            format!("---\ntags: [no-ai]\nreview: soon\n---\nquokkasecret {EM} #no-ai\n"),
+            "`review` is not a date brain reads",
+        ),
+        (
+            "b.md",
+            format!("---\ntitle: b\nquokkasecret {EM} #no-ai\n"),
+            "never closes",
+        ),
+    ] {
+        let said = said(&wrote(&h, rel, &text));
+        assert!(said.contains(told), "{said}");
+        assert!(!said.contains("quokkasecret"), "{said}");
+    }
+    // The positive control: an untagged note's words are quoted back.
+    let said = said(&wrote(&h, "c.md", &format!("quokkasecret {EM} here\n")));
+    assert!(said.contains("quokkasecret"), "{said}");
+}
+
 #[test]
 fn more_than_ten_are_counted() {
     let h = dashed();
@@ -695,6 +721,19 @@ mod antigravity {
         h.put("n.md", &format!("{NOTE}body\n"));
         assert_eq!(next(&h), "");
         assert!(staged(&h).is_empty());
+    }
+
+    #[test]
+    fn a_note_held_back_by_no_ai_is_told_of_its_frontmatter_and_of_no_word_in_it() {
+        let h = agy("dashes = true");
+        let text = format!("---\ntags: [no-ai]\nreview: soon\n---\nquokkasecret {EM} #no-ai\n");
+        write_file(&h, "n.md", &text, false);
+        let said = next(&h);
+        assert!(
+            said.contains("`review` is not a date brain reads"),
+            "{said}"
+        );
+        assert!(!said.contains("quokkasecret"), "{said}");
     }
 
     #[test]
