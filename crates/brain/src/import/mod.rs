@@ -565,13 +565,19 @@ fn classify_sources(
         // A memory's copy holds its words only while they hold no credential, its stub names
         // where the memory is now, and either says `no-ai` when the memory does, whatever an
         // earlier release or rule left there.
-        let misfit = || {
+        let untagged = || {
             s.memory
+                && memory::tagged(&s)
                 && copy.as_deref().is_some_and(|copy| {
-                    let copy = String::from_utf8_lossy(copy);
-                    !memory::fits_its_key(&s, &copy)
-                        || (memory::tagged(&s) && !kept_from_ai(&Split::parse(&copy)))
+                    !kept_from_ai(&Split::parse(&String::from_utf8_lossy(copy)))
                 })
+        };
+        let misfit = || {
+            untagged()
+                || s.memory
+                    && copy.as_deref().is_some_and(|copy| {
+                        !memory::fits_its_key(&s, &String::from_utf8_lossy(copy))
+                    })
         };
         // Vault notes come first, so a vault note under working-memory/ keeps its path and the
         // memory note meant for it is the conflict.
@@ -582,6 +588,11 @@ fn classify_sources(
             None => {
                 plan.new.push(rel_key(&s.dst_rel));
                 todo.push((s, dst_hash));
+            }
+            // A copy the person wrote in keeps their words, but one that lacks its memory's tag
+            // is named to them, since it is not kept from a model.
+            Some(e) if e.src_hash == src_hash && !ours(e) && untagged() => {
+                plan.conflicts.push(rel_key(&s.dst_rel));
             }
             Some(e) if e.src_hash == src_hash && !(ours(e) && misfit()) => {
                 plan.unchanged.push(rel_key(&s.dst_rel));
