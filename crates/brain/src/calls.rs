@@ -33,8 +33,10 @@ const WAIT: Duration = Duration::from_secs(1);
 const LAST_WAIT: Duration = Duration::from_secs(6);
 
 /// How long a record tries the trace store again after it first would not open: a store busy
-/// past its own wait, or an I/O error that passes. Under the exit's wait, so a store that stays
-/// shut is still said before the server goes.
+/// past its own wait, or an I/O error that passes. Under the exit's wait, so a store that fails
+/// at once and stays that way is still said before the server goes. A store that stays busy is
+/// not: each try waits the store's own five seconds, so its last try can end near ten seconds,
+/// past the exit's wait, and the server goes saying only how many records were not written.
 const AGAIN: Duration = Duration::from_secs(4);
 
 /// The pause between tries of a store that would not open.

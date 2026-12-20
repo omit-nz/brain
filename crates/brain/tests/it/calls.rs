@@ -489,6 +489,32 @@ fn a_trace_store_that_cannot_be_written_leaves_the_reply_alone() {
     assert!(said.contains("not traced"), "{said}");
 }
 
+/// A link in the trace store's place is not tried again: waiting does not change it, so the call
+/// is said as not traced at once, not after the four seconds a store that may pass is given.
+#[cfg(unix)]
+#[test]
+fn a_trace_store_that_is_a_link_is_not_tried_again() {
+    let h = one_note();
+    let data = h.home.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    std::os::unix::fs::symlink(data.join("elsewhere.db"), data.join(TRACES)).unwrap();
+    let mut m = Mcp::start(&h);
+    let asked = Instant::now();
+    let (text, err) = m.text("room_list", json!({}));
+    assert!(!err && text.starts_with("No rooms yet"), "{text}");
+    let err = h.home.path().join("mcp.err");
+    let said = loop {
+        let said = fs::read_to_string(&err).unwrap_or_default();
+        if said.contains("not traced") || asked.elapsed() > Duration::from_secs(10) {
+            break said;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let took = asked.elapsed();
+    assert!(said.contains("is a link"), "{said}");
+    assert!(took < Duration::from_secs(2), "said after {took:?}");
+}
+
 #[test]
 fn the_count_asked_for_is_of_calls() {
     let h = one_note();
