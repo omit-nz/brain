@@ -85,7 +85,7 @@ What carries over: one write path every surface goes through, versioned writes r
 
 ## Container check
 
-Does an OS boundary or a second store do this with no code? The service already keeps its own suppression list and could read brain's records, but then its copy of an address drifts from brain's and an address captured in brain goes stale there, which is the fault that exists today. One store holds the records, a closed one-way copy (`outbox`, a queue, not a cache) carries them out, and a short list of facts comes back. Nothing else is added: no cache and no second identity store.
+Does an OS boundary or a second store do this with no code? A service that keeps its own suppression list drifts from brain's, and an address captured in brain goes stale there, which is the fault that exists today. One store holds the records and every consent fact, a closed one-way copy (`outbox`, a queue, not a cache) carries the records out, a sender asks brain at send time and keeps no copy of consent, and a short list of facts comes back. Nothing else is added: no cache and no second identity store.
 
 ## The design
 
@@ -158,7 +158,7 @@ CRM writes go through one function, `crm::write(writer, changes)`, in one store 
 
 **Facts are not batch writes.** Every fact (`person_facts` of any scope, `handle_facts`, `company_facts`) is written by the people fact writer, as `note_decline` writes today, outside any batch, and no undo ever touches one. An agent may record a person's or company's outreach decline, or a no-ai mark, through it on the person's word; a bridge or the import may write the outreach facts Q9 and Q10 allow. A person `note_decline` makes is made by the people code as today.
 
-**The outbox.** `outbox(seq, record_kind, record)` (`record_kind` includes `handle`, keyed by the address's value, so a decline on an address has a row to point at) gains a row whenever `crm::write` changes a record or the fact writer writes a fact about one, in the same transaction. It is what the bridge reads (Q9), so a new opt-out or `ai` decline is sent like any change.
+**The outbox.** `outbox(seq, record_kind, record)` gains a row whenever `crm::write` changes a record or the fact writer writes a fact about one, in the same transaction. It is what the bridge reads (Q9). Outreach facts and `ai` declines are never sent out; a service asks brain at send time instead.
 
 - `batches(id, writer_kind, writer, at, label, request, undoes)`. `writer_kind` is `person`, `agent`, `bridge`, `import` or `daemon`; `writer` is the agent's session id, the bridge's name, or empty for the person. `request` names the request an approved batch carried out. An agent with no session id writes as an unknown agent, which can undo nothing freely.
 - `changes(id, batch, record_kind, record, verb, before, after)`: each row before and after as JSON, in write order.
@@ -279,7 +279,7 @@ Ruling: `person` and `person_tell` cover people; two new tools, `crm` and `crm_t
 ## What this changes in the people spec
 
 - Non-goal "Deals, tasks, stages, companies. A CRM owns those." is removed; tasks stay out.
-- "A person's data never leaves the machine": the bridge may carry a person's id, name, email handles, current companies and outreach facts to the person's own service, on the window's yes (Q9). Nothing else of theirs leaves.
+- "A person's data never leaves the machine": the bridge may carry a person's id, name, email handles, current companies to the person's own service, on the window's yes (Q9). Nothing else of theirs leaves.
 - "keeps nothing else about them" for a person with a no: still true of their words; a CRM may also keep their handles, employer and deals, under the bend of principle 6 in the Vision.
 - Anti-goal "A person's words, handles or names reaching a hosted model through this feature": names and handles of people with no `ai` decline reach the agent through `crm` and `person`, so the agent can work the CRM. A person with an `ai` decline, and a no-ai company, still reach no model.
 - Q6, the CRM bridge writing `ai` declines with source `crm`: replaced. The bridge writes outreach facts only; a no-ai mark is a company fact the person or an agent adds.
