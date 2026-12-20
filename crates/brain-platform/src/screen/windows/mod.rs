@@ -111,10 +111,10 @@ impl Probe for WindowsProbe {
                 owner: front::pid(hwnd)?,
             })
         });
-        // The same window as the last sample's: the same handle under the same process. A
-        // handle another process's window took since is a window new in front.
-        let window = |s: Seen| (s.hwnd, s.owner);
-        let same = seen.is_some() && self.seen.replace(seen).map(window) == seen.map(window);
+        // The same window as the last sample's: the same handle, owner and app. A handle
+        // another window took since, even another packaged app's under the same frame host,
+        // is a window new in front.
+        let same = seen.is_some() && self.seen.replace(seen) == seen;
         self.warmed
             .set(same && (self.warmed.get() || self.asked.get()));
         self.asked.set(false);
