@@ -1557,7 +1557,8 @@ fn an_import_names_no_skipped_tagged_file_to_a_model() {
 }
 
 /// A memory file too large to copy, or one under a folder the person left out, is not read to
-/// learn its tag: it is held back as one that may say it, and named to the person alone.
+/// learn its tag: it is held back as one that may say it, and named to the person alone. So is a
+/// project the person left out.
 #[cfg(unix)]
 #[test]
 fn a_memory_file_skipped_unread_is_named_to_no_model() {
@@ -1592,8 +1593,12 @@ fn a_memory_file_skipped_unread_is_named_to_no_model() {
     let told = said(&out);
     assert!(out.status.success(), "{told}");
     assert!(!told.contains("quokka"), "{told}");
+    // The left-out project itself, whose memory folder is a plain folder, is neither named nor
+    // counted to a model.
+    assert!(!told.contains(&name), "{told}");
+    assert!(told.contains(" 0 skipped"), "{told}");
     let theirs = person(&h, &args);
-    for name in ["quokkahuge", "quokkalink"] {
+    for name in ["quokkahuge", "quokkalink", name.as_str()] {
         assert!(theirs.contains(name), "{name}: {theirs}");
     }
 }
