@@ -852,9 +852,10 @@ fn command(cli: Cli, dirs: &Dirs) -> anyhow::Result<()> {
             usage::count(&dirs.data, today, Event::Correction, Some(Door::Cli));
             Ok(())
         }
-        // Only a person's yes: typed at a terminal, or else their click in the daemon's window.
+        // Only a person's yes: typed by them at a terminal, or else their click in the daemon's
+        // window. A caller id or a session at a terminal is not the person.
         Command::Confirm { target } if target == store::FENCE_LOSS => {
-            let said = if callers::at_terminal() {
+            let said = if callers::person_typing(asking) {
                 capture::accept_fence_loss(&dirs.data)?.to_string()
             } else {
                 fence_loss::ask(dirs, || fence_loss::NO_DAEMON.to_string())?

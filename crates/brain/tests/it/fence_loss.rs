@@ -443,3 +443,81 @@ fn with_no_window_the_refusal_and_the_notice_name_the_terminal() {
          to say yes.";
     assert!(status.contains(notice), "{status}");
 }
+
+/// Who runs the command, by its flags and its environment.
+type Who = (
+    &'static str,
+    &'static [&'static str],
+    &'static [(&'static str, &'static str)],
+);
+
+/// Not the person, though a terminal is there: a tool that names its caller id, by the flag or
+/// the launcher's variable, or a Claude Code session.
+const NOT_THE_PERSON: [Who; 3] = [
+    ("--caller", &["--caller", "x"], &[]),
+    ("BRAIN_CALLER", &[], &[("BRAIN_CALLER", "x")]),
+    ("a session", &[], &[("CLAUDE_CODE_SESSION_ID", "s-1")]),
+];
+
+#[cfg(unix)]
+#[test]
+fn a_caller_id_or_a_session_at_a_terminal_gets_the_window_never_the_yes() {
+    let h = lost();
+    let (answer, stub) = held_window(&h);
+    let d = asking(&h, &stub);
+    for (who, args, env) in NOT_THE_PERSON {
+        let out = h
+            .brain()
+            .args(args)
+            .args(["confirm", "fence_loss"])
+            .env("BRAIN_TEST_TERMINAL", "1")
+            .env("BRAIN_TEST_DIALOG", &stub)
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{who}: {}", said(&out));
+        tells_of_the_window(&said(&out));
+        assert_eq!(may_record(&h), DENY, "{who} was taken as the person");
+    }
+    until(
+        "the window to open",
+        || !shown(&h).is_empty(),
+        || d.stderr(),
+    );
+    fs::write(&answer, "").unwrap();
+    until(
+        "the click to be the yes",
+        || may_record(&h) == ALLOW,
+        || d.stderr(),
+    );
+}
+
+#[test]
+fn with_a_caller_id_and_no_daemon_the_terminal_is_no_way_round_the_window() {
+    let h = lost();
+    let stub = h.home.path().join("no-window");
+    for (who, args, env) in NOT_THE_PERSON {
+        let out = h
+            .brain()
+            .args(args)
+            .args(["confirm", "fence_loss"])
+            .env("BRAIN_TEST_TERMINAL", "1")
+            .env("BRAIN_TEST_DIALOG", &stub)
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{who}: {}", said(&out));
+        assert!(
+            said(&out).contains("background updating is not running"),
+            "{who}: {}",
+            said(&out)
+        );
+        assert_eq!(may_record(&h), DENY, "{who} was taken as the person");
+    }
+    let out = piped(&h, &[("BRAIN_TEST_TERMINAL", "1")]);
+    assert!(
+        said(&out).contains(TAKEN),
+        "the person at the terminal: {}",
+        said(&out)
+    );
+}

@@ -47,6 +47,19 @@ pub fn at_terminal() -> bool {
     faked || (std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
 }
 
+/// Whether the process carrying `id` is the person: at a terminal, naming no caller. A non-empty
+/// id is a tool's, even at a terminal. `resolve` reads every door's asker by this.
+pub fn is_person(id: Option<&str>, terminal: bool) -> bool {
+    terminal && id.is_none_or(str::is_empty)
+}
+
+/// Whether the person is typing this command themselves: a person by `is_person` at this
+/// process's terminal, and not inside a Claude Code session, which the room also takes for not the
+/// person (`room::post`). A model driving a terminal with neither still passes.
+pub fn person_typing(id: Option<&str>) -> bool {
+    crate::push::session().is_none() && is_person(id, at_terminal())
+}
+
 /// `id` as the first sixteen hex digits of its hash: what names a caller's staged folder and what
 /// `brain callers` shows, since the id itself is the handle.
 pub fn digest(id: &str) -> String {
@@ -89,15 +102,11 @@ pub fn need_floors() -> anyhow::Result<()> {
 /// folder, it is no one in particular. While floors are off nothing is held back from anyone, so
 /// every asker is read as the person and no id is looked up.
 pub fn resolve(data: &Path, id: Option<&str>, terminal: bool) -> Asker {
-    if !floors_enabled() {
+    if !floors_enabled() || is_person(id, terminal) {
         return Asker::Person;
     }
     let Some(id) = id.filter(|id| !id.is_empty()) else {
-        return if terminal {
-            Asker::Person
-        } else {
-            Asker::Unknown
-        };
+        return Asker::Unknown;
     };
     let row = Store::open(data)
         .and_then(|store| store.caller(id))
