@@ -27,13 +27,23 @@ fn typed(mut command: std::process::Command, typed: &str) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(typed.as_bytes())
-        .unwrap();
+    // `brain` may have exited before reading it all: what it said and how it exited are what
+    // the tests look at.
+    match child.stdin.take().unwrap().write_all(typed.as_bytes()) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+        written => written.unwrap(),
+    }
     child.wait_with_output().unwrap()
+}
+
+#[test]
+fn typing_to_a_brain_that_has_exited_is_not_an_error() {
+    let h = Home::new();
+    let mut c = h.command();
+    c.arg("--version");
+    // More than a pipe holds, so the write meets the closed end.
+    let out = typed(c, &"y\n".repeat(1 << 20));
+    assert!(out.status.success(), "{}", said(&out));
 }
 
 fn said(out: &Output) -> String {
@@ -2524,4 +2534,39 @@ fn gemini_and_claude_desktop_with_no_caller_are_listed() {
         status.contains("cannot read") && status.contains("Claude Desktop"),
         "{status}"
     );
+}
+
+/// A title or a near miss must not name a note the caller may not read.
+#[test]
+fn a_caller_below_the_floor_is_shown_no_floored_note_by_title() {
+    let h = firm();
+    for target in ["Fees", "fee schedule"] {
+        let out = h.brain().args(["confirm", target]).output().unwrap();
+        let said = said(&out);
+        assert!(said.contains(&format!("no note is {target}")), "{said}");
+        assert!(!said.contains("fees.md"), "{said}");
+    }
+    for target in [
+        "retainers/fees.md",
+        "retainers/fees",
+        "./retainers/fees.md",
+        "retainers/Fees.md",
+    ] {
+        let out = h.brain().args(["show", target]).output().unwrap();
+        let said = said(&out);
+        assert!(!said.contains(RETAINER), "{target}: {said}");
+    }
+}
+
+#[test]
+fn a_title_never_names_a_floored_correction() {
+    let h = firm();
+    h.put(
+        "retainers/roses-fix.md",
+        "---\nowner: riley\ncorrects: suppliers/roses.md\n---\n# Roses\n\nThey come on Tuesday.\n",
+    );
+    h.run(&["index"]);
+    let shown = h.run(&["show", "Roses"]);
+    assert!(shown.contains(SUPPLIER), "{shown}");
+    assert!(!shown.contains("Tuesday"), "{shown}");
 }
