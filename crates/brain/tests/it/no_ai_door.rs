@@ -1537,6 +1537,48 @@ fn an_import_names_no_skipped_tagged_file_to_a_model() {
     }
 }
 
+/// A memory file too large to copy, or one under a folder the person left out, is not read to
+/// learn its tag: it is held back as one that may say it, and named to the person alone.
+#[cfg(unix)]
+#[test]
+fn a_memory_file_skipped_unread_is_named_to_no_model() {
+    let src = tempfile::tempdir().unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let memory = projects.path().join("-proj/memory");
+    fs::create_dir_all(&memory).unwrap();
+    // Sparse, with no tag in it: only reading it all would say it is untagged.
+    let huge = fs::File::create(memory.join("quokkahuge.md")).unwrap();
+    huge.set_len(brain_note::MAX_NOTE_BYTES + 1).unwrap();
+    // A link into the memory of a project whose folder the person left out.
+    let work = tempfile::tempdir().unwrap();
+    let suppliers = work.path().join("suppliers");
+    fs::create_dir_all(&suppliers).unwrap();
+    let name = brain_index::sessions::project_name(&suppliers.canonicalize().unwrap());
+    let theirs = projects.path().join(&name).join("memory");
+    fs::create_dir_all(&theirs).unwrap();
+    fs::write(theirs.join("plain.md"), "# Plain\n\nno tag here\n").unwrap();
+    std::os::unix::fs::symlink(theirs.join("plain.md"), memory.join("quokkalink.md")).unwrap();
+    let args = [
+        "import",
+        "learning-loop",
+        "--from",
+        src.path().to_str().unwrap(),
+        "--memory",
+        projects.path().to_str().unwrap(),
+        "--dry-run",
+    ];
+    let h = released();
+    h.run(&["transcripts", "skip", suppliers.to_str().unwrap()]);
+    let out = piped(&h, None, &args);
+    let told = said(&out);
+    assert!(out.status.success(), "{told}");
+    assert!(!told.contains("quokka"), "{told}");
+    let theirs = person(&h, &args);
+    for name in ["quokkahuge", "quokkalink"] {
+        assert!(theirs.contains(name), "{name}: {theirs}");
+    }
+}
+
 #[test]
 fn a_dry_run_into_a_folder_counts_no_tagged_source_to_a_model() {
     let src = to_import();
