@@ -24,15 +24,23 @@ pub struct WindowsProbe {
     /// How many times the probe has asked which app owns a window.
     #[cfg(test)]
     resolved: Cell<usize>,
-    /// The window `frontmost` last read and its app's pid, so the rest of a sample checks
+    /// The window `frontmost` last read, its app's pid, and the pid of the process that owns
+    /// the window itself (the frame host's, for a packaged app), so the rest of a sample checks
     /// that window is still in front without opening the app's process again.
-    seen: Cell<Option<(isize, i32)>>,
+    seen: Cell<Option<Seen>>,
     /// The window in front at the last sample.
     in_front: Cell<Option<isize>>,
     /// Whether an earlier sample since that window came to the front asked its tree.
     warmed: Cell<bool>,
     /// Whether this sample has asked the window's tree.
     asked: Cell<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Seen {
+    hwnd: isize,
+    app: i32,
+    owner: u32,
 }
 
 impl WindowsProbe {
@@ -70,10 +78,13 @@ impl WindowsProbe {
         unsafe { GetForegroundWindow() }
     }
 
-    /// The window in front, while it is still the one `frontmost` read for `app`.
+    /// The window in front, while it is still the one `frontmost` read for `app`, and still
+    /// alive under the same process: a handle closed or reused mid-sample reads nothing.
     fn window(&self, app: &Frontmost) -> Option<HWND> {
         let hwnd = self.foreground();
-        (self.seen.get() == Some((hwnd as isize, app.pid))).then_some(hwnd)
+        let seen = self.seen.get()?;
+        (seen.hwnd == hwnd as isize && seen.app == app.pid && front::pid(hwnd) == Some(seen.owner))
+            .then_some(hwnd)
     }
 
     /// Whether no earlier sample since the window came to the front asked its tree. A web
@@ -99,7 +110,14 @@ impl Probe for WindowsProbe {
             .set(same && (self.warmed.get() || self.asked.get()));
         self.asked.set(false);
         let app = self.resolve(hwnd);
-        self.seen.set(app.as_ref().map(|a| (hwnd as isize, a.pid)));
+        let seen = app.as_ref().and_then(|a| {
+            Some(Seen {
+                hwnd: hwnd as isize,
+                app: a.pid,
+                owner: front::pid(hwnd)?,
+            })
+        });
+        self.seen.set(seen);
         app
     }
 
@@ -144,6 +162,9 @@ impl Probe for WindowsProbe {
         None
     }
 
+    /// A web host's page may build its password box after the window comes to the front, so
+    /// its tree is asked on its first sample there, which turns its accessibility on, and that
+    /// sample is gated whatever the tree says.
     fn password_present(&mut self, app: &Frontmost) -> bool {
         match self.window(app) {
             Some(hwnd) => uia::password_present(hwnd, self.first_ask()),

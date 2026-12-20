@@ -117,7 +117,7 @@ fn may_hold(
 ) -> bool {
     match find(hwnd, make) {
         Found::Yes | Found::Unknown => true,
-        Found::No => front::is_chromium(hwnd) && (first || find(hwnd, document) != Found::Yes),
+        Found::No => front::is_web_host(hwnd) && (first || find(hwnd, document) != Found::Yes),
     }
 }
 

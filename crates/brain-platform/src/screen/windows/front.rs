@@ -44,16 +44,41 @@ pub(super) fn title(hwnd: HWND) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..wrote]))
 }
 
-/// The class prefix Chromium, and so Electron and WebView2 hosts, gives its windows.
-const CHROMIUM_CLASS: &str = "Chrome_WidgetWin_";
+/// The classes a web engine gives the windows it draws in: Chromium's top window (by prefix),
+/// the view it embeds in other apps (WebView2, CEF, Qt WebEngine), and Gecko's.
+const CHROMIUM_WINDOW: &str = "Chrome_WidgetWin_";
+const CHROMIUM_VIEW: &str = "Chrome_RenderWidgetHostHWND";
+const GECKO_WINDOW: &str = "MozillaWindowClass";
 
-/// Whether `hwnd` is a window Chromium made.
-pub(super) fn is_chromium(hwnd: HWND) -> bool {
+fn class(hwnd: HWND) -> String {
     let mut buf = [0u16; 64];
     // SAFETY: `buf` holds `buf.len()` u16s, the count passed; a stale `hwnd` returns 0.
     let len = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
     let len = usize::try_from(len).unwrap_or(0);
-    String::from_utf16_lossy(&buf[..len]).starts_with(CHROMIUM_CLASS)
+    String::from_utf16_lossy(&buf[..len])
+}
+
+fn is_web_class(class: &str) -> bool {
+    class.starts_with(CHROMIUM_WINDOW) || class == CHROMIUM_VIEW || class == GECKO_WINDOW
+}
+
+/// Whether a web engine draws in `hwnd` or in any window under it.
+pub(super) fn is_web_host(hwnd: HWND) -> bool {
+    unsafe extern "system" fn visit(child: HWND, found: LPARAM) -> BOOL {
+        if is_web_class(&class(child)) {
+            // SAFETY: `found` is the `&mut bool` passed below, alive for the whole enumeration.
+            unsafe { *(found as *mut bool) = true };
+            return 0;
+        }
+        1
+    }
+    if is_web_class(&class(hwnd)) {
+        return true;
+    }
+    let mut found = false;
+    // SAFETY: `visit` writes `found` only during this call.
+    unsafe { EnumChildWindows(hwnd, Some(visit), &mut found as *mut bool as LPARAM) };
+    found
 }
 
 /// The app that owns `hwnd`, as the catalogue names it.
