@@ -1,6 +1,7 @@
 //! What a search means: a question no note answers is logged as a gap, against the nearest
 //! area, and filled once a note answers it.
 
+use brain_index::RERANK_FLOOR;
 use brain_index::activity::Activity;
 use brain_platform::clock::{Clock, SystemClock};
 use brain_report::Event;
@@ -118,7 +119,14 @@ fn a_search_with_nothing_above_the_floor_logs_a_gap() {
     assert_eq!(gaps[0]["door"], "cli");
 }
 
+/// `NEAR_FLOOR` in crates/brain-index/src/search.rs, private there: with no hit, the lowest
+/// score still named as close.
+const NEAR_FLOOR: f64 = -7.0;
+
 /// A gap still names the notes on its subject, apart from the hits, at the terminal and in JSON.
+/// The question is about the orchard but not answered by the note, and the reranker scores the note
+/// well inside the band between the near floor and the floor, so a small drift in the runtime moves
+/// it neither into the hits nor out of the near notes.
 #[test]
 fn a_gap_names_the_closest_notes() {
     let ort = std::env::var("ORT_DYLIB_PATH")
@@ -134,20 +142,32 @@ fn a_gap_names_the_closest_notes() {
         let out = h.brain_with_runtime(&ort).args(args).output();
         String::from_utf8(out.unwrap().stdout).unwrap()
     };
-    let words = "orchard pruning frost spray diary harvest";
+    let words = "which apple varieties grow best in an orchard";
+    let out = run(&["search", "--json", words]);
+    let found: Value = serde_json::from_str(&out).unwrap();
+    let best = ["hits", "near"]
+        .iter()
+        .flat_map(|k| found[*k].as_array().unwrap())
+        .map(|h| h["score"].as_f64().unwrap())
+        .fold(f64::NEG_INFINITY, f64::max);
+    let said = format!(
+        "best score {best:.2}, floor {RERANK_FLOOR:.1}, near floor {NEAR_FLOOR:.1}, in {found}"
+    );
+    assert_eq!(found["gap"], true, "{said}");
+    assert_eq!(found["hits"], serde_json::json!([]), "{said}");
+    assert_eq!(found["near"][0]["path"], "garden/pruning.md", "{said}");
+    // The margin, not only the side: 2 under the floor and 2 over the near floor.
+    assert!(best <= RERANK_FLOOR - 2.0, "{said}");
+    assert!(best >= NEAR_FLOOR + 2.0, "{said}");
+    eprintln!("{said}");
     let out = run(&["search", words]);
     assert!(
         out.starts_with(
             "no note answers this; logged as a gap\nclosest notes, which may not answer it:\n"
         ),
-        "{out}"
+        "{out}\n{said}"
     );
-    assert!(out.contains("pruning.md"), "{out}");
-    let out = run(&["search", "--json", words]);
-    let found: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(found["gap"], true, "{found}");
-    assert_eq!(found["hits"], serde_json::json!([]), "{found}");
-    assert_eq!(found["near"][0]["path"], "garden/pruning.md", "{found}");
+    assert!(out.contains("pruning.md"), "{out}\n{said}");
     assert_eq!(open_gaps(&h)[0]["area"], "garden");
 }
 
