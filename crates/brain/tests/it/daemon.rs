@@ -2304,15 +2304,77 @@ fn a_pass_that_cannot_tell_the_folder_is_the_vault_is_said_by_status_once() {
         || d.stderr().contains("looks like your vault moved"),
         || d.stderr(),
     );
-    let said = h.run(&["status"]);
+    // What status says on stderr names a mark it could not write.
+    let out = h.brain().arg("status").output().unwrap();
+    let (said, told) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(out.status.success(), "{told}");
     assert_eq!(
         said.matches("looks like your vault moved").count(),
         1,
-        "{said}"
+        "{said}\n{told}"
     );
     // Two retries later, each failing the same way, it is not said again.
     std::thread::sleep(Duration::from_secs(14));
-    assert!(!h.run(&["status"]).contains("looks like your vault moved"));
+    let again = h.run(&["status"]);
+    assert!(
+        !again.contains("looks like your vault moved"),
+        "{again}\nthe first status said on stderr: {told}"
+    );
+}
+
+/// The daemon's first turn makes the day's copy of the store straight after the pass that failed,
+/// holding the store's write throughout, and here it is held there while `status` marks the doubt
+/// it printed. A session start made meanwhile gives up its own mark after its short wait, and the
+/// copy goes on only then. Status waited, so the next one does not say the doubt again.
+#[test]
+fn a_doubt_status_marks_while_the_daemon_copies_the_store_is_not_said_again() {
+    let (h, root) = movable();
+    h.run(&["index"]);
+    unmarked_copy_named_by_the_config(&h, &root);
+    let copying = h.user.path().join("copy-gate");
+    fs::write(&copying, "").unwrap();
+    let d = Daemon::start_with(&h, &[("BRAIN_TEST_COPY_GATE", copying.to_str().unwrap())]);
+    let copy_held = copying.with_extension("waiting");
+    until(
+        "the copy after the failed pass",
+        || copy_held.exists(),
+        || d.stderr(),
+    );
+    assert!(
+        d.stderr().contains("looks like your vault moved"),
+        "{}",
+        d.stderr()
+    );
+    let marking = h.user.path().join("mark-gate");
+    fs::write(&marking, "").unwrap();
+    let status = h
+        .command()
+        .arg("status")
+        .env("BRAIN_TEST_STATUS_MARK_GATE", &marking)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mark_held = marking.with_extension("waiting");
+    until("status about to mark", || mark_held.exists(), || d.stderr());
+    fs::remove_file(&mark_held).unwrap();
+    // A session start gives up its mark of the same notice once its short wait is over.
+    let session = doubt_session_start(&h, &root);
+    assert!(session.contains("looks like your vault moved"), "{session}");
+    fs::remove_file(&copy_held).unwrap();
+    let out = status.wait_with_output().unwrap();
+    let told = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{told}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("looks like your vault moved"), "{said}");
+    let again = h.run(&["status"]);
+    assert!(
+        !again.contains("looks like your vault moved"),
+        "{again}\nthe first status said on stderr: {told}"
+    );
 }
 
 /// A pass that fails the same way again is held while it reads the folder, and `status` is run

@@ -183,10 +183,16 @@ impl Index {
     }
 
     /// Records that `door` has said the notice `kind` in these `text` words, so a notice raised
-    /// with other words meanwhile is still said. A store another writer holds is given up on at
-    /// once, since a session start has five seconds in all; the notice is then said again.
+    /// with other words meanwhile is still said. A session start gives a store another writer
+    /// holds up at once, since it has five seconds in all; the notice is then said again. `status`
+    /// has no such limit and waits as long as any writer does, so what it printed is not said
+    /// again because a daemon's pass held the store a moment.
     pub fn said(&self, kind: &str, door: store::Door, text: &str) -> anyhow::Result<()> {
-        self.conn.busy_timeout(Duration::from_millis(100))?;
+        let wait = match door {
+            store::Door::Session => 100,
+            store::Door::Status => db::BUSY_MS,
+        };
+        self.conn.busy_timeout(Duration::from_millis(wait))?;
         let wrote = self.conn.execute(
             "INSERT INTO store.meta(key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
